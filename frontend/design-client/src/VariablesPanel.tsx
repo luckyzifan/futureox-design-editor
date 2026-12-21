@@ -1,13 +1,30 @@
-import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type PointerEvent as ReactPointerEvent } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent } from 'react'
+import { createPortal } from 'react-dom'
+import { useEditorPanelSlice } from './editor-selectors'
 import { ArrowLeft, Check, Maximize2, Minimize2 } from 'lucide-react'
 import type { Editor } from './engine'
 import type { DesignDocument } from './model'
+import { desktopBridge } from './desktop'
 import { DraftInput } from './DraftInput'
 import { gamutMark, paintReadout } from './color-field'
 import type { InterfaceLocale } from './interface-preference'
 import { bindingHeading, collectionModeLabel, copyModeOption, deleteModeLabel, deleteVariableLabel, exportModeLabel, layerModeLabel, modeCapacity, modePageStatus, removalMore, removalReferences, removalTitle, renameModeLabel, translateProfessional, useProfessionalDialogText, variableCountStatus, variableDetailsLabel, variablePageStatus, variableQualifiedLabel } from './professional-dialog-messages'
 import { commitPendingEdits, registerPendingEdit } from './pending-edits'
-import { emptySystem, effectiveNodeVariableModes, setEffectiveNodeVariableMode, setPageVariableMode, setVariableMode } from './design-system'
+import {
+  clearCollectionOverride,
+  createExtendedCollection,
+  effectiveNodeVariableModes,
+  emptySystem,
+  listEffectiveVariablesForCollection,
+  MAX_COLLECTION_INHERITANCE_DEPTH,
+  setCollectionOverride,
+  setEffectiveNodeVariableMode,
+  setPageVariableMode,
+  setVariableMode,
+  variableValue,
+  type EffectiveVariableEntry,
+  type VariableValue,
+} from './design-system'
 import {
   MODE_PAGE_SIZE, VARIABLE_PAGE_SIZE, addVariableMode, collectionReferences, createVariable,
   createVariableCollection, deleteVariable, deleteVariableCollection, deleteVariableMode, duplicateVariables,
@@ -23,6 +40,26 @@ import './VariablesPanel.css'
 
 type Change = (label: string, edit: (doc: DesignDocument) => void) => boolean
 type Removal = { kind: 'variable' | 'collection' | 'mode'; id: string; mode?: string }
+type ContextMenuState =
+  | { kind: 'mode'; mode: string; x: number; y: number }
+  | { kind: 'variable'; id: string; x: number; y: number }
+
+function clampContextMenu(x: number, y: number, width = 196, height = 188): { left: number; top: number } {
+  const vw = typeof window !== 'undefined' && window.innerWidth > 0 ? window.innerWidth : 1024
+  const vh = typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 768
+  return {
+    left: Math.max(8, Math.min(x, Math.max(8, vw - width - 8))),
+    top: Math.max(8, Math.min(y, Math.max(8, vh - height - 8))),
+  }
+}
+
+function nextCopyModeName(base: string, existing: readonly string[]): string {
+  let candidate = `${base} copy`
+  let index = 2
+  while (existing.includes(candidate)) candidate = `${base} copy ${index++}`
+  return candidate
+}
+
 const EMPTY = emptySystem()
 const kindNames: Record<VariableKind, [string, string]> = {
   color: ['颜色','Color'], number: ['数值','Number'], boolean: ['布尔','Boolean'], string: ['文字','String'],
@@ -45,12 +82,17 @@ const easingPresets = [
   ['ease-in-out','缓入缓出','Ease in and out'], ['spring','弹簧','Spring'],
 ]
 
-const VariableCell = memo(function VariableCell({ editor, id, variable, mode, candidates, managed, change, run, locale }: {
+const VariableCell = memo(function VariableCell({
+  editor, id, variable, mode, candidates, managed, change, run, locale,
+  collectionId, inherited, overrideState, effectiveValue,
+}: {
   editor: Editor; id: string; variable: Variable; mode: string; candidates: [string, Variable][];
-  managed: boolean; change: Change; run: Change; locale: InterfaceLocale
+  managed: boolean; change: Change; run: Change; locale: InterfaceLocale;
+  collectionId: string; inherited?: boolean; overrideState?: 'local' | 'override' | 'inherited'; effectiveValue?: VariableValue
 }) {
   const tr = (source: string) => translateProfessional(source, locale)
-  const value = variable.values[mode], alias = typeof value === 'object' ? value.alias : undefined
+  const value = inherited ? effectiveValue : variable.values[mode]
+  const alias = typeof value === 'object' && value !== null ? value.alias : undefined
   const [choosing, setChoosing] = useState(false), [query, setQuery] = useState('')
   const matches = useMemo(() => alias || choosing ? candidates.filter(([key, v]) => key !== id && v.name.toLocaleLowerCase().includes(query.toLocaleLowerCase())) : [], [candidates, id, query, alias, choosing])
   const options = matches.slice(0, 60)
@@ -59,11 +101,27 @@ const VariableCell = memo(function VariableCell({ editor, id, variable, mode, ca
     if (selected) options.unshift(selected)
   }
   const literalValid = (text: string) => { try { parseVariableLiteral(variable.kind, text, managed); return true } catch { return false } }
-  return <div className="variables-cell">
+  const writeValue = (doc: DesignDocument, next: VariableValue) => {
+    if (inherited) {
+      const parsed = typeof next === 'object' ? next : parseVariableLiteral(variable.kind, String(next), managed)
+      setCollectionOverride(doc, collectionId, id, mode, parsed)
+    } else {
+      setVariableCell(doc, id, mode, next)
+    }
+  }
+  return <div className="variables-cell" data-override-source={overrideState}>
     <select aria-label={variableQualifiedLabel(variable.name, mode, '值类型', locale)} value={alias || choosing ? 'alias' : 'literal'} onChange={e => {
       if (!commitPendingEdits(editor)) return
       if (e.target.value === 'literal') {
-        if (!alias || change('将变量别名转为值', doc => materializeVariableCell(doc, id, mode))) setChoosing(false)
+        if (!alias || change('将变量别名转为值', doc => {
+          if (inherited) {
+            const s = doc.designSystem!
+            const resolved = variableValue(s, id, { ...s.activeModes, [collectionId]: mode }, new Set(), collectionId)
+            setCollectionOverride(doc, collectionId, id, mode, resolved)
+          } else {
+            materializeVariableCell(doc, id, mode)
+          }
+        })) setChoosing(false)
       } else setChoosing(true)
     }}>
       <option value="literal">{tr('值')}</option><option value="alias" disabled={!candidates.some(([key]) => key !== id)}>{tr('别名')}</option>
@@ -71,19 +129,19 @@ const VariableCell = memo(function VariableCell({ editor, id, variable, mode, ca
     {alias || choosing ? <>
       <input aria-label={variableQualifiedLabel(variable.name, mode, '搜索别名', locale)} placeholder={tr('搜索同类型变量')} value={query} onChange={e => setQuery(e.target.value)} />
       <select aria-label={variableQualifiedLabel(variable.name, mode, '别名', locale)} value={alias || ''} onChange={e => {
-        if (e.target.value && run('设置变量别名', doc => setVariableCell(doc, id, mode, { alias: e.target.value }))) setChoosing(false)
+        if (e.target.value && run('设置变量别名', doc => writeValue(doc, { alias: e.target.value }))) setChoosing(false)
       }}>
         {!alias && <option value="">{tr('选择同类型变量…')}</option>}
         {options.map(([key, v]) => <option key={key} value={key}>{v.name}</option>)}
       </select>
       {matches.length > 60 && <small>{tr('显示前 60 项，请搜索缩小范围')}</small>}
     </> : variable.kind === 'boolean' ?
-      <select aria-label={`${variable.name} ${mode}`} value={String(value)} onChange={e => run('修改变量值', doc => setVariableCell(doc, id, mode, e.target.value === 'true'))}>
+      <select aria-label={`${variable.name} ${mode}`} value={String(value)} onChange={e => run('修改变量值', doc => writeValue(doc, e.target.value === 'true'))}>
         <option value="true">true</option><option value="false">false</option>
       </select> : variable.kind === 'easing' ? <>
         <select aria-label={`${variable.name} ${mode}`} value={easingPresets.some(([key]) => key === value) ? String(value) : 'custom'} onChange={e => {
           const next = e.target.value === 'custom' ? 'cubic-bezier(0.42, 0, 1, 1)' : e.target.value
-          run('修改变量值', doc => setVariableCell(doc, id, mode, next))
+          run('修改变量值', doc => writeValue(doc, next))
         }}>
           {easingPresets.map(([key, zh, en]) => <option key={key} value={key}>{locale === 'en' ? en : zh}</option>)}
           <option value="custom">{locale === 'en' ? 'Custom curve' : '自定义曲线'}</option>
@@ -91,11 +149,21 @@ const VariableCell = memo(function VariableCell({ editor, id, variable, mode, ca
         {!easingPresets.some(([key]) => key === value) && <DraftInput editor={editor}
           aria-label={locale === 'en' ? `${variable.name} ${mode} curve` : `${variable.name} ${mode} 曲线`}
           value={String(value)} normalize={text => text.trim()} validate={literalValid}
-          onCommit={text => change('修改变量值', doc => setVariableCell(doc, id, mode, text))} />}
-      </> : <DraftInput editor={editor} aria-label={`${variable.name} ${mode}`} value={variable.kind === 'timing' ? `${value}ms` : variable.kind === 'color' && typeof value === 'string' && !gamutMark(value) && /^color\(/i.test(value.trim()) ? `#${paintReadout(value).toLowerCase()}` : String(value)} validate={literalValid}
+          onCommit={text => change('修改变量值', doc => writeValue(doc, text))} />}
+      </> : <DraftInput editor={editor} aria-label={`${variable.name} ${mode}`} value={variable.kind === 'timing' ? `${value}ms` : variable.kind === 'color' && typeof value === 'string' && !gamutMark(value) && /^color\(/i.test(value.trim()) ? `#${paintReadout(value).toLowerCase()}` : String(value ?? '')} validate={literalValid}
         normalize={text => { if (variable.kind !== 'number') return text; try { return String(parseVariableLiteral('number', text)) } catch { return text } }}
         title={tr(variable.kind === 'number' ? '支持有限小数与科学计数法；Enter 或失焦保存，Esc 取消' : variable.kind === 'color' ? '#RRGGBB 或受支持的 color()；Enter 或失焦保存，Esc 取消' : 'Enter 或失焦保存，Esc 取消')}
-        onCommit={text => change('修改变量值', doc => setVariableCell(doc, id, mode, parseVariableLiteral(variable.kind, text, managed)))} />}
+        onCommit={text => change('修改变量值', doc => writeValue(doc, parseVariableLiteral(variable.kind, text, managed)))} />}
+    {inherited && overrideState === 'override' && (
+      <button
+        type="button"
+        aria-label={locale === 'en' ? `Reset ${variable.name} ${mode} override` : `重置 ${variable.name} ${mode} 覆盖`}
+        style={{ fontSize: 11, padding: '1px 6px', marginTop: 2 }}
+        onClick={() => run('重置变量覆盖', doc => { clearCollectionOverride(doc, collectionId, id, mode) })}
+      >
+        {locale === 'en' ? 'Reset' : '重置'}
+      </button>
+    )}
   </div>
 })
 
@@ -166,7 +234,11 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
   }
 }) {
   const { locale, tr } = useProfessionalDialogText()
-  const { doc, selection } = useSyncExternalStore(editor.subscribe, editor.panelSnapshot), system = doc.designSystem || EMPTY
+  const { doc, selection } = useEditorPanelSlice(
+    editor,
+    panel => ({ doc: panel.doc, selection: panel.selection, page: panel.page, canUndo: editor.canUndo, canRedo: editor.canRedo }),
+  )
+  const system = doc.designSystem || EMPTY
   const figma = !!onReturnToCanvas
   const index = useMemo(() => variableIndex(system, figma), [system, figma])
   const [selected, setSelected] = useState(''), [newName, setNewName] = useState(''), [newMode, setNewMode] = useState('')
@@ -174,7 +246,9 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
   const [copyFrom, setCopyFrom] = useState<string | null>(null), [error, setError] = useState(''), [removal, setRemoval] = useState<Removal | null>(null)
   const [property, setProperty] = useState('fills.0.color'), [bindingQuery, setBindingQuery] = useState('')
   const [rows, setRows] = useState<{ collection: string; ids: string[]; anchor: string } | null>(null)
-  const [detailsId, setDetailsId] = useState<string | null>(null), [modeMenu, setModeMenu] = useState<string | null>(null)
+  const [detailsId, setDetailsId] = useState<string | null>(null)
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null)
+  const [statusNotice, setStatusNotice] = useState('')
   useEffect(() => {
     if (!detailsId) return
     const timer = setTimeout(() => {
@@ -185,24 +259,41 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
     }, 0)
     return () => clearTimeout(timer)
   }, [detailsId])
-  const modeMenuRef = useRef<HTMLDivElement>(null)
+  const contextMenuRef = useRef<HTMLDivElement>(null)
+  const panelRef = useRef<HTMLDivElement>(null)
   const removalRef = useRef<HTMLElement>(null)
   const removalCancelRef = useRef<HTMLButtonElement>(null)
   const searchInputRef = useRef<HTMLInputElement>(null)
   useEffect(() => {
-    if (!modeMenu) return
-    modeMenuRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true })
+    if (!contextMenu) return
+    contextMenuRef.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true })
     const onPointerDown = (event: PointerEvent) => {
       const target = event.target as Node | null
-      if (target && !modeMenuRef.current?.contains(target)) setModeMenu(null)
+      if (target && !contextMenuRef.current?.contains(target)) setContextMenu(null)
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      event.preventDefault()
-      event.stopPropagation()
-      setModeMenu(null)
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        event.stopPropagation()
+        setContextMenu(null)
+        return
+      }
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
+        const items = [...(contextMenuRef.current?.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]:not(:disabled)') ?? [])]
+        if (!items.length) return
+        event.preventDefault()
+        const idx = items.indexOf(document.activeElement as HTMLButtonElement)
+        const next = event.key === 'Home'
+          ? 0
+          : event.key === 'End'
+            ? items.length - 1
+            : event.key === 'ArrowDown'
+              ? (idx + 1 + items.length) % items.length
+              : (idx - 1 + items.length) % items.length
+        items[next]?.focus({ preventScroll: true })
+      }
     }
-    const onBlur = () => setModeMenu(null)
+    const onBlur = () => setContextMenu(null)
     document.addEventListener('pointerdown', onPointerDown, true)
     window.addEventListener('keydown', onKeyDown, true)
     window.addEventListener('blur', onBlur)
@@ -211,9 +302,40 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
       window.removeEventListener('keydown', onKeyDown, true)
       window.removeEventListener('blur', onBlur)
     }
-  }, [modeMenu])
+  }, [contextMenu])
   const collectionId = Object.hasOwn(system.collections, selected) ? selected : Object.keys(system.collections)[0]
-  const collection = system.collections[collectionId], variables = index.byCollection.get(collectionId) || []
+  const collection = system.collections[collectionId]
+  const effectiveEntries = useMemo<EffectiveVariableEntry[] | null>(() => {
+    if (!collection?.extendsCollectionId) return null
+    try {
+      return listEffectiveVariablesForCollection(system, collectionId)
+    } catch {
+      return null
+    }
+  }, [system, collectionId, collection?.extendsCollectionId])
+  const effectiveMap = useMemo(() => {
+    if (!effectiveEntries) return null
+    return new Map(effectiveEntries.map(entry => [entry.id, entry]))
+  }, [effectiveEntries])
+  const variables = useMemo<[string, Variable][]>(
+    () => effectiveEntries
+      ? effectiveEntries.map(entry => [entry.id, entry.variable])
+      : (index.byCollection.get(collectionId) || []),
+    [effectiveEntries, index, collectionId],
+  )
+  const parentCollection = collection?.extendsCollectionId ? system.collections[collection.extendsCollectionId] : undefined
+  const inheritanceDepth = useMemo(() => {
+    if (!collectionId || !collection) return 0
+    let depth = 0
+    let cur = collection.extendsCollectionId
+    const seen = new Set<string>([collectionId])
+    while (cur && Object.hasOwn(system.collections, cur) && !seen.has(cur) && depth <= MAX_COLLECTION_INHERITANCE_DEPTH) {
+      seen.add(cur)
+      depth += 1
+      cur = system.collections[cur].extendsCollectionId
+    }
+    return depth
+  }, [system.collections, collectionId, collection])
   const filtered = useMemo(() => variables.filter(([, v]) => (kind === 'all' || v.kind === kind) && v.name.toLocaleLowerCase().includes(query.toLocaleLowerCase())), [variables, kind, query])
   const page = Math.min(rowPage, Math.max(0, Math.ceil(filtered.length / VARIABLE_PAGE_SIZE) - 1))
   const columnPage = Math.min(modePage, Math.max(0, Math.ceil((collection?.modes.length || 0) / MODE_PAGE_SIZE) - 1))
@@ -223,14 +345,14 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
   const modes = collection?.modes.slice(columnPage * MODE_PAGE_SIZE, (columnPage + 1) * MODE_PAGE_SIZE) || []
   const groups = new Map<string, [string, Variable][]>()
   for (const entry of visible) { const group = variableGroup(entry[1].name); const entries = groups.get(group) || []; entries.push(entry); groups.set(group, entries) }
-  const change: Change = (label, edit) => {
+  const change: Change = useCallback((label, edit) => {
     const before = editor.state.doc
     editor.change(label, edit)
     const failed = editor.state.doc === before && editor.state.message !== label
     setError(failed ? editor.state.message : '')
     return !failed
-  }
-  const run: Change = (label, edit) => commitPendingEdits(editor) && change(label, edit)
+  }, [editor])
+  const run: Change = useCallback((label, edit) => commitPendingEdits(editor) && change(label, edit), [editor, change])
   const navigate = (next: () => void) => { if (commitPendingEdits(editor)) { setError(''); setRemoval(null); next() } else setError(editor.state.message) }
   const pickRow = (id: string, event: { shiftKey: boolean; ctrlKey: boolean; metaKey: boolean }) => navigate(() => {
     const anchor = selectionHere?.anchor ?? id
@@ -269,6 +391,50 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
       setSelected(id); setNewName(''); setQuery(''); setRowPage(0); setModePage(0); setRemoval(null)
     }
   }
+  const extendCurrentCollection = () => {
+    if (!collection) return
+    let id = ''
+    const childName = locale === 'en' ? `${collection.name} Extended` : `${collection.name} 扩展`
+    if (run('创建扩展集合', d => { id = createExtendedCollection(d, collectionId, childName) })) {
+      setSelected(id); setQuery(''); setRowPage(0); setModePage(0); setRemoval(null)
+    }
+  }
+  const duplicateMode = (mode: string) => {
+    if (!collection || collection.modes.length >= 32) return
+    const copyName = nextCopyModeName(mode, collection.modes)
+    if (run('复制变量模式', d => {
+      addVariableMode(d, collectionId, copyName, mode)
+      const col = d.designSystem?.collections[collectionId]
+      if (col?.overrides) {
+        for (const modeMap of Object.values(col.overrides)) {
+          if (Object.hasOwn(modeMap, mode)) {
+            const v = modeMap[mode]
+            modeMap[copyName] = typeof v === 'object' && v !== null ? { ...v } : v
+          }
+        }
+      }
+    })) {
+      setModePage(Math.floor(collection.modes.length / MODE_PAGE_SIZE))
+      setContextMenu(null)
+    }
+  }
+  const copyVariableName = async (varName: string) => {
+    setContextMenu(null)
+    const clipboard = desktopBridge()?.clipboard
+    try {
+      if (clipboard) {
+        const res = await clipboard.write({ text: varName })
+        if (res.status === 'ok') setStatusNotice(locale === 'en' ? `Copied "${varName}"` : `已复制「${varName}」`)
+        return
+      }
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(varName)
+        setStatusNotice(locale === 'en' ? `Copied "${varName}"` : `已复制「${varName}」`)
+      }
+    } catch {
+      setError(locale === 'en' ? 'Clipboard unavailable' : '无法访问剪贴板')
+    }
+  }
   const addMode = () => {
     if (!collection || !validVariableName(newMode.trim()) || collection.modes.includes(newMode.trim()) || collection.modes.length >= 32) return
     if (run('新增变量模式', d => addVariableMode(d, collectionId, newMode, copyFrom !== null && collection.modes.includes(copyFrom) ? copyFrom : collection.defaultMode))) {
@@ -281,19 +447,30 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
     try {
       downloadVariableModeTokens(exportVariableModeTokens(editor.state.doc, collectionId, mode))
       setError('')
-      setModeMenu(null)
+      setContextMenu(null)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
     }
   }
-  const details = detailsId && system.variables[detailsId]?.collection === collectionId ? system.variables[detailsId] : undefined
+  const details = detailsId && (system.variables[detailsId]?.collection === collectionId || effectiveMap?.has(detailsId))
+    ? system.variables[detailsId]
+    : undefined
   const removalExists = removal && (removal.kind === 'variable' ? !!system.variables[removal.id] : !!system.collections[removal.id] && (removal.kind !== 'mode' || system.collections[removal.id].modes.includes(removal.mode!)))
   useEffect(() => {
     if (!removal || !removalExists) return
     removalRef.current?.scrollIntoView?.({ block: 'nearest' })
     removalCancelRef.current?.focus({ preventScroll: true })
   }, [removal, removalExists])
-  const references = useMemo(() => !removal || !removalExists ? [] : removal.kind === 'variable' ? variableReferences(doc, removal.id, locale) : removal.kind === 'collection' ? collectionReferences(doc, removal.id, locale) : modeReferences(doc, removal.id, removal.mode!, locale), [doc, removal, removalExists, locale])
+  const references = useMemo(() => {
+    if (!removal || !removalExists) return []
+    if (removal.kind === 'variable') return variableReferences(doc, removal.id, locale)
+    if (removal.kind === 'mode') return modeReferences(doc, removal.id, removal.mode!, locale)
+    const base = collectionReferences(doc, removal.id, locale)
+    const extending = Object.values(system.collections)
+      .filter(c => c.extendsCollectionId === removal.id)
+      .map(c => locale === 'en' ? `Extended collection “${c.name}”` : `扩展集合「${c.name}」`)
+    return [...base, ...extending]
+  }, [doc, removal, removalExists, locale, system.collections])
   const removalName = removal && removalExists ? removal.kind === 'variable' ? system.variables[removal.id].name : removal.kind === 'mode' ? removal.mode : system.collections[removal.id].name : ''
   const n = doc.nodes[selection[0]]
   const bindingKind = selection.length && selection.every(id => doc.nodes[id]?.kind === n?.kind) ? n?.kind : undefined
@@ -312,7 +489,7 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
     if (selected) bindingOptions.unshift([binding, selected])
   }
   const pageShown = filtered.length ? `${page * VARIABLE_PAGE_SIZE + 1}–${Math.min((page + 1) * VARIABLE_PAGE_SIZE, filtered.length)}` : '0'
-  return <div className="variables-panel" onKeyDown={event => {
+  return <div ref={panelRef} className="variables-panel" onKeyDown={event => {
     if (onReturnToCanvas && !event.metaKey && !event.ctrlKey) event.stopPropagation()
     if (event.key === 'Enter' && event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey &&
         !event.nativeEvent.isComposing && !(event.target as Element).closest('input,textarea,select,[contenteditable=true]') &&
@@ -324,10 +501,10 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
     }
     if (event.key !== 'Escape') return
     if (event.nativeEvent.isComposing || event.keyCode === 229) return
-    if (modeMenu) {
+    if (contextMenu) {
       event.preventDefault()
       event.stopPropagation()
-      setModeMenu(null)
+      setContextMenu(null)
       return
     }
     if (removal && removalExists) {
@@ -382,12 +559,29 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
       </div>
     </div>
     {error && <p className="variables-error" role="alert">{tr(error)}</p>}
+    {statusNotice && !error && <p role="status" style={{ margin: '4px 0', fontSize: 11 }}>{statusNotice}</p>}
     {removal && removalExists && <section ref={removalRef} tabIndex={-1} role="alertdialog" className="variables-removal" aria-label={tr('删除检查')}>
       <strong>{removalTitle(references.length > 0, removalName || '', locale)}</strong>
       {references.length ? <><p>{removalReferences(references.length, locale)}</p><ul>{references.slice(0, 30).map((ref, i) => <li key={i}>{ref}</li>)}</ul>{references.length > 30 && <p>{removalMore(references.length - 30, locale)}</p>}</> : <p>{removal.kind === 'mode' ? tr('此模式的所有变量值也会移除。') : tr('此资源当前没有引用。')}{locale === 'en' ? ' ' : ''}{tr('删除后可使用撤销恢复。')}</p>}
       <button ref={removalCancelRef} type="button" onClick={() => setRemoval(null)}>{tr('取消删除')}</button>
       <button type="button" disabled={references.length > 0} onClick={() => {
-        if (run('删除变量资源', d => { if (removal.kind === 'variable') deleteVariable(d, removal.id); else if (removal.kind === 'collection') deleteVariableCollection(d, removal.id); else deleteVariableMode(d, removal.id, removal.mode!) })) setRemoval(null)
+        if (run('删除变量资源', d => {
+          if (removal.kind === 'variable') {
+            deleteVariable(d, removal.id)
+          } else if (removal.kind === 'collection') {
+            deleteVariableCollection(d, removal.id)
+          } else {
+            deleteVariableMode(d, removal.id, removal.mode!)
+            const col = d.designSystem?.collections[removal.id]
+            if (col?.overrides) {
+              for (const [vid, modeMap] of Object.entries(col.overrides)) {
+                delete modeMap[removal.mode!]
+                if (!Object.keys(modeMap).length) delete col.overrides[vid]
+              }
+              if (!Object.keys(col.overrides).length) delete col.overrides
+            }
+          }
+        })) setRemoval(null)
       }}>{tr('确认删除')}</button>
     </section>}
     <div className="variables-layout">
@@ -395,14 +589,29 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
         <div className="variables-create"><input aria-label={tr('集合名称')} placeholder={tr('集合名称')} value={newName} onChange={e => setNewName(e.target.value)}
           onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); createCollection() } }} />
           <button type="button" disabled={!!newName && !validVariableName(newName.trim())} onClick={createCollection}>{tr('新建集合')}</button></div>
-        <div className="variables-collections">{Object.entries(system.collections).map(([id, c]) =>
-          <button type="button" key={id} aria-pressed={id === collectionId} onClick={() => navigate(() => { setSelected(id); setRowPage(0); setModePage(0); setCopyFrom(null); setNewMode('') })}>
-            <span>{c.name}</span><small>{index.byCollection.get(id)?.length || 0}</small>
-          </button>)}</div>
+        <div className="variables-collections">{Object.entries(system.collections).map(([id, c]) => {
+          let count = index.byCollection.get(id)?.length || 0
+          if (c.extendsCollectionId) {
+            try { count = listEffectiveVariablesForCollection(system, id).length } catch { /* fallback to own count */ }
+          }
+          return <button type="button" key={id} aria-pressed={id === collectionId} data-extends-collection={c.extendsCollectionId || undefined}
+            onClick={() => navigate(() => { setSelected(id); setRowPage(0); setModePage(0); setCopyFrom(null); setNewMode(''); setContextMenu(null) })}>
+            <span>{c.extendsCollectionId ? `↳ ${c.name}` : c.name}</span><small>{count}</small>
+          </button>
+        })}</div>
       </aside>
       <div className="variables-main">
         {!collection ? <div className="variables-empty"><strong>{tr('用变量统一颜色、尺寸与文案')}</strong><p>{tr('新建集合后，可为不同模式设置值，并绑定到图层。')}</p></div> : <>
           <div className="variables-collection-title"><DraftInput key={collectionId} editor={editor} aria-label={tr('重命名集合')} value={collection.name} normalize={value => value.trim()} validate={validVariableName} onCommit={value => change('重命名变量集合', d => renameVariableCollection(d, collectionId, value))} />
+            <button
+              type="button"
+              data-testid="extend-collection-btn"
+              aria-label={locale === 'en' ? 'Create extended collection' : '创建扩展集合'}
+              disabled={inheritanceDepth >= MAX_COLLECTION_INHERITANCE_DEPTH}
+              onClick={extendCurrentCollection}
+            >
+              {locale === 'en' ? 'Extend' : '扩展集合'}
+            </button>
             <label className="variables-import">
               <span className="variables-import-trigger">{tr('导入模式')}</span>
               <input type="file" className="sr-only" accept=".json,.tokens.json,application/json" aria-label={tr('导入模式 JSON')} onChange={event => {
@@ -414,6 +623,24 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
               }} />
             </label>
             <button type="button" onClick={() => requestRemoval({ kind: 'collection', id: collectionId })}>{tr('删除集合')}</button></div>
+          {parentCollection && collection.extendsCollectionId && (
+            <div
+              className="variables-inheritance-banner"
+              data-testid="collection-inheritance-banner"
+              style={{ display: 'flex', alignItems: 'center', gap: 8, margin: '6px 0', fontSize: 11, color: 'var(--variables-muted, #6b7280)' }}
+            >
+              <span>
+                {locale === 'en' ? `Extends: ${parentCollection.name}` : `继承自：${parentCollection.name}`}
+              </span>
+              <button
+                type="button"
+                style={{ fontSize: 11, padding: '1px 6px' }}
+                onClick={() => navigate(() => { setSelected(collection.extendsCollectionId!); setRowPage(0); setModePage(0) })}
+              >
+                {locale === 'en' ? 'Open parent' : '查看父集合'}
+              </button>
+            </div>
+          )}
           <div className="variables-mode-settings">
             <label>{tr('当前模式')}<select aria-label={collectionModeLabel(collection.name, '当前模式', locale)} value={system.activeModes[collectionId] ?? collection.defaultMode} onChange={e => run('切换主题', d => setVariableMode(d, collectionId, e.target.value))}>{collection.modes.map(mode => <option key={mode}>{mode}</option>)}</select></label>
             <label>{locale === 'en' ? 'Page mode' : '当前页模式'}<select
@@ -448,16 +675,35 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
           <div className="variables-pager"><span>{modePageStatus(columnPage * MODE_PAGE_SIZE + 1, Math.min((columnPage + 1) * MODE_PAGE_SIZE, collection.modes.length), collection.modes.length, locale)}</span>
             <button type="button" aria-label={tr('上一组模式')} disabled={columnPage === 0} onClick={() => navigate(() => setModePage(columnPage - 1))}>←</button>
             <button type="button" aria-label={tr('下一组模式')} disabled={(columnPage + 1) * MODE_PAGE_SIZE >= collection.modes.length} onClick={() => navigate(() => setModePage(columnPage + 1))}>→</button></div>
-          <div className="variables-table-scroll"><table className="variables-table"><thead><tr><th>{tr('名称 / 类型')}</th>{modes.map(mode => <th key={mode} onContextMenu={event => { event.preventDefault(); setModeMenu(mode) }}>
-            <DraftInput editor={editor} aria-label={renameModeLabel(mode, locale)} value={mode} normalize={value => value.trim()} validate={value => validVariableName(value) && (value === mode || !collection.modes.includes(value))} onCommit={value => change('重命名变量模式', d => renameVariableMode(d, collectionId, mode, value))} />
+          <div className="variables-table-scroll"><table className="variables-table"><thead><tr><th>{tr('名称 / 类型')}</th>{modes.map(mode => <th key={mode} data-mode={mode} onContextMenu={event => {
+            event.preventDefault()
+            setContextMenu({ kind: 'mode', mode, x: event.clientX, y: event.clientY })
+          }}>
+            <DraftInput editor={editor} aria-label={renameModeLabel(mode, locale)} value={mode} normalize={value => value.trim()} validate={value => validVariableName(value) && (value === mode || !collection.modes.includes(value))} onCommit={value => change('重命名变量模式', d => {
+              renameVariableMode(d, collectionId, mode, value)
+              const col = d.designSystem?.collections[collectionId]
+              if (col?.overrides && value.trim() !== mode) {
+                const nextName = value.trim()
+                for (const modeMap of Object.values(col.overrides)) {
+                  if (Object.hasOwn(modeMap, mode)) {
+                    modeMap[nextName] = modeMap[mode]
+                    delete modeMap[mode]
+                  }
+                }
+              }
+            })} />
             <button type="button" aria-label={exportModeLabel(mode, locale)} onClick={() => exportMode(mode)}>{tr('导出模式')}</button>
             <button type="button" aria-label={deleteModeLabel(mode, locale)} onClick={() => requestRemoval({ kind: 'mode', id: collectionId, mode })}>{tr('删除模式')}</button>
-            {modeMenu === mode && <div ref={modeMenuRef} role="menu" aria-label={locale === 'en' ? `Mode menu ${mode}` : `模式菜单 ${mode}`}>
-              <button type="button" role="menuitem" onClick={() => exportMode(mode)}>{tr('导出模式')}</button>
-            </div>}
           </th>)}<th>{tr('管理')}</th></tr></thead>
-          {[...groups].map(([group, entries]) => <tbody key={group}><tr className="variables-group"><th colSpan={modes.length + 2}>{group === '未分组' ? tr('未分组') : group}</th></tr>{entries.map(([id, v]) => <tr key={id} data-variable-id={id}
-            data-selected={selectedRows.has(id)} onContextMenu={event => { event.preventDefault(); setDetailsId(id) }} onClick={event => {
+          {[...groups].map(([group, entries]) => <tbody key={group}><tr className="variables-group"><th colSpan={modes.length + 2}>{group === '未分组' ? tr('未分组') : group}</th></tr>{entries.map(([id, v]) => {
+            const effective = effectiveMap?.get(id)
+            const inherited = !!effective?.inherited
+            const overridden = !!effective?.overridden
+            return <tr key={id} data-variable-id={id} data-inherited={inherited || undefined} data-overridden={overridden || undefined}
+            data-selected={selectedRows.has(id)} onContextMenu={event => {
+              event.preventDefault()
+              setContextMenu({ kind: 'variable', id, x: event.clientX, y: event.clientY })
+            }} onClick={event => {
               if (!(event.target as Element).closest('button,input,textarea,select,option')) pickRow(id, event)
             }}>
             <td><div className="variables-name-cell">
@@ -465,8 +711,31 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
                 aria-label={locale === 'en' ? `Select variable ${v.name}` : `选择变量 ${v.name}`} onClick={event => pickRow(id, event)}>
                 {selectedRows.has(id) && <Check size={12} aria-hidden="true" />}
               </button>
-              <div><DraftInput editor={editor} aria-label={tr('变量名称')} value={v.name} normalize={value => value.trim()} validate={validVariableName} onCommit={value => change('命名变量', d => renameVariable(d, id, value))} /><small>{kindName(v.kind, locale)}</small>
-                {scopesForKind(v.kind).length > 0 && <details className="variables-scopes">
+              <div>{inherited ? (
+                <div style={{ fontWeight: 500 }}>{v.name}</div>
+              ) : (
+                <DraftInput editor={editor} aria-label={tr('变量名称')} value={v.name} normalize={value => value.trim()} validate={validVariableName} onCommit={value => change('命名变量', d => renameVariable(d, id, value))} />
+              )}<small>{kindName(v.kind, locale)}</small>
+                {inherited && (
+                  <span
+                    data-testid={`variable-override-badge-${id}`}
+                    data-override-state={overridden ? 'overridden' : 'inherited'}
+                    style={{
+                      display: 'inline-block',
+                      fontSize: 10,
+                      padding: '1px 5px',
+                      marginTop: 2,
+                      borderRadius: 4,
+                      border: '1px solid var(--workspace-border, #ddd)',
+                      background: overridden ? 'var(--workspace-selected, #efebff)' : 'transparent',
+                    }}
+                  >
+                    {overridden
+                      ? (locale === 'en' ? 'Overridden' : '已覆盖')
+                      : (locale === 'en' ? 'Inherited' : '继承')}
+                  </span>
+                )}
+                {!inherited && scopesForKind(v.kind).length > 0 && <details className="variables-scopes">
                   <summary>{locale === 'en' ? 'Scopes' : '范围'}</summary>
                   <label><input type="checkbox" aria-label={locale === 'en' ? `${v.name} All scopes` : `${v.name} 全部范围`} checked={v.scopes === undefined}
                     onChange={event => {
@@ -484,15 +753,27 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
                         const next = event.target.checked
                           ? [...(v.scopes === undefined ? [] : v.scopes), scope]
                           : (v.scopes || []).filter(item => item !== scope)
-                        run('设置变量范围', d => setVariableScopes(d, id, next.length ? next : undefined))
+                        run('设置变量范围', d => setVariableScopes(d, id, next))
                       }} />{scopeName(scope, locale)}</label>)}
                 </details>}
               </div>
             </div></td>
-            {modes.map(mode => <td key={mode}><VariableCell editor={editor} id={id} variable={v} mode={mode} candidates={index.byKind.get(v.kind) || []} managed={!!doc.colorManagement} change={change} run={run} locale={locale} /></td>)}
+            {modes.map(mode => <td key={mode}><VariableCell editor={editor} id={id} variable={v} mode={mode} candidates={index.byKind.get(v.kind) || []} managed={!!doc.colorManagement} change={change} run={run} locale={locale} collectionId={collectionId} inherited={inherited} overrideState={effective?.modeSources[mode] ?? 'local'} effectiveValue={effective?.effectiveValues[mode]} /></td>)}
             <td><button type="button" aria-label={variableDetailsLabel(v.name, locale)} onClick={() => setDetailsId(id)}>{tr('详情')}</button>
-              <button type="button" aria-label={deleteVariableLabel(v.name, locale)} onClick={() => requestRemoval({ kind: 'variable', id })}>{tr('删除')}</button></td>
-          </tr>)}</tbody>)}</table></div>
+              {inherited ? (
+                overridden && <button
+                  type="button"
+                  data-testid={`reset-override-${id}`}
+                  aria-label={locale === 'en' ? `Reset override ${v.name}` : `重置覆盖 ${v.name}`}
+                  onClick={() => run('重置变量覆盖', d => { clearCollectionOverride(d, collectionId, id) })}
+                >
+                  {locale === 'en' ? 'Reset override' : '重置覆盖'}
+                </button>
+              ) : (
+                <button type="button" aria-label={deleteVariableLabel(v.name, locale)} onClick={() => requestRemoval({ kind: 'variable', id })}>{tr('删除')}</button>
+              )}</td>
+          </tr>
+          })}</tbody>)}</table></div>
           {!filtered.length && <p className="variables-empty">{variables.length ? tr('没有匹配的变量，请调整搜索或类型筛选。') : tr('集合还没有变量。选择上方类型开始添加。')}</p>}
           {details && detailsId && <VariableDetails editor={editor} id={detailsId} variable={details} change={change} onClose={() => setDetailsId(null)} />}
           <div className="variables-pager"><span>{variablePageStatus(pageShown, filtered.length, locale)}</span>
@@ -532,10 +813,177 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
         onChange={next => {
           if (!commitPendingEdits(editor)) return
           const before = editor.state.doc
-          editor.updateProperties(selection, n => { n.bindings = { ...n.bindings }; if (next) n.bindings[property] = next; else delete n.bindings[property] }, '绑定变量')
-          if (next) editor.change('绑定变量', draft => { for (const id of selection) clearBindingOverride(draft, id, property) })
+          editor.updateProperties(selection, (n, draft) => {
+            n.bindings = { ...n.bindings }
+            if (next) {
+              n.bindings[property] = next
+              clearBindingOverride(draft, n.id, property)
+            } else delete n.bindings[property]
+          }, '绑定变量')
           setError(editor.state.doc === before && editor.state.message !== '绑定变量' ? editor.state.message : '')
         }} />{bindingMatches.length > 100 && <small>{tr('显示前 100 项，请搜索缩小范围')}</small>}</div>
     </section>}
+    {contextMenu && typeof document !== 'undefined' && createPortal((() => {
+      const pos = clampContextMenu(contextMenu.x, contextMenu.y)
+      const menuStyle: CSSProperties = {
+        position: 'fixed',
+        left: pos.left,
+        top: pos.top,
+        zIndex: 1000,
+        minWidth: 172,
+        padding: 4,
+        display: 'grid',
+        gap: 2,
+        borderRadius: 8,
+        border: '1px solid var(--workspace-border, #ddd)',
+        background: 'var(--workspace-panel, #ffffff)',
+        color: 'var(--workspace-text, #1c1917)',
+        boxShadow: '0 10px 28px rgba(0, 0, 0, 0.18)',
+      }
+      const itemStyle: CSSProperties = {
+        textAlign: 'left',
+        padding: '6px 10px',
+        border: 0,
+        borderRadius: 5,
+        background: 'transparent',
+        color: 'inherit',
+        fontSize: 12,
+        cursor: 'pointer',
+      }
+      if (contextMenu.kind === 'mode') {
+        const mode = contextMenu.mode
+        return (
+          <div
+            ref={contextMenuRef}
+            className="variables-context-menu"
+            role="menu"
+            data-testid="variables-mode-context-menu"
+            aria-label={locale === 'en' ? `Mode menu ${mode}` : `模式菜单 ${mode}`}
+            style={menuStyle}
+          >
+            <button
+              type="button"
+              role="menuitem"
+              style={itemStyle}
+              onClick={() => {
+                setContextMenu(null)
+                const renameAria = renameModeLabel(mode, locale)
+                const input = [...(panelRef.current?.querySelectorAll<HTMLInputElement>('th input[aria-label]') ?? [])]
+                  .find(el => el.getAttribute('aria-label') === renameAria)
+                input?.focus()
+                input?.select?.()
+              }}
+            >
+              {locale === 'en' ? 'Rename Mode' : '重命名模式'}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              style={itemStyle}
+              disabled={!collection || collection.modes.length >= 32}
+              onClick={() => duplicateMode(mode)}
+            >
+              {locale === 'en' ? 'Duplicate Mode' : '复制模式'}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              style={itemStyle}
+              onClick={() => exportMode(mode)}
+            >
+              {locale === 'en' ? 'Export Mode' : '导出模式'}
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              style={itemStyle}
+              disabled={!collection || collection.modes.length <= 1}
+              onClick={() => {
+                setContextMenu(null)
+                requestRemoval({ kind: 'mode', id: collectionId, mode })
+              }}
+            >
+              {locale === 'en' ? 'Delete Mode' : '删除模式'}
+            </button>
+          </div>
+        )
+      }
+      const targetVar = system.variables[contextMenu.id]
+      if (!targetVar) return null
+      const effective = effectiveMap?.get(contextMenu.id)
+      const isInherited = !!effective?.inherited
+      const isOverridden = !!effective?.overridden
+      return (
+        <div
+          ref={contextMenuRef}
+          className="variables-context-menu"
+          role="menu"
+          data-testid="variables-row-context-menu"
+          aria-label={locale === 'en' ? `Variable menu ${targetVar.name}` : `变量菜单 ${targetVar.name}`}
+          style={menuStyle}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            style={itemStyle}
+            onClick={() => {
+              setContextMenu(null)
+              setDetailsId(contextMenu.id)
+            }}
+          >
+            {locale === 'en' ? 'Edit Details' : '编辑详情'}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            style={itemStyle}
+            disabled={isInherited}
+            onClick={() => {
+              setContextMenu(null)
+              let copies: string[] = []
+              if (run('复制所选变量', draft => { copies = duplicateVariables(draft, collectionId, [contextMenu.id], figma) })) {
+                setRows({ collection: collectionId, ids: copies, anchor: copies[0] })
+                revealVariable(copies[0])
+              }
+            }}
+          >
+            {locale === 'en' ? 'Duplicate' : '复制变量'}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            style={itemStyle}
+            onClick={() => void copyVariableName(targetVar.name)}
+          >
+            {locale === 'en' ? 'Copy Variable Name' : '复制变量名'}
+          </button>
+          {isInherited && isOverridden && (
+            <button
+              type="button"
+              role="menuitem"
+              style={itemStyle}
+              onClick={() => {
+                setContextMenu(null)
+                run('重置变量覆盖', draft => { clearCollectionOverride(draft, collectionId, contextMenu.id) })
+              }}
+            >
+              {locale === 'en' ? 'Reset Override' : '重置覆盖'}
+            </button>
+          )}
+          <button
+            type="button"
+            role="menuitem"
+            style={itemStyle}
+            disabled={isInherited}
+            onClick={() => {
+              setContextMenu(null)
+              requestRemoval({ kind: 'variable', id: contextMenu.id })
+            }}
+          >
+            {locale === 'en' ? 'Delete' : '删除'}
+          </button>
+        </div>
+      )
+    })(), document.body)}
   </div>
 }

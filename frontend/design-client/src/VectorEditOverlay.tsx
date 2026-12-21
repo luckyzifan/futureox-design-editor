@@ -193,6 +193,7 @@ export function VectorPathHover({
 }) {
   const [scissors, setScissors] = useState<ScissorsHit | null>(null)
   const [bucket, setBucket] = useState<PaintBucketHover | null>(null)
+  const [bendHover, setBendHover] = useState<ScissorsHoverHit | null>(null)
   const tool = editor.state.tool
   const { uiMode } = useInterfacePreferences()
   useEffect(() => {
@@ -201,6 +202,7 @@ export function VectorPathHover({
   useEffect(() => {
     if (tool !== 'cut') setScissors(null)
     if (tool !== 'paint-bucket') setBucket(null)
+    if (tool !== 'bend') setBendHover(null)
   }, [tool])
   useEffect(() => {
     const host = hostRef.current
@@ -209,37 +211,49 @@ export function VectorPathHover({
     let alive = true
     let lastX = Number.NaN
     let lastY = Number.NaN
-    const publish = (nextScissors: ScissorsHit | null, nextBucket: PaintBucketHover | null) => {
+    const publish = (
+      nextScissors: ScissorsHit | null,
+      nextBucket: PaintBucketHover | null,
+      nextBend: ScissorsHoverHit | null = null,
+    ) => {
       if (!alive) return
       setScissors(previous => sameScissors(previous, nextScissors) ? previous : nextScissors)
       setBucket(previous => previous?.nodeId === nextBucket?.nodeId && previous?.d === nextBucket?.d ? previous : nextBucket)
+      setBendHover(previous => sameScissors(previous, nextBend) ? previous : nextBend)
     }
     const sample = () => {
       frame = 0
       const tool = editor.state.tool
       const probe = probeRef.current
-      if (!probe || (tool !== 'cut' && tool !== 'paint-bucket')) { publish(null, null); return }
+      if (!probe || (tool !== 'cut' && tool !== 'paint-bucket' && tool !== 'bend')) { publish(null, null, null); return }
       const world = probe.worldFromClient(lastX, lastY)
-      if (!world) { publish(null, null); return }
+      if (!world) { publish(null, null, null); return }
       if (tool === 'cut') {
         const anchor = interfacePreference.getSnapshot().uiMode === 'figma'
           ? findScissorsAnchor(editor, world, probe.zoom, probe.cutMatrix) : null
-        if (anchor) { publish(anchor.hit, null); return }
+        if (anchor) { publish(anchor.hit, null, null); return }
         const id = probe.hit(world)
         const node = id ? probe.node(id) : undefined
         const matrix = id ? probe.matrix(id) : null
-        publish(node && matrix ? findScissorsHoverSegment(node, matrix, world, probe.zoom) : null, null)
+        publish(node && matrix ? findScissorsHoverSegment(node, matrix, world, probe.zoom) : null, null, null)
+        return
+      }
+      if (tool === 'bend') {
+        const selected = editor.state.selection.length === 1 ? editor.state.selection[0] : probe.hit(world)
+        const node = selected ? probe.node(selected) : undefined
+        const matrix = selected ? probe.matrix(selected) : null
+        publish(null, null, node && matrix && isVectorEditableNode(node) ? findScissorsHoverSegment(node, matrix, world, probe.zoom) : null)
         return
       }
       const selected = editor.state.selection.length === 1 ? editor.state.selection[0] : probe.hit(world)
       const node = selected ? probe.node(selected) : undefined
       const matrix = selected ? probe.matrix(selected) : null
-      publish(null, node && matrix && isVectorEditableNode(node) ? findPaintBucketHoverFace(node, matrix, world, probe.zoom) : null)
+      publish(null, node && matrix && isVectorEditableNode(node) ? findPaintBucketHoverFace(node, matrix, world, probe.zoom) : null, null)
     }
     const onMove = (event: PointerEvent) => {
       if (event.buttons !== 0) return
       const tool = editor.state.tool
-      if (tool !== 'cut' && tool !== 'paint-bucket') return
+      if (tool !== 'cut' && tool !== 'paint-bucket' && tool !== 'bend') return
       if (Math.hypot(event.clientX - lastX, event.clientY - lastY) < 2) return
       lastX = event.clientX
       lastY = event.clientY
@@ -248,7 +262,7 @@ export function VectorPathHover({
     const clear = () => {
       cancelAnimationFrame(frame)
       frame = 0
-      publish(null, null)
+      publish(null, null, null)
     }
     host.addEventListener('pointermove', onMove)
     host.addEventListener('pointerleave', clear)
@@ -274,6 +288,14 @@ export function VectorPathHover({
             <path d={scissors.d} fill="none" stroke="#ef4444" strokeWidth={3 / zoom} strokeLinecap="round" />
           </g>}
           <circle data-testid="scissors-cut-marker" cx={scissors.cutPointWorld.x} cy={scissors.cutPointWorld.y} r={5 / zoom} fill="#ffffff" stroke="#ef4444" strokeWidth={1.75 / zoom} />
+        </g>
+      )}
+      {bendHover && (
+        <g data-testid="bend-hover-edge" data-node-id={bendHover.nodeId} data-edge-id={bendHover.edgeId} pointerEvents="none">
+          <g transform={matrixString(bendHover.matrix)}>
+            <path d={bendHover.d} fill="none" stroke="#0d99ff" strokeWidth={2.5 / zoom} strokeLinecap="round" />
+          </g>
+          <circle data-testid="bend-midpoint-preview" cx={bendHover.cutPointWorld.x} cy={bendHover.cutPointWorld.y} r={4 / zoom} fill="#ffffff" stroke="#0d99ff" strokeWidth={1.5 / zoom} />
         </g>
       )}
       {bucket && (

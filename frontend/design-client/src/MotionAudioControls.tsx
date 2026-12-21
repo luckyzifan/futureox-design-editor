@@ -117,7 +117,7 @@ export function MotionAudioControls({ editor, clip, time }: { editor: Editor; cl
         event.target.value = ''
         void add(files, 0)
       }} />
-    <div className="motion-audio-lanes" aria-label={en ? 'Audio timeline' : '音频时间轴'}
+    <div className="motion-audio-lanes" data-local-drop-zone="true" aria-label={en ? 'Audio timeline' : '音频时间轴'}
       onDragOver={event => {
         if (dragging.current || event.dataTransfer.types.includes('Files')) event.preventDefault()
       }}

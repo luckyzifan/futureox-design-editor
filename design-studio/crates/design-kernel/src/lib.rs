@@ -7,6 +7,8 @@ compile_error!(
     "Futureox Design supports 64-bit Windows only; build x86_64-pc-windows-msvc or aarch64-pc-windows-msvc"
 );
 pub mod repeat;
+#[cfg(any(target_arch = "wasm32", test))]
+mod viewport_rectangles;
 pub use futureox_design_foundation::error_codes;
 pub use futureox_design_native_accel as native_accel;
 pub mod individual_stroke;
@@ -24,7 +26,6 @@ pub mod binfmt;
 pub mod vector_brush;
 pub use futureox_design_color::blend;
 pub use futureox_design_geometry::{boolean, bounds, capture_plan};
-mod certified_filter;
 pub mod code_blocks;
 pub use futureox_design_color::{color, color_controls};
 pub mod component_updates;
@@ -131,10 +132,12 @@ pub(crate) use futureox_design_model::text_case;
 mod world_support;
 pub(crate) use futureox_design_color::image_color;
 pub use futureox_design_geometry::handles;
-pub mod image_rows;
+pub use futureox_design_model::image_rows;
 pub use futureox_design_model::raster_import;
 #[cfg(not(target_arch = "wasm32"))]
-pub mod source_bitmap_pixels;
+pub use futureox_design_model::source_bitmap_pixels;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) mod source_bitmap_pixels_tests;
 pub use futureox_design_color::image_mipmap;
 pub use futureox_design_geometry::image_adjust;
 pub mod inferred_layout;
@@ -179,9 +182,9 @@ pub use futureox_design_foundation::render_cancellation;
 pub mod protocol;
 pub mod prototype;
 pub mod prototype_logic;
+pub use futureox_design_color::rational_filter;
 pub use futureox_design_geometry::raster_surface;
 pub use futureox_design_raster::raster;
-pub mod rational_filter;
 pub mod render_instruction;
 pub use futureox_design_runtime::render_telemetry;
 pub mod renderer;
@@ -205,8 +208,8 @@ pub mod snapshot;
 pub use futureox_design_geometry::software_raster;
 pub mod stroke;
 pub mod text_path;
-pub mod texture_capture;
 pub use futureox_design_geometry::texture_capture_plan;
+pub use futureox_design_model::texture_capture;
 pub use futureox_design_noise as texture_noise;
 pub mod texture_replay;
 pub mod tile_level;
@@ -450,8 +453,17 @@ pub fn hit_test_device(
     }
     let scale = validate_hit_device(point, matrix)?;
     const ERROR: f64 = HIT_DEVICE_ERROR;
-    if ["slice", "frame", "section", "text"].contains(&node.kind.as_str()) {
+    if ["slice", "section", "text"].contains(&node.kind.as_str()) {
         return Ok(box_hit_device(node.width, node.height, point, matrix));
+    }
+    // A frame is selected by its painted geometry, not a solid rectangle:
+    // transparent frames let clicks and deep picks reach layers underneath,
+    // and rounded frames keep their true fill/stroke contour.
+    if node.kind == "frame"
+        && !node.fills.iter().any(|paint| paint.visible)
+        && !individual_stroke::node_has_visible_stroke(node)
+    {
+        return Ok(false);
     }
     node.validate_strokes()?;
     let (fill_path, stroke_path) = node.paths()?;

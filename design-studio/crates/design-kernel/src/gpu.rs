@@ -355,12 +355,28 @@ impl CameraPrepare {
         self.retained_nodes = self.prepared.len();
     }
     fn covers(&self, key: &CameraPrepareKey) -> bool {
+        self.covers_ref(key.0, &key.1, key.2, key.3, key.4, &key.5)
+    }
+    fn covers_ref(
+        &self,
+        revision: u64,
+        page: &str,
+        view: (f64, f64, f64),
+        guard: (i32, i32, u32, u32),
+        compatible: bool,
+        animation: &Option<crate::animation::Sample>,
+    ) -> bool {
         let old = &self.key;
-        if old.0 != key.0 || old.1 != key.1 || old.2 != key.2 || old.4 != key.4 || old.5 != key.5 {
+        if old.0 != revision
+            || old.1 != page
+            || old.2 != view
+            || old.4 != compatible
+            || &old.5 != animation
+        {
             return false;
         }
         let (x, y, w, h) = old.3;
-        let (nx, ny, nw, nh) = key.3;
+        let (nx, ny, nw, nh) = guard;
         x <= nx
             && y <= ny
             && i64::from(x) + i64::from(w) >= i64::from(nx) + i64::from(nw)
@@ -417,14 +433,14 @@ impl CameraResidency {
         let covers = |c: &CameraPrepare| {
             let padding = c.metadata.map_or(0, |m| m.padding);
             let guard = window.expand(padding);
-            c.covers(&(
+            c.covers_ref(
                 revision,
-                page.to_owned(),
+                page,
                 view,
                 (guard.x, guard.y, guard.w, guard.h),
                 compatible,
-                animation.clone(),
-            ))
+                animation,
+            )
         };
         if active.as_ref().is_some_and(covers) {
             return;
@@ -806,7 +822,11 @@ impl Eq for ProgramIdentity {}
 /// contours and the exact crop/fill rule, never an approximate content hash.
 #[derive(Default)]
 struct ProgramCache {
-    entries: HashMap<String, HashMap<ProgramShape, ProgramEntry>>,
+    entries: HashMap<
+        String,
+        smallvec::SmallVec<[(ProgramShape, ProgramEntry); 2]>,
+        foldhash::quality::RandomState,
+    >,
     // Indexed FIFO: deleting a dirty node removes its exact order records in
     // O(log n), without scanning unrelated programs or leaving tombstones.
     order: BTreeMap<u64, ProgramKey>,
@@ -826,6 +846,21 @@ struct ProgramEntry {
 }
 impl ProgramCache {
     const LIMIT: usize = 32 * 1024 * 1024;
+    #[inline]
+    fn remove_shape(
+        bucket: &mut smallvec::SmallVec<[(ProgramShape, ProgramEntry); 2]>,
+        shape: &ProgramShape,
+    ) -> Option<ProgramEntry> {
+        let pos = bucket.iter().position(|(k, _)| k == shape)?;
+        Some(bucket.swap_remove(pos).1)
+    }
+    #[inline]
+    fn find_shape<'a>(
+        bucket: &'a [(ProgramShape, ProgramEntry)],
+        shape: &ProgramShape,
+    ) -> Option<&'a ProgramEntry> {
+        bucket.iter().find(|(k, _)| k == shape).map(|(_, v)| v)
+    }
     fn reserve(&mut self, bytes: usize) {
         self.reserved_bytes = bytes;
         while self.bytes > Self::LIMIT.saturating_sub(bytes) {
@@ -833,7 +868,7 @@ impl ProgramCache {
                 break;
             };
             if let Some(entries) = self.entries.get_mut(&id) {
-                if let Some(entry) = entries.remove(&shape) {
+                if let Some(entry) = Self::remove_shape(entries, &shape) {
                     self.bytes -= Self::program_bytes(&id, &entry.program);
                     self.count -= 1;
                 }
@@ -857,7 +892,7 @@ impl ProgramCache {
         for id in dirty {
             if let Some(entries) = self.entries.remove(id) {
                 self.count -= entries.len();
-                for entry in entries.into_values() {
+                for (_, entry) in entries {
                     self.bytes -= Self::program_bytes(id, &entry.program);
                     self.order.remove(&entry.order);
                 }
@@ -870,11 +905,11 @@ impl ProgramCache {
     fn contains(&self, id: &str, shape: &ProgramShape) -> bool {
         self.entries
             .get(id)
-            .and_then(|entries| entries.get(shape))
+            .and_then(|entries| Self::find_shape(entries, shape))
             .is_some_and(|entry| !entry.shift_source)
     }
     fn get(&mut self, id: &str, shape: &ProgramShape) -> Option<Arc<CachedProgram>> {
-        let entry = self.entries.get(id)?.get(shape)?;
+        let entry = Self::find_shape(self.entries.get(id)?, shape)?;
         if entry.shift_source {
             return None;
         }
@@ -882,13 +917,13 @@ impl ProgramCache {
         Some(Arc::clone(&entry.program))
     }
     fn get_shift_source(&self, id: &str, shape: &ProgramShape) -> Option<Arc<CachedProgram>> {
-        let entry = self.entries.get(id)?.get(shape)?;
+        let entry = Self::find_shape(self.entries.get(id)?, shape)?;
         entry.shift_source.then(|| Arc::clone(&entry.program))
     }
     fn mark_shift_sources(&mut self, dirty: &std::collections::HashSet<String>) {
         for id in dirty {
             if let Some(entries) = self.entries.get_mut(id) {
-                for entry in entries.values_mut() {
+                for (_, entry) in entries.iter_mut() {
                     entry.shift_source = true;
                 }
             }
@@ -896,7 +931,7 @@ impl ProgramCache {
     }
     fn discard_shift_sources(&mut self) {
         self.entries.retain(|id, entries| {
-            entries.retain(|_, entry| {
+            entries.retain(|(_, entry)| {
                 if !entry.shift_source {
                     return true;
                 }
@@ -918,8 +953,10 @@ impl ProgramCache {
                 self.entries
                     .get_mut(&id)
                     .unwrap()
-                    .get_mut(&shape)
+                    .iter_mut()
+                    .find(|(k, _)| k == &shape)
                     .unwrap()
+                    .1
                     .order = order;
                 self.order.insert(order, (id, shape));
             }
@@ -955,7 +992,7 @@ impl ProgramCache {
         if let Some(old) = self
             .entries
             .get_mut(id)
-            .and_then(|entries| entries.remove(&shape))
+            .and_then(|entries| Self::remove_shape(entries, &shape))
         {
             self.bytes -= Self::program_bytes(id, &old.program);
             self.count -= 1;
@@ -966,7 +1003,7 @@ impl ProgramCache {
                 break;
             };
             if let Some(entries) = self.entries.get_mut(&old_id) {
-                if let Some(old) = entries.remove(&old_shape) {
+                if let Some(old) = Self::remove_shape(entries, &old_shape) {
                     self.bytes -= Self::program_bytes(&old_id, &old.program);
                     self.count -= 1;
                 }
@@ -979,14 +1016,14 @@ impl ProgramCache {
         self.bytes += size;
         self.count += 1;
         self.order.insert(order, (id.to_owned(), shape));
-        self.entries.entry(id.to_owned()).or_default().insert(
+        self.entries.entry(id.to_owned()).or_default().push((
             shape,
             ProgramEntry {
                 order,
                 program,
                 shift_source: false,
             },
-        );
+        ));
     }
 }
 
@@ -1181,7 +1218,7 @@ pub struct GpuPaint {
     /// Inverse homography for a perspective paint. Flat fills omit it, so
     /// existing GPU packets and their affine gradient planes stay unchanged.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) paint_projection: Option<crate::spatial::PaintProjection>,
+    pub paint_projection: Option<crate::spatial::PaintProjection>,
 }
 impl std::ops::Deref for GpuPaint {
     type Target = Paint;
@@ -1190,6 +1227,84 @@ impl std::ops::Deref for GpuPaint {
     }
 }
 impl GpuPaint {
+    fn with_active_projection<T>(
+        &self,
+        run: impl FnOnce(&Paint) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let Some(projection) = self.paint_projection else {
+            return run(&self.paint);
+        };
+        let mut value = serde_json::to_value(&self.paint).map_err(|e| e.to_string())?;
+        if let Some(obj) = value.as_object_mut() {
+            obj.insert(
+                "paintProjection".into(),
+                serde_json::to_value(projection).map_err(|e| e.to_string())?,
+            );
+        }
+        let json = serde_json::to_string(&value).map_err(|e| e.to_string())?;
+        let (paint, _scope) = crate::paint::parse_sampling_paint(&json)?;
+        run(&paint)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn image_sampling_field_with_sketch_sampling(
+        &self,
+        rect: Rect,
+        matrix: Transform,
+        size: [f64; 2],
+        image: [u32; 2],
+        sample: Option<usize>,
+        level: u32,
+        origin: [i32; 2],
+        sketch_bitmap: bool,
+        motion_axis: Option<u8>,
+    ) -> Result<Vec<f32>, String> {
+        self.with_active_projection(|paint| {
+            crate::paint::image_sampling_field_with_sketch_sampling(
+                rect,
+                matrix,
+                size,
+                image,
+                paint,
+                sample,
+                level,
+                origin,
+                sketch_bitmap,
+                motion_axis,
+            )
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn image_byte_sampling_field_placed(
+        &self,
+        rect: Rect,
+        matrix: Transform,
+        size: [f64; 2],
+        image: [u32; 2],
+        sample: Option<usize>,
+        level: u32,
+        origin: [i32; 2],
+    ) -> Result<Vec<f32>, String> {
+        self.with_active_projection(|paint| {
+            crate::paint::image_byte_sampling_field_placed(
+                rect, matrix, size, image, paint, sample, level, origin,
+            )
+        })
+    }
+
+    pub fn gradient_sampling_grid(
+        &self,
+        rect: Rect,
+        matrix: Transform,
+        size: [f64; 2],
+        sample: Option<usize>,
+    ) -> Result<Vec<f32>, String> {
+        self.with_active_projection(|paint| {
+            crate::paint::gradient_sampling_grid(rect, matrix, size, paint, sample)
+        })
+    }
+
     fn with_sketch_bitmap_sampling(mut self, allowed: bool) -> Self {
         self.sketch_bitmap_sampling = allowed
             && self
@@ -1549,6 +1664,8 @@ pub struct GpuNode {
     pub direct_partial_gradient: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub sharp_linear_layer: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not", default)]
+    pub separate_outer_shadows: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub sketch_zoom_sampling: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -2788,6 +2905,7 @@ fn painter_support_extent(
     prepare_guard: Rect,
     coherent: bool,
     capture_stages: Option<&PainterStages>,
+    tile_cull_support: Option<(&crate::world_support::WorldSupport, Transform, Rect)>,
 ) -> Option<PainterSupport> {
     fn contains(outer: Rect, inner: Rect) -> bool {
         outer.intersect(inner) == inner
@@ -2823,6 +2941,7 @@ fn painter_support_extent(
         post_composites: HashMap<String, Rect>,
         backdrop_inputs: HashMap<String, Rect>,
         capture_stages: Option<&'a PainterStages>,
+        tile_cull_support: Option<(&'a crate::world_support::WorldSupport, Transform, Rect)>,
     }
     impl Walk<'_> {
         fn include(&mut self, r: Rect) -> Option<()> {
@@ -2838,9 +2957,19 @@ fn painter_support_extent(
                 if !n.visible || n.opacity <= 0. {
                     continue;
                 }
-                // Missing entries are allowed only for invisible nodes. An
-                // incomplete camera cache cannot establish non-contribution.
-                let p = self.prepared.get(id)?;
+                // Missing entries are allowed only for invisible nodes or
+                // tile-local maps where WorldSupport already proved the subtree
+                // lies strictly outside the tile guard.
+                let p = match self.prepared.get(id) {
+                    Some(p) => p,
+                    None if self
+                        .tile_cull_support
+                        .is_some_and(|(ws, cam, guard)| ws.culls(id, cam, guard)) =>
+                    {
+                        continue;
+                    }
+                    None => return None,
+                };
                 let relevant = backdrop_output_bounds(n, p).intersect(demand);
                 if relevant.empty() {
                     continue;
@@ -3014,6 +3143,7 @@ fn painter_support_extent(
         post_composites: HashMap::new(),
         backdrop_inputs: HashMap::new(),
         capture_stages,
+        tile_cull_support,
     };
     let prefix = walk.bundle(roots, guarded)?;
     walk.include(prefix)?;
@@ -3046,9 +3176,19 @@ fn admit_painter_support(
     legacy_extent: Rect,
     coherent: bool,
     capture_reads: bool,
+    tile_cull_support: Option<(&crate::world_support::WorldSupport, Transform, Rect)>,
 ) -> Option<PainterSupport> {
-    let phase_three = painter_support_extent(doc, roots, viewport, prepared, guard, coherent, None)
-        .filter(|support| painter_backdrop_phases_supported(doc, prepared, legacy_extent, support));
+    let phase_three = painter_support_extent(
+        doc,
+        roots,
+        viewport,
+        prepared,
+        guard,
+        coherent,
+        None,
+        tile_cull_support,
+    )
+    .filter(|support| painter_backdrop_phases_supported(doc, prepared, legacy_extent, support));
     phase_three.map(|previous| {
         if !capture_reads {
             return previous;
@@ -3064,6 +3204,7 @@ fn admit_painter_support(
             guard,
             coherent,
             Some(stages),
+            tile_cull_support,
         )
         .filter(|support| {
             support.stages.is_some()
@@ -3079,6 +3220,12 @@ struct Compiler<'a> {
     paths: &'a mut HashMap<String, crate::path::SharedPaths>,
     extent: Rect,
     prepared: Arc<HashMap<String, crate::geometry_snapshot::Prepared>>,
+    world_support: Option<Arc<crate::world_support::WorldSupport>>,
+    camera: Transform,
+    emitted_guard: Rect,
+    tile_local_cull: bool,
+    has_sketch_masks: bool,
+    retain_fragments: bool,
     compatible: bool,
     profile: crate::fidelity::RasterProfile,
     interactive_effects: bool,
@@ -3097,7 +3244,7 @@ struct Compiler<'a> {
     canonical_tile_demand: Option<CanonicalTileDemand>,
     cull_empty_gaussian: bool,
     curves: Vec<f32>,
-    area_paths: HashMap<ProgramIdentity, AreaPath>,
+    area_paths: rustc_hash::FxHashMap<ProgramIdentity, AreaPath>,
     /// First addresses in append order, built only by fragment-producing compiles.
     fragment_programs: Vec<(u32, Arc<CachedProgram>)>,
     fragment_rebindings: Vec<AreaPath>,
@@ -3322,7 +3469,14 @@ impl Compiler<'_> {
         // Borrowing one entry avoids cloning both per-node stroke vectors.
         let prepared_owner = Arc::clone(&self.prepared);
         let prepared = prepared_owner.get(id);
-        if prepared.is_some_and(|p| p.support_culled) {
+        if prepared.is_some_and(|p| p.support_culled)
+            || (self.tile_local_cull
+                && prepared.is_none()
+                && self
+                    .world_support
+                    .as_deref()
+                    .is_some_and(|ws| ws.culls(id, self.camera, self.emitted_guard)))
+        {
             return Ok(Rect::default());
         }
         if !geometric
@@ -3569,27 +3723,38 @@ impl Compiler<'_> {
         {
             return Ok(Rect::default());
         }
-        // One lookup on the common hit path: `contains_key` plus an index would
-        // hash this node's string key twice for every compiled node.
-        let cached = match self.paths.get(id) {
-            Some(paths) => Arc::clone(paths),
-            None => {
-                let paths = if n.kind == "text" {
-                    crate::path::LocalPaths::Text(self.fonts.node_path_shared(n)?)
-                } else {
-                    n.local_paths()?
-                };
-                let paths = Arc::new(paths);
-                self.paths.insert(id.to_owned(), Arc::clone(&paths));
-                paths
+        // Defer `self.paths.get(id)` + `Arc::clone` until a branch actually
+        // touches local paths (skipped on ~85% of prepared fill-only leaves).
+        let mut cached_paths: Option<crate::path::SharedPaths> = None;
+        let get_paths = |slot: &mut Option<crate::path::SharedPaths>,
+                         paths: &mut HashMap<String, crate::path::SharedPaths>|
+         -> Result<crate::path::SharedPaths, String> {
+            if let Some(hit) = slot.as_ref() {
+                return Ok(Arc::clone(hit));
             }
+            let resolved = match paths.get(id) {
+                Some(p) => Arc::clone(p),
+                None => {
+                    let local = if n.kind == "text" {
+                        crate::path::LocalPaths::Text(self.fonts.node_path_shared(n)?)
+                    } else {
+                        n.local_paths()?
+                    };
+                    let shared = Arc::new(local);
+                    paths.insert(id.to_owned(), Arc::clone(&shared));
+                    shared
+                }
+            };
+            *slot = Some(Arc::clone(&resolved));
+            Ok(resolved)
         };
-        let (fill_path, stroke_path) = cached.pair();
         let needs_own = prepared.is_none()
             || n.clip
             || (self.profile == crate::fidelity::RasterProfile::Analytic
                 && n.effects.iter().any(|e| e.visible && e.zoom_blur.is_some()));
         let mut rect = if needs_own {
+            let shared = get_paths(&mut cached_paths, self.paths)?;
+            let (fill_path, stroke_path) = shared.pair();
             crate::geometry_snapshot::pair_control_bounds(fill_path, stroke_path, matrix)
         } else {
             Rect::default()
@@ -3608,25 +3773,73 @@ impl Compiler<'_> {
             0
         };
         let mask = self.doc.mask_child(n).map(|m| m.id.as_str());
-        for (index, child) in children.iter().enumerate() {
-            if index < start && mask != Some(child.as_str()) {
-                continue;
-            }
-            let mut b = self.node_with_outline(child, matrix, source_region, geometric)?;
-            if n.clip {
-                b = b.intersect(own);
-                // Apply this parent's backdrop after standalone child-fragment
-                // capture. A reused child can then pick up a new board color.
-                if let Some(compiled) = self.nodes.get_mut(child.as_str())
-                    && compiled.rotated_backdrop_bounds.is_some()
-                    && let Some(lens) = self.doc.nodes.get(child)
-                {
-                    compiled.sketch_backdrop_base =
-                        crate::sketch_progressive_blur::clipped_backdrop_base(self.doc, n, lens)
-                            .map(|pixel| pixel.0);
+        let visible_children = if mask.is_none()
+            && !geometric
+            && !self.has_sketch_masks
+            && self.stages.is_none()
+            && self.backdrop_outputs.is_empty()
+            && self.shadow_outputs.is_empty()
+            && !self.gaussian_regions
+            && !self.source_filter_fields
+            && self.wide_image_gaussians.is_empty()
+            && self.analytic_regions.is_none()
+            && !self.retain_fragments
+            && let Some(ws) = self.world_support.as_deref()
+        {
+            let child_guard = source_region
+                .unwrap_or(self.extent)
+                .union(self.emitted_guard);
+            ws.visible_child_indices(id, children, self.camera, child_guard)?
+        } else {
+            None
+        };
+        if let Some(indices) = visible_children {
+            for index in indices {
+                if index < start {
+                    continue;
                 }
+                let child = &children[index];
+                let mut b = self.node_with_outline(child, matrix, source_region, geometric)?;
+                if n.clip {
+                    b = b.intersect(own);
+                    if let Some(lens) = self.doc.nodes.get(child)
+                        && lens.backdrop_effect().is_some()
+                        && let Some(compiled) = self.nodes.get_mut(child.as_str())
+                        && compiled.rotated_backdrop_bounds.is_some()
+                    {
+                        compiled.sketch_backdrop_base =
+                            crate::sketch_progressive_blur::clipped_backdrop_base(
+                                self.doc, n, lens,
+                            )
+                            .map(|pixel| pixel.0);
+                    }
+                }
+                rect = rect.union(b);
             }
-            rect = rect.union(b);
+        } else {
+            for (index, child) in children.iter().enumerate() {
+                if index < start && mask != Some(child.as_str()) {
+                    continue;
+                }
+                let mut b = self.node_with_outline(child, matrix, source_region, geometric)?;
+                if n.clip {
+                    b = b.intersect(own);
+                    // Apply this parent's backdrop after standalone child-fragment
+                    // capture. A reused child can then pick up a new board color.
+                    if let Some(lens) = self.doc.nodes.get(child)
+                        && lens.backdrop_effect().is_some()
+                        && let Some(compiled) = self.nodes.get_mut(child.as_str())
+                        && compiled.rotated_backdrop_bounds.is_some()
+                    {
+                        compiled.sketch_backdrop_base =
+                            crate::sketch_progressive_blur::clipped_backdrop_base(
+                                self.doc, n, lens,
+                            )
+                            .map(|pixel| pixel.0);
+                    }
+                }
+                rect = rect.union(b);
+            }
         }
         rect = match prepared.as_ref() {
             Some(p) => p.bounds,
@@ -3694,9 +3907,14 @@ impl Compiler<'_> {
             } else {
                 None
             };
-            candidate.as_ref().and_then(|plan| {
-                reduced_gaussian_source(n, matrix, plan, fill_path, self.gaussian_reduction)
-            })
+            match candidate {
+                Some(plan) => {
+                    let shared = get_paths(&mut cached_paths, self.paths)?;
+                    let (fill_path, _) = shared.pair();
+                    reduced_gaussian_source(n, matrix, &plan, fill_path, self.gaussian_reduction)
+                }
+                None => None,
+            }
         } else {
             None
         };
@@ -3705,6 +3923,8 @@ impl Compiler<'_> {
             None => match prepared.as_ref() {
                 Some(p) => Arc::clone(&p.fill),
                 None => {
+                    let shared = get_paths(&mut cached_paths, self.paths)?;
+                    let (fill_path, _) = shared.pair();
                     let fill = fill_path.flatten(matrix, 0.015625)?;
                     let round = if self.compatible {
                         None
@@ -3736,24 +3956,46 @@ impl Compiler<'_> {
         let mut strokes = Vec::new();
         let inverse = matrix.inverse_composed(rect)?;
         let rgba8 = self.compatible;
+        let has_image_paint = n.fills.iter().any(|p| p.visible && p.kind == "image")
+            || n.strokes
+                .iter()
+                .any(|s| s.visible && s.paint.kind == "image");
         let sketch_bitmap_sampling = !rgba8
+            && has_image_paint
             && self.doc.color_management.is_none()
             && crate::interop::sketch_binding(self.doc, n, "sketchSourceBitmap") == Some("true");
-        let fill_empty = fill_path.commands.is_empty();
-        let has_open_subpath = !fill_empty
-            && stroke_path
-                .commands
-                .chunk_by(|_, next| !matches!(next, crate::path::Command::Move(_)))
-                .any(|contour| {
-                    !contour.is_empty()
-                        && !matches!(contour.last(), Some(crate::path::Command::Close))
-                });
+        let has_ink_stroke = n
+            .strokes
+            .iter()
+            .any(|s| crate::individual_stroke::stroke_has_ink(n, s));
+        let stroke_paths_shared = if has_ink_stroke {
+            Some(get_paths(&mut cached_paths, self.paths)?)
+        } else {
+            None
+        };
+        let fill_empty = stroke_paths_shared
+            .as_ref()
+            .is_some_and(|shared| shared.pair().0.commands.is_empty());
+        let has_open_subpath = prepared.is_none()
+            && !fill_empty
+            && stroke_paths_shared.as_ref().is_some_and(|shared| {
+                shared
+                    .pair()
+                    .1
+                    .commands
+                    .chunk_by(|_, next| !matches!(next, crate::path::Command::Move(_)))
+                    .any(|contour| {
+                        !contour.is_empty()
+                            && !matches!(contour.last(), Some(crate::path::Command::Close))
+                    })
+            });
         for (index, s) in n
             .strokes
             .iter()
             .enumerate()
             .filter(|(_, s)| crate::individual_stroke::stroke_has_ink(n, s))
         {
+            let stroke_path = stroke_paths_shared.as_ref().unwrap().pair().1;
             let pre_aligned = crate::individual_stroke::weights_for(n, s).is_some() || fill_empty;
             let (outline, open_outline) = if let Some(p) = prepared.as_ref() {
                 (
@@ -3945,9 +4187,13 @@ impl Compiler<'_> {
                     .filter(|alpha| *alpha < 1.),
                 passthrough: n.passes_backdrop(),
                 backdrop_box: crate::coverage::backdrop_box(
-                    prepared
-                        .and_then(|p| p.fill_bounds)
-                        .or_else(|| crate::bounds::path_bounds(fill_path, matrix)),
+                    match prepared.and_then(|p| p.fill_bounds) {
+                        Some(bounds) => Some(bounds),
+                        None => {
+                            let shared = get_paths(&mut cached_paths, self.paths)?;
+                            crate::bounds::path_bounds(shared.pair().0, matrix)
+                        }
+                    },
                     self.stages
                         .as_ref()
                         .and_then(|s| s.backdrop_inputs.get(id))
@@ -4008,6 +4254,7 @@ impl Compiler<'_> {
                 direct_partial_gradient: rgba8
                     && crate::figma_gradient::direct_partial_leaf(n, matrix, self.profile),
                 sharp_linear_layer: crate::sketch_progressive_blur::sharp_linear_layer(n),
+                separate_outer_shadows: n.separates_translucent_container_shadow(),
                 sketch_zoom_sampling: n.effects.iter().any(|e| e.visible && e.zoom_blur.is_some())
                     && crate::zoom_blur::sketch_sampling(self.doc, n),
                 sketch_motion_output: (self.profile == crate::fidelity::RasterProfile::Analytic)
@@ -4078,8 +4325,10 @@ impl Compiler<'_> {
                             if sketch_gradient {
                                 paint.fixed_gradient = None;
                             }
-                            if matches!(p.kind.as_str(), "linear" | "image" | "mesh")
-                                && let Some(projection) = n.copied_paint_projection()
+                            if matches!(
+                                p.kind.as_str(),
+                                "linear" | "radial" | "angular" | "diamond" | "image" | "mesh"
+                            ) && let Some(projection) = n.copied_paint_projection()
                             {
                                 // The projected contour stays the coverage path.
                                 // Affine gradient planes would recolor that contour
@@ -5353,7 +5602,14 @@ impl Engine {
                 Rect::new(x, y, w, h)
             })
             .unwrap_or(prepare_guard);
+        let tile_visible_roots = world_support
+            .as_deref()
+            .map(|ws| ws.visible_root_indices(&page.children, camera, tile_guard))
+            .transpose()?
+            .flatten();
+        let mut tile_local_cull = false;
         if built_guard != tile_guard {
+            tile_local_cull = world_support.is_some();
             // Chord replacement outside the retained guard changes flattened
             // bounds. Publishing those bounds makes a real FIG node rect follow
             // the union instead of the tile. Rebuild the emitted map, but copy
@@ -5399,19 +5655,36 @@ impl Engine {
                     );
                 }
                 let mut tile_segments = 0;
-                for root in &page.children {
-                    crate::geometry_snapshot::prepare_node_geometry_indexed(
-                        root,
-                        camera,
-                        (doc, &self.fonts, tile_guard, compatible),
-                        &mut self.paths,
-                        &mut self.local_strokes,
-                        &mut local,
-                        &mut tile_segments,
-                        world_support.as_deref(),
-                        enclosing_geometry,
-                        Some(&mut self.line_basis),
-                    )?;
+                if let Some(indices) = tile_visible_roots.as_deref() {
+                    for &index in indices {
+                        crate::geometry_snapshot::prepare_node_geometry_tile(
+                            &page.children[index],
+                            camera,
+                            (doc, &self.fonts, tile_guard, compatible),
+                            &mut self.paths,
+                            &mut self.local_strokes,
+                            &mut local,
+                            &mut tile_segments,
+                            world_support.as_deref(),
+                            enclosing_geometry,
+                            Some(&mut self.line_basis),
+                        )?;
+                    }
+                } else {
+                    for root in &page.children {
+                        crate::geometry_snapshot::prepare_node_geometry_tile(
+                            root,
+                            camera,
+                            (doc, &self.fonts, tile_guard, compatible),
+                            &mut self.paths,
+                            &mut self.local_strokes,
+                            &mut local,
+                            &mut tile_segments,
+                            world_support.as_deref(),
+                            enclosing_geometry,
+                            Some(&mut self.line_basis),
+                        )?;
+                    }
                 }
                 let local = Arc::new(local);
                 if let Some(key) = crop_key {
@@ -5548,7 +5821,7 @@ impl Engine {
             && (doc.color_management.is_some() || unmanaged_foreground)
             && metadata.noise_guard.is_none()
         {
-            regional_foreground = page.children.iter().all(|id| {
+            let check_root = |id: &String| {
                 foreground_region_supported(
                     doc,
                     id,
@@ -5561,7 +5834,11 @@ impl Engine {
                     source_filter_fields,
                     false,
                 )
-            });
+            };
+            regional_foreground = match tile_visible_roots.as_deref() {
+                Some(indices) => indices.iter().all(|&i| check_root(&page.children[i])),
+                None => page.children.iter().all(check_root),
+            };
         }
         let backdrop_chain = metadata.backdrop_chain;
         let extent = {
@@ -5652,6 +5929,24 @@ impl Engine {
                 viewport.expand(2)
             } else if padding == 0 {
                 viewport
+            } else if let Some(indices) = tile_visible_roots.as_deref() {
+                let max_halo = indices
+                    .iter()
+                    .map(|&i| {
+                        required_halo(
+                            doc,
+                            &page.children[i],
+                            viewport,
+                            &prepared,
+                            padding,
+                            analytic_managed,
+                            true,
+                            backdrop_chain,
+                        )
+                    })
+                    .max()
+                    .unwrap_or(0);
+                viewport.expand(max_halo)
             } else {
                 // Every root is an independent subtree, and this bound is a
                 // pure maximum over them: evaluating the roots on the idle
@@ -5699,6 +5994,9 @@ impl Engine {
             // tile-culled map is not proof of the outer ring. The surface
             // cap below is unchanged.
             let coherent = options.raster_profile != crate::fidelity::RasterProfile::Analytic;
+            let tile_cull_support = tile_local_cull
+                .then(|| world_support.as_deref().map(|ws| (ws, camera, tile_guard)))
+                .flatten();
             let tile_certificate = admit_painter_support(
                 doc,
                 &page.children,
@@ -5708,6 +6006,7 @@ impl Engine {
                 extent,
                 coherent,
                 capture_reads,
+                tile_cull_support,
             );
             if let Some(certificate) = tile_certificate {
                 Some(certificate)
@@ -5721,6 +6020,7 @@ impl Engine {
                     extent,
                     coherent,
                     capture_reads,
+                    None,
                 ) {
                     Some(admitted) if tile_guard.intersect(admitted.extent) != admitted.extent => {
                         let guard = admitted.extent;
@@ -5765,12 +6065,14 @@ impl Engine {
                                 extent,
                                 coherent,
                                 capture_reads,
+                                None,
                             ) {
                                 Some(confirmed)
                                     if guard.intersect(confirmed.extent) == confirmed.extent =>
                                 {
                                     prepared = rebuilt;
                                     emitted_guard = guard;
+                                    tile_local_cull = false;
                                     Some(confirmed)
                                 }
                                 _ => None,
@@ -5979,8 +6281,7 @@ impl Engine {
         let analytic_foreground_tile = analytic_tile && regional_foreground;
         let uniform_shadow_tiles = unmanaged_foreground && regional_foreground;
         if pose_leaf.is_none() {
-            let policy = serde_json::to_string(&(
-                options,
+            let region = fragments::FragmentRegion {
                 viewport,
                 extent,
                 emission_guard,
@@ -5991,8 +6292,8 @@ impl Engine {
                 source_filter_fields,
                 analytic_foreground_tile,
                 uniform_shadow_tiles,
-            ))
-            .map_err(|e| e.to_string())?;
+            };
+            let policy = fragments::FragmentPolicyRef::new(options, region);
             fragments.select(policy, retain_fragments, retain_tile_fragments);
         }
         let fragment_targets: std::collections::HashSet<&str> = if retain_fragments {
@@ -6091,7 +6392,30 @@ impl Engine {
         // before the painter-order walk emits the surviving roots. Regions,
         // painter stages, backdrop/shadow outputs, fragment replay and
         // Gaussian field sources keep the unchanged single-threaded walk.
-        let survivors: Option<Vec<usize>> = if pose_leaf_plan.is_none()
+        let bvh_survivors: Option<Vec<usize>> = if pose_leaf_plan.is_none()
+            && !self.has_sketch_masks()
+            && analytic.is_none()
+            && stages.is_none()
+            && backdrop_outputs.is_empty()
+            && shadow_outputs.is_empty()
+            && !gaussian_regions
+            && !source_filter_fields
+            && wide_image_gaussians.is_empty()
+            && !retain_fragments
+            && let Some(ws) = world_support.as_deref()
+        {
+            let query_guard = extent.union(emitted_guard);
+            if query_guard == tile_guard && tile_visible_roots.is_some() {
+                tile_visible_roots.clone()
+            } else {
+                ws.visible_root_indices(&page.children, camera, query_guard)?
+            }
+        } else {
+            None
+        };
+        let survivors: Option<Vec<usize>> = if bvh_survivors.is_some() {
+            bvh_survivors
+        } else if pose_leaf_plan.is_none()
             && page.children.len() >= PARALLEL_ROOTS
             && std::thread::available_parallelism()
                 .map(|n| n.get())
@@ -6108,6 +6432,7 @@ impl Engine {
             && !retain_fragments
         {
             let prepared_ref = Arc::clone(&prepared);
+            let tile_cull_ws = tile_local_cull.then(|| world_support.clone()).flatten();
             let visible = parallel_root_map(shared_doc, page_index, move |doc, id| {
                 let offscreen = |id: &str| -> bool {
                     let Some(node) = doc.nodes.get(id) else {
@@ -6121,7 +6446,9 @@ impl Engine {
                         return true;
                     }
                     let Some(entry) = prepared_ref.get(id) else {
-                        return false;
+                        return tile_cull_ws
+                            .as_deref()
+                            .is_some_and(|ws| ws.culls(id, camera, emitted_guard));
                     };
                     if entry.support_culled {
                         return true;
@@ -6146,19 +6473,6 @@ impl Engine {
                     .filter_map(|(index, visible)| visible.then_some(index))
                     .collect(),
             )
-        } else if pose_leaf_plan.is_none()
-            && !self.has_sketch_masks()
-            && analytic.is_none()
-            && stages.is_none()
-            && backdrop_outputs.is_empty()
-            && shadow_outputs.is_empty()
-            && !gaussian_regions
-            && !source_filter_fields
-            && wide_image_gaussians.is_empty()
-            && !retain_fragments
-            && let Some(ws) = world_support.as_deref()
-        {
-            ws.visible_root_indices(&page.children, camera, extent.union(tile_guard))?
         } else {
             None
         };
@@ -6177,6 +6491,7 @@ impl Engine {
         {
             return Err("CANONICAL_TILE_DEMAND_UNAVAILABLE".into());
         }
+        let has_sketch_masks = self.has_sketch_masks();
         let mut compiler = Compiler {
             canonical_tile_demand: tile_demand,
             cull_empty_gaussian: cull_empty_gaussian
@@ -6194,6 +6509,12 @@ impl Engine {
             paths: &mut self.paths,
             extent,
             prepared,
+            world_support: world_support.clone(),
+            camera,
+            emitted_guard,
+            tile_local_cull,
+            has_sketch_masks,
+            retain_fragments,
             compatible: options.raster_profile != crate::fidelity::RasterProfile::Analytic,
             profile: options.raster_profile,
             interactive_effects: options.interactive_effects,
@@ -6206,7 +6527,7 @@ impl Engine {
             shadow_outputs,
             stages,
             curves: scratch::take_curves(),
-            area_paths: HashMap::new(),
+            area_paths: rustc_hash::FxHashMap::default(),
             fragment_programs: Vec::new(),
             fragment_rebindings: Vec::new(),
             device_shift,
@@ -6438,6 +6759,9 @@ impl Engine {
                     {
                         add_entry(sc, true)?;
                     }
+                    if let Some(tint) = e.glass.as_ref().and_then(|g| g.tint_color()) {
+                        add_entry(tint, true)?;
+                    }
                 }
             }
         }
@@ -6636,269 +6960,10 @@ mod resolved_camera_regressions {
 }
 
 #[cfg(test)]
-mod integrated_leaf_culling_tests {
-    use super::*;
-    use serde_json::json;
-
-    fn fixture() -> (Node, crate::geometry_snapshot::Prepared) {
-        let node: Node = serde_json::from_value(
-            json!({"id":"shadow","kind":"rectangle","width":120,"height":68,
-            "fills":[{"kind":"solid","color":"#fff"}],
-            "effects":[{"kind":"shadow","radius":35,"x":10,"y":15,"spread":0,"color":"#fff"}]}),
-        )
-        .unwrap();
-        let fill = Rect::new(-2985, -10325, 7691, 4330);
-        let prepared = crate::geometry_snapshot::Prepared {
-            support_culled: false,
-            subtree_cullable: false,
-            leaf_guard_bounds: None,
-            fill_bounds: None,
-            matrix: Transform([64., 0., 0., 64., 0., 0.]),
-            fill: Arc::new(Vec::new()),
-            fill_program_bounds: fill,
-            strokes: Vec::new(),
-            open_strokes: Vec::new(),
-            stroke_program_bounds: Vec::new(),
-            bounds: fill.expand(6080),
-            halo: 6080,
-            segments: 0,
-        };
-        (node, prepared)
-    }
-    #[test]
-    fn opaque_backdrop_across_a_device_pixel_edge_keeps_partial_and_exposed_samples() {
-        let (mut n, mut p) = fixture();
-        n.effects[0].kind = "background-blur".into();
-        n.fills[0].color = "#051227".into();
-        let trapezoid = |bottom| crate::path::Contour {
-            closed: true,
-            points: vec![
-                Point::new(-120., -80.),
-                Point::new(120., -80.),
-                Point::new(100.25, bottom),
-                Point::new(-100.25, bottom),
-            ],
-        };
-        let tile = Rect::new(-16, 20, 32, 16);
-        p.fill = Arc::new(vec![trapezoid(32.)]);
-        assert_eq!(constant_fill_coverage(&n, &p, tile), None);
-        assert!(irrelevant_backdrop(&n, &p, tile, false, true));
-        assert!(!irrelevant_backdrop(&n, &p, tile, false, false));
-        assert!(!irrelevant_backdrop(
-            &n,
-            &p,
-            Rect::new(98, 20, 16, 16),
-            false,
-            true
-        ));
-        n.fills[0].opacity = 0.5;
-        assert!(!irrelevant_backdrop(&n, &p, tile, false, true));
-        n.fills[0].opacity = 1.;
-        p.fill = Arc::new(vec![trapezoid(32.25)]);
-        assert!(!irrelevant_backdrop(&n, &p, tile, false, true));
-    }
-    #[test]
-    fn high_zoom_tile_straddling_an_opaque_backdrop_keeps_the_exposed_background() {
-        let document = json!({"schemaVersion":18,"id":"d","name":"backdrop edge",
-            "pages":[{"id":"p","name":"p","background":"#ffffff","children":["picture","band"]}],"nodes":{
-            "picture":{"id":"picture","kind":"rectangle","width":800,"height":400,"blend":"normal",
-                "fills":[{"kind":"linear","color":"#3688ff","stops":[{"offset":0,"color":"#ffffff"},{"offset":1,"color":"#3688ff"}]}]},
-            "band":{"id":"band","kind":"rectangle","width":600,"height":128,"blend":"normal",
-                "fills":[{"kind":"solid","color":"#051227"}],
-                "effects":[{"kind":"background-blur","radius":18.4,"color":"#000000"}]}}});
-        let mut engine = Engine::new();
-        engine.load_document(&document.to_string()).unwrap();
-        let region = Rect::new(6380, 8000, 514, 514);
-        let options = json!({"pageId":"p","width":514,"height":514,"view":{"x":0,"y":0,"zoom":64},
-            "rasterProfile":"analytic","gpuViewport":region,"gpuAnalyticRegions":true});
-        let scene = engine.compile_gpu_request(&options.to_string()).unwrap();
-        assert_eq!(scene.output, Some(region));
-        assert!(scene.nodes["band"].effects.is_empty());
-        assert!(!scene.nodes["picture"].fills.is_empty());
-        assert_eq!(engine.doc.as_ref().unwrap().nodes["band"].effects.len(), 1);
-    }
-    #[test]
-    fn topology_3200_offscreen_shadow_does_not_reach_the_tile() {
-        let (n, p) = fixture();
-        let tile = Rect::new(0, -300, 514, 514);
-        assert!(!p.bounds.intersect(tile).empty());
-        let exact = integrated_leaf_output_bounds(&n, &p).unwrap();
-        assert!(exact.intersect(tile).empty());
-        // A crop which actually receives the shadow must remain demanded.
-        assert!(!exact.intersect(Rect::new(0, -4000, 514, 514)).empty());
-    }
-    #[test]
-    fn unsupported_effects_and_geometry_keep_the_conservative_path() {
-        let (n, p) = fixture();
-        for kind in ["inner-shadow", "background-blur", "glass", "texture"] {
-            let mut other = n.clone();
-            other.effects[0].kind = kind.into();
-            assert!(integrated_leaf_output_bounds(&other, &p).is_none());
-        }
-        let mut other = n.clone();
-        other.effects.push(n.effects[0].clone());
-        assert!(integrated_leaf_output_bounds(&other, &p).is_none());
-        let mut other = n.clone();
-        other.effects[0].spread = 1.;
-        assert!(integrated_leaf_output_bounds(&other, &p).is_none());
-        let mut other = n.clone();
-        other.children.push("child".into());
-        assert!(integrated_leaf_output_bounds(&other, &p).is_none());
-        let mut other = n.clone();
-        other.fills[0].kind = "linear".into();
-        assert!(integrated_leaf_output_bounds(&other, &p).is_none());
-        let mut far = p.clone();
-        far.fill_program_bounds = Rect::new(1_048_576, 0, 10, 10);
-        assert!(integrated_leaf_output_bounds(&n, &far).is_none());
-    }
-    #[test]
-    fn fractional_radius_and_rotated_offsets_keep_all_tent_and_bilinear_taps() {
-        let (mut n, mut p) = fixture();
-        p.matrix = Transform([0., 2., -3., 0., 0., 0.]);
-        p.fill_program_bounds = Rect::new(-100, -100, 200, 200);
-        n.effects[0].radius = 3.1;
-        n.effects[0].sketch_shadow_offset = true;
-        let support = integrated_leaf_output_bounds(&n, &p).unwrap();
-        for x in [-100, 99] {
-            for y in [-100, 99] {
-                for dx in -11..=11 {
-                    for dy in -11..=11 {
-                        assert!(support.index(x + dx - 45, y + dy + 20).is_some());
-                    }
-                }
-            }
-        }
-    }
-}
+mod integrated_leaf_culling_tests;
 
 #[cfg(test)]
-mod page_predicate_cache_tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn backdrop_samples_follow_ancestor_opacity_and_the_selected_effect() {
-        let mut doc: Document = serde_json::from_value(json!({
-            "schemaVersion":20,"id":"d","name":"sampling",
-            "pages":[{"id":"p","name":"p","background":"#ffffff","children":["group"]}],
-            "nodes":{
-                "group":{"id":"group","kind":"group","width":80,"height":60,"children":["lens"]},
-                "lens":{"id":"lens","kind":"rectangle","width":16,"height":20,
-                        "effects":[{"kind":"background-blur","radius":2,"color":"#000000"}]}
-            }
-        }))
-        .unwrap();
-        let options: RenderOptions = serde_json::from_value(json!({
-            "pageId":"p","width":32,"height":32,"rasterProfile":"figmaSubpixel",
-            "view":{"x":0.25,"y":0.125,"zoom":1.5}
-        }))
-        .unwrap();
-        let mut engine = Engine::new();
-        let verify = |engine: &mut Engine, expected: bool| {
-            for x in [0, 1024] {
-                let scene = engine
-                    .compile_gpu_region(&options, Rect::new(x, 0, 32, 32), None)
-                    .unwrap();
-                assert_eq!(scene.backdrop_samples, expected);
-                assert_eq!(
-                    scene.backdrop_samples,
-                    crate::fidelity::has_backdrop(engine.doc.as_ref().unwrap(), &options)
-                );
-            }
-        };
-        // Complete same-document installs may retain a previous camera.
-        for opacity in [1., 0., 0.125] {
-            doc.nodes.get_mut("group").unwrap().opacity = opacity;
-            engine
-                .load_document(&serde_json::to_string(&doc).unwrap())
-                .unwrap();
-            verify(&mut engine, opacity > 0.);
-        }
-        // A material patch followed by an identical reinstall before any
-        // redraw must not revive the pre-patch page predicates.
-        let before = doc.clone();
-        doc.nodes.get_mut("group").unwrap().opacity = 0.;
-        engine
-            .apply_document_patch(&crate::editing::DocumentPatch::between(&before, &doc).unwrap())
-            .unwrap();
-        engine
-            .load_document(&serde_json::to_string(&doc).unwrap())
-            .unwrap();
-        verify(&mut engine, false);
-
-        doc.nodes.get_mut("group").unwrap().opacity = 1.;
-        let lens = doc.nodes.get_mut("lens").unwrap();
-        let mut identity = lens.effects[0].clone();
-        identity.radius = 0.;
-        lens.effects.insert(0, identity);
-        for visible in [true, false] {
-            doc.nodes.get_mut("lens").unwrap().effects[0].visible = visible;
-            engine
-                .load_document(&serde_json::to_string(&doc).unwrap())
-                .unwrap();
-            verify(&mut engine, !visible);
-        }
-    }
-
-    #[test]
-    fn cached_presence_tracks_page_effect_visibility_and_document_mutation() {
-        let mut d:Document=serde_json::from_value(json!({"schemaVersion":20,"id":"cache","name":"cache",
-            "colorManagement":crate::color::ColorSettings::default(),
-            "pages":[{"id":"p","name":"p","background":"#ffffff","children":["a"]},{"id":"q","name":"q","background":"#ffffff","children":["b"]}],
-            "nodes":{"a":{"id":"a","kind":"rectangle","width":128,"height":128,"fills":[{"kind":"solid","color":"#123456"}]},
-                "b":{"id":"b","kind":"rectangle","width":128,"height":128,"fills":[{"kind":"solid","color":"#fedcba"}]}}
-        })).unwrap();
-        let mut actual = Engine::new();
-        actual
-            .load_document(&serde_json::to_string(&d).unwrap())
-            .unwrap();
-        for mode in 0..5 {
-            d.nodes.get_mut("a").unwrap().effects=match mode {
-                1|2=>serde_json::from_value(json!([{"kind":"zoom-blur","color":"#000000","visible":mode==1,"zoomBlur":{"amount":10,"center":[4,4]}}])).unwrap(),
-                3=>serde_json::from_value(json!([{"kind":"gaussian-blur","color":"#000000","radius":3.75}])).unwrap(),
-                _=>vec![],
-            };
-            d.nodes.get_mut("b").unwrap().effects = if mode == 4 {
-                serde_json::from_value(
-                    json!([{"kind":"background-blur","color":"#000000","radius":2.25}]),
-                )
-                .unwrap()
-            } else {
-                vec![]
-            };
-            actual
-                .apply_document_patch(
-                    &serde_json::from_value(
-                        json!({"nodes":{"a":d.nodes["a"],"b":d.nodes["b"]},"fields":{}}),
-                    )
-                    .unwrap(),
-                )
-                .unwrap();
-            for page in ["p", "q", "p"] {
-                for scale in [1., 1.25] {
-                    let options=json!({"pageId":page,"width":64,"height":64,"view":{"x":0.25,"y":-0.375,"zoom":scale},"rasterProfile":"figmaSubpixel","gpuViewport":{"x":0,"y":0,"w":16,"h":16}}).to_string();
-                    let a = actual.compile_gpu_request(&options).unwrap();
-                    let properties = actual.world_support.as_ref().unwrap().properties;
-                    assert_eq!(properties.has_zoom, page == "p" && mode == 1);
-                    assert_eq!(properties.backdrops.single_chain, page == "q" && mode == 4);
-                    assert_eq!(a.backdrop_samples, page == "q" && mode == 4);
-                    let mut fresh = Engine::new();
-                    fresh
-                        .load_document(&serde_json::to_string(&d).unwrap())
-                        .unwrap();
-                    let b = fresh.compile_gpu_request(&options).unwrap();
-                    // Canonical JSON retains numeric spelling/sign rather than
-                    // Value's numeric equality; program arrays remain included.
-                    assert_eq!(
-                        serde_json::to_string(&serde_json::to_value(a).unwrap()).unwrap(),
-                        serde_json::to_string(&serde_json::to_value(b).unwrap()).unwrap(),
-                        "mode {mode}, page {page}, scale {scale}"
-                    );
-                }
-            }
-        }
-    }
-}
+mod page_predicate_cache_tests;
 
 #[cfg(test)]
 mod streamed_gaussian_tests;
@@ -6975,5 +7040,115 @@ mod pose_area_warm_tests {
             "parallel pose programs must match a fresh fractional compile"
         );
         assert!(engine.gpu_compile_cache_stats()["builds"].as_u64().unwrap() > 48);
+    }
+
+    #[test]
+    fn gpu_emits_paint_projection_for_all_six_paint_kinds_and_samples_projectively() {
+        let mut doc = json!({
+            "id": "gpu-proj-kinds",
+            "name": "GPU Projection Kinds",
+            "schemaVersion": 42,
+            "pages": [{"id": "p", "name": "P", "children": ["stage"], "background": "#ffffff"}],
+            "nodes": {
+                "stage": {
+                    "id": "stage", "kind": "frame", "width": 240, "height": 180,
+                    "children": ["shape"],
+                    "spatial": {"perspective": {"distance": 500, "visible": true}}
+                },
+                "shape": {
+                    "id": "shape", "kind": "rectangle", "width": 100, "height": 80,
+                    "transform": [1, 0, 0, 1, 70, 50],
+                    "fills": [],
+                    "spatial": {"pose": {
+                        "rotateX": 20, "rotateY": 25, "rotateZ": 0, "depth": 0,
+                        "origin": [0.5, 0.5], "backfaceVisible": true, "visible": true
+                    }}
+                }
+            }
+        });
+        let stops = json!([
+            {"offset": 0.0, "color": "#2563eb"},
+            {"offset": 1.0, "color": "#f97316"}
+        ]);
+        let png_1x1 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+        let paints = [
+            (
+                "linear",
+                json!({"kind": "linear", "color": "#000000", "angle": 30, "stops": stops}),
+            ),
+            (
+                "radial",
+                json!({"kind": "radial", "color": "#000000", "stops": stops}),
+            ),
+            (
+                "angular",
+                json!({"kind": "angular", "color": "#000000", "angle": 20, "stops": stops}),
+            ),
+            (
+                "diamond",
+                json!({"kind": "diamond", "color": "#000000", "angle": 10, "stops": stops}),
+            ),
+            (
+                "image",
+                json!({"kind": "image", "color": "#000000", "image": png_1x1, "fit": "cover"}),
+            ),
+            (
+                "mesh",
+                json!({
+                    "kind": "mesh",
+                    "color": "#000000",
+                    "mesh": {
+                        "rows": 2,
+                        "columns": 2,
+                        "points": [
+                            {"x": 0.0, "y": 0.0, "color": "#ff0000"},
+                            {"x": 1.0, "y": 0.0, "color": "#00ff00"},
+                            {"x": 0.0, "y": 1.0, "color": "#0000ff"},
+                            {"x": 1.0, "y": 1.0, "color": "#ffff00"}
+                        ]
+                    }
+                }),
+            ),
+        ];
+        let request = json!({
+            "pageId": "p", "width": 240, "height": 180, "transparent": true,
+            "view": {"x": 0, "y": 0, "zoom": 1}
+        });
+        for (kind, fill) in paints {
+            doc["nodes"]["shape"]["fills"] = json!([fill]);
+            let mut engine = crate::renderer::Engine::new();
+            engine.load_document(&doc.to_string()).unwrap();
+            let scene = engine.compile_gpu_request(&request.to_string()).unwrap();
+            let node = scene.nodes.get("shape").expect("shape node");
+            let paint = node.fills.first().expect("shape fill");
+            assert!(
+                paint.paint_projection.is_some(),
+                "{kind}: GpuPaint must carry paint_projection"
+            );
+            assert!(
+                paint.gradient_plane.is_none(),
+                "{kind}: gradient_plane must be cleared"
+            );
+            assert!(
+                paint.fixed_gradient.is_none(),
+                "{kind}: fixed_gradient must be cleared"
+            );
+            assert!(!paint.figma_gradient && !paint.sketch_gradient);
+
+            if matches!(kind, "linear" | "radial" | "angular" | "diamond") {
+                let projected_grid = paint
+                    .gradient_sampling_grid(node.rect, node.matrix, node.size, None)
+                    .unwrap();
+                let mut flat_paint = paint.clone();
+                flat_paint.paint_projection = None;
+                let affine_grid = flat_paint
+                    .gradient_sampling_grid(node.rect, node.matrix, node.size, None)
+                    .unwrap();
+                assert_ne!(
+                    projected_grid, affine_grid,
+                    "{kind}: GpuPaint::gradient_sampling_grid must apply paint_projection"
+                );
+            }
+        }
     }
 }

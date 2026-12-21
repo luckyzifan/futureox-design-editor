@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
-import { allParents } from './geometry'
-import { blank, node, type DesignDocument } from './model'
+import { allParents, apply, worldMatrix } from './geometry'
+import { blank, node, type CurveCommand, type DesignDocument, type DesignNode, type Point } from './model'
 import {
   geometrySnapCandidates,
   nearestGeometrySnap,
@@ -10,13 +10,75 @@ import {
 
 const KIND_RANK: Record<GeometrySnapKind, number> = { vertex: 0, corner: 1, center: 2 }
 
+function legacyCommandPoints(commands: readonly CurveCommand[] | undefined): Point[] {
+  if (!commands) return []
+  const points: Point[] = []
+  for (const command of commands) {
+    if (command === 'close') continue
+    const values = 'move' in command ? command.move
+      : 'line' in command ? command.line
+        : 'quad' in command ? command.quad : command.cubic
+    for (let at = 0; at + 1 < values.length; at += 2) points.push({ x: values[at], y: values[at + 1] })
+  }
+  return points
+}
+
+/** The original candidate traversal, retained as an independent reference. */
+function legacyCandidates(
+  doc: DesignDocument,
+  pageId: string,
+  excludeId: string,
+  parents: ReadonlyMap<string, string>,
+  limit = 20_000,
+) {
+  const page = doc.pages.find(page => page.id === pageId)
+  if (!page) return []
+  const out: { point: Point; kind: GeometrySnapKind }[] = []
+  const seen = new Set<string>()
+  const push = (matrix: ReturnType<typeof worldMatrix>, point: Point, kind: GeometrySnapKind) => {
+    if (out.length >= limit || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return
+    const mapped = apply(matrix, point)
+    if (!Number.isFinite(mapped.x) || !Number.isFinite(mapped.y)) return
+    const key = `${mapped.x.toFixed(6)},${mapped.y.toFixed(6)}`
+    if (seen.has(key)) return
+    seen.add(key)
+    out.push({ point: mapped, kind })
+  }
+  const stack = [...page.children]
+  while (stack.length) {
+    const id = stack.pop()!
+    if (id === excludeId) continue
+    const node = doc.nodes[id]
+    if (!node || !node.visible) continue
+    let matrix: ReturnType<typeof worldMatrix>
+    try {
+      matrix = worldMatrix(doc, id, parents)
+    } catch {
+      continue
+    }
+    for (const corner of [{ x: 0, y: 0 }, { x: node.width, y: 0 }, { x: node.width, y: node.height }, { x: 0, y: node.height }])
+      push(matrix, corner, 'corner')
+    push(matrix, { x: node.width / 2, y: node.height / 2 }, 'center')
+    if (node.network) for (const vertex of node.network.vertices) push(matrix, vertex, 'vertex')
+    if (node.vectorGeometry) {
+      for (const point of legacyCommandPoints(node.vectorGeometry.fill)) push(matrix, point, 'vertex')
+      for (const point of legacyCommandPoints(node.vectorGeometry.stroke)) push(matrix, point, 'vertex')
+      if (node.vectorGeometry.cornerSource?.network)
+        for (const vertex of node.vectorGeometry.cornerSource.network.vertices) push(matrix, vertex, 'vertex')
+    }
+    if (out.length >= limit) break
+    stack.push(...node.children)
+  }
+  return out
+}
+
 /** The original candidate-then-search algorithm, retained as the reference. */
 function referenceNearest(options: GeometrySnapOptions) {
   const { doc, pageId, parents, excludeId, point, radius } = options
   if (!(radius > 0) || !Number.isFinite(radius) || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return null
   let best: { point: { x: number; y: number }; kind: GeometrySnapKind } | null = null
   let bestDistance = radius
-  for (const candidate of geometrySnapCandidates(doc, pageId, excludeId, parents, options.limit)) {
+  for (const candidate of legacyCandidates(doc, pageId, excludeId, parents, options.limit)) {
     const distance = Math.hypot(candidate.point.x - point.x, candidate.point.y - point.y)
     if (distance > bestDistance + 1e-9) continue
     if (distance < bestDistance - 1e-9 || !best ||
@@ -152,4 +214,177 @@ test('nonfinite points and widths are skipped like the legacy candidate path', (
   expect(nearestGeometrySnap(hiddenOpts)).toBeNull()
   expect(nearestGeometrySnap(options(doc, { radius: 0, point: { x: 0, y: 0 } }))).toBeNull()
   expect(nearestGeometrySnap(options(doc, { radius: 5, point: { x: Number.NaN, y: 0 } }))).toBeNull()
+})
+
+function deterministic(seed: number) {
+  let state = seed >>> 0
+  return () => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0
+    return state / 0x100000000
+  }
+}
+
+function nestedTransformedFixture() {
+  const doc = blank('nested')
+  const rng = deterministic(0x9e3779b9)
+  const add = (kind: 'frame' | 'rectangle' | 'ellipse' | 'vector', parent: DesignNode | null, depth: number): DesignNode => {
+    const item = node(kind, 0, 0, 24 + rng() * 90, 18 + rng() * 70)
+    const angle = (rng() - 0.5) * 2.4
+    const sx = (rng() < 0.5 ? -1 : 1) * (0.4 + rng() * 1.5)
+    const sy = (rng() < 0.5 ? -1 : 1) * (0.4 + rng() * 1.5)
+    item.transform = [
+      Math.cos(angle) * sx, Math.sin(angle) * sx,
+      -Math.sin(angle) * sy, Math.cos(angle) * sy,
+      (rng() - 0.5) * 180, (rng() - 0.5) * 160,
+    ]
+    if (depth === 2 && rng() < 0.6)
+      item.network = {
+        vertices: [{ id: 'a', x: 1, y: 2 }, { id: 'b', x: item.width, y: item.height / 3 }],
+        edges: [], fillRule: 'evenodd',
+      }
+    if (depth === 3)
+      item.vectorGeometry = {
+        fill: [{ move: [0, 0] }, { line: [item.width, 0] }, { quad: [1, 2, 3, 4] }, 'close'],
+        stroke: [{ cubic: [1, 2, 3, 4, 5, 6] }, { line: [2, 7] }],
+        cornerSource: { network: { vertices: [{ id: 'c', x: 5, y: 9 }], edges: [], fillRule: 'evenodd' } },
+      } as never
+    doc.nodes[item.id] = item
+    if (parent) parent.children.push(item.id)
+    else doc.pages[0].children.push(item.id)
+    return item
+  }
+  const roots: DesignNode[] = []
+  const hidden = add('frame', null, 0)
+  hidden.visible = false
+  const hiddenChild = add('rectangle', hidden, 1)
+  const excluded = add('frame', null, 0)
+  const excludedChild = add('rectangle', excluded, 1)
+  for (let tree = 0; tree < 5; tree++) {
+    const root = add('frame', tree === 0 ? excluded : null, 0)
+    roots.push(root)
+    let layer = [root]
+    for (let depth = 1; depth <= 4; depth++) {
+      const next: DesignNode[] = []
+      for (const parent of layer) {
+        const children = depth === 1 && parent === root ? 2 : 1
+        for (let i = 0; i < children; i++) next.push(add(depth === 4 ? 'rectangle' : 'frame', parent, depth))
+      }
+      layer = next
+    }
+  }
+  return { doc, excluded, hidden, hiddenChild, excludedChild, roots }
+}
+
+function chainFixture(length: number, branchFrom: number, branchSize: number) {
+  const doc = blank('deep-chain')
+  const nodes: DesignNode[] = []
+  for (let i = 0; i < length; i++) {
+    const item = node(i === length - 1 ? 'rectangle' : 'frame', i * 1.25, i * 0.75, 20 + (i % 9), 16 + (i % 7))
+    const angle = (i % 9 - 4) * 0.07
+    const sx = 0.82 + (i % 5) * 0.09
+    const sy = 1.11 - (i % 4) * 0.07
+    item.transform = [
+      Math.cos(angle) * sx, Math.sin(angle) * sx,
+      -Math.sin(angle) * sy, Math.cos(angle) * sy,
+      2 + i * 0.37, -3 + i * 0.21,
+    ]
+    doc.nodes[item.id] = item
+    if (i === 0) doc.pages[0].children.push(item.id)
+    else nodes[i - 1].children.push(item.id)
+    nodes.push(item)
+  }
+  let parent = nodes[Math.min(branchFrom, length - 1)]
+  for (let i = 0; i < branchSize; i++) {
+    const item = node('rectangle', i, i, 12, 9)
+    item.transform = [1, 0, 0, 1, i * 4 + 1, i * 2 - 5]
+    doc.nodes[item.id] = item
+    parent.children.push(item.id)
+  }
+  return { doc, nodes }
+}
+
+test('nested rotated and scaled transforms, hidden and excluded subtrees match the legacy candidate reference', () => {
+  const { doc, excluded } = nestedTransformedFixture()
+  const parents = allParents(doc)
+  const pageId = doc.pages[0].id
+  for (const limit of [20_000, 37, 12, 1]) {
+    expect(geometrySnapCandidates(doc, pageId, excluded.id, parents, limit))
+      .toEqual(legacyCandidates(doc, pageId, excluded.id, parents, limit))
+    expect(geometrySnapCandidates(doc, pageId, '', parents, limit))
+      .toEqual(legacyCandidates(doc, pageId, '', parents, limit))
+  }
+  const legacy = legacyCandidates(doc, pageId, '', parents)
+  const rng = deterministic(0x1234abcd)
+  const probes: Point[] = []
+  for (const candidate of legacy.filter((_, index) => index % 3 === 0).slice(0, 36)) {
+    probes.push({ x: candidate.point.x, y: candidate.point.y })
+    probes.push({ x: candidate.point.x + (rng() - 0.5) * 9, y: candidate.point.y + (rng() - 0.5) * 9 })
+  }
+  for (let i = 0; i < 48; i++) probes.push({ x: (rng() - 0.5) * 420, y: (rng() - 0.5) * 360 })
+  for (const point of probes) {
+    for (const radius of [0.7, 4.5, 22]) {
+      for (const excludeId of ['', excluded.id]) {
+        const opts = options(doc, { point, radius, excludeId, parents })
+        expect(nearestGeometrySnap(opts)).toEqual(referenceNearest(opts))
+      }
+    }
+  }
+})
+
+test('hierarchies deeper than 64 skip unreachable subtrees and still account their potential for the cap', () => {
+  const { doc, nodes } = chainFixture(70, 64, 34)
+  const parents = allParents(doc)
+  const pageId = doc.pages[0].id
+  expect(geometrySnapCandidates(doc, pageId, '', parents)).toEqual(legacyCandidates(doc, pageId, '', parents))
+  const probes: Point[] = [
+    { x: 2, y: -3 }, { x: 33, y: 18 }, { x: 16, y: 9.5 }, { x: nodes[64].transform[4], y: nodes[64].transform[5] },
+    { x: 90, y: 40 }, { x: -20, y: -25 }, { x: 5, y: 1 },
+  ]
+  for (const limit of [undefined, 700, 490, 300, 125, 40, 5, 0]) {
+    for (const point of probes) {
+      for (const radius of [1.5, 9, 45]) {
+        const opts = options(doc, { point, radius, parents, limit })
+        expect(nearestGeometrySnap(opts)).toEqual(referenceNearest(opts))
+      }
+    }
+  }
+})
+
+test('capped fallback and early abort match the legacy candidate result at exact potential boundaries', () => {
+  const doc = blank('cap-boundary')
+  const parents = allParents(doc)
+  const pageId = doc.pages[0].id
+  const items: DesignNode[] = []
+  for (let i = 0; i < 24; i++) {
+    const item = node('rectangle', i * 7 - 30, (i % 5) * 13 - 20, 9 + (i % 6), 8 + (i % 4))
+    item.transform = [1, 0, 0, 1, i * 2.5, -i * 1.25]
+    if (i % 6 === 0) {
+      item.network = { vertices: [{ id: 'a', x: 1, y: 1 }, { id: 'b', x: 5, y: 3 }], edges: [], fillRule: 'evenodd' }
+      item.vectorGeometry = { fill: [{ move: [0, 0] }, { line: [4, 2] }], stroke: [{ line: [1, 1, 2, 3] }] } as never
+    }
+    if (i === 8) item.visible = false
+    doc.nodes[item.id] = item
+    doc.pages[0].children.push(item.id)
+    items.push(item)
+  }
+  const excluded = items[15]
+  for (const limit of [20_000, 130, 129, 128, 127, 123, 120, 115, 90, 60, 30, 16, 15, 14, 5, 1]) {
+    for (const point of [{ x: -1, y: 0 }, { x: 6, y: 4 }, { x: 27, y: 12 }, { x: -24, y: -19 }, { x: 100, y: 100 }]) {
+      for (const excludeId of ['', excluded.id]) {
+        for (const radius of [2, 14]) {
+          const opts = options(doc, { point, radius, excludeId, parents, limit })
+          expect(nearestGeometrySnap(opts)).toEqual(referenceNearest(opts))
+        }
+      }
+    }
+  }
+  const customParents = new Map(parents)
+  const rootId = doc.pages[0].children[0]
+  customParents.delete(rootId)
+  customParents.set(doc.pages[0].children[1], rootId)
+  for (const point of [{ x: -1, y: 0 }, { x: 10, y: 8 }, { x: 24, y: 4 }]) {
+    const opts = options(doc, { point, radius: 12, parents: customParents })
+    expect(nearestGeometrySnap(opts)).toEqual(referenceNearest(opts))
+    expect(geometrySnapCandidates(doc, pageId, '', customParents)).toEqual(legacyCandidates(doc, pageId, '', customParents))
+  }
 })

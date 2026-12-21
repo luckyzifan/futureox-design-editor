@@ -18,6 +18,21 @@ const warnings = {
   'text-segment-and-paragraph-line-height-not-both-expressible-in-fig': ['局部行高将被段落行高替代。', 'Paragraph line height will replace line heights on individual text runs.'],
   'text-paragraph-line-height-range-not-expressible-in-fig': ['段落行高的上下限无法保留。', 'Paragraph line height limits cannot be preserved.'],
   'text-paragraph-list-not-expressible-in-fig': ['段落的列表格式无法保留。', 'Paragraph list formatting cannot be preserved.'],
+  'compound-nonzero-exported-as-union-in-fig': ['部分非零环绕复合轮廓将按合并布尔导出到 FIG，在第三方工具中重叠填充可能略有差异。', 'Compound nonzero vector contours will export as union booleans in FIG, which may alter overlapping fills in other tools.'],
+  'compound-evenodd-exported-as-xor-in-fig': ['部分奇偶环绕复合轮廓将按异或布尔导出到 FIG，在第三方工具中重叠填充可能略有差异。', 'Compound even-odd vector contours will export as exclude (XOR) booleans in FIG, which may alter overlapping fills in other tools.'],
+  'sketch-instance-tint-omitted-in-fig': ['部分不继承母版背景的 Sketch 实例色罩填充无法在 FIG 中同时保留，导出时将被省略。', 'Sketch instance tint fills on instances that omit their master background cannot be represented in FIG and will be omitted.'],
+  'group-clip-not-expressible-in-fig': ['兼容副本/FIG 无法表达组的裁剪，导出后该组的子图层裁剪可能变化。', 'The compatibility copy/FIG cannot express group clipping; child layers in the group may be clipped differently after export.'],
+  'discarded-text-path': ['兼容副本会将路径文字降级为普通文字位置。', 'The copy will downgrade path text to a plain text position.'],
+  'discarded-vector-brush': ['兼容副本将移除可编辑矢量笔刷。', 'The copy will omit editable vector brushes.'],
+  'discarded-repeat': ['兼容副本将丢弃重复组设置，外观可能变化。', 'The copy will discard repeat-group settings; appearance may change.'],
+  'discarded-slot-content': ['兼容副本将移除已填充的实例插槽内容。', 'Populated instance slot contents will be removed from the copy.'],
+  'discarded-connector': ['兼容副本将移除连接线。', 'The copy will omit connectors.'],
+  'discarded-whiteboard': ['兼容副本将移除白板内容（代码、便签、表格或白板图形）。', 'The copy will omit whiteboard content (code, sticky notes, tables, or whiteboard shapes).'],
+  'discarded-overlay-settings': ['兼容副本将简化浮层原型设置，浮层位置或关闭行为可能变化。', 'The copy will simplify overlay prototype settings; overlay placement or close behavior may change.'],
+  'discarded-overlay-position': ['兼容副本无法保留浮层的预设定位或关闭设置，浮层位置或行为可能变化。', 'The copy cannot keep preset overlay positioning or close settings; overlay placement or behavior may change.'],
+  'discarded-prototype-action': ['兼容副本将移除无法保存的原型动作。', 'Prototype actions that cannot be saved will be removed from the copy.'],
+  'discarded-prototype-easing': ['兼容副本将无法保留自定义原型缓动，过渡动画可能变化。', 'The copy cannot keep custom prototype easing; transition animation may change.'],
+  'discarded-unsupported-feature': ['兼容副本将移除此 .fig 无法保留的功能。', 'A feature that .fig cannot preserve will be removed from the copy.'],
 } as const
 
 type Review = { messages: string[]; finish: (accepted: boolean) => void }

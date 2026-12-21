@@ -172,7 +172,7 @@ function isDefaultOmission(mode, key, value, holder) {
       if (key === 'minWidth' || key === 'minHeight') return value === 0.01
       if (key === 'maxWidth' || key === 'maxHeight') return value === 1e7
       if (key === 'absolute') return value === false
-      if (key === 'alignSelf') return value === null
+      if (key === 'alignSelf' || key === 'justifySelf') return value === null
       if (key === 'columnSpan' || key === 'rowSpan') return value === 1
       return false
     case 'layout':
@@ -228,26 +228,33 @@ export function serializeEditorDocument(value) {
   return encode(value)
 }
 
+// Editor-only entry for immutable, keyed pages. Keep the exact same
+// nested omission rules as whole-document serialization. Host validation
+// continues to use serializeDocumentJson above with no caller options.
+export function serializeEditorPart(value, nodes, fig) {
+  return encode(value, undefined, nodes ? 'nodes' : 'document', fig)
+}
+
 // Rust resolves components and returns authored paints. Its Vec default for
 // missing stops is [], which is distinct from the editor's two editable stops.
 export function serializeLayoutDocument(value) {
-  return encode(value, undefined, true)
+  return encode(value, undefined, undefined, undefined, true)
 }
 
-function encode(value, validate, layout = false) {
+function encode(value, validate, initialMode, fig, layout = false) {
   const modes = new WeakMap()
   const setMode = (candidate, mode) => {
     if (isObjectValue(candidate)) modes.set(candidate, mode)
   }
   // Only the first call is the synthetic root. Raw metadata may also use an empty key.
   // Pasted FIG text boxes can live in a document without FIG provenance.
-  const figSource = value?.designSystem?.sketchContainers?.figDocument?.source === 'figma'
+  const figSource = fig ?? (value?.designSystem?.sketchContainers?.figDocument?.source === 'figma')
   let atRoot = true
   const replacer = function (key, fieldValue) {
     validate?.(this, key)
     if (atRoot) {
       atRoot = false
-      setMode(fieldValue, rootCompactMode(fieldValue))
+      setMode(fieldValue, initialMode ?? rootCompactMode(fieldValue))
       return fieldValue
     }
     const holder = isObjectValue(this) ? this : undefined

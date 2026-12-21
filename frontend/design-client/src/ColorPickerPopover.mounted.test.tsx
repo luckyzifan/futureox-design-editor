@@ -5,10 +5,13 @@ import { act, useSyncExternalStore } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { ColorInput } from './ColorInput'
+import { ColorEditSession } from './color-edit-session'
+import { ColorPickerPopover } from './ColorPickerPopover'
 import { Inspector } from './Inspector'
 import { Editor } from './engine'
-import { blank, node, stroke, validateDocument } from './model'
+import { blank, node, paint, stroke, validateDocument } from './model'
 import { defaultColorSettings } from './color'
+import { parsePickerColor } from './color-field'
 import { PendingEditContext } from './pending-edit-context'
 import { dispatchEditorCommand } from './editor-commands'
 import { ownedPropertyPreviewTarget } from './property-preview'
@@ -17,6 +20,7 @@ import { DesktopSession } from './desktop-session'
 import type { DesktopBridge } from './desktop'
 import { interfacePreference } from './interface-preference'
 import { emptySystem, setVariableMode } from './design-system'
+import { recentColorsStore } from './recent-colors'
 import { decodeDocumentBinary, encodeDocumentBinary } from './kernel/binfmt'
 import * as videoFill from './local-video-fill'
 const bootstrap = await vi.hoisted(async () => {
@@ -378,6 +382,32 @@ test('I inside the picker starts the canvas sampler without committing', async (
   expect(editor.state.version).toBe(0)
 })
 
+test('color previews keep authored file swatches stable and refresh them after commit', async () => {
+  const other = node('rectangle', 120, 0, 40, 40)
+  other.fills[0].color = '#00aa00'
+  editor.change('add file color', doc => { doc.nodes[other.id] = other; doc.pages[0].children.push(other.id) })
+  const target = { kind: 'solid-fill' as const, nodeId: id, fillId: editor.authoredDocument.nodes[id].fills[0].id, fillIndex: 0 }
+  const session = ColorEditSession.open(editor, target)!
+  const trigger = { current: document.createElement('button') }
+  const closed = vi.fn()
+  await act(async () => root.render(<PendingEditContext.Provider value={editor}>
+    <ColorPickerPopover session={session} trigger={trigger} onClose={closed} />
+  </PendingEditContext.Provider>))
+  const swatches = () => [...document.querySelectorAll<HTMLButtonElement>('[data-testid="document-colors-grid"] button')].map(swatch => swatch.title)
+  const authored = editor.authoredDocument
+  expect(swatches()).toEqual(['#123456', '#00AA00'])
+  await act(async () => { session.update({ color: '#ff0000' }) })
+  await act(async () => { session.update({ color: '#00ff00' }) })
+  expect(editor.state.doc.nodes[id].fills[0].color).toBe('#00ff00')
+  expect(editor.authoredDocument).toBe(authored)
+  expect(swatches()).toEqual(['#123456', '#00AA00'])
+  await act(async () => { expect(session.checkpoint()).toBe(true) })
+  expect(editor.authoredDocument.nodes[id].fills[0].color).toBe('#00ff00')
+  expect(swatches()).toEqual(['#00FF00', '#00AA00'])
+  expect(closed).not.toHaveBeenCalled()
+  await act(async () => { session.dispose() })
+})
+
 test('Display P3 keeps the saturation square, flat models, and gamut controls', async () => {
   editor.change('managed', d => {
     d.schemaVersion = 3
@@ -439,18 +469,26 @@ test('paint rows copy, paste and delete a single fill as one undo step each', as
 
 test('selection and fill readouts keep a Display P3 swatch and badge', async () => {
   interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN' })
+  let containerId = ''
   editor.change('managed', d => {
     d.schemaVersion = 3
     d.rasterProfile = 'figma'
     d.colorManagement = { ...defaultColorSettings(), documentSpace: 'display-p3' }
     d.nodes[id].fills[0].color = 'color(display-p3 1 0.15 0.1)'
+    const container = node('frame', 0, 0, 200, 140)
+    container.fills = []
+    container.children = [id]
+    d.nodes[container.id] = container
+    d.pages[0].children = [container.id]
+    containerId = container.id
   })
   await act(async () => root.render(<PendingEditContext.Provider value={editor}><Inspector editor={editor} /></PendingEditContext.Provider>))
+  expect(mount.querySelector<HTMLInputElement>('input.paint-inline-color')?.value).toBe('1 0.15 0.1')
+  await act(async () => { editor.select([containerId]) })
   const row = mount.querySelector('.selection-color-row')!
   expect(row.querySelector('.color-swatch-trigger')?.getAttribute('style')).toContain('display-p3')
   expect(row.querySelector('[data-gamut="display-p3"]')?.textContent).toBe('P3')
   expect(row.querySelector<HTMLInputElement>('input.color-readout')?.value).toBe('1 0.15 0.1')
-  expect(mount.querySelector<HTMLInputElement>('input.paint-inline-color')?.value).toBe('1 0.15 0.1')
 })
 
 for (const uiMode of ['figma', 'sketch'] as const) test(`${uiMode} gradient stop drag survives a stale capture notification and creates one history step`, async () => {
@@ -563,6 +601,125 @@ test('native tool command settles its own focused popover but cannot bypass an i
   expect(editor.state.version).toBe(1); expect(editor.state.doc.nodes[id].fills[0].color).toBe('#abcdef')
 })
 
+test('#4383 gradient stop opacity edits active stop alpha only, preserving paint opacity and sibling stops', async () => {
+  interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN' })
+  const doc = blank(), rect = node('rectangle', 0, 0, 80, 60)
+  rect.fills = [{
+    ...paint('#818cf8'), color: '#818cf8', kind: 'linear', opacity: 0.8, angle: 0,
+    stops: [{ offset: 0, color: '#818cf8' }, { offset: 1, color: '#f5b8dc' }],
+  }]
+  doc.nodes[rect.id] = rect; doc.pages[0].children = [rect.id]
+  editor.load(doc); editor.select([rect.id])
+  await act(async () => root.render(<PendingEditContext.Provider value={editor}><Inspector editor={editor} /></PendingEditContext.Provider>))
+  await click(button('颜色'))
+  const alpha = field('填充不透明度 %')
+  expect(alpha.value).toBe('100')
+  await type(alpha, '0')
+  const updated = editor.state.doc.nodes[rect.id].fills[0]
+  expect(updated.kind).toBe('linear')
+  expect(updated.opacity).toBe(0.8)
+  expect(updated.stops[1].color).toBe('#f5b8dc')
+  const parsed = parsePickerColor(updated.stops[0].color)
+  expect(parsed?.alpha).toBe(0)
+  expect(parsed?.rgb.map(channel => Math.round(channel * 255))).toEqual([129, 140, 248])
+  await click(button('关闭颜色编辑'))
+  expect(editor.state.doc.nodes[rect.id].fills[0].opacity).toBe(0.8)
+  await act(async () => editor.undo())
+  expect(editor.state.doc.nodes[rect.id].fills[0].opacity).toBe(0.8)
+  expect(editor.state.doc.nodes[rect.id].fills[0].stops[0].color).toBe('#818cf8')
+})
+
+test('#4384 unmanaged and managed sRGB documents disable Display P3 with an explanation', async () => {
+  await open()
+  expect(document.querySelector('[data-testid="color-picker-gamut-note"]')?.textContent).toContain('sRGB')
+  const trigger = dialog()!.querySelector<HTMLButtonElement>('[data-testid="color-picker-gamut"]')!
+  await click(trigger)
+  const option = dialog()!.querySelector<HTMLButtonElement>('[role="option"][data-value="display-p3"]')!
+  expect(option.disabled).toBe(true)
+  expect(option.getAttribute('aria-disabled')).toBe('true')
+  await click(option)
+  expect(editor.state.doc.nodes[id].fills[0].color).toBe('#123456')
+  expect(dialog()!.querySelector('[aria-invalid="true"]')).toBeNull()
+  expect(dialog()!.querySelector('[role="alert"]')).toBeNull()
+  await click(button('取消颜色编辑'))
+  await act(async () => editor.change('managed srgb', d => {
+    d.schemaVersion = 3; d.rasterProfile = 'figma'; d.colorManagement = defaultColorSettings()
+  }))
+  await click(button('Fill'))
+  expect(dialog()!.querySelector('[data-testid="color-picker-gamut-note"]')).not.toBeNull()
+  await click(dialog()!.querySelector<HTMLButtonElement>('[data-testid="color-picker-gamut"]')!)
+  const srgbOption = dialog()!.querySelector<HTMLButtonElement>('[role="option"][data-value="display-p3"]')!
+  expect(srgbOption.disabled).toBe(true)
+  await click(srgbOption)
+  expect(editor.state.doc.nodes[id].fills[0].color).toBe('#123456')
+})
+
+test('#4384 Display P3-managed documents allow the gamut switch without invalid input', async () => {
+  await act(async () => editor.change('managed p3', d => {
+    d.schemaVersion = 3; d.rasterProfile = 'figma'
+    d.colorManagement = { ...defaultColorSettings(), documentSpace: 'display-p3' }
+    d.nodes[id].fills[0].color = 'color(srgb 0.071 0.204 0.337)'
+  }))
+  await open()
+  expect(dialog()!.querySelector('[data-testid="color-picker-gamut-note"]')).toBeNull()
+  await click(dialog()!.querySelector<HTMLButtonElement>('[data-testid="color-picker-gamut"]')!)
+  const option = dialog()!.querySelector<HTMLButtonElement>('[role="option"][data-value="display-p3"]')!
+  expect(option.disabled).toBe(false)
+  await click(option)
+  expect(editor.state.doc.nodes[id].fills[0].color).toMatch(/^color\(display-p3 /)
+  expect(dialog()!.querySelector('[aria-invalid="true"]')).toBeNull()
+  expect(dialog()!.querySelector('[role="alert"]')).toBeNull()
+})
+
+test('#4389 CSS input keeps typed draft for CSS names and rgb() then normalizes on blur/Enter', async () => {
+  await open()
+  await click(button('颜色模型'))
+  await click(button('CSS'))
+  const css = field('CSS 颜色')
+  await type(css, '')
+  let prefix = ''
+  for (const ch of 'blue') {
+    prefix += ch
+    await type(css, prefix)
+    expect(css.value).toBe(prefix)
+    expect(editor.state.doc.nodes[id].fills[0].color).toBe('#123456')
+  }
+  await act(async () => css.blur())
+  expect(css.value).toBe('rgba(0, 0, 255, 0.6)')
+  expect(editor.state.doc.nodes[id].fills[0].color).toBe('#0000ff')
+  await type(css, '')
+  prefix = ''
+  for (const ch of 'rgb(0, 128, 255)') {
+    prefix += ch
+    await type(css, prefix)
+    expect(css.value).toBe(prefix)
+  }
+  await key(css, 'Enter')
+  expect(dialog()).toBeNull()
+  expect(editor.authoredDocument.nodes[id].fills[0].color).toBe('#0080ff')
+  expect(editor.state.version).toBe(1)
+})
+
+test('#4389 Hex input keeps drafts while typing, defers shorthand parsing, and normalizes on blur', async () => {
+  await open()
+  const hex = field('填充颜色值')
+  await type(hex, '')
+  let prefix = ''
+  for (const ch of '#f00') {
+    prefix += ch
+    await type(hex, prefix)
+    expect(hex.value).toBe(prefix)
+    expect(editor.state.doc.nodes[id].fills[0].color).toBe('#123456')
+  }
+  await act(async () => hex.blur())
+  expect(hex.value).toBe('#ff0000')
+  expect(editor.state.doc.nodes[id].fills[0].color).toBe('#ff0000')
+  await type(hex, '#00ff00')
+  expect(hex.value).toBe('#00ff00')
+  expect(editor.state.doc.nodes[id].fills[0].color).toBe('#00ff00')
+  expect(dialog()!.querySelector('[aria-invalid="true"]')).toBeNull()
+})
+
 test('Sketch shows a bound fill on one layer and detaching keeps its color and history', async () => {
   interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
   const doc = structuredClone(editor.authoredDocument)
@@ -591,4 +748,25 @@ test('Sketch shows a bound fill on one layer and detaching keeps its color and h
   expect(variable()).toBe('Colors / Brand/Spice')
   await act(async () => { editor.redo() })
   expect(variable()).toBeUndefined()
+})
+
+
+test('#4487 recent P3 swatch in an unmanaged document downgrades instead of freezing the picker', async () => {
+  recentColorsStore.clear()
+  recentColorsStore.record('color(display-p3 1 0 0)')
+  try {
+    await open()
+    const recent = document.querySelector<HTMLButtonElement>('[data-testid="recent-colors-grid"] button')!
+    expect(recent).toBeTruthy()
+    expect(recent.title).toBe('color(display-p3 1 0 0)')
+    await click(recent)
+    expect(editor.state.doc.nodes[id].fills[0].color).toBe('#ff0000')
+    expect(dialog()?.querySelector('[aria-invalid="true"]')).toBeNull()
+    let accepted = false
+    await act(async () => { accepted = pointer(document.getElementById('outside')!, 'pointerdown') })
+    expect(accepted).toBe(true)
+    expect(dialog()).toBe(null)
+  } finally {
+    recentColorsStore.clear()
+  }
 })

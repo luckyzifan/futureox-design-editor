@@ -7,7 +7,9 @@ import {
   clampKeyframeTime,
   createClip,
   moveKeyframeTime,
+  recordPropertyKeyframe,
   removeKeyframeAt,
+  semanticTrackKeyframes,
   timelineRatio,
   timelineTickStepMs,
   timelineTimeAt,
@@ -203,6 +205,30 @@ describe('timeline interactions', () => {
     expect(editor.state.doc.animations?.length ?? 0).toBe(0)
     editor.undo()
     expect(track().keyframes.map((k) => k.timeMs)).toEqual([1000])
+  })
+
+  test('visible keyframes drag freely past hidden baked property composite frames', () => {
+    const { editor, nodeId, renderTL, keyAt } = timelineHarness()
+    editor.change('添加属性关键帧', (d) => {
+      const clip = d.animations![0]
+      d.nodes[nodeId].opacity = 0.2
+      recordPropertyKeyframe(d, clip, [nodeId], 'opacity', 500, linear, false)
+    })
+    const track = () => editor.state.doc.animations![0].tracks.find((t) => t.nodeId === nodeId)!
+    expect(track().keyframes.some((k) => k.baked)).toBe(true)
+    keyAt(renderTL(), 1000).props.onPointerDown({
+      button: 0,
+      pointerId: 1,
+      clientX: 240,
+      currentTarget: keyframeTarget,
+    })
+    keyAt(renderTL(), 1000).props.onPointerMove({ clientX: 140 })
+    keyAt(renderTL(), 500).props.onPointerUp({})
+    expect(semanticTrackKeyframes(track()).map((k) => k.timeMs)).toEqual([0, 500])
+    expect(track().properties?.opacity?.map((k) => k.timeMs)).toEqual([500])
+    keyAt(renderTL(), 0).props.onKeyDown({ key: 'Delete', preventDefault() {} })
+    expect(semanticTrackKeyframes(track()).map((k) => k.timeMs)).toEqual([500])
+    expect(track().properties?.opacity?.map((k) => k.timeMs)).toEqual([500])
   })
 
   test('double-clicking empty lane space records a keyframe of the current pose', () => {

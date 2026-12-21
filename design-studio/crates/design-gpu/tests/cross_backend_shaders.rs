@@ -148,12 +148,15 @@ fn all_native_and_webgpu_shaders_compile_to_msl_hlsl_and_spirv() {
         )
     );
     let webgpu_texture_prefix = composed_webgpu_texture_prefix_wgsl();
+    let webgpu_byte_box_scan =
+        include_str!("../../../../frontend/design-client/src/kernel/gpu/byte-box-scan.wgsl");
 
     // Universal modules compiled across all 3 native targets (Metal MSL, DX12 HLSL, Vulkan SPIR-V).
     for (label, source) in [
         ("solid-batch", SOLID_BATCH_SHADER),
         ("exact-rational-filter", exact_filter.as_str()),
         ("slide-blur-compute", slide_blur),
+        ("webgpu-byte-box-scan", webgpu_byte_box_scan),
         ("webgpu-byte-tent-scan", byte_tent_scan.as_str()),
         ("webgpu-byte-tent-resolve", byte_tent_resolve.as_str()),
         ("webgpu-texture-prefix", webgpu_texture_prefix.as_str()),
@@ -351,10 +354,14 @@ fn slug_horizontal_ray_culling_and_scalar_bisection_are_zero_ulp_exact() {
             return 0;
         }
         if kind == 0 {
+            let min_x = a[0].min(a[2]);
             let max_x = a[0].max(a[2]);
-            let guard = 1e-4_f32.max((a[0].abs() + max_x.abs()) * 1.9073486e-6_f32);
+            let guard = 1e-4_f32.max((a[0].abs() + a[2].abs()) * 1.9073486e-6_f32);
             if max_x + guard <= point[0] {
                 return 0;
+            }
+            if min_x - guard > point[0] {
+                return dir;
             }
             let dy = a[3] - a[1];
             let side = if use_fma {
@@ -370,6 +377,18 @@ fn slug_horizontal_ray_culling_and_scalar_bisection_are_zero_ulp_exact() {
         if kind == 1 && range[0] >= 0.0 && range[1] <= 1.0 {
             let min_x = a[0].min(a[2]).min(b[0].min(b[2]));
             let max_x = a[0].max(a[2]).max(b[0].max(b[2]));
+            let guard = 1e-4_f32.max(min_x.abs().max(max_x.abs()) * 1.9073486e-6_f32);
+            if max_x + guard <= point[0] {
+                return 0;
+            }
+            if min_x - guard > point[0] {
+                return dir;
+            }
+        }
+        if kind == 2 {
+            let rx = a[2].abs() + b[0].abs();
+            let min_x = a[0] - rx;
+            let max_x = a[0] + rx;
             let guard = 1e-4_f32.max(min_x.abs().max(max_x.abs()) * 1.9073486e-6_f32);
             if max_x + guard <= point[0] {
                 return 0;
@@ -712,33 +731,36 @@ fn slide_box_tiled_16x16_shared_memory_matches_slide_box_zero_ulp() {
 
                 for wg_y in 0..out_h.div_ceil(16) {
                     for wg_x in 0..out_w.div_ceil(16) {
-                        let mut shared_rgba8 = vec![0_u32; 2112];
+                        let mut shared_rgba8 = vec![0_u32; 2048];
                         let tile_fixed_base = if horizontal { wg_y * 16 } else { wg_x * 16 };
                         let tile_var_start =
                             (if horizontal { wg_x * 16 } else { wg_y * 16 }) as i32 - radius;
-                        let total_samples = 16 * apron_len;
 
-                        for flat_lane in 0..256_usize {
-                            let mut idx = flat_lane;
-                            while idx < total_samples {
-                                let line_slot = idx / apron_len;
-                                let tap_slot = idx % apron_len;
-                                let line = tile_fixed_base + line_slot as u32;
-                                let mut packed = 0_u32;
-                                if line < lines_limit {
-                                    let mut fixed_q = fixed_origin + (line as f32 + 0.5);
-                                    if clamp_edges {
-                                        let lo = if horizontal { clamp_lo[1] } else { clamp_lo[0] };
-                                        let hi = if horizontal { clamp_hi[1] } else { clamp_hi[0] };
-                                        fixed_q = fixed_q.clamp(lo, hi);
-                                    }
-                                    let f_src = if horizontal {
-                                        src_origin[1]
-                                    } else {
-                                        src_origin[0]
-                                    };
-                                    let fixed_texel = (fixed_q - f_src).floor() as i32;
-                                    if fixed_texel >= 0 && fixed_texel < fixed_limit {
+                        for ly in 0..16_usize {
+                            let line_slot = ly;
+                            let line = tile_fixed_base + line_slot as u32;
+                            let mut fixed_valid = false;
+                            let mut fixed_texel = 0_i32;
+                            if line < lines_limit {
+                                let mut fixed_q = fixed_origin + (line as f32 + 0.5);
+                                if clamp_edges {
+                                    let lo = if horizontal { clamp_lo[1] } else { clamp_lo[0] };
+                                    let hi = if horizontal { clamp_hi[1] } else { clamp_hi[0] };
+                                    fixed_q = fixed_q.clamp(lo, hi);
+                                }
+                                let f_src = if horizontal {
+                                    src_origin[1]
+                                } else {
+                                    src_origin[0]
+                                };
+                                fixed_texel = (fixed_q - f_src).floor() as i32;
+                                fixed_valid = fixed_texel >= 0 && fixed_texel < fixed_limit;
+                            }
+                            for lx in 0..16_usize {
+                                let mut tap_slot = lx;
+                                while tap_slot < apron_len {
+                                    let mut packed = 0_u32;
+                                    if fixed_valid {
                                         let var_coord = tile_var_start + tap_slot as i32;
                                         let mut q = var_origin + var_coord as f32;
                                         if clamp_edges {
@@ -754,9 +776,9 @@ fn slide_box_tiled_16x16_shared_memory_matches_slide_box_zero_ulp() {
                                         };
                                         packed = pack_u32(rgba);
                                     }
+                                    shared_rgba8[line_slot * 128 + tap_slot] = packed;
+                                    tap_slot += 16;
                                 }
-                                shared_rgba8[line_slot * 132 + tap_slot] = packed;
-                                idx += 256;
                             }
                         }
 
@@ -772,7 +794,7 @@ fn slide_box_tiled_16x16_shared_memory_matches_slide_box_zero_ulp() {
                                 let mut block_sum = [0_u32; 4];
                                 for k in 0..16 {
                                     let tap = unpack_u32(
-                                        shared_rgba8[block_line * 132 + block_start + k],
+                                        shared_rgba8[block_line * 128 + block_start + k],
                                     );
                                     for c in 0..4 {
                                         block_sum[c] += tap[c];
@@ -791,7 +813,7 @@ fn slide_box_tiled_16x16_shared_memory_matches_slide_box_zero_ulp() {
                                 }
                                 let my_line_slot = if horizontal { ly } else { lx } as usize;
                                 let my_var_offset = if horizontal { lx } else { ly } as usize;
-                                let line_base = my_line_slot * 132;
+                                let line_base = my_line_slot * 128;
                                 let mut sum = [0_u32; 4];
                                 if radius >= 24 {
                                     let start = my_var_offset;
@@ -866,5 +888,137 @@ fn slide_box_tiled_16x16_shared_memory_matches_slide_box_zero_ulp() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn bt_byte_one_step_division_matches_exact_rational_across_all_radii_and_half_ties() {
+    fn bt_byte_one_step(numerator: u64, denominator: u32, ulp_bias: i32) -> u32 {
+        let num_lo = numerator as u32;
+        let num_hi = (numerator >> 32) as u32;
+        let ratio = (num_hi as f32 * 4_294_967_296.0 + num_lo as f32) / (denominator as f32);
+        let biased = if ratio > 0.0 && ulp_bias != 0 {
+            f32::from_bits(ratio.to_bits().saturating_add_signed(ulp_bias))
+        } else {
+            ratio
+        };
+        let mut low = (biased.floor().max(0.0) as u32).min(255);
+        let mut prod = u64::from(denominator) * u64::from(low);
+        if prod > numerator {
+            low -= 1;
+            prod -= u64::from(denominator);
+        } else if low < 255 {
+            let next = prod + u64::from(denominator);
+            if next <= numerator {
+                low += 1;
+                prod = next;
+            }
+        }
+        let remainder = (numerator - prod) as u32;
+        let twice = remainder * 2;
+        let up = twice > denominator || (twice == denominator && (low & 1) != 0);
+        low + u32::from(up)
+    }
+
+    fn exact_round_even(numerator: u64, denominator: u32) -> u32 {
+        let d = u64::from(denominator);
+        let q = (numerator / d) as u32;
+        let rem = numerator % d;
+        let up = rem * 2 > d || (rem * 2 == d && (q & 1) != 0);
+        q + u32::from(up)
+    }
+
+    for radius in [1_u32, 2, 3, 7, 15, 31, 64, 255, 512, 1024, 1920, 2048] {
+        let denom = 6 * radius * radius;
+        let half = u64::from(denom) / 2;
+        for q in 0_u64..=255 {
+            let base = q * u64::from(denom);
+            let mut probes = vec![base];
+            if q > 0 {
+                probes.push(base - 1);
+            }
+            if q < 255 {
+                probes.push(base + 1);
+                probes.push(base + half.saturating_sub(1));
+                probes.push(base + half);
+                probes.push(base + half + 1);
+                probes.push(base + u64::from(denom) - 1);
+            }
+            for &num in &probes {
+                let expected = exact_round_even(num, denom);
+                for ulp_bias in [-3_i32, 0, 3] {
+                    assert_eq!(
+                        bt_byte_one_step(num, denom, ulp_bias),
+                        expected,
+                        "radius={radius} q={q} num={num} denom={denom} ulp_bias={ulp_bias}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn optimized_frontend_ts_wgsl_programs_compile_to_msl_hlsl_and_spirv() {
+    fn extract_between<'a>(src: &'a str, start_marker: &str, end_marker: &str) -> &'a str {
+        let start = src
+            .find(start_marker)
+            .unwrap_or_else(|| panic!("missing marker {start_marker}"));
+        let body_start = start + start_marker.len();
+        let end = src[body_start..]
+            .find(end_marker)
+            .unwrap_or_else(|| panic!("missing end marker {end_marker}"));
+        &src[body_start..body_start + end]
+    }
+
+    let gaussian_ts =
+        include_str!("../../../../frontend/design-client/src/kernel/gpu/gaussian-reduction.ts");
+    let gaussian_linear = extract_between(
+        gaussian_ts,
+        "export const gaussianReductionHardwareLinearWgsl = `",
+        "`",
+    );
+    let display_filter_ts =
+        include_str!("../../../../frontend/design-client/src/kernel/gpu/display-filter.ts");
+    let display_linear = extract_between(
+        display_filter_ts,
+        "export const hardwareLinearDisplayFilterWgsl = `",
+        "`",
+    );
+    let image_adjust_ts =
+        include_str!("../../../../frontend/design-client/src/kernel/gpu/image-adjust-shader.ts");
+    let image_adjust_template = extract_between(image_adjust_ts, "return /* wgsl */ `", "\n`\n}");
+    let image_adjust_srgb = image_adjust_template
+        .replace("${format}", "rgba8unorm")
+        .replace(
+            "${srgb ? 'signedPow(straight, SRGB_GAMMA)' : 'select(signedPow(straight, SRGB_GAMMA), straight, params.options.y > 0.5)'}",
+            "signedPow(straight, SRGB_GAMMA)",
+        )
+        .replace(
+            "${srgb\n    ? 'let encoded = signedPow(linearOut, SRGB_INV_GAMMA);\\n  let premul = round(clamp(encoded * alpha, vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0) / 255.0;\\n  textureStore(outputTex, coord, vec4<f32>(premul, alpha));'\n    : 'let storageOut = select(signedPow(linearOut, SRGB_INV_GAMMA), linearOut, params.options.y > 0.5);\\n  textureStore(outputTex, coord, vec4<f32>(storageOut * alpha, alpha));'}",
+            "let encoded = signedPow(linearOut, SRGB_INV_GAMMA);\n  let premul = round(clamp(encoded * alpha, vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0) / 255.0;\n  textureStore(outputTex, coord, vec4<f32>(premul, alpha));",
+        );
+    let image_adjust_linear = image_adjust_template
+        .replace("${format}", "rgba32float")
+        .replace(
+            "${srgb ? 'signedPow(straight, SRGB_GAMMA)' : 'select(signedPow(straight, SRGB_GAMMA), straight, params.options.y > 0.5)'}",
+            "select(signedPow(straight, SRGB_GAMMA), straight, params.options.y > 0.5)",
+        )
+        .replace(
+            "${srgb\n    ? 'let encoded = signedPow(linearOut, SRGB_INV_GAMMA);\\n  let premul = round(clamp(encoded * alpha, vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0) / 255.0;\\n  textureStore(outputTex, coord, vec4<f32>(premul, alpha));'\n    : 'let storageOut = select(signedPow(linearOut, SRGB_INV_GAMMA), linearOut, params.options.y > 0.5);\\n  textureStore(outputTex, coord, vec4<f32>(storageOut * alpha, alpha));'}",
+            "let storageOut = select(signedPow(linearOut, SRGB_INV_GAMMA), linearOut, params.options.y > 0.5);\n  textureStore(outputTex, coord, vec4<f32>(storageOut * alpha, alpha));",
+        );
+
+    for (label, source) in [
+        ("gaussian-reduction-hw-linear", gaussian_linear),
+        ("display-filter-hw-linear", display_linear),
+        ("image-adjust-rgba8", image_adjust_srgb.as_str()),
+        ("image-adjust-rgba32f", image_adjust_linear.as_str()),
+    ] {
+        let (raw_mod, raw_info) = parse_and_validate(label, source);
+        let (module, info) = specialize(label, &raw_mod, &raw_info, &[]);
+        compile_to_msl(label, &module, &info);
+        compile_to_hlsl(label, &module, &info);
+        compile_to_spirv(label, &module, &info);
     }
 }

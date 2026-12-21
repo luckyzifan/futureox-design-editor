@@ -3,7 +3,7 @@
 //! canonical envelope, never user-provided JSON pointers or file offsets.
 use super::{
     Entry, Result, WorkspaceStore, corrupt, db, entry, hash, invalid, migration_step, not_found,
-    validate_id, validate_revision,
+    validate_id, validate_node_id, validate_revision,
 };
 use crate::workspace_snapshot::{self, Kind};
 use serde::Deserialize;
@@ -103,6 +103,7 @@ struct Reference {
     kind: Kind,
 }
 
+#[derive(Clone)]
 pub(super) struct Group {
     first: String,
     ordinal: usize,
@@ -157,6 +158,22 @@ pub(super) fn index(bytes: &[u8], blocks: &[(Range<usize>, String)]) -> Option<V
 }
 
 impl Group {
+    pub(super) fn retained(&self) -> usize {
+        self.first.capacity() + self.assets.capacity() + self.data_hash.capacity()
+    }
+    pub(super) fn refresh(
+        &mut self,
+        blocks: &[(Range<usize>, String)],
+        bytes: &[u8],
+        changed: &[Range<usize>],
+    ) {
+        let start = blocks[self.ordinal].0.start + self.skip;
+        let span = start..start + self.size;
+        if super::blocks::overlaps(changed, &span) {
+            self.data_hash = hash(&bytes[span]);
+        }
+    }
+
     fn proof(&self, id: &str, revision: i64, document_hash: &str) -> String {
         let mut digest = futureox_design_kernel::native_accel::Sha256Stream::new();
         for part in [
@@ -174,16 +191,29 @@ impl Group {
         }
         crate::digest_hex(&digest.finalize()[..])
     }
-    pub(super) async fn publish(
-        &self,
+    pub(super) async fn publish_batch(
+        groups: &[Group],
         conn: &mut SqliteConnection,
         id: &str,
         revision: i64,
         document_hash: &str,
     ) -> Result<()> {
-        sqlx::query("INSERT INTO revision_node_ranges(document_id,revision,first_id,ordinal,in_block,byte_count,asset_refs,proof) VALUES(?,?,?,?,?,?,?,?)")
-            .bind(id).bind(revision).bind(&self.first).bind(self.ordinal as i64).bind(self.skip as i64).bind(self.size as i64)
-            .bind(&self.assets).bind(self.proof(id,revision,document_hash)).execute(conn).await.map_err(db)?;
+        for chunk in groups.chunks(32) {
+            let mut qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+                "INSERT INTO revision_node_ranges(document_id,revision,first_id,ordinal,in_block,byte_count,asset_refs,proof) ",
+            );
+            qb.push_values(chunk, |mut b, group| {
+                b.push_bind(id)
+                    .push_bind(revision)
+                    .push_bind(&group.first)
+                    .push_bind(group.ordinal as i64)
+                    .push_bind(group.skip as i64)
+                    .push_bind(group.size as i64)
+                    .push_bind(&group.assets)
+                    .push_bind(group.proof(id, revision, document_hash));
+            });
+            qb.build().execute(&mut *conn).await.map_err(db)?;
+        }
         Ok(())
     }
 }
@@ -202,7 +232,7 @@ async fn read_group(
     remaining: &mut usize,
 ) -> Result<()> {
     let first: String = row.try_get("first_id").map_err(db)?;
-    validate_id(&first).map_err(|_| damaged())?;
+    validate_node_id(&first).map_err(|_| damaged())?;
     let number = |name: &str| {
         usize::try_from(row.try_get::<i64, _>(name).map_err(db)?).map_err(|_| damaged())
     };
@@ -336,7 +366,7 @@ impl WorkspaceStore {
         }
         let mut requested = BTreeSet::new();
         for node in node_ids {
-            validate_id(&node)?;
+            validate_node_id(&node)?;
             if !requested.insert(node) {
                 return Err(invalid("Duplicate node ID"));
             }
@@ -365,7 +395,7 @@ impl WorkspaceStore {
                 if out.contains_key(node) {
                     continue;
                 }
-                let range=sqlx::query("SELECT CASE WHEN length(first_id)=36 THEN first_id END AS first_id,ordinal,in_block,byte_count,CASE WHEN length(asset_refs)<=? THEN asset_refs END AS asset_refs,CASE WHEN length(proof)=64 THEN proof END AS proof
+                let range=sqlx::query("SELECT CASE WHEN length(first_id) BETWEEN 1 AND 128 THEN first_id END AS first_id,ordinal,in_block,byte_count,CASE WHEN length(asset_refs)<=? THEN asset_refs END AS asset_refs,CASE WHEN length(proof)=64 THEN proof END AS proof
                     FROM revision_node_ranges WHERE document_id=? AND revision=? AND first_id<=? ORDER BY first_id DESC LIMIT 1")
                     .bind(MAX_REFS as i64).bind(id).bind(revision).bind(node).fetch_optional(&mut *tx).await.map_err(db)?.ok_or_else(not_found)?;
                 read_group(

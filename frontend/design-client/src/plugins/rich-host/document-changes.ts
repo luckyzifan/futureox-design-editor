@@ -1,11 +1,15 @@
 import type { DesignDocument, DesignNode } from '../../model'
+import { equalValue } from '../../document-patch'
 import { figmaType } from './node-type'
 
 export type PluginNodeChange =
   | { type: 'CREATE'; id: string }
   | { type: 'DELETE'; id: string; nodeType: string }
   | { type: 'PROPERTY_CHANGE'; id: string; properties: string[] }
-export type PluginDocumentChanges = { documentChanges: PluginNodeChange[]; truncated?: true }
+export type PluginStyleChange =
+  | { type: 'STYLE_CREATE' | 'STYLE_DELETE'; id: string }
+  | { type: 'STYLE_PROPERTY_CHANGE'; id: string; properties: string[] }
+export type PluginDocumentChanges = { documentChanges: (PluginNodeChange | PluginStyleChange)[]; truncated?: true }
 
 const LIMIT = 256
 const PROPERTIES = {
@@ -28,8 +32,10 @@ function changedProperties(previous: DesignNode, next: DesignNode) {
   if (previous.layout?.mode !== next.layout?.mode) properties.push('layoutMode')
   if (previous.layout?.gap !== next.layout?.gap) properties.push('itemSpacing')
   if (previous.styleRefs?.fills !== next.styleRefs?.fills) properties.push('fillStyleId')
+  if (previous.styleRefs?.strokes !== next.styleRefs?.strokes) properties.push('strokeStyleId')
   if (previous.styleRefs?.effects !== next.styleRefs?.effects) properties.push('effectStyleId')
   if (previous.styleRefs?.textStyle !== next.styleRefs?.textStyle) properties.push('textStyleId')
+  if (previous.styleRefs?.layoutGrids !== next.styleRefs?.layoutGrids) properties.push('gridStyleId')
   return properties
 }
 
@@ -43,30 +49,53 @@ function subtreeRoots(ids: string[], nodes: DesignDocument['nodes']) {
 
 /** Diff immutable authored snapshots only when a plugin listens to documentchange. */
 export function pluginDocumentChanges(previous: DesignDocument, next: DesignDocument): PluginDocumentChanges {
-  const documentChanges: PluginNodeChange[] = []
-  if (previous.nodes === next.nodes) return { documentChanges }
+  const documentChanges: PluginDocumentChanges['documentChanges'] = []
   let truncated = false
-  function record(change: PluginNodeChange) {
+  function record(change: PluginDocumentChanges['documentChanges'][number]) {
     if (documentChanges.length < LIMIT) documentChanges.push(change)
     else truncated = true
   }
-  const created: string[] = []
-  const deleted: string[] = []
-  for (const id in next.nodes) {
-    const before = previous.nodes[id]
-    const after = next.nodes[id]
-    if (before === after) continue
-    if (!before) created.push(id)
-    else {
-      const properties = changedProperties(before, after)
-      if (properties.length) record({ type: 'PROPERTY_CHANGE', id, properties })
+  if (previous.nodes !== next.nodes) {
+    const created: string[] = []
+    const deleted: string[] = []
+    for (const id in next.nodes) {
+      const before = previous.nodes[id]
+      const after = next.nodes[id]
+      if (before === after) continue
+      if (!before) created.push(id)
+      else {
+        const properties = changedProperties(before, after)
+        if (properties.length) record({ type: 'PROPERTY_CHANGE', id, properties })
+      }
+    }
+    for (const id in previous.nodes) {
+      if (!next.nodes[id]) deleted.push(id)
+    }
+    for (const id of subtreeRoots(created, next.nodes)) record({ type: 'CREATE', id })
+    for (const id of subtreeRoots(deleted, previous.nodes))
+      record({ type: 'DELETE', id, nodeType: figmaType(previous.nodes[id]) })
+  }
+  const previousStyles = previous.designSystem?.styles
+  const nextStyles = next.designSystem?.styles
+  if (previousStyles !== nextStyles) {
+    for (const [id, style] of Object.entries(nextStyles ?? {})) {
+      const prior = previousStyles?.[id]
+      if (!prior) record({ type: 'STYLE_CREATE', id })
+      else if (prior !== style) {
+        const properties: string[] = []
+        if (prior.name !== style.name) properties.push('name')
+        if (prior.kind === 'paint' && style.kind === 'paint') {
+          // PaintStyle.paints uses strokes only when the fill list is empty.
+          const before = Array.isArray(prior.value) && prior.value.length ? prior.value : prior.strokes?.map(stroke => stroke.paint) ?? []
+          const after = Array.isArray(style.value) && style.value.length ? style.value : style.strokes?.map(stroke => stroke.paint) ?? []
+          if (!equalValue(before, after)) properties.push('paint')
+        }
+        if (properties.length) record({ type: 'STYLE_PROPERTY_CHANGE', id, properties })
+      }
+    }
+    for (const id of Object.keys(previousStyles ?? {})) {
+      if (!nextStyles?.[id]) record({ type: 'STYLE_DELETE', id })
     }
   }
-  for (const id in previous.nodes) {
-    if (!next.nodes[id]) deleted.push(id)
-  }
-  for (const id of subtreeRoots(created, next.nodes)) record({ type: 'CREATE', id })
-  for (const id of subtreeRoots(deleted, previous.nodes))
-    record({ type: 'DELETE', id, nodeType: figmaType(previous.nodes[id]) })
   return truncated ? { documentChanges, truncated: true } : { documentChanges }
 }

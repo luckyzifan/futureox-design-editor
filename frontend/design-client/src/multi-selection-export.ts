@@ -1,0 +1,140 @@
+import {
+  SKETCH_EPS_REASON,
+  fitSketchExport,
+  formatLayerExportPath,
+  layerExportColorOutput,
+  layerPresetTarget,
+  readLayerExportOptions,
+  readSketchExportAffixMode,
+  readSketchExportSize,
+  sketchExportScale,
+  type ExportTarget,
+  type SketchExportSize,
+} from './export-metadata'
+import { layerExportEncoder } from './layer-export-choices'
+import {
+  needsCustomJpegTranscode,
+  needsCustomPngTranscode,
+  needsLossyWebpTranscode,
+  transcodePngBlob,
+} from './export-transcode'
+import type { DesignDocument, ExportSetting } from './model'
+
+export type MultiSelectionExportFile = { name: string; blob: Blob }
+
+type ExportFormat = 'png' | 'svg' | 'jpeg' | 'webp' | 'avif' | 'pdf' | 'pdf-vector' | 'tiff' | 'heic'
+
+type Row = {
+  nodeId: string
+  name: string
+  setting: ExportSetting
+  index: number
+  encoded: ExportFormat
+  target: ExportTarget
+  size: SketchExportSize
+  scale: number
+  pixels: number
+  isVector: boolean
+}
+
+const MAX_BATCH_PIXELS = 64_000_000
+
+/** Build every export file for the selected layers' presets, honoring each
+ * row's format, scale, suffix, and raster options. All validation happens
+ * before delivery so a partial batch never silently writes files. */
+export async function buildMultiSelectionExportFiles(
+  doc: DesignDocument,
+  pageId: string,
+  nodeIds: readonly string[],
+  options: { figmaMode: boolean; encoding: 'srgb' | 'display-p3' | ''; signal?: AbortSignal },
+): Promise<MultiSelectionExportFile[]> {
+  if (options.signal?.aborted) throw new Error('导出已取消')
+  const exportModule = await import('./export') as unknown as Record<string, unknown>
+  const optionalExport = (name: string) => {
+    try {
+      const value = exportModule[name]
+      return typeof value === 'function' ? value : undefined
+    } catch { return undefined }
+  }
+  const exportImage = optionalExport('exportImage') as typeof import('./export').exportImage | undefined
+  if (!exportImage) throw new Error('导出引擎不可用')
+  const layerExportTarget = optionalExport('layerExportTarget') as typeof import('./export').layerExportTarget | undefined
+  const rasterExportBounds = optionalExport('rasterExportBounds') as typeof import('./export').rasterExportBounds | undefined
+  const rows: Row[] = []
+  for (const nodeId of nodeIds) {
+    const node = doc.nodes[nodeId]
+    if (!node) throw new Error('图层不存在')
+    const settings = node.exportSettings ?? []
+    for (let index = 0; index < settings.length; index++) {
+      const setting = settings[index]
+      const encodedForMode = layerExportEncoder(setting.format, options.figmaMode)
+      if (encodedForMode === 'eps') throw new Error(SKETCH_EPS_REASON)
+      const encoded = encodedForMode as ExportFormat
+      const size = readSketchExportSize(doc, node, index)
+      if (size.value === 0) throw new Error('包含仅用于 Sketch 往返的格式或零倍率设置；请改用可执行格式和正倍率')
+      const rowOpts = readLayerExportOptions(doc, node, index)
+      const target = (!rowOpts.contentsOnly || rowOpts.useAbsoluteBounds) && layerExportTarget
+        ? layerExportTarget(doc, pageId, node, index)
+        : layerPresetTarget(doc, node, setting, options.figmaMode)
+      const box = rasterExportBounds
+        ? rasterExportBounds(doc, pageId, target, encoded)
+        : { x: 0, y: 0, width: Math.max(1, node.width), height: Math.max(1, node.height) }
+      const isVector = encoded === 'svg' || encoded === 'pdf-vector'
+      const scale = isVector ? 1 : sketchExportScale(size, box)
+      if (!Number.isFinite(scale) || scale <= 0) throw new Error('导出倍率必须为有效的正数')
+      const pixels = isVector ? 0 : Math.ceil(Math.max(0, box.width) * scale) * Math.ceil(Math.max(0, box.height) * scale)
+      if (!Number.isFinite(pixels) || pixels < 0) throw new Error('导出尺寸无效')
+      rows.push({ nodeId, name: node.name, setting, index, encoded, target, size, scale, pixels, isVector })
+    }
+  }
+  if (!rows.length) throw new Error('所选图层没有导出预设')
+  const totalPixels = rows.reduce((total, row) => total + row.pixels, 0)
+  if (totalPixels > MAX_BATCH_PIXELS) throw new Error('批量导出总尺寸超过 6400 万像素，请拆分设置')
+  let remaining = MAX_BATCH_PIXELS - totalPixels
+  const files: MultiSelectionExportFile[] = []
+  const names = new Set<string>()
+  for (const row of rows) {
+    if (options.signal?.aborted) throw new Error('导出已取消')
+    const node = doc.nodes[row.nodeId]
+    if (!node) throw new Error('图层不存在')
+    const rowOpts = readLayerExportOptions(doc, node, row.index)
+    const rowEncoding: 'srgb' | 'display-p3' | '' = rowOpts.colorProfile === 'DISPLAY_P3'
+      ? 'display-p3' : rowOpts.colorProfile === 'SRGB' ? 'srgb' : options.encoding
+    const colorOutput = layerExportColorOutput(doc, row.nodeId, rowEncoding)
+    const fitted = row.isVector ? row.target : fitSketchExport(row.target, row.size, remaining + row.pixels)
+    const rasterOpts = {
+      jpegQuality: rowOpts.jpegQuality,
+      saveForWeb: rowOpts.saveForWeb,
+      interlacePng: rowOpts.interlacePng,
+      progressiveJpeg: rowOpts.progressiveJpeg,
+    }
+    const customPng = row.encoded === 'png' && needsCustomPngTranscode(rasterOpts)
+    const customJpeg = row.encoded === 'jpeg' && needsCustomJpegTranscode(rasterOpts)
+    const customWebp = row.encoded === 'webp' && needsLossyWebpTranscode(rasterOpts)
+    const renderFormat = (customJpeg || customWebp ? 'png' : row.encoded) as
+      'svg' | 'png' | 'jpeg' | 'webp' | 'avif' | 'pdf' | 'pdf-vector' | 'tiff' | 'heic'
+    const runOptions = {
+      jpegQuality: row.encoded === 'jpeg' ? rowOpts.jpegQuality : undefined,
+      svgIncludeId: row.encoded === 'svg' ? rowOpts.svgIncludeId : undefined,
+      svgOutlineText: row.encoded === 'svg' ? rowOpts.svgOutlineText : undefined,
+      svgSimplifyStroke: row.encoded === 'svg' ? rowOpts.svgSimplifyStroke : undefined,
+    }
+    const asset = await exportImage(doc, pageId, renderFormat, row.scale, colorOutput, options.signal, fitted, runOptions)
+    let blob = asset.blob
+    if (customPng || customJpeg || customWebp) {
+      blob = (await transcodePngBlob(blob, row.encoded as 'png' | 'jpeg' | 'webp', row.scale, {
+        ...rasterOpts,
+        colorSpace: colorOutput?.space === 'display-p3' ? 'display-p3' : 'srgb',
+      })).blob
+    }
+    if (asset.width && asset.height) remaining = Math.max(0, remaining - asset.width * asset.height)
+    const affixMode = readSketchExportAffixMode(doc, node, row.index)
+    const naming = row.size.unit === 'x' ? row.setting : { ...row.setting, scale: 1 }
+    const name = formatLayerExportPath(node.name, naming, affixMode)
+    const key = name.normalize('NFC').toLowerCase()
+    if (names.has(key)) throw new Error('导出设置生成了同名文件，请填写不同后缀')
+    names.add(key)
+    files.push({ name, blob })
+  }
+  return files
+}

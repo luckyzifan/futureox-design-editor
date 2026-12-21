@@ -61,7 +61,7 @@ body { background: var(--workspace-canvas); }
   padding: 10px 12px 14px;
   border: 1px solid var(--workspace-border);
   border-radius: 14px;
-  background: #fffc;
+  background: var(--workspace-panel, #ffffff);
   color: var(--workspace-text);
   box-shadow: var(--workspace-shadow);
   font-size: 12px;
@@ -654,8 +654,10 @@ html[data-reduced-motion="true"] .prototype-hotspot { transition: none; }
   accent-color: var(--workspace-accent);
 }
 .prototype-flows { display: grid; gap: 8px; margin-bottom: 12px; }
-.prototype-flows > header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; }
+.prototype-flows > header { display: flex; flex-wrap: nowrap; align-items: center; justify-content: space-between; gap: 6px; }
 .embedded-design-tools .prototype-flows > header { padding: 0 0 8px; }
+.prototype-flows > header h3 { flex: 1 1 auto; min-width: 0; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.prototype-flows > header > button { flex: 0 0 auto; white-space: nowrap; margin-bottom: 0; }
 .prototype-flows h3 { margin: 0; }
 .prototype-flow {
   display: grid;
@@ -762,6 +764,8 @@ html[data-reduced-motion="true"] .prototype-hotspot { transition: none; }
 .dev-inspector > :is(p, section) { margin: 0; padding: 12px; }
 .dev-inspector section { border-bottom: 1px solid var(--workspace-border); }
 .dev-inspector h3 { margin: 0 0 8px; font-size: 13px; overflow-wrap: anywhere; }
+.annotation-pin-selector { display: flex; flex-wrap: wrap; gap: 4px 10px; }
+.annotation-pin-selector label { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .dev-inspector .dev-unit-bar label { display: flex; align-items: center; gap: 8px; }
 .dev-inspector .dev-unit-bar .app-select { flex: 0 0 112px; min-width: 0; }
 .dev-inspector .dev-codegen-controls .app-select { flex: 0 1 auto; min-width: 0; max-width: 100%; }
@@ -1436,7 +1440,12 @@ body[data-window-controls="inset"] .feature-backdrop.prototype-present-stage {
   outline: 2px solid #0d99ff;
   background: rgba(13, 153, 255, 0.22);
 }
-.overlay-backdrop-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.overlay-position-editor { display: grid; gap: 6px; margin-top: 6px; }
+.overlay-position-editor .check-row { display: flex; align-items: center; justify-content: flex-start; gap: 6px; width: 100%; margin: 0; font-size: 11px; line-height: 1.35; }
+.overlay-position-editor .check-row input[type="checkbox"] { width: auto; flex: none; margin: 0; }
+.overlay-backdrop-row { display: flex; gap: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.overlay-backdrop-row > label { display: inline-flex; align-items: center; gap: 6px; min-width: 0; font-size: 11px; white-space: nowrap; }
+.overlay-backdrop-row > label input[type="number"] { width: 56px; max-width: 72px; margin: 0; }
 .prototype-presentation {
   position: fixed;
   inset: 0;
@@ -1532,4 +1541,98 @@ body[data-window-controls="inset"] .feature-backdrop.prototype-present-stage {
 select option {
   background: var(--workspace-panel, #ffffff);
   color: var(--workspace-text, #1e1e1e);
+}
+
+/* Inspector 2.5D / 3D quick-entry pill button in Effects / Transform header. */
+.inspector h3 .inspector-3d-quick-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 20px;
+  padding: 0 5px;
+  border: 1px solid var(--workspace-border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--workspace-muted);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1;
+}
+.inspector h3 .inspector-3d-quick-btn:hover:not(:disabled) {
+  background: var(--workspace-hover);
+  color: var(--workspace-text);
+}
+.inspector h3 .inspector-3d-quick-btn[aria-pressed="true"] {
+  border-color: var(--workspace-accent);
+  background: var(--workspace-selected);
+  color: var(--workspace-accent);
+}
+
+/* Sketch toolbar customization popover opened via toolbar right-click. */
+.sketch-customize-toolbar-popover {
+  min-width: 224px;
+  max-width: 280px;
+  padding: 10px;
+  border: 1px solid var(--workspace-border);
+  border-radius: 10px;
+  background: var(--workspace-panel);
+  color: var(--workspace-text);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.24), 0 2px 6px rgba(0, 0, 0, 0.12);
+  font-size: 12px;
+}
+.sketch-customize-toolbar-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--workspace-border);
+}
+.sketch-customize-toolbar-reset {
+  padding: 2px 6px;
+  border: 1px solid var(--workspace-border);
+  border-radius: 5px;
+  background: transparent;
+  color: var(--workspace-muted);
+  font-size: 11px;
+}
+.sketch-customize-toolbar-reset:hover {
+  background: var(--workspace-hover);
+  color: var(--workspace-text);
+}
+.sketch-customize-toolbar-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sketch-customize-toolbar-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  line-height: 1.35;
+}
+.sketch-customize-toolbar-item input {
+  margin: 0;
+  flex: none;
+}
+
+/* Inline component rename form in Figma AssetsPanel. */
+.component-asset-renaming {
+  display: flex;
+  align-items: center;
+  padding: 6px;
+}
+.component-asset-rename-input {
+  width: 100%;
+  min-width: 0;
+  padding: 4px 6px;
+  border: 1px solid var(--workspace-accent);
+  border-radius: 5px;
+  background: var(--workspace-panel);
+  color: var(--workspace-text);
+  font-size: 12px;
 }

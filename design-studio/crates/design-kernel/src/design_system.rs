@@ -1,8 +1,8 @@
 //! Authored variables/styles. Resolution is deterministic and never evaluates code.
 use crate::scene::{Document, Node};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
@@ -57,12 +57,24 @@ pub struct FontSource {
     )]
     pub run_digests: BTreeMap<String, String>,
 }
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub const MAX_COLLECTION_INHERITANCE_DEPTH: usize = 16;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Collection {
     pub name: String,
     pub modes: Vec<String>,
     pub default_mode: String,
+    /// Optional parent collection ID for Figma Extended Variable Collections.
+    #[serde(
+        rename = "extendsCollectionId",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub extends_collection_id: Option<String>,
+    /// Sparse per-inherited-variable mode overrides (`variableId -> modeName -> value`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub overrides: BTreeMap<String, BTreeMap<String, Value>>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -131,16 +143,24 @@ pub struct SharedStyle {
 /// field presence (`align`, `direction`, `writingMode`, ...) as an override
 /// signal. Typed import strings therefore write the same full default fields
 /// that the pre-compaction serializer emitted instead of leaving them out.
-pub(crate) fn shared_paint_value(
-    paint: &crate::scene::Paint,
-) -> Result<Value, serde_json::Error> {
+pub(crate) fn shared_paint_value(paint: &crate::scene::Paint) -> Result<Value, serde_json::Error> {
     let mut value = serde_json::to_value(paint)?;
     if let Some(object) = value.as_object_mut() {
-        object.entry("opacity").or_insert_with(|| serde_json::json!(1.0));
-        object.entry("visible").or_insert_with(|| serde_json::json!(true));
-        object.entry("stops").or_insert_with(|| serde_json::json!([]));
-        object.entry("fit").or_insert_with(|| serde_json::json!("cover"));
-        object.entry("blend").or_insert_with(|| serde_json::json!("normal"));
+        object
+            .entry("opacity")
+            .or_insert_with(|| serde_json::json!(1.0));
+        object
+            .entry("visible")
+            .or_insert_with(|| serde_json::json!(true));
+        object
+            .entry("stops")
+            .or_insert_with(|| serde_json::json!([]));
+        object
+            .entry("fit")
+            .or_insert_with(|| serde_json::json!("cover"));
+        object
+            .entry("blend")
+            .or_insert_with(|| serde_json::json!("normal"));
     }
     Ok(value)
 }
@@ -160,19 +180,45 @@ pub(crate) fn shared_text_style_value(
 ) -> Result<Value, serde_json::Error> {
     let mut value = serde_json::to_value(style)?;
     if let Some(object) = value.as_object_mut() {
-        object.entry("paragraphSpacing").or_insert_with(|| serde_json::json!(style.paragraph_spacing));
-        object.entry("paragraphIndent").or_insert_with(|| serde_json::json!(style.paragraph_indent));
-        object.entry("fontId").or_insert_with(|| serde_json::json!(style.font_id));
-        object.entry("fallbacks").or_insert_with(|| serde_json::json!(style.fallbacks));
-        object.entry("weight").or_insert_with(|| serde_json::json!(style.weight));
-        object.entry("lineHeight").or_insert_with(|| serde_json::json!(style.line_height));
-        object.entry("letterSpacing").or_insert_with(|| serde_json::json!(style.letter_spacing));
-        object.entry("wrap").or_insert_with(|| serde_json::json!(style.wrap));
-        object.entry("align").or_insert_with(|| serde_json::json!(style.align));
-        object.entry("direction").or_insert_with(|| serde_json::json!(style.direction));
-        object.entry("features").or_insert_with(|| serde_json::json!(style.features));
-        object.entry("variations").or_insert_with(|| serde_json::json!(style.variations));
-        object.entry("writingMode").or_insert_with(|| serde_json::json!(style.writing_mode));
+        object
+            .entry("paragraphSpacing")
+            .or_insert_with(|| serde_json::json!(style.paragraph_spacing));
+        object
+            .entry("paragraphIndent")
+            .or_insert_with(|| serde_json::json!(style.paragraph_indent));
+        object
+            .entry("fontId")
+            .or_insert_with(|| serde_json::json!(style.font_id));
+        object
+            .entry("fallbacks")
+            .or_insert_with(|| serde_json::json!(style.fallbacks));
+        object
+            .entry("weight")
+            .or_insert_with(|| serde_json::json!(style.weight));
+        object
+            .entry("lineHeight")
+            .or_insert_with(|| serde_json::json!(style.line_height));
+        object
+            .entry("letterSpacing")
+            .or_insert_with(|| serde_json::json!(style.letter_spacing));
+        object
+            .entry("wrap")
+            .or_insert_with(|| serde_json::json!(style.wrap));
+        object
+            .entry("align")
+            .or_insert_with(|| serde_json::json!(style.align));
+        object
+            .entry("direction")
+            .or_insert_with(|| serde_json::json!(style.direction));
+        object
+            .entry("features")
+            .or_insert_with(|| serde_json::json!(style.features));
+        object
+            .entry("variations")
+            .or_insert_with(|| serde_json::json!(style.variations));
+        object
+            .entry("writingMode")
+            .or_insert_with(|| serde_json::json!(style.writing_mode));
     }
     Ok(value)
 }
@@ -257,10 +303,72 @@ impl Modes {
 }
 trait ModeSelection {
     fn mode(&self, collection: &str) -> Option<&str>;
+    fn extending_collection_for<'a>(
+        &self,
+        system: &'a DesignSystem,
+        base_collection: &str,
+    ) -> Option<&'a str>;
 }
+
+fn unique_extending_in_map<'a>(
+    system: &'a DesignSystem,
+    base_collection: &str,
+    selections: &BTreeMap<String, String>,
+) -> Option<&'a str> {
+    // Document active_modes always carries every collection (including the
+    // base). An extended collection only participates there when its active
+    // mode is an explicit non-default selection; a layer that selects the base
+    // collection explicitly still blocks inheritance in ModeSelection for
+    // Modes.
+    let base_selected = selections.contains_key(base_collection);
+    let mut candidates: Vec<(&'a str, Vec<&'a str>)> = Vec::new();
+    for (key, selected_mode) in selections {
+        if key == base_collection {
+            continue;
+        }
+        let Some((col_key, col)) = system.collections.get_key_value(key) else {
+            continue;
+        };
+        if col.extends_collection_id.is_none() {
+            continue;
+        }
+        if base_selected && selected_mode == &col.default_mode {
+            continue;
+        }
+        if let Ok(chain) = collection_inheritance_chain(system, col_key.as_str())
+            && chain.contains(&base_collection)
+        {
+            candidates.push((col_key.as_str(), chain));
+        }
+    }
+    if candidates.is_empty() {
+        return None;
+    }
+    if candidates.len() == 1 {
+        return Some(candidates[0].0);
+    }
+    candidates.sort_by(|a, b| b.1.len().cmp(&a.1.len()));
+    let (deepest_id, deepest_chain) = &candidates[0];
+    if candidates[1..]
+        .iter()
+        .all(|(other, _)| deepest_chain.contains(other))
+    {
+        Some(*deepest_id)
+    } else {
+        None
+    }
+}
+
 impl ModeSelection for BTreeMap<String, String> {
     fn mode(&self, collection: &str) -> Option<&str> {
         self.get(collection).map(String::as_str)
+    }
+    fn extending_collection_for<'a>(
+        &self,
+        system: &'a DesignSystem,
+        base_collection: &str,
+    ) -> Option<&'a str> {
+        unique_extending_in_map(system, base_collection, self)
     }
 }
 impl ModeSelection for Modes {
@@ -274,31 +382,212 @@ impl ModeSelection for Modes {
         }
         None
     }
+    fn extending_collection_for<'a>(
+        &self,
+        system: &'a DesignSystem,
+        base_collection: &str,
+    ) -> Option<&'a str> {
+        let mut scope = self.0.as_deref();
+        while let Some(current) = scope {
+            if let Some(child) =
+                unique_extending_in_map(system, base_collection, &current.selections)
+            {
+                return Some(child);
+            }
+            if current.selections.contains_key(base_collection) {
+                return None;
+            }
+            scope = current.parent.0.as_deref();
+        }
+        None
+    }
 }
+
+/// Return `[collection_id, parent_id, grandparent_id, ...]` enforcing existence,
+/// acyclicity, and max depth `MAX_COLLECTION_INHERITANCE_DEPTH` (16).
+pub fn collection_inheritance_chain<'a>(
+    system: &'a DesignSystem,
+    collection_id: &'a str,
+) -> Result<Vec<&'a str>, String> {
+    let (first_key, _) = system
+        .collections
+        .get_key_value(collection_id)
+        .ok_or("Missing variable collection")?;
+    let mut chain = vec![first_key.as_str()];
+    let mut seen = BTreeSet::new();
+    seen.insert(first_key.as_str());
+    let mut current = first_key.as_str();
+    let mut depth = 0usize;
+    while let Some(parent_id) = system
+        .collections
+        .get(current)
+        .and_then(|c| c.extends_collection_id.as_deref())
+    {
+        if parent_id.is_empty() {
+            return Err("Extended parent collection does not exist".into());
+        }
+        depth += 1;
+        if depth > MAX_COLLECTION_INHERITANCE_DEPTH || !seen.insert(parent_id) {
+            return Err("Collection inheritance cycle or depth exceeded".into());
+        }
+        let (parent_key, _) = system
+            .collections
+            .get_key_value(parent_id)
+            .ok_or("Extended parent collection does not exist")?;
+        chain.push(parent_key.as_str());
+        current = parent_key.as_str();
+    }
+    Ok(chain)
+}
+
+/// Fail-closed validation of extended variable collection inheritance links,
+/// depth <= 16, acyclicity, and sparse override invariants.
+pub fn validate_collection_inheritance(system: &DesignSystem) -> Result<(), String> {
+    for (id, c) in &system.collections {
+        if c.extends_collection_id.is_some() {
+            collection_inheritance_chain(system, id)?;
+        }
+        if !c.overrides.is_empty() {
+            if c.extends_collection_id.is_none() {
+                return Err("Collection overrides require extendsCollectionId".into());
+            }
+            if c.overrides.len() > 4096 {
+                return Err("Design system budget exceeded".into());
+            }
+            let chain = collection_inheritance_chain(system, id)?;
+            let ancestors: BTreeSet<&str> = chain.into_iter().skip(1).collect();
+            for (var_id, mode_map) in &c.overrides {
+                let v = system
+                    .variables
+                    .get(var_id)
+                    .ok_or("Missing overridden variable")?;
+                if !ancestors.contains(v.collection.as_str()) {
+                    return Err("Overridden variable must belong to an ancestor collection".into());
+                }
+                for (mode, raw_val) in mode_map {
+                    if !c.modes.contains(mode) {
+                        return Err("Unknown collection override mode".into());
+                    }
+                    if let Some(alias) = raw_val.get("alias").and_then(Value::as_str) {
+                        let target = system
+                            .variables
+                            .get(alias)
+                            .ok_or("Missing variable alias")?;
+                        if target.kind != v.kind {
+                            return Err("Variable alias type mismatch".into());
+                        }
+                    } else if raw_val.is_object() || raw_val.is_array() || raw_val.is_null() {
+                        return Err("Invalid typed variable value".into());
+                    }
+                }
+            }
+        }
+    }
+    if alias_cycle(system) {
+        return Err("Variable alias cycle or depth exceeded".into());
+    }
+    Ok(())
+}
+
 pub fn value(
     system: &DesignSystem,
     id: &str,
     modes: &BTreeMap<String, String>,
 ) -> Result<Value, String> {
-    value_in(system, id, modes)
+    value_in_with_collection(system, None, id, modes)
 }
+
+pub fn value_in_collection(
+    system: &DesignSystem,
+    collection_id: &str,
+    id: &str,
+    modes: &BTreeMap<String, String>,
+) -> Result<Value, String> {
+    value_in_with_collection(system, Some(collection_id), id, modes)
+}
+
 fn value_in<'a>(
     system: &'a DesignSystem,
-    mut id: &'a str,
+    id: &'a str,
     modes: &impl ModeSelection,
 ) -> Result<Value, String> {
+    value_ref_in_with_collection(system, None, id, modes).cloned()
+}
+
+fn value_in_with_collection<'a>(
+    system: &'a DesignSystem,
+    start_collection: Option<&'a str>,
+    id: &'a str,
+    modes: &impl ModeSelection,
+) -> Result<Value, String> {
+    value_ref_in_with_collection(system, start_collection, id, modes).cloned()
+}
+
+fn value_ref_in<'a>(
+    system: &'a DesignSystem,
+    id: &'a str,
+    modes: &impl ModeSelection,
+) -> Result<&'a Value, String> {
+    value_ref_in_with_collection(system, None, id, modes)
+}
+
+fn value_ref_in_with_collection<'a>(
+    system: &'a DesignSystem,
+    start_collection: Option<&'a str>,
+    mut id: &'a str,
+    modes: &impl ModeSelection,
+) -> Result<&'a Value, String> {
     let mut seen = BTreeSet::new();
+    let mut active_col_hint = start_collection;
     loop {
         if seen.len() >= 64 || !seen.insert(id) {
             return Err("Variable alias cycle or depth exceeded".into());
         }
         let v = system.variables.get(id).ok_or("Missing variable")?;
-        let c = system
+        let v_col = v.collection.as_str();
+        let resolve_col = if let Some(ctx_col) = active_col_hint {
+            let chain = collection_inheritance_chain(system, ctx_col)?;
+            if chain.contains(&v_col) {
+                ctx_col
+            } else {
+                modes
+                    .extending_collection_for(system, v_col)
+                    .unwrap_or(v_col)
+            }
+        } else {
+            modes
+                .extending_collection_for(system, v_col)
+                .unwrap_or(v_col)
+        };
+        let start_c = system
             .collections
-            .get(&v.collection)
+            .get(resolve_col)
             .ok_or("Missing variable collection")?;
-        let mode = modes.mode(&v.collection).unwrap_or(&c.default_mode);
-        let x = v.values.get(mode).ok_or("Missing variable mode value")?;
+        let requested_mode = modes.mode(resolve_col).unwrap_or(&start_c.default_mode);
+        let chain = collection_inheritance_chain(system, resolve_col)?;
+        let mut found: Option<&Value> = None;
+        for (step, &cid) in chain.iter().enumerate() {
+            let c = system
+                .collections
+                .get(cid)
+                .ok_or("Missing variable collection")?;
+            let mode = if step == 0 {
+                requested_mode
+            } else if c.modes.iter().any(|m| m == requested_mode) {
+                requested_mode
+            } else {
+                c.default_mode.as_str()
+            };
+            if let Some(override_val) = c.overrides.get(id).and_then(|m| m.get(mode)) {
+                found = Some(override_val);
+                break;
+            }
+            if v_col == cid {
+                found = v.values.get(mode);
+                break;
+            }
+        }
+        let x = found.ok_or("Missing variable mode value")?;
         if let Some(alias) = x.get("alias").and_then(Value::as_str) {
             let target = system
                 .variables
@@ -307,9 +596,213 @@ fn value_in<'a>(
             if target.kind != v.kind {
                 return Err("Variable alias type mismatch".into());
             }
+            active_col_hint = Some(resolve_col);
             id = alias;
         } else {
-            return Ok(x.clone());
+            return Ok(x);
+        }
+    }
+}
+
+/// Effective variable entry resolved for a collection (local or inherited).
+#[derive(Clone, Debug, PartialEq)]
+pub struct EffectiveVariable {
+    pub id: String,
+    pub source_collection_id: String,
+    pub inherited: bool,
+    pub overridden: bool,
+    pub overridden_modes: Vec<String>,
+    pub effective_values: BTreeMap<String, Value>,
+}
+
+pub fn create_extended_collection(
+    system: &mut DesignSystem,
+    parent_id: &str,
+    id: String,
+    name: String,
+    modes: Option<Vec<String>>,
+) -> Result<(), String> {
+    if id.is_empty()
+        || system.collections.contains_key(&id)
+        || name.trim().is_empty()
+        || name.len() > 512
+    {
+        return Err("Invalid collection id or name".into());
+    }
+    let chain = collection_inheritance_chain(system, parent_id)?;
+    if chain.len() > MAX_COLLECTION_INHERITANCE_DEPTH {
+        return Err("Collection inheritance cycle or depth exceeded".into());
+    }
+    let parent = system
+        .collections
+        .get(parent_id)
+        .ok_or("Extended parent collection does not exist")?;
+    let next_modes = modes.unwrap_or_else(|| parent.modes.clone());
+    if next_modes.is_empty()
+        || next_modes.len() > 32
+        || next_modes.iter().collect::<BTreeSet<_>>().len() != next_modes.len()
+    {
+        return Err("Invalid collection modes".into());
+    }
+    let default_mode = if next_modes.contains(&parent.default_mode) {
+        parent.default_mode.clone()
+    } else {
+        next_modes[0].clone()
+    };
+    system.collections.insert(
+        id.clone(),
+        Collection {
+            name: name.trim().to_string(),
+            modes: next_modes,
+            default_mode: default_mode.clone(),
+            extends_collection_id: Some(parent_id.to_string()),
+            overrides: BTreeMap::new(),
+        },
+    );
+    system.active_modes.insert(id.clone(), default_mode);
+    if let Err(err) = validate_collection_inheritance(system) {
+        system.collections.remove(&id);
+        system.active_modes.remove(&id);
+        return Err(err);
+    }
+    Ok(())
+}
+
+pub fn list_effective_variables_for_collection(
+    system: &DesignSystem,
+    collection_id: &str,
+) -> Result<Vec<EffectiveVariable>, String> {
+    let chain = collection_inheritance_chain(system, collection_id)?;
+    let chain_set: BTreeSet<&str> = chain.iter().copied().collect();
+    let target = system
+        .collections
+        .get(collection_id)
+        .ok_or("Missing variable collection")?;
+    let mut entries = Vec::new();
+    for (id, variable) in &system.variables {
+        if !chain_set.contains(variable.collection.as_str()) {
+            continue;
+        }
+        let inherited = variable.collection != collection_id;
+        let overridden_modes: Vec<String> = if inherited {
+            target
+                .overrides
+                .get(id)
+                .map(|m| {
+                    target
+                        .modes
+                        .iter()
+                        .filter(|mode| m.contains_key(*mode))
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let mut effective_values = BTreeMap::new();
+        for mode in &target.modes {
+            for (step, &cid) in chain.iter().enumerate() {
+                let c = &system.collections[cid];
+                let lookup_mode = if step == 0 {
+                    mode.as_str()
+                } else if c.modes.iter().any(|m| m == mode) {
+                    mode.as_str()
+                } else {
+                    c.default_mode.as_str()
+                };
+                if let Some(ov) = c.overrides.get(id).and_then(|m| m.get(lookup_mode)) {
+                    effective_values.insert(mode.clone(), ov.clone());
+                    break;
+                }
+                if variable.collection == cid {
+                    if let Some(val) = variable.values.get(lookup_mode) {
+                        effective_values.insert(mode.clone(), val.clone());
+                    }
+                    break;
+                }
+            }
+        }
+        entries.push(EffectiveVariable {
+            id: id.clone(),
+            source_collection_id: variable.collection.clone(),
+            inherited,
+            overridden: !overridden_modes.is_empty(),
+            overridden_modes,
+            effective_values,
+        });
+    }
+    Ok(entries)
+}
+
+pub fn set_collection_override(
+    system: &mut DesignSystem,
+    collection_id: &str,
+    variable_id: &str,
+    mode: &str,
+    value: Value,
+) -> Result<(), String> {
+    let chain = collection_inheritance_chain(system, collection_id)?;
+    if chain.len() < 2 {
+        return Err("Collection overrides require extendsCollectionId".into());
+    }
+    let ancestors: BTreeSet<&str> = chain.into_iter().skip(1).collect();
+    let variable = system
+        .variables
+        .get(variable_id)
+        .ok_or("Missing overridden variable")?;
+    if !ancestors.contains(variable.collection.as_str()) {
+        return Err("Overridden variable must belong to an ancestor collection".into());
+    }
+    let previous = system
+        .collections
+        .get(collection_id)
+        .ok_or("Missing variable collection")?
+        .overrides
+        .clone();
+    {
+        let col = system
+            .collections
+            .get_mut(collection_id)
+            .ok_or("Missing variable collection")?;
+        if !col.modes.iter().any(|m| m == mode) {
+            return Err("Unknown collection override mode".into());
+        }
+        col.overrides
+            .entry(variable_id.to_string())
+            .or_default()
+            .insert(mode.to_string(), value);
+    }
+    if let Err(err) = validate_collection_inheritance(system) {
+        if let Some(col) = system.collections.get_mut(collection_id) {
+            col.overrides = previous;
+        }
+        return Err(err);
+    }
+    Ok(())
+}
+
+pub fn clear_collection_override(
+    system: &mut DesignSystem,
+    collection_id: &str,
+    variable_id: &str,
+    mode: Option<&str>,
+) -> Result<bool, String> {
+    let col = system
+        .collections
+        .get_mut(collection_id)
+        .ok_or("Missing variable collection")?;
+    match mode {
+        None => Ok(col.overrides.remove(variable_id).is_some()),
+        Some(mode_name) => {
+            let Some(mode_map) = col.overrides.get_mut(variable_id) else {
+                return Ok(false);
+            };
+            let removed = mode_map.remove(mode_name).is_some();
+            if mode_map.is_empty() {
+                col.overrides.remove(variable_id);
+            }
+            Ok(removed)
         }
     }
 }
@@ -765,7 +1258,8 @@ fn style_binding_allowed(style_kind: &str, path: &str) -> bool {
         }
         "text" => matches!(
             path,
-            "fontSize"
+            "opacity"
+                | "fontSize"
                 | "textStyle.fontId"
                 | "textStyle.weight"
                 | "textStyle.lineHeight"
@@ -776,53 +1270,6 @@ fn style_binding_allowed(style_kind: &str, path: &str) -> bool {
         "effect" => path.starts_with("effects."),
         _ => false,
     }
-}
-
-fn resolve_binding_value(
-    s: &DesignSystem,
-    field: &str,
-    id: &str,
-    modes: &impl ModeSelection,
-    json: &mut Value,
-) -> Result<Value, String> {
-    let mut resolved = value_in(s, id, modes)?;
-    if field == "text" {
-        if let Some(number) = resolved.as_f64().filter(|number| number.is_finite()) {
-            resolved = Value::String(number_variable_text(number));
-        }
-    } else if field == "textStyle.lineHeight" {
-        // Decide pixel vs multiplier semantics from the incoming value
-        // and variable scope, never from a previous mode's resolved
-        // `lineHeightPixels`: 24 (pixels) followed by 10 (multiplier)
-        // must not stay a 10px line.
-        let pixel_value = s
-            .variables
-            .get(id)
-            .and_then(|v| v.scopes.as_ref())
-            .is_some_and(|scopes| scopes.iter().any(|sc| sc == "LINE_HEIGHT"))
-            || resolved.as_f64().is_some_and(|v| v > 10.);
-        if pixel_value {
-            if let Some(pixels) = resolved
-                .as_f64()
-                .filter(|v| v.is_finite() && (0.1..=40960.).contains(v))
-            {
-                let font_size = json
-                    .get("fontSize")
-                    .and_then(Value::as_f64)
-                    .filter(|v| v.is_finite() && *v >= 1.)
-                    .unwrap_or(16.);
-                if let Some(style_obj) = json.get_mut("textStyle").and_then(Value::as_object_mut) {
-                    style_obj.insert("lineHeightPixels".into(), Value::from(pixels));
-                    style_obj.insert("lineHeightAuto".into(), Value::Bool(false));
-                }
-                resolved = Value::from((pixels / font_size).clamp(0.1, 10.));
-            }
-        } else if let Some(style_obj) = json.get_mut("textStyle").and_then(Value::as_object_mut) {
-            // A multiplier mode replaces the pixel override entirely.
-            style_obj.remove("lineHeightPixels");
-        }
-    }
-    Ok(resolved)
 }
 
 fn validate_style_parts(doc: &Document, style: &SharedStyle) -> Result<(), String> {
@@ -1000,6 +1447,21 @@ pub fn validate(doc: &Document) -> Result<(), String> {
             return Err("Unknown active variable mode".into());
         }
     }
+    validate_collection_inheritance(s)?;
+    let valid_typed_value = |kind: &str, x: &Value| -> bool {
+        match kind {
+            "color" => x
+                .as_str()
+                .is_some_and(|c| crate::color::pixel(doc.color_management, c, 1.).is_ok()),
+            "number" => x.as_f64().is_some_and(|v| v.is_finite() && v.abs() <= 1e7),
+            "timing" => x.as_f64().is_some_and(|v| (0. ..=1e7).contains(&v)),
+            "easing" => x
+                .as_str()
+                .is_some_and(crate::prototype::valid_variable_easing),
+            "boolean" => x.is_boolean(),
+            _ => x.as_str().is_some_and(|s| s.len() <= 100000),
+        }
+    };
     for (id, v) in &s.variables {
         let c = s
             .collections
@@ -1027,20 +1489,22 @@ pub fn validate(doc: &Document) -> Result<(), String> {
             let mut modes = s.active_modes.clone();
             modes.insert(v.collection.clone(), mode.clone());
             let x = value(s, id, &modes)?;
-            let valid = match v.kind.as_str() {
-                "color" => x
-                    .as_str()
-                    .is_some_and(|c| crate::color::pixel(doc.color_management, c, 1.).is_ok()),
-                "number" => x.as_f64().is_some_and(|v| v.is_finite() && v.abs() <= 1e7),
-                "timing" => x.as_f64().is_some_and(|v| (0. ..=1e7).contains(&v)),
-                "easing" => x
-                    .as_str()
-                    .is_some_and(crate::prototype::valid_variable_easing),
-                "boolean" => x.is_boolean(),
-                _ => x.as_str().is_some_and(|s| s.len() <= 100000),
-            };
-            if !valid {
+            if !valid_typed_value(&v.kind, &x) {
                 return Err("Invalid typed variable value".into());
+            }
+        }
+    }
+    // Validate every sparse override on extended collections resolves to a valid typed value.
+    for (col_id, col) in &s.collections {
+        for (var_id, mode_map) in &col.overrides {
+            let v = &s.variables[var_id];
+            for mode in mode_map.keys() {
+                let mut modes = s.active_modes.clone();
+                modes.insert(col_id.clone(), mode.clone());
+                let x = value_in_collection(s, col_id, var_id, &modes)?;
+                if !valid_typed_value(&v.kind, &x) {
+                    return Err("Invalid typed variable value".into());
+                }
             }
         }
     }
@@ -1059,7 +1523,7 @@ pub fn validate(doc: &Document) -> Result<(), String> {
         match style.kind.as_str() {
             "paint" => {
                 let paints: Vec<crate::scene::Paint> =
-                    serde_json::from_value(style.value.clone()).map_err(|e| e.to_string())?;
+                    Deserialize::deserialize(&style.value).map_err(|e| e.to_string())?;
                 for paint in paints
                     .iter()
                     .chain(style.strokes.iter().map(|stroke| &stroke.paint))
@@ -1076,7 +1540,7 @@ pub fn validate(doc: &Document) -> Result<(), String> {
             }
             "text" => {
                 let s: crate::font::TextStyle =
-                    serde_json::from_value(style.value.clone()).map_err(|e| e.to_string())?;
+                    Deserialize::deserialize(&style.value).map_err(|e| e.to_string())?;
                 s.validate()?;
                 if !style.strokes.is_empty() || !style.effects.is_empty() {
                     return Err("Only paint styles carry strokes/effects".into());
@@ -1084,14 +1548,14 @@ pub fn validate(doc: &Document) -> Result<(), String> {
             }
             "effect" => {
                 let _: Vec<crate::scene::Effect> =
-                    serde_json::from_value(style.value.clone()).map_err(|e| e.to_string())?;
+                    Deserialize::deserialize(&style.value).map_err(|e| e.to_string())?;
                 if !style.strokes.is_empty() || !style.effects.is_empty() {
                     return Err("Only paint styles carry strokes/effects".into());
                 }
             }
             "grid" => {
                 let grids: Vec<crate::scene::LayoutGrid> =
-                    serde_json::from_value(style.value.clone()).map_err(|e| e.to_string())?;
+                    Deserialize::deserialize(&style.value).map_err(|e| e.to_string())?;
                 if grids.len() > crate::scene::MAX_LAYOUT_GRIDS {
                     return Err("Invalid shared style layout grid budget".into());
                 }
@@ -1128,7 +1592,7 @@ pub fn validate(doc: &Document) -> Result<(), String> {
         if let Some(instance) = &n.instance {
             for fields in instance.overrides.values() {
                 if let Some(modes) = fields.get("variableModes") {
-                    let modes: BTreeMap<String, String> = serde_json::from_value(modes.clone())
+                    let modes: BTreeMap<String, String> = Deserialize::deserialize(modes)
                         .map_err(|_| "Invalid node variable modes")?;
                     validate_modes(s, &modes)?;
                 }
@@ -1160,6 +1624,19 @@ fn alias_cycle(system: &DesignSystem) -> bool {
                         && visit(system, alias, colors, depth + 1)
                     {
                         return true;
+                    }
+                }
+            }
+            for col in system.collections.values() {
+                if let Some(mode_map) = col.overrides.get(id) {
+                    for value in mode_map.values() {
+                        if let Some(alias) = value.get("alias").and_then(Value::as_str) {
+                            if system.variables.contains_key(alias)
+                                && visit(system, alias, colors, depth + 1)
+                            {
+                                return true;
+                            }
+                        }
                     }
                 }
             }
@@ -1233,29 +1710,528 @@ fn validate_node(s: &DesignSystem, n: &Node) -> Result<(), String> {
     }
     Ok(())
 }
-fn style_with_defaults(style: &SharedStyle) -> Result<Value, String> {
-    fn normalize<T: DeserializeOwned + Serialize>(value: &Value) -> Result<Value, String> {
-        let typed: T = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
-        serde_json::to_value(typed).map_err(|e| e.to_string())
-    }
-    // Shared styles store authored JSON, which may omit optional fields. Fill
-    // those defaults before bindings address paths such as fills.0.opacity.
-    match style.kind.as_str() {
-        "paint" => normalize::<Vec<crate::scene::Paint>>(&style.value),
-        "text" => normalize::<crate::font::TextStyle>(&style.value),
-        "effect" => normalize::<Vec<crate::scene::Effect>>(&style.value),
-        "grid" => normalize::<Vec<crate::scene::LayoutGrid>>(&style.value),
-        _ => Err("Unknown shared style kind".into()),
+enum ParsedStyle {
+    Paint(Vec<crate::scene::Paint>),
+    Text(crate::font::TextStyle),
+    Effect(Vec<crate::scene::Effect>),
+    Grid(Vec<crate::scene::LayoutGrid>),
+}
+
+/// Per-resolution cache of typed shared styles so thousands of nodes sharing
+/// one style deserialize its JSON payload once instead of per node.
+#[derive(Default)]
+pub(crate) struct ParsedStyleCache {
+    entries: HashMap<String, ParsedStyle>,
+}
+
+impl ParsedStyleCache {
+    fn get_or_parse(&mut self, id: &str, style: &SharedStyle) -> Result<&ParsedStyle, String> {
+        if !self.entries.contains_key(id) {
+            let parsed = match style.kind.as_str() {
+                "paint" => ParsedStyle::Paint(
+                    Deserialize::deserialize(&style.value).map_err(|e| e.to_string())?,
+                ),
+                "text" => ParsedStyle::Text(
+                    Deserialize::deserialize(&style.value).map_err(|e| e.to_string())?,
+                ),
+                "effect" => ParsedStyle::Effect(
+                    Deserialize::deserialize(&style.value).map_err(|e| e.to_string())?,
+                ),
+                "grid" => ParsedStyle::Grid(
+                    Deserialize::deserialize(&style.value).map_err(|e| e.to_string())?,
+                ),
+                _ => return Err("Unknown shared style kind".into()),
+            };
+            self.entries.insert(id.to_owned(), parsed);
+        }
+        Ok(self.entries.get(id).expect("cached parsed style"))
     }
 }
+
+fn default_stroke_with_paint(paint: crate::scene::Paint) -> crate::scene::Stroke {
+    crate::scene::Stroke {
+        side_weights: None,
+        start_marker: crate::stroke::Marker::None,
+        end_marker: crate::stroke::Marker::None,
+        id: String::new(),
+        paint,
+        width: 1.0,
+        align: "center".into(),
+        cap: "round".into(),
+        join: "round".into(),
+        miter_limit: crate::stroke::default_miter_limit(),
+        dash: String::new(),
+        dash_offset: 0.0,
+        center_dashes: false,
+        visible: true,
+        width_profile: Vec::new(),
+    }
+}
+
+fn apply_typed_binding(
+    s: &DesignSystem,
+    n: &mut Node,
+    field: &str,
+    id: &str,
+    modes: &impl ModeSelection,
+) -> Result<(), String> {
+    let val = value_ref_in(s, id, modes)?;
+    let parse_f64 = |v: &Value| f64::deserialize(v).map_err(|e| e.to_string());
+    fn parse_str(v: &Value) -> Result<&str, String> {
+        v.as_str()
+            .ok_or_else(|| "invalid type: expected string".to_string())
+    }
+    if let Some(prop) = field.strip_prefix("componentOverrides.") {
+        if let Some(inst) = n.instance.as_deref_mut() {
+            inst.property_values.insert(prop.to_owned(), val.clone());
+        }
+        return Ok(());
+    }
+    match field {
+        "width" => {
+            n.width = parse_f64(val)?;
+            return Ok(());
+        }
+        "height" => {
+            n.height = parse_f64(val)?;
+            return Ok(());
+        }
+        "opacity" => {
+            n.opacity = parse_f64(val)?;
+            return Ok(());
+        }
+        "visible" => {
+            n.visible = bool::deserialize(val).map_err(|e| e.to_string())?;
+            return Ok(());
+        }
+        "fontSize" => {
+            n.font_size = parse_f64(val)?;
+            return Ok(());
+        }
+        "cornerRadius" => {
+            let radius = parse_f64(val)?;
+            if matches!(n.kind.as_str(), "rectangle" | "frame" | "section" | "slice") {
+                n.radii = [radius; 4];
+            } else {
+                n.corner_radius = radius;
+            }
+            return Ok(());
+        }
+        "text" => {
+            if let Some(number) = val.as_f64().filter(|number| number.is_finite()) {
+                n.text = number_variable_text(number);
+            } else {
+                n.text = parse_str(val)?.to_owned();
+            }
+            return Ok(());
+        }
+        "layout.gap" => {
+            let layout = n
+                .layout
+                .as_deref_mut()
+                .ok_or("Binding property does not exist")?;
+            layout.gap = parse_f64(val)?;
+            return Ok(());
+        }
+        "layout.lineGap" => {
+            let layout = n
+                .layout
+                .as_deref_mut()
+                .ok_or("Binding property does not exist")?;
+            layout.line_gap = parse_f64(val)?;
+            return Ok(());
+        }
+        "sizing.minWidth" => {
+            n.sizing.get_or_insert_with(Default::default).min_width = parse_f64(val)?;
+            return Ok(());
+        }
+        "sizing.maxWidth" => {
+            n.sizing.get_or_insert_with(Default::default).max_width = parse_f64(val)?;
+            return Ok(());
+        }
+        "sizing.minHeight" => {
+            n.sizing.get_or_insert_with(Default::default).min_height = parse_f64(val)?;
+            return Ok(());
+        }
+        "sizing.maxHeight" => {
+            n.sizing.get_or_insert_with(Default::default).max_height = parse_f64(val)?;
+            return Ok(());
+        }
+        "textStyle.fontId" => {
+            n.text_style.get_or_insert_with(Default::default).font_id = parse_str(val)?.to_owned();
+            return Ok(());
+        }
+        "textStyle.weight" => {
+            n.text_style.get_or_insert_with(Default::default).weight =
+                f32::deserialize(val).map_err(|e| e.to_string())?;
+            return Ok(());
+        }
+        "textStyle.lineHeight" => {
+            let pixel_value = s
+                .variables
+                .get(id)
+                .and_then(|v| v.scopes.as_ref())
+                .is_some_and(|scopes| scopes.iter().any(|sc| sc == "LINE_HEIGHT"))
+                || val.as_f64().is_some_and(|v| v > 10.);
+            let line_height = if pixel_value {
+                if let Some(pixels) = val
+                    .as_f64()
+                    .filter(|v| v.is_finite() && (0.1..=40960.).contains(v))
+                {
+                    let font_size = if n.font_size.is_finite() && n.font_size >= 1. {
+                        n.font_size
+                    } else {
+                        16.
+                    };
+                    if let Some(ts) = n.text_style.as_deref_mut() {
+                        ts.line_height_pixels = Some(pixels);
+                        ts.line_height_auto = false;
+                    }
+                    (pixels / font_size).clamp(0.1, 10.)
+                } else {
+                    parse_f64(val)?
+                }
+            } else {
+                if let Some(ts) = n.text_style.as_deref_mut() {
+                    ts.line_height_pixels = None;
+                }
+                parse_f64(val)?
+            };
+            n.text_style
+                .get_or_insert_with(Default::default)
+                .line_height = line_height;
+            return Ok(());
+        }
+        "textStyle.letterSpacing" => {
+            n.text_style
+                .get_or_insert_with(Default::default)
+                .letter_spacing = parse_f64(val)?;
+            return Ok(());
+        }
+        "textStyle.paragraphSpacing" => {
+            n.text_style
+                .get_or_insert_with(Default::default)
+                .paragraph_spacing = parse_f64(val)?;
+            return Ok(());
+        }
+        "textStyle.paragraphIndent" => {
+            n.text_style
+                .get_or_insert_with(Default::default)
+                .paragraph_indent = parse_f64(val)?;
+            return Ok(());
+        }
+        _ => {}
+    }
+    if let Some(rest) = field.strip_prefix("radii.")
+        && let Ok(index) = rest.parse::<usize>()
+        && index < 4
+    {
+        n.radii[index] = parse_f64(val)?;
+        return Ok(());
+    }
+    if let Some(rest) = field.strip_prefix("layout.padding.")
+        && let Ok(index) = rest.parse::<usize>()
+        && index < 4
+    {
+        let layout = n
+            .layout
+            .as_deref_mut()
+            .ok_or("Binding property does not exist")?;
+        layout.padding[index] = parse_f64(val)?;
+        return Ok(());
+    }
+    if let Some(rest) = field.strip_prefix("fills.") {
+        let mut parts = rest.split('.');
+        let index = parts
+            .next()
+            .and_then(|p| p.parse::<usize>().ok())
+            .ok_or("Binding property does not exist")?;
+        let paint = n
+            .fills
+            .get_mut(index)
+            .ok_or("Binding property does not exist")?;
+        match (parts.next(), parts.next(), parts.next(), parts.next()) {
+            (Some("color"), None, None, None) => {
+                paint.color = parse_str(val)?.to_owned();
+                return Ok(());
+            }
+            (Some("opacity"), None, None, None) => {
+                paint.opacity = parse_f64(val)?;
+                return Ok(());
+            }
+            (Some("stops"), Some(stop_idx), Some("color"), None) => {
+                let stop_idx = stop_idx
+                    .parse::<usize>()
+                    .map_err(|_| "Binding property does not exist".to_string())?;
+                let stop = paint
+                    .stops
+                    .get_mut(stop_idx)
+                    .ok_or("Binding property does not exist")?;
+                stop.color = parse_str(val)?.to_owned();
+                return Ok(());
+            }
+            _ => return Err("Binding property does not exist".into()),
+        }
+    }
+    if let Some(rest) = field.strip_prefix("strokes.") {
+        let mut parts = rest.split('.');
+        let index = parts
+            .next()
+            .and_then(|p| p.parse::<usize>().ok())
+            .ok_or("Binding property does not exist")?;
+        let stroke = n
+            .strokes
+            .get_mut(index)
+            .ok_or("Binding property does not exist")?;
+        match (
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+            parts.next(),
+        ) {
+            (Some("width"), None, None, None, None) => {
+                stroke.width = parse_f64(val)?;
+                return Ok(());
+            }
+            (Some("paint"), Some("color"), None, None, None) => {
+                stroke.paint.color = parse_str(val)?.to_owned();
+                return Ok(());
+            }
+            (Some("paint"), Some("opacity"), None, None, None) => {
+                stroke.paint.opacity = parse_f64(val)?;
+                return Ok(());
+            }
+            (Some("paint"), Some("stops"), Some(stop_idx), Some("color"), None) => {
+                let stop_idx = stop_idx
+                    .parse::<usize>()
+                    .map_err(|_| "Binding property does not exist".to_string())?;
+                let stop = stroke
+                    .paint
+                    .stops
+                    .get_mut(stop_idx)
+                    .ok_or("Binding property does not exist")?;
+                stop.color = parse_str(val)?.to_owned();
+                return Ok(());
+            }
+            _ => return Err("Binding property does not exist".into()),
+        }
+    }
+    if let Some(rest) = field.strip_prefix("effects.") {
+        let mut parts = rest.split('.');
+        let index = parts
+            .next()
+            .and_then(|p| p.parse::<usize>().ok())
+            .ok_or("Binding property does not exist")?;
+        let effect = n
+            .effects
+            .get_mut(index)
+            .ok_or("Binding property does not exist")?;
+        match (parts.next(), parts.next()) {
+            (Some("color"), None) => {
+                effect.color = parse_str(val)?.to_owned();
+                return Ok(());
+            }
+            (Some("radius"), None) => {
+                effect.radius = parse_f64(val)?;
+                return Ok(());
+            }
+            (Some("spread"), None) => {
+                effect.spread = parse_f64(val)?;
+                return Ok(());
+            }
+            (Some("x"), None) => {
+                effect.x = parse_f64(val)?;
+                return Ok(());
+            }
+            (Some("y"), None) => {
+                effect.y = parse_f64(val)?;
+                return Ok(());
+            }
+            _ => return Err("Binding property does not exist".into()),
+        }
+    }
+    if let Some(rest) = field.strip_prefix("textRuns.") {
+        let mut parts = rest.split('.');
+        let index = parts
+            .next()
+            .and_then(|p| p.parse::<usize>().ok())
+            .ok_or("Binding property does not exist")?;
+        if matches!((parts.next(), parts.next()), (Some("color"), None)) {
+            let run = n
+                .text_runs
+                .get_mut(index)
+                .ok_or("Binding property does not exist")?;
+            run.color = Some(parse_str(val)?.to_owned());
+            return Ok(());
+        }
+        return Err("Binding property does not exist".into());
+    }
+    Err("Binding property does not exist".into())
+}
+
 /// Resolve effective references after component overrides have been merged.
 /// Explicit top-level fields (including compound fields such as fills/layout)
 /// win over bindings, which in turn win over shared styles.
+#[cfg(test)]
 pub(crate) fn resolve_node(
     system: Option<&DesignSystem>,
     n: &mut Node,
     modes: &Modes,
     overridden: impl Fn(&str) -> bool,
+) -> Result<(), String> {
+    let mut cache = ParsedStyleCache::default();
+    resolve_node_with_cache(system, n, modes, &overridden, &overridden, &mut cache, true)
+}
+
+/// Exact leaf paths explicitly changed by a component override map, relative
+/// to the node before overrides are applied. Compound overrides keep unrelated
+/// variable bindings live (for example overriding fill opacity must not freeze
+/// a bound fill color), while structural changes block the whole field.
+pub(crate) fn override_binding_mask(
+    n: &Node,
+    fields: &BTreeMap<String, Value>,
+    system: Option<&DesignSystem>,
+    _modes: &Modes,
+) -> BTreeSet<String> {
+    fn diff(base: &Value, next: &Value, path: &str, out: &mut BTreeSet<String>) {
+        match (base, next) {
+            (Value::Object(base), Value::Object(next)) => {
+                for (key, value) in next {
+                    let child = format!("{path}.{key}");
+                    match base.get(key) {
+                        Some(base_value) => diff(base_value, value, &child, out),
+                        None => {
+                            out.insert(child);
+                        }
+                    }
+                }
+            }
+            (Value::Array(base), Value::Array(next)) => {
+                if base.len() != next.len() {
+                    out.insert(path.to_owned());
+                } else {
+                    for (index, (base_value, value)) in base.iter().zip(next).enumerate() {
+                        diff(base_value, value, &format!("{path}.{index}"), out);
+                    }
+                }
+            }
+            _ => {
+                if base != next {
+                    out.insert(path.to_owned());
+                }
+            }
+        }
+    }
+    let mut out = BTreeSet::new();
+    for (key, value) in fields {
+        let base = match key.as_str() {
+            "fills" => serde_json::to_value(&n.fills).ok(),
+            "strokes" => serde_json::to_value(&n.strokes).ok(),
+            "effects" => serde_json::to_value(&n.effects).ok(),
+            "layout" => serde_json::to_value(&n.layout).ok(),
+            "textStyle" => serde_json::to_value(&n.text_style).ok(),
+            "sizing" => serde_json::to_value(&n.sizing).ok(),
+            "radii" => serde_json::to_value(&n.radii).ok(),
+            "strokeWeights" => serde_json::to_value(&n.stroke_weights).ok(),
+            "textRuns" => serde_json::to_value(&n.text_runs).ok(),
+            "bindings" | "styleRefs" | "variableModes" | "swapComponent" | "propertyValues" => {
+                continue;
+            }
+            _ => {
+                out.insert(key.clone());
+                continue;
+            }
+        };
+        match base {
+            Some(base) => diff(&base, value, key, &mut out),
+            None => {
+                out.insert(key.clone());
+            }
+        }
+    }
+    if let Some(system) = system {
+        let override_bindings = match fields.get("bindings") {
+            Some(value) => serde_json::from_value::<BTreeMap<String, String>>(value.clone()).ok(),
+            None => None,
+        };
+        let bindings = override_bindings.as_ref().unwrap_or(&n.bindings);
+        let stale: Vec<String> = out
+            .iter()
+            .filter(|path| {
+                let Some(var_id) = bindings.get(*path) else {
+                    return false;
+                };
+                let Some(override_value) = override_leaf_value(fields, path) else {
+                    return false;
+                };
+                let Some(variable) = system.variables.get(var_id) else {
+                    return false;
+                };
+                let Some(collection) = system.collections.get(&variable.collection) else {
+                    return false;
+                };
+                collection.modes.iter().any(|mode| {
+                    let mut selection = BTreeMap::new();
+                    selection.insert(variable.collection.clone(), mode.clone());
+                    value_in_with_collection(
+                        system,
+                        Some(variable.collection.as_str()),
+                        var_id,
+                        &selection,
+                    )
+                    .is_ok_and(|resolved| &resolved == override_value)
+                })
+            })
+            .cloned()
+            .collect();
+        for path in stale {
+            out.remove(&path);
+        }
+    }
+    out
+}
+
+fn override_leaf_value<'a>(fields: &'a BTreeMap<String, Value>, path: &str) -> Option<&'a Value> {
+    let mut parts = path.split('.');
+    let mut current = fields.get(parts.next()?)?;
+    for part in parts {
+        if let Ok(index) = part.parse::<usize>() {
+            current = current.get(index)?;
+        } else {
+            current = current.get(part)?;
+        }
+    }
+    Some(current)
+}
+
+pub(crate) fn apply_component_override_binding(
+    system: Option<&DesignSystem>,
+    modes: &Modes,
+    path: &str,
+    id: &str,
+    values: &mut BTreeMap<String, Value>,
+) -> Result<bool, String> {
+    let Some(property) = path.strip_prefix("componentOverrides.") else {
+        return Ok(false);
+    };
+    let s = system.ok_or("Bindings require a design system")?;
+    let variable = s.variables.get(id).ok_or("Missing bound variable")?;
+    if !binding_accepts(path, &variable.kind) {
+        return Err("Variable/property type mismatch".into());
+    }
+    values.insert(property.to_owned(), value_ref_in(s, id, modes)?.clone());
+    Ok(true)
+}
+
+pub(crate) fn resolve_node_with_cache(
+    system: Option<&DesignSystem>,
+    n: &mut Node,
+    modes: &Modes,
+    overridden: impl Fn(&str) -> bool,
+    binding_overridden: impl Fn(&str) -> bool,
+    cache: &mut ParsedStyleCache,
+    validate_refs: bool,
 ) -> Result<(), String> {
     if n.bindings.is_empty() && n.style_refs.is_empty() && n.variable_modes.is_empty() {
         return Ok(());
@@ -1263,7 +2239,9 @@ pub(crate) fn resolve_node(
     let s = system.ok_or("Bindings require a design system")?;
     // Overrides may introduce references that were absent during document
     // validation. Check them even when an explicit value masks their result.
-    validate_node(s, n)?;
+    if validate_refs {
+        validate_node(s, n)?;
+    }
     if n.bindings.is_empty() && n.style_refs.is_empty() {
         return Ok(());
     }
@@ -1286,7 +2264,9 @@ pub(crate) fn resolve_node(
     {
         corners.apply(n);
     }
-    let mut json = serde_json::to_value(&*n).map_err(|e| e.to_string())?;
+    let old_width = n.width;
+    let old_height = n.height;
+    let old_text = n.bindings.contains_key("text").then(|| n.text.clone());
     // An explicit override blocks a binding only on the same path or an
     // ancestor of it. Treating the top-level field (`fills`, `layout`) as the
     // override unit silently froze `fills.0.color` after editing
@@ -1294,28 +2274,35 @@ pub(crate) fn resolve_node(
     let field_overridden = |field: &str| {
         let mut current = Some(field);
         while let Some(path) = current {
-            if overridden(path) {
+            if binding_overridden(path) {
                 return true;
             }
             current = path.rfind('.').map(|at| &path[..at]);
         }
         false
     };
-    let mut deferred_style_bindings: Vec<(String, String)> = Vec::new();
-    for (field, id) in &n.style_refs {
+    let mut deferred_style_bindings: Vec<(&str, &str)> = Vec::new();
+    let mut deferred_remapped_bindings: Vec<(String, &str)> = Vec::new();
+    let mut style_entries: Vec<(String, String)> = Vec::new();
+    if !n.style_refs.is_empty() {
+        style_entries.reserve(n.style_refs.len());
+        for (field, id) in &n.style_refs {
+            style_entries.push((field.clone(), id.clone()));
+        }
+    }
+    for (field, id) in &style_entries {
         if field == "fills" && n.sketch_layer_style_overridden {
             continue;
         }
         if !overridden(field) {
-            let shared = &s.styles[id];
+            let shared = &s.styles[id.as_str()];
             // Stroke styles are paint styles whose payload is `strokes`, not fills.
             if field == "strokes" {
                 if !shared.strokes.is_empty() {
-                    json["strokes"] =
-                        serde_json::to_value(&shared.strokes).map_err(|e| e.to_string())?;
+                    n.strokes = shared.strokes.clone();
                     for (path, var_id) in &shared.bindings {
                         if path.starts_with("strokes.") {
-                            deferred_style_bindings.push((path.clone(), var_id.clone()));
+                            deferred_style_bindings.push((path.as_str(), var_id.as_str()));
                         }
                     }
                 } else {
@@ -1323,138 +2310,192 @@ pub(crate) fn resolve_node(
                     // either fills or strokes. Replace the paint of existing
                     // strokes while keeping their width/alignment (and add a
                     // minimal stroke when the layer has none yet).
-                    let paints: Vec<crate::scene::Paint> =
-                        serde_json::from_value(shared.value.clone()).map_err(|e| e.to_string())?;
-                    let mut strokes: Vec<crate::scene::Stroke> =
-                        serde_json::from_value(json.get("strokes").cloned().unwrap_or(Value::Null))
-                            .unwrap_or_default();
-                    for (at, paint) in paints.into_iter().enumerate() {
-                        if let Some(stroke) = strokes.get_mut(at) {
-                            stroke.paint = paint;
+                    let ParsedStyle::Paint(paints) = cache.get_or_parse(id, shared)? else {
+                        return Err("Shared style/property mismatch".into());
+                    };
+                    for (at, paint) in paints.iter().enumerate() {
+                        if let Some(stroke) = n.strokes.get_mut(at) {
+                            stroke.paint = paint.clone();
                         } else {
-                            let stroke: crate::scene::Stroke = serde_json::from_value(
-                                serde_json::json!({"paint": paint, "width": 1.0}),
-                            )
-                            .map_err(|e| e.to_string())?;
-                            strokes.push(stroke);
+                            n.strokes.push(default_stroke_with_paint(paint.clone()));
                         }
                     }
-                    json["strokes"] = serde_json::to_value(strokes).map_err(|e| e.to_string())?;
+                    n.strokes.truncate(paints.len());
                     // Remap fill-style variable bindings (`fills.<i>.<rest>`) onto the
                     // corresponding stroke paint slots (`strokes.<i>.paint.<rest>`).
                     for (path, var_id) in &shared.bindings {
                         if let Some(rest) = path.strip_prefix("fills.")
                             && let Some((idx, tail)) = rest.split_once('.')
                         {
-                            deferred_style_bindings
-                                .push((format!("strokes.{idx}.paint.{tail}"), var_id.clone()));
+                            deferred_remapped_bindings
+                                .push((format!("strokes.{idx}.paint.{tail}"), var_id.as_str()));
                         }
                     }
                 }
                 continue;
             }
-            let mut value = style_with_defaults(shared)?;
-            // Shared text styles carry typography, never box sizing. Text box
-            // wrapping, overflow truncation, fixed line-box baseline, and
-            // un-included alignment belong to the layer receiving that style.
-            if field == "textStyle"
-                && let Some(local) = &n.text_style
-            {
-                value["wrap"] = Value::Bool(local.wrap);
-                if shared.value.get("wrapStyle").is_none() {
-                    value["wrapStyle"] = Value::String(local.wrap_style.clone());
-                }
-                if shared.value.get("truncation").is_none() {
-                    value["truncation"] = Value::String(local.truncation.clone());
-                }
-                if shared.value.get("maxLines").is_none() {
-                    value["maxLines"] = match local.max_lines {
-                        Some(lines) => Value::from(lines),
-                        None => Value::Null,
+            match field.as_str() {
+                "fills" => {
+                    let ParsedStyle::Paint(paints) = cache.get_or_parse(id, shared)? else {
+                        return Err("Shared style/property mismatch".into());
                     };
+                    n.fills = paints.clone();
+                    // A paint style carrying borders/shadows (full Sketch layer
+                    // style) resolves them together with the fills it replaces.
+                    if shared.kind == "paint" {
+                        if !shared.strokes.is_empty() && !overridden("strokes") {
+                            n.strokes = shared.strokes.clone();
+                        }
+                        if !shared.effects.is_empty() && !overridden("effects") {
+                            n.effects = shared.effects.clone();
+                        }
+                    }
                 }
-                if shared.value.get("writingMode").is_none() {
-                    value["writingMode"] = Value::String(local.writing_mode.clone());
-                }
-                if shared.value.get("direction").is_none() {
-                    value["direction"] = Value::String(local.direction.clone());
-                }
-                let exclude_alignment = shared
-                    .value
-                    .get("includeAlignment")
-                    .and_then(Value::as_bool)
-                    == Some(false);
-                if exclude_alignment || shared.value.get("align").is_none() {
-                    value["align"] = Value::String(local.align.clone());
-                }
-                if exclude_alignment || shared.value.get("verticalAlign").is_none() {
-                    value["verticalAlign"] = Value::String(local.vertical_align.clone());
-                }
-                let has_sketch_fidelity = s
-                    .sketch_containers
-                    .get("sharedStyleFidelity")
-                    .and_then(|styles| styles.get(id))
-                    .is_some();
-                let sketch_local_baseline = matches!(
-                    local.line_box_baseline.as_str(),
-                    "nearest-point" | "sketch-font-leading" | "sketch-fixed-advance"
-                );
-                let shared_has_baseline = shared
-                    .value
-                    .get("lineBoxBaseline")
-                    .and_then(Value::as_str)
-                    .is_some_and(|baseline| !baseline.is_empty());
-                if has_sketch_fidelity || sketch_local_baseline || !shared_has_baseline {
-                    value["lineBoxBaseline"] = Value::String(local.line_box_baseline.clone());
-                }
-                if (has_sketch_fidelity || sketch_local_baseline)
-                    && shared.value.get("lineHeightAuto").and_then(Value::as_bool) != Some(false)
-                    && shared.value.get("lineHeightPixels").is_none()
-                {
-                    value["lineHeightAuto"] = Value::Bool(local.line_height_auto);
-                }
-                if exclude_alignment
-                    || shared.value.get("verticalAlign").is_none()
-                    || ((has_sketch_fidelity || sketch_local_baseline)
-                        && shared
+                "textStyle" => {
+                    let ParsedStyle::Text(parsed) = cache.get_or_parse(id, shared)? else {
+                        return Err("Shared style/property mismatch".into());
+                    };
+                    let mut style = parsed.clone();
+                    // Shared text styles carry typography, never box sizing. Text box
+                    // wrapping, overflow truncation, fixed line-box baseline, and
+                    // un-included alignment belong to the layer receiving that style.
+                    if let Some(local) = n.text_style.as_deref() {
+                        style.wrap = local.wrap;
+                        if shared.value.get("wrapStyle").is_none() {
+                            style.wrap_style = local.wrap_style.clone();
+                        }
+                        if shared.value.get("truncation").is_none() {
+                            style.truncation = local.truncation.clone();
+                        }
+                        if shared.value.get("maxLines").is_none() {
+                            style.max_lines = local.max_lines;
+                        }
+                        if shared.value.get("writingMode").is_none() {
+                            style.writing_mode = local.writing_mode.clone();
+                        }
+                        if shared.value.get("direction").is_none() {
+                            style.direction = local.direction.clone();
+                        }
+                        let exclude_alignment = shared
                             .value
-                            .get("verticalAlign")
+                            .get("includeAlignment")
+                            .and_then(Value::as_bool)
+                            == Some(false);
+                        if exclude_alignment || shared.value.get("align").is_none() {
+                            style.align = local.align.clone();
+                        }
+                        let has_sketch_fidelity = s
+                            .sketch_containers
+                            .get("sharedStyleFidelity")
+                            .and_then(|styles| styles.get(id.as_str()))
+                            .is_some();
+                        let sketch_local_baseline = matches!(
+                            local.line_box_baseline.as_str(),
+                            "nearest-point" | "sketch-font-leading" | "sketch-fixed-advance"
+                        );
+                        let shared_has_baseline = shared
+                            .value
+                            .get("lineBoxBaseline")
                             .and_then(Value::as_str)
-                            .is_none_or(|v| v == "top"))
-                {
-                    value["verticalAlign"] = Value::String(local.vertical_align.clone());
+                            .is_some_and(|baseline| !baseline.is_empty());
+                        if has_sketch_fidelity || sketch_local_baseline || !shared_has_baseline {
+                            style.line_box_baseline = local.line_box_baseline.clone();
+                        }
+                        if (has_sketch_fidelity || sketch_local_baseline)
+                            && shared.value.get("lineHeightAuto").and_then(Value::as_bool)
+                                != Some(false)
+                            && shared.value.get("lineHeightPixels").is_none()
+                        {
+                            style.line_height_auto = local.line_height_auto;
+                        }
+                        if exclude_alignment
+                            || shared.value.get("verticalAlign").is_none()
+                            || ((has_sketch_fidelity || sketch_local_baseline)
+                                && shared
+                                    .value
+                                    .get("verticalAlign")
+                                    .and_then(Value::as_str)
+                                    .is_none_or(|v| v == "top"))
+                        {
+                            style.vertical_align = local.vertical_align.clone();
+                        }
+                    }
+                    n.text_style = Some(Box::new(style));
+                    // Shared text styles keep their source font size beside the
+                    // typography payload. It is a node-level field, so applying the
+                    // style must write `fontSize` as well as `textStyle` (#2622).
+                    let shared_font_size = shared
+                        .value
+                        .get("fontSize")
+                        .and_then(Value::as_f64)
+                        .filter(|size| size.is_finite() && *size > 0. && *size <= 1e7);
+                    if !overridden("fontSize")
+                        && let Some(size) = shared_font_size
+                    {
+                        n.font_size = size;
+                    }
+                    let shared_color = shared
+                        .value
+                        .get("color")
+                        .and_then(Value::as_str)
+                        .filter(|c| !c.is_empty());
+                    let style_ref_overridden = overridden("styleRefs");
+                    if !overridden("fills")
+                        && let Some(color) = shared_color
+                        && (style_ref_overridden || n.fills.is_empty())
+                    {
+                        let mut paint = crate::scene::Paint::blank("solid");
+                        paint.color = color.to_owned();
+                        n.fills = vec![paint];
+                    }
+                    // When an instance overrides `styleRefs.textStyle` (e.g.
+                    // Sketch `_textStyle` override), sync baked template
+                    // `text_runs` so the shared text style's font/size/color
+                    // actually takes effect instead of being masked by the
+                    // master's run attributes (#4657).
+                    if style_ref_overridden && !overridden("textRuns") && n.kind == "text" {
+                        let shared_underline =
+                            shared.value.get("underline").and_then(Value::as_bool);
+                        let shared_strike =
+                            shared.value.get("strikethrough").and_then(Value::as_bool);
+                        for run in &mut n.text_runs {
+                            if let Some(color) = shared_color {
+                                run.color = Some(color.to_owned());
+                            }
+                            if let Some(size) = shared_font_size {
+                                run.font_size = Some(size);
+                            }
+                            if let Some(ts) = n.text_style.as_deref() {
+                                if ts.font_id != "default" {
+                                    run.font_id = Some(ts.font_id.clone());
+                                }
+                                run.weight = Some(ts.weight);
+                                run.italic = ts.italic;
+                                run.letter_spacing = None;
+                            }
+                            if let Some(u) = shared_underline {
+                                run.underline = u;
+                            }
+                            if let Some(st) = shared_strike {
+                                run.strikethrough = st;
+                            }
+                        }
+                    }
                 }
-            }
-            json[field] = value;
-            // Shared text styles keep their source font size beside the
-            // typography payload. It is a node-level field, so applying the
-            // style must write `fontSize` as well as `textStyle` (#2622).
-            if field == "textStyle"
-                && !overridden("fontSize")
-                && let Some(size) = shared
-                    .value
-                    .get("fontSize")
-                    .and_then(Value::as_f64)
-                    .filter(|size| size.is_finite() && *size > 0. && *size <= 1e7)
-            {
-                json["fontSize"] = Value::from(size);
-            }
-            if field == "layoutGrids"
-                && let Some(obj) = json.as_object_mut()
-            {
-                obj.remove("layoutGrid");
-            }
-            // A paint style carrying borders/shadows (full Sketch layer
-            // style) resolves them together with the fills it replaces.
-            if field == "fills" && shared.kind == "paint" {
-                if !shared.strokes.is_empty() && !overridden("strokes") {
-                    json["strokes"] =
-                        serde_json::to_value(&shared.strokes).map_err(|e| e.to_string())?;
+                "effects" => {
+                    let ParsedStyle::Effect(effects) = cache.get_or_parse(id, shared)? else {
+                        return Err("Shared style/property mismatch".into());
+                    };
+                    n.effects = effects.clone();
                 }
-                if !shared.effects.is_empty() && !overridden("effects") {
-                    json["effects"] =
-                        serde_json::to_value(&shared.effects).map_err(|e| e.to_string())?;
+                "layoutGrids" => {
+                    let ParsedStyle::Grid(grids) = cache.get_or_parse(id, shared)? else {
+                        return Err("Shared style/property mismatch".into());
+                    };
+                    n.layout_grids = grids.iter().cloned().collect();
+                    n.layout_grid = None;
                 }
+                _ => return Err("Shared style/property mismatch".into()),
             }
             // Queue style-level variable bindings so fontSize resolves before
             // dependent typography properties such as lineHeight, and node-level
@@ -1470,94 +2511,123 @@ pub(crate) fn resolve_node(
                                 && !shared.effects.is_empty()
                                 && !overridden("effects"))
                     }
-                    "textStyle" => path == "fontSize" || path.starts_with("textStyle."),
+                    "textStyle" => {
+                        path == "opacity" || path == "fontSize" || path.starts_with("textStyle.")
+                    }
                     "effects" => path.starts_with("effects."),
                     _ => false,
                 };
                 if allowed {
-                    deferred_style_bindings.push((path.clone(), var_id.clone()));
+                    deferred_style_bindings.push((path.as_str(), var_id.as_str()));
                 }
             }
         }
     }
     // Resolve style-level fontSize first so pixel lineHeight calculations see it.
-    deferred_style_bindings.sort_by_key(|(path, _)| if path == "fontSize" { 0u8 } else { 1u8 });
+    deferred_style_bindings.sort_by_key(|(path, _)| if *path == "fontSize" { 0u8 } else { 1u8 });
     for (field, id) in deferred_style_bindings {
-        if !field_overridden(&field) {
-            let resolved = resolve_binding_value(s, &field, &id, modes, &mut json)?;
-            set_path(&mut json, &field, resolved)?;
-        }
-    }
-    for (field, id) in n
-        .bindings
-        .iter()
-        .filter(|(field, _)| !field.starts_with("strokeWeights."))
-    {
         if !field_overridden(field) {
-            let resolved = resolve_binding_value(s, field, id, modes, &mut json)?;
-            if let Some(prop) = field.strip_prefix("componentOverrides.") {
-                if let Some(prop_values) = json
-                    .get_mut("instance")
-                    .and_then(|inst| inst.get_mut("propertyValues"))
-                    .and_then(Value::as_object_mut)
-                {
-                    prop_values.insert(prop.to_string(), resolved);
-                }
-                continue;
-            }
-            set_path(&mut json, field, resolved)?;
+            apply_typed_binding(s, n, field, id, modes)?;
         }
     }
-    for (field, id) in n
-        .bindings
-        .iter()
-        .filter(|(field, _)| field.starts_with("strokeWeights."))
-    {
-        if !overridden("strokeWeights") {
-            let resolved = value_in(s, id, modes)?;
-            if !resolved
-                .as_f64()
-                .is_some_and(|w| w.is_finite() && (0. ..=10000.).contains(&w))
-            {
-                return Err("Invalid individual stroke weight".into());
+    for (field, id) in deferred_remapped_bindings {
+        if !field_overridden(&field) {
+            apply_typed_binding(s, n, &field, id, modes)?;
+        }
+    }
+    if !n.bindings.is_empty() {
+        let bindings: Vec<(String, String)> = n
+            .bindings
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        for (field, id) in bindings
+            .iter()
+            .filter(|(field, _)| !field.starts_with("strokeWeights."))
+        {
+            if !field_overridden(field) {
+                apply_typed_binding(s, n, field, id, modes)?;
             }
-            if json.get("strokeWeights").is_none_or(Value::is_null) {
-                let base_w = json
-                    .get("strokes")
-                    .and_then(Value::as_array)
-                    .and_then(|strokes| strokes.first())
-                    .and_then(|stroke| stroke.get("width"))
-                    .and_then(Value::as_f64)
+        }
+        for (field, id) in bindings
+            .iter()
+            .filter(|(field, _)| field.starts_with("strokeWeights."))
+        {
+            if !field_overridden(field) {
+                let resolved = value_ref_in(s, id, modes)?;
+                let Some(weight) = resolved
+                    .as_f64()
                     .filter(|w| w.is_finite() && (0. ..=10000.).contains(w))
-                    .unwrap_or(0.);
-                if let Some(obj) = json.as_object_mut() {
-                    obj.insert(
-                        "strokeWeights".into(),
-                        serde_json::json!([base_w, base_w, base_w, base_w]),
-                    );
+                else {
+                    return Err("Invalid individual stroke weight".into());
+                };
+                let index = field
+                    .strip_prefix("strokeWeights.")
+                    .and_then(|idx| idx.parse::<usize>().ok())
+                    .filter(|&idx| idx < 4)
+                    .ok_or("Binding property does not exist")?;
+                if n.stroke_weights.is_none() {
+                    let base_w = n
+                        .strokes
+                        .first()
+                        .map(|stroke| stroke.width)
+                        .filter(|w| w.is_finite() && (0. ..=10000.).contains(w))
+                        .unwrap_or(0.);
+                    n.stroke_weights = Some(Box::new([base_w, base_w, base_w, base_w]));
                 }
+                n.stroke_weights.as_deref_mut().unwrap()[index] = weight;
             }
-            if let Some(prop) = field.strip_prefix("componentOverrides.") {
-                if let Some(prop_values) = json
-                    .get_mut("instance")
-                    .and_then(|inst| inst.get_mut("propertyValues"))
-                    .and_then(Value::as_object_mut)
-                {
-                    prop_values.insert(prop.to_string(), resolved);
-                }
-                continue;
-            }
-            set_path(&mut json, field, resolved)?;
         }
     }
-    let mut next = serde_json::from_value(json).map_err(|e| e.to_string())?;
-    crate::mutation::reconcile(n, &mut next, false, false);
-    *n = next;
+    crate::mutation::reconcile_size_and_text(n, old_width, old_height, old_text, false);
     Ok(())
 }
 pub(crate) struct NodeModeContext {
     pub inherited: Modes,
     pub effective: Modes,
+}
+/// Whether any node or page can carry a non-default variable mode selection.
+/// When false, every `node_mode_contexts` entry is the default `Modes` scope.
+pub(crate) fn has_mode_selections(doc: &Document) -> bool {
+    doc.design_system
+        .as_ref()
+        .is_some_and(|system| !system.active_modes.is_empty())
+        || doc.pages.iter().any(|page| !page.variable_modes.is_empty())
+        || doc.nodes.values().any(|node| {
+            !node.variable_modes.is_empty()
+                || node
+                    .instance
+                    .as_ref()
+                    .and_then(|instance| instance.overrides.get("$root"))
+                    .is_some_and(|fields| fields.contains_key("variableModes"))
+        })
+}
+/// Validate mode-ancestry structure without materializing default contexts.
+/// Matches `node_mode_contexts` traversal order and errors when no node or
+/// page selects modes.
+pub(crate) fn validate_mode_ancestry(doc: &Document) -> Result<(), String> {
+    fn walk<'a>(
+        doc: &'a Document,
+        id: &'a str,
+        seen: &mut std::collections::HashSet<&'a str>,
+        depth: usize,
+    ) -> Result<(), String> {
+        if depth > 64 || !seen.insert(id) {
+            return Err("Cyclic or repeated node mode ancestry".into());
+        }
+        let n = doc.nodes.get(id).ok_or("Missing mode ancestor")?;
+        for child in &n.children {
+            walk(doc, child.as_str(), seen, depth + 1)?;
+        }
+        Ok(())
+    }
+    let mut seen = std::collections::HashSet::new();
+    for page in &doc.pages {
+        for id in &page.children {
+            walk(doc, id.as_str(), &mut seen, 0)?;
+        }
+    }
+    Ok(())
 }
 /// Effective contexts in the authored/materialized tree. Definition ancestors
 /// outside a placement's ancestry never contribute modes. Each source selection
@@ -1593,7 +2663,7 @@ pub(crate) fn node_mode_contexts(
         {
             // An explicit map replaces template + placement selections, including {}.
             let local =
-                serde_json::from_value(root.clone()).map_err(|_| "Invalid node variable modes")?;
+                Deserialize::deserialize(root).map_err(|_| "Invalid node variable modes")?;
             modes = modes.with_shared(Arc::new(local));
         } else {
             if let Some(template) = n
@@ -1645,11 +2715,31 @@ pub fn resolve(doc: &mut Document) -> Result<(), String> {
 /// reject a valid document on its next edit or reload.
 pub(crate) fn resolve_authored(doc: &mut Document) -> Result<(), String> {
     validate(doc)?;
-    let contexts = node_mode_contexts(doc)?;
     let sketch_metadata = doc
         .design_system
         .as_ref()
         .and_then(|system| system.sketch_containers.get("nodeMetadata"));
+    let needs_pass = sketch_metadata.is_some()
+        || doc.nodes.values().any(|n| {
+            !n.bindings.is_empty()
+                || !n.style_refs.is_empty()
+                || !n.variable_modes.is_empty()
+                || n.boolean_operation.is_some()
+                || n.instance
+                    .as_ref()
+                    .and_then(|i| i.overrides.get("$root"))
+                    .is_some_and(|fields| fields.contains_key("variableModes"))
+        });
+    if !needs_pass {
+        return Ok(());
+    }
+    let default_modes = Modes::default();
+    let contexts = if has_mode_selections(doc) {
+        Some(node_mode_contexts(doc)?)
+    } else {
+        None
+    };
+    let mut style_cache = ParsedStyleCache::default();
     let mut boolean_resizes = Vec::new();
     for n in doc
         .nodes
@@ -1658,14 +2748,27 @@ pub(crate) fn resolve_authored(doc: &mut Document) -> Result<(), String> {
     {
         crate::interop::restore_legacy_sketch_line_box(n, sketch_metadata);
         let old_size = (n.width, n.height);
-        let modes = &contexts[&n.id].effective;
+        let modes = contexts
+            .as_ref()
+            .map_or(&default_modes, |contexts| &contexts[&n.id].effective);
         let placement = n.instance.is_some();
         // Builder takes geometry/paint/text from the main component, not its
         // placement's cached values. Of the placement fields Builder preserves,
         // visible is the only property that can have a variable binding.
-        resolve_node(doc.design_system.as_ref(), n, modes, |field| {
-            placement && field != "visible"
-        })?;
+        resolve_node_with_cache(
+            doc.design_system.as_ref(),
+            n,
+            modes,
+            |field| placement && field != "visible",
+            |field| {
+                placement
+                    && field != "visible"
+                    && field != "componentOverrides"
+                    && !field.starts_with("componentOverrides.")
+            },
+            &mut style_cache,
+            false,
+        )?;
         if n.boolean_operation.is_some() {
             boolean_resizes.push((
                 n.children.clone(),

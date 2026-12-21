@@ -22,7 +22,6 @@ pub(super) fn border_path(node: &Node, s: &Stroke) -> Option<Path> {
         || node.radii != [node.radii[0];4]
         || node.effects.iter().any(|e| e.visible) || node.blend != "normal"
         || node.fills.iter().any(|p| p.visible && (p.kind != "solid" || p.blend != "normal"))
-        || node.strokes.iter().filter(|s| s.visible).count() != 1
         || node.stroke_weights.is_some() || s.side_weights.is_some()
         || !s.width_profile.is_empty() || !s.dash.is_empty() || s.dash_offset != 0.
         || !crate::stroke::Marker::is_none(&s.start_marker) || !crate::stroke::Marker::is_none(&s.end_marker)

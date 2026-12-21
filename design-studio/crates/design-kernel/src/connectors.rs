@@ -279,12 +279,50 @@ pub fn resolve_labels(
         .filter(|n| connector_label_text(n).is_some())
         .map(|n| n.id.clone())
         .collect();
+    let mut parents: BTreeMap<String, String> = BTreeMap::new();
+    for node in doc.nodes.values() {
+        for child in &node.children {
+            parents.insert(child.clone(), node.id.clone());
+        }
+    }
+    let world_matrix = |doc: &Document, start: &str| -> Transform {
+        let mut chain = Vec::new();
+        let mut cur = Some(start);
+        while let Some(nid) = cur {
+            if let Some(node) = doc.nodes.get(nid) {
+                chain.push(node.transform);
+                cur = parents.get(nid).map(String::as_str);
+            } else {
+                break;
+            }
+        }
+        let mut acc = Transform::default();
+        for t in chain.into_iter().rev() {
+            acc = acc.concat(t);
+        }
+        acc
+    };
     for id in ids {
         let Some(source) = doc.nodes.get(&id).cloned() else {
             continue;
         };
         let Some(conn) = source.connector.as_ref() else {
             continue;
+        };
+        let world = world_matrix(doc, &id);
+        let det = world.0[0] * world.0[3] - world.0[1] * world.0[2];
+        let (flip_x, flip_y) = if det < -1e-9 {
+            let x_neg = world.0[0] < -1e-9 || (world.0[0].abs() <= 1e-9 && world.0[1] < 0.0);
+            let y_neg = world.0[3] < -1e-9 || (world.0[3].abs() <= 1e-9 && world.0[2] < 0.0);
+            if x_neg && !y_neg {
+                (-1.0_f64, 1.0_f64)
+            } else if y_neg && !x_neg {
+                (1.0_f64, -1.0_f64)
+            } else {
+                (-1.0_f64, 1.0_f64)
+            }
+        } else {
+            (1.0_f64, 1.0_f64)
         };
         let anchor = if let Some(net) = source.network.as_deref() {
             point_along_connector(net, conn.label_position.unwrap_or(0.5))
@@ -327,7 +365,14 @@ pub fn resolve_labels(
         if show_bg {
             let mut bg = crate::facet::sample_node(&bg_id, "rectangle");
             bg.name = format!("{} label background", source.name);
-            bg.transform = Transform([1., 0., 0., 1., anchor.x - pill_w * 0.5, anchor.y - pill_h * 0.5]);
+            bg.transform = Transform([
+                flip_x,
+                0.,
+                0.,
+                flip_y,
+                anchor.x - flip_x * pill_w * 0.5,
+                anchor.y - flip_y * pill_h * 0.5,
+            ]);
             bg.width = pill_w;
             bg.height = pill_h;
             bg.radii = [6.0; 4];
@@ -353,7 +398,14 @@ pub fn resolve_labels(
 
         let mut text_node = crate::facet::sample_node(&text_id, "text");
         text_node.name = format!("{} label", source.name);
-        text_node.transform = Transform([1., 0., 0., 1., anchor.x - text_w * 0.5, anchor.y - text_h * 0.5]);
+        text_node.transform = Transform([
+            flip_x,
+            0.,
+            0.,
+            flip_y,
+            anchor.x - flip_x * text_w * 0.5,
+            anchor.y - flip_y * text_h * 0.5,
+        ]);
         text_node.width = text_w;
         text_node.height = text_h;
         text_node.text = source.text.clone();
@@ -691,5 +743,50 @@ mod tests {
         let link = &doc.nodes["link"];
         assert_eq!(link.children.len(), 2, "renderer layout must materialize connector label children");
         assert_eq!(doc.nodes[&link.children[1]].text, "Yes");
+    }
+
+    #[test]
+    fn r5_4582_connector_label_unflips_inside_horizontally_flipped_group() {
+        use serde_json::json;
+        let json = json!({
+            "schemaVersion": 10,
+            "id": "d-flip",
+            "name": "flipped-connector",
+            "pages": [{"id": "p", "name": "P", "background": "#ffffff", "children": ["grp"]}],
+            "nodes": {
+                "grp": {
+                    "id": "grp",
+                    "kind": "group",
+                    "name": "Flipped Group",
+                    "transform": [-1.0, 0.0, 0.0, 1.0, 300.0, 0.0],
+                    "width": 200.0,
+                    "height": 100.0,
+                    "children": ["link"]
+                },
+                "link": {
+                    "id": "link",
+                    "kind": "vector",
+                    "name": "Connector",
+                    "text": "Flow",
+                    "width": 1.0,
+                    "height": 1.0,
+                    "strokes": [{"paint": {"kind": "solid", "color": "#333333"}, "width": 2.0}],
+                    "connector": {
+                        "from": {"point": {"x": 0.0, "y": 50.0}},
+                        "to": {"point": {"x": 200.0, "y": 50.0}},
+                        "style": "straight"
+                    }
+                }
+            }
+        });
+        let mut engine = crate::renderer::Engine::new();
+        engine.load_document(&json.to_string()).unwrap();
+        engine.resolve_layout().unwrap();
+        let doc = engine.doc.as_ref().unwrap();
+        let link = &doc.nodes["link"];
+        assert_eq!(link.children.len(), 2);
+        let txt = &doc.nodes[&link.children[1]];
+        assert_eq!(txt.transform.0[0], -1.0, "label must counter-flip horizontally under a flipped parent");
+        assert_eq!(txt.transform.0[3], 1.0);
     }
 }

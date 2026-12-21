@@ -1,7 +1,7 @@
 import { fitBounds } from './canvas-camera'
 import { selectionParentBounds } from './canvas-view'
 import type { Editor } from './engine'
-import { userPages } from './fig-document'
+import { realPages } from './fig-document'
 import { inverse, multiply, unionBounds, worldMatrix, type ParentMap } from './geometry'
 import { interfacePreference } from './interface-preference'
 import { pageMoveRoots } from './layer-drop'
@@ -45,7 +45,7 @@ function section(doc: DesignDocument, id: string, library: ReadonlySet<string>) 
 
 export function sendSelection(editor: Editor): SendSelection | undefined {
   const { doc, selection, page, version } = editor.state
-  if (!selection.length || !userPages(doc).some(p => p.id === page)) return
+  if (!selection.length || !realPages(doc).some(p => p.id === page)) return
   const owner = { doc, page, version, session: editor.sessionGeneration }
   if (!available(editor, owner)) return
   const parents = editor.parentMap(doc)
@@ -78,7 +78,7 @@ export function sendTargets(editor: Editor, request: SendSelection): SendTarget[
   // Library refresh owns these page roots, even when there is no installed
   // symbol yet. They must not become destinations for authored content.
   const managed = new Set(Object.values(doc.designSystem?.libraries ?? {}).map(lib => lib.pageId))
-  for (const page of userPages(doc)) {
+  for (const page of realPages(doc)) {
     if (managed.has(page.id)) continue
     const visit = (id: string, name: string, depth: number, children: string[]) => {
       targets.push({ id, name, page: page.id, depth, current: roots.every(root => parents.get(root) === id) })

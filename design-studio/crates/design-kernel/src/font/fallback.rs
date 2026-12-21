@@ -3,7 +3,7 @@ use super::{
     Fonts, ParsedFontFace, PlatformFamily, PlatformScriptPreference, TextStyle,
     cluster_platform_script_preference, is_cjk_han_platform_family,
 };
-use std::collections::{HashMap, HashSet};
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::sync::Arc;
 
 impl Fonts {
@@ -11,7 +11,7 @@ impl Fonts {
     /// cache while keeping the same 64-entry clear rule as the primary fast path.
     fn probe_fallback_candidate<'a>(
         &self,
-        coverage_faces: &mut HashMap<(&'a str, u32), Option<Arc<ParsedFontFace>>>,
+        coverage_faces: &mut FxHashMap<(&'a str, u32), Option<Arc<ParsedFontFace>>>,
         id: &'a str,
         weight: f32,
         cluster: &str,
@@ -40,8 +40,8 @@ impl Fonts {
         family: &'a PlatformFamily,
         weight: f32,
         cluster: &str,
-        coverage_faces: &mut HashMap<(&'a str, u32), Option<Arc<ParsedFontFace>>>,
-        seen: &mut HashSet<&'a str>,
+        coverage_faces: &mut FxHashMap<(&'a str, u32), Option<Arc<ParsedFontFace>>>,
+        seen: &mut FxHashSet<&'a str>,
     ) -> Option<&'a str> {
         if family.faces.is_empty() {
             return None;
@@ -76,13 +76,13 @@ impl Fonts {
     /// document fallbacks are always probed. Return the first covering face.
     pub(super) fn resolve_fallback_faces<'a>(
         &'a self,
-        coverage_faces: &mut HashMap<(&'a str, u32), Option<Arc<ParsedFontFace>>>,
+        coverage_faces: &mut FxHashMap<(&'a str, u32), Option<Arc<ParsedFontFace>>>,
         preferred_ui: Option<&'a str>,
         font_id: &'a str,
         weight: f32,
         cluster: &str,
         style: &'a TextStyle,
-        platform_seen: &mut HashSet<&'a str>,
+        platform_seen: &mut FxHashSet<&'a str>,
     ) -> Option<&'a str> {
         let mut default_seen = preferred_ui == Some("default")
             || font_id == "default"

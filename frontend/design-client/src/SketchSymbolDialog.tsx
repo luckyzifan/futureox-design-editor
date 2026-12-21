@@ -4,7 +4,7 @@ import type { Editor } from './engine'
 import { useInterfacePreferences } from './interface-preference'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { commitPendingEdits } from './pending-edits'
-import { userPages } from './fig-document'
+import { realPages } from './fig-document'
 import { sketchComponentEntries } from './sketch-variants'
 import { componentsPage, createSketchSymbol, sketchSourceInPlace, sketchSymbolSelection } from './sketch-symbol'
 import './frame-presets.css'
@@ -79,7 +79,7 @@ export function SketchSymbolDialog({ editor, target, onClose }: {
             <select aria-label={en ? 'Page' : '页面'} value={destination} onChange={event => setDestination(event.target.value)}>
               <option value="">{componentsPage(doc)?.name ?? (en ? 'New Components Page' : '新建“组件”页面')}</option>
               <option value={target.page}>{en ? 'Current Page' : '当前页面'}</option>
-              <optgroup label={en ? 'Pages' : '页面'}>{userPages(doc).filter(page => page.id !== target.page)
+              <optgroup label={en ? 'Pages' : '页面'}>{realPages(doc).filter(page => page.id !== target.page)
                 .map(page => <option key={page.id} value={page.id}>{page.name}</option>)}</optgroup>
             </select>
           </label>}

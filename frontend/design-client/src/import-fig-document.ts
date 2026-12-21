@@ -1,4 +1,4 @@
-import type { DesignDocument, Effect, Paint, RulerGuide, Stroke } from './model'
+import type { DesignDocument, Effect, Paint, RulerGuide, Stroke, TextStyle } from './model'
 import { defaultTextStyle } from './model'
 import { applyFigTextLayout, figTextCase, parseFigFontStyle } from './import-fig-text'
 import { isFigCodeLayerRecord, isFigShaderPaint } from './import-fig-nodes'
@@ -59,14 +59,13 @@ function variantMap(name: string): Record<string, string> | undefined {
   return count > 0 && count <= 16 ? map : undefined
 }
 
-function weightOf(style: unknown): number | undefined {
-  return typeof style === 'string' ? parseFigFontStyle(style).weight : undefined
-}
-
 function textStyleOf(record: FigRecord, warnings: Warnings) {
-  const fontSize = record.fontSize || 16
-  const style = {
+  const fontSize = typeof record.fontSize === 'number' && Number.isFinite(record.fontSize) && record.fontSize > 0
+    ? Math.max(1, Math.min(4096, record.fontSize))
+    : 16
+  const style: TextStyle & { fontSize?: number } = {
     ...defaultTextStyle(),
+    fontSize,
     wrap: record.textAutoResize !== 'WIDTH_AND_HEIGHT',
     paragraphSpacing: record.paragraphSpacing || 0,
     paragraphIndent: record.paragraphIndent || 0,
@@ -75,8 +74,9 @@ function textStyleOf(record: FigRecord, warnings: Warnings) {
         : record.textAlignHorizontal === 'JUSTIFIED' ? 'justify' as const
           : 'start' as const,
   }
-  const weight = weightOf(record.fontName?.style)
-  if (weight) style.weight = weight
+  const parsedFont = parseFigFontStyle(typeof record.fontName?.style === 'string' ? record.fontName.style : undefined)
+  if (parsedFont.weight) style.weight = parsedFont.weight
+  if (parsedFont.italic) style.italic = true
   if (record.lineHeight?.units === 'PIXELS' && fontSize >= 1 && Number.isFinite(record.lineHeight.value)) {
     style.lineHeight = Math.max(0.1, Math.min(10, record.lineHeight.value / fontSize))
     if (record.lineHeight.value >= 0.1 && record.lineHeight.value <= 40960) {
@@ -179,7 +179,8 @@ export function applyFigDocumentSemantics(
   const internalPages = internalPageIds.size
     ? doc.pages.filter(page => internalPageIds.has(page.id)).map(page => page.id)
     : []
-  if (typeof document?.name === 'string' && document.name.trim() && document.name.length <= 200 && document.name !== 'Document')
+  const genericName = typeof document?.name === 'string' && /^(?:untitled|未命名(?:设计)?|document)$/i.test(document.name.trim())
+  if (typeof document?.name === 'string' && !genericName && document.name.trim() && document.name.length <= 200)
     doc.name = document.name
   else if (typeof document?.name === 'string' && document.name.length > 200)
     remember(notes, `document name exceeds 200 UTF-16 code units and was kept as ${tools.fallbackName}`)
@@ -293,20 +294,32 @@ export function applyFigDocumentSemantics(
       if (!map) { promoted = false; break }
       parsed.push([child, map])
     }
-    const axes = parsed[0] ? Object.keys(parsed[0][1]).sort().join('\0') : ''
+    const allAxesSet = new Set<string>()
+    for (const [, map] of parsed) {
+      for (const axis of Object.keys(map)) allAxesSet.add(axis)
+    }
+    const allAxes = [...allAxesSet].sort()
+    const normalizedParsed = promoted && allAxes.length > 0 && allAxes.length <= 16
+      ? parsed.map(([child, map]): [string, Record<string, string>] => {
+        const filled = { ...map }
+        for (const axis of allAxes) {
+          if (!Object.hasOwn(filled, axis)) filled[axis] = 'Default'
+        }
+        return [child, filled]
+      })
+      : []
     const seen = new Set<string>()
-    const unique = promoted && parsed.every(([, map]) => {
-      const signature = JSON.stringify(Object.keys(map).sort().map(name => [name, map[name]]))
-      const sameAxes = Object.keys(map).sort().join('\0') === axes
+    const unique = promoted && normalizedParsed.length === parsed.length && normalizedParsed.every(([, map]) => {
+      const signature = JSON.stringify(allAxes.map(name => [name, map[name]]))
       const fresh = !seen.has(signature)
       seen.add(signature)
-      return sameAxes && fresh
+      return fresh
     })
     if (!unique) {
       remember(notes, `component set ${node.name} was kept as a frame; variant names must be unique Key=Value pairs on main components`)
       continue
     }
-    for (const [child, map] of parsed) doc.nodes[child].component!.variants = map
+    for (const [child, map] of normalizedParsed) doc.nodes[child].component!.variants = map
     delete node.component
     node.componentSet = true
   }
@@ -392,6 +405,26 @@ export function figConsumptionFieldName(entry: FigRecord | undefined): string {
   const nodeField = entry?.nodeField
   if (nodeField === 42 || nodeField === '42' || nodeField === 'TEXT_DATA') return 'TEXT_DATA'
   return named === 'MISSING' ? named : ''
+}
+
+function figStyleIdAtOffset(text: string, styleIds: readonly unknown[], start: number): number | undefined {
+  if (!styleIds.length || !Number.isFinite(start)) return undefined
+  const offset = Math.max(0, Math.min(text.length, Math.trunc(start)))
+  let index = offset
+  if (styleIds.length < text.length && /[\uD800-\uDBFF][\uDC00-\uDFFF]/.test(text)) {
+    index = 0
+    for (let i = 0; i < offset; i++) {
+      const code = text.charCodeAt(i)
+      if (code >= 0xd800 && code <= 0xdbff && i + 1 < offset) {
+        const next = text.charCodeAt(i + 1)
+        if (next >= 0xdc00 && next <= 0xdfff) i++
+      }
+      index++
+    }
+  }
+  if (index < 0 || index >= styleIds.length) return undefined
+  const id = styleIds[index]
+  return typeof id === 'number' && Number.isFinite(id) ? id : undefined
 }
 
 const VARIABLE_FIELDS: Record<string, string> = {
@@ -505,7 +538,8 @@ export function figVariableScopes(record: FigRecord, kind: string): string[] | u
 }
 
 function formatUnit(value: number) {
-  const text = String(value)
+  const rounded = Number(value.toPrecision(7))
+  const text = String(Object.is(rounded, -0) ? 0 : rounded)
   return text.endsWith('.0') ? text.slice(0, -2) : text
 }
 
@@ -539,7 +573,7 @@ export function figTimingMillis(value: FigRecord | undefined) {
   const millis = seconds * 1000
   if (millis > 1e7) return
   const rounded = Math.round(millis)
-  return Math.abs(millis - rounded) < 1e-6 ? rounded : millis
+  return Math.abs(millis - rounded) < 1e-3 ? rounded : millis
 }
 
 export function figEasingCurve(data: FigRecord | undefined) {
@@ -594,10 +628,18 @@ function pushFigNote(doc: DesignDocument, note: string) {
   const systemDoc = system(doc)
   const receipt = (systemDoc.sketchContainers?.figDocument ?? { source: 'figma' }) as FigRecord
   const stored = Array.isArray(receipt.notes) ? receipt.notes : []
-  stored.push(note)
+  if (stored.length < 32 && !stored.includes(note)) stored.push(note)
   receipt.notes = stored
   systemDoc.sketchContainers ??= {}
   systemDoc.sketchContainers.figDocument = receipt
+}
+
+function parseFigVersionTuple(record: FigRecord): readonly [number, number] {
+  if (typeof record?.version !== 'string') return [0, 0]
+  const [a, b] = record.version.split(':')
+  const major = Number.parseInt(a ?? '', 10)
+  const minor = Number.parseInt(b ?? '', 10)
+  return [Number.isFinite(major) ? major : 0, Number.isFinite(minor) ? minor : 0]
 }
 
 export type FigPaintSlots = Map<string, { fills?: Array<number | undefined>; strokes?: Array<number | undefined> }>
@@ -606,19 +648,65 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
   const modeNames = new Map<string, string>()
   const collectionBySet = new Map<string, string>()
   const systemDoc = system(doc)
+  const groupedSets = new Map<string, Array<{ id: string; record: FigRecord; index: number }>>()
+  let setIndex = 0
   for (const [id, record] of records) {
     if (record.type !== 'VARIABLE_SET') continue
-    const parsed = figCollectionModes(record)
     const collectionId = typeof record.key === 'string' && record.key ? record.key : id
-    const collectionName = record.name || 'Variables'
-    if (parsed.truncated) pushFigNote(doc, `variable collection ${collectionName} has more than 32 modes; modes after the first 32 were not imported`)
-    if (parsed.duplicateNames) pushFigNote(doc, `variable collection ${collectionName} repeats a mode name; values for that name share one mode`)
-    if (systemDoc.collections[collectionId]) pushFigNote(doc, `variable collection ${collectionId} was defined more than once; the later mode list was kept`)
-    for (const [modeId, name] of parsed.modeNames) modeNames.set(modeId, name)
-    collectionBySet.set(id, collectionId)
-    if (typeof record.key === 'string' && record.key) collectionBySet.set(record.key, collectionId)
-    systemDoc.collections[collectionId] = { name: collectionName, modes: parsed.modes, defaultMode: parsed.defaultMode }
-    systemDoc.activeModes[collectionId] = parsed.defaultMode
+    let bucket = groupedSets.get(collectionId)
+    if (!bucket) { bucket = []; groupedSets.set(collectionId, bucket) }
+    bucket.push({ id, record, index: setIndex++ })
+  }
+  const usedNames = new Map<string, number>()
+  for (const [collectionId, group] of groupedSets) {
+    let allExternal = true
+    const parsedEntries = group.map(entry => {
+      const parsed = figCollectionModes(entry.record)
+      const isExternal = typeof entry.record.sourceLibraryKey === 'string' && entry.record.sourceLibraryKey.length > 0
+      allExternal = allExternal && isExternal
+      for (const [modeId, name] of parsed.modeNames) modeNames.set(modeId, name)
+      collectionBySet.set(entry.id, collectionId)
+      if (typeof entry.record.key === 'string' && entry.record.key) collectionBySet.set(entry.record.key, collectionId)
+      return { ...entry, parsed, version: parseFigVersionTuple(entry.record) }
+    })
+    let best = parsedEntries[0]
+    for (let i = 1; i < parsedEntries.length; i++) {
+      const cur = parsedEntries[i]
+      if (
+        cur.parsed.modes.length > best.parsed.modes.length ||
+        (cur.parsed.modes.length === best.parsed.modes.length && (
+          cur.version[0] > best.version[0] ||
+          (cur.version[0] === best.version[0] && cur.version[1] > best.version[1]) ||
+          (cur.version[0] === best.version[0] && cur.version[1] === best.version[1] && cur.index > best.index)
+        ))
+      ) {
+        best = cur
+      }
+    }
+    const baseName = best.record.name || 'Variables'
+    const mergedModes = [...best.parsed.modes]
+    let truncated = best.parsed.truncated
+    let duplicateNames = best.parsed.duplicateNames
+    for (const entry of parsedEntries) {
+      truncated = truncated || entry.parsed.truncated
+      duplicateNames = duplicateNames || entry.parsed.duplicateNames
+      for (const mode of entry.parsed.modes) {
+        if (!mergedModes.includes(mode)) {
+          if (mergedModes.length < 32) mergedModes.push(mode)
+          else truncated = true
+        }
+      }
+    }
+    if (truncated) pushFigNote(doc, `variable collection ${baseName} has more than 32 modes; modes after the first 32 were not imported`)
+    if (duplicateNames) pushFigNote(doc, `variable collection ${baseName} repeats a mode name; values for that name share one mode`)
+    if (parsedEntries.length > 1 && !allExternal) {
+      pushFigNote(doc, `variable collection ${collectionId} was defined more than once; the later mode list was kept`)
+    }
+    const nameCount = (usedNames.get(baseName) ?? 0) + 1
+    usedNames.set(baseName, nameCount)
+    const displayName = nameCount > 1 && allExternal ? `${baseName} (${nameCount})` : baseName
+    systemDoc.collections[collectionId] = { name: displayName, modes: mergedModes, defaultMode: best.parsed.defaultMode }
+    systemDoc.activeModes[collectionId] = best.parsed.defaultMode
   }
   const keyToId = new Map<string, string>()
   const drafts: Array<[string, FigRecord]> = []
@@ -820,10 +908,11 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
           if (cTarget && systemDoc.variables[cTarget]?.kind === 'color') styleColorVars.set(entry.styleID, cTarget)
         }
         if (styleColorVars.size) {
-          const styleIds = record.textData.characterStyleIDs as number[]
+          const styleIds = record.textData.characterStyleIDs as unknown[]
+          const text = typeof node.text === 'string' ? node.text : ''
           for (let ri = 0; ri < Math.min(node.textRuns.length, 64); ri++) {
-            const sid = styleIds[node.textRuns[ri].start]
-            const cTarget = styleColorVars.get(sid)
+            const sid = figStyleIdAtOffset(text, styleIds, node.textRuns[ri].start)
+            const cTarget = sid === undefined ? undefined : styleColorVars.get(sid)
             if (cTarget) {
               const path = `textRuns.${ri}.color`
               if (!node.bindings?.[path]) node.bindings = { ...node.bindings, [path]: cTarget }
@@ -896,6 +985,7 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
               LETTER_SPACING: 'textStyle.letterSpacing',
               PARAGRAPH_SPACING: 'textStyle.paragraphSpacing',
               PARAGRAPH_INDENT: 'textStyle.paragraphIndent',
+              OPACITY: 'opacity',
             } as Record<string, string>)[fieldName]
             if (!path) continue
             const data = unwrapFigConsumptionData(entry?.variableData, false)
@@ -944,9 +1034,11 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
   let unresolvedModes = false
   if (ids) {
     for (const [source, record] of records) {
-      const node = doc.nodes[ids.get(source) || '']
       const entries = record.variableModeBySetMap?.entries
-      if (!node || !Array.isArray(entries) || !entries.length) continue
+      if (!Array.isArray(entries) || !entries.length) continue
+      const mapped = ids.get(source) || ''
+      const target = doc.nodes[mapped] ?? doc.pages.find(page => page.id === mapped)
+      if (!target) continue
       const modes: Record<string, string> = {}
       for (const entry of entries) {
         const set = entry?.variableSetID
@@ -957,7 +1049,7 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
         else unresolvedModes = true
       }
       if (Object.keys(modes).length) {
-        node.variableModes = modes
+        target.variableModes = modes
         doc.schemaVersion = Math.max(doc.schemaVersion, 6) as DesignDocument['schemaVersion']
       }
     }
@@ -972,6 +1064,7 @@ function opacityBindingPath(path: string) {
 
 function scaledFigOpacityVariable(
   system: NonNullable<DesignDocument['designSystem']>,
+  uses: Map<string, Set<string>>,
   id: string,
   memo: Map<string, string>,
   stack: Set<string>,
@@ -984,12 +1077,19 @@ function scaledFigOpacityVariable(
     memo.set(id, id)
     return id
   }
+  const entries = Object.values(source.values)
+  const sharedNonOpacity = [...(uses.get(id) ?? [])].some(field => !opacityBindingPath(field))
+  if (sharedNonOpacity && entries.length > 0 &&
+      entries.every(value => typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 1)) {
+    memo.set(id, id)
+    return id
+  }
   stack.add(id)
   const values: typeof source.values = {}
   let scaled = false
   for (const [mode, value] of Object.entries(source.values)) {
     if (value && typeof value === 'object' && 'alias' in value) {
-      const next = scaledFigOpacityVariable(system, value.alias, memo, stack)
+      const next = scaledFigOpacityVariable(system, uses, value.alias, memo, stack)
       if (next !== value.alias) scaled = true
       values[mode] = { alias: next }
     } else if (typeof value === 'number' && Number.isFinite(value)) {
@@ -1056,6 +1156,9 @@ export function normalizeFigOpacityBindings(doc: DesignDocument) {
       if (bindings && typeof bindings === 'object' && !Array.isArray(bindings)) take(bindings as Record<string, unknown>)
     }
   }
+  for (const style of Object.values(system.styles)) {
+    if (style.bindings) take(style.bindings)
+  }
   if (!sites.length) return
   const inplace = new Set<string>()
   for (const [id, fields] of uses) {
@@ -1073,7 +1176,7 @@ export function normalizeFigOpacityBindings(doc: DesignDocument) {
   for (const site of sites) {
     const current = site.map[site.field]
     if (typeof current !== 'string' || inplace.has(current)) continue
-    const next = scaledFigOpacityVariable(system, current, memo, stack)
+    const next = scaledFigOpacityVariable(system, uses, current, memo, stack)
     if (next !== current) site.map[site.field] = next
   }
 }

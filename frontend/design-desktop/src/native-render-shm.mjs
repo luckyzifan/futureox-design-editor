@@ -8,8 +8,8 @@ import { rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { MAX_METADATA_BYTES, MAX_RGBA_BYTES, range } from './native-render-frame.mjs'
-const FRAME_MAGIC = Buffer.from('FRS1')
-const CONTROL_MAGIC = Buffer.from('FRB1')
+import { createHostErrorReporter } from './host-error-log.mjs'
+const reportHostError = createHostErrorReporter()
 const METADATA_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 const MAX_PARTS = 65536
 // The host preallocates exactly one maximum frame, matching MAX_RGBA_BYTES.
@@ -30,16 +30,17 @@ export function createFrameSlot() {
   return { dir, path: file, fd }
 }
 
-export async function releaseFrameSlot({ fd, dir }) {
+export async function releaseFrameSlot({ fd, dir }, { reportError = reportHostError } = {}) {
   if (fd !== undefined) { try { closeSync(fd) } catch {} }
   // Windows can hold the handle briefly after the renderer exits.
   try { await rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }) }
-  catch { console.warn('原生渲染桥:临时帧槽清理失败') }
+  catch { reportError('native-render-shm-cleanup') }
 }
 
 /** The wire parser has checked the dimensions and the maximum allocation. */
 export function readFrameSlot({ fd }, bytes, isCurrent) {
-  const target = new Uint8Array(bytes)
+  // Exact unpooled backing store; resolves only once all `bytes` are read from fd.
+  const target = bytes === 0 ? new Uint8Array(0) : new Uint8Array(Buffer.allocUnsafeSlow(bytes).buffer, 0, bytes)
   return new Promise((resolve, reject) => {
     let offset = 0
     const step = () => {
@@ -65,8 +66,8 @@ export class NativeRenderShmFrame {
     this.parts.push(chunk)
     if (!this.expected && this.received >= 12) {
       const header = range(this.parts, 0, 12)
-      const frame = header.subarray(0, 4).equals(FRAME_MAGIC)
-      if (!frame && !header.subarray(0, 4).equals(CONTROL_MAGIC)) throw Error('Invalid native render protocol')
+      const frame = header[0] === 0x46 && header[1] === 0x52 && header[2] === 0x53 && header[3] === 0x31
+      if (!frame && !(header[0] === 0x46 && header[1] === 0x52 && header[2] === 0x42 && header[3] === 0x31)) throw Error('Invalid native render protocol')
       const metadata = header.readUInt32LE(4), binary = header.readUInt32LE(8)
       if (!metadata || metadata > MAX_METADATA_BYTES || binary > MAX_RGBA_BYTES) throw Error('Native render payload exceeds limit')
       // Only an FRS1 frame may declare pixels; anything else stays on the wire.

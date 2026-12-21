@@ -38,8 +38,8 @@ default = [
 # desktop and WebAssembly builds keep all document adapters.
 document-interop = ["futureox-design-formats/fig"]
 pdf-interop = ["futureox-design-formats/pdf-interop"]
-heic-decode = []
-heic-export = ["heic-decode"]
+heic-decode = ["futureox-design-formats/heic"]
+heic-export = ["heic-decode", "futureox-design-formats/heic-export"]
 video-export = ["futureox-design-runtime/video-export"]
 svg-export = []
 sketch-legacy-plist = ["document-interop", "futureox-design-formats/sketch-legacy-plist"]
@@ -84,6 +84,10 @@ im.workspace = true
 lz4_flex.workspace = true
 zip.workspace = true
 miniz_oxide.workspace = true
+foldhash.workspace = true
+hashbrown.workspace = true
+rustc-hash.workspace = true
+smallvec.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # Splash text masks. System FreeType is Poppler's text rasterizer. WASM keeps
@@ -98,7 +102,7 @@ ouroboros = { version = "=0.18.5", optional = true }
 mimalloc = "0.1.52"
 
 [target.'cfg(windows)'.dependencies]
-winreg = "=0.56.0"
+winreg.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 futureox-design-formats = { path = "../design-formats", default-features = false, features = ["fig"] }

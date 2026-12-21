@@ -62,7 +62,7 @@ export function resizeNodeDimension(node: DesignNode, axis: 'width' | 'height', 
       if (node.sizing || node.kind === 'text') {
         node.sizing = { ...defaultSizing(), ...node.sizing, [axis]: 'fixed' }
       }
-      if (node.kind === 'text') node.textStyle = { ...defaultTextStyle(), ...node.textStyle, wrap: true }
+      if (node.kind === 'text') node.textStyle = { ...defaultTextStyle(), ...node.textStyle, wrap: node.sizing?.width !== 'hug' }
     }
     return
   }
@@ -124,6 +124,12 @@ export function canFitFrameContents(doc: DesignDocument, frame: DesignNode, sket
   })
 }
 
+function isTransparentConstraintGroup(node: DesignNode | undefined): boolean {
+  if (!node || node.kind !== 'group' || node.graphic || node.instance || node.booleanOperation) return false
+  const [a, b, c, d] = node.transform
+  return Math.abs(a - 1) < 1e-6 && Math.abs(b) < 1e-6 && Math.abs(c) < 1e-6 && Math.abs(d - 1) < 1e-6
+}
+
 /** Resize the frame in its own axes. Rebase direct children so their world
  * transforms and the pin modes used by the next ordinary resize stay intact. */
 export function frameCropPatches(doc: DesignDocument, id: string, patch: Partial<DesignNode>): Record<string, Partial<DesignNode>> {
@@ -132,14 +138,36 @@ export function frameCropPatches(doc: DesignDocument, id: string, patch: Partial
   const transform = patch.transform ?? frame.transform
   const offset = transform.every((value, index) => value === frame.transform[index])
     ? undefined : multiply(inverse(transform), frame.transform)
+  const resized = width !== frame.width || height !== frame.height
   const patches: Record<string, Partial<DesignNode>> = { [id]: patch }
-  for (const id of frame.children) {
-    const child = doc.nodes[id]
-    if (offset || child.constraints && (width !== frame.width || height !== frame.height)) {
-      patches[id] = {
+  const rebaseGroupMembers = (groupId: string) => {
+    const group = doc.nodes[groupId]
+    if (!group) return
+    for (const memberId of group.children) {
+      const member = doc.nodes[memberId]
+      if (!member) continue
+      if (isTransparentConstraintGroup(member)) {
+        rebaseGroupMembers(memberId)
+        continue
+      }
+      if (member.constraints?.frameScoped && resized) {
+        patches[memberId] = {
+          constraints: { ...member.constraints, referenceWidth: width, referenceHeight: height },
+        }
+      }
+    }
+  }
+  for (const childId of frame.children) {
+    const child = doc.nodes[childId]
+    if (!child) continue
+    if (offset || (child.constraints && resized)) {
+      patches[childId] = {
         ...(offset && { transform: multiply(offset, child.transform) }),
         ...(child.constraints && { constraints: { ...child.constraints, referenceWidth: width, referenceHeight: height } }),
       }
+    }
+    if (resized && isTransparentConstraintGroup(child)) {
+      rebaseGroupMembers(childId)
     }
   }
   return patches
@@ -181,7 +209,7 @@ export function resizedNode(source: DesignNode, transform: Matrix, editedAxes?: 
           ...(e.c2 ? { c2: { x: e.c2.x * sx, y: e.c2.y * sy } } : {}) })),
       } } : {}),
       ...((source.sizing || source.kind === 'text') && !unchangedSizing ? { sizing } : {}),
-      ...(source.kind === 'text' ? { textStyle: { ...defaultTextStyle(), ...source.textStyle, wrap: true } } : {}),
+      ...(source.kind === 'text' ? { textStyle: { ...defaultTextStyle(), ...source.textStyle, wrap: sizing.width !== 'hug' } } : {}),
     }
   }
   const lengthSquared = (x: number, y: number) => x * x + y * y
@@ -222,7 +250,7 @@ export function resizedNode(source: DesignNode, transform: Matrix, editedAxes?: 
   let translateX = transform[4], translateY = transform[5]
   // Pulling a text or frame handle across the opposite edge moves the origin in
   // Figma/Sketch; it never mirrors glyphs or inverts the child coordinate space.
-  if ((source.kind === 'text' || source.kind === 'frame') && mirrorX * mirrorY < 0) {
+  if ((source.kind === 'text' || source.kind === 'frame') && (mirrorX < 0 || mirrorY < 0)) {
     const corners = (matrix: Matrix) => boxPoints({ x: 0, y: 0, width: source.width * scaleX, height: source.height * scaleY }).map(point => apply(matrix, point))
     const signed = bounds(corners([sourceLinear[0] * mirrorX, sourceLinear[1] * mirrorX, sourceLinear[2] * mirrorY, sourceLinear[3] * mirrorY, translateX, translateY]))
     const positive = bounds(corners([sourceLinear[0], sourceLinear[1], sourceLinear[2], sourceLinear[3], translateX, translateY]))
@@ -245,6 +273,6 @@ export function resizedNode(source: DesignNode, transform: Matrix, editedAxes?: 
       edges: source.network.edges.map(e => ({ ...e, ...(e.c1 ? { c1: point(e.c1) } : {}), ...(e.c2 ? { c2: point(e.c2) } : {}) })),
     } } : {}),
     ...((source.sizing || source.kind === 'text') && !unchangedSizing ? { sizing } : {}),
-    ...(source.kind === 'text' ? { textStyle: { ...defaultTextStyle(), ...source.textStyle, wrap: true } } : {}),
+    ...(source.kind === 'text' ? { textStyle: { ...defaultTextStyle(), ...source.textStyle, wrap: sizing.width !== 'hug' } } : {}),
   }
 }

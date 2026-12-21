@@ -195,3 +195,19 @@ test('Option over a selected frame measures the hovered child against it (#2626)
   const gap = measureBounds({ x: 0, y: 0, width: 100, height: 80 }, { x: 10, y: 12, width: 20, height: 16 })
   expect(gap.map(item => item.distance)).toEqual([10, 70, 12, 52])
 })
+
+test('#4446 canvas measurement pills follow Dev Mode rem/pt units', () => {
+  const selection = { x: 0, y: 0, width: 100, height: 100 }
+  const target = { x: 140, y: 0, width: 100, height: 100 }
+  expect(spacingDiagram(selection, target, 1, 'rem').pills.map(pill => pill.text)).toEqual(['2.5rem'])
+  expect(spacingDiagram(selection, target, 1, 'pt').pills.map(pill => pill.text)).toEqual(['30pt'])
+  expect(spacingDiagram(selection, target, 1, 'px').pills.map(pill => pill.text)).toEqual(['40'])
+  const lines = measureToGuide({ x: 0, y: 10, width: 40, height: 20 }, { axis: 'x', position: 70 })
+  expect(diagramFromLines(lines, 1, 'rem').pills.map(pill => pill.text)).toEqual(['1.88rem'])
+  expect(anchorPlacementBox({ x: 0, y: 0 }, { x: 16, y: 8 }, 'rem').pills.map(pill => pill.text).sort()).toEqual(['0.5rem', '1rem'])
+  expect(guidePositionReadout([120, 340.5], { x: 10, y: 20 }, 'pt').map(pill => pill.text)).toEqual(['90pt', '255.38pt'])
+  const gap = lines[0]
+  expect(readoutAtPoint(lines, [], { x: (gap.from.x + gap.to.x) / 2, y: (gap.from.y + gap.to.y) / 2 }, 1, 8, 'pt')).toBe('22.5pt')
+  const padding = spacingDiagram({ x: 0, y: 0, width: 200, height: 160 }, { x: 40, y: 30, width: 50, height: 40 }, 1, 'rem')
+  expect(padding.pills.map(pill => pill.text).sort()).toEqual(['1.88rem', '2.5rem', '5.63rem', '6.88rem'])
+})

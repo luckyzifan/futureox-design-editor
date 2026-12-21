@@ -1,29 +1,44 @@
+import { TEXT_REVIEW_UNAVAILABLE } from './errors'
+import { GUEST_CONSOLE_FORMAT } from './guest-console-format'
+import { GUEST_NUMERIC_COLLATION } from './guest-numeric-collation'
+
 /** Guest-side Figma-shaped API. It can only reach the host through __host. */
 export const PLUGIN_PRELUDE = String.raw`
+${GUEST_NUMERIC_COLLATION}${GUEST_CONSOLE_FORMAT}
 const __bridge = globalThis.__host
 try { delete globalThis.__host } catch (error) {}
-const FIND_LIMIT = 2000
+const DEFAULT_FIND_LIMIT = 10000
+function currentFindLimit() {
+  const hostLimit = typeof __pluginMeta !== 'undefined' && __pluginMeta && __pluginMeta.limits && __pluginMeta.limits.findNodes
+  return (typeof hostLimit === 'number' && Number.isFinite(hostLimit) && hostLimit > 0) ? hostLimit : DEFAULT_FIND_LIMIT
+}
 const cache = new Map()
 let documentCache = null
 const dead = new Set()
 const proxies = new Map()
+const pageProxies = new Map()
 function unsupported(api) {
   throw new Error('unsupported_api: ' + api + ' is not available in Futureox Design')
 }
+function textReviewUnavailable() {
+  throw new Error(${JSON.stringify('unsupported_api: ' + TEXT_REVIEW_UNAVAILABLE)})
+}
 function host(op, payload) {
+  globalThis.__lastMissingFigmaApi = ''
   const reading = {
     readNode: 1, readVectorNetwork: 1, readVectorPaths: 1, isVectorNode: 1, readDocument: 1, children: 1, fonts: 1, log: 1, logClear: 1, notify: 1, postMessage: 1,
-    timerSchedule: 1, timerCancel: 1, textSegments: 1, textRangeRead: 1,
+    timerSchedule: 1, timerCancel: 1, textSegments: 1, textRangeRead: 1, getSelectionColors: 1,
     showUI: 1, uiResize: 1, uiShow: 1, uiHide: 1, uiClose: 1, loadFont: 1, meta: 1, listen: 1,
     viewportRead: 1, clientStorageGet: 1, clientStorageKeys: 1,
     pluginDataGet: 1, pluginDataKeys: 1, sharedPluginDataGet: 1, sharedPluginDataKeys: 1, relaunchDataGet: 1,
-    gridStyleList: 1, gridStyleRead: 1, variableResolve: 1,
+    gridStyleList: 1, gridStyleRead: 1, variableResolve: 1, readSketchMask: 1, sketchSessionVariableGet: 1, sketchFormatDate: 1,
   }
   if (!reading[op]) { cache.clear(); documentCache = null }
   const raw = __bridge(op, JSON.stringify(payload === undefined ? null : payload))
   const parsed = JSON.parse(raw)
   if (!parsed.ok) {
     if (parsed.code === 'plugin_closed') throw new Error('__futureox_plugin_closed__:' + (parsed.message || ''))
+    if (parsed.code === 'prompt_suspend') throw new Error('__futureox_prompt_suspend__')
     throw new Error((parsed.code || 'plugin_failed') + ': ' + (parsed.message || 'Plugin failed'))
   }
   return parsed.result
@@ -31,6 +46,15 @@ function host(op, payload) {
 function readDocument() {
   if (!documentCache) documentCache = host('readDocument', null)
   return documentCache
+}
+function readDocumentColorProfile() {
+  const profile = readDocument().documentColorProfile
+  if (profile !== 'LEGACY' && profile !== 'SRGB' && profile !== 'DISPLAY_P3')
+    throw new Error('unsupported_api: DocumentNode.documentColorProfile is not available for this document color space')
+  return profile
+}
+function rejectDocumentColorProfileWrite() {
+  throw new Error('unsupported_api: DocumentNode.documentColorProfile is read-only')
 }
 function read(id) {
   if (dead.has(id)) throw new Error('Node has been removed')
@@ -70,14 +94,19 @@ function relaunchMethods(scope, id) {
   }
 }
 function pageProxy(id) {
+  if (pageProxies.has(id)) return pageProxies.get(id)
   const data = pluginDataMethods('page', id)
   const relaunch = relaunchMethods('page', id)
-  return {
+  const page = {
     get id() { return id },
     get type() { return 'PAGE' },
     get name() { return pageRecord(id).name },
     set name(value) { host('renamePage', { id: id, name: value }) },
+    get documentColorProfile() { return readDocumentColorProfile() },
+    set documentColorProfile(value) { rejectDocumentColorProfileWrite() },
     get children() { return pageRecord(id).childIds.map(wrap) },
+    // Local pages already reside in the document; validate the page without switching it.
+    loadAsync: async function () { pageRecord(id) },
     get selection() {
       const doc = readDocument()
       return doc.currentPageId === id ? doc.selection.map(wrap) : []
@@ -95,6 +124,7 @@ function pageProxy(id) {
     findOne: function (callback) { return findOne(id, callback) },
     findAllWithCriteria: function (criteria) { return findAll(id, function (node) { return criteriaMatch(criteria, node) }) },
     findChildren: function (callback) { return findChildren(id, callback) },
+    get exportSettings() { return [] },
     getPluginData: data.getPluginData,
     setPluginData: data.setPluginData,
     getPluginDataKeys: data.getPluginDataKeys,
@@ -104,6 +134,10 @@ function pageProxy(id) {
     getRelaunchData: relaunch.getRelaunchData,
     setRelaunchData: relaunch.setRelaunchData,
   }
+  Object.defineProperty(page, 'parent', { get: function () { pageRecord(id); return figma.root }, enumerable: false, configurable: true })
+  pageProxies.set(id, page)
+  __consoleFormat.label(page, 'PageNode')
+  return page
 }
 function visit(id, callback, into, state, inInstance, hiddenInstance) {
   const children = host('children', { id: id }).ids
@@ -113,7 +147,8 @@ function visit(id, callback, into, state, inInstance, hiddenInstance) {
     const hidden = !!hiddenInstance || !node.visible
     if (skipInvisibleInstanceChildren && inInstance && hidden) continue
     state.count += 1
-    if (state.count > FIND_LIMIT) throw new Error('findAll visited more than ' + FIND_LIMIT + ' nodes')
+    const limit = currentFindLimit()
+    if (state.count > limit) throw new Error('plugin_limit: findAll visited more than ' + limit + ' nodes')
     if (!callback || callback(node)) into.push(node)
     // Invisible instance children hide their whole subtree, not only the
     // directly hidden node.
@@ -135,17 +170,172 @@ function findOne(id, callback, startInInstance) {
 function findChildren(id, callback) {
   return host('children', { id: id }).ids.map(wrap).filter(function (node) { return !callback || callback(node) })
 }
+function findAllDocument(callback) {
+  const pages = readDocument().pages
+  const found = []
+  const state = { count: 0 }
+  for (let i = 0; i < pages.length; i++) {
+    const page = pageProxy(pages[i].id)
+    state.count += 1
+    const limit = currentFindLimit()
+    if (state.count > limit) throw new Error('plugin_limit: findAll visited more than ' + limit + ' nodes')
+    if (!callback || callback(page)) found.push(page)
+    visit(pages[i].id, callback, found, state, false, false)
+  }
+  return found
+}
+function findOneDocument(callback) {
+  const pages = readDocument().pages
+  const found = []
+  const state = { count: 0 }
+  try {
+    for (let i = 0; i < pages.length; i++) {
+      const page = pageProxy(pages[i].id)
+      state.count += 1
+      const limit = currentFindLimit()
+      if (state.count > limit) throw new Error('plugin_limit: findAll visited more than ' + limit + ' nodes')
+      if (callback(page)) return page
+      visit(pages[i].id, function (node) { if (callback(node)) { found.push(node); throw found } return false }, [], state, false, false)
+    }
+  } catch (error) { if (error === found) return found[0]; throw error }
+  return null
+}
+function cloneExportSettings(list) {
+  return list.map(function (item) {
+    return item && item.constraint ? Object.assign({}, item, { constraint: Object.assign({}, item.constraint) }) : Object.assign({}, item)
+  })
+}
+const FILLS_TYPES = {
+  BOOLEAN_OPERATION: 1, COMPONENT: 1, COMPONENT_SET: 1, ELLIPSE: 1, FRAME: 1, INSTANCE: 1,
+  LINE: 1, POLYGON: 1, RECTANGLE: 1, SECTION: 1, STAR: 1, TEXT: 1, VECTOR: 1,
+}
+const STROKES_TYPES = {
+  BOOLEAN_OPERATION: 1, COMPONENT: 1, COMPONENT_SET: 1, ELLIPSE: 1, FRAME: 1, INSTANCE: 1,
+  LINE: 1, POLYGON: 1, RECTANGLE: 1, STAR: 1, TEXT: 1, VECTOR: 1,
+}
+const BACKGROUND_TYPES = { COMPONENT: 1, COMPONENT_SET: 1, FRAME: 1, GROUP: 1, INSTANCE: 1 }
+const BLEND_TYPES = {
+  BOOLEAN_OPERATION: 1, COMPONENT: 1, COMPONENT_SET: 1, ELLIPSE: 1, FRAME: 1, GROUP: 1, INSTANCE: 1,
+  LINE: 1, POLYGON: 1, RECTANGLE: 1, STAR: 1, TEXT: 1, VECTOR: 1,
+}
+const CORNER_TYPES = {
+  BOOLEAN_OPERATION: 1, COMPONENT: 1, COMPONENT_SET: 1, FRAME: 1, INSTANCE: 1,
+  POLYGON: 1, RECTANGLE: 1, STAR: 1, VECTOR: 1,
+}
+const CLIPS_TYPES = { FRAME: 1, COMPONENT: 1, COMPONENT_SET: 1, INSTANCE: 1 }
+const CONTAINER_TYPES = {
+  FRAME: 1, GROUP: 1, SECTION: 1, COMPONENT: 1, COMPONENT_SET: 1, INSTANCE: 1, BOOLEAN_OPERATION: 1,
+}
+const NODE_METHODS = {
+  clone: 1, remove: 1, findAll: 1, findAllWithCriteria: 1, findOne: 1, findChildren: 1,
+  createInstance: 1, detachInstance: 1, exportAsync: 1, setBoundVariable: 1,
+  getPluginData: 1, setPluginData: 1, getPluginDataKeys: 1,
+  getSharedPluginData: 1, setSharedPluginData: 1, getSharedPluginDataKeys: 1,
+  getRelaunchData: 1, setRelaunchData: 1, getCSSAsync: 1, resize: 1, resizeWithoutConstraints: 1, rescale: 1,
+}
+const TEXT_MEMBERS = {
+  characters: 1, fontSize: 1, fontName: 1, textAlignHorizontal: 1, textAlignVertical: 1,
+  lineHeight: 1, letterSpacing: 1, textCase: 1, textDecoration: 1, textAutoResize: 1,
+  paragraphSpacing: 1, paragraphIndent: 1, getStyledTextSegments: 1, getRangeAllFontNames: 1, insertCharacters: 1, deleteCharacters: 1,
+  getRangeFontSize: 1, getRangeFontName: 1, getRangeFills: 1, getRangeTextDecoration: 1,
+  getRangeTextCase: 1, getRangeLetterSpacing: 1, getRangeLineHeight: 1, getRangeHyperlink: 1,
+  getRangeFillStyleId: 1, getRangeTextStyleId: 1,
+  setRangeFontSize: 1, setRangeFontName: 1, setRangeFills: 1, setRangeTextDecoration: 1,
+  setRangeTextCase: 1, setRangeLetterSpacing: 1, setRangeLineHeight: 1, setRangeHyperlink: 1,
+  setRangeFillStyleId: 1, setRangeTextStyleId: 1, setRangeFillStyleIdAsync: 1, setRangeTextStyleIdAsync: 1,
+}
+const VECTOR_MEMBERS = { vectorNetwork: 1, vectorPaths: 1, setVectorNetworkAsync: 1 }
+// Keep host paint provenance out of ordinary guest JSON. Enumerable symbols
+// follow object spread, but not a fresh Figma paint literal.
+const nodePaintOrigin = Symbol()
+function exposeNodePaints(fills) {
+  return fills.map(function (fill) {
+    if (typeof fill.__futureoxPaintOrigin === 'string') {
+      Object.defineProperty(fill, nodePaintOrigin, { value: fill.__futureoxPaintOrigin, enumerable: true })
+      delete fill.__futureoxPaintOrigin
+    }
+    return fill
+  })
+}
+function marshalNodePaints(fills) {
+  return fills.map(function (fill) {
+    if (!fill || typeof fill !== 'object') return fill
+    const result = { ...fill }
+    delete result.__futureoxPaintOrigin
+    if (typeof fill[nodePaintOrigin] === 'string') result.__futureoxPaintOrigin = fill[nodePaintOrigin]
+    return result
+  })
+}
 function wrap(id) {
   if (proxies.has(id)) return proxies.get(id)
   const proxy = new Proxy({ id: id }, {
     has: function (target, key) {
-      if (key === 'children' || key === 'appendChild' || key === 'insertChild') {
-        if (dead.has(id)) return false
-        const type = read(id).type
-        return type === 'FRAME' || type === 'GROUP' || type === 'SECTION' || type === 'COMPONENT' ||
-          type === 'COMPONENT_SET' || type === 'INSTANCE' || type === 'BOOLEAN_OPERATION'
+      if (dead.has(id)) return key === 'id' || key === 'removed' || Reflect.has(target, key)
+      // Keep scene-node introspection aligned with Figma's per-type property mixins.
+      if (key === 'clone' || NODE_METHODS[key]) return true
+      if (TEXT_MEMBERS[key]) return read(id).type === 'TEXT'
+      if (VECTOR_MEMBERS[key]) return read(id).type === 'VECTOR'
+      if (key === 'mainComponent' || key === 'masterComponent') return read(id).type === 'INSTANCE'
+      if (key === 'locked') return typeof read(id).locked === 'boolean'
+      if (key === 'type' || key === 'name') return typeof read(id)[key] === 'string'
+      if (key === 'visible') return typeof read(id).visible === 'boolean'
+      if (key === 'absoluteBoundingBox') {
+        const snap = read(id)
+        return Object.prototype.hasOwnProperty.call(snap, key) &&
+          snap.absoluteBoundingBox != null && typeof snap.absoluteBoundingBox === 'object'
       }
-      return key === 'resize' || key === 'resizeWithoutConstraints' || key === 'rescale' || Reflect.has(target, key)
+      if (key === 'blendMode') {
+        const snap = read(id)
+        return Boolean(BLEND_TYPES[snap.type]) && typeof snap.blendMode === 'string'
+      }
+      if (key === 'fills') {
+        const snap = read(id)
+        return Boolean(FILLS_TYPES[snap.type]) && Object.prototype.hasOwnProperty.call(snap, key)
+      }
+      if (key === 'strokes') {
+        const snap = read(id)
+        return Boolean(STROKES_TYPES[snap.type]) && Object.prototype.hasOwnProperty.call(snap, key)
+      }
+      if (key === 'backgrounds') {
+        const snap = read(id)
+        return Boolean(BACKGROUND_TYPES[snap.type]) && Object.prototype.hasOwnProperty.call(snap, key)
+      }
+      if (key === 'clipsContent') {
+        const snap = read(id)
+        return Boolean(CLIPS_TYPES[snap.type]) && typeof snap.clipsContent === 'boolean'
+      }
+      if (key === 'x' || key === 'y' || key === 'width' || key === 'height') {
+        const snap = read(id)
+        return typeof snap[key] === 'number'
+      }
+      if (key === 'opacity' || key === 'isMask' || key === 'maskType') {
+        const snap = read(id)
+        return Boolean(BLEND_TYPES[snap.type]) && typeof snap[key] === (key === 'opacity' ? 'number' : key === 'isMask' ? 'boolean' : 'string')
+      }
+      if (key === 'cornerRadius') {
+        const snap = read(id)
+        return Boolean(CORNER_TYPES[snap.type]) && Object.prototype.hasOwnProperty.call(snap, key)
+      }
+      if (key === 'arcData') {
+        const snap = read(id)
+        return snap.type === 'ELLIPSE' && Object.prototype.hasOwnProperty.call(snap, key)
+      }
+      if (key === 'defaultVariant') return read(id).type === 'COMPONENT_SET'
+      if (key === 'exportSettings') {
+        const snap = read(id)
+        return Object.prototype.hasOwnProperty.call(snap, key)
+      }
+      if (key === 'expanded') {
+        return Boolean(CONTAINER_TYPES[read(id).type])
+      }
+      if (key === 'horizontalPadding' || key === 'verticalPadding') {
+        return Boolean(CLIPS_TYPES[read(id).type])
+      }
+      if (key === 'children' || key === 'appendChild' || key === 'insertChild') {
+        return Boolean(CONTAINER_TYPES[read(id).type])
+      }
+      if (key === 'mainComponent' || key === 'masterComponent') return read(id).type === 'INSTANCE'
+      return key === 'resize' || key === 'resizeWithoutConstraints' || key === 'rescale' || key === 'getCSSAsync' || Reflect.has(target, key)
     },
     get: function (target, prop) {
       if (typeof prop !== 'string' || prop === 'then') return undefined
@@ -162,9 +352,33 @@ function wrap(id) {
         return snap.parentIsPage ? pageProxy(snap.parentId) : wrap(snap.parentId)
       }
       if (prop === 'children') return read(nodeId).childIds.map(wrap)
-      if (prop === 'mainComponent') { const main = read(nodeId).mainComponentId; return main ? wrap(main) : null }
+      if (prop === 'defaultVariant') {
+        const set = read(nodeId)
+        if (set.type !== 'COMPONENT_SET') return undefined
+        const limit = currentFindLimit()
+        if (set.childIds.length > limit) throw new Error('plugin_limit: defaultVariant examined more than ' + limit + ' nodes')
+        let id, top = Infinity, left = Infinity
+        for (const childId of set.childIds) {
+          const child = read(childId)
+          if (child.type !== 'COMPONENT') continue
+          const [x, y] = child.relativeTransform
+          const childLeft = x[2] + Math.min(0, x[0] * child.width) + Math.min(0, x[1] * child.height)
+          const childTop = y[2] + Math.min(0, y[0] * child.width) + Math.min(0, y[1] * child.height)
+          if (childTop < top || (childTop === top && childLeft < left)) {
+            id = childId; top = childTop; left = childLeft
+          }
+        }
+        return id === undefined ? undefined : wrap(id)
+      }
+      if (prop === 'mainComponent' || prop === 'masterComponent') {
+        const snap = read(nodeId)
+        if (snap.type !== 'INSTANCE') return null
+        const main = snap.mainComponentId
+        return main ? wrap(main) : null
+      }
       if (prop === 'cornerRadius') { const radius = read(nodeId).cornerRadius; return radius === null ? figma.mixed : radius }
-      if (prop === 'resize' || prop === 'resizeWithoutConstraints') return function (width, height) { host('resize', { id: nodeId, width: width, height: height }) }
+      if (prop === 'resize') return function (width, height) { host('resize', { id: nodeId, width: width, height: height, applyConstraints: true }) }
+      if (prop === 'resizeWithoutConstraints') return function (width, height) { host('resize', { id: nodeId, width: width, height: height, applyConstraints: false }) }
       if (prop === 'rescale') return function (factor) { host('rescale', { id: nodeId, factor: factor }) }
       if (prop === 'remove') return function () { host('remove', { id: nodeId }); dead.add(nodeId) }
       if (prop === 'clone') return function () { return wrap(host('clone', { id: nodeId }).id) }
@@ -178,6 +392,7 @@ function wrap(id) {
       if (prop === 'detachInstance') return function () { host('detach', { id: nodeId }); return wrap(nodeId) }
       if (prop === 'getPluginData' || prop === 'setPluginData' || prop === 'getPluginDataKeys' || prop === 'getSharedPluginData' || prop === 'setSharedPluginData' || prop === 'getSharedPluginDataKeys')
         return pluginDataMethods('node', nodeId)[prop]
+      if (prop === 'getCSSAsync') return async function () { return host('readNodeCss', { id: nodeId }) }
       if (prop === 'exportAsync') return function (settings) {
         const format = settings && settings.format || 'PNG'
         const constraint = settings && settings.constraint
@@ -228,6 +443,9 @@ function wrap(id) {
         }
         return bound
       }
+      if (prop === 'getRangeAllFontNames' && read(nodeId).type === 'TEXT') return function (start, end) {
+        return host('textRangeFontNames', { id: nodeId, start: start, end: end })
+      }
       if (prop === 'getStyledTextSegments' && read(nodeId).type === 'TEXT') return function (fields, start, end) {
         return host('textSegments', { id: nodeId, fields: fields, start: start, end: end })
       }
@@ -247,7 +465,9 @@ function wrap(id) {
           prop === 'getRangeTextCase' ||
           prop === 'getRangeLetterSpacing' ||
           prop === 'getRangeLineHeight' ||
-          prop === 'getRangeHyperlink') &&
+          prop === 'getRangeHyperlink' ||
+          prop === 'getRangeFillStyleId' ||
+          prop === 'getRangeTextStyleId') &&
         read(nodeId).type === 'TEXT'
       ) {
         const rangeField = {
@@ -259,6 +479,8 @@ function wrap(id) {
           getRangeLetterSpacing: 'letterSpacing',
           getRangeLineHeight: 'lineHeight',
           getRangeHyperlink: 'hyperlink',
+          getRangeFillStyleId: 'fillStyleId',
+          getRangeTextStyleId: 'textStyleId',
         }[prop]
         return function (start, end) {
           const res = host('textRangeRead', { id: nodeId, field: rangeField, start: start, end: end })
@@ -273,7 +495,9 @@ function wrap(id) {
           prop === 'setRangeTextCase' ||
           prop === 'setRangeLetterSpacing' ||
           prop === 'setRangeLineHeight' ||
-          prop === 'setRangeHyperlink') &&
+          prop === 'setRangeHyperlink' ||
+          prop === 'setRangeFillStyleId' ||
+          prop === 'setRangeTextStyleId') &&
         read(nodeId).type === 'TEXT'
       ) {
         const rangeField = {
@@ -285,10 +509,20 @@ function wrap(id) {
           setRangeLetterSpacing: 'letterSpacing',
           setRangeLineHeight: 'lineHeight',
           setRangeHyperlink: 'hyperlink',
+          setRangeFillStyleId: 'fillStyleId',
+          setRangeTextStyleId: 'textStyleId',
         }[prop]
         return function (start, end, value) {
           if (value === figma.mixed) unsupported('figma.mixed')
           host('textRangeWrite', { id: nodeId, field: rangeField, start: start, end: end, value: value })
+        }
+      }
+      if ((prop === 'setRangeFillStyleIdAsync' || prop === 'setRangeTextStyleIdAsync') && read(nodeId).type === 'TEXT') {
+        const asyncField = prop === 'setRangeFillStyleIdAsync' ? 'fillStyleId' : 'textStyleId'
+        return function (start, end, styleId) {
+          return Promise.resolve().then(function () {
+            host('textRangeWrite', { id: nodeId, field: asyncField, start: start, end: end, value: styleId })
+          })
         }
       }
       if (prop === 'setVectorNetworkAsync') {
@@ -299,9 +533,16 @@ function wrap(id) {
       if (prop === 'getRelaunchData' || prop === 'setRelaunchData')
         return relaunchMethods('node', nodeId)[prop]
       const snap = read(nodeId)
+      if (snap.type === 'TEXT' && Array.isArray(snap.mixedTextProperties) && snap.mixedTextProperties.indexOf(prop) >= 0) return figma.mixed
       if (prop === 'vectorNetwork' && snap.type === 'VECTOR') return host('readVectorNetwork', { id: nodeId })
       if (prop === 'vectorPaths' && snap.type === 'VECTOR') return host('readVectorPaths', { id: nodeId })
-      if (Object.prototype.hasOwnProperty.call(snap, prop)) return snap[prop]
+      if (prop === 'fills' && Array.isArray(snap.fills)) return exposeNodePaints(snap.fills)
+      if (prop === 'backgrounds' && Array.isArray(snap.backgrounds)) return exposeNodePaints(snap.backgrounds)
+      if (prop === 'exportSettings' && Array.isArray(snap.exportSettings)) return cloneExportSettings(snap.exportSettings)
+      if (prop === 'expanded') return CONTAINER_TYPES[snap.type] ? Boolean(snap.expanded) : undefined
+      if (prop === 'horizontalPadding' || prop === 'verticalPadding') return CLIPS_TYPES[snap.type] ? snap[prop] : undefined
+      if (prop === 'layoutGrids' && Array.isArray(snap.layoutGrids)) return gridAutoCount(snap.layoutGrids, 0, Infinity)
+      if (Object.prototype.hasOwnProperty.call(snap, prop)) return (prop === 'isMask' || prop === 'maskType') && !BLEND_TYPES[snap.type] ? undefined : snap[prop]
       return undefined
     },
     set: function (target, prop, value) {
@@ -314,11 +555,25 @@ function wrap(id) {
         host('writeVectorPaths', { id: target.id, paths: value })
         return true
       }
-      host('patch', { id: target.id, props: { [prop]: value } })
+      if (prop === 'exportSettings') {
+        host('setExportSettings', { id: target.id, exportSettings: value })
+        return true
+      }
+      if (prop === 'expanded') {
+        host('setExpanded', { id: target.id, expanded: value })
+        return true
+      }
+      if (prop === 'backgrounds') {
+        if (!BACKGROUND_TYPES[read(target.id).type]) throw new Error('unsupported_api: backgrounds is not available on this node')
+        host('patch', { id: target.id, props: { fills: Array.isArray(value) ? marshalNodePaints(value) : value } })
+        return true
+      }
+      host('patch', { id: target.id, props: { [prop]: prop === 'fills' && Array.isArray(value) ? marshalNodePaints(value) : value } })
       return true
     },
   })
   proxies.set(id, proxy)
+  __consoleFormat.label(proxy, 'SceneNode')
   return proxy
 }
 function criteriaMatch(criteria, node) {
@@ -328,13 +583,23 @@ function criteriaMatch(criteria, node) {
   for (let i = 0; i < criteria.types.length; i++) if (criteria.types[i] === node.type) return true
   return false
 }
+// Figma exposes Infinity for Auto rows/columns. Keep the bridge and model
+// finite; do not treat null, nonfinite sizes or a uniform GRID as Auto.
+function gridAutoCount(grids, from, to) {
+  if (!Array.isArray(grids) || grids.length > 32) return grids
+  return grids.map(function (grid) {
+    return grid && (grid.pattern === 'ROWS' || grid.pattern === 'COLUMNS') && grid.count === from
+      ? Object.assign({}, grid, { count: to })
+      : grid
+  })
+}
 function gridStyleProxy(id) {
   function read() {
     const snap = host('gridStyleRead', { id: id })
     if (!snap) throw new Error('Style does not exist')
     return snap
   }
-  return {
+  const proxy = {
     get id() { return id },
     get type() { return 'GRID' },
     get name() { return read().name },
@@ -342,25 +607,33 @@ function gridStyleProxy(id) {
     get key() { return id },
     get description() { return read().description || '' },
     set description(value) { host('gridStylePatch', { id: id, description: String(value ?? '') }) },
-    get layoutGrids() { return read().layoutGrids },
-    set layoutGrids(value) { host('gridStylePatch', { id: id, layoutGrids: value }) },
+    get layoutGrids() { return gridAutoCount(read().layoutGrids, 0, Infinity) },
+    set layoutGrids(value) { host('gridStylePatch', { id: id, layoutGrids: gridAutoCount(value, Infinity, 0) }) },
     remove: function () { host('gridStyleDelete', { id: id }) },
   }
+  __consoleFormat.label(proxy, 'GridStyle')
+  return proxy
 }
-function styleProxy(id) {
+function styleProxy(id, paint) {
   function read() {
     const snap = host('styleRead', { id: id })
     if (!snap) throw new Error('Style does not exist')
     return snap
   }
-  return {
+  const paintData = paint ? pluginDataMethods('paintStyle', id) : null
+  const proxy = {
+    ...(paintData ? {
+      getPluginData: paintData.getPluginData,
+      setPluginData: paintData.setPluginData,
+      getPluginDataKeys: paintData.getPluginDataKeys,
+    } : {}),
     get id() { return id },
     get type() { return read().type },
     get name() { return read().name },
     set name(value) { host('stylePatch', { id: id, name: value }) },
     get key() { return id },
-    get description() { return '' },
-    set description(_value) {},
+    get description() { return read().description || '' },
+    set description(value) { host('stylePatch', { id: id, description: String(value ?? '') }) },
     get paints() { return read().paints },
     set paints(value) { host('stylePatch', { id: id, paints: value }) },
     get effects() { return read().effects },
@@ -386,6 +659,8 @@ function styleProxy(id) {
     set paragraphIndent(value) { host('stylePatch', { id: id, paragraphIndent: value }) },
     remove: function () { host('styleDelete', { id: id }) },
   }
+  __consoleFormat.label(proxy, 'Style')
+  return proxy
 }
 function imageObject(hash) {
   return {
@@ -399,7 +674,7 @@ function imageObject(hash) {
   }
 }
 function variableProxy(id) {
-  return {
+  const proxy = {
     get id() { return id },
     get name() { return host('variableRead', { id: id }).name },
     set name(value) { host('variableRename', { id: id, name: String(value) }) },
@@ -410,6 +685,8 @@ function variableProxy(id) {
     resolveForConsumer: function (node) { return host('variableResolve', { id: id, nodeId: node && node.id }) },
     remove: function () { host('variableDelete', { id: id }) },
   }
+  __consoleFormat.label(proxy, 'Variable')
+  return proxy
 }
 function collectionProxy(id) {
   function read() {
@@ -417,7 +694,7 @@ function collectionProxy(id) {
     if (!snap) throw new Error('Variable collection does not exist')
     return snap
   }
-  return {
+  const proxy = {
     get id() { return id },
     get name() { return read().name },
     set name(value) { host('collectionRename', { id: id, name: String(value) }) },
@@ -428,6 +705,8 @@ function collectionProxy(id) {
     renameMode: function (modeId, name) { host('collectionRenameMode', { id: id, mode: String(modeId), name: String(name) }) },
     remove: function () { host('collectionDelete', { id: id }) },
   }
+  __consoleFormat.label(proxy, 'VariableCollection')
+  return proxy
 }
 function create(kind) { return wrap(host('create', { kind: kind }).id) }
 function booleanOp(operation, nodes, parent, index) {
@@ -551,6 +830,7 @@ function unpackBinaryMessage(value) {
 }
 const __pluginMeta = host('meta', null)
 const listeners = { selectionchange: [], currentpagechange: [], documentchange: [], drop: [], close: [], run: [] }
+const onceOriginals = new WeakMap()
 const uiMessageListeners = []
 const parameterListeners = []
 const codegenListeners = { generate: [], preferenceschange: [] }
@@ -661,9 +941,23 @@ function teamLibraryDenied() {
   return Promise.reject(new Error('permission_denied: figma.teamLibrary requires the teamlibrary permission, which this host does not grant'))
 }
 const payments = Object.freeze({ status: Object.freeze({ type: 'NOT_SUPPORTED' }) })
-const figma = {
+globalThis.__lastMissingFigmaApi = ''
+function trackMissingApi(target, prefix) {
+  return new Proxy(target, {
+    get: function (obj, prop) {
+      if (typeof prop === 'string' && prop !== 'then' && !(prop in obj)) {
+        globalThis.__lastMissingFigmaApi = prefix + '.' + prop
+        return undefined
+      }
+      globalThis.__lastMissingFigmaApi = ''
+      return Reflect.get(obj, prop, obj)
+    },
+  })
+}
+let rootProxy
+const rawFigma = {
   get payments() { return payments },
-  mixed: Object.freeze({ kind: 'mixed' }),
+  mixed: Symbol('figma.mixed'),
   createRectangle: function () { return create('rectangle') },
   createEllipse: function () { return create('ellipse') },
   createFrame: function () { return create('frame') },
@@ -676,9 +970,11 @@ const figma = {
   createText: function () { return create('text') },
   createComponent: function () { return wrap(host('component', null).id) },
   createComponentFromNode: function (node) { return wrap(host('componentFromNode', { id: node.id }).id) },
-  combineAsVariants: function (nodes, parent) {
+  combineAsVariants: function (nodes, parent, index) {
     if (!nodes || typeof nodes.length !== 'number') throw new Error('invalid_value: combineAsVariants expects an array')
-    return wrap(host('combineVariants', { ids: nodes.map(function (node) { return node.id }), parentId: parent && parent.id }).id)
+    const payload = { ids: nodes.map(function (node) { return node.id }), parentId: parent && parent.id }
+    if (index !== undefined) payload.index = index
+    return wrap(host('combineVariants', payload).id)
   },
   createComponentSet: function () { return wrap(host('component', null).id) },
   createPage: function (options) { return pageProxy(host('createPage', { name: options && options.name, makeCurrent: !!(options && options.makeCurrent) }).id) },
@@ -704,19 +1000,28 @@ const figma = {
   set currentPage(page) { host('setPage', { id: page.id }) },
   get root() {
     const id = readDocument().id
+    if (rootProxy && rootProxy.id === id) return rootProxy
     const data = pluginDataMethods('root', id)
     const relaunch = relaunchMethods('root', id)
-    return {
+    return rootProxy = {
       get type() { return 'DOCUMENT' },
       get id() { return id },
       get name() { return readDocument().name },
+      get documentColorProfile() { return readDocumentColorProfile() },
+      set documentColorProfile(value) { rejectDocumentColorProfileWrite() },
       get children() { return readDocument().pages.map(function (page) { return pageProxy(page.id) }) },
+      appendChild: function (child) { host('reorderPage', { id: child.id }); return child },
+      insertChild: function (index, child) { host('reorderPage', { id: child.id, index: index }); return child },
       findChildren: function (callback) {
         const pages = readDocument().pages
-        if (pages.length > FIND_LIMIT) throw new Error('findChildren visited more than ' + FIND_LIMIT + ' pages')
+        const limit = currentFindLimit()
+        if (pages.length > limit) throw new Error('plugin_limit: findChildren visited more than ' + limit + ' pages')
         return pages.map(function (page) { return pageProxy(page.id) })
           .filter(function (page) { return !callback || callback(page) })
       },
+      findAll: function (callback) { return findAllDocument(callback) },
+      findOne: function (callback) { return findOneDocument(callback) },
+      findAllWithCriteria: function (criteria) { return findAllDocument(function (node) { return criteriaMatch(criteria, node) }) },
       getPluginData: data.getPluginData,
       setPluginData: data.setPluginData,
       getPluginDataKeys: data.getPluginDataKeys,
@@ -802,17 +1107,34 @@ const figma = {
       height: options && options.height,
       visible: options && options.visible,
       title: options && options.title,
+      themeColors: options && options.themeColors === true,
     })
   },
   on: function (type, callback) {
+    if (type === 'textreview') textReviewUnavailable()
     if (!Object.prototype.hasOwnProperty.call(listeners, type) || typeof callback !== 'function') unsupported('figma.on(' + type + ')')
     listeners[type].push(callback)
     if (type !== 'close' && listeners[type].length === 1) host('listen', { type: type, active: true })
   },
+  once: function (type, callback) {
+    if (type === 'textreview') textReviewUnavailable()
+    if (!Object.prototype.hasOwnProperty.call(listeners, type) || typeof callback !== 'function') unsupported('figma.once(' + type + ')')
+    let fired = false
+    const wrapper = function (event) {
+      if (fired) return
+      fired = true
+      figma.off(type, wrapper)
+      return callback(event)
+    }
+    onceOriginals.set(wrapper, callback)
+    figma.on(type, wrapper)
+  },
   off: function (type, callback) {
+    if (type === 'textreview') textReviewUnavailable()
     if (!Object.prototype.hasOwnProperty.call(listeners, type)) unsupported('figma.off(' + type + ')')
+    if (typeof callback !== 'function') return
     const list = listeners[type]
-    const index = list.indexOf(callback)
+    const index = list.findIndex(function (entry) { return entry === callback || onceOriginals.get(entry) === callback })
     if (index >= 0) {
       list.splice(index, 1)
       if (type !== 'close' && !list.length) host('listen', { type: type, active: false })
@@ -925,7 +1247,15 @@ const figma = {
       else resolve(undefined)
     })
   },
-  listAvailableFontsAsync: function () { return Promise.resolve().then(function () { return host('fonts', null) }) },
+  listAvailableFontsAsync: function () {
+    return new Promise(function (resolve, reject) {
+      let result
+      try { result = host('fonts', null) }
+      catch (error) { reject(error); return }
+      if (result && result.pending) fontCatalogWaiters[result.pending] = { resolve: resolve, reject: reject }
+      else resolve(result)
+    })
+  },
   createImage: function (data) {
     if (!data || typeof data.length !== 'number') throw new Error('invalid_value: createImage expects bytes')
     return imageObject(host('imageCreate', { base64: figma.base64Encode(data) }).hash)
@@ -974,7 +1304,15 @@ const figma = {
     },
   },
   createNodeFromSvg: function (svg) { return wrap(host('svg', { svg: String(svg) }).id) },
-  getLocalPaintStyles: function () { return host('styleList', { kind: 'paint' }).map(function (item) { return styleProxy(item.id) }) },
+  getSelectionColors: function () {
+    const res = host('getSelectionColors', null)
+    if (!res) return null
+    return {
+      paints: res.paints,
+      styles: res.styleIds.map(function (id) { return styleProxy(id, true) }),
+    }
+  },
+  getLocalPaintStyles: function () { return host('styleList', { kind: 'paint' }).map(function (item) { return styleProxy(item.id, true) }) },
   getLocalTextStyles: function () { return host('styleList', { kind: 'text' }).map(function (item) { return styleProxy(item.id) }) },
   getLocalEffectStyles: function () { return host('styleList', { kind: 'effect' }).map(function (item) { return styleProxy(item.id) }) },
   getLocalGridStyles: function () { return host('gridStyleList', null).map(function (item) { return gridStyleProxy(item.id) }) },
@@ -982,9 +1320,9 @@ const figma = {
     if (id == null) return null
     const snap = host('styleRead', { id: String(id) })
     if (!snap) return null
-    return snap.type === 'GRID' ? gridStyleProxy(snap.id) : styleProxy(snap.id)
+    return snap.type === 'GRID' ? gridStyleProxy(snap.id) : styleProxy(snap.id, snap.type === 'PAINT')
   },
-  createPaintStyle: function () { return styleProxy(host('styleCreate', { kind: 'paint' }).id) },
+  createPaintStyle: function () { return styleProxy(host('styleCreate', { kind: 'paint' }).id, true) },
   createTextStyle: function () { return styleProxy(host('styleCreate', { kind: 'text' }).id) },
   createEffectStyle: function () { return styleProxy(host('styleCreate', { kind: 'effect' }).id) },
   base64Encode: function (data) {
@@ -1045,6 +1383,12 @@ const figma = {
     },
   },
 }
+rawFigma.ui = trackMissingApi(rawFigma.ui, 'figma.ui')
+rawFigma.viewport = trackMissingApi(rawFigma.viewport, 'figma.viewport')
+rawFigma.variables = trackMissingApi(rawFigma.variables, 'figma.variables')
+rawFigma.util = trackMissingApi(rawFigma.util, 'figma.util')
+rawFigma.clientStorage = trackMissingApi(rawFigma.clientStorage, 'figma.clientStorage')
+const figma = trackMissingApi(rawFigma, 'figma')
 globalThis.__deliverPluginMessage = function (rawMessage) {
   const message = unpackBinaryMessage(rawMessage)
   const props = { origin: '' }
@@ -1183,8 +1527,32 @@ globalThis.__deliverPluginPngDrop = function (name, base64, x, y) {
   documentCache = null
   const file = { name: name, type: 'image/png',
     getBytesAsync: async function () { return base64DecodeLocal(base64) },
+    getTextAsync: async function () { return utf8DecodeBytes(base64DecodeLocal(base64)) },
   }
   const event = { node: figma.currentPage, x: x, y: y, absoluteX: x, absoluteY: y, items: [], files: [file] }
+  let handled = false
+  for (const callback of list) if (callback(event) === false) handled = true
+  return handled
+}
+// Bounded pluginDrop items (e.g. SVG / plain text dragged from the plugin UI).
+globalThis.__deliverPluginItemDrop = function (items, x, y, dropMetadata) {
+  const list = listeners.drop.slice()
+  if (!list.length) return false
+  cache.clear()
+  documentCache = null
+  const safeItems = Array.isArray(items)
+    ? items.map(function (item) { return { type: String(item.type), data: String(item.data) } })
+    : []
+  const event = {
+    node: figma.currentPage,
+    x: x,
+    y: y,
+    absoluteX: x,
+    absoluteY: y,
+    items: safeItems,
+    files: [],
+    ...(dropMetadata === undefined ? {} : { dropMetadata: dropMetadata }),
+  }
   let handled = false
   for (const callback of list) if (callback(event) === false) handled = true
   return handled
@@ -1199,6 +1567,9 @@ globalThis.__deliverPluginEvent = function (type, changes) {
     dead.clear()
     event = changes || { documentChanges: [] }
     event.documentChanges = event.documentChanges.map(function (change) {
+      if (change.type === 'STYLE_CREATE' || change.type === 'STYLE_DELETE' || change.type === 'STYLE_PROPERTY_CHANGE') {
+        return Object.assign(change, { style: change.type === 'STYLE_DELETE' ? null : figma.getStyleById(change.id), origin: 'LOCAL' })
+      }
       const node = change.type === 'DELETE' ? { id: change.id, removed: true, type: change.nodeType } : wrap(change.id)
       if (change.type === 'DELETE') delete change.nodeType
       return Object.assign(change, { node: node, origin: 'LOCAL' })
@@ -1208,11 +1579,11 @@ globalThis.__deliverPluginEvent = function (type, changes) {
 }
 globalThis.figma = figma
 globalThis.console = {
-  log: function () { host('log', { level: 'log', message: Array.prototype.join.call(arguments, ' ') }) },
-  info: function () { host('log', { level: 'info', message: Array.prototype.join.call(arguments, ' ') }) },
-  debug: function () { host('log', { level: 'debug', message: Array.prototype.join.call(arguments, ' ') }) },
-  warn: function () { host('log', { level: 'warn', message: Array.prototype.join.call(arguments, ' ') }) },
-  error: function () { host('log', { level: 'error', message: Array.prototype.join.call(arguments, ' ') }) },
+  log: function () { host('log', { level: 'log', message: __consoleFormat.format(arguments) }) },
+  info: function () { host('log', { level: 'info', message: __consoleFormat.format(arguments) }) },
+  debug: function () { host('log', { level: 'debug', message: __consoleFormat.format(arguments) }) },
+  warn: function () { host('log', { level: 'warn', message: __consoleFormat.format(arguments) }) },
+  error: function () { host('log', { level: 'error', message: __consoleFormat.format(arguments) }) },
   clear: function () { host('logClear', null) },
 }
 const fetchWaiters = {}
@@ -1232,6 +1603,14 @@ globalThis.__finishFont = function (id, payload) {
   if (!waiter) return
   if (!payload || payload.ok === false) waiter.reject(new Error((payload && payload.code || 'font_unavailable') + ': ' + (payload && payload.message || 'Font did not load')))
   else waiter.resolve(undefined)
+}
+const fontCatalogWaiters = {}
+globalThis.__finishFontCatalog = function (id, payload) {
+  const waiter = fontCatalogWaiters[id]
+  delete fontCatalogWaiters[id]
+  if (!waiter) return
+  if (!payload || payload.ok === false) waiter.reject(new Error((payload && payload.code || 'font_unavailable') + ': ' + (payload && payload.message || 'Font catalog is unavailable')))
+  else waiter.resolve(payload.fonts)
 }
 globalThis.fetch = function (input, init) {
   return new Promise(function (resolve, reject) {

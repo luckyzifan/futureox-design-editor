@@ -1,4 +1,4 @@
-import type { Paint, Effect, Matrix } from '../../model'
+import type { Paint, Effect, Matrix, ImageAdjust } from '../../model'
 import type { ColorSettings } from '../../color'
 export type BackendPreference = 'auto' | 'webgpu' | 'webgl2' | 'cpu'
 export type GpuPassTiming = { mode: number; radius: number; width: number; height: number; count: number; ms: number; blend?: number; paint?: number; integerCentres?: boolean }
@@ -134,6 +134,7 @@ export type GpuNode = {
   inverse: Matrix
   size: [number, number]
   sharpLinearLayer?: boolean
+  separateOuterShadows?: boolean
   sketchZoomSampling?: boolean
   sketchMotionOutput?: Rect
   sketchLayerGaussian?: {
@@ -152,6 +153,8 @@ export type GpuNode = {
   captureReplay?: GlassCaptureReplay
   textureReplay?: TextureReplay
   tint?: GpuPaint
+  /** Every enabled Sketch group/instance tint in fill order; `tint` keeps the first entry. */
+  tints?: GpuPaint[]
   fill: PathMesh
   fills: GpuPaint[]
   strokes: { path: PathMesh; paint: GpuPaint; align: 'center' | 'inside' | 'outside' }[]
@@ -564,6 +567,10 @@ export interface Driver {
   readonly boundedShadowPacketMaxDimension?: number
   uploadBoundedShadowKernel?(bytes:Uint8Array,width:number,height:number,radius:number):Texture
   uploadLinear?(values: Float32Array, width: number, height: number): Texture
+  /** True when the driver has an interactive GPU image-adjustment compute pass ready. */
+  canAdjustImage?(): boolean
+  /** Run interactive GPU image adjustment directly from a resident source texture. */
+  adjustImage?(source: Texture, adjust: ImageAdjust): Texture | undefined
   uploadLinearRows?(width:number,height:number,rows:import('../image-row-source').LinearImageRows):Texture
   /** Write a sub-rect of an existing texture (atlas slot). The rect stays
    * inside the texture; zero padding around slots reproduces standalone
@@ -670,6 +677,32 @@ export function intersect(a: Rect, b: Rect): Rect {
     Math.max(0, Math.min(a.y + a.h, b.y + b.h) - y),
   )
 }
+export function fillParameters(
+  u: Float32Array,
+  output: Rect,
+  a: Rect = output,
+  b: Rect = output,
+  c: Rect = output,
+): Float32Array {
+  u.fill(0)
+  u[0] = output.x
+  u[1] = output.y
+  u[2] = output.w
+  u[3] = output.h
+  u[4] = a.x
+  u[5] = a.y
+  u[6] = a.w
+  u[7] = a.h
+  u[8] = b.x
+  u[9] = b.y
+  u[10] = b.w
+  u[11] = b.h
+  u[12] = c.x
+  u[13] = c.y
+  u[14] = c.w
+  u[15] = c.h
+  return u
+}
 export function parameters(
   output: Rect,
   a: Rect = output,
@@ -677,6 +710,21 @@ export function parameters(
   c: Rect = output,
 ): Float32Array {
   const u = new Float32Array(256)
-  ;[output, a, b, c].forEach((r, i) => u.set([r.x, r.y, r.w, r.h], i * 4))
+  u[0] = output.x
+  u[1] = output.y
+  u[2] = output.w
+  u[3] = output.h
+  u[4] = a.x
+  u[5] = a.y
+  u[6] = a.w
+  u[7] = a.h
+  u[8] = b.x
+  u[9] = b.y
+  u[10] = b.w
+  u[11] = b.h
+  u[12] = c.x
+  u[13] = c.y
+  u[14] = c.w
+  u[15] = c.h
   return u
 }

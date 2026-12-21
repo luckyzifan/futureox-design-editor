@@ -331,3 +331,43 @@ test('async live client runner keeps the Node event loop unblocked during child 
     rmSync(directory, { recursive: true, force: true })
   }
 })
+
+test('native Kimi Code CLI 2.x binary is not misclassified as Kimi CLI 1.x or falsely marked revoked (#84)', async () => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'fx-live-kimi2-'))
+  try {
+    const nativeKimi = path.join(directory, 'kimi')
+    // Simulate a native Mach-O/ELF binary (no Python #! shebang).
+    writeFileSync(nativeKimi, Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0x00, 0x00, 0x01]))
+    chmodSync(nativeKimi, 0o755)
+    const report = runLiveExternalClients(config, {
+      tempDir: directory,
+      env: { PATH: directory },
+      lookup: command => command === 'kimi' ? nativeKimi : null,
+      spawnSync: () => { throw new Error('must not invoke kimi mcp test on Kimi Code CLI 2.x') },
+    })
+    const kimi1 = report.clients.find(client => client.id === 'kimi-cli-1')
+    const kimi2 = report.clients.find(client => client.id === 'kimi-code')
+    const dsh = report.clients.find(client => client.id === 'dsh')
+    assert.equal(kimi1.status, 'missing_environment')
+    assert.equal(kimi2.status, 'present_not_exercised')
+    assert.equal(dsh.status, 'missing_environment')
+
+    const revoked = verifyOldConfigAfterRevoke(config, {
+      tempDir: directory,
+      env: { PATH: directory },
+      lookup: command => command === 'kimi' ? nativeKimi : null,
+      spawnSync: () => { throw new Error('must not produce a false-positive rejected result from Kimi Code CLI 2.x') },
+    })
+    assert.equal(revoked.status, 'missing_environment')
+
+    const revokedAsync = await verifyOldConfigAfterRevokeAsync(config, {
+      tempDir: directory,
+      env: { PATH: directory },
+      lookup: command => command === 'kimi' ? nativeKimi : null,
+      spawn: () => { throw new Error('must not spawn Kimi Code CLI 2.x for legacy revoke check') },
+    })
+    assert.equal(revokedAsync.status, 'missing_environment')
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+})

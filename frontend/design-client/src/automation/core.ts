@@ -23,6 +23,8 @@ import { detachMissing } from '../components'
 import { granularExtensions, PREFLIGHT_METHODS } from './granular'
 import { CHANGE_SUMMARY_LIMITS, summarizeChanges } from './change-summary'
 import { isEmbeddedRasterUri } from '../embedded-raster'
+import { RASTER_REF, rasterUri } from '../raster-assets'
+import { sourceBitmap } from '../source-bitmap'
 import {
   container, defaultLayout, defaultSizing, defaultTextStyle, node, uid,
   validateStructure, LAYOUT_GAP_LIMIT,
@@ -32,7 +34,7 @@ import { allParents, worldMatrix } from '../geometry'
 import { authoredWorldBounds, regionCandidates } from './region-query'
 import type { Bounds } from '../model'
 import { duplicateGraph, type GraphCopy } from '../duplicate-graph'
-import { canDeletePage, userPages } from '../fig-document'
+import { canDeletePage, firstRealPageId, pageCountWithoutDividers } from '../fig-document'
 import { equalValue } from '../document-patch'
 import { immutableDocument } from '../immutable-document'
 import { AutomationError, type AutomationCapabilities, type AutomationContext, type AutomationExtension,
@@ -151,20 +153,33 @@ function getPage(doc: DesignDocument, id: unknown): Page {
   if (!p) fail('not_found', `Page ${key} does not exist`)
   return p
 }
-function assertUnlocked(doc: DesignDocument, id: string, allowOwnUnlock = false, parents = allParents(doc)): void {
+function assertUnlocked(
+  doc: DesignDocument,
+  id: string,
+  allowOwnUnlock = false,
+  parents = allParents(doc),
+  allowLockedIds?: ReadonlySet<string>,
+): void {
   let current: string | undefined = id
   while (current && doc.nodes[current]) {
-    if (doc.nodes[current].locked && !(current === id && allowOwnUnlock)) fail('locked_node', `Node ${current} is locked`)
+    if (doc.nodes[current].locked && !(current === id && allowOwnUnlock) && !allowLockedIds?.has(current))
+      fail('locked_node', `Node ${current} is locked`)
     current = parents.get(current)
   }
 }
-function childList(doc: DesignDocument, parent: string, write = true, parents?: Map<string, string>): string[] {
+function childList(
+  doc: DesignDocument,
+  parent: string,
+  write = true,
+  parents?: Map<string, string>,
+  allowLockedIds?: ReadonlySet<string>,
+): string[] {
   const page = doc.pages.find(p => p.id === parent)
   if (page) return page.children
   const n = getNode(doc, parent)
   if (!container(n)) fail('invalid_parent', `Node ${parent} cannot contain children`)
   if (write) {
-    assertUnlocked(doc, parent, false, parents ?? allParents(doc))
+    assertUnlocked(doc, parent, false, parents ?? allParents(doc), allowLockedIds)
     if (n.instance || n.instanceOrigin) fail('instance_structure', 'Detach the instance before editing its child structure')
   }
   return n.children
@@ -191,23 +206,29 @@ function subtree(doc: DesignDocument, selected: string[], parents?: Map<string, 
   roots(doc, selected, parents ?? allParents(doc)).forEach(visit)
   return found
 }
-function patchNode(doc: DesignDocument, n: DesignNode, value: unknown, parents = allParents(doc)): void {
+function patchNode(
+  doc: DesignDocument,
+  n: DesignNode,
+  value: unknown,
+  parents = allParents(doc),
+  allowLockedIds?: ReadonlySet<string>,
+): void {
   const patch = record(value, 'patch')
-  assertUnlocked(doc, n.id, Object.keys(patch).length === 1 && patch.locked === false, parents)
+  assertUnlocked(doc, n.id, Object.keys(patch).length === 1 && patch.locked === false, parents, allowLockedIds)
   for (const key of Object.keys(patch)) if (!NODE_FIELDS.has(key)) fail('invalid_params', `Node property ${key} cannot be updated; use a structural or design-system operation`)
   for (const [key, value] of Object.entries(patch)) {
     if (value === null && OPTIONAL_NODE_FIELDS.has(key)) delete (n as unknown as Record<string, unknown>)[key]
     else (n as unknown as Record<string, unknown>)[key] = structuredClone(value)
   }
 }
-function removeNodes(doc: DesignDocument, selected: string[]): string[] {
+function removeNodes(doc: DesignDocument, selected: string[], allowLockedIds?: ReadonlySet<string>): string[] {
   const parents = allParents(doc), top = roots(doc, selected, parents), removed = subtree(doc, top, parents)
-  removed.forEach(id => assertUnlocked(doc, id, false, parents))
+  removed.forEach(id => assertUnlocked(doc, id, false, parents, allowLockedIds))
   const byParent = new Map<string, { list: string[]; ids: Set<string> }>()
   for (const id of top) {
     const parent = parents.get(id)
     if (!parent) fail('invalid_structure', `Node ${id} has no parent`)
-    const list = childList(doc, parent, !releaseSlotRoot(doc, id), parents)
+    const list = childList(doc, parent, !releaseSlotRoot(doc, id), parents, allowLockedIds)
     const entry = byParent.get(parent)
     if (entry) entry.ids.add(id)
     else byParent.set(parent, { list, ids: new Set([id]) })
@@ -219,21 +240,28 @@ function removeNodes(doc: DesignDocument, selected: string[]): string[] {
   for (const id of removed) delete doc.nodes[id]
   return removed
 }
-function moveNodes(doc: DesignDocument, selected: string[], parent: string, index?: unknown, preserveWorld = true): string[] {
+function moveNodes(
+  doc: DesignDocument,
+  selected: string[],
+  parent: string,
+  index?: unknown,
+  preserveWorld = true,
+  allowLockedIds?: ReadonlySet<string>,
+): string[] {
   const parents = allParents(doc), top = roots(doc, selected, parents), moving = new Set(subtree(doc, top, parents))
   if (moving.has(parent)) fail('cyclic_parent', 'A node cannot be moved into its own subtree')
-  childList(doc, parent, true, parents)
+  childList(doc, parent, true, parents, allowLockedIds)
   const parentWorld = preserveWorld ? worldMatrix(doc, parent, parents) : undefined
   const transforms = new Map<string, Matrix>()
   for (const id of top) {
-    assertUnlocked(doc, id, false, parents)
+    assertUnlocked(doc, id, false, parents, allowLockedIds)
     const previous = parents.get(id)
     if (!previous) fail('invalid_structure', `Node ${id} has no parent`)
-    childList(doc, previous, true, parents)
+    childList(doc, previous, true, parents, allowLockedIds)
     if (preserveWorld) transforms.set(id, reparentedTransform(parentWorld!, worldMatrix(doc, id, parents)))
   }
-  const lists = [...new Set([...top.map(id => parents.get(id)!), parent])].map(owner => ({ parent: owner, children: childList(doc, owner, true, parents) }))
-  const remaining = childList(doc, parent, true, parents).length - top.filter(id => parents.get(id) === parent).length
+  const lists = [...new Set([...top.map(id => parents.get(id)!), parent])].map(owner => ({ parent: owner, children: childList(doc, owner, true, parents, allowLockedIds) }))
+  const remaining = childList(doc, parent, true, parents, allowLockedIds).length - top.filter(id => parents.get(id) === parent).length
   const at = insertionIndex(index, remaining)
   applyChildListPlan(doc, planChildReparent(CORE_SELECTION_PROFILE, top.map(id => ({ id, parent: parents.get(id)! })), lists, parent, at))
   applyTransformPlan(doc, [...transforms].map(([id, transform]) => ({ id, transform })))
@@ -307,7 +335,7 @@ const coreExtensions: AutomationExtension[] = [
   }),
   operation('selection.get', 'Read the active page and selected node identifiers.', schema(), false, (_doc, _p, ctx) => ({ pageId: ctx.pageId, ids: ctx.selection })),
   operation('page.create', 'Create an empty page. Optionally supply a UUID for later batch operations.', schema({ id: stringSchema, name: { type: 'string', minLength: 1, maxLength: 200 }, background: { type: 'string' }, index: indexSchema, makeCurrent: { type: 'boolean' } }), true, (doc, p, ctx) => {
-    const page: Page = { id: uniqueId(doc, p.id), name: p.name === undefined ? `Page ${doc.pages.length + 1}` : text(p.name, 'name', 200),
+    const page: Page = { id: uniqueId(doc, p.id), name: p.name === undefined ? `Page ${pageCountWithoutDividers(doc) + 1}` : text(p.name, 'name', 200),
       background: p.background === undefined ? '#eeeff3' : text(p.background, 'background', 200), children: [] }
     doc.pages.splice(insertionIndex(p.index, doc.pages.length), 0, page)
     ctx.createdIds.push(page.id)
@@ -322,7 +350,7 @@ const coreExtensions: AutomationExtension[] = [
     if (!canDeletePage(doc, page.id)) fail('last_page', 'At least one page must remain')
     const removedIds = page.children.length ? removeNodes(doc, [...page.children]) : []
     doc.pages.splice(doc.pages.indexOf(page), 1)
-    if (ctx.pageId === page.id) { ctx.pageId = userPages(doc)[0].id; ctx.selection = [] }
+    if (ctx.pageId === page.id) { ctx.pageId = firstRealPageId(doc); ctx.selection = [] }
     return { id: page.id, removedIds }
   }),
   operation('page.reorder', 'Move a page to its final zero-based index.', schema({ id: stringSchema, index: indexSchema }, ['id', 'index']), true, (doc, p) => {
@@ -341,20 +369,20 @@ const coreExtensions: AutomationExtension[] = [
     id: stringSchema, kind: { type: 'string', enum: KINDS }, parentId: stringSchema, index: indexSchema,
     x: numberSchema, y: numberSchema, width: { type: 'number', minimum: 0.01, maximum: 1e7 }, height: { type: 'number', minimum: 0.01, maximum: 1e7 }, patch: patchSchema,
   }, ['kind']), true, (doc, p, ctx) => {
-    const parent = p.parentId === undefined ? ctx.pageId : text(p.parentId, 'parentId'), list = childList(doc, parent)
+    const parent = p.parentId === undefined ? ctx.pageId : text(p.parentId, 'parentId'), list = childList(doc, parent, true, undefined, ctx.allowLockedIds)
     const n = node(p.kind as Kind, number(p.x, 0, 'x'), number(p.y, 0, 'y'), number(p.width, 160, 'width'), number(p.height, 120, 'height'))
     n.id = uniqueId(doc, p.id)
-    if (p.patch !== undefined) patchNode(doc, n, p.patch)
+    if (p.patch !== undefined) patchNode(doc, n, p.patch, undefined, ctx.allowLockedIds)
     doc.nodes[n.id] = n; list.splice(insertionIndex(p.index, list.length), 0, n.id)
     ctx.createdIds.push(n.id); return { id: n.id }
   }),
   operation('node.update', 'Set authored properties on explicit nodes; identity and child structure use dedicated operations. Null clears optional properties.', schema({ ids: idsSchema, patch: patchSchema }, ['ids', 'patch']), true,
-    (doc, p) => { const selected = ids(p.ids), parents = allParents(doc); selected.forEach(id => patchNode(doc, getNode(doc, id), p.patch, parents)); return { ids: selected } }),
+    (doc, p, ctx) => { const selected = ids(p.ids), parents = allParents(doc); selected.forEach(id => patchNode(doc, getNode(doc, id), p.patch, parents, ctx.allowLockedIds)); return { ids: selected } }),
   operation('node.delete', 'Delete explicit node subtrees, respecting locked nodes and ancestors.', schema({ ids: idsSchema }, ['ids']), true,
-    (doc, p) => ({ removedIds: removeNodes(doc, ids(p.ids)) })),
+    (doc, p, ctx) => ({ removedIds: removeNodes(doc, ids(p.ids), ctx.allowLockedIds) })),
   operation('node.move', 'Reparent nodes in one atomic operation. index is the final insertion position after removal; world transforms are preserved by default.', schema({ ids: idsSchema, parentId: stringSchema, index: indexSchema, preserveWorld: { type: 'boolean' } }, ['ids', 'parentId']), true,
-    (doc, p) => ({ ids: moveNodes(doc, ids(p.ids), text(p.parentId, 'parentId'), p.index, p.preserveWorld !== false) })),
-  operation('node.duplicate', 'Duplicate with the active layout default. Figma places a page-level or free-section frame or section to the right by the selection world-bounds width plus 40, and leaves other selections in place above the source. Sketch keeps a nested ordinary layer in place with its backup suffix; other Sketch selections step +10,+10. Trusted single-step translation or rotation repeats that placement. Explicit offsetX or offsetY selects world-offset placement; an omitted other axis remains 24. Selects the new roots. Main components retain native linked-instance behavior.', schema({ ids: idsSchema, parentId: stringSchema, index: indexSchema, offsetX: numberSchema, offsetY: numberSchema }, ['ids']), true, (doc, p, ctx) => {
+    (doc, p, ctx) => ({ ids: moveNodes(doc, ids(p.ids), text(p.parentId, 'parentId'), p.index, p.preserveWorld !== false, ctx.allowLockedIds) })),
+  operation('node.duplicate', 'Duplicate with the active layout default. Figma places a page-level or free-section frame or section to the right by the selection world-bounds width plus 40, and leaves other selections in place above the source. Sketch keeps a nested ordinary layer in place with its backup suffix; other Sketch selections step +10,+10. Trusted single-step translation or rotation repeats that placement. Explicit offsetX or offsetY selects world-offset placement; an omitted other axis remains 24. Selects the new roots unless selectCopies is false. Main components retain native linked-instance behavior.', schema({ ids: idsSchema, parentId: stringSchema, index: indexSchema, offsetX: numberSchema, offsetY: numberSchema, selectCopies: { type: 'boolean' } }, ['ids']), true, (doc, p, ctx) => {
     if (p.index !== undefined && p.parentId === undefined) fail('invalid_params', 'index requires parentId')
     if (p.parentId !== undefined) childList(doc, text(p.parentId, 'parentId'))
     const intent = duplicationIntent(p.offsetX as number | undefined, p.offsetY as number | undefined)
@@ -371,8 +399,10 @@ const coreExtensions: AutomationExtension[] = [
         doc.nodes[id].constraints = { ...doc.nodes[id].constraints!, referenceWidth: null, referenceHeight: null }
     }
     for (const id of Object.keys(doc.nodes)) if (!before.has(id)) ctx.createdIds.push(id)
-    ctx.pageId = (() => { const parents = allParents(doc); let at = result.roots[0]; while (parents.has(at)) at = parents.get(at)!; return at })()
-    ctx.selection = [...result.roots]
+    if (p.selectCopies !== false) {
+      ctx.pageId = (() => { const parents = allParents(doc); let at = result.roots[0]; while (parents.has(at)) at = parents.get(at)!; return at })()
+      ctx.selection = [...result.roots]
+    }
     if (ctx.duplicationSingleStep) ctx.duplicationResult = result
     return { ids: result.roots, idMap: Object.fromEntries(result.ids) }
   }),
@@ -457,7 +487,7 @@ coreExtensions.push(
     ctx.createdIds.push(plan.wrapper.id); ctx.selection = [plan.wrapper.id]
     return { id: plan.wrapper.id, childIds: plan.wrap.ids, operation: plan.wrapper.booleanOperation, styleSourceId: plan.styleSourceId }
   }),
-  operation('node.group', 'Wrap same-parent selection using shared exact geometry; group and selection-frame are transparent and unclipped. Auto-layout topology is unsupported.', schema({
+  operation('node.group', 'Wrap same-parent selection using shared exact geometry; group and selection-frame are transparent and unclipped. Same-parent auto-layout flow siblings wrap as one item; cross-parent moves out of auto-layout reject.', schema({
     ids: idsSchema, id: stringSchema, kind: { enum: ['group', 'frame'] }, name: { type: 'string', minLength: 1, maxLength: 200 },
   }, ['ids']), true, (doc, p, ctx) => {
     const plan = prepareSelectionWrap(doc, ids(p.ids), { fresh: ctx.selectionGeometryFresh === true })
@@ -468,7 +498,7 @@ coreExtensions.push(
     ctx.createdIds.push(group.id); ctx.selection = [group.id]
     return { id: group.id, childIds: plan.ids }
   }),
-  operation('node.ungroup', 'Unwrap ordinary group/frame/section/boolean containers one level, retaining child world transforms/styles and releasing direct mask scope. Instances/components, auto-layout topology and unproven derived batch geometry reject.', schema({ ids: idsSchema }, ['ids']), true, (doc, p, ctx) => {
+  operation('node.ungroup', 'Unwrap ordinary group/frame/section/boolean containers one level, retaining child world transforms/styles and releasing direct mask scope. Instances/components and unproven derived batch geometry reject.', schema({ ids: idsSchema }, ['ids']), true, (doc, p, ctx) => {
     const plan = prepareSelectionUnwrap(doc, ids(p.ids), { fresh: ctx.selectionGeometryFresh === true }), revealed = applySelectionUnwrap(doc, plan)
     ctx.selection = revealed; return { removedIds: plan.ids, ids: revealed }
   }),
@@ -494,18 +524,61 @@ const specialMethods: AutomationMethod[] = [
   { name: 'batch.preflight', description: 'Read-only authored-change staging for node.patch, layout.patch, paint.patch, text.styleRange, text.replaceRange, their registered bulk wrappers, and variable.bind/unbind only. Checks schemas, structural/resource constraints and expected leaves; returns a bounded authored diff. Derived layout, component overrides, kernel validation and final history commit are deferred. This is not a pixel preview or a guarantee that commit will succeed. Does not consume mutation receipts.', mutates: false,
     inputSchema: schema({ operations: operationsSchema }, ['operations']) },
 ]
-function safeUrls(value: unknown): void {
+function collectSourceBitmaps(value: unknown, into: Set<string>): void {
   if (!value || typeof value !== 'object') return
-  if (Array.isArray(value)) { value.forEach(safeUrls); return }
-  for (const [key, v] of Object.entries(value)) {
-    if (typeof v === 'string' && v) {
-      if (['url', 'href', 'link'].includes(key) && (!/^(https?:\/\/|mailto:|tel:)/i.test(v) || /[\u0000-\u0020\u007f]/.test(v)))
-        fail('unsafe_url', `${key} must use an explicit safe URL scheme`)
-      if (key === 'image' && !isEmbeddedRasterUri(v))
-        fail('unsafe_asset', 'Image paints must use embedded PNG, JPEG, WebP, GIF, or TIFF data; automation does not fetch URLs or local files')
-    }
-    safeUrls(v)
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) collectSourceBitmaps(value[i], into)
+    return
   }
+  for (const [key, v] of Object.entries(value)) {
+    if (key === 'image' && typeof v === 'string' && sourceBitmap(v)) into.add(v)
+    else collectSourceBitmaps(v, into)
+  }
+}
+function safeUrls(candidate: DesignDocument, before?: DesignDocument): void {
+  let allowedSourceBitmaps: Set<string> | null = null
+  const isAllowedImageRef = (uri: string): boolean => {
+    if (isEmbeddedRasterUri(uri)) return true
+    if (uri.startsWith(RASTER_REF)) {
+      try {
+        return isEmbeddedRasterUri(rasterUri(candidate, uri))
+      } catch {
+        return false
+      }
+    }
+    if (sourceBitmap(uri) && before) {
+      if (!allowedSourceBitmaps) {
+        allowedSourceBitmaps = new Set<string>()
+        collectSourceBitmaps(before, allowedSourceBitmaps)
+      }
+      return allowedSourceBitmaps.has(uri)
+    }
+    return false
+  }
+  const visit = (value: unknown, previous?: unknown): void => {
+    if (value === previous) return
+    if (!value || typeof value !== 'object') return
+    if (Array.isArray(value)) {
+      const prevArr = Array.isArray(previous) ? previous : undefined
+      for (let i = 0; i < value.length; i++) visit(value[i], prevArr?.[i])
+      return
+    }
+    const prevRec = previous && typeof previous === 'object' && !Array.isArray(previous)
+      ? previous as Record<string, unknown>
+      : undefined
+    for (const [key, v] of Object.entries(value)) {
+      const prevV = prevRec && Object.hasOwn(prevRec, key) ? prevRec[key] : undefined
+      if (typeof v === 'string' && v) {
+        if (v === prevV) continue
+        if (['url', 'href', 'link'].includes(key) && (!/^(https?:\/\/|mailto:|tel:)/i.test(v) || /[\u0000-\u0020\u007f]/.test(v)))
+          fail('unsafe_url', `${key} must use an explicit safe URL scheme`)
+        if (key === 'image' && !isAllowedImageRef(v))
+          fail('unsafe_asset', 'Image paints must use embedded PNG, JPEG, WebP, GIF, or TIFF data; automation does not fetch URLs or local files')
+      }
+      visit(v, prevV)
+    }
+  }
+  visit(candidate, before)
 }
 function knownIds(doc: DesignDocument): Set<string> {
   return new Set([...Object.keys(doc.nodes), ...doc.pages.map(p => p.id),
@@ -561,6 +634,8 @@ export interface AutomationUndoPolicy {
   amendLast?: () => CommittedEditReceipt | undefined
   /** Called only after a mutation commits to editor history (not unchanged or rejected). */
   onMutationCommitted?: (receipt: CommittedEditReceipt) => void
+  /** Host-owned node ids locked by the active Figma plugin session itself (#4628). */
+  allowLockedIds?: () => ReadonlySet<string>
 }
 type MutationExecution = { result: Record<string, unknown>; identity: MutationIdentity }
 type ReceiptReservation = { owner: string; bytes: number; mutationId: string; fingerprint: string }
@@ -626,8 +701,14 @@ export class DesignAutomationApi {
         'Distribution of overlapping/contained intervals', 'Selection geometry with unproven freshness after derived batch edits'] }
   }
   private context(): AutomationContext {
-    return { pageId: this.editor.state.page, selection: [...this.editor.state.selection], createdIds: [],
-      revision: this.editor.state.version, session: this.editor.sessionGeneration }
+    return {
+      pageId: this.editor.state.page,
+      selection: [...this.editor.state.selection],
+      createdIds: [],
+      revision: this.editor.state.version,
+      session: this.editor.sessionGeneration,
+      ...(this.undoPolicy?.allowLockedIds ? { allowLockedIds: this.undoPolicy.allowLockedIds() } : {}),
+    }
   }
   private requireFence(request: AutomationRequest, mutation: boolean): void {
     if (mutation && (request.expectedRevision === undefined || request.documentId === undefined || request.session === undefined))
@@ -751,7 +832,7 @@ export class DesignAutomationApi {
       fail('unmaterialized_instance', 'Commit a new instance before deleting its main component')
     if (!preflight && Object.values(before.nodes).some(n => n.component || n.instance || n.instanceOrigin || n.componentSet)) detachMissing(before, candidate)
     validateStructure(candidate)
-    safeUrls(candidate)
+    safeUrls(candidate, before)
     for (const validate of this.validators) validate(candidate)
     return { before, candidate, ctx, results }
   }

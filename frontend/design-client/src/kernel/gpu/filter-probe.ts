@@ -44,6 +44,11 @@ export async function checkFilter() {
 @group(0) @binding(1) var<storage,read_write> outputs:array<u32>;
 var<private> caseIndex:u32;
 fn rfLoad(index:u32)->u32{return inputs[inputs[caseIndex*4u]+index];}
+fn rfDimensions()->vec2<u32>{return vec2<u32>(1u,1u);}
+fn rfPoint(index:u32,dimensions:vec2<u32>)->vec2<i32>{return vec2<i32>(i32(index),0);}
+fn rfNextPoint(point:vec2<i32>,dimensions:vec2<u32>)->vec2<i32>{return point+vec2<i32>(1,0);}
+fn rfLoadPoint(point:vec2<i32>)->u32{return inputs[inputs[caseIndex*4u]+u32(point.x)];}
+fn rfLoadAt(index:u32,dimensions:vec2<u32>)->u32{return inputs[inputs[caseIndex*4u]+index];}
 fn rfSource(p:vec2<f32>)->vec4<f32>{let index=u32(i32(p.x)+i32(inputs[caseIndex*4u+2u]));return vec4<f32>(bitcast<f32>(inputs[inputs[caseIndex*4u+1u]+index]));}
 @compute @workgroup_size(64) fn main(@builtin(global_invocation_id) id:vec3<u32>){
  if(id.x>=arrayLength(&outputs)){return;}caseIndex=id.x;
@@ -58,6 +63,11 @@ layout(location=0) out highp uvec4 result;
 uint caseIndex;
 uint word(uint i){uint texel=i/4u;return texelFetch(inputs,ivec2(int(texel%256u),int(texel/256u)),0)[i%4u];}
 uint rfLoad(uint i){return word(word(caseIndex*4u)+i);}
+uvec2 rfDimensions(){return uvec2(1u,1u);}
+ivec2 rfPoint(uint index,uvec2 dimensions){return ivec2(int(index),0);}
+ivec2 rfNextPoint(ivec2 point,uvec2 dimensions){return point+ivec2(1,0);}
+uint rfLoadPoint(ivec2 point){return word(word(caseIndex*4u)+uint(point.x));}
+uint rfLoadAt(uint index,uvec2 dimensions){return word(word(caseIndex*4u)+index);}
 vec4 rfSource(vec2 p){uint index=uint(int(p.x)+int(word(caseIndex*4u+2u)));return vec4(uintBitsToFloat(word(word(caseIndex*4u+1u)+index)));}
 ` +
     glsl.slice(0, glsl.indexOf('uvec3 bsParts')) +

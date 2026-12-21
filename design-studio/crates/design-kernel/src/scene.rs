@@ -363,6 +363,8 @@ pub struct Node {
     pub corner_radius: f64,
     #[serde(default, skip_serializing_if = "crate::components::is_false")]
     pub constrain_proportions: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_aspect_ratio: Option<[f64; 2]>,
     /// Sketch Graphic: the frame owns proportional positioning of its contents.
     #[serde(default, skip_serializing_if = "crate::components::is_false")]
     pub graphic: bool,
@@ -1020,6 +1022,16 @@ impl GlassParameters {
     pub fn bevel_size(&self) -> f64 {
         self.bevel_size.unwrap_or(1.)
     }
+    /// Clear glass is intentionally untinted; tinted and custom glass render
+    /// their authored tint colour. Legacy documents without a material keep a
+    /// stored tint colour as tinted glass.
+    pub fn tint_color(&self) -> Option<&str> {
+        if self.material.as_deref() == Some("clear") {
+            None
+        } else {
+            self.tint_color.as_deref()
+        }
+    }
     pub fn chromatic_aberration(&self) -> f32 {
         // Native Sketch custom glass separates the channels by ~9% of the
         // displacement per unit dispersion (measured 1x, dispersion 0.21).
@@ -1097,6 +1109,20 @@ impl Effect {
         } else {
             &self.blend
         }
+    }
+    /// Resolve this effect's glass tint into a premultiplied working-space
+    /// pixel. Clear glass and effects without a stored tint are untinted.
+    pub fn glass_tint(
+        &self,
+        settings: Option<crate::color::ColorSettings>,
+    ) -> Result<Option<crate::blend::Pixel>, String> {
+        let Some(glass) = &self.glass else {
+            return Ok(None);
+        };
+        let Some(tint) = glass.tint_color() else {
+            return Ok(None);
+        };
+        crate::color::pixel(settings, tint, 1.).map(Some)
     }
     pub(crate) fn sketch_ramp(&self) -> Option<&GradientBlurParameters> {
         self.gradient_blur
@@ -1202,6 +1228,12 @@ impl Effect {
                 || !g.depth.is_finite()
                 || !(0. ..=1000.).contains(&g.depth)
                 || g.splay.is_some_and(|v| !(0. ..=1.).contains(&v))
+                || g.material
+                    .as_deref()
+                    .is_some_and(|m| !matches!(m, "clear" | "tinted" | "custom"))
+                || g.tint_color.as_deref().is_some_and(|tint| {
+                    crate::color::parse(tint, crate::color::ColorSpace::Srgb).is_err()
+                })
                 || !g.light_angle.is_finite()
                 || g.light_angle.abs() > 1e7
                 || [g.refraction, g.dispersion, g.light_intensity]
@@ -1282,14 +1314,13 @@ impl Effect {
     }
     pub fn sketch_backdrop_sigma(&self, scale: f64) -> f64 {
         let sigma = self.radius * scale;
-        // Sketch's frosted glass uses the authored radius as sigma. Its
-        // ordinary background blur still uses the wider uniform kernel.
+        // Official Sketch 2026.4.2 uses the authored radius directly as the
+        // Gaussian sigma for both frosted glass and uniform background blur
+        // (#4626). Progressive ramps keep their tuned octave-matched scale.
         if self.sketch_ramp().is_some() {
             sigma * std::f64::consts::SQRT_2 * 0.75
-        } else if self.kind == "glass" {
-            sigma
         } else {
-            sigma * std::f64::consts::SQRT_2
+            sigma
         }
     }
 
@@ -1589,6 +1620,17 @@ impl Node {
         if self.paints_text() || effect.kind != "shadow" {
             return false;
         }
+        // Sketch renders an outer shadow on a translucent container/symbol
+        // instance behind the translucent composite without knocking out the
+        // shadow interior (#4657). Explicit Figma `showShadowBehindNode: false`
+        // and non-Sketch shadows (`!effect.shadow_knockout`) stay unchanged.
+        if self.opacity < 1.
+            && !self.render_children().is_empty()
+            && effect.shadow_knockout
+            && effect.show_shadow_behind_node.is_none()
+        {
+            return false;
+        }
         effect.shadow_knockout
             || (effect.show_shadow_behind_node == Some(false) && self.has_visible_fill())
     }
@@ -1598,6 +1640,40 @@ impl Node {
 
     pub(crate) fn has_blended_outer_shadow(&self) -> bool {
         has_blended_outer_shadow(self.mask, &self.effects)
+    }
+
+    /// Sketch translucent containers/symbol instances with a Sketch outer shadow
+    /// draw that shadow behind the translucent layer rather than compositing
+    /// opaque children over the shadow before applying layer opacity (#4657).
+    pub(crate) fn separates_translucent_container_shadow(&self) -> bool {
+        if self.mask || self.opacity >= 1. || self.render_children().is_empty() {
+            return false;
+        }
+        let mut saw_sketch_shadow = false;
+        let mut saw_any = false;
+        for fx in &self.effects {
+            if !fx.visible {
+                continue;
+            }
+            if fx.kind == "shadow" {
+                saw_any = true;
+                if fx.shadow_knockout && fx.show_shadow_behind_node.is_none() {
+                    saw_sketch_shadow = true;
+                }
+            } else if saw_any
+                && matches!(
+                    fx.kind.as_str(),
+                    "blur" | "gaussian-blur" | "motion-blur" | "zoom-blur"
+                )
+            {
+                return false;
+            }
+        }
+        saw_sketch_shadow
+    }
+
+    pub(crate) fn separates_outer_shadows(&self) -> bool {
+        self.has_blended_outer_shadow() || self.separates_translucent_container_shadow()
     }
 
     fn paints_text(&self) -> bool {
@@ -1808,18 +1884,18 @@ impl Node {
 }
 
 /// Background filters occupy one mutually exclusive slot. Select the first
-/// visible slot before testing its strength, so a disabled filter cannot
-/// accidentally activate a later entry. Modern glass retains its measured
-/// minimum capture filter; only fully neutral legacy glass skips capture.
+/// visible *active* slot, so an inert leading filter (for example a
+/// background blur with radius 0 and identity controls) cannot swallow a
+/// later active glass or blur. Modern glass retains its measured minimum
+/// capture filter; only fully neutral legacy glass skips capture.
 pub fn selected_backdrop(effects: &[Effect]) -> Option<&Effect> {
-    effects
-        .iter()
-        .find(|e| e.visible && matches!(e.kind.as_str(), "background-blur" | "glass"))
-        .filter(|e| {
-            e.backdrop_radius() > 0.
+    effects.iter().find(|e| {
+        e.visible
+            && matches!(e.kind.as_str(), "background-blur" | "glass")
+            && (e.backdrop_radius() > 0.
                 || e.color_controls.is_some_and(|c| !c.is_identity())
-                || (e.kind == "glass" && e.glass_active())
-        })
+                || (e.kind == "glass" && e.glass_active()))
+    })
 }
 impl Network {
     fn validate_curve_modes(&self, schema: u32) -> Result<(), String> {
@@ -1944,27 +2020,61 @@ impl Network {
         &self,
         mut faces: Option<&mut Vec<(Vec<String>, Path)>>,
     ) -> Result<(Path, Path), String> {
-        let filled_set: Option<HashSet<Vec<&str>>> = if let Some(fs) = &self.filled_faces {
+        let m = self.edges.len();
+        enum FilledFilter<'a> {
+            None,
+            Dense(HashSet<Vec<usize>>),
+            Named(HashSet<Vec<&'a str>>),
+        }
+        let filled_set = if let Some(fs) = &self.filled_faces {
             if fs.len() > 10000 {
                 return Err("Invalid vector fill faces".into());
             }
-            let edge_ids: HashSet<&str> = self.edges.iter().map(|e| e.id.as_str()).collect();
-            let mut canonical = HashSet::with_capacity(fs.len());
-            for f in fs {
-                if f.len() > 10000 || f.iter().any(|id| !edge_ids.contains(id.as_str())) {
-                    return Err("Invalid vector fill faces".into());
+            let e_prefix = self
+                .edges
+                .first()
+                .and_then(|e| (e.id.as_bytes().first() == Some(&b'e')).then_some(b'e'));
+            let e_dense = self
+                .edges
+                .iter()
+                .enumerate()
+                .all(|(idx, e)| parse_dense_wire_id(&e.id, e_prefix) == Some(idx));
+            if e_dense {
+                let mut canonical = HashSet::with_capacity(fs.len());
+                for f in fs {
+                    if f.len() > 10000 {
+                        return Err("Invalid vector fill faces".into());
+                    }
+                    let mut key = Vec::with_capacity(f.len());
+                    for id in f {
+                        let Some(idx) = parse_dense_wire_id(id, e_prefix).filter(|&i| i < m) else {
+                            return Err("Invalid vector fill faces".into());
+                        };
+                        key.push(idx);
+                    }
+                    key.sort_unstable();
+                    key.dedup();
+                    canonical.insert(key);
                 }
-                let mut key: Vec<&str> = f.iter().map(String::as_str).collect();
-                key.sort_unstable();
-                key.dedup();
-                canonical.insert(key);
+                FilledFilter::Dense(canonical)
+            } else {
+                let edge_ids: HashSet<&str> = self.edges.iter().map(|e| e.id.as_str()).collect();
+                let mut canonical = HashSet::with_capacity(fs.len());
+                for f in fs {
+                    if f.len() > 10000 || f.iter().any(|id| !edge_ids.contains(id.as_str())) {
+                        return Err("Invalid vector fill faces".into());
+                    }
+                    let mut key: Vec<&str> = f.iter().map(String::as_str).collect();
+                    key.sort_unstable();
+                    key.dedup();
+                    canonical.insert(key);
+                }
+                FilledFilter::Named(canonical)
             }
-            Some(canonical)
         } else {
-            None
+            FilledFilter::None
         };
         let n = self.vertices.len();
-        let m = self.edges.len();
         let v_prefix = self
             .vertices
             .first()
@@ -2108,18 +2218,31 @@ impl Network {
                         signed > 1e-10
                     };
                     if keep_face {
-                        if faces.is_none() && filled_set.is_none() {
-                            fill.commands.extend(path.commands);
-                        } else {
-                            let mut ref_key: Vec<&str> = walked
-                                .iter()
-                                .map(|(ei, _)| self.edges[*ei].id.as_str())
-                                .collect();
-                            ref_key.sort_unstable();
-                            ref_key.dedup();
-                            let is_filled =
-                                filled_set.as_ref().is_none_or(|set| set.contains(&ref_key));
-                            if let Some(out) = faces.as_deref_mut() {
+                        match (&filled_set, faces.as_deref_mut()) {
+                            (FilledFilter::None, None) => {
+                                fill.commands.extend(path.commands);
+                            }
+                            (FilledFilter::Dense(set), None) => {
+                                let mut idx_key: Vec<usize> =
+                                    walked.iter().map(|&(ei, _)| ei).collect();
+                                idx_key.sort_unstable();
+                                idx_key.dedup();
+                                if set.contains(&idx_key) {
+                                    fill.commands.extend(path.commands);
+                                }
+                            }
+                            (FilledFilter::Dense(set), Some(out)) => {
+                                let mut idx_key: Vec<usize> =
+                                    walked.iter().map(|&(ei, _)| ei).collect();
+                                idx_key.sort_unstable();
+                                idx_key.dedup();
+                                let is_filled = set.contains(&idx_key);
+                                let mut ref_key: Vec<&str> = walked
+                                    .iter()
+                                    .map(|(ei, _)| self.edges[*ei].id.as_str())
+                                    .collect();
+                                ref_key.sort_unstable();
+                                ref_key.dedup();
                                 let key: Vec<String> =
                                     ref_key.into_iter().map(str::to_owned).collect();
                                 if is_filled {
@@ -2128,8 +2251,31 @@ impl Network {
                                 } else {
                                     out.push((key, path));
                                 }
-                            } else if is_filled {
-                                fill.commands.extend(path.commands);
+                            }
+                            (filter, out_opt) => {
+                                let mut ref_key: Vec<&str> = walked
+                                    .iter()
+                                    .map(|(ei, _)| self.edges[*ei].id.as_str())
+                                    .collect();
+                                ref_key.sort_unstable();
+                                ref_key.dedup();
+                                let is_filled = match filter {
+                                    FilledFilter::Named(set) => set.contains(&ref_key),
+                                    FilledFilter::None => true,
+                                    FilledFilter::Dense(_) => unreachable!(),
+                                };
+                                if let Some(out) = out_opt {
+                                    let key: Vec<String> =
+                                        ref_key.into_iter().map(str::to_owned).collect();
+                                    if is_filled {
+                                        out.push((key, path.clone()));
+                                        fill.commands.extend(path.commands);
+                                    } else {
+                                        out.push((key, path));
+                                    }
+                                } else if is_filled {
+                                    fill.commands.extend(path.commands);
+                                }
                             }
                         }
                     }
@@ -2339,7 +2485,8 @@ impl Node {
             return Ok(base);
         }
         match base {
-            LocalPaths::Owned((fill, mut stroke)) => {
+            LocalPaths::Owned(pair) => {
+                let (fill, mut stroke) = *pair;
                 if let Some(dynamic) = dynamic {
                     stroke = crate::vector_brush::apply_dynamic_stroke(
                         &stroke,
@@ -2350,7 +2497,7 @@ impl Node {
                 if let Some(interval) = trim {
                     stroke = crate::animation_path_trim::trim(&stroke, interval)?;
                 }
-                Ok(LocalPaths::Owned((fill, stroke)))
+                Ok(LocalPaths::Owned(Box::new((fill, stroke))))
             }
             LocalPaths::Uniform(path) => {
                 if let Some(dynamic) = dynamic {
@@ -2362,12 +2509,12 @@ impl Node {
                     if let Some(interval) = trim {
                         stroke = crate::animation_path_trim::trim(&stroke, interval)?;
                     }
-                    Ok(LocalPaths::Owned((path, stroke)))
+                    Ok(LocalPaths::Owned(Box::new((path, stroke))))
                 } else {
                     // Only path trimming changes the stroke; the uniform fill
                     // moves into the fill slot without cloning commands.
                     let stroke = crate::animation_path_trim::trim(&path, trim.unwrap())?;
-                    Ok(LocalPaths::Owned((path, stroke)))
+                    Ok(LocalPaths::Owned(Box::new((path, stroke))))
                 }
             }
             LocalPaths::Text(path) => {
@@ -2384,7 +2531,7 @@ impl Node {
                 if let Some(interval) = trim {
                     stroke = crate::animation_path_trim::trim(&stroke, interval)?;
                 }
-                Ok(LocalPaths::Owned((fill, stroke)))
+                Ok(LocalPaths::Owned(Box::new((fill, stroke))))
             }
         }
     }
@@ -2422,7 +2569,7 @@ impl Node {
                     false,
                     0.005,
                 )?;
-                return Ok(LocalPaths::Owned((Path::default(), open)));
+                return Ok(LocalPaths::Owned(Box::new((Path::default(), open))));
             }
             let outline = crate::stroke::outline(
                 &lines,
@@ -2477,12 +2624,49 @@ impl Node {
             return Ok(LocalPaths::Uniform(path));
         }
         if let Some(g) = &self.network {
-            let (fill, stroke) = g.paths()?;
-            return Ok(LocalPaths::Owned((fill, stroke)));
+            let (mut fill, stroke) = g.paths()?;
+            // Sketch and SVG implicitly close open paths when filling while
+            // keeping strokes open along the authored segments (#4655).
+            if fill.commands.is_empty()
+                && self.kind != "line"
+                && !stroke.commands.is_empty()
+                && self.fills.iter().any(|p| p.visible && p.opacity > 0.)
+            {
+                let mut closed = Vec::with_capacity(stroke.commands.len() + 4);
+                for subpath in stroke
+                    .commands
+                    .chunk_by(|_, next| !matches!(next, crate::path::Command::Move(_)))
+                {
+                    if subpath.len() < 2 {
+                        continue;
+                    }
+                    let has_area = subpath.len() >= 3
+                        || subpath.iter().any(|cmd| {
+                            matches!(
+                                cmd,
+                                crate::path::Command::Quad(..)
+                                    | crate::path::Command::Cubic(..)
+                                    | crate::path::Command::Arc { .. }
+                                    | crate::path::Command::SmoothCorner(..)
+                            )
+                        });
+                    if !has_area {
+                        continue;
+                    }
+                    closed.extend(subpath.iter().cloned());
+                    if !matches!(subpath.last(), Some(crate::path::Command::Close)) {
+                        closed.push(crate::path::Command::Close);
+                    }
+                }
+                if !closed.is_empty() {
+                    fill.commands = closed;
+                }
+            }
+            return Ok(LocalPaths::Owned(Box::new((fill, stroke))));
         }
         if let Some(geometry) = &self.vector_geometry {
             let (fill, stroke) = geometry.paths()?;
-            return Ok(LocalPaths::Owned((fill, stroke)));
+            return Ok(LocalPaths::Owned(Box::new((fill, stroke))));
         }
         let p = match self.kind.as_str() {
             "ellipse" => self.arc.map_or_else(
@@ -2535,7 +2719,7 @@ impl Node {
             _ => return Err(format!("Unsupported node kind {}", self.kind)),
         };
         if self.kind == "line" {
-            Ok(LocalPaths::Owned((Path::default(), p)))
+            Ok(LocalPaths::Owned(Box::new((Path::default(), p))))
         } else {
             Ok(LocalPaths::Uniform(p))
         }
@@ -2560,6 +2744,49 @@ impl Document {
         if system.raster_assets.is_empty() {
             return Ok(());
         }
+        let table = system.raster_assets.clone();
+        let resolve = |uri: &str| -> Result<std::sync::Arc<str>, String> {
+            table
+                .get(uri)
+                .cloned()
+                .ok_or_else(|| "Unknown embedded raster".to_string())
+        };
+        let resolve_paint_json = |value: &mut serde_json::Value| -> Result<(), String> {
+            let Some(arr) = value.as_array_mut() else {
+                return Ok(());
+            };
+            for item in arr {
+                let Some(obj) = item.as_object_mut() else {
+                    continue;
+                };
+                if let Some(uri) = obj
+                    .get("image")
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|s| s.starts_with("fd-raster:"))
+                {
+                    let resolved = resolve(uri)?;
+                    obj.insert(
+                        "image".into(),
+                        serde_json::Value::String(resolved.to_string()),
+                    );
+                }
+                if let Some(paint_obj) = obj
+                    .get_mut("paint")
+                    .and_then(serde_json::Value::as_object_mut)
+                    && let Some(uri) = paint_obj
+                        .get("image")
+                        .and_then(serde_json::Value::as_str)
+                        .filter(|s| s.starts_with("fd-raster:"))
+                {
+                    let resolved = resolve(uri)?;
+                    paint_obj.insert(
+                        "image".into(),
+                        serde_json::Value::String(resolved.to_string()),
+                    );
+                }
+            }
+            Ok(())
+        };
         for node in self.nodes.values_mut() {
             for paint in node
                 .fills
@@ -2571,17 +2798,225 @@ impl Document {
                     .as_deref()
                     .filter(|s| s.starts_with("fd-raster:"))
                 {
-                    paint.image = Some(
-                        system
-                            .raster_assets
-                            .get(uri)
-                            .ok_or("Unknown embedded raster")?
-                            .clone(),
-                    );
+                    paint.image = Some(resolve(uri)?);
+                }
+            }
+            if let Some(instance) = node.instance.as_mut() {
+                for fields in instance.overrides.values_mut() {
+                    if let Some(fills) = fields.get_mut("fills") {
+                        resolve_paint_json(fills)?;
+                    }
+                    if let Some(strokes) = fields.get_mut("strokes") {
+                        resolve_paint_json(strokes)?;
+                    }
+                }
+            }
+        }
+        if let Some(system) = self.design_system.as_mut() {
+            for style in system.styles.values_mut() {
+                if style.kind == "paint" {
+                    resolve_paint_json(&mut style.value)?;
+                }
+                for stroke in &mut style.strokes {
+                    if let Some(uri) = stroke
+                        .paint
+                        .image
+                        .as_deref()
+                        .filter(|s| s.starts_with("fd-raster:"))
+                    {
+                        stroke.paint.image = Some(resolve(uri)?);
+                    }
                 }
             }
         }
         Ok(())
+    }
+
+    /// Deduplicate repeated embedded image data URIs into `designSystem.rasterAssets`
+    /// (`fd-raster:<uuid>`) when repeated bytes reach 8 MiB, matching the frontend
+    /// `shareImportedRasters` threshold so small documents retain their exact inline
+    /// representation while large multi-bitmap documents avoid 2x-3x JSON bloat.
+    pub(crate) fn share_repeated_rasters(&mut self) {
+        const REPEAT_THRESHOLD_BYTES: usize = 8 * 1024 * 1024;
+        let mut counts: HashMap<std::sync::Arc<str>, usize> = HashMap::new();
+        fn count_uri(counts: &mut HashMap<std::sync::Arc<str>, usize>, uri: &std::sync::Arc<str>) {
+            if uri.len() >= 4096 && uri.starts_with("data:image/") {
+                *counts.entry(uri.clone()).or_insert(0) += 1;
+            }
+        }
+        fn count_json_paints(
+            counts: &mut HashMap<std::sync::Arc<str>, usize>,
+            value: &serde_json::Value,
+        ) {
+            let Some(arr) = value.as_array() else {
+                return;
+            };
+            for item in arr {
+                let Some(obj) = item.as_object() else {
+                    continue;
+                };
+                if obj.get("kind").and_then(serde_json::Value::as_str) == Some("image")
+                    && obj.get("video").is_none_or(serde_json::Value::is_null)
+                    && let Some(uri) = obj.get("image").and_then(serde_json::Value::as_str)
+                    && uri.len() >= 4096
+                    && uri.starts_with("data:image/")
+                {
+                    *counts.entry(std::sync::Arc::from(uri)).or_insert(0) += 1;
+                }
+                if let Some(paint_obj) = obj.get("paint").and_then(serde_json::Value::as_object)
+                    && paint_obj.get("kind").and_then(serde_json::Value::as_str) == Some("image")
+                    && paint_obj
+                        .get("video")
+                        .is_none_or(serde_json::Value::is_null)
+                    && let Some(uri) = paint_obj.get("image").and_then(serde_json::Value::as_str)
+                    && uri.len() >= 4096
+                    && uri.starts_with("data:image/")
+                {
+                    *counts.entry(std::sync::Arc::from(uri)).or_insert(0) += 1;
+                }
+            }
+        }
+        for node in self.nodes.values() {
+            for paint in node
+                .fills
+                .iter()
+                .chain(node.strokes.iter().map(|s| &s.paint))
+            {
+                if paint.kind == "image"
+                    && paint.video.is_none()
+                    && let Some(uri) = &paint.image
+                {
+                    count_uri(&mut counts, uri);
+                }
+            }
+            if let Some(instance) = &node.instance {
+                for fields in instance.overrides.values() {
+                    if let Some(fills) = fields.get("fills") {
+                        count_json_paints(&mut counts, fills);
+                    }
+                    if let Some(strokes) = fields.get("strokes") {
+                        count_json_paints(&mut counts, strokes);
+                    }
+                }
+            }
+        }
+        if let Some(system) = &self.design_system {
+            for style in system.styles.values() {
+                if style.kind == "paint" {
+                    count_json_paints(&mut counts, &style.value);
+                }
+                for stroke in &style.strokes {
+                    if stroke.paint.kind == "image"
+                        && stroke.paint.video.is_none()
+                        && let Some(uri) = &stroke.paint.image
+                    {
+                        count_uri(&mut counts, uri);
+                    }
+                }
+            }
+        }
+        let repeated_bytes: usize = counts
+            .iter()
+            .filter(|(_, count)| **count > 1)
+            .map(|(uri, count)| uri.len().saturating_mul(count - 1))
+            .sum();
+        if repeated_bytes < REPEAT_THRESHOLD_BYTES {
+            return;
+        }
+        use sha2::Digest;
+        let system = self.design_system.get_or_insert_with(Default::default);
+        let mut uri_to_key: HashMap<std::sync::Arc<str>, std::sync::Arc<str>> = HashMap::new();
+        for (uri, count) in counts {
+            if count < 2 {
+                continue;
+            }
+            let digest = sha2::Sha256::digest(uri.as_bytes());
+            let mut uuid_bytes = [0u8; 16];
+            uuid_bytes.copy_from_slice(&digest[..16]);
+            uuid_bytes[6] = (uuid_bytes[6] & 0x0f) | 0x40;
+            uuid_bytes[8] = (uuid_bytes[8] & 0x3f) | 0x80;
+            let hex = futureox_design_foundation::hex::encode_lower(&uuid_bytes);
+            let key = format!(
+                "fd-raster:{}-{}-{}-{}-{}",
+                &hex[0..8],
+                &hex[8..12],
+                &hex[12..16],
+                &hex[16..20],
+                &hex[20..32]
+            );
+            system.raster_assets.insert(key.clone(), uri.clone());
+            uri_to_key.insert(uri, std::sync::Arc::from(key));
+        }
+        let replace_json_paints = |value: &mut serde_json::Value| {
+            let Some(arr) = value.as_array_mut() else {
+                return;
+            };
+            for item in arr {
+                let Some(obj) = item.as_object_mut() else {
+                    continue;
+                };
+                if obj.get("kind").and_then(serde_json::Value::as_str) == Some("image")
+                    && obj.get("video").is_none_or(serde_json::Value::is_null)
+                    && let Some(uri) = obj.get("image").and_then(serde_json::Value::as_str)
+                    && let Some(key) = uri_to_key.get(uri)
+                {
+                    obj.insert("image".into(), serde_json::Value::String(key.to_string()));
+                }
+                if let Some(paint_obj) = obj
+                    .get_mut("paint")
+                    .and_then(serde_json::Value::as_object_mut)
+                    && paint_obj.get("kind").and_then(serde_json::Value::as_str) == Some("image")
+                    && paint_obj
+                        .get("video")
+                        .is_none_or(serde_json::Value::is_null)
+                    && let Some(uri) = paint_obj.get("image").and_then(serde_json::Value::as_str)
+                    && let Some(key) = uri_to_key.get(uri)
+                {
+                    paint_obj.insert("image".into(), serde_json::Value::String(key.to_string()));
+                }
+            }
+        };
+        for node in self.nodes.values_mut() {
+            for paint in node
+                .fills
+                .iter_mut()
+                .chain(node.strokes.iter_mut().map(|s| &mut s.paint))
+            {
+                if paint.kind == "image"
+                    && paint.video.is_none()
+                    && let Some(uri) = paint.image.as_deref()
+                    && let Some(key) = uri_to_key.get(uri)
+                {
+                    paint.image = Some(key.clone());
+                }
+            }
+            if let Some(instance) = node.instance.as_mut() {
+                for fields in instance.overrides.values_mut() {
+                    if let Some(fills) = fields.get_mut("fills") {
+                        replace_json_paints(fills);
+                    }
+                    if let Some(strokes) = fields.get_mut("strokes") {
+                        replace_json_paints(strokes);
+                    }
+                }
+            }
+        }
+        if let Some(system) = self.design_system.as_mut() {
+            for style in system.styles.values_mut() {
+                if style.kind == "paint" {
+                    replace_json_paints(&mut style.value);
+                }
+                for stroke in &mut style.strokes {
+                    if stroke.paint.kind == "image"
+                        && stroke.paint.video.is_none()
+                        && let Some(uri) = stroke.paint.image.as_deref()
+                        && let Some(key) = uri_to_key.get(uri)
+                    {
+                        stroke.paint.image = Some(key.clone());
+                    }
+                }
+            }
+        }
     }
 
     pub fn declared_encoded_srgb(&self) -> bool {
@@ -2644,9 +3079,37 @@ impl Document {
         &self,
         nodes: impl IntoIterator<Item = (&'a String, &'a Node)>,
     ) -> Result<(), String> {
+        self.validate_nodes_with_assets(nodes, true)
+    }
+
+    fn raster_assets_identical(&self, before: &Document) -> bool {
+        if self.color_management != before.color_management
+            || self.declared_encoded_srgb() != before.declared_encoded_srgb()
+        {
+            return false;
+        }
+        match (&self.design_system, &before.design_system) {
+            (None, None) => true,
+            (Some(a), Some(b)) => {
+                a.raster_assets.len() == b.raster_assets.len()
+                    && a.raster_assets
+                        .iter()
+                        .zip(b.raster_assets.iter())
+                        .all(|((ka, va), (kb, vb))| ka == kb && std::sync::Arc::ptr_eq(va, vb))
+            }
+            _ => false,
+        }
+    }
+
+    fn validate_nodes_with_assets<'a>(
+        &self,
+        nodes: impl IntoIterator<Item = (&'a String, &'a Node)>,
+        validate_assets: bool,
+    ) -> Result<(), String> {
         let declared_encoded_srgb = self.declared_encoded_srgb();
         let assets = self.design_system.as_ref().map(|s| &s.raster_assets);
-        if let Some(assets) = assets {
+        let mut seen_valid_uris: HashSet<&str> = HashSet::new();
+        if validate_assets && let Some(assets) = assets {
             for (id, value) in assets {
                 let Some(key) = id.strip_prefix("fd-raster:") else {
                     return Err("Invalid raster reference".into());
@@ -2656,11 +3119,15 @@ impl Document {
                 {
                     return Err("Invalid embedded raster".into());
                 }
-                validate_embedded_image_uri(
-                    value,
-                    self.color_management.is_some(),
-                    declared_encoded_srgb,
-                )?;
+                let uri = value.as_ref();
+                if !seen_valid_uris.contains(uri) {
+                    validate_embedded_image_uri(
+                        uri,
+                        self.color_management.is_some(),
+                        declared_encoded_srgb,
+                    )?;
+                    seen_valid_uris.insert(uri);
+                }
             }
         }
         for (id, n) in nodes {
@@ -2941,9 +3408,7 @@ impl Document {
             if malformed || bare_zero_scale {
                 return Err("Invalid layer export settings".into());
             }
-            if self.schema_version < 7
-                && (n.arc.is_some() || n.corner_radius != 0. || n.constrain_proportions)
-            {
+            if self.schema_version < 7 && crate::layout::axis::requires_native_shape_schema_7(n) {
                 return Err("Native shape authoring requires schema 7".into());
             }
             crate::authoring_shapes::validate(
@@ -3029,12 +3494,13 @@ impl Document {
                         {
                             return Err("Unknown embedded raster".into());
                         }
-                    } else {
+                    } else if !seen_valid_uris.contains(uri) {
                         validate_embedded_image_uri(
                             uri,
                             self.color_management.is_some(),
                             declared_encoded_srgb,
                         )?;
+                        seen_valid_uris.insert(uri);
                     }
                 }
                 crate::mesh_gradient::validate_paint_mesh(paint, self.color_management)?;
@@ -3100,7 +3566,7 @@ impl Document {
                 return Err("Graphics require a non-stack frame and schema 23".into());
             }
             if let Some(effects) = &n.spatial {
-                effects.validate(n, self.schema_version)?;
+                effects.validate(n, self.schema_version, self.color_management.as_ref())?;
             }
             if n.sketch_layer_style_overridden && self.schema_version < 26 {
                 return Err("Local Sketch layer style overrides require schema 26".into());
@@ -3649,10 +4115,11 @@ impl Document {
         {
             return self.validate_scoped_edit(changed);
         }
-        self.validate_nodes(
+        self.validate_nodes_with_assets(
             changed
                 .iter()
                 .filter_map(|id| self.nodes.get(id).map(|node| (id, node))),
+            !self.raster_assets_identical(before),
         )?;
         let (mut any_spatial, mut any_repeat) = (false, false);
         for n in self.nodes.values() {
@@ -3715,7 +4182,10 @@ impl Document {
         probe.validate_schema_gates_tail()?;
         let new_key = new_id.to_owned();
         let parent_key = parent_id.to_owned();
-        self.validate_nodes([(&new_key, new_node), (&parent_key, parent)])?;
+        self.validate_nodes_with_assets(
+            [(&new_key, new_node), (&parent_key, parent)],
+            !self.raster_assets_identical(before),
+        )?;
         crate::capacity::check_document_counts(self.nodes.len(), self.pages.len())?;
         Ok(())
     }
@@ -3734,7 +4204,7 @@ impl Document {
         if !matches!(self.schema_version, 24 | 25) {
             return self.schema_version;
         }
-        let (mut any, mut shared) = (false, false);
+        let (mut any, mut shared) = (crate::spatial::has_animated_spatial(self), false);
         for effects in self.nodes.values().filter_map(|node| node.spatial.as_ref()) {
             any = true;
             shared |= effects.preserve3d;
@@ -3757,55 +4227,519 @@ impl Document {
         changed
     }
     fn validate_schema_gates_head(&self) -> Result<(), String> {
-        if self.schema_version < 38 && self.requires_schema38() {
-            if self.has_shared_corners() {
-                return Err("Shared Sketch corners require schema 38".into());
+        let v = self.schema_version;
+        if v >= GRADIENT_SPREAD_SCHEMA {
+            return Ok(());
+        }
+        // Single fused scan across all nodes instead of up to 16 separate
+        // whole-document passes when `schema_version < 42`. Bit flags preserve
+        // the exact error message and precedence order of each gate.
+        const S38_SHARED_CORNERS: u32 = 1 << 0;
+        const S38_RANGE_AXES: u32 = 1 << 1;
+        const S38_CUT_CORNERS: u32 = 1 << 2;
+        const S38_INDIV_STROKE: u32 = 1 << 3;
+        const S38_FADE_OR_GRAD: u32 = 1 << 4;
+        const S38_MESH_OR_BRUSH: u32 = 1 << 5;
+        const S42_SPREAD: u32 = 1 << 6;
+        const S27_ITALIC: u32 = 1 << 7;
+        const S21_RUN_SPACING: u32 = 1 << 8;
+        const S33_LISTS: u32 = 1 << 9;
+        const S37_WRAP_TRUNC: u32 = 1 << 10;
+        const S20_PARA_VALIGN: u32 = 1 << 11;
+        const S19_ZOOM_BLUR: u32 = 1 << 12;
+        const S18_SPATIAL_BLUR: u32 = 1 << 13;
+        const S17_COLOR_CTRL: u32 = 1 << 14;
+
+        let check38 = v < 38;
+        let check42 = v < GRADIENT_SPREAD_SCHEMA;
+        let check27 = v < 27;
+        let check21 = v < 21;
+        let check33 = v < 33;
+        let check37 = v < 37;
+        let check20 = v < 20;
+        let check19 = v < 19;
+        let check18 = v < 18;
+        let check17 = v < 17;
+
+        let mut flags = 0u32;
+        if check38 && self.has_shared_corners() {
+            flags |= S38_SHARED_CORNERS;
+        }
+        for n in self.nodes.values() {
+            if check38 {
+                if n.auto_corners || n.corner_style.is_some() || n.corner_styles.is_some() {
+                    flags |= S38_CUT_CORNERS;
+                }
+                if n.stroke_weights.is_some()
+                    || n.strokes.iter().any(|s| s.side_weights.is_some())
+                    || n.bindings.keys().any(|k| k.starts_with("strokeWeights."))
+                {
+                    flags |= S38_INDIV_STROKE;
+                }
+                if n.sketch_fade.is_some()
+                    || n.fills.iter().any(|p| p.color_interpolation.is_some())
+                    || n.strokes
+                        .iter()
+                        .any(|s| s.paint.color_interpolation.is_some())
+                {
+                    flags |= S38_FADE_OR_GRAD;
+                }
+                if n.layout
+                    .as_ref()
+                    .is_some_and(|l| l.sketch_wrap_alignment.is_some())
+                    || n.fills.iter().any(|p| p.kind == "mesh" || p.mesh.is_some())
+                    || n.strokes
+                        .iter()
+                        .any(|s| s.paint.kind == "mesh" || s.paint.mesh.is_some())
+                    || n.vector_brush
+                        .as_ref()
+                        .is_some_and(|b| b.has_schema38_features())
+                {
+                    flags |= S38_MESH_OR_BRUSH;
+                }
             }
-            if self.has_range_font_axes() {
-                return Err("Font variations in text ranges require document schema 38".into());
-            }
-            if self.has_cut_corners() {
-                return Err("Cut corner styles require document schema 38".into());
-            }
-            if crate::individual_stroke::requires_schema38(self) {
-                return Err("Individual stroke weights require document schema 38".into());
-            }
-            if self.nodes.values().any(|n| n.sketch_fade.is_some())
-                || crate::gradient_color::requires_schema38(self)
+            if check42
+                && (n.fills.iter().any(|p| p.spread_method.is_some())
+                    || n.strokes.iter().any(|s| s.paint.spread_method.is_some()))
             {
-                return Err(
-                    "Sketch Fade and gradient interpolation require document schema 38".into(),
-                );
+                flags |= S42_SPREAD;
             }
+            if !n.text_runs.is_empty() {
+                for r in &n.text_runs {
+                    if check38 && r.variations.is_some() {
+                        flags |= S38_RANGE_AXES;
+                    }
+                    if check27 && r.italic {
+                        flags |= S27_ITALIC;
+                    }
+                    if check21 && (r.letter_spacing.is_some() || r.line_height.is_some()) {
+                        flags |= S21_RUN_SPACING;
+                    }
+                    if let Some(p) = &r.paragraph {
+                        if check20 {
+                            flags |= S20_PARA_VALIGN;
+                        }
+                        if check33 && (!p.list.is_empty() || p.list_level.is_some()) {
+                            flags |= S33_LISTS;
+                        }
+                    }
+                }
+            }
+            if let Some(style) = n.text_style.as_deref() {
+                if check33 && (!style.list.is_empty() || style.list_level.is_some()) {
+                    flags |= S33_LISTS;
+                }
+                if check37
+                    && (matches!(style.wrap_style.as_str(), "balance" | "pretty")
+                        || style.truncation == "ending"
+                        || style.max_lines.is_some())
+                {
+                    flags |= S37_WRAP_TRUNC;
+                }
+                if check20 && style.vertical_align != "top" {
+                    flags |= S20_PARA_VALIGN;
+                }
+            }
+            if !n.effects.is_empty() && (check19 || check18 || check17) {
+                for e in &n.effects {
+                    match e.kind.as_str() {
+                        "zoom-blur" if check19 => flags |= S19_ZOOM_BLUR,
+                        "gaussian-blur" | "motion-blur" if check18 => flags |= S18_SPATIAL_BLUR,
+                        "color-controls" if check17 => flags |= S17_COLOR_CTRL,
+                        _ => {}
+                    }
+                    if check17 && e.color_controls.is_some() {
+                        flags |= S17_COLOR_CTRL;
+                    }
+                }
+            }
+            if let Some(inst) = n.instance.as_deref() {
+                for ov in inst.overrides.values() {
+                    if check38 {
+                        if ov.contains_key("cornerStyle")
+                            || ov.contains_key("cornerStyles")
+                            || ov.contains_key("autoCorners")
+                        {
+                            flags |= S38_CUT_CORNERS;
+                        }
+                        if ov.contains_key("strokeWeights")
+                            || ov
+                                .get("strokes")
+                                .and_then(serde_json::Value::as_array)
+                                .is_some_and(|items| {
+                                    items.iter().any(|s| s.get("sideWeights").is_some())
+                                })
+                            || ov
+                                .get("bindings")
+                                .and_then(serde_json::Value::as_object)
+                                .is_some_and(|b| b.keys().any(|k| k.starts_with("strokeWeights.")))
+                        {
+                            flags |= S38_INDIV_STROKE;
+                        }
+                        if ov
+                            .get("layout")
+                            .is_some_and(|l| l.get("sketchWrapAlignment").is_some())
+                            || ov.get("vectorBrush").is_some_and(|vb| {
+                                vb.get("sourceBounds").is_some_and(|v| !v.is_null())
+                                    || vb
+                                        .get("layers")
+                                        .and_then(|v| v.as_array())
+                                        .is_some_and(|a| !a.is_empty())
+                                    || vb
+                                        .get("tiltSamples")
+                                        .and_then(|v| v.as_array())
+                                        .is_some_and(|a| !a.is_empty())
+                                    || vb
+                                        .get("tiltAngle")
+                                        .and_then(|v| v.as_f64())
+                                        .is_some_and(|v| v != 0.0)
+                                    || vb
+                                        .get("tiltScale")
+                                        .and_then(|v| v.as_f64())
+                                        .is_some_and(|v| v != 0.0)
+                            })
+                        {
+                            flags |= S38_MESH_OR_BRUSH;
+                        }
+                    }
+                    if let Some(fills) = ov.get("fills").and_then(serde_json::Value::as_array) {
+                        for p in fills {
+                            if check38 {
+                                if p.get("colorInterpolation").is_some_and(|v| !v.is_null()) {
+                                    flags |= S38_FADE_OR_GRAD;
+                                }
+                                if p.get("kind").and_then(|v| v.as_str()) == Some("mesh")
+                                    || p.get("mesh").is_some_and(|v| !v.is_null())
+                                {
+                                    flags |= S38_MESH_OR_BRUSH;
+                                }
+                            }
+                            if check42 && p.get("spreadMethod").is_some_and(|v| !v.is_null()) {
+                                flags |= S42_SPREAD;
+                            }
+                        }
+                    }
+                    if let Some(strokes) = ov.get("strokes").and_then(serde_json::Value::as_array) {
+                        for s in strokes {
+                            if let Some(p) = s.get("paint") {
+                                if check38 {
+                                    if p.get("colorInterpolation").is_some_and(|v| !v.is_null()) {
+                                        flags |= S38_FADE_OR_GRAD;
+                                    }
+                                    if p.get("kind").and_then(|v| v.as_str()) == Some("mesh")
+                                        || p.get("mesh").is_some_and(|v| !v.is_null())
+                                    {
+                                        flags |= S38_MESH_OR_BRUSH;
+                                    }
+                                }
+                                if check42 && p.get("spreadMethod").is_some_and(|v| !v.is_null()) {
+                                    flags |= S42_SPREAD;
+                                }
+                            }
+                        }
+                    }
+                    if let Some(runs) = ov.get("textRuns").and_then(serde_json::Value::as_array) {
+                        for r in runs {
+                            if check38 && r.get("variations").is_some() {
+                                flags |= S38_RANGE_AXES;
+                            }
+                            if check27
+                                && r.get("italic").and_then(serde_json::Value::as_bool)
+                                    == Some(true)
+                            {
+                                flags |= S27_ITALIC;
+                            }
+                            if check21
+                                && (r.get("letterSpacing").is_some_and(|v| !v.is_null())
+                                    || r.get("lineHeight").is_some_and(|v| !v.is_null()))
+                            {
+                                flags |= S21_RUN_SPACING;
+                            }
+                            if let Some(p) = r.get("paragraph").filter(|v| !v.is_null()) {
+                                if check20 {
+                                    flags |= S20_PARA_VALIGN;
+                                }
+                                if check33
+                                    && (p.get("list").is_some_and(|v| !v.is_null())
+                                        || p.get("listLevel").is_some_and(|v| !v.is_null()))
+                                {
+                                    flags |= S33_LISTS;
+                                }
+                            }
+                        }
+                    }
+                    if let Some(ts) = ov.get("textStyle") {
+                        if check33
+                            && (ts.get("list").is_some_and(|v| !v.is_null())
+                                || ts.get("listLevel").is_some_and(|v| !v.is_null()))
+                        {
+                            flags |= S33_LISTS;
+                        }
+                        if check37
+                            && (matches!(
+                                ts.get("wrapStyle").and_then(|v| v.as_str()),
+                                Some("balance" | "pretty")
+                            ) || ts.get("truncation").and_then(|v| v.as_str())
+                                == Some("ending")
+                                || ts.get("maxLines").is_some_and(|v| !v.is_null()))
+                        {
+                            flags |= S37_WRAP_TRUNC;
+                        }
+                        if check20
+                            && ts
+                                .get("verticalAlign")
+                                .and_then(|v| v.as_str())
+                                .is_some_and(|v| v != "top")
+                        {
+                            flags |= S20_PARA_VALIGN;
+                        }
+                    }
+                    if (check19 || check18 || check17)
+                        && let Some(es) = ov.get("effects").and_then(serde_json::Value::as_array)
+                    {
+                        for e in es {
+                            let kind = e.get("kind").and_then(|k| k.as_str());
+                            if check19 && kind == Some("zoom-blur") {
+                                flags |= S19_ZOOM_BLUR;
+                            }
+                            if check18 && matches!(kind, Some("gaussian-blur" | "motion-blur")) {
+                                flags |= S18_SPATIAL_BLUR;
+                            }
+                            if check17
+                                && (kind == Some("color-controls")
+                                    || e.get("colorControls").is_some_and(|c| !c.is_null()))
+                            {
+                                flags |= S17_COLOR_CTRL;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // Check styles, animations, and prototype interactions (small collections).
+        if let Some(ds) = &self.design_system {
+            for s in ds.styles.values() {
+                if check38 {
+                    if s.strokes.iter().any(|st| st.side_weights.is_some()) {
+                        flags |= S38_INDIV_STROKE;
+                    }
+                    let has_ci = |p: &serde_json::Value| {
+                        p.get("colorInterpolation").is_some_and(|v| !v.is_null())
+                    };
+                    if has_ci(&s.value)
+                        || s.value.as_array().is_some_and(|a| a.iter().any(has_ci))
+                        || s.strokes
+                            .iter()
+                            .any(|st| st.paint.color_interpolation.is_some())
+                    {
+                        flags |= S38_FADE_OR_GRAD;
+                    }
+                    let has_mesh = |p: &serde_json::Value| {
+                        p.get("kind").and_then(|v| v.as_str()) == Some("mesh")
+                            || p.get("mesh").is_some_and(|v| !v.is_null())
+                    };
+                    if has_mesh(&s.value)
+                        || s.value.as_array().is_some_and(|a| a.iter().any(has_mesh))
+                        || s.strokes
+                            .iter()
+                            .any(|st| st.paint.kind == "mesh" || st.paint.mesh.is_some())
+                    {
+                        flags |= S38_MESH_OR_BRUSH;
+                    }
+                }
+                if check42 {
+                    let has_spread =
+                        |p: &serde_json::Value| p.get("spreadMethod").is_some_and(|v| !v.is_null());
+                    if has_spread(&s.value)
+                        || s.value.as_array().is_some_and(|a| a.iter().any(has_spread))
+                        || s.strokes.iter().any(|st| st.paint.spread_method.is_some())
+                    {
+                        flags |= S42_SPREAD;
+                    }
+                }
+                if s.kind == "text" {
+                    if check37
+                        && (matches!(
+                            s.value.get("wrapStyle").and_then(|v| v.as_str()),
+                            Some("balance" | "pretty")
+                        ) || s.value.get("truncation").and_then(|v| v.as_str())
+                            == Some("ending")
+                            || s.value.get("maxLines").is_some_and(|v| !v.is_null()))
+                    {
+                        flags |= S37_WRAP_TRUNC;
+                    }
+                    if check20
+                        && s.value
+                            .get("verticalAlign")
+                            .and_then(|v| v.as_str())
+                            .is_some_and(|v| v != "top")
+                    {
+                        flags |= S20_PARA_VALIGN;
+                    }
+                }
+                if check19 || check18 || check17 {
+                    for e in &s.effects {
+                        match e.kind.as_str() {
+                            "zoom-blur" if check19 => flags |= S19_ZOOM_BLUR,
+                            "gaussian-blur" | "motion-blur" if check18 => flags |= S18_SPATIAL_BLUR,
+                            "color-controls" if check17 => flags |= S17_COLOR_CTRL,
+                            _ => {}
+                        }
+                        if check17 && e.color_controls.is_some() {
+                            flags |= S17_COLOR_CTRL;
+                        }
+                    }
+                    if s.kind == "effect"
+                        && let Some(es) = s.value.as_array()
+                    {
+                        for e in es {
+                            let kind = e.get("kind").and_then(|k| k.as_str());
+                            if check19 && kind == Some("zoom-blur") {
+                                flags |= S19_ZOOM_BLUR;
+                            }
+                            if check18 && matches!(kind, Some("gaussian-blur" | "motion-blur")) {
+                                flags |= S18_SPATIAL_BLUR;
+                            }
+                            if check17
+                                && (kind == Some("color-controls")
+                                    || e.get("colorControls").is_some_and(|c| !c.is_null()))
+                            {
+                                flags |= S17_COLOR_CTRL;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !self.animations.is_empty() {
+            for kf in self
+                .animations
+                .iter()
+                .flat_map(|c| &c.tracks)
+                .flat_map(|t| &t.keyframes)
+            {
+                if check38 {
+                    if kf.value.strokes.iter().any(|s| s.side_weights.is_some()) {
+                        flags |= S38_INDIV_STROKE;
+                    }
+                    if kf
+                        .value
+                        .fills
+                        .iter()
+                        .any(|p| p.color_interpolation.is_some())
+                        || kf
+                            .value
+                            .strokes
+                            .iter()
+                            .any(|s| s.paint.color_interpolation.is_some())
+                    {
+                        flags |= S38_FADE_OR_GRAD;
+                    }
+                    if kf
+                        .value
+                        .fills
+                        .iter()
+                        .any(|p| p.kind == "mesh" || p.mesh.is_some())
+                        || kf
+                            .value
+                            .strokes
+                            .iter()
+                            .any(|s| s.paint.kind == "mesh" || s.paint.mesh.is_some())
+                    {
+                        flags |= S38_MESH_OR_BRUSH;
+                    }
+                }
+                if check42
+                    && (kf.value.fills.iter().any(|p| p.spread_method.is_some())
+                        || kf
+                            .value
+                            .strokes
+                            .iter()
+                            .any(|s| s.paint.spread_method.is_some()))
+                {
+                    flags |= S42_SPREAD;
+                }
+                if check19 || check18 || check17 {
+                    for e in &kf.value.effects {
+                        match e.kind.as_str() {
+                            "zoom-blur" if check19 => flags |= S19_ZOOM_BLUR,
+                            "gaussian-blur" | "motion-blur" if check18 => flags |= S18_SPATIAL_BLUR,
+                            "color-controls" if check17 => flags |= S17_COLOR_CTRL,
+                            _ => {}
+                        }
+                        if check17 && e.color_controls.is_some() {
+                            flags |= S17_COLOR_CTRL;
+                        }
+                    }
+                }
+            }
+        }
+        if check20 && (flags & S20_PARA_VALIGN) == 0 {
+            fn extended(a: &crate::prototype::Action) -> bool {
+                a.transition_style.is_some()
+                    || a.then_actions
+                        .iter()
+                        .flatten()
+                        .chain(a.else_actions.iter().flatten())
+                        .any(extended)
+            }
+            if self.prototype.as_ref().is_some_and(|p| {
+                p.interactions.values().flatten().any(|e| {
+                    e.actions
+                        .iter()
+                        .chain(e.end_actions.iter().flatten())
+                        .any(extended)
+                })
+            }) {
+                flags |= S20_PARA_VALIGN;
+            }
+        }
+
+        if flags & S38_SHARED_CORNERS != 0 {
+            return Err("Shared Sketch corners require schema 38".into());
+        }
+        if flags & S38_RANGE_AXES != 0 {
+            return Err("Font variations in text ranges require document schema 38".into());
+        }
+        if flags & S38_CUT_CORNERS != 0 {
+            return Err("Cut corner styles require document schema 38".into());
+        }
+        if flags & S38_INDIV_STROKE != 0 {
+            return Err("Individual stroke weights require document schema 38".into());
+        }
+        if flags & S38_FADE_OR_GRAD != 0 {
+            return Err("Sketch Fade and gradient interpolation require document schema 38".into());
+        }
+        if flags & S38_MESH_OR_BRUSH != 0 {
             return Err(
                 "Mesh gradients and compound vector brushes require document schema 38".into(),
             );
         }
-        if self.schema_version < GRADIENT_SPREAD_SCHEMA && self.requires_schema42() {
+        if flags & S42_SPREAD != 0 {
             return Err("Gradient spread methods require document schema 42".into());
         }
-        if self.schema_version < 27 && self.requires_schema27() {
+        if flags & S27_ITALIC != 0 {
             return Err("Italic text runs require schema 27".into());
         }
-        if self.schema_version < 21 && self.requires_schema21() {
+        if flags & S21_RUN_SPACING != 0 {
             return Err("Per-run letter spacing and line height require schema 21".into());
         }
-        if self.schema_version < 33 && self.requires_schema33() {
+        if flags & S33_LISTS != 0 {
             return Err("Text lists require schema 33".into());
         }
-        if self.schema_version < 37 && self.requires_schema37() {
+        if flags & S37_WRAP_TRUNC != 0 {
             return Err("Text wrap styles and ending truncation require schema 37".into());
         }
-        if self.schema_version < 20 && self.requires_schema20() {
+        if flags & S20_PARA_VALIGN != 0 {
             return Err("Paragraph and vertical text layout require schema 20".into());
         }
-        if self.schema_version < 19 && self.requires_schema19() {
+        if flags & S19_ZOOM_BLUR != 0 {
             return Err("Zoom blur requires schema 19".into());
         }
-        if self.schema_version < 18 && self.requires_schema18() {
+        if flags & S18_SPATIAL_BLUR != 0 {
             return Err("Spatial sigma filters require schema 18".into());
         }
-        if self.schema_version < 17 && self.requires_schema17() {
+        if flags & S17_COLOR_CTRL != 0 {
             return Err("Color controls require schema 17".into());
         }
         Ok(())
@@ -3966,7 +4900,7 @@ impl Document {
             }
             Ok(())
         }
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::with_capacity(self.nodes.len());
         for p in &self.pages {
             for id in &p.children {
                 visit(self, id, 0, &mut seen)?;
@@ -4124,12 +5058,29 @@ pub(crate) fn validate_embedded_image_bytes_with_limit(
     Ok(mime)
 }
 
+// Content-free bounded digest cache of already-admitted embedded image URIs.
+// Keyed by full SHA-256 of the URI bytes + validation flags so repeat validations
+// of large multi-image documents avoid re-decoding 50+ MiB of Base64 & headers.
+const MAX_VALIDATED_IMAGE_DIGESTS: usize = 512;
+static VALIDATED_IMAGE_DIGESTS: std::sync::LazyLock<
+    std::sync::Mutex<(
+        std::collections::HashSet<([u8; 32], bool, bool)>,
+        std::collections::VecDeque<([u8; 32], bool, bool)>,
+    )>,
+> = std::sync::LazyLock::new(|| {
+    std::sync::Mutex::new((
+        std::collections::HashSet::with_capacity(MAX_VALIDATED_IMAGE_DIGESTS),
+        std::collections::VecDeque::with_capacity(MAX_VALIDATED_IMAGE_DIGESTS),
+    ))
+});
+
 fn validate_embedded_image_uri(
     uri: &str,
     color_managed: bool,
     declared_encoded_srgb: bool,
 ) -> Result<(), String> {
     use base64::Engine;
+    use sha2::Digest;
     if uri.starts_with("source-bitmap://") || uri.starts_with("design-app://app/source-image/") {
         return Ok(());
     }
@@ -4137,6 +5088,19 @@ fn validate_embedded_image_uri(
     if uri.len() > max_encoded_bytes {
         return Err("Image exceeds 12 MB encoded limit".into());
     }
+    let digest_key = if uri.len() >= 1024 {
+        let mut digest = [0u8; 32];
+        digest.copy_from_slice(&sha2::Sha256::digest(uri.as_bytes()));
+        let key = (digest, color_managed, declared_encoded_srgb);
+        if let Ok(guard) = VALIDATED_IMAGE_DIGESTS.lock()
+            && guard.0.contains(&key)
+        {
+            return Ok(());
+        }
+        Some(key)
+    } else {
+        None
+    };
     let kind = crate::raster_import::declared_kind(uri).ok_or("Unsupported image URI")?;
     let (_, b64) = uri.split_once(',').ok_or("Invalid image URI")?;
     let bytes = base64::engine::general_purpose::STANDARD
@@ -4157,92 +5121,121 @@ fn validate_embedded_image_uri(
         declared_encoded_srgb,
         max_encoded_bytes,
     )?;
+    if let Some(key) = digest_key
+        && let Ok(mut guard) = VALIDATED_IMAGE_DIGESTS.lock()
+        && guard.0.insert(key)
+    {
+        guard.1.push_back(key);
+        while guard.1.len() > MAX_VALIDATED_IMAGE_DIGESTS {
+            if let Some(old) = guard.1.pop_front() {
+                guard.0.remove(&old);
+            }
+        }
+    }
     Ok(())
 }
 
 #[cfg(test)]
-mod layout_grid_tests {
-    use super::*;
-
-    #[test]
-    fn tracks_derive_from_extent_with_margin_and_gutter() {
-        let grid = LayoutGrid {
-            axis: "column".into(),
-            count: 3,
-            gutter: 10.,
-            margin: 20.,
-            color: "#ff0000".into(),
-            visible: true,
-            opacity: 1.,
-            alignment: None,
-            section_size: None,
-        };
-        // (100 - 2*20 - 2*10) / 3 = 40/3
-        let tracks = grid.tracks(100.);
-        assert_eq!(tracks, vec![40. / 3., 10., 40. / 3., 10., 40. / 3.]);
-        // uniform grids repeat the derived square cell on both axes
-        let uniform = LayoutGrid {
-            axis: "uniform".into(),
-            count: 4,
-            gutter: 0.,
-            margin: 0.,
-            ..grid
-        };
-        assert_eq!(uniform.tracks(200.), vec![50., 0., 50., 0., 50., 0., 50.]);
-    }
-
-    #[test]
-    fn validate_rejects_open_ranges_and_bad_colors() {
-        let base = LayoutGrid {
-            axis: "column".into(),
-            count: 12,
-            gutter: 20.,
-            margin: 0.,
-            color: "#00ff00".into(),
-            visible: true,
-            opacity: 0.5,
-            alignment: None,
-            section_size: None,
-        };
-        assert!(base.validate(None).is_ok());
-        for bad in [
-            LayoutGrid {
-                axis: "diagonal".into(),
-                ..base.clone()
-            },
-            LayoutGrid {
-                count: 0,
-                ..base.clone()
-            },
-            LayoutGrid {
-                count: 65,
-                ..base.clone()
-            },
-            LayoutGrid {
-                gutter: -1.,
-                ..base.clone()
-            },
-            LayoutGrid {
-                gutter: f64::NAN,
-                ..base.clone()
-            },
-            LayoutGrid {
-                margin: f64::INFINITY,
-                ..base.clone()
-            },
-            LayoutGrid {
-                opacity: 1.5,
-                ..base.clone()
-            },
-            LayoutGrid {
-                color: "nope".into(),
-                ..base.clone()
-            },
-        ] {
-            assert!(bad.validate(None).is_err(), "{:?}", bad.axis);
-        }
-    }
-}
+mod layout_grid_tests;
 
 #[cfg(test)]
 mod storage_layout_tests;
+
+#[cfg(test)]
+mod fused_schema_gate_tests {
+    use super::*;
+
+    fn single_node_doc(schema_version: u32, node: Node) -> Document {
+        let mut nodes = BTreeMap::new();
+        let id = node.id.clone();
+        nodes.insert(id.clone(), node);
+        Document {
+            fd_compatibility: None,
+            reviews: Vec::new(),
+            design_system: None,
+            prototype: None,
+            schema_version,
+            color_management: None,
+            raster_profile: None,
+            id: "doc".into(),
+            name: "Doc".into(),
+            pages: vec![Page {
+                id: "p1".into(),
+                name: "Page 1".into(),
+                background: "#ffffff".into(),
+                children: vec![id],
+                guides: Vec::new(),
+                variable_modes: BTreeMap::new(),
+            }],
+            nodes: nodes.into(),
+            fonts: BTreeMap::new(),
+            animations: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn fused_schema_gates_preserve_exact_errors_and_precedence() {
+        // Trigger both schema 38 (cut corners) and schema 42 (spread) at schema 16:
+        // schema 38 cut corners must take precedence identically to the multi-pass checks.
+        let mut node = crate::facet::sample_node("n1", "rectangle");
+        node.auto_corners = true;
+        let mut linear = Paint::blank("linear");
+        linear.spread_method = Some(GradientSpread::Reflect);
+        linear.stops = vec![
+            Stop {
+                offset: 0.,
+                color: "#000000".into(),
+            },
+            Stop {
+                offset: 1.,
+                color: "#ffffff".into(),
+            },
+        ];
+        node.fills = vec![linear.clone()];
+        let doc = single_node_doc(16, node);
+        assert_eq!(
+            doc.validate().unwrap_err(),
+            "Cut corner styles require document schema 38"
+        );
+
+        // At schema 38, the same spread method must fail with the schema 42 gate.
+        let mut node42 = crate::facet::sample_node("n1", "rectangle");
+        node42.fills = vec![linear];
+        let doc42 = single_node_doc(38, node42);
+        assert_eq!(
+            doc42.validate().unwrap_err(),
+            "Gradient spread methods require document schema 42"
+        );
+
+        // Italic text run at schema 26 must fail with the schema 27 gate.
+        let mut text_node = crate::facet::sample_node("n1", "text");
+        text_node.text = "hi".into();
+        text_node.text_runs = vec![crate::font::TextRun {
+            start: 0,
+            end: 2,
+            italic: true,
+            ..Default::default()
+        }]
+        .into();
+        assert_eq!(
+            single_node_doc(26, text_node).validate().unwrap_err(),
+            "Italic text runs require schema 27"
+        );
+    }
+
+    #[test]
+    fn duplicate_invalid_image_uri_still_fails_closed() {
+        let mut n1 = crate::facet::sample_node("n1", "rectangle");
+        let mut p = Paint::blank("image");
+        p.image = Some(std::sync::Arc::from(
+            "data:image/png;base64,NOT_VALID_PNG_DATA!!",
+        ));
+        n1.fills = vec![p.clone()];
+        let mut doc = single_node_doc(20, n1);
+        let mut n2 = crate::facet::sample_node("n2", "rectangle");
+        n2.fills = vec![p];
+        doc.nodes.insert("n2".into(), n2);
+        doc.pages[0].children.push("n2".into());
+        assert!(doc.validate().is_err());
+    }
+}

@@ -84,12 +84,283 @@ fn wins(delta: f64, distance: f64, threshold: f64, best: Option<Hit>) -> bool {
         })
 }
 
+const CROSS_INDEX_MIN_LEN: usize = 64;
+const CROSS_BLOCK_SIZE: usize = 16;
+const INLINE_RANK_CAP: usize = 64;
+
+#[derive(Clone, Copy)]
+struct CrossEntry {
+    cross_start: f64,
+    cross_end: f64,
+    rank: u32,
+}
+
+/// Stack-first rank buffer for cross-band interval queries. Common drag bands
+/// match far fewer than 64 siblings and perform zero heap allocations.
+enum RankBuf {
+    Inline {
+        data: [u32; INLINE_RANK_CAP],
+        len: usize,
+    },
+    Heap(Vec<u32>),
+}
+
+impl RankBuf {
+    fn new() -> Self {
+        Self::Inline {
+            data: [0; INLINE_RANK_CAP],
+            len: 0,
+        }
+    }
+
+    #[inline]
+    fn push(&mut self, rank: u32) {
+        match self {
+            Self::Inline { data, len } => {
+                if *len < INLINE_RANK_CAP {
+                    data[*len] = rank;
+                    *len += 1;
+                } else {
+                    let mut vec = Vec::with_capacity(INLINE_RANK_CAP * 2);
+                    vec.extend_from_slice(data);
+                    vec.push(rank);
+                    *self = Self::Heap(vec);
+                }
+            }
+            Self::Heap(vec) => vec.push(rank),
+        }
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        match self {
+            Self::Inline { len, .. } => *len,
+            Self::Heap(vec) => vec.len(),
+        }
+    }
+
+    #[inline]
+    fn as_mut_slice(&mut self) -> &mut [u32] {
+        match self {
+            Self::Inline { data, len } => &mut data[..*len],
+            Self::Heap(vec) => vec.as_mut_slice(),
+        }
+    }
+}
+
+/// Flat contiguous block-aggregated augmented interval tree over cross-axis
+/// extents. Pruning uses `block_max[node] + threshold < moving.cross_start`;
+/// because binary64 addition by a positive `threshold` is monotone, every
+/// pruned span provably violates `moving.cross_start <= span.cross_end + threshold`
+/// with zero 1-ULP false prunes.
+struct CrossBandIndex {
+    entries: Vec<CrossEntry>,
+    block_max: Vec<f64>,
+    leaf_base: usize,
+}
+
+impl CrossBandIndex {
+    fn new(spans: &[Span]) -> Option<Self> {
+        if spans.len() <= CROSS_INDEX_MIN_LEN || spans.len() > u32::MAX as usize {
+            return None;
+        }
+        let mut entries: Vec<CrossEntry> = spans
+            .iter()
+            .enumerate()
+            .map(|(rank, span)| CrossEntry {
+                cross_start: span.cross_start,
+                cross_end: span.cross_end,
+                rank: rank as u32,
+            })
+            .collect();
+        entries.sort_by(|a, b| a.cross_start.total_cmp(&b.cross_start));
+        let block_count = entries.len().div_ceil(CROSS_BLOCK_SIZE);
+        let leaf_base = block_count.next_power_of_two();
+        let mut block_max = vec![f64::NEG_INFINITY; leaf_base * 2];
+        for (block, chunk) in entries.chunks(CROSS_BLOCK_SIZE).enumerate() {
+            let mut max_end = f64::NEG_INFINITY;
+            for entry in chunk {
+                if entry.cross_end > max_end {
+                    max_end = entry.cross_end;
+                }
+            }
+            block_max[leaf_base + block] = max_end;
+        }
+        for node in (1..leaf_base).rev() {
+            let left = block_max[node * 2];
+            let right = block_max[node * 2 + 1];
+            block_max[node] = left.max(right);
+        }
+        Some(Self {
+            entries,
+            block_max,
+            leaf_base,
+        })
+    }
+
+    /// Collect the exact sorted `spans` indices matching `span.near(moving, threshold)`.
+    /// Returns `false` if the active band is dense (`K > max_k`), allowing the
+    /// caller to fall back to the zero-allocation linear scan.
+    fn collect_near(&self, moving: Span, threshold: f64, buf: &mut RankBuf) -> bool {
+        let hi = self
+            .entries
+            .partition_point(|e| e.cross_start <= moving.cross_end + threshold);
+        if hi == 0 {
+            return true;
+        }
+        let limit_blocks = hi.div_ceil(CROSS_BLOCK_SIZE);
+        let max_k = (self.entries.len() / 4).max(INLINE_RANK_CAP);
+        let mut stack = [(0usize, 0usize, 0usize); 64];
+        let mut sp = 0usize;
+        if !(self.block_max[1] + threshold < moving.cross_start) {
+            stack[0] = (1, 0, self.leaf_base);
+            sp = 1;
+        }
+        while sp > 0 {
+            sp -= 1;
+            let (node, start_block, span) = stack[sp];
+            if span == 1 {
+                let lo_idx = start_block * CROSS_BLOCK_SIZE;
+                let hi_idx = (lo_idx + CROSS_BLOCK_SIZE).min(hi);
+                for entry in &self.entries[lo_idx..hi_idx] {
+                    if moving.cross_start <= entry.cross_end + threshold {
+                        if buf.len() >= max_k {
+                            return false;
+                        }
+                        buf.push(entry.rank);
+                    }
+                }
+                continue;
+            }
+            let half = span >> 1;
+            let right_start = start_block + half;
+            let right = node * 2 + 1;
+            if right_start < limit_blocks
+                && !(self.block_max[right] + threshold < moving.cross_start)
+            {
+                stack[sp] = (right, right_start, half);
+                sp += 1;
+            }
+            let left = node * 2;
+            if !(self.block_max[left] + threshold < moving.cross_start) {
+                stack[sp] = (left, start_block, half);
+                sp += 1;
+            }
+        }
+        buf.as_mut_slice().sort_unstable();
+        true
+    }
+}
+
+fn band_from_iter(
+    near_spans: impl Iterator<Item = Span>,
+    moving: Span,
+) -> Option<(Option<Span>, Option<Span>)> {
+    let mut before: Option<Span> = None;
+    let mut after: Option<Span> = None;
+    for span in near_spans {
+        if span.start >= moving.end {
+            after = Some(span);
+            break;
+        }
+        if span.end > moving.start {
+            return None;
+        }
+        if before.is_none_or(|left| span.end > left.end) {
+            before = Some(span);
+        }
+    }
+    Some((before, after))
+}
+
+fn hit_from_iter(
+    near_spans: impl Iterator<Item = Span>,
+    moving: Span,
+    threshold: f64,
+    limit: f64,
+    before: Option<Span>,
+    after: Option<Span>,
+) -> Option<Hit> {
+    if before.is_none() && after.is_none() {
+        return None;
+    }
+    let size = moving.end - moving.start;
+    let min_start = before.map_or(f64::NEG_INFINITY, |left| left.end);
+    let max_start = after.map_or(f64::INFINITY, |right| right.start - size);
+    let mut best = None;
+    if let (Some(left), Some(right)) = (before, after) {
+        let start = min_start * 0.5 + max_start * 0.5;
+        let delta = start - moving.start;
+        if start > min_start && start < max_start && wins(delta, 0., limit, best) {
+            let moved = moving.at(start);
+            best = Some(Hit {
+                delta,
+                lines: [gap(left, moved), gap(moved, right)],
+                reference_distance: 0.,
+            });
+        }
+    }
+
+    let mut previous: Option<Span> = None;
+    for right in near_spans {
+        let Some(left) = previous else {
+            previous = Some(right);
+            continue;
+        };
+        if right.start <= left.end {
+            if right.end > left.end {
+                previous = Some(right);
+            }
+            continue;
+        }
+        previous = Some(right);
+        if !left.near(right, threshold) {
+            continue;
+        }
+        let width = right.start - left.end;
+        for (start, neighbor, leading) in [
+            before.map(|s| (s.end + width, s, true)),
+            after.map(|s| (s.start - width - size, s, false)),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let delta = start - moving.start;
+            let edge = if leading {
+                neighbor.end
+            } else {
+                neighbor.start
+            };
+            let distance = (edge - left.end).abs().min((edge - right.start).abs());
+            if start >= min_start && start <= max_start && wins(delta, distance, limit, best) {
+                let moved = moving.at(start);
+                let created = if leading {
+                    gap(neighbor, moved)
+                } else {
+                    gap(moved, neighbor)
+                };
+                if created.end > created.start {
+                    best = Some(Hit {
+                        delta,
+                        lines: [gap(left, right), created],
+                        reference_distance: distance,
+                    });
+                }
+            }
+        }
+    }
+    best
+}
+
 pub struct SpacingIndex {
     spans: [Vec<Span>; 2],
     /// `max_end[i]` is the largest `end` in `spans[..=i]`. Sorted starts plus
     /// this running bound let a query skip every span that cannot extend the
     /// band neighbour it already found.
     max_end: [Vec<f64>; 2],
+    /// Cross-axis augmented interval tree for `O(log N + K log K)` band queries
+    /// on large pages; `None` when `spans.len() <= CROSS_INDEX_MIN_LEN`.
+    cross: [Option<CrossBandIndex>; 2],
 }
 
 impl SpacingIndex {
@@ -116,7 +387,12 @@ impl SpacingIndex {
                 })
                 .collect()
         });
-        Self { spans, max_end }
+        let cross = spans.each_ref().map(|spans| CrossBandIndex::new(spans));
+        Self {
+            spans,
+            max_end,
+            cross,
+        }
     }
 
     /// Retain exact edge/center ties. Spacing uses the immediate free interval
@@ -167,7 +443,12 @@ impl SpacingIndex {
     /// that still clears `moving.start`, and the first target behind it.
     /// `None` means a target in the band overlaps `moving`, which suppresses
     /// equal-gap snapping for the axis.
-    fn band(&self, slot: usize, moving: Span, threshold: f64) -> Option<(Option<Span>, Option<Span>)> {
+    fn band(
+        &self,
+        slot: usize,
+        moving: Span,
+        threshold: f64,
+    ) -> Option<(Option<Span>, Option<Span>)> {
         let spans = &self.spans[slot];
         // Only targets that start before `moving.end` can precede it, so the
         // pre-sorted starts bound the scan by binary search instead of a
@@ -204,6 +485,23 @@ impl SpacingIndex {
     }
 
     fn snap_axis(&self, slot: usize, moving: Span, threshold: f64, limit: f64) -> Option<Hit> {
+        let spans = &self.spans[slot];
+        if let Some(cross) = &self.cross[slot] {
+            let mut buf = RankBuf::new();
+            if cross.collect_near(moving, threshold, &mut buf) {
+                let ranks = buf.as_mut_slice();
+                let (before, after) =
+                    band_from_iter(ranks.iter().map(|&r| spans[r as usize]), moving)?;
+                return hit_from_iter(
+                    ranks.iter().map(|&r| spans[r as usize]),
+                    moving,
+                    threshold,
+                    limit,
+                    before,
+                    after,
+                );
+            }
+        }
         let (before, after) = self.band(slot, moving, threshold)?;
         self.hit_with(slot, moving, threshold, limit, before, after)
     }
@@ -218,74 +516,17 @@ impl SpacingIndex {
         before: Option<Span>,
         after: Option<Span>,
     ) -> Option<Hit> {
-        let spans = &self.spans[slot];
-        let size = moving.end - moving.start;
-        let min_start = before.map_or(f64::NEG_INFINITY, |left| left.end);
-        let max_start = after.map_or(f64::INFINITY, |right| right.start - size);
-        let mut best = None;
-        if let (Some(left), Some(right)) = (before, after) {
-            let start = min_start * 0.5 + max_start * 0.5;
-            let delta = start - moving.start;
-            if start > min_start && start < max_start && wins(delta, 0., limit, best) {
-                let moved = moving.at(start);
-                best = Some(Hit {
-                    delta,
-                    lines: [gap(left, moved), gap(moved, right)],
-                    reference_distance: 0.,
-                });
-            }
-        }
-
-        let mut previous: Option<Span> = None;
-        let relevant = || spans.iter().copied().filter(|s| s.near(moving, threshold));
-        for right in relevant() {
-            let Some(left) = previous else {
-                previous = Some(right);
-                continue;
-            };
-            if right.start <= left.end {
-                if right.end > left.end {
-                    previous = Some(right);
-                }
-                continue;
-            }
-            previous = Some(right);
-            if !left.near(right, threshold) {
-                continue;
-            }
-            let width = right.start - left.end;
-            for (start, neighbor, leading) in [
-                before.map(|s| (s.end + width, s, true)),
-                after.map(|s| (s.start - width - size, s, false)),
-            ]
-            .into_iter()
-            .flatten()
-            {
-                let delta = start - moving.start;
-                let edge = if leading {
-                    neighbor.end
-                } else {
-                    neighbor.start
-                };
-                let distance = (edge - left.end).abs().min((edge - right.start).abs());
-                if start >= min_start && start <= max_start && wins(delta, distance, limit, best) {
-                    let moved = moving.at(start);
-                    let created = if leading {
-                        gap(neighbor, moved)
-                    } else {
-                        gap(moved, neighbor)
-                    };
-                    if created.end > created.start {
-                        best = Some(Hit {
-                            delta,
-                            lines: [gap(left, right), created],
-                            reference_distance: distance,
-                        });
-                    }
-                }
-            }
-        }
-        best
+        hit_from_iter(
+            self.spans[slot]
+                .iter()
+                .copied()
+                .filter(|s| s.near(moving, threshold)),
+            moving,
+            threshold,
+            limit,
+            before,
+            after,
+        )
     }
 }
 
@@ -478,13 +719,92 @@ mod tests {
             for y in 0..40 {
                 let moving = rect(x as f64 * 2.375 - 12., y as f64 * 1.75 - 8., 7., 5.);
                 for threshold in [1., 6., 24.] {
-                    for edges in [Snap::default(), Snap { dx: 1.5, ..Snap::default() }] {
+                    for edges in [
+                        Snap::default(),
+                        Snap {
+                            dx: 1.5,
+                            ..Snap::default()
+                        },
+                    ] {
                         let (snap, gaps) = index.snap(moving, threshold, edges);
                         let (want, want_gaps) = linear_snap(&index, moving, threshold, edges);
                         assert_eq!((snap, gaps), (want, want_gaps), "{x} {y} {threshold}");
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn cross_band_index_matches_linear_snap_across_sparse_dense_and_boundary_pages() {
+        let mut state = 0x243f_6a88_85a3_08d3u64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 11) as f64 / (1u64 << 53) as f64
+        };
+        // Covers: just above CROSS_INDEX_MIN_LEN (65), medium 2D grids (400),
+        // large 2D canvases (1500), and single-row dense bands triggering the
+        // fallback path (`K > max_k`).
+        for &(count, spread_y) in &[(65usize, 400.0), (400, 1200.0), (1500, 3000.0), (200, 12.0)] {
+            let quantize = |v: f64| (v * 8.).round() / 8.;
+            let siblings: Vec<WorldRect> = (0..count)
+                .map(|_| WorldRect {
+                    x: quantize(next() * 2000. - 500.),
+                    y: quantize(next() * spread_y - spread_y * 0.25),
+                    w: quantize(next() * 24.) + 1.,
+                    h: quantize(next() * 18.) + 1.,
+                })
+                .collect();
+            let index = SpacingIndex::new(&siblings);
+            assert!(index.cross[0].is_some() && index.cross[1].is_some());
+            for q in 0..80 {
+                let moving = WorldRect {
+                    x: quantize(next() * 2000. - 500.),
+                    y: quantize(next() * spread_y - spread_y * 0.25),
+                    w: quantize(next() * 20.) + 1.,
+                    h: quantize(next() * 14.) + 1.,
+                };
+                for threshold in [0.125, 6., 48.] {
+                    let edges = if q % 3 == 0 {
+                        Snap {
+                            dx: 1.5,
+                            ..Snap::default()
+                        }
+                    } else {
+                        Snap::default()
+                    };
+                    let got = index.snap(moving, threshold, edges);
+                    let want = linear_snap(&index, moving, threshold, edges);
+                    assert_eq!(
+                        got, want,
+                        "count={count} spread_y={spread_y} q={q} threshold={threshold}"
+                    );
+                }
+            }
+        }
+        // 1-ULP boundary test: ensure tree pruning never drops a span sitting
+        // on the exact `cross_end + threshold == moving.cross_start` boundary.
+        let mut boundary_siblings: Vec<WorldRect> = (0..96)
+            .map(|i| rect((i as f64) * 30., 1000. + (i as f64) * 20., 10., 10.))
+            .collect();
+        boundary_siblings[0] = rect(0., 0., 10., 10.);
+        boundary_siblings[1] = rect(20., 0., 10., 10.);
+        let threshold = 6.0_f64;
+        let exact_y = 10.0 + threshold;
+        let index = SpacingIndex::new(&boundary_siblings);
+        for y in [
+            exact_y,
+            f64::from_bits(exact_y.to_bits() - 1),
+            f64::from_bits(exact_y.to_bits() + 1),
+        ] {
+            let moving = rect(37., y, 5., 10.);
+            assert_eq!(
+                index.snap(moving, threshold, Snap::default()),
+                linear_snap(&index, moving, threshold, Snap::default()),
+                "boundary y={y:?}"
+            );
         }
     }
 
@@ -512,9 +832,10 @@ mod tests {
                 continue;
             }
             let span = Span::new(moving, axis);
-            let hit = band_linear(&index.spans[slot], span, threshold).and_then(|(before, after)| {
-                index.hit_with(slot, span, threshold, limit, before, after)
-            });
+            let hit =
+                band_linear(&index.spans[slot], span, threshold).and_then(|(before, after)| {
+                    index.hit_with(slot, span, threshold, limit, before, after)
+                });
             if let Some(hit) = hit {
                 *delta = hit.delta;
                 edges.guides[slot] = None;

@@ -11,7 +11,7 @@ import { dispatchEditorCommand, type EditorCommand } from './editor-commands'
 import { lastBatchRenameFormat } from './batch-rename-session'
 import { isChromeCommand, runChromeCommand } from './chrome-commands'
 import type { Editor, Tool } from './engine'
-import { userPages } from './fig-document'
+import { realPages } from './fig-document'
 import { interfacePreference, type InterfaceLocale, type UiMode } from './interface-preference'
 import { autoLinkLabel } from './sketch-auto-link'
 import { sketchToolbarSupportsTool } from './interface-layout'
@@ -217,7 +217,27 @@ const catalog: readonly Spec[] = [
   { command: 'remove-prototype-links', layout: 'sketch', zh: '移除链接', en: 'Remove Links', group: 'prototype', aliases: ['remove links', '移除原型链接'] },
   { command: 'select-containing-symbol', layout: 'sketch', zh: '选择包含的组件', en: 'Select Containing Component', group: 'selection' },
   { command: 'fit-pixel-bounds', layout: 'sketch', zh: '使边界贴合像素', en: 'Fit to pixel bounds', group: 'transform' },
-  { command: 'round-to-pixel', layout: 'sketch', zh: '舍入到像素', en: 'Round to pixel', group: 'transform' },
+  { command: 'round-to-pixel', zh: '舍入到像素', en: 'Round to pixel', group: 'transform' },
+  { command: 'pack-horizontal', zh: '水平紧贴排列', en: 'Pack horizontal', group: 'layout', aliases: ['pack horizontal'] },
+  { command: 'pack-vertical', zh: '垂直紧贴排列', en: 'Pack vertical', group: 'layout', aliases: ['pack vertical'] },
+  { command: 'distribute-left', zh: '按左边缘分布', en: 'Distribute left', group: 'layout' },
+  { command: 'distribute-horizontal-centers', zh: '按水平中心分布', en: 'Distribute horizontal centers', group: 'layout' },
+  { command: 'distribute-right', zh: '按右边缘分布', en: 'Distribute right', group: 'layout' },
+  { command: 'distribute-top', zh: '按顶边缘分布', en: 'Distribute top', group: 'layout' },
+  { command: 'distribute-vertical-centers', zh: '按垂直中心分布', en: 'Distribute vertical centers', group: 'layout' },
+  { command: 'distribute-bottom', zh: '按底边缘分布', en: 'Distribute bottom', group: 'layout' },
+  { command: 'select-none', zh: '取消选择', en: 'Select none', group: 'selection' },
+  { command: 'select-variant', zh: '选择同一变体', en: 'Select all with same variant', group: 'selection', aliases: ['same variant'] },
+  { command: 'copy-as-text', zh: '复制为文本', en: 'Copy as text', group: 'clipboard' },
+  { command: 'set-default-properties', layout: 'figma', zh: '设为默认属性', en: 'Set default properties', group: 'style' },
+  { command: 'convert-frame', layout: 'figma', zh: '转换为画框', en: 'Convert to frame', group: 'structure' },
+  { command: 'convert-group', layout: 'figma', zh: '转换为编组', en: 'Convert to group', group: 'structure' },
+  { command: 'toggle-aspect-ratio-lock', layout: 'figma', zh: '锁定 / 解锁宽高比', en: 'Lock/unlock aspect ratio', group: 'layout' },
+  { command: 'hide-other-layers', layout: 'figma', zh: '隐藏其他图层', en: 'Hide other layers', group: 'view' },
+  { command: 'toggle-show-slices', layout: 'figma', zh: '显示切片', en: 'Show slices', group: 'view' },
+  { command: 'toggle-frame-outlines', layout: 'figma', zh: '画框轮廓', en: 'Frame outlines', group: 'view' },
+  { command: 'toggle-keep-tool-selected', layout: 'figma', zh: '使用后保持创建工具选中', en: 'Keep tool selected after use', group: 'view' },
+  { command: 'toggle-right-click-pan', layout: 'figma', zh: '右键拖拽平移画布', en: 'Right-click and drag to pan', group: 'view' },
   { command: 'swap-fills-and-strokes', zh: '交换填充和描边', en: 'Swap fill and stroke', group: 'style', aliases: ['Swap Fills and Borders', 'swap fills and borders', '交换填充和边框', '⇧X'] },
   { command: 'delete', zh: '删除', en: 'Delete', group: 'clipboard' },
   { command: 'copy-properties', zh: '复制属性', en: 'Copy properties', group: 'clipboard', aliases: ['copy style', '拷贝样式', '拷贝属性'] },
@@ -292,7 +312,7 @@ const catalog: readonly Spec[] = [
   { command: 'sketch-move-to-top', layout: 'sketch', zh: '移至画布', en: 'Move to Canvas', group: 'order', aliases: ['move to top', '移至顶部', 'move to canvas'] },
   { command: 'group', zh: '编组', en: 'Group selection', group: 'structure', aliases: ['group'] },
   { command: 'fit-frame-content', zh: '调整尺寸以适应内容', en: 'Resize to fit', group: 'structure', aliases: ['Size to Fit', '适应内容'] },
-  { command: 'section-selection', layout: 'sketch', zh: '编组为分区', en: 'Group as Section', group: 'structure' },
+  { command: 'section-selection', zh: '编组为分区', en: 'Group as Section', group: 'structure' },
   { command: 'sketch-container-section', layout: 'sketch', zh: '转换为分区', en: 'Change to Section', group: 'structure' },
   { command: 'frame-selection', zh: '创建选区画板', en: 'Frame selection', group: 'structure' },
   { command: 'ungroup', zh: '解除编组', en: 'Ungroup', group: 'structure' },
@@ -656,7 +676,7 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     return hasFrame ? undefined : phrase(locale, '当前页面没有画板', 'This page has no frames')
   }
   if (command === 'next-page' || command === 'previous-page') {
-    const pages = userPages(doc)
+    const pages = realPages(doc)
     const index = pages.findIndex(item => item.id === editor.state.page)
     if (command === 'next-page' && (index < 0 || index >= pages.length - 1)) return phrase(locale, '已经是最后一页', 'Already on the last page')
     if (command === 'previous-page' && index <= 0) return phrase(locale, '已经是第一页', 'Already on the first page')
@@ -732,8 +752,8 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   if (command === 'flatten') {
     const owned = mutable()
     if (owned) return owned
-    if (nodes.some(node => node.kind === 'text' || node.kind === 'slice' || node.instance || node.component || node.componentSet))
-      return phrase(locale, '文字、切片和组件不能展平', 'Text, slices and components cannot be flattened')
+    if (nodes.some(node => (node.kind === 'text' && !node.text.trim().length) || node.kind === 'slice' || node.instance || node.component || node.componentSet))
+      return phrase(locale, '切片和组件不能展平', 'Slices and components cannot be flattened')
     return undefined
   }
   if (command === 'outline-stroke') {
@@ -1158,8 +1178,7 @@ export function commandSearchEntries(
       menuDisabled: false,
     })
   }
-  for (const pageItem of userPages(editor.state.doc)) {
-    if (/^-{3,}$/.test(pageItem.name.trim())) continue
+  for (const pageItem of realPages(editor.state.doc)) {
     push({
       id: `go-to-page-${pageItem.id}`,
       group: 'pages',

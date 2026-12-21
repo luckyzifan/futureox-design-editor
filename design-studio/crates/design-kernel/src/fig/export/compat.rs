@@ -1,0 +1,287 @@
+use super::super::blank_paint;
+use super::easing;
+use super::override_path::{instance_override_swaps, resolve_override_template_lazy};
+use super::{
+    Document, fig_hidden_sketch_outline, is_fig_source_repeat, is_fig_source_text_path,
+    is_fig_source_vector_brush,
+};
+use crate::prototype::Action;
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+fn discard_unresolved_instance_overrides(doc: &mut Document) -> bool {
+    let mut to_remove: Vec<(String, Vec<String>)> = Vec::new();
+    {
+        let mut templates = HashMap::new();
+        for (id, node) in doc.nodes.iter() {
+            let Some(instance) = node.instance.as_ref() else {
+                continue;
+            };
+            if instance.overrides.is_empty() || !doc.nodes.contains_key(&instance.component_id) {
+                continue;
+            }
+            let swaps = instance_override_swaps(&instance.overrides);
+            let unresolved: Vec<String> = instance
+                .overrides
+                .keys()
+                .filter(|path| {
+                    resolve_override_template_lazy(
+                        doc,
+                        &mut templates,
+                        &instance.component_id,
+                        path,
+                        &swaps,
+                    )
+                    .is_none()
+                })
+                .cloned()
+                .collect();
+            if !unresolved.is_empty() {
+                to_remove.push((id.clone(), unresolved));
+            }
+        }
+    }
+    let discarded = !to_remove.is_empty();
+    for (id, unresolved) in to_remove {
+        if let Some(instance) = doc
+            .nodes
+            .get_mut(&id)
+            .and_then(|node| node.instance.as_mut())
+        {
+            for path in unresolved {
+                instance.overrides.remove(&path);
+            }
+        }
+    }
+    discarded
+}
+
+fn discard_actions(actions: &mut Vec<Action>, note: &mut bool, discarded: &mut BTreeSet<String>) {
+    actions.retain_mut(|action| {
+        let supported = matches!(
+            action.kind.as_str(),
+            "navigate"
+                | "overlay"
+                | "swap-overlay"
+                | "change-to"
+                | "scroll-to"
+                | "back"
+                | "close-overlay"
+                | "open-link"
+                | "media"
+                | "set-variable"
+                | "if"
+        );
+        if action.kind == "set-visibility" || !supported {
+            if action.kind == "set-visibility" {
+                *note = true;
+            } else {
+                discarded.insert("discarded-prototype-action".to_owned());
+            }
+            return false;
+        }
+        if let Some(then) = action.then_actions.as_mut() {
+            discard_actions(then, note, discarded);
+        }
+        if let Some(alternative) = action.else_actions.as_mut() {
+            discard_actions(alternative, note, discarded);
+        }
+        if action
+            .easing_curve
+            .as_deref()
+            .is_some_and(|curve| easing::transition_wire(Some(curve)).is_none())
+        {
+            action.easing_curve = None;
+            discarded.insert("discarded-prototype-easing".to_owned());
+        }
+        if matches!(action.kind.as_str(), "overlay" | "swap-overlay")
+            && let Some(pos) = action.overlay_position.as_mut()
+        {
+            let finite_xy = pos.x.is_some_and(|x| x.is_finite() && x.abs() <= 1e7)
+                && pos.y.is_some_and(|y| y.is_finite() && y.abs() <= 1e7);
+            let representable = pos.origin == "manual"
+                && pos.padding == 0.
+                && pos.background_color.is_none()
+                && pos.background_opacity.is_none()
+                && pos.close_on_outside_click.is_none()
+                && finite_xy;
+            if !representable {
+                if pos.origin == "manual" && finite_xy {
+                    pos.padding = 0.;
+                    pos.background_color = None;
+                    pos.background_opacity = None;
+                    pos.close_on_outside_click = None;
+                } else {
+                    action.overlay_position = None;
+                }
+                discarded.insert("discarded-overlay-settings".to_owned());
+            }
+        }
+        true
+    });
+}
+
+/// Explicit compatibility copy: discard only the authored features a caller
+/// may continue without (#3717 painted outline masks, #3786 motion/zoom blur,
+/// #3760 set-visibility prototype actions, #3823 color-controls effects, #3912 stale component overrides
+/// whose target layer is missing). Every other unsupported feature still
+/// fails closed in `encode_canvas`, and the source is never mutated.
+pub(super) fn discard_fig_compat_features(doc: &mut Document) -> BTreeSet<String> {
+    let mut discarded = BTreeSet::new();
+    if discard_unresolved_instance_overrides(doc) {
+        discarded.insert("discarded-unresolved-component-override".to_owned());
+    }
+    if let Some(settings) = doc.color_management.as_mut()
+        && settings.compositing_space.take().is_some()
+    {
+        discarded.insert("discarded-display-p3-compositing-space".to_owned());
+    }
+    let discard_effects = |effects: &mut Vec<crate::scene::Effect>,
+                           discarded: &mut BTreeSet<String>| {
+        effects.retain(|effect| {
+            let note = match effect.kind.as_str() {
+                "motion-blur" => "discarded-motion-blur-effect",
+                "zoom-blur" => "discarded-zoom-blur-effect",
+                "color-controls" => "discarded-color-controls-effect",
+                _ => return true,
+            };
+            discarded.insert(note.to_owned());
+            false
+        });
+    };
+    if let Some(system) = &mut doc.design_system {
+        for style in system.styles.values_mut() {
+            discard_effects(&mut style.effects, &mut discarded);
+        }
+    }
+    let keep_draw_brushes: HashSet<String> = doc
+        .nodes
+        .iter()
+        .filter(|(_, n)| is_fig_source_vector_brush(doc, n))
+        .map(|(id, _)| id.clone())
+        .collect();
+    let keep_draw_text_paths: HashSet<String> = doc
+        .nodes
+        .iter()
+        .filter(|(_, n)| is_fig_source_text_path(doc, n))
+        .map(|(id, _)| id.clone())
+        .collect();
+    let keep_draw_repeats: HashSet<String> = doc
+        .nodes
+        .iter()
+        .filter(|(_, n)| is_fig_source_repeat(doc, n))
+        .map(|(id, _)| id.clone())
+        .collect();
+    for node in doc.nodes.values_mut() {
+        discard_effects(&mut node.effects, &mut discarded);
+        if !keep_draw_brushes.contains(&node.id) && node.vector_brush.take().is_some() {
+            discarded.insert("discarded-vector-brush".to_owned());
+        }
+        if !keep_draw_text_paths.contains(&node.id) && node.text_path.take().is_some() {
+            discarded.insert("discarded-text-path".to_owned());
+        }
+        if !keep_draw_repeats.contains(&node.id) && node.repeat.take().is_some() {
+            discarded.insert("discarded-repeat".to_owned());
+        }
+        if node.connector.take().is_some() {
+            discarded.insert("discarded-connector".to_owned());
+        }
+        if node.board.take().is_some() {
+            discarded.insert("discarded-whiteboard".to_owned());
+        }
+        if let Some(instance) = node.instance.as_mut()
+            && !instance.slot_contents.is_empty()
+        {
+            instance.slot_contents.clear();
+            discarded.insert("discarded-slot-content".to_owned());
+        }
+    }
+    for node in doc.nodes.values_mut() {
+        if node.mask
+            && node.mask_type.as_deref() == Some("shape")
+            && !fig_hidden_sketch_outline(node)
+            && node.visible
+            && (node
+                .fills
+                .iter()
+                .any(|paint| paint.visible && paint.opacity > 0.)
+                || node.strokes.iter().any(|stroke| {
+                    stroke.visible
+                        && stroke.width > 0.
+                        && stroke.paint.visible
+                        && stroke.paint.opacity > 0.
+                })
+                || node.effects.iter().any(|effect| effect.visible))
+        {
+            for paint in &mut node.fills {
+                paint.visible = false;
+            }
+            for stroke in &mut node.strokes {
+                stroke.visible = false;
+            }
+            for effect in &mut node.effects {
+                effect.visible = false;
+            }
+            discarded.insert("discarded-outline-mask-style".to_owned());
+        }
+    }
+    // A Sketch shape mask clips with its geometric silhouette, independent of
+    // its authored fills/strokes. FIG only has OUTLINE/ALPHA/LUMINANCE masks:
+    // the written mask is an OUTLINE mask whose coverage comes from visible
+    // fill geometry. After its own style is hidden — and for shape masks that
+    // were already unpainted or built from boolean shape operands — an empty
+    // fill list leaves OUTLINE with no coverage and clips every masked sibling
+    // away. Add a neutral geometry carrier fill across the mask subtree so the
+    // reopened FIG keeps the clip while never painting the discarded style.
+    let mut shape_masks = Vec::new();
+    for node in doc.nodes.values_mut() {
+        if node.mask && node.mask_type.as_deref() == Some("shape") && node.visible {
+            node.mask_type = Some("outline".into());
+            shape_masks.push(node.id.clone());
+        }
+    }
+    let mut pending = shape_masks;
+    let mut visited = HashSet::new();
+    while let Some(id) = pending.pop() {
+        if !visited.insert(id.clone()) {
+            continue;
+        }
+        let Some(node) = doc.nodes.get_mut(&id) else {
+            continue;
+        };
+        if !node
+            .fills
+            .iter()
+            .any(|paint| paint.visible && paint.opacity > 0.)
+        {
+            let mut fill = blank_paint("solid");
+            fill.color = "#ffffff".into();
+            node.fills.push(fill);
+        }
+        pending.extend(node.children.iter().cloned());
+    }
+    if let Some(prototype) = doc.prototype.as_mut() {
+        let mut found = false;
+        for interactions in prototype.interactions.values_mut() {
+            for interaction in interactions.iter_mut() {
+                discard_actions(&mut interaction.actions, &mut found, &mut discarded);
+                if let Some(end) = interaction.end_actions.as_mut() {
+                    discard_actions(end, &mut found, &mut discarded);
+                    if end.is_empty() {
+                        interaction.end_actions = None;
+                    }
+                }
+            }
+            interactions.retain(|interaction| {
+                !interaction.actions.is_empty()
+                    || interaction
+                        .end_actions
+                        .as_ref()
+                        .is_some_and(|end| !end.is_empty())
+            });
+        }
+        if found {
+            discarded.insert("discarded-set-visibility-action".to_owned());
+        }
+    }
+    discarded
+}

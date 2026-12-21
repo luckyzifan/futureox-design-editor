@@ -1,5 +1,6 @@
 import {codeFontResource} from './tool-activation'
 import {allParents} from './geometry'
+import {isEffectivelyLocked} from './layer-lock'
 import {
   node,
   paint,
@@ -141,7 +142,7 @@ function cell(row: number, column: number, width: number, height: number, locale
   frame.fills = [paint('#ffffff')]
   frame.strokes = [stroke('#d4d4d4', 1)]
   frame.children = [text.id]
-  frame.sizing = { ...defaultSizing(), width: 'fill' }
+  frame.sizing = { ...defaultSizing(), width: 'fill', height: 'fill' }
   layoutCellText(frame, text, width, height)
   return [frame, text]
 }
@@ -178,7 +179,7 @@ export function boardObjects(
     root.height = cellH * rows
     root.board = { kind: tool, rows, columns }
     root.fills = []
-    root.layout = { ...defaultLayout(), mode: 'grid', columns, gap: 0, lineGap: 0, padding: [0, 0, 0, 0] }
+    root.layout = { ...defaultLayout(), mode: 'grid', columns, gap: 0, lineGap: 0, padding: [0, 0, 0, 0], fillRows: true }
     for (let row = 0; row < rows; row++)
       for (let col = 0; col < columns; col++) {
         const children = cell(row, col, cellW, cellH, locale)
@@ -329,22 +330,59 @@ export function resizeTable(editor: Editor, id: string, rows: number, columns: n
     rows * columns > 600
   )
     throw new Error(locale === 'en' ? 'Tables support at most 50 rows, 30 columns, and 600 cells.' : '表格最多50行、30列、600个单元格')
+  if (isEffectivelyLocked(editor.state.doc, id, editor.parentMap())) return
   editor.change(
     '修改表格行列',
     (doc) => {
-      const root = doc.nodes[id],
-        oldRows = Math.max(1, root.board?.rows || 3),
-        oldCols = Math.max(1, root.board?.columns || 3),
-        colWidth = Math.max(64, root.width / oldCols),
-        rowHeight = Math.max(40, root.height / oldRows),
-        children = [...root.children],
-        next: string[] = []
-      root.width = colWidth * columns
-      root.height = rowHeight * rows
+      const root = doc.nodes[id]
+      if (!root) return
+      const oldRows = Math.max(1, root.board?.rows || 3)
+      const oldCols = Math.max(1, root.board?.columns || 3)
+      const pad = root.layout?.padding ?? [0, 0, 0, 0]
+      const colGap = root.layout?.gap ?? 0
+      const rowGap = root.layout?.lineGap ?? 0
+      const innerWidth = Math.max(0, root.width - pad[1] - pad[3] - colGap * Math.max(0, oldCols - 1))
+      const innerHeight = Math.max(0, root.height - pad[0] - pad[2] - rowGap * Math.max(0, oldRows - 1))
+      const colWidth = Math.max(64, innerWidth / oldCols)
+      const rowHeight = Math.max(40, innerHeight / oldRows)
+      const children = [...root.children]
+      const slotMap = new Map<string, string>()
+      if (children.length < oldRows * oldCols) {
+        const colStep = Math.max(1, colWidth + colGap)
+        const rowStep = Math.max(1, rowHeight + rowGap)
+        const unplaced: string[] = []
+        for (const cid of children) {
+          const child = doc.nodes[cid]
+          if (!child) continue
+          const c = Math.max(0, Math.min(oldCols - 1, Math.round((child.transform[4] - pad[3]) / colStep)))
+          const r = Math.max(0, Math.min(oldRows - 1, Math.round((child.transform[5] - pad[0]) / rowStep)))
+          const key = `${r}:${c}`
+          if (!slotMap.has(key)) slotMap.set(key, cid)
+          else unplaced.push(cid)
+        }
+        let ui = 0
+        for (let r = 0; r < oldRows && ui < unplaced.length; r++) {
+          for (let c = 0; c < oldCols && ui < unplaced.length; c++) {
+            const key = `${r}:${c}`
+            if (!slotMap.has(key)) slotMap.set(key, unplaced[ui++])
+          }
+        }
+      } else {
+        for (let r = 0; r < oldRows; r++) {
+          for (let c = 0; c < oldCols; c++) {
+            const cid = children[r * oldCols + c]
+            if (cid) slotMap.set(`${r}:${c}`, cid)
+          }
+        }
+      }
+      const next: string[] = []
+      root.width = colWidth * columns + colGap * Math.max(0, columns - 1) + pad[1] + pad[3]
+      root.height = rowHeight * rows + rowGap * Math.max(0, rows - 1) + pad[0] + pad[2]
       for (let r = 0; r < rows; r++)
         for (let c = 0; c < columns; c++) {
-          if (r < oldRows && c < oldCols && children[r * oldCols + c]) {
-            next.push(children[r * oldCols + c])
+          const existingId = r < oldRows && c < oldCols ? slotMap.get(`${r}:${c}`) : undefined
+          if (existingId) {
+            next.push(existingId)
           } else {
             const added = cell(r, c, colWidth, rowHeight, locale)
             for (const n of added) doc.nodes[n.id] = n
@@ -358,12 +396,13 @@ export function resizeTable(editor: Editor, id: string, rows: number, columns: n
       children.filter((cid) => !next.includes(cid)).forEach(remove)
       root.children = next
       root.board = { kind: 'table', rows, columns }
-      root.layout = { ...defaultLayout(), ...root.layout, mode: 'grid', columns }
+      root.layout = { ...defaultLayout(), ...root.layout, mode: 'grid', columns, fillRows: true }
       for (const cid of next) {
         const cellNode = doc.nodes[cid]
         if (!cellNode) continue
         cellNode.width = colWidth
         cellNode.height = rowHeight
+        cellNode.sizing = { ...defaultSizing(), ...cellNode.sizing, width: 'fill', height: 'fill' }
         for (const textId of cellNode.children) {
           const textNode = doc.nodes[textId]
           if (textNode?.kind === 'text') layoutCellText(cellNode, textNode, colWidth, rowHeight)
@@ -416,6 +455,7 @@ export function stepTableCellTextId(
     return targetCell?.children.find(cid => doc.nodes[cid]?.kind === 'text') ?? null
   }
   if (delta === 1 && ctx.rows < 50 && (ctx.rows + 1) * ctx.columns <= 600) {
+    if (isEffectivelyLocked(doc, ctx.tableId, editor.parentMap())) return null
     resizeTable(editor, ctx.tableId, ctx.rows + 1, ctx.columns, locale)
     const updated = editor.state.doc.nodes[ctx.tableId]
     const targetCell = updated ? editor.state.doc.nodes[updated.children[nextIndex]] : undefined

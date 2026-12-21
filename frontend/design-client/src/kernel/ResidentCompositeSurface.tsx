@@ -1,4 +1,6 @@
 import { useLazyRef } from '../use-lazy-ref'
+import { CameraCadence, ZoomInputCadence } from './camera-cadence'
+import { currentTileSchedulePolicy } from './tile-schedule-source'
 import { desktopClippedViewportReuse } from './clipped-board-drag'
 import { createHandoffTrace, gestureCode, type HandoffTrace } from './handoff-trace'
 import { useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from 'react'
@@ -6,6 +8,7 @@ import { flushSync } from 'react-dom'
 import type { PresentedFrame } from './Surface'
 import type { SurfaceProps } from './Surface'
 import { ResidentPresentation, type ResidentAcknowledgement } from './resident-presentation'
+import { subscribeMemoryReclaim } from './memory-reclaim-bus'
 import { registerContentPlane } from './content-plane'
 import { rasterCanvasCssSize } from './presentation'
 import type { CanvasCamera } from '../canvas-camera'
@@ -14,7 +17,7 @@ import { renderExecutionPolicy, type KernelClient, type KernelOptions } from './
 import type { BackendPreference } from './gpu/types'
 import type { CompositeItem } from './gpu/tile-compositor'
 import type { ResidentFrame } from './gpu/resident-presenter'
-import { residentFrameSignature } from './gpu/resident-frame'
+import { residentFrameSignature, sameResidentFrame } from './gpu/resident-frame'
 import type { GpuMoveControl, InteractionProps } from './interaction-layers'
 import { InteractionRenderer } from './interaction-renderer'
 import { PageTranslation } from './page-translation'
@@ -80,6 +83,7 @@ export function ResidentCompositeSurface(props: {
   commandCamera?:boolean
   livePanCamera?:SurfaceProps['livePanCamera']
   preserveZoomBasis?: boolean
+  viewportReplay?: boolean
   zoomInputActive?: boolean
   overview?: import('../model').Bounds
   overviewTiles?: readonly (import('./tile-cache').RasterTile & {gpuTile?:number})[]
@@ -116,7 +120,10 @@ export function ResidentCompositeSurface(props: {
   const interactionOwner = useRef<{ client: KernelClient; documentId: string; epoch?: number } | undefined>(undefined)
   const inputTrace = useRef<{ sequence: number; latency: number }[]>([])
   const inputScope=useLazyRef(() => crypto.randomUUID()),inputOwner=useRef('')
+  const cadence = useMemo(() => import.meta.env.VITE_DESIGN_CAMERA_CADENCE !== '0' ? new CameraCadence() : undefined, [])
+  const zoomCadence = useMemo(() => import.meta.env.VITE_DESIGN_GPU_ZOOM !== '0' ? new ZoomInputCadence() : undefined, [])
   const lastFrameSignature = useRef('')
+  const lastSentFrame = useRef<{ frame: ResidentFrame; reuseSequence?: number } | null>(null)
   const deferredZoomSubmission = useRef(false)
   const deferredPanBacking = useRef(false)
   const lastPublishedProjection = useRef<{ backing: ResidentAcknowledgement; x: number; y: number; zoom: number } | undefined>(undefined)
@@ -134,6 +141,16 @@ export function ResidentCompositeSurface(props: {
   const currentHistoryScope = useRef(historyScope)
   currentHistoryScope.current = historyScope
 const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
+  // A gesture samples the same page repeatedly. Recheck the identity, not
+  // just the index, so page moves and replacements cannot reuse a stale fill.
+  const gapPageIndex = useRef(0)
+  const pageGapColor = (p: typeof props) => {
+    const pages = p.sourceDocument.pages
+    if (!pages?.length) return undefined
+    if (pages[gapPageIndex.current]?.id !== p.pageId)
+      gapPageIndex.current = pages.findIndex(page => page.id === p.pageId)
+    return pages[gapPageIndex.current]?.background
+  }
   const projectLivePan=(live: CanvasCamera)=>{
     const p = latest.current, committed = p.view, backing = acceptedCamera.current, projection = cameraProjection.current
     const sameZoom = coalescedSameZoomPan(live, committed)
@@ -146,7 +163,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     // DOM only. A GPU submit still belongs to the committed frame, so the
     // present queue is not filled with samples the browser will coalesce.
     const commandJump = !!panOwner?.isCommandView?.(live) && !p.panGestureActive
-    const projected = projection.update(backing.actual, live, p.width, p.height, true, p.overview, false, commandJump)
+    const projected = projection.update(backing.actual, live, p.width, p.height, true, p.overview, false, commandJump, pageGapColor(p))
     const nativePanCovers = !p.overlay?.commands.measurements?.length &&
       backing.source.gpuOverlayIdentity === p.overlay?.uiIdentity &&
       nativePanBackingCovers(backing.actual, live, p.width, p.height, p.dpr)
@@ -207,7 +224,8 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
     if (p.overviewPresentation) p.overviewPresentation.current = undefined
     if(!allowed&&!newBacking)return
     const commandJump = !!p.commandCamera && !p.panGestureActive
-    const projected = projection?.update(backing?.actual,view,p.width,p.height,allowed,p.overview,false,commandJump)
+    const gapColor = pageGapColor(p)
+    const projected = projection?.update(backing?.actual,view,p.width,p.height,allowed,p.overview,false,commandJump,gapColor)
     const shown = projected?.view ?? view
     if (p.overviewPresentation && allowed && projected?.active && p.overview && allowsReducedSampling(shown.zoom) &&
         projection?.history.canProject(backing!.actual, p, p.overview)) {
@@ -223,7 +241,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
             followed.zoom !== p.view.zoom && followed.zoom < backing.actual.view.zoom && !!p.overview &&
             projection.history.canProject(backing.actual, { view: followed, width: p.width, height: p.height }, p.overview)))) {
       const followedCommandJump = (!!panOwner?.isCommandView?.(followed) || !!p.commandCamera) && !p.panGestureActive
-      projection.update(backing.actual, followed, p.width, p.height, true, p.overview, false, followedCommandJump)
+      projection.update(backing.actual, followed, p.width, p.height, true, p.overview, false, followedCommandJump, gapColor)
     }
     return { ...projected, allowed, view: shown }
   }
@@ -367,7 +385,8 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       const tiles = activeCompositeItems.map(item => ({ gpuTile: item.tile.gpuTile!, zoom: item.tile.zoom }))
       deferZoomComposite = redundantActiveZoomComposite(camera.actual, target, tiles) ||
         canDeferActiveZoomComposite(camera.actual, target, tiles, () =>
-          !!p.overview && !!cameraProjection.current?.history.canProject(camera.actual, target, p.overview))
+          !!p.overview && !!cameraProjection.current?.history.canProject(camera.actual, target, p.overview),
+          p.viewportReplay ? () => !!p.overview && !!cameraProjection.current?.history.coversPage(camera.actual,target,p.overview) : undefined)
     }
     const narrowCandidate: ResidentAcknowledgement = {
       view: p.view, width: p.width, height: p.height, dpr: p.dpr, interaction: false, ids: [],
@@ -428,14 +447,35 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
         (!!p.interaction?.active && !moved && p.settledDocument !== p.sourceDocument &&
           (p.presentation?.document !== p.sourceDocument ||
             (!!p.presentation?.preview && camera.source.document !== p.sourceDocument))))
-    if (deferNarrowFrame || deferZoomComposite || deferDiscardedPreviewComposite) deferredZoomSubmission.current = true
+    // Only queue navigation while the live camera already has verified
+    // pixels. New content, repair, exact and interactive frames bypass it.
+    const paced = cadence && !moved && !p.commandCamera && !p.interaction?.active &&
+      (p.panGestureActive || p.zoomInputActive) && projected?.active && projected.allowed &&
+      !overlay?.measurements?.length && !p.terminalQuality && camera?.client === p.client &&
+      p.presentation?.document === p.sourceDocument && !p.presentation?.animation
+    if (!paced) cadence?.cancel()
+    // Keep the immediate DOM pose until the GPU acknowledges this camera.
+    // Submit only if the resident textures themselves cover every pixel.
+    // History covering a margin does not prove the worker can draw it.
+    const denseZoom = zoomCadence?.update(currentHistoryScope.current,!!p.zoomInputActive && !p.panGestureActive,
+      p.view.zoom,performance.now(),currentTileSchedulePolicy().displayFrequencyHz)
+    const gpuZoom = denseZoom && atomicCanvas.current &&
+      deferZoomComposite && !deferNarrowFrame && !deferDiscardedPreviewComposite && !p.panGestureActive &&
+      !p.commandCamera && !p.interaction?.active && !p.terminalQuality && p.presentation?.preview && !p.presentation.animation &&
+      camera && camera.actual.dpr === p.dpr && camera.actual.view.zoom!==p.view.zoom &&
+      previewCameraScaleWithinLimit(camera.actual.view.zoom,p.view.zoom) &&
+      tilesCoverBounds(activeCompositeItems.map(t=>t.tile), {
+        x:-p.view.x/p.view.zoom, y:-p.view.y/p.view.zoom, width:p.width/p.view.zoom, height:p.height/p.view.zoom })
+    if (deferNarrowFrame || deferZoomComposite && !gpuZoom || deferDiscardedPreviewComposite) deferredZoomSubmission.current = true
     else if (nativePan) deferredPanBacking.current = true
     else if (!holdRepairBacking && !holdCommitTransition) {
+      if (paced && cadence?.defer(currentHistoryScope.current, currentTileSchedulePolicy().displayFrequencyHz,
+          performance.now(), () => repaint.current())) return
       if (deferredZoomSubmission.current || deferredPanBacking.current) {
         const clearSignature = deferredPanBacking.current || !cameraMatchesTarget
         deferredZoomSubmission.current = false
         deferredPanBacking.current = false
-        if (clearSignature) lastFrameSignature.current = ''
+        if (clearSignature) { lastFrameSignature.current = ''; lastSentFrame.current = null }
       }
       const interactionDocument = moved && moving === interaction.current
         ? interaction.current?.displayedDocument
@@ -474,7 +514,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       const zoomUnderlay = (!moved && !panPreview && ((hasSharperFocalTile &&
         !tilesCoverBounds(sharperFocalTiles, activeWorld)) || exceedsSafeCssScale)) || undefined
       const frame: ResidentFrame = {
-        presentationId,
+        presentationId, ...(gpuZoom ? { zoomSample:true } : {}),
         overlayPoseSlot:overlay?capturedOverlay?.overlayPoseSlot:undefined,
         terminalQuality: !moved && !panPreview && p.client.presentationDiagnosticsEnabled() ? p.terminalQuality : undefined,
         overlay,
@@ -524,17 +564,35 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       }
       // Pointer updates do not change a dependent snapshot until the next
       // sample completes. Do not fill the GPU queue with identical old pixels.
-      const baseSignature = residentFrameSignature(frame)
-      const signature = p.reuseSequence ? `${baseSignature}/reuse:${p.reuseSequence}` : baseSignature
-      if (signature !== lastFrameSignature.current) {
-        lastFrameSignature.current = signature
+      // An ACK can change projected.active while the same wheel camera
+      // is still current. Deduplicate the pass across that role change,
+      // without ever suppressing a settled request or a new tile cohort.
+      const activeSample = import.meta.env.VITE_DESIGN_GPU_ZOOM !== '0' && p.zoomInputActive &&
+        p.presentation?.preview && !frame.interaction && !frame.terminalQuality && !p.panGestureActive
+      const candidateFrame: ResidentFrame = activeSample && !frame.zoomSample ? { ...frame, zoomSample: true as const } : frame
+      let duplicate = false
+      if (lastSentFrame.current) {
+        duplicate = lastSentFrame.current.reuseSequence === p.reuseSequence &&
+          sameResidentFrame(lastSentFrame.current.frame, candidateFrame)
+      } else if (lastFrameSignature.current) {
+        const baseSignature = residentFrameSignature(candidateFrame)
+        const signature = p.reuseSequence ? `${baseSignature}/reuse:${p.reuseSequence}` : baseSignature
+        duplicate = signature === lastFrameSignature.current
+        if (duplicate) lastSentFrame.current = { frame: candidateFrame, reuseSequence: p.reuseSequence }
+      }
+      if (!duplicate) {
+        lastSentFrame.current = { frame: candidateFrame, reuseSequence: p.reuseSequence }
+        lastFrameSignature.current = ''
+        if (paced) cadence?.sent(currentHistoryScope.current, presentationId, p.view, performance.now())
         p.client.present(frame)
         p.onCompositeItems?.(items)
       }
     }
     // Publish the requested camera before any optional GPU-to-browser copy.
+    // Hold overview copy while preview/zoom/pan gestures are active or across a
+    // document switch so GPU->ImageBitmap copies never contend with live frames.
     const holdOverviewWarm = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
-      (!!p.presentation?.preview || p.presentation?.document !== p.sourceDocument)
+      (!!p.zoomInputActive || !!p.panGestureActive || !!p.presentation?.preview || p.presentation?.document !== p.sourceDocument)
     if (overviewHistory && p.overviewTiles && !holdOverviewWarm)
       overviewHistory.warm(p.overview, p.overviewTiles, (id,consume)=>p.client.copyNavigationTile(id,consume), () => repaint.current())
     for (const [serial, tile] of published.current)
@@ -587,13 +645,47 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       // A discarded narrow image may have been the worker's last submission.
       // Re-request the latest cohort once the burst ends, even if its tiles
       // and camera were already staged while the wide basis was held.
-      lastFrameSignature.current='';repaint.current()
+      lastFrameSignature.current='';lastSentFrame.current=null;repaint.current()
     })
     const stopPanProjection = p.livePanCamera?.subscribeCamera(() => {
       // The editor publishes the pointer camera before its coalesced React
       // commit. Move only the already acknowledged bitmap on this task.
       if (latest.current.panGestureActive && canvas.current === el && !document.hidden) projectCamera()
     })
+    let wasHidden = typeof document !== 'undefined' && document.hidden
+    let reclaimedWhileHidden = false
+    let resumeFrame: number | undefined
+    const stopReclaim = subscribeMemoryReclaim(() => {
+      if (typeof document !== 'undefined' && document.hidden) reclaimedWhileHidden = true
+    })
+    const onVisibilityChange = () => {
+      if (typeof document === 'undefined') return
+      if (document.hidden) {
+        wasHidden = true
+        if (resumeFrame !== undefined) {
+          cancelAnimationFrame(resumeFrame)
+          resumeFrame = undefined
+        }
+        return
+      }
+      if (!wasHidden) return
+      wasHidden = false
+      const needsRecomposite = reclaimedWhileHidden
+      reclaimedWhileHidden = false
+      if (!needsRecomposite || !attached.current || canvas.current !== el) return
+      // reclaimIdle cleared presenter backbuffer/navigationBacking/zoomBasis
+      // while hidden, keeping resident GPU tile textures live. Re-composite on
+      // the first visible animation frame so the OS swapchain is active and
+      // presenter backing is warm before the first pan/zoom gesture.
+      resumeFrame = requestAnimationFrame(() => {
+        resumeFrame = undefined
+        if (typeof document !== 'undefined' && document.hidden) return
+        if (!attached.current || canvas.current !== el) return
+        lastFrameSignature.current = ''
+        repaint.current()
+      })
+    }
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibilityChange)
     const unregisterContent=registerContentPlane(el,{
       pixel:(u,v)=>actualPresentation.current?p.client.readContentPixel(u,v,actualPresentation.current):Promise.reject(Error('当前画面尚未同步')),
       capture:async()=>{const resolveSnapshot=presentation.current.snapshotResolver()
@@ -632,8 +724,11 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
           // chrome in the same browser task; a rejected old sample cannot
           // replace the dedup fence or resurrect an obsolete guide sequence.
           flushSync(() => interaction.current?.acceptResidentSample(sample, () => {
-            if (sample.signature) lastFrameSignature.current = latest.current.reuseSequence
-              ? `${sample.signature}/reuse:${latest.current.reuseSequence}` : sample.signature
+            if (sample.signature) {
+              lastSentFrame.current = null
+              lastFrameSignature.current = latest.current.reuseSequence
+                ? `${sample.signature}/reuse:${latest.current.reuseSequence}` : sample.signature
+            }
           }))
         }
         for (const [key, value] of Object.entries(stats))
@@ -655,6 +750,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
           interaction.current?.acceptPresentedInput(input.sequence,input.at,input.owner===inputOwner.current,false)
         if (stats.presented) {
           const actual = stats.presented as ResidentAcknowledgement
+          cadence?.accept(currentHistoryScope.current, actual.presentationId, actual.view, performance.now())
           const rejected=presentation.current.rejectsAcknowledgement(actual)
           const source=presentation.current.resolve(actual)
           // Rejected display ACKs must not replace the readback expectation or
@@ -724,7 +820,7 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
           }
           const latestView = latest.current
           const holdAckOverviewWarm = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
-            (!!latestView.presentation?.preview || latestView.presentation?.document !== latestView.sourceDocument)
+            (!!latestView.zoomInputActive || !!latestView.panGestureActive || !!latestView.presentation?.preview || latestView.presentation?.document !== latestView.sourceDocument)
           if(!holdAckOverviewWarm && captureHistory && captureHistory === cameraProjection.current?.history &&
               captureScope === currentHistoryScope.current && !latestView.interaction?.active &&
               latestView.overviewTiles?.length && typeof latestView.client.copyNavigationTile === 'function')
@@ -765,8 +861,12 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
       p.onFailure(String(error))
     }
     return () => {
+      cadence?.cancel()
       unregisterContent()
-if (p.overviewPresentation) p.overviewPresentation.current = undefined
+      if (p.overviewPresentation) p.overviewPresentation.current = undefined
+      stopReclaim()
+      if (resumeFrame !== undefined) cancelAnimationFrame(resumeFrame)
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibilityChange)
       stopPanProjection?.()
       cancelPanDelivery()
       interactionStarted.current = false
@@ -778,6 +878,7 @@ if (p.overviewPresentation) p.overviewPresentation.current = undefined
       bitmapContext?.transferFromImageBitmap(null)
       cameraProjection.current?.dispose();cameraProjection.current=undefined
       lastFrameSignature.current = ''
+      lastSentFrame.current = null
       attached.current = false
       importSession.current = {}
       importing.current.clear()
@@ -806,6 +907,7 @@ if (p.overviewPresentation) p.overviewPresentation.current = undefined
       presentation.current.retirePendingBitmaps()
       if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC === '0' || hadInteraction)
         lastFrameSignature.current = ''
+      lastSentFrame.current = null
     }
     if (hadInteraction) {
       acceptedChrome.current = undefined
@@ -884,6 +986,7 @@ if (p.overviewPresentation) p.overviewPresentation.current = undefined
     if (!p.panGestureActive) cancelPanDelivery()
     if (atomicCanvas.current && presentation.current.setPanActive(!!p.panGestureActive))
       lastFrameSignature.current = ''
+      lastSentFrame.current = null
     repaint.current()
   }, [
     props.items,

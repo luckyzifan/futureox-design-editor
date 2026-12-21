@@ -1,5 +1,54 @@
 import type { DesignDocument, DesignNode } from './model'
-import { opaqueHexColor, parseColorInput, parsePickerColor } from './color-field'
+import { parseColorInput, parseHex, parsePickerColor } from './color-field'
+
+const CANONICAL_UNIT = String.raw`[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?`
+const CANONICAL_COLOR_FN = new RegExp(
+  `^color\\(\\s*([a-z][a-z0-9-]*)\\s+(${CANONICAL_UNIT})\\s+(${CANONICAL_UNIT})\\s+(${CANONICAL_UNIT})(?:\\s*\\/\\s*(${CANONICAL_UNIT}))?\\s*\\)$`,
+  'i',
+)
+
+function canonicalChannel(value: number): string {
+  return Object.is(value, -0) ? '0' : String(value)
+}
+
+function hexAlphaByte(input: string): number | undefined {
+  const trimmed = input.trim()
+  const digits = (trimmed.startsWith('#') ? trimmed.slice(1) : trimmed).toLowerCase()
+  if (!/^[0-9a-f]+$/.test(digits)) return undefined
+  if (digits.length === 4) return Number.parseInt(digits[3] + digits[3], 16) / 255
+  if (digits.length === 8) return Number.parseInt(digits.slice(6), 16) / 255
+  return undefined
+}
+
+/** Canonical grouping key: keep the full color space and exact numeric channels
+ * (not an 8-bit hex rounding) so close wide-gamut/sRGB floats never collapse into
+ * one Selection Colors row. Equivalent notations (`#ff0000` and
+ * `color(srgb 1 0 0)`) share the same key. */
+function canonicalSelectionColor(color: string): string {
+  const picker = parsePickerColor(color)
+  if (picker) {
+    const alpha = picker.alpha ?? 1
+    return `${picker.space}|${picker.rgb.map(canonicalChannel).join('|')}|${canonicalChannel(alpha)}`
+  }
+  const input = parseColorInput(color)
+  if (input) {
+    const bytes = parseHex(input.color)
+    if (bytes) {
+      const alpha = hexAlphaByte(color) ?? (input.opacity !== undefined ? Number(input.opacity) / 100 : 1)
+      return `srgb|${bytes.map(byte => canonicalChannel(byte / 255)).join('|')}|${canonicalChannel(alpha)}`
+    }
+  }
+  const trimmed = color.trim()
+  const fn = CANONICAL_COLOR_FN.exec(trimmed)
+  if (fn) {
+    const channels = [fn[2], fn[3], fn[4]].map(Number)
+    const alpha = fn[5] === undefined ? 1 : Number(fn[5])
+    if (channels.every(Number.isFinite) && Number.isFinite(alpha)) {
+      return `${fn[1].toLowerCase()}|${channels.map(canonicalChannel).join('|')}|${canonicalChannel(alpha)}`
+    }
+  }
+  return `raw|${trimmed.toLowerCase()}`
+}
 
 export type ColorUse = { id: string; path: string; field: string; linked: boolean; paintOpacity?: number }
 export type SelectionColor = { color: string; uses: ColorUse[]; variable?: string; opacityKey?: string }
@@ -38,6 +87,16 @@ export function selectionColors(
   const splitOpacity = !!opts.splitOpacity
   const splitVariableOpacity = !!opts.splitVariableOpacity
   const seen = new Set<string>(), colors = new Map<string, SelectionColor>()
+  // Parsing authored colors is the dominant cost when a selection repeats a
+  // palette across many layers; cache the canonical form once per call.
+  const normalized = new Map<string, string>()
+  const canonicalColor = (color: string) => {
+    let value = normalized.get(color)
+    if (value !== undefined) return value
+    value = canonicalSelectionColor(color)
+    normalized.set(color, value)
+    return value
+  }
   const visit = (id: string) => {
     const n = document.nodes[id]
     if (!n || seen.has(id)) return
@@ -46,31 +105,33 @@ export function selectionColors(
       if (!color) return
       // `#ff0000` and opaque `color(srgb 1 0 0)` are the same authored color,
       // but alpha, gamut space and distinct authored values stay separate.
-      const picker = parsePickerColor(color)
-      const alpha = picker?.alpha ?? (parseColorInput(color)?.opacity !== undefined ? Number(parseColorInput(color)!.opacity) / 100 : 1)
-      const canonical = `${picker?.space ?? 'srgb'}|${opaqueHexColor(color) ?? color.toLowerCase()}|${alpha.toFixed(6)}`
+      const canonical = canonicalColor(color)
       const binding = n.bindings?.[path]
       const variable = separateVariables && binding && document.designSystem?.variables[binding]?.kind === 'color' ? binding : undefined
-      const normOpacity = paintOpacity !== undefined && Number.isFinite(paintOpacity) ? Number(paintOpacity.toFixed(4)) : 1
+      const finiteOpacity = paintOpacity !== undefined && Number.isFinite(paintOpacity)
+      const normOpacity = finiteOpacity ? Number(paintOpacity!.toFixed(4)) : 1
       const useOpacityBucket = variable ? splitVariableOpacity : splitOpacity
       const opacityKey = useOpacityBucket ? normOpacity.toFixed(4) : undefined
-      const key = variable || opacityKey
-        ? JSON.stringify([canonical, variable ?? null, opacityKey ?? null])
+      const key = variable !== undefined || opacityKey !== undefined
+        ? `${canonical.length}:${canonical}|${variable === undefined ? 'v' : `V${variable.length}:${variable}`}|${opacityKey === undefined ? 'o' : `O${opacityKey.length}:${opacityKey}`}`
         : canonical
-      const group: SelectionColor = colors.get(key) || {
-        color,
-        uses: [],
-        ...(variable ? { variable } : {}),
-        ...(opacityKey !== undefined ? { opacityKey } : {}),
+      let group = colors.get(key)
+      if (!group) {
+        group = {
+          color,
+          uses: [],
+          ...(variable ? { variable } : {}),
+          ...(opacityKey !== undefined ? { opacityKey } : {}),
+        }
+        colors.set(key, group)
       }
       group.uses.push({
         id,
         path,
         field,
-        linked: !!n.bindings?.[path] || !!n.styleRefs?.[field] || (field === 'textRuns' && !!n.styleRefs?.text),
-        ...(paintOpacity !== undefined && Number.isFinite(paintOpacity) ? { paintOpacity: normOpacity } : {}),
+        linked: !!binding || !!n.styleRefs?.[field] || (field === 'textRuns' && !!n.styleRefs?.text),
+        ...(finiteOpacity ? { paintOpacity: normOpacity } : {}),
       })
-      colors.set(key, group)
     }
     const paint = (p: DesignNode['fills'][number], path: string, field: string) => {
       if (p.kind === 'solid') add(p.color, `${path}.color`, field, p.opacity)
@@ -139,7 +200,7 @@ function useMatchesGroupColor(node: DesignNode, use: ColorUse, groupColor: strin
   const last = parts.pop()!
   let at: any = node
   for (const key of parts) at = at?.[key]
-  return typeof at?.[last] === 'string' && at[last].toLowerCase() === groupColor.toLowerCase()
+  return typeof at?.[last] === 'string' && canonicalSelectionColor(at[last]) === canonicalSelectionColor(groupColor)
 }
 
 export function selectionColorOpacity(doc: DesignDocument, group: SelectionColor, includeGradients = false): number | 'mixed' | undefined {

@@ -113,7 +113,7 @@ describe('bounded keyboard presets', () => {
     const layoutGuides = bindings.filter(binding => binding.command === 'toggle-layout-guides').map(binding => binding.combo)
     expect(layoutGuides).toEqual(context.profile === 'figma-like' ? ['Shift+G'] : context.platform === 'mac' ? ['Ctrl+L'] : [])
     const search = bindings.filter(binding => binding.command === 'open-command-search').map(binding => binding.combo).sort()
-    expect(search).toEqual(context.profile === 'sketch-like' ? ['Mod+K'] : ['Mod+/', 'Mod+K', 'Mod+P'])
+    expect(search).toEqual(context.profile === 'sketch-like' ? ['Mod+K'] : ['Mod+/', 'Mod+K'])
     expect(bindings.filter(binding => binding.command === 'open-quick-insert').map(binding => binding.combo))
       .toEqual(context.profile === 'figma-like' ? ['Shift+I'] : [])
     const find = bindings.filter(binding => binding.command === 'open-layer-find').map(binding => binding.combo)
@@ -212,6 +212,20 @@ describe('bounded keyboard presets', () => {
     const drawEntries = commandSearchEntries(editor, draw, 'en')
     expect(drawEntries.find(item => item.id === 'set-tool-brush')?.shortcut).toBe('B')
     expect(drawEntries.find(item => item.id === 'set-tool-code-block')?.shortcut).toBeUndefined()
+  })
+  test('#4491 Figma vector edit maps B to the paint bucket', async () => {
+    const design: ShortcutContext = { profile: 'figma-like', platform: 'mac', uiMode: 'figma' }
+    const vector: ShortcutContext = { ...design, vectorEdit: true }
+    expect(resolveShortcut(key('b'), vector)?.command).toBe('set-tool-paint-bucket')
+    expect(resolveShortcut(key('b'), design)?.command).toBe('set-tool-code-block')
+    expect(shortcutLabel('set-tool-paint-bucket', vector)).toBe('B')
+    expect(shortcutLabel('set-tool-code-block', vector)).toBeUndefined()
+    const { editor } = fixture(), before = editor.state.doc
+    editor.set({ tool: 'vector' })
+    expect(await dispatchEditorShortcut(editor, key('b'), design)).toBe(true)
+    expect(editor.state.tool).toBe('paint-bucket')
+    expect(editor.state.doc).toBe(before)
+    expect(editor.canUndo).toBe(false)
   })
   test.each(contexts)('menu hints match the actual dispatcher: $profile $platform desktop=$desktop', context => {
     const { editor, a, b } = fixture(); editor.select([a.id, b.id]);
@@ -443,8 +457,11 @@ describe('bounded keyboard presets', () => {
     expect(formatShortcutCombo('Alt+Mod+ArrowUp', 'mac')).toBe('⌥⌘↑')
     expect(formatShortcutCombo('Mod+Shift+L', 'linux')).toBe('Ctrl+Shift+L')
     expect(formatShortcutCombo('Alt+Mod+ArrowUp', 'linux')).toBe('Alt+Ctrl+ArrowUp')
-    expect(shortcutLabels('open-command-search', figma)).toBe('⌘K / ⌘/ / ⌘P')
+    expect(shortcutLabels('open-command-search', figma)).toBe('⌘K / ⌘/')
     expect(shortcutLabels('open-command-search', sketch)).toBe('⌘K')
+    // ⌘P is owned by desktop print / preview prototype, never command search.
+    expect(resolveShortcut(key('p', { metaKey: true, code: 'KeyP' }), figma)).toBeNull()
+    expect(resolveShortcut(key('p', { metaKey: true, code: 'KeyP' }), sketch)).toBeNull()
     await dispatchEditorShortcut(editor, key('k', { metaKey: true }), sketch)
     expect(editor.state.doc).toBe(before)
     expect(editor.state.tool).toBe('select')
@@ -509,7 +526,7 @@ describe('bounded keyboard presets', () => {
       const context: ShortcutContext = { ...mac, platform }
       const chord = key('/', { code: 'Slash', ctrlKey: true })
       expect(resolveShortcut(chord, context)?.command).toBe('open-command-search')
-      expect(shortcutLabels('open-command-search', context)).toBe('Ctrl+K / Ctrl+/ / Ctrl+P')
+      expect(shortcutLabels('open-command-search', context)).toBe('Ctrl+K / Ctrl+/')
       await dispatchEditorShortcut(editor, chord, context)
       expect(commandSearchSnapshot()).toBeGreaterThan(0)
       expect(editor.state.doc).toBe(before)
@@ -523,7 +540,7 @@ describe('bounded keyboard presets', () => {
     expect(resolveShortcut(key('k', { code: 'KeyK', metaKey: true }), german)?.command).toBe('open-command-search')
     const comma = key(',', { code: 'Comma', metaKey: true })
     expect(resolveShortcut(comma, german)?.command).toBe('open-command-search')
-    expect(shortcutLabels('open-command-search', german)).toBe('⌘K / ⌘, / ⌘P')
+    expect(shortcutLabels('open-command-search', german)).toBe('⌘K / ⌘,')
     expect(resolveShortcut(key(',', { code: 'Comma', metaKey: true, shiftKey: true }), german)).toBeNull()
     expect(resolveShortcut(key(',', { code: 'Comma', altKey: true }), german)?.command).toBe('remove-fill')
     await dispatchEditorShortcut(editor, comma, german)

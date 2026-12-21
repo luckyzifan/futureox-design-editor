@@ -1,10 +1,7 @@
 //! The desktop's durable document store. Editing remains in Rust/WASM; one
 //! SQLite transaction publishes a validated snapshot, revision and retry receipt.
 use crate::workspace_snapshot::Kind as AssetKind;
-use crate::{
-    BackendError, MAX_PATH_BYTES, Result, document_digest, document_digest_and_bytes,
-    document_hash, hash,
-};
+use crate::{BackendError, MAX_PATH_BYTES, Result, document_digest, document_hash, hash};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{
@@ -20,10 +17,12 @@ use std::{
 };
 use tokio::sync::Mutex as AsyncMutex;
 
+mod delete_rows;
 #[path = "workspace_reserve.rs"]
 mod reserve;
 
 pub(crate) mod blocks;
+mod incremental;
 mod node_ranges;
 pub const SCHEMA_VERSION: i64 = 9;
 pub const COMPATIBLE_SCHEMA_VERSION: i64 = 8;
@@ -271,8 +270,10 @@ pub(crate) fn journal_unavailable() -> BackendError {
 }
 /// Read-side performance pragmas applied to every pooled connection. A bounded
 /// 256 MiB memory map lets SQLite serve hot pages without a read syscall per
-/// page, and an in-memory temp store keeps sort/scratch work off disk. Neither
-/// changes durability: `synchronous=FULL` and the WAL remain authoritative.
+/// page, a 32 MiB page cache keeps multi-project B-tree and overflow pages
+/// resident across tab switches, and an in-memory temp store keeps sort/scratch
+/// work off disk. None of these change durability: `synchronous=FULL` and the
+/// WAL remain authoritative.
 async fn performance_pragmas(
     connection: &mut sqlx::SqliteConnection,
 ) -> std::result::Result<(), sqlx::Error> {
@@ -282,6 +283,12 @@ async fn performance_pragmas(
     sqlx::query("PRAGMA temp_store=MEMORY")
         .execute(&mut *connection)
         .await?;
+    // Best-effort page cache enlargement: `PRAGMA cache_size` touches the pager
+    // and can return SQLITE_READONLY on a 0o555 WAL directory, which must be
+    // surfaced by schema/write queries rather than timing out in `after_connect`.
+    let _ = sqlx::query("PRAGMA cache_size=-32768")
+        .execute(&mut *connection)
+        .await;
     Ok(())
 }
 fn migration_failure(error: BackendError) -> BackendError {
@@ -346,7 +353,7 @@ fn conflict() -> BackendError {
     )
 }
 mod identity;
-use identity::{validate_id, validate_mutation, validate_revision};
+use identity::{validate_id, validate_mutation, validate_node_id, validate_revision};
 
 fn now() -> Result<i64> {
     SystemTime::now()
@@ -631,6 +638,8 @@ enum StartupMode {
 }
 
 struct CachedDeltaHead {
+    encoded_size: usize,
+    encoding: Option<incremental::Cache>,
     directory: Option<blocks::Directory>,
     opened: Opened,
     verified_assets: BTreeSet<(String, AssetKind)>,
@@ -679,6 +688,25 @@ impl DeltaHeadCache {
         }
         if bytes > limit {
             return;
+        }
+        if head
+            .encoding
+            .as_ref()
+            .is_some_and(incremental::Cache::parked)
+        {
+            // Bound temporary file ownership independently of metadata bytes.
+            if let Some(i) = self.entries.iter().position(|slot| {
+                slot.head
+                    .encoding
+                    .as_ref()
+                    .is_some_and(incremental::Cache::parked)
+            }) {
+                self.bytes -= self.entries.remove(i).bytes;
+                #[cfg(test)]
+                {
+                    self.evictions += 1;
+                }
+            }
         }
         self.entries.push(DeltaHeadSlot { id, bytes, head });
         self.bytes += bytes;
@@ -1113,7 +1141,12 @@ impl WorkspaceStore {
     async fn migrate(pool: &SqlitePool, upgrade_blocks: bool) -> Result<i64> {
         let current = Self::inspect(pool).await?;
         if current == SCHEMA_VERSION {
-            node_ranges::ensure(&mut *pool.acquire().await.map_err(db)?).await?;
+            let mut conn = pool.acquire().await.map_err(db)?;
+            node_ranges::ensure(&mut conn).await?;
+            Self::ensure_performance_indexes(&mut conn).await?;
+            let _ = sqlx::query("PRAGMA optimize=0x10002")
+                .execute(&mut *conn)
+                .await;
             return Ok(current);
         }
         if current == COMPATIBLE_SCHEMA_VERSION && !upgrade_blocks {
@@ -1239,6 +1272,7 @@ impl WorkspaceStore {
         }
         if target == SCHEMA_VERSION {
             node_ranges::ensure(&mut tx).await?;
+            Self::ensure_performance_indexes(&mut tx).await?;
         }
         if sqlx::query("PRAGMA foreign_key_check")
             .fetch_optional(&mut *tx)
@@ -1252,7 +1286,35 @@ impl WorkspaceStore {
             ));
         }
         tx.commit().await.map_err(migration_step)?;
+        if target == SCHEMA_VERSION {
+            let _ = sqlx::query("PRAGMA optimize=0x10002").execute(pool).await;
+        }
         Ok(target)
+    }
+    /// Idempotent covering, foreign-key, and partial secondary indexes inspired
+    /// by MySQL InnoDB / PostgreSQL indexing best practices:
+    /// - `revisions_meta_cover` + `documents_head_cover`: satisfy `list_entries`,
+    ///   `head_metadata`, `unchanged_head`, and revision-history queries via
+    ///   index-only scans without walking inline `snapshot` BLOB overflow pages.
+    /// - `revisions_deleted_cover`: PostgreSQL-style partial covering index for
+    ///   trash listings with zero active-revision scans and no temp sort.
+    /// - `mutations_document_revision` + `revision_assets_hash`: index child FK
+    ///   columns to turn revision pruning, document purge, orphan-asset GC, and
+    ///   startup `PRAGMA foreign_key_check` from full table scans into O(log N) seeks.
+    async fn ensure_performance_indexes(connection: &mut sqlx::SqliteConnection) -> Result<()> {
+        for sql in [
+            "CREATE INDEX IF NOT EXISTS revisions_meta_cover ON revisions(document_id,revision,deleted,updated_at,name,hash)",
+            "CREATE INDEX IF NOT EXISTS documents_head_cover ON documents(id,head_revision)",
+            "CREATE INDEX IF NOT EXISTS revisions_deleted_cover ON revisions(updated_at DESC,document_id,revision,name,hash) WHERE deleted=1",
+            "CREATE INDEX IF NOT EXISTS mutations_document_revision ON mutations(document_id,revision)",
+            "CREATE INDEX IF NOT EXISTS revision_assets_hash ON revision_assets(asset_hash)",
+        ] {
+            sqlx::query(sql)
+                .execute(&mut *connection)
+                .await
+                .map_err(migration_step)?;
+        }
+        Ok(())
     }
     pub(crate) async fn automation_pool(&self) -> SqlitePool {
         self.sqlite().await
@@ -1330,6 +1392,9 @@ impl WorkspaceStore {
     pub async fn close(&self) {
         self.delta_head.lock().await.clear();
         if !self.read_only {
+            let _ = sqlx::query("PRAGMA optimize")
+                .execute(&self.sqlite().await)
+                .await;
             let _ = self.fold_wal().await;
         }
         self.sqlite().await.close().await;
@@ -1401,7 +1466,9 @@ impl WorkspaceStore {
         Ok(json!({"documents":self.list_entries(include_deleted, limit).await?}))
     }
     async fn list_entries(&self, include_deleted: bool, limit: i64) -> Result<Vec<Entry>> {
-        let rows = sqlx::query("SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted FROM documents d JOIN revisions r ON r.document_id=d.id AND r.revision=d.head_revision WHERE (? OR r.deleted=0) ORDER BY r.updated_at DESC,d.id LIMIT ?")
+        // Drive from compact `documents` (one row per project) into the covering
+        // metadata index on `revisions`, avoiding scanning all historical rows.
+        let rows = sqlx::query("SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted FROM documents d CROSS JOIN revisions r ON r.document_id=d.id AND r.revision=d.head_revision WHERE (? OR r.deleted=0) ORDER BY r.updated_at DESC,d.id LIMIT ?")
             .bind(include_deleted).bind(limit).fetch_all(&self.sqlite().await).await.map_err(db)?;
         rows.iter().map(entry).collect()
     }
@@ -1760,17 +1827,22 @@ impl WorkspaceStore {
         }
         sqlx::query("INSERT INTO revisions(document_id,revision,name,hash,snapshot,updated_at,deleted,encoding) VALUES(?,?,?,?,?,?,?,2)")
             .bind(id).bind(revision).bind(name).bind(&entry.hash).bind(encoded.inline()).bind(entry.updated_at).bind(deleted).execute(&mut **tx).await.map_err(db)?;
-        encoded.publish(tx, id, revision, &entry.hash).await?;
-        for asset in encoded.assets.values() {
-            sqlx::query(
-                "INSERT INTO revision_assets(document_id,revision,asset_hash) VALUES(?,?,?)",
-            )
-            .bind(id)
-            .bind(revision)
-            .bind(&asset.hash)
-            .execute(&mut **tx)
-            .await
-            .map_err(db)?;
+        encoded
+            .publish(tx, id, revision, &entry.hash, expected.is_none())
+            .await?;
+        let asset_hashes: Vec<&str> = encoded
+            .assets
+            .values()
+            .map(|asset| asset.hash.as_str())
+            .collect();
+        for chunk in asset_hashes.chunks(64) {
+            let mut qb = sqlx::QueryBuilder::<Sqlite>::new(
+                "INSERT INTO revision_assets(document_id,revision,asset_hash) ",
+            );
+            qb.push_values(chunk, |mut b, asset_hash| {
+                b.push_bind(id).push_bind(revision).push_bind(*asset_hash);
+            });
+            qb.build().execute(&mut **tx).await.map_err(db)?;
         }
         sqlx::query(
             "INSERT INTO mutations(mutation_id,request_hash,document_id,revision) VALUES(?,?,?,?)",
@@ -1923,6 +1995,8 @@ impl WorkspaceStore {
             .map(entry)
             .transpose()?;
         let mut previous = None;
+        let mut encoding = None;
+        let mut previous_bytes = None;
         let (base, verified_assets, pointer_assets) = match (cached_head, head_meta) {
             (Some(cached), Some(current))
                 if cached.opened.entry == current
@@ -1930,6 +2004,8 @@ impl WorkspaceStore {
                     && !current.deleted =>
             {
                 previous = cached.directory;
+                encoding = cached.encoding;
+                previous_bytes = Some(cached.encoded_size);
                 (cached.opened, cached.verified_assets, cached.pointer_assets)
             }
             _ => Self::head_for_delta(&mut tx, id, expected).await?,
@@ -1945,84 +2021,55 @@ impl WorkspaceStore {
         // are CPU-heavy; run them on the blocking pool, off the SQLite driver
         // thread. The owned base document moves in and back out for the cache.
         let schema = self.schema_version;
-        let (mut staged, base_entry, base_document, doc_bytes, next_pointers, verified_assets) =
-            tokio::task::spawn_blocking(move || {
-                let mut base = base;
-                let mut touched_node_segments = std::collections::HashSet::new();
-                for node_id in delta.nodes.keys() {
-                    touched_node_segments
-                        .insert(crate::workspace_snapshot::segment(node_id).into_owned());
-                }
-                if let Some(upserted) = &delta.upserted_nodes {
-                    for node_id in upserted.keys() {
-                        touched_node_segments
-                            .insert(crate::workspace_snapshot::segment(node_id).into_owned());
-                    }
-                }
-                if let Some(deleted) = &delta.deleted_nodes {
-                    for node_id in deleted {
-                        touched_node_segments
-                            .insert(crate::workspace_snapshot::segment(node_id).into_owned());
-                    }
-                }
-                delta.apply(&mut base.document)?;
-                let paths = crate::workspace_snapshot::resource_paths(&base.document);
-                let (staged, doc_bytes, next_pointers) = if paths.is_empty() {
-                    let (snapshot, digest, doc_bytes) =
-                        crate::workspace_snapshot::encode_plain_with_digest(&base.document)?;
-                    let id = base.document["id"]
-                        .as_str()
-                        .ok_or_else(|| invalid("Missing document ID"))?
-                        .into();
-                    let name = base.document["name"]
-                        .as_str()
-                        .ok_or_else(|| invalid("Missing document name"))?
-                        .into();
-                    (
-                        StagedRevision {
-                            id,
-                            name,
-                            digest,
-                            snapshot: blocks::Snapshot::encode(schema, snapshot),
-                        },
-                        doc_bytes,
-                        BTreeMap::new(),
-                    )
-                } else {
-                    let (doc_bytes, digest) = document_digest_and_bytes(&base.document)?;
-                    let (staged, next_pointers) = StagedRevision::from_in_place_with_known(
-                        schema,
-                        &mut base.document,
-                        digest,
-                        Some(paths),
-                        &pointer_assets,
-                        &verified_assets,
-                        |pointer| {
-                            !pointer
-                                .strip_prefix("/nodes/")
-                                .and_then(|rest| rest.split('/').next())
-                                .is_some_and(|seg| touched_node_segments.contains(seg))
-                        },
-                    )?;
-                    (staged, doc_bytes, next_pointers)
-                };
-                Ok::<_, BackendError>((
-                    staged,
-                    base.entry,
-                    base.document,
-                    doc_bytes,
-                    next_pointers,
-                    verified_assets,
-                ))
-            })
-            .await
-            .map_err(|e| {
-                BackendError::new("WORKSPACE_ERROR", format!("Delta encode task failed: {e}"))
-            })??;
+        let (
+            mut staged,
+            base_entry,
+            base_document,
+            doc_bytes,
+            next_pointers,
+            verified_assets,
+            encoding,
+        ) = tokio::task::spawn_blocking(move || {
+            let mut base = base;
+            if let Some(cache) = &mut encoding {
+                cache.resume(&mut base.document)?;
+            }
+            delta.apply(&mut base.document)?;
+            let (staged, doc_bytes, next_pointers) = if let Some(cache) = encoding
+                .as_mut()
+                .filter(|cache| cache.handles(&base.entry, &delta))
+            {
+                let (staged, size) =
+                    cache.apply(schema, &base.document, &delta, &pointer_assets)?;
+                (staged, size, pointer_assets)
+            } else {
+                let (staged, doc_bytes, next_pointers, public) = incremental::cold(
+                    schema,
+                    &mut base.document,
+                    &delta,
+                    &pointer_assets,
+                    &verified_assets,
+                    previous_bytes,
+                )?;
+                encoding = incremental::Cache::seed(&staged, public, doc_bytes);
+                (staged, doc_bytes, next_pointers)
+            };
+            Ok::<_, BackendError>((
+                staged,
+                base.entry,
+                base.document,
+                doc_bytes,
+                next_pointers,
+                verified_assets,
+                encoding,
+            ))
+        })
+        .await
+        .map_err(|e| {
+            BackendError::new("WORKSPACE_ERROR", format!("Delta encode task failed: {e}"))
+        })??;
         staged.snapshot.previous = previous;
         let directory = staged.snapshot.directory();
-        let cache_bytes =
-            doc_bytes.saturating_add(directory.as_ref().map_or(0, blocks::Directory::bytes));
         let committed = self
             .publish_staged(
                 staged,
@@ -2038,20 +2085,25 @@ impl WorkspaceStore {
         for (asset_hash, kind) in next_pointers.values() {
             verified_assets.insert((asset_hash.clone(), *kind));
         }
-        self.delta_head.lock().await.insert(
-            committed.id.clone(),
-            cache_bytes,
-            CachedDeltaHead {
-                directory,
-                opened: Opened {
-                    entry: committed.clone(),
-                    document: base_document,
-                },
-                verified_assets,
-                pointer_assets: next_pointers,
+        let head = CachedDeltaHead {
+            encoded_size: doc_bytes,
+            encoding,
+            directory,
+            opened: Opened {
+                entry: committed.clone(),
+                document: base_document,
             },
-            MAX_DELTA_HEAD_CACHE_BYTES,
-        );
+            verified_assets,
+            pointer_assets: next_pointers,
+        };
+        if let Some((bytes, head)) = head.fit(MAX_DELTA_HEAD_CACHE_BYTES).await {
+            self.delta_head.lock().await.insert(
+                committed.id.clone(),
+                bytes,
+                head,
+                MAX_DELTA_HEAD_CACHE_BYTES,
+            );
+        }
         Ok(committed)
     }
 
@@ -2472,7 +2524,7 @@ impl WorkspaceStore {
         self.delta_head.lock().await.clear();
         let before = fs::metadata(&self.database).map(|m| m.len()).unwrap_or(0);
         let mut tx = self.begin_immediate().await?;
-        let rows = sqlx::query("SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted FROM documents d JOIN revisions r ON r.document_id=d.id AND r.revision=d.head_revision WHERE r.deleted=1 ORDER BY r.updated_at DESC")
+        let rows = sqlx::query("SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted FROM revisions r JOIN documents d ON d.id=r.document_id AND d.head_revision=r.revision WHERE r.deleted=1 ORDER BY r.updated_at DESC")
             .fetch_all(&mut *tx)
             .await
             .map_err(db)?;
@@ -2498,41 +2550,6 @@ impl WorkspaceStore {
             "bytesBefore": before,
             "bytesAfter": after,
         }))
-    }
-
-    async fn delete_document_rows(tx: &mut Transaction<'_, Sqlite>, id: &str) -> Result<()> {
-        let candidate_assets: Vec<String> = sqlx::query_scalar(
-            "SELECT DISTINCT asset_hash FROM revision_assets WHERE document_id=?",
-        )
-        .bind(id)
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(db)?;
-        for sql in [
-            "DELETE FROM revision_milestones WHERE document_id=?",
-            "DELETE FROM mutations WHERE document_id=?",
-            "DELETE FROM revision_assets WHERE document_id=?",
-            "DELETE FROM revisions WHERE document_id=?",
-            "DELETE FROM local_sessions WHERE document_id=?",
-            "DELETE FROM documents WHERE id=?",
-        ] {
-            sqlx::query(sql)
-                .bind(id)
-                .execute(&mut **tx)
-                .await
-                .map_err(db)?;
-        }
-        for asset_hash in candidate_assets {
-            sqlx::query(
-                "DELETE FROM assets WHERE hash=? AND NOT EXISTS (SELECT 1 FROM revision_assets WHERE asset_hash=?)",
-            )
-            .bind(&asset_hash)
-            .bind(&asset_hash)
-            .execute(&mut **tx)
-            .await
-            .map_err(db)?;
-        }
-        Ok(())
     }
 
     async fn replay_purge(

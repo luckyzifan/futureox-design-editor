@@ -132,16 +132,12 @@ function treeSelected() {
 test.each(['figma', 'sketch'] as const)('selection color accepts hex typing in the %s inspector/colors surface', async uiMode => {
   const { solid, faded } = fixture()
   interfacePreference.set({ uiMode })
-  if (uiMode === 'sketch') {
-    // One plain Sketch layer has no selection colors.
-    await act(async () => { editor.select([solid.id]) })
-    await render()
-    expect(mount.querySelector('.selection-color-row')).toBeNull()
-    expect(mount.querySelector('input[aria-label="选区颜色 1"]')).toBeNull()
-    await act(async () => { editor.select([solid.id, faded.id]) })
-  } else {
-    await act(async () => { editor.select([solid.id]) })
-  }
+  // Both Figma and Sketch hide Selection Colors for a single plain leaf layer (#4649).
+  await act(async () => { editor.select([solid.id]) })
+  await render()
+  expect(mount.querySelector('.selection-color-row')).toBeNull()
+  expect(mount.querySelector('input[aria-label="选区颜色 1"]')).toBeNull()
+  await act(async () => { editor.select([solid.id, faded.id]) })
   const original = editor.state.doc
   await render()
   const field = () => mount.querySelector<HTMLInputElement>('input[type="text"][aria-label="选区颜色 1"]')!
@@ -186,38 +182,29 @@ test('sketch color row selects referenced layers without rewriting color or hist
   const layers = fixture()
   const authored = editor.state.doc
   const blue = selectionColors(authored, [layers.frame.id]).find(group => group.color === BLUE)!
-  const importedGroup = selectionColors(authored, [layers.frame.id]).find(group => group.color === importedBlue)!
-  const expected = [layers.solid.id, layers.faded.id, layers.gradient.id, layers.hidden.id, layers.locked.id, layers.hiddenChild.id, layers.shadow.id]
+  const expected = [layers.solid.id, layers.faded.id, layers.gradient.id, layers.hidden.id, layers.locked.id, layers.hiddenChild.id, layers.shadow.id, layers.imported.id]
   expect(selectionColorLayerIds(blue)).toEqual(expected)
-  expect(selectionColorLayerIds(importedGroup)).toEqual([layers.imported.id])
-  expect(blue.uses).toHaveLength(7)
+  expect(selectionColors(authored, [layers.frame.id]).some(group => group.color === importedBlue)).toBe(false)
+  expect(blue.uses).toHaveLength(8)
   const beforeColors = JSON.stringify(colorFacts(authored))
   const version = editor.state.version
   await renderSketchColors(layers.frame.id, layers.solid.id)
 
-  // Sketch splits different paint opacities by default (#3163): 100% (5 uses), 40% (faded), and 25% (shadow).
+  // Sketch splits different paint opacities by default (#3163): 100% (5 uses), 40% (faded + imported), and 25% (shadow).
   const splitRows = [...mount.querySelectorAll<HTMLElement>(`.selection-color-row[data-selection-color="${BLUE}"]`)]
   expect(splitRows.length).toBe(3)
   expect(splitRows[0].textContent).toContain('5 处')
+  expect(splitRows[1].textContent).toContain('2 处')
 
-  // Enabling Combine Opacity merges all 7 uses of #2B74FF into one row.
+  // Enabling Combine Opacity merges all 8 uses of #2B74FF into one row.
   await act(async () => { interfacePreference.set({ sketchSelectionColorsCombineOpacity: true }) })
   const row = colorRow(BLUE)
   expect(row, 'missing #2B74FF row').toBeTruthy()
-  expect(row!.textContent).toContain('7 处')
+  expect(row!.textContent).toContain('8 处')
   expect(row!.querySelector('.color-swatch-trigger')).not.toBeNull()
   expect(row!.querySelector('button[title="从画布取样"]')).not.toBeNull()
   expect(mount.querySelector('aside.inspector')?.getAttribute('data-geometry-mode')).toBe('sketch')
   expect(treeSelected()).toEqual([layers.frame.id, layers.solid.id])
-
-  await click(selectButton(colorRow(importedBlue)!))
-  expect(editor.state.selection).toEqual([layers.imported.id])
-  expect(editor.state.doc).toBe(authored)
-  expect(editor.state.version).toBe(version)
-  expect(editor.canUndo).toBe(false)
-  expect(editor.canRedo).toBe(false)
-  expect(authored.nodes[layers.imported.id].fills[0].opacity).toBe(0.4)
-  expect(treeSelected()).toEqual([layers.imported.id])
 
   await act(async () => { editor.select([layers.frame.id, layers.solid.id]) })
   await click(selectButton(colorRow(BLUE)!))
@@ -303,7 +290,8 @@ test('sketch color row selects referenced layers without rewriting color or hist
   expect(editor.state.doc.nodes[layers.locked.id].locked).toBe(true)
   expect(editor.state.doc.nodes[layers.gradient.id].fills[0].kind).toBe('linear')
   expect(editor.state.doc.nodes[layers.gradient.id].fills[0].stops[1].color).toBe('#00ff00')
-  expect(editor.state.doc.nodes[layers.imported.id].fills[0].color).toBe(importedBlue)
+  expect(editor.state.doc.nodes[layers.imported.id].fills[0].color).toBe('#112233')
+  expect(editor.state.doc.nodes[layers.imported.id].fills[0].opacity).toBe(0.4)
   expect(editor.state.doc.nodes[layers.other.id].fills[0].color).toBe('#ff0000')
   await act(async () => { editor.undo() })
   expect(editor.state.doc).toBe(authored)
@@ -414,8 +402,8 @@ test('Sketch colors rank by frequency, preview all matches, and leave selection 
 })
 
 test('clicking a selection color swatch opens the viewport-clamped custom color popover instead of an unpositioned native picker (#1833)', async () => {
-  const { solid } = fixture()
-  editor.select([solid.id])
+  const { solid, faded } = fixture()
+  editor.select([solid.id, faded.id])
   interfacePreference.set({ uiMode: 'figma' })
   await render()
   const swatch = mount.querySelector<HTMLButtonElement>('button.color-swatch-trigger[aria-label="选区颜色 1 色板"]')!
@@ -466,8 +454,13 @@ test('Sketch lists selection colors for one container with colors inside it, not
   await render()
   expect(section()).toBeNull()
 
-  // Figma lists the colors of any selection, one plain layer included.
+  // Figma also hides Selection Colors for one plain leaf layer (#4649),
+  // and displays them for containers with colored children or multi-selection.
   await act(async () => { interfacePreference.set({ uiMode: 'figma' }); editor.select([solid.id]) })
   await render()
-  expect(rows()).toEqual([BLUE])
+  expect(section()).toBeNull()
+  expect(rows()).toEqual([])
+  await act(async () => { editor.select([frame.id]) })
+  await render()
+  expect(rows()).toContain(BLUE)
 })

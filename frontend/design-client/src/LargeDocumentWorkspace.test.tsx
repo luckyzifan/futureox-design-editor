@@ -11,7 +11,7 @@ import { Editor } from './engine'
 import { blank, node } from './model'
 import type { LargeDocumentBridge } from './desktop'
 import * as preparation from './prepared-document'
-import { registerPendingEdit, pendingEditsChanged } from './pending-edits'
+import { hasPendingEdits, registerPendingEdit, pendingEditsChanged } from './pending-edits'
 const binding=vi.hoisted(()=>({editor:null as Editor|null,source:null as SourceWorkspace|null}))
 const bootstrap=await vi.hoisted(async()=>{
  // @ts-expect-error jsdom runtime dependency
@@ -1006,4 +1006,56 @@ test('JSON workset rollback retains editor identity but writes against the newly
     workingDocumentId:restoredId,nodeId:layer.id,set:{width:50},
   })
   expect(editor.authoredDocument.id).toBe(doc.id)
+})
+
+test('#4579 Cmd+W tab close exits only large-document workspace and cancelled dirty close preserves session', async () => {
+  const f = sourceFixture()
+  let close!: (request: { requestId: string; intent?: 'tab' }) => Promise<void>
+  const respondToClose = vi.fn(async () => ({ accepted: true }))
+  const acknowledgeClose = vi.fn(async () => ({ accepted: true }))
+  Object.defineProperty(window, 'coreDesktop', {
+    configurable: true,
+    value: {
+      version: 1,
+      onCommand: () => () => {},
+      onCloseRequested: (fn: typeof close) => { close = fn; return () => {} },
+      respondToClose,
+      acknowledgeClose,
+    },
+  })
+  const onExit = vi.fn()
+  const onWindowClose = vi.fn(async () => {})
+  let parentPendingDuringPrepare: boolean | undefined
+  const onPrepareWindowClose = vi.fn(async () => {
+    parentPendingDuringPrepare = hasPendingEdits(parent)
+    return false
+  })
+  await act(async () => root.render(
+    <LargeDocumentWorkspace
+      renderWorkbench={workbench}
+      bridge={f.bridge as LargeDocumentBridge}
+      parentEditor={parent}
+      onExit={onExit}
+      onPrepareWindowClose={onPrepareWindowClose}
+      onWindowClose={onWindowClose}
+    />,
+  ))
+
+  expect(hasPendingEdits(parent)).toBe(true)
+  // Cancelled dirty window close must suspend the workspace's own parentEditor guard
+  // during onPrepareWindowClose, restore it on cancel, and keep the native session open.
+  await act(async () => close({ requestId: 'cancel-dirty' }))
+  expect(acknowledgeClose).toHaveBeenCalledWith({ requestId: 'cancel-dirty', state: 'saving' })
+  expect(onPrepareWindowClose).toHaveBeenCalledWith('cancel-dirty')
+  expect(parentPendingDuringPrepare).toBe(false)
+  expect(hasPendingEdits(parent)).toBe(true)
+  expect(f.close).not.toHaveBeenCalled()
+  expect(onExit).not.toHaveBeenCalled()
+  expect(onWindowClose).not.toHaveBeenCalled()
+
+  // Cmd+W (intent: 'tab') denies Electron window close and leaves only the large-document workspace.
+  await act(async () => close({ requestId: 'tab-close', intent: 'tab' }))
+  expect(respondToClose).toHaveBeenCalledWith({ requestId: 'tab-close', allow: false })
+  expect(f.close).toHaveBeenCalledTimes(1)
+  expect(onExit).toHaveBeenCalledTimes(1)
 })

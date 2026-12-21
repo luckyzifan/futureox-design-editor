@@ -4,11 +4,19 @@ import { scene, worldMatrix, apply, bounds, boxPoints, intersectBounds, type Sce
 import { stablePixelEdge } from './commands/affine'
 import { kernelSpatialDocument, kernelTextLayout } from './kernel/picking'
 import { defaultLayerExportSetting, maskChild, uid, type DesignDocument, type DesignNode, type Bounds, type ExportSetting, type Matrix } from './model'
-import { filename, MAX_EXPORT_STEM_LENGTH } from './export-names'
+import {
+  assetPathSegments,
+  filename,
+  MAX_ASSET_PATH_LENGTH,
+  MAX_EXPORT_FILENAME_LENGTH,
+  MAX_EXPORT_STEM_LENGTH,
+  truncateExportStem,
+} from './export-names'
 import type { ColorOutput } from './color'
 import { readSketchNodeBinding } from './sketch-node-bindings'
 import { rectangularGradientBorder } from './stroke-profile'
 import { figReceipt } from './fig-document'
+import { immutableDocument } from './immutable-document'
 
 export { defaultLayerExportSetting } from './model'
 export type SketchExportSize = { unit: 'x' | 'w' | 'h'; value: number }
@@ -27,7 +35,7 @@ export type ExportTarget = (
       groupNodeId?: string
       backgroundColor?: string
     }
-) & { fitTrimmed?: FitTrimmed }
+) & { fitTrimmed?: FitTrimmed; transparentBackground?: boolean }
 
 export type ExportAffixMode = 'suffix' | 'prefix'
 export type SketchExportPresetId = 'ios' | 'android' | 'web'
@@ -192,6 +200,23 @@ export type LayerExportFormatOptions = {
   progressiveJpeg: boolean
 }
 
+function layerExportRegionFlags(fields: Record<string, unknown> | undefined, legacyBounds = false) {
+  return {
+    contentsOnly: fields?.contentsOnly !== false,
+    useAbsoluteBounds: typeof fields?.useAbsoluteBounds === 'boolean' ? fields.useAbsoluteBounds : legacyBounds,
+  }
+}
+
+/** Snapshot all preset region flags without reparsing the same metadata per row. */
+export function readLayerExportRegionFlags(doc: DesignDocument, node: DesignNode) {
+  const fieldsByIndex = new Map<number, Record<string, unknown>>()
+  for (const entry of parseSketchExportFormatEntries(doc, node)) {
+    if (!fieldsByIndex.has(entry.index)) fieldsByIndex.set(entry.index, entry.fields)
+  }
+  return (node.exportSettings ?? []).map((row, index) =>
+    layerExportRegionFlags(fieldsByIndex.get(index), row?.includeBoundingBox === true))
+}
+
 export function readLayerExportOptions(doc: DesignDocument, node: DesignNode, index: number): LayerExportFormatOptions {
   const fields = parseSketchExportFormatEntries(doc, node).find(entry => entry.index === index)?.fields
   const profile = fields?.colorProfile === 'SRGB' || fields?.colorProfile === 'DISPLAY_P3' ? fields.colorProfile : 'DOCUMENT'
@@ -201,8 +226,7 @@ export function readLayerExportOptions(doc: DesignDocument, node: DesignNode, in
     ? Math.max(1, Math.min(100, Math.round(rawCompression <= 1 ? rawCompression * 100 : rawCompression)))
     : 100
   return {
-    contentsOnly: fields?.contentsOnly !== false,
-    useAbsoluteBounds: fields?.useAbsoluteBounds === true,
+    ...layerExportRegionFlags(fields),
     colorProfile: profile,
     svgIncludeId: fields?.svgIncludeId === true,
     svgOutlineText: fields?.svgOutlineText !== false,
@@ -218,7 +242,7 @@ export function setLayerExportOptions(
   doc: DesignDocument,
   node: DesignNode,
   index: number,
-  patch: Partial<Omit<LayerExportFormatOptions, 'svgSimplifyStroke'>>,
+  patch: Partial<LayerExportFormatOptions>,
 ) {
   const entries = parseSketchExportFormatEntries(doc, node)
   let entry = entries.find(item => item.index === index)
@@ -245,6 +269,10 @@ export function setLayerExportOptions(
   if (patch.svgOutlineText !== undefined) {
     if (patch.svgOutlineText) delete entry.fields.svgOutlineText
     else entry.fields.svgOutlineText = false
+  }
+  if (patch.svgSimplifyStroke !== undefined) {
+    if (patch.svgSimplifyStroke) delete entry.fields.svgSimplifyStroke
+    else entry.fields.svgSimplifyStroke = false
   }
   if (patch.jpegQuality !== undefined && Number.isFinite(patch.jpegQuality)) {
     const clamped = Math.max(1, Math.min(100, Math.round(patch.jpegQuality)))
@@ -273,10 +301,17 @@ export function removeSketchExportFormatIndex(doc: DesignDocument, node: DesignN
   commitSketchExportFormatEntries(doc, node, entries)
 }
 
-export function clearSketchExportFormats(doc: DesignDocument, node: DesignNode) {
-  if (!node.exportSettings?.length) return
-  node.exportSettings = []
+export function clearSketchExportFormatFields(doc: DesignDocument, node: DesignNode) {
   commitSketchExportFormatEntries(doc, node, [])
+}
+
+export function clearSketchExportFormats(doc: DesignDocument, node: DesignNode) {
+  if (!node.exportSettings?.length) {
+    clearSketchExportFormatFields(doc, node)
+    return
+  }
+  node.exportSettings = []
+  clearSketchExportFormatFields(doc, node)
 }
 
 export function applySketchExportPreset(doc: DesignDocument, node: DesignNode, presetId: SketchExportPresetId) {
@@ -313,6 +348,40 @@ export function formatLayerExportStem(
   return mode === 'prefix' ? `${affix}${name}` : `${name}${affix}`
 }
 
+/** Structured relative export path preserving authored sketch prefix folders
+ * and slash-separated layer names. Each leaf stays within the host basename
+ * limit and every path stays within the host relative path limit. */
+export function formatLayerExportPath(
+  nodeName: string,
+  setting: Pick<ExportSetting, 'format' | 'scale' | 'suffix'>,
+  mode: ExportAffixMode = 'suffix',
+): string {
+  const extension = setting.format === 'jpeg' || setting.format === 'jpg'
+    ? 'jpg' : setting.format === 'pdf-vector' ? 'pdf' : setting.format
+  const segments = assetPathSegments(nodeName)
+  const leaf = segments.pop() ?? 'design'
+  let directories = segments
+  let rawLeafStem: string
+  if (mode === 'prefix' && setting.suffix.includes('/')) {
+    const lastSlash = setting.suffix.lastIndexOf('/')
+    const leafPrefix = setting.suffix.slice(lastSlash + 1)
+    directories = [...assetPathSegments(setting.suffix.slice(0, lastSlash)), ...segments]
+    rawLeafStem = leafPrefix
+      ? formatLayerExportStem(leaf, { scale: setting.scale, suffix: leafPrefix }, 'prefix')
+      : leaf
+  } else {
+    rawLeafStem = formatLayerExportStem(leaf, setting, mode)
+  }
+  const directoryPrefix = directories.length ? `${directories.join('/')}/` : ''
+  const leafBudget = Math.max(1, Math.min(
+    MAX_EXPORT_FILENAME_LENGTH,
+    MAX_ASSET_PATH_LENGTH - directoryPrefix.length,
+  ))
+  const stemBudget = Math.max(1, leafBudget - extension.length - 1)
+  const leafName = `${truncateExportStem(rawLeafStem, stemBudget)}.${extension}`
+  return `${directoryPrefix}${leafName}`
+}
+
 export function nextLayerExportSetting(doc: DesignDocument, node: DesignNode): ExportSetting {
   const next = defaultLayerExportSetting()
   const existingScales = new Set<number>()
@@ -340,7 +409,7 @@ const DOCUMENT_POINT_SLOP = 1e-8
 /** Sketch flags off-grid exportable layers, including fractional positions
  * inherited from the layer's ancestors. Use the PNG edge tolerance below. */
 export function hasSubpixelExportBounds(doc: DesignDocument, node: DesignNode): boolean {
-  const matrix = worldMatrix(doc, node.id)
+  const matrix = worldMatrix(doc, node.id, snapshotParents(doc))
   const points = boxPoints({ x: 0, y: 0, width: node.width, height: node.height })
   const b = bounds(points.map(point => apply(matrix, point)))
   return [b.x, b.y, b.width, b.height].some(n => Math.abs(n - Math.round(n)) > DOCUMENT_POINT_SLOP)
@@ -464,7 +533,7 @@ export function sketchGroupPngBounds(doc: DesignDocument, target: ExportTarget, 
 export function sliceExportTarget(doc: DesignDocument, id: string): Extract<ExportTarget, { kind: 'slice' }> {
   const n=doc.nodes[id]
   if(!n||n.kind!=='slice')throw new Error('切片不存在')
-  const m=worldMatrix(doc,id),sx=Math.hypot(m[0],m[1]),sy=Math.hypot(m[2],m[3])
+  const m=worldMatrix(doc,id,snapshotParents(doc)),sx=Math.hypot(m[0],m[1]),sy=Math.hypot(m[2],m[3])
   if(!sx||!sy)throw new Error('切片变换不可逆')
   const trim = sketchTrimsExport(doc, n) ? { trimTransparentPixels: true } : {}
   const groupNodeId = readSliceExportGroupContentsOnly(doc, n) ? sliceParentContainerId(doc, id) : undefined
@@ -474,6 +543,33 @@ export function sliceExportTarget(doc: DesignDocument, id: string): Extract<Expo
   if(m[1]===0&&m[2]===0&&m[0]>0&&m[3]>0)
     return {kind:'slice', ...trim, ...groupOnly, ...bg, bounds:{x:m[4],y:m[5],width:n.width*sx,height:n.height*sy}}
   return {kind:'slice', ...trim, ...groupOnly, ...bg, bounds:{x:0,y:0,width:n.width*sx,height:n.height*sy},transform:[m[0]/sx,m[1]/sx,m[2]/sy,m[3]/sy,m[4],m[5]]}
+}
+
+/** Build the slice target from the dialog's editable region fields. Canvas
+ * slices keep their authored rotation/scale transform so preview, preflight
+ * and export all sample the same rotated viewport instead of the page origin. */
+export function sliceRegionTarget(
+  doc: DesignDocument,
+  bounds: Bounds,
+  options: {
+    transform?: Matrix
+    selectedSliceId?: string
+    hasGroup?: boolean
+    groupOnly?: boolean
+    backgroundColor?: string
+    format?: string
+  } = {},
+): Extract<ExportTarget, { kind: 'slice' }> {
+  const groupNodeId = options.selectedSliceId && options.groupOnly && options.hasGroup
+    ? sliceParentContainerId(doc, options.selectedSliceId)
+    : undefined
+  return {
+    kind: 'slice',
+    bounds,
+    ...(options.transform ? { transform: [...options.transform] } : {}),
+    ...(groupNodeId ? { exportGroupContentsOnly: true, groupNodeId } : {}),
+    ...(options.backgroundColor && options.format !== 'jpeg' ? { backgroundColor: options.backgroundColor } : {}),
+  }
 }
 
 /** A rotated frame still owns a rectangular clipping viewport. Keep its scale
@@ -534,16 +630,25 @@ export function orderedSketchMask(n: DesignNode) {
   )
 }
 
+const sketchMaskCoverage = new WeakMap<DesignDocument, DesignDocument>()
+
 /** Sketch progressive fade ramps still sample an alpha mask when hidden;
  * ordinary hidden Figma/non-shape masks remain inactive. */
 export function withSketchMaskCoverage(doc: DesignDocument) {
+  const cacheable = immutableDocument(doc)
+  if (cacheable) {
+    const cached = sketchMaskCoverage.get(doc)
+    if (cached) return cached
+  }
   const hidden = Object.values(doc.nodes).filter(
     n => !n.visible && !!n.sketchFade?.enabled && n.maskType === 'alpha' && orderedSketchMask(n),
   )
   if (!hidden.length) return doc
   const nodes = {...doc.nodes}
   for (const n of hidden) nodes[n.id] = {...n, visible:true}
-  return {...doc, nodes}
+  const wrapped = {...doc, nodes}
+  if (cacheable) sketchMaskCoverage.set(doc, wrapped)
+  return wrapped
 }
 
 // Matches the operator set in the Rust mask projection. Mask materials
@@ -616,6 +721,12 @@ function parseStopColor(value: string, encodedP3: boolean): { channels: string; 
   }
 }
 
+const pdfSupportedBlends = new Set([
+  'normal', 'pass-through', 'darken', 'multiply', 'color-burn', 'lighten', 'screen',
+  'color-dodge', 'overlay', 'soft-light', 'hard-light', 'difference', 'exclusion',
+  'hue', 'saturation', 'color', 'luminosity',
+])
+
 export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: ExportTarget = { kind: 'page' }, scopePageRoots = false) {
   if (target.kind === 'selection' && target.nodeIds.length === 0) return []
   doc = withSketchMaskCoverage(doc)
@@ -637,14 +748,22 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
       maskOrFade = opacityGroup = true
     if (n.opacity <= 0 && !n.sketchFade?.enabled) return
     if (n.effects.some(e => e.visible)) issues.add('滤镜效果')
+    if (!pdfSupportedBlends.has(n.blend)) issues.add('混合模式')
     // Tints composite a whole subtree; the flat PDF writer cannot encode it.
     if ((n.kind === 'group' && n.fills.some(p => p.visible && p.opacity > 0)) ||
         n.fills.some(p => p.id === 'sketch-instance-tint' && p.visible))
       issues.add('Sketch Tint')
     // Vector PDF cannot encode image colour adjustments or custom tiling. Do
     // not emit a silently different picture; report the unsupported material.
-    if (n.fills.some(p => p.visible && p.kind === 'image' &&
-        (!!p.adjust || (!!p.tile && p.tile.mode !== 'none')))) issues.add('图片调色/平铺')
+    const unsupportedImagePaint = (p: DesignNode['fills'][number]) => p.visible && p.kind === 'image' &&
+      (!!p.adjust || (!!p.tile && p.tile.mode !== 'none'))
+    if (n.fills.some(unsupportedImagePaint) ||
+        n.strokes.some(s => s.visible && unsupportedImagePaint(s.paint)))
+      issues.add('图片调色/平铺')
+    // Figma pattern fills reference another layer and have no vector PDF form.
+    if (n.fills.some(p => p.visible && p.kind === 'pattern') ||
+        n.strokes.some(s => s.visible && s.paint.visible && s.paint.kind === 'pattern'))
+      issues.add('图案填充')
     const mask = maskChild(doc, n)
     if (mask?.visible && !orderedSketchMask(mask)) issues.add('蒙版')
     if (n.mask && !orderedSketchMask(n) && (n.sketchFade?.enabled || (n.maskType === 'outline' && n.children.length > 0))) issues.add('蒙版')
@@ -652,6 +771,8 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
       issues.add('线性光广色域/HDR 合成')
     const strokes = n.strokes.filter(s => s.visible)
     const paints = [...n.fills, ...strokes.map(s => s.paint)]
+    if (paints.some(p => p.visible && p.opacity > 0 && !pdfSupportedBlends.has(p.blend))) issues.add('混合模式')
+    if (paints.some(p => p.visible && p.opacity > 0 && p.kind === 'pattern')) issues.add('图案填充')
     for (const [i,p] of paints.entries()) {
       if (!p.visible || (p.kind !== 'linear' && p.kind !== 'radial')) continue
       if (p.spreadMethod && p.spreadMethod !== 'pad') issues.add('渐变扩展模式')
@@ -801,7 +922,13 @@ export function layerExportColorOutput(
   rootId: string,
   encoding: 'srgb' | 'display-p3' | '',
 ): ColorOutput | undefined {
-  if (!doc.colorManagement) return undefined
+  if (!doc.colorManagement) {
+    // Unmanaged documents render ordinary sRGB samples. An explicit Display P3
+    // layer preset still converts and tags those samples exactly like the top
+    // export dialog; an unset encoding keeps the legacy implicit sRGB default.
+    if (encoding === 'display-p3') return { space: 'display-p3', toneMap: 'clip' }
+    return undefined
+  }
   if (subtreeNeedsExplicitColorEncoding(doc, rootId) && encoding !== 'srgb' && encoding !== 'display-p3') {
     throw new Error('广色域 / HDR 或负值分量需要先明确选择输出编码；图层预设不会静默裁成 8 位')
   }

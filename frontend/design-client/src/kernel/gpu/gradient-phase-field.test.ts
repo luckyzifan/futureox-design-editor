@@ -1,6 +1,6 @@
 import {afterEach,expect,test,vi} from 'vitest'
 import {GradientPhaseFieldBuilder,gradient_sampling_axes,gradient_sampling_grid_region} from '../../generated/design-kernel/design_kernel'
-import {gradientPhaseFieldLayout} from './gradient-phase-field'
+import {gradientPhaseDecodeWgsl,gradientPhaseFieldLayout} from './gradient-phase-field'
 import {GpuRenderer} from './renderer'
 import type {Driver,Texture} from './types'
 import {paint} from '../../model'
@@ -130,9 +130,14 @@ test('field containers reject foreign dimensions, shared buffers and invalid blo
  const p={...paint('#123456'),kind:'radial'},builder=new GradientPhaseFieldBuilder(JSON.stringify({x:0,y:0,w:17,h:19}),new Float64Array([1,0,0,1,0,0]),new Float64Array([20,20]),JSON.stringify(p))
  let words:Uint32Array
  try{while(!builder.advance()){}words=builder.finish()}finally{builder.free()}
- expect(gradientPhaseFieldLayout(words!)).toMatchObject({sourceWidth:17,sourceHeight:19})
+ expect(gradientPhaseFieldLayout(words!)).toMatchObject({width:2048,sourceWidth:17,sourceHeight:19})
  for(const [index,value] of [[0,0],[3,999],[6,1],[8,0]]){const broken=words!.slice();broken[index]=value;expect(()=>gradientPhaseFieldLayout(broken)).toThrow()}
  const shared=new Uint32Array(new SharedArrayBuffer(words!.byteLength));shared.set(words!);expect(()=>gradientPhaseFieldLayout(shared)).toThrow()
+ expect(gradientPhaseDecodeWgsl).toContain('fn gpfWord(index:u32)->u32{\n let bytes=vec4<u32>(round(textureLoad(sourceD,vec2<i32>(i32(index&2047u),i32(index>>11u)),0)*255.));')
+ expect(gradientPhaseDecodeWgsl).toContain('struct GpfHeader{size:vec2<i32>,stride:u32}')
+ expect(gradientPhaseDecodeWgsl).toContain('fn gpfHeader()->GpfHeader{')
+ expect(gradientPhaseDecodeWgsl).toContain('let header=gpfHeader();let size=header.size;')
+ expect(gradientPhaseDecodeWgsl).not.toContain('gpfEntry(point)')
 })
 test('warm pool trimming waits for completion and preserves busy, pinned and immutable storage under the same budget',async()=>{
  const f=fixture(),r=f.renderer,MiB=1024*1024;r.frameBudget=256*MiB;r.frameImageReuse=true;r.interactionWarm=true

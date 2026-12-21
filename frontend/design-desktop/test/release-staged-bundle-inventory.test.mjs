@@ -206,10 +206,11 @@ test('staged desktop bundle (--bundle-dir) maps every shipped component 1:1 to i
   assert.equal(pkg.native.length, 5)
 
   // Strictly separates shipped runtime deps from dev/test/build-only npm & Cargo packages
-  for (const devPkg of ['vite', 'vitest', 'typescript', 'esbuild', 'jsdom', '@playwright/test', '@electron/packager', 'amaro']) {
+  for (const devPkg of ['vite', 'vitest', 'typescript', 'rolldown', 'jsdom', '@playwright/test', '@electron/packager', 'amaro']) {
     assert.equal(pkg.javascript.developmentOnly.includes(devPkg), true, `dev package ${devPkg} classified`)
     assert.equal(pkg.components.some(item => item.name === devPkg), false, `dev package ${devPkg} must not be in shipped components`)
   }
+  assert.equal(pkg.javascript.developmentOnly.includes('esbuild'), false, 'removed bundler must not remain a dev dependency')
   assert.equal(pkg.summary.javascriptDevelopmentLeaked, 0)
   assert.ok(pkg.rust.buildOnly.length > 0, 'proc-macro build-only crates separated from runtime')
   assert.equal(pkg.components.some(item => item.kind === 'rust' && pkg.rust.buildOnly.some(macroCrate => macroCrate.id === item.id)), false)
@@ -259,4 +260,27 @@ test('staged desktop bundle (--bundle-dir) maps every shipped component 1:1 to i
   const packagedViaBundleFlag = buildComponentInventory({ root: repoRoot, bundleDir: appDir, skipCargo: true })
   assert.equal(packagedViaBundleFlag.producedFrom, 'release_package_bytes')
   assert.equal(packagedViaBundleFlag.fromPackage.thirdPartyNoticesDocument.sha256, noticesTrace.sha256)
+})
+
+test('all shipped Rust targets (Linux, macOS, Windows x64/arm64, WASM) have complete third-party notice texts (#88)', () => {
+  const report = buildComponentInventory({
+    root: repoRoot,
+    releaseDir: path.join(repoRoot, 'frontend/design-desktop/release-missing'),
+    electronDist: null,
+  })
+  assert.deepEqual(report.rust.errors, [], `cargo tree failed for a target: ${JSON.stringify(report.rust.errors)}`)
+  const rustGaps = report.rust.crates.filter(crate => crate.thirdParty && !crate.traceable)
+  assert.deepEqual(
+    rustGaps.map(crate => `${crate.id} (${crate.platforms.join(',')}): ${crate.gap}`),
+    [],
+    'Every third-party crate shipped on Linux, macOS, Windows, or WASM must have materialized notice texts under third-party-notices/cargo/',
+  )
+  assert.equal(
+    report.measurement.distributedRustCratesWithNoticeText,
+    report.measurement.distributedRustCrates,
+  )
+  const brokenNotices = [...report.notices, ...(report.referenceNotices ?? [])].filter(item => !item.matchesInventory)
+  assert.deepEqual(brokenNotices, [])
+  assert.deepEqual(report.fonts.filter(font => !font.traceable), [])
+  assert.deepEqual(report.unresolvedPackageInputs, [])
 })

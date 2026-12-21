@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { Editor } from '../../engine'
-import { blank, node } from '../../model'
+import { blank, node, paint, stroke } from '../../model'
 import { openPlugin, pluginBundleFromFiles } from './index'
 import { pluginDocumentChanges } from './document-changes'
 
@@ -43,4 +43,67 @@ it('delivers one minimal RemovedNode for a deleted subtree and preserves live ev
       ])
     } finally { handle.close() }
   } finally { editor.dispose() }
+})
+
+it('combines node events with style lifecycle or rename and shares the same event cap', () => {
+  const d = blank('Local style change budget')
+  const shape = node('rectangle')
+  d.nodes[shape.id] = shape
+  d.pages[0].children = [shape.id]
+  const system = {
+    collections: {}, variables: {}, activeModes: {}, libraries: {},
+    styles: { keep: { kind: 'paint' as const, name: 'Before', value: [] }, gone: { kind: 'text' as const, name: 'Gone', value: {} } },
+  }
+  d.designSystem = system
+  const next = {
+    ...d, nodes: { ...d.nodes, [shape.id]: { ...shape, name: 'Renamed' } },
+    designSystem: { ...system, styles: {
+      keep: { ...system.styles.keep, name: 'After' },
+      added: { kind: 'effect' as const, name: 'Added', value: [] },
+    } },
+  }
+  expect(pluginDocumentChanges(d, next).documentChanges).toEqual([
+    { type: 'PROPERTY_CHANGE', id: shape.id, properties: ['name'] },
+    { type: 'STYLE_PROPERTY_CHANGE', id: 'keep', properties: ['name'] },
+    { type: 'STYLE_CREATE', id: 'added' },
+    { type: 'STYLE_DELETE', id: 'gone' },
+  ])
+  expect(pluginDocumentChanges(next, next)).toEqual({ documentChanges: [] })
+  const huge = { ...d, designSystem: { ...system, styles: {
+    ...system.styles, ...Object.fromEntries(Array.from({ length: 257 }, (_, i) => [
+      'style-' + i, { name: 'Style ' + i, kind: 'paint' as const, value: [] },
+    ])),
+  } } }
+  const limited = pluginDocumentChanges(d, huge)
+  expect(limited.truncated).toBe(true)
+  expect(limited.documentChanges).toHaveLength(256)
+  expect(limited.documentChanges.every(change => change.type === 'STYLE_CREATE')).toBe(true)
+})
+
+it('reports authored paint changes once without treating copied data as edits', () => {
+  const doc = blank('Paint style changes')
+  doc.designSystem = {
+    collections: {}, variables: {}, activeModes: {}, libraries: {},
+    styles: {
+      fill: { kind: 'paint', name: 'Original', value: [paint('#112233')] },
+      border: { kind: 'paint', name: 'Border', value: [], strokes: [stroke()] },
+    },
+  }
+  const next = structuredClone(doc)
+  expect(pluginDocumentChanges(doc, next).documentChanges).toEqual([])
+  const styles = next.designSystem!.styles
+  styles.fill = { kind: 'paint', name: 'Updated', value: [paint('#abcdef')] }
+  styles.border.strokes = [{ ...styles.border.strokes![0], width: 8 }]
+  expect(pluginDocumentChanges(doc, next).documentChanges).toEqual([
+    { type: 'STYLE_PROPERTY_CHANGE', id: 'fill', properties: ['name', 'paint'] },
+  ])
+  styles.border.strokes![0].paint = paint('#cc8800')
+  expect(pluginDocumentChanges(doc, next).documentChanges).toEqual([
+    { type: 'STYLE_PROPERTY_CHANGE', id: 'fill', properties: ['name', 'paint'] },
+    { type: 'STYLE_PROPERTY_CHANGE', id: 'border', properties: ['paint'] },
+  ])
+  expect(pluginDocumentChanges(next, doc).documentChanges).toEqual([
+    { type: 'STYLE_PROPERTY_CHANGE', id: 'fill', properties: ['name', 'paint'] },
+    { type: 'STYLE_PROPERTY_CHANGE', id: 'border', properties: ['paint'] },
+  ])
 })

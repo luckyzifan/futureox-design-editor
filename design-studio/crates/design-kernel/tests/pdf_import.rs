@@ -364,10 +364,10 @@ mod pdf_import {
         assert_close(fill_only.opacity, 0.5);
         assert_close(fill_only.fills[0].opacity, 1.);
         let fill_and_stroke = &doc.nodes[&children[1]];
-        // min(ca, CA) lands on the node; the stroke keeps its exact share.
-        assert_close(fill_and_stroke.opacity, 0.25);
-        assert_close(fill_and_stroke.fills[0].opacity, 1.);
-        assert_close(fill_and_stroke.strokes[0].paint.opacity, 1.);
+        // Distinct ca/CA preserve exact per-paint opacities on fill and stroke.
+        assert_close(fill_and_stroke.opacity, 1.);
+        assert_close(fill_and_stroke.fills[0].opacity, 0.5);
+        assert_close(fill_and_stroke.strokes[0].paint.opacity, 0.25);
     }
 
     #[test]

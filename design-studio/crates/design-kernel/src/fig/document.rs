@@ -523,15 +523,32 @@ pub(super) fn apply_component_sets(
             ));
             continue;
         }
-        let axes: Vec<String> = parsed[0].1.keys().cloned().collect();
+        let mut all_axes: BTreeSet<String> = BTreeSet::new();
+        for (_, variants) in &parsed {
+            for axis in variants.keys() {
+                all_axes.insert(axis.clone());
+            }
+        }
+        if all_axes.is_empty() || all_axes.len() > 16 {
+            notes.push(format!(
+                "component set {name} was kept as a frame; variant axes or combinations do not match"
+            ));
+            continue;
+        }
+        // Figma allows individual variants inside a COMPONENT_SET to omit an
+        // axis present on sibling variants; fill missing axes with "Default"
+        // before checking uniqueness so valid official sets stay promoted.
+        for (_, variants) in &mut parsed {
+            for axis in &all_axes {
+                variants
+                    .entry(axis.clone())
+                    .or_insert_with(|| "Default".to_string());
+            }
+        }
         let mut combinations = BTreeSet::new();
-        if parsed
-            .iter()
-            .any(|(_, variants)| variants.keys().cloned().collect::<Vec<_>>() != axes)
-            || parsed.iter().any(|(_, variants)| {
-                !combinations.insert(serde_json::to_string(variants).unwrap_or_default())
-            })
-        {
+        if parsed.iter().any(|(_, variants)| {
+            !combinations.insert(serde_json::to_string(variants).unwrap_or_default())
+        }) {
             notes.push(format!(
                 "component set {name} was kept as a frame; variant axes or combinations do not match"
             ));
@@ -646,42 +663,104 @@ pub(super) fn import_variables(
     let mut mode_names: BTreeMap<String, String> = BTreeMap::new();
     let mut set_to_collection: BTreeMap<String, String> = BTreeMap::new();
     let mut collections: BTreeMap<String, Collection> = BTreeMap::new();
+    let parse_fig_version = |record: &Value| -> (u64, u64) {
+        str_of(record, "version")
+            .and_then(|raw| raw.split_once(':'))
+            .and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))
+            .unwrap_or((0, 0))
+    };
+    let mut grouped_sets: BTreeMap<String, Vec<(&String, &Value)>> = BTreeMap::new();
     for (id, record) in records {
         if str_of(record, "type") != Some("VARIABLE_SET") {
             continue;
         }
-        let parsed = super::fig_collection_modes(record);
         let collection_id = str_of(record, "key")
             .filter(|key| !key.is_empty())
             .unwrap_or(id)
             .to_string();
-        let collection_name = str_of(record, "name").unwrap_or("Variables");
-        if parsed.truncated {
-            notes.push(format!(
-                "variable collection {collection_name} has more than 32 modes; modes after the first 32 were not imported"
+        grouped_sets
+            .entry(collection_id)
+            .or_default()
+            .push((id, record));
+    }
+    let mut push_unique_note = |note: String| {
+        if !notes.contains(&note) {
+            notes.push(note);
+        }
+    };
+    let mut used_collection_names: BTreeMap<String, usize> = BTreeMap::new();
+    for (collection_id, group) in grouped_sets {
+        let mut parsed_group = Vec::with_capacity(group.len());
+        let mut all_external = true;
+        for (idx, (id, record)) in group.into_iter().enumerate() {
+            let parsed = super::fig_collection_modes(record);
+            let is_external = str_of(record, "sourceLibraryKey").is_some_and(|k| !k.is_empty());
+            all_external &= is_external;
+            mode_names.extend(parsed.mode_names.clone());
+            set_to_collection.insert(id.clone(), collection_id.clone());
+            if let Some(key) = str_of(record, "key").filter(|key| !key.is_empty()) {
+                set_to_collection.insert(key.to_string(), collection_id.clone());
+            }
+            parsed_group.push((idx, record, parsed));
+        }
+        let best_idx = parsed_group
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, (idx, record, parsed))| {
+                (parsed.names.len(), parse_fig_version(record), *idx)
+            })
+            .map(|(pos, _)| pos)
+            .unwrap_or(0);
+        let (_, best_record, best_parsed) = &parsed_group[best_idx];
+        let base_name = str_of(best_record, "name").unwrap_or("Variables");
+        let mut merged_modes = best_parsed.names.clone();
+        let mut truncated = best_parsed.truncated;
+        let mut duplicate_names = best_parsed.duplicate_names;
+        for (_, _, parsed) in &parsed_group {
+            truncated |= parsed.truncated;
+            duplicate_names |= parsed.duplicate_names;
+            for mode in &parsed.names {
+                if !merged_modes.contains(mode) {
+                    if merged_modes.len() < 32 {
+                        merged_modes.push(mode.clone());
+                    } else {
+                        truncated = true;
+                    }
+                }
+            }
+        }
+        if truncated {
+            push_unique_note(format!(
+                "variable collection {base_name} has more than 32 modes; modes after the first 32 were not imported"
             ));
         }
-        if parsed.duplicate_names {
-            notes.push(format!(
-                "variable collection {collection_name} repeats a mode name; values for that name share one mode"
+        if duplicate_names {
+            push_unique_note(format!(
+                "variable collection {base_name} repeats a mode name; values for that name share one mode"
             ));
         }
-        if collections.contains_key(&collection_id) {
-            notes.push(format!(
+        if parsed_group.len() > 1 && !all_external {
+            push_unique_note(format!(
                 "variable collection {collection_id} was defined more than once; the later mode list was kept"
             ));
         }
-        mode_names.extend(parsed.mode_names);
-        set_to_collection.insert(id.clone(), collection_id.clone());
-        if let Some(key) = str_of(record, "key").filter(|key| !key.is_empty()) {
-            set_to_collection.insert(key.to_string(), collection_id.clone());
-        }
+        let count = used_collection_names
+            .entry(base_name.to_string())
+            .or_insert(0);
+        *count += 1;
+        let display_name = if *count > 1 && all_external {
+            format!("{base_name} ({count})")
+        } else {
+            base_name.to_string()
+        };
         collections.insert(
             collection_id,
             Collection {
-                name: collection_name.to_string(),
-                default_mode: parsed.default_mode.clone(),
-                modes: parsed.names,
+                name: display_name,
+                default_mode: best_parsed.default_mode.clone(),
+                modes: merged_modes,
+                extends_collection_id: None,
+                overrides: BTreeMap::new(),
             },
         );
     }
@@ -715,6 +794,8 @@ pub(super) fn import_variables(
                     name: collection.clone(),
                     modes: vec!["Default".into()],
                     default_mode: "Default".into(),
+                    extends_collection_id: None,
+                    overrides: BTreeMap::new(),
                 },
             );
         }
@@ -866,7 +947,7 @@ fn apply_node_modes(
 ) {
     let mut unresolved = false;
     for (id, record) in records {
-        if !doc.nodes.contains_key(id) {
+        if !doc.nodes.contains_key(id) && !doc.pages.iter().any(|page| page.id == *id) {
             continue;
         }
         let Some(entries) = record
@@ -901,10 +982,12 @@ fn apply_node_modes(
                 _ => unresolved = true,
             }
         }
-        if !modes.is_empty()
-            && let Some(node) = doc.nodes.get_mut(id)
-        {
-            node.variable_modes = modes;
+        if !modes.is_empty() {
+            if let Some(node) = doc.nodes.get_mut(id) {
+                node.variable_modes = modes;
+            } else if let Some(page) = doc.pages.iter_mut().find(|page| page.id == *id) {
+                page.variable_modes = modes;
+            }
         }
     }
     if unresolved {
@@ -921,8 +1004,19 @@ fn opacity_binding_path(path: &str) -> bool {
 
 /// Point opacity bindings at a 0–1 copy when a FIG number is a percentage.
 /// Alias chains are copied too, so a later mode switch still resolves.
+fn unit_range_number_variable(variable: &Variable) -> bool {
+    variable.kind == "number"
+        && !variable.values.is_empty()
+        && variable.values.values().all(|value| {
+            value
+                .as_f64()
+                .is_some_and(|number| number.is_finite() && (0. ..=1.).contains(&number))
+        })
+}
+
 fn scaled_fig_opacity_variable(
     system: &mut crate::design_system::DesignSystem,
+    uses: &BTreeMap<String, BTreeSet<String>>,
     id: &str,
     memo: &mut BTreeMap<String, String>,
     stack: &mut BTreeSet<String>,
@@ -943,11 +1037,21 @@ fn scaled_fig_opacity_variable(
         memo.insert(id.to_string(), id.to_string());
         return id.to_string();
     }
+    // A shared variable bound to non-opacity fields keeps its authored unit
+    // scale; an alias used only for opacity resolves to those same units.
+    let shared_non_opacity = uses
+        .get(id)
+        .is_some_and(|fields| fields.iter().any(|field| !opacity_binding_path(field)));
+    if shared_non_opacity && unit_range_number_variable(&source) {
+        stack.remove(id);
+        memo.insert(id.to_string(), id.to_string());
+        return id.to_string();
+    }
     let mut values = BTreeMap::new();
     let mut scaled = false;
     for (mode, value) in &source.values {
         if let Some(alias) = value.get("alias").and_then(Value::as_str) {
-            let next = scaled_fig_opacity_variable(system, alias, memo, stack);
+            let next = scaled_fig_opacity_variable(system, uses, alias, memo, stack);
             if next != alias {
                 scaled = true;
             }
@@ -1022,24 +1126,34 @@ fn scale_opacity_numbers(variable: &mut Variable) {
 }
 
 fn normalize_imported_opacity(doc: &mut Document) {
+    enum Site {
+        Node {
+            node_id: String,
+            override_path: Option<String>,
+            field: String,
+            variable: String,
+        },
+        Style {
+            style_id: String,
+            field: String,
+            variable: String,
+        },
+    }
     let mut uses: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut sites = Vec::new();
-    let mut record = |field: &str, variable: &str, node_id: &str, override_path: Option<&str>| {
-        uses.entry(variable.to_string())
-            .or_default()
-            .insert(field.to_string());
-        if opacity_binding_path(field) {
-            sites.push((
-                node_id.to_string(),
-                override_path.map(str::to_string),
-                field.to_string(),
-                variable.to_string(),
-            ));
-        }
-    };
     for (id, node) in &doc.nodes {
         for (field, variable) in &node.bindings {
-            record(field, variable, id, None);
+            uses.entry(variable.clone())
+                .or_default()
+                .insert(field.clone());
+            if opacity_binding_path(field) {
+                sites.push(Site::Node {
+                    node_id: id.clone(),
+                    override_path: None,
+                    field: field.clone(),
+                    variable: variable.clone(),
+                });
+            }
         }
         let Some(instance) = &node.instance else {
             continue;
@@ -1052,7 +1166,33 @@ fn normalize_imported_opacity(doc: &mut Document) {
                 let Some(variable) = variable.as_str() else {
                     continue;
                 };
-                record(field, variable, id, Some(path));
+                uses.entry(variable.to_string())
+                    .or_default()
+                    .insert(field.clone());
+                if opacity_binding_path(field) {
+                    sites.push(Site::Node {
+                        node_id: id.clone(),
+                        override_path: Some(path.clone()),
+                        field: field.clone(),
+                        variable: variable.to_string(),
+                    });
+                }
+            }
+        }
+    }
+    if let Some(system) = &doc.design_system {
+        for (style_id, style) in &system.styles {
+            for (field, variable) in &style.bindings {
+                uses.entry(variable.clone())
+                    .or_default()
+                    .insert(field.clone());
+                if opacity_binding_path(field) {
+                    sites.push(Site::Style {
+                        style_id: style_id.clone(),
+                        field: field.clone(),
+                        variable: variable.clone(),
+                    });
+                }
             }
         }
     }
@@ -1085,7 +1225,12 @@ fn normalize_imported_opacity(doc: &mut Document) {
     let mut mapped = BTreeMap::new();
     {
         let system = doc.design_system.as_mut().unwrap();
-        let mut ids: Vec<String> = sites.iter().map(|site| site.3.clone()).collect();
+        let mut ids: Vec<String> = sites
+            .iter()
+            .map(|site| match site {
+                Site::Node { variable, .. } | Site::Style { variable, .. } => variable.clone(),
+            })
+            .collect();
         ids.sort();
         ids.dedup();
         for id in ids {
@@ -1093,33 +1238,62 @@ fn normalize_imported_opacity(doc: &mut Document) {
                 mapped.insert(id.clone(), id);
                 continue;
             }
-            let scaled = scaled_fig_opacity_variable(system, &id, &mut memo, &mut stack);
+            let scaled = scaled_fig_opacity_variable(system, &uses, &id, &mut memo, &mut stack);
             mapped.insert(id, scaled);
         }
     }
-    for (node_id, override_path, field, variable) in sites {
-        let Some(next) = mapped.get(&variable) else {
-            continue;
-        };
-        if next == &variable {
-            continue;
-        }
-        let Some(node) = doc.nodes.get_mut(&node_id) else {
-            continue;
-        };
-        if let Some(path) = override_path {
-            let Some(bindings) = node
-                .instance
-                .as_mut()
-                .and_then(|instance| instance.overrides.get_mut(&path))
-                .and_then(|fields| fields.get_mut("bindings"))
-                .and_then(Value::as_object_mut)
-            else {
-                continue;
-            };
-            bindings.insert(field, Value::String(next.clone()));
-        } else if let Some(slot) = node.bindings.get_mut(&field) {
-            *slot = next.clone();
+    for site in sites {
+        match site {
+            Site::Node {
+                node_id,
+                override_path,
+                field,
+                variable,
+            } => {
+                let Some(next) = mapped.get(&variable) else {
+                    continue;
+                };
+                if next == &variable {
+                    continue;
+                }
+                let Some(node) = doc.nodes.get_mut(&node_id) else {
+                    continue;
+                };
+                if let Some(path) = override_path {
+                    let Some(bindings) = node
+                        .instance
+                        .as_mut()
+                        .and_then(|instance| instance.overrides.get_mut(&path))
+                        .and_then(|fields| fields.get_mut("bindings"))
+                        .and_then(Value::as_object_mut)
+                    else {
+                        continue;
+                    };
+                    bindings.insert(field, Value::String(next.clone()));
+                } else if let Some(slot) = node.bindings.get_mut(&field) {
+                    *slot = next.clone();
+                }
+            }
+            Site::Style {
+                style_id,
+                field,
+                variable,
+            } => {
+                let Some(next) = mapped.get(&variable) else {
+                    continue;
+                };
+                if next == &variable {
+                    continue;
+                }
+                if let Some(style) = doc
+                    .design_system
+                    .as_mut()
+                    .and_then(|system| system.styles.get_mut(&style_id))
+                    && let Some(slot) = style.bindings.get_mut(&field)
+                {
+                    *slot = next.clone();
+                }
+            }
         }
     }
 }
@@ -1207,7 +1381,7 @@ fn timing_millis(value: &Value) -> Option<Value> {
         return None;
     }
     let rounded = millis.round();
-    let millis = if (millis - rounded).abs() < 1e-6 {
+    let millis = if (millis - rounded).abs() < 1e-3 {
         rounded
     } else {
         millis
@@ -1255,10 +1429,8 @@ fn cubic_easing(x1: f64, y1: f64, x2: f64, y2: f64) -> Option<String> {
         return None;
     }
     let part = |value: f64| {
-        let text = serde_json::Number::from_f64(value)
-            .map(|number| number.to_string())
-            .unwrap_or_else(|| "0".into());
-        text.strip_suffix(".0").unwrap_or(&text).to_string()
+        let f = value as f32;
+        if f == 0. { "0".into() } else { format!("{f}") }
     };
     let curve = format!(
         "cubic-bezier({}, {}, {}, {})",
@@ -1806,10 +1978,12 @@ fn bind_paint_variables(
         }
         // Inline text run `fillPaints[].colorVar` -> `textRuns.{i}.color`.
         if let Some(td) = record.get("textData")
-            && let Some(style_ids) = td.get("characterStyleIDs").and_then(Value::as_array)
+            && let Some(raw_style_ids) = td.get("characterStyleIDs").and_then(Value::as_array)
             && let Some(table) = td.get("styleOverrideTable").and_then(Value::as_array)
             && !node.text_runs.is_empty()
         {
+            let expanded_style_ids = super::text_indices::utf16_ids(&node.text, raw_style_ids);
+            let style_ids = expanded_style_ids.as_ref();
             let mut style_color_var = BTreeMap::new();
             for entry in table {
                 let Some(sid) = entry.get("styleID").and_then(Value::as_u64) else {
@@ -2007,6 +2181,7 @@ fn bind_shared_style_variables(
                     for entry in entries {
                         let field_name = consumption_field_name(entry);
                         let path = match field_name {
+                            "OPACITY" => "opacity",
                             "FONT_SIZE" => "fontSize",
                             "FONT_FAMILY" => "textStyle.fontId",
                             "FONT_WEIGHT" => "textStyle.weight",
@@ -2343,16 +2518,21 @@ pub(super) fn raise_schema(doc: &Document, version: &mut u32) {
     if doc.design_system.is_some() {
         *version = (*version).max(4);
     }
-    if doc.nodes.values().any(|node| {
-        !node.variable_modes.is_empty()
-            || node.instance.as_ref().is_some_and(|instance| {
-                instance
-                    .overrides
-                    .values()
-                    .any(|fields| fields.contains_key("variableModes"))
-            })
-    }) {
+    if doc.pages.iter().any(|page| !page.variable_modes.is_empty())
+        || doc.nodes.values().any(|node| {
+            !node.variable_modes.is_empty()
+                || node.instance.as_ref().is_some_and(|instance| {
+                    instance
+                        .overrides
+                        .values()
+                        .any(|fields| fields.contains_key("variableModes"))
+                })
+        })
+    {
         *version = (*version).max(6);
+    }
+    if doc.nodes.values().any(|node| node.dev_status.is_some()) {
+        *version = (*version).max(37);
     }
     if doc.pages.iter().any(|page| !page.guides.is_empty())
         || doc.nodes.values().any(|node| !node.guides.is_empty())
@@ -2394,6 +2574,16 @@ pub(super) fn raise_schema(doc: &Document, version: &mut u32) {
     for effects in doc.nodes.values().filter_map(|node| node.spatial.as_ref()) {
         spatial_band = spatial_band.max(if effects.preserve3d { 25 } else { 24 });
     }
+    if doc.animations.iter().any(|clip| {
+        clip.tracks.iter().any(|track| {
+            track
+                .keyframes
+                .iter()
+                .any(|key| key.value.spatial.is_some())
+        })
+    }) {
+        spatial_band = spatial_band.max(24);
+    }
     if spatial_band != 0 {
         *version = (*version).max(spatial_band);
     }
@@ -2429,7 +2619,7 @@ pub(super) fn raise_schema(doc: &Document, version: &mut u32) {
                 .is_some_and(|l| l.align_content.is_some() || l.has_grid_tracks())
                 || n.sizing
                     .as_ref()
-                    .is_some_and(crate::layout::Sizing::has_grid_placement)
+                    .is_some_and(|s| s.has_grid_placement() || s.justify_self.is_some())
         })
     {
         *version = (*version).max(38);

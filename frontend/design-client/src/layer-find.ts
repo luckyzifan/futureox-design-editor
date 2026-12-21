@@ -2,11 +2,11 @@ import type { Editor } from './engine'
 import type { DesignDocument, DesignNode } from './model'
 import { displayedLayerChildren } from './layer-order'
 import { isEffectivelyLocked } from './layer-lock'
-import { replaceTextRange } from './text'
+import { replaceTextRange, updateTextLayerTitle } from './text'
 import { graphemeBoundarySet, isPrintableAscii } from './intl-text'
 import { commitPendingEdits } from './pending-edits'
 import { internalPageIds } from './fig-document'
-import { templateMap } from './components'
+import { clearBindingOverride, templateMap } from './components'
 
 /** Find classifications. Empty `types` means every classification. */
 export const layerFindTypes = ['text', 'frame', 'group', 'component', 'instance', 'shape', 'image', 'section', 'other'] as const
@@ -56,11 +56,10 @@ type Matcher = (value: string) => boolean
 /** One regex for both the list and the replace spans: Unicode `i`+`u` folding
  * (e.g. Σ/ς/σ and S/s/ſ), deterministic on the original string. */
 function findPattern(query: string, matchCase: boolean, wholeWords: boolean): RegExp | null {
-  const needle = query.trim()
-  if (!needle) return null
+  if (!query) return null
   const body = wholeWords
-    ? `(?<![\\p{L}\\p{N}_])${escapeRegExp(needle)}(?![\\p{L}\\p{N}_])`
-    : escapeRegExp(needle)
+    ? `(?<![\\p{L}\\p{N}_])${escapeRegExp(query)}(?![\\p{L}\\p{N}_])`
+    : escapeRegExp(query)
   return new RegExp(body, matchCase ? 'gu' : 'giu')
 }
 
@@ -221,8 +220,7 @@ function inheritedTextSource(doc: DesignDocument, node: DesignNode): string | un
  * The document is not copied.
  */
 export function layerFindResults(doc: DesignDocument, options: LayerFindOptions): LayerFindResult[] {
-  const query = options.query.trim()
-  const match = matcher(query, options.matchCase, options.wholeWords)
+  const match = matcher(options.query, options.matchCase, options.wholeWords)
   if (!match) return []
   const hidden = hiddenPageIds(doc)
   const libraryNodes = readOnlyLibraryNodes(doc)
@@ -241,8 +239,8 @@ export function layerFindResults(doc: DesignDocument, options: LayerFindOptions)
       const node = doc.nodes[id]
       if (!node) continue
       const type = layerFindType(node)
-      if (nodeMatches(node, match, options.textOnly) && (!options.textOnly || type === 'text') &&
-          (options.types.size === 0 || options.types.has(type))) {
+      if (nodeMatches(node, match, options.textOnly) && (!options.textOnly || node.kind === 'text') &&
+          (options.types.size === 0 || options.types.has(type) || (options.textOnly && node.kind === 'text' && options.types.has('text')))) {
         results.push({ id, pageId: page.id, pageName: page.name, name: node.name, type })
       }
       if (node.children.length) frames.push({ ids: displayedLayerChildren(node, node.children, true), index: 0 })
@@ -323,6 +321,8 @@ export function canReplaceLayerFindTarget(
 export type LayerFindReplaceOutcome = {
   /** Number of layers whose text actually changed. */
   changed: number
+  /** Number of unlocked editable target layers, even when replacement is a no-op. */
+  editable: number
   /** Structured reason when a committed transaction was rolled back by the
    * editor (e.g. the grapheme protection). Absent on success or a no-op, so a
    * caller can tell a rejection apart from a locked/read-only target. */
@@ -341,24 +341,26 @@ export function replaceLayerFindTextDetailed(
   mode: 'one' | 'all' = 'all',
 ): LayerFindReplaceOutcome {
   const pattern = findPattern(query, matchCase, wholeWords)
-  if (!pattern || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return { changed: 0 }
-  if (replacement.length > 100000) return { changed: 0 }
+  if (!pattern || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return { changed: 0, editable: 0 }
+  if (replacement.length > 100000) return { changed: 0, editable: 0 }
   const parents = editor.parentMap()
   const before = editor.state.doc
   const hidden = hiddenPageIds(before)
   const libraryNodes = readOnlyLibraryNodes(before)
   const replacements = new Map<string, ReturnType<typeof layerFindTextSpans>>()
+  let editable = 0
   for (const id of new Set(targets.map(target => target.id))) {
     const node = before.nodes[id]
     if (node?.kind !== 'text' || libraryNodes.has(id)) continue
     const ownerPage = owningPageId(before, id, parents)
     if (!ownerPage || hidden.has(ownerPage) || isEffectivelyLocked(before, id, parents)) continue
+    editable += 1
     const spans = spansFromPattern(node.text, pattern, mode === 'one')
     if (!spans.length) continue
     replacements.set(id, spans)
     if (mode === 'one') break
   }
-  if (!replacements.size) return { changed: 0 }
+  if (!replacements.size) return { changed: 0, editable }
   const directReplacements = new Map<string, ReturnType<typeof layerFindTextSpans>>()
   for (const [id, spans] of replacements) {
     let inheritedFromBatch = false
@@ -378,20 +380,31 @@ export function replaceLayerFindTextDetailed(
     }
     if (!inheritedFromBatch) directReplacements.set(id, spans)
   }
-  if (!directReplacements.size) return { changed: 0 }
+  if (!directReplacements.size) return { changed: 0, editable }
   const result = editor.change(mode === 'one' ? '替换文字' : '全部替换文字', draft => {
     for (const [id, spans] of directReplacements) {
       const node = draft.nodes[id]
+      const previousText = node.text
+      // Replacing a variable-bound text layer detaches its text variable so
+      // the resolved variable value cannot restore the old copy.
+      if (node.bindings?.text) {
+        const next = { ...node.bindings }
+        delete next.text
+        if (Object.keys(next).length) node.bindings = next
+        else delete node.bindings
+        clearBindingOverride(draft, id, 'text')
+      }
       for (let index = spans.length - 1; index >= 0; index--) {
         const [start, end] = spans[index]
         replaceTextRange(node, start, end, replacement)
       }
+      updateTextLayerTitle(node, node.text, previousText)
     }
   })
   if (result?.status !== 'committed') {
-    return { changed: 0, rejection: result?.status === 'rejected' ? result.message : undefined }
+    return { changed: 0, editable, rejection: result?.status === 'rejected' ? result.message : undefined }
   }
-  return { changed: [...replacements.keys()].filter(id => editor.state.doc.nodes[id]?.text !== before.nodes[id]?.text).length }
+  return { changed: [...replacements.keys()].filter(id => editor.state.doc.nodes[id]?.text !== before.nodes[id]?.text).length, editable }
 }
 
 /** Count-only facade retained for callers that only need the changed count. */

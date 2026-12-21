@@ -4,7 +4,7 @@ import { VectorEngine } from '../generated/design-kernel/design_kernel'
 import { decodeScenePacket } from './gpu/scene-packet'
 import { sceneIndex, inheritTranslatedIndex } from './gpu/scene-index'
 import { preparePreviewSelection } from './gpu/translated-scene'
-import { classifyCompiledSourceReuse, effectsAreKnown } from './render-dependency'
+import { backdropEffect, classifyCompiledSourceReuse, effectsAreKnown } from './render-dependency'
 import { staticBackdropKey, movingBackdropKey } from './gpu/static-backdrop'
 
 // Frozen effective backdrop predicate, independently evaluated for differential coverage.
@@ -24,6 +24,15 @@ function fixture() {
     return { document, root, child, scene }
   } finally { kernel.free() }
 }
+test('#4484 inert leading backdrop filter does not hide a later active glass', () => {
+  const inert = { ...effect('background-blur'), radius: 0 }
+  const glass = effect('glass')
+  expect(backdropEffect([inert, glass])).toBe(glass)
+  expect(backdropEffect([inert])).toBeUndefined()
+  const blur = { ...effect('background-blur'), radius: 4 }
+  expect(backdropEffect([inert, blur])).toBe(blur)
+})
+
 test('shared compiled source classification preserves the old predicate for known effects', () => {
   const { scene, root } = fixture(), source = scene.nodes[root.id]
   for (const kind of ['shadow', 'inner-shadow', 'blur', 'background-blur', 'glass', 'noise', 'texture'] as const)

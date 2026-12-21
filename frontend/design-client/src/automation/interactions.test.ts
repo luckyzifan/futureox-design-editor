@@ -1,5 +1,6 @@
 import { describe,it,expect } from 'vitest'
 import { blank,defaultLayout,node,uid } from '../model'
+import { Editor } from '../engine'
 import { interactionExtensions } from './interactions'
 const setup=()=>{const d=blank(),n=node('rectangle');d.nodes[n.id]=n;d.pages[0].children.push(n.id);return {d,n}}
 const run=(name:string,d:ReturnType<typeof blank>,p:Record<string,unknown>={})=>interactionExtensions.find(t=>t.name===name)!.execute(d,p,{pageId:d.pages[0].id,selection:[],createdIds:[]})
@@ -25,4 +26,46 @@ describe('automation authored interactions',()=>{
  it('validates prototype targets and does not execute actions',()=>{const{d,n}=setup();run('prototype.set',d,{prototype:{startNode:n.id,interactions:{[n.id]:[{trigger:'click',actions:[{kind:'navigate',target:n.id}]}]}}});expect(d.prototype!.startNode).toBe(n.id);expect(()=>run('prototype.set',d,{prototype:{interactions:{[n.id]:[{trigger:'click',actions:[{kind:'navigate',target:'missing'}]}]}}})).toThrow();expect(()=>run('prototype.set',d,{prototype:{interactions:{[n.id]:[{trigger:'click',actions:[{kind:'javascript',target:'evil'}]}]}}})).toThrow()})
  it('creates bounded local reviews with automation author and undoable data',()=>{const{d,n}=setup();run('review.create',d,{pageId:d.pages[0].id,nodeId:n.id,x:0,y:0,text:'Needs spacing'});const id=d.reviews![0].id;expect(d.reviews![0].messages[0].author).toBe('Automation');run('review.reply',d,{id,text:'Updated'});run('review.resolve',d,{id,resolved:true});expect(d.reviews![0].resolved).toBe(true);expect(d.reviews![0].messages).toHaveLength(2);expect((run('review.list',d,{limit:1}) as {total:number}).total).toBe(1);run('review.delete',d,{id});expect(d.reviews).toEqual([])})
  it('rejects invalid review ownership, numbers and empty messages',()=>{const{d}=setup();expect(()=>run('review.create',d,{pageId:d.pages[0].id,nodeId:'unknown',x:0,y:0,text:'hi'})).toThrow();expect(()=>run('review.create',d,{pageId:d.pages[0].id,x:Infinity,y:0,text:'hi'})).toThrow();expect(()=>run('review.create',d,{pageId:d.pages[0].id,x:0,y:0,text:' '})).toThrow();expect(()=>run('review.list',d,{offset:0.5})).toThrow()})
+ it('accepts schema-38 prototype actions, media triggers, transitions and rejects unknown actions atomically',()=>{
+  const{d,n}=setup()
+  const frame=node('frame',120,0,100,100), variant=node('frame',240,0,100,100)
+  variant.component={variants:{State:'Active'},properties:{}}
+  d.nodes[frame.id]=frame;d.nodes[variant.id]=variant;d.pages[0].children.push(frame.id,variant.id)
+  run('animation.create',d,{pageId:d.pages[0].id,nodeIds:[n.id],descendants:false})
+  const clipId=d.animations![0].id
+  const interactions=[
+    {trigger:'click',actions:[{kind:'swap-with',target:frame.id,transitionStyle:'push-left'}]},
+    {trigger:'on-media-hit',mediaHitTimeMs:500,actions:[{kind:'play-animation',clipId}]},
+    {trigger:'on-media-end',actions:[{kind:'pause-animation',clipId},{kind:'stop-animation',clipId}]},
+    {trigger:'click',actions:[{kind:'overlay',target:frame.id,transitionStyle:'slide-left'}]},
+    {trigger:'click',actions:[{kind:'change-to',target:variant.id,transitionStyle:'dissolve'}]},
+  ]
+  run('prototype.set',d,{prototype:{interactions:{[n.id]:interactions}}})
+  expect(d.schemaVersion).toBeGreaterThanOrEqual(38)
+  expect(d.prototype!.interactions[n.id]).toEqual(interactions)
+  const before=JSON.stringify(d)
+  expect(()=>run('prototype.set',d,{prototype:{interactions:{[n.id]:[{trigger:'click',actions:[{kind:'teleport',target:frame.id}]}]}}})).toThrow('Unsupported prototype action')
+  expect(JSON.stringify(d)).toBe(before)
+  expect(()=>run('prototype.set',d,{prototype:{interactions:{[n.id]:[{trigger:'click',actions:[{kind:'navigate',target:frame.id,mystery:true}]}]}}})).toThrow('Unknown prototype action field')
+  expect(()=>run('prototype.set',d,{prototype:{interactions:{[n.id]:[{trigger:'on-media-hit',mediaHitTimeMs:10,actions:[{kind:'back'}]},{trigger:'on-media-end',mediaHitTimeMs:20,actions:[{kind:'back'}]}]}}})).toThrow('mediaHitTimeMs requires on-media-hit trigger')
+  expect(()=>run('prototype.set',d,{prototype:{interactions:{[n.id]:[{trigger:'click',actions:[{kind:'play-animation',clipId:'missing'}]}]}}})).toThrow('Missing or invalid prototype animation clipId')
+  expect(()=>run('prototype.set',d,{prototype:{interactions:{[n.id]:[{trigger:'click',actions:[{kind:'change-to',target:variant.id,transitionStyle:'slide-left'}]}]}}})).toThrow('Invalid directional transition')
+  expect(JSON.stringify(d)).toBe(before)
+  const result=run('prototype.interaction.set',d,{nodeId:n.id,index:0,interaction:{trigger:'on-media-hit',mediaHitTimeMs:250,actions:[{kind:'swap-with',target:variant.id}]}})
+  expect(result).toEqual({trigger:'on-media-hit',mediaHitTimeMs:250,actions:[{kind:'swap-with',target:variant.id}]})
+  expect(d.schemaVersion).toBeGreaterThanOrEqual(38)
+ })
+ it('editor transactions auto-promote schema 38 for media triggers and schema-38 actions',()=>{
+  const doc=blank('Schema promotion');doc.schemaVersion=4
+  const a=node('frame',0,0,100,100),b=node('frame',140,0,100,100)
+  doc.nodes[a.id]=a;doc.nodes[b.id]=b;doc.pages[0].children=[a.id,b.id]
+  const editor=new Editor(doc)
+  try{
+   const result=editor.change('add media interaction',d=>{
+    d.prototype={interactions:{[a.id]:[{trigger:'on-media-end',actions:[{kind:'back'}]}]}}
+   })
+   expect(result.status).toBe('committed')
+   expect(editor.state.doc.schemaVersion).toBeGreaterThanOrEqual(38)
+  }finally{editor.dispose()}
+ })
 })

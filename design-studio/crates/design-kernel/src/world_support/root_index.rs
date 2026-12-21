@@ -5,13 +5,16 @@ use super::{
     outside,
 };
 use crate::math::{Rect, Transform};
+use smallvec::SmallVec;
 use std::{mem::size_of, ops::Range};
 
 const LEAF_ROOTS: usize = 8;
 
+/// Each leaf entry pairs the painter-order `rank` with its immutable `WorldEntries`
+/// row (`u32::MAX` when unindexed), eliminating HashMap lookups on every BVH leaf.
 pub(crate) struct RootIndex {
-    ranks: Vec<usize>,
-    fallback: Vec<usize>,
+    entries: Vec<(u32, u32)>,
+    fallback: Vec<(u32, u32)>,
     nodes: BranchColumns,
 }
 
@@ -23,6 +26,14 @@ struct Branch {
     end: u32,
     children: [u32; 2],
 }
+
+const _: () = {
+    assert!(size_of::<Branch>() == 16);
+    assert!(std::mem::align_of::<Branch>() == 4);
+    assert!(std::mem::offset_of!(Branch, start) == 0);
+    assert!(std::mem::offset_of!(Branch, end) == 4);
+    assert!(std::mem::offset_of!(Branch, children) == 8);
+};
 
 struct BranchColumns {
     links: Vec<Branch>,
@@ -75,15 +86,20 @@ impl BranchColumns {
 
 impl RootIndex {
     pub(crate) fn root_count(&self) -> usize {
-        self.ranks.len().saturating_add(self.fallback.len())
+        self.entries.len().saturating_add(self.fallback.len())
     }
 
     pub(crate) fn bytes(&self) -> usize {
-        self.ranks
+        self.entries
             .capacity()
             .saturating_add(self.fallback.capacity())
-            .saturating_mul(size_of::<usize>())
-            .saturating_add(self.nodes.links.capacity().saturating_mul(size_of::<Branch>()))
+            .saturating_mul(size_of::<(u32, u32)>())
+            .saturating_add(
+                self.nodes
+                    .links
+                    .capacity()
+                    .saturating_mul(size_of::<Branch>()),
+            )
             .saturating_add(
                 self.nodes
                     .support
@@ -109,7 +125,7 @@ impl RootIndex {
         let branches = roots.len().div_ceil(LEAF_ROOTS).saturating_mul(4);
         let bytes = roots
             .len()
-            .saturating_mul(size_of::<(usize, Entry)>() + 2 * size_of::<usize>())
+            .saturating_mul(size_of::<(u32, u32, Entry)>() + 2 * size_of::<(u32, u32)>())
             .saturating_add(BranchColumns::upper_bytes(branches));
         if bytes > super::LIMIT.min(budget).saturating_sub(support.bytes()) {
             return Ok(None);
@@ -120,11 +136,13 @@ impl RootIndex {
             if rank % 64 == 0 {
                 checkpoint()?;
             }
-            match support.entries.get(id) {
-                Some(entry) if matches!(entry.bounds, Bounds::Box(_)) => {
-                    indexed.push((rank, entry))
+            let rank = rank as u32;
+            match support.entries.row_and_entry(id) {
+                Some((row, entry)) if matches!(entry.bounds, Bounds::Box(_)) => {
+                    indexed.push((rank, row, entry))
                 }
-                _ => fallback.push(rank),
+                Some((row, _)) => fallback.push((rank, row)),
+                None => fallback.push((rank, u32::MAX)),
             }
         }
         if indexed.len() <= LEAF_ROOTS {
@@ -132,23 +150,26 @@ impl RootIndex {
         }
         let mut nodes = BranchColumns::with_capacity(branches);
         Self::split(&mut indexed, 0, &mut nodes, &checkpoint)?;
-        let ranks = indexed.into_iter().map(|(rank, _)| rank).collect();
+        let entries = indexed
+            .into_iter()
+            .map(|(rank, row, _)| (rank, row))
+            .collect();
         Ok(Some(Self {
-            ranks,
+            entries,
             fallback,
             nodes,
         }))
     }
 
     fn split(
-        roots: &mut [(usize, Entry)],
+        roots: &mut [(u32, u32, Entry)],
         offset: usize,
         nodes: &mut BranchColumns,
         checkpoint: &impl Fn() -> Result<(), String>,
     ) -> Result<usize, String> {
         checkpoint()?;
-        let mut combined = roots[0].1;
-        for (position, (_, entry)) in roots[1..].iter().enumerate() {
+        let mut combined = roots[0].2;
+        for (position, (_, _, entry)) in roots[1..].iter().enumerate() {
             if position % 64 == 0 {
                 checkpoint()?;
             }
@@ -176,8 +197,8 @@ impl RootIndex {
             };
             let middle = roots.len() / 2;
             roots.select_nth_unstable_by(middle, |a, b| {
-                center(&a.1)
-                    .total_cmp(&center(&b.1))
+                center(&a.2)
+                    .total_cmp(&center(&b.2))
                     .then_with(|| a.0.cmp(&b.0))
             });
             let (left, right) = roots.split_at_mut(middle);
@@ -188,42 +209,67 @@ impl RootIndex {
         Ok(index)
     }
 
-    pub(crate) fn visible<'a>(
+    pub(crate) fn visible(
         &self,
         support: &WorldSupport,
-        id: impl Fn(usize) -> &'a str,
         camera: Transform,
         guard: Rect,
         checkpoint: impl Fn() -> Result<(), String>,
     ) -> Result<Vec<usize>, String> {
+        self.visible_with_leaf_visit(support, camera, guard, checkpoint, |_| {})
+    }
+
+    #[cfg(test)]
+    pub(crate) fn visible_with_observer(
+        &self,
+        support: &WorldSupport,
+        camera: Transform,
+        guard: Rect,
+        checkpoint: impl Fn() -> Result<(), String>,
+        on_leaf: impl FnMut(usize),
+    ) -> Result<Vec<usize>, String> {
+        self.visible_with_leaf_visit(support, camera, guard, checkpoint, on_leaf)
+    }
+
+    fn visible_with_leaf_visit(
+        &self,
+        support: &WorldSupport,
+        camera: Transform,
+        guard: Rect,
+        checkpoint: impl Fn() -> Result<(), String>,
+        mut on_leaf: impl FnMut(usize),
+    ) -> Result<Vec<usize>, String> {
         let mut visible = Vec::new();
-        let mut pending = vec![0];
+        let mut pending: SmallVec<[u32; 64]> = SmallVec::new();
+        pending.push(0);
         while let Some(index) = pending.pop() {
             checkpoint()?;
-            let node = &self.nodes.links[index];
+            let idx = index as usize;
+            let node = &self.nodes.links[idx];
             // Merged bounds and positive error terms are conservative.
             // An uncertain projection, including overflow, visits the leaves.
-            if outside(self.nodes.project(index, camera), guard) {
+            if outside(self.nodes.project(idx, camera), guard) {
                 continue;
             }
             if node.children[0] != u32::MAX {
-                pending.extend(node.children.map(|child| child as usize));
+                pending.extend(node.children);
             } else {
                 let span = node.start as usize..node.end as usize;
-                visible.extend(
-                    self.ranks[span]
-                        .iter()
-                        .copied()
-                        .filter(|&rank| !support.culls(id(rank), camera, guard)),
-                );
+                for &(rank, row) in &self.entries[span] {
+                    on_leaf(rank as usize);
+                    if !support.culls_row(row, camera, guard) {
+                        visible.push(rank as usize);
+                    }
+                }
             }
         }
-        for (i, &rank) in self.fallback.iter().enumerate() {
+        for (i, &(rank, row)) in self.fallback.iter().enumerate() {
             if i % 64 == 0 {
                 checkpoint()?;
             }
-            if !support.culls(id(rank), camera, guard) {
-                visible.push(rank);
+            on_leaf(rank as usize);
+            if row == u32::MAX || !support.culls_row(row, camera, guard) {
+                visible.push(rank as usize);
             }
         }
         visible.sort_unstable();

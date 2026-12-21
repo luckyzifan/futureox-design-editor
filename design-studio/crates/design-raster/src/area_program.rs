@@ -47,7 +47,7 @@ fn spans_bits_equal(a: &[f32], b: &[f32]) -> bool {
 /// `expand(1)` bounds) and deduplicate consecutive bit-identical sub-row span
 /// slices. Every pixel inside the original crop evaluates to the exact same
 /// binary64 coverage; per-path work and float budgets were already enforced.
-fn compact_interval_program(rect: Rect, data: Vec<f32>, samples: u32) -> AreaProgram {
+fn compact_interval_program(rect: Rect, mut data: Vec<f32>, samples: u32) -> AreaProgram {
     if rect.empty() || data.len() < 4 || (data[0] != 0. && data[0] != 3.) {
         return AreaProgram { rect, data };
     }
@@ -82,6 +82,49 @@ fn compact_interval_program(rect: Rect, data: Vec<f32>, samples: u32) -> AreaPro
         };
     };
     let new_height = last_row - first_row + 1;
+    // Eight-sample area spans are emitted monotonically in header order.
+    // Move their trimmed headers first, then compact behind the read cursor.
+    // The four-phase sample emitter visits phases in Y order, so it must
+    // retain the general reordered copy below.
+    if samples == 8 {
+        let new_header = 4 + new_height * row_floats;
+        let first = 4 + first_row * row_floats;
+        if first_row > 0 {
+            data.copy_within(first..first + new_header - 4, 4);
+        }
+        data[3] = new_height as f32;
+        let mut written = new_header;
+        let mut previous = None;
+        for h in (4..new_header).step_by(4) {
+            let len = data[h + 1] as usize * 12;
+            if len == 0 {
+                previous = None;
+                continue;
+            }
+            let start = data[h] as usize * 4;
+            debug_assert!(written <= start);
+            if let Some(offset) = previous
+                && spans_bits_equal(&data[offset..written], &data[start..start + len])
+            {
+                data[h] = (offset / 4) as f32;
+            } else {
+                if written != start {
+                    data.copy_within(start..start + len, written);
+                    data[h] = (written / 4) as f32;
+                }
+                previous = Some(written);
+                written += len;
+            }
+        }
+        if written < data.len() {
+            data.truncate(written);
+            data.shrink_to_fit();
+        }
+        return AreaProgram {
+            rect: Rect::new(rect.x, rect.y + first_row as i32, rect.w, new_height as u32),
+            data,
+        };
+    }
     let mut kept_span_floats = 0usize;
     let mut prev: Option<(usize, usize)> = None;
     let mut deduped = false;
@@ -141,8 +184,95 @@ fn compact_interval_program(rect: Rect, data: Vec<f32>, samples: u32) -> AreaPro
     }
 }
 
+pub enum RectangleCompile {
+    Empty,
+    Encoded(Rect),
+    NotRectangle,
+}
+
+fn encode_rectangle_words(bounds: [f64; 4], rect: Rect, kind: f32) -> [f32; 28] {
+    let (lx, lu, lb) = endpoint(bounds[0].max(f64::from(rect.x)), rect.x);
+    let (rx, ru, rb) = endpoint(bounds[2].min(f64::from(rect.right())), rect.x);
+    let (ty, tu, tb) = endpoint(bounds[1].max(f64::from(rect.y)), rect.y);
+    let (by, bu, bb) = endpoint(bounds[3].min(f64::from(rect.bottom())), rect.y);
+    [
+        kind,
+        0.,
+        rect.w as f32,
+        rect.h as f32,
+        lx,
+        rx,
+        lu,
+        ru,
+        ty,
+        by,
+        tu,
+        bu,
+        lb[0],
+        lb[1],
+        lb[2],
+        lb[3],
+        rb[0],
+        rb[1],
+        rb[2],
+        rb[3],
+        tb[0],
+        tb[1],
+        tb[2],
+        tb[3],
+        bb[0],
+        bb[1],
+        bb[2],
+        bb[3],
+    ]
+}
+
+fn initial_program_buffer(header: usize, rect_h: u32, samples: usize) -> Vec<f32> {
+    let slack = (rect_h as usize)
+        .min(128)
+        .saturating_mul(samples.saturating_mul(12));
+    let mut data = Vec::with_capacity(header.saturating_add(slack).min(MAX_FLOATS));
+    data.resize(header, 0.);
+    data
+}
+
 impl AreaProgram {
+    /// Compile an axis-aligned rectangle directly into a caller-provided
+    /// 28-float buffer with zero heap allocations, reusing the exact clipping
+    /// and endpoint encoding of [`AreaProgram::compile`].
+    pub fn compile_rectangle_into(
+        contours: &[Contour],
+        limit: Rect,
+        out: &mut [f32; 28],
+    ) -> Result<RectangleCompile, String> {
+        let rect = clipped_rect(contours, limit)?;
+        if rect.empty() {
+            return Ok(RectangleCompile::Empty);
+        }
+        let Some(bounds) = coverage::rectangle(contours) else {
+            return Ok(RectangleCompile::NotRectangle);
+        };
+        *out = encode_rectangle_words(bounds, rect, 1.);
+        Ok(RectangleCompile::Encoded(rect))
+    }
+
     pub fn compile_crop(
+        contours: &[Contour],
+        rect: Rect,
+        even_odd: bool,
+        samples: bool,
+    ) -> Result<Self, String> {
+        Self::compile_crop_with(
+            &mut raster::RasterWorkspace::default(),
+            contours,
+            rect,
+            even_odd,
+            samples,
+        )
+    }
+
+    pub fn compile_crop_with(
+        workspace: &mut raster::RasterWorkspace,
         contours: &[Contour],
         rect: Rect,
         even_odd: bool,
@@ -151,9 +281,9 @@ impl AreaProgram {
         validate_points(contours)?;
         clip_bounds(rect, rect)?;
         let program = if samples {
-            Self::samples_at_rect(contours, rect, even_odd)?
+            Self::samples_at_rect_with(workspace, contours, rect, even_odd)?
         } else {
-            Self::area_at_rect(contours, rect, even_odd)?
+            Self::area_at_rect_with(workspace, contours, rect, even_odd)?
         };
         Ok(compact_interval_program(
             program.rect,
@@ -169,25 +299,59 @@ impl AreaProgram {
         even_odd: bool,
     ) -> Result<Self, String> {
         let rect = clipped_rect(contours, limit)?;
-        Self::samples_at_rect(contours, rect, even_odd)
+        Self::samples_at_rect_with(
+            &mut raster::RasterWorkspace::default(),
+            contours,
+            rect,
+            even_odd,
+        )
     }
+    #[cfg(test)]
     fn samples_at_rect(contours: &[Contour], rect: Rect, even_odd: bool) -> Result<Self, String> {
+        Self::samples_at_rect_with(
+            &mut raster::RasterWorkspace::default(),
+            contours,
+            rect,
+            even_odd,
+        )
+    }
+    #[cfg(test)]
+    fn area_at_rect(contours: &[Contour], rect: Rect, even_odd: bool) -> Result<Self, String> {
+        Self::area_at_rect_with(
+            &mut raster::RasterWorkspace::default(),
+            contours,
+            rect,
+            even_odd,
+        )
+    }
+    fn samples_at_rect_with(
+        workspace: &mut raster::RasterWorkspace,
+        contours: &[Contour],
+        rect: Rect,
+        even_odd: bool,
+    ) -> Result<Self, String> {
         if rect.empty() {
             return Ok(Self {
                 rect,
                 data: vec![2., 0., 0., 0.],
             });
         }
-        if coverage::rectangle(contours).is_some() {
-            let mut program = Self::area_at_rect(contours, rect, even_odd)?;
-            program.data[0] = 4.;
-            return Ok(program);
+        if let Some(bounds) = coverage::rectangle(contours) {
+            return Ok(Self {
+                rect,
+                data: encode_rectangle_words(bounds, rect, 4.).to_vec(),
+            });
         }
         let header = interval_header(rect.h, 4)?;
-        let mut data = vec![0.; header];
+        let mut data = initial_program_buffer(header, rect.h, 4);
         data[..4].copy_from_slice(&[3., 1., rect.w as f32, rect.h as f32]);
-        let complete =
-            raster::visit_sample_spans(contours, rect, even_odd, None, |row, left, right| {
+        let complete = raster::visit_sample_spans_with(
+            workspace,
+            contours,
+            rect,
+            even_odd,
+            None,
+            |row, left, right| {
                 let left = left.max(f64::from(rect.x));
                 let right = right.min(f64::from(rect.right()));
                 if right <= left {
@@ -206,11 +370,12 @@ impl AreaProgram {
                 }
                 let (l, lu, lb) = endpoint(left, rect.x);
                 let (r, ru, rb) = endpoint(right, rect.x);
-                data.extend([l, r, lu, ru]);
-                data.extend(lb);
-                data.extend(rb);
+                data.extend_from_slice(&[
+                    l, r, lu, ru, lb[0], lb[1], lb[2], lb[3], rb[0], rb[1], rb[2], rb[3],
+                ]);
                 true
-            })?;
+            },
+        )?;
         if !complete {
             crate::render_cancellation::checkpoint()?;
             return Err("Sample interval program budget exceeded".into());
@@ -219,9 +384,19 @@ impl AreaProgram {
     }
     pub fn compile(contours: &[Contour], limit: Rect, even_odd: bool) -> Result<Self, String> {
         let rect = clipped_rect(contours, limit)?;
-        Self::area_at_rect(contours, rect, even_odd)
+        Self::area_at_rect_with(
+            &mut raster::RasterWorkspace::default(),
+            contours,
+            rect,
+            even_odd,
+        )
     }
-    fn area_at_rect(contours: &[Contour], rect: Rect, even_odd: bool) -> Result<Self, String> {
+    fn area_at_rect_with(
+        workspace: &mut raster::RasterWorkspace,
+        contours: &[Contour],
+        rect: Rect,
+        even_odd: bool,
+    ) -> Result<Self, String> {
         if rect.empty() {
             return Ok(Self {
                 rect,
@@ -229,48 +404,31 @@ impl AreaProgram {
             });
         }
         if let Some(bounds) = coverage::rectangle(contours) {
-            let (lx, lu, lb) = endpoint(bounds[0].max(f64::from(rect.x)), rect.x);
-            let (rx, ru, rb) = endpoint(bounds[2].min(f64::from(rect.right())), rect.x);
-            let (ty, tu, tb) = endpoint(bounds[1].max(f64::from(rect.y)), rect.y);
-            let (by, bu, bb) = endpoint(bounds[3].min(f64::from(rect.bottom())), rect.y);
-            let mut data = vec![
-                1.,
-                0.,
-                rect.w as f32,
-                rect.h as f32,
-                lx,
-                rx,
-                lu,
-                ru,
-                ty,
-                by,
-                tu,
-                bu,
-            ];
-            for bits in [lb, rb, tb, bb] {
-                data.extend(bits);
-            }
-            return Ok(Self { rect, data });
+            return Ok(Self {
+                rect,
+                data: encode_rectangle_words(bounds, rect, 1.).to_vec(),
+            });
         }
         let header = interval_header(rect.h, 8)?;
-        let mut data = vec![0.; header];
+        let mut data = initial_program_buffer(header, rect.h, 8);
         data[..4].copy_from_slice(&[0., 1., rect.w as f32, rect.h as f32]);
-        let complete = raster::visit_spans(contours, rect, even_odd, |row, left, right| {
-            if data.len() + 12 > MAX_FLOATS {
-                return false;
-            }
-            let header = 4 + row as usize * 4;
-            if data[header + 1] == 0. {
-                data[header] = (data.len() / 4) as f32;
-            }
-            data[header + 1] += 1.;
-            let (l, lu, lb) = endpoint(left, rect.x);
-            let (r, ru, rb) = endpoint(right, rect.x);
-            data.extend([l, r, lu, ru]);
-            data.extend(lb);
-            data.extend(rb);
-            true
-        })?;
+        let complete =
+            raster::visit_spans_with(workspace, contours, rect, even_odd, |row, left, right| {
+                if data.len() + 12 > MAX_FLOATS {
+                    return false;
+                }
+                let header = 4 + row as usize * 4;
+                if data[header + 1] == 0. {
+                    data[header] = (data.len() / 4) as f32;
+                }
+                data[header + 1] += 1.;
+                let (l, lu, lb) = endpoint(left, rect.x);
+                let (r, ru, rb) = endpoint(right, rect.x);
+                data.extend_from_slice(&[
+                    l, r, lu, ru, lb[0], lb[1], lb[2], lb[3], rb[0], rb[1], rb[2], rb[3],
+                ]);
+                true
+            })?;
         if !complete {
             crate::render_cancellation::checkpoint()?;
             return Err("Analytic scanline interval budget exceeded".into());
@@ -666,6 +824,32 @@ mod work_budget_tests {
                         decode_subrow_bits(&raw, count, y, s),
                         "mismatch at y={y} s={s} samples={samples}"
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn compact_multi_span_rows_preserve_gaps_phase_and_signed_remainders() {
+        for i in 0..16 {
+            let dx = i as f64 / 23.0;
+            let polygons = [0., 7., 15.].map(|x| Contour {
+                closed: true,
+                points: [(0., 0.), (4., 0.), (4., 6.), (2., 7.), (3., 10.), (0., 10.)]
+                    .map(|(u, v)| Point::new(x + u - 0.125 + dx, v + dx))
+                    .to_vec(),
+            });
+            let clip = Rect::new(-2, -3, 26, 16);
+            for even_odd in [true, false] {
+                let raw = AreaProgram::area_at_rect(&polygons, clip, even_odd).unwrap();
+                let compact = AreaProgram::compile_crop(&polygons, clip, even_odd, false).unwrap();
+                for y in clip.y..clip.bottom() {
+                    for sub in 0..8 {
+                        assert_eq!(
+                            decode_subrow_bits(&raw, 8, y, sub),
+                            decode_subrow_bits(&compact, 8, y, sub)
+                        );
+                    }
                 }
             }
         }

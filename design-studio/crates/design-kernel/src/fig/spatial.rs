@@ -117,7 +117,7 @@ fn degrees_from_fig_radians(radians: f64) -> Option<f64> {
     Some(degrees)
 }
 
-fn fraction(number: &Value, size: f64) -> Option<f64> {
+fn fraction_in_range(number: &Value, size: f64, lo: f64, hi: f64) -> Option<f64> {
     let value = finite(number.get("value"))?;
     let axis = match number
         .get("units")
@@ -129,13 +129,20 @@ fn fraction(number: &Value, size: f64) -> Option<f64> {
         "RAW" => value,
         _ => return None,
     };
-    (0. ..=1.).contains(&axis).then_some(axis)
+    (lo..=hi).contains(&axis).then_some(axis)
 }
 
 fn origin_pair(value: &Value, width: f64, height: f64) -> Option<[f64; 2]> {
     Some([
-        fraction(value.get("x")?, width)?,
-        fraction(value.get("y")?, height)?,
+        fraction_in_range(value.get("x")?, width, 0., 1.)?,
+        fraction_in_range(value.get("y")?, height, 0., 1.)?,
+    ])
+}
+
+fn perspective_origin_pair(value: &Value, width: f64, height: f64) -> Option<[f64; 2]> {
+    Some([
+        fraction_in_range(value.get("x")?, width, -2., 3.)?,
+        fraction_in_range(value.get("y")?, height, -2., 3.)?,
     ])
 }
 
@@ -173,11 +180,21 @@ fn scene(
     if preserve && !frame {
         notes.push(field("scene3d.preserve3d", "需要画框，未写入共享 3D 空间"));
     }
-    let perspective = perspective(scene, frame, visible, notes);
+    let mut perspective = perspective(scene, frame, visible, notes);
     if let Some(origin) = scene.get("perspectiveOrigin") {
-        match origin_pair(origin, width, height) {
+        match perspective_origin_pair(origin, width, height) {
             Some(pair) if is_center(pair) => {}
-            _ => notes.push(field(
+            Some(pair) => {
+                if let Some(view) = perspective.as_mut() {
+                    view.origin = Some(pair);
+                } else {
+                    notes.push(field(
+                        "scene3d.perspectiveOrigin",
+                        "不能作为透视中心导入，仍使用画框中心",
+                    ));
+                }
+            }
+            None => notes.push(field(
                 "scene3d.perspectiveOrigin",
                 "不能作为透视中心导入，仍使用画框中心",
             )),
@@ -231,6 +248,7 @@ fn perspective(
     Some(Perspective {
         distance: stored,
         visible,
+        origin: None,
     })
 }
 
@@ -315,6 +333,7 @@ fn pose(input: &FigSpatialInput<'_>, notes: &mut Vec<String>) -> Option<Pose> {
         origin,
         backface_visible,
         visible,
+        extrusion: None,
     })
 }
 
@@ -627,7 +646,7 @@ mod tests {
         );
         assert!(frame.spatial.as_ref().unwrap().perspective.unwrap().visible);
         assert!(!frame.spatial.as_ref().unwrap().preserve3d);
-        let pose = shape.spatial.as_ref().unwrap().pose.unwrap();
+        let pose = shape.spatial.as_ref().unwrap().pose.as_ref().unwrap();
         assert_eq!(
             (pose.rotate_x, pose.rotate_y, pose.rotate_z, pose.depth),
             (14., 29., 8., 42.)
@@ -653,5 +672,63 @@ mod tests {
             .unwrap();
         let plane = engine.render(&options).unwrap();
         assert_ne!(tilted, plane);
+    }
+
+    #[test]
+    fn custom_perspective_origin_imports_and_roundtrips_without_warning() {
+        let record = json!({
+            "kind": "frame", "width": 400, "height": 200,
+            "scene3d": {
+                "perspective": 800, "preserve3d": false, "visible": true,
+                "perspectiveOrigin": {
+                    "x": {"value": 25, "units": "PERCENT"},
+                    "y": {"value": 150, "units": "PIXELS"}
+                }
+            }
+        });
+        let decision = fig_spatial_from_json(&record);
+        assert!(decision.notes.is_empty(), "unexpected warnings: {:?}", decision.notes);
+        let p = decision.spatial.unwrap().perspective.unwrap();
+        assert_eq!(p.distance, 800.);
+        assert_eq!(p.origin, Some([0.25, 0.75]));
+
+        // Full FIG document import -> export -> reimport roundtrip preserves origin.
+        let tree = json!({"nodeChanges":[
+            {"guid":{"sessionID":1,"localID":1},"type":"CANVAS","name":"Page"},
+            {"guid":{"sessionID":1,"localID":2},"type":"FRAME","name":"scene3d",
+                "parentIndex":{"guid":{"sessionID":1,"localID":1},"position":"a"},
+                "size":{"x":400,"y":200},"frameMaskDisabled":true,
+                "scene3d":{
+                    "perspective":800,"preserve3d":false,"visible":true,
+                    "perspectiveOrigin":{
+                        "x":{"value":20,"units":"PERCENT"},
+                        "y":{"value":80,"units":"PERCENT"}
+                    }
+                }}
+        ]});
+        let doc = crate::fig::document_from_canvas(&tree, Default::default(), Vec::new()).unwrap();
+        doc.validate().unwrap();
+        let origin = doc.nodes["fig-1-2"].spatial.as_ref().unwrap().perspective.unwrap().origin;
+        assert_eq!(origin, Some([0.2, 0.8]));
+        let exported = crate::fig::export_fig(&doc).unwrap();
+        let reimported = crate::fig::import_fig_native(&exported).unwrap();
+        let frame = reimported.nodes.values().find(|n| n.name == "scene3d").unwrap();
+        let roundtripped = frame.spatial.as_ref().unwrap().perspective.unwrap().origin.unwrap();
+        assert!((roundtripped[0] - 0.2).abs() < 1e-4 && (roundtripped[1] - 0.8).abs() < 1e-4);
+
+        // Out-of-range perspectiveOrigin still warns and falls back to frame center.
+        let out_of_range = json!({
+            "kind": "frame", "width": 400, "height": 200,
+            "scene3d": {
+                "perspective": 800, "visible": true,
+                "perspectiveOrigin": {
+                    "x": {"value": 500, "units": "PERCENT"},
+                    "y": {"value": 50, "units": "PERCENT"}
+                }
+            }
+        });
+        let bad = fig_spatial_from_json(&out_of_range);
+        assert!(bad.notes.iter().any(|n| n.contains("perspectiveOrigin")));
+        assert_eq!(bad.spatial.unwrap().perspective.unwrap().origin, None);
     }
 }

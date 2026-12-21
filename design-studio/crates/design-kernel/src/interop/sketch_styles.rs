@@ -417,33 +417,28 @@ pub(crate) fn sketch_center_dashes(options: &Value) -> bool {
     }
 }
 
-/// Archived borderOptions marker code → kernel stroke marker. The enum is
-/// the Sketch 74–93 / fig2sketch archive set (fig2sketch `MarkerType`, 8
-/// values): 0=None, 1=FilledArrow, 2=Line, 3=OpenCircle, 4=FilledCircle,
-/// 5=OpenSquare, 6=FilledSquare, 7=OpenArrow. The 2025 public schema
-/// re-numbers 0=OpenArrow and drops None — imported against the archive
-/// set the real corpus uses; approximations are reported, never silent.
+/// Official Sketch `startMarkerType` / `endMarkerType` enum → kernel stroke marker (#4654):
+/// 0=None, 1=OpenArrow, 2=FilledArrow, 3=Line(T-bar), 4=OpenCircle, 5=FilledCircle,
+/// 6=OpenSquare, 7=FilledSquare. Open circle/square variants approximate to their
+/// filled kernel shapes and record a lossy note; the raw source code is also
+/// preserved via `sketchSourceMarkerTypes` for lossless round-trip.
 pub(super) fn marker_of(code: i64, lossy: &mut Vec<String>) -> crate::stroke::Marker {
     use crate::stroke::Marker;
     match code {
         0 => Marker::None,
-        // FilledArrow's filled head renders closest to the equilateral
-        // kernel triangle marker.
-        1 => Marker::Triangle,
-        // Sketch "Line" is a perpendicular tick across the endpoint — the
-        // kernel Bar marker.
-        2 => Marker::Bar,
-        3 => {
+        1 => Marker::Arrow,
+        2 => Marker::Triangle,
+        3 => Marker::Bar,
+        4 => {
             note_lossy(lossy, "marker-open-circle->filled-circle");
             Marker::Circle
         }
-        4 => Marker::Circle,
-        5 => {
+        5 => Marker::Circle,
+        6 => {
             note_lossy(lossy, "marker-open-square->filled-square");
             Marker::Square
         }
-        6 => Marker::Square,
-        7 => Marker::Arrow,
+        7 => Marker::Square,
         other => {
             note_lossy(lossy, &format!("marker-type-{other}-unsupported"));
             Marker::None
@@ -451,18 +446,16 @@ pub(super) fn marker_of(code: i64, lossy: &mut Vec<String>) -> crate::stroke::Ma
     }
 }
 
-/// Kernel stroke marker → archived borderOptions code (inverse of
-/// `marker_of`; markers without a Sketch home are noted, never dropped
-/// silently into a different shape).
+/// Kernel stroke marker → official Sketch `startMarkerType` / `endMarkerType` code (#4654).
 pub(super) fn marker_code(marker: crate::stroke::Marker, lossy: &mut Vec<String>) -> i64 {
     use crate::stroke::Marker;
     match marker {
         Marker::None => 0,
-        Marker::Arrow => 7,
-        Marker::Triangle => 1,
-        Marker::Circle => 4,
-        Marker::Square => 6,
-        Marker::Bar => 2,
+        Marker::Arrow => 1,
+        Marker::Triangle => 2,
+        Marker::Bar => 3,
+        Marker::Circle => 5,
+        Marker::Square => 7,
         Marker::Diamond => {
             note_lossy(lossy, "marker-diamond-not-expressible");
             0
@@ -748,7 +741,7 @@ pub(super) fn blend_code(blend: &str) -> u64 {
         "color" => 14,
         "luminosity" => 15,
         "linear-burn" | "plus-darker" => 16,
-        "linear-dodge" => 17,
+        "linear-dodge" | "plus-lighter" => 17,
         _ => 0,
     }
 }
@@ -770,8 +763,8 @@ pub(super) fn blend_from_code(code: u64) -> String {
         13 => "saturation",
         14 => "color",
         15 => "luminosity",
-        16 => "linear-burn",
-        17 => "linear-dodge",
+        16 => "plus-darker",
+        17 => "plus-lighter",
         _ => "normal",
     }
     .into()
@@ -943,9 +936,26 @@ pub(crate) fn sketch_progressive_blur(
     if !matches!(kind, 0 | 3) {
         return Err("progressive-blur-unsupported-effect");
     }
-    let gradient = blur
-        .get("gradient")
-        .ok_or("progressive-blur-gradient-missing")?;
+    let default_gradient;
+    let gradient = match blur.get("gradient").filter(|g| g.is_object()) {
+        Some(g) => g,
+        None => {
+            // Sketch 2026 can enable `isProgressive: true` using its default
+            // top-to-bottom linear ramp without serializing an explicit
+            // `gradient` dictionary (#4659).
+            default_gradient = json!({
+                "_class": "gradient",
+                "gradientType": 0,
+                "from": "{0.5, 0}",
+                "to": "{0.5, 1}",
+                "stops": [
+                    {"_class": "gradientStop", "position": 0.0, "color": {"alpha": 0.0}},
+                    {"_class": "gradientStop", "position": 1.0, "color": {"alpha": 1.0}}
+                ]
+            });
+            &default_gradient
+        }
+    };
     let shape = match gradient.get("gradientType").and_then(Value::as_u64) {
         Some(0) => BlurRampShape::Linear,
         Some(1) => BlurRampShape::Radial,
@@ -1055,13 +1065,77 @@ pub(super) fn modern_blur(mut blur: Value) -> Value {
     blur
 }
 
+fn sketch_glass_tint_color(value: &Value, space: ColorSpace) -> Option<String> {
+    match value {
+        Value::Object(_) => {
+            let resolved = adaptable_resolved(value);
+            if !["red", "green", "blue"].iter().all(|k| {
+                resolved
+                    .get(*k)
+                    .and_then(Value::as_f64)
+                    .is_some_and(|v| v.is_finite() && (0. ..=1.).contains(&v))
+            }) {
+                return None;
+            }
+            if let Some(alpha) = resolved.get("alpha")
+                && !alpha
+                    .as_f64()
+                    .is_some_and(|v| v.is_finite() && (0. ..=1.).contains(&v))
+            {
+                return None;
+            }
+            let color = if space == ColorSpace::DisplayP3 {
+                sketch_css_color(value, space, color_alpha(value))
+            } else {
+                gradient_stop_color(value, space)
+            };
+            Some(color)
+        }
+        Value::String(s) => crate::color::parse(s, space).ok().map(|_| s.to_owned()),
+        _ => None,
+    }
+}
+
 // Native Custom Glass stores a unit depth, whereas our optical model uses
 // document pixels. Anchor the portable preview at the two defaults (.5 and
 // 8). The original native dictionary and the authored FD receipt are kept
 // independently, including values outside this preview projection.
 pub(super) const SKETCH_GLASS_DEPTH_SCALE: f64 = 16.;
 pub(crate) fn sketch_glass(blur: &Value, space: ColorSpace) -> Option<Effect> {
-    let custom = sketch_bool(blur.get("isCustomGlass")) != Some(false);
+    let explicit_material = match blur.get("glassMaterial").or_else(|| blur.get("material")) {
+        None | Some(Value::Null) => None,
+        Some(Value::String(value)) => match value.as_str() {
+            "clear" => Some("clear"),
+            "tinted" => Some("tinted"),
+            "custom" => Some("custom"),
+            _ => return None,
+        },
+        Some(_) => return None,
+    };
+    let is_tinted_flag = match blur.get("isTintedGlass") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(sketch_bool(Some(v))?),
+    };
+    let is_custom_flag = match blur.get("isCustomGlass") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(sketch_bool(Some(v))?),
+    };
+    let parsed_tint = match blur.get("tintColor") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(sketch_glass_tint_color(v, space)?),
+    };
+    let material = match explicit_material {
+        Some(kind) => kind,
+        None if is_tinted_flag == Some(true) => "tinted",
+        None if is_custom_flag == Some(false) => {
+            if parsed_tint.is_some() {
+                "tinted"
+            } else {
+                "clear"
+            }
+        }
+        None => "custom",
+    };
     let number = |key: &str, default: f64, max: f64| {
         let v = match blur.get(key) {
             Some(v) => v.as_f64()?,
@@ -1069,11 +1143,27 @@ pub(crate) fn sketch_glass(blur: &Value, space: ColorSpace) -> Option<Effect> {
         };
         (v.is_finite() && (0. ..=max).contains(&v)).then_some(v)
     };
+    let light_angle = match blur.get("lightAngle") {
+        None | Some(Value::Null) => 45.,
+        Some(v) => {
+            let angle = v.as_f64()?;
+            (angle.is_finite() && (-1e7..=1e7).contains(&angle)).then_some(angle)?
+        }
+    };
     let light = match blur.get("skipLightingEffects") {
         Some(v) => !sketch_bool(Some(v))?,
         None => true,
     };
-    let controls = if custom {
+    let light_intensity = if light {
+        number("lightIntensity", 0.5, 1.)?
+    } else {
+        0.
+    };
+    // Legacy Sketch 2025 non-custom glass (`isCustomGlass: false` with no
+    // explicit `glassMaterial` or tint) keeps balanced optical defaults even if
+    // stale custom sliders remain in the native dictionary.
+    let read_optics = material != "clear" || explicit_material.is_some();
+    let controls = if read_optics {
         crate::color_controls::ColorControls {
             space: Some(space),
             brightness: number("brightness", 1., 2.)? - 1.,
@@ -1086,22 +1176,22 @@ pub(crate) fn sketch_glass(blur: &Value, space: ColorSpace) -> Option<Effect> {
             ..Default::default()
         }
     };
-    let (depth, refraction, dispersion, light_intensity) = if custom {
+    let (depth, refraction, dispersion) = if read_optics {
         (
             number("depth", 0.5, 1.)? * SKETCH_GLASS_DEPTH_SCALE,
             number("distortion", 0.5, 1.)?,
             number("chromaticAberrationMultiplier", 0., 1.)?,
-            if light { 0.5 } else { 0. },
         )
     } else {
         // Sketch 2025 default Liquid Glass (non-custom) uses balanced optical defaults.
-        (
-            0.5 * SKETCH_GLASS_DEPTH_SCALE,
-            0.5,
-            0.0,
-            if light { 0.5 } else { 0. },
-        )
+        (0.5 * SKETCH_GLASS_DEPTH_SCALE, 0.5, 0.0)
     };
+    let tint_color = if material == "clear" {
+        None
+    } else {
+        parsed_tint
+    };
+    let color = tint_color.clone().unwrap_or_else(|| "#000000".into());
     Some(Effect {
         id: String::new(),
         kind: "glass".into(),
@@ -1110,7 +1200,7 @@ pub(crate) fn sketch_glass(blur: &Value, space: ColorSpace) -> Option<Effect> {
         x: 0.,
         y: 0.,
         spread: 0.,
-        color: "#000000".into(),
+        color,
         opacity: 1.,
         blend: "normal".into(),
         amount: 0.,
@@ -1120,13 +1210,9 @@ pub(crate) fn sketch_glass(blur: &Value, space: ColorSpace) -> Option<Effect> {
             dispersion,
             bevel_size: None,
             splay: None,
-            material: Some(if custom {
-                "custom".into()
-            } else {
-                "clear".into()
-            }),
-            tint_color: None,
-            light_angle: 45.,
+            material: Some(material.into()),
+            tint_color,
+            light_angle,
             light_intensity,
         }),
         color_controls: (!controls.is_identity()).then_some(controls),
@@ -1144,29 +1230,61 @@ pub(crate) fn sketch_glass(blur: &Value, space: ColorSpace) -> Option<Effect> {
     })
 }
 
-pub(super) fn sketch_blur_value(e: &Effect) -> Value {
+pub(super) fn sketch_blur_value(e: &Effect, settings: ColorSettings) -> Value {
     let [x, y] = e
         .zoom_blur
         .map(|zoom| zoom.center)
         .or(e.motion_zoom_origin)
         .unwrap_or([0.5, 0.5]);
+    let exported_radius = if let Some(z) = e.zoom_blur {
+        z.amount
+    } else if e.kind == "blur" || (e.kind == "background-blur" && !e.sketch_backdrop) {
+        // Generic Figma/CSS `blur` and non-Sketch `background-blur` define
+        // `radius = 2 * sigma`, whereas Sketch's blur radius equals `sigma` (#4659).
+        e.radius.max(0.) * 0.5
+    } else {
+        e.radius.max(0.)
+    };
     let mut value = json!({"_class":"blur","isEnabled":e.visible,
         "center": format!("{{{x}, {y}}}"),
         "motionAngle":if e.motion_angle == 0. { 0. } else { -e.motion_angle },
-        "radius":e.zoom_blur.map_or(e.radius.max(0.),|z|z.amount),
+        "radius":exported_radius,
         "saturation":e.color_controls.map_or(1.,|c|c.saturation),
         "type":match e.kind.as_str() {"background-blur"=>3,"motion-blur"=>1,"zoom-blur"=>2,_=>0}});
     if let Some(g) = &e.glass {
+        let material = g.material.as_deref().unwrap_or(if g.tint_color.is_some() {
+            "tinted"
+        } else {
+            "custom"
+        });
         value["type"] = json!(4);
-        value["isCustomGlass"] = json!(g.material.as_deref() != Some("clear"));
+        value["glassMaterial"] = json!(material);
+        value["isCustomGlass"] = json!(material == "custom");
+        if material == "tinted" {
+            value["isTintedGlass"] = json!(true);
+        }
+        if material != "clear"
+            && let Some(tint) = &g.tint_color
+            && let Ok(rgba) = hex_to_rgba(tint, 1., settings)
+        {
+            value["tintColor"] = rgba;
+        }
         value["brightness"] =
             json!((1. + e.color_controls.map_or(0., |c| c.brightness)).clamp(0., 2.));
         value["saturation"] = json!(e.color_controls.map_or(1., |c| c.saturation).clamp(0., 2.));
         value["depth"] = json!((g.depth / SKETCH_GLASS_DEPTH_SCALE).clamp(0., 1.));
         value["distortion"] = json!(g.refraction.clamp(0., 1.));
         value["chromaticAberrationMultiplier"] = json!(g.dispersion.clamp(0., 1.));
+        value["lightAngle"] = json!(if g.light_angle.is_finite() {
+            g.light_angle
+        } else {
+            45.
+        });
+        value["lightIntensity"] = json!(g.light_intensity.clamp(0., 1.));
         value["skipLightingEffects"] = json!(g.light_intensity == 0.);
-        value["isProgressive"] = json!(false);
+        if e.gradient_blur.is_some() {
+            value["isProgressive"] = json!(true);
+        }
     }
     value
 }
@@ -1181,14 +1299,25 @@ pub(super) fn modern_blurs(first: &Value, additional: Vec<Value>) -> Value {
 
 // Patch only the modeled native controls that actually changed. In
 // particular, editing frost must not quantize a small original unit depth or
-// discard disabled effects and future optional native fields.
-pub(super) fn edited_glass_blurs(source: &Value, current: &[Effect]) -> Option<Vec<Value>> {
+// discard disabled effects, progressive flags, and future optional native fields.
+pub(super) fn edited_glass_blurs(
+    source: &Value,
+    current: &[Effect],
+    settings: ColorSettings,
+) -> Option<(Vec<Value>, bool)> {
     let old: Vec<Effect> = serde_json::from_value(source.get("effects")?.clone()).ok()?;
     let current = blur_projection(current);
     if old.len() != current.len() {
         return None;
     }
-    let mut parts = source.get("blurs")?.as_array()?.clone();
+    let (mut parts, had_array) = if let Some(array) = source.get("blurs").and_then(Value::as_array)
+    {
+        (array.clone(), true)
+    } else if let Some(single) = source.get("blur").filter(|v| v.is_object()) {
+        (vec![single.clone()], false)
+    } else {
+        return None;
+    };
     let mut matched = parts
         .iter_mut()
         .filter(|b| sketch_blur_enabled(b) || b.get("type").and_then(Value::as_i64) == Some(4));
@@ -1200,18 +1329,26 @@ pub(super) fn edited_glass_blurs(source: &Value, current: &[Effect]) -> Option<V
         if before.glass.is_none() || after.glass.is_none() || raw["type"] != 4 {
             return None;
         }
-        let baseline = sketch_blur_value(before);
-        let update = sketch_blur_value(after);
-        for (key, value) in update.as_object()? {
-            if baseline.get(key) != Some(value) {
-                raw[key] = value.clone();
+        let baseline = sketch_blur_value(before, settings);
+        let update = sketch_blur_value(after, settings);
+        let baseline_map = baseline.as_object()?;
+        let update_map = update.as_object()?;
+        let raw_map = raw.as_object_mut()?;
+        for (key, value) in update_map {
+            if baseline_map.get(key) != Some(value) {
+                raw_map.insert(key.clone(), value.clone());
+            }
+        }
+        for key in baseline_map.keys() {
+            if !update_map.contains_key(key) {
+                raw_map.remove(key);
             }
         }
     }
     if matched.next().is_some() {
         return None;
     }
-    Some(parts)
+    Some((parts, had_array))
 }
 // Old FD files may contain admitted paints in the former noise-retention
 // list. Do not resurrect or duplicate those paints on compatibility export.
@@ -1392,4 +1529,307 @@ pub(super) fn blur_projection(effects: &[Effect]) -> Vec<Effect> {
             effect
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::{Document, GlassParameters};
+    use std::io::Write;
+
+    fn glass_doc(glass: GlassParameters, radius: f64) -> Document {
+        let mut node = crate::facet::sample_node("glass-1", "rectangle");
+        node.name = "Liquid Glass".into();
+        node.width = 200.;
+        node.height = 120.;
+        let effect_color = glass.tint_color.clone().unwrap_or_else(|| "#000000".into());
+        node.effects.push(Effect {
+            id: "fx-glass".into(),
+            kind: "glass".into(),
+            visible: true,
+            radius,
+            x: 0.,
+            y: 0.,
+            spread: 0.,
+            color: effect_color,
+            opacity: 1.,
+            blend: "normal".into(),
+            amount: 0.,
+            glass: Some(glass),
+            color_controls: None,
+            texture: None,
+            noise: None,
+            gradient_blur: None,
+            inactive_gradient_blur: None,
+            zoom_blur: None,
+            motion_angle: 0.,
+            motion_zoom_origin: None,
+            show_shadow_behind_node: None,
+            shadow_knockout: false,
+            sketch_shadow_offset: false,
+            sketch_backdrop: true,
+        });
+        let mut doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 17,
+            "id": "glass-doc",
+            "name": "Glass",
+            "pages": [{"id": "page-1", "name": "Page 1", "children": ["glass-1"], "background": "#ffffff"}],
+            "nodes": {}
+        }))
+        .unwrap();
+        doc.nodes.insert("glass-1".into(), node);
+        doc
+    }
+
+    fn strip_futureox_userinfo(archive: &[u8]) -> Vec<u8> {
+        let mut files = read_zip(archive).unwrap();
+        let page_key = files
+            .keys()
+            .find(|k| k.starts_with("pages/"))
+            .unwrap()
+            .clone();
+        let mut page: Value = serde_json::from_slice(&files[&page_key]).unwrap();
+        for layer in page["layers"].as_array_mut().unwrap() {
+            if let Some(obj) = layer.as_object_mut() {
+                obj.remove("userInfo");
+            }
+        }
+        files.insert(page_key, serde_json::to_vec(&page).unwrap());
+        let mut sink = std::io::Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut sink);
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            for (name, bytes) in files {
+                zip.start_file(name, options).unwrap();
+                zip.write_all(&bytes).unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        sink.into_inner()
+    }
+
+    fn native_blur_zip(blur: Value, modern: bool) -> Vec<u8> {
+        let mut style = json!({
+            "_class": "style",
+            "fills": [],
+            "borders": [],
+            "shadows": [],
+            "contextSettings": {"_class": "graphicsContextSettings", "blendMode": 0, "opacity": 1.0}
+        });
+        if modern {
+            style["blurs"] = json!([blur]);
+        } else {
+            style["blur"] = blur;
+        }
+        let layer = json!({
+            "_class": "rectangle",
+            "do_objectID": "GLASS-1",
+            "name": "Glass Layer",
+            "frame": {"_class": "rect", "x": 0.0, "y": 0.0, "width": 160.0, "height": 96.0},
+            "style": style
+        });
+        let mut sink = std::io::Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut sink);
+            let options = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            for (name, val) in [
+                ("meta.json", json!({"appVersion": "2026.4"})),
+                (
+                    "document.json",
+                    json!({"_class": "document", "do_objectID": "DOC-1", "colorSpace": 1,
+                           "pages": [{"_ref": "pages/p1"}]}),
+                ),
+                (
+                    "pages/p1.json",
+                    json!({"_class": "page", "do_objectID": "p1", "name": "Page 1", "layers": [layer]}),
+                ),
+            ] {
+                zip.start_file(name, options).unwrap();
+                zip.write_all(&serde_json::to_vec(&val).unwrap()).unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        sink.into_inner()
+    }
+
+    #[test]
+    fn sketch_glass_clear_tinted_custom_roundtrip_losslessly_through_native_blur() {
+        let cases = [
+            (
+                "clear",
+                GlassParameters {
+                    bevel_size: None,
+                    splay: None,
+                    material: Some("clear".into()),
+                    tint_color: None,
+                    depth: 8.,
+                    refraction: 0.5,
+                    dispersion: 0.,
+                    light_angle: 120.,
+                    light_intensity: 0.75,
+                },
+                6.,
+            ),
+            (
+                "tinted",
+                GlassParameters {
+                    bevel_size: None,
+                    splay: None,
+                    material: Some("tinted".into()),
+                    tint_color: Some("#3388ff".into()),
+                    depth: 10.,
+                    refraction: 0.65,
+                    dispersion: 0.15,
+                    light_angle: -30.,
+                    light_intensity: 0.6,
+                },
+                12.,
+            ),
+            (
+                "custom",
+                GlassParameters {
+                    bevel_size: None,
+                    splay: None,
+                    material: Some("custom".into()),
+                    tint_color: Some("color(srgb 0.2 0.6 1 / 0.5)".into()),
+                    depth: 12.,
+                    refraction: 0.8,
+                    dispersion: 0.35,
+                    light_angle: 210.,
+                    light_intensity: 0.9,
+                },
+                14.,
+            ),
+        ];
+
+        for (label, expected, radius) in cases {
+            let doc = glass_doc(expected.clone(), radius);
+            let exported = export_sketch(&doc).unwrap();
+            // Strip Futureox private userInfo so re-import MUST reconstruct every
+            // field strictly from the native Sketch blur dictionary.
+            let native_only = strip_futureox_userinfo(&exported);
+            let reopened = import_sketch(&native_only).unwrap();
+            let node = reopened
+                .nodes
+                .values()
+                .find(|n| n.name == "Liquid Glass")
+                .expect(label);
+            let fx = node.effects.first().expect(label);
+            assert_eq!(fx.kind, "glass", "{label}");
+            assert!((fx.radius - radius).abs() < 1e-9, "{label}");
+            let got = fx.glass.as_ref().expect(label);
+            assert_eq!(got.material, expected.material, "{label}");
+            assert_eq!(got.tint_color, expected.tint_color, "{label}");
+            assert!(
+                (got.light_angle - expected.light_angle).abs() < 1e-9,
+                "{label}"
+            );
+            assert!(
+                (got.light_intensity - expected.light_intensity).abs() < 1e-9,
+                "{label}"
+            );
+            assert!((got.depth - expected.depth).abs() < 1e-9, "{label}");
+            assert!(
+                (got.refraction - expected.refraction).abs() < 1e-9,
+                "{label}"
+            );
+            assert!(
+                (got.dispersion - expected.dispersion).abs() < 1e-9,
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn sketch_glass_preserves_is_progressive_and_clears_tint_when_switched_to_clear() {
+        let native_blur = json!({
+            "_class": "blur",
+            "isEnabled": true,
+            "type": 4,
+            "radius": 10.0,
+            "isCustomGlass": false,
+            "glassMaterial": "tinted",
+            "isTintedGlass": true,
+            "tintColor": {"_class": "color", "red": 0.2, "green": 0.4, "blue": 0.8, "alpha": 1.0},
+            "lightAngle": 135.0,
+            "lightIntensity": 0.8,
+            "skipLightingEffects": false,
+            "isProgressive": true,
+            "gradient": {
+                "_class": "gradient",
+                "gradientType": 0,
+                "from": "{0, 0.5}",
+                "to": "{1, 0.5}",
+                "stops": [
+                    {"_class": "gradientStop", "position": 0.0, "color": {"alpha": 0.0}},
+                    {"_class": "gradientStop", "position": 1.0, "color": {"alpha": 1.0}}
+                ]
+            }
+        });
+        for modern in [false, true] {
+            let mut doc = import_sketch(&native_blur_zip(native_blur.clone(), modern)).unwrap();
+            let glass = doc.nodes["GLASS-1"].effects[0].glass.as_ref().unwrap();
+            assert_eq!(glass.material.as_deref(), Some("tinted"));
+            assert_eq!(glass.tint_color.as_deref(), Some("#3366cc"));
+            assert!((glass.light_angle - 135.0).abs() < 1e-9);
+            assert!((glass.light_intensity - 0.8).abs() < 1e-9);
+
+            // Edit lightAngle and switch tinted -> clear; isProgressive & gradient must survive,
+            // while stale tintColor / isTintedGlass must be removed cleanly.
+            let g_mut = doc.nodes.get_mut("GLASS-1").unwrap().effects[0]
+                .glass
+                .as_mut()
+                .unwrap();
+            g_mut.light_angle = 75.0;
+            g_mut.material = Some("clear".into());
+            g_mut.tint_color = None;
+
+            let exported = export_sketch(&doc).unwrap();
+            let files = read_zip(&exported).unwrap();
+            let page_key = files.keys().find(|k| k.starts_with("pages/")).unwrap();
+            let page: Value = serde_json::from_slice(&files[page_key]).unwrap();
+            let style = &page["layers"][0]["style"];
+            let blur_out = if modern {
+                &style["blurs"][0]
+            } else {
+                &style["blur"]
+            };
+            assert_eq!(blur_out["isProgressive"], json!(true), "modern={modern}");
+            assert!(blur_out.get("gradient").is_some(), "modern={modern}");
+            assert_eq!(blur_out["lightAngle"], json!(75.0), "modern={modern}");
+            assert_eq!(blur_out["glassMaterial"], json!("clear"), "modern={modern}");
+            assert!(blur_out.get("tintColor").is_none(), "modern={modern}");
+            assert!(blur_out.get("isTintedGlass").is_none(), "modern={modern}");
+        }
+    }
+
+    #[test]
+    fn sketch_glass_rejects_malformed_material_tint_and_light_angle_fail_closed() {
+        let bad_material =
+            json!({"_class": "blur", "isEnabled": true, "type": 4, "glassMaterial": "frosted"});
+        assert!(sketch_glass(&bad_material, ColorSpace::Srgb).is_none());
+
+        let bad_tint =
+            json!({"_class": "blur", "isEnabled": true, "type": 4, "tintColor": "not-a-color"});
+        assert!(sketch_glass(&bad_tint, ColorSpace::Srgb).is_none());
+
+        let bad_angle =
+            json!({"_class": "blur", "isEnabled": true, "type": 4, "lightAngle": "diagonal"});
+        assert!(sketch_glass(&bad_angle, ColorSpace::Srgb).is_none());
+
+        // Native Sketch 2026 tinted glass detected from isCustomGlass:false + valid tintColor
+        let implicit_tinted = json!({
+            "_class": "blur", "isEnabled": true, "type": 4,
+            "isCustomGlass": false,
+            "tintColor": {"_class": "color", "red": 1.0, "green": 0.0, "blue": 0.0, "alpha": 1.0},
+            "lightAngle": -60.0
+        });
+        let fx = sketch_glass(&implicit_tinted, ColorSpace::Srgb).unwrap();
+        let g = fx.glass.unwrap();
+        assert_eq!(g.material.as_deref(), Some("tinted"));
+        assert_eq!(g.tint_color.as_deref(), Some("#ff0000"));
+        assert!((g.light_angle - (-60.0)).abs() < 1e-9);
+    }
 }

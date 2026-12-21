@@ -211,6 +211,72 @@ test('a draft undo after adding a curve restores the exact authored handle', () 
   expect(undone.network.vertices).toHaveLength(2)
 })
 
+test('#4491 clicking the last anchor to retract its outgoing handle preserves the incoming curve c2', () => {
+  let draft = empty()
+  draft = penPointerDown(draft, { x: 0, y: 0 }, false, 8).draft
+  draft = penHandleMove(draft, draft.last!, { x: 0, y: 0 }, { x: 0, y: 40 }, false, false, 2)
+  const second = penPointerDown(draft, { x: 100, y: 0 }, false, 8)
+  draft = penHandleMove(second.draft, second.dragVertex!, { x: 100, y: 0 }, { x: 140, y: -30 }, false, false, 2)
+  const incoming = draft.network.edges[0].c2
+  expect(incoming).toEqual(mirrorAcross({ x: 100, y: 0 }, { x: 140, y: -30 }))
+  const retract = penPointerDown(draft, { x: 100, y: 0 }, false, 8)
+  expect(retract.dragVertex).toBe(draft.last)
+  expect(retract.draft.outgoing).toBeUndefined()
+  expect(retract.draft.network.edges[0].c2).toEqual(incoming)
+})
+
+test('#4491 delete and heal remaps filled faces through the merged edge instead of dropping them', () => {
+  const network: Network = {
+    fillRule: 'evenodd',
+    vertices: [{ id: 'a', x: 0, y: 0 }, { id: 'b', x: 100, y: 0 }, { id: 'c', x: 100, y: 100 }, { id: 'd', x: 0, y: 100 }],
+    edges: [
+      { id: 'e1', from: 'a', to: 'b' },
+      { id: 'e2', from: 'b', to: 'c' },
+      { id: 'e3', from: 'c', to: 'd' },
+      { id: 'e4', from: 'd', to: 'a' },
+    ],
+    filledFaces: [['e1', 'e2', 'e3', 'e4']],
+  }
+  const healed = deleteAndHealVertex(network, 'b')
+  expect(healed.vertices.map(vertex => vertex.id)).toEqual(['a', 'c', 'd'])
+  expect(healed.edges).toHaveLength(3)
+  expect(healed.filledFaces).toHaveLength(1)
+  expect(healed.filledFaces?.[0]).toHaveLength(3)
+  expect(new Set(healed.filledFaces?.[0])).toEqual(new Set(healed.edges.map(edge => edge.id)))
+  expect(network.filledFaces?.[0]).toHaveLength(4)
+})
+
+test('#4491 branch hubs do not mirror or redirect unrelated handles', () => {
+  const network: Network = {
+    fillRule: 'nonzero',
+    vertices: [
+      { id: 'h', x: 0, y: 0 }, { id: 'a', x: 100, y: 0 },
+      { id: 'b', x: -50, y: 80 }, { id: 'c', x: -50, y: -80 },
+    ],
+    edges: [
+      { id: 'out', from: 'h', to: 'a', c1: { x: 30, y: 0 } },
+      { id: 'in1', from: 'b', to: 'h', c2: { x: -20, y: 30 } },
+      { id: 'in2', from: 'c', to: 'h', c2: { x: -20, y: -30 } },
+    ],
+    curveModes: { h: 'mirrored' },
+  }
+  const explicit = dragBezierHandle(network, 'out', 'c1', { x: 40, y: 20 }, false)
+  expect(explicit.edges.find(edge => edge.id === 'out')?.c1).toEqual({ x: 40, y: 20 })
+  expect(explicit.edges.find(edge => edge.id === 'in1')?.c2).toEqual({ x: -20, y: 30 })
+  expect(explicit.edges.find(edge => edge.id === 'in2')?.c2).toEqual({ x: -20, y: -30 })
+  const inferredNetwork = structuredClone(network)
+  delete inferredNetwork.curveModes
+  const inferred = dragBezierHandle(inferredNetwork, 'out', 'c1', { x: 40, y: 20 }, false)
+  expect(inferred.edges.find(edge => edge.id === 'in1')?.c2).toEqual({ x: -20, y: 30 })
+  expect(inferred.edges.find(edge => edge.id === 'in2')?.c2).toEqual({ x: -20, y: -30 })
+  const draft: PenDraft = { network: structuredClone(network), last: 'h', first: 'h' }
+  const dragged = penHandleMove(draft, 'h', { x: 0, y: 0 }, { x: 20, y: 10 }, false, false, 2)
+  expect(dragged.outgoing).toEqual({ x: 20, y: 10 })
+  expect(dragged.network.edges.find(edge => edge.id === 'out')?.c1).toEqual({ x: 30, y: 0 })
+  expect(dragged.network.edges.find(edge => edge.id === 'in1')?.c2).toEqual({ x: -20, y: 30 })
+  expect(dragged.network.edges.find(edge => edge.id === 'in2')?.c2).toEqual({ x: -20, y: -30 })
+})
+
 test('Space translates a pen anchor and both incident handles rigidly', () => {
   let draft = empty()
   draft = penPointerDown(draft, { x: 0, y: 0 }, false, 8).draft

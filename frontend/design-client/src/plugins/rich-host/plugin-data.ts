@@ -41,16 +41,18 @@ export type StoredTextStyleMeta = {
 export type PluginDataStore = {
   nodes?: ByTarget
   pages?: ByTarget
+  paintStyles?: ByTarget
   root?: ByPlugin
   shared?: Record<string, SharedGroup>
   relaunch?: RelaunchStore
   gridStyles?: Record<string, StoredGridStyle>
   nodeGridStyles?: Record<string, string>
+  styleDescriptions?: Record<string, string>
   textStyleMeta?: Record<string, StoredTextStyleMeta>
   counterAxisSpacingLinks?: Record<string, true>
 }
 
-export type PluginDataScope = 'node' | 'page' | 'root'
+export type PluginDataScope = 'node' | 'page' | 'root' | 'paintStyle'
 
 export type NodeRelaunchAction = {
   pluginId: string
@@ -117,7 +119,7 @@ export function pageRelaunchActions(document: DesignDocument, pageId: string): N
 
 function bucket(store: PluginDataStore, scope: PluginDataScope, id: string, pluginId: string): Bucket {
   if (scope === 'root') return store.root?.[pluginId] ?? {}
-  const table = scope === 'page' ? store.pages : store.nodes
+  const table = scope === 'paintStyle' ? store.paintStyles : scope === 'page' ? store.pages : store.nodes
   return table?.[id]?.[pluginId] ?? {}
 }
 
@@ -193,6 +195,24 @@ export function relaunchDataSet(store: PluginDataStore, scope: PluginDataScope, 
     group[field] = Object.keys(table).length ? table : undefined
   }
   store.relaunch = group.nodes || group.pages || group.root ? group : undefined
+}
+
+export function styleDescriptionGet(store: PluginDataStore, styleId: string): string {
+  return store.styleDescriptions?.[styleId] ?? ''
+}
+
+export function styleDescriptionSet(store: PluginDataStore, styleId: string, description: string) {
+  const next = { ...(store.styleDescriptions ?? {}) }
+  if (description) next[styleId] = description
+  else delete next[styleId]
+  store.styleDescriptions = Object.keys(next).length ? next : undefined
+}
+
+export function styleDescriptionDelete(store: PluginDataStore, styleId: string) {
+  if (!store.styleDescriptions?.[styleId]) return
+  const next = { ...store.styleDescriptions }
+  delete next[styleId]
+  store.styleDescriptions = Object.keys(next).length ? next : undefined
 }
 
 export function gridStyleList(store: PluginDataStore): Array<{ id: string } & StoredGridStyle> {
@@ -319,7 +339,7 @@ export function pluginDataSet(store: PluginDataStore, scope: PluginDataScope, id
     store.root = Object.keys(root).length ? root : undefined
     return
   }
-  const field = scope === 'page' ? 'pages' : 'nodes'
+  const field = scope === 'paintStyle' ? 'paintStyles' : scope === 'page' ? 'pages' : 'nodes'
   const table = putPlugin(store[field] ?? {}, id, plugin, name, value)
   store[field] = Object.keys(table).length ? table : undefined
 }
@@ -352,11 +372,13 @@ export function pluginDataEmpty(store: PluginDataStore) {
   return (
     !store.nodes &&
     !store.pages &&
+    !store.paintStyles &&
     !store.root &&
     !store.shared &&
     !store.relaunch &&
     !store.gridStyles &&
     !store.nodeGridStyles &&
+    !store.styleDescriptions &&
     !store.textStyleMeta &&
     !store.counterAxisSpacingLinks
   )
@@ -372,6 +394,12 @@ function dropMissing(document: DesignDocument, store: PluginDataStore): PluginDa
   if (store.pages) {
     const kept = Object.fromEntries(Object.entries(store.pages).filter(([id]) => pages.has(id)))
     if (Object.keys(kept).length) next.pages = kept
+  }
+  if (store.paintStyles) {
+    const styles = document.designSystem?.styles ?? {}
+    const kept = Object.fromEntries(Object.entries(store.paintStyles)
+      .filter(([id]) => Object.hasOwn(styles, id) && styles[id].kind === 'paint'))
+    if (Object.keys(kept).length) next.paintStyles = kept
   }
   if (store.root && Object.keys(store.root).length) next.root = store.root
   if (store.relaunch) {
@@ -412,6 +440,14 @@ function dropMissing(document: DesignDocument, store: PluginDataStore): PluginDa
       Object.entries(store.nodeGridStyles).filter(([nodeId, styleId]) => document.nodes[nodeId] && next.gridStyles?.[styleId]),
     )
     if (Object.keys(kept).length) next.nodeGridStyles = kept
+  }
+  if (store.styleDescriptions) {
+    const styles = document.designSystem?.styles ?? {}
+    const kept = Object.fromEntries(
+      Object.entries(store.styleDescriptions).filter(([styleId, description]) =>
+        Object.hasOwn(styles, styleId) && typeof description === 'string' && description.length > 0 && description.length <= 1000),
+    )
+    if (Object.keys(kept).length) next.styleDescriptions = kept
   }
   if (store.textStyleMeta) {
     const styles = document.designSystem?.styles ?? {}

@@ -384,7 +384,8 @@ fn in_file_layout_font_variants_and_missing_targets_stay_partial() {
                 "stackPrimarySizing": "FIXED",
                 "stackCounterSizing": "FIXED",
                 "stackPrimaryAlignItems": "CENTER",
-                "proportionsConstrained": true
+                "proportionsConstrained": true,
+                "targetAspectRatio": {"value": {"x": 11., "y": 22.}}
             },
             {
                 "guidPath": {"guids": [g(1, 11)]},
@@ -463,6 +464,7 @@ fn in_file_layout_font_variants_and_missing_targets_stay_partial() {
     assert_eq!(frame_fields["sizing"]["width"], "fixed");
     assert_eq!(frame_fields["sizing"]["height"], "fixed");
     assert_eq!(frame_fields["constrainProportions"], json!(true));
+    assert_eq!(frame_fields["targetAspectRatio"], json!([11., 22.]));
     let grown = spec.overrides.get("fig-1-11").unwrap();
     assert_eq!(grown["sizing"]["width"], "fill");
     assert_eq!(grown["sizing"]["height"], "fill");
@@ -537,6 +539,7 @@ fn in_file_layout_font_variants_and_missing_targets_stay_partial() {
         "textTracking",
         "toggledOnOTFeatures",
         "proportionsConstrained",
+        "targetAspectRatio",
         "variableConsumptionMap.RECTANGLE_TOP_LEFT_CORNER_RADIUS",
     ] {
         assert!(
@@ -1666,4 +1669,238 @@ fn consumption_maps_bind_kernel_fields_and_keep_the_raw_table() {
         [5., 5., 5., 5.]
     );
     assert_eq!(generated_at(&undone, "fig-1-16").radii, [9., 5., 5., 5.]);
+}
+
+#[test]
+fn instance_override_target_aspect_ratio_round_trips_through_fig() {
+    let doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 7,
+        "id": "aspect-override",
+        "name": "Aspect override",
+        "pages": [{
+            "id": "p",
+            "name": "Page",
+            "background": "#ffffff",
+            "children": ["master", "inst"]
+        }],
+        "nodes": {
+            "master": {
+                "id": "master",
+                "name": "Master",
+                "kind": "frame",
+                "width": 100.0,
+                "height": 100.0,
+                "children": ["child"],
+                "component": {"variants": {}, "properties": {}}
+            },
+            "child": {
+                "id": "child",
+                "name": "Child",
+                "kind": "rectangle",
+                "width": 40.0,
+                "height": 20.0,
+                "componentKey": "child"
+            },
+            "inst": {
+                "id": "inst",
+                "name": "Instance",
+                "kind": "frame",
+                "width": 100.0,
+                "height": 100.0,
+                "instance": {
+                    "componentId": "master",
+                    "overrides": {
+                        "child": {
+                            "constrainProportions": true,
+                            "targetAspectRatio": [100.0, 50.0]
+                        }
+                    }
+                }
+            }
+        }
+    }))
+    .unwrap();
+    doc.validate().unwrap();
+    let archive = futureox_design_kernel::fig::export_fig(&doc).unwrap();
+    let files = futureox_design_kernel::interop::read_zip_public(&archive).unwrap();
+    let decoded = futureox_design_kernel::fig::decode_canvas(&files["canvas.fig"]).unwrap();
+    let instance = decoded["nodeChanges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["name"] == "Instance")
+        .unwrap();
+    let overrides = instance["symbolData"]["symbolOverrides"]
+        .as_array()
+        .unwrap();
+    let child = overrides
+        .iter()
+        .find(|entry| entry.get("targetAspectRatio").is_some())
+        .expect("targetAspectRatio override exported");
+    assert_eq!(child["proportionsConstrained"], json!(true));
+    assert_eq!(
+        child["targetAspectRatio"],
+        json!({"value": {"x": 100.0, "y": 50.0}})
+    );
+    let reopened =
+        futureox_design_kernel::fig::import_fig_native(&archive).unwrap();
+    let reopened_instance = reopened.nodes.values().find(|n| n.name == "Instance").unwrap();
+    let fields = reopened_instance
+        .instance
+        .as_ref()
+        .unwrap()
+        .overrides
+        .values()
+        .find(|fields| fields.get("targetAspectRatio").is_some())
+        .expect("targetAspectRatio override survived import");
+    assert_eq!(fields["targetAspectRatio"], json!([100.0, 50.0]));
+    assert_eq!(fields["constrainProportions"], json!(true));
+}
+
+#[test]
+fn fig_export_preserves_explicit_null_target_aspect_ratio_override_4595() {
+    let doc: Document = serde_json::from_value(json!({
+        "id": "clear-target-aspect-ratio-4595",
+        "name": "Clear Target Aspect Ratio Override #4595",
+        "schemaVersion": 7,
+        "pages": [{
+            "id": "page-1",
+            "name": "Page 1",
+            "background": "#f5f5f5",
+            "children": ["master", "inst-cleared", "inst-inherited"]
+        }],
+        "nodes": {
+            "master": {
+                "id": "master",
+                "name": "Master",
+                "kind": "frame",
+                "width": 100.0,
+                "height": 100.0,
+                "children": ["child"],
+                "component": { "variants": {}, "properties": {} }
+            },
+            "child": {
+                "id": "child",
+                "name": "RatioBox",
+                "kind": "rectangle",
+                "width": 50.0,
+                "height": 25.0,
+                "constrainProportions": true,
+                "targetAspectRatio": [2.0, 1.0],
+                "componentKey": "child"
+            },
+            "inst-cleared": {
+                "id": "inst-cleared",
+                "name": "Instance Cleared",
+                "kind": "frame",
+                "transform": [1.0, 0.0, 0.0, 1.0, 140.0, 0.0],
+                "width": 100.0,
+                "height": 100.0,
+                "instance": {
+                    "componentId": "master",
+                    "overrides": {
+                        "child": { "targetAspectRatio": null }
+                    }
+                }
+            },
+            "inst-inherited": {
+                "id": "inst-inherited",
+                "name": "Instance Inherited",
+                "kind": "frame",
+                "transform": [1.0, 0.0, 0.0, 1.0, 280.0, 0.0],
+                "width": 100.0,
+                "height": 100.0,
+                "instance": {
+                    "componentId": "master",
+                    "overrides": {}
+                }
+            }
+        }
+    }))
+    .unwrap();
+    doc.validate().unwrap();
+
+    // Roundtrip through real binary FD first (matching #4595 reproduction).
+    let fd_bytes = futureox_design_kernel::binfmt::encode(&doc);
+    let fd_reopened = futureox_design_kernel::binfmt::decode(&fd_bytes).unwrap();
+    fd_reopened.validate().unwrap();
+
+    // Export through the native FIG exporter.
+    let archive = futureox_design_kernel::fig::export_fig(&fd_reopened).unwrap();
+    let files = futureox_design_kernel::interop::read_zip_public(&archive).unwrap();
+    let decoded = futureox_design_kernel::fig::decode_canvas(&files["canvas.fig"]).unwrap();
+    let cleared_inst = decoded["nodeChanges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["name"] == "Instance Cleared")
+        .unwrap();
+    let overrides = cleared_inst["symbolData"]["symbolOverrides"]
+        .as_array()
+        .unwrap();
+    let cleared_entry = overrides
+        .iter()
+        .find(|entry| entry.get("targetAspectRatio").is_some())
+        .expect("cleared targetAspectRatio override exported");
+    assert_eq!(cleared_entry["targetAspectRatio"], json!({}));
+    assert!(cleared_entry.get("proportionsConstrained").is_none());
+
+    // Re-import via native FIG importer and verify both authored overrides and resolved children.
+    let reopened = futureox_design_kernel::fig::import_fig_native(&archive).unwrap();
+    let reopened_cleared = reopened
+        .nodes
+        .values()
+        .find(|n| n.name == "Instance Cleared")
+        .expect("cleared instance reopened");
+    let cleared_fields = reopened_cleared
+        .instance
+        .as_ref()
+        .unwrap()
+        .overrides
+        .values()
+        .find(|fields| fields.contains_key("targetAspectRatio"))
+        .expect("explicit null targetAspectRatio override survived FIG roundtrip");
+    assert_eq!(cleared_fields["targetAspectRatio"], json!(null));
+    assert!(!cleared_fields.contains_key("constrainProportions"));
+
+    let cleared_id = reopened_cleared.id.clone();
+    let inherited_id = reopened
+        .nodes
+        .values()
+        .find(|n| n.name == "Instance Inherited")
+        .expect("inherited instance reopened")
+        .id
+        .clone();
+
+    let mut resolved = reopened.clone();
+    futureox_design_kernel::components::resolve(&mut resolved).unwrap();
+    let resolved_cleared_inst = &resolved.nodes[&cleared_id];
+    let cleared_child = &resolved.nodes[&resolved_cleared_inst.children[0]];
+    assert_eq!(cleared_child.target_aspect_ratio, None);
+    assert!(cleared_child.constrain_proportions);
+
+    let resolved_inherited_inst = &resolved.nodes[&inherited_id];
+    let inherited_child = &resolved.nodes[&resolved_inherited_inst.children[0]];
+    assert_eq!(inherited_child.target_aspect_ratio, Some([2.0, 1.0]));
+    assert!(inherited_child.constrain_proportions);
+
+    // Fail-closed negative control: malformed non-null targetAspectRatio still fails export.
+    let mut bad_doc = fd_reopened;
+    bad_doc
+        .nodes
+        .get_mut("inst-cleared")
+        .unwrap()
+        .instance
+        .as_mut()
+        .unwrap()
+        .overrides
+        .get_mut("child")
+        .unwrap()
+        .insert("targetAspectRatio".into(), json!([0.0, 1.0]));
+    let err = futureox_design_kernel::fig::export_fig(&bad_doc).unwrap_err();
+    let msg = err.to_string();
+    assert!(
+        msg.to_ascii_lowercase().contains("target aspect ratio") || msg.contains("targetAspectRatio"),
+        "expected target aspect ratio error, got: {msg}"
+    );
 }

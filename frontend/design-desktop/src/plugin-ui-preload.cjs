@@ -1,26 +1,230 @@
 'use strict'
 const { contextBridge, ipcRenderer } = require('electron')
 if (window.top === window && window.location.protocol === 'data:') {
-  window.addEventListener('message', event => {
-    if (event.source !== window) return
-    const data = event.data
-    if (!data || typeof data !== 'object' || !Object.hasOwn(data, 'pluginMessage') || data.fromHost === true) return
-    ipcRenderer.send('design-desktop:plugin-ui-message', { pluginMessage: data.pluginMessage })
-  })
+  const MAX_PENDING_INCOMING = 64
+  let incomingReady = false
+  let readyTimer = null
+  const pendingIncoming = []
+  // Capture native postMessage before executeInMainWorld wraps main-world window.postMessage.
+  const nativeIsolatedPostMessage = window.postMessage.bind(window)
+
+  const deliverIncoming = pluginMessage => {
+    nativeIsolatedPostMessage({ pluginMessage }, '*')
+  }
+
+  const flushIncoming = () => {
+    if (incomingReady) return
+    incomingReady = true
+    if (readyTimer !== null) {
+      clearTimeout(readyTimer)
+      readyTimer = null
+    }
+    while (pendingIncoming.length > 0) {
+      deliverIncoming(pendingIncoming.shift())
+    }
+  }
+
+  const scheduleReadyAfterMount = () => {
+    if (incomingReady) return
+    // Allow React/Preact useEffect and Svelte mount callbacks to register
+    // window.onmessage / addEventListener('message') before delivering startup
+    // figma.ui.postMessage payloads (#4628, #4633). Keep a bounded timer
+    // fallback for hidden (visible: false) windows where rAF may throttle.
+    if (readyTimer === null) {
+      readyTimer = setTimeout(flushIncoming, 120)
+    }
+    if (typeof window.requestAnimationFrame === 'function') {
+      window.requestAnimationFrame(() => setTimeout(flushIncoming, 0))
+    } else {
+      setTimeout(flushIncoming, 0)
+    }
+  }
+
+  if (document.readyState === 'complete') {
+    scheduleReadyAfterMount()
+  } else {
+    window.addEventListener('load', scheduleReadyAfterMount, { once: true })
+  }
+
   ipcRenderer.on('design-desktop:plugin-ui-deliver', (_event, value) => {
     if (!value || typeof value !== 'object' || !Object.hasOwn(value, 'pluginMessage')) return
-    window.postMessage({ pluginMessage: value.pluginMessage, fromHost: true }, '*')
+    if (!incomingReady) {
+      if (pendingIncoming.length < MAX_PENDING_INCOMING) pendingIncoming.push(value.pluginMessage)
+      return
+    }
+    deliverIncoming(value.pluginMessage)
+  })
+
+  const NOTICE_TEXT = {
+    en: {
+      networkBlocked: 'Local sandbox policy blocked external network resources requested by this plugin UI.',
+      dismiss: 'Dismiss',
+    },
+    'zh-CN': {
+      networkBlocked: '本机离线沙箱策略已阻止此插件界面加载外部网络资源。',
+      dismiss: '知道了',
+    },
+  }
+  let noticeBannerShown = false
+  const mountNoticeBanner = locale => {
+    if (noticeBannerShown) return
+    const attach = () => {
+      if (noticeBannerShown) return
+      const parent = document.body || document.documentElement
+      if (!parent) return
+      noticeBannerShown = true
+      const copy = NOTICE_TEXT[locale] ?? NOTICE_TEXT['zh-CN']
+      const host = document.createElement('div')
+      host.setAttribute('data-futureox-plugin-notice', 'network-blocked')
+      const shadow = host.attachShadow({ mode: 'closed' })
+      const style = document.createElement('style')
+      style.textContent = [
+        ':host { all: initial; position: fixed; top: 0; left: 0; right: 0; z-index: 2147483646; font-family: system-ui, -apple-system, sans-serif; }',
+        '.bar { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; padding: 8px 10px; background: #fff8eb; color: #5c3b09; border-bottom: 1px solid #f0c97a; font-size: 12px; line-height: 1.4; box-shadow: 0 2px 6px rgba(0,0,0,0.08); }',
+        '.msg { flex: 1 1 auto; }',
+        '.btn { flex: none; border: 1px solid #d7b269; border-radius: 4px; background: #fff; color: #5c3b09; padding: 2px 8px; font-size: 11px; cursor: pointer; }',
+        '.btn:hover { background: #fdf1d6; }',
+      ].join('\n')
+      const bar = document.createElement('div')
+      bar.className = 'bar'
+      bar.setAttribute('role', 'status')
+      const msg = document.createElement('span')
+      msg.className = 'msg'
+      msg.textContent = copy.networkBlocked
+      const closeBtn = document.createElement('button')
+      closeBtn.type = 'button'
+      closeBtn.className = 'btn'
+      closeBtn.textContent = copy.dismiss
+      closeBtn.addEventListener('click', () => { host.remove() })
+      bar.append(msg, closeBtn)
+      shadow.append(style, bar)
+      parent.append(host)
+    }
+    if (document.body || document.documentElement) attach()
+    else window.addEventListener('DOMContentLoaded', attach, { once: true })
+  }
+
+  ipcRenderer.on('design-desktop:plugin-ui-notice', (_event, value) => {
+    if (!value || typeof value !== 'object') return
+    if (value.kind === 'network-blocked') {
+      mountNoticeBanner(Object.hasOwn(NOTICE_TEXT, value.locale) ? value.locale : 'zh-CN')
+    }
+  })
+
+  contextBridge.exposeInMainWorld('__futureoxPluginSendMessage', pluginMessage => {
+    ipcRenderer.send('design-desktop:plugin-ui-message', { pluginMessage })
+    if (!incomingReady) setTimeout(flushIncoming, 0)
+  })
+  contextBridge.exposeInMainWorld('__futureoxPluginSendDrop', pluginDrop => {
+    ipcRenderer.send('design-desktop:plugin-ui-drop', { pluginDrop })
   })
   contextBridge.exposeInMainWorld('__futureoxPluginFetch', (url, method, accept) =>
     ipcRenderer.invoke('design-desktop:plugin-ui-fetch', { url, method, accept }))
   contextBridge.executeInMainWorld({
     func: () => {
+      const sendMessage = window.__futureoxPluginSendMessage
+      const sendDrop = window.__futureoxPluginSendDrop
       const ask = window.__futureoxPluginFetch
+      try { delete window.__futureoxPluginSendMessage } catch {}
+      try { delete window.__futureoxPluginSendDrop } catch {}
       try { delete window.__futureoxPluginFetch } catch {}
+
+      // Intercept parent.postMessage / window.postMessage for Figma plugin
+      // payloads so a top-level BrowserWindow (where window.parent === window)
+      // forwards directly to the host without echoing back into the UI's own
+      // window.onmessage listener (#4636, #4628, #4652).
+      const nativePostMessage = window.postMessage.bind(window)
+      window.postMessage = function (message) {
+        if (message && typeof message === 'object') {
+          if (Object.prototype.hasOwnProperty.call(message, 'pluginMessage')) {
+            sendMessage(message.pluginMessage)
+            return
+          }
+          if (Object.prototype.hasOwnProperty.call(message, 'pluginDrop')) {
+            sendDrop(message.pluginDrop)
+            return
+          }
+        }
+        return nativePostMessage.apply(window, arguments)
+      }
+
+      // Render plugin window.alert() as an app-owned in-window modal rather
+      // than a native OS message box with window chrome buttons (#4630).
+      const alertQueue = []
+      let alertHost = null
+      const showNextAlert = () => {
+        if (alertHost || alertQueue.length === 0) return
+        const mount = () => {
+          if (alertHost || alertQueue.length === 0) return
+          const parent = document.body || document.documentElement
+          if (!parent) return
+          const text = alertQueue.shift()
+          const host = document.createElement('div')
+          host.setAttribute('data-futureox-plugin-alert', '1')
+          alertHost = host
+          const shadow = host.attachShadow({ mode: 'closed' })
+          const style = document.createElement('style')
+          style.textContent = [
+            ':host { all: initial; position: fixed; inset: 0; z-index: 2147483647; font-family: system-ui, -apple-system, sans-serif; }',
+            '.backdrop { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(0, 0, 0, 0.38); }',
+            '.card { box-sizing: border-box; width: 100%; max-width: 300px; background: var(--figma-color-bg, #ffffff); color: var(--figma-color-text, #1f2329); border: 1px solid var(--figma-color-border, #d8dde6); border-radius: 10px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.24); padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }',
+            '.body { margin: 0; font-size: 13px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow: auto; }',
+            '.actions { display: flex; justify-content: flex-end; }',
+            '.ok { border: 0; border-radius: 6px; background: var(--figma-color-bg-brand, #0d99ff); color: var(--figma-color-text-onbrand, #ffffff); padding: 6px 16px; font-size: 12px; font-weight: 600; cursor: pointer; }',
+            '.ok:focus-visible { outline: 2px solid var(--figma-color-border-brand, #0d99ff); outline-offset: 2px; }',
+          ].join('\n')
+          const backdrop = document.createElement('div')
+          backdrop.className = 'backdrop'
+          const card = document.createElement('div')
+          card.className = 'card'
+          card.setAttribute('role', 'alertdialog')
+          card.setAttribute('aria-modal', 'true')
+          const body = document.createElement('p')
+          body.className = 'body'
+          body.textContent = text
+          const actions = document.createElement('div')
+          actions.className = 'actions'
+          const ok = document.createElement('button')
+          ok.type = 'button'
+          ok.className = 'ok'
+          const lang = (document.documentElement && document.documentElement.lang) || navigator.language || ''
+          ok.textContent = /^zh\b/i.test(lang) ? '确定' : 'OK'
+          const dismiss = () => {
+            window.removeEventListener('keydown', onKeyDown, true)
+            host.remove()
+            if (alertHost === host) alertHost = null
+            showNextAlert()
+          }
+          const onKeyDown = event => {
+            if (event.key === 'Escape' || event.key === 'Enter') {
+              event.preventDefault()
+              event.stopPropagation()
+              dismiss()
+            }
+          }
+          ok.addEventListener('click', dismiss)
+          window.addEventListener('keydown', onKeyDown, true)
+          actions.append(ok)
+          card.append(body, actions)
+          backdrop.append(card)
+          shadow.append(style, backdrop)
+          parent.append(host)
+          try { ok.focus({ preventScroll: true }) } catch {}
+        }
+        if (document.body || document.documentElement) mount()
+        else window.addEventListener('DOMContentLoaded', mount, { once: true })
+      }
+      window.alert = function (message) {
+        if (alertQueue.length >= 16) return
+        alertQueue.push(message === undefined ? '' : String(message).slice(0, 2000))
+        showNextAlert()
+      }
+
       const browserFetch = window.fetch.bind(window)
       window.fetch = async function (input, init) {
         const request = new Request(input, init)
-        if (new URL(request.url).protocol === 'data:') return browserFetch(input, init)
+        const protocol = new URL(request.url).protocol
+        if (protocol === 'data:' || protocol === 'blob:') return browserFetch(input, init)
         request.signal.throwIfAborted()
         if (request.credentials === 'include' || request.mode !== 'cors' ||
             [...request.headers.keys()].some(name => name !== 'accept'))

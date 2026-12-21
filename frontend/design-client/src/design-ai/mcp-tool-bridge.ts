@@ -103,6 +103,12 @@ export interface ToolExecutionResult {
   error?: string
 }
 
+export interface ToolExecutionContext {
+  signal?: AbortSignal
+  /** Per-prompt visible selection override; never mutates editor selection. */
+  selection?: readonly string[]
+}
+
 const DOMAIN_TRIGGERS: ReadonlyArray<{ group: ToolDomainGroup; pattern: RegExp }> = [
   { group: 'layout', pattern: /布局|排版|对齐|间距|分布|网格|auto\s*layout|layout|align|distribute|grid|padding|gap|resize|move|frame/i },
   { group: 'typography', pattern: /字体|字号|文案|文字|排版|行高|字重|样式|font|text|typography|style|heading|paragraph/i },
@@ -223,6 +229,9 @@ function summarizeNode(node: DesignNode) {
     radii: node.radii,
     fills: node.fills.filter(f => f.visible).map(f => (f.kind === 'solid' ? { kind: 'solid', color: f.color, opacity: f.opacity } : { kind: f.kind })),
     strokes: node.strokes.filter(s => s.visible).map(s => ({ width: s.width, align: s.align, color: s.paint.kind === 'solid' ? s.paint.color : s.paint.kind })),
+    ...(node.effects.some(e => e.visible) ? { effects: node.effects.filter(e => e.visible).map(e => e.kind) } : {}),
+    ...(node.styleRefs && Object.keys(node.styleRefs).length ? { styleRefs: node.styleRefs } : {}),
+    ...(node.kind === 'frame' && (node.layoutGrids?.length || node.layoutGrid) ? { layoutGridCount: node.layoutGrids?.length ?? 1 } : {}),
     ...(node.kind === 'text' ? { text: node.text, fontSize: node.fontSize, textStyle: node.textStyle } : {}),
     childCount: node.children.length,
     children: node.children.slice(0, 40),
@@ -686,13 +695,13 @@ export class DesignMcpBridge {
   }
 
   /** Builds a concise, high-signal system prompt documenting live canvas state + MCP + skills. */
-  buildSystemPrompt(targetPageId: string, gate: DesignToolGate): string {
+  buildSystemPrompt(targetPageId: string, gate: DesignToolGate, selection?: readonly string[]): string {
     const doc = this.editor.state.doc
     const fence = agentFence(this.editor)
     const pages = userPages(doc)
     const currentPage = pages.find(p => p.id === this.editor.state.page)
     const targetPage = pages.find(p => p.id === targetPageId) || currentPage
-    const selNodes = this.editor.state.selection
+    const selNodes = (selection ?? this.editor.state.selection)
       .map(id => doc.nodes[id])
       .filter((n): n is DesignNode => Boolean(n))
       .slice(0, 10)
@@ -719,8 +728,9 @@ export class DesignMcpBridge {
       '1. 先读后写：修改画布前，先用 get_selection / get_metadata / get_design_context / design_node_get 读取真实图层 ID 与属性，不要臆造节点 ID。',
       '2. 原子批量写入：多项关联设计修改尽量合并到单次 design_batch_apply，确保单步撤销（Undo）与版本锁一致。',
       '3. 视觉与规范自检：完成重要设计改动后，可用 design_parallel_audit 并行检查设计规范、WCAG 对比度与布局重叠，或调用 get_screenshot 视觉复核。',
-      '4. 工具发现与任务清单：多步骤复杂任务可用 design_task_plan 展示实时进度；系统内置 147 个 Design API 工具，可调用 design_tool_search 按关键词即时解锁。',
+      '4. 工具发现与任务清单：多步骤复杂任务可用 design_task_plan 展示实时进度；系统内置 ' + this.designApiTools.length + ' 个 Design API 工具，可调用 design_tool_search 按关键词即时解锁。',
       '5. 引用图层时用反引号包裹节点 ID（如 `node_id`），用户可直接点击定位到画布图层。',
+      '6. 深度样式：共享样式覆盖颜色/文字/效果/布局网格。先用 design_style_list / design_style_get 读取；用 design_style_create、design_style_update、design_style_delete、design_style_apply、design_style_unapply 管理并应用；用 design_style_bindVariable / design_style_unbindVariable 绑定或解除样式级变量（布局网格样式仅应用于 frame，且会替换单值 layoutGrid）。',
       '',
       `当前文档：${doc.name} (documentId=${fence.documentId}, session=${fence.session}, revision=${fence.revision})`,
       `当前页：${currentPage?.name || '未命名'} (${currentPage?.id || ''}) · 目标页：${targetPage?.name || '未命名'} (${targetPage?.id || ''})`,
@@ -734,7 +744,21 @@ export class DesignMcpBridge {
     name: string,
     args: Record<string, unknown>,
     gate: DesignToolGate,
+    context: ToolExecutionContext | AbortSignal = {},
+    explicitSelection?: readonly string[],
   ): Promise<ToolExecutionResult> {
+    const isSignal = typeof (context as AbortSignal).aborted === 'boolean'
+      && typeof (context as AbortSignal).addEventListener === 'function'
+    const options: ToolExecutionContext = isSignal
+      ? { signal: context as AbortSignal, selection: explicitSelection }
+      : { ...(context as ToolExecutionContext), selection: (context as ToolExecutionContext).selection ?? explicitSelection }
+    if (options.signal?.aborted) {
+      const image = name.startsWith('design_image_')
+      const code = image ? 'DESIGN_AI_CANCELLED' : 'AGENT_CANCELLED'
+      const message = image ? '图片任务已取消。' : '已停止生成。'
+      const payload = { ok: false, cancelled: true, code, error: { code, message } }
+      return { ok: false, data: payload, output: JSON.stringify(payload), error: message }
+    }
     if (isUnsupportedBranchingMergeMethod(name)) {
       const failure = createUnsupportedBranchingMergeError(name)
       return {
@@ -765,7 +789,8 @@ export class DesignMcpBridge {
         const fence = agentFence(this.editor)
         const doc = this.editor.state.doc
         const page = doc.pages.find(p => p.id === this.editor.state.page)
-        const nodes = this.editor.state.selection
+        const selection = options.selection ?? this.editor.state.selection
+        const nodes = selection
           .map(id => doc.nodes[id])
           .filter((n): n is DesignNode => Boolean(n))
           .slice(0, 20)
@@ -775,7 +800,7 @@ export class DesignMcpBridge {
           session: fence.session,
           revision: fence.revision,
           page: page ? { id: page.id, name: page.name, childCount: page.children.length } : null,
-          selectionCount: this.editor.state.selection.length,
+          selectionCount: selection.length,
           selection: nodes,
         }
         return { ok: true, data, output: JSON.stringify(data) }
@@ -795,7 +820,7 @@ export class DesignMcpBridge {
       if (name === 'get_design_context') {
         const targetId =
           (typeof args.nodeId === 'string' && args.nodeId.trim()) ||
-          this.editor.state.selection[0] ||
+          (options.selection ?? this.editor.state.selection)[0] ||
           this.editor.state.doc.pages.find(p => p.id === this.editor.state.page)?.children[0]
         if (!targetId) {
           return { ok: true, output: JSON.stringify({ empty: true, message: '当前页面或选区没有图层' }) }
@@ -818,7 +843,7 @@ export class DesignMcpBridge {
       if (name === 'get_screenshot') {
         const nodeId = typeof args.nodeId === 'string' && args.nodeId.trim()
           ? args.nodeId.trim()
-          : this.editor.state.selection[0]
+          : (options.selection ?? this.editor.state.selection)[0]
         const scale = typeof args.scale === 'number' && args.scale > 0 && args.scale <= 2 ? args.scale : 1
         const pageId = nodeId ? findNodePageId(this.editor, nodeId) ?? this.editor.state.page : this.editor.state.page
         try {
@@ -865,6 +890,35 @@ export class DesignMcpBridge {
         const boundIds = new Set([...Object.values(bindings ?? {}), ...Object.values(styleRefs ?? {})].filter((value): value is string => typeof value === 'string'))
         const variables = listOf((varsRes as { result?: unknown } | null)?.result)
         const styles = listOf((stylesRes as { result?: unknown } | null)?.result)
+        // Shared styles can carry their own variable bindings. Resolve those
+        // direct bindings and alias targets together with node bindings so the
+        // assistant sees the full token graph for deep styles.
+        if (nodeId) {
+          for (const style of styles) {
+            if (!style || typeof style !== 'object') continue
+            const record = style as { id?: unknown; bindings?: unknown }
+            if (typeof record.id !== 'string' || !boundIds.has(record.id) || !record.bindings || typeof record.bindings !== 'object') continue
+            for (const variableId of Object.values(record.bindings as Record<string, unknown>)) {
+              if (typeof variableId === 'string' && variableId) boundIds.add(variableId)
+            }
+          }
+          const byId = new Map(variables.filter(item => item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string').map(item => [(item as { id: string }).id, item]))
+          const pending = [...boundIds]
+          const seen = new Set<string>()
+          while (pending.length && seen.size < 256) {
+            const id = pending.pop()
+            if (id === undefined || seen.has(id)) continue
+            seen.add(id)
+            const value = byId.get(id) as { values?: Record<string, unknown> } | undefined
+            for (const modeValue of Object.values(value?.values ?? {})) {
+              if (modeValue && typeof modeValue === 'object' && typeof (modeValue as { alias?: unknown }).alias === 'string') {
+                const alias = (modeValue as { alias: string }).alias
+                if (!boundIds.has(alias)) boundIds.add(alias)
+                pending.push(alias)
+              }
+            }
+          }
+        }
         const data = {
           ...(nodeId ? { nodeId } : {}),
           variables: nodeId && boundIds.size ? variables.filter(item => item && typeof item === 'object' && boundIds.has(String((item as { id?: unknown }).id))) : variables,
@@ -1028,7 +1082,7 @@ export class DesignMcpBridge {
 
       // 2. Seedream AI Image Tools
       if (spec.source === 'image-ai' && this.desktop?.designAi) {
-        return this.runImageAiTool(name === 'design_image_decompose' ? 'decompose' : 'generate', args)
+        return this.runImageAiTool(name === 'design_image_decompose' ? 'decompose' : 'generate', args, options.signal)
       }
 
       // 3. External MCP Server Tool Call (tainted!)
@@ -1110,7 +1164,7 @@ export class DesignMcpBridge {
     }
   }
 
-  private async runImageAiTool(mode: 'generate' | 'decompose', args: Record<string, unknown>): Promise<ToolExecutionResult> {
+  private async runImageAiTool(mode: 'generate' | 'decompose', args: Record<string, unknown>, signal?: AbortSignal): Promise<ToolExecutionResult> {
     const channel = this.desktop?.designAi
     if (!channel) {
       const payload = { ok: false, code: 'DESIGN_AI_UNAVAILABLE', error: { code: 'DESIGN_AI_UNAVAILABLE', message: '当前桌面桥接未启用图像生成服务。' } }
@@ -1119,6 +1173,10 @@ export class DesignMcpBridge {
     const imageError = (code: string, message: string, feature?: string): ToolExecutionResult => {
       const payload = { ok: false, code, ...(feature ? { feature } : {}), error: { code, ...(feature ? { feature } : {}), message } }
       return { ok: false, data: payload, output: JSON.stringify(payload), error: message }
+    }
+    const cancelledResult = (): ToolExecutionResult => {
+      const payload = { ok: false, cancelled: true, code: 'DESIGN_AI_CANCELLED', error: { code: 'DESIGN_AI_CANCELLED', message: '图片任务已取消。' } }
+      return { ok: false, data: payload, output: JSON.stringify(payload), error: '图片任务已取消。' }
     }
     if (
       'video' in args ||
@@ -1169,10 +1227,12 @@ export class DesignMcpBridge {
       return imageError('DESIGN_AI_INVALID', '请先选中一个只含单张嵌入式 PNG / JPEG 图片填充的图层。')
     }
     try {
+      if (signal?.aborted) return cancelledResult()
       const owner = captureDesignAiOwner(this.editor)
       const anchor = designAiAnchor(this.editor)
-      const reply = await channel.run({
-        requestId: crypto.randomUUID(),
+      const requestId = crypto.randomUUID()
+      const runPromise = channel.run({
+        requestId,
         mode,
         prompt,
         model: rawModel as DesignAiModel,
@@ -1180,18 +1240,46 @@ export class DesignMcpBridge {
         ...(mode === 'generate' && rawCount > 1 ? { count: rawCount as DesignAiVariantCount } : {}),
         ...(image ? { image } : {}),
       })
-      if (reply.status === 'cancelled') return imageError('DESIGN_AI_CANCELLED', '图片任务已取消。')
+      let reply: Awaited<typeof runPromise>
+      if (signal) {
+        let onAbort: (() => void) | undefined
+        const cancelled = new Promise<Awaited<typeof runPromise>>(resolve => {
+          onAbort = () => {
+            void Promise.resolve(channel.cancel({ requestId })).catch(() => undefined)
+            resolve({ status: 'cancelled' } as Awaited<typeof runPromise>)
+          }
+          if (signal.aborted) onAbort()
+          else signal.addEventListener('abort', onAbort, { once: true })
+        })
+        try {
+          reply = await Promise.race([runPromise, cancelled])
+        } finally {
+          if (onAbort) signal.removeEventListener('abort', onAbort)
+        }
+      } else {
+        reply = await runPromise
+      }
+      if (signal?.aborted || reply.status === 'cancelled') {
+        if (!reply || reply.status !== 'cancelled') void Promise.resolve(channel.cancel({ requestId })).catch(() => undefined)
+        return cancelledResult()
+      }
       if (reply.status !== 'ok') return imageError(reply.code, reply.message, reply.feature)
 
+      const guardOwner = () => {
+        if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError')
+        owner()
+      }
       if (mode === 'decompose') {
-        const imported = await importDesignAiLayers(this.editor, reply.result, anchor, owner, pngImageDimensions)
+        const imported = await importDesignAiLayers(this.editor, reply.result, anchor, guardOwner, pngImageDimensions)
+        if (signal?.aborted) return cancelledResult()
         const layers = reply.result.layers.map(layer => ({ name: layer.name, zIndex: layer.zIndex, width: layer.width, height: layer.height }))
         const data = { frameId: imported.frameId, frameIds: [imported.frameId], variantCount: 1, count: imported.count, width: reply.result.width, height: reply.result.height, layers }
         return { ok: true, data, mutated: true, affectedNodeIds: [imported.frameId], output: JSON.stringify({ ok: true, ...data }) }
       }
 
       const variants = normalizeDesignAiVariants(reply.result)
-      const imported = await importDesignAiVariants(this.editor, variants, anchor, owner, pngImageDimensions)
+      const imported = await importDesignAiVariants(this.editor, variants, anchor, guardOwner, pngImageDimensions)
+      if (signal?.aborted) return cancelledResult()
       const summaryVariants = variants.map((variant, index) => ({
         frameId: imported.frameIds[index],
         width: variant.width,
@@ -1210,6 +1298,7 @@ export class DesignMcpBridge {
       }
       return { ok: true, data, mutated: true, affectedNodeIds: imported.frameIds, output: JSON.stringify({ ok: true, ...data }) }
     } catch (error) {
+      if (signal?.aborted || (error instanceof DOMException && error.name === 'AbortError')) return cancelledResult()
       return imageError('DESIGN_AI_IMPORT', error instanceof Error ? error.message : '图片结果未能写入画布。')
     }
   }

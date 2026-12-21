@@ -51,6 +51,48 @@ test('#2721 Round to Pixel snaps vector vertices and control handles in layer sp
   editor.dispose()
 })
 
+test('#4490 Round to Pixel snaps a subpixel transform on integer vector points', () => {
+  interfacePreference.set({ uiMode: 'sketch' })
+  const doc = blank('integer vectors')
+  const shape = node('vector', 0, 0, 50, 40)
+  shape.transform = [1, 0, 0, 1, 10.4, 20.6]
+  shape.network = {
+    vertices: [{ id: 'a', x: 0, y: 0 }, { id: 'b', x: 50, y: 0 }, { id: 'c', x: 50, y: 40 }],
+    edges: [{ id: 'ab', from: 'a', to: 'b' }, { id: 'bc', from: 'b', to: 'c' }, { id: 'ca', from: 'c', to: 'a' }],
+    fillRule: 'nonzero',
+  }
+  doc.nodes[shape.id] = shape
+  doc.pages[0].children = [shape.id]
+  const editor = new Editor(doc)
+  editor.select([shape.id])
+  editor.set({ tool: 'vector' })
+  roundSelectionToPixels(editor)
+  const next = editor.state.doc.nodes[shape.id]
+  expect(next.transform).toEqual([1, 0, 0, 1, 10, 21])
+  expect(next.network?.vertices.map(vertex => [vertex.x, vertex.y])).toEqual([[0, 0], [50, 0], [50, 40]])
+  editor.dispose()
+})
+
+test('#4490 Round to Pixel translates a rotated group in parent axes', () => {
+  interfacePreference.set({ uiMode: 'sketch' })
+  const doc = blank('rotated group')
+  const group = node('group', 0, 0, 100, 50)
+  group.transform = [0, 1, -1, 0, 100.4, 50.6]
+  const child = node('rectangle', 0, 0, 100, 50)
+  group.children = [child.id]
+  doc.nodes[group.id] = group
+  doc.nodes[child.id] = child
+  doc.pages[0].children = [group.id]
+  const editor = new Editor(doc)
+  editor.select([group.id])
+  roundSelectionToPixels(editor)
+  const next = editor.state.doc.nodes[group.id]
+  expect(next.transform.map(value => Math.abs(value) < 1e-12 ? 0 : value)).toEqual([0, 1, -1, 0, 100, 51])
+  expect(next.children).toEqual([child.id])
+  expect(editor.state.doc.nodes[child.id].width).toBe(100)
+  editor.dispose()
+})
+
 test('#2723 a rotated frame measures its child in frame-local axes', () => {
   const doc = blank('redlines')
   const angle = Math.PI / 4
@@ -131,10 +173,12 @@ test('#2726 crop rotation and flips stay representable in the image transform', 
   expect(flip).toEqual([-1, 0, 0, 1, 1, 0])
   const tall = rotateImageTransform([1, 0, 0, 1, 0, 0], 200, 100, true)
   const box = [[0, 0], [1, 0], [1, 1], [0, 1]].map(([u, v]) => ({ x: tall[0] * u + tall[2] * v + tall[4], y: tall[1] * u + tall[3] * v + tall[5] }))
+  // Uniform cover scale preserves the 2:1 image aspect (200x400 placed
+  // image) and centers the overflow vertically instead of stretching it.
   expect(Math.min(...box.map(point => point.x))).toBeCloseTo(0, 9)
   expect(Math.max(...box.map(point => point.x))).toBeCloseTo(1, 9)
-  expect(Math.min(...box.map(point => point.y))).toBeCloseTo(0, 9)
-  expect(Math.max(...box.map(point => point.y))).toBeCloseTo(1, 9)
+  expect(Math.min(...box.map(point => point.y))).toBeCloseTo(-1.5, 9)
+  expect(Math.max(...box.map(point => point.y))).toBeCloseTo(2.5, 9)
 })
 
 test('#2727 Shift-click samples the stroke channel even when the paint row remembered fill', () => {

@@ -335,14 +335,7 @@ int materialSelect(int a,int b,bool s){return s?b:a;}
 // the same contracts as design-kernel/src/figma_sampling.rs. No texture data,
 // reference pixels or vendor shader source is embedded here.
 uint figmaMsb32(uint rawValue) {
-    uint value=rawValue;
-    uint result=0u;
-    if(value>=65536u){value=value>>16u;result=result+16u;}
-    if(value>=256u){value=value>>8u;result=result+8u;}
-    if(value>=16u){value=value>>4u;result=result+4u;}
-    if(value>=4u){value=value>>2u;result=result+2u;}
-    if(value>=2u){result=result+1u;}
-    return result;
+    return highestBit(rawValue);
 }
 uint figmaFractionQ8(float value) {
     uint bits=floatBitsToUint(value);
@@ -428,15 +421,6 @@ vec4 softwareOver(vec4 dst,vec4 src){
  uvec4 a=softwareEncodeBytes(src);uvec4 b=softwareEncodeBytes(dst);
  return softwareByteValue(min(a+(b*(255u-a.w)+uvec4(127u))/255u,uvec4(255u)));
 }
-vec4 figmaSampleQ8(uvec4 p0,uvec4 p1,uvec4 p2,uvec4 p3,uint wx,uint wy) {
-    if(softwareRasterByte()){return softwareByteValue(softwareSampleBytes(p0,p1,p2,p3,wx,wy));}
-    uint w0=(256u-wx)*(256u-wy);
-    uint w1=wx*(256u-wy);
-    uint w2=(256u-wx)*wy;
-    uint w3=wx*wy;
-    uvec4 sum=p0*w0+p1*w1+p2*w2+p3*w3;
-    return vec4(figmaNormalizeQ4((sum.x+2048u)>>12u),figmaNormalizeQ4((sum.y+2048u)>>12u),figmaNormalizeQ4((sum.z+2048u)>>12u),figmaNormalizeQ4((sum.w+2048u)>>12u));
-}
 vec2 figmaSampleQ8Pair(uvec2 p0,uvec2 p1,uvec2 p2,uvec2 p3,uint wx,uint wy) {
     if(softwareRasterByte()){
         uint top=softwareLerpByte(p0.x,p1.x,wx);
@@ -455,13 +439,22 @@ vec2 figmaSampleQ8Pair(uvec2 p0,uvec2 p1,uvec2 p2,uvec2 p3,uint wx,uint wy) {
     uint alpha=p0.y*w0+p1.y*w1+p2.y*w2+p3.y*w3;
     return vec2(figmaNormalizeQ4((color+2048u)>>12u),figmaNormalizeQ4((alpha+2048u)>>12u));
 }
-uvec2 bytePairAt(sampler2D tex,vec2 p,vec4 r,uint channel){
+uvec2 bytePairAt(highp sampler2D tex,vec2 p,vec4 r,uint channel){
  vec4 texel=at(tex,p,r);
  return uvec2(uint(roundEven(texel[channel]*255.)),uint(roundEven(texel.w*255.)));
 }
-uvec2 bytePairClamped(sampler2D tex,ivec2 p,ivec2 last,uint channel){
+uvec2 bytePairClamped(highp sampler2D tex,ivec2 p,ivec2 last,uint channel){
  vec4 texel=texelFetch(tex,clamp(p,ivec2(0),last),0);
  return uvec2(uint(roundEven(texel[channel]*255.)),uint(roundEven(texel.w*255.)));
+}
+vec4 figmaSampleQ8(uvec4 p0,uvec4 p1,uvec4 p2,uvec4 p3,uint wx,uint wy) {
+    if(softwareRasterByte()){return softwareByteValue(softwareSampleBytes(p0,p1,p2,p3,wx,wy));}
+    uint w0=(256u-wx)*(256u-wy);
+    uint w1=wx*(256u-wy);
+    uint w2=(256u-wx)*wy;
+    uint w3=wx*wy;
+    uvec4 sum=p0*w0+p1*w1+p2*w2+p3*w3;
+    return vec4(figmaNormalizeQ4((sum.x+2048u)>>12u),figmaNormalizeQ4((sum.y+2048u)>>12u),figmaNormalizeQ4((sum.z+2048u)>>12u),figmaNormalizeQ4((sum.w+2048u)>>12u));
 }
 uint figmaNormalizedResolveSum(uint sum) {
     uint quotient=sum/4u;
@@ -621,8 +614,8 @@ float textureClipWeightQ4(highp sampler2D math,uint original,uint displaced){
  uint index=high*(high+1u)/2u+low;
  float a=uintBitsToFloat(textureClipReadWord(math,original));
  float b=uintBitsToFloat(textureClipReadWord(math,displaced));
- uint packedWord=textureClipReadWord(math,4081u+index/8u);
- uint code=(packedWord>>((index%8u)*4u))&15u;
+ uint packed=textureClipReadWord(math,4081u+index/8u);
+ uint code=(packed>>((index%8u)*4u))&15u;
  return uintBitsToFloat(floatBitsToUint(mulRN(a,b))+code-5u);
 }
 float textureClipWeight(highp sampler2D math,float original,float displaced){
@@ -719,12 +712,19 @@ vec4 figmaSpatialResolve(vec2 p){
  return figmaFourPass(figmaDevicePair(sourceA,p,u[1]),figmaDevicePair(sourceB,p,u[2]),
   figmaDevicePair(sourceC,p,u[3]),figmaDevicePair(sourceD,p,u[1]),false);
 }
+vec4 textureBlendPixel(vec4 original,vec4 sampled){
+ int mode=int(u[11].z);
+ if(mode==0){return sampled;}
+ return over(original,sampled,mode);
+}
 vec4 materialTexture(vec2 p){
  vec2 delta=at(sourceB,p,u[2]).xy;vec4 first=materialSample(p,delta);
- if(u[10].w<0.5){return first;}vec4 original=at(sourceA,p,u[1]);if((floatBitsToUint(original.a)&0x7fffffffu)==0u){return vec4(0);}
+ vec4 original=at(sourceA,p,u[1]);
+ if(u[10].w<0.5){return textureBlendPixel(original,first);}
+ if((floatBitsToUint(original.a)&0x7fffffffu)==0u){return vec4(0);}
  float weight=mulRN(materialRoot5(original.a),materialRoot5(first.a));
  vec4 shifted=materialSample(p,vec2(mulRN(delta.x,weight),mulRN(delta.y,weight)));
- if(shifted.a>0.){return shifted;}return original;
+ if(shifted.a>0.){return textureBlendPixel(original,shifted);}return textureBlendPixel(original,original);
 }
 vec4 linearTextureTexel(ivec2 q){
  if(any(lessThan(q,ivec2(0)))||any(greaterThanEqual(q,ivec2(u[1].zw)))){return vec4(0);}
@@ -745,8 +745,8 @@ vec4 legacyTexture(vec2 p,bool linear){
   vec2 device=vec2(u[45].x*delta.x+u[45].z*delta.y,u[45].y*delta.x+u[45].w*delta.y);
   shifted=smp(sourceA,p+device,u[1]);
  }
- if(original.a==1.&&shifted.a<1.){return over(original,shifted,0);}
- return shifted;
+ if(original.a==1.&&shifted.a<1.){shifted=over(original,shifted,0);}
+ return textureBlendPixel(original,shifted);
 }
 float linearDistance(vec2 p){
  vec2 q=decodePoint(at(sourceB,p,u[2]));
@@ -916,7 +916,9 @@ vec2 opticalRayChannelAlpha(vec2 p,vec2 delta,float factor,uint channel){
  }
  vec2 offset=vec2(addRN(u[11].x,mulRN(delta.x,factor)),addRN(u[11].y,mulRN(delta.y,factor)));
  vec2 base=p+floor(offset);vec2 k=offset-floor(offset);
- if(!BYTE_SURFACE){return bsBilinearChannelAlpha(at(sourceA,base,u[1]),at(sourceA,base+vec2(1,0),u[1]),at(sourceA,base+vec2(0,1),u[1]),at(sourceA,base+vec2(1,1),u[1]),k,channel,uint(u[63].w),uint(u[63].z));}
+ if(!BYTE_SURFACE){
+  return bsBilinearChannelAlpha(at(sourceA,base,u[1]),at(sourceA,base+vec2(1,0),u[1]),at(sourceA,base+vec2(0,1),u[1]),at(sourceA,base+vec2(1,1),u[1]),k,channel,uint(u[63].w),uint(u[63].z));
+ }
  uvec2 a=bytePairAt(sourceA,base,u[1],channel);
  uvec2 b=bytePairAt(sourceA,base+vec2(1,0),u[1],channel);
  uvec2 c=bytePairAt(sourceA,base+vec2(0,1),u[1],channel);
@@ -929,6 +931,16 @@ int glassFieldAxis(int index,vec4 fold){
  if(index<bounds.y){return bounds.x;}
  if(index<bounds.z){return bounds.x+1;}
  return index-bounds.w;
+}
+vec4 applyGlassTint(vec4 result){
+ vec4 tint=u[15];
+ if(tint.a<=0.||result.a<=0.){return result;}
+ float inverse=addRN(1.,-tint.a);
+ return vec4(
+  addRN(mulRN(tint.x,result.a),mulRN(result.x,inverse)),
+  addRN(mulRN(tint.y,result.a),mulRN(result.y,inverse)),
+  addRN(mulRN(tint.z,result.a),mulRN(result.z,inverse)),
+  result.a);
 }
 vec4 analyticGlass(vec2 p){
  // Explicit caller contract: immediate same-pixel mode-3 masked composition.
@@ -982,6 +994,7 @@ vec4 analyticGlass(vec2 p){
  if(lift>0.&&result.w<1.){alphaLift=mulRN(addRN(1.,-result.w),lift);}
  result=addRN4(result,vec4(field.z,field.z,field.z,alphaLift));
  if(alphaLift>0.){result.w=min(result.w,1.);}
+ result=applyGlassTint(result);
  if(softwareRasterByte()){
   result=softwareByteValue(softwareEncodeBytes(result));
   if(u[9].w>0.5){return result;}return mulRN4(result,vec4(at(sourceC,p,u[3]).a));
@@ -1046,6 +1059,7 @@ vec4 materialGlass(vec2 p){
  if(lift>0.&&result.w<1.){alphaLift=mulRN(addRN(1.,-result.w),lift);}
  result=addRN4(result,vec4(lightAmt,lightAmt,lightAmt,alphaLift));
  if(alphaLift>0.){result.w=min(result.w,1.);}
+ result=applyGlassTint(result);
  if(u[9].w>0.5){return result;}return mulRN4(result,vec4(at(sourceC,p,u[3]).a));
 }
 // SDR pixel preview has an explicit straight-RGBA8 source boundary. Recreate
@@ -1234,7 +1248,7 @@ float curvePointX(int kind,vec4 a,vec4 b,float t){if(kind==2)return a.x+a.z*cos(
 float curvePointY(int kind,vec4 a,vec4 b,float t){if(kind==2)return a.y+a.w*cos(t)+b.y*sin(t);float ab=mix(a.y,a.w,t),bc=mix(a.w,b.y,t),cd=mix(b.y,b.w,t);return mix(mix(ab,bc,t),mix(bc,cd,t),t);}
 vec2 curvePoint(int kind,vec4 a,vec4 b,float t){return vec2(curvePointX(kind,a,b,t),curvePointY(kind,a,b,t));}
 int windingFor(vec2 point,vec2 span,vec2 bands){int winding=0,first=int(span.x),count=int(span.y);if(bands.y>0.){vec4 band=curveData(int(bands.x)+int(clamp(floor(point.y/16.),0.,bands.y-1.)));first=int(band.x);count=int(band.y);}for(int i=0;i<count;i++){int base=first+i*4;if(bands.y>0.)base=int(curveData(first+i/4)[i%4]);vec4 range=curveData(base+3);if(point.y<range.z||point.y>=range.w)continue;vec4 segmentInfo=curveData(base),a=curveData(base+1);int kind=int(segmentInfo.x);
-if(kind==0){float maxX=max(a.x,a.z),guard=max(1e-4,(abs(a.x)+abs(maxX))*1.9073486e-6);if(maxX+guard<=point.x)continue;float dy=a.w-a.y,side=(a.z-a.x)*(point.y-a.y)-(point.x-a.x)*dy;if((dy>0.&&side>0.)||(dy<0.&&side<0.))winding+=int(segmentInfo.y);continue;}vec4 b=curveData(base+2);if(kind==1&&range.x>=0.&&range.y<=1.){float minX=min(min(a.x,a.z),min(b.x,b.z)),maxX=max(max(a.x,a.z),max(b.x,b.z)),guard=max(1e-4,max(abs(minX),abs(maxX))*1.9073486e-6);if(maxX+guard<=point.x)continue;if(minX-guard>point.x){winding+=int(segmentInfo.y);continue;}}float lo=0.,hi=1.;for(int n=0;n<26;n++){float mid=(lo+hi)*.5;float qy=curvePointY(kind,a,b,mix(range.x,range.y,mid));if((qy<point.y)==(segmentInfo.y>0.))lo=mid;else hi=mid;}float x=curvePointX(kind,a,b,mix(range.x,range.y,(lo+hi)*.5));if(x>point.x)winding+=int(segmentInfo.y);}return winding;}
+if(kind==0){float minX=min(a.x,a.z),maxX=max(a.x,a.z),guard=max(1e-4,(abs(a.x)+abs(a.z))*1.9073486e-6);if(maxX+guard<=point.x)continue;if(minX-guard>point.x){winding+=int(segmentInfo.y);continue;}float dy=a.w-a.y,side=(a.z-a.x)*(point.y-a.y)-(point.x-a.x)*dy;if((dy>0.&&side>0.)||(dy<0.&&side<0.))winding+=int(segmentInfo.y);continue;}vec4 b=curveData(base+2);if(kind==1&&range.x>=0.&&range.y<=1.){float minX=min(min(a.x,a.z),min(b.x,b.z)),maxX=max(max(a.x,a.z),max(b.x,b.z)),guard=max(1e-4,max(abs(minX),abs(maxX))*1.9073486e-6);if(maxX+guard<=point.x)continue;if(minX-guard>point.x){winding+=int(segmentInfo.y);continue;}}if(kind==2){float rx=abs(a.z)+abs(b.x),minX=a.x-rx,maxX=a.x+rx,guard=max(1e-4,max(abs(minX),abs(maxX))*1.9073486e-6);if(maxX+guard<=point.x)continue;if(minX-guard>point.x){winding+=int(segmentInfo.y);continue;}}float lo=0.,hi=1.;for(int n=0;n<26;n++){float mid=(lo+hi)*.5;float qy=curvePointY(kind,a,b,mix(range.x,range.y,mid));if((qy<point.y)==(segmentInfo.y>0.))lo=mid;else hi=mid;}float x=curvePointX(kind,a,b,mix(range.x,range.y,(lo+hi)*.5));if(x>point.x)winding+=int(segmentInfo.y);}return winding;}
 int windingAt(vec2 point){return windingFor(point,u[9].xy,u[10].xy);}
 vec4 curveMask(vec2 p){vec2 offsets[4]=vec2[4](vec2(.375,.125),vec2(.875,.375),vec2(.125,.625),vec2(.625,.875));if(u[9].w>0.){int index=int(u[9].w)-1;int w=windingAt(p-u[0].xy-.5+offsets[index]);return vec4((u[9].z>.5?abs(w)%2!=0:w!=0)?1.:0.);}float samples=0.;for(int i=0;i<4;i++){int w=windingAt(p-u[0].xy-.5+offsets[i]);bool inside=u[9].z>.5?abs(w)%2!=0:w!=0;if(inside)samples+=1.;}return u[60].x>.5?vec4(samples*.25):vec4(roundEven(samples*63.75)/255.);}
 float tentWeight(float radius,float x){

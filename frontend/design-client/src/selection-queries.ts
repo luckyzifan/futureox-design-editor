@@ -5,7 +5,7 @@ import type {DesignDocument,DesignNode} from './model'
 import {allParents,type ParentMap} from './geometry'
 import {kernelSpatialDocument} from './kernel/picking'
 import {marqueeScope} from './selection-hierarchy'
-export type SelectionQuery='fill'|'stroke'|'effect'|'text'|'font'|'instance'|'properties'|'matching'|'inverse'
+export type SelectionQuery='fill'|'stroke'|'effect'|'text'|'font'|'instance'|'variant'|'properties'|'matching'|'inverse'
 /** Legacy canonicalization kept as the exact fallback for exotic records. */
 function normalized(value:unknown):unknown {
   if(Array.isArray(value))return value.map(normalized)
@@ -70,6 +70,7 @@ function signature(n:DesignNode,kind:SelectionQuery){
     }
     case 'text':return n.kind==='text'?[n.fontSize,n.textStyle,n.textRuns?.map(r=>({...r,start:undefined,end:undefined}))]:undefined
     case 'instance':return n.instance?.componentId
+    case 'variant':return n.instance ? [n.instance.componentId, n.instance.propertyValues ?? null] : n.component?.variants && Object.keys(n.component.variants).length ? ['component-variant', n.component.variants] : undefined
     // Appearance only: two equal-looking layers match regardless of size.
     default:return [n.kind,n.opacity,n.blend,visibleEntries(n.fills).map(normalizePaintValue),visibleEntries(n.strokes).map(s=>({...s,paint:normalizePaintValue(s.paint)})),visibleEntries(n.effects).map(e=>({...e,color:normalizeColorValue(e.color)})),
       n.radii,n.smoothing,n.fontSize,n.textStyle,n.bindings,n.styleRefs]
@@ -428,6 +429,23 @@ function fastSelectionKey(n:DesignNode,kind:SelectionQuery):string|undefined {
         if(value===undefined)return undefined
         if(!writeCanonical(value,out))return undefined
         return out.join('')
+      }
+      case 'variant':{
+        if(n.instance){
+          out.push('[')
+          if(!writeCanonical(n.instance.componentId,out))return undefined
+          out.push(',')
+          if(!writeCanonical(n.instance.propertyValues ?? null,out))throw LEGACY_KEY
+          out.push(']')
+          return out.join('')
+        }
+        if(n.component?.variants && Object.keys(n.component.variants).length){
+          out.push('["component-variant",')
+          if(!writeCanonical(n.component.variants,out))throw LEGACY_KEY
+          out.push(']')
+          return out.join('')
+        }
+        return undefined
       }
       default:{
         out.push('[')

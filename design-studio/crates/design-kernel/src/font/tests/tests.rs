@@ -604,47 +604,6 @@ fn linux_wenquanyi_file_name_misses_the_family_and_the_png_uses_the_face() {
     );
     assert_ne!(host_png, noto_png);
 }
-#[test]
-fn mac_roman_name_table_accepts_printable_ascii_and_keeps_unicode_priority() {
-    assert_eq!(
-        mac_roman_name_string(1, 0, b"Helvetica"),
-        Some("Helvetica".to_owned())
-    );
-    assert_eq!(mac_roman_name_string(1, 1, b"Helvetica"), None);
-    assert_eq!(mac_roman_name_string(3, 1, b"Helvetica"), None);
-    assert_eq!(mac_roman_name_string(1, 0, b""), None);
-    assert_eq!(mac_roman_name_string(1, 0, b"   "), None);
-    assert_eq!(mac_roman_name_string(1, 0, b"Helv\x00etica"), None);
-    assert_eq!(mac_roman_name_string(1, 0, b"Helv\x1fetica"), None);
-    assert_eq!(mac_roman_name_string(1, 0, b"Helv\x7fetica"), None);
-    assert_eq!(mac_roman_name_string(1, 0, b"Helv\x8eetica"), None);
-    assert_eq!(
-        mac_roman_name_string(1, 0, &[b'A'; 200])
-            .as_ref()
-            .map(String::len),
-        Some(200)
-    );
-    assert_eq!(mac_roman_name_string(1, 0, &[b'A'; 201]), None);
-
-    let records = vec![
-        NameTableRecord {
-            language: 1,
-            name_id: ttf_parser::name_id::FAMILY,
-            unicode: None,
-            mac_roman: Some("Helvetica-French".to_owned()),
-        },
-        NameTableRecord {
-            language: 0,
-            name_id: ttf_parser::name_id::FAMILY,
-            unicode: None,
-            mac_roman: Some("Helvetica".to_owned()),
-        },
-    ];
-    assert_eq!(
-        pick_name_table_value(&records, &[ttf_parser::name_id::FAMILY], true).as_deref(),
-        Some("Helvetica")
-    );
-}
 #[cfg(target_os = "macos")]
 #[test]
 fn macos_helvetica_ttc_platform_one_name_resolves_and_matches_wasm_local_fonts() {
@@ -785,6 +744,46 @@ fn measurement_uses_the_first_cap_and_last_baseline_after_vertical_alignment() {
     assert!((measurement.cap_y.unwrap() - (layout.glyphs[0].y - 20. * 0.733)).abs() < 1e-9);
     assert!(measurement.cap_y.unwrap() > 0.);
     assert!(measurement.baseline_y < node.height);
+}
+#[test]
+fn horizontal_fragment_metrics_preserve_offset_and_utf16_clusters() {
+    let f = fonts();
+    let n = node(
+        "A😀\u{2028}中文",
+        serde_json::json!({"verticalAlign":"bottom","align":"center"}),
+        290.,
+    );
+    let layout = f.node_layout(&n, Some(n.width)).unwrap();
+    assert_eq!(layout.lines.len(), 2);
+    assert_eq!((layout.lines[0].start, layout.lines[0].end), (0, 3));
+    assert_eq!((layout.lines[1].start, layout.lines[1].end), (4, 6));
+    let stored: serde_json::Value =
+        serde_json::from_str(&serde_json::to_string(&layout).unwrap()).unwrap();
+    let mut query: serde_json::Value = serde_json::from_str(&layout.query_json().unwrap()).unwrap();
+    for (row, line) in query["lines"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .zip(&layout.lines)
+    {
+        let fields = row.as_object_mut().unwrap();
+        assert_eq!(
+            fields.remove("inlineStart"),
+            Some(serde_json::json!(line.inline_start))
+        );
+        assert_eq!(
+            fields.remove("baselineOffset"),
+            Some(serde_json::json!(line.baseline_offset))
+        );
+    }
+    assert_eq!(stored, query);
+    for line in &layout.lines {
+        let baseline = line.y + line.height - line.baseline_offset.unwrap();
+        let glyphs = line_glyphs(&layout, line);
+        assert!(line.inline_start.unwrap() > 0.);
+        assert!(!glyphs.is_empty());
+        assert!(glyphs.iter().any(|glyph| (glyph.y - baseline).abs() < 1e-9));
+    }
 }
 #[test]
 fn explicit_pixel_line_height_does_not_scale_with_the_font() {
@@ -1450,4 +1449,91 @@ fn caret_tilt_marks_rotated_latin_and_invalid_inputs_error() {
     let caret = fonts.caret_at(&empty, 0).unwrap();
     assert_eq!((caret.x, caret.y), (0., 0.));
     assert_eq!(caret.height, 20. * 1.35);
+}
+
+#[test]
+fn versioned_sketch_source_font_aliases_match_installed_weight_without_aliasing_italic() {
+    let regular = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../frontend/design-client/public/fonts/abeezee/ABeeZee-Regular.ttf"
+    ))
+    .unwrap();
+    let mut engine = crate::Engine::new();
+    engine.load_font(&font_bytes()).unwrap();
+    engine.fonts.enable_local_source_fonts();
+    engine
+        .fonts
+        .install_local_fonts_json(
+            &serde_json::json!([
+                {
+                    "family": "Alibaba PuHuiTi",
+                    "postscript": "AlibabaPuHuiTi-Medium",
+                    "data": base64::engine::general_purpose::STANDARD.encode(&regular),
+                    "index": 0
+                }
+            ])
+            .to_string(),
+        )
+        .unwrap();
+    assert!(
+        engine
+            .fonts
+            .local_face_id("AlibabaPuHuiTi-2-65-Medium")
+            .is_some()
+    );
+    assert!(
+        engine
+            .fonts
+            .local_face_id("AlibabaPuHuiTi-3-55-Regular")
+            .is_some()
+    );
+    assert!(
+        engine
+            .fonts
+            .local_face_id("AlibabaPuHuiTi-Italic")
+            .is_none()
+    );
+    assert!(
+        engine
+            .fonts
+            .local_face_id("AlibabaPuHuiTi-2-85-Bold")
+            .is_none()
+    );
+}
+
+#[test]
+fn cross_platform_sketch_system_fallback_index_installs_latin_and_cjk_in_order() {
+    let regular = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../frontend/design-client/public/fonts/abeezee/ABeeZee-Regular.ttf"
+    ))
+    .unwrap();
+    let dir = std::env::temp_dir().join(format!(
+        "futureox-sketch-sys-fallback-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("ABeeZee-Regular.ttf"), &regular).unwrap();
+    let index = local_sources::index(&[dir.clone()]);
+
+    let mut engine = crate::Engine::new();
+    engine.load_font(&font_bytes()).unwrap();
+    engine
+        .load_document(&host_document("YouSheBiaoTiHei"))
+        .unwrap();
+    engine.fonts.enable_local_source_fonts();
+    let installed = engine.fonts.install_sketch_system_fallbacks_from_index(
+        &index,
+        &["NonExistentUI", "ABeeZee"],
+        &["MissingCJK"],
+    );
+    assert_eq!(installed, 1);
+    let payload: serde_json::Value =
+        serde_json::from_str(&engine.fonts.host_font_payload_json()).unwrap();
+    let items = payload.as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["postscript"], "ABeeZee-Regular");
+    assert_eq!(items[0]["sketchSystemFallback"], true);
+    let _ = std::fs::remove_dir_all(&dir);
 }

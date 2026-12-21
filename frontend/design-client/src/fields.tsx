@@ -46,7 +46,19 @@ export function sliderDisplayValue(value: number, scale: number) {
 export function sliderEditedValue(value: number, scale: number) {
   return scale === 1 ? value : Number((value / scale).toPrecision(12))
 }
-export function NumberField({ label, value, onChange, resolveInput, liveDimensionSteps = false, disabled = false, autoFocus = false, commitEqualValue = false, min = -1e6, max = 1e6, clampMinimum = false, clampRelative = false, step = 1, unit = propertyUnit(label), unitSuffix, hideUnitSuffix = false, unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption, sliderLabel, sliderStep = step, sliderScale = 1, sliderResetValue, placeholder, testId, onSubmit, onCancel }: {
+/** Arrow-key step for a numeric field. Custom keyboard nudges are spatial
+ * (length) preferences; counts, weights and percentages keep their own step. */
+export function fieldStepDelta(unit: NumericUnit, step: number, shiftKey: boolean, fine: boolean) {
+  if (unit === 'angle') return step * (shiftKey ? 15 : fine ? 0.1 : 1)
+  if (fine) return step * 0.1
+  if (unit === 'length') {
+    const nudge = nudgePreference.getSnapshot()
+    if (shiftKey) return step === 1 ? nudge.big : step * nudge.big
+    return step === 1 ? nudge.small : step
+  }
+  return shiftKey ? step * 10 : step
+}
+export function NumberField({ label, value, onChange, resolveInput, liveDimensionSteps = false, disabled = false, autoFocus = false, commitEqualValue = false, min = -1e6, max = 1e6, clampMinimum = false, clampRelative = false, step = 1, unit = propertyUnit(label), unitSuffix, hideUnitSuffix = false, unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption, sliderLabel, sliderStep = step, sliderScale = 1, sliderResetValue, placeholder, displayText, testId, onSubmit, onCancel }: {
   label: string
   value: number
   onChange: (v: number) => void
@@ -80,6 +92,8 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
   /** Double-click reset in the displayed slider's units. */
   sliderResetValue?: number
   placeholder?: string
+  /** Presentation text shown while the authored numeric value is unchanged (e.g. Auto). */
+  displayText?: string
   testId?: string
   /** Enter committed a valid value; hosts use this to close menus and refocus. */
   onSubmit?: () => void
@@ -161,7 +175,7 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
             original.current = value
             draft.current = String(value)
             dirty.current = false
-            if (input.current) input.current.value = shown(value)
+            if (input.current) input.current.value = displayText ?? shown(value)
             setValidity('')
             changed()
           }
@@ -191,13 +205,9 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
   const formatRef = useRef(formatValue)
   formatRef.current = formatValue
   const scrub = useRef<{ pointer: number; x: number; base: number; session?: number; moved?: boolean; locked?: boolean; delta?: number } | null>(null)
-  const stepDelta = (shiftKey: boolean, fine: boolean) => {
-    if (unit === 'angle') return step * (shiftKey ? 15 : fine ? 0.1 : 1)
-    if (fine) return step * 0.1
-    const nudge = nudgePreference.getSnapshot()
-    if (shiftKey) return step === 1 ? nudge.big : step * nudge.big
-    return step === 1 ? nudge.small : step
-  }
+  const range = useRef<{ pointer: number; base: number; session?: number; last?: number } | null>(null)
+  const rangeInput = useRef<HTMLInputElement>(null)
+  const stepDelta = (shiftKey: boolean, fine: boolean) => fieldStepDelta(unit, step, shiftKey, fine)
   useEffect(() => retainAltScrub(), [])
   const applyScrub = (event: { pointerId: number; clientX: number; movementX?: number; target?: EventTarget | null }) => {
     const owner = scrub.current
@@ -249,15 +259,39 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
     return true
   }
   const stopScrub = (cancel: boolean) => finishScrub(cancel)
+  const finishRange = (cancel: boolean) => {
+    const owner = range.current
+    range.current = null
+    if (!owner) return
+    if (owner.session !== undefined && editor && editor.sessionGeneration !== owner.session) return
+    if (cancel) {
+      if (editor && editor.sessionGeneration === owner.session) editor.cancel()
+      else if (owner.last !== undefined && owner.last !== owner.base) onChange(owner.base)
+      if (input.current) input.current.value = shown(owner.base)
+    } else {
+      const target = rangeInput.current
+      if (target && !dirty.current) {
+        const next = Number(target.value)
+        if (Number.isFinite(next)) {
+          const edited = authoredValue(next)
+          if (edited !== (owner.last ?? owner.base)) { owner.last = edited; onChange(edited) }
+        }
+      }
+      if (editor && editor.sessionGeneration === owner.session) editor.commit()
+    }
+  }
   const applyScrubRef = useRef(applyScrub)
   applyScrubRef.current = applyScrub
   const stopScrubRef = useRef(stopScrub)
   stopScrubRef.current = stopScrub
+  const stopRangeRef = useRef(finishRange)
+  stopRangeRef.current = finishRange
   useEffect(() => {
     const cancel = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || !scrub.current) return
+      if (event.key !== 'Escape' || (!scrub.current && !range.current)) return
       event.preventDefault(); event.stopPropagation()
-      stopScrubRef.current(true)
+      if (scrub.current) stopScrubRef.current(true)
+      if (range.current) stopRangeRef.current(true)
     }
     const move = (event: PointerEvent) => {
       const owner = scrub.current
@@ -277,6 +311,16 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
       if (!owner || owner.pointer !== event.pointerId) return
       stopScrubRef.current(true)
     }
+    const rangeUp = (event: PointerEvent) => {
+      const owner = range.current
+      if (!owner || owner.pointer !== event.pointerId) return
+      stopRangeRef.current(false)
+    }
+    const rangeCancel = (event: PointerEvent) => {
+      const owner = range.current
+      if (!owner || owner.pointer !== event.pointerId) return
+      stopRangeRef.current(true)
+    }
     const lockChange = () => {
       // Esc exits pointer lock before the platform delivers a keydown; losing
       // the lock mid-gesture is the cancel signal.
@@ -288,15 +332,23 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
     document.addEventListener('pointerup', up, true)
     document.addEventListener('pointercancel', cancelMove, true)
     document.addEventListener('pointerlockchange', lockChange)
+    window.addEventListener('pointerup', rangeUp, true)
+    window.addEventListener('pointercancel', rangeCancel, true)
+    document.addEventListener('pointerup', rangeUp, true)
+    document.addEventListener('pointercancel', rangeCancel, true)
     return () => {
       window.removeEventListener('keydown', cancel, true)
       document.removeEventListener('pointermove', move, true)
       document.removeEventListener('pointerup', up, true)
       document.removeEventListener('pointercancel', cancelMove, true)
       document.removeEventListener('pointerlockchange', lockChange)
+      window.removeEventListener('pointerup', rangeUp, true)
+      window.removeEventListener('pointercancel', rangeCancel, true)
+      document.removeEventListener('pointerup', rangeUp, true)
+      document.removeEventListener('pointercancel', rangeCancel, true)
     }
   }, [])
-  useEffect(() => () => stopScrub(true), [editor])
+  useEffect(() => () => { stopScrub(true); stopRangeRef.current(true) }, [editor])
   const commit = useRef(finish); commit.current = finish
   useEffect(() => editor ? registerPendingEdit(editor, {
     dirty: () => dirty.current || composing.current,
@@ -313,9 +365,9 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
   useEffect(() => {
     if (!dirty.current && !composing.current) {
       original.current = value; draft.current = String(value)
-      if (input.current) input.current.value = shown(value)
+      if (input.current) input.current.value = displayText ?? shown(value)
     }
-  }, [value])
+  }, [value, displayText])
   const shownLabel = tr(label)
   const resolvedUnitSuffix = unitSuffix ?? (unit === 'percent' ? '%' : unit === 'angle' ? '°' : undefined)
   const rawCaption = caption === undefined ? shownLabel : tr(caption)
@@ -347,7 +399,7 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
       }}
       onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); stopScrub(true) } }}
     >{shownCaption}{shownUnit && <small title={shownUnit}>＊</small>}</span>
-    <input ref={input} data-testid={testId} disabled={disabled} placeholder={placeholder} aria-label={shownLabel} aria-description={shownUnit} type="text" inputMode={resolveInput ? 'text' : 'decimal'} role="spinbutton" aria-valuenow={value} aria-valuemin={min} aria-valuemax={max} title={shownUnit ? `${value}${locale === 'en' ? '; ' : '；'}${shownUnit}` : String(value)} defaultValue={shown(value)}
+    <input ref={input} data-testid={testId} disabled={disabled} placeholder={placeholder} aria-label={shownLabel} aria-description={shownUnit} type="text" inputMode={resolveInput ? 'text' : 'decimal'} role="spinbutton" aria-valuenow={value} aria-valuemin={min} aria-valuemax={max} title={shownUnit ? `${value}${locale === 'en' ? '; ' : '；'}${shownUnit}` : String(value)} defaultValue={displayText ?? shown(value)}
       onFocus={(e) => { diagnostic.event(InputPhase.focus); if (!dirty.current) e.currentTarget.select() }}
       onPointerDown={event => {
         if (event.button !== 0 || !event.isPrimary) return
@@ -377,7 +429,7 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
         }
         if (e.key === 'Escape') {
           e.preventDefault(); e.stopPropagation(); diagnostic.cancel(); original.current = value; draft.current = String(value); dirty.current = false
-          e.currentTarget.value = shown(value); setValidity(''); changed()
+          e.currentTarget.value = displayText ?? shown(value); setValidity(''); changed()
           if (onCancel) {
             onCancel()
             return
@@ -411,28 +463,32 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
     ? Number((sliderStep * sliderScale).toPrecision(12))
     : sliderStep
   return <div className="number-field-with-slider">
-    <input type="range" disabled={disabled} aria-label={tr(sliderLabel)} min={sliderValue(min)} max={sliderValue(max)} step={sliderStepValue} value={sliderValue(value)}
+    <input ref={rangeInput} type="range" disabled={disabled} aria-label={tr(sliderLabel)} min={sliderValue(min)} max={sliderValue(max)} step={sliderStepValue} value={sliderValue(value)}
       onPointerDown={event => {
         if (disabled || event.button !== 0 || !event.isPrimary || editor?.interactionActive || editor?.state.busy || !finish()) { event.preventDefault(); return }
         event.stopPropagation()
-        scrub.current = { pointer: event.pointerId, x: event.clientX, base: value, session: editor?.sessionGeneration }
+        range.current = { pointer: event.pointerId, base: value, session: editor?.sessionGeneration, last: value }
         editor?.begin(`调整 ${historyLabel}`)
         event.currentTarget.setPointerCapture?.(event.pointerId)
       }}
       onChange={event => {
-        if (editor?.interactionActive && scrub.current?.session !== editor.sessionGeneration) return
+        if (editor?.interactionActive && range.current?.session !== editor.sessionGeneration) return
         const next = Number(event.target.value)
-        if (!dirty.current && Number.isFinite(next)) onChange(authoredValue(next))
+        if (!dirty.current && Number.isFinite(next)) {
+          const edited = authoredValue(next)
+          if (range.current) range.current.last = edited
+          onChange(edited)
+        }
       }}
-      onPointerUp={event => { if (scrub.current?.pointer === event.pointerId) stopScrub(false) }}
-      onPointerCancel={event => { if (scrub.current?.pointer === event.pointerId) stopScrub(true) }}
-      onLostPointerCapture={event => { if (scrub.current?.pointer === event.pointerId) stopScrub(true) }}
+      onPointerUp={event => { if (range.current?.pointer === event.pointerId) finishRange(false) }}
+      onPointerCancel={event => { if (range.current?.pointer === event.pointerId) finishRange(true) }}
+      onLostPointerCapture={event => { if (range.current?.pointer === event.pointerId) finishRange(true) }}
       onDoubleClick={sliderResetValue === undefined ? undefined : () => {
         if (editor?.interactionActive || editor?.state.busy || !finish()) return
         if (value !== sliderResetValue) onChange(sliderResetValue)
       }}
       onKeyDown={event => {
-        if (event.key === 'Escape' && scrub.current) { event.preventDefault(); event.stopPropagation(); stopScrub(true) }
+        if (event.key === 'Escape' && range.current) { event.preventDefault(); event.stopPropagation(); finishRange(true) }
       }}
     />
     {field}

@@ -1,6 +1,7 @@
 import { useId, useLayoutEffect, useRef } from 'react'
 import { Box, Eye, EyeOff, Minus, RotateCcw, Scan, Trash2, X } from 'lucide-react'
 import type { Editor } from './engine'
+import { ColorInput } from './ColorInput'
 import { NumberField } from './fields'
 import { useInterfacePreferences } from './interface-preference'
 import type { DesignNode, SpatialEffects } from './model'
@@ -12,6 +13,41 @@ const originPresets = [
   ['左上', 'Top left', 0, 0], ['上中', 'Top center', 0.5, 0], ['右上', 'Top right', 1, 0],
   ['左中', 'Center left', 0, 0.5], ['中心', 'Center', 0.5, 0.5], ['右中', 'Center right', 1, 0.5],
   ['左下', 'Bottom left', 0, 1], ['下中', 'Bottom center', 0.5, 1], ['右下', 'Bottom right', 1, 1],
+] as const
+
+export type SpatialPosePresetId =
+  | 'isometric-top'
+  | 'isometric-left'
+  | 'isometric-right'
+  | 'dimetric'
+  | 'card-tilt-left'
+  | 'card-tilt-right'
+  | 'reset'
+
+export type SpatialPosePreset = {
+  id: SpatialPosePresetId
+  zh: string
+  en: string
+  rotateX: number
+  rotateY: number
+  rotateZ: number
+  resetAll?: boolean
+}
+
+/** Exact Euler angle presets in our Z-then-Y-then-X pose order:
+ * - Isometric Top: Rx(atan(sqrt(2)) ≈ 54.74°) · Rz(45°) -> ±30° equal-length axes
+ * - Isometric Left/Right: Rx(asin(1/sqrt(3)) ≈ 35.26°) · Ry(±45°) -> vertical Y + ±30° X
+ * - Dimetric: Rx(60°) · Rz(45°) -> exact 2:1 dimetric diamond projection
+ * - Card Tilt Left/Right: subtle perspective card angles
+ */
+export const SPATIAL_POSE_PRESETS: readonly SpatialPosePreset[] = [
+  { id: 'isometric-top', zh: '等轴顶面', en: 'Isometric Top', rotateX: 54.74, rotateY: 0, rotateZ: 45 },
+  { id: 'isometric-left', zh: '等轴左面', en: 'Isometric Left', rotateX: 35.26, rotateY: 45, rotateZ: 0 },
+  { id: 'isometric-right', zh: '等轴右面', en: 'Isometric Right', rotateX: 35.26, rotateY: -45, rotateZ: 0 },
+  { id: 'dimetric', zh: '二测投影', en: 'Dimetric', rotateX: 60, rotateY: 0, rotateZ: 45 },
+  { id: 'card-tilt-left', zh: '卡片左倾', en: 'Card Tilt Left', rotateX: 8, rotateY: 22, rotateZ: -2 },
+  { id: 'card-tilt-right', zh: '卡片右倾', en: 'Card Tilt Right', rotateX: 8, rotateY: -22, rotateZ: 2 },
+  { id: 'reset', zh: '重置 3D', en: 'Reset 3D', rotateX: 0, rotateY: 0, rotateZ: 0, resetAll: true },
 ] as const
 
 export function addSpatialEffect(editor: Editor, layerId: string, kind: SpatialKind) {
@@ -40,6 +76,9 @@ export function SpatialEffectRow({ editor, layer, kind, open, onOpen }: {
   const perspective = kind === 'perspective' ? layer.spatial?.perspective : undefined
   const origin = pose?.origin.join(',')
   const hasOriginPreset = originPresets.some(([, , x, y]) => `${x},${y}` === origin)
+  const perspOrigin: [number, number] = perspective?.origin ?? [0.5, 0.5]
+  const perspOriginKey = perspOrigin.join(',')
+  const hasPerspOriginPreset = originPresets.some(([, , x, y]) => `${x},${y}` === perspOriginKey)
   const id = useId(), trigger = useRef<HTMLButtonElement>(null), popup = useRef<HTMLDivElement>(null)
   const openRef = useRef(onOpen)
   openRef.current = onOpen
@@ -58,7 +97,12 @@ export function SpatialEffectRow({ editor, layer, kind, open, onOpen }: {
       panel.style.top = `${Math.max(8, Math.min(box.top, window.innerHeight - panel.offsetHeight - 8))}px`
     }
     const outside = (event: PointerEvent) => {
-      if (event.target instanceof Node && !panel.contains(event.target) && !button.contains(event.target)) close()
+      const target = event.target
+      if (!(target instanceof Node) || panel.contains(target) || button.contains(target)) return
+      // ColorInput portals its picker to document.body; selecting inside it must
+      // keep this settings popover open instead of closing both on pointerdown.
+      if ((target as Element | null)?.closest?.('.property-color-popover')) return
+      close()
     }
     // The manual popover may open while focus stays on its trigger; Escape
     // must work even when the click that opened it left focus outside.
@@ -114,6 +158,28 @@ export function SpatialEffectRow({ editor, layer, kind, open, onOpen }: {
         <button type="button" aria-label={label('关闭', 'Close')} onClick={() => close(true)}><X size={15} /></button>
       </div>
       {pose && <div className="blur-settings-body effect-fields spatial-effect-fields">
+        <div className="spatial-pose-presets" role="group" aria-label={label('2.5D 预设', '2.5D presets')}
+          style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 4 }}>
+          {SPATIAL_POSE_PRESETS.map(preset => {
+            const active = !preset.resetAll
+              && Math.abs(pose.rotateX - preset.rotateX) < 0.05
+              && Math.abs(pose.rotateY - preset.rotateY) < 0.05
+              && Math.abs(pose.rotateZ - preset.rotateZ) < 0.05
+            return <button key={preset.id} type="button" data-testid={`spatial-preset-${preset.id}`}
+              aria-pressed={preset.resetAll ? undefined : active}
+              onClick={() => change(preset.resetAll ? '重置 3D 变换' : `应用 3D 预设：${preset.zh}`, spatial => {
+                if (!spatial.pose) return
+                spatial.pose.rotateX = preset.rotateX
+                spatial.pose.rotateY = preset.rotateY
+                spatial.pose.rotateZ = preset.rotateZ
+                if (preset.resetAll) {
+                  spatial.pose.depth = 0
+                  spatial.pose.origin = [0.5, 0.5]
+                  delete spatial.pose.extrusion
+                }
+              })}>{label(preset.zh, preset.en)}</button>
+          })}
+        </div>
         <label>{label('原点', 'Origin point')}<select aria-label={label('原点', 'Origin point')} value={hasOriginPreset ? origin : 'custom'}
           onChange={event => {
             const preset = originPresets.find(([, , x, y]) => `${x},${y}` === event.target.value)
@@ -133,6 +199,42 @@ export function SpatialEffectRow({ editor, layer, kind, open, onOpen }: {
           onChange={value => change('修改 3D 旋转', spatial => { if (spatial.pose) spatial.pose[`rotate${axis}`] = value })} />)}
         <NumberField label={label('深度', 'Depth')} value={pose.depth} min={-1e6} max={1e6} unit="number"
           onChange={value => change('修改 3D 深度', spatial => { if (spatial.pose) spatial.pose.depth = value })} />
+        <div className="spatial-extrusion-controls" data-testid="spatial-extrusion-controls">
+          <NumberField label={label('挤出深度', 'Extrusion depth')} value={pose.extrusion?.depth ?? 0} min={0} max={2000} unit="number"
+            onChange={value => change('修改 3D 挤出深度', spatial => {
+              if (!spatial.pose) return
+              if (value <= 0) {
+                delete spatial.pose.extrusion
+              } else {
+                spatial.pose.extrusion = {
+                  ...(spatial.pose.extrusion ?? { lighting: 0.5 }),
+                  depth: value,
+                }
+              }
+            })} />
+          {(pose.extrusion?.depth ?? 0) > 0 && <>
+            <div data-testid="spatial-extrusion-color" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+              <ColorInput
+                label={label('侧面颜色', 'Side color')}
+                value={pose.extrusion?.color ?? '#475569'}
+                editableHex
+                onChange={color => change('修改 3D 挤出颜色', spatial => {
+                  if (spatial.pose?.extrusion) spatial.pose.extrusion.color = color
+                })}
+              />
+              {pose.extrusion?.color && <button type="button" data-testid="spatial-extrusion-color-reset"
+                aria-label={label('自动侧面颜色', 'Auto side color')}
+                onClick={() => change('恢复自动挤出颜色', spatial => {
+                  if (spatial.pose?.extrusion) delete spatial.pose.extrusion.color
+                })}>{label('自动', 'Auto')}</button>}
+            </div>
+            <NumberField label={label('光照强度', 'Lighting')} value={(pose.extrusion?.lighting ?? 0.5) * 100} min={0} max={100} unit="percent"
+              formatValue={value => String(Math.round(value))}
+              onChange={value => change('修改 3D 挤出光照', spatial => {
+                if (spatial.pose?.extrusion) spatial.pose.extrusion.lighting = Math.max(0, Math.min(1, value / 100))
+              })} />
+          </>}
+        </div>
         <label><input type="checkbox" checked={pose.backfaceVisible} onChange={event => {
           const visible = event.target.checked
           change('切换 3D 背面', spatial => { if (spatial.pose) spatial.pose.backfaceVisible = visible })
@@ -144,6 +246,35 @@ export function SpatialEffectRow({ editor, layer, kind, open, onOpen }: {
       {perspective && <div className="blur-settings-body effect-fields spatial-effect-fields">
         <NumberField label={label('透视距离', 'Distance')} value={perspective.distance} min={1} max={1e7} unit="number"
           onChange={value => change('修改透视距离', spatial => { if (spatial.perspective) spatial.perspective.distance = value })} />
+        <label>{label('灭点位置', 'Vanishing point')}<select aria-label={label('灭点位置', 'Vanishing point')}
+          data-testid="perspective-origin-preset" value={hasPerspOriginPreset ? perspOriginKey : 'custom'}
+          onChange={event => {
+            const preset = originPresets.find(([, , x, y]) => `${x},${y}` === event.target.value)
+            if (!preset) return
+            const [, , x, y] = preset
+            change('修改透视中心', spatial => {
+              if (!spatial.perspective) return
+              if (x === 0.5 && y === 0.5) delete spatial.perspective.origin
+              else spatial.perspective.origin = [x, y]
+            })
+          }}>
+          {!hasPerspOriginPreset && <option value="custom" disabled>{label('自定义', 'Custom')}</option>}
+          {originPresets.map(([zh, en, x, y]) => <option key={`${x},${y}`} value={`${x},${y}`}>{label(zh, en)}</option>)}
+        </select></label>
+        {(['X', 'Y'] as const).map((axis, index) => <NumberField key={`persp-origin-${axis}`}
+          label={label(`灭点 ${axis}`, `Vanishing ${axis}`)} value={perspOrigin[index] * 100} min={-200} max={300} unit="percent"
+          formatValue={value => String(Number(value.toFixed(4)))}
+          onChange={value => change('修改透视中心', spatial => {
+            if (!spatial.perspective) return
+            const next: [number, number] = [...(spatial.perspective.origin ?? [0.5, 0.5])] as [number, number]
+            next[index] = Math.max(-2, Math.min(3, value / 100))
+            if (Math.abs(next[0] - 0.5) < 1e-6 && Math.abs(next[1] - 0.5) < 1e-6) delete spatial.perspective.origin
+            else spatial.perspective.origin = next
+          })} />)}
+        {perspective.origin && <button type="button" className="wide-button" data-testid="perspective-origin-reset"
+          onClick={() => change('重置透视中心', spatial => { if (spatial.perspective) delete spatial.perspective.origin })}>
+          <RotateCcw size={13} />{label('重置灭点', 'Reset vanishing point')}
+        </button>}
       </div>}
     </div>
   </div>

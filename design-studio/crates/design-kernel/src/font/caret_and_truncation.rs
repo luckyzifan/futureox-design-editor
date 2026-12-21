@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::HashMap;
 
 impl Fonts {
     /// Caret geometry at one UTF-16 offset. Offsets normally sit on grapheme
@@ -71,7 +72,13 @@ impl Fonts {
                         .and_then(|c| c.pose.map(|matrix| (matrix, c.baseline_y)))
                 });
             if let Some((matrix, baseline_y)) = pose {
-                let p = matrix.point(crate::math::Point::new(x, baseline_y));
+                // Path carets sit at the glyph top along the path normal, just
+                // like flat horizontal carets use the line box top.
+                let ascent = line
+                    .baseline_offset
+                    .map(|offset| (line.height - offset).max(0.))
+                    .unwrap_or_else(|| (baseline_y - line.y).max(0.));
+                let p = matrix.point(crate::math::Point::new(x, baseline_y - ascent));
                 return Ok(Caret {
                     x: p.x,
                     y: p.y,
@@ -269,6 +276,8 @@ impl Fonts {
         max_height: Option<f64>,
         max_lines: Option<usize>,
         lines: &mut Vec<TextLine>,
+        line_baselines: &mut Vec<f64>,
+        cap_top_trim: Option<f64>,
         glyphs: &mut Vec<Glyph>,
         list_marker_glyphs: &mut Vec<Glyph>,
         list_markers: &mut Vec<ListMarker>,
@@ -287,7 +296,14 @@ impl Fonts {
         // and within `max_lines`, so overflow lines never leave a sliver.
         let mut keep = 0usize;
         for (index, line) in lines.iter().enumerate().skip(1) {
-            let fits_height = max_height.is_none_or(|limit| line.y + line.height <= limit + EPS);
+            let line_bottom = match cap_top_trim {
+                Some(top_trim) => line_baselines
+                    .get(index)
+                    .map(|b| (*b - top_trim).max(0.))
+                    .unwrap_or(line.y + line.height),
+                None => line.y + line.height,
+            };
+            let fits_height = max_height.is_none_or(|limit| line_bottom <= limit + EPS);
             if index < line_cap && fits_height {
                 keep = index;
             } else {
@@ -321,6 +337,7 @@ impl Fonts {
             ending_truncation_keeps_cluster(visible_lines, lines_ordered, glyph.cluster)
         });
         lines.truncate(keep + 1);
+        line_baselines.truncate(keep + 1);
         let marker_limit = lines[keep].y + lines[keep].height;
         list_markers.retain(|marker| marker.y <= marker_limit + EPS);
         list_marker_glyphs.retain(|glyph| glyph.y <= marker_limit + EPS);

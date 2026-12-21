@@ -7,7 +7,7 @@ import type { Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Canvas } from './Canvas'
 import { Editor } from './engine'
-import { blank, node, paint, uid, type DesignNode } from './model'
+import { blank, defaultLayout, defaultSizing, node, paint, uid, type DesignNode } from './model'
 import { applyInterfaceLayout } from './interface-layout'
 import { interfacePreference } from './interface-preference'
 import { scene } from './geometry'
@@ -527,6 +527,52 @@ test('Option-drag duplicates inside the frame, leaves the original, and undoes o
   await act(async () => editor.redo()); expect(editor.state.doc).toEqual(after)
 })
 
+test('#4454 Option-drag of a Fill flow child to free canvas normalizes the copy sizing', async () => {
+  applyInterfaceLayout('figma')
+  const frame = node('frame', 0, 0, 200, 120)
+  frame.layout = { ...defaultLayout(), mode: 'horizontal', gap: 0, padding: [0, 0, 0, 0] }
+  const child = node('rectangle', 0, 0, 80, 40)
+  child.sizing = { ...defaultSizing(), width: 'fill', height: 'fixed' }
+  frame.children = [child.id]
+  const before = await render([frame, child], [frame.id])
+  await act(async () => { applyInterfaceLayout('figma'); editor.select([child.id]) })
+  const entry = scene(editor.state.doc, editor.state.page).find(item => item.id === child.id)!
+  const x = entry.bounds.x + entry.bounds.width / 2, y = entry.bounds.y + entry.bounds.height / 2
+  await act(async () => pointer('pointerdown', x, y, { altKey: true }))
+  await act(async () => pointer('pointermove', 620, 420, { altKey: true }))
+  await act(async () => pointer('pointerup', 640, 440, { altKey: true }))
+  const copy = editor.state.selection[0]
+  expect(copy).not.toBe(child.id)
+  expect(editor.parentMap().get(copy)).toBe(editor.state.page)
+  expect(editor.state.doc.nodes[copy].sizing).toMatchObject({ width: 'fixed', height: 'fixed', absolute: false })
+  expect(editor.state.doc.nodes[frame.id].children).toEqual([child.id])
+  expect(editor.state.doc.nodes[child.id].sizing).toMatchObject({ width: 'fill', height: 'fixed' })
+  await act(async () => editor.undo())
+  expect(editor.state.doc).toEqual(before)
+})
+
+test('#4454 Option-drag of an oversize flow child stays in the clipped frame', async () => {
+  applyInterfaceLayout('figma')
+  const frame = node('frame', 0, 0, 200, 120)
+  frame.layout = { ...defaultLayout(), mode: 'horizontal', gap: 0, padding: [0, 0, 0, 0] }
+  const target = node('frame', 320, 40, 50, 50)
+  target.clip = true
+  const child = node('rectangle', 0, 0, 80, 40)
+  child.sizing = { ...defaultSizing(), width: 'fill', height: 'fixed' }
+  frame.children = [child.id]
+  await render([frame, target, child], [frame.id, target.id])
+  await act(async () => { applyInterfaceLayout('figma'); editor.select([child.id]) })
+  const entry = scene(editor.state.doc, editor.state.page).find(item => item.id === child.id)!
+  const x = entry.bounds.x + entry.bounds.width / 2, y = entry.bounds.y + entry.bounds.height / 2
+  await act(async () => pointer('pointerdown', x, y, { altKey: true }))
+  await act(async () => pointer('pointermove', 345, 65, { altKey: true }))
+  await act(async () => pointer('pointerup', 345, 65, { altKey: true }))
+  const copy = editor.state.selection[0]
+  expect(copy).not.toBe(child.id)
+  expect(editor.parentMap().get(copy)).toBe(target.id)
+  expect(editor.state.doc.pages[0].children).not.toContain(copy)
+})
+
 test('releasing Option before mouseup moves the original and drops the copy', async () => {
   applyInterfaceLayout('figma')
   const n = node('rectangle', 40, 50, 80, 60), before = await render([n])
@@ -734,15 +780,18 @@ test('Figma frame clicks remember top-level creation size for the file session, 
   const size = (layer: DesignNode) => [layer.width, layer.height]
   await act(async () => editor.set({ tool: 'frame' }))
   expect(size(await click(20, 20))).toEqual([100, 100])
+  await act(async () => editor.set({ tool: 'frame' }))
   await act(async () => pointer('pointerdown', 180, 290))
   await act(async () => pointer('pointermove', 365, 416))
   await act(async () => pointer('pointerup', 365, 416))
   expect(size(editor.authoredDocument.nodes[editor.state.selection[0]])).toEqual([185, 126])
 
+  await act(async () => editor.set({ tool: 'frame' }))
   const nested = await click(630, 175)
   expect(size(nested)).toEqual([100, 100])
   expect(editor.authoredDocument.nodes[existing.id].children).toContain(nested.id)
   const previous = editor.authoredDocument
+  await act(async () => editor.set({ tool: 'frame' }))
   const remembered = await click(400, 220)
   expect(size(remembered)).toEqual([185, 126])
   await act(async () => editor.undo())
@@ -987,6 +1036,28 @@ test('Sketch Ghent draws sections around complete siblings, remembers size, and 
   expect(host().querySelector(`[data-section-chip="${id}"]`)).not.toBeNull()
   await act(async () => editor.undo())
   expect(editor.state.doc).toEqual(original)
+})
+
+test('Figma section capsule selects, drags, and double-click renames the section', async () => {
+  await act(async () => applyInterfaceLayout('figma'))
+  const section = node('section', 120, 120, 240, 180)
+  section.name = 'Capsule Section'
+  const doc = await render([section], [section.id])
+  const chip = () => host().querySelector<SVGElement>(`[data-section-chip="${section.id}"]`)
+  expect(chip()).not.toBeNull()
+  await act(async () => pointer('pointerdown', 130, 110, {}, chip()!))
+  expect(editor.state.selection).toEqual([section.id])
+  await act(async () => pointer('pointermove', 160, 140))
+  await act(async () => pointer('pointerup', 160, 140))
+  expect(editor.state.doc.nodes[section.id].transform.slice(4)).toEqual([150, 150])
+  const movedChip = host().querySelector<SVGElement>(`[data-section-chip="${section.id}"]`)!
+  await act(async () => movedChip.dispatchEvent(new MouseEvent('dblclick', {
+    bubbles: true, cancelable: true, button: 0, clientX: 160, clientY: 140,
+  })))
+  const rename = mount.querySelector<HTMLInputElement>('[data-testid="canvas-frame-title-input"]')
+  expect(rename).not.toBeNull()
+  expect(rename?.value).toBe('Capsule Section')
+  expect(doc.nodes[section.id].transform.slice(4)).toEqual([120, 120])
 })
 
 test('Sketch section empty area, Command-click and marquee follow viewport coverage', async () => {

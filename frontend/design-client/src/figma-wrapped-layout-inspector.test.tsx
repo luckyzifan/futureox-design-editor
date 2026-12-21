@@ -53,8 +53,8 @@ function mount(mode: 'horizontal' | 'vertical', properties: Partial<AutoLayout>)
   }
 }
 
-test.each(['horizontal', 'vertical'] as const)('disable Wrap on a %s frame with auto track spacing', mode => {
-  const frame = mount(mode, { alignContent: 'space-between' })
+test('disable Wrap on a horizontal frame with auto track spacing', () => {
+  const frame = mount('horizontal', { alignContent: 'space-between' })
   const before = editor.state.doc
   expect(frame.positions()).toEqual([0, 170])
   const wrap = [...document.querySelectorAll('label')].find(label => label.textContent === 'Wrap')!
@@ -67,6 +67,65 @@ test.each(['horizontal', 'vertical'] as const)('disable Wrap on a %s frame with 
   expect(editor.state.doc).toEqual(before)
   act(() => editor.redo())
   expect(wrap.checked).toBe(false)
+})
+
+test('Figma vertical Wrap is unchecked and disabled, and switching wrapped horizontal to vertical clears wrap fields', () => {
+  const vertical = mount('vertical', {})
+  expect(vertical.layout().wrap).toBe(true)
+  const verticalWrap = [...document.querySelectorAll('label')].find(label => label.textContent === 'Wrap')!
+    .querySelector<HTMLInputElement>('input')!
+  expect(verticalWrap.checked).toBe(false)
+  expect(verticalWrap.disabled).toBe(true)
+  const version = editor.state.version, beforeVertical = editor.state.doc
+  act(() => verticalWrap.click())
+  expect(editor.state.doc).toBe(beforeVertical)
+  expect(editor.state.version).toBe(version)
+  act(() => root.unmount()); editor.dispose(); document.body.replaceChildren(); interfacePreference.reset()
+
+  const frame = mount('horizontal', { alignContent: 'space-between', sketchWrapAlignment: 'center' })
+  const before = editor.state.doc
+  const wrap = [...document.querySelectorAll('label')].find(label => label.textContent === 'Wrap')!
+    .querySelector<HTMLInputElement>('input')!
+  expect(wrap.checked).toBe(true)
+  const direction = document.querySelector<HTMLButtonElement>('button[role="radio"][aria-label="Vertical layout"]')!
+  act(() => direction.click())
+  expect(frame.layout()).toMatchObject({ mode: 'vertical', wrap: false })
+  expect(frame.layout().alignContent).toBeUndefined()
+  expect(frame.layout().sketchWrapAlignment).toBeUndefined()
+  expect(wrap.checked).toBe(false)
+  expect(wrap.disabled).toBe(true)
+  act(() => editor.undo())
+  expect(editor.state.doc).toEqual(before)
+  expect(frame.layout()).toMatchObject({ mode: 'horizontal', wrap: true, alignContent: 'space-between', sketchWrapAlignment: 'center' })
+  act(() => editor.redo())
+  expect(frame.layout()).toMatchObject({ mode: 'vertical', wrap: false })
+  expect(wrap.checked).toBe(false)
+  expect(wrap.disabled).toBe(true)
+})
+
+test('Sketch keeps vertical Wrap enabled and persisted', () => {
+  const doc = blank()
+  doc.schemaVersion = 38
+  const frame = node('frame', 0, 0, 200, 100)
+  frame.layout = { ...defaultLayout(), mode: 'vertical', wrap: true, padding: [0, 0, 0, 0], gap: 10, lineGap: 8 }
+  const first = node('rectangle', 0, 0, 30, 60)
+  const last = node('rectangle', 0, 0, 30, 60)
+  frame.children = [first.id, last.id]
+  doc.pages[0].children = [frame.id]
+  for (const item of [frame, first, last]) doc.nodes[item.id] = item
+  interfacePreference.set({ uiMode: 'sketch', locale: 'en' })
+  editor = new Editor(doc)
+  editor.select([frame.id])
+  function Inspector() {
+    const state = useSyncExternalStore(editor.subscribe, editor.snapshot)
+    return <LayoutPanel editor={editor} node={state.doc.nodes[frame.id]} ids={[frame.id]} uiMode="sketch" />
+  }
+  root = createRoot(document.body.appendChild(document.createElement('div')))
+  act(() => root.render(<Inspector />))
+  const wrap = [...document.querySelectorAll('label')].find(label => label.textContent === 'Wrap')!
+    .querySelector<HTMLInputElement>('input')!
+  expect(wrap.checked).toBe(true)
+  expect(wrap.disabled).toBe(false)
 })
 
 test('switch between auto and fixed wrapped-track spacing without losing the fixed gap', async () => {

@@ -1,9 +1,76 @@
 import { expect, test } from 'vitest'
-import { canDeletePage, userPages } from './fig-document'
+import { canActivatePage, canDeletePage, firstRealPageId, pageCountWithoutDividers, pageDivider, realPages, userPages } from './fig-document'
 import { applyFigDocumentSemantics, importFigVariableNodes, includeFigRecord } from './import-fig-document'
 import { blank, defaultLayout, node, paint, stroke, uid, validateDocument, type Paint } from './model'
 import { variableVisibleForBinding } from './variable-editing'
 import { Editor } from './engine'
+
+test('#4385 dividers never count as real pages for deletion, activation or numbering', () => {
+  const doc = blank('Dividers')
+  const first = doc.pages[0]
+  const divider = { id: uid(), name: '---', children: [], background: '#ffffff' }
+  doc.pages.push(divider)
+  expect(pageDivider(divider)).toBe(true)
+  expect(realPages(doc).map(page => page.id)).toEqual([first.id])
+  expect(pageCountWithoutDividers(doc)).toBe(1)
+  expect(firstRealPageId(doc)).toBe(first.id)
+  expect(canActivatePage(doc, divider.id)).toBe(false)
+  expect(canActivatePage(doc, first.id)).toBe(true)
+  expect(canDeletePage(doc, first.id)).toBe(false)
+  expect(canDeletePage(doc, divider.id)).toBe(true)
+  doc.pages.push({ id: uid(), name: 'Second', children: [], background: '#ffffff' })
+  expect(canDeletePage(doc, first.id)).toBe(true)
+  expect(pageCountWithoutDividers(doc)).toBe(2)
+})
+
+test('#4385 divider operations keep a real active page through undo and redo', () => {
+  const doc = blank('Pages'), shape = node('rectangle', 0, 0, 20, 20)
+  doc.nodes[shape.id] = shape
+  doc.pages[0].children = [shape.id]
+  const editor = new Editor(doc)
+  try {
+    const first = editor.state.page
+    editor.select([shape.id])
+    const beforeDivider = editor.state.doc
+    expect(editor.addPage({ divider: true })).toBe(true)
+    const divider = editor.state.doc.pages.find(page => pageDivider(page))!
+    expect(editor.state.page).toBe(first)
+    expect(editor.state.selection).toEqual([shape.id])
+    expect(editor.switchPage(divider.id)).toBe(false)
+    expect(editor.state.page).toBe(first)
+    expect(editor.removePage(first)).toBe(false)
+    expect(editor.state.doc.pages.some(page => page.id === first)).toBe(true)
+    editor.undo()
+    expect(editor.state.doc).toEqual(beforeDivider)
+    expect(editor.state.page).toBe(first)
+    editor.redo()
+    expect(editor.state.doc.pages.some(page => page.id === divider.id)).toBe(true)
+    expect(editor.state.page).toBe(first)
+    expect(editor.addPage()).toBe(true)
+    const second = editor.state.page
+    expect(editor.state.doc.nodes[shape.id]).toBeDefined()
+    expect(editor.state.doc.pages.find(page => page.id === second)?.name).toMatch(/Page 2|页面 2/)
+    expect(editor.duplicatePage(divider.id, 'figma')).toBe(true)
+    expect(editor.state.page).toBe(second)
+    expect(editor.state.doc.pages.filter(page => pageDivider(page))).toHaveLength(2)
+    expect(editor.removePage(divider.id)).toBe(true)
+    expect(editor.state.page).toBe(second)
+    expect(editor.undo())
+    expect(editor.state.doc.pages.some(page => page.id === divider.id)).toBe(true)
+  } finally { editor.dispose() }
+})
+
+test('#4385 renaming the sole real empty page to a divider is refused', () => {
+  const doc = blank('Pages')
+  doc.pages.push({ id: uid(), name: '---', children: [], background: '#ffffff' })
+  const editor = new Editor(doc)
+  try {
+    const before = editor.state.doc
+    editor.renamePage('---')
+    expect(editor.state.doc).toBe(before)
+    expect(realPages(editor.state.doc)).toHaveLength(1)
+  } finally { editor.dispose() }
+})
 
 test('a hidden Figma page stays in the file and cannot be the last deleted page', () => {
   const doc = blank('File')

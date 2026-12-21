@@ -283,6 +283,17 @@ function addInactiveModes(
   onSkip: () => void,
 ) {
   if (!system) return
+  const usedModes = new Map<string, Set<string>>()
+  for (const ref of referenced) {
+    const use = uses.get(ref)
+    if (!use) continue
+    let modes = usedModes.get(use.id)
+    if (!modes) {
+      modes = new Set()
+      usedModes.set(use.id, modes)
+    }
+    modes.add(use.mode)
+  }
   const seen = new Set<string>()
   for (const key of [...referenced]) {
     const use = uses.get(key)
@@ -291,8 +302,7 @@ function addInactiveModes(
     const variable = system.variables[use.id]
     const collection = variable && system.collections[variable.collection]
     if (!collection) continue
-    const used = new Set<string>()
-    for (const ref of referenced) if (uses.get(ref)?.id === use.id) used.add(uses.get(ref)!.mode)
+    const used = usedModes.get(use.id) ?? new Set<string>()
     for (const mode of collection.modes) {
       if (used.has(mode)) continue
       const modes = { ...use.modes, [variable.collection]: mode }

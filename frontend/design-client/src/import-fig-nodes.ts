@@ -264,6 +264,7 @@ export function applyFigFacet(
   }
   if (record.type === 'TEXT_PATH') {
     if (record.textPathStart !== undefined) figPreserveRaw(receipts, node.id, 'figTextPathStart', record.textPathStart)
+    else if (node.textPath) figPreserveRaw(receipts, node.id, 'figTextPathStart', {})
     if (!node.textPath) figNote(receipts, node.id, 'TEXT_PATH imported as editable text')
   }
   if (record.pluginData !== undefined) figPreserveRaw(receipts, node.id, 'figPluginData', record.pluginData)
@@ -353,8 +354,14 @@ export function importFigPrototype(records: Map<string, any>, ids: Map<string, s
 
 export function parkFigReceipts(doc: DesignDocument, receipts: FigReceipts) {
   if (!receipts.size) return
-  const nodeMetadata: Record<string, { format: 'fig'; bindings: Record<string, string> }> = {}
-  for (const [id, bindings] of receipts) nodeMetadata[id] = { format: 'fig', bindings }
   const system = (doc.designSystem ??= emptySystem())
+  const existing = (system.sketchContainers?.nodeMetadata ?? {}) as Record<string, { format?: 'fig'; bindings?: Record<string, string> }>
+  const nodeMetadata: Record<string, { format: 'fig'; bindings: Record<string, string> }> = {}
+  for (const [id, entry] of Object.entries(existing)) {
+    nodeMetadata[id] = { ...entry, format: 'fig', bindings: { ...(entry.bindings ?? {}) } }
+  }
+  for (const [id, bindings] of receipts) {
+    nodeMetadata[id] = { format: 'fig', bindings: { ...(nodeMetadata[id]?.bindings ?? {}), ...bindings } }
+  }
   system.sketchContainers = { ...system.sketchContainers, nodeMetadata }
 }

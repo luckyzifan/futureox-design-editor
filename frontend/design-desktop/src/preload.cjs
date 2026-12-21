@@ -115,7 +115,7 @@ const displayDitherArguments = process.argv.filter(value => value === '--desktop
 if (displayDitherArguments.length > 1 || (displayDitherArguments.length === 1 && displayDitherArguments[0] !== '--desktop-display-dither'))
   throw new TypeError('--desktop-display-dither must occur at most once without a value')
 const displayDither = displayDitherArguments.length === 1
-// Host-reported primary display capability. Advisory and fail-closed: malformed
+// Host-reported window display capability. Advisory and fail-closed: malformed
 // entries are dropped so the renderer keeps its CSS media-query behavior, and
 // Host reported values are normalized again by the renderer, so a bad argument
 // cannot inject an unrecognized color space or bit depth.
@@ -314,7 +314,18 @@ contextBridge.exposeInMainWorld(
       pickArchive: () => invoke('plugins-pick-archive'),
       list: () => invoke('plugins-list'),
       read: value => invoke('plugins-read', value),
+      readResources: value => invoke('plugins-read-resources', value),
+      execSync: value => ipcRenderer.sendSync('design-desktop:plugins-exec', value),
+      runNative: value => invoke('plugins-native-run', value),
+      onNativeHostRequest: callback => subscribe('design-desktop:native-plugin-host-request', callback,
+        value => !!value && typeof value === 'object' && !Array.isArray(value) &&
+          /^[0-9a-f-]{36}$/.test(value.token) && typeof value.id === 'string' && typeof value.method === 'string' &&
+          Object.hasOwn(value, 'params')),
+      respondNativeHostRequest: value => invoke('plugins-native-host-response', value),
+      sendNativeHostEvent: value => invoke('plugins-native-event', value),
       compileSource: value => invoke('plugins-compile-source', value),
+      catalog: value => invoke('plugins-catalog', value),
+      installCatalog: value => invoke('plugins-install-catalog', value),
       fetch: value => invoke('plugins-fetch', value),
       storage: Object.freeze({
         begin: value => invoke('plugins-storage-begin', value),
@@ -328,8 +339,15 @@ contextBridge.exposeInMainWorld(
       setUiVisible: value => invoke('plugins-ui-visible', value),
       onUiMessage: callback => subscribe('design-desktop:plugin-ui-message', callback,
         value => !!value && typeof value === 'object' && Object.hasOwn(value, 'pluginMessage')),
+      onUiDrop: callback => subscribe('design-desktop:plugin-ui-drop', callback,
+        value => !!value && typeof value === 'object' && !!value.pluginDrop && Array.isArray(value.pluginDrop.items)),
       onUiClosed: callback => subscribe('design-desktop:plugin-ui-closed', callback,
         value => !!value && value.closed === true),
+      onUiNotice: callback => subscribe('design-desktop:plugin-ui-notice', callback,
+        value => !!value && typeof value === 'object' && !Array.isArray(value) &&
+          typeof value.kind === 'string' &&
+          ['network-blocked', 'download-saved', 'download-cancelled', 'download-rejected'].includes(value.kind) &&
+          (value.filename === undefined || (typeof value.filename === 'string' && value.filename.length <= 200))),
       onLaunch: callback => subscribe('design-desktop:plugin-launch', callback,
         value => !!value && typeof value === 'object' && !Array.isArray(value) && typeof value.grant === 'string' &&
           /^[0-9a-f-]{36}$/.test(value.grant) && Object.keys(value).length === 1),
@@ -346,6 +364,11 @@ contextBridge.exposeInMainWorld(
     powerState: () => invoke('power-state'),
     onPowerState: callback => subscribe('design-desktop:power-state', callback, value => !!value && typeof value === 'object' &&
       value.version === 1 && ['ac', 'battery', 'unknown'].includes(value.state) && typeof value.adaptive === 'boolean'),
+    onGpuProcessGone: callback => subscribe('design-desktop:gpu-process-gone', callback, value => !!value && typeof value === 'object' &&
+      !Array.isArray(value) && Object.keys(value).length === 3 &&
+      Object.hasOwn(value, 'reasonCode') && Object.hasOwn(value, 'crashCount') && Object.hasOwn(value, 'gpuDisabled') &&
+      Number.isSafeInteger(value.reasonCode) && value.reasonCode >= 0 && value.reasonCode <= 8 &&
+      Number.isSafeInteger(value.crashCount) && value.crashCount >= 0 && typeof value.gpuDisabled === 'boolean'),
     diagnostics: Object.freeze({ read: () => invoke('diagnostics-read'), write: value => invoke('diagnostics-write', value),
       onError: callback => { if (typeof callback !== 'function') throw new TypeError('Expected a callback'); diagnosticListeners.add(callback); return () => diagnosticListeners.delete(callback) },
     }),
@@ -694,7 +717,14 @@ contextBridge.exposeInMainWorld(
           'sketch-viewport-frame', 'sketch-viewport-custom', 'sketch-scroll-fixed', 'sketch-visibility-show',
           'sketch-visibility-hide', 'sketch-visibility-toggle', 'sketch-visibility-hover', 'sketch-visibility-press',
           'sketch-visibility-both', 'sketch-remove-interaction',
-          'sketch-create-interaction', 'sketch-link-back', 'sketch-auto-link-right', 'set-prototype-start', 'convert-to-hotspot', 'remove-prototype-links', 'preview-prototype', 'reclaim-memory'].includes(value),
+          'sketch-create-interaction', 'sketch-link-back', 'sketch-auto-link-right', 'set-prototype-start', 'convert-to-hotspot', 'remove-prototype-links', 'preview-prototype', 'reclaim-memory',
+          'show-version-history', 'save-version-history', 'open-layer-find', 'find-and-replace', 'set-default-properties', 'select-none', 'select-variant', 'copy-as-text',
+          'figma-width-hug', 'figma-width-fill', 'figma-height-hug', 'figma-height-fill', 'toggle-aspect-ratio-lock', 'convert-section', 'convert-frame', 'convert-group',
+          'rotate-180', 'rotate-90-left', 'rotate-90-right', 'remove-fill', 'remove-stroke', 'hide-other-layers', 'collapse-layers',
+          'pack-horizontal', 'pack-vertical', 'distribute-left', 'distribute-horizontal-centers', 'distribute-right', 'distribute-top', 'distribute-vertical-centers', 'distribute-bottom',
+          'increase-font-weight', 'decrease-font-weight', 'increase-line-height', 'decrease-line-height', 'text-direction-ltr', 'text-direction-rtl', 'text-create-link',
+          'toggle-show-slices', 'toggle-frame-outlines', 'minimize-ui', 'toggle-dev-mode',
+          'toggle-keep-tool-selected', 'toggle-right-click-pan'].includes(value),
       ),
   }),
 )

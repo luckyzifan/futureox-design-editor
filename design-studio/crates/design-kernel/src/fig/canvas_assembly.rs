@@ -612,7 +612,7 @@ pub fn document_from_canvas_generated(
             canvases.push((position, id.clone()));
         } else {
             let mut node = if let Some((layer, regions)) =
-                importer.styled_mixed_vector(record, &mut untranslated)?
+                mixed_vector::styled_mixed_vector(&importer, record, &mut untranslated)?
             {
                 let children = children_of.entry(layer.id.clone()).or_default();
                 for (index, region) in regions.into_iter().enumerate() {
@@ -1107,6 +1107,9 @@ pub fn document_from_canvas_generated(
                 if single_child && mapped[0].validate().is_ok() {
                     if let Some(child) = nodes.get_mut(&first_cid) {
                         child.repeat = Some(Box::new(mapped[0].clone()));
+                        child
+                            .bindings
+                            .insert("figSourceTransformRepeat".into(), "true".into());
                     }
                     repeat_expanded += factor;
                 } else if let Some(lifted) = lift(&mapped[0])
@@ -1115,6 +1118,9 @@ pub fn document_from_canvas_generated(
                 {
                     if let Some(layer) = nodes.get_mut(&tid) {
                         layer.repeat = Some(Box::new(lifted));
+                        layer
+                            .bindings
+                            .insert("figSourceTransformRepeat".into(), "true".into());
                     }
                     repeat_expanded += factor * layer_snapshot.children.len();
                 }
@@ -1127,9 +1133,15 @@ pub fn document_from_canvas_generated(
             {
                 if let Some(child) = nodes.get_mut(&first_cid) {
                     child.repeat = Some(Box::new(mapped[0].clone()));
+                    child
+                        .bindings
+                        .insert("figSourceTransformRepeat".into(), "true".into());
                 }
                 if let Some(layer) = nodes.get_mut(&tid) {
                     layer.repeat = Some(Box::new(outer));
+                    layer
+                        .bindings
+                        .insert("figSourceTransformRepeat".into(), "true".into());
                 }
                 repeat_expanded += factor;
             }
@@ -1326,6 +1338,9 @@ pub fn document_from_canvas_generated(
     let prototype_floor = prototype.schema_floor;
     document::import_styles(&mut doc, &records, &importer, &mut document_notes)?;
     components::import(&mut doc, &records, &importer, &mut document_notes)?;
+    document_notes.extend(crate::fig_prototype::install_fig_prototype_overrides(
+        &mut doc, &records,
+    ));
     normalize_mask_runs(&mut doc)?;
     document::apply_component_sets(&mut doc, &records, &mut document_notes)?;
     import_fig_annotations(&mut doc, &records);
@@ -1342,11 +1357,12 @@ pub fn document_from_canvas_generated(
     }) {
         version = version.max(4);
     }
-    if doc
-        .nodes
-        .values()
-        .any(|n| n.arc.is_some() || n.corner_radius != 0. || n.constrain_proportions)
-    {
+    if doc.nodes.values().any(|n| {
+        n.arc.is_some()
+            || n.corner_radius != 0.
+            || n.constrain_proportions
+            || n.target_aspect_ratio.is_some()
+    }) {
         version = version.max(7);
     }
     if crate::stroke::has_markers(&doc) || doc.nodes.values().any(|n| !n.export_settings.is_empty())
@@ -1376,18 +1392,19 @@ pub fn document_from_canvas_generated(
     {
         version = version.max(10);
     }
-    // board content (stickies/code blocks/tables/whiteboard shapes) and
-    // connectors are schema-10 facets (scene.rs validate gates)
+    // board content (stickies/code blocks/tables/whiteboard shapes),
+    // connectors and text-on-path are schema-10 facets (scene.rs validate gates)
     if doc
         .nodes
         .values()
-        .any(|n| n.board.is_some() || n.connector.is_some())
+        .any(|n| n.board.is_some() || n.connector.is_some() || n.text_path.is_some())
     {
         version = version.max(10);
     }
     if doc.nodes.values().any(|n| {
         n.vector_brush.is_some()
             || n.dynamic_stroke.is_some()
+            || n.repeat.is_some()
             || n.component.as_ref().is_some_and(|c| !c.slots.is_empty())
             || n.instance
                 .as_ref()
@@ -1448,6 +1465,50 @@ pub fn document_from_canvas_generated(
     // Source receipts are inert metadata, never executable variable bindings.
     let mut metadata = serde_json::Map::new();
     for node in doc.nodes.values_mut() {
+        // Mirror TS import-fig.ts Futureox roundtrip hints so native Rust FIG
+        // import preserves Sketch scale-symbol containers and default-font
+        // text fallback metrics identically (#3966).
+        if importer.futureox_generator
+            && let Some(record) = records.get(&node.id)
+        {
+            if str_of(record, "type") == Some("INSTANCE")
+                && bool_of(record, "futureoxScaleSymbol") == Some(true)
+                && node.kind == "frame"
+                && let Some(component_id) = node.instance.as_ref().map(|i| i.component_id.clone())
+            {
+                node.bindings.insert("instanceOf".into(), component_id);
+                node.kind = "group".into();
+            }
+            if str_of(record, "type") == Some("TEXT")
+                && node.kind == "text"
+                && let Some(style) = node.text_style.as_deref_mut()
+                && style.font_id == "default"
+                && style.line_height_auto
+                && let Some(weight) = record
+                    .get("futureoxFallbackWeight")
+                    .and_then(Value::as_f64)
+                    .filter(|w| w.is_finite() && (1.0..=1000.0).contains(w))
+                && let Some(line) = str_of(record, "futureoxAutoLineHeight")
+                    .filter(|s| s.len() <= 32)
+                    .and_then(|s| s.parse::<f64>().ok())
+                    .filter(|v| v.is_finite() && *v > 0.0 && *v <= 10.0)
+                && node.text_runs.iter().all(|run| {
+                    run.font_id
+                        .as_deref()
+                        .is_none_or(|f| f.is_empty() || f == "default")
+                        && run
+                            .weight
+                            .is_none_or(|rw| (rw - style.weight).abs() < f32::EPSILON)
+                })
+            {
+                style.weight = weight as f32;
+                style.line_height = line;
+                style.line_box_baseline.clear();
+                for run in node.text_runs.iter_mut() {
+                    run.weight = None;
+                }
+            }
+        }
         let fill_map = node
             .bindings
             .remove("figFillSlotMap")
@@ -1487,6 +1548,15 @@ pub fn document_from_canvas_generated(
             .is_some_and(|layout| layout.stacking_order.is_some())
         {
             version = version.max(31);
+        }
+        if matches!(
+            node.boolean_operation,
+            Some(
+                crate::boolean::Operation::CompoundNonzero
+                    | crate::boolean::Operation::CompoundEvenodd
+            )
+        ) {
+            version = version.max(16);
         }
         if !node.bindings.is_empty() {
             metadata.insert(
@@ -1586,6 +1656,29 @@ pub(super) fn attach_children(
     Ok(root_ordered)
 }
 
+pub(super) fn fig_boolean_operation(
+    change: &Value,
+    futureox_generator: bool,
+) -> Result<Option<crate::boolean::Operation>, Error> {
+    match str_of(change, "booleanOperation") {
+        Some("INTERSECT") => Ok(Some(crate::boolean::Operation::Intersect)),
+        Some("SUBTRACT") => Ok(Some(crate::boolean::Operation::Subtract)),
+        Some("XOR")
+            if futureox_generator && bool_of(change, "futureoxCompoundEvenodd") == Some(true) =>
+        {
+            Ok(Some(crate::boolean::Operation::CompoundEvenodd))
+        }
+        Some("XOR") => Ok(Some(crate::boolean::Operation::Exclude)),
+        None | Some("UNION")
+            if futureox_generator && bool_of(change, "futureoxCompoundNonzero") == Some(true) =>
+        {
+            Ok(Some(crate::boolean::Operation::CompoundNonzero))
+        }
+        None | Some("UNION") => Ok(Some(crate::boolean::Operation::Union)),
+        Some(other) => Err(Error::Unsupported(format!("booleanOperation={other}"))),
+    }
+}
+
 /// Native `.fig` import into the kernel document model.
 pub fn import_fig_native(bytes: &[u8]) -> Result<Document, Error> {
     let (tree, images, kiwi_blobs, name, generator, baselines) = parse_fig_archive(bytes)?;
@@ -1609,5 +1702,6 @@ pub fn import_fig_native(bytes: &[u8]) -> Result<Document, Error> {
     {
         doc.name = name;
     }
+    doc.share_repeated_rasters();
     Ok(doc)
 }

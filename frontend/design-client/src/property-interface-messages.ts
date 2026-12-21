@@ -56,6 +56,7 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "拉伸": "Stretch",
   "图案平铺": "Pattern tiling",
   "平铺模式": "Tile mode",
+  "缩放 %": "Scale %",
   "图片调整": "Image adjustments",
   "重置调整": "Reset adjustments",
   "设计": "Design",
@@ -83,6 +84,11 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "锁定宽高比": "Lock aspect ratio",
   "更多对齐选项": "More alignment options",
   "顺时针旋转 90°": "Rotate 90° right",
+  "逆时针旋转 90°": "Rotate 90° left",
+  "顺时针旋转图片 90°": "Rotate image 90° clockwise",
+  "逆时针旋转图片 90°": "Rotate image 90° counterclockwise",
+  "图片旋转": "Image rotation",
+  "请选中可裁剪的图片图层": "Select an image layer that can be cropped",
   "切换自定义旋转中心": "Toggle custom rotation origin",
   "图层不透明度滑块": "Layer opacity slider",
   "图层样式": "Layer style",
@@ -215,6 +221,9 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "忽略自动布局": "Ignore auto layout",
   "忽略自动布局（绝对定位）": "Ignore auto layout (absolute position)",
   "自身对齐": "Align self",
+  "水平对齐": "Horizontal alignment",
+  "垂直对齐": "Vertical alignment",
+  "文字基线": "Text baseline",
   "跟随容器": "Follow container",
   "跨列": "Column span",
   "跨行": "Row span",
@@ -516,6 +525,8 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "左右拉伸": "Left and right",
   "间距": "Gap",
   "特性最多 16 项": "At most 16 features",
+  "OpenType 特性格式无效": "Invalid OpenType feature syntax",
+  "本机字体": "Local fonts",
   "后备字体最多 16 项": "At most 16 fallback fonts",
   "变体轴最多 16 项": "At most 16 variation axes",
   "wght 由字重字段控制": "wght is controlled by the font weight field",
@@ -822,6 +833,7 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "渐变描边": "gradient strokes",
   "透明渐变": "transparent gradients",
   "蒙版混合效果": "mask blend effects",
+  "图案填充": "pattern fills",
   "替换图片": "Replace image",
   "图片预览": "Image preview",
   "无图片": "No image",
@@ -877,9 +889,11 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "没有匹配的描边变量": "No matching stroke variables",
   "色域": "Gamut",
   "色深": "Bit depth",
+  "当前文档为 sRGB 色彩空间，仅支持 sRGB 色域；请先在文档设置中启用 Display P3 色彩配置": "This document uses the sRGB color space and supports only the sRGB gamut. Enable the Display P3 color profile in Document settings first.",
   "超 sRGB": "Outside sRGB",
   "CSS 颜色": "CSS color",
   "相对页面背景": "Against the page background",
+  "相对背景图层": "Against background layer",
   "AA 大字": "AA large text",
   "不足": "Below AA",
   "AA": "AA",
@@ -988,13 +1002,20 @@ const booleanOperationLabels: Readonly<Record<string, readonly [zh: string, en: 
   exclude: ['排除', 'Exclude'],
 })
 
+const sketchBooleanOperationLabels: Readonly<Record<string, readonly [zh: string, en: string]>> = Object.freeze({
+  union: ['合并', 'Union'],
+  subtract: ['减去', 'Subtract'],
+  intersect: ['交集', 'Intersect'],
+  exclude: ['差集', 'Exclude'],
+})
+
 export function blendModeLabel(mode: string, locale: InterfaceLocale) {
   const pair = blendModeLabels[mode]
   return pair ? pair[locale === 'en' ? 1 : 0] : mode
 }
 
-export function booleanOperationLabel(op: string, locale: InterfaceLocale) {
-  const pair = booleanOperationLabels[op]
+export function booleanOperationLabel(op: string, locale: InterfaceLocale, uiMode?: UiMode) {
+  const pair = (uiMode === 'sketch' ? sketchBooleanOperationLabels[op] : undefined) ?? booleanOperationLabels[op]
   return pair ? pair[locale === 'en' ? 1 : 0] : op
 }
 export function propertyOwnerLabel(name: string, locale: InterfaceLocale) { return locale === 'en' ? `Properties for ${name}` : `${name} 属性` }

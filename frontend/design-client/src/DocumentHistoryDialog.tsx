@@ -30,6 +30,7 @@ export function DocumentHistoryDialog({
   currentDocument,
   selection = [],
   unsaved,
+  initialCreateMilestone = false,
   onLocalAdopt,
   onOpenCopy,
   beforeLocalRestore,
@@ -41,6 +42,7 @@ export function DocumentHistoryDialog({
   currentDocument?: DesignDocument
   selection?: readonly string[]
   unsaved: boolean
+  initialCreateMilestone?: boolean
   beforeLocalRestore?: () => (() => boolean)
   onLocalAdopt: (record: { document: DesignDocument; revision: number }) => Promise<boolean> | boolean
   onOpenCopy?: (record: { document: DesignDocument; revision: number; updatedAt: number }) => Promise<boolean> | boolean
@@ -65,7 +67,7 @@ export function DocumentHistoryDialog({
   const [compareFrom, setCompareFrom] = useState<number | ''>('')
   const [compareTo, setCompareTo] = useState<number | ''>('')
   const [milestonesOnly, setMilestonesOnly] = useState(false)
-  const [creatingMilestone, setCreatingMilestone] = useState(false)
+  const [creatingMilestone, setCreatingMilestone] = useState(Boolean(initialCreateMilestone))
   const [milestoneTitle, setMilestoneTitle] = useState('')
   const [milestoneNote, setMilestoneNote] = useState('')
   const [editingRevision, setEditingRevision] = useState<number | null>(null)
@@ -90,6 +92,33 @@ export function DocumentHistoryDialog({
   }
   useModalOwnership(backdrop, closeButton)
   useModalOwnership(confirmation, pendingCancelButton, undefined, pending !== null)
+  const dismissRef = useRef(dismiss)
+  dismissRef.current = dismiss
+  useEffect(() => {
+    if (initialCreateMilestone) setCreatingMilestone(true)
+  }, [initialCreateMilestone])
+  const prevCreatingRef = useRef(creatingMilestone)
+  const prevEditingRef = useRef(editingRevision)
+  useEffect(() => {
+    const formClosed = (prevCreatingRef.current && !creatingMilestone)
+      || (prevEditingRef.current !== null && editingRevision === null)
+    prevCreatingRef.current = creatingMilestone
+    prevEditingRef.current = editingRevision
+    if (formClosed && backdrop.current && !backdrop.current.contains(document.activeElement)) {
+      closeButton.current?.focus({ preventScroll: true })
+    }
+  }, [creatingMilestone, editingRevision])
+  useEffect(() => {
+    const onWindowKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+      if (preview) return
+      if (document.querySelector('.app-select-menu, .menu-select-menu')) return
+      event.preventDefault()
+      dismissRef.current()
+    }
+    window.addEventListener('keydown', onWindowKeyDown)
+    return () => window.removeEventListener('keydown', onWindowKeyDown)
+  }, [preview])
   const desktop = history.route === 'desktop'
   const headRevision = page?.entries[0]?.revision
   const visibleEntries = useMemo(
@@ -172,11 +201,10 @@ export function DocumentHistoryDialog({
 
   async function compareRevisions(fromRev: number, toRev: number) {
     if (fromRev === toRev) throw new Error(tx('请选择两个不同的版本进行比较', 'Choose two different revisions to compare'))
-    const [before, after] = await Promise.all([
-      history.load(documentId, fromRev),
-      history.load(documentId, toRev),
-    ])
-    if (!before || !after) throw new Error('版本已不存在，请刷新列表')
+    const before = await history.load(documentId, fromRev)
+    if (!before) throw new Error('版本已不存在，请刷新列表')
+    const after = await history.load(documentId, toRev)
+    if (!after) throw new Error('版本已不存在，请刷新列表')
     setDiff({
       selected: false,
       from: before.revision,
@@ -409,6 +437,12 @@ export function DocumentHistoryDialog({
               const previous = allIndex >= 0 && page ? page.entries[allIndex + 1] : undefined
               const isMilestone = Boolean(entry.isMilestone || entry.milestoneTitle)
               const editingThis = editingRevision === entry.revision
+              const versionText = historyVersionLine(
+                entry.revision,
+                entry.milestoneTitle || entry.summary,
+                formatLocalTimestamp(entry.createdAt, locale),
+                locale,
+              )
               return (
                 <div className="local-file-row history-version-entry" key={entry.revision}>
                   <div className="history-version-main">
@@ -418,13 +452,8 @@ export function DocumentHistoryDialog({
                           {tx('里程碑', 'Milestone')}
                         </span>
                       )}
-                      <span className="history-version-line" style={{ fontWeight: entry.revision === headRevision || isMilestone ? 600 : 400 }}>
-                        {historyVersionLine(
-                          entry.revision,
-                          entry.milestoneTitle || entry.summary,
-                          formatLocalTimestamp(entry.createdAt, locale),
-                          locale,
-                        )}
+                      <span className="history-version-line" title={versionText} style={{ fontWeight: entry.revision === headRevision || isMilestone ? 600 : 400 }}>
+                        {versionText}
                       </span>
                     </div>
                     {entry.milestoneNote && (
@@ -433,6 +462,7 @@ export function DocumentHistoryDialog({
                       </p>
                     )}
                   </div>
+                  <div className="history-version-actions">
                   <button
                     type="button"
                     className="dialog-btn"
@@ -496,6 +526,7 @@ export function DocumentHistoryDialog({
                   >
                     {tr('恢复此版本')}
                   </button>
+                  </div>
                   {editingThis && (
                     <form
                       style={{ flexBasis: '100%', display: 'flex', flexDirection: 'column', gap: 6, marginTop: 4 }}

@@ -12,6 +12,12 @@ afterEach(() => { for (const editor of editors.splice(0)) editor.dispose() })
 // alias that later fontName writes resolve against.
 const ttf = () => readFileSync(new URL('../../../public/fonts/NotoSansSC.ttf', import.meta.url))
 
+function stageText(session: ReturnType<typeof createPluginSession>, family: string, style: string) {
+  const { id } = session.call('create', { kind: 'text' }) as { id: string }
+  session.call('patch', { id, props: { fontName: { family, style }, characters: 'AB' } })
+  return id
+}
+
 describe('system font session', () => {
   const face = { id: 'sys-1', family: 'Editor Sans', style: 'Regular', index: 0, weight: 400, italic: false }
 
@@ -36,11 +42,18 @@ describe('system font session', () => {
     expect(job?.family).toBe('Editor Sans')
     const imported = value.importSystemFont(job!, ttf().toString('base64'), face)
     expect(imported.id).toBe('font:sys:editor-sans-regular')
-    // The import is validated immediately but joins the turn transaction at flush.
-    expect(Object.keys(editor.state.doc.fonts ?? {})).toEqual([])
+    // A preload is available to the plugin, but only text use authors it.
     expect(value.call('loadFont', { family: 'Editor Sans', style: 'Regular' })).toEqual({ loaded: true })
     value.flush()
+    expect(Object.keys(editor.state.doc.fonts ?? {})).toEqual([])
+    expect(editor.canUndo).toBe(false)
+    const id = stageText(value, 'Editor Sans', 'Regular')
+    value.flush()
     expect(Object.keys(editor.state.doc.fonts ?? {})).toEqual(['font:sys:editor-sans-regular'])
+    expect(editor.state.doc.nodes[id].textStyle?.fontId).toBe(imported.id)
+    editor.undo()
+    expect(editor.state.doc.fonts).toBeUndefined()
+    expect(editor.state.doc.nodes[id]).toBeUndefined()
     expect(value.call('loadFont', { family: 'Editor Sans', style: 'Regular' })).toEqual({ loaded: true })
   })
 
@@ -53,8 +66,10 @@ describe('system font session', () => {
     const first = createPluginSession(original, { name: 't', pluginId: 't', uiHtml: null })
     const job = { id: 'font-1', family: 'Inter', style: 'Regular' }
     expect(first.importSystemFont(job, inter.toString('base64'), coldFace).id).toBe('font:sys:inter-regular')
+    const id = stageText(first, 'Inter', 'Regular')
     first.flush()
     const saved = structuredClone(original.authoredDocument)
+    expect(saved.nodes[id].textStyle?.fontId).toBe('font:sys:inter-regular')
     const reopened = new Editor(saved)
     editors.push(reopened)
     const version = reopened.state.version
@@ -76,6 +91,20 @@ describe('system font session', () => {
     const conflictJob = conflict.takeFontJobs()
     expect(() => conflict.importSystemFont(conflictJob!, inter.toString('base64'), coldFace)).toThrow(/font_conflict|conflicts/)
     expect(conflictEditor.state.doc.fonts?.['font:sys:inter-regular'].data).toBe(poppins.toString('base64'))
+  })
+
+  it('imports an extracted collection face at its returned buffer index instead of its catalog index (#4453)', () => {
+    const { editor, session: value } = session(undefined)
+    const sourceFace = { id: 'sys-collection-medium', family: 'Collection Sans', style: 'Medium', index: 5, sourceIndex: 5, weight: 500, italic: false }
+    const job = { id: 'font-1', family: 'Collection Sans', style: 'Medium' }
+    const imported = value.importSystemFont(job, ttf().toString('base64'), sourceFace, 0)
+    expect(imported.id).toBe('font:sys:collection-sans-medium')
+    expect(() => value.importSystemFont({ ...job, style: 'Bold' }, ttf().toString('base64'), { ...sourceFace, id: 'bad', style: 'Bold' }, 5))
+      .toThrow(/face index does not exist/i)
+    const text = stageText(value, 'Collection Sans', 'Medium')
+    value.flush()
+    expect(editor.state.doc.nodes[text].textStyle?.fontId).toBe(imported.id)
+    expect(editor.state.doc.fonts?.[imported.id].index).toBe(0)
   })
 
   it('drops an unused pending system font import when the plugin turn is abandoned', () => {
@@ -131,7 +160,15 @@ describe('system font per-weight aliases', () => {
     const semiBold = value.importSystemFont({ id: 'j3', family: 'Static Sans', style: 'Semi Bold' }, boldBytes(), bold)
     expect(semiBold.id).toBe(boldImport.id)
     value.flush()
+    expect(Object.keys(editor.state.doc.fonts ?? {})).toEqual([])
+    const regularId = stageText(value, 'Static Sans', 'Regular')
+    const boldId = stageText(value, 'Static Sans', 'Bold')
+    const semiBoldId = stageText(value, 'Static Sans', 'Semi Bold')
+    value.flush()
     expect(Object.keys(editor.state.doc.fonts ?? {})).toHaveLength(2)
+    expect(editor.state.doc.nodes[regularId].textStyle?.fontId).toBe(regularImport.id)
+    expect(editor.state.doc.nodes[boldId].textStyle?.fontId).toBe(boldImport.id)
+    expect(editor.state.doc.nodes[semiBoldId].textStyle?.fontId).toBe(boldImport.id)
     // Both weights resolve without another job.
     expect(value.call('loadFont', { family: 'Static Sans', style: 'Bold' })).toEqual({ loaded: true })
     expect(value.call('loadFont', { family: 'Static Sans', style: 'Semi Bold' })).toEqual({ loaded: true })

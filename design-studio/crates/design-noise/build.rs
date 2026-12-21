@@ -24,7 +24,9 @@ const VERSION: u32 = 1;
 const RECORD_BYTES: usize = 48;
 
 fn modified(path: &Path) -> Option<SystemTime> {
-    std::fs::metadata(path).ok().and_then(|meta| meta.modified().ok())
+    std::fs::metadata(path)
+        .ok()
+        .and_then(|meta| meta.modified().ok())
 }
 
 fn fresh_output(source: Option<SystemTime>, output: &Path) -> bool {
@@ -41,8 +43,7 @@ fn fresh_output(source: Option<SystemTime>, output: &Path) -> bool {
 fn compress_asset(raw: &[u8], name: &str, out_dir: &Path) {
     let compressed = miniz_oxide::deflate::compress_to_vec(raw, 7);
     let tmp = out_dir.join(format!("{name}.deflate.tmp"));
-    std::fs::write(&tmp, &compressed)
-        .unwrap_or_else(|e| panic!("write {}: {e}", tmp.display()));
+    std::fs::write(&tmp, &compressed).unwrap_or_else(|e| panic!("write {}: {e}", tmp.display()));
     let dst = out_dir.join(format!("{name}.deflate"));
     std::fs::rename(&tmp, &dst)
         .unwrap_or_else(|e| panic!("rename {} -> {}: {e}", tmp.display(), dst.display()));
@@ -113,13 +114,25 @@ fn main() {
         }
     }
 
-    // Independent assets compress deterministically; use bounded workers instead
-    // of serially running all level-7 deflate streams on every clean build.
-    if stale.len() > 1 {
-        let workers = std::thread::available_parallelism()
-            .map(|value| value.get())
-            .unwrap_or(1)
-            .min(stale.len());
+    // Independent assets compress deterministically. Bound compression workers
+    // by both the host parallelism and Cargo's job budget (`NUM_JOBS`) so a
+    // clean build does not oversubscribe CPU or peak memory on shared hosts.
+    let host_workers = std::thread::available_parallelism()
+        .map(|value| value.get())
+        .unwrap_or(1);
+    let job_workers = std::env::var("NUM_JOBS")
+        .ok()
+        .and_then(|value| value.parse::<usize>().ok())
+        .filter(|&value| value > 0)
+        .or_else(|| {
+            std::env::var("CARGO_BUILD_JOBS")
+                .ok()
+                .and_then(|value| value.parse::<usize>().ok())
+                .filter(|&value| value > 0)
+        })
+        .unwrap_or(host_workers);
+    let workers = host_workers.min(job_workers).min(stale.len().max(1));
+    if stale.len() > 1 && workers > 1 {
         let chunk_size = stale.len().div_ceil(workers);
         std::thread::scope(|scope| {
             for chunk in stale.chunks(chunk_size) {
@@ -133,9 +146,11 @@ fn main() {
                 });
             }
         });
-    } else if let Some(&index) = stale.first() {
-        let raw = raw_assets[index].as_deref().expect("stale asset loaded");
-        compress_asset(raw, ASSETS[index], &out_dir);
+    } else {
+        for &index in &stale {
+            let raw = raw_assets[index].as_deref().expect("stale asset loaded");
+            compress_asset(raw, ASSETS[index], &out_dir);
+        }
     }
 
     // Shape 2: the single read-only resource file with a SHA-256 manifest.
@@ -168,6 +183,11 @@ fn main() {
     debug_assert_eq!(resource.len(), header_bytes + payload_bytes);
     let tmp = out_dir.join("futureox-noise-luts.v1.bin.tmp");
     std::fs::write(&tmp, &resource).unwrap_or_else(|e| panic!("write {}: {e}", tmp.display()));
-    std::fs::rename(&tmp, &resource_path)
-        .unwrap_or_else(|e| panic!("rename {} -> {}: {e}", tmp.display(), resource_path.display()));
+    std::fs::rename(&tmp, &resource_path).unwrap_or_else(|e| {
+        panic!(
+            "rename {} -> {}: {e}",
+            tmp.display(),
+            resource_path.display()
+        )
+    });
 }

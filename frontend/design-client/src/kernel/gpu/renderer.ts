@@ -1,3 +1,5 @@
+import { validLatticeRect, regionalLattice, opticalArea, nextTargetSizes, matchesCrop } from './render-target-plan'
+import { displayTiming } from '../display-timing'
 import { KERNEL_ERROR_CODES } from '../error-codes'
 import { wide_image_gaussian_pixels, wide_image_gaussian_source_window } from '../../generated/design-kernel/design_kernel'
 import { hostedDenseByteFrame } from './source-bitmap-grid'
@@ -70,6 +72,7 @@ import { inverse } from '../../geometry'
 import { EncodeYield } from './encode-yield'
 import { BYTE_RASTER_SLICE_PIXELS, OVERVIEW_SLICE_DRAWS, RASTER_SLICE_COMMANDS } from './raster-queue-pacer'
 import { sceneIndex, opaqueSolidGroup, opaqueSolidRuns, boundedPaintGroup, hasOpaqueSolidGroups, sceneScale as scale, type SceneIndex } from './scene-index'
+import { sceneEffectScan } from './scene-effect-scan'
 import type { Driver, GpuAdmissionDiagnostic, Texture, Rect, GpuNode, GpuScene, PathMesh, GpuPaint, TextureReplayPlan, TextureSourcePlan } from './types'
 import { parameters, shaderBlendIndex, rect, intersect } from './types'
 import { opaquePainterStart, sourcePainterOrder } from './opaque-painter-prefix'
@@ -93,17 +96,12 @@ import { quantized_tent_kernel_rgba, rational_tent_kernel_rgba, rational_large_t
  * uploads, filter kernels and decoded images all share it. An allocation that
  * does not fit first evicts resources whose GPU commands provably completed
  * (oldest first), and only then fails explicitly. */
-// Initial admission before the first scene. renderAttempt selects the actual
-// physical working-set budget. This renderer runs in a Worker on both hosts:
-// window/desktop globals and system RAM are not available-VRAM measurements.
+// Initial admission only. renderAttempt selects the physical working-set budget.
 const SURFACE_BUDGET_BYTES = DEFAULT_GPU_WORKING_BUDGET_BYTES
 /** Frame-scratch reclamation starts once the ledger passes this share and
  * destroys at most one bounded batch per completed checkpoint cycle. */
 const RECLAIM_BATCH_BYTES = 48 * 1024 * 1024
 const RECLAIM_BATCH_RESOURCES = 64
-/** Past this share a completed checkpoint also drops least-recently-used
- * images; they reload through the same deterministic decoder when sampled
- * again, so no pixel value can change. */
 import { CONSTANT_RGBA_F32, CONSTANT_RGBA_U32, MATERIAL_FIELD_KINDS, containsRect, gaussianRadii, isLevelKey, isSamplingFieldOverGuardError, materialFieldKey, mipLevelsFor, noGeometryWords, numKey, rgb, rotatedLocalCaptureRect, sameSurface, samplingFieldOverGuard, sketchBackdropReach, sketchFrostAperture, sketchGradientRanksPacked, spreadPathKey, type AtlasPage, type ManagedImageLoader, type Surface, type GpuRendererHost,
 } from './renderer-surface-math'
 export {
@@ -116,19 +114,16 @@ import * as spatialFilterOps from './renderer-spatial-filters'
 import * as progressiveBlurOps from './renderer-progressive-blur'
 import * as glassReplayOps from './renderer-glass-and-replay'
 
-function gradientSamplingParameters(p: GpuPaint) {
-  return {
-    kind: p.kind,
-    color: '#000000',
-    angle: p.angle,
-    transform: p.transform,
-    stops: p.stops.map(s => ({ offset: s.offset, color: '#000000' })),
-    ...(p.spreadMethod && p.spreadMethod !== 'pad' ? { spreadMethod: p.spreadMethod } : {}),
-  }
-}
+import { gradientSamplingParameters } from './gradient-paint-over'
+import { canBatchSolids } from './viewport-solids'
+import { viewportRuns } from './viewport-runs'
 export class GpuRenderer {
   private canvasBlurEnabled = import.meta.env.VITE_DESIGN_CANVAS_BLUR_FLOAT !== '0'
   private encodeYield = new EncodeYield()
+  private timing = displayTiming()
+  setDisplayFrequencyHz(hz?: number) {
+    if (this.timing.hz !== hz) this.timing = displayTiming(hz)
+  }
   private frameCurrent?: () => boolean
   private displayBackpressure = false
   private sliceDraws = 0
@@ -169,7 +164,7 @@ export class GpuRenderer {
           finally { this.checkpointMs += performance.now() - started }
           this.checkFrameCurrent()
           const encodeSliceMs = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
-            this.scene?.queuedClippedMotion === true ? 1.5 : 4
+            this.scene?.queuedClippedMotion === true ? 1.5 : this.timing.encodeSliceMs
           this.encodeYield.begin(encodeSliceMs)
         } else this.driver.submitPending?.()
         const draws=this.driver.drawCalls,now=performance.now()
@@ -988,6 +983,16 @@ export class GpuRenderer {
   private hybridEffects = 0
   private checkpointMs = 0
   private activeNode = ''
+  private inheritedTints: GpuPaint[] = []
+  private nodeOwnTints(n: GpuNode): GpuPaint[] {
+    if (n.tints?.length) return n.tints
+    return n.tint ? [n.tint] : []
+  }
+  private applyTintList(input: Surface, tints: readonly GpuPaint[]): Surface {
+    let cur = input
+    for (const paint of tints) cur = this.applyTint(cur, paint)
+    return cur
+  }
   private traceSurfaces = new WeakMap<Texture, { node: string; mode: number; sample?: number }>()
   private used = new Set<Texture>()
   private images = new ReverseIndexMap<string,Surface,string>(s=>s.imageUri?[s.imageUri]:[])
@@ -1573,8 +1578,7 @@ export class GpuRenderer {
     return output
   }
   private async cropTargets(targets: Surface[], output: Rect | undefined): Promise<Surface[]> {
-    if (!output || targets.every(target => Object.keys(output).every(key =>
-      Object.is((target.logicalBounds || target.rect)[key as keyof Rect], output[key as keyof Rect])))) return targets
+    if (!output || targets.every(target => matchesCrop(target, output))) return targets
     if (!this.driver.copyColorRegion) throw Error('Native painter stages require exact color copies')
     for (const target of targets) if (!exactBlendLattice([target.rect, output, target.logicalBounds || target.rect]) ||
         !containsRect(target.logicalBounds || target.rect, output)) throw Error('Native painter suffix exceeds its prefix')
@@ -1643,17 +1647,24 @@ export class GpuRenderer {
   private run(mode: number, r: Rect, inputs: Surface[], configure?: (u: Float32Array) => void, channels = 15, filter?: {kind: 'tent'; radius: number}, scalarOutput = false, destination?: Surface, fullPhysicalTarget = false) {
     const bandDestination = destination && this.displayBackdropDestinations.get(destination)
     if (destination && bandDestination) { this.displayBackdropDestinations.delete(destination); this.checkFrameCurrent() }
-    const unchangedRect = (a: Rect, b: Rect) => Object.keys(a).every(key => Object.is(a[key as keyof Rect], b[key as keyof Rect]))
+    const unchangedRect = (a: Rect, b: Rect) =>
+      Object.is(a.x, b.x) && Object.is(a.y, b.y) && Object.is(a.w, b.w) && Object.is(a.h, b.h)
     const certifiedBand = !!bandDestination && allowsDisplayTentRadius(this.scene, this.driver, false, true) &&
       bandDestination.epoch === this.driver.resourceEpoch && bandDestination.source === inputs[0] && bandDestination.radius === filter?.radius &&
       this.privateBandDestination(destination!) && this.busy.has(inputs[0].texture) && !this.ledger.isReleased(inputs[0]) &&
       bandDestination.sourceResource === inputs[0].texture.resource && bandDestination.targetResource === destination!.texture.resource &&
       unchangedRect(bandDestination.sourceRect, inputs[0].rect) && unchangedRect(bandDestination.targetRect, destination!.rect) &&
-      bandDestination.sourceShape.every((value, index) => value === [inputs[0].texture.width, inputs[0].texture.height, inputs[0].texture.bytes][index]) &&
-      bandDestination.sourceFlags.every((value, index) => value === [inputs[0].texture.binaryCoverage, inputs[0].texture.scalarCoverage,
-        inputs[0].texture.uniformColor, inputs[0].texture.transparentZero, inputs[0].texture.opaqueAlpha, inputs[0].texture.finitePixels][index])
+      bandDestination.sourceShape[0] === inputs[0].texture.width &&
+      bandDestination.sourceShape[1] === inputs[0].texture.height &&
+      bandDestination.sourceShape[2] === inputs[0].texture.bytes &&
+      bandDestination.sourceFlags[0] === inputs[0].texture.binaryCoverage &&
+      bandDestination.sourceFlags[1] === inputs[0].texture.scalarCoverage &&
+      bandDestination.sourceFlags[2] === inputs[0].texture.uniformColor &&
+      bandDestination.sourceFlags[3] === inputs[0].texture.transparentZero &&
+      bandDestination.sourceFlags[4] === inputs[0].texture.opaqueAlpha &&
+      bandDestination.sourceFlags[5] === inputs[0].texture.finitePixels
     if (destination && (mode !== 22 || !filter || channels !== 15 || scalarOutput || !this.driver.managed ||
-        r.w <= 0 || r.h <= 0 || !exactBlendLattice([r, destination.rect]) && !certifiedBand || !Object.keys(r).every(key => Object.is(r[key as keyof Rect], destination.rect[key as keyof Rect])) ||
+        r.w <= 0 || r.h <= 0 || !exactBlendLattice([r, destination.rect]) && !certifiedBand || !unchangedRect(r, destination.rect) ||
         destination.texture.width !== r.w || destination.texture.height !== r.h || destination.texture.bytes !== r.w * r.h * 16 ||
         destination.texture.binaryCoverage || destination.texture.scalarCoverage || !this.busy.has(destination.texture) ||
         this.ledger.isReleased(destination) || (this.ledger.aliasesFor(destination.texture) || 1) > 1 ||
@@ -1930,7 +1941,7 @@ export class GpuRenderer {
     if (!this.optimized || !this.driver.managed) return
     if((this.ledger.aliasesFor(dst.texture)||1)>1){this.fastWork.add('fastRegionalSharedReject');return}
     if(sources.some(s=>s.texture===dst.texture)){this.fastWork.add('fastRegionalFeedbackReject');return}
-    if([bounds,dst.rect,...sources.map(s=>s.rect)].some(r=>Object.values(r).some(v=>!Number.isInteger(v)||Math.abs(v)>1048576))){this.fastWork.add('fastRegionalLatticeReject');return}
+    if (!regionalLattice(bounds, dst.rect, sources)) { this.fastWork.add('fastRegionalLatticeReject'); return }
     const region = intersect(bounds, dst.rect)
     if (!region.w || !region.h) return { region, before: undefined }
     // A full-surface update gains nothing from the extra copy.
@@ -2003,10 +2014,12 @@ export class GpuRenderer {
     return out
   }
   private exactSolidPaintRegion(n: GpuNode, paint: GpuPaint, mask: Surface, dst: Surface, clip?: Surface): Rect | undefined {
-    if (this.optimized && this.driver.managed && this.driver.exactSolidPaintOver &&
-        paint.kind === 'solid' && paint.blend === 'normal' &&
-        [...this.color(paint.color), this.alpha(paint.color), paint.opacity].every((v) => Number.isFinite(Math.fround(v))) &&
-        [n.rect, mask.rect, dst.rect, ...(clip ? [clip.rect] : [])].every((r) => Object.values(r).every((v) => Number.isInteger(v) && Math.abs(v) <= 1048576)))
+    if (!this.optimized || !this.driver.managed || !this.driver.exactSolidPaintOver ||
+        paint.kind !== 'solid' || paint.blend !== 'normal') return
+    const c = this.color(paint.color)
+    if (!Number.isFinite(Math.fround(c[0])) || !Number.isFinite(Math.fround(c[1])) || !Number.isFinite(Math.fround(c[2])) ||
+        !Number.isFinite(Math.fround(this.alpha(paint.color))) || !Number.isFinite(Math.fround(paint.opacity))) return
+    if (validLatticeRect(n.rect) && validLatticeRect(mask.rect) && validLatticeRect(dst.rect) && (!clip || validLatticeRect(clip.rect)))
       return clip ? intersect(intersect(n.rect, mask.rect), clip.rect) : intersect(n.rect, mask.rect)
   }
   private compactSolidNode(n: GpuNode, paint = n.fills[0]) {
@@ -2701,6 +2714,7 @@ export class GpuRenderer {
     return surface
   }
   private gradientAxisGrid(n:GpuNode,p:GpuPaint):Surface|undefined {
+    if (p.paintProjection) return
     if(this.sourceTileOcclusion && p.kind==='radial' && this.driver.gradientPhaseFields && this.driver.uploadParameters &&
         this.sampleIndex!==undefined && this.sampleIndex<4 && p.stops.length>=2 && p.stops.length<=32 &&
         p.blend==='normal'&&p.stops.every((stop,i)=>(!i||stop.offset-p.stops[i-1].offset>=1/64)&&
@@ -3639,13 +3653,7 @@ export class GpuRenderer {
     }
     return {targets,end}
   }
-  private analyticSolidBatchEnabled(){
-    return import.meta.env.VITE_DESIGN_ANALYTIC_SOLID_BATCH!=='0'&&this.optimized&&this.driver.name==='webgpu'&&
-      !!this.driver.managed&&!this.driver.hdr&&!this.driver.displayMath&&!!this.driver.drawAnalyticSolids&&
-      !!this.driver.analyticSolidsReady&&!this.scene.coherentSamples&&!this.scene.interactionRetained&&
-      !this.scene.softwareRaster&&!this.scene.resolve&&!this.scene.presentation&&
-      this.outputFrame?.present===true&&this.outputFrame.readback!==true
-  }
+  private analyticSolidBatchEnabled(){ return canBatchSolids(this.driver,this.scene,this.optimized,this.outputFrame) }
   private analyticGradientBatchEnabled(){
     return this.analyticSolidBatchEnabled()&&import.meta.env.VITE_DESIGN_ANALYTIC_GRADIENT_BATCH!=='0'
   }
@@ -3671,10 +3679,7 @@ export class GpuRenderer {
       target.texture.width===target.rect.w&&target.texture.height===target.rect.h&&
       target.rect.w>0&&target.rect.h>0&&target.rect.w*target.rect.h<=ANALYTIC_SOLID_TARGET_PIXELS
   }
-  private curveWords(){
-    const curves=this.scene.curves
-    return curves&&typeof curves.length==='number'?Math.floor(curves.length/4):0
-  }
+  private curveWords(){return Math.floor((this.scene.curves?.length ?? 0)/4)}
   private async drawAnalyticSolidRun(ids:string[],start:number,target:Surface,clip?:Surface){
     if(!this.analyticSolidBatchEnabled()||!this.analyticSolidTarget(target)||clip&&(clip.texture===target.texture||!!clip.logicalBounds))return
     const words=this.curveWords()
@@ -3895,6 +3900,10 @@ export class GpuRenderer {
         } finally { this.activeNode = previous }
       }
     }
+    const paintViewport = import.meta.env.VITE_DESIGN_VIEWPORT_SOLIDS === '1' && !start && !scope && !clip && !skip && !focus && !repair &&
+      !this.poseDemand && !this.interactionCapturing && !target.logicalBounds && this.sampleIndex===undefined &&
+      children === this.scene.roots && this.analyticSolidBatchEnabled() && children.length>=128 &&
+      !this.analyticSolidTarget(target) ? viewportRuns(this as unknown as GpuRendererHost) : undefined
     if (this.optimized && !start && !clip && !skip && !focus && !repair && !target.logicalBounds &&
         this.analyticPaintFusionEnabled() && this.driver.drawSolidBins && exactBlendLattice([target.rect]) &&
         !(this.analyticSolidBatchEnabled() && this.analyticSolidTarget(target))) {
@@ -3958,6 +3967,11 @@ export class GpuRenderer {
         this.stageFocusPrefix(focus,target)
         const composed = await this.composeLastZoomFocus(children[i], target, focus.output)
         if (composed) { this.release(target); return composed }
+      }
+      if (paintViewport) {
+        const planned = paintViewport(i,target)
+        const batch = planned instanceof Promise ? await planned : planned
+        if (batch) { target=batch.target;i=batch.end;continue }
       }
       if(this.analyticSolidBatchEnabled()){
         const batch=await this.drawAnalyticSolidRun(endOfPrefix === children.length ? children : children.slice(0,endOfPrefix),i,target,clip)
@@ -4029,7 +4043,7 @@ export class GpuRenderer {
     // extra surface for each nested empty group; existing useful caches win.
     const key=n.previewSource||n,needed=n.rect.w*n.rect.h*16
     if(this.optimized&&this.driver.displayMath&&!this.scene.coherentSamples&&!clip&&n.opacity===1&&n.blend==='normal'&&
-        !n.passthrough&&!n.mask&&!n.maskId&&!n.clip&&!n.tint&&!n.fills.length&&!n.strokes.length&&!n.effects.length&&n.children.length&&
+        !n.passthrough&&!n.mask&&!n.maskId&&!n.clip&&!n.tint&&!n.tints?.length&&!this.inheritedTints.length&&!n.fills.length&&!n.strokes.length&&!n.effects.length&&n.children.length&&
         n.children.every(id=>{const child=this.scene.nodes[id];return !child||!child.mask&&!child.passthrough&&child.blend==='normal'&&!backdropEffect(child.effects)})&&
         (!this.scene.interactionRetained||this.interactionCapturing||!this.interactionRoots.has(key)&&this.interactionBytes+needed>this.interactionBudget))
       return this.drawList(n.children,target)
@@ -4103,6 +4117,7 @@ export class GpuRenderer {
   }
   private hasBlendedOuterShadow(n: GpuNode): boolean {
     if (n.mask) return false
+    if (n.separateOuterShadows) return true
     let sawBlended = false, sawAny = false
     for (const fx of n.effects) {
       if (!fx.visible) continue
@@ -4131,7 +4146,7 @@ export class GpuRenderer {
     const blendIndex = Math.max(0, shaderBlendIndex(fx.blend ?? 'normal'))
     u.set([0, primaryRgb[0], primaryRgb[1], primaryRgb[2]], 28)
     u.set([primaryAlpha, secondaryRgb[0], secondaryRgb[1], secondaryRgb[2]], 32)
-    u.set([secondaryAlpha, np.noiseSize[0], np.noiseSize[1], np.density], 36)
+    u.set([secondaryAlpha, np.noiseSize[0], np.noiseSize[1], Math.max(0, Math.min(1, fx.amount))], 36)
     u.set([kind, seed & 0xffff, blendIndex, seed >>> 16], 44)
   }
   private async nodeSource(id: string, backdrop: Surface, underShadows?: { surface: Surface; blend: string }[]): Promise<Surface | undefined> {
@@ -4201,7 +4216,7 @@ export class GpuRenderer {
     if (this.driver.name !== 'webgpu' || !this.driver.managed || !this.scene.coherentSamples || !this.scene.integratedBlur ||
         this.scene.nodes[n.id] !== n || this.scene.densePaint?.sources?.[n.id] !== undefined ||
         this.scene.interactionRetained || this.driver.sourceSoftEffects || this.driver.displayPyramidBlur || this.driver.gestureSoftEffects ||
-        n.effects.length !== 1 || n.fills.length !== 1 || n.strokes.length || n.tint || n.previewSource ||
+        n.effects.length !== 1 || n.fills.length !== 1 || n.strokes.length || n.tint || n.tints?.length || this.inheritedTints.length || n.previewSource ||
         !n.fill.area || !n.fills[0].visible || n.fills[0].constantColor && n.fills[0].constantColor !== n.fills[0].color ||
         fx.shadowKnockout || fx.spread !== 0 || fx.gradientBlur || (fx.blend ?? 'normal') !== 'normal') return false
     const offset = shadowEffectOffset(n.matrix, fx)
@@ -5044,7 +5059,9 @@ export class GpuRenderer {
       const solidRemaining = this.driver.solidBatchRemaining?.()
       const solidLimit = Number.isSafeInteger(solidRemaining) && solidRemaining! >= 0
         ? Math.min(MAX_SOLID_INSTANCES, solidRemaining!) : 0
-      if (this.optimized && this.allowSolidBatch && this.driver.solidBatch && solidLimit >= 8 && batchableSolid(n)) {
+      const ownTints = this.nodeOwnTints(n)
+      const hasAnyTint = ownTints.length > 0 || this.inheritedTints.length > 0
+      if (this.optimized && this.allowSolidBatch && this.driver.solidBatch && !hasAnyTint && solidLimit >= 8 && batchableSolid(n)) {
         const start = at
         const run: GpuNode[] = [n]
         while (run.length < solidLimit && at + 1 < ids.length && batchableSolid(this.scene.nodes[ids[at + 1]]))
@@ -5072,6 +5089,7 @@ export class GpuRenderer {
       const solid = n.fills[0]
       if (
         this.optimized &&
+        !hasAnyTint &&
         n.opacity === 1 &&
         n.blend === 'normal' &&
         !n.children.length &&
@@ -5114,14 +5132,14 @@ export class GpuRenderer {
       }
       const maskId = n.maskId || n.children.find((id) => this.scene.nodes[id]?.mask)
       const leafBackdrop = backdropEffect(n.effects)
-      if (this.optimized && this.driver.managed && !n.passthrough && n.blend === 'normal' &&
+      if (this.optimized && this.driver.managed && !hasAnyTint && !n.passthrough && n.blend === 'normal' &&
           n.opacity === 1 && !n.children.length && !maskId && leafBackdrop &&
           n.effects.every((fx) => !fx.visible || fx.kind === 'glass' || fx.kind === 'background-blur') &&
           (leafBackdrop.kind === 'background-blur' || (n.glassShape && evaluatedGlass(leafBackdrop)))) {
         targets = await this.drawBackdropLeaf(n, targets, clip, leafBackdrop, opticalInputs)
         continue
       }
-      if (this.optimized && n.passthrough && n.opacity === 1 && !n.clip &&
+      if (this.optimized && !hasAnyTint && n.passthrough && n.opacity === 1 && !n.clip &&
           !maskId && !n.fills.length && !n.strokes.length && !n.effects.length) {
         // With no clip or isolation, this container never consumes coverage.
         // Recurse before allocating four unused, frame-pinned sample masks.
@@ -5132,7 +5150,7 @@ export class GpuRenderer {
       // over transparent, an identity before its final source-over. Retain the
       // exact paint/mask/opacity operations, but avoid four redundant isolation
       // surfaces. Ancestor clipping still happens at the original final merge.
-      if (this.optimized && n.opacity === 1 && n.blend === 'normal' && !n.passthrough &&
+      if (this.optimized && !hasAnyTint && n.opacity === 1 && n.blend === 'normal' && !n.passthrough &&
           !maskId && !n.children.length && !n.effects.length && !n.strokes.length &&
           n.fills.length === 1 && n.fills[0].visible && n.fills[0].blend === 'normal' &&
           // The measured gradient's lookup/dither pipeline belongs to paintOver;
@@ -5168,7 +5186,7 @@ export class GpuRenderer {
         if (invariantCoverage) this.retireLeafMasks(n, undefined, clip, targets)
         continue
       }
-      const partialGradient = n.directPartialGradient && !this.driver.managed && n.fills[0]?.figmaGradient
+      const partialGradient = !hasAnyTint && n.directPartialGradient && !this.driver.managed && n.fills[0]?.figmaGradient
         ? n.fills[0] : undefined
       if (partialGradient) {
         // Isolating this paint in a transparent RGBA8 layer rounds it once
@@ -5197,7 +5215,7 @@ export class GpuRenderer {
       // Quantize a measured gradient before applying its isolating frame's
       // opacity, then blend it over the destination once.
       const gradientNode = this.scene.resolve && !this.scene.softwareRaster && !this.driver.managed &&
-        n.clip && !maskId && !n.mask && !n.passthrough && !n.tint && n.blend === 'normal' &&
+        n.clip && !maskId && !n.mask && !n.passthrough && !hasAnyTint && n.blend === 'normal' &&
         Math.fround(n.opacity) >= 2 ** -126 && n.opacity < 1 &&
         !n.effects.length && !n.strokes.length && !n.fills.length && n.children.length === 1
         ? this.scene.nodes[n.children[0]] : undefined
@@ -5422,6 +5440,26 @@ export class GpuRenderer {
       }
       if (streamBlur) layers = []
       this.release(sharedEmpty)
+      const tintDepth = this.inheritedTints.length
+      const inheritedTints = this.inheritedTints.slice()
+      const hasChildren = n.children.length > 0
+      if (hasChildren && inheritedTints.length && n.fills.some(p => p.visible)) {
+        const shared = new Map<Texture, Surface>()
+        for (let i = 0; i < 4; i++) {
+          const plane = layers[i]
+          const cached = shared.get(plane.texture)
+          if (cached) {
+            layers[i] = this.retain(cached)
+            this.release(plane)
+          } else {
+            const next = this.applyTintList(plane, inheritedTints)
+            shared.set(plane.texture, next)
+            layers[i] = next
+          }
+        }
+      }
+      if (hasChildren && ownTints.length) this.inheritedTints.push(...ownTints)
+      try {
       if (maskId) {
         const maskNode = this.scene.nodes[maskId], maskPaint = maskNode?.fills[0]
         // An opaque normal solid alpha mask has exactly the path's coverage:
@@ -5494,11 +5532,14 @@ export class GpuRenderer {
         // its normal merge; neither copy/filter nor writable-target contracts
         // receive this opt-in return representation.
         const compactChildrenSource = this.painterStagesEnabled() && !admitted && !n.passthrough && !n.clip &&
-          !maskId && !n.tint && n.blend === 'normal' && Number.isFinite(n.opacity) && n.opacity >= 0 && n.opacity <= 1 &&
+          !maskId && !hasAnyTint && n.blend === 'normal' && Number.isFinite(n.opacity) && n.opacity >= 0 && n.opacity <= 1 &&
           !n.fills.some(paint => paint.visible) && !n.effects.length && !n.strokes.length &&
           !!this.painterBox(n.childrenInputBox) && !!this.painterBox(n.postCompositeBox)
         layers = await this.drawBundle(n.children, layers, n.clip ? masks : undefined,
           admitted && plan && policy ? { plan, policy } : undefined, compactChildrenSource)
+      }
+      } finally {
+        this.inheritedTints.length = tintDepth
       }
       for (let i = 0; i < 4; i++) {
         await this.reclaimScratch()
@@ -5518,19 +5559,21 @@ export class GpuRenderer {
           this.release(aligned)
         }
       }
-      if (n.tint) {
-        const tint = n.tint
-        const shared = new Map<Texture, Surface>()
-        for (let i = 0; i < 4; i++) {
-          const plane = layers[i]
-          const cached = shared.get(plane.texture)
-          if (cached) {
-            layers[i] = this.retain(cached)
-            this.release(plane)
-          } else {
-            const next = this.applyTint(plane, tint)
-            shared.set(plane.texture, next)
-            layers[i] = next
+      if (!hasChildren) {
+        const surfaceTints = [...inheritedTints, ...ownTints]
+        if (surfaceTints.length) {
+          const shared = new Map<Texture, Surface>()
+          for (let i = 0; i < 4; i++) {
+            const plane = layers[i]
+            const cached = shared.get(plane.texture)
+            if (cached) {
+              layers[i] = this.retain(cached)
+              this.release(plane)
+            } else {
+              const next = this.applyTintList(plane, surfaceTints)
+              shared.set(plane.texture, next)
+              layers[i] = next
+            }
           }
         }
       }
@@ -6926,6 +6969,7 @@ export class GpuRenderer {
                   (u) => {
                     this.transform(u, n)
                     if (fx.kind === 'noise') this.configureNoiseUniforms(u, fx)
+                    else u[46] = Math.max(0, shaderBlendIndex(fx.blend ?? 'normal'))
                     u.set(
                       [
                         fx.kind === 'noise' ? fx.amount : fx.amount * fx.opacity * 2,
@@ -7148,7 +7192,7 @@ export class GpuRenderer {
     // Match Effect::sketch_backdrop_sigma for both Sketch backdrop modes.
     if (effect?.gradientBlur?.sketch) return this.sketchBlurRamp(input, node, effect, radius * Math.SQRT2 * 0.75, true)
     if (effect?.sketchBackdrop) {
-      const sketchSigma = effect.kind === 'glass' ? effect.radius * scale(node.matrix) : radius * Math.SQRT2
+      const sketchSigma = effect.kind === 'glass' ? effect.radius * scale(node.matrix) : radius
       return this.blur(input, sketchSigma, true, false, false, true, false, true)
     }
     const backdrop = node.blend === 'normal' ? backdropEffect(node.effects || []) : undefined
@@ -7507,7 +7551,7 @@ export class GpuRenderer {
   }
   private canUseCanvasTexture(n: GpuNode, fx: Effect): boolean {
     if (import.meta.env.VITE_DESIGN_CANVAS_TEXTURE_PROCEDURAL !== '1' ||
-        fx.kind !== 'texture' || !fx.texture || fx.texture.noise ||
+        fx.kind !== 'texture' || !fx.texture || fx.texture.noise || (fx.blend ?? 'normal') !== 'normal' ||
         !this.driver.canvasTextureReady || !this.driver.canvasTexturePass ||
         !this.canvasBlurEnabled || this.outputFrame?.present !== true || this.outputFrame.readback ||
         this.driver.name !== 'webgpu' || !this.driver.managed || this.driver.hdr || this.driver.displayMath ||
@@ -7853,6 +7897,15 @@ export class GpuRenderer {
         this.release(empty)
       } else maskSurface = empty
     }
+    const ownTints = this.nodeOwnTints(n)
+    const inheritedTints = this.inheritedTints.slice()
+    const tintDepth = this.inheritedTints.length
+    const hasChildren = n.children.length > 0
+    if (hasChildren && inheritedTints.length && n.fills.some(p => p.visible)) {
+      layer = this.applyTintList(layer, inheritedTints)
+    }
+    if (hasChildren && ownTints.length) this.inheritedTints.push(...ownTints)
+    try {
     if (maskSurface) {
       if(n.passthrough&&this.surfaceNeedsAdmission(layer.rect))await this.reclaimForSurface(layer.rect)
       const inherited = this.analyticPrefixInput
@@ -7871,6 +7924,9 @@ export class GpuRenderer {
       this.release(layer, content)
       layer = combined
     } else layer = await this.drawList(n.children, layer, clip, maskId, n)
+    } finally {
+      this.inheritedTints.length = tintDepth
+    }
     if (clip && clip !== fill && clip !== maskSurface) this.release(clip)
     this.release(maskSurface)
     for (const s of n.strokes) {
@@ -7899,7 +7955,10 @@ export class GpuRenderer {
       this.release(painted, clipped)
       layer = next
     }
-    if (n.tint) layer = this.applyTint(layer, n.tint)
+    if (!hasChildren) {
+      const surfaceTints = [...inheritedTints, ...ownTints]
+      if (surfaceTints.length) layer = this.applyTintList(layer, surfaceTints)
+    }
     if (n.analyticRegion && !skipEffects && !this.hasBlendedOuterShadow(n) && !n.effects.some(e => e.visible && (e.blend ?? 'normal') !== 'normal'))
       return this.applyAnalyticEffects(n, layer)
     const sc = scale(n.matrix)
@@ -7975,7 +8034,7 @@ export class GpuRenderer {
             Math.round(Math.abs(fx.spread * sc)),
             inner ? fx.spread < 0 : fx.spread > 0,
             inner && shape === layer && cast === undefined && !n.children.length && !n.strokes.length && !n.clip &&
-              !n.mask && !n.passthrough && !n.tint && n.fills.length === 1 &&
+              !n.mask && !n.passthrough && !n.tint && !n.tints?.length && !inheritedTints.length && n.fills.length === 1 &&
               n.fills[0].kind === 'solid' && n.fills[0].visible && n.fills[0].blend === 'normal' &&
               n.effects.filter(effect => effect.visible).length === 1,
           )
@@ -8054,6 +8113,7 @@ export class GpuRenderer {
               (u) => {
                 this.transform(u, n)
                 if (fx.kind === 'noise') this.configureNoiseUniforms(u, fx)
+                else u[46] = Math.max(0, shaderBlendIndex(fx.blend ?? 'normal'))
                 u.set(
                   [
                     fx.kind === 'noise' ? fx.amount : fx.amount * fx.opacity * 2,
@@ -8111,7 +8171,7 @@ export class GpuRenderer {
       if (this.driver.scratchBytes) throw new Error('Prefix scratch was not retired after frame abort')
       this.prefixAllowed = !reserved
       this.nestedPrefixAllowed = false
-      console.debug('DESIGN_GPU_PREFIX_BUDGET_FALLBACK ' + JSON.stringify({ reserved, extent: scene.extent }))
+      if (import.meta.env.DEV) console.debug('DESIGN_GPU_PREFIX_BUDGET_FALLBACK ' + JSON.stringify({ reserved, extent: scene.extent }))
       try { return await this.renderAttempt(scene, readback, present, onFinishStarted) }
       finally { this.prefixAllowed = true; this.nestedPrefixAllowed = true }
     } finally { this.outputFrame=undefined; this.frameCurrent = undefined; this.displayBackpressure=false; this.driver.rasterPacing=false; this.residentImageRequest=false; this.frameImageReuse=false; this.gradientPhaseRequest=false; this.encodingProgress=undefined; this.activeRuntimeConfiguration = undefined }
@@ -8204,10 +8264,7 @@ export class GpuRenderer {
         readback, present, softwareRaster: scene.softwareRaster,
       })
     const workingTarget = scene.interactionWindow || scene.output || scene.extent
-    const opticalPixels = nativeDisplay && scene.nativeInteraction && import.meta.env.VITE_DESIGN_OPTICAL_HEADROOM==='1'
-      ?Object.values(scene.nodes).reduce((largest,n)=>n.effects.some(e=>e.visible&&(e.kind==='glass'||e.kind==='background-blur'))
-        ?Math.max(largest,intersect(n.rect,scene.extent).w*intersect(n.rect,scene.extent).h):largest,0):0
-    this.frameBudget = workingSetBudget(workingTarget.w, workingTarget.h, nativeDisplay, opticalPixels, this.gpuWorkingBudgetMiB)
+    this.frameBudget = workingSetBudget(workingTarget.w, workingTarget.h, nativeDisplay, opticalArea(scene, !!nativeDisplay), this.gpuWorkingBudgetMiB)
     try { this.recordRuntimeConfiguration(scene, readback, present) }
     catch { this.activeRuntimeConfiguration = undefined /* diagnostics must not change rendering */ }
 
@@ -8257,8 +8314,7 @@ export class GpuRenderer {
     this.imageAxisFields = this.imageFieldBytes = 0
     this.beginKernelFrame()
     const trimLarge=nativeDisplay&&scene.nativeInteraction&&import.meta.env.VITE_DESIGN_TRIM_LARGE_POOL==='1'
-    const upcomingLargeSizes=trimLarge?new Set([scene.extent,scene.output,workingTarget,...Object.values(scene.nodes).map(n=>n.rect)]
-      .filter((r):r is Rect=>!!r).map(r=>`${r.w}:${r.h}`)):undefined
+    const upcomingLargeSizes = trimLarge ? nextTargetSizes(scene, workingTarget) : undefined
     // Reclaim sizes no longer used after a resize/zoom. A pool stamp ahead of
     // device completion is still a queued read, including deferred presentation.
     this.reapCompletedFreeTextures()
@@ -8274,9 +8330,8 @@ export class GpuRenderer {
       ? localPoseDemand(scene, analyticPoseDemand) : undefined
     this.solidRunsActive=hasOpaqueSolidGroups(scene)
     this.gradientFusionActive=!!this.driver.exactGradientPaintOver&&gradientFusionWorthwhile(scene,this.analyticPaintFusionEnabled())
-    this.constantCoverageActive=this.constantCoverageEnabled&&scene.coherentSamples===true&&Object.values(scene.nodes).some(n=>
-      (n.clip||n.fills.some(p=>p.visible)||n.strokes.some(s=>s.align!=='center')||!!backdropEffect(n.effects))&&
-      (n.opaqueCoverage||n.fill.sampleCount===4&&containsRect(n.fill.opaqueRect,n.rect)&&containsRect(n.fill.rect,n.rect)))
+    const effectScan = sceneEffectScan(scene, false)
+    this.constantCoverageActive = this.constantCoverageEnabled && scene.coherentSamples === true && effectScan.hasConstantCoverageCandidate
     this.passPixels = 0
     this.slicePixels = 0
     this.fastWork.reset(gpuDiagnosticsEnabled())
@@ -8297,10 +8352,8 @@ export class GpuRenderer {
     const shadowBoxLowZoom = import.meta.env.VITE_DESIGN_EXACT_SHADOW_BOX_LOW_ZOOM !== '0' && zoom >= 8
     const analyticBoxes = index.hasFilters && managedDisplay && this.optimized && !!scene.output && scene.coherentSamples === false &&
       !scene.colorManagement && !scene.integratedBlur && !scene.interactionRetained && !scene.resolve && !scene.presentation &&
-      !scene.softwareRaster && (highZoom || shadowBoxLowZoom) && Object.values(scene.nodes).some(node => node.effects.some(effect =>
-        effect.visible && (effect.kind === 'shadow' ||
-          highZoom && (effect.kind === 'inner-shadow' || effect.kind === 'blur' || effect.kind === 'background-blur')) &&
-        effect.radius * scale(node.matrix) >= 2 * PREFIX_MIN_RADIUS))
+      !scene.softwareRaster && (highZoom || shadowBoxLowZoom) &&
+      (highZoom ? effectScan.maxBoxEffectScaledRadius : effectScan.maxShadowScaledRadius) >= 2 * PREFIX_MIN_RADIUS
     this.analyticDisplayColorBoxes = analyticBoxes && highZoom
     this.analyticDisplayShadowBoxes = analyticBoxes && !highZoom
     // Backdrop, layer blur and shadows that stay on marker 1 still emit the
@@ -8309,12 +8362,9 @@ export class GpuRenderer {
     const exactPolicyOneBoxes = index.hasFilters && managedDisplay && this.optimized && !!scene.output &&
       scene.coherentSamples === false && !scene.colorManagement && !scene.integratedBlur &&
       (!scene.interactionRetained || analyticPoseDemand && !!this.poseDemand) && !scene.resolve && !scene.presentation && !scene.softwareRaster &&
-      Object.values(scene.nodes).some(node => node.effects.some(effect =>
-        effect.visible && (effect.kind === 'shadow' || effect.kind === 'inner-shadow' ||
-          effect.kind === 'blur' || effect.kind === 'background-blur') &&
-        effect.radius * scale(node.matrix) >= 2 * POLICY1_BOX_PREFIX_MIN_RADIUS))
+      effectScan.maxBoxEffectScaledRadius >= 2 * POLICY1_BOX_PREFIX_MIN_RADIUS
     if (index.hasFilters) {
-      const regionalBoxes = highZoom && Object.values(scene.nodes).some(n => n.analyticRegion)
+      const regionalBoxes = highZoom && effectScan.hasAnalyticRegion
       preparation.push(this.prepareWithFailureOrigin(2, () => this.driver.prepareFilters?.(Boolean(this.prefixAllowed && this.optimized &&
         this.driver.managed && (scene.integratedBlur && index.hasPrefixFilter || regionalBoxes || analyticBoxes || exactPolicyOneBoxes)))))
     }

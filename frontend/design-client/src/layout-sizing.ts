@@ -1,0 +1,141 @@
+import type { Editor } from './engine'
+import { allParents } from './geometry'
+import { applyWholeTextStyle } from './text'
+import { defaultLayout, defaultSizing, type AutoLayout, type DesignDocument, type DesignNode, type Sizing } from './model'
+import { setLayoutProperties } from './layout-properties'
+
+export type SizingAxis = 'width' | 'height'
+export type SizingNotice = { axis: SizingAxis; layerId: string; layerName: string }
+export type SizingEditOptions = { figma?: boolean; parentId?: string; wrapText?: boolean }
+
+/** One shared sizing contract for LayoutPanel, Inspector, MultiSelection and
+ * Canvas Alt+double-click. Text width changes sync wrap, and in Figma a flow
+ * child set to Fill switches a Hug parent axis to Fixed in the same edit. */
+export function applyNodeSizing(
+  doc: DesignDocument,
+  node: DesignNode,
+  patch: Partial<Sizing>,
+  options: SizingEditOptions = {},
+): SizingNotice | undefined {
+  const next = { ...defaultSizing(), ...node.sizing, ...patch }
+  // A fixed axis must not keep an orphan ratio that later locks the schema
+  // floor and overrides the authored width.
+  if (patch.width === 'fixed') delete next.widthRatio
+  if (patch.height === 'fixed') delete next.heightRatio
+  if (node.kind === 'text' && patch.width !== undefined && options.wrapText !== false) {
+    applyWholeTextStyle(node, { wrap: next.width !== 'hug' })
+  }
+  node.sizing = next
+  if (!options.figma || next.absolute) return undefined
+  const parent = options.parentId ? doc.nodes[options.parentId] : undefined
+  if (!parent?.layout || parent.layout.mode === 'none') return undefined
+  for (const axis of ['width', 'height'] as const) {
+    if (patch[axis] !== 'fill' || parent.sizing?.[axis] !== 'hug') continue
+    const parentSizing = { ...defaultSizing(), ...parent.sizing, [axis]: 'fixed' }
+    if (axis === 'width') delete parentSizing.widthRatio
+    else delete parentSizing.heightRatio
+    parent.sizing = parentSizing
+    return { axis, layerId: parent.id, layerName: parent.name }
+  }
+  return undefined
+}
+
+/** Figma has no vertical Wrap. Sketch keeps its vertical Wrap support. */
+export function applyLayoutMode(node: DesignNode, mode: AutoLayout['mode'], sketch = false) {
+  setLayoutProperties(node, { mode }, sketch)
+  if (sketch || !node.layout || mode === 'horizontal') return
+  node.layout.wrap = false
+  delete node.layout.alignContent
+  delete node.layout.sketchWrapAlignment
+}
+
+/** Enabling Wrap on a Hug container in Figma pins its main axis to Fixed. */
+export function applyLayoutWrap(node: DesignNode, wrap: boolean, figma = true): SizingNotice | undefined {
+  if (!figma) {
+    setLayoutProperties(node, wrap ? { wrap: true } : { wrap: false, alignContent: undefined }, true)
+    return undefined
+  }
+  if (!wrap) {
+    node.layout = { ...defaultLayout(), ...node.layout, wrap: false }
+    delete node.layout.alignContent
+    delete node.layout.sketchWrapAlignment
+    return undefined
+  }
+  if (node.layout?.mode !== 'horizontal') return undefined
+  setLayoutProperties(node, { wrap: true }, false)
+  if (node.sizing?.width !== 'hug') return undefined
+  const sizing = { ...defaultSizing(), ...node.sizing, width: 'fixed' as const }
+  delete sizing.widthRatio
+  node.sizing = sizing
+  return { axis: 'width', layerId: node.id, layerName: node.name }
+}
+
+export function notifySizingFixed(editor: Editor, notice: SizingNotice | undefined) {
+  if (!notice) return
+  const axis = notice.axis === 'width' ? '宽度' : '高度'
+  editor.notify(`${axis}已设为固定：${notice.layerName}`, {
+    key: 'sizingSetToFixed', axis: notice.axis, layerName: notice.layerName,
+  })
+}
+
+/** Canvas Alt/Option+double-click edge Fill for an in-flow child. */
+export function fillFlowAxis(editor: Editor, id: string, parentId: string, axis: SizingAxis, figma: boolean) {
+  const notices: SizingNotice[] = []
+  editor.updateProperties([id], (node, doc) => {
+    const notice = applyNodeSizing(doc, node, { [axis]: 'fill' }, { figma, parentId })
+    if (notice) notices.push(notice)
+  }, '修改响应式尺寸')
+  notifySizingFixed(editor, notices[0])
+}
+
+function fixedSizing(sizing: DesignNode['sizing']): Sizing {
+  const next: Sizing = { ...(sizing ?? defaultSizing()) }
+  if (next.width === 'fill' || next.width === 'relative') {
+    next.width = 'fixed'
+    delete next.widthRatio
+  }
+  if (next.height === 'fill' || next.height === 'relative') {
+    next.height = 'fixed'
+    delete next.heightRatio
+  }
+  next.absolute = false
+  return next
+}
+
+function absoluteSizing(sizing: DesignNode['sizing']): Sizing {
+  return { ...fixedSizing(sizing), absolute: true }
+}
+
+/** Restore temporarily parked flow sizing only where the destination parent
+ * can consume it. A free canvas parent requires fixed dimensions, while an
+ * absolute drop inside an auto-layout parent pins fixed axes plus `absolute`. */
+export function restoreCanvasDropSizing(
+  doc: DesignDocument,
+  restore: ReadonlyMap<string, DesignNode['sizing']>,
+  placed: readonly string[],
+  absolute: boolean,
+) {
+  const absoluteIds = absolute ? new Set(placed) : undefined
+  const parents = allParents(doc)
+  for (const id of new Set([...restore.keys(), ...(absoluteIds ?? [])])) {
+    const node = doc.nodes[id]
+    if (!node) continue
+    const parent = doc.nodes[parents.get(id) ?? '']
+    const hasLayout = !!parent?.layout && parent.layout.mode !== 'none'
+    const saved = restore.get(id)
+    if (!hasLayout) {
+      if (!restore.has(id)) continue
+      if (saved) node.sizing = fixedSizing(saved)
+      else delete node.sizing
+      continue
+    }
+    if (absoluteIds?.has(id)) {
+      node.sizing = absoluteSizing(saved ?? node.sizing)
+      continue
+    }
+    if (restore.has(id)) {
+      if (saved) node.sizing = { ...saved }
+      else delete node.sizing
+    }
+  }
+}

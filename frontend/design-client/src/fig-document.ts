@@ -50,9 +50,39 @@ export function pageDivider(page: Pick<Page, 'name' | 'children'>): boolean {
   return page.children.length === 0 && pageDividerName(page.name)
 }
 
-/** Figma keeps at least one page in the page list. A hidden canvas does not count as that page. */
+/** Visible pages that are real, activatable canvases. Dividers remain in
+ * `userPages` so the page list can draw them, but never count as pages. */
+export function realPages(doc: DesignDocument): Page[] {
+  const visible = userPages(doc).filter(page => !pageDivider(page))
+  return visible.length ? visible : doc.pages.filter(page => !pageDivider(page))
+}
+
+/** True when the id names an existing page that is not a divider rule. */
+export function canActivatePage(doc: DesignDocument, pageId: string): boolean {
+  const page = doc.pages.find(item => item.id === pageId)
+  return !!page && !pageDivider(page)
+}
+
+/** First real page, falling back to the first page only for legacy documents
+ * that contain nothing but divider rows. */
+export function firstRealPageId(doc: DesignDocument): string {
+  return (realPages(doc)[0] ?? doc.pages[0]).id
+}
+
+/** Page ordinal for "Page N" names: divider rules do not consume a number. */
+export function pageCountWithoutDividers(doc: DesignDocument): number {
+  return doc.pages.reduce((count, page) => count + (pageDivider(page) ? 0 : 1), 0)
+}
+
+/** Figma keeps at least one real page. Hidden canvases and divider rules do
+ * not count as that page; a divider itself stays removable while a real page
+ * remains. */
 export function canDeletePage(doc: DesignDocument, pageId: string): boolean {
-  if (!doc.pages.some(page => page.id === pageId) || doc.pages.length <= 1) return false
+  const target = doc.pages.find(page => page.id === pageId)
+  if (!target || doc.pages.length <= 1) return false
+  if (pageDivider(target)) return doc.pages.some(page => page.id !== pageId && !pageDivider(page))
   const visible = userPages(doc)
-  return !(visible.length === 1 && visible[0].id === pageId)
+  if (visible.some(page => page.id === pageId))
+    return visible.some(page => page.id !== pageId && !pageDivider(page))
+  return doc.pages.some(page => page.id !== pageId && !pageDivider(page))
 }

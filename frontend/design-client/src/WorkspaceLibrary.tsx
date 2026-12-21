@@ -1,9 +1,9 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { History, RefreshCw, Search, Trash2 } from 'lucide-react'
 import { FileMark } from './chrome-icons'
 import type { DesktopSession } from './desktop-session'
 import type { WorkspaceDocument } from './desktop'
-import { modalKeyDown } from './modal-keyboard'
+import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { formatLocalTimestamp, libraryHistoryTitle, libraryVersionLine, useProfessionalDialogText } from './professional-dialog-messages'
 
 export function WorkspaceLibrary({ session, onClose }: { session: DesktopSession; onClose: () => void }) {
@@ -14,11 +14,7 @@ export function WorkspaceLibrary({ session, onClose }: { session: DesktopSession
   const [busy, setBusy] = useState(false), [error, setError] = useState('')
   const panel = useRef<HTMLElement>(null), search = useRef<HTMLInputElement>(null), heading = useId()
   const visibleDocuments = documents.filter(d => d.deleted === trash && d.name.toLocaleLowerCase().includes(query.toLocaleLowerCase()))
-  useLayoutEffect(() => {
-    const previous = document.activeElement, dialog = panel.current
-    search.current?.focus()
-    return () => { if (dialog?.contains(document.activeElement) && previous instanceof HTMLElement && previous.isConnected) previous.focus() }
-  }, [])
+  useModalOwnership(panel, search)
   const refresh = async () => {
     const result = await session.listWorkspace(true)
     if (result.status !== 'ok') throw new Error(result.status === 'cancelled' ? '读取已取消' : result.message)

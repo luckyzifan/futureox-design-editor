@@ -132,26 +132,56 @@ fn is_line_cap(cap: &str) -> bool {
 }
 
 /// Find the `(start_vertex_index, end_vertex_index)` of a single connected open chain
+/// Fast stack-buffered `v{n}` / `e{n}` identifier formatter (avoids `core::fmt`).
+#[inline]
+fn indexed_id(prefix: u8, mut n: usize) -> String {
+    let mut buf = [0u8; 24];
+    let mut pos = buf.len();
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    pos -= 1;
+    buf[pos] = prefix;
+    let mut out = String::with_capacity(buf.len() - pos);
+    for &b in &buf[pos..] {
+        out.push(b as char);
+    }
+    out
+}
+
 /// in the exact traversal order produced by `Network::paths()`.
 pub(crate) fn single_open_chain_endpoints(network: &Network) -> Option<(usize, usize)> {
     let nv = network.vertices.len();
-    if nv < 2 || network.edges.is_empty() {
+    let ne = network.edges.len();
+    if nv < 2 || ne == 0 {
         return None;
     }
     let mut degree = vec![0usize; nv];
-    let mut edges_idx = Vec::with_capacity(network.edges.len());
-    for e in &network.edges {
+    // At most 2 incident edges per vertex in a valid open chain: (edge_index, other_vertex).
+    let mut adj = vec![[(usize::MAX, 0usize); 2]; nv];
+    let mut edges_idx = Vec::with_capacity(ne);
+    for (ei, e) in network.edges.iter().enumerate() {
         let a = e.from.strip_prefix('v')?.parse::<usize>().ok()?;
         let b = e.to.strip_prefix('v')?.parse::<usize>().ok()?;
         if a >= nv || b >= nv {
             return None;
         }
+        if degree[a] >= 2 || degree[b] >= 2 {
+            return None;
+        }
+        adj[a][degree[a]] = (ei, b);
         degree[a] += 1;
+        adj[b][degree[b]] = (ei, a);
         degree[b] += 1;
         edges_idx.push((a, b));
     }
-    let deg1: Vec<usize> = (0..nv).filter(|&i| degree[i] == 1).collect();
-    if deg1.len() != 2 || degree.iter().any(|&d| d > 2) {
+    let deg1_count = degree.iter().filter(|&&d| d == 1).count();
+    if deg1_count != 2 {
         return None;
     }
     // Match `Network::paths()` (`scene.rs`): first edge whose `from` has degree != 2,
@@ -164,28 +194,24 @@ pub(crate) fn single_open_chain_endpoints(network: &Network) -> Option<(usize, u
                 .iter()
                 .find_map(|&(_, b)| (degree[b] != 2).then_some(b))
         })?;
-    // Verify the chain reaches the other degree-1 vertex using all edges.
-    let mut used = vec![false; edges_idx.len()];
+    // Verify the chain reaches the other degree-1 vertex using all edges in O(E).
+    let mut used = vec![false; ne];
     let mut cur = start;
     let mut steps = 0usize;
     loop {
-        let next = edges_idx.iter().enumerate().find_map(|(ei, &(a, b))| {
-            if used[ei] {
-                None
-            } else if a == cur {
-                Some((ei, b))
-            } else if b == cur {
-                Some((ei, a))
-            } else {
-                None
+        let mut next = None;
+        for &(ei, other) in &adj[cur][..degree[cur]] {
+            if !used[ei] {
+                next = Some((ei, other));
+                break;
             }
-        });
+        }
         let Some((ei, other)) = next else { break };
         used[ei] = true;
         cur = other;
         steps += 1;
     }
-    if steps != edges_idx.len() || cur == start || degree[cur] != 1 {
+    if steps != ne || cur == start || degree[cur] != 1 {
         return None;
     }
     Some((start, cur))
@@ -775,6 +801,7 @@ pub fn round_network(
                         | "handleMirroring"
                         | "strokeCap"
                         | "strokeJoin"
+                        | "futureoxStrokeCap"
                 )
             }) {
                 decoded.corner_skip = Some("paint-style".into());
@@ -799,7 +826,11 @@ pub fn round_network(
                 decoded.corner_skip = Some("duplicate-style".into());
                 return Ok(false);
             }
-            if let Some(cap) = style.get("strokeCap").and_then(serde_json::Value::as_str) {
+            if let Some(cap) = style
+                .get("futureoxStrokeCap")
+                .and_then(serde_json::Value::as_str)
+                .or_else(|| style.get("strokeCap").and_then(serde_json::Value::as_str))
+            {
                 caps.insert(id, cap.to_string());
             }
             if let Some(join) = style.get("strokeJoin").and_then(serde_json::Value::as_str) {
@@ -989,27 +1020,20 @@ pub(crate) fn corner_geometry(
         &network.fill_rule,
     )?))
 }
-fn emit(
+#[inline]
+fn emit_indexed(
     path: &mut Path,
     edge: &Edge,
+    a_idx: usize,
+    b_idx: usize,
     reverse: bool,
     points: &[Vertex],
     mov: bool,
-) -> Result<(), String> {
-    let a = edge
-        .from
-        .strip_prefix('v')
-        .and_then(|s| s.parse::<usize>().ok())
-        .ok_or("Invalid FIG endpoint")?;
-    let b = edge
-        .to
-        .strip_prefix('v')
-        .and_then(|s| s.parse::<usize>().ok())
-        .ok_or("Invalid FIG endpoint")?;
+) {
     let (a, b, c1, c2) = if reverse {
-        (points[b].point(), points[a].point(), edge.c2, edge.c1)
+        (points[b_idx].point(), points[a_idx].point(), edge.c2, edge.c1)
     } else {
-        (points[a].point(), points[b].point(), edge.c1, edge.c2)
+        (points[a_idx].point(), points[b_idx].point(), edge.c1, edge.c2)
     };
     if mov {
         path.commands.push(Command::Move(a));
@@ -1019,54 +1043,91 @@ fn emit(
     } else {
         Command::Line(b)
     });
-    Ok(())
 }
-fn region_path(network: &Network, edges: &[usize]) -> Result<(Path, bool), String> {
+
+enum RegionWalk {
+    Closed { reverse: bool, coincident_closure: bool },
+    Open,
+}
+
+fn validate_region_walk(
+    vertices: &[Vertex],
+    edge_endpoints: &[(usize, usize)],
+    edges: &[usize],
+) -> Result<RegionWalk, String> {
     if edges.is_empty() {
         return Err("Empty FIG region loop".into());
     }
     for reverse in [false, true] {
-        let first = &network.edges[edges[0]];
-        let start = if reverse { &first.to } else { &first.from };
+        let (first_a, first_b) = edge_endpoints[edges[0]];
+        let start = if reverse { first_b } else { first_a };
         let mut at = start;
-        let mut path = Path::default();
         let mut valid = true;
         for (i, &index) in edges.iter().enumerate() {
-            let edge = &network.edges[index];
+            let (ea, eb) = edge_endpoints[index];
             let rev = if i == 0 {
                 reverse
-            } else if &edge.from == at {
+            } else if ea == at {
                 false
-            } else if &edge.to == at {
+            } else if eb == at {
                 true
             } else {
                 valid = false;
                 break;
             };
-            emit(&mut path, edge, rev, &network.vertices, i == 0)?;
-            at = if rev { &edge.from } else { &edge.to };
+            at = if rev { ea } else { eb };
         }
-        let same_position = || {
-            let a = start[1..].parse::<usize>().unwrap();
-            let b = at[1..].parse::<usize>().unwrap();
-            network.vertices[a].point() == network.vertices[b].point()
-        };
-        if valid && (at == start || same_position()) {
-            path.commands.push(Command::Close);
+        if valid && (at == start || vertices[start].point() == vertices[at].point()) {
             // A native region can close at distinct, exactly coincident
             // vertices. Keep its fill explicit instead of merging editable
             // endpoints and accidentally changing the open stroke's caps.
-            return Ok((path, at != start));
+            return Ok(RegionWalk::Closed {
+                reverse,
+                coincident_closure: at != start,
+            });
         }
         if valid {
             // Native stroke-only vectors (for example a two-edge check mark)
             // also carry region records. An open walk has no filled face; keep
             // every source edge in the network/stroke without inventing a
             // closing segment or snapping its distinct endpoints together.
-            return Ok((Path::default(), false));
+            return Ok(RegionWalk::Open);
         }
     }
     Err("FIG region loop is not connected and closed".into())
+}
+
+fn append_region_path(
+    fill: &mut Path,
+    network: &Network,
+    edge_endpoints: &[(usize, usize)],
+    edges: &[usize],
+    reverse: bool,
+) {
+    let (first_a, first_b) = edge_endpoints[edges[0]];
+    let mut at = if reverse { first_b } else { first_a };
+    fill.commands.reserve(edges.len() + 2);
+    for (i, &index) in edges.iter().enumerate() {
+        let (ea, eb) = edge_endpoints[index];
+        let rev = if i == 0 {
+            reverse
+        } else if ea == at {
+            false
+        } else {
+            true
+        };
+        emit_indexed(
+            fill,
+            &network.edges[index],
+            ea,
+            eb,
+            rev,
+            &network.vertices,
+            i == 0,
+        );
+        at = if rev { ea } else { eb };
+    }
+    fill.commands.push(Command::Close);
 }
 pub fn decode_network(bytes: &[u8], sx: f64, sy: f64) -> Result<Decoded, String> {
     decode_network_geometry(bytes, sx, sy, false)
@@ -1114,11 +1175,12 @@ fn decode_network_geometry(
         vertex_styles.push(reader.word()?);
         let p = reader.point(sx, sy)?;
         network.vertices.push(Vertex {
-            id: format!("v{i}"),
+            id: indexed_id(b'v', i),
             x: p.x,
             y: p.y,
         });
     }
+    let mut edge_endpoints = Vec::with_capacity(ne);
     for i in 0..ne {
         let _style = reader.word()?;
         let a = reader.word()? as usize;
@@ -1128,20 +1190,23 @@ fn decode_network_geometry(
         if a >= nv || b >= nv {
             return Err("FIG segment endpoint is missing".into());
         }
+        edge_endpoints.push((a, b));
         let curved = ta.x != 0. || ta.y != 0. || tb.x != 0. || tb.y != 0.;
         network.edges.push(Edge {
-            id: format!("e{i}"),
-            from: format!("v{a}"),
-            to: format!("v{b}"),
+            id: indexed_id(b'e', i),
+            from: network.vertices[a].id.clone(),
+            to: network.vertices[b].id.clone(),
             c1: curved.then(|| network.vertices[a].point() + ta),
             c2: curved.then(|| network.vertices[b].point() + tb),
         });
     }
-    let mut fill = Path::default();
     let mut faces = Vec::new();
+    let mut closed_loops: Vec<(Vec<usize>, bool)> = Vec::new();
     let mut rule = None;
     let mut region_edges = 0usize;
     let mut explicit_fill = false;
+    let oversized = nv > 10000 || ne > 20000;
+    let keep_faces = !stroke_only && !oversized;
     for _ in 0..nr {
         let style = reader.word()?;
         region_styles.push(style >> 1);
@@ -1174,11 +1239,31 @@ fn decode_network_geometry(
                 }
                 indices.push(i);
             }
-            let (path, coincident_closure) = region_path(&network, &indices)?;
-            explicit_fill |= coincident_closure;
-            if !stroke_only {
-                fill.commands.extend(path.commands);
-                faces.push(indices.iter().map(|i| format!("e{i}")).collect());
+            let walk = validate_region_walk(&network.vertices, &edge_endpoints, &indices)?;
+            if let RegionWalk::Closed {
+                reverse,
+                coincident_closure,
+            } = walk
+            {
+                explicit_fill |= coincident_closure;
+                if !stroke_only {
+                    if keep_faces && !explicit_fill {
+                        faces.push(
+                            indices
+                                .iter()
+                                .map(|&i| network.edges[i].id.clone())
+                                .collect(),
+                        );
+                    }
+                    closed_loops.push((indices, reverse));
+                }
+            } else if keep_faces && !explicit_fill {
+                faces.push(
+                    indices
+                        .iter()
+                        .map(|&i| network.edges[i].id.clone())
+                        .collect(),
+                );
             }
         }
     }
@@ -1189,7 +1274,7 @@ fn decode_network_geometry(
         network.fill_rule = rule.into();
         network.filled_faces = Some(faces);
     }
-    if nv <= 10000 && ne <= 20000 && !explicit_fill && !stroke_only {
+    if !oversized && !explicit_fill && !stroke_only {
         return Ok(Decoded {
             network: Some(network),
             vector_geometry: None,
@@ -1204,16 +1289,20 @@ fn decode_network_geometry(
             curve_modes: None,
         });
     }
+    let mut fill = Path::default();
+    if !stroke_only {
+        for (indices, reverse) in &closed_loops {
+            append_region_path(&mut fill, &network, &edge_endpoints, indices, *reverse);
+        }
+    }
     // Large, nonbranching contours have a linear render representation. Branch
     // topology remains explicitly rejected until its source workset is admitted.
     let mut degree = vec![0u8; nv];
-    for e in &network.edges {
-        for id in [&e.from, &e.to] {
-            let i = id[1..].parse::<usize>().unwrap();
-            degree[i] = degree[i].saturating_add(1);
-        }
+    for &(a, b) in &edge_endpoints {
+        degree[a] = degree[a].saturating_add(1);
+        degree[b] = degree[b].saturating_add(1);
     }
-    if (nv > 10000 || ne > 20000) && degree.iter().any(|d| *d > 2) {
+    if oversized && degree.iter().any(|d| *d > 2) {
         return Err("Large branched FIG topology requires a smaller editing workset".into());
     }
     let faces = network.filled_faces.take();
@@ -1290,10 +1379,33 @@ pub fn decode_commands(bytes: &[u8]) -> Result<Path, String> {
 /// explicit for the shared render-geometry contract without touching any point
 /// or changing the separately decoded stroke's caps/joins.
 pub fn decode_fill_commands(bytes: &[u8]) -> Result<Path, String> {
-    let source = decode_commands(bytes)?;
+    if bytes.len() > 16 * 1024 * 1024 {
+        return Err("FIG commands exceed byte allowance".into());
+    }
+    let mut reader = Reader { bytes, at: 0 };
     let mut path = Path::default();
     let mut open = false;
-    for command in source.commands {
+    let mut raw_commands = 0usize;
+    let mut fill_overflow = false;
+    while reader.at < bytes.len() {
+        if raw_commands >= MAX_COMMANDS {
+            return Err("FIG commands exceed count allowance".into());
+        }
+        let op = bytes[reader.at];
+        reader.at += 1;
+        let command = match op {
+            0 if open => Command::Close,
+            1 => Command::Move(reader.point(1., 1.)?),
+            2 if open => Command::Line(reader.point(1., 1.)?),
+            3 if open => Command::Quad(reader.point(1., 1.)?, reader.point(1., 1.)?),
+            4 if open => Command::Cubic(
+                reader.point(1., 1.)?,
+                reader.point(1., 1.)?,
+                reader.point(1., 1.)?,
+            ),
+            _ => return Err("Invalid FIG path opcode or contour sequence".into()),
+        };
+        raw_commands += 1;
         if matches!(command, Command::Move(_)) && open {
             path.commands.push(Command::Close);
         }
@@ -1303,9 +1415,10 @@ pub fn decode_fill_commands(bytes: &[u8]) -> Result<Path, String> {
             _ => {}
         }
         path.commands.push(command);
-        if path.commands.len() > MAX_COMMANDS {
-            return Err("FIG fill commands exceed count allowance".into());
-        }
+        fill_overflow |= path.commands.len() > MAX_COMMANDS;
+    }
+    if fill_overflow {
+        return Err("FIG fill commands exceed count allowance".into());
     }
     if open {
         path.commands.push(Command::Close);

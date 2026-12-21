@@ -20,6 +20,17 @@ export function inlineTextPreviewSchema(
   return (node.textRuns?.some(run => run.italic) ? Math.max(27, version) : version) as DesignDocument['schemaVersion']
 }
 
+/** The layer tree title follows an auto-named text layer's first non-empty line. */
+export function textLayerTitle(text: string) {
+  return text.split(/\r?\n/, 1)[0].trim()
+}
+
+export function updateTextLayerTitle(node: DesignNode, value: string, previous = node.text) {
+  if (previous === value) return
+  const placeholder = node.name === '文字' && (!previous || previous === '双击编辑文字')
+  if (placeholder || node.name === textLayerTitle(previous)) node.name = textLayerTitle(value) || '文字'
+}
+
 /** Inspector formatting applies to the entire layer; range formatting stays in styleTextRange. */
 export function applyWholeTextStyle(node: DesignNode, patch: Partial<TextStyle>) {
   if (node.kind !== 'text') return
@@ -38,6 +49,7 @@ export function applyWholeTextStyle(node: DesignNode, patch: Partial<TextStyle>)
   }
   const editsList = Object.hasOwn(patch, 'list')
   for (const run of node.textRuns || []) {
+    if (Object.hasOwn(patch, 'features')) delete run.features
     if (patch.fontId !== undefined || patch.variations !== undefined) delete run.variations
     if (patch.fontId !== undefined) delete run.fontId
     if (patch.weight !== undefined) delete run.weight
@@ -262,7 +274,7 @@ function applyTextRange(node: DesignNode, start: number, end: number, inserted: 
     : preferPrevious && start > 0
       ? run.start < start && start <= run.end
       : run.start <= start && start < run.end)
-  const pieces = replaceRunRanges(node, start, end, nextEnd, inherited)
+  const pieces = replaceRunRanges(node, start, end, nextEnd, inherited, !!source?.runs)
   if (pieces.length > 4096 || pieces.some(({ run }) => !nextBoundaries.has(run.start) || !nextBoundaries.has(run.end)))
     throw new Error('文字样式区间必须位于完整字素边界且不超过 4096 段')
   // Publish only after all local checks; callers may also use this on a draft.
@@ -271,7 +283,22 @@ function applyTextRange(node: DesignNode, start: number, end: number, inserted: 
   if (source?.runs) return remapSourceFontRuns(source, pieces.map(({ origin }) => origin))
 }
 
-function replaceRunRanges(node: DesignNode, start: number, end: number, nextEnd: number, inherited: number) {
+function sameRunStyle(a: TextRun, b: TextRun): boolean {
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)])
+  for (const key of keys) {
+    if (key === 'start' || key === 'end') continue
+    const av = (a as Record<string, unknown>)[key]
+    const bv = (b as Record<string, unknown>)[key]
+    if (av === bv) continue
+    if (av && bv && typeof av === 'object' && typeof bv === 'object' && JSON.stringify(av) === JSON.stringify(bv)) {
+      continue
+    }
+    return false
+  }
+  return true
+}
+
+function replaceRunRanges(node: DesignNode, start: number, end: number, nextEnd: number, inherited: number, preserveOrigin = false) {
   const pieces: { run: TextRun; origin: number }[] = []
   const delta = nextEnd - end
   for (const [origin, run] of (node.textRuns || []).entries()) {
@@ -283,7 +310,21 @@ function replaceRunRanges(node: DesignNode, start: number, end: number, nextEnd:
   const run = node.textRuns?.[inherited]
   if (run && nextEnd > start) pieces.push({ run: { ...run, start, end: nextEnd }, origin: inherited })
   pieces.sort((a, b) => a.run.start - b.run.start)
-  return pieces
+  const merged: { run: TextRun; origin: number }[] = []
+  for (const piece of pieces) {
+    const prev = merged[merged.length - 1]
+    if (
+      prev &&
+      prev.run.end === piece.run.start &&
+      (!preserveOrigin || prev.origin === piece.origin) &&
+      sameRunStyle(prev.run, piece.run)
+    ) {
+      prev.run.end = piece.run.end
+    } else {
+      merged.push(piece)
+    }
+  }
+  return merged
 }
 /** Preserve styles outside the edit; inserted text inherits the insertion style. */
 export function replaceText(node: DesignNode, text: string, source?: FontSourceRecord) {

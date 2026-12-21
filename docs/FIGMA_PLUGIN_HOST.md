@@ -4,7 +4,7 @@ Futureox Design can run a documented subset of the Figma Plugin API against the 
 
 The Plugins panel runs the QuickJS rich host. Its matrix is `frontend/design-client/src/plugins/rich-host/coverage.ts` (`PLUGIN_API_COVERAGE`) and [FIGMA_PLUGIN_HOST_V1.md](FIGMA_PLUGIN_HOST_V1.md). The panel summary counts that list. Calling an unsupported API there throws `PluginApiError` with `code: "unsupported_api"`.
 
-This file's table is the snapshot worker in `frontend/design-client/src/plugins/rich-host/coverage.ts`. Counts in this build: 49 supported, 38 partial, 13 unsupported. Calling an unsupported API throws `PluginApiError` with `code: "unsupported"`. Partial APIs do the documented subset and throw when a plugin asks for the rest. A thrown read or write leaves the previous paints on the node.
+This file's table is the snapshot worker in `frontend/design-client/src/plugins/rich-host/coverage.ts`. Counts in this build: 83 supported, 111 partial, 2 unsupported. Calling an unsupported API throws `PluginApiError` with `code: "unsupported"`. Partial APIs do the documented subset and throw when a plugin asks for the rest. A thrown read or write leaves the previous paints on the node.
 
 ## What a plugin can change
 
@@ -106,7 +106,7 @@ The table below is the earlier worker subset. The Plugins panel list is the rich
 | `node.parent` | supported | Page, container, document root, or null. |
 | `node.children` | supported | A snapshot array. Only frames, sections, groups, and pages accept children. |
 | `node.appendChild` | supported | Moves the node. Coordinates stay parent-local. |
-| `node.insertChild` | supported | Index is the final index after the node leaves its old parent. |
+| `node.insertChild` | supported | Index addresses the current sibling list; the end position appends and only out-of-range indexes throw. |
 | `node.remove` | supported | Deletes the subtree. |
 | `node.clone` | supported | Deep-clones ordinary geometry. Components and boolean nodes throw. |
 | `node.fills` | partial | SOLID, GRADIENT_LINEAR, GRADIENT_RADIAL, GRADIENT_ANGULAR, GRADIENT_DIAMOND, and IMAGE. Any other paint throws on read and on write, and the node is left unchanged. Gradient handles are an angle plus stops, not full gradientTransform fidelity. |
@@ -134,6 +134,7 @@ The table below is the earlier worker subset. The Plugins panel list is the rich
 | `node.fontName` | partial | Stored for the plugin session. Rendering keeps the document default font. |
 | `node.pointCount` | partial | Polygon and star only, integers 3–128. |
 | `node.innerRadius` | partial | Star only, 0.01–1. |
+| `node.arcData` | partial | Ellipse only; startingAngle, endingAngle and innerRadius 0..1. Uses the editor's existing ellipse arc model. |
 | `figma.viewport.center` | partial | Read-only world point under the viewport’s top-left. The host does not know the canvas size, so this is not the visual center. |
 | `figma.viewport.zoom` | partial | Read-only camera zoom. Assigning zoom throws. |
 | `figma.viewport.scrollAndZoomIntoView` | partial | Asks the editor to reveal the nodes. It does not change zoom. |

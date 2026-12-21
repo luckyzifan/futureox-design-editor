@@ -467,7 +467,13 @@ function shareClones(groups: readonly { suffix: string; clones: string[] }[]) {
   for (const group of groups) for (const text of group.clones) {
     const name = nameOf(text)
     if (!name || !name.endsWith(group.suffix)) throw Error(`WGSL specialization clone ${name} lacks ${group.suffix}`)
-    if (records.has(name)) throw Error(`WGSL specialization duplicate clone ${name}`)
+    // Distinct entries with the same binding suffix share clones by name. One
+    // name with identical text is one clone; different text under it fails.
+    const seen = records.get(name)
+    if (seen) {
+      if (seen.text !== text) throw Error(`WGSL specialization duplicate clone ${name}`)
+      continue
+    }
     records.set(name, { name, base: name.slice(0, -group.suffix.length), suffix: group.suffix, text })
   }
   function lookup<K, V>(table: Map<K, V>, key: K) {
@@ -529,7 +535,11 @@ export function compositorSpecialization(code: string, requests: readonly WgslSt
   const normal: WgslSpecialization = { kind: 'argument', fn: 'over', variable: 'mode', value: 0 }
   const table = new Map<string, string>()
   const groups: { suffix: string; clones: string[] }[] = []
+  const seen = new Set<string>()
   for (const request of requests) {
+    const key = entryKey(request.entryPoint, request.constants)
+    if (seen.has(key)) continue
+    seen.add(key)
     const specs: WgslSpecialization[] = [
       ...Object.entries(request.constants ?? {}).map(([name, value]): WgslSpecialization => ({ kind: 'override', name, value })),
       normal,
@@ -539,7 +549,7 @@ export function compositorSpecialization(code: string, requests: readonly WgslSt
     if (!result.entryPoint.startsWith(request.entryPoint)) throw Error(`WGSL specialization changed entry ${request.entryPoint}`)
     const suffix = result.entryPoint.slice(request.entryPoint.length)
     groups.push({ suffix, clones: result.clones })
-    table.set(entryKey(request.entryPoint, request.constants), result.entryPoint)
+    table.set(key, result.entryPoint)
   }
   const { kept, renamed } = shareClones(groups)
   for (const [key, entry] of table) table.set(key, renamed.get(entry) ?? entry)

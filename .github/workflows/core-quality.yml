@@ -50,6 +50,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Use the upstream Cargo registry on hosted Linux
+        if: runner.environment == 'github-hosted'
+        run: python3 .github/scripts/hosted-cargo-source.py
       - uses: rui314/setup-mold@v1
       - uses: dtolnay/rust-toolchain@master
         with:
@@ -68,6 +71,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Use the upstream Cargo registry on hosted Linux
+        if: runner.environment == 'github-hosted'
+        run: python3 .github/scripts/hosted-cargo-source.py
       - name: Fetch native FIG and Sketch regression documents
         run: git lfs pull --include="testing/fixtures/user-regression-20261109/*.fig,testing/fixtures/user-regression-20261109/117.sketch,testing/fixtures/user-regression-20261109/test.sketch"
       - name: Install font and image oracles for the kernel tests
@@ -119,6 +125,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Use the upstream Cargo registry on hosted Linux
+        if: runner.environment == 'github-hosted'
+        run: python3 .github/scripts/hosted-cargo-source.py
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -311,3 +320,19 @@ jobs:
       - name: Run the release acceptance harness tests
         working-directory: frontend/design-desktop
         run: node --test test/release-acceptance-harness.test.mjs test/external-mcp-clients.test.mjs test/journey-scratch.test.mjs
+
+  go-tools:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.21.x'
+          cache: false
+      - name: Vet and test the local Go tools under the race detector
+        run: |
+          (cd tools/fastscan && go vet ./... && go test -race ./...)
+          (cd tools/rendercheck && go vet ./... && go test -race ./...)

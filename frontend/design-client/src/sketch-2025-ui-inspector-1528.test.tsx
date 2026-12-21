@@ -446,8 +446,9 @@ describe('Issue #1528 Sketch 2025.1.3 Toolbar, Sidebar Filters, Components View 
     await renderWorkspaceInspector()
     expect(editor.state.doc.nodes[card.id].effects.map(e => e.kind)).toEqual(['shadow', 'inner-shadow'])
 
-    // Add Gaussian blur and switch to Zoom blur via Blur Type selector.
-    await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="添加模糊"]')!.click())
+    // Add Gaussian blur via the single + Add effect picker (no duplicate + button) and switch to Zoom blur.
+    expect(document.querySelector('button[aria-label="添加模糊"]')).toBeNull()
+    await chooseMenu(blurAddTrigger, 'gaussian-blur')
     await renderWorkspaceInspector()
     expect(editor.state.doc.nodes[card.id].effects.at(-1)?.kind).toBe('gaussian-blur')
     expect(document.querySelector('select[aria-label="模糊类型"]')).toBeNull()

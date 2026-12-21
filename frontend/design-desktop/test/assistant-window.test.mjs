@@ -18,9 +18,10 @@ function fixture() {
     }) },
     ipcMain: { handle: (name, handler) => handlers.set(name, handler) },
     BrowserWindow: class extends EventEmitter {
-      constructor() {
+      constructor(options) {
         super()
         child = this
+        this.options = options
         this.destroyed = false
         this.webContents = Object.assign(new EventEmitter(), {
           mainFrame: {}, send: (_, value) => childSent.push(value), setIgnoreMenuShortcuts() {}, setWindowOpenHandler() {},
@@ -54,6 +55,7 @@ test('assistant window mirrors snapshots and relays prompts without resending hi
   const { host, state, received, childSent, handlers, sender, child } = fixture()
   assert.equal((await host.open(state)).status, 'ok')
   assert.equal(child().webContents.mainFrame.url, 'design-app://app/assistant.html')
+  assert.equal(child().options.webPreferences.v8CacheOptions, 'bypassHeatCheck')
   const read = handlers.get('design-assistant:read')
   const event = handlers.get('design-assistant:event')
   assert.deepEqual(read(sender()), state)

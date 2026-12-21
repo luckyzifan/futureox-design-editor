@@ -3,7 +3,7 @@ import { StylePropertyRow, useSketchStyleOptions, useSketchStyleReorder } from '
 import { PaintRowShell } from './PaintRowShell'
 import { MenuSelect } from './MenuSelect'
 import { AppSelect } from './AppSelect'
-import { appendCopiedPaintRow, copyPaintRow, duplicatePaintRow, movePaintRow, removePaintRow, removePaintRowById, type PaintRowField } from './paint-row-clipboard'
+import { appendCopiedPaintRow, copyPaintRow, duplicateEffectRow, duplicatePaintRow, moveEffectRow, movePaintRow, pruneInvalidIndexedBindings, reconcilePaintRowBindings, removeEffectRow, removeEffectRowById, removePaintRow, removePaintRowById, type PaintRowField } from './paint-row-clipboard'
 import { usePropertyText, propertyOwnerLabel, blendModeLabel, booleanOperationLabel } from './property-interface-messages'
 import { RepeatPanel } from './RepeatPanel'
 import {BoardPanel} from './BoardPanel'
@@ -21,6 +21,8 @@ import { GlassEffectPanel, createGlassEffect, prepareGlassFill } from './GlassEf
 import { SketchFrameTemplates } from './SketchTemplateBrowser'
 import { GraphicTemplatePanel } from './GraphicTemplatePanel'
 import { CanvasContextMenu } from './CanvasContextMenu'
+import { ActionContextMenu } from './ActionContextMenu'
+import { removeSketchExportFormatIndex } from './export-metadata'
 import { propertyUnits, dashInUnits, styleUnitDescription } from './property-units'
 import { UnitNumberField } from './UnitNumberField'
 import { ScaleInspector } from './ScaleInspector'
@@ -38,7 +40,8 @@ import { SketchStartPoints } from './SketchStartPoints'
 import { SolidFillColorInput } from './ColorPickerPopover'
 import { PaintEditor, PAINT_BLENDS as blends, PencilCapSection } from './PaintEditor'
 import { colorSpaceName } from './color'
-import { detachSharedStyleFieldInDraft, FigmaSharedStylePicker, type SharedStyleField } from './FigmaSharedStylePicker'
+import { FigmaSharedStylePicker } from './FigmaSharedStylePicker'
+import { beginSharedStyleEdit, detachEditedSharedStyles } from './inspector-style-edit'
 import { SketchBorderControls, setSketchBorderWidth } from './SketchBorderControls'
 import { StrokeProfilePanel, syncSingleSideStrokeWeight } from './StrokeProfilePanel'
 import { TextInput } from './TextEditor'
@@ -67,7 +70,7 @@ import { LayoutPanel } from './LayoutPanel'
 import { LayoutGuidePanel } from './LayoutGuidePanel'
 import { MultiSelectionInspector } from './MultiSelectionInspector'
 import { hasClosedVectorPath, readVectorFillRule, setSelectionFillRule, type VectorFillRule } from './vector-fill-rule'
-import { dispatchEditorCommand } from './editor-commands'
+import { convertFigmaContainerType, dispatchEditorCommand } from './editor-commands'
 import { desktopBridge } from './desktop'
 import { formatShortcutCombo, shortcutLabel, shortcutPlatform } from './shortcut-profiles'
 import { useShortcutProfile, useShortcutProfileMode } from './shortcut-preference'
@@ -104,6 +107,7 @@ import {
   stroke,
   effect,
   container,
+  uid,
 } from './model'
 import { backdropEffect } from './kernel/render-dependency'
 const effects: Record<Effect['kind'], string> = {
@@ -117,32 +121,14 @@ const effects: Record<Effect['kind'], string> = {
   'color-controls': '颜色调整',
   'gaussian-blur': '高斯模糊', 'motion-blur': '运动模糊', 'zoom-blur':'缩放模糊',
 }
+const effectKinds = Object.keys(effects) as Effect['kind'][]
+const sketchEffectKinds = effectKinds.filter(kind => kind !== 'blur' && kind !== 'zoom-blur')
+const vectorPointKinds = ['vector','rectangle','line','ellipse','star','polygon']
+const stackNames = { fills: '填充', strokes: '描边', effects: '效果' } as const
 
 // Sweep is an extent. Normalizing a complete turn to zero hides a full ellipse.
 function formatArcDegrees(value: number) {
   return String(Number((Math.round(value * 100) / 100).toFixed(2)))
-}
-
-type SharedStyleSnapshot = { fills: string; strokes: string; effects: string; textStyle: string; fontSize: number; layoutGrids: string }
-function sharedStyleSnapshot(node: DesignNode): SharedStyleSnapshot {
-  return {
-    fills: JSON.stringify(node.fills), strokes: JSON.stringify(node.strokes),
-    effects: JSON.stringify(node.effects), textStyle: JSON.stringify(node.textStyle),
-    fontSize: node.fontSize,
-    layoutGrids: JSON.stringify(node.layoutGrids ?? (node.layoutGrid ? [node.layoutGrid] : [])),
-  }
-}
-/** A local edit wins over a linked Figma style. Detach the edited field in the
- * same change so resolve_node cannot overwrite the edit on commit (#2622). */
-function detachEditedSharedStyles(node: DesignNode, before: SharedStyleSnapshot) {
-  if (!node.styleRefs) return
-  const changed: SharedStyleField[] = []
-  if (before.fills !== JSON.stringify(node.fills)) changed.push('fills')
-  if (before.strokes !== JSON.stringify(node.strokes)) changed.push('strokes')
-  if (before.effects !== JSON.stringify(node.effects)) changed.push('effects')
-  if (before.textStyle !== JSON.stringify(node.textStyle) || before.fontSize !== node.fontSize) changed.push('textStyle')
-  if (before.layoutGrids !== JSON.stringify(node.layoutGrids ?? (node.layoutGrid ? [node.layoutGrid] : []))) changed.push('layoutGrids')
-  for (const field of changed) detachSharedStyleFieldInDraft(node, field)
 }
 
 // Camera presentation updates re-render the parent shell. The controls consume
@@ -171,6 +157,11 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const shortcutProfileMode = useShortcutProfileMode()
   const { locale, tr } = usePropertyText()
   const [context, setContext] = useState<{ x: number; y: number } | null>(null)
+  const [rowContext, setRowContext] = useState<
+    | { kind: 'paint'; field: StyleField; index: number; itemId: string; x: number; y: number }
+    | { kind: 'export'; index: number; x: number; y: number }
+    | null
+  >(null)
   const [presetFrameId, setPresetFrameId] = useState<string | null>(null)
   const [blurToOpen, setBlurToOpen] = useState<string | null>(null)
   const [spatialOpen, setSpatialOpen] = useState<SpatialKind | null>(null)
@@ -203,10 +194,11 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   })
   const editTargets = (targets: string[], fn: Parameters<Editor['updateProperties']>[1], label: string) =>
     editor.updateProperties(targets, (node, doc) => {
-      const before = sketchStyles ? undefined : sharedStyleSnapshot(node)
+      const styleEdit = sketchStyles ? undefined : beginSharedStyleEdit(node)
       if (typeof fn === 'function') fn(node, doc)
       else Object.assign(node, fn)
-      if (before) detachEditedSharedStyles(node, before)
+      if (styleEdit) detachEditedSharedStyles(node, styleEdit)
+      pruneInvalidIndexedBindings(node)
     }, label)
   const update = (fn: Parameters<Editor['updateProperties']>[1], label = '修改属性') => editTargets(ids, fn, label)
   const [glassToOpen, setGlassToOpen] = useState<string | null>(null)
@@ -215,11 +207,60 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   useEffect(() => {
     setPaintRow(null)
     setContext(null)
+    setRowContext(null)
     setPresetFrameId(null)
     setBlurToOpen(null)
     setSpatialOpen(null)
     setGlassToOpen(null)
-  }, [selectionKey])
+  }, [selectionKey, editor.sessionGeneration])
+  const blendMenuLabel = tr('混合模式')
+  useEffect(() => {
+    let previewingMenuBlend = false
+    const clearBlendPreview = () => {
+      if (!previewingMenuBlend) return
+      previewingMenuBlend = false
+      editor.clearTransientPreview()
+    }
+    const onMouseOver = (event: MouseEvent) => {
+      const target = event.target as Element | null
+      const option = target?.closest<HTMLElement>('.menu-select-menu[role="listbox"] [role="option"][data-value]')
+      const menuEl = option?.closest<HTMLElement>('.menu-select-menu[role="listbox"]')
+      if (!option || !menuEl || menuEl.getAttribute('aria-label') !== blendMenuLabel) return
+      const value = option.dataset.value as NodeBlend | undefined
+      if (!value || !editor.state.selection.length) return
+      const validBlend = value === 'pass-through' || blends.includes(value as Blend)
+      if (!validBlend) return
+      previewingMenuBlend = true
+      editor.setTransientPreview(draft => {
+        for (const id of editor.state.selection) {
+          const nodeTarget = draft.nodes[id]
+          if (nodeTarget) nodeTarget.blend = value
+        }
+      })
+    }
+    const onMouseOut = (event: MouseEvent) => {
+      if (!previewingMenuBlend) return
+      const related = event.relatedTarget as Element | null
+      const relatedMenu = related?.closest<HTMLElement>('.menu-select-menu[role="listbox"]')
+      if (relatedMenu && relatedMenu.getAttribute('aria-label') === blendMenuLabel) return
+      clearBlendPreview()
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') clearBlendPreview()
+    }
+    const onPointerDown = () => { clearBlendPreview() }
+    document.addEventListener('mouseover', onMouseOver, true)
+    document.addEventListener('mouseout', onMouseOut, true)
+    document.addEventListener('keydown', onKeyDown, true)
+    document.addEventListener('pointerdown', onPointerDown, true)
+    return () => {
+      document.removeEventListener('mouseover', onMouseOver, true)
+      document.removeEventListener('mouseout', onMouseOut, true)
+      document.removeEventListener('keydown', onKeyDown, true)
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      clearBlendPreview()
+    }
+  }, [editor, blendMenuLabel])
   const relaunchActions = useMemo(
     () => (n ? nodeRelaunchActions(s.doc, n.id) : pageRelaunchActions(s.doc, s.page)),
     [s.doc, n, s.page],
@@ -425,18 +466,37 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const positionOffset = uiMode === 'figma'
     ? figmaPositionOffset(s.doc, n.id, parents)
     : frameDistance ? { x: frameDistance.offsetX, y: frameDistance.offsetY } : { x: 0, y: 0 }
-  const constraintFlow = !!constraintParent?.layout && constraintParent.layout.mode !== 'none'
-  const figmaConstraintFrame = uiMode === 'figma' && constraintParent?.kind === 'frame' && !constraintParent.graphic && (!constraintFlow || !!n.sizing?.absolute)
-    ? constraintParent
+  let figmaConstraintAnchor: DesignNode = n
+  let enclosingParent = constraintParent
+  let insideTransparentGroup = false
+  while (
+    enclosingParent?.kind === 'group' &&
+    !enclosingParent.graphic &&
+    !enclosingParent.instance &&
+    !enclosingParent.booleanOperation &&
+    Math.abs(enclosingParent.transform[0] - 1) < 1e-6 &&
+    Math.abs(enclosingParent.transform[1]) < 1e-6 &&
+    Math.abs(enclosingParent.transform[2]) < 1e-6 &&
+    Math.abs(enclosingParent.transform[3] - 1) < 1e-6
+  ) {
+    insideTransparentGroup = true
+    figmaConstraintAnchor = enclosingParent
+    enclosingParent = s.doc.nodes[parents.get(enclosingParent.id) || '']
+  }
+  const constraintFlow = !!enclosingParent?.layout && enclosingParent.layout.mode !== 'none'
+  const figmaConstraintFrame = uiMode === 'figma' && enclosingParent?.kind === 'frame' && !enclosingParent.graphic && (!constraintFlow || !!figmaConstraintAnchor.sizing?.absolute)
+    ? enclosingParent
     : undefined
   const figmaGroupMembers = uiMode === 'figma' && n.kind === 'group' && !n.graphic && !n.instance && !n.booleanOperation
     ? figmaGroupConstraintMembers(s.doc, n)
     : null
   // #3167: Section children have no constraints (kernel constrain() early-returns on section).
-  // #3169: Figma groups directly inside a frame propagate constraints to their member layers.
-  const directFrameConstraints = !!constraintParent && !constraintParent.graphic
-    && constraintParent.kind === 'frame'
-    && (!constraintFlow || !!n.sizing?.absolute)
+  // #3169: Figma groups inside a frame propagate constraints to their member layers, and
+  // individual members inside transparent groups expose frame-scoped constraints directly.
+  const directFrameConstraints = !!enclosingParent && !enclosingParent.graphic
+    && enclosingParent.kind === 'frame'
+    && (!constraintFlow || !!figmaConstraintAnchor.sizing?.absolute)
+    && (uiMode === 'figma' || !insideTransparentGroup)
     && (uiMode !== 'figma' || n.kind !== 'group' || !figmaGroupMembers || figmaGroupMembers.length > 0)
   const showConstraints = directFrameConstraints || (uiMode === 'sketch' && (sketchNestedFramePins(s.doc, n.id, parents) ||
     (constraintParent?.kind === 'group' && canAutoPinChild(constraintParent, n))))
@@ -447,7 +507,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       edit(node)
       const { transform, width, height, sizing } = node
       const patches = frameCropPatches(source, node.id, { transform, width, height, sizing })
-      for (const id of node.children) if (patches[id]) Object.assign(draft.nodes[id], patches[id])
+      for (const [patchId, patch] of Object.entries(patches)) {
+        if (patchId !== node.id && draft.nodes[patchId]) Object.assign(draft.nodes[patchId], patch)
+      }
     }, '裁切画框')
   }
   const resolvePositionInput = (axis: 'x' | 'y') => (text: string, original: number) => {
@@ -488,7 +550,6 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     setNodePosition(node, axis, displayLocal, doc, units)
   })
   const frameEdges = frameDistance && frameNode ? sketchFrameEdges(position, frameDistance, frameNode) : undefined
-  const vectorPointKinds = ['vector','rectangle','line','ellipse','star','polygon']
   const sketchPoints = sketchStyles && (s.tool === 'vector' || s.tool === 'paint-bucket' || s.tool === 'cut') && ids.length === 1 && vectorPointKinds.includes(n.kind)
   const figmaVectorPoints = !sketchStyles && s.tool === 'vector' && ids.length === 1 && vectorPointKinds.includes(n.kind)
   const booleanParentId = parents.get(n.id)
@@ -496,9 +557,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const insideBooleanParent = booleanParent?.booleanOperation ? booleanParent : undefined
   const positionFixedByStack = constraintFlow && !n.sizing?.absolute
   const frameEdgeFields = frameEdges ? <fieldset className="geometry-frame-edges" disabled={positionFixedByStack}>
-    <NumberField historyLabel="距画框右边" diagnosticFamily={2} unit="length" label="距画框右边" caption="右"
+    <NumberField historyLabel="距画框右边" diagnosticFamily={2} unit="length" label={tr("距画框右边")} caption={locale === 'en' ? 'R' : '右'}
       value={frameEdges.right * units.parentX} onChange={value => writeFrameEdge('right', value)} />
-    <NumberField historyLabel="距画框下边" diagnosticFamily={2} unit="length" label="距画框下边" caption="下"
+    <NumberField historyLabel="距画框下边" diagnosticFamily={2} unit="length" label={tr("距画框下边")} caption={locale === 'en' ? 'B' : '下'}
       value={frameEdges.bottom * units.parentY} onChange={value => writeFrameEdge('bottom', value)} />
   </fieldset> : null
   const angleField = <NumberField historyLabel="旋转 °" diagnosticFamily={2} unit="angle" label={tr("旋转 °")}
@@ -508,7 +569,6 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       : rotateNode(node, nodeDegreesForPanelAngle(v, uiMode), selectionLocalBounds(editor.state.doc, node.id)))} />
   const dimensionField = (field: 'width' | 'height') => {
     const label = field === 'width' ? 'W' : 'H', value = selectionMetric(liveNode, field, geometryDocument, units)
-    if (uiMode === 'figma' && n.kind === 'text' && n.sizing?.[field] === 'hug') return <CalculatedDimension label={label} value={value} />
     if (field === 'height' && n.board?.kind === 'code-block') return <CalculatedDimension label={label} value={value} />
     if (n.sizing?.[field] === 'relative' && !n.sizing.absolute &&
         (constraintParent?.layout?.mode === 'horizontal' || constraintParent?.layout?.mode === 'vertical'))
@@ -611,7 +671,6 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       {tr("裁剪超出内容")}
     </label>}
   </>
-  const stackNames = { fills: '填充', strokes: '描边', effects: '效果' }
   const clearStack = (field: StyleField) => {
     if (field === 'effects') onEditBlur?.(null)
     update(node => clearStyleStack(node, field), `移除全部${stackNames[field]}`)
@@ -634,23 +693,15 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     clipboard: field !== 'effects',
     onSelect: (next: string) => setPaintRow({ field, id: next }),
     onReorder: (from: number, to: number) => rowEdit(node => {
-      if (field === 'effects') {
-        const list = node.effects
-        if (from === to || !list[from] || !list[to]) return
-        const [item] = list.splice(from, 1)
-        list.splice(to, 0, item)
-        return
-      }
-      movePaintRow(node, field as PaintRowField, from, to)
+      if (field === 'effects') moveEffectRow(node, from, to)
+      else movePaintRow(node, field as PaintRowField, from, to)
     }, `调整${stackNames[field]}顺序`),
     onCopy: () => { const item = n[field][index]; if (field !== 'effects' && item) copyPaintRow(field, item as Paint | Stroke) },
-    onPaste: () => { if (field !== 'effects') rowEdit(node => { appendCopiedPaintRow(node, field as PaintRowField) }, `粘贴${stackNames[field]}`) },
-    onDuplicate: () => { if (field !== 'effects') rowEdit(node => { duplicatePaintRow(node, field as PaintRowField, index) }, `复制${stackNames[field]}`) },
+    onPaste: () => { if (field !== 'effects') rowEdit((node, doc) => { appendCopiedPaintRow(node, field as PaintRowField, !!doc.colorManagement) }, `粘贴${stackNames[field]}`) },
+    onDuplicate: () => { rowEdit(node => { if (field === 'effects') duplicateEffectRow(node, index); else duplicatePaintRow(node, field as PaintRowField, index) }, `复制${stackNames[field]}`) },
     onDelete: () => rowEdit(node => {
-      if (field === 'effects') {
-        const at = node.effects.findIndex(item => item.id === id)
-        if (at >= 0) node.effects.splice(at, 1)
-      } else removePaintRowById(node, field as PaintRowField, id)
+      if (field === 'effects') removeEffectRowById(node, id)
+      else removePaintRowById(node, field as PaintRowField, id)
     }, `删除${stackNames[field]}`),
     onUndo: () => void dispatchEditorCommand(editor, 'undo'),
     onRedo: () => void dispatchEditorCommand(editor, 'redo'),
@@ -678,10 +729,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         disabled={!i}
         onClick={() =>
           update((n) => {
-            if (field === 'effects') {
-              const a = n.effects
-              if (a[i] && a[i - 1]) [a[i - 1], a[i]] = [a[i], a[i - 1]]
-            } else movePaintRow(n, field, i, i - 1)
+            if (field === 'effects') moveEffectRow(n, i, i - 1)
+            else movePaintRow(n, field, i, i - 1)
           })
         }
       >
@@ -692,10 +741,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         disabled={i === n[field].length - 1}
         onClick={() =>
           update((n) => {
-            if (field === 'effects') {
-              const a = n.effects
-              if (a[i + 1]) [a[i + 1], a[i]] = [a[i], a[i + 1]]
-            } else movePaintRow(n, field, i, i + 1)
+            if (field === 'effects') moveEffectRow(n, i, i + 1)
+            else movePaintRow(n, field, i, i + 1)
           })
         }
       >
@@ -719,9 +766,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         title={tr("删除")}
         onClick={() =>
           update((n) => {
-            if (field === 'effects') {
-              if (n.effects[i]) n.effects.splice(i, 1)
-            } else removePaintRow(n, field, i)
+            if (field === 'effects') removeEffectRow(n, i)
+            else removePaintRow(n, field, i)
           })
         }
       >
@@ -782,8 +828,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     else if (nativeBlurSettings(kind)) setBlurToOpen(added.id)
   }
   const effectAddItems = [
-    ...(Object.keys(effects) as Effect['kind'][]).filter(kind =>
-      uiMode !== 'sketch' || kind !== 'blur' && kind !== 'zoom-blur').map(kind => ({
+    ...(uiMode === 'sketch' ? sketchEffectKinds : effectKinds).map(kind => ({
       value: kind,
       label: tr(uiMode === 'sketch' && kind === 'motion-blur' ? '运动和缩放模糊' :
         uiMode === 'sketch' && kind === 'gaussian-blur' ? effects.blur : effects[kind]),
@@ -797,12 +842,86 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       { value: 'perspective', label: locale === 'en' ? 'Perspective' : '透视', disabled: !!n.spatial?.perspective || n.kind !== 'frame' || !!n.graphic },
     ] : []),
   ]
+  const canQuick3D = allowSpatial && !['slice', 'section'].includes(n.kind)
+  const quick3DButton = canQuick3D ? (
+    <button
+      type="button"
+      className="inspector-3d-quick-btn"
+      data-testid="inspector-3d-quick-entry"
+      aria-pressed={!!n.spatial?.pose}
+      aria-label={locale === 'en' ? '2.5D / 3D Transform' : '2.5D / 3D 变换'}
+      title={locale === 'en' ? '2.5D / 3D Transform' : '2.5D / 3D 变换'}
+      disabled={layerLocked || s.busy || editor.interactionActive}
+      onClick={() => {
+        if (n.spatial?.pose) {
+          setSpatialOpen(current => current === 'pose' ? null : 'pose')
+        } else if (addSpatialEffect(editor, n.id, 'pose')) {
+          setSpatialOpen('pose')
+        }
+      }}
+    >
+      3D
+    </button>
+  ) : null
+  const handleInspectorRowContextMenu = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (sketchPropertyLock || sketchLocked || s.busy || editor.interactionActive) return
+    const target = event.target as HTMLElement | null
+    if (!target || target.closest('input, textarea, select, [contenteditable="true"]')) return
+    const paintEl = target.closest<HTMLElement>('[data-paint-row][data-paint-field]')
+    if (paintEl && event.currentTarget.contains(paintEl)) {
+      const field = paintEl.dataset.paintField as StyleField | undefined
+      const index = Number(paintEl.dataset.paintIndex)
+      if ((field === 'fills' || field === 'strokes' || field === 'effects') &&
+          Number.isInteger(index) && index >= 0 && index < n[field].length) {
+        event.preventDefault()
+        event.stopPropagation()
+        const itemId = paintEl.dataset.paintId || n[field][index].id
+        setPaintRow({ field, id: itemId })
+        setContext(null)
+        setRowContext({ kind: 'paint', field, index, itemId, x: event.clientX, y: event.clientY })
+        return
+      }
+    }
+    const exportEl = target.closest<HTMLElement>('.node-export-setting')
+    if (exportEl && event.currentTarget.contains(exportEl)) {
+      const allExports = [...event.currentTarget.querySelectorAll<HTMLElement>('.node-export-setting')]
+      const index = allExports.indexOf(exportEl)
+      if (index >= 0 && n.exportSettings && index < n.exportSettings.length) {
+        event.preventDefault()
+        event.stopPropagation()
+        setContext(null)
+        setRowContext({ kind: 'export', index, x: event.clientX, y: event.clientY })
+      }
+    }
+  }
   return (
     <>
     <aside className="inspector" data-node-id={n.id} data-node-name={n.name} data-geometry-mode={uiMode} data-sketch-locked={sketchPropertyLock || undefined} aria-label={propertyOwnerLabel(n.name, locale)}>
       <div className={uiMode === 'figma' ? 'panel-tabs property-selection-context' : 'panel-tabs'}>
         {uiMode === 'figma' ? <div className="property-selection-title">
-          <h2 title={`${n.name} (${layerKind})`}>{layerKind}</h2>
+          {(n.kind === 'frame' || n.kind === 'group' || n.kind === 'section') &&
+            !n.component && !n.componentSet && !n.instance && !n.instanceOrigin && !n.booleanOperation && !dormant && !n.graphic ? (
+            <AppSelect<'frame' | 'group' | 'section'>
+              className="figma-container-type"
+              ariaLabel={locale === 'en' ? 'Container type' : '容器类型'}
+              triggerTestId="figma-container-type-select"
+              menuTestId="figma-container-type-menu"
+              disabled={s.busy || editor.interactionActive || layerLocked}
+              value={n.kind}
+              options={([['frame', '画框', 'Frame'], ['group', '编组', 'Group'], ['section', '分区', 'Section']] as const)
+                .map(([target, zh, en]) => ({
+                  value: target,
+                  label: locale === 'en' ? en : zh,
+                  disabled: !canChangeSketchContainer(s.doc, n, constraintParent, target),
+                }))}
+              onChange={next => {
+                if (next === n.kind) return
+                convertFigmaContainerType(editor, next)
+              }}
+            />
+          ) : (
+            <h2 title={`${n.name} (${layerKind})`}>{layerKind}</h2>
+          )}
         </div> : (n.kind === 'group' || n.kind === 'frame' || n.kind === 'section') &&
           !n.component && !n.componentSet && !n.instance && !n.booleanOperation && !dormant ? (
           <AppSelect<string>
@@ -883,7 +1002,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       </div>
       <fieldset className="inspector-edit-scope" disabled={sketchPropertyLock} data-testid="inspector-edit-scope">
       {sketchStyles && !sketchPoints && <div className="sketch-inspector-alignment"><AlignmentControls editor={editor} compact /></div>}
-      <div className="inspector-scroll">
+      <div className="inspector-scroll" onContextMenu={handleInspectorRowContextMenu}>
         <fieldset className="sketch-locked-fieldset" disabled={sketchLocked}>
         {activeComponent && <ComponentPanel editor={editor} node={n} ids={ids} />}
         {insideBooleanParent && (
@@ -974,6 +1093,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   if (refFrame && node.constraints) {
                     node.constraints.referenceWidth = refFrame.width
                     node.constraints.referenceHeight = refFrame.height
+                    if (insideTransparentGroup) node.constraints.frameScoped = true
                   }
                 }, '修改约束')
               }
@@ -1078,6 +1198,10 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 onChange={v => update(n => { n.arc = { startAngle: 0, innerRadius: 0, ...n.arc, sweepAngle: v * Math.PI / 180 } })} />
               <NumberField historyLabel="圆环内径 %" caption="◎" diagnosticFamily={2} unit="percent" label={tr("圆环内径 %")} value={(n.arc?.innerRadius ?? 0) * 100} min={0} max={100}
                 onChange={v => update(n => { n.arc = { startAngle: 0, sweepAngle: Math.PI * 2, ...n.arc, innerRadius: v / 100 } })} />
+              {n.arc && Math.abs(n.arc.sweepAngle) < Math.PI * 2 - 1e-6 && (
+                <NumberField historyLabel="圆角" caption="⌜" diagnosticFamily={2} unit="length" label={tr("圆角")} min={0} value={n.cornerRadius ?? 0}
+                  onChange={v => update(n => { n.cornerRadius = v })} />
+              )}
             </div>
           )}
           {n.kind!=='slice' && <LayoutPanel editor={editor} node={n} ids={ids} uiMode={uiMode} embedded geometry={uiMode === 'figma' ? <>
@@ -1113,6 +1237,18 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 {rawOpacityControl}
               </PropertyVariableSlot>
             ) : rawOpacityControl
+            const previewLayerBlend = (hovered: NodeBlend | null) => {
+              if (!hovered) {
+                editor.clearTransientPreview()
+                return
+              }
+              editor.setTransientPreview(draft => {
+                for (const id of ids) {
+                  const target = draft.nodes[id]
+                  if (target) target.blend = hovered
+                }
+              })
+            }
             const blendControl = (
               <label className="labeled-select">{tr("混合模式")}<MenuSelect
                   label={tr("混合模式")}
@@ -1121,11 +1257,12 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                     { value: 'pass-through', label: blendModeLabel('pass-through', locale) },
                     ...blends.map((b) => ({ value: b, label: blendModeLabel(b, locale) })),
                   ]}
-                  onChange={(value) =>
+                  onChange={(value) => {
+                    editor.clearTransientPreview()
                     update((n) => {
                       n.blend = value
                     })
-                  }
+                  }}
                 /></label>
             )
             const hasCorners = ['rectangle', 'frame', 'section'].includes(n.kind)
@@ -1162,6 +1299,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                       { value: 'pass-through', label: blendModeLabel('pass-through', locale) },
                       ...blends.map((b) => ({ value: b, label: blendModeLabel(b, locale) })),
                     ]}
+                    onOptionHover={previewLayerBlend}
                     onChange={(value) =>
                       update((n) => {
                         n.blend = value
@@ -1285,28 +1423,30 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                     update(target => { target.booleanOperation = op }, '切换布尔运算')
                   }}
                 >
-                  {booleanOperationLabel(op, locale)}
+                  {booleanOperationLabel(op, locale, uiMode)}
                 </button>
               ))}
             </div>
-            <AppSelect<NonNullable<DesignNode['booleanOperation']>>
-              ariaLabel={tr("布尔运算")}
-              minMenuWidth={180}
-              value={n.booleanOperation}
-              options={[
-                { value: 'compoundNonzero', label: tr("复合路径（非零绕组）") },
-                { value: 'compoundEvenodd', label: tr("复合路径（奇偶规则）") },
-                ...(['union', 'subtract', 'intersect', 'exclude'] as const).map((op) => ({
-                  value: op,
-                  label: booleanOperationLabel(op, locale),
-                })),
-              ]}
-              onChange={(value) =>
-                update((target) => {
-                  target.booleanOperation = value
-                })
-              }
-            />
+            {(uiMode !== 'sketch' || n.booleanOperation === 'compoundNonzero' || n.booleanOperation === 'compoundEvenodd') && (
+              <AppSelect<NonNullable<DesignNode['booleanOperation']>>
+                ariaLabel={tr("布尔运算")}
+                minMenuWidth={180}
+                value={n.booleanOperation}
+                options={[
+                  { value: 'compoundNonzero', label: tr("复合路径（非零绕组）") },
+                  { value: 'compoundEvenodd', label: tr("复合路径（奇偶规则）") },
+                  ...(['union', 'subtract', 'intersect', 'exclude'] as const).map((op) => ({
+                    value: op,
+                    label: booleanOperationLabel(op, locale, uiMode),
+                  })),
+                ]}
+                onChange={(value) =>
+                  update((target) => {
+                    target.booleanOperation = value
+                  })
+                }
+              />
+            )}
             {n.children.length > 0 && (
               <div className="boolean-children-list" data-testid="boolean-children-list">
                 <span className="boolean-children-label">{locale === 'en' ? `Operands (${n.children.length})` : `可逆子层 (${n.children.length})`}</span>
@@ -1362,6 +1502,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                       if (p.video && document.schemaVersion < 34) document.schemaVersion = 34
                       n.fills[i] = { ...p, id: n.fills[i].id }
                       clearWholeTextRunColor(n)
+                      reconcilePaintRowBindings(n, 'fills', i)
                     }
                   }, '修改填充')
                 }
@@ -1543,13 +1684,17 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   <div className="figma-paint-item">
                     <PaintEditor
                       editor={editor}
+                      nodeId={n.id}
                       channel="stroke"
                       maxImagePixels={s.doc.colorManagement ? 8_388_608 : 16_777_216}
                       value={st.paint}
                       target={st.paint.kind === 'solid' ? { kind: 'solid-stroke', nodeId: n.id, strokeId: st.id, strokeIndex: i } : undefined}
                       onChange={(p) =>
                         update((n) => {
-                          if (n.strokes[i]) n.strokes[i].paint = p
+                          if (n.strokes[i]) {
+                            n.strokes[i].paint = p
+                            reconcilePaintRowBindings(n, 'strokes', i)
+                          }
                         })
                       }
                     />
@@ -1576,13 +1721,17 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 check={sketchStyles && visibilityCheckbox('strokes', i)} actions={listControls('strokes', i, true)}>
                 <PaintEditor
                   editor={editor}
+                  nodeId={n.id}
                   channel="stroke"
                   maxImagePixels={s.doc.colorManagement ? 8_388_608 : 16_777_216}
                   value={st.paint}
                   target={st.paint.kind === 'solid' ? { kind: 'solid-stroke', nodeId: n.id, strokeId: st.id, strokeIndex: i } : undefined}
                   onChange={(p) =>
                     update((n) => {
-                      if (n.strokes[i]) n.strokes[i].paint = p
+                      if (n.strokes[i]) {
+                        n.strokes[i].paint = p
+                        reconcilePaintRowBindings(n, 'strokes', i)
+                      }
                     })
                   }
                 />
@@ -1601,7 +1750,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           onEditBlur={onEditBlur} blurReadout={blurReadout} backdropFillNotice={backdropFillNotice}
           glassToOpen={glassToOpen} setGlassToOpen={setGlassToOpen}
           blurToOpen={blurToOpen} setBlurToOpen={setBlurToOpen} /> : <section data-property-section="effects">
-          <h3>{tr("效果")}<span className="inspector-heading-actions">{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="effects" />}{removeStacks ? stackButton('effects') : uiMode === 'figma'
+          <h3>{tr("效果")}<span className="inspector-heading-actions">{quick3DButton}{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="effects" />}{removeStacks ? stackButton('effects') : uiMode === 'figma'
             ? <EffectsAddMenu items={effectAddItems} onChoose={addEffectChoice} label={tr("添加效果")} />
             : <select
               aria-label={tr("添加效果")}
@@ -1661,9 +1810,11 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                         ? k !== 'amount'
                         : ['blur', 'gaussian-blur', 'motion-blur', 'background-blur'].includes(fx.kind)
                           ? k === 'radius'
-                          : ['noise', 'texture'].includes(fx.kind)
-                            ? ['amount', 'opacity'].includes(k)
-                            : ['radius', 'amount', 'opacity'].includes(k),
+                          : fx.kind === 'noise'
+                            ? k === 'opacity'
+                            : fx.kind === 'texture'
+                              ? ['amount', 'opacity'].includes(k)
+                              : ['radius', 'amount', 'opacity'].includes(k),
                   )
                   .map((key) => (
                     <UnitNumberField unitDescription={['radius', 'x', 'y', 'spread'].includes(key) || (key === 'amount' && fx.kind !== 'noise') ? styleDescription : undefined} historyLabel={
@@ -1725,6 +1876,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                     if (!current) return
                     current.noise = { ...noise, ...(current.noise ?? {}), noiseSize: [...(current.noise?.noiseSize ?? noise.noiseSize)] as [number, number] }
                     mutate(current.noise)
+                    // `amount` is the shader/CPU density field; keep both authored
+                    // representations in lockstep when editing the dedicated control.
+                    current.amount = current.noise.density
                   }, label)
                 return (
                   <div className="noise-effect-controls" data-testid="noise-effect-controls">
@@ -1812,22 +1966,6 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   </div>
                 )
               })()}
-              {fx.kind === 'shadow' && (
-                <label className="check-row" data-testid="shadow-behind-node-toggle">
-                  <input
-                    type="checkbox"
-                    aria-label={locale === 'en' ? 'Show behind transparent areas' : '在透明区域后显示阴影'}
-                    checked={fx.showShadowBehindNode !== false}
-                    onChange={event => {
-                      const checked = event.currentTarget.checked
-                      update(node => {
-                        if (node.effects[i]) node.effects[i].showShadowBehindNode = checked
-                      }, '修改阴影透背显示')
-                    }}
-                  />
-                  {locale === 'en' ? 'Show behind transparent areas' : '在透明区域后显示阴影'}
-                </label>
-              )}
               {['shadow', 'inner-shadow', 'noise', 'texture'].includes(fx.kind) && (
                 <label className="labeled-select" data-testid="effect-blend-select">
                   <span>{locale === 'en' ? 'Blend' : '效果混合模式'}</span>
@@ -1947,21 +2085,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                       })
                     }
                   />
-                  <label className="labeled-select">{tr('混合模式')}<select
-                    aria-label={tr('效果混合模式')}
-                    value={fx.blend ?? 'normal'}
-                    onChange={(e) =>
-                      update((n) => {
-                        if (n.effects[i]) n.effects[i].blend = e.target.value as Blend
-                      }, '修改效果混合模式')
-                    }
-                  >
-                    {blends.map((b) => (
-                      <option key={b} value={b}>{blendModeLabel(b, locale)}</option>
-                    ))}
-                  </select></label>
                   {fx.kind === 'shadow' && (
-                    <label className="check-row">
+                    <label className="check-row" data-testid="shadow-behind-node-toggle">
                       <input
                         type="checkbox"
                         aria-label={tr('透明区域后显示')}
@@ -1992,7 +2117,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         </section>}
         {allowSpatial && (sketchStyles || n.spatial || n.kind === 'frame' && !n.graphic &&
           n.children.some(id => s.doc.nodes[id]?.spatial)) && <section data-property-section="spatial-effects">
-          <h3>{locale === 'en' ? 'Transform effects' : '变换效果'}</h3>
+          <h3>{locale === 'en' ? 'Transform effects' : '变换效果'}{sketchStyles && <span className="inspector-heading-actions">{quick3DButton}</span>}</h3>
           {sketchStyles && <AppSelect
             ariaLabel={tr("添加 3D 效果")}
             className="sketch-effects-add-select"
@@ -2041,6 +2166,106 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       </div>
       </fieldset>
       {context && <CanvasContextMenu editor={editor} x={context.x} y={context.y} origin="inspector" worldPoint={editor.selectionBounds()} onClose={() => setContext(null)} />}
+      {rowContext && (() => {
+        const en = locale === 'en'
+        if (rowContext.kind === 'paint') {
+          const { field, index } = rowContext
+          const item = n[field][index]
+          if (!item) return null
+          return (
+            <ActionContextMenu
+              className="inspector-row-context-menu"
+              point={{ x: rowContext.x, y: rowContext.y }}
+              label={tr(stackNames[field])}
+              onClose={() => setRowContext(null)}
+            >
+              <button type="button" role="menuitem" data-menu-command="copy-row" onClick={() => {
+                setRowContext(null)
+                if (field !== 'effects') {
+                  copyPaintRow(field as PaintRowField, item as Paint | Stroke)
+                } else {
+                  try { void navigator.clipboard?.writeText?.(JSON.stringify(item)) } catch {}
+                }
+              }}>
+                {en ? 'Copy' : '复制'}
+              </button>
+              <button type="button" role="menuitem" data-menu-command="duplicate-row" disabled={n[field].length >= 16} onClick={() => {
+                setRowContext(null)
+                rowEdit(node => {
+                  if (field === 'effects') duplicateEffectRow(node, index)
+                  else duplicatePaintRow(node, field as PaintRowField, index)
+                }, `复制${stackNames[field]}`)
+              }}>
+                {en ? 'Duplicate' : '创建副本'}
+              </button>
+              <button type="button" role="menuitem" data-menu-command="toggle-row-visibility" onClick={() => {
+                setRowContext(null)
+                if (field === 'effects' && item.visible) onEditBlur?.(null)
+                update(node => {
+                  const current = node[field][index]
+                  if (!current) return
+                  current.visible = !current.visible
+                  if (field === 'fills') clearWholeTextRunColor(node)
+                }, '切换可见性')
+              }}>
+                {item.visible ? (en ? 'Hide' : '隐藏') : (en ? 'Show' : '显示')}
+              </button>
+              <div role="separator" />
+              <button type="button" role="menuitem" data-menu-command="delete-row" onClick={() => {
+                setRowContext(null)
+                if (field === 'effects') onEditBlur?.(null)
+                rowEdit(node => {
+                  if (field === 'effects') removeEffectRow(node, index)
+                  else removePaintRow(node, field as PaintRowField, index)
+                }, `删除${stackNames[field]}`)
+              }}>
+                {en ? 'Delete' : '删除'}
+              </button>
+            </ActionContextMenu>
+          )
+        }
+        const setting = n.exportSettings?.[rowContext.index]
+        if (!setting) return null
+        const exportIndex = rowContext.index
+        return (
+          <ActionContextMenu
+            className="inspector-row-context-menu"
+            point={{ x: rowContext.x, y: rowContext.y }}
+            label={en ? 'Export setting' : '导出设置'}
+            onClose={() => setRowContext(null)}
+          >
+            <button type="button" role="menuitem" data-menu-command="copy-row" onClick={() => {
+              setRowContext(null)
+              try { void navigator.clipboard?.writeText?.(JSON.stringify(setting)) } catch {}
+            }}>
+              {en ? 'Copy' : '复制'}
+            </button>
+            <button type="button" role="menuitem" data-menu-command="duplicate-row" disabled={(n.exportSettings?.length ?? 0) >= 16} onClick={() => {
+              setRowContext(null)
+              rowEdit(node => {
+                const list = node.exportSettings
+                if (list && list[exportIndex] && list.length < 16) {
+                  list.splice(exportIndex + 1, 0, { ...(JSON.parse(JSON.stringify(list[exportIndex])) as NonNullable<DesignNode['exportSettings']>[number]), id: uid() })
+                }
+              }, '复制导出设置')
+            }}>
+              {en ? 'Duplicate' : '创建副本'}
+            </button>
+            <div role="separator" />
+            <button type="button" role="menuitem" data-menu-command="delete-row" onClick={() => {
+              setRowContext(null)
+              rowEdit((node, doc) => {
+                if (node.exportSettings && node.exportSettings[exportIndex]) {
+                  node.exportSettings.splice(exportIndex, 1)
+                  removeSketchExportFormatIndex(doc, node, exportIndex)
+                }
+              }, '删除导出设置')
+            }}>
+              {en ? 'Delete' : '删除'}
+            </button>
+          </ActionContextMenu>
+        )
+      })()}
     </aside>
     {presetFrameId === n.id && presetGate === 'ready' && <FramePresetPanel editor={editor} intent="apply" onClose={() => setPresetFrameId(null)} />}
     </>

@@ -49,3 +49,6 @@ mod texture_renderer;
 
 #[path = "texture_replay.rs"]
 mod texture_replay;
+
+#[path = "image_rows_interop.rs"]
+mod image_rows_interop;

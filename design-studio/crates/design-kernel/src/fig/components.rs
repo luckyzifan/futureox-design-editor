@@ -7,8 +7,7 @@ use crate::math::Transform;
 use crate::scene::{Document, Node, Stroke};
 use crate::stroke::Marker;
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeMap, BTreeSet};
-
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 fn property_value(kind: &PropertyKind, value: &Value) -> Option<Value> {
     match kind {
         PropertyKind::Boolean => value.get("boolValue").filter(|v| v.is_boolean()).cloned(),
@@ -137,21 +136,50 @@ fn merge_property_values(entry: &mut BTreeMap<String, Value>, incoming: Value) {
     }
 }
 fn descendants(doc: &Document, root: &str) -> Result<Vec<String>, Error> {
-    let mut pending = doc.nodes[root].children.clone();
-    let mut seen = BTreeSet::new();
-    let mut out = Vec::new();
+    let mut pending: Vec<&str> = doc.nodes[root].children.iter().map(String::as_str).collect();
+    let mut seen: HashSet<&str> = HashSet::with_capacity(pending.len() * 2);
+    let mut out = Vec::with_capacity(pending.len());
     while let Some(id) = pending.pop() {
-        if !seen.insert(id.clone()) {
+        if !seen.insert(id) {
             return Err(Error::Malformed("cyclic component template".into()));
         }
-        if let Some(n) = doc.nodes.get(&id) {
+        if let Some(n) = doc.nodes.get(id) {
             if n.instance.is_none() {
-                pending.extend(n.children.clone());
+                pending.extend(n.children.iter().map(String::as_str));
             }
-            out.push(id);
+            out.push(id.to_owned());
         }
     }
     Ok(out)
+}
+
+fn index_prop_refs<'a>(
+    descendants: &'a [String],
+    records: &'a BTreeMap<String, Value>,
+) -> HashMap<String, Vec<(&'a str, Option<&'a str>)>> {
+    let mut by_def: HashMap<String, Vec<(&'a str, Option<&'a str>)>> = HashMap::new();
+    for target in descendants {
+        let Some(refs) = records
+            .get(target)
+            .and_then(|r| r.get("componentPropRefs"))
+            .and_then(Value::as_array)
+        else {
+            continue;
+        };
+        for reference in refs {
+            if bool_of(reference, "isDeleted").unwrap_or(false) {
+                continue;
+            }
+            let Some(def_id) = reference.get("defID").map(guid_string) else {
+                continue;
+            };
+            by_def
+                .entry(def_id)
+                .or_default()
+                .push((target.as_str(), str_of(reference, "componentPropNodeField")));
+        }
+    }
+    by_def
 }
 
 const IGNORED: &[&str] = &[
@@ -312,14 +340,13 @@ fn binding_path(field: &str) -> Option<&'static str> {
         "TEXT_DATA" | "CHARACTERS" => "text",
         "FONT_SIZE" => "fontSize",
         "FONT_WEIGHT" => "textStyle.weight",
-        "STACK_SPACING" | "ITEM_SPACING" => "layout.gap",
-        "STACK_COUNTER_SPACING" => "layout.lineGap",
+        "STACK_SPACING" | "ITEM_SPACING" | "GRID_COLUMN_GAP" => "layout.gap",
+        "STACK_COUNTER_SPACING" | "GRID_ROW_GAP" => "layout.lineGap",
         "LETTER_SPACING" => "textStyle.letterSpacing",
         "LINE_HEIGHT" => "textStyle.lineHeight",
         _ => return None,
     })
 }
-
 enum Consumption {
     Paths(Vec<String>),
     Unsupported,
@@ -524,33 +551,32 @@ fn variables_from(records: &BTreeMap<String, Value>) -> Variables {
         mode_name: BTreeMap::new(),
     };
     for (id, record) in records {
-        if str_of(record, "type") != Some("VARIABLE_SET") {
-            continue;
-        }
-        let parsed = super::fig_collection_modes(record);
-        let collection = str_of(record, "key")
-            .filter(|key| !key.is_empty())
-            .unwrap_or(id)
-            .to_string();
-        out.mode_name.extend(parsed.mode_names);
-        out.collection_by_set.insert(id.clone(), collection.clone());
-        if let Some(key) = str_of(record, "key").filter(|key| !key.is_empty()) {
-            out.collection_by_set
-                .insert(key.to_string(), collection.clone());
-        }
-        out.collection_modes.insert(collection, parsed.names);
-    }
-    for (id, record) in records {
-        if str_of(record, "type") != Some("VARIABLE") {
-            continue;
-        }
-        let kind = super::document::fig_variable_kind(
-            str_of(record, "variableResolvedType").unwrap_or(""),
-        );
-        out.kind_by_id.insert(id.clone(), kind.into());
-        out.id_by_key.insert(id.clone(), id.clone());
-        if let Some(key) = str_of(record, "key").filter(|key| !key.is_empty()) {
-            out.id_by_key.insert(key.to_string(), id.clone());
+        match str_of(record, "type") {
+            Some("VARIABLE_SET") => {
+                let parsed = super::fig_collection_modes(record);
+                let collection = str_of(record, "key")
+                    .filter(|key| !key.is_empty())
+                    .unwrap_or(id)
+                    .to_string();
+                out.mode_name.extend(parsed.mode_names);
+                out.collection_by_set.insert(id.clone(), collection.clone());
+                if let Some(key) = str_of(record, "key").filter(|key| !key.is_empty()) {
+                    out.collection_by_set
+                        .insert(key.to_string(), collection.clone());
+                }
+                out.collection_modes.insert(collection, parsed.names);
+            }
+            Some("VARIABLE") => {
+                let kind = super::document::fig_variable_kind(
+                    str_of(record, "variableResolvedType").unwrap_or(""),
+                );
+                out.kind_by_id.insert(id.clone(), kind.into());
+                out.id_by_key.insert(id.clone(), id.clone());
+                if let Some(key) = str_of(record, "key").filter(|key| !key.is_empty()) {
+                    out.id_by_key.insert(key.to_string(), id.clone());
+                }
+            }
+            _ => {}
         }
     }
     out
@@ -618,36 +644,53 @@ fn target_id(path: &str, component_id: &str) -> String {
 /// layer that actually exists. Ambiguous keys are omitted so a collision
 /// cannot attach a layout to the wrong layer or reject the file.
 struct OverrideTargets {
-    by_component: BTreeMap<String, BTreeMap<String, String>>,
+    by_component: HashMap<String, HashMap<String, String>>,
+    own_keys: HashMap<String, String>,
 }
 
 impl OverrideTargets {
-    fn build(doc: &Document, records: &BTreeMap<String, Value>) -> Self {
-        let mut by_component = BTreeMap::new();
+    fn build(
+        doc: &Document,
+        records: &BTreeMap<String, Value>,
+        symbol_descendants: &HashMap<String, Vec<String>>,
+    ) -> Self {
+        let mut by_component = HashMap::with_capacity(symbol_descendants.len());
+        let mut own_keys = HashMap::with_capacity(symbol_descendants.len());
         for (symbol, record) in records {
             if str_of(record, "type") != Some("SYMBOL") || !doc.nodes.contains_key(symbol) {
                 continue;
             }
-            let Ok(children) = descendants(doc, symbol) else {
-                continue;
+            if let Some(key) = record.get("overrideKey") {
+                own_keys.insert(symbol.clone(), guid_string(key));
+            }
+            let children_owned;
+            let children: &[String] = if let Some(cached) = symbol_descendants.get(symbol) {
+                cached.as_slice()
+            } else {
+                let Ok(computed) = descendants(doc, symbol) else {
+                    continue;
+                };
+                children_owned = computed;
+                children_owned.as_slice()
             };
-            let mut addresses = BTreeMap::new();
-            let mut blocked = BTreeSet::new();
+            let mut addresses: HashMap<String, String> = HashMap::with_capacity(children.len() * 2);
+            let mut blocked: HashSet<String> = HashSet::new();
             let mut claim = |key: String, id: &str| {
                 if key.is_empty() || key == "fig-0-0" || blocked.contains(&key) {
                     return;
                 }
-                let conflict = addresses.get(&key).is_some_and(|existing| existing != id);
-                if addresses.contains_key(&key) {
-                    if conflict {
+                match addresses.get(&key) {
+                    Some(existing) if existing != id => {
                         addresses.remove(&key);
                         blocked.insert(key);
                     }
-                    return;
+                    Some(_) => {}
+                    None => {
+                        addresses.insert(key, id.to_string());
+                    }
                 }
-                addresses.insert(key, id.to_string());
             };
-            for child in &children {
+            for child in children {
                 claim(child.clone(), child);
                 let Some(source) = records.get(child) else {
                     continue;
@@ -658,7 +701,10 @@ impl OverrideTargets {
             }
             by_component.insert(symbol.clone(), addresses);
         }
-        Self { by_component }
+        Self {
+            by_component,
+            own_keys,
+        }
     }
 
     /// Rewrite a guid path to the node-id path instance expansion looks up,
@@ -682,13 +728,10 @@ impl OverrideTargets {
         let mut component = component_id.to_string();
         let mut ids = Vec::with_capacity(parts.len());
         for (index, part) in parts.iter().enumerate() {
-            let own_key = records
-                .get(&component)
-                .and_then(|record| record.get("overrideKey"))
-                .map(guid_string);
+            let own_key = self.own_keys.get(&component).map(String::as_str);
             // A path segment that names the component itself targets that
             // instance root, not a missing child.
-            if *part == component || own_key.as_deref() == Some(*part) {
+            if *part == component || own_key == Some(*part) {
                 if index + 1 == parts.len() {
                     return Some(if ids.is_empty() {
                         "$root".into()
@@ -2176,9 +2219,26 @@ fn trim_override_fields(fields: &mut BTreeMap<String, Value>, unsupported: &mut 
 /// set-authored boolean/text/instance-swap/slot properties disappeared. Each
 /// variant resolves the definitions against its own subtree: a target that
 /// only exists in another variant must not add an override path here.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn import_component_set_properties(
     doc: &mut Document,
     records: &BTreeMap<String, Value>,
+    notes: &mut Vec<String>,
+) -> Result<(), Error> {
+    let mut parent_of = HashMap::<String, String>::with_capacity(doc.nodes.len());
+    for node in doc.nodes.values() {
+        for child in &node.children {
+            parent_of.insert(child.clone(), node.id.clone());
+        }
+    }
+    import_component_set_properties_indexed(doc, records, &parent_of, &HashMap::new(), notes)
+}
+
+fn import_component_set_properties_indexed(
+    doc: &mut Document,
+    records: &BTreeMap<String, Value>,
+    parent_of: &HashMap<String, String>,
+    symbol_descendants: &HashMap<String, Vec<String>>,
     notes: &mut Vec<String>,
 ) -> Result<(), Error> {
     let sets: Vec<String> = records
@@ -2235,13 +2295,14 @@ pub(super) fn import_component_set_properties(
                         .collect::<BTreeSet<String>>(),
                 )
             };
-            let descendants = descendants(doc, variant)?;
-            let mut parent_of = BTreeMap::<String, String>::new();
-            for node in doc.nodes.values() {
-                for child in &node.children {
-                    parent_of.insert(child.clone(), node.id.clone());
-                }
-            }
+            let descendants_owned;
+            let descendants: &[String] = if let Some(cached) = symbol_descendants.get(variant) {
+                cached.as_slice()
+            } else {
+                descendants_owned = descendants(doc, variant)?;
+                descendants_owned.as_slice()
+            };
+            let prop_refs = index_prop_refs(descendants, records);
             let mut variant_created = BTreeSet::new();
             for def in &defs {
                 if bool_of(def, "isDeleted").unwrap_or(false) {
@@ -2254,24 +2315,13 @@ pub(super) fn import_component_set_properties(
                     if slots_existing.contains(&key) || variant_created.contains(&key) {
                         continue;
                     }
-                    let target = descendants.iter().find(|target| {
-                        let Some(node) = doc.nodes.get(*target) else {
-                            return false;
-                        };
-                        matches!(node.kind.as_str(), "frame" | "group" | "section")
-                            && node.instance.is_none()
-                            && records.get(*target).is_some_and(|record| {
-                                record
-                                    .get("componentPropRefs")
-                                    .and_then(Value::as_array)
-                                    .into_iter()
-                                    .flatten()
-                                    .any(|reference| {
-                                        !bool_of(reference, "isDeleted").unwrap_or(false)
-                                            && reference.get("defID").map(guid_string).as_ref()
-                                                == Some(&key)
-                                    })
-                            })
+                    let target = prop_refs.get(&key).and_then(|entries| {
+                        entries.iter().find_map(|&(target, _)| {
+                            let node = doc.nodes.get(target)?;
+                            (matches!(node.kind.as_str(), "frame" | "group" | "section")
+                                && node.instance.is_none())
+                            .then_some(target)
+                        })
                     });
                     let Some(target) = target else { continue };
                     let target_key = {
@@ -2322,31 +2372,18 @@ pub(super) fn import_component_set_properties(
                     PropertyKind::Text => "TEXT_DATA",
                     PropertyKind::InstanceSwap => "OVERRIDDEN_SYMBOL_ID",
                 };
-                let mut targets: Vec<String> = descendants
-                    .iter()
-                    .filter(|target| {
-                        records.get(*target).is_some_and(|record| {
-                            record
-                                .get("componentPropRefs")
-                                .and_then(Value::as_array)
-                                .into_iter()
-                                .flatten()
-                                .any(|reference| {
-                                    if bool_of(reference, "isDeleted").unwrap_or(false)
-                                        || reference.get("defID").map(guid_string).as_ref()
-                                            != Some(&key)
-                                    {
-                                        return false;
-                                    }
-                                    let referenced = str_of(reference, "componentPropNodeField");
-                                    referenced == Some(field)
-                                        || (field == "TEXT_DATA"
-                                            && referenced == Some("CHARACTERS"))
-                                })
-                        })
-                    })
-                    .cloned()
-                    .collect();
+                let mut targets: Vec<String> = Vec::new();
+                if let Some(entries) = prop_refs.get(&key) {
+                    for &(target, referenced) in entries {
+                        if referenced == Some(field)
+                            || (field == "TEXT_DATA" && referenced == Some("CHARACTERS"))
+                        {
+                            if targets.last().map(String::as_str) != Some(target) {
+                                targets.push(target.to_owned());
+                            }
+                        }
+                    }
+                }
                 if targets.is_empty() {
                     continue;
                 }
@@ -2354,10 +2391,10 @@ pub(super) fn import_component_set_properties(
                     continue;
                 };
                 let depth = |id: &str| {
-                    let mut at = id.to_string();
+                    let mut at = id;
                     let mut depth = 0usize;
-                    while let Some(parent) = parent_of.get(&at) {
-                        at = parent.clone();
+                    while let Some(parent) = parent_of.get(at) {
+                        at = parent.as_str();
                         depth += 1;
                         if depth > 64 {
                             break;
@@ -2544,7 +2581,7 @@ pub(super) fn schema_floor(doc: &Document) -> u32 {
                 .and_then(Value::as_f64)
                 .is_some_and(|value| value != 0.)
                 || fields.get("arc").is_some()
-                || fields.get("constrainProportions") == Some(&Value::Bool(true))
+                || super::properties::has_locked_aspect_fields(fields)
             {
                 version = version.max(7);
             }
@@ -2614,6 +2651,15 @@ pub(super) fn import(
     importer: &FigImporter<'_>,
     notes: &mut Vec<String>,
 ) -> Result<(), Error> {
+    // Build parent index once for all symbols, component sets, and instances
+    // instead of rescanning the full document per symbol / property / variant.
+    let mut parent_of_all = HashMap::<String, String>::with_capacity(doc.nodes.len());
+    for node in doc.nodes.values() {
+        for child in &node.children {
+            parent_of_all.insert(child.clone(), node.id.clone());
+        }
+    }
+    let mut symbol_descendants = HashMap::<String, Vec<String>>::new();
     // Keys are definition GUIDs throughout. Human-facing names are labels only.
     for (id, record) in records
         .iter()
@@ -2623,21 +2669,16 @@ pub(super) fn import(
             continue;
         }
         let descendants = descendants(doc, id)?;
-        let mut parent_of = BTreeMap::<&str, &str>::new();
-        for node in doc.nodes.values() {
-            for child in &node.children {
-                parent_of.insert(child.as_str(), node.id.as_str());
-            }
-        }
+        let prop_defs = record.get("componentPropDefs").and_then(Value::as_array);
+        let prop_refs = if prop_defs.is_some_and(|defs| !defs.is_empty()) {
+            Some(index_prop_refs(&descendants, records))
+        } else {
+            None
+        };
         let mut properties = BTreeMap::new();
         let mut slots = BTreeMap::new();
         let mut slot_target_nodes = BTreeSet::<String>::new();
-        for def in record
-            .get("componentPropDefs")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-        {
+        for def in prop_defs.into_iter().flatten() {
             if bool_of(def, "isDeleted").unwrap_or(false) {
                 continue;
             }
@@ -2646,34 +2687,26 @@ pub(super) fn import(
                     .get("id")
                     .map(guid_string)
                     .ok_or_else(|| Error::Malformed("component slot id missing".into()))?;
-                let slot_target = descendants.iter().find(|target| {
-                    let Some(node) = doc.nodes.get(*target) else {
-                        return false;
-                    };
-                    if !matches!(node.kind.as_str(), "frame" | "group" | "section")
-                        || node.instance.is_some()
-                        || target.as_str() == id.as_str()
-                    {
-                        return false;
-                    }
-                    records.get(*target).is_some_and(|r| {
-                        r.get("componentPropRefs")
-                            .and_then(Value::as_array)
-                            .into_iter()
-                            .flatten()
-                            .any(|reference| {
-                                !bool_of(reference, "isDeleted").unwrap_or(false)
-                                    && reference.get("defID").map(guid_string).as_ref()
-                                        == Some(&key)
-                                    && matches!(
-                                        str_of(reference, "componentPropNodeField"),
-                                        Some("SLOT_CONTENT_ID" | "COMPONENT_PROP_SLOT") | None
-                                    )
-                            })
-                    })
-                });
+                let slot_target = prop_refs
+                    .as_ref()
+                    .and_then(|refs| refs.get(&key))
+                    .and_then(|entries| {
+                        entries.iter().find_map(|&(target, field)| {
+                            if !matches!(field, Some("SLOT_CONTENT_ID" | "COMPONENT_PROP_SLOT") | None) {
+                                return None;
+                            }
+                            let node = doc.nodes.get(target)?;
+                            if !matches!(node.kind.as_str(), "frame" | "group" | "section")
+                                || node.instance.is_some()
+                                || target == id.as_str()
+                            {
+                                return None;
+                            }
+                            Some(target)
+                        })
+                    });
                 let nested_with_existing_slot = |candidate: &str, existing: &BTreeSet<String>| {
-                    let mut cur = parent_of.get(candidate).copied();
+                    let mut cur = parent_of_all.get(candidate).map(String::as_str);
                     let mut hops = 0usize;
                     while let Some(p) = cur {
                         if existing.contains(p) {
@@ -2683,10 +2716,10 @@ pub(super) fn import(
                         if hops > 64 {
                             break;
                         }
-                        cur = parent_of.get(p).copied();
+                        cur = parent_of_all.get(p).map(String::as_str);
                     }
                     for other in existing {
-                        let mut cur = parent_of.get(other.as_str()).copied();
+                        let mut cur = parent_of_all.get(other.as_str()).map(String::as_str);
                         let mut hops = 0usize;
                         while let Some(p) = cur {
                             if p == candidate {
@@ -2696,13 +2729,13 @@ pub(super) fn import(
                             if hops > 64 {
                                 break;
                             }
-                            cur = parent_of.get(p).copied();
+                            cur = parent_of_all.get(p).map(String::as_str);
                         }
                     }
                     false
                 };
                 if let Some(target_id) = slot_target
-                    && !nested_with_existing_slot(target_id.as_str(), &slot_target_nodes)
+                    && !nested_with_existing_slot(target_id, &slot_target_nodes)
                 {
                     let target = &doc.nodes[target_id];
                     let target_key = target.component_key.as_ref().unwrap_or(&target.id).clone();
@@ -2724,7 +2757,7 @@ pub(super) fn import(
                                 target_key,
                             },
                         );
-                        slot_target_nodes.insert(target_id.clone());
+                        slot_target_nodes.insert(target_id.to_owned());
                         continue;
                     }
                 }
@@ -2757,32 +2790,20 @@ pub(super) fn import(
                 PropertyKind::Text => "TEXT_DATA",
                 PropertyKind::InstanceSwap => "OVERRIDDEN_SYMBOL_ID",
             };
-            let mut targets: Vec<_> = descendants
-                .iter()
-                .filter(|target| {
-                    records.get(*target).is_some_and(|r| {
-                        r.get("componentPropRefs")
-                            .and_then(Value::as_array)
-                            .into_iter()
-                            .flatten()
-                            .any(|reference| {
-                                if bool_of(reference, "isDeleted").unwrap_or(false)
-                                    || reference.get("defID").map(guid_string).as_ref()
-                                        != Some(&key)
-                                {
-                                    return false;
-                                }
-                                let referenced = str_of(reference, "componentPropNodeField");
-                                referenced == Some(field)
-                                    // Figma 126 also spells the text ref as
-                                    // `CHARACTERS`; both name NodeChange.textData.
-                                    || (field == "TEXT_DATA"
-                                        && referenced == Some("CHARACTERS"))
-                            })
-                    })
-                })
-                .cloned()
-                .collect();
+            let mut targets: Vec<String> = Vec::new();
+            if let Some(entries) = prop_refs.as_ref().and_then(|refs| refs.get(&key)) {
+                for &(target, referenced) in entries {
+                    if referenced == Some(field)
+                        // Figma 126 also spells the text ref as
+                        // `CHARACTERS`; both name NodeChange.textData.
+                        || (field == "TEXT_DATA" && referenced == Some("CHARACTERS"))
+                    {
+                        if targets.last().map(String::as_str) != Some(target) {
+                            targets.push(target.to_owned());
+                        }
+                    }
+                }
+            }
             let Some(default_value) = property_value(&kind, &def["initialValue"]) else {
                 notes.push(format!(
                     "FIG 组件属性 {key} 缺少文字或布尔字面默认值，组件已保留"
@@ -2805,17 +2826,11 @@ pub(super) fn import(
                 );
                 continue;
             }
-            let mut parent_of = BTreeMap::<&str, &str>::new();
-            for node in doc.nodes.values() {
-                for child in &node.children {
-                    parent_of.insert(child.as_str(), node.id.as_str());
-                }
-            }
             let depth = |id: &str| {
                 let mut at = id;
                 let mut n = 0usize;
-                while let Some(parent) = parent_of.get(at) {
-                    at = parent;
+                while let Some(parent) = parent_of_all.get(at) {
+                    at = parent.as_str();
                     n += 1;
                     if n > 64 {
                         break;
@@ -2876,7 +2891,7 @@ pub(super) fn import(
             }
             // Reject nested slot declarations.
             let mut nested = false;
-            let mut cur = parent_of.get(target_id.as_str()).copied();
+            let mut cur = parent_of_all.get(target_id.as_str()).map(String::as_str);
             let mut hops = 0usize;
             while let Some(p) = cur {
                 if slot_target_nodes.contains(p) {
@@ -2887,7 +2902,7 @@ pub(super) fn import(
                 if hops > 64 {
                     break;
                 }
-                cur = parent_of.get(p).copied();
+                cur = parent_of_all.get(p).map(String::as_str);
             }
             if nested {
                 continue;
@@ -2925,6 +2940,7 @@ pub(super) fn import(
                 slot_target_nodes.insert(target_id.clone());
             }
         }
+        symbol_descendants.insert(id.clone(), descendants);
         doc.nodes.get_mut(id).unwrap().component = Some(
             (Component {
                 slots,
@@ -2934,18 +2950,12 @@ pub(super) fn import(
             .into(),
         );
     }
-    import_component_set_properties(doc, records, notes)?;
+    import_component_set_properties_indexed(doc, records, &parent_of_all, &symbol_descendants, notes)?;
     let variables = variables_from(records);
-    let targets = OverrideTargets::build(doc, records);
+    let targets = OverrideTargets::build(doc, records, &symbol_descendants);
     let mut unsupported = BTreeSet::new();
-    let mut parent_of_all = BTreeMap::<String, String>::new();
-    for node in doc.nodes.values() {
-        for child in &node.children {
-            parent_of_all.insert(child.clone(), node.id.clone());
-        }
-    }
     let inside_component_def =
-        |node_id: &str, doc: &Document, parents: &BTreeMap<String, String>| {
+        |node_id: &str, doc: &Document, parents: &HashMap<String, String>| {
             let mut cur = parents.get(node_id).map(String::as_str);
             let mut hops = 0usize;
             while let Some(p) = cur {
@@ -3093,6 +3103,12 @@ pub(super) fn import(
             .into_iter()
             .flatten()
             .collect();
+        let may_swap = raw_overrides.iter().any(|ov| {
+            ov.get("overriddenSymbolID").is_some()
+                || ov.get("symbolID").is_some()
+                || ov.get("componentPropAssignments").is_some()
+        });
+        if may_swap {
         for _pass in 0..8 {
             let before_len = swapped_by_path.len();
             for ov in &raw_overrides {
@@ -3161,6 +3177,7 @@ pub(super) fn import(
             if swapped_by_path.len() == before_len {
                 break;
             }
+        }
         }
 
         let mut overrides: Overrides = BTreeMap::new();
@@ -3474,20 +3491,22 @@ pub(super) fn import(
                             unsupported.insert("arcData".into());
                         }
                     }
+                    "prototypeInteractions" if value.is_array() => { fields.insert(key.clone(), value.clone()); }
+                    "prototypeInteractions" => { unsupported.insert(key.clone()); }
                     "name" | "visible" | "locked" | "mask" => {
                         unsupported.insert(key.clone());
                     }
                     "pluginData" | "derivedTextData" => {
                         unsupported.insert(key.clone());
                     }
-                    "proportionsConstrained" => match value.as_bool() {
-                        Some(constrained) => {
-                            fields.insert("constrainProportions".into(), json!(constrained));
-                        }
-                        None => {
-                            unsupported.insert("proportionsConstrained".into());
-                        }
-                    },
+                    "proportionsConstrained" | "targetAspectRatio" => {
+                        super::properties::import_proportion_override(
+                            key,
+                            value,
+                            &mut fields,
+                            &mut unsupported,
+                        );
+                    }
                     other => {
                         unsupported.insert(other.to_string());
                     }
@@ -3976,5 +3995,66 @@ fn apply_uniform_scale_overrides(
                 serde_json::to_value(scaled).unwrap(),
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod perf_parity_tests {
+    use super::super::document_from_canvas;
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn component_set_and_nested_swap_overrides_keep_exact_resolution() {
+        let set_prop = json!({"sessionID": 9, "localID": 1});
+        let sym_prop = json!({"sessionID": 9, "localID": 2});
+        let input = json!({"nodeChanges": [
+            {"guid":{"sessionID":1,"localID":1},"type":"DOCUMENT","name":"Parity"},
+            {"guid":{"sessionID":1,"localID":2},"type":"CANVAS","name":"Page","parentIndex":{"guid":{"sessionID":1,"localID":1},"position":"a"}},
+            {"guid":{"sessionID":1,"localID":10},"type":"COMPONENT_SET","name":"ButtonSet",
+                "parentIndex":{"guid":{"sessionID":1,"localID":2},"position":"a"},
+                "size":{"x":200.,"y":80.},
+                "componentPropDefs":[{"id": set_prop, "name": "Title", "type": "TEXT", "initialValue": {"textValue": {"characters": "Go"}}}]},
+            {"guid":{"sessionID":1,"localID":11},"type":"SYMBOL","name":"Kind=Primary",
+                "parentIndex":{"guid":{"sessionID":1,"localID":10},"position":"a"},
+                "size":{"x":100.,"y":40.},
+                "componentPropDefs":[{"id": sym_prop, "name": "ShowIcon", "type": "BOOL", "initialValue": {"boolValue": true}}]},
+            {"guid":{"sessionID":1,"localID":12},"type":"TEXT","name":"Label",
+                "parentIndex":{"guid":{"sessionID":1,"localID":11},"position":"a"},
+                "size":{"x":80.,"y":20.},"textData":{"characters":"Go"},
+                "componentPropRefs":[
+                    {"defID": set_prop, "componentPropNodeField": "TEXT_DATA"},
+                    {"defID": sym_prop, "componentPropNodeField": "VISIBLE"}
+                ]},
+            {"guid":{"sessionID":1,"localID":13},"type":"FRAME","name":"Wrapper",
+                "parentIndex":{"guid":{"sessionID":1,"localID":11},"position":"b"},
+                "size":{"x":20.,"y":20.}},
+            {"guid":{"sessionID":1,"localID":14},"type":"TEXT","name":"DeepLabel",
+                "parentIndex":{"guid":{"sessionID":1,"localID":13},"position":"a"},
+                "size":{"x":20.,"y":10.},"textData":{"characters":"Sub"},
+                "componentPropRefs":[{"defID": set_prop, "componentPropNodeField": "TEXT_DATA"}]},
+            {"guid":{"sessionID":1,"localID":20},"type":"INSTANCE","name":"ButtonInst",
+                "parentIndex":{"guid":{"sessionID":1,"localID":2},"position":"b"},
+                "size":{"x":100.,"y":40.},
+                "symbolData":{
+                    "symbolID":{"sessionID":1,"localID":11},
+                    "symbolOverrides":[{
+                        "guidPath":{"guids":[{"sessionID":1,"localID":12}]},
+                        "textData":{"characters":"Updated"},
+                        "opacity": 0.75
+                    }]
+                }}
+        ]});
+        let doc = document_from_canvas(&input, BTreeMap::new(), Vec::new()).unwrap();
+        doc.validate().unwrap();
+        let comp = doc.nodes["fig-1-11"].component.as_ref().unwrap();
+        let title_prop = &comp.properties["fig-9-1"];
+        // Shallowest target (`fig-1-12`) must stay primary, deeper target (`fig-1-14`) in also_targets.
+        assert_eq!(title_prop.target_key, "fig-1-12");
+        assert_eq!(title_prop.also_targets, vec!["fig-1-14".to_string()]);
+        assert_eq!(comp.properties["fig-9-2"].target_key, "fig-1-12");
+        let inst = doc.nodes["fig-1-20"].instance.as_ref().unwrap();
+        assert_eq!(inst.overrides["fig-1-12"]["text"], json!("Updated"));
+        assert_eq!(inst.overrides["fig-1-12"]["opacity"], json!(0.75));
     }
 }

@@ -695,9 +695,16 @@ test('end-to-end binary .fig import -> interactive component CHANGE_TO, SWAP_OVE
       openInNewTab: true,
     })
 
-    // 5. Second click on Step Action: Count becomes 2 (>= 2) -> then branch sets Unlocked=true, Status='Unlocked', and navigates to Detail Screen (transitionResetInteractiveComponents: false)
+    // 5. Dark mode now has its own Count value (0 -> 1). One more click reaches
+    // 2 (>= 2) -> then branch sets Unlocked=true, Status='Unlocked', and navigates
+    // to Detail Screen (transitionResetInteractiveComponents: false). The Light
+    // write (1) must not leak into Dark mode.
     state = prototypeEvent(doc, state, stepBtn.id, 'click')
-    expect(state.values['9:2']).toBe(2)
+    expect(state.current).toBe(home.id)
+    expect(variableValue(prototypeDocument(doc, state).designSystem!, '9:2')).toBe(1)
+    expect(state.values['9:3']).not.toBe(true)
+    state = prototypeEvent(doc, state, stepBtn.id, 'click')
+    expect(variableValue(prototypeDocument(doc, state).designSystem!, '9:2')).toBe(2)
     expect(state.values['9:3']).toBe(true)
     expect(state.values['9:4']).toBe('Unlocked')
     expect(state.current).toBe(detail.id)

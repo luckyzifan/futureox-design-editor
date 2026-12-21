@@ -7,6 +7,7 @@ import {
   NATIVE_RENDER_LOAD_CHUNK_BYTES,
   NATIVE_RENDER_MAX_DOCUMENT_BYTES,
   NativeRenderProcess,
+  streamUtf8Chunks,
 } from '../src/native-render.mjs'
 import { DOCUMENT_BYTE_LIMIT } from '../src/document-capacity.mjs'
 import { MAX_FRAME_BYTES } from '../src/security.mjs'
@@ -181,4 +182,23 @@ test('the native upload accounts for the full request while its chunk gate is ac
   blocked = true
   await assert.rejects(f.bridge.load(doc), { code: 'BUSY' })
   assert.equal(f.writes.length, writes)
+})
+
+test('streamUtf8Chunks matches Buffer.from slices byte-for-byte across multi-byte and surrogate-pair boundaries', () => {
+  const sample = 'Aé中🚀🎨测试-abc-𐐷-日本語-\uD83D-end'.repeat(5)
+  const expected = Buffer.from(sample, 'utf8')
+  for (const chunkSize of [1, 2, 3, 4, 5, 7, 13, 64, expected.length, expected.length + 17]) {
+    const chunks = []
+    let prevReceived = 0
+    for (const { slice, receivedBytes } of streamUtf8Chunks(sample, expected.length, chunkSize)) {
+      const copy = Buffer.from(slice)
+      const ref = expected.subarray(prevReceived, prevReceived + chunkSize)
+      assert.deepEqual(copy, ref, `chunk mismatch at chunkSize=${chunkSize} offset=${prevReceived}`)
+      assert.equal(receivedBytes, prevReceived + copy.length)
+      prevReceived = receivedBytes
+      chunks.push(copy)
+    }
+    assert.equal(prevReceived, expected.length)
+    assert.deepEqual(Buffer.concat(chunks), expected)
+  }
 })

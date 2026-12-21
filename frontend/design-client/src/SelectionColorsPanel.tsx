@@ -3,7 +3,8 @@ import { parseHex, paintReadout, rgbToHsl } from './color-field'
 import { GamutBadge } from './ColorPickerPopover'
 import { displayColorHex } from './color'
 import { opaqueHexColor, swatchPaint } from './color-field'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { useEditorPanelSlice } from './editor-selectors'
 import { ChevronDown, ChevronRight, ListFilter, Settings } from 'lucide-react'
 import type { Editor } from './engine'
 import { DraftInput } from './DraftInput'
@@ -24,7 +25,7 @@ import {
   type SelectionColor,
 } from './selection-colors'
 
-export function SelectionColorsPanel({ editor }: { editor: Editor }) {
+export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor }: { editor: Editor }) {
   const { locale, tr } = usePropertyText()
   const {
     uiMode,
@@ -32,7 +33,10 @@ export function SelectionColorsPanel({ editor }: { editor: Editor }) {
     sketchSelectionColorsExpanded,
     sketchSelectionColorsCombineOpacity,
   } = useInterfacePreferences()
-  const { doc, selection } = editor.state
+  const { doc, selection } = useEditorPanelSlice(
+    editor,
+    panel => ({ doc: panel.doc, selection: panel.selection }),
+  )
   const sketch = uiMode === 'sketch', en = locale === 'en'
   const combineOpacity = sketch && sketchSelectionColorsCombineOpacity
   const [showAllFor, setShowAllFor] = useState<readonly string[] | null>(null)
@@ -79,21 +83,29 @@ export function SelectionColorsPanel({ editor }: { editor: Editor }) {
       splitOpacity: sketch && !sketchSelectionColorsCombineOpacity,
       splitVariableOpacity: sketch,
     })
-    // Sketch shows the section for one container with colors inside it, or
-    // for several layers. One plain layer edits its own colors in its style list.
-    if (sketch && selection.length === 1) {
+    // Both Figma and Sketch show the section for a container with descendant
+    // colors, or for several layers. One plain leaf layer edits its own colors
+    // directly in Fill/Stroke (#4649).
+    if (selection.length === 1) {
       const only = doc.nodes[selection[0]]
       if (!only?.children.length || !colors.some(group => group.uses.some(use => use.id !== only.id)))
         return colors.filter(group => group.variable)
     }
-    const hue = (value: string) => {
-      const rgb = parseHex(opaqueHexColor(value) ?? displayColorHex(value) ?? '')
-      return rgb ? rgbToHsl(...rgb).h : -1
+    if (sort === 'hue') {
+      const keyed = colors.map(group => {
+        const rgb = parseHex(opaqueHexColor(group.color) ?? displayColorHex(group.color) ?? '')
+        return { group, hasVar: Number(!!group.variable), hue: rgb ? rgbToHsl(...rgb).h : -1 }
+      })
+      keyed.sort((a, b) => b.hasVar - a.hasVar || a.hue - b.hue || b.group.uses.length - a.group.uses.length)
+      return keyed.map(item => item.group)
+    }
+    if (sort === 'path') {
+      const keyed = colors.map(group => ({ group, hasVar: Number(!!group.variable), path: pathOf(group) }))
+      keyed.sort((a, b) => b.hasVar - a.hasVar || a.path.localeCompare(b.path) || b.group.uses.length - a.group.uses.length)
+      return keyed.map(item => item.group)
     }
     return colors.sort((a, b) =>
       Number(!!b.variable) - Number(!!a.variable) ||
-      (sort === 'path' ? pathOf(a).localeCompare(pathOf(b)) :
-        sort === 'hue' ? hue(a.color) - hue(b.color) : 0) ||
       b.uses.length - a.uses.length)
   }, [doc, selection, sketch, sketchSelectionColorsCombineOpacity, sort])
   if (!groups.length) return null
@@ -101,7 +113,8 @@ export function SelectionColorsPanel({ editor }: { editor: Editor }) {
   const expanded = sketchSelectionColorsExpanded ?? (!sketchSelectionColorsAutoCollapse || !capped)
   const showAll = showAllFor === selection
   const shown = capped && !showAll ? groups.slice(0, 15) : groups
-  return <section aria-label={tr("选区颜色")}><h3>{tr("选区颜色")}<small>{groups.length}</small>
+  const headingLabel = en ? 'Selection colors' : '选区颜色'
+  return <section aria-label={headingLabel}><h3 className="selection-colors-header"><span className="selection-colors-title">{headingLabel}</span><small className="selection-colors-count">{groups.length}</small>
       <span className="sketch-color-options">
         <span className="sketch-selection-sort" title={en ? 'Sort colors' : '颜色排序'}>
           <ListFilter size={14} aria-hidden />
@@ -166,7 +179,7 @@ export function SelectionColorsPanel({ editor }: { editor: Editor }) {
       </span>
     </h3>
     {!expanded && <div className="sketch-selection-color-previews" aria-label={en ? 'Selection color previews' : '选区色板'}>
-      {groups.slice(0, 15).map(group => <span key={JSON.stringify([group.color, group.variable, group.opacityKey])}
+      {groups.slice(0, 15).map(group => <span key={`${group.color}\0${group.variable ?? ''}\0${group.opacityKey ?? ''}`}
         title={pathOf(group) || paintReadout(group.color)} style={{ backgroundColor: swatchPaint(group.color, doc.colorManagement?.documentSpace) ?? group.color }} />)}
     </div>}
     {expanded && shown.map((group, index) => {
@@ -183,7 +196,7 @@ export function SelectionColorsPanel({ editor }: { editor: Editor }) {
       const includeGradients = combineOpacity
       const opacity = !linked ? selectionColorOpacity(doc, editableUses.length ? editableGroup : group, includeGradients) : undefined
       const avgOpacity = !linked && opacity === 'mixed' ? selectionColorOpacityAverage(doc, editableUses.length ? editableGroup : group, includeGradients) : undefined
-      const rowKey = JSON.stringify([group.color, group.variable, group.opacityKey])
+      const rowKey = `${group.color}\0${group.variable ?? ''}\0${group.opacityKey ?? ''}`
       const count = group.uses.length
       const references = locale === 'en' ? `${count} ${count === 1 ? 'reference' : 'references'}` : `${count} 处`
       return <div className="selection-color-row" data-selection-color={group.color} data-selection-opacity={group.opacityKey} key={rowKey}
@@ -271,7 +284,7 @@ export function SelectionColorsPanel({ editor }: { editor: Editor }) {
     {expanded && capped && !showAll && <button type="button" className="sketch-selection-colors-show-all"
       onClick={() => { if (commitPendingEdits(editor)) setShowAllFor(selection) }}>{en ? 'Show All' : '显示全部'}</button>}
   </section>
-}
+})
 
 function selectLayersUsingColor(editor: Editor, group: SelectionColor) {
   if (!commitPendingEdits(editor)) return

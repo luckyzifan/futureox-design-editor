@@ -7,7 +7,7 @@ import { isFloatImageBudgetError } from './display-budget'
 import { gpuDiagnosticsEnabled, recordGpuDiagnostic } from '../../../../design-desktop/src/render-terminal-diagnostics.mjs'
 import { SurfaceAllocationSite, surfaceAllocationTag } from '../../../../design-desktop/src/render-surface-ledger.mjs'
 import { exactFilterKey } from './horizontal-filter-cache'
-import { adjustLinearPremultiplied, adjustRgba8Premultiplied, imageAdjustActive, imageAdjustTag } from './image-adjust'
+import { adjustLinearPremultiplied, adjustRgba8Premultiplied, imageAdjustActive, imageAdjustLinearDomain, imageAdjustTag } from './image-adjust'
 import { linearImageDimensionsSupported } from './linear-image-rows'
 import { compactSourceAxes, hostedDenseByteFrame, readDenseSourceGrid, readDenseSourceGridBytes, readSourceGrid, readSourceWindow } from './source-bitmap-grid'
 import { copySourceWindow, sourceImageWindow } from './source-image-window'
@@ -28,10 +28,33 @@ export function uploadImage(this: GpuRendererHost, uri: string, level: number, i
     // shader/uniform contract changes. Copies are out-of-place because the
     // loader's arrays may be shared with the worker's persistent image cache.
     const managed = this.scene.floatCompositing || this.scene.colorManagement
+    // Strict host opt-in interactive GPU image adjustment: reuse the resident
+    // unadjusted source texture on GPU so slider drags avoid CPU Math.pow loops
+    // and full texture re-uploads. Export/readback/HDR/default-off stays on CPU.
+    if (imageAdjustActive(adjust) && !intoAtlas && import.meta.env.VITE_DESIGN_GPU_IMAGE_ADJUST === '1' &&
+        this.driver.canAdjustImage?.() && this.driver.adjustImage) {
+      const baseKey = this.imageKey(uri, level, false)
+      let base = this.images.get(baseKey)
+      if (!base) {
+        base = this.uploadImage(uri, level, false)
+        this.images.set(baseKey, base)
+      }
+      const adjustedBytes = base.texture.width * base.texture.height * (managed ? 16 : 4)
+      if (!this.overBudget(adjustedBytes, base.texture.width, base.texture.height)) {
+        const texture = this.driver.adjustImage(base.texture, adjust)
+        if (texture) {
+          this.chargeTexture(texture, 'image')
+          this.used.add(texture)
+          this.touch(texture)
+          return { texture, rect: rect(0, 0, texture.width, texture.height) }
+        }
+      }
+    }
+    const linearDomain = imageAdjustLinearDomain(this.scene.colorManagement)
     const bake = (bytes: Uint8Array) =>
       imageAdjustActive(adjust) ? adjustRgba8Premultiplied(bytes, adjust) : bytes
     const bakeFloats = (values: Float32Array) =>
-      imageAdjustActive(adjust) ? adjustLinearPremultiplied(values, adjust) : values
+      imageAdjustActive(adjust) ? adjustLinearPremultiplied(values, adjust, linearDomain) : values
     if (managed) {
       if (!this.managedImageLoader || !this.driver.uploadLinear)
         throw new Error('后端缺少受管理的浮点图片解码器')
@@ -371,7 +394,7 @@ export function pngSparseGrid(this: GpuRendererHost, n:GpuNode,p:GpuPaint,dims:[
     if(!pixels)return
     const tag=['png-sparse-texels',uri,b,source.matrix,n.size,phase,p.adjust,windowKey]
     const image=this.materialField(tag,rect(0,0,w,h),
-      ()=>imageAdjustActive(p.adjust)?adjustLinearPremultiplied(pixels,p.adjust):pixels,
+      ()=>imageAdjustActive(p.adjust)?adjustLinearPremultiplied(pixels,p.adjust,imageAdjustLinearDomain(this.scene.colorManagement)):pixels,
       this.driver.uploadLinear,undefined,w*h*16,false)
     const field=this.materialField(['png-sparse-axes',...tag],rect(n.rect.x,n.rect.y,Math.max(b.w,b.h),2),
       ()=>axes,this.driver.uploadParameters)
@@ -531,7 +554,7 @@ export function sourceImagePaint(this: GpuRendererHost, n:GpuNode,p:GpuPaint,def
           return copySourceWindow(decoded,window)
         }finally{decoded.dispose?.()}
         })())
-        texture=this.driver.uploadLinear(imageAdjustActive(p.adjust)?adjustLinearPremultiplied(pixels,p.adjust):pixels,w,h)
+        texture=this.driver.uploadLinear(imageAdjustActive(p.adjust)?adjustLinearPremultiplied(pixels,p.adjust,imageAdjustLinearDomain(this.scene.colorManagement)):pixels,w,h)
       }
       image={texture,rect:rect(0,0,w,h),imageUri:uri}
       this.images.set(key,image);this.imageAssetCounters.uploads++

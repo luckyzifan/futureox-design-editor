@@ -7,6 +7,8 @@ import { planArrangement, type ArrangementMode } from './arrangement-plan'
 import { planChildReparent, planContainerPlacement, type TransformPatch } from './structure-plan'
 import { applyChildListPlan, applyTransformPlan } from './apply-plan'
 import { CORE_SELECTION_PROFILE } from './profiles'
+import type { AlignCommand } from '../align-engine'
+import { isMultiFrameSelection, multiFrameAlignPatches } from '../multi-edit'
 
 /** Internal command facts, not caller-supplied authority or an API version.
  * A mutable batch draft is fresh only before its first operation. A later
@@ -99,14 +101,28 @@ function assertWrap(doc: DesignDocument, index: SelectionIndex, allowLayoutParen
   assertStructuralParent(doc, targetParent, index.parents)
   if (section && doc.nodes[targetParent] && (doc.nodes[targetParent].kind !== 'section' || doc.nodes[targetParent].componentSet))
     reject('invalid_parent', 'Sections must be on a page or inside another section')
-  if (!allowLayoutParent && activeLayout(doc.nodes[targetParent]))
-    reject('unsupported_layout_topology', 'Grouping in auto-layout requires a layout-aware command')
+  if (!section) {
+    for (let at: string | undefined = targetParent; at && doc.nodes[at]; at = index.parents.get(at)) {
+      const ancestor = doc.nodes[at]
+      if (ancestor.componentSet)
+        reject('instance_structure', 'Component sets only contain main components and nested sections')
+      if (ancestor.component || ancestor.instance || ancestor.instanceOrigin) break
+    }
+  }
+  if (!section && index.ids.some(id => {
+    const n = doc.nodes[id]
+    return n.kind === 'section' && !n.componentSet
+  }))
+    reject('invalid_parent', 'Sections must be on a page or inside another section')
   if (doc.nodes[targetParent]?.booleanOperation)
     reject('unsupported_layout_topology', 'Boolean containers require their dedicated structural operations')
   const sourceParents = new Set(index.ids.map(id => index.parents.get(id)!))
   for (const sourceParent of sourceParents) {
     assertStructuralParent(doc, sourceParent, index.parents)
-    if (!allowLayoutParent && activeLayout(doc.nodes[sourceParent]))
+    // Figma/Sketch wrap flow siblings inside one auto-layout parent as a single
+    // flow item; moving a layer out of an auto-layout parent across containers
+    // still changes its flow ownership and stays rejected.
+    if (!allowLayoutParent && sourceParent !== targetParent && activeLayout(doc.nodes[sourceParent]))
       reject('unsupported_layout_topology', 'Grouping in auto-layout requires a layout-aware command')
     for (let at: string | undefined = sourceParent; at && at !== targetParent && doc.nodes[at]; at = index.parents.get(at)) {
       const ancestor = doc.nodes[at]
@@ -120,7 +136,7 @@ function assertWrap(doc: DesignDocument, index: SelectionIndex, allowLayoutParen
   }
   for (const id of index.ids) {
     const n = doc.nodes[id]
-    if (n.instanceOrigin || !section && (n.component || n.componentSet || n.instance))
+    if (n.instanceOrigin)
       reject('instance_structure', 'Component and instance containers require their dedicated structural operations')
   }
   return targetParent
@@ -133,7 +149,6 @@ function assertUnwrap(doc: DesignDocument, index: SelectionIndex) {
     if (n.component || n.componentSet || n.instance || n.instanceOrigin)
       reject('instance_structure', 'Components and instances cannot be ungrouped')
     assertStructuralParent(doc, parent, index.parents)
-    if (activeLayout(n) || activeLayout(doc.nodes[parent])) reject('unsupported_layout_topology', 'Ungrouping auto-layout topology requires a layout-aware command')
     for (const child of n.children) {
       assertUnlocked(doc, child, index.parents)
       if (doc.nodes[child].instanceOrigin) reject('instance_structure', 'Instance-internal children cannot be reparented')
@@ -217,6 +232,12 @@ export function prepareSelectionArrangement(doc: DesignDocument, selected: reado
   const index = indexSelection(doc, selected); assertPositionable(doc, index)
   if (mode === 'distribute' && index.ids.length < 2) reject('invalid_params', 'Distribution requires at least two nodes')
   if (mode === 'distribute' && index.ids.length === 2) return { ids: index.ids, patches: [] }
+  if (!target && mode !== 'distribute' && isMultiFrameSelection(doc, index.ids)) {
+    const command: AlignCommand = axis === 'x' ? (mode === 'start' ? 'align-left' : mode === 'center' ? 'align-hcenter' : 'align-right')
+      : (mode === 'start' ? 'align-top' : mode === 'center' ? 'align-vcenter' : 'align-bottom')
+    const patches = multiFrameAlignPatches(doc, index.pageId, index.ids, command)
+    return { ids: index.ids, patches: Object.entries(patches ?? {}).map(([id, patch]) => ({ id, transform: patch.transform })) }
+  }
   const single = index.ids.length === 1, parent = index.parents.get(index.ids[0])!, parentNode = doc.nodes[parent]
   if (single && !parentNode) reject('invalid_parent', 'Single-node alignment requires a finite node parent')
   // Build the parent basis once; the geometry reader independently memoizes
@@ -326,11 +347,32 @@ export function applySelectionUnwrap(doc: DesignDocument, plan: SelectionUnwrap)
   for (const entry of plan.entries) {
     applyTransformPlan(doc, entry.transforms)
     resetReparentedConstraints(doc, entry.children)
+    const parentNode = doc.nodes[entry.parent]
+    const parentFlows = activeLayout(parentNode)
     // Release only the removed container's direct mask scope. Nested scopes stay.
     // The mask layer itself stops being a mask entirely, so its mode and chain
     // marker must not survive as orphan metadata (#2621).
     for (const id of entry.children) {
       const child = doc.nodes[id]
+      if (!parentFlows && child.sizing) {
+        const sizing = { ...child.sizing }
+        let changed = false
+        if (sizing.width === 'fill' || sizing.width === 'relative') {
+          sizing.width = 'fixed'
+          delete sizing.widthRatio
+          changed = true
+        }
+        if (sizing.height === 'fill' || sizing.height === 'relative') {
+          sizing.height = 'fixed'
+          delete sizing.heightRatio
+          changed = true
+        }
+        if (sizing.absolute) {
+          sizing.absolute = false
+          changed = true
+        }
+        if (changed) child.sizing = sizing
+      }
       if (child.mask) {
         child.mask = false
         delete child.maskType

@@ -288,15 +288,13 @@ export function CanvasSceneAnnotationsSvg({
                     data-section-chip={entry.id}
                     opacity={shown}
                     pointerEvents="all"
-                    onPointerDown={event => {
-                      event.preventDefault()
-                      event.stopPropagation()
-                      if (!state.doc.nodes[entry.id]?.locked) editor.select([entry.id])
-                    }}
-                    style={{ cursor: state.doc.nodes[entry.id]?.locked ? 'default' : 'pointer' }}
+                    style={{ cursor: entry.locked ? 'default' : state.tool === 'hand' || spaceHeld ? 'grab' : 'default' }}
                     x={(label.offset.x - 6) / zoom}
                     y={(label.offset.y - 14) / zoom}
-                    width={(Math.max(label.text.length, 1) * 11 + 12) / zoom}
+                    width={Math.min(
+                      Math.max(18 / zoom, state.doc.nodes[entry.id]?.width ?? Infinity),
+                      (Math.max(label.text.length, 1) * 7.5 + 12) / zoom,
+                    )}
                     height={18 / zoom}
                     rx={4 / zoom}
                     fill={label.chip}
@@ -346,12 +344,12 @@ export function CanvasSceneAnnotationsSvg({
         )}
         {utilityPins}
         {!hidePanChrome &&
-          widthNode &&
-          widthHandles.map((h) => {
+          widthNode && (() => {
+            const m = worldMatrix(state.doc, widthNode.id, editor.parentMap(state.doc))
+            return widthHandles.map((h) => {
             const st = widthNode.strokes[state.widthStroke],
               p = st.widthProfile![h.index]
-            const m = worldMatrix(state.doc, widthNode.id),
-              factor = (st.width / 2) * (st.align === 'center' ? 1 : 2)
+            const factor = (st.width / 2) * (st.align === 'center' ? 1 : 2)
             const center = apply(m, h.point)
             const ends = (['left', 'right'] as const).map((side) => {
               const sign = side === 'left' ? 1 : -1
@@ -388,7 +386,8 @@ export function CanvasSceneAnnotationsSvg({
                 ))}
               </g>
             )
-          })}
+          })
+          })()}
         {(() => {
           if (hidePanChrome || selection.size !== 1) return null
           const frame = state.doc.nodes[[...selection][0]]
@@ -407,23 +406,54 @@ export function CanvasSceneAnnotationsSvg({
           ))
         })()}
         {(() => {
-          if (hidePanChrome || selection.size !== 1) return null
-          const frame = state.doc.nodes[[...selection][0]]
-          if (!frame || frame.kind !== 'frame' || state.showAuthoredLayout === false) return null
-          if (uiMode === 'sketch' && sketchGridFor(sketchGridMap(state.doc), frame.id).layout) return null
-          const grids = frame.layoutGrids ?? (frame.layoutGrid ? [frame.layoutGrid] : [])
-          return grids.flatMap((grid, index) => {
-            if (!grid.visible) return []
-            return layoutGridRectangles(grid, frame.id, state.doc).map((r, i) => (
-              <polygon
-                key={`layout-grid-${index}-${i}`}
-                points={r.points.map((p) => `${p.x},${p.y}`).join(' ')}
-                fill={grid.color}
-                fillOpacity={grid.opacity}
-                pointerEvents="none"
-                data-testid="authored-layout-grid-band"
-              />
-            ))
+          if (hidePanChrome || state.showAuthoredLayout === false) return null
+          const sketchGrids = uiMode === 'sketch' ? sketchGridMap(state.doc) : undefined
+          const frames = currentScene.entries.filter((entry) => {
+            const frame = state.doc.nodes[entry.id]
+            if (!frame || frame.kind !== 'frame') return false
+            if (uiMode === 'sketch' && sketchGridFor(sketchGrids, frame.id).layout) return false
+            return !!(frame.layoutGrids?.length || frame.layoutGrid)
+          })
+          return frames.flatMap((entry) => {
+            const frame = state.doc.nodes[entry.id]
+            if (!frame) return []
+            const grids = frame.layoutGrids ?? (frame.layoutGrid ? [frame.layoutGrid] : [])
+            return grids.flatMap((grid, index) => {
+              if (!grid.visible) return []
+              return layoutGridRectangles(grid, frame.id, state.doc).map((r, i) => {
+                const key = `layout-grid-${entry.id}-${index}-${i}`
+                const [start, topRight, end, bottomLeft] = r.points
+                const collapsed = (Math.abs(start.x - topRight.x) < 1e-9 && Math.abs(start.y - topRight.y) < 1e-9) ||
+                  (Math.abs(start.x - bottomLeft.x) < 1e-9 && Math.abs(start.y - bottomLeft.y) < 1e-9)
+                if (collapsed) {
+                  return (
+                    <line
+                      key={key}
+                      x1={start.x}
+                      y1={start.y}
+                      x2={end.x}
+                      y2={end.y}
+                      stroke={grid.color}
+                      strokeOpacity={grid.opacity}
+                      strokeWidth={1}
+                      vectorEffect="non-scaling-stroke"
+                      pointerEvents="none"
+                      data-testid="authored-layout-grid-band"
+                    />
+                  )
+                }
+                return (
+                  <polygon
+                    key={key}
+                    points={r.points.map((p) => `${p.x},${p.y}`).join(' ')}
+                    fill={grid.color}
+                    fillOpacity={grid.opacity}
+                    pointerEvents="none"
+                    data-testid="authored-layout-grid-band"
+                  />
+                )
+              })
+            })
           })
         })()}
         {zoom <= 16 &&
@@ -466,6 +496,32 @@ export function CanvasSceneAnnotationsSvg({
                 d={d} fill="none" stroke={color} strokeWidth={2 / zoom} strokeLinejoin="round"
                 fillRule="evenodd" pointerEvents="none" />
             }
+            // Group and Auto-Layout containers render a dashed hover outline to
+            // distinguish containers from regular leaf shapes.
+            const hoverContainerKind = !node.mask
+              ? node.kind === 'group'
+                ? 'group'
+                : node.layout?.mode && node.layout.mode !== 'none'
+                  ? 'auto-layout'
+                  : null
+              : null
+            if (hoverContainerKind) {
+              return (
+                <polygon
+                  data-testid="canvas-hover-outline"
+                  data-chrome="hover"
+                  data-hover-container={hoverContainerKind}
+                  data-node-id={hover}
+                  points={points.map(point => `${point.x},${point.y}`).join(' ')}
+                  fill="none"
+                  stroke={color}
+                  strokeWidth={HOVER_STROKE_PX}
+                  strokeDasharray={hoverContainerKind === 'group' ? '4 3' : '6 3'}
+                  vectorEffect="non-scaling-stroke"
+                  pointerEvents="none"
+                />
+              )
+            }
             const d = crispOutlinePath(points, displayView, HOVER_STROKE_PX)
             if (!d) return null
             return (
@@ -491,9 +547,35 @@ export function CanvasSceneAnnotationsSvg({
         (exactOverlayMatches || ownedDrag?.kind === 'width') &&
         (() => {
           const e = currentScene.entry(hover)
-          if (!e || !state.doc.nodes[hover]) return null
+          const node = state.doc.nodes[hover]
+          if (!e || !node) return null
           const points = selectionMemberCorners(state.doc, hover, e.matrix)
           if (!points) return null
+          const color = node.mask ? MASK_OUTLINE_GREEN : uiMode === 'sketch' ? selectionColor
+            : componentChromeNode(node) ? COMPONENT_PURPLE : HOVER_BLUE
+          const hoverContainerKind = !node.mask
+            ? node.kind === 'group'
+              ? 'group'
+              : node.layout?.mode && node.layout.mode !== 'none'
+                ? 'auto-layout'
+                : null
+            : null
+          if (hoverContainerKind) {
+            return (
+              <polygon
+                data-testid="canvas-hover-outline"
+                data-chrome="hover"
+                data-hover-container={hoverContainerKind}
+                data-node-id={hover}
+                points={points.map(point => `${point.x * zoom + displayView.x},${point.y * zoom + displayView.y}`).join(' ')}
+                fill="none"
+                stroke={color}
+                strokeWidth={HOVER_STROKE_PX}
+                strokeDasharray={hoverContainerKind === 'group' ? '4 3' : '6 3'}
+                pointerEvents="none"
+              />
+            )
+          }
           const d = crispScreenOutlinePath(points, displayView, size.width, size.height, HOVER_STROKE_PX)
           if (!d) return null
           return (
@@ -502,8 +584,7 @@ export function CanvasSceneAnnotationsSvg({
               data-chrome="hover"
               data-node-id={hover}
               d={d}
-              fill={state.doc.nodes[hover].mask ? MASK_OUTLINE_GREEN : uiMode === 'sketch' ? selectionColor
-                : componentChromeNode(state.doc.nodes[hover]) ? COMPONENT_PURPLE : HOVER_BLUE}
+              fill={color}
               stroke="none"
               shapeRendering="crispEdges"
               pointerEvents="none"

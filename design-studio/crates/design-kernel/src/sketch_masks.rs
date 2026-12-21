@@ -38,6 +38,10 @@ pub(crate) enum DrawChange<'a> {
     Alpha {
         id: &'a str,
     },
+    StrokeOverlay {
+        id: &'a str,
+        source: &'a str,
+    },
     Children {
         id: &'a str,
         children: &'a [String],
@@ -73,7 +77,7 @@ pub(crate) fn needs_intervals(d: &Document, ids: &[String], is_page: bool) -> bo
             return true;
         }
         if active(node) {
-            if is_page || (!first_active && index > 0) {
+            if is_page || index > 0 {
                 return true;
             }
             first_active = true;
@@ -521,9 +525,42 @@ fn siblings(
         let scope_start = out.len();
         let progressive = sketch_fade::active(&d.nodes[id]);
         let faded = shape && d.nodes[id].visible && progressive;
+        let lift_mask_strokes = shape
+            && at != begin
+            && d.nodes[id].visible
+            && d.nodes[id]
+                .strokes
+                .iter()
+                .any(|s| crate::individual_stroke::stroke_has_ink(&d.nodes[id], s));
+        let stroke_overlay_id = if lift_mask_strokes {
+            let overlay_id = crate::repeat::derived_id(&format!("sketch-mask-stroke/{id}"));
+            let mut overlay = d.nodes[id].clone();
+            overlay.id = overlay_id.clone();
+            overlay.fills.clear();
+            overlay.children.clear();
+            overlay.effects.clear();
+            overlay.mask = false;
+            overlay.mask_type = None;
+            overlay.mask_chain = None;
+            overlay.sketch_fade = None;
+            overlay.component = None;
+            overlay.component_set = false;
+            overlay.component_key = None;
+            overlay.instance = None;
+            overlay.instance_origin = None;
+            overlay.boolean_operation = None;
+            Some(insert(d, overlay, limit)?)
+        } else {
+            None
+        };
         if shape {
             // The visible paint sits below the clipped interval. Its own
-            // opacity, blend, strokes and effects apply only to this draw.
+            // opacity, blend, and effects apply only to this draw; when the
+            // outline mask carries visible strokes and masks siblings, Sketch
+            // paints the mask's strokes above the clipped siblings (#4655).
+            if stroke_overlay_id.is_some() {
+                d.nodes.get_mut(id).unwrap().strokes.clear();
+            }
             out.push(id.clone());
         }
         if !shape || at != begin {
@@ -541,6 +578,13 @@ fn siblings(
                 children: &group.children,
             });
             out.push(insert(d, group, limit)?);
+        }
+        if let Some(overlay_id) = stroke_overlay_id {
+            emit(DrawChange::StrokeOverlay {
+                id: &overlay_id,
+                source: id,
+            });
+            out.push(overlay_id);
         }
         let source = d.nodes.get_mut(id).unwrap();
         source.mask_chain = None;
@@ -723,4 +767,94 @@ fn resolve_intervals(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod r5_mask_interval_tests {
+    use super::*;
+
+    #[test]
+    fn r5_4581_two_sibling_masks_starting_at_index_zero_require_intervals_and_render_both() {
+        let json = serde_json::json!({
+            "schemaVersion": 16,
+            "id": "r5-two-masks",
+            "name": "Two Sibling Masks",
+            "pages": [{"id": "p", "name": "P", "background": "#ffffff", "children": ["frame"]}],
+            "nodes": {
+                "frame": {
+                    "id": "frame",
+                    "kind": "frame",
+                    "name": "Frame",
+                    "width": 260.0,
+                    "height": 100.0,
+                    "fills": [{"kind": "solid", "color": "#ffffff"}],
+                    "children": ["m1", "r1", "m2", "r2"]
+                },
+                "m1": {
+                    "id": "m1",
+                    "kind": "rectangle",
+                    "name": "Mask 1",
+                    "transform": [1.0, 0.0, 0.0, 1.0, 10.0, 10.0],
+                    "width": 80.0,
+                    "height": 80.0,
+                    "mask": true,
+                    "fills": [{"kind": "solid", "color": "#000000"}]
+                },
+                "r1": {
+                    "id": "r1",
+                    "kind": "rectangle",
+                    "name": "Red",
+                    "transform": [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                    "width": 120.0,
+                    "height": 100.0,
+                    "fills": [{"kind": "solid", "color": "#ff0000"}]
+                },
+                "m2": {
+                    "id": "m2",
+                    "kind": "rectangle",
+                    "name": "Mask 2",
+                    "transform": [1.0, 0.0, 0.0, 1.0, 160.0, 10.0],
+                    "width": 80.0,
+                    "height": 80.0,
+                    "mask": true,
+                    "fills": [{"kind": "solid", "color": "#000000"}]
+                },
+                "r2": {
+                    "id": "r2",
+                    "kind": "rectangle",
+                    "name": "Blue",
+                    "transform": [1.0, 0.0, 0.0, 1.0, 140.0, 0.0],
+                    "width": 120.0,
+                    "height": 100.0,
+                    "fills": [{"kind": "solid", "color": "#0000ff"}]
+                }
+            }
+        });
+        let doc: Document = serde_json::from_value(json.clone()).unwrap();
+        assert!(needs_intervals(&doc, &doc.nodes["frame"].children, false));
+        let mut engine = crate::renderer::Engine::new();
+        engine.load_document(&json.to_string()).unwrap();
+        let options: crate::renderer::RenderOptions = serde_json::from_value(serde_json::json!({
+            "pageId": "p",
+            "width": 260,
+            "height": 100,
+            "view": { "x": 0.0, "y": 0.0, "zoom": 1.0 }
+        }))
+        .unwrap();
+        let buf = engine.render(&options).unwrap();
+        let px = |x: usize, y: usize| -> [u8; 4] {
+            let i = (y * 260 + x) * 4;
+            [buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]
+        };
+        assert_eq!(
+            px(40, 40),
+            [255, 0, 0, 255],
+            "first masked rect must render red"
+        );
+        assert_eq!(
+            px(200, 40),
+            [0, 0, 255, 255],
+            "second sibling masked rect must render blue"
+        );
+    }
 }

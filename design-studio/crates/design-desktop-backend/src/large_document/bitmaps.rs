@@ -181,32 +181,52 @@ pub(super) fn archive_image_members(
 
 
 fn publish(path: &Path, write: impl FnOnce(&mut File) -> Result<()>) -> Result<()> {
+    struct TempFile(PathBuf);
+    impl Drop for TempFile {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     if path.is_file() {
         return Ok(());
     }
-    let tmp = path.with_extension(format!(
+    let tmp = TempFile(path.with_extension(format!(
         "{}-{}.part",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let result = (|| {
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&tmp)
-            .map_err(issue)?;
-        write(&mut f)?;
-        drop(f);
-        if let Err(e) = crate::storage::rename_with_retry(&tmp, path)
-            && !path.is_file()
-        {
-            return Err(issue(e));
-        }
-        Ok(())
-    })();
-    let _ = fs::remove_file(tmp);
-    result
+    )));
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp.0)
+        .map_err(issue)?;
+    write(&mut f)?;
+    drop(f);
+    if let Err(e) = crate::storage::rename_with_retry(&tmp.0, path)
+        && !path.is_file()
+    {
+        return Err(issue(e));
+    }
+    Ok(())
+}
+
+#[inline]
+fn hex_nibble(byte: u8) -> usize {
+    match byte {
+        b'0'..=b'9' => usize::from(byte - b'0'),
+        b'a'..=b'f' => usize::from(byte - b'a' + 10),
+        b'A'..=b'F' => usize::from(byte - b'A' + 10),
+        _ => usize::from(byte) & 0x0f,
+    }
+}
+
+#[inline]
+fn writer_stripe(key: &str) -> usize {
+    let bytes = key.as_bytes();
+    let hi = bytes.first().copied().map_or(0, hex_nibble);
+    let lo = bytes.get(1).copied().map_or(0, hex_nibble);
+    ((hi << 1) | (lo & 1)) & 31
 }
 pub(super) fn project(
     archive: &Path,
@@ -246,33 +266,49 @@ pub(super) fn project_with_header(
         return Err(issue("Empty Sketch bitmap"));
     }
     let key = format!("{}-{w}x{h}", digest(name.as_bytes()));
-    // Opening thumbnails and editable snapshots can request the same entry concurrently.
-    static WRITERS: [Mutex<()>; 16] = [const { Mutex::new(()) }; 16];
-    let _writer = WRITERS[usize::from(key.as_bytes()[0]) % 16]
-        .lock()
-        .map_err(issue)?;
     let original = assets.join(format!("{key}.png"));
-    publish(&original, |f| {
-        capacity::require_space(&assets, length)?;
-        f.write_all(header).map_err(issue)?;
-        if io::copy(entry, f)
-            .map_err(issue)?
-            .checked_add(header.len() as u64)
-            != Some(length)
-        {
-            return Err(issue("Truncated Sketch source image"));
+    let eligible = !thumbnail && (u64::from(w) * u64::from(h) > 8_388_608 || w.max(h) > 8192);
+    let small = thumbnail.then(|| assets.join(format!("{key}.thumb")));
+    let raw = (!thumbnail).then(|| assets.join(format!("{key}.rgba")));
+
+    // Published bitmap artifacts are immutable (atomic `.part` rename). Avoid
+    // acquiring a writer stripe lock on already-materialized cache hits, and
+    // drop the stripe lock before reading/base64-encoding the published thumbnail.
+    let needs_publish = !original.is_file()
+        || small.as_ref().is_some_and(|p| !p.is_file())
+        || (eligible && raw.as_ref().is_some_and(|p| !p.is_file()));
+    let grid = if needs_publish {
+        // Opening thumbnails and editable snapshots can request the same entry concurrently.
+        static WRITERS: [Mutex<()>; 32] = [const { Mutex::new(()) }; 32];
+        let _writer = WRITERS[writer_stripe(&key)].lock().map_err(issue)?;
+        publish(&original, |f| {
+            capacity::require_space(&assets, length)?;
+            f.write_all(header).map_err(issue)?;
+            if io::copy(entry, f)
+                .map_err(issue)?
+                .checked_add(header.len() as u64)
+                != Some(length)
+            {
+                return Err(issue("Truncated Sketch source image"));
+            }
+            Ok(())
+        })?;
+        if let Some(small_path) = small.as_deref() {
+            publish(small_path, |out| preview(&original, out))?;
+            false
+        } else if let Some(raw_path) = raw.as_deref() {
+            eligible && (raw_path.is_file() || write_sampling_rows(&original, raw_path, w, h)?)
+        } else {
+            false
         }
-        Ok(())
-    })?;
-    let uri = if thumbnail {
-        let small = assets.join(format!("{key}.thumb"));
-        publish(&small, |out| preview(&original, out))?;
-        let bytes = fs::read(small).map_err(issue)?;
+    } else {
+        eligible
+    };
+
+    let uri = if let Some(small_path) = small.as_deref() {
+        let bytes = fs::read(small_path).map_err(issue)?;
         futureox_design_kernel::interop::image_data_uri_public(&bytes)
     } else {
-        let raw = assets.join(format!("{key}.rgba"));
-        let eligible = u64::from(w) * u64::from(h) > 8_388_608 || w.max(h) > 8192;
-        let grid = eligible && (raw.is_file() || write_sampling_rows(&original, &raw, w, h)?);
         format!(
             "design-app://app/source-image/{owner}/{key}.png{}",
             if grid { "?samples=1" } else { "" }
@@ -395,4 +431,25 @@ fn write_sampling_rows(original: &Path, raw: &Path, w: u32, h: u32) -> Result<bo
         writer.flush().map_err(issue)
     })?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod stripe_tests {
+    use super::*;
+
+    #[test]
+    fn writer_stripe_distributes_hex_keys_uniformly_across_all_32_stripes() {
+        let mut counts = [0usize; 32];
+        for hi in b"0123456789abcdef" {
+            for lo in b"0123456789abcdef" {
+                let key = format!("{}{}-100x100", *hi as char, *lo as char);
+                counts[writer_stripe(&key)] += 1;
+            }
+        }
+        // 16 * 16 = 256 two-hex-char prefixes map cleanly to 8 hits per stripe.
+        assert!(
+            counts.iter().all(|&c| c == 8),
+            "expected uniform 8 hits per stripe, got {counts:?}"
+        );
+    }
 }

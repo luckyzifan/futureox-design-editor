@@ -393,4 +393,33 @@ describe('selection SCSS color variables', () => {
     expect(split.css).toContain(';opacity:25%}.design-node-1-fill-1{')
     expectCompiles(split)
   })
+
+  it('emits every representable inactive mode per referenced variable and warns for an unrepresentable mode', () => {
+    const { document, system } = themed(['light', 'dark', 'dim'], 'light')
+    system.variables.brand = { name: 'Brand', kind: 'color', collection: 'theme', values: { light: '#111111', dark: '#222222', dim: '#333333' } }
+    // The kernel accepts Unicode NEL whitespace inside color(), while the CSS
+    // color normalizer does not, so the inactive modes cannot be emitted.
+    system.variables.other = { name: 'Other', kind: 'color', collection: 'theme', values: { light: '#aaaaaa', dark: 'color(srgb\u00851 0 0)', dim: 'color(srgb\u00850 1 0)' } }
+    system.variables.accent = { name: 'Accent', kind: 'color', collection: 'theme', values: { light: { alias: 'brand' }, dark: { alias: 'brand' }, dim: '#444444' } }
+    const first = add(document, node('rectangle', 0, 0, 20, 20))
+    const second = add(document, node('rectangle', 30, 0, 20, 20))
+    const third = add(document, node('rectangle', 60, 0, 20, 20))
+    const fourth = add(document, node('rectangle', 90, 0, 20, 20))
+    first.fills = [paint('#111111')]; first.bindings = { 'fills.0.color': 'brand' }
+    second.fills = [paint('#222222')]; second.bindings = { 'fills.0.color': 'brand' }; second.variableModes = { theme: 'dark' }
+    third.fills = [paint('#aaaaaa')]; third.bindings = { 'fills.0.color': 'other' }
+    fourth.fills = [paint('#aaaaaa')]; fourth.bindings = { 'fills.0.color': 'other' }
+    fourth.variableModes = { theme: 'light' }
+    const result = exportDesignCode(document, { syntax: 'scss', nodeIds: [first.id, second.id, third.id, fourth.id] })
+    expect(result.scss).toContain('$Brand-light: #111111;')
+    expect(result.scss).toContain('$Brand-dark: #222222;')
+    expect(result.scss).toContain('$Brand-dim: #333333;')
+    expect(result.scss).toContain('$Other: #aaaaaa;')
+    expect(result.scss).not.toContain('$Other-dark')
+    expect(result.scss).not.toContain('$Other-dim')
+    expect(result.scss).not.toContain('$Accent')
+    expect(result.scss).not.toContain('Other-Label')
+    expect(result.warnings).toContainEqual(expect.objectContaining({ code: 'SCSS_INACTIVE_MODES_OMITTED' }))
+    expectCompiles(result)
+  })
 })

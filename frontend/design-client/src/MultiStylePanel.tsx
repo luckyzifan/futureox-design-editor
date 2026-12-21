@@ -1,25 +1,26 @@
-import { useRef, useState } from 'react'
+import { useMemo, useState, useSyncExternalStore } from 'react'
 import { Eye, EyeOff, Minus, Trash2 } from 'lucide-react'
 import { useInterfacePreferences } from './interface-preference'
 import { SketchBorderControls, setSketchBorderWidth } from './SketchBorderControls'
 import { usePropertyText, stylePropertyLabel, blendModeLabel } from './property-interface-messages'
 import type { Editor } from './engine'
-import { blendModes, paint, stroke, supportsIndividualStrokes, effect, type DesignNode, type Effect, type Paint, type Stroke } from './model'
+import { blendModes, paint, stroke, supportsIndividualStrokes, effect, type DesignDocument, type DesignNode, type Effect, type Paint, type Stroke } from './model'
 import { propertyUnitReader, styleUnitDescription, type PropertyUnitReader } from './property-units'
 import { commonValue } from './selection-properties'
 import { MixedNumberField } from './MixedNumberField'
 import { AppSelect } from './AppSelect'
 import { DraftInput } from './DraftInput'
-import { InlineColorDialog, gradientPreview, isEditableGradient } from './ColorPickerPopover'
+import { gradientPreview, isEditableGradient } from './ColorPickerPopover'
 import { setGradientAngle } from './canvas-material-handles'
 import { propertyExpression, type NumericUnit } from './numeric-expression'
 import { validColor } from './color'
-import { useColorSample } from './ColorInput'
 import { commitPendingEdits } from './pending-edits'
-import { normalizePaintHex } from './color-field'
 import { clearWholeTextRunColor } from './text'
-import { movePaintRow, removePaintRow } from './paint-row-clipboard'
+import { moveEffectRow, movePaintRow, pruneInvalidIndexedBindings, removeEffectRow, removePaintRow } from './paint-row-clipboard'
+import { beginSharedStyleEdit, detachEditedSharedStyles } from './inspector-style-edit'
+import { FigmaMultiSharedStylePicker } from './FigmaSharedStylePicker'
 import { clearStyleStack, styleSlots, editStyleSlot, styleValue, setStyleValue, type StyleField } from './style-stack'
+import { MultiFillRow, MultiStrokeColorField, paintNames } from './MultiPaintFields'
 import {
   clearIndividualStrokeBindings,
   INDIVIDUAL_STROKE_SIDE_LABELS,
@@ -30,7 +31,6 @@ import {
 } from './StrokeProfilePanel'
 
 const effectNames: Record<Effect['kind'], string> = { shadow: '投影', 'inner-shadow': '内阴影', blur: '图层模糊', 'background-blur': '背景模糊', glass: '玻璃', noise: '噪声', texture: '纹理', 'color-controls': '颜色调整', 'gaussian-blur': '高斯模糊', 'motion-blur': '运动模糊', 'zoom-blur':'缩放模糊' }
-const paintNames: Record<string, string> = {solid:'纯色',linear:'线性渐变',radial:'径向渐变',angular:'角度渐变',diamond:'菱形渐变',mesh:'网格渐变',image:'图片'}
 const names = { fills: '填充', strokes: '描边', effects: '效果' }
 function supportsStyleField(node: DesignNode, field: StyleField): boolean {
   if (node.kind === 'slice') return false
@@ -38,11 +38,20 @@ function supportsStyleField(node: DesignNode, field: StyleField): boolean {
   if (node.kind === 'line') return field !== 'fills'
   return true
 }
-export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnitReader(editor.state.doc), removeStacks = false }: {
+export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = propertyUnitReader(editor.state.doc), removeStacks = false }: {
   editor: Editor; nodes: DesignNode[]; field: StyleField; readUnits?: PropertyUnitReader; removeStacks?: boolean
 }) {
+  const doc = useSyncExternalStore(editor.subscribe, () => editor.state.doc)
+  const nodes = useMemo(() => inputNodes.map(node => doc.nodes[node.id] ?? node), [doc, inputNodes])
   const { locale, tr } = usePropertyText()
   const sketch = useInterfacePreferences().uiMode === 'sketch'
+  const editTargets = (targets: string[], edit: (node: DesignNode, document: DesignDocument) => void, label: string) =>
+    editor.updateProperties(targets, (node, document) => {
+      const styleEdit = sketch ? undefined : beginSharedStyleEdit(node)
+      edit(node, document)
+      if (styleEdit) detachEditedSharedStyles(node, styleEdit)
+      pruneInvalidIndexedBindings(node)
+    }, label)
   const [customSidesOpen, setCustomSidesOpen] = useState(false)
   const managed = !!editor.authoredDocument.colorManagement
   const add = (kind: Effect['kind'] = 'shadow') => {
@@ -50,19 +59,21 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
     if (!eligible.length) return
     const open = eligible.filter(n => n[field].length < 16)
     if (!open.length) { editor.notify(tr('每层最多支持 16 项样式')); return }
-    editor.updateProperties(open.map(n => n.id), n => {
+    editTargets(open.map(n => n.id), n => {
       if (n[field].length >= 16) return
       if (field === 'fills') { n.fills.push(paint()); clearWholeTextRunColor(n) }
       else if (field === 'strokes') n.strokes.push(stroke())
       else n.effects.push(effect(kind))
     }, `批量添加${names[field]}`)
   }
+  const styleTargets = nodes.filter(node => supportsStyleField(node, field))
   return <section aria-label={locale === 'en' ? `Multi-selection ${tr(names[field]).toLowerCase()}` : `多选${names[field]}`}><h3>{tr(names[field])}
+    {styleTargets.length > 0 && <FigmaMultiSharedStylePicker editor={editor} nodes={styleTargets} field={field} />}
     {sketch && removeStacks ? <button type="button" aria-label={tr(`移除全部${names[field]}`)}
       disabled={!nodes.some(node => node[field].length || node.styleRefs?.[field])}
       onClick={() => {
         if (commitPendingEdits(editor))
-          editor.updateProperties(nodes.map(node => node.id), node => {
+          editTargets(nodes.map(node => node.id), node => {
             if (node[field].length || node.styleRefs?.[field]) clearStyleStack(node, field)
           }, `移除全部${names[field]}`)
       }}>−</button> : field === 'effects' ? <AppSelect
@@ -82,7 +93,7 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
     const displayLabel = (label: string) => stylePropertyLabel(field, slot.index, label.slice(title.length), locale)
     const update = (path: string, value: unknown, scaled = false) => {
       const units = propertyUnitReader(editor.state.doc)
-      editor.updateProperties(slot.ids, n =>
+      editTargets(slot.ids, n =>
       editStyleSlot(n, field, slot, item => {
         const nextVal = scaled && typeof value === 'number' ? value / units(n.id).style : value
         if (sketch && field === 'strokes' && path === 'width' && typeof nextVal === 'number') {
@@ -98,6 +109,10 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
           return
         }
         const changed = setStyleValue(item, path, nextVal)
+        if (changed && field === 'effects' && path === 'amount' && typeof nextVal === 'number') {
+          const current = item as Effect
+          if (current.kind === 'noise' && current.noise) current.noise.density = Math.max(0, Math.min(1, nextVal))
+        }
         if (changed && field === 'fills') clearWholeTextRunColor(n)
         if (changed && field === 'strokes' && path === 'width' && slot.index === 0 && typeof nextVal === 'number')
           syncSingleSideStrokeWeight(n, nextVal)
@@ -115,7 +130,7 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
         bases={definedBases}
         onExpression={expr => {
           const units = propertyUnitReader(editor.state.doc)
-          editor.updateProperties(slot.ids, n =>
+          editTargets(slot.ids, n =>
             editStyleSlot(n, field, slot, item => {
               const raw = styleValue(item, path)
               if (typeof raw !== 'number') return
@@ -135,6 +150,10 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
                 return
               }
               const changed = setStyleValue(item, path, nextVal)
+              if (changed && field === 'effects' && path === 'amount' && typeof nextVal === 'number') {
+                const current = item as Effect
+                if (current.kind === 'noise' && current.noise) current.noise.density = Math.max(0, Math.min(1, nextVal))
+              }
               if (changed && field === 'fills') clearWholeTextRunColor(n)
               if (changed && field === 'strokes' && path === 'width' && slot.index === 0)
                 syncSingleSideStrokeWeight(n, nextVal)
@@ -167,26 +186,40 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
       return <label className="labeled-select" key={path}><span>{displayLabel(label)}</span><DraftInput aria-label={displayLabel(label)} value={typeof value === 'string' ? value : ''} placeholder={tr("混合")}
         normalize={v => v.trim()} validate={v => !v || validColor(v, managed)} onCommit={v => { if (v) update(path, v) }}/></label>
     }
-    const remove = () => editor.updateProperties(slot.ids, n => editStyleSlot(n, field, slot, () => {
-      if (field === 'effects') {
-        n.effects.splice(slot.index, 1)
-        return
-      }
-      removePaintRow(n, field, slot.index)
-    }), `删除${title}`)
-    const reorder = (delta: number) => editor.updateProperties(slot.ids, n => editStyleSlot(n, field, slot, () => {
-      const target = slot.index + delta
-      if (field === 'effects') {
-        const list = n.effects
-        if (target >= 0 && target < list.length) [list[slot.index], list[target]] = [list[target], list[slot.index]]
-      } else movePaintRow(n, field, slot.index, target)
-    }), `排列${title}`)
+    const updatePaintColor = (nextColor: string, nextOpacity?: number) => {
+      editTargets(slot.ids, n => editStyleSlot(n, field, slot, item => {
+        setStyleValue(item, `${prefix}color`, nextColor)
+        if (typeof nextOpacity === 'number' && Number.isFinite(nextOpacity))
+          setStyleValue(item, `${prefix}opacity`, Math.max(0, Math.min(1, nextOpacity)))
+        if (field === 'fills') clearWholeTextRunColor(n)
+      }), `批量修改${title}颜色`)
+    }
+    const remove = () => editTargets(slot.ids, n => {
+      editStyleSlot(n, field, slot, () => {
+        if (field === 'effects') removeEffectRow(n, slot.index)
+        else removePaintRow(n, field, slot.index)
+      })
+    }, `删除${title}`)
+    const reorder = (delta: number) => editTargets(slot.ids, n => {
+      editStyleSlot(n, field, slot, () => {
+        const target = slot.index + delta
+        if (field === 'effects') moveEffectRow(n, slot.index, target)
+        else movePaintRow(n, field, slot.index, target)
+      })
+    }, `排列${title}`)
     const visibleCount = items.filter(item => item.visible).length
     const visible = visibleCount === items.length
     const visibleMixed = visibleCount > 0 && visibleCount < items.length
     const fillRow = field === 'fills' && (slot.kind === 'solid' || isEditableGradient(slot.kind))
-    const sharedColor = fillRow ? commonValue(items.map(item => styleValue(item, 'color'))) : undefined
-    const opacityValues = fillRow ? items.map(item => { const value = styleValue(item, 'opacity'); return typeof value === 'number' ? value * 100 : undefined }) : []
+    const solidStroke = field === 'strokes' && slot.kind === 'solid'
+    const sharedPaintColor = fillRow || solidStroke
+      ? commonValue(items.map(item => styleValue(item, `${prefix}color`)))
+      : undefined
+    const opacityValues = items.map(item => {
+      const value = styleValue(item, `${prefix}opacity`)
+      return typeof value === 'number' ? value * 100 : undefined
+    })
+    const sharedPaintOpacity = commonValue(opacityValues)
     const gradientSource = isEditableGradient(slot.kind) ? styleValue(items[0], `${prefix}stops`) : undefined
     const hideLabel = locale === 'en' ? `${visible ? 'Hide' : 'Show'} ${displayTitle}` : `${tr(visible ? '隐藏' : '显示')}${title}`
     const removeLabel = locale === 'en' ? `Remove ${displayTitle}` : `删除${title}`
@@ -196,15 +229,15 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
         <button type="button" aria-label={locale === 'en' ? `Move up ${displayTitle}` : `上移${title}`} disabled={slot.index === 0} onClick={() => reorder(-1)}>↑</button>
         <button type="button" aria-label={locale === 'en' ? `Move down ${displayTitle}` : `下移${title}`} disabled={selected.every(n => n[field].length <= slot.index + 1)} onClick={() => reorder(1)}>↓</button>
       </div>}
-      {fillRow ? <MultiFillRow title={title} displayTitle={displayTitle} kind={slot.kind}
+      {fillRow ? <MultiFillRow editor={editor} title={title} displayTitle={displayTitle} kind={slot.kind}
         sketch={sketch}
         managed={!!editor.authoredDocument.colorManagement}
-        color={typeof sharedColor === 'string' ? sharedColor : undefined}
+        color={typeof sharedPaintColor === 'string' ? sharedPaintColor : undefined}
         gradient={isEditableGradient(slot.kind) ? gradientPreview({ kind: slot.kind, angle: typeof styleValue(items[0], `${prefix}angle`) === 'number' ? styleValue(items[0], `${prefix}angle`) as number : undefined, transform: Array.isArray(styleValue(items[0], `${prefix}transform`)) ? styleValue(items[0], `${prefix}transform`) as Paint['transform'] : undefined, stops: Array.isArray(gradientSource) ? gradientSource as { offset: number; color: string }[] : undefined }) : undefined}
-        opacity={commonValue(opacityValues)} opacityLabel={displayLabel(`${title}不透明度 %`)} colorLabel={displayLabel(`${title}颜色`)}
+        opacity={sharedPaintOpacity} opacityLabel={displayLabel(`${title}不透明度 %`)} colorLabel={displayLabel(`${title}颜色`)}
         visible={visible} visibleMixed={visibleMixed} hideLabel={hideLabel}
         removeLabel={removeLabel}
-        onColor={value => update(`${prefix}color`, value)} onOpacity={value => update(`${prefix}opacity`, value / 100)}
+        onColor={updatePaintColor} onOpacity={value => update(`${prefix}opacity`, value / 100)}
         onVisible={() => update('visible', !visible)} onRemove={remove} /> : <div className="selection-actions">
         <button type="button" aria-label={locale === 'en' ? `Move up ${displayTitle}` : `上移${title}`} disabled={slot.index === 0} onClick={() => reorder(-1)}>↑</button>
         <button type="button" aria-label={locale === 'en' ? `Move down ${displayTitle}` : `下移${title}`} disabled={selected.every(n => n[field].length <= slot.index + 1)} onClick={() => reorder(1)}>↓</button>
@@ -221,7 +254,12 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
         </button>
       </div>}
       {field !== 'effects' && <>
-        {slot.kind === 'solid' && !fillRow && color(`${prefix}color`, `${title}颜色`)}
+        {solidStroke && <MultiStrokeColorField editor={editor} title={title} displayTitle={displayTitle}
+          colorLabel={displayLabel(`${title}颜色`)}
+          color={typeof sharedPaintColor === 'string' ? sharedPaintColor : undefined}
+          opacity={sharedPaintOpacity}
+          managed={!!editor.authoredDocument.colorManagement}
+          onColor={updatePaintColor} />}
         {!fillRow && number(`${prefix}opacity`, `${title}不透明度 %`, 0, 100, false, true)}
         {appChoice(`${prefix}blend`, `${title}混合模式`, blendModes.map(v => [v, blendModeLabel(v, locale)]))}
         {['linear', 'radial', 'angular', 'diamond'].includes(slot.kind) && <>
@@ -234,7 +272,7 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
       </>}
       {field === 'strokes' && <>
         {sketch ? <SketchBorderControls key={slot.ids.join(',')} nodes={selected} index={slot.index}
-          update={(change, label) => editor.updateProperties(slot.ids, n => editStyleSlot(n, field, slot, () => change(n)), label)}
+          update={(change, label) => editTargets(slot.ids, n => editStyleSlot(n, field, slot, () => change(n)), label)}
           scale={n => readUnits(n.id).style}
           description={styleUnitDescription(editor.state.doc, slot.ids, editor.parentMap())}
           widthField={number('width', `${title}粗细`, 0, 10000, true)}
@@ -246,7 +284,7 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
           const showCustomInputs = customSidesOpen || sideModes.includes('custom')
           const applySidePreset = (nextSide: IndividualStrokeSide) => {
             setCustomSidesOpen(nextSide === 'custom')
-            editor.updateProperties(slot.ids, n => {
+            editTargets(slot.ids, n => {
               if (!supportsIndividualStrokes(n)) return
               const prevMax = n.strokeWeights ? Math.max(0, ...n.strokeWeights) : 0
               const baseW = prevMax > 0 ? prevMax : (n.strokes[0]?.width ?? 1) || 1
@@ -284,7 +322,7 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
                 max={10000}
                 onExpression={expr => {
                   const units = propertyUnitReader(editor.state.doc)
-                  editor.updateProperties(slot.ids, n => {
+                  editTargets(slot.ids, n => {
                     if (!supportsIndividualStrokes(n)) return
                     const fallback = n.strokes[0]?.width ?? 1
                     const next: [number, number, number, number] = n.strokeWeights ? [...n.strokeWeights] : [fallback, fallback, fallback, fallback]
@@ -296,7 +334,7 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
                 }}
                 onChange={v => {
                   const units = propertyUnitReader(editor.state.doc)
-                  editor.updateProperties(slot.ids, n => {
+                  editTargets(slot.ids, n => {
                     if (!supportsIndividualStrokes(n)) return
                     const fallback = n.strokes[0]?.width ?? 1
                     const next: [number, number, number, number] = n.strokeWeights ? [...n.strokeWeights] : [fallback, fallback, fallback, fallback]
@@ -370,60 +408,4 @@ export function MultiStylePanel({ editor, nodes, field, readUnits = propertyUnit
   </section>
 }
 
-function MultiFillRow({ title, displayTitle, kind, sketch, managed, color, gradient, opacity, opacityLabel, colorLabel, visible, visibleMixed, hideLabel, removeLabel, onColor, onOpacity, onVisible, onRemove }: {
-  title: string
-  displayTitle: string
-  kind: string
-  sketch: boolean
-  managed: boolean
-  color?: string
-  gradient?: string
-  opacity: number | undefined
-  opacityLabel: string
-  colorLabel: string
-  visible: boolean
-  visibleMixed: boolean
-  hideLabel: string
-  removeLabel: string
-  onColor: (color: string) => void
-  onOpacity: (percent: number) => void
-  onVisible: () => void
-  onRemove: () => void
-}) {
-  const { locale, tr } = usePropertyText()
-  const swatch = useRef<HTMLButtonElement>(null)
-  const [open, setOpen] = useState(false)
-  const { editor, sample, error, setError } = useColorSample(color ?? '', onColor)
-  const gradientKind = isEditableGradient(kind)
-  const shown = color && /^#[\da-f]{6}$/i.test(color) ? color.slice(1).toUpperCase() : (color ?? '')
-  return <div className="multi-fill-row">
-    {gradientKind ? <span className="paint-swatch" style={{ background: gradient || color || '#d9d9d9' }} aria-hidden="true" />
-      : <button ref={swatch} type="button" className="color-swatch-trigger" aria-label={locale === 'en' ? `${displayTitle} swatch` : `${title}色块`}
-        aria-haspopup="dialog" aria-expanded={open} style={{ background: color || 'repeating-linear-gradient(45deg,#ccc 0 4px,#fff 4px 8px)' }}
-        onClick={() => {
-          if (editor && (editor.interactionActive || !commitPendingEdits(editor))) return
-          setError('')
-          setOpen(value => !value)
-        }} />}
-    {gradientKind ? <span className="paint-gradient-name">{tr(paintNames[kind] || kind)}</span>
-      : <DraftInput className="multi-fill-hex" aria-label={colorLabel} value={shown} placeholder={tr('混合')} spellCheck={false}
-        normalize={value => value.trim().replace(/^#(?=[\da-f]{6}$)/i, '')}
-        validate={value => !value || validColor(normalizePaintHex(value), managed)}
-        onCommit={value => { if (value) onColor(normalizePaintHex(value)) }} />}
-    <MixedNumberField label={opacityLabel} historyLabel={opacityLabel} unit="percent" diagnosticFamily={2} value={opacity} min={0} max={100} onChange={onOpacity} />
-    {sketch ? <input type="checkbox" role="switch" className="sketch-style-check"
-      ref={el => { if (el) el.indeterminate = visibleMixed }}
-      aria-label={hideLabel} title={hideLabel}
-      aria-checked={visibleMixed ? 'mixed' : visible} checked={visible}
-      onChange={onVisible} />
-      : <button type="button" aria-label={hideLabel} title={hideLabel}
-        aria-pressed={visibleMixed ? 'mixed' : !visible}
-        onClick={onVisible}>{visible ? <Eye size={13} /> : <EyeOff size={13} />}</button>}
-    <button type="button" aria-label={removeLabel} title={removeLabel} onClick={onRemove}>
-      {sketch ? <Trash2 size={13} /> : <Minus size={14} />}
-    </button>
-    {open && !gradientKind && <InlineColorDialog trigger={swatch} color={color && validColor(color, managed) ? color : '#d9d9d9'}
-      onCommit={next => { setOpen(false); onColor(next) }} onCancel={() => setOpen(false)} onSample={() => void sample()} />}
-    {error && <span role="alert">{error}</span>}
-  </div>
-}
+

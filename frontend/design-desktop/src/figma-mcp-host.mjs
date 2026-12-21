@@ -1,6 +1,18 @@
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import path from 'node:path'
 import { windowsDocumentChildEnvironment } from './document-capacity.mjs'
+import { hasHostPathOrOsError } from './security.mjs'
+import { createHostErrorReporter } from './host-error-log.mjs'
+
+const reportFigmaMcpHostError = createHostErrorReporter()
+
+function safeFigmaMcpFailureReason(error, token) {
+  const raw = String(error?.message || 'unavailable')
+  const redacted = typeof token === 'string' && token ? raw.replaceAll(token, '[redacted]') : raw
+  const cleaned = redacted.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ').trim()
+  if (!cleaned || hasHostPathOrOsError(cleaned)) return 'unavailable'
+  return cleaned.slice(0, 200)
+}
 
 /** Outside ASAR so both Electron and external stdio clients can run these exact files. */
 export function desktopMcpPaths(resourcesPath) {
@@ -283,7 +295,8 @@ export function attachFigmaMcp(bridge, start) {
         return { ...config, figmaMcp: host?.url ? { ...info, protocol: '2025-11-25' } : info }
       } catch (error) {
         await host?.close?.()
-        const reason = String(error?.message || 'unavailable').replaceAll(config.token || '', '[redacted]').slice(0, 200)
+        reportFigmaMcpHostError('figma-mcp-start')
+        const reason = safeFigmaMcpFailureReason(error, config.token)
         const info = { available: false, reason }
         if (bridge.active?.sessionId === config.sessionId) published = { sessionId: config.sessionId, info }
         return { ...config, figmaMcp: info }

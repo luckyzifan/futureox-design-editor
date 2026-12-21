@@ -6,7 +6,7 @@ use crate::{
     math::{Point, Rect, Transform},
     scene::Paint,
 };
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
 
 pub const MAGIC: u32 = 0x47504631;
 pub const WIDTH: usize = 2048;
@@ -22,7 +22,7 @@ pub struct Builder {
     tiles_y: usize,
     base: Vec<u32>,
     words: Vec<u32>,
-    constants: HashMap<u32, u32>,
+    constants: FxHashMap<u32, u32>,
     next: usize,
     stage: u8,
     limit: usize,
@@ -72,7 +72,7 @@ impl Builder {
             tiles_y,
             base: Vec::new(),
             words: Vec::new(),
-            constants: HashMap::new(),
+            constants: FxHashMap::default(),
             next: 0,
             stage: 0,
             limit: limit.min(LIMIT),

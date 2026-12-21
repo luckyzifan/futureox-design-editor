@@ -226,12 +226,34 @@ struct ModelsFetchRequest {
     full_url: bool,
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PrivacyTestConfig {
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
+    strict_entropy: Option<bool>,
+    #[serde(default)]
+    restore_on_return: Option<bool>,
+    #[serde(default)]
+    skip_localhost: Option<bool>,
+    #[serde(default)]
+    kind_actions: Option<HashMap<String, PrivacyAction>>,
+    /// Transient secrets typed into the settings tester; merged with stored
+    /// secrets so the dry run matches the real outbound policy.
+    #[serde(default)]
+    custom_secrets: Option<Vec<String>>,
+    /// Additional allowlist entries; stored entries are always preserved.
+    #[serde(default)]
+    allowlist: Option<Vec<String>>,
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PrivacyTestRequest {
     text: String,
     #[serde(default)]
-    config: Option<PrivacyConfig>,
+    config: Option<PrivacyTestConfig>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -526,7 +548,7 @@ impl AgentCore {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(flag) = map.get(session_id) {
-            flag.store(true, Ordering::Relaxed);
+            flag.store(true, Ordering::Release);
         }
     }
 }
@@ -573,8 +595,10 @@ async fn chat_stream_handler(
     let config = core.inner.config.read().await.clone();
     let (candidates, known_secrets) = {
         let set = core.inner.providers.read().await;
-        let cd = core.inner.cooldowns.read().await;
-        let candidates = router::resolve_candidates(&set, request.provider_id.as_deref(), &config, &cd);
+        let candidates = {
+            let cd = core.inner.cooldowns.read().await;
+            router::resolve_candidates(&set, request.provider_id.as_deref(), &config, &cd)
+        };
         let mut secrets = Vec::new();
         for p in &set.items {
             for s in p.effective_secrets() {
@@ -626,9 +650,11 @@ async fn cancel_handler(State(core): State<AgentCore>, Json(body): Json<Value>) 
 }
 
 async fn list_providers(State(core): State<AgentCore>) -> Json<Value> {
-    let set = core.inner.providers.read().await;
-    let (mode, label) = providers::availability(&set);
-    let views = set.views();
+    let (views, mode, label) = {
+        let set = core.inner.providers.read().await;
+        let (mode, label) = providers::availability(&set);
+        (set.views(), mode, label)
+    };
     Json(json!({ "providers": views, "mode": mode, "label": label }))
 }
 
@@ -738,6 +764,9 @@ struct PrivacyConfigUpdate {
     /// `None` (omitted) preserves existing custom secrets; `Some([])` clears them.
     #[serde(default)]
     custom_secrets: Option<Vec<String>>,
+    /// Appends new secrets without replacing the saved list.
+    #[serde(default)]
+    append_custom_secrets: Option<Vec<String>>,
     /// `None` (omitted) preserves existing allowlist; `Some([])` clears it.
     #[serde(default)]
     allowlist: Option<Vec<String>>,
@@ -761,88 +790,148 @@ struct GatewayConfigUpdate {
 }
 
 async fn get_config(State(core): State<AgentCore>) -> Json<GatewayConfigView> {
-    let cfg = core.inner.config.read().await;
-    let cd = core.inner.cooldowns.read().await;
+    // Snapshot config and release its lock before acquiring cooldowns so these
+    // two RwLocks are never nested here.
+    let (auto_fallback, fallback_order, cooldown_secs, default_permission_mode, auto_compact_tokens, privacy) = {
+        let cfg = core.inner.config.read().await;
+        (
+            cfg.auto_fallback,
+            cfg.fallback_order.clone(),
+            cfg.cooldown_secs,
+            cfg.default_permission_mode.clone(),
+            cfg.auto_compact_tokens,
+            cfg.privacy.view(),
+        )
+    };
+    let cooldowns = core.inner.cooldowns.read().await.active_list();
     Json(GatewayConfigView {
-        auto_fallback: cfg.auto_fallback,
-        fallback_order: cfg.fallback_order.clone(),
-        cooldown_secs: cfg.cooldown_secs,
-        default_permission_mode: cfg.default_permission_mode.clone(),
-        auto_compact_tokens: cfg.auto_compact_tokens,
-        privacy: cfg.privacy.view(),
-        cooldowns: cd.active_list(),
+        auto_fallback,
+        fallback_order,
+        cooldown_secs,
+        default_permission_mode,
+        auto_compact_tokens,
+        privacy,
+        cooldowns,
     })
 }
 
 async fn update_config(State(core): State<AgentCore>, Json(update): Json<GatewayConfigUpdate>) -> Json<GatewayConfigView> {
-    let mut guard = core.inner.config.write().await;
-    if let Some(auto_fallback) = update.auto_fallback {
-        guard.auto_fallback = auto_fallback;
-    }
-    if let Some(fallback_order) = update.fallback_order {
-        guard.fallback_order = fallback_order;
-    }
-    if let Some(cooldown_secs) = update.cooldown_secs {
-        guard.cooldown_secs = cooldown_secs.min(3600);
-    }
-    if let Some(auto_compact_tokens) = update.auto_compact_tokens {
-        guard.auto_compact_tokens = auto_compact_tokens.clamp(4_000, 500_000);
-    }
-    if let Some(mode) = update.default_permission_mode {
-        guard.default_permission_mode = if matches!(mode.as_str(), "auto" | "ask" | "plan") {
-            mode
-        } else {
-            "auto".into()
-        };
-    }
-    if let Some(p) = update.privacy {
-        if let Some(enabled) = p.enabled {
-            guard.privacy.enabled = enabled;
+    let (auto_fallback, fallback_order, cooldown_secs, default_permission_mode, auto_compact_tokens, privacy) = {
+        let mut guard = core.inner.config.write().await;
+        if let Some(auto_fallback) = update.auto_fallback {
+            guard.auto_fallback = auto_fallback;
         }
-        if let Some(strict_entropy) = p.strict_entropy {
-            guard.privacy.strict_entropy = strict_entropy;
+        if let Some(fallback_order) = update.fallback_order {
+            guard.fallback_order = fallback_order;
         }
-        if let Some(restore_on_return) = p.restore_on_return {
-            guard.privacy.restore_on_return = restore_on_return;
+        if let Some(cooldown_secs) = update.cooldown_secs {
+            guard.cooldown_secs = cooldown_secs.min(3600);
         }
-        if let Some(skip_localhost) = p.skip_localhost {
-            guard.privacy.skip_localhost = skip_localhost;
+        if let Some(auto_compact_tokens) = update.auto_compact_tokens {
+            guard.auto_compact_tokens = auto_compact_tokens.clamp(4_000, 500_000);
         }
-        if let Some(kind_actions) = p.kind_actions {
-            guard.privacy.kind_actions = kind_actions;
+        if let Some(mode) = update.default_permission_mode {
+            guard.default_permission_mode = if matches!(mode.as_str(), "auto" | "ask" | "plan") {
+                mode
+            } else {
+                "auto".into()
+            };
         }
-        if let Some(custom_secrets) = p.custom_secrets {
-            guard.privacy.custom_secrets = custom_secrets
-                .into_iter()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect();
+        if let Some(p) = update.privacy {
+            if let Some(enabled) = p.enabled {
+                guard.privacy.enabled = enabled;
+            }
+            if let Some(strict_entropy) = p.strict_entropy {
+                guard.privacy.strict_entropy = strict_entropy;
+            }
+            if let Some(restore_on_return) = p.restore_on_return {
+                guard.privacy.restore_on_return = restore_on_return;
+            }
+            if let Some(skip_localhost) = p.skip_localhost {
+                guard.privacy.skip_localhost = skip_localhost;
+            }
+            if let Some(kind_actions) = p.kind_actions {
+                guard.privacy.kind_actions = kind_actions;
+            }
+            if let Some(custom_secrets) = p.custom_secrets {
+                guard.privacy.custom_secrets = custom_secrets
+                    .into_iter()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+            }
+            if let Some(append_secrets) = p.append_custom_secrets {
+                for raw in append_secrets {
+                    let secret = raw.trim().to_string();
+                    if !secret.is_empty() && !guard.privacy.custom_secrets.contains(&secret) {
+                        guard.privacy.custom_secrets.push(secret);
+                    }
+                }
+            }
+            if let Some(allowlist) = p.allowlist {
+                guard.privacy.allowlist = allowlist
+                    .into_iter()
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+            }
         }
-        if let Some(allowlist) = p.allowlist {
-            guard.privacy.allowlist = allowlist
-                .into_iter()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect();
-        }
-    }
-    let cd = core.inner.cooldowns.read().await;
+        (
+            guard.auto_fallback,
+            guard.fallback_order.clone(),
+            guard.cooldown_secs,
+            guard.default_permission_mode.clone(),
+            guard.auto_compact_tokens,
+            guard.privacy.view(),
+        )
+    };
+    let cooldowns = core.inner.cooldowns.read().await.active_list();
     Json(GatewayConfigView {
-        auto_fallback: guard.auto_fallback,
-        fallback_order: guard.fallback_order.clone(),
-        cooldown_secs: guard.cooldown_secs,
-        default_permission_mode: guard.default_permission_mode.clone(),
-        auto_compact_tokens: guard.auto_compact_tokens,
-        privacy: guard.privacy.view(),
-        cooldowns: cd.active_list(),
+        auto_fallback,
+        fallback_order,
+        cooldown_secs,
+        default_permission_mode,
+        auto_compact_tokens,
+        privacy,
+        cooldowns,
     })
 }
 
 async fn test_privacy(State(core): State<AgentCore>, Json(req): Json<PrivacyTestRequest>) -> Json<Value> {
-    let cfg = match req.config {
-        Some(c) => c,
-        None => core.inner.config.read().await.privacy.clone(),
-    };
+    let mut cfg = core.inner.config.read().await.privacy.clone();
+    if let Some(override_cfg) = req.config {
+        if let Some(enabled) = override_cfg.enabled {
+            cfg.enabled = enabled;
+        }
+        if let Some(strict_entropy) = override_cfg.strict_entropy {
+            cfg.strict_entropy = strict_entropy;
+        }
+        if let Some(restore_on_return) = override_cfg.restore_on_return {
+            cfg.restore_on_return = restore_on_return;
+        }
+        if let Some(skip_localhost) = override_cfg.skip_localhost {
+            cfg.skip_localhost = skip_localhost;
+        }
+        if let Some(kind_actions) = override_cfg.kind_actions {
+            cfg.kind_actions = kind_actions;
+        }
+        if let Some(extra_secrets) = override_cfg.custom_secrets {
+            for raw in extra_secrets {
+                let secret = raw.trim().to_string();
+                if !secret.is_empty() && !cfg.custom_secrets.iter().any(|s| s.trim() == secret) {
+                    cfg.custom_secrets.push(secret);
+                }
+            }
+        }
+        if let Some(extra_allowlist) = override_cfg.allowlist {
+            for raw in extra_allowlist {
+                let entry = raw.trim().to_string();
+                if !entry.is_empty() && !cfg.allowlist.iter().any(|s| s.trim() == entry) {
+                    cfg.allowlist.push(entry);
+                }
+            }
+        }
+    }
     let out = privacy::mask_text(&req.text, &cfg, &[], core.inner.privacy_salt);
     Json(json!({
         "maskedText": out.text,
@@ -1715,6 +1804,75 @@ mod session_tests {
         }
         std::fs::remove_dir_all(&db_dir).ok();
         assert!(sse_out.contains("privacy_blocked"), "CC Switch DB cloud profile bypassed privacy Block: {sse_out}");
+    }
+
+    #[tokio::test]
+    async fn issue_4489_privacy_test_keeps_stored_secrets_and_allowlist_and_append_preserves_existing() {
+        let core = AgentCore::from_providers(ProviderSet {
+            items: vec![providers::local_provider()],
+            active: "local".into(),
+        });
+        let token = core.auth_token().to_string();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, core.router()).await.unwrap() });
+        let client = reqwest::Client::new();
+
+        let saved: Value = client
+            .post(format!("http://{addr}/v1/config"))
+            .bearer_auth(&token)
+            .json(&json!({
+                "privacy": {
+                    "enabled": true,
+                    "customSecrets": ["STORED-SECRET-42"],
+                    "allowlist": ["sk-proj-keep1234567890abcdef1234"]
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(saved.pointer("/privacy/customSecretCount").and_then(Value::as_u64), Some(1));
+
+        let appended: Value = client
+            .post(format!("http://{addr}/v1/config"))
+            .bearer_auth(&token)
+            .json(&json!({ "privacy": { "appendCustomSecrets": ["NEW-SECRET-99"] } }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(appended.pointer("/privacy/customSecretCount").and_then(Value::as_u64), Some(2));
+
+        let tested: Value = client
+            .post(format!("http://{addr}/v1/privacy/test"))
+            .bearer_auth(&token)
+            .json(&json!({
+                "text": "stored STORED-SECRET-42 new NEW-SECRET-99 typed TEMP-SECRET-777 keep sk-proj-keep1234567890abcdef1234 mask sk-proj-mask1234567890abcdef1234",
+                "config": {
+                    "enabled": true,
+                    "strictEntropy": false,
+                    "restoreOnReturn": true,
+                    "skipLocalhost": true,
+                    "customSecrets": ["TEMP-SECRET-777"]
+                }
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let masked = tested["maskedText"].as_str().unwrap();
+        assert!(!masked.contains("STORED-SECRET-42"), "stored secret must be redacted: {masked}");
+        assert!(!masked.contains("NEW-SECRET-99"), "appended secret must be redacted: {masked}");
+        assert!(!masked.contains("TEMP-SECRET-777"), "transient tester secret must be redacted: {masked}");
+        assert!(masked.contains("sk-proj-keep1234567890abcdef1234"), "stored allowlist must not be masked: {masked}");
+        assert!(!masked.contains("sk-proj-mask1234567890abcdef1234"), "non-allowlisted key must be masked: {masked}");
     }
 
     #[tokio::test]

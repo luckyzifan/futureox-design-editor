@@ -8,6 +8,10 @@ import { resolveListedFace } from './font-catalog'
 import { installAndApplyImportedFonts, parseImportedFontFiles } from './font-file-import'
 import { ImportOwner } from './import-ownership'
 import { MultiStylePanel } from './MultiStylePanel'
+import { FigmaMultiSharedStylePicker } from './FigmaSharedStylePicker'
+import { beginSharedStyleEdit, detachEditedSharedStyles } from './inspector-style-edit'
+import { pruneInvalidIndexedBindings } from './paint-row-clipboard'
+import { MultiSelectionExportPanel } from './MultiSelectionExportPanel'
 import { AppSelect } from './AppSelect'
 import {smartSelection,smartSpacing} from './smart-selection'
 import { AlignmentControls, FlipControls } from './AlignmentControls'
@@ -20,7 +24,8 @@ import type { Editor } from './engine'
 import { type DesignNode, type NodeBlend, type TextStyle, blendModes } from './model'
 import { applyWholeTextStyle, setWholeTextFontSize } from './text'
 import { commonValue, resizeNodeDimension, selectionMetric, setNodePosition, type SelectionMetric } from './selection-properties'
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEditorPanelSlice } from './editor-selectors'
 import { createPortal } from 'react-dom'
 import { clampAnchoredMenu } from './anchored-menu'
 import { selectionLocalBounds, rotateNode, rotateNodeAroundWorld } from './canvas-view'
@@ -29,27 +34,12 @@ import { formatAngleDegrees } from './selection-handles'
 import { nodeDegreesForPanelAngle, panelRotationDegrees } from './rotation-field'
 import { MixedNumberField } from './MixedNumberField'
 import { TextSizingControls } from './TextSizingControls'
+import { MultiSelectionLayoutControls } from './MultiSelectionLayoutControls'
 import { useInterfacePreferences } from './interface-preference'
 import { canAutoPinChild } from './layout-constraints'
 import { commitPendingEdits } from './pending-edits'
 import { useSketchStyleOptions } from './StylePropertyRow'
 import { SketchSourceOverrideSettings } from './SketchSourceOverrideSettings'
-import {
-  applySketchExportPreset,
-  clearSketchExportFormats,
-  defaultLayerExportSetting,
-  nextLayerExportSetting,
-  readSketchExportSize,
-  setSketchExportSize,
-  type SketchExportPresetId,
-} from './export-metadata'
-import { applyExportPresetToNode, useExportPresets } from './export-presets'
-import {
-  FIGMA_EXPORT_SCALE_PRESETS,
-  exportScalePresetId,
-  isFigmaVectorExportFormat,
-  nextFigmaExportSuffix,
-} from './layer-export-choices'
 import { isEffectivelyLocked } from './layer-lock'
 import { dispatchEditorCommand } from './editor-commands'
 import { Crosshair, Eye, EyeOff, LayoutTemplate, Link2, LockKeyhole, RotateCw, Unlink2, UnlockKeyhole } from 'lucide-react'
@@ -62,7 +52,7 @@ import { applyMultiEditText, isMultiFrameSelection } from './multi-edit'
  * commits once for the whole selection, so one undo restores all layers. */
 function SharedTextFontControl({ editor, nodes }: { editor: Editor; nodes: DesignNode[] }) {
   const { tr } = usePropertyText()
-  const { doc } = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
+  const doc = useEditorPanelSlice(editor, panel => panel.doc, Object.is)
   const [imports] = useState(() => new ImportOwner())
   useEffect(() => { imports.activate(); return () => imports.dispose() }, [imports])
   const ids = nodes.map(node => node.id)
@@ -121,7 +111,6 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
   const sketch = uiMode === 'sketch'
   const removeStacks = useSketchStyleOptions(sketch)
   const en = locale === 'en'
-  const exportPresets = useExportPresets()
   const [booleanMenu, setBooleanMenu] = useState<{ left: number; top: number; maxHeight: number } | null>(null)
   const [componentMenu, setComponentMenu] = useState<{ x: number; y: number; trigger: HTMLButtonElement } | null>(null)
   const booleanOpen = !!booleanMenu
@@ -162,7 +151,10 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
   })
   const selectionPivot = useSyncExternalStore(editor.subscribeSelectionPivot, () => editor.selectionPivot)
   const anglePivot = selectionPivot?.visible ? selectionPivotWorld(editor) : null
-  const ids = nodes.map((node) => node.id)
+  const baseDoc = editor.state.doc
+  const basePage = editor.state.page
+  const parents = editor.parentMap(baseDoc)
+  const ids = useMemo(() => nodes.map((node) => node.id), [nodes])
   const liveNodes = liveGeometry
     ? nodes.map(node => {
       const patch = liveGeometry.patches[node.id]
@@ -174,17 +166,32 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
       } : node
     })
     : nodes
-  const geometryDocument = liveNodes === nodes ? editor.state.doc : {
-    ...editor.state.doc,
-    nodes: { ...editor.state.doc.nodes, ...Object.fromEntries(liveNodes.map(node => [node.id, node])) },
-  }
-  const readUnits = propertyUnitReader(geometryDocument)
-  const styleDescription = styleUnitDescription(editor.state.doc, nodes.filter(n => n.kind === 'text' || n.strokes.length || n.effects.length).map(n => n.id), editor.parentMap())
+  const geometryDocument = useMemo(() => {
+    if (liveNodes === nodes || !liveGeometry) return baseDoc
+    // Prototype delegation overlays only the K live-patched nodes in O(K)
+    // instead of shallow-copying the full N-node dictionary on every 60fps drag frame.
+    const overlayNodes = Object.create(baseDoc.nodes) as typeof baseDoc.nodes
+    for (let i = 0; i < liveNodes.length; i++) {
+      const liveNode = liveNodes[i]
+      if (liveGeometry.patches[liveNode.id]) overlayNodes[liveNode.id] = liveNode
+    }
+    return { ...baseDoc, nodes: overlayNodes }
+  }, [baseDoc, liveGeometry, liveNodes, nodes])
+  const readUnits = propertyUnitReader(geometryDocument, parents)
+  const styleDescription = useMemo(
+    () => styleUnitDescription(baseDoc, nodes.filter(n => n.kind === 'text' || n.strokes.length || n.effects.length).map(n => n.id), parents),
+    [baseDoc, nodes, parents],
+  )
   const update = (label: string, change: (node: DesignNode, units: PropertyUnitReader) => void, targets = ids) => {
     // Read the current published snapshot when an edit commits, rather than
     // closing over the possibly older panel render or an evolving Immer draft.
     const units = propertyUnitReader(editor.state.doc)
-    editor.updateProperties(targets, node => change(node, units), label)
+    editor.updateProperties(targets, node => {
+      const styleEdit = sketch ? undefined : beginSharedStyleEdit(node)
+      change(node, units)
+      if (styleEdit) detachEditedSharedStyles(node, styleEdit)
+      pruneInvalidIndexedBindings(node)
+    }, label)
   }
   const metric = (field: SelectionMetric, input: number | string) => update('修改所选图层属性', (node, units) => {
     const resolved = field === 'rotation' || field === 'opacity' ? undefined : units(node.id)
@@ -204,16 +211,18 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
       resizeNodeDimension(node, field, value, doc, resolved, pins)
     }
   })
-  const parents = editor.parentMap()
-  const anyLocked = nodes.some(node => isEffectivelyLocked(editor.state.doc, node.id, parents))
+  const anyLocked = useMemo(() => nodes.some(node => isEffectivelyLocked(baseDoc, node.id, parents)), [baseDoc, nodes, parents])
   const structureDisabled = editor.state.busy || editor.interactionActive || anyLocked
   const showComponentOptions = nodes.length > 1 && editor.topSelection(true).length === nodes.length &&
     nodes.every(n => n.kind !== 'section' && !n.component && !n.componentSet && !n.instance && !n.instanceOrigin)
   const componentOptionsLabel = locale === 'en' ? 'Create component options' : '创建组件选项'
-  const smartIds = anyLocked ? [] : editor.topSelection()
-  const smart = smartIds.length >= 2 && smartIds.length <= 256
-    ? smartSelection(editor.state.doc, editor.state.page, smartIds, editor.entries(), sketch)
-    : null
+  const smart = useMemo(() => {
+    if (anyLocked) return null
+    const smartIds = editor.topSelection()
+    return smartIds.length >= 2 && smartIds.length <= 256
+      ? smartSelection(baseDoc, basePage, smartIds, editor.entries(), sketch)
+      : null
+  }, [anyLocked, baseDoc, basePage, editor, nodes, sketch])
   const spacingBesideTidy = !!smart && sketch && (smart.x.length === 1 || smart.y.length === 1)
   const spacingFields = smart && <div className="selection-spacing-fields field-grid">
     {(['x', 'y'] as const).filter(axis => smart[axis].length > 1).map(axis => {
@@ -293,7 +302,8 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
   }, [sharedTextValue, textIds.join(',')])
   const textSizing = textNodes.length === nodes.length && <TextSizingControls editor={editor} nodes={textNodes} sketch={sketch} />
   const roundedLayers = nodes.every(node => ROUNDED_RADIUS_KINDS.has(node.kind))
-  const cornerRadius = roundedLayers ? commonValue(nodes.map(node => commonValue(node.radii.map(radius => radius * readUnits(node.id).style)))) : undefined
+  const cornerRadii = roundedLayers ? nodes.map(node => node.radii.map(radius => radius * readUnits(node.id).style)) : []
+  const cornerRadius = roundedLayers ? commonValue(cornerRadii.map(values => commonValue(values))) : undefined
   const fillRuleState = selectionFillRuleState(editor.state.doc, ids, parents)
   const componentOptionsControl = showComponentOptions && <>
     <button type="button" aria-label={componentOptionsLabel} title={componentOptionsLabel}
@@ -373,7 +383,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
                 void editor.geometry(op)
               }}
             >
-              {booleanOperationLabel(op, locale)}
+              {booleanOperationLabel(op, locale, uiMode)}
             </button>
           ))}
         </div>,
@@ -443,10 +453,10 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
         {sketch && <>{dimensions}{textSizing}</>}
       </section>
       {!sketch && <section className="layout-panel" data-property-section="layout">
-        <h3>{tr('布局')}<button type="button" disabled={structureDisabled}
+        <h3>{tr('布局')}<span className="inspector-heading-actions">{nodes.some(node => node.kind === 'frame') && <FigmaMultiSharedStylePicker editor={editor} nodes={nodes.filter(node => node.kind === 'frame')} field="layoutGrids" />}<button type="button" disabled={structureDisabled}
           aria-label={tr('添加自动布局')} title={tr('添加自动布局')}
-          onClick={() => void dispatchEditorCommand(editor, 'auto-layout')}><LayoutTemplate size={15} /></button></h3>
-        {dimensions}{textSizing}
+          onClick={() => void dispatchEditorCommand(editor, 'auto-layout')}><LayoutTemplate size={15} /></button></span></h3>
+        {dimensions}<MultiSelectionLayoutControls editor={editor} nodes={nodes} />{textSizing}
       </section>}
       </fieldset>
       </fieldset>
@@ -458,7 +468,12 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
         <div className={sketch ? undefined : 'multi-appearance-row'}>
           {metricField('opacity', '透明度 %')}
           {roundedLayers && <MixedNumberField label={tr('圆角')} caption="⌜" historyLabel="圆角" unit="length" diagnosticFamily={2}
-            value={cornerRadius} min={0} onChange={radius => update('修改所选图层圆角', (node, units) => {
+            value={cornerRadius} bases={cornerRadii.flat()} min={0}
+            onExpression={expr => update('修改所选图层圆角', (node, units) => {
+              const scale = units(node.id).style
+              node.radii = node.radii.map(radius => Math.max(0, propertyExpression(expr, radius * scale, 'length') / scale)) as DesignNode['radii']
+            })}
+            onChange={radius => update('修改所选图层圆角', (node, units) => {
               const value = radius / units(node.id).style
               node.radii = [value, value, value, value]
             })} />}
@@ -539,7 +554,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
       {smart && !spacingBesideTidy && <section><h3>{tr("智能选择")}</h3>{spacingFields}</section>}
       <SelectionColorsPanel editor={editor} />
       {!!textNodes.length && <FontManagementPanel editor={editor} ids={textIds} />}
-      {!!textNodes.length && <section aria-label={tr("多选文字")}><h3>{tr(sketch ? '字符' : '排版')}</h3>
+      {!!textNodes.length && <section aria-label={tr("多选文字")}><h3>{tr(sketch ? '字符' : '排版')}{!sketch && <FigmaMultiSharedStylePicker editor={editor} nodes={textNodes} field="textStyle" />}</h3>
         <SharedTextFontControl editor={editor} nodes={textNodes} />
         {textNodes.length >= 2 && (
           <label className="multi-edit-text-field">
@@ -558,11 +573,25 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
             />
           </label>
         )}
-        <MixedNumberField unitDescription={styleUnitDescription(editor.state.doc, textIds, editor.parentMap())} historyLabel="字号" diagnosticFamily={2} unit="length" label={tr("字号")} caption={locale === 'en' ? 'Sz' : '字号'} min={1} max={4096}
-          value={commonValue(textNodes.map(n => n.fontSize * readUnits(n.id).style))}
-          onChange={v => update('批量修改字号', (n, units) => setWholeTextFontSize(n, v / units(n.id).style), textIds)}/>
-        <MixedNumberField historyLabel="字重" diagnosticFamily={2} unit="number" label={tr("字重")} min={1} max={1000} value={commonValue(textNodes.map(n => n.textStyle?.weight ?? 400))}
-          onChange={weight => update('批量修改字重', n => applyWholeTextStyle(n, { weight }), textIds)}/>
+        {(() => {
+          const sizes = textNodes.map(n => n.fontSize * readUnits(n.id).style)
+          const weights = textNodes.map(n => n.textStyle?.weight ?? 400)
+          return <>
+            <MixedNumberField unitDescription={styleUnitDescription(editor.state.doc, textIds, editor.parentMap())} historyLabel="字号" diagnosticFamily={2} unit="length" label={tr("字号")} caption={locale === 'en' ? 'Sz' : '字号'} min={1} max={4096}
+              value={commonValue(sizes)} bases={sizes}
+              onExpression={expr => update('批量修改字号', (n, units) => {
+                const scale = units(n.id).style
+                const value = Math.max(1, Math.min(4096, propertyExpression(expr, n.fontSize * scale, 'length')))
+                setWholeTextFontSize(n, value / scale)
+              }, textIds)}
+              onChange={v => update('批量修改字号', (n, units) => setWholeTextFontSize(n, v / units(n.id).style), textIds)}/>
+            <MixedNumberField historyLabel="字重" diagnosticFamily={2} unit="number" label={tr("字重")} min={1} max={1000} value={commonValue(weights)} bases={weights}
+              onExpression={expr => update('批量修改字重', n => applyWholeTextStyle(n, {
+                weight: Math.max(1, Math.min(1000, propertyExpression(expr, n.textStyle?.weight ?? 400, 'number'))),
+              }), textIds)}
+              onChange={weight => update('批量修改字重', n => applyWholeTextStyle(n, { weight }), textIds)}/>
+          </>
+        })()}
         <label className="labeled-select">{tr("文字对齐")}<AppSelect
           ariaLabel={tr("文字对齐")}
           value={commonValue(textNodes.map(n => n.textStyle?.align ?? 'start')) ?? ''}
@@ -588,74 +617,7 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
         {nodes.every((node) => node.component) && <button type="button" disabled={structureDisabled} onClick={() => editor.combineVariants()}>{tr("组合为变体")}</button>}
       </div></section>
       {sketch && nodes.every(node => node.component) && <SketchSourceOverrideSettings editor={editor} sources={nodes} />}
-      <section aria-label={tr('图层导出设置')} data-property-section="export">
-        <h3>{tr('导出')}</h3>
-        <div className="selection-actions">
-          {sketch && <AppSelect
-            ariaLabel={en ? 'Export presets for selection' : '所选图层导出预设'}
-            value=""
-            minMenuWidth={200}
-            triggerTestId="multi-export-presets"
-            menuTestId="multi-export-presets-menu"
-            options={[
-              { value: '', label: en ? 'Presets…' : '预设…' },
-              ...exportPresets.map(preset => ({ value: preset.id, label: preset.name })),
-            ]}
-            onChange={next => {
-              const presetId = next
-              if (!presetId || !commitPendingEdits(editor)) return
-              const chosen = exportPresets.find(item => item.id === presetId)
-              if (chosen) {
-                editor.updateProperties(ids, (node, doc) => applyExportPresetToNode(doc, node, chosen), '应用导出预设')
-              } else {
-                editor.updateProperties(ids, (node, doc) => applySketchExportPreset(doc, node, presetId as SketchExportPresetId), '应用导出预设')
-              }
-            }}
-          />}
-          <AppSelect
-            ariaLabel={en ? 'Export scale for selection' : '所选图层导出倍率'}
-            value=""
-            minMenuWidth={120}
-            triggerTestId="multi-export-scale"
-            menuTestId="multi-export-scale-menu"
-            options={[
-              { value: '', label: en ? 'Scale…' : '倍率…' },
-              ...FIGMA_EXPORT_SCALE_PRESETS.map(preset => {
-                const id = exportScalePresetId(preset)
-                return { value: id, label: id }
-              }),
-            ]}
-            onChange={next => {
-              const preset = FIGMA_EXPORT_SCALE_PRESETS.find(item => exportScalePresetId(item) === next)
-              if (!preset || !commitPendingEdits(editor)) return
-              editor.updateProperties(ids, (node, doc) => {
-                node.exportSettings ??= []
-                if (!node.exportSettings.length) node.exportSettings.push(defaultLayerExportSetting())
-                const item = node.exportSettings[0]
-                if (!sketch && item && isFigmaVectorExportFormat(item.format)) return
-                const previous = readSketchExportSize(doc, node, 0)
-                setSketchExportSize(doc, node, 0, preset)
-                if (item) item.suffix = nextFigmaExportSuffix(item.suffix, previous, preset)
-              }, '修改图层导出设置')
-            }}
-          />
-          <button
-            type="button"
-            aria-label={removeStacks ? (en ? 'Remove all export settings from selection' : '移除所选图层的全部导出设置')
-              : (en ? 'Add export setting to selection' : '为所选图层添加导出设置')}
-            disabled={removeStacks ? !nodes.some(node => node.exportSettings?.length)
-              : !nodes.some(node => (node.exportSettings?.length ?? 0) < 16)}
-            onClick={() => {
-              if (!commitPendingEdits(editor)) return
-              editor.updateProperties(ids, (node, document) => {
-                if (removeStacks) { clearSketchExportFormats(document, node); return }
-                node.exportSettings ??= []
-                if (node.exportSettings.length < 16) node.exportSettings.push(nextLayerExportSetting(document, node))
-              }, removeStacks ? '移除全部导出设置' : '添加图层导出设置')
-            }}
-          >{removeStacks ? '−' : '＋'}</button>
-        </div>
-      </section>
+      <MultiSelectionExportPanel editor={editor} nodes={nodes} sketch={sketch} removeStacks={removeStacks} />
       </fieldset>
     </div>
   </aside>

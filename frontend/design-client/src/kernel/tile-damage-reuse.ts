@@ -2,7 +2,8 @@ import { documentTransition, documentTransitionNodeIds, equalValue, peekChangedN
 import { apply, bounds, intersects, unionBounds, type SceneEntry } from '../geometry'
 import { immutableDocument } from '../immutable-document'
 import { identity, supportsIndividualStrokes, type Bounds, type DesignDocument, type DesignNode, type Matrix, type Point } from '../model'
-import { hasSketchSmartLayout, sceneDependencies } from '../page-edit-scope'
+import { hasSketchSmartLayout, sceneDependencies, componentEffectIndex, hasMaskSemantic,
+  hasVisibleBackdropEffect, visualTopologyMatches } from '../scene-dependencies'
 import { maximumStrokeWidth } from '../stroke-profile'
 import { pageBackdropPadding } from './interaction-layers'
 import { kernelBounds, kernelTextInkBounds } from './picking'
@@ -79,16 +80,8 @@ export function displacedChildPermutationIds(a: readonly string[], b: readonly s
   return displaced
 }
 
-function hasMaskSemantic(node: DesignNode): boolean {
-  return node.mask || node.maskChain != null || node.sketchFade != null
-}
-
 function hasVisibleBackdropKind(node: DesignNode, kind: 'background-blur' | 'glass'): boolean {
   return node.effects.some(effect => effect.visible && effect.kind === kind)
-}
-
-function hasVisibleBackdropEffect(node: DesignNode): boolean {
-  return node.effects.some(effect => effect.visible && (effect.kind === 'background-blur' || effect.kind === 'glass'))
 }
 
 function hasUnboundedOrDynamicEffect(node: DesignNode): boolean {
@@ -266,22 +259,6 @@ function pagesStructurallyMatch(doc: DesignDocument, entry: PageTopologyEntry): 
   return true
 }
 
-/** True when every changed node keeps the two predicates the page scan reads:
- * mask semantics (root masks) and visible backdrop effects (`backdropReaderIds`
- * and component-master checks). Structural/reference invariants are guaranteed
- * by the transition witness flags. */
-function topologyTransparent(before: DesignDocument, after: DesignDocument, ids: ReadonlySet<string>): boolean {
-  for (const id of ids) {
-    const prev = before.nodes[id]
-    const next = after.nodes[id]
-    if (!prev || !next) return false
-    if (hasMaskSemantic(prev) !== hasMaskSemantic(next)) return false
-    if ((prev.effects.length > 0 && hasVisibleBackdropEffect(prev)) !==
-        (next.effects.length > 0 && hasVisibleBackdropEffect(next))) return false
-  }
-  return true
-}
-
 function scanPageStructure(
   doc: DesignDocument,
   pageId: string,
@@ -307,7 +284,7 @@ function scanPageStructure(
     stack.push(page.children[i], page.id)
   }
 
-  const componentBackdropMemo = new Map<string, boolean>()
+  const componentBackdropMemo = componentEffectIndex(doc)
   const componentHasBackdropOrSpecial = (componentId: string, active = new Set<string>()): boolean => {
     const cached = componentBackdropMemo.get(componentId)
     if (cached !== undefined) return cached
@@ -396,7 +373,7 @@ function pageTopologyEntry(
     const previous = link.before
     if (!immutableDocument(previous)) break
     const ids = documentTransitionNodeIds(previous, cursor)
-    if (!ids || !topologyTransparent(previous, cursor, ids)) break
+    if (!ids || !visualTopologyMatches(previous, cursor, ids)) break
     const inherited = pageTopologyCache.get(previous)?.get(pageId)
     if (inherited && pagesStructurallyMatch(doc, inherited)) { entry = inherited; break }
     cursor = previous

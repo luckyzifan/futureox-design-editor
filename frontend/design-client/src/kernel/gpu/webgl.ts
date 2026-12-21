@@ -32,19 +32,26 @@ export class WebGlDriver implements Driver {
   drawCalls = 0
   triangles = 0
   private gl: WebGL2RenderingContext
-  private program: WebGLProgram
-  private presentProgram: WebGLProgram
+  readonly parallelShaderCompile: boolean
+  private program?: WebGLProgram
+  private presentProgram?: WebGLProgram
   private encodedP3 = false
   private compileMode?: (mode: number) => WebGLProgram
+  private compileByteMode?: (mode: number) => WebGLProgram
   private modePrograms = new Map<number, WebGLProgram>()
+  private byteModePrograms = new Map<number, WebGLProgram>()
   private allowedModes = new Set<number>()
   private areaProgram?: WebGLProgram
+  private createArea?: () => WebGLProgram
   private filterProgram?: WebGLProgram
   private createFilter?: () => WebGLProgram
   readonly certifiedFilter: boolean
-  private meshProgram: WebGLProgram
-  private whiteProgram: WebGLProgram
-  private solidProgram: WebGLProgram
+  private meshProgram?: WebGLProgram
+  private createMesh?: () => WebGLProgram
+  private whiteProgram?: WebGLProgram
+  private createWhite?: () => WebGLProgram
+  private solidProgram?: WebGLProgram
+  private createSolid?: () => WebGLProgram
   private solidTexture: WebGLTexture
   private lastSolid?: Float32Array
   private uniforms: WebGLBuffer
@@ -106,6 +113,7 @@ export class WebGlDriver implements Driver {
     if (managed && !gl.getExtension('EXT_color_buffer_float'))
       throw new Error('WebGL2 缺少 EXT_color_buffer_float，不能渲染 HDR')
     this.description = String(gl.getParameter(gl.RENDERER))
+    this.parallelShaderCompile = !!gl.getExtension('KHR_parallel_shader_compile')
     this.canvas.addEventListener('webglcontextlost', (e) => {
       e.preventDefault()
       this.lost = true
@@ -115,24 +123,29 @@ export class WebGlDriver implements Driver {
       const s = gl.createShader(type)!
       gl.shaderSource(s, source)
       gl.compileShader(s)
-      if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
-        const error = gl.getShaderInfoLog(s)
-        gl.deleteShader(s)
-        throw new Error(`GLSL 编译失败：${error}`)
-      }
       return s
     }
     const program = (v: string, f: string) => {
+      // Attach and link before querying status so KHR_parallel_shader_compile
+      // drivers can compile vertex and fragment stages concurrently.
       const p = gl.createProgram()!,
         vs = shader(gl.VERTEX_SHADER, v),
         fs = shader(gl.FRAGMENT_SHADER, f)
       gl.attachShader(p, vs)
       gl.attachShader(p, fs)
       gl.linkProgram(p)
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) {
+        const vsErr = !gl.getShaderParameter(vs, gl.COMPILE_STATUS) ? gl.getShaderInfoLog(vs) : null
+        const fsErr = !gl.getShaderParameter(fs, gl.COMPILE_STATUS) ? gl.getShaderInfoLog(fs) : null
+        const linkErr = gl.getProgramInfoLog(p)
+        gl.deleteShader(vs)
+        gl.deleteShader(fs)
+        gl.deleteProgram(p)
+        if (vsErr || fsErr) throw new Error(`GLSL 编译失败：${vsErr || fsErr}`)
+        throw new Error(linkErr || 'WebGL 链接失败')
+      }
       gl.deleteShader(vs)
       gl.deleteShader(fs)
-      if (!gl.getProgramParameter(p, gl.LINK_STATUS))
-        throw new Error(gl.getProgramInfoLog(p) || 'WebGL 链接失败')
       const block = gl.getUniformBlockIndex(p, 'Params')
       if (block !== gl.INVALID_INDEX) gl.uniformBlockBinding(p, block, 0)
       gl.useProgram(p)
@@ -151,18 +164,19 @@ export class WebGlDriver implements Driver {
       this.modePrograms.set(0, this.compileMode(0))
       this.presentProgram = this.compileMode(14)
     } else {
-      this.program = this.presentProgram = program(quad, fragment)
+      // Specialize byte modes lazily on first dispatch instead of compiling
+      // the full all-mode uber-shader synchronously during WebGL2 startup.
+      this.compileByteMode = (mode) =>
+        program(quad, fragment.replace('#version 300 es', `#version 300 es\n#define COMPOSITOR_MODE ${mode}`))
       this.compileMode = mode => program(quad, fragment.replace(byteSampling, sampling)
         .replace('#version 300 es', `#version 300 es\n#define COMPOSITOR_MODE ${mode}`))
     }
     if (managed) this.createFilter = () => program(quad, exactFilterGlsl(this.certifiedFilter))
-    this.areaProgram = program(quad, areaShaderGlsl)
-    this.meshProgram = program(mesh, white)
-    this.whiteProgram = program(quad, white)
-    this.solidProgram = program(
-      solidVertex,
-      fragment.replace('#version 300 es', '#version 300 es\n#define SOLID_BATCH'),
-    )
+    this.createArea = () => program(quad, areaShaderGlsl)
+    this.createMesh = () => program(mesh, white)
+    this.createWhite = () => program(quad, white)
+    this.createSolid = () =>
+      program(solidVertex, fragment.replace('#version 300 es', '#version 300 es\n#define SOLID_BATCH'))
     this.solidTexture = gl.createTexture()!
     this.uniforms = gl.createBuffer()!
     gl.bindBuffer(gl.UNIFORM_BUFFER, this.uniforms)
@@ -198,6 +212,27 @@ export class WebGlDriver implements Driver {
     }
     if (!program) throw new Error(`Exact compositor pipeline ${mode} not prepared`)
     return program
+  }
+  private byteProgram(mode: number) {
+    let program = this.byteModePrograms?.get(mode)
+    if (!program && this.compileByteMode && Number.isInteger(mode) && mode >= 0) {
+      program = this.compileByteMode(mode)
+      this.byteModePrograms ??= new Map()
+      this.byteModePrograms.set(mode, program)
+    }
+    return program ?? this.presentProgram ?? this.program
+  }
+  private getAreaProgram() {
+    return (this.areaProgram ??= this.createArea?.())
+  }
+  private getMeshProgram() {
+    return (this.meshProgram ??= this.createMesh?.())
+  }
+  private getWhiteProgram() {
+    return (this.whiteProgram ??= this.createWhite?.())
+  }
+  private getSolidProgram() {
+    return (this.solidProgram ??= this.createSolid?.())
   }
   async prepareFilters() {
     this.filterProgram ??= this.createFilter?.()
@@ -507,7 +542,7 @@ export class WebGlDriver implements Driver {
   }
   mask(path: PathMesh, target: Texture, sampleIndex?: number) {
     if (path.area) {
-      if (!this.areaProgram) throw new Error('Coverage program unavailable')
+      if (!this.getAreaProgram()) throw new Error('Coverage program unavailable')
       const u = parameters(path.rect)
       u[16] = 31
       u[36] = path.area.first
@@ -564,7 +599,9 @@ export class WebGlDriver implements Driver {
           gl.enable(gl.STENCIL_TEST)
           gl.colorMask(false, false, false, false)
           this.set(u)
-          gl.useProgram(this.meshProgram)
+          const meshProgram = this.getMeshProgram()
+          if (!meshProgram) throw new Error('Mesh program unavailable')
+          gl.useProgram(meshProgram)
           gl.bindVertexArray(this.vao)
           if (path.rule === 'union') {
             gl.stencilFunc(gl.ALWAYS, 1, 255)
@@ -585,7 +622,9 @@ export class WebGlDriver implements Driver {
           gl.stencilMask(0)
           gl.stencilFunc(gl.NOTEQUAL, 0, path.rule === 'evenodd' ? 1 : 255)
           gl.stencilOp(gl.KEEP, gl.KEEP, gl.KEEP)
-          gl.useProgram(this.whiteProgram)
+          const whiteProgram = this.getWhiteProgram()
+          if (!whiteProgram) throw new Error('White fill program unavailable')
+          gl.useProgram(whiteProgram)
           gl.bindVertexArray(this.quadVao)
           gl.drawArrays(gl.TRIANGLES, 0, 3)
           this.drawCalls++
@@ -627,7 +666,7 @@ export class WebGlDriver implements Driver {
     if (inputs.includes(target)) throw new Error('GPU texture feedback loop')
     gl.bindFramebuffer(gl.FRAMEBUFFER, target.framebuffer!)
     gl.viewport(0, 0, target.width, target.height)
-    const program = u[16] === 31 ? this.areaProgram : this.managed && u[16] === 22 ? this.filterProgram : (this.managed || u[16] === 61 || u[16] === 62 || u[16] === 64 || u[16] === 65) ? this.compositorProgram(u[16]) : this.program
+    const program = u[16] === 31 ? this.getAreaProgram() : this.managed && u[16] === 22 ? this.filterProgram : (this.managed || u[16] === 61 || u[16] === 62 || u[16] === 64 || u[16] === 65) ? this.compositorProgram(u[16]) : this.byteProgram(u[16])
     if (!program) throw new Error(`Exact compositor pipeline ${u[16]} not prepared`)
     gl.useProgram(program)
     gl.bindVertexArray(this.quadVao)
@@ -732,7 +771,9 @@ export class WebGlDriver implements Driver {
     gl.disable(gl.BLEND)
     gl.disable(gl.SCISSOR_TEST)
     gl.disable(gl.STENCIL_TEST)
-    gl.useProgram(this.solidProgram)
+    const solidProgram = this.getSolidProgram()
+    if (!solidProgram) throw new Error('Solid batch program unavailable')
+    gl.useProgram(solidProgram)
     gl.bindVertexArray(this.quadVao)
     this.set(u)
     gl.drawArraysInstanced(gl.TRIANGLES, 0, 6, data.length / SOLID_INSTANCE_FLOATS)
@@ -802,7 +843,7 @@ export class WebGlDriver implements Driver {
     u[245] = this.encodedP3 ? 1 : 0
     previewUniforms(u, preview, true)
     if (bytePreview) u[16] = 33
-    const presentProgram = this.managed && preview ? this.compositorProgram(u[16]) : this.presentProgram
+    const presentProgram = this.managed ? (preview ? this.compositorProgram(u[16]) : this.presentProgram) : this.byteProgram(u[16])
     if (!presentProgram) throw new Error('Exact presentation pipeline not prepared')
     gl.useProgram(presentProgram)
     this.set(u)
@@ -849,12 +890,19 @@ export class WebGlDriver implements Driver {
     this.releaseMsaa()
     for (const t of [...this.textures]) this.destroy(t)
     const gl = this.gl
-    for (const program of new Set([this.program, this.presentProgram, ...this.modePrograms.values()])) gl.deleteProgram(program)
-    if (this.areaProgram) gl.deleteProgram(this.areaProgram)
-    if (this.filterProgram) gl.deleteProgram(this.filterProgram)
-    gl.deleteProgram(this.meshProgram)
-    gl.deleteProgram(this.whiteProgram)
-    gl.deleteProgram(this.solidProgram)
+    for (const program of new Set([
+      this.program,
+      this.presentProgram,
+      ...this.modePrograms.values(),
+      ...this.byteModePrograms.values(),
+      this.areaProgram,
+      this.filterProgram,
+      this.meshProgram,
+      this.whiteProgram,
+      this.solidProgram,
+    ])) {
+      if (program) gl.deleteProgram(program)
+    }
     gl.deleteTexture(this.solidTexture)
     gl.deleteTexture(this.curves)
     gl.deleteBuffer(this.vertices)

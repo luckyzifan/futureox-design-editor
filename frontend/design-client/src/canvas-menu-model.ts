@@ -6,7 +6,7 @@ import { canvasCommandLabel, canvasText } from './canvas-interface-messages'
 import type { Editor } from './engine'
 import type { EditorCommand } from './editor-commands'
 import { container, type DesignNode, type Point } from './model'
-import { userPages } from './fig-document'
+import { realPages } from './fig-document'
 import { formatShortcutCombo, shortcutLabel, shortcutLabels, shortcutPlatform, type ShortcutAction, type ShortcutContext } from './shortcut-profiles'
 import { getShortcutProfile, isShortcutProfileExplicit } from './shortcut-preference'
 import { desktopBridge } from './desktop'
@@ -29,9 +29,11 @@ import { canChangeSketchContainer } from './sketch-sections'
 import { isVectorEditableNode } from './vector-editing-depth'
 import { splitVectorPaths } from './vector-split-paths'
 import { sketchActionCommandLabel } from './tool-registry'
+import { instanceHasChanges } from './components'
 import { sketchSelectivePasteCommandIds, sketchSelectivePasteSpecs } from './sketch-selective-paste'
 import { canSizeToFill } from './sketch-sizing-commands'
 import { canSetSketchThumbnail, isSelectionSketchThumbnail } from './sketch-thumbnail'
+import { canConvertToHotspot, canRemovePrototypeLinks, canSetPrototypeStart } from './sketch-prototype-actions'
 import {
   canReduceImageSize,
   canRemoveImageBackground,
@@ -101,7 +103,7 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
     { command: 'paste-here', label: '粘贴到此处', group: 'clipboard', disabled: busy },
     { command: 'paste-in-place', label: '粘贴到原位', group: 'clipboard', disabled: busy },
     { command: 'paste-to-replace', label: '粘贴替换', group: 'clipboard', disabled: !mutable },
-    { command: 'paste-over-selection', label: '覆盖粘贴（保留目标）', group: 'clipboard', disabled: !mutable || (context.profile === 'figma-like' && roots.length !== 1) },
+    { command: 'paste-over-selection', label: '覆盖粘贴（保留目标）', group: 'clipboard', disabled: !mutable },
     { command: 'duplicate', label: '创建副本', group: 'clipboard', disabled: !mutable },
     { command: 'delete', label: '删除', group: 'clipboard', disabled: !mutable, danger: true },
     { command:'copy-properties',label:'复制属性',group:'copy-as',disabled:nodes.length!==1||busy },
@@ -121,7 +123,7 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
   )
   if (canUngroupMenuNodes(nodes))
     items.push({ command: 'ungroup', label: '解除编组', group: 'structure', disabled: !mutable })
-  if (nodes.length) items.push({ command: 'flatten', label: '展平', group: 'structure', disabled: !mutable || nodes.some(n => n.kind === 'text' || n.kind === 'slice' || !!n.instance || !!n.component || !!n.componentSet) })
+  if (nodes.length) items.push({ command: 'flatten', label: '展平', group: 'structure', disabled: !mutable || nodes.some(n => (n.kind === 'text' && !n.text.trim().length) || n.kind === 'slice' || !!n.instance || !!n.component || !!n.componentSet) })
   if (nodes.length) items.push({ command: 'auto-layout', label: '添加自动布局', group: 'layout', disabled: !mutable })
   if (nodes.length === 1 && nodes[0].layout?.mode && nodes[0].layout.mode !== 'none') items.push({ command: 'remove-auto-layout', label: '移除自动布局', group: 'layout', disabled: !mutable })
   if (nodes.length) items.push(
@@ -194,7 +196,7 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
     { command: 'select-all', label: '全选', group: 'selection', disabled: !doc.pages.find((p) => p.id === editor.state.page)?.children.length },
     { command: 'zoom-fit', label: '缩放至全部内容', group: 'view', disabled: !doc.pages.find((p) => p.id === editor.state.page)?.children.length },
   )
-  const visiblePages = userPages(doc)
+  const visiblePages = realPages(doc)
   const pageIndex = visiblePages.findIndex(page => page.id === editor.state.page)
   const page = doc.pages.find(item => item.id === editor.state.page)
   if (context.uiMode === 'sketch' && context.profile === 'sketch-like') items.push(
@@ -281,12 +283,13 @@ export function sketchSelectionCommands(editor: Editor) {
  * similar, Add motion, Widgets) are omitted. Select layer, Move to page, and
  * Plugins are appended after this list. */
 const contextOrder: EditorCommand[] = [
-  'copy', 'paste', 'paste-to-replace',
-  'copy-as-svg', 'copy-as-png', 'copy-as-css', 'copy-as-html', 'copy-link', 'copy-properties', 'paste-properties',
+  'copy', 'paste', 'paste-here', 'paste-to-replace', 'paste-over-selection',
+  'copy-as-svg', 'copy-as-png', 'copy-as-css', 'copy-as-html', 'copy-link', 'copy-properties', 'paste-properties', 'copy-fills', 'copy-strokes', 'copy-effects',
   'bring-to-front', 'bring-forward', 'send-backward', 'send-to-back',
-  'group', 'frame-selection', 'ungroup', 'rename', 'convert-section',
+  'group', 'frame-selection', 'section-selection', 'ungroup', 'rename', 'convert-section', 'sketch-set-thumbnail',
   'auto-layout', 'remove-auto-layout', 'suggest-auto-layout',
   'create-component', 'detach-instance', 'go-to-main-component', 'reset-instance', 'push-instance-changes', 'combine-variants',
+  'boolean-union', 'boolean-subtract', 'boolean-intersect', 'boolean-exclude',
   'flatten', 'outline-stroke', 'split-vector', 'mask-selection',
   'resize-to-original-size', 'edit-bitmap',
   'hide-selection', 'show-selection', 'lock-selection', 'unlock-selection',
@@ -309,9 +312,11 @@ const sketchContextOrder: EditorCommand[] = [
   'lock-selection', 'unlock-selection', 'hide-selection', 'show-selection',
   ...alignmentCommandIds,
   'make-grid', 'close-path', 'join-paths', 'reverse-order', 'rotate-copies',
-  'flip-horizontal', 'flip-vertical', 'rotate-180', 'rotate-90-left', 'rotate-90-right',
+  'set-tool-scale', 'flip-horizontal', 'flip-vertical', 'rotate-180', 'rotate-90-left', 'rotate-90-right',
+  'boolean-union', 'boolean-subtract', 'boolean-intersect', 'boolean-exclude',
   'fit-frame-content', 'size-to-fill', 'fit-pixel-bounds', 'round-to-pixel', 'resize-to-original-size', 'edit-bitmap', 'mask-selection', 'ignore-underlying-mask', 'flatten', 'flatten-to-bitmap', 'convert-vector', 'outline-stroke',
   'sketch-image-replace', 'sketch-image-remove-bg-people', 'sketch-image-remove-bg-object', 'sketch-image-trim-transparency', 'sketch-image-reduce-size', 'sketch-image-replace-with-fill',
+  'set-prototype-start', 'convert-to-hotspot', 'remove-prototype-links',
   'export-selected',
 ]
 const sketchLabels: Partial<Record<EditorCommand, readonly [string, string]>> = {
@@ -351,6 +356,11 @@ const sketchLabels: Partial<Record<EditorCommand, readonly [string, string]>> = 
   'set-prototype-start': ['将画框设为起点', 'Use Frame as Start Point'],
   'convert-to-hotspot': ['转换为热区', 'Convert to Hotspot Layer'],
   'remove-prototype-links': ['移除链接', 'Remove Links'],
+  'set-tool-scale': ['缩放…', 'Scale…'],
+  'boolean-union': ['合并', 'Union'],
+  'boolean-subtract': ['减去', 'Subtract'],
+  'boolean-intersect': ['交集', 'Intersect'],
+  'boolean-exclude': ['差集', 'Exclude'],
 }
 export function sketchCommandLabel(command: EditorCommand, locale: 'zh-CN' | 'en') {
   return sketchActionCommandLabel(command, locale) ?? sketchLabels[command]?.[locale === 'en' ? 1 : 0]
@@ -438,7 +448,7 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
     const commands = sketchSelectionCommands(editor)
     if (selection.length) available.set('move-to-page', {
       command: 'move-to-page', label: canvasText[locale].moveToPage, group: 'stack',
-      disabled: disabled || userPages(editor.state.doc).length < 2 ||
+      disabled: disabled || realPages(editor.state.doc).length < 2 ||
         !pageMoveRoots(editor.state.doc, editor.state.page, selection, editor.parentMap()),
     })
     const parents = editor.parentMap()
@@ -471,6 +481,18 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
     const isStackItem = selection.every(id =>
       ['horizontal','vertical'].includes(editor.state.doc.nodes[parents.get(id)!]?.layout?.mode ?? ''))
     if (isStackItem) add('sketch-ignore-stack', '忽略层叠', 'Ignore Stack', mutable, 'layout')
+    const selectedNodes = selection.map(id => editor.state.doc.nodes[id]).filter(Boolean)
+    const allActiveStacks = selectedNodes.length > 0 &&
+      selectedNodes.every(n => !!n.layout?.mode && n.layout.mode !== 'none')
+    if (allActiveStacks) {
+      available.delete('auto-layout')
+      if (!available.has('remove-auto-layout')) {
+        add('remove-auto-layout', '移除层叠布局', 'Remove Stack Layout', mutable, 'layout')
+      }
+    }
+    if (canSetPrototypeStart(editor)) add('set-prototype-start', '将画框设为起点', 'Use Frame as Start Point', mutable, 'prototype')
+    if (canConvertToHotspot(editor)) add('convert-to-hotspot', '转换为热区', 'Convert to Hotspot Layer', mutable, 'prototype')
+    if (canRemovePrototypeLinks(editor)) add('remove-prototype-links', '移除链接', 'Remove Links', mutable, 'prototype')
     const pasteStyle = available.get('paste-properties')
     if (pasteStyle) available.set('paste-properties-with-corners', {
       ...pasteStyle, command: 'paste-properties-with-corners',
@@ -519,6 +541,13 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
       command: 'make-grid', label: locale === 'en' ? 'Make Grid…' : '制作网格…', group: 'arrange',
       disabled: disabled || !canMakeSketchGrid(editor),
     })
+    add('set-tool-scale', '缩放…', 'Scale…', mutable, 'transform')
+    if (commands.canCombine) {
+      add('boolean-union', '合并', 'Union', true, 'boolean')
+      add('boolean-subtract', '减去', 'Subtract', true, 'boolean')
+      add('boolean-intersect', '交集', 'Intersect', true, 'boolean')
+      add('boolean-exclude', '差集', 'Exclude', true, 'boolean')
+    }
     add('export-selected', '导出所选…', 'Export Selected…', selection.length > 0, 'export')
     available.set('paste', { command: 'paste', label: locale === 'en' ? 'Paste' : '粘贴', group: 'clipboard',
       disabled, shortcut: shortcutLabel('paste', context) })
@@ -550,7 +579,7 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
   const roots = editor.topSelection().map(id => editor.state.doc.nodes[id]).filter(Boolean)
   const single = roots.length === 1 ? roots[0] : undefined
   const instances = roots.length > 0 && roots.every(node => !!node.instance)
-  const changed = instances && roots.some(node => Object.keys(node.instance?.overrides ?? {}).length > 0 || Object.keys(node.instance?.propertyValues ?? {}).length > 0)
+  const changed = instances && roots.some(node => instanceHasChanges(editor.state.doc, node.id))
   const editable = !disabled && !lockedSelectionIds(editor).length
   const addFigma = (command: EditorCommand, zh: string, en: string, allowed: boolean, group: string) => {
     available.set(command, {
@@ -562,6 +591,24 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
   addFigma('paste', '粘贴', 'Paste', true, 'clipboard')
   addFigma('copy-link', '复制链接', 'Copy link', roots.length > 0, 'copy-as')
   addFigma('copy-as-css', '复制为 CSS', 'Copy as CSS', roots.length > 0 && !editor.interactionActive, 'copy-as')
+  const parents = editor.parentMap()
+  if (roots.length > 0 && selectionCommandAdmission(editor.state.doc, selection, 'section-wrap', parents).ok) {
+    addFigma('section-selection', '用分区包裹', 'Wrap in section', true, 'structure')
+  }
+  if (canSetSketchThumbnail(editor)) {
+    available.set('sketch-set-thumbnail', {
+      command: 'sketch-set-thumbnail', group: 'structure',
+      label: locale === 'en' ? 'Set as thumbnail' : '设为缩略图',
+      checked: isSelectionSketchThumbnail(editor),
+      disabled: !editable,
+    })
+  }
+  if (sketchSelectionCommands(editor).canCombine) {
+    addFigma('boolean-union', '合并所选', 'Union selection', true, 'boolean')
+    addFigma('boolean-subtract', '减去顶层', 'Subtract selection', true, 'boolean')
+    addFigma('boolean-intersect', '交集所选', 'Intersect selection', true, 'boolean')
+    addFigma('boolean-exclude', '差集所选', 'Exclude selection', true, 'boolean')
+  }
   if ((context.figmaDraw ?? figmaDrawMode()) && single?.kind === 'vector')
     addFigma('split-vector', '拆分矢量', 'Split vector', editable && splitVectorPaths(single) !== null, 'geometry')
   if (roots.length) available.set('check-designs', {
@@ -583,9 +630,9 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
     if (!item || (command === 'detach-instance' && item.disabled)) return []
     return [contextPresentation(item, locale)]
   })
-  // Layer rows keep the canvas list, then add the high-frequency clipboard
-  // commands desktop Figma shows on the layers panel (Cut, Duplicate, Delete).
-  if (origin !== 'layers') return listed
+  // Canvas selections and layer rows share the high-frequency clipboard
+  // commands desktop Figma shows (Cut, Duplicate, Delete), not only the
+  // layer-tree row menu.
   const take = (command: EditorCommand) => {
     const item = available.get(command)
     return item ? [item] : []

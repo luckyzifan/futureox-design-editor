@@ -5,6 +5,7 @@ import { KERNEL_ERROR_CODES } from './kernel/error-codes'
 import {
   ResidentDocumentEncoder,
   documentEncodedByteHint,
+  hasMaterializedDocumentJson,
   materializeDocumentJson,
   retainDocumentText,
   sameDocumentText,
@@ -16,7 +17,8 @@ import { desktopPet } from './desktop-pet'
 import { cancelPendingOperations, commitPendingEdits, hasPendingEdits, subscribePendingEdits } from './pending-edits'
 import type { Editor } from './engine'
 import type { WorkspaceAutomationGuard } from './automation/workspace-bridge'
-import { prepareDocument, prepareDocumentJson, prepareDocumentJsonInWorker, takePreparedDocument, forkPreparedDocument, ensurePreparedDocument, preparedDocumentAdoptionOwner, preparedDocumentEncoding, retainPreparedDocument, type PreparedDocument } from './prepared-document'
+import { prepareDocument, prepareDocumentJson, prepareDocumentJsonInWorker, takePreparedDocument, forkPreparedDocument, ensurePreparedDocument, preparedDocumentAdoptionOwner, preparedDocumentEncoding, retainPreparedDocument, retainImmutableDocument, type PreparedDocument } from './prepared-document'
+import { immutableDocument } from './immutable-document'
 import { readDesktopWorkspacePreview, validStartupPreview, writeDesktopWorkspacePreview, type PreviewPixels, type StartupPreview } from './startup-preview'
 import { isEmptyWorkspaceSaveDelta, workspaceSaveDelta } from './workspace-save-delta'
 import { documentStage, documentStageAsync, DocumentStage } from './document-lifecycle-diagnostics'
@@ -29,6 +31,7 @@ import { consumeDocumentPreparationSourceFailure } from './document-preparation-
 import { documentPreparationRuntime } from './document-preparation-identity'
 import { ensureKernelLayoutEngine, kernelLayoutReady } from './kernel/picking'
 import { AUTOSAVE_IDLE_MS, BufferedAutosave } from './buffered-autosave'
+import { WorkspacePager, type WorkspacePageEntry, type WorkspacePageText } from './workspace-pager'
 import type { DesktopBridge, DesktopFile, DesktopOpenDialogResult, DesktopResult, WorkspaceBridge, WorkspaceDocument, WorkspaceOpened } from './desktop'
 
 export type LeaveDecision = 'save' | 'discard' | 'cancel'
@@ -70,24 +73,48 @@ const rejectedWorkspaceWrite = (result: DesktopResult<unknown>) => result.status
 
 /** Disk acknowledgements are scoped to immutable snapshots, never to the latest edit. */
 export type WorkspaceTab = { id: string; name: string; persisted: boolean; dirty?: boolean }
-type WorkspaceText = { bytes: number; read(): DocumentText | Promise<DocumentText> }
-type WorkspaceCacheEntry = {
-  revision: number; name: string; hash: string; updatedAt: number; bytes: number
-  snapshot: WorkspaceText
-  prepared?: ReturnType<typeof retainPreparedDocument>
-}
+type WorkspaceText = WorkspacePageText
+type WorkspaceCacheEntry = WorkspacePageEntry<ReturnType<typeof retainPreparedDocument>>
 type TabRequest = { id: string; waiters: Array<(opened: boolean) => void> }
 type OpeningProgress = { adopted: () => void; finish: (opened: boolean) => void }
 const WORKSPACE_CACHE_BYTES = 32 * 1024 * 1024
 const WORKSPACE_CACHE_ENTRIES = 8
+const WORKSPACE_SWAP_BYTES = 16 * 1024 * 1024
+const WORKSPACE_SWAP_ENTRIES = 24
 // A tab switch may revisit any of several open tabs. Keep the same bounded
 // entry count as the disk startup-artifact cache (each preview is <= 1 MiB).
 const WORKSPACE_PREVIEW_ENTRIES = 8
 
 /** A Blob owns its bytes outside the JS string; decoding is asynchronous
  * and the expanded text belongs only to the active admission. */
-function readOnlyWorkspaceBlob(blob: Blob): WorkspaceText {
-  return { bytes: blob.size, read: async () => ({ json: await blob.text() }) }
+function readOnlyWorkspaceBlob(blob: Blob, swapSource?: WorkspacePageText['swapSource']): WorkspaceText {
+  return { bytes: blob.size, read: async () => ({ json: await blob.text() }), swapSource }
+}
+
+function immutableDocumentMemoryBytes(document: DesignDocument, utf8Limit?: number): number {
+  let bytes = Math.max(1024, Object.keys(document.nodes).length * 512)
+  if (document.fonts) {
+    for (const font of Object.values(document.fonts)) {
+      if (typeof font?.data === 'string') bytes += font.data.length
+    }
+  }
+  const addPaints = (paints: readonly { image?: unknown }[] | undefined) => {
+    if (!Array.isArray(paints)) return
+    for (const paint of paints) {
+      if (typeof paint?.image === 'string') bytes += paint.image.length
+    }
+  }
+  for (const node of Object.values(document.nodes)) {
+    addPaints((node as { fills?: readonly { image?: unknown }[] }).fills)
+    const strokes = (node as { strokes?: readonly { paint?: { image?: unknown } }[] }).strokes
+    if (Array.isArray(strokes)) {
+      for (const stroke of strokes) {
+        if (typeof stroke?.paint?.image === 'string') bytes += stroke.paint.image.length
+      }
+    }
+  }
+  if (utf8Limit !== undefined && utf8Limit > 0) return Math.min(bytes, utf8Limit)
+  return bytes
 }
 
 function compactWorkspaceSize(text: DocumentText, plainBytes: number): number | undefined {
@@ -114,12 +141,22 @@ export function workspaceTabSwitchPlan(input: { sessionBusy: boolean; hostBusy: 
 export class DesktopSession {
   private readonly tabListeners = new Set<() => void>()
   private tabsValue: WorkspaceTab[] = []
-  private readonly workspaceCache = new Map<string, WorkspaceCacheEntry>()
+  private readonly workspacePager = new WorkspacePager<ReturnType<typeof retainPreparedDocument>>({
+    ramMaxEntries: WORKSPACE_CACHE_ENTRIES,
+    ramMaxBytes: WORKSPACE_CACHE_BYTES,
+    swapMaxEntries: WORKSPACE_SWAP_ENTRIES,
+    swapMaxBytes: WORKSPACE_SWAP_BYTES,
+  })
+  private get workspaceCache(): ReadonlyMap<string, WorkspaceCacheEntry> {
+    return this.workspacePager.ramEntries
+  }
+  private get workspaceCacheBytes(): number {
+    return this.workspacePager.ramBytes
+  }
   private readonly workspacePreviews = new Map<string, StartupPreview>()
   private readonly presentedWorkspaceRevisions = new Map<string, number>()
   private previewHead?: WorkspaceDocument
   private visitPreview?: { document: DesignDocument; pixels: StartupPreview }
-  private workspaceCacheBytes = 0
   private tabRequest?: TabRequest
   private pendingTab?: TabRequest
   private tabRetry?: ReturnType<typeof setTimeout>
@@ -165,25 +202,10 @@ export class DesktopSession {
         if (!saved) return false
       } else if (this.localDrafts.has(id)) {
         const discarded = await this.run('close', () => this.discardLocalDraft(id))
-        return Boolean(discarded)
+        if (!discarded) return false
       }
       if (this.tabRequest?.id === id) this.cancelTabRequest()
-      this.releaseSourceBinding(id)
-      this.sourceDirtyDocuments.delete(id)
-      this.externalChangedDocuments.delete(id)
-      this.editedDocuments.delete(id)
-      this.editor.forgetSketchSmartLayoutPause?.(id)
-      this.editor.forgetDocumentHistory?.(id)
-      this.forgetTabView(id)
-      this.forgetWorkspaceSnapshot(id)
-      this.workspaceHeads.delete(id)
-      this.workspacePreviews.delete(id)
-      this.presentedWorkspaceRevisions.delete(id)
-      this.sourceSavedGeneration.delete(id)
-      this.sourceSavedText.delete(id)
-      this.localDrafts.delete(id)
-      this.tabsValue = this.tabsValue.filter(t => t.id !== id)
-      this.tabListeners.forEach(listener => listener())
+      this.forgetDocumentState(id)
       this.publish()
       return true
     }
@@ -218,15 +240,22 @@ export class DesktopSession {
       if (discardDraft && !(await this.discardLocalDraft(id))) return false
     }
     if (this.tabRequest?.id === id) this.cancelTabRequest()
+    this.forgetDocumentState(id)
+    this.publish()
+    return true
+  }
+  private forgetDocumentState(id: string, releaseBinding = true) {
+    if (this.tabRequest?.id === id) this.cancelTabRequest()
     this.forgetWorkspaceSnapshot(id)
     this.workspaceHeads.delete(id)
     if (this.workspaceDeltaBase?.document.id === id) this.workspaceDeltaBase = undefined
     this.workspacePreviews.delete(id)
     this.presentedWorkspaceRevisions.delete(id)
-    this.editor.forgetSketchSmartLayoutPause?.(id)
+    if (id !== this.currentDocument.id) this.editor.forgetSketchSmartLayoutPause?.(id)
     this.editor.forgetDocumentHistory?.(id)
     this.forgetTabView(id)
-    this.releaseSourceBinding(id)
+    if (releaseBinding) this.releaseSourceBinding(id)
+    else this.sourceBindings.delete(id)
     this.sourceSavedGeneration.delete(id)
     this.sourceSavedText.delete(id)
     this.sourceDirtyDocuments.delete(id)
@@ -235,13 +264,12 @@ export class DesktopSession {
     this.localDrafts.delete(id)
     this.tabsValue = this.tabsValue.filter(t => t.id !== id)
     this.tabListeners.forEach(listener => listener())
-    this.publish()
-    return true
   }
   private readonly workspaceHeads = new Map<string, number>()
   // Source file bindings survive tab switches for this app session. The host
   // resolves the path; the renderer only remembers which document it adopted.
   private readonly sourceBindings = new Map<string, { displayName: string; handle: string }>()
+  private readonly sourceReadonly = new Map<string, string>()
   private readonly sourceSavedGeneration = new Map<string, number>()
   // Content-based disk dirtiness per document. It survives tab switches and
   // version recovery; only an acknowledged source write or verified undo to
@@ -253,6 +281,17 @@ export class DesktopSession {
   // Documents created as a pristine blank in this session. Closing one asks
   // whether to keep it instead of silently leaving an autosaved draft behind.
   private readonly localDrafts = new Set<string>()
+  private readonly discardedDrafts = new Set<string>()
+  consumeDiscardedLocalDraft(id: string) { return this.discardedDrafts.delete(id) }
+  private noteDiscardedLocalDraft(id: string) {
+    this.discardedDrafts.delete(id)
+    this.discardedDrafts.add(id)
+    while (this.discardedDrafts.size > 32) {
+      const oldest = this.discardedDrafts.values().next().value
+      if (oldest === undefined) break
+      this.discardedDrafts.delete(oldest)
+    }
+  }
   private closeDiscardId?: string
   private leaveTargetName?: string
   get pendingLeaveDocumentName() { return this.leaveTargetName }
@@ -265,11 +304,14 @@ export class DesktopSession {
     }
   }
   private forgetHandle(handle?: string) {
-    if (handle) void this.bridge.releaseDocument?.({ handle, forget: true }).catch(() => {})
+    if (handle) void this.bridge.releaseDocument?.({ handle, forget: true }).catch(() => undefined)
   }
   private releaseSourceBinding(id: string, keepHandle?: string) {
     const previous = this.sourceBindings.get(id)
-    if (!keepHandle) this.sourceBindings.delete(id)
+    if (!keepHandle) {
+      this.sourceBindings.delete(id)
+      this.sourceReadonly.delete(id)
+    }
     if (previous && previous.handle !== keepHandle) this.forgetHandle(previous.handle)
   }
   isWorkspacePersisted(id = this.currentDocument.id) {
@@ -325,18 +367,30 @@ export class DesktopSession {
   async trashWorkspace(document: Pick<WorkspaceDocument, 'id' | 'revision'>, deleted = true) {
     const trace = beginEditorAction(this.editor, CanvasAction.delete, ActionSource.menu, deleted ? 330 : 331)
     try {
-    if (!this.bridge.workspace) throw new Error('本机文档库不可用')
-    if (document.id === this.currentDocument.id) throw new Error('请先打开其他设计，再移入回收站')
-    const result = await this.bridge.workspace.trash({ id: document.id, expectedRevision: document.revision, mutationId: crypto.randomUUID(), deleted })
-    if (result.status === 'ok' && deleted) {
-      // A non-active open tab must not stay clickable after its document moved
-      // to the trash.
-      const remaining = this.tabsValue.filter(tab => tab.id !== document.id)
-      if (remaining.length !== this.tabsValue.length) {
-        this.tabsValue = remaining
-        this.forgetTabView(document.id)
-        this.tabListeners.forEach(listener => listener())
+    const store = this.bridge.workspace
+    if (!store) throw new Error('本机文档库不可用')
+    const id = document.id
+    if (id === this.currentDocument.id) throw new Error('请先打开其他设计，再移入回收站')
+    const openTab = this.tabsValue.find(tab => tab.id === id)
+    if (deleted && openTab && this.tabNeedsConfirmation(id)) {
+      if (this.active || this.closeSnapshot !== undefined) throw new Error('另一个文件操作正在进行中，请稍后重试')
+      const decision = await this.promptLeave('tab', openTab.name)
+      if (decision === 'cancel') {
+        trace.result(ActionOutcome.cancelled, ActionReason.none)
+        return { status: 'cancelled' as const }
       }
+      if (decision === 'save') {
+        const saved = await this.run('save', () => this.saveInactiveWorkspaceTab(id))
+        if (!saved) throw new Error(this.error ?? '保存失败')
+      }
+    }
+    const expectedRevision = Math.max(document.revision, this.workspaceHeads.get(id) ?? 0)
+    const result = await store.trash({ id, expectedRevision, mutationId: crypto.randomUUID(), deleted })
+    if (result.status === 'ok' && deleted) {
+      if (this.workspacePending?.id === id) this.workspacePending = undefined
+      if (this.workspaceDeltaPending?.document.id === id) this.workspaceDeltaPending = undefined
+      this.forgetDocumentState(id)
+      this.publish()
     }
     trace.result(result.status === 'ok' ? ActionOutcome.observed : result.status === 'cancelled' ? ActionOutcome.cancelled : ActionOutcome.rejected, result.status === 'ok' ? ActionReason.none : ActionReason.validation)
     return result
@@ -344,24 +398,7 @@ export class DesktopSession {
     finally { trace.finish() }
   }
   private forgetPurgedDocument(id: string) {
-    this.forgetWorkspaceSnapshot(id)
-    this.workspaceHeads.delete(id)
-    if (this.workspaceDeltaBase?.document.id === id) this.workspaceDeltaBase = undefined
-    this.workspacePreviews.delete(id)
-    this.presentedWorkspaceRevisions.delete(id)
-    this.editor.forgetSketchSmartLayoutPause?.(id)
-    this.editor.forgetDocumentHistory?.(id)
-    this.forgetTabView(id)
-    this.sourceBindings.delete(id)
-    this.sourceSavedGeneration.delete(id)
-    this.sourceSavedText.delete(id)
-    this.sourceDirtyDocuments.delete(id)
-    this.editedDocuments.delete(id)
-    this.localDrafts.delete(id)
-    if (this.tabsValue.some(tab => tab.id === id)) {
-      this.tabsValue = this.tabsValue.filter(tab => tab.id !== id)
-      this.tabListeners.forEach(listener => listener())
-    }
+    this.forgetDocumentState(id)
   }
   /** Permanently delete one trashed document after the Home confirmation. */
   async purgeWorkspaceFile(document: Pick<WorkspaceDocument, 'id' | 'revision'>) {
@@ -550,10 +587,12 @@ export class DesktopSession {
       if (documentJson === undefined) {
         if (!confirmed || result.id !== request.id || result.revision !== confirmed.revision || result.hash !== confirmed.hash ||
             result.name !== confirmed.name || result.deleted) throw Error('本机快照校验回执无效')
+        if (confirmed.prepared) {
+          const cachedJson = confirmed.prepared.validatedJson ?? ''
+          return finishAdoption(this.adoptWorkspace(confirmed.prepared.restore(), { ...result, documentJson: cachedJson }, false, true, true, confirmed.snapshot, true))
+        }
         documentJson = await materializeDocumentJson(await confirmed.snapshot.read())
         if (this.tabRequest !== request || !this.authorized(approved)) return false
-        if (confirmed.prepared)
-          return finishAdoption(this.adoptWorkspace(confirmed.prepared.restore(), { ...result, documentJson }, false, true, true, confirmed.snapshot))
       }
       const [document, diskPreview] = await Promise.all([
         this.parse(documentJson),
@@ -562,7 +601,9 @@ export class DesktopSession {
       this.assertWorkspace(document, result, request.id)
       if (this.tabRequest !== request || !this.authorized(approved)) return false
       if (diskPreview) this.rememberWorkspacePreview(diskPreview)
-      return finishAdoption(this.adoptWorkspace(document, { ...result, documentJson }, false, true, true, confirmed?.snapshot))
+      // Retain a cached swap snapshot only when it certifies this same revision.
+      const retained = confirmed && result.revision === confirmed.revision ? confirmed.snapshot : undefined
+      return finishAdoption(this.adoptWorkspace(document, { ...result, documentJson }, false, true, true, retained))
     }).then(opened => {
       if (this.pendingTab !== request) this.settleTabRequest(request, Boolean(opened))
       return opened
@@ -570,24 +611,58 @@ export class DesktopSession {
   }
   restoreWorkspace(id: string, revision: number, expectedRevision: number): Promise<false | { document: DesignDocument; revision: number }> {
     return this.runOpening('open', async begin => {
-      if (!this.bridge.workspace) return false
+      const workspace = this.bridge.workspace
+      if (!workspace) return false
       // A newer save since the history list was viewed must not silently widen
       // the user's restore authorization. A Save choice below may advance it.
       if (expectedRevision > 0 && (this.workspaceHeads.get(id) || 0) > expectedRevision)
         return this.failed({ status: 'conflict', code: 'WORKSPACE_CONFLICT', message: '历史列表已过期，请刷新后再恢复；当前画布已保留' })
-      const approved = await this.leave('open')
-      if (!this.authorized(approved)) return false
+      let fence = this.generation
+      if (id === this.currentDocument.id) {
+        if (this.editor.settleOwnedPropertyPreview?.('navigation') === false) return false
+        if (this.editor.interactionActive) {
+          this.failed({ status: 'error', code: 'RENDERER_ERROR', message: '请先完成拖动，或按 Esc 取消后切换文档' })
+          return false
+        }
+        if (!commitPendingEdits(this.editor)) return false
+        await this.reconcileBaseline()
+        if (this.disposed || id !== this.currentDocument.id) return false
+        fence = this.generation
+        if (this.dirty || this.sourceDirty || this.tabNeedsConfirmation(id)) {
+          const decision = await this.promptLeave('revert', this.currentDocument.name)
+          if (decision === 'cancel') return false
+          if (!this.authorized(fence)) return false
+          if (decision === 'save') {
+            if (!(await this.saveCurrent()) || this.dirty) return false
+            fence = this.generation
+          } else if (decision !== 'discard') return false
+          else {
+            this.workspacePending = undefined
+            this.workspaceDeltaPending = undefined
+            this.workspaceBusyRetries = 0
+          }
+          // Don't Save discards the dirty canvas without flushing it as a revision.
+        }
+      } else {
+        const approved = await this.leave('open')
+        if (!this.authorized(approved)) return false
+        fence = this.generation
+      }
       const progress = begin()
-      const result = await this.bridge.workspace.restore({ id, revision, expectedRevision: Math.max(expectedRevision, this.workspaceHeads.get(id) || 0), mutationId: crypto.randomUUID() })
+      const result = await workspace.restore({ id, revision, expectedRevision: Math.max(expectedRevision, this.workspaceHeads.get(id) || 0), mutationId: crypto.randomUUID() })
       if (result.status !== 'ok') return result.status === 'cancelled' ? false : this.failed(result)
-      if (!this.authorized(approved)) {
+      if (!this.authorized(fence)) {
         this.editor.notify('历史版本已恢复到本机库；当前画布新修改已保留，请重新打开查看')
         return false
       }
       const document = await this.parse(result.documentJson)
-      if (!this.authorized(approved)) return false
-      if (!this.adoptWorkspace(document, result)) return false
+      if (!this.authorized(fence)) return false
+      this.editor.forgetDocumentHistory?.(id)
+      if (!this.adoptWorkspace(document, result, false, true, true, undefined, false, false)) return false
+      this.localDrafts.delete(id)
+      this.editedDocuments.delete(id)
       progress?.adopted()
+      await this.updateRecovery()
       return { document: this.editor.state.doc, revision: result.revision }
     })
   }
@@ -613,31 +688,81 @@ export class DesktopSession {
     throw new Error(message)
   }
   async labelWorkspaceRevision(id: string, revision: number, title: string, note?: string): Promise<{ revision: number; milestoneTitle?: string; milestoneNote?: string; isMilestone: boolean }> {
-    if (!this.bridge.workspace?.labelRevision) throw new Error('当前桌面版本暂不支持版本命名')
-    const result = await this.bridge.workspace.labelRevision({ id, revision, title, note })
-    if (result.status !== 'ok') throw new Error(result.status === 'cancelled' ? '已取消' : result.message)
-    return {
-      revision: result.revision,
-      milestoneTitle: result.milestoneTitle,
-      milestoneNote: result.milestoneNote ?? undefined,
-      isMilestone: result.isMilestone,
-    }
+    const store = this.bridge.workspace
+    const label = store?.labelRevision
+    if (!store || !label) throw new Error('当前桌面版本暂不支持版本命名')
+    if (this.disposed || this.closeSnapshot !== undefined) throw new Error('另一个文件操作正在进行中，请稍后重试')
+    const outcome = await this.run('save', async () => {
+      const result = await label.call(store, { id, revision, title, note })
+      if (result.status !== 'ok') {
+        if (result.status !== 'cancelled') this.failed(result)
+        return null
+      }
+      return {
+        revision: result.revision,
+        milestoneTitle: result.milestoneTitle ?? undefined,
+        milestoneNote: result.milestoneNote ?? undefined,
+        isMilestone: result.isMilestone,
+      }
+    })
+    if (!outcome) throw new Error(this.error ?? '已取消')
+    return outcome
   }
   async createWorkspaceMilestone(document: DesignDocument, expectedRevision: number | null, title: string, note?: string): Promise<WorkspaceDocument> {
-    if (!this.bridge.workspace?.createMilestone) throw new Error('当前桌面版本暂不支持创建命名版本')
-    const expected = expectedRevision !== null
-      ? Math.max(expectedRevision, this.workspaceHeads.get(document.id) || 0)
-      : (this.workspaceHeads.get(document.id) || null)
-    const result = await this.bridge.workspace.createMilestone({
-      documentJson: serializeDocumentJson(document),
-      expectedRevision: expected,
-      mutationId: crypto.randomUUID(),
-      title,
-      note,
+    const store = this.bridge.workspace
+    const create = store?.createMilestone
+    if (!store || !create) throw new Error('当前桌面版本暂不支持创建命名版本')
+    if (this.disposed || this.closeSnapshot !== undefined) throw new Error('另一个文件操作正在进行中，请稍后重试')
+    if (document.id !== this.currentDocument.id) throw new Error('只能为当前打开的设计创建命名版本')
+    const outcome = await this.run('save', async () => {
+      if (this.editor.settleOwnedPropertyPreview?.('save') === false) return null
+      if (this.editor.interactionActive) {
+        this.failed({ status: 'error', code: 'RENDERER_ERROR', message: '请先完成拖动，或按 Esc 取消后保存' })
+        return null
+      }
+      if (!commitPendingEdits(this.editor)) return null
+      if (this.workspacePending || this.workspaceDeltaPending) throw new Error('本机库存在未完成的保存，请稍后重试')
+      const snapshot = await this.captureSnapshot()
+      if (this.disposed || this.currentDocument.id !== snapshot.document.id) return null
+      const expected = expectedRevision !== null
+        ? Math.max(expectedRevision, this.workspaceHeads.get(snapshot.document.id) || 0)
+        : (this.workspaceHeads.get(snapshot.document.id) ?? null)
+      const result = await create.call(store, {
+        documentJson: snapshot.json,
+        expectedRevision: expected,
+        mutationId: crypto.randomUUID(),
+        title,
+        note,
+      })
+      if (result.status !== 'ok') {
+        if (result.status !== 'cancelled') this.failed(result)
+        return null
+      }
+      if (result.id !== snapshot.document.id) throw new Error('本机库创建版本响应无效')
+      this.workspaceHeads.set(result.id, result.revision)
+      this.forgetWorkspaceSnapshot(result.id)
+      if (!this.disposed && this.currentDocument.id === result.id) {
+        if (this.generation === snapshot.generation && this.currentDocument === snapshot.document) {
+          this.baselineGeneration = snapshot.generation
+          this.setBaselineText(snapshot.encoding)
+          this.baselineDocument = undefined
+          this.workspaceDeltaBase = { document: snapshot.document, revision: result.revision }
+        }
+        this.previewHead = result
+        this.displayName = result.name
+        this.error = undefined
+        this.conflict = false
+        this.conflictSource = undefined
+        this.workspaceWriteBlocked = false
+      }
+      this.localDrafts.delete(result.id)
+      this.editedDocuments.delete(result.id)
+      this.publish()
+      await this.updateRecovery()
+      return result
     })
-    if (result.status !== 'ok') throw new Error(result.status === 'cancelled' ? '已取消' : result.message)
-    this.workspaceHeads.set(result.id, result.revision)
-    return result
+    if (!outcome) throw new Error(this.error ?? '已取消')
+    return outcome
   }
   async duplicateWorkspaceRevision(sourceId: string, revision: number, newName: string): Promise<{ document: DesignDocument; revision: number; updatedAt: number }> {
     if (!this.bridge.workspace?.duplicateRevision) throw new Error('当前桌面版本暂不支持从此版本另存为新设计')
@@ -670,7 +795,10 @@ export class DesktopSession {
     if (!writable) {
       this.workspaceWriteBlocked = true
       this.editor.setMutationRestriction?.('另一个窗口正在编辑此设计。当前为只读，可重新加载或接管编辑。', 'workspace-observer')
-    } else this.editor.setMutationRestriction?.(undefined, 'workspace-observer')
+    } else {
+      this.workspaceWriteBlocked = false
+      this.editor.setMutationRestriction?.(undefined, 'workspace-observer')
+    }
     this.publish()
   }
   noteFileAccess(access: { handle?: string; sourceKind?: string; readonly?: boolean; externalLock?: boolean; changed?: boolean }) {
@@ -679,18 +807,27 @@ export class DesktopSession {
       return
     }
     if (!access.handle) return
+    const nextReadonlyMessage = access.readonly !== undefined || access.externalLock !== undefined
+      ? (access.externalLock
+        ? '另一个窗口正在编辑此文件，当前为只读。'
+        : access.readonly ? '此文件为只读或已锁定，不能修改。' : undefined)
+      : undefined
     let matchedCurrent = this.portableFile && this.handle === access.handle
     for (const [docId, binding] of this.sourceBindings) {
       if (binding.handle === access.handle) {
         if (access.changed) this.externalChangedDocuments.add(docId)
+        if (access.readonly !== undefined || access.externalLock !== undefined) {
+          if (nextReadonlyMessage) this.sourceReadonly.set(docId, nextReadonlyMessage)
+          else this.sourceReadonly.delete(docId)
+        }
         if (docId === this.currentDocument.id) matchedCurrent = true
       }
     }
     if (!matchedCurrent) return
     if (access.changed) this.externalChange = true
     if (access.readonly !== undefined || access.externalLock !== undefined) {
-      this.fileReadonly = !!(access.readonly || access.externalLock)
-      this.editor.setMutationRestriction?.(this.fileReadonly ? (access.externalLock ? '另一个窗口正在编辑此文件，当前为只读。' : '此文件为只读或已锁定，不能修改。') : undefined, 'file-readonly')
+      this.fileReadonly = !!nextReadonlyMessage
+      this.editor.setMutationRestriction?.(nextReadonlyMessage, 'file-readonly')
     }
     this.publish()
   }
@@ -726,10 +863,11 @@ export class DesktopSession {
       const restored = this.sourceBindings.has(id) && prepared.id !== id
         ? prepareDocument({ ...prepared.snapshot(), id })
         : prepared
-      this.openingPortable = !this.bridge.source
-      this.openingReadonly = result.externalLock
+      const readonlyMessage = result.externalLock
         ? '另一个窗口正在编辑此文件，当前为只读。'
         : result.readonly ? '此文件为只读或已锁定，不能修改。' : undefined
+      this.openingPortable = !this.bridge.source
+      this.openingReadonly = readonlyMessage
       this.externalChangedDocuments.delete(id)
       this.externalChange = false
       this.sourceChanged = false
@@ -742,6 +880,8 @@ export class DesktopSession {
         const adoptedId = this.currentDocument.id
         this.releaseSourceBinding(adoptedId, result.handle)
         this.sourceBindings.set(adoptedId, { handle: result.handle, displayName: result.displayName })
+        if (readonlyMessage) this.sourceReadonly.set(adoptedId, readonlyMessage)
+        else this.sourceReadonly.delete(adoptedId)
         this.sourceSavedGeneration.set(adoptedId, this.generation)
         this.sourceDirtyDocuments.delete(adoptedId)
         this.externalChangedDocuments.delete(adoptedId)
@@ -826,30 +966,77 @@ export class DesktopSession {
     return false
   }
   private forgetWorkspaceSnapshot(id: string) {
-    const entry = this.workspaceCache.get(id)
-    if (entry && this.workspaceCache.delete(id)) this.workspaceCacheBytes -= entry.bytes
+    this.workspacePager.forget(id)
   }
   private rememberWorkspaceEncoding(opened: WorkspaceDocument, encoding: DocumentText,
     prepared?: ReturnType<typeof retainPreparedDocument>, retained?: WorkspaceText) {
     this.forgetWorkspaceSnapshot(opened.id)
     if (opened.deleted) return
     if (opened.id === this.currentDocument.id) this.previewHead = opened
-    let snapshot = retained ?? retainDocumentText(encoding)
+    const encodedSwapSource: WorkspacePageText['swapSource'] = encoding.documentDeflate
+      ? { kind: 'deflate', bytes: encoding.documentDeflate }
+      : encoding.json
+        ? { kind: 'json', json: encoding.json }
+        : undefined
+    const retainedSnapshot: WorkspaceText | undefined = retained
+      ? (retained.swapSource || !encodedSwapSource ? retained : { ...retained, swapSource: encodedSwapSource })
+      : undefined
+    if (prepared && immutableDocument(prepared.document)) {
+      const jsonText = prepared.validatedJson ?? (hasMaterializedDocumentJson(encoding) ? (encoding.json || undefined) : undefined)
+      const utf8Size = jsonText ? utf8Bytes(jsonText) : undefined
+      const smallTextBudget = WORKSPACE_CACHE_BYTES / WORKSPACE_CACHE_ENTRIES
+      const keptJson = prepared.validatedJson && prepared.validatedJson.length * 2 <= smallTextBudget
+        ? prepared.validatedJson
+        : undefined
+      const modelBytes = immutableDocumentMemoryBytes(prepared.document, utf8Size)
+      const effectivePrepared = keptJson !== undefined
+        ? prepared
+        : retainImmutableDocument(prepared.document, undefined, modelBytes)
+      if (effectivePrepared) {
+        const retainedDeflate = encoding.documentDeflate ? retainDocumentText(encoding) : undefined
+        const deflateBytes = retainedDeflate && retainedDeflate.bytes <= smallTextBudget ? retainedDeflate.bytes : 0
+        const extraJsonBytes = keptJson !== undefined ? keptJson.length * 2 : 0
+        const bytes = modelBytes + extraJsonBytes + deflateBytes
+        if (bytes > 0 && bytes <= WORKSPACE_CACHE_BYTES) {
+          const fallbackSnapshot: WorkspaceText = {
+            bytes: 0,
+            read: () => this.encodeText(effectivePrepared.document),
+            ...(encodedSwapSource ? { swapSource: encodedSwapSource } : {}),
+          }
+          const snapshot: WorkspaceText = retainedDeflate && deflateBytes > 0
+            ? { ...retainedDeflate, ...(encodedSwapSource ? { swapSource: encodedSwapSource } : {}) }
+            : keptJson !== undefined
+              ? { bytes: extraJsonBytes, read: () => ({ json: keptJson }), ...(encodedSwapSource ? { swapSource: encodedSwapSource } : {}) }
+              : retainedSnapshot ?? fallbackSnapshot
+          this.workspacePager.put(opened.id, {
+            revision: opened.revision,
+            name: opened.name,
+            hash: opened.hash,
+            updatedAt: opened.updatedAt,
+            snapshot,
+            prepared: effectivePrepared,
+            bytes,
+          }, this.currentDocument.id)
+          return
+        }
+      }
+      prepared = undefined
+    }
+    let snapshot: WorkspaceText = retainedSnapshot
+      ?? { ...retainDocumentText(encoding), ...(encodedSwapSource ? { swapSource: encodedSwapSource } : {}) }
     if (snapshot.bytes + (prepared?.bytes || 0) > WORKSPACE_CACHE_BYTES) prepared = undefined
     const compactBytes = !prepared && !retained ? compactWorkspaceSize(encoding, snapshot.bytes) : undefined
     const bytes = (compactBytes ?? snapshot.bytes) + (prepared?.bytes || 0)
     if (!bytes || bytes > WORKSPACE_CACHE_BYTES) return
-    while (this.workspaceCache.size >= WORKSPACE_CACHE_ENTRIES || this.workspaceCacheBytes + bytes > WORKSPACE_CACHE_BYTES)
-      this.forgetWorkspaceSnapshot(this.workspaceCache.keys().next().value!)
+    // Blob compaction exists specifically to release the UTF-16 JS string; never pin encoding.json alongside it.
     if (compactBytes !== undefined) snapshot = readOnlyWorkspaceBlob(new Blob([encoding.json]))
-    this.workspaceCache.set(opened.id, {
+    this.workspacePager.put(opened.id, {
       revision: opened.revision,
       name: opened.name,
       hash: opened.hash,
       updatedAt: opened.updatedAt,
       snapshot, prepared, bytes,
-    })
-    this.workspaceCacheBytes += bytes
+    }, this.currentDocument.id)
   }
   retainWorkspacePreview(document: DesignDocument, version: number, pixels: PreviewPixels) {
     const revision = this.workspaceHeads.get(document.id)
@@ -871,19 +1058,19 @@ export class DesktopSession {
     return this.visitPreview?.document === document ? this.visitPreview.pixels : undefined
   }
   private compatibleCache(id: string) {
-    const cached = this.workspaceCache.get(id)
-    if (!cached) return undefined
     const head = this.workspaceHeads.get(id)
-    if (head !== undefined && head !== cached.revision) return undefined
-    return cached
+    return this.workspacePager.get(id, head)
   }
   private async openCachedWorkspace(request: TabRequest, approved: number) {
     const { id } = request
     const cached = this.compatibleCache(id)
     if (!cached) return this.armTabWait(request)
-    const documentJson = await materializeDocumentJson(await cached.snapshot.read())
+    const restored = cached.prepared?.restore()
+    const documentJson = restored
+      ? (cached.prepared?.validatedJson ?? '')
+      : await materializeDocumentJson(await cached.snapshot.read())
     if (this.tabRequest !== request || !this.authorized(approved)) return false
-    const prepared = cached.prepared?.restore() ?? await this.parse(documentJson)
+    const prepared = restored ?? await this.parse(documentJson)
     const opened = { id, name: cached.name, revision: cached.revision, hash: cached.hash, updatedAt: cached.updatedAt, deleted: false, documentJson }
     this.assertWorkspace(prepared, opened, id)
     if (this.tabRequest !== request || !this.authorized(approved) || !this.adoptWorkspace(prepared, opened, false, false, false)) return false
@@ -921,20 +1108,25 @@ export class DesktopSession {
       }
     } catch { /* A late refresh must not surface a file-lock error over the cached tab. */ }
   }
-  private adoptWorkspace(document: DesignDocument | PreparedDocument, result: WorkspaceOpened, preserveView = false, announce = true, cache = true, retained?: WorkspaceText) {
+  private adoptWorkspace(document: DesignDocument | PreparedDocument, result: WorkspaceOpened, preserveView = false, announce = true, cache = true, retained?: WorkspaceText, confirmedWarm = false, restoreHistory = true) {
     this.assertWorkspace(document, result)
     const prepared = cache ? retainPreparedDocument(document) : undefined
     const encoding = preparedDocumentEncoding(document)
-    if (!this.load(document, true, undefined, result.name, preserveView, true)) return false
+    if (!this.load(document, true, undefined, result.name, preserveView, restoreHistory)) return false
+    const retainedPrepared = prepared?.document === this.currentDocument
+      ? prepared
+      : cache && immutableDocument(this.currentDocument)
+        ? retainImmutableDocument(this.currentDocument, encoding?.json, Math.max(1, retained?.bytes ?? 1))
+        : undefined
     if (cache) this.rememberWorkspaceEncoding(result, { json: result.documentJson },
-      prepared?.document === this.currentDocument ? prepared : undefined, retained)
+      retainedPrepared, retained)
     this.workspaceHeads.set(result.id, result.revision)
     this.previewHead = result
     const storedMatches = !!encoding && (encoding.json === result.documentJson || (() => {
       try { return serializeDocumentJson(parseDocumentJson(result.documentJson)) === encoding.json }
       catch { return false }
     })())
-    if (storedMatches && encoding?.adopted(this.currentDocument) && !this.dirty)
+    if ((storedMatches && encoding?.adopted(this.currentDocument) || confirmedWarm && immutableDocument(this.currentDocument)) && !this.dirty)
       this.workspaceDeltaBase = { document: this.currentDocument, revision: result.revision }
     const pixels = cache ? this.workspacePreviews.get(result.id) : undefined
     if (pixels && validStartupPreview(pixels, result.id, result.revision) && !this.dirty &&
@@ -1061,6 +1253,15 @@ export class DesktopSession {
     if (this.disposed || this.active || this.workspacePending || this.workspaceDeltaPending) return false
     this.resetResidentCodec()
     return true
+  }
+  /** Drop inactive cached workspace documents, previews and codec mirrors on
+   * explicit memory reclaim or host `over` memory pressure. */
+  reclaimInactiveMemory() {
+    if (this.disposed) return false
+    this.workspacePager.clear()
+    this.workspacePreviews.clear()
+    this.visitPreview = undefined
+    return this.releaseRetainedDocumentMemory()
   }
   private async encode(document: DesignDocument) {
     return materializeDocumentJson(await this.encodeText(document))
@@ -1261,7 +1462,7 @@ export class DesktopSession {
       const recovery = await this.bridge.readRecovery()
       if (recovery.status === 'cancelled') {
         if (!deferLatest && this.bridge.workspace && this.generation === 0 && this.isDefaultBlank(this.currentDocument)) {
-          const listed = await this.bridge.workspace.list()
+          const listed = await this.bridge.workspace.list({ limit: 1 })
           if (listed.status !== 'ok') return listed.status === 'cancelled' ? true : this.failed(listed)
           const latest = listed.documents.filter((d) => !d.deleted).sort((a, b) => b.updatedAt - a.updatedAt)[0]
           if (latest && this.generation === 0) {
@@ -1279,6 +1480,7 @@ export class DesktopSession {
       const approved = await this.leave('recover')
       if (!this.authorized(approved)) return false
       if (!(await this.restore(document, recovery, approved))) return false
+      openedInitialDocument = true
       this.editor.notify(this.supportsWorkspace ? '已恢复独立设计副本，将保存到本机文档库' : '已恢复未保存的设计副本；请保存到设计文件')
       return true
     })
@@ -1367,7 +1569,8 @@ export class DesktopSession {
       try { check() } catch (error) { this.editor.notify('历史版本已恢复到本机库；当前画布已保留，请重新打开查看'); throw error }
       const document = await this.parse(restored.documentJson)
       check()
-      if (!this.adoptWorkspace(document, restored)) fail('EDITOR_REJECTED', 'The restored design could not be adopted; the current editor is preserved')
+      this.editor.forgetDocumentHistory?.(id)
+      if (!this.adoptWorkspace(document, restored, false, true, true, undefined, false, false)) fail('EDITOR_REJECTED', 'The restored design could not be adopted; the current editor is preserved')
       return metadata(restored)
     }).finally(() => {
       this.active = null; this.operation = 'idle'; this.publish()
@@ -1527,17 +1730,18 @@ export class DesktopSession {
           return existing.status === 'cancelled' ? false : this.failed(existing)
         }
       }
-      this.openingPortable = !importedCopy && !this.bridge.source
-      this.openingReadonly = !importedCopy
+      const readonlyMessage = !importedCopy
         ? (result.externalLock
           ? '另一个窗口正在编辑此文件，当前为只读。'
           : result.readonly ? '此文件为只读或已锁定，不能修改。' : undefined)
         : undefined
+      this.openingPortable = !importedCopy && !this.bridge.source
+      this.openingReadonly = readonlyMessage
       if (importedCopy) void this.bridge.releaseDocument?.({ handle: result.handle })
       const loaded = this.load(document, (!importedCopy && !this.bridge.source) || !this.supportsWorkspace, result.handle, result.displayName)
       this.openingPortable = false
+      this.openingReadonly = undefined
       if (!loaded) {
-        this.openingReadonly = undefined
         return false
       }
       const adoptedGeneration = this.generation
@@ -1558,6 +1762,8 @@ export class DesktopSession {
       if (!importedCopy && this.bridge.source) {
         this.releaseSourceBinding(adoptedId, result.handle)
         this.sourceBindings.set(adoptedId, { handle: result.handle, displayName: result.displayName })
+        if (readonlyMessage) this.sourceReadonly.set(adoptedId, readonlyMessage)
+        else this.sourceReadonly.delete(adoptedId)
         this.sourceSavedGeneration.set(adoptedId, adoptedGeneration)
         this.sourceDirtyDocuments.delete(adoptedId)
         this.externalChangedDocuments.delete(adoptedId)
@@ -1650,6 +1856,29 @@ export class DesktopSession {
     })
   }
 
+  private async finishNewDocument(onAdopted?: () => void) {
+    // A fresh blank is not an intentionally saved library document yet.
+    // Leaving it asks whether to keep it instead of silently keeping a draft.
+    if (this.supportsWorkspace && this.isDefaultBlank(this.currentDocument))
+      this.localDrafts.add(this.currentDocument.id)
+    const adoptedGeneration = this.generation
+    this.postAdoptPersisting = true
+    try {
+      // The editor now owns the new document. Keep the file-operation lock
+      // for the write, and publish the editable canvas before showing it.
+      this.publish()
+      onAdopted?.()
+      if (onAdopted) await this.deferPostAdoptPersistence(adoptedGeneration)
+      await this.updateRecovery()
+    } finally {
+      this.wakePostAdoptDeferral = undefined
+      this.postAdoptPersisting = false
+    }
+    if (!this.disposed && this.generation === adoptedGeneration)
+      this.editor.notify(this.supportsWorkspace ? (this.dirty ? '编辑后将自动保存到本机文档库' : '新设计已保存到本机文档库') : '新设计尚未保存到文件')
+    return true
+  }
+
   replace(document: DesignDocument | PreparedDocument, canAdopt: () => boolean = () => true, onAdopted?: () => void) {
     return this.run('new', async () => {
       if (!canAdopt()) return false
@@ -1661,26 +1890,26 @@ export class DesktopSession {
       const approved = await this.leave('new')
       if (!this.authorized(approved) || !canAdopt()) return false
       if (!this.load(prepared, false)) return false
-      // A fresh blank is not an intentionally saved library document yet.
-      // Leaving it asks whether to keep it instead of silently keeping a draft.
-      if (this.supportsWorkspace && this.isDefaultBlank(this.currentDocument))
-        this.localDrafts.add(this.currentDocument.id)
-      const adoptedGeneration = this.generation
-      this.postAdoptPersisting = true
-      try {
-        // The editor now owns the new document. Keep the file-operation lock
-        // for the write, and publish the editable canvas before showing it.
-        this.publish()
-        onAdopted?.()
-        if (onAdopted) await this.deferPostAdoptPersistence(adoptedGeneration)
-        await this.updateRecovery()
-      } finally {
-        this.wakePostAdoptDeferral = undefined
-        this.postAdoptPersisting = false
+      return this.finishNewDocument(onAdopted)
+    })
+  }
+
+  /** Opens a new design in an additional workspace tab while the current
+   * working copy (including a modified local draft) stays intact in its tab.
+   * Ordinary tab navigation flushes the outgoing document without a leave
+   * prompt instead of borrowing replace()'s destructive single-tab confirm. */
+  newDocument(document: DesignDocument | PreparedDocument, canAdopt: () => boolean = () => true, onAdopted?: () => void) {
+    return this.run('new', async () => {
+      if (!canAdopt()) return false
+      if (!kernelLayoutReady()) {
+        await ensureKernelLayoutEngine()
+        if (!canAdopt()) return false
       }
-      if (!this.disposed && this.generation === adoptedGeneration)
-        this.editor.notify(this.supportsWorkspace ? (this.dirty ? '编辑后将自动保存到本机文档库' : '新设计已保存到本机文档库') : '新设计尚未保存到文件')
-      return true
+      const prepared = documentStage(DocumentStage.prepare, () => ensurePreparedDocument(document))
+      const approved = await this.leave('open')
+      if (!this.authorized(approved) || !canAdopt()) return false
+      if (!this.load(prepared, false)) return false
+      return this.finishNewDocument(onAdopted)
     })
   }
 
@@ -1757,8 +1986,7 @@ export class DesktopSession {
     this.workspacePending = undefined
     this.workspaceDeltaPending = undefined
     this.cancelTabRequest()
-    this.workspaceCache.clear()
-    this.workspaceCacheBytes = 0
+    this.workspacePager.clear()
     this.workspaceHeads.clear()
     this.workspacePreviews.clear()
     this.presentedWorkspaceRevisions.clear()
@@ -1872,12 +2100,16 @@ export class DesktopSession {
     }).then((result) => { completed = !!result; trace.result(result ? ActionOutcome.observed : this.error ? ActionOutcome.rejected : ActionOutcome.cancelled, result ? ActionReason.none : this.error ? ActionReason.validation : ActionReason.unobserved); return result }).finally(() => {
       trace.finish()
       this.active = null
-      this.operation = operation === 'close' && completed ? 'close' : 'idle'
+      // Only a confirmed whole-window close (closeSnapshot) retains the
+      // blocked 'close' state. Per-tab close discards share no such snapshot
+      // and must always return the session to idle.
+      const windowClosing = operation === 'close' && completed && this.closeSnapshot !== undefined
+      this.operation = windowClosing ? 'close' : 'idle'
       this.managedOpening = false
       this.publish()
       this.scheduleTabRetry()
       // Cancelled dialogs and failed saves still need the latest recovery snapshot.
-      if (this.started && this.dirty && !(operation === 'close' && completed)) this.scheduleRecovery()
+      if (this.started && this.dirty && !windowClosing) this.scheduleRecovery()
     })
     this.active = task
     return task
@@ -2033,9 +2265,10 @@ export class DesktopSession {
     this.portableFile = !!handle && this.openingPortable
     this.externalChange = handle ? false : this.externalChangedDocuments.has(adoptedId)
     this.sourceChanged = false
-    if (handle && this.openingReadonly) {
+    const readonlyMessage = handle ? this.openingReadonly : this.sourceReadonly.get(adoptedId)
+    if (readonlyMessage) {
       this.fileReadonly = true
-      this.editor.setMutationRestriction?.(this.openingReadonly, 'file-readonly')
+      this.editor.setMutationRestriction?.(readonlyMessage, 'file-readonly')
     } else {
       this.fileReadonly = false
       this.editor.setMutationRestriction?.(undefined, 'file-readonly')
@@ -2063,7 +2296,7 @@ export class DesktopSession {
     if (!commitPendingEdits(this.editor)) return false
     const diskBound = this.portableFile || this.sourceBindings.has(this.currentDocument.id)
     if (diskBound && !saveAs && this.fileReadonly) {
-      this.editor.notify(this.openingReadonly || '此文件为只读或已锁定，请另存为副本')
+      this.editor.notify(this.sourceReadonly.get(this.currentDocument.id) || this.openingReadonly || '此文件为只读或已锁定，请另存为副本')
       return false
     }
     if (diskBound && !saveAs && this.externalChange) {
@@ -2223,12 +2456,20 @@ export class DesktopSession {
       if (!this.authorized(confirmed)) return false
       // A working copy may have forked the portable ID on its first import.
       const restored = prepared.id === id ? prepared : prepareDocument({ ...prepared.snapshot(), id })
-      if (!this.load(restored, !this.supportsWorkspace, result.handle, result.displayName)) return false
+      const readonlyMessage = result.externalLock
+        ? '另一个窗口正在编辑此文件，当前为只读。'
+        : result.readonly ? '此文件为只读或已锁定，不能修改。' : undefined
+      this.openingReadonly = readonlyMessage
+      const loaded = this.load(restored, !this.supportsWorkspace, result.handle, result.displayName)
+      this.openingReadonly = undefined
+      if (!loaded) return false
       const generation = this.generation
       const accepted = await this.bridge.acceptDocument({ handle: result.handle })
       if (accepted.status !== 'ok') return accepted.status === 'cancelled' ? false : this.failed(accepted)
       this.releaseSourceBinding(id, result.handle)
       this.sourceBindings.set(id, { handle: result.handle, displayName: result.displayName })
+      if (readonlyMessage) this.sourceReadonly.set(id, readonlyMessage)
+      else this.sourceReadonly.delete(id)
       this.sourceSavedGeneration.set(id, generation)
       this.sourceDirtyDocuments.delete(id)
       this.externalChangedDocuments.delete(id)
@@ -2268,6 +2509,10 @@ export class DesktopSession {
       this.workspaceBusyRetries = 0
       this.workspaceHeads.set(document.id, result.revision)
       this.forgetWorkspaceSnapshot(document.id)
+      if (!this.disposed && immutableDocument(document)) {
+        const prepared = retainImmutableDocument(document, undefined, 1)
+        if (prepared) this.rememberWorkspaceEncoding(result, { json: '' }, prepared)
+      }
       if (!this.disposed && this.currentDocument.id === document.id) {
         this.previewHead = result
         this.workspaceDeltaBase = { document, revision: result.revision }
@@ -2346,7 +2591,17 @@ export class DesktopSession {
       this.workspaceBusyRetries = 0
       desktopPet.event('save')
       this.workspaceHeads.set(result.id, result.revision)
-      this.rememberWorkspaceEncoding(result, olderEncoding)
+      this.rememberWorkspaceEncoding(
+        result,
+        olderEncoding,
+        older.committedDocument
+          ? retainImmutableDocument(
+              older.committedDocument,
+              hasMaterializedDocumentJson(olderEncoding) ? (olderEncoding.json || undefined) : undefined,
+              Math.max(1, documentEncodedByteHint(olderEncoding)),
+            )
+          : undefined,
+      )
       this.workspacePending = undefined
       if (this.currentDocument.id === older.id) {
         if (older.committedDocument) this.workspaceDeltaBase = { document: older.committedDocument, revision: result.revision }
@@ -2388,7 +2643,17 @@ export class DesktopSession {
     this.workspaceBusyRetries = 0
     desktopPet.event('save')
     this.workspaceHeads.set(result.id, result.revision)
-    this.rememberWorkspaceEncoding(result, encoding)
+    this.rememberWorkspaceEncoding(
+      result,
+      encoding,
+      committedDocument
+        ? retainImmutableDocument(
+            committedDocument,
+            hasMaterializedDocumentJson(encoding) ? (encoding.json || undefined) : undefined,
+            Math.max(1, documentEncodedByteHint(encoding)),
+          )
+        : undefined,
+    )
     if (!this.disposed && this.currentDocument.id === id) {
       if (committedDocument) this.workspaceDeltaBase = { document: committedDocument, revision: result.revision }
       this.baselineGeneration = generation
@@ -2511,18 +2776,8 @@ export class DesktopSession {
       }
       this.workspaceHeads.delete(id)
     }
-    this.localDrafts.delete(id)
-    this.editedDocuments.delete(id)
-    this.releaseSourceBinding(id)
-    this.sourceSavedGeneration.delete(id)
-    this.sourceSavedText.delete(id)
-    this.sourceDirtyDocuments.delete(id)
-    this.externalChangedDocuments.delete(id)
-    this.forgetWorkspaceSnapshot(id)
-    this.workspacePreviews.delete(id)
-    this.presentedWorkspaceRevisions.delete(id)
-    this.tabsValue = this.tabsValue.filter(t => t.id !== id)
-    this.tabListeners.forEach(listener => listener())
+    this.noteDiscardedLocalDraft(id)
+    this.forgetDocumentState(id)
     return true
   }
 

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 pub type Overrides = BTreeMap<String, BTreeMap<String, Value>>;
 #[cfg(test)]
@@ -348,6 +348,7 @@ pub const FIELDS: &[&str] = &[
     "variableModes",
     "bindings",
     "styleRefs",
+    "prototypeInteractions",
     "booleanOperation",
     "maskType",
     "name",
@@ -371,6 +372,7 @@ pub const FIELDS: &[&str] = &[
     "arc",
     "cornerRadius",
     "constrainProportions",
+    "targetAspectRatio",
     "exportSettings",
     "layoutGrids",
     "fixedToViewport",
@@ -388,6 +390,7 @@ pub const FIELDS: &[&str] = &[
     "clip",
     "mask",
     "repeat",
+    "spatial",
 ];
 fn valid_key(s: &str) -> bool {
     !s.is_empty()
@@ -429,6 +432,13 @@ pub(crate) fn valid_variant_axis(name: &str) -> bool {
 }
 fn key(n: &Node) -> &str {
     n.component_key.as_deref().unwrap_or(&n.id)
+}
+fn property_kind_tag(kind: &PropertyKind) -> u8 {
+    match kind {
+        PropertyKind::Text => 0,
+        PropertyKind::Boolean => 1,
+        PropertyKind::InstanceSwap => 2,
+    }
 }
 fn qualify(prefix: &str, local: &str) -> String {
     if local == "$root" {
@@ -691,6 +701,17 @@ fn validate_instance<'a>(
             {
                 return Err("Invalid individual stroke weights override".into());
             }
+            if field == "targetAspectRatio"
+                && !value.is_null()
+                && value.as_array().is_none_or(|ratio| {
+                    ratio.len() != 2
+                        || ratio
+                            .iter()
+                            .any(|v| v.as_f64().is_none_or(|v| !v.is_finite() || v <= 0.))
+                })
+            {
+                return Err("Invalid target aspect ratio override".into());
+            }
             #[cfg(not(feature = "heic-decode"))]
             if matches!(field.as_str(), "fills" | "strokes")
                 && let Some(paints) = value.as_array()
@@ -722,17 +743,20 @@ fn validate_instance<'a>(
     }
     Ok(())
 }
+fn node_parents<'a>(d: &'a Document) -> HashMap<&'a str, &'a str> {
+    let mut parents = HashMap::with_capacity(d.nodes.len());
+    for n in d.nodes.values() {
+        for id in &n.children {
+            parents.insert(id.as_str(), n.id.as_str());
+        }
+    }
+    parents
+}
 /// Slot content remains an authored, uniquely owned part of the visible layer tree.
-fn slot_owned_nodes(d: &Document) -> Result<BTreeSet<String>, String> {
-    let parents: BTreeMap<_, _> = d
-        .nodes
-        .values()
-        .flat_map(|n| {
-            n.children
-                .iter()
-                .map(move |id| (id.as_str(), n.id.as_str()))
-        })
-        .collect();
+fn slot_owned_nodes<'a>(
+    d: &'a Document,
+    parents: &HashMap<&'a str, &'a str>,
+) -> Result<BTreeSet<String>, String> {
     let mut owned = BTreeSet::new();
     fn walk(
         d: &Document,
@@ -803,6 +827,7 @@ type Templates<'a> = BTreeMap<&'a str, TemplateNodes<'a>>;
 struct ValidatedTemplates<'a> {
     templates: Templates<'a>,
     sets: ComponentSets<'a>,
+    owned: BTreeSet<String>,
 }
 
 pub fn validate(d: &Document) -> Result<(), String> {
@@ -815,19 +840,12 @@ fn validated_templates(d: &Document) -> Result<ValidatedTemplates<'_>, String> {
         return Ok(ValidatedTemplates {
             templates,
             sets: ComponentSets::new(),
+            owned: BTreeSet::new(),
         });
     }
-    let _owned = slot_owned_nodes(d)?;
+    let parents = node_parents(d);
+    let owned = slot_owned_nodes(d, &parents)?;
     let sets = component_set_index(d);
-    let parents: BTreeMap<_, _> = d
-        .nodes
-        .values()
-        .flat_map(|n| {
-            n.children
-                .iter()
-                .map(move |id| (id.as_str(), n.id.as_str()))
-        })
-        .collect();
     for n in d.nodes.values() {
         if n.component.is_some() || n.component_set {
             if !matches!(n.kind.as_str(), "frame" | "group" | "section")
@@ -884,7 +902,7 @@ fn validated_templates(d: &Document) -> Result<ValidatedTemplates<'_>, String> {
                 return Err("Slot declaration budget exceeded".into());
             }
             let mut slot_names = BTreeSet::new();
-            let mut slot_targets = BTreeSet::new();
+            let mut slot_targets: BTreeSet<&str> = BTreeSet::new();
             for (id, slot) in &c.slots {
                 let target = keys
                     .get(slot.target_key.as_str())
@@ -897,7 +915,7 @@ fn validated_templates(d: &Document) -> Result<ValidatedTemplates<'_>, String> {
                     || slot.name.len() > 128
                     || slot.target_key == "$root"
                     || !slot_names.insert(&slot.name)
-                    || !slot_targets.insert(&slot.target_key)
+                    || !slot_targets.insert(slot.target_key.as_str())
                     || !matches!(target.kind.as_str(), "frame" | "group" | "section")
                     || target.instance.is_some()
                 {
@@ -905,9 +923,9 @@ fn validated_templates(d: &Document) -> Result<ValidatedTemplates<'_>, String> {
                 }
             }
             for target in &slot_targets {
-                let mut parent = parents.get(keys[target.as_str()]).copied();
+                let mut parent = parents.get(keys[*target]).copied();
                 while let Some(id) = parent {
-                    if slot_targets.contains(&key(&d.nodes[id]).to_string()) {
+                    if slot_targets.contains(key(&d.nodes[id])) {
                         return Err("Nested slot declarations are not supported".into());
                     }
                     parent = parents.get(id).copied();
@@ -941,7 +959,7 @@ fn validated_templates(d: &Document) -> Result<ValidatedTemplates<'_>, String> {
                         .get(target_key.as_str())
                         .and_then(|id| d.nodes.get(id))
                         .ok_or("Property target is missing from component")?;
-                    if !bindings.insert((target_key, format!("{:?}", p.kind)))
+                    if !bindings.insert((target_key.as_str(), property_kind_tag(&p.kind)))
                         || target_key == "$root"
                     {
                         return Err("Invalid component property binding".into());
@@ -958,16 +976,18 @@ fn validated_templates(d: &Document) -> Result<ValidatedTemplates<'_>, String> {
             return Err("Component set properties require a component set".into());
         }
         if n.component_set {
-            let mut combinations = BTreeSet::new();
-            let mut axes: Option<Vec<String>> = None;
+            let mut combinations: BTreeSet<&BTreeMap<String, String>> = BTreeSet::new();
+            let mut axes: Option<Vec<&str>> = None;
             let members = variant_members(d, n)?;
             let member_ids: BTreeSet<&str> = members.iter().map(|m| m.id.as_str()).collect();
             for member in &members {
                 let c = member.component.as_ref().expect("variant member");
-                let keys: Vec<_> = c.variants.keys().cloned().collect();
+                let keys: Vec<_> = c.variants.keys().map(String::as_str).collect();
                 if keys.is_empty()
-                    || axes.as_ref().is_some_and(|a| a != &keys)
-                    || !combinations.insert(serde_json::to_string(&c.variants).unwrap())
+                    || axes
+                        .as_ref()
+                        .is_some_and(|a| a.as_slice() != keys.as_slice())
+                    || !combinations.insert(&c.variants)
                 {
                     return Err("Variant combinations must be unique and use the same axes".into());
                 }
@@ -1080,7 +1100,11 @@ fn validated_templates(d: &Document) -> Result<ValidatedTemplates<'_>, String> {
     for n in d.nodes.values().filter(|n| n.component.is_some()) {
         visit(d, &sets, &templates, &n.id, &mut BTreeSet::new(), &mut done)?
     }
-    Ok(ValidatedTemplates { templates, sets })
+    Ok(ValidatedTemplates {
+        templates,
+        sets,
+        owned,
+    })
 }
 fn generated_id(owner: &str, path: &str) -> String {
     let mut hash = Sha256::new();
@@ -1102,38 +1126,186 @@ fn generated_id(owner: &str, path: &str) -> String {
     )
 }
 fn apply_fields(n: &mut Node, fields: Option<&BTreeMap<String, Value>>) -> Result<(), String> {
-    if let Some(fields) = fields {
-        let mut value = serde_json::to_value(&*n).map_err(|e| e.to_string())?;
-        let object = value.as_object_mut().unwrap();
-        for (k, v) in fields {
-            if !FIELDS.contains(&k.as_str()) {
-                continue;
-            }
-            // Sizing overrides may be partial (for example only `width: fill`).
-            // Merge keys onto the template so height and min/max keep inheriting.
-            if k == "sizing"
-                && let (Some(current), Some(incoming)) = (
-                    object.get_mut("sizing").and_then(Value::as_object_mut),
-                    v.as_object(),
-                )
-            {
-                for (key, value) in incoming {
-                    current.insert(key.clone(), value.clone());
-                }
-                continue;
-            }
-            object.insert(k.clone(), v.clone());
-        }
-        let mut next =
-            serde_json::from_value(value).map_err(|e| format!("Invalid instance override: {e}"))?;
-        crate::mutation::reconcile(
-            n,
-            &mut next,
-            fields.contains_key("network") || fields.contains_key("vectorGeometry"),
-            fields.contains_key("textRuns"),
-        );
-        *n = next;
+    let Some(fields) = fields else {
+        return Ok(());
+    };
+    if fields.is_empty() {
+        return Ok(());
     }
+    let err = |e: serde_json::Error| format!("Invalid instance override: {e}");
+    let old_width = n.width;
+    let old_height = n.height;
+    let network_explicit = fields.contains_key("network") || fields.contains_key("vectorGeometry");
+    let runs_explicit = fields.contains_key("textRuns");
+    let old_text = (!runs_explicit && fields.contains_key("text")).then(|| n.text.clone());
+    for (k, v) in fields {
+        match k.as_str() {
+            "variableModes" => {
+                n.variable_modes = BTreeMap::<String, String>::deserialize(v).map_err(err)?;
+            }
+            "bindings" => {
+                n.bindings = BTreeMap::<String, String>::deserialize(v).map_err(err)?;
+            }
+            "styleRefs" => {
+                n.style_refs = BTreeMap::<String, String>::deserialize(v).map_err(err)?;
+            }
+            "booleanOperation" => {
+                n.boolean_operation =
+                    Option::<crate::boolean::Operation>::deserialize(v).map_err(err)?;
+            }
+            "maskType" => {
+                n.mask_type = Option::<String>::deserialize(v).map_err(err)?;
+            }
+            "name" => {
+                n.name = String::deserialize(v).map_err(err)?;
+            }
+            "text" => {
+                n.text = String::deserialize(v).map_err(err)?;
+            }
+            "fontSize" => {
+                n.font_size = f64::deserialize(v).map_err(err)?;
+            }
+            "textStyle" => {
+                n.text_style =
+                    Option::<Box<crate::font::TextStyle>>::deserialize(v).map_err(err)?;
+            }
+            "textRuns" => {
+                n.text_runs = crate::scene::ColdNodeVec::<crate::font::TextRun>::deserialize(v)
+                    .map_err(err)?;
+            }
+            "visible" => {
+                n.visible = bool::deserialize(v).map_err(err)?;
+            }
+            "locked" => {
+                n.locked = bool::deserialize(v).map_err(err)?;
+            }
+            "opacity" => {
+                n.opacity = f64::deserialize(v).map_err(err)?;
+            }
+            "blend" => {
+                n.blend = String::deserialize(v).map_err(err)?;
+            }
+            "fills" => {
+                n.fills = Vec::<crate::scene::Paint>::deserialize(v).map_err(err)?;
+            }
+            "strokes" => {
+                n.strokes = Vec::<crate::scene::Stroke>::deserialize(v).map_err(err)?;
+            }
+            "strokeWeights" => {
+                n.stroke_weights = Option::<Box<[f64; 4]>>::deserialize(v).map_err(err)?;
+            }
+            "effects" => {
+                n.effects = Vec::<crate::scene::Effect>::deserialize(v).map_err(err)?;
+            }
+            "radii" => {
+                n.radii = <[f64; 4]>::deserialize(v).map_err(err)?;
+            }
+            "cornerStyle" => {
+                n.corner_style =
+                    Option::<crate::scene::CornerStyle>::deserialize(v).map_err(err)?;
+            }
+            "cornerStyles" => {
+                n.corner_styles =
+                    Option::<Box<[Option<crate::scene::CornerStyle>; 4]>>::deserialize(v)
+                        .map_err(err)?;
+            }
+            "autoCorners" => {
+                n.auto_corners = bool::deserialize(v).map_err(err)?;
+            }
+            "smoothing" => {
+                n.smoothing = f64::deserialize(v).map_err(err)?;
+            }
+            "arc" => {
+                n.arc = Option::<crate::scene::EllipseArc>::deserialize(v).map_err(err)?;
+            }
+            "cornerRadius" => {
+                n.corner_radius = f64::deserialize(v).map_err(err)?;
+            }
+            "constrainProportions" => {
+                n.constrain_proportions = bool::deserialize(v).map_err(err)?;
+            }
+            "targetAspectRatio" => {
+                n.target_aspect_ratio = Option::<[f64; 2]>::deserialize(v).map_err(err)?;
+            }
+            "exportSettings" => {
+                n.export_settings =
+                    crate::scene::ColdNodeVec::<crate::scene::ExportSetting>::deserialize(v)
+                        .map_err(err)?;
+            }
+            "layoutGrids" => {
+                n.layout_grids =
+                    crate::scene::ColdNodeVec::<crate::scene::LayoutGrid>::deserialize(v)
+                        .map_err(err)?;
+            }
+            "fixedToViewport" => {
+                n.fixed_to_viewport = Option::<bool>::deserialize(v).map_err(err)?;
+            }
+            "stickyScroll" => {
+                n.sticky_scroll = Option::<bool>::deserialize(v).map_err(err)?;
+            }
+            "width" => {
+                n.width = f64::deserialize(v).map_err(err)?;
+            }
+            "height" => {
+                n.height = f64::deserialize(v).map_err(err)?;
+            }
+            "transform" => {
+                n.transform = crate::math::Transform::deserialize(v).map_err(err)?;
+            }
+            "layout" => {
+                n.layout = Option::<Box<layout::Layout>>::deserialize(v).map_err(err)?;
+            }
+            "sizing" => {
+                // Sizing overrides may be partial (for example only `width: fill`).
+                // Merge keys onto the template so height and min/max keep inheriting.
+                if let (Some(current), Some(incoming)) = (n.sizing.as_ref(), v.as_object()) {
+                    let mut merged = serde_json::to_value(current).map_err(|e| e.to_string())?;
+                    let object = merged.as_object_mut().unwrap();
+                    for (key, value) in incoming {
+                        object.insert(key.clone(), value.clone());
+                    }
+                    n.sizing = Option::<layout::Sizing>::deserialize(&merged).map_err(err)?;
+                } else {
+                    n.sizing = Option::<layout::Sizing>::deserialize(v).map_err(err)?;
+                }
+            }
+            "constraints" => {
+                n.constraints = Option::<layout::Constraints>::deserialize(v).map_err(err)?;
+            }
+            "network" => {
+                n.network =
+                    Option::<std::sync::Arc<crate::scene::Network>>::deserialize(v).map_err(err)?;
+            }
+            "vectorGeometry" => {
+                n.vector_geometry =
+                    Option::<std::sync::Arc<crate::vector_geometry::VectorGeometry>>::deserialize(
+                        v,
+                    )
+                    .map_err(err)?;
+            }
+            "points" => {
+                n.points = usize::deserialize(v).map_err(err)?;
+            }
+            "innerRadius" => {
+                n.inner_radius = f64::deserialize(v).map_err(err)?;
+            }
+            "clip" => {
+                n.clip = bool::deserialize(v).map_err(err)?;
+            }
+            "mask" => {
+                n.mask = bool::deserialize(v).map_err(err)?;
+            }
+            "repeat" => {
+                n.repeat = Option::<Box<crate::repeat::Repeat>>::deserialize(v).map_err(err)?;
+            }
+            "spatial" => {
+                n.spatial =
+                    Option::<Box<crate::spatial::SpatialEffects>>::deserialize(v).map_err(err)?;
+            }
+            _ => {}
+        }
+    }
+    crate::mutation::reconcile_size_and_text(n, old_width, old_height, old_text, network_explicit);
     Ok(())
 }
 fn merge(into: &mut Overrides, from: &Overrides) {
@@ -1146,9 +1318,9 @@ fn merge(into: &mut Overrides, from: &Overrides) {
         {
             if let (Some(old_text), Some(old_runs)) = (
                 entry.get("text").and_then(Value::as_str),
-                entry.get("textRuns").and_then(|r| {
-                    serde_json::from_value::<Vec<crate::font::TextRun>>(r.clone()).ok()
-                }),
+                entry
+                    .get("textRuns")
+                    .and_then(|r| Vec::<crate::font::TextRun>::deserialize(r).ok()),
             ) {
                 let mut probe = crate::facet::sample_node("probe", "text");
                 probe.text = old_text.to_owned();
@@ -1166,7 +1338,7 @@ fn merge(into: &mut Overrides, from: &Overrides) {
             && !incoming.contains_key("text")
             && let Some(outer_runs) = incoming
                 .get("textRuns")
-                .and_then(|r| serde_json::from_value::<Vec<crate::font::TextRun>>(r.clone()).ok())
+                .and_then(|r| Vec::<crate::font::TextRun>::deserialize(r).ok())
         {
             use unicode_segmentation::UnicodeSegmentation;
             let mut valid_bounds = vec![0usize];
@@ -1380,6 +1552,7 @@ struct Builder<'a> {
     source: &'a Document,
     templates: &'a Templates<'a>,
     sets: &'a ComponentSets<'a>,
+    styles: &'a mut crate::design_system::ParsedStyleCache,
     output: crate::scene::DocumentNodes,
     owner: String,
     stack: Vec<String>,
@@ -1424,21 +1597,43 @@ impl Builder<'_> {
         self.insert(n)
     }
     fn apply_overrides(
-        &self,
+        &mut self,
         n: &mut Node,
         fields: Option<&BTreeMap<String, Value>>,
         inherited_modes: &Modes,
     ) -> Result<Modes, String> {
+        let predicted_modes = match fields.and_then(|fields| fields.get("variableModes")) {
+            Some(value) => {
+                BTreeMap::<String, String>::deserialize(value).map_err(|e| e.to_string())?
+            }
+            None => n.variable_modes.clone(),
+        };
+        let predicted = inherited_modes.with(&predicted_modes);
+        let binding_mask = fields.map(|fields| {
+            crate::design_system::override_binding_mask(
+                n,
+                fields,
+                self.source.design_system.as_ref(),
+                &predicted,
+            )
+        });
         apply_fields(n, fields)?;
         let modes = inherited_modes.with(&n.variable_modes);
         // Every materialization must resolve in its own effective ancestry,
         // even when its references did not change. Explicit fields/component
         // property values still win over bindings and shared styles.
-        crate::design_system::resolve_node(
+        crate::design_system::resolve_node_with_cache(
             self.source.design_system.as_ref(),
             n,
             &modes,
             |field| fields.is_some_and(|fields| fields.contains_key(field)),
+            |path| {
+                binding_mask
+                    .as_ref()
+                    .is_some_and(|mask| mask.contains(path))
+            },
+            self.styles,
+            true,
         )?;
         Ok(modes)
     }
@@ -1450,11 +1645,12 @@ impl Builder<'_> {
                     "Expanded component document exceeds this session's resource allowance",
                 )?);
         }
-        if self.output.len() >= self.budget || self.output.insert(n.id.clone(), n.clone()).is_some()
-        {
+        if self.output.len() >= self.budget || self.output.contains_key(&n.id) {
             return Err("Instance expansion exceeds budget or has duplicate layer keys".into());
         }
-        Ok(n.id)
+        let id = n.id.clone();
+        self.output.set(&id, n);
+        Ok(id)
     }
     fn instance(
         &mut self,
@@ -1542,10 +1738,9 @@ impl Builder<'_> {
             .get(&qualify(prefix, "$root"))
             .and_then(|f| f.get("propertyValues"))
         {
-            actual.property_values.extend(
-                serde_json::from_value::<BTreeMap<String, Value>>(values.clone())
-                    .map_err(|e| e.to_string())?,
-            )
+            actual
+                .property_values
+                .extend(BTreeMap::<String, Value>::deserialize(values).map_err(|e| e.to_string())?)
         }
         let template_keys = self
             .templates
@@ -1557,6 +1752,64 @@ impl Builder<'_> {
             template_keys,
             &spec.component_id,
         )?;
+        let root_key = qualify(prefix, "$root");
+        // componentOverrides.* bindings resolve the instance's property values
+        // before bound overrides project those values onto target layers. The
+        // placement, its $root override and any outer ancestor override can
+        // each carry the binding map.
+        let mut early_mode_map = template.variable_modes.clone();
+        early_mode_map.extend(placement.variable_modes.clone());
+        for fields in [
+            actual.overrides.get("$root"),
+            actual.overrides.get(&root_key),
+            outer.get(&root_key),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(modes) = fields.get("variableModes") {
+                early_mode_map =
+                    BTreeMap::<String, String>::deserialize(modes).map_err(|e| e.to_string())?;
+            }
+        }
+        let early_modes = inherited_modes.with(&early_mode_map);
+        let mut early_bindings: Vec<&BTreeMap<String, String>> = Vec::new();
+        if !placement.bindings.is_empty() {
+            early_bindings.push(&placement.bindings);
+        }
+        for fields in [
+            actual.overrides.get("$root"),
+            actual.overrides.get(&root_key),
+            outer.get(&root_key),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(bindings) = fields.get("bindings") {
+                let parsed: BTreeMap<String, String> =
+                    Deserialize::deserialize(bindings).map_err(|e| e.to_string())?;
+                for (path, id) in &parsed {
+                    crate::design_system::apply_component_override_binding(
+                        self.source.design_system.as_ref(),
+                        &early_modes,
+                        path,
+                        id,
+                        &mut actual.property_values,
+                    )?;
+                }
+            }
+        }
+        for bindings in &early_bindings {
+            for (path, id) in *bindings {
+                crate::design_system::apply_component_override_binding(
+                    self.source.design_system.as_ref(),
+                    &early_modes,
+                    path,
+                    id,
+                    &mut actual.property_values,
+                )?;
+            }
+        }
         let mut overrides = bound_overrides(
             self.source,
             template_keys,
@@ -1564,13 +1817,38 @@ impl Builder<'_> {
             &actual.property_values,
             prefix,
         )?;
-        let local: Overrides = actual
-            .overrides
-            .iter()
-            .map(|(k, v)| (qualify(prefix, k), v.clone()))
-            .collect();
-        merge(&mut overrides, &local);
+        if prefix.is_empty() {
+            merge(&mut overrides, &actual.overrides);
+        } else {
+            let local: Overrides = actual
+                .overrides
+                .iter()
+                .map(|(k, v)| (qualify(prefix, k), v.clone()))
+                .collect();
+            merge(&mut overrides, &local);
+        }
         merge(&mut overrides, outer);
+        if !placement.bindings.is_empty() {
+            let mut merged = match overrides
+                .get(&root_key)
+                .and_then(|fields| fields.get("bindings"))
+            {
+                Some(Value::Object(map)) => map.clone(),
+                Some(_) => return Err("Invalid instance override".into()),
+                None => template
+                    .bindings
+                    .iter()
+                    .map(|(key, value)| (key.clone(), Value::String(value.clone())))
+                    .collect(),
+            };
+            for (key, value) in &placement.bindings {
+                merged.insert(key.clone(), Value::String(value.clone()));
+            }
+            overrides
+                .entry(root_key.clone())
+                .or_default()
+                .insert("bindings".into(), Value::Object(merged));
+        }
         for (id, roots) in &actual.slot_contents {
             let slot = component.slots.get(id).ok_or("Unknown content slot")?;
             self.slots
@@ -1588,8 +1866,18 @@ impl Builder<'_> {
             "sketchIncludeBackgroundInInstance",
         ) == Some("false")
         {
-            n.fills
-                .retain(|paint| paint.id != crate::interop::SKETCH_SYMBOL_BACKGROUND);
+            if crate::interop::sketch_binding(self.source, template, "sketchSymbolBackground")
+                == Some("true")
+            {
+                n.fills
+                    .retain(|paint| paint.id != crate::interop::SKETCH_SYMBOL_BACKGROUND);
+            } else if !root_overrides.is_some_and(|f| f.contains_key("fills")) {
+                // Sketch 2026 stores symbolMaster backgrounds directly in
+                // style.fills (with hasBackgroundColor omitted/null); exclude
+                // those master background fills on instances when
+                // includeBackgroundColorInInstance is false (#4657).
+                n.fills.clear();
+            }
         }
         if crate::interop::sketch_binding(self.source, placement, "instanceOf").is_some() {
             if !root_overrides.is_some_and(|f| f.contains_key("fills")) {
@@ -1604,9 +1892,11 @@ impl Builder<'_> {
                         crate::interop::SKETCH_SYMBOL_BACKGROUND
                             | crate::interop::SKETCH_MASTER_STYLE_FILL
                     ) {
-                        let mut tint = paint.clone();
-                        tint.id = crate::interop::SKETCH_INSTANCE_TINT.into();
-                        n.fills.push(tint);
+                        // Legacy Sketch symbolInstance style.fills carry the
+                        // SKETCH_INSTANCE_TINT id and tint descendants; modern
+                        // Ghent (Sketch 2025/2026) symbolInstance style.fills
+                        // are container background fills painted behind children (#4657).
+                        n.fills.push(paint.clone());
                     }
                 }
             }
@@ -1625,7 +1915,12 @@ impl Builder<'_> {
         // leaving the inherited rectangle fill would repaint the source color
         // above the instance's enabled fill (issue #2938).
         let wrapped_rectangle = full_bleed_rectangle_content(self.source, template);
+        let root_tint_only = !n.fills.is_empty()
+            && n.fills
+                .iter()
+                .all(|paint| paint.id == crate::interop::SKETCH_INSTANCE_TINT);
         let suppress_wrapped_fill = wrapped_rectangle.is_some()
+            && !root_tint_only
             && root_overrides.is_some_and(|fields| fields.contains_key("fills"))
             && !wrapped_rectangle.is_some_and(|child| {
                 overrides
@@ -1709,20 +2004,39 @@ impl Builder<'_> {
                 }
             }
             n.constrain_proportions = placement.constrain_proportions;
+            if !root_overrides.is_some_and(|f| f.contains_key("targetAspectRatio")) {
+                n.target_aspect_ratio = placement.target_aspect_ratio;
+            }
         }
-        let mut visible_placement = placement.clone();
-        crate::design_system::resolve_node(
-            self.source.design_system.as_ref(),
-            &mut visible_placement,
-            &modes,
-            |field| {
-                field != "visible"
-                    || overrides
-                        .get(&qualify(prefix, "$root"))
-                        .is_some_and(|f| f.contains_key("visible"))
-            },
-        )?;
-        n.visible = visible_placement.visible;
+        let visible = if placement.bindings.is_empty()
+            && placement.style_refs.is_empty()
+            && placement.variable_modes.is_empty()
+        {
+            placement.visible
+        } else {
+            let mut visible_placement = placement.clone();
+            crate::design_system::resolve_node_with_cache(
+                self.source.design_system.as_ref(),
+                &mut visible_placement,
+                &modes,
+                |field| {
+                    field != "visible"
+                        || overrides
+                            .get(&qualify(prefix, "$root"))
+                            .is_some_and(|f| f.contains_key("visible"))
+                },
+                |field| {
+                    field != "visible"
+                        || overrides
+                            .get(&qualify(prefix, "$root"))
+                            .is_some_and(|f| f.contains_key("visible"))
+                },
+                self.styles,
+                true,
+            )?;
+            visible_placement.visible
+        };
+        n.visible = visible;
         // Visibility belongs to the placement, unlike the template's geometry
         // and paint. Retain its authored binding so a later mode edit/reload can
         // reevaluate it, rather than persisting the previous resolved boolean.
@@ -1998,46 +2312,65 @@ pub(crate) fn resolve_roots_budgeted(
     let mut source = Cow::Borrowed(&*doc);
     // Definition defaults modify authored targets. Nested properties stay on their
     // nested component; a containing definition exposes a swap on the nested root.
-    let definitions: Vec<_> = source
+    let definitions: Vec<_> = doc
         .nodes
         .values()
         .filter(|n| {
             n.component
                 .as_ref()
                 .is_some_and(|c| !c.properties.is_empty())
+                || validated
+                    .sets
+                    .get(n.id.as_str())
+                    .is_some_and(|set| !set.component_set_properties.is_empty())
         })
-        .map(|n| n.id.clone())
+        .map(|n| n.id.as_str())
         .collect();
     for id in definitions {
-        let keys = &validated.templates[id.as_str()];
-        let properties = source.nodes[&id]
-            .component
-            .as_ref()
-            .unwrap()
-            .properties
-            .clone();
+        let keys = &validated.templates[id];
+        // Set-level definitions are authoritative across variants; each variant
+        // resolves its own target keys and must also receive the default value.
+        let properties = effective_properties_with_template(doc, &validated.sets, keys, id)?;
         for p in properties.values() {
             if p.unbound {
                 continue;
             }
-            let targets: Vec<_> = std::iter::once(&p.target_key)
-                .chain(&p.also_targets)
-                .cloned()
-                .collect();
-            for target in targets {
-                let n = source
-                    .to_mut()
-                    .nodes
-                    .get_mut(keys[target.as_str()])
-                    .unwrap();
+            for target in std::iter::once(&p.target_key).chain(&p.also_targets) {
+                let target_id = *keys.get(target.as_str()).unwrap();
                 match p.kind {
                     PropertyKind::Text => {
-                        crate::mutation::replace_text(n, p.default_value.as_str().unwrap().into())
+                        let text = p.default_value.as_str().unwrap();
+                        if source.nodes[target_id].text == text {
+                            continue;
+                        }
+                        let n = source.to_mut().nodes.get_mut(target_id).unwrap();
+                        crate::mutation::replace_text(n, text.into());
                     }
-                    PropertyKind::Boolean => n.visible = p.default_value.as_bool().unwrap(),
+                    PropertyKind::Boolean => {
+                        let visible = p.default_value.as_bool().unwrap();
+                        if source.nodes[target_id].visible == visible {
+                            continue;
+                        }
+                        source.to_mut().nodes.get_mut(target_id).unwrap().visible = visible;
+                    }
                     PropertyKind::InstanceSwap => {
-                        n.instance.as_mut().unwrap().component_id =
-                            p.default_value.as_str().unwrap().into()
+                        let component_id = p.default_value.as_str().unwrap();
+                        if source.nodes[target_id]
+                            .instance
+                            .as_ref()
+                            .is_some_and(|instance| instance.component_id == component_id)
+                        {
+                            continue;
+                        }
+                        source
+                            .to_mut()
+                            .nodes
+                            .get_mut(target_id)
+                            .unwrap()
+                            .instance
+                            .as_mut()
+                            .unwrap()
+                            .component_id = component_id.into();
                     }
                 }
             }
@@ -2047,40 +2380,55 @@ pub(crate) fn resolve_roots_budgeted(
         drop(validated);
         validated = validated_templates(&source)?;
     }
-    let ValidatedTemplates { templates, sets } = validated;
-    let owned = slot_owned_nodes(&source)?;
+    let ValidatedTemplates {
+        templates,
+        sets,
+        owned,
+    } = validated;
     let roots: Vec<_> = source
         .nodes
         .values()
         .filter(|n| n.instance.is_some() && n.instance_origin.is_none() && !owned.contains(&n.id))
         .filter(|n| selected.is_none_or(|ids| ids.contains(&n.id)))
-        .map(|n| n.id.clone())
+        .map(|n| n.id.as_str())
         .collect();
     // A malformed foreign archive can put a symbolInstance inside another
     // symbolInstance without origin receipts. Only the outermost instance is
     // an authored placement; its expansion owns all nested layers.
-    let root_set: BTreeSet<_> = roots.iter().cloned().collect();
-    let mut nested_roots = BTreeSet::new();
-    for id in &roots {
-        let mut stack = source.nodes[id].children.clone();
-        let mut seen = BTreeSet::new();
-        while let Some(child) = stack.pop() {
-            if !seen.insert(child.clone()) {
-                continue;
-            }
-            if root_set.contains(&child) {
-                nested_roots.insert(child.clone());
-            }
-            if let Some(node) = source.nodes.get(&child) {
-                stack.extend(node.children.iter().cloned());
+    let roots: Vec<_> = {
+        let root_set: BTreeSet<&str> = roots.iter().copied().collect();
+        let mut nested_roots = BTreeSet::new();
+        for &id in &roots {
+            let mut stack: Vec<&str> = source.nodes[id]
+                .children
+                .iter()
+                .map(String::as_str)
+                .collect();
+            let mut seen = BTreeSet::new();
+            while let Some(child) = stack.pop() {
+                if !seen.insert(child) {
+                    continue;
+                }
+                if root_set.contains(child) {
+                    nested_roots.insert(child);
+                }
+                if let Some(node) = source.nodes.get(child) {
+                    stack.extend(node.children.iter().map(String::as_str));
+                }
             }
         }
-    }
-    let roots: Vec<_> = roots
-        .into_iter()
-        .filter(|id| !nested_roots.contains(id))
-        .collect();
-    let inherited_modes = crate::design_system::node_mode_contexts(&source)?;
+        roots
+            .into_iter()
+            .filter(|id| !nested_roots.contains(*id))
+            .collect()
+    };
+    let default_modes = crate::design_system::Modes::default();
+    let inherited_modes = if crate::design_system::has_mode_selections(&source) {
+        Some(crate::design_system::node_mode_contexts(&source)?)
+    } else {
+        crate::design_system::validate_mode_ancestry(&source)?;
+        None
+    };
     let byte_limit =
         (!crate::capacity::native_source_storage()).then(crate::capacity::document_byte_limit);
     let known_bytes =
@@ -2103,8 +2451,9 @@ pub(crate) fn resolve_roots_budgeted(
         .iter()
         .map(|(id, node)| (id.clone(), Cow::Borrowed(node)))
         .collect();
+    let mut style_cache = crate::design_system::ParsedStyleCache::default();
     for id in roots {
-        if !result.contains_key(&id) {
+        if !result.contains_key(id) {
             continue;
         }
         let mut removed = Vec::new();
@@ -2122,7 +2471,7 @@ pub(crate) fn resolve_roots_budgeted(
             }
             Ok(())
         }
-        descendants(&result, &id, &mut removed)?;
+        descendants(&result, id, &mut removed)?;
         for child in removed {
             if let Some(n) = result.remove(&child) {
                 if let Some(limit) = byte_limit {
@@ -2130,16 +2479,17 @@ pub(crate) fn resolve_roots_budgeted(
                 }
             }
         }
-        let placement = &source.nodes[&id];
+        let placement = &source.nodes[id];
         if let Some(limit) = byte_limit {
-            bytes = bytes.saturating_sub(encoded_len(&result[&id], limit)? + id.len() + 4);
+            bytes = bytes.saturating_sub(encoded_len(&result[id], limit)? + id.len() + 4);
         }
         let mut builder = Builder {
             source: &source,
             templates: &templates,
             sets: &sets,
+            styles: &mut style_cache,
             output: Default::default(),
-            owner: id.clone(),
+            owner: id.to_owned(),
             stack: Vec::new(),
             budget: crate::capacity::node_limit()
                 .saturating_add(1)
@@ -2152,10 +2502,12 @@ pub(crate) fn resolve_roots_budgeted(
             placement.instance.as_ref().unwrap(),
             "",
             &Overrides::new(),
-            (id.clone(), None),
+            (id.to_owned(), None),
             LayerContext {
                 depth: 0,
-                modes: &inherited_modes[&id].inherited,
+                modes: inherited_modes
+                    .as_ref()
+                    .map_or(&default_modes, |contexts| &contexts[id].inherited),
             },
             false,
         )?;
@@ -2163,7 +2515,7 @@ pub(crate) fn resolve_roots_budgeted(
             bytes = limit - remaining;
         }
         for (key, n) in builder.output {
-            if key != id && result.contains_key(&key) {
+            if key.as_str() != id && result.contains_key(&key) {
                 return Err("Generated instance layer collides with an authored layer".into());
             }
             result.insert(key, Cow::Owned(n));

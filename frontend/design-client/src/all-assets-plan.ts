@@ -1,7 +1,7 @@
 import { layerExportTarget, rasterExportBounds, type ExportSceneCache } from './export'
-import { assetPathSegments, filename, safeAssetRelativePath } from './export-names'
+import { filename, safeAssetRelativePath } from './export-names'
 import { kernelExportPlan } from './kernel/picking'
-import { SKETCH_EPS_REASON, formatLayerExportStem, layerPresetTarget, readLayerExportOptions, readSketchExportAffixMode, readSketchExportSize, sketchExportScale, type ExportAffixMode, type SketchExportSize } from './export-metadata'
+import { SKETCH_EPS_REASON, formatLayerExportPath, layerPresetTarget, readLayerExportOptions, readSketchExportAffixMode, readSketchExportSize, sketchExportScale, type ExportAffixMode, type SketchExportSize } from './export-metadata'
 import type { DesignDocument, DesignNode, ExportSetting } from './model'
 
 /** Sketch lists every exportable preset from File → Export → All Assets.
@@ -59,20 +59,7 @@ export function allAssetPath(
   setting: Pick<ExportSetting, 'format' | 'scale' | 'suffix'>,
   mode: ExportAffixMode = 'suffix',
 ): string {
-  const extension = setting.format === 'jpeg' || setting.format === 'jpg' ? 'jpg' : setting.format === 'pdf-vector' ? 'pdf' : setting.format
-  const segments = assetPathSegments(nodeName)
-  const leaf = segments.pop() ?? 'design'
-  if (mode === 'prefix' && setting.suffix.includes('/')) {
-    const lastSlash = setting.suffix.lastIndexOf('/')
-    const prefixDirs = assetPathSegments(setting.suffix.slice(0, lastSlash))
-    const leafPrefix = setting.suffix.slice(lastSlash + 1)
-    const leafStem = leafPrefix
-      ? formatLayerExportStem(leaf, { scale: setting.scale, suffix: leafPrefix }, 'prefix')
-      : leaf
-    return [...prefixDirs, ...segments, `${filename(leafStem)}.${extension}`].join('/')
-  }
-  segments.push(`${filename(formatLayerExportStem(leaf, setting, mode))}.${extension}`)
-  return segments.join('/')
+  return formatLayerExportPath(nodeName, setting, mode)
 }
 
 function classify(doc: DesignDocument, pageId: string, node: DesignNode, setting: ExportSetting, index: number, size: SketchExportSize, hidden: boolean, figmaMode: boolean, sessionScenes?: ExportSceneCache): Pick<AllAssetTask, 'executable' | 'blockReason' | 'pixelCount' | 'width' | 'height'> & { scale?: number } {
@@ -149,7 +136,12 @@ function walkPage(doc: DesignDocument, pageId: string, pageName: string, revisio
 function disambiguateDocumentPaths(tasks: AllAssetTask[]) {
   const key = (path: string) => path.normalize('NFC').toLocaleLowerCase('en-US')
   const groups = new Map<string, AllAssetTask[]>()
-  for (const task of tasks) groups.set(key(task.path), [...(groups.get(key(task.path)) ?? []), task])
+  for (const task of tasks) {
+    const groupKey = key(task.path)
+    const group = groups.get(groupKey)
+    if (group) group.push(task)
+    else groups.set(groupKey, [task])
+  }
   const used = new Set<string>()
   for (const group of groups.values()) if (new Set(group.map(task => task.pageId)).size <= 1) used.add(key(group[0].path))
   for (const group of groups.values()) {

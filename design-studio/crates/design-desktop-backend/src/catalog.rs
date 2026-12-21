@@ -11,7 +11,7 @@ use std::{
     fs,
     path::{Component, Path, PathBuf},
     sync::{
-        Mutex,
+        Arc, RwLock,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -42,10 +42,12 @@ fn now() -> i64 {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Identity {
     path: PathBuf,
-    #[cfg(not(windows))]
-    key: String,
+    #[cfg(unix)]
+    key: (u64, u64),
     #[cfg(windows)]
     key: std::sync::Arc<same_file::Handle>,
+    #[cfg(not(any(unix, windows)))]
+    key: String,
 }
 fn identity(path: &Path) -> Result<Identity> {
     let m = fs::symlink_metadata(path).map_err(|_| stale())?;
@@ -55,7 +57,7 @@ fn identity(path: &Path) -> Result<Identity> {
     #[cfg(unix)]
     let key = {
         use std::os::unix::fs::MetadataExt;
-        format!("{}:{}", m.dev(), m.ino())
+        (m.dev(), m.ino())
     };
     #[cfg(windows)]
     let key = {
@@ -72,7 +74,7 @@ fn identity(path: &Path) -> Result<Identity> {
         key,
     })
 }
-fn lineage(path: &Path) -> Result<Vec<Identity>> {
+fn validate_lineage_path(path: &Path) -> Result<()> {
     if !path.is_absolute()
         || path.as_os_str().len() > MAX_PATH_BYTES
         || path
@@ -81,10 +83,64 @@ fn lineage(path: &Path) -> Result<Vec<Identity>> {
     {
         return Err(stale());
     }
+    Ok(())
+}
+fn lineage(path: &Path) -> Result<Vec<Identity>> {
+    validate_lineage_path(path)?;
     if path.ancestors().count() > 64 {
         return Err(stale());
     }
     path.ancestors().map(identity).collect()
+}
+fn identity_matches(path: &Path, expected: &Identity) -> Result<()> {
+    let m = fs::symlink_metadata(path).map_err(|_| stale())?;
+    if !m.is_dir() || m.file_type().is_symlink() {
+        return Err(stale());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (m.dev(), m.ino()) != expected.key {
+            return Err(stale());
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if m.file_attributes() & 0x400 != 0 {
+            return Err(stale());
+        }
+        let handle = same_file::Handle::from_path(path).map_err(|_| stale())?;
+        if handle != *expected.key {
+            return Err(stale());
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let key = format!("{:?}", m.created().map_err(|_| stale())?);
+        if key != expected.key {
+            return Err(stale());
+        }
+    }
+    let canonical = path.canonicalize().map_err(|_| stale())?;
+    if canonical != expected.path {
+        return Err(stale());
+    }
+    Ok(())
+}
+fn verify_lineage(path: &Path, expected: &[Identity]) -> Result<()> {
+    validate_lineage_path(path)?;
+    let mut ancestors = path.ancestors();
+    for pin in expected {
+        let Some(ancestor) = ancestors.next() else {
+            return Err(stale());
+        };
+        identity_matches(ancestor, pin)?;
+    }
+    if ancestors.next().is_some() {
+        return Err(stale());
+    }
+    Ok(())
 }
 
 /// SQLite's page limit is a per-connection safety setting. SQLx may recycle the
@@ -127,6 +183,15 @@ async fn configure_connection(
             "Catalog page limit could not be enforced; database preserved".into(),
         ));
     }
+    let _ = sqlx::query("PRAGMA temp_store=MEMORY")
+        .execute(&mut *connection)
+        .await;
+    let _ = sqlx::query("PRAGMA cache_size=-8192")
+        .execute(&mut *connection)
+        .await;
+    let _ = sqlx::query("PRAGMA mmap_size=33554432")
+        .execute(&mut *connection)
+        .await;
     Ok(())
 }
 
@@ -174,7 +239,7 @@ fn prepare_database_file(path: &Path) -> Result<()> {
 
 pub struct Catalog {
     pool: SqlitePool,
-    grants: Mutex<HashMap<String, Vec<Identity>>>,
+    grants: RwLock<HashMap<String, Arc<[Identity]>>>,
 }
 impl Catalog {
     pub async fn open(path: &Path) -> Result<Self> {
@@ -212,7 +277,7 @@ impl Catalog {
         }
         Ok(Self {
             pool,
-            grants: Mutex::new(HashMap::new()),
+            grants: RwLock::new(HashMap::new()),
         })
     }
     async fn migrate(pool: &SqlitePool) -> Result<()> {
@@ -247,6 +312,10 @@ impl Catalog {
                 "CREATE TABLE directories(id TEXT PRIMARY KEY, project_id TEXT NOT NULL REFERENCES projects(id), path TEXT NOT NULL UNIQUE, updated_at INTEGER NOT NULL)",
                 "CREATE TABLE files(id TEXT PRIMARY KEY, directory_id TEXT NOT NULL REFERENCES directories(id), relative_path TEXT NOT NULL, size INTEGER NOT NULL CHECK(size>=0), modified_at INTEGER NOT NULL, indexed_at INTEGER NOT NULL, last_opened_at INTEGER NOT NULL DEFAULT 0, UNIQUE(directory_id,relative_path))",
                 "CREATE INDEX files_directory ON files(directory_id)",
+                "CREATE INDEX projects_updated ON projects(updated_at DESC)",
+                "CREATE INDEX directories_updated ON directories(updated_at DESC)",
+                "CREATE INDEX directories_project ON directories(project_id)",
+                "CREATE INDEX files_fd_recent ON files(indexed_at DESC,id) WHERE lower(relative_path) LIKE '%.fd'",
                 "PRAGMA user_version=1",
             ] {
                 sqlx::query(sql).execute(&mut *tx).await.map_err(db)?;
@@ -255,9 +324,23 @@ impl Catalog {
         }
         // Reject missing/altered required columns at startup, without recreating data.
         sqlx::query("SELECT p.id,p.name,p.updated_at,d.id,d.project_id,d.path,d.updated_at,f.id,f.directory_id,f.relative_path,f.size,f.modified_at,f.indexed_at,f.last_opened_at FROM projects p LEFT JOIN directories d ON d.project_id=p.id LEFT JOIN files f ON f.directory_id=d.id LIMIT 1").fetch_optional(pool).await.map_err(db)?;
+        if version > 0 {
+            // Backfill covering/partial/FK indexes on existing v1 catalogs
+            // only after confirming required columns exist, without changing schema version.
+            for sql in [
+                "CREATE INDEX IF NOT EXISTS projects_updated ON projects(updated_at DESC)",
+                "CREATE INDEX IF NOT EXISTS directories_updated ON directories(updated_at DESC)",
+                "CREATE INDEX IF NOT EXISTS directories_project ON directories(project_id)",
+                "CREATE INDEX IF NOT EXISTS files_fd_recent ON files(indexed_at DESC,id) WHERE lower(relative_path) LIKE '%.fd'",
+            ] {
+                sqlx::query(sql).execute(pool).await.map_err(db)?;
+            }
+        }
+        let _ = sqlx::query("PRAGMA optimize=0x10002").execute(pool).await;
         Ok(())
     }
     pub async fn close(&self) {
+        let _ = sqlx::query("PRAGMA optimize").execute(&self.pool).await;
         self.pool.close().await;
     }
     pub async fn register(&self, path: &Path, name: Option<&str>) -> Result<Value> {
@@ -312,19 +395,22 @@ impl Catalog {
         }
         tx.commit().await.map_err(db)?;
         self.grants
-            .lock()
+            .write()
             .map_err(|_| stale())?
-            .insert(directory.clone(), pins);
+            .insert(directory.clone(), Arc::from(pins));
         Ok(
             json!({"project":{"id":project,"name":name,"updatedAt":timestamp},"directory":{"id":directory,"projectId":project,"path":path_text,"updatedAt":timestamp}}),
         )
     }
     pub fn validate_directory(&self, id: &str, path: &Path) -> Result<()> {
-        let actual = lineage(path)?;
-        if self.grants.lock().map_err(|_| stale())?.get(id) != Some(&actual) {
-            return Err(stale());
-        }
-        Ok(())
+        // Clone the Arc pin slice under a shared read lock and release the lock
+        // before performing filesystem stat/canonicalize I/O. Unknown IDs fail
+        // closed immediately without touching disk.
+        let expected = {
+            let grants = self.grants.read().map_err(|_| stale())?;
+            grants.get(id).cloned().ok_or_else(stale)?
+        };
+        verify_lineage(path, &expected)
     }
     pub fn validate_file(&self, id: &str, path: &Path) -> Result<()> {
         let root = path.parent().ok_or_else(stale)?;
@@ -453,18 +539,18 @@ impl Catalog {
             .execute(&mut *tx)
             .await
             .map_err(db)?;
-        for f in &files {
-            sqlx::query("INSERT INTO files VALUES(?,?,?,?,?,?,?)")
-                .bind(f["id"].as_str())
-                .bind(id)
-                .bind(f["relativePath"].as_str())
-                .bind(f["size"].as_i64())
-                .bind(f["modifiedAt"].as_i64())
-                .bind(f["indexedAt"].as_i64())
-                .bind(f["lastOpenedAt"].as_i64())
-                .execute(&mut *tx)
-                .await
-                .map_err(db)?;
+        for chunk in files.chunks(64) {
+            let mut qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new("INSERT INTO files ");
+            qb.push_values(chunk, |mut b, f| {
+                b.push_bind(f["id"].as_str())
+                    .push_bind(id)
+                    .push_bind(f["relativePath"].as_str())
+                    .push_bind(f["size"].as_i64())
+                    .push_bind(f["modifiedAt"].as_i64())
+                    .push_bind(f["indexedAt"].as_i64())
+                    .push_bind(f["lastOpenedAt"].as_i64());
+            });
+            qb.build().execute(&mut *tx).await.map_err(db)?;
         }
         self.validate_directory(id, path)?;
         if cancel.load(Ordering::Acquire) {
@@ -513,6 +599,49 @@ mod tests {
             .unwrap();
         assert_eq!(actual, expected);
         drop(replacement);
+        catalog.close().await;
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn concurrent_grant_validation_and_poison_fail_closed() {
+        let root =
+            std::env::temp_dir().join(format!("forma-catalog-locks-{}", crate::unique_id()));
+        fs::create_dir(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let file = root.join("sample.fd");
+        fs::write(&file, b"{}").unwrap();
+        let catalog = Arc::new(Catalog::open(&root.join("catalog.sqlite3")).await.unwrap());
+        let registered = catalog.register(&root, Some("LockTest")).await.unwrap();
+        let id = registered["directory"]["id"].as_str().unwrap().to_owned();
+
+        assert_eq!(
+            catalog.validate_file("unknown-grant", &file).unwrap_err().code,
+            "STALE_DIRECTORY"
+        );
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                let catalog = Arc::clone(&catalog);
+                let id = id.clone();
+                let file = file.clone();
+                scope.spawn(move || {
+                    for _ in 0..40 {
+                        catalog.validate_file(&id, &file).unwrap();
+                    }
+                });
+            }
+        });
+
+        let poison_target = Arc::clone(&catalog);
+        let _ = std::thread::spawn(move || {
+            let _guard = poison_target.grants.write().unwrap();
+            panic!("inject catalog grants poison");
+        })
+        .join();
+        assert_eq!(
+            catalog.validate_directory(&id, &root).unwrap_err().code,
+            "STALE_DIRECTORY"
+        );
         catalog.close().await;
         fs::remove_dir_all(root).unwrap();
     }

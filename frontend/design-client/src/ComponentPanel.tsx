@@ -1,15 +1,16 @@
 import { SketchLibraryActions } from './SketchLibraryActions'
+import { applySharedStyleInDraft } from './shared-style-apply'
 import { SketchSourceOverrideSettings } from './SketchSourceOverrideSettings'
-import { sketchSourcePropertyFilter } from './sketch-source-overrides'
+import { sketchSourceDisabledFields, sketchSourceOverrideInventory, sketchSourcePropertyFilter } from './sketch-source-overrides'
 import { ChevronDown, ImagePlus, Orbit, RotateCcw } from 'lucide-react'
 import { DraftInput } from './DraftInput'
 import { AppSelect } from './AppSelect'
-import { useId, useRef, useState } from 'react'
+import { memo, useId, useMemo, useRef, useState } from 'react'
 import type { Editor } from './engine'
 import type { DesignDocument, DesignNode, ComponentProperty, Paint } from './model'
 import { container, defaultPatternTile } from './model'
 import { imageData, RASTER_MIME_ACCEPT } from './image-import'
-import { definitionOwner, instanceOwner, family, effectiveComponentProperties } from './components'
+import { definitionOwner, instanceOwner, instanceDescendantSource, family, effectiveComponentProperties, instanceHasChanges } from './components'
 import { dormantVariantSet, renameSketchVariantAxis, setSketchVariantValue, sketchComponentEntries, variantMembers, variantOwner, variantAxisOrder, sketchVariantChoices, toggleVariantValues } from './sketch-variants'
 import { SketchVariantEditor } from './SketchVariantEditor'
 import { VariantPropertyButton } from './SketchVariantProperty'
@@ -35,6 +36,16 @@ function collectSubtreeDescendants(doc: DesignDocument, rootId: string): DesignN
   }
   visit(rootId)
   return result
+}
+
+/** Materialized descendants of a nested instance carry paths prefixed by that
+ * instance's origin key. Component metadata keys stay relative to the source. */
+function relativeInstanceLayerKey(instance: DesignNode, layer: DesignNode): string {
+  const key = layer.instanceOrigin?.key ?? layer.componentKey ?? layer.id
+  const prefix = instance.instanceOrigin?.key
+  if (prefix && layer.instanceOrigin?.owner === instance.instanceOrigin?.owner && key.startsWith(prefix + '/'))
+    return key.slice(prefix.length + 1)
+  return key
 }
 
 function isValidDocumentationUri(uri: string): boolean {
@@ -238,22 +249,33 @@ function SketchSymbolOverridesSection({
   const en = locale === 'en'
   const { tr } = usePropertyText()
   const disabledKeys = new Set(source.component?.disabledOverrides ?? [])
+  const inventory = sketchSourceOverrideInventory(doc, source)
+  if (inventory && inventory.rows.length > 0 && inventory.rows.every(row => !row.enabled)) {
+    return null
+  }
+  const disabledForChild = (child: DesignNode): Set<string> => {
+    const sourceNode = instanceDescendantSource(doc, child.id)
+    if (!sourceNode) return new Set()
+    return sketchSourceDisabledFields(doc, source, sourceNode.id)
+  }
   const descendants = collectSubtreeDescendants(doc, instance.id).filter(child => {
-    const key = child.instanceOrigin?.key ?? child.componentKey ?? child.id
-    return !disabledKeys.has(key)
+    return !disabledKeys.has(relativeInstanceLayerKey(instance, child))
   })
   const styles = Object.entries(doc.designSystem?.styles ?? {})
   const layerStyles = styles.filter(([, s]) => s.kind === 'paint')
   const textStyles = styles.filter(([, s]) => s.kind === 'text')
   const colorVariables = Object.entries(doc.designSystem?.variables ?? {}).filter(([, v]) => v.kind === 'color')
-  const overridable = descendants.filter(child =>
-    child.kind === 'text' ||
-    !!child.instance ||
-    child.fills.some(f => f.kind === 'image') ||
-    (child.styleRefs?.fills !== undefined || layerStyles.length > 0) ||
-    (colorVariables.length > 0 && child.fills.length > 0),
-  )
-  const hasAnyOverride = Object.keys(instance.instance?.overrides ?? {}).length > 0
+  const overridable = descendants.filter(child => {
+    const dis = disabledForChild(child)
+    const allowText = child.kind === 'text' && !dis.has('stringValue')
+    const allowSymbol = !!child.instance && !dis.has('symbolID')
+    const allowImage = child.fills.some(f => f.kind === 'image') && !dis.has('image')
+    const allowTextStyle = child.kind === 'text' && textStyles.length > 0 && !dis.has('textStyle')
+    const allowLayerStyle = child.kind !== 'text' && !child.instance && (child.styleRefs?.fills !== undefined || layerStyles.length > 0) && !dis.has('layerStyle')
+    const allowColorVar = colorVariables.length > 0 && child.fills.length > 0 && !dis.has('fillColor') && !dis.has('tintColor')
+    return allowText || allowSymbol || allowImage || allowTextStyle || allowLayerStyle || allowColorVar
+  })
+  const hasAnyOverride = instanceHasChanges(doc, instance.id)
   if (!overridable.length) return null
   return (
     <div className="sketch-symbol-overrides" data-testid="sketch-symbol-overrides">
@@ -273,13 +295,15 @@ function SketchSymbolOverridesSection({
         )}
       </div>
       {overridable.map(child => {
+        const dis = disabledForChild(child)
+        const sourceChild = instanceDescendantSource(doc, child.id)
         const imageFillIdx = child.fills.findIndex(f => f.kind === 'image')
-        const imageFill = imageFillIdx >= 0 ? child.fills[imageFillIdx] : undefined
+        const imageFill = !dis.has('image') && imageFillIdx >= 0 ? child.fills[imageFillIdx] : undefined
         const resizeBehavior = imageFill?.tile ? 'tile' : imageFill?.fit === 'contain' ? 'fit' : imageFill?.fit === 'stretch' ? 'stretch' : 'fill'
-        const hasFillColorVar = colorVariables.length > 0 && child.fills.length > 0
+        const hasFillColorVar = colorVariables.length > 0 && child.fills.length > 0 && !dis.has('fillColor') && !dis.has('tintColor')
         return (
           <div key={child.id} className="sketch-override-item" data-testid={`sketch-override-${child.id}`}>
-            {child.kind === 'text' && (
+            {child.kind === 'text' && !dis.has('stringValue') && (
               <div className="sketch-override-text-row">
                 <label className="component-text">
                   <span>{child.name}</span>
@@ -303,7 +327,7 @@ function SketchSymbolOverridesSection({
                 </button>
               </div>
             )}
-            {child.instance && (
+            {child.instance && !dis.has('symbolID') && (
               <label className="labeled-select">
                 <span>{child.name}</span>
                 <select
@@ -368,7 +392,7 @@ function SketchSymbolOverridesSection({
                 />
               </div>
             )}
-            {child.kind === 'text' && textStyles.length > 0 && (
+            {child.kind === 'text' && textStyles.length > 0 && !dis.has('textStyle') && (
               <label className="labeled-select">
                 <span>{en ? `${child.name} text style` : `${child.name} 文本样式`}</span>
                 <select
@@ -377,14 +401,17 @@ function SketchSymbolOverridesSection({
                   disabled={instance.locked}
                   onChange={e => {
                     const styleId = e.currentTarget.value
-                    editor.updateProperties([child.id], node => {
+                    editor.updateProperties([child.id], (node, document) => {
                       if (!styleId) {
-                        if (node.styleRefs) {
+                        const masterStyleId = sourceChild?.styleRefs?.textStyle
+                        if (masterStyleId) {
+                          node.styleRefs = { ...node.styleRefs, textStyle: masterStyleId }
+                        } else if (node.styleRefs) {
                           delete node.styleRefs.textStyle
                           if (!Object.keys(node.styleRefs).length) delete node.styleRefs
                         }
                       } else {
-                        node.styleRefs = { ...node.styleRefs, textStyle: styleId }
+                        applySharedStyleInDraft(document, child.id, 'textStyle', styleId)
                       }
                     }, '覆盖实例文本样式')
                   }}
@@ -394,7 +421,7 @@ function SketchSymbolOverridesSection({
                 </select>
               </label>
             )}
-            {child.kind !== 'text' && !child.instance && layerStyles.length > 0 && (
+            {child.kind !== 'text' && !child.instance && layerStyles.length > 0 && !dis.has('layerStyle') && (
               <label className="labeled-select">
                 <span>{en ? `${child.name} layer style` : `${child.name} 图层样式`}</span>
                 <select
@@ -403,14 +430,18 @@ function SketchSymbolOverridesSection({
                   disabled={instance.locked}
                   onChange={e => {
                     const styleId = e.currentTarget.value
-                    editor.updateProperties([child.id], node => {
+                    editor.updateProperties([child.id], (node, document) => {
                       if (!styleId) {
-                        if (node.styleRefs) {
+                        const masterStyleId = sourceChild?.styleRefs?.fills
+                        if (masterStyleId) {
+                          node.styleRefs = { ...node.styleRefs, fills: masterStyleId }
+                        } else if (node.styleRefs) {
                           delete node.styleRefs.fills
                           if (!Object.keys(node.styleRefs).length) delete node.styleRefs
                         }
+                        delete node.sketchLayerStyleOverridden
                       } else {
-                        node.styleRefs = { ...node.styleRefs, fills: styleId }
+                        applySharedStyleInDraft(document, child.id, 'fills', styleId)
                         delete node.sketchLayerStyleOverridden
                       }
                     }, '覆盖实例图层样式')
@@ -432,7 +463,10 @@ function SketchSymbolOverridesSection({
                     const varId = e.currentTarget.value
                     editor.updateProperties([child.id], node => {
                       if (!varId) {
-                        if (node.bindings) {
+                        const masterVarId = sourceChild?.bindings?.['fills.0.color']
+                        if (masterVarId) {
+                          node.bindings = { ...node.bindings, 'fills.0.color': masterVarId }
+                        } else if (node.bindings) {
                           delete node.bindings['fills.0.color']
                           if (!Object.keys(node.bindings).length) delete node.bindings
                         }
@@ -454,6 +488,28 @@ function SketchSymbolOverridesSection({
   )
 }
 
+const SlotCandidateOptions = memo(function SlotCandidateOptions({
+  candidates,
+  assigned,
+  placeholder,
+}: {
+  candidates: readonly DesignNode[]
+  assigned: readonly string[] | undefined
+  placeholder: string
+}) {
+  const assignedSet = useMemo(() => (assigned?.length ? new Set(assigned) : null), [assigned])
+  return (
+    <>
+      <option value="">{placeholder}</option>
+      {candidates.map(candidate =>
+        assignedSet?.has(candidate.id) ? null : (
+          <option key={candidate.id} value={candidate.id}>{candidate.name}</option>
+        ),
+      )}
+    </>
+  )
+})
+
 export function ComponentPanel({
   editor,
   node: n,
@@ -464,15 +520,15 @@ export function ComponentPanel({
   ids: string[]
 }) {
   const d = editor.state.doc,
-    definition = definitionOwner(d, n.id, editor.parentMap(d)),
+    parents = editor.parentMap(d),
+    definition = definitionOwner(d, n.id, parents),
     owner = instanceOwner(d, n.id),
     target = n.instance ? n : d.nodes[owner || ''],
     source = d.nodes[target?.instance?.componentId || ''],
-    set = source ? family(d, source.id) : undefined
+    set = source ? family(d, source.id, parents) : undefined
   const { locale, tr } = usePropertyText()
   const {uiMode,sketchPreserveInstanceSize} = useInterfacePreferences()
   const sketch = uiMode === 'sketch'
-  const parents = editor.parentMap(d)
   const locked = isEffectivelyLocked(d, n.id, parents)
   const [propertyName, setPropertyName] = useState(''),
     [axisName, setAxisName] = useState(''),
@@ -484,10 +540,39 @@ export function ComponentPanel({
   const listScope = useId()
   const variants = n.component?.variants || {},
     sourceProps = source ? effectiveComponentProperties(d, source.id) : {}
-  const ownVariantSet = n.component ? family(d, n.id) : undefined
+  const ownVariantSet = n.component ? family(d, n.id, parents) : undefined
   const memberEffectiveProps = n.component ? effectiveComponentProperties(d, n.id) : {}
   const variantRoot = sketch ? (n.componentSet || dormantVariantSet(d,n) ? n
-    : variantOwner(d, source?.id ?? n.id, editor.parentMap(d))) : undefined
+    : variantOwner(d, source?.id ?? n.id, parents)) : undefined
+  const hasComponentContext = Boolean(n.component || n.componentSet || owner || definition)
+  const masters = useMemo(
+    () => (hasComponentContext ? Object.values(d.nodes).filter(node => node.component) : []),
+    [d, hasComponentContext],
+  )
+  const hasInstanceSlots = Boolean(target?.instance && source?.component?.slots && Object.keys(source.component.slots).length > 0)
+  const slotCandidates = useMemo(() => {
+    if (!hasInstanceSlots || !target) return []
+    return Object.values(d.nodes).filter(candidate =>
+      candidate.id !== target.id &&
+      !candidate.instanceOrigin &&
+      !candidate.component &&
+      !candidate.componentSet &&
+      !candidate.locked &&
+      !definitionOwner(d, candidate.id, parents),
+    )
+  }, [d, hasInstanceSlots, parents, target])
+  const masterDescendants = useMemo(
+    () => (n.component ? collectSubtreeDescendants(d, n.id) : []),
+    [d, n.component, n.id],
+  )
+  const exposedNestedInstances = useMemo(() => {
+    const exposed = source?.component?.exposedInstances
+    if (!target?.instance || !exposed?.length) return []
+    const exposedSet = new Set(exposed)
+    return collectSubtreeDescendants(d, target.id).filter(child =>
+      !!child.instance && exposedSet.has(relativeInstanceLayerKey(target, child)),
+    )
+  }, [d, source, target])
   if (variantRoot && !variantRoot.componentSet) return <section className="component-panel">
     <h3>{variantRoot.name}</h3>
     <SketchVariantEditor key={variantRoot.id} editor={editor} owner={variantRoot}/>
@@ -507,9 +592,11 @@ export function ComponentPanel({
         )}
       </section>
     )
-  const sourceSet = sketch && n.component ? family(d, n.id) : undefined
+  const sourceSet = sketch && n.component ? ownVariantSet : undefined
   const editableSet = n.componentSet ? n : sourceSet
   const members = editableSet ? variantMembers(d,editableSet) : []
+  const setMemberIds = new Set(members)
+  const safeSwapDefault = masters.find(master => !setMemberIds.has(master.id))
   const siblings = set ? variantMembers(d,set) : []
   const choices = (axis:string) => editableSet
     ? sketchVariantChoices(d, editableSet, axis, members.map(id => d.nodes[id].component!.variants[axis])) : []
@@ -528,16 +615,8 @@ export function ComponentPanel({
       <option key={choice} value={choice}/>)}
     </datalist>}
   </div>
-  const masters = Object.values(d.nodes).filter(node => node.component)
   const allowedProperty = sketch && source ? sketchSourcePropertyFilter(d, source) : () => true
-  const masterDescendants = n.component ? collectSubtreeDescendants(d, n.id) : []
   const nestedMasterInstances = masterDescendants.filter(child => !!child.instance && !child.instanceOrigin)
-  const exposedNestedInstances = target?.instance && source?.component?.exposedInstances?.length
-    ? collectSubtreeDescendants(d, target.id).filter(child =>
-        !!child.instance &&
-        source.component!.exposedInstances!.includes(child.instanceOrigin?.key ?? child.componentKey ?? child.id),
-      )
-    : []
   return (
     <section className="component-panel">
       {!(sketch && target?.instance && source) && <h3>
@@ -598,8 +677,10 @@ export function ComponentPanel({
                   <details className="component-preferred-values" data-testid={`preferred-values-${id}`}>
                     <summary>{locale === 'en' ? `Preferred values (${p.preferredValues?.length ?? 0})` : `首选替换值（${p.preferredValues?.length ?? 0}）`}</summary>
                     <div className="component-preferred-list">
-                      {masters.map(m => {
-                        const checked = (p.preferredValues ?? []).includes(m.id)
+                      {(() => {
+                        const preferredSet = new Set(p.preferredValues ?? [])
+                        return masters.map(m => {
+                        const checked = preferredSet.has(m.id)
                         return (
                           <label key={m.id} className="check-row">
                             <input
@@ -620,7 +701,8 @@ export function ComponentPanel({
                             {m.name}
                           </label>
                         )
-                      })}
+                      })
+                      })()}
                     </div>
                   </details>
                 )}
@@ -902,9 +984,10 @@ export function ComponentPanel({
                 </select>
                 <button
                   type="button"
-                  disabled={locked || !setPropName.trim() || (setPropKind === 'instance-swap' && !masters.length)}
+                  disabled={locked || !setPropName.trim() || (setPropKind === 'instance-swap' && !safeSwapDefault)}
                   onClick={() => {
-                    const defaultVal = setPropKind === 'boolean' ? true : setPropKind === 'instance-swap' ? masters[0].id : setPropName.trim()
+                    const defaultVal = setPropKind === 'boolean' ? true : setPropKind === 'instance-swap' ? safeSwapDefault?.id : setPropName.trim()
+                    if (defaultVal === undefined) return
                     editor.defineComponentSetProperty(n.id, setPropKind, setPropName.trim(), defaultVal)
                     setSetPropName('')
                   }}
@@ -932,20 +1015,22 @@ export function ComponentPanel({
       )}
       {target?.instance && (
         <>
-          {Object.entries(source?.component?.slots || {}).map(([id, slot]) => (
+          {Object.entries(source?.component?.slots || {}).map(([id, slot]) => {
+            const assigned = target.instance?.slotContents?.[id]
+            return (
             <div className="component-property" key={id}>
-              <span>{locale === 'en' ? `${slot.name} · ${target.instance?.slotContents?.[id]?.length ?? 'default'} ${target.instance?.slotContents?.[id]?.length === 1 ? 'content root' : 'content roots'}` : `${slot.name} · ${target.instance?.slotContents?.[id]?.length ?? '默认'} 个内容根`}</span>
+              <span>{locale === 'en' ? `${slot.name} · ${assigned?.length ?? 'default'} ${assigned?.length === 1 ? 'content root' : 'content roots'}` : `${slot.name} · ${assigned?.length ?? '默认'} 个内容根`}</span>
               <select aria-label={locale === 'en' ? `Add content to slot ${slot.name}` : `向插槽 ${slot.name} 添加内容`} value="" onChange={event => {
                 if (event.target.value) editor.assignComponentSlot(target.id, id, [...(target.instance?.slotContents?.[id] || []), event.target.value])
               }}>
-                <option value="">{tr('选择现有内容子树…')}</option>
-                {Object.values(d.nodes).filter(candidate => candidate.id !== target.id && !candidate.instanceOrigin && !candidate.component && !candidate.componentSet && !candidate.locked && !definitionOwner(d, candidate.id) && !(target.instance?.slotContents?.[id] || []).includes(candidate.id)).map(candidate => <option key={candidate.id} value={candidate.id}>{candidate.name}</option>)}
+                <SlotCandidateOptions candidates={slotCandidates} assigned={assigned} placeholder={tr('选择现有内容子树…')} />
               </select>
-              {!!target.instance?.slotContents?.[id]?.length && <button onClick={() => editor.select(target.instance!.slotContents![id])}>{tr('选择插槽内容')}</button>}
+              {!!assigned?.length && <button onClick={() => editor.select(assigned)}>{tr('选择插槽内容')}</button>}
               <button onClick={() => editor.assignComponentSlot(target.id, id, [])}>{tr('清空')}</button>
               <button onClick={() => editor.assignComponentSlot(target.id, id, null)}>{tr('恢复默认')}</button>
             </div>
-          ))}
+            )
+          })}
           {sketch && source && <SketchLibraryActions editor={editor} id={source.id} category="symbols" instance={target.id} />}
           {!sketch && <p className="component-source">{source?.name || tr('主组件缺失')}</p>}
           {!sketch && source?.component?.description && (

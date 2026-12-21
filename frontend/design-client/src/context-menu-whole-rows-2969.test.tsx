@@ -74,7 +74,7 @@ test('a menu taller than the window ends on the bottom edge of its last whole ro
   const element = await openAt(316)
   // The mock pitch applies to top-level children. Separators inside a
   // command wrapper do not contribute a separate row.
-  expect(element.querySelectorAll('[role="menuitem"]')).toHaveLength(25)
+  expect(element.querySelectorAll('[role="menuitem"]')).toHaveLength(31)
   expect(element.querySelectorAll(':scope > [role="separator"]')).toHaveLength(2)
   expect(contentHeight(element)).toBeGreaterThan(316)
   // 316 px window: the box is pinned 8 px from the top, leaving 300 px of room.
@@ -86,13 +86,13 @@ test('a menu taller than the window ends on the bottom edge of its last whole ro
 
 test('a menu that fits its window is neither shortened nor moved', async () => {
   // Too tall for the room below the pointer: it slides up and is shown whole.
-  const lifted = await openAt(940)
-  expect(lifted.style.top).toBe(`${940 - contentHeight(lifted) - 8}px`)
+  const lifted = await openAt(1120)
+  expect(lifted.style.top).toBe(`${1120 - contentHeight(lifted) - 8}px`)
   expect(lifted.style.maxHeight).toBe(`${contentHeight(lifted)}px`)
   // Room enough below the pointer: it stays there with the room it always had.
-  const inPlace = await openAt(940, 40)
+  const inPlace = await openAt(1120, 40)
   expect(inPlace.style.top).toBe('40px')
-  expect(inPlace.style.maxHeight).toBe(`${940 - 40 - 8}px`)
+  expect(inPlace.style.maxHeight).toBe(`${1120 - 40 - 8}px`)
 })
 
 test('wholeRowsHeight cuts at the last row that fits and keeps a floor', () => {

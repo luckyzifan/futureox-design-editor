@@ -58,8 +58,9 @@ export type Drag = {
   actionSelection?: number
 
   pointerId: number
-  /** Mouse button that owns a pan: 0 left, 1 middle. Release waits for this button. */
-  pointerButton?: 0 | 1
+  /** Mouse button that owns a pan: 0 left, 1 middle, 2 right. Release waits for this button. */
+  pointerButton?: 0 | 1 | 2
+  rightClickPan?: boolean
   session: number
   page: string
   cropFrame?: string
@@ -67,7 +68,7 @@ export type Drag = {
   movePlacementPoint?: Point
   /** null means a frame whose contents cannot be preserved independently. */
   commandCropFrame?: string | null
-  kind: 'pan' | 'zoom' | 'move' | 'scale' | 'resize' | 'rotate' | 'pivot' | 'marquee' | 'create' | 'vertex' | 'handle' | 'width' | 'parameter' | 'crop'
+  kind: 'pan' | 'zoom' | 'move' | 'scale' | 'resize' | 'rotate' | 'pivot' | 'marquee' | 'create' | 'vertex' | 'handle' | 'bend' | 'width' | 'parameter' | 'crop'
   restoreToolAfterZoom?: Tool
   start: Point
   screen: Point
@@ -99,6 +100,8 @@ export type Drag = {
   penAltBreak?: boolean
   edge?: string
   control?: 'c1' | 'c2'
+  /** Fixed curve parameter of a quick-bend gesture. */
+  bendParameter?: number
   widthHandle?: StrokeHandle
   widthSide?: 'left' | 'right'
   widthIndex?: number
@@ -130,6 +133,7 @@ export type Drag = {
   hotspotBounds?: Bounds
   parameter?: FadeHandle | 'points' | 'innerRadius' | 'arcStart' | 'arcSweep' | 'arcInner' | 'cornerRadius' | 'rectangleCorner' | 'glassLight' | 'gradientAngle' | 'gradientStop' | 'gradientCross' | 'meshPoint' | 'blurEndpoint' | 'blurStop' | 'zoomBlurCenter' | 'lineStart' | 'lineEnd'
   spatial?: { handle: SpatialHandle; plane: SpatialPivotPlane; pivot: Point }
+  perspective?: { origin: [number, number]; startLocal: Point; width: number; height: number; matrix: Matrix }
   textPath?: { mode: 'offset' | 'normal'; polyline: TextPathPolyline; inverse: Matrix; normal: Point }
   materialFill?: number
   materialChannel?: 'fill' | 'stroke'

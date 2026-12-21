@@ -1,7 +1,5 @@
 use crate::digest_hex;
-use crate::{
-    BackendError, MAX_PATH_BYTES, Result, document_byte_limit, hash, validate_hash,
-};
+use crate::{BackendError, MAX_PATH_BYTES, Result, document_byte_limit, hash, validate_hash};
 use serde::Serialize;
 use serde_json::Value;
 use std::{
@@ -55,7 +53,11 @@ pub fn open(path: &Path) -> Result<OpenedDocument> {
         serde_json::from_slice(&bytes)
             .map_err(|e| BackendError::new("INVALID_DOCUMENT", e.to_string()))?
     };
-    crate::count_bounded_json(&document, document_byte_limit(), futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE)?;
+    crate::exact_json_value_len(
+        &document,
+        document_byte_limit(),
+        futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE,
+    )?;
     crate::validate_document(&document)?;
     Ok(OpenedDocument {
         document,
@@ -88,7 +90,11 @@ pub(crate) fn save_guarded(
     validate_hash(expected_hash)?;
     authorize()?;
     let path = document_path(path)?;
-    crate::count_bounded_json(document, document_byte_limit(), futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE)?;
+    crate::exact_json_value_len(
+        document,
+        document_byte_limit(),
+        futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE,
+    )?;
     crate::validate_document(document)?;
     let bytes = futureox_design_kernel::binfmt::encode_value(document)
         .map_err(|error| BackendError::new("INVALID_DOCUMENT", error.to_string()))?;
@@ -103,6 +109,48 @@ pub(crate) fn save_guarded(
         &bytes,
         expected_hash,
         document_byte_limit(),
+        || Ok(()),
+        sync_directory,
+        authorize,
+        |file, payload| file.write_all(payload),
+    )?;
+    Ok(SavedDocument {
+        hash: hash(&bytes),
+        path,
+        warning,
+    })
+}
+
+/// Save raw authored JSON directly from an IPC frame without materializing an
+/// intermediate `serde_json::Value` `BTreeMap` tree.
+pub(crate) fn save_raw_guarded(
+    path: &Path,
+    raw_document: &serde_json::value::RawValue,
+    expected_hash: Option<&str>,
+    authorize: impl Fn() -> Result<()>,
+) -> Result<SavedDocument> {
+    validate_hash(expected_hash)?;
+    authorize()?;
+    let path = document_path(path)?;
+    let raw = raw_document.get();
+    let limit = document_byte_limit();
+    let bytes = futureox_design_kernel::binfmt::encode_json_str_validated(
+        raw,
+        limit,
+        crate::validate_parsed_document,
+        |error| BackendError::new("INVALID_DOCUMENT", error),
+        || {
+            BackendError::new(
+                futureox_design_foundation::error_codes::DOCUMENT_TOO_LARGE,
+                "JSON byte limit exceeded",
+            )
+        },
+    )?;
+    let warning = atomic_write_guarded(
+        &path,
+        &bytes,
+        expected_hash,
+        limit,
         || Ok(()),
         sync_directory,
         authorize,
@@ -187,7 +235,8 @@ pub(crate) fn read_bounded(path: &Path, limit: usize) -> Result<Vec<u8>> {
             "Only regular files are supported",
         ));
     }
-    let mut bytes = Vec::new();
+    let capacity = usize::try_from(opened.len().min(limit as u64)).unwrap_or(0);
+    let mut bytes = Vec::with_capacity(capacity);
     file.take(limit as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| BackendError::io("Cannot read file", e))?;
@@ -480,7 +529,10 @@ pub(crate) fn publish_new_file(temporary: &Path, path: &Path) -> io::Result<()> 
 fn move_new_windows(from: &Path, to: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
 
-    if [from, to].iter().any(|path| path.as_os_str().encode_wide().any(|unit| unit == 0)) {
+    if [from, to]
+        .iter()
+        .any(|path| path.as_os_str().encode_wide().any(|unit| unit == 0))
+    {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "Invalid file path",
@@ -508,7 +560,11 @@ pub(crate) fn normalize_long_path(path: &Path) -> PathBuf {
     #[cfg(windows)]
     {
         use std::path::{Component, Prefix};
-        if !path.has_root() || path.components().any(|part| matches!(part, Component::ParentDir)) {
+        if !path.has_root()
+            || path
+                .components()
+                .any(|part| matches!(part, Component::ParentDir))
+        {
             return path.to_path_buf();
         }
         let mut components = path.components();
@@ -524,9 +580,10 @@ pub(crate) fn normalize_long_path(path: &Path) -> PathBuf {
         };
         match prefix {
             Some(Component::Prefix(prefix)) => match prefix.kind() {
-                Prefix::Verbatim(_) | Prefix::VerbatimUNC(_, _) | Prefix::VerbatimDisk(_) | Prefix::DeviceNS(_) => {
-                    path.to_path_buf()
-                }
+                Prefix::Verbatim(_)
+                | Prefix::VerbatimUNC(_, _)
+                | Prefix::VerbatimDisk(_)
+                | Prefix::DeviceNS(_) => path.to_path_buf(),
                 Prefix::UNC(server, share) => {
                     let mut normalized = std::ffi::OsString::from(r"\\?\UNC");
                     normalized.push(r"\");
@@ -776,7 +833,8 @@ mod tests {
 
     #[test]
     fn publish_new_file_falls_back_when_the_volume_cannot_link() {
-        let root = std::env::temp_dir().join(format!("forma-publish-link-test-{}", crate::unique_id()));
+        let root =
+            std::env::temp_dir().join(format!("forma-publish-link-test-{}", crate::unique_id()));
         fs::create_dir(&root).unwrap();
         let temp = root.join("temp");
         let destination = root.join("destination.fd");

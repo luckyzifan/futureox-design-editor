@@ -2,11 +2,13 @@ import { pruneAnimations } from './animation'
 import { cloneValue } from './draft'
 import { immutableDocument } from './immutable-document'
 import { svgEmbeddedFonts } from './svg-font-embedding'
+import { applySvgLayerIds } from './svg-layer-ids'
 import { bytesToDataUrl, readBlobBytes } from './shared/encoding'
 import { expandRepeats, repeatSourceId, hasRepeats } from './repeat-transforms'
 import { prunePrototypeReferences } from './prototype'
 import { roundSvgCoordinates } from './export-options'
-import { filename } from './export-names'
+import { exportFileName, filename } from './export-names'
+import { AVIF_P3_UNSUPPORTED, detectPngColorSpaceTag } from './export-transcode'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { Scene } from './Renderer'
 import {compatibleRamps, type CompatibleRamps} from './svg-perceptual'
@@ -15,7 +17,7 @@ import { sketchMaskScene } from './render-outline-mask'
 import { svgTileExpressible } from './svg-image-tile'
 import { scene, unionBounds, boxPoints, apply, bounds as pointBounds, intersectBounds, inverse, multiply, translate, worldMatrix, type SceneEntry } from './geometry'
 import { individualStrokeWeights } from './stroke-profile'
-import { maskChild, container, isIdentityImageAdjust, node as createDesignNode, paint as createPaint, type DesignDocument, type DesignNode, type Bounds, type Matrix, type Paint } from './model'
+import { maskChild, container, isIdentityImageAdjust, node as createDesignNode, paint as createPaint, stroke as createStroke, defaultTextStyle, type DesignDocument, type DesignNode, type Bounds, type Matrix, type Paint } from './model'
 import { KernelClient } from './kernel/client'
 import { clippedSiblingBounds, isSketchFrameFillIncludedInExport, orderedSketchMask, outwardDocumentEdge, pdfVectorIssues, readLayerExportOptions, rotatedFrameViewport, selectionViewport, sketchGroupPngBounds, sketchSiblingClip, sketchTrimsExport, sliceExportTarget, supportsLayerRasterRegion, unsupportedMaskBlend, vectorFadeIssue, withSketchMaskCoverage, type ExportTarget } from './export-metadata'
 // Keep the existing synchronous public exports; UI-only metadata callers can
@@ -183,20 +185,79 @@ function closeVectorExportSnapshot(shifted: DesignDocument, repeatedVisual: bool
   if (rewritten) shifted.nodes = next
 }
 /** A slice owns only the layers that intersect its explicit viewport. Page
- * siblings outside the slice must not be serialized or veto vector export. */
-function sliceVectorSnapshot(doc: DesignDocument, pageId: string, slice: Bounds, repeatedVisual: boolean) {
+ * siblings outside the slice must not be serialized or veto vector export.
+ * Ancestors of an intersecting overflow child stay in the snapshot (with only
+ * their relevant children) so world transforms, clipping, opacity and group
+ * scoping survive instead of promoting a child with its local transform. */
+function sliceVectorSnapshot(
+  doc: DesignDocument,
+  pageId: string,
+  slice: Bounds,
+  repeatedVisual: boolean,
+  groupNodeId?: string,
+) {
   const page = doc.pages.find((candidate) => candidate.id === pageId)
   if (!page) throw new Error('导出页面不存在')
   const entries = scene(doc, pageId)
-  const inside = new Set(entries.filter((entry) => intersectBounds(entry.bounds, slice)).map((entry) => entry.id))
-  const roots = entries.filter((entry) => inside.has(entry.id) && !entry.ancestors.some((id) => inside.has(id)))
+  const inside = entries.filter((entry) => {
+    const node = doc.nodes[entry.id]
+    if (!node || node.kind === 'slice') return false
+    if (groupNodeId && entry.id !== groupNodeId && !entry.ancestors.includes(groupNodeId)) return false
+    return intersectBounds(entry.bounds, slice) !== null
+  })
+  const keep = new Set<string>()
+  const addAncestors = (entry: SceneEntry) => {
+    for (const ancestor of entry.ancestors) keep.add(ancestor)
+  }
+  for (const entry of inside) {
+    keep.add(entry.id)
+    addAncestors(entry)
+  }
+  // Masks and boolean operands are parts of a kept appearance even when their
+  // own bounds do not intersect the viewport.
+  const addSubtree = (id: string) => {
+    const node = doc.nodes[id]
+    if (!node || keep.has(id)) return
+    keep.add(id)
+    for (const childId of node.children) addSubtree(childId)
+  }
+  const pending = [...keep]
+  while (pending.length) {
+    const id = pending.pop()
+    if (id === undefined) continue
+    const node = doc.nodes[id]
+    if (!node) continue
+    if (node.booleanOperation) {
+      for (const childId of node.children) addSubtree(childId)
+    }
+    if (maskChild(doc, node)) {
+      for (const childId of node.children) {
+        if (doc.nodes[childId]?.mask && !keep.has(childId)) {
+          addSubtree(childId)
+        }
+      }
+    }
+    // A kept container may supply a sibling mask for its kept children.
+    for (const childId of node.children) {
+      if (keep.has(childId)) continue
+      if (doc.nodes[childId]?.mask) addSubtree(childId)
+    }
+  }
+  const nodes = { ...doc.nodes }
+  for (const id of keep) {
+    const node = doc.nodes[id]
+    if (!node) continue
+    const children = node.children.filter((childId) => keep.has(childId))
+    if (children.length !== node.children.length) nodes[id] = { ...node, children }
+  }
+  const roots = page.children.filter((id) => keep.has(id))
   const snapshot: DesignDocument = {
     ...doc,
     // Other pages are not part of this slice; keeping them would leave their
     // children pointing at nodes pruned below, failing document validation.
     pages: doc.pages.filter((candidate) => candidate.id === pageId)
-      .map((candidate) => ({ ...candidate, children: roots.map((entry) => entry.id) })),
-    nodes: { ...doc.nodes },
+      .map((candidate) => ({ ...candidate, children: roots })),
+    nodes,
   }
   closeVectorExportSnapshot(snapshot, repeatedVisual, pageId)
   return snapshot
@@ -777,7 +838,12 @@ function svgIssues(doc:DesignDocument,pageId:string,ramps?:CompatibleRamps,scene
  * vocabulary cannot express the document's compositing contract. */
 export async function exportVisualSvg(doc: DesignDocument, pageId: string, scale = 2) {
   const issues = svgExportIssues(doc, pageId)
-  if (!issues.length) return exportImage(doc, pageId, 'svg', 1)
+  // Projected 3D materials (blends, strokes, extrusions and shared depth) have
+  // no lossless SVG vector form. Embed the exact CPU reference instead of
+  // letting the strict vector writer silently flatten or reject them.
+  const spatialRaster = requiresSpatialRaster(doc, exportSpatialScope(doc, pageId, { kind: 'page' }))
+  if (!issues.length && !spatialRaster) return exportImage(doc, pageId, 'svg', 1)
+  if (!issues.length) issues.push('投影 3D 材质')
   const asset = await exportImage(
     doc,
     pageId,
@@ -802,6 +868,110 @@ export async function exportVisualSvg(doc: DesignDocument, pageId: string, scale
   )
   return { name: `${doc.name}-visual.svg`, blob: new Blob([source], { type: 'image/svg+xml' }) }
 }
+function pointAlongConnectorNetwork(n: DesignNode, tRaw: number): { x: number; y: number } {
+  const t = Math.max(0, Math.min(1, Number.isFinite(tRaw) ? tRaw : 0.5))
+  const net = n.network
+  if (!net || !net.vertices.length || !net.edges.length) {
+    return { x: n.width * 0.5, y: n.height * 0.5 }
+  }
+  const byId = new Map(net.vertices.map(v => [v.id, v]))
+  const segments: Array<{ ax: number; ay: number; bx: number; by: number; len: number }> = []
+  let total = 0
+  for (const edge of net.edges) {
+    const a = byId.get(edge.from)
+    const b = byId.get(edge.to)
+    if (!a || !b) continue
+    const len = Math.hypot(b.x - a.x, b.y - a.y)
+    segments.push({ ax: a.x, ay: a.y, bx: b.x, by: b.y, len })
+    total += len
+  }
+  if (!segments.length || total <= 1e-6) return { x: n.width * 0.5, y: n.height * 0.5 }
+  let remaining = total * t
+  for (const seg of segments) {
+    if (remaining <= seg.len || seg === segments[segments.length - 1]) {
+      const f = seg.len > 1e-6 ? Math.max(0, Math.min(1, remaining / seg.len)) : 0.5
+      return { x: seg.ax + (seg.bx - seg.ax) * f, y: seg.ay + (seg.by - seg.ay) * f }
+    }
+    remaining -= seg.len
+  }
+  return { x: n.width * 0.5, y: n.height * 0.5 }
+}
+
+function expandConnectorLabelsForSvg(doc: DesignDocument): DesignDocument {
+  const connectors = Object.values(doc.nodes).filter(n => {
+    if (!n.connector) return false
+    const trimmed = (n.text || '').trim()
+    return trimmed.length > 0 && trimmed !== '双击编辑文字'
+  })
+  if (!connectors.length) return doc
+  const nodes: Record<string, DesignNode> = { ...doc.nodes }
+  for (const source of connectors) {
+    const conn = source.connector!
+    const bgId = `connector-label-svg:${source.id}:bg`
+    const textId = `connector-label-svg:${source.id}:text`
+    if (nodes[bgId] || nodes[textId]) continue
+    const world = worldMatrix(doc, source.id)
+    const det = world[0] * world[3] - world[1] * world[2]
+    let flipX = 1
+    let flipY = 1
+    if (det < -1e-9) {
+      const xNeg = world[0] < -1e-9 || (Math.abs(world[0]) <= 1e-9 && world[1] < 0)
+      const yNeg = world[3] < -1e-9 || (Math.abs(world[3]) <= 1e-9 && world[2] < 0)
+      if (xNeg && !yNeg) flipX = -1
+      else if (yNeg && !xNeg) flipY = -1
+      else flipX = -1
+    }
+    const anchor = pointAlongConnectorNetwork(source, conn.labelPosition ?? 0.5)
+    const fontSize = Number.isFinite(source.fontSize) && source.fontSize >= 6 && source.fontSize <= 256 ? source.fontSize : 14
+    const lines = source.text.split('\n')
+    const maxChars = Math.max(1, ...lines.map(l => [...l].length))
+    let textW = Math.ceil(Math.max(12, maxChars * fontSize * 0.62))
+    let textH = Math.ceil(Math.max(fontSize * 1.2, lines.length * fontSize * 1.35))
+    try {
+      const probe = createDesignNode('text', 0, 0, Math.max(200, textW * 2), Math.max(40, textH * 2))
+      probe.text = source.text
+      probe.fontSize = fontSize
+      probe.textStyle = { ...defaultTextStyle(), align: 'center', verticalAlign: 'center', wrap: false }
+      const layout = kernelTextLayout(probe)
+      if (layout && Number.isFinite(layout.width) && layout.width > 0 && Number.isFinite(layout.height) && layout.height > 0) {
+        textW = Math.ceil(Math.max(12, layout.width))
+        textH = Math.ceil(Math.max(fontSize * 1.2, layout.height))
+      }
+    } catch { /* fallback estimate */ }
+    const pillW = textW + 16
+    const pillH = textH + 8
+    const showBg = conn.labelBackground ?? true
+    const extraChildren: string[] = []
+    if (showBg) {
+      const bg = createDesignNode('rectangle', 0, 0, pillW, pillH)
+      bg.id = bgId
+      bg.name = `${source.name} label background`
+      bg.transform = [flipX, 0, 0, flipY, anchor.x - flipX * pillW * 0.5, anchor.y - flipY * pillH * 0.5]
+      bg.radii = [6, 6, 6, 6]
+      bg.fills = [createPaint('#ffffff')]
+      const borderColor = source.strokes.find(s => s.visible && s.paint.kind === 'solid' && s.paint.color)?.paint.color || '#d4d4d4'
+      const border = createStroke(borderColor, 1)
+      border.paint.opacity = 0.45
+      bg.strokes = [border]
+      nodes[bgId] = bg
+      extraChildren.push(bgId)
+    }
+    const textNode = createDesignNode('text', 0, 0, textW, textH)
+    textNode.id = textId
+    textNode.name = `${source.name} label`
+    textNode.transform = [flipX, 0, 0, flipY, anchor.x - flipX * textW * 0.5, anchor.y - flipY * textH * 0.5]
+    textNode.text = source.text
+    textNode.fontSize = fontSize
+    textNode.textStyle = { ...defaultTextStyle(), align: 'center', verticalAlign: 'center', wrap: false }
+    textNode.fills = [createPaint('#1e1e1e')]
+    textNode.strokes = []
+    nodes[textId] = textNode
+    extraChildren.push(textId)
+    nodes[source.id] = { ...source, children: [...source.children, ...extraChildren] }
+  }
+  return { ...doc, nodes }
+}
+
 function svgSourceFromAuthored(
   authored: DesignDocument,
   pageId: string,
@@ -815,19 +985,25 @@ function svgSourceFromAuthored(
   embeddedFonts?: DesignDocument['fonts'],
   sessionScenes?: WeakMap<DesignDocument, Map<string, PageSceneIndex>>,
   allowCompatibleRamps = false,
+  includeIds = false,
+  simplifyStroke = true,
 ) {
   if (fontMode === 'embed' && (textMode !== 'editable' || !fontEmbeddingAllowed)) throw new Error('Explicit editable font redistribution permission is required')
   if (targetRequiresSpatialRaster(authored, exportSpatialScope(authored, pageId, target)))
-    throw new Error('3D 混色和投影描边请用 PNG 或保留视觉效果的 SVG 导出')
+    throw new Error('3D 混色、挤出和投影描边请用 PNG 或保留视觉效果的 SVG 导出')
   // Slices always keep their explicit viewport in a Sketch SVG.
   const trim = target.kind === 'selection' && target.nodeIds.length === 1 &&
     !!authored.nodes[target.nodeIds[0]] && sketchTrimsExport(authored, authored.nodes[target.nodeIds[0]])
   let doc: DesignDocument
   ;({ doc, target } = repeatExport(kernelSpatialDocument(authored), target))
+  doc = expandConnectorLabelsForSvg(doc)
   const axes = exportAxes(doc, pageId, target)
   if (axes?.transform) doc = projectExportAxes(doc, pageId, axes.transform)
   let b = axes?.transform && target.kind !== 'slice' ? axes.bounds : targetBoundsWithCache(doc, pageId, target, sessionScenes)
-  if (target.kind === 'slice') doc = sliceVectorSnapshot(doc, pageId, target.bounds, hasRepeats(authored))
+  if (target.kind === 'slice') {
+    const groupNodeId = target.exportGroupContentsOnly && target.groupNodeId ? target.groupNodeId : undefined
+    doc = sliceVectorSnapshot(doc, pageId, target.bounds, hasRepeats(authored), groupNodeId)
+  }
   const clip = sketchSiblingClip(doc, target)
   if (clip === 'complex') throw new Error('SVG 暂不能保留此图层的 Sketch 蒙版，请导出 PNG')
   if (!Number.isFinite(scale) || scale < 0.001 || scale > 128) throw new Error('导出倍率必须在 0.001–128 之间')
@@ -855,7 +1031,7 @@ function svgSourceFromAuthored(
     // An omitted frame fill still contributes to Sketch's SVG viewport.
     for (const { id } of roots) {
       const n = doc.nodes[id]
-      if (n.kind === 'frame' && !isSketchFrameFillIncludedInExport(doc, n))
+      if (n.kind === 'frame' && (target.transparentBackground || !isSketchFrameFillIncludedInExport(doc, n)))
         doc.nodes[id] = { ...n, fills: [] }
     }
     if (!trim && !clip && !target.bounds && target.boundsMode !== 'layer-box' && target.nodeIds.length === 1) {
@@ -866,11 +1042,13 @@ function svgSourceFromAuthored(
     if (target.exportGroupContentsOnly && target.groupNodeId) {
       const groupEntry = scene(doc, pageId).find(entry => entry.id === target.groupNodeId)
       const page = doc.pages.find(p => p.id === pageId)!
-      if (groupEntry) {
-        doc = { ...doc, pages: [{ ...page, children: [groupEntry.id] }], nodes: { ...doc.nodes } }
-        doc.nodes[groupEntry.id] = { ...doc.nodes[groupEntry.id], transform: [...groupEntry.matrix] }
-        closeVectorExportSnapshot(doc, hasRepeats(authored), pageId)
+      doc = {
+        ...doc,
+        pages: [{ ...page, children: groupEntry ? [groupEntry.id] : [] }],
+        nodes: { ...doc.nodes },
       }
+      if (groupEntry) doc.nodes[groupEntry.id] = { ...doc.nodes[groupEntry.id], transform: [...groupEntry.matrix] }
+      closeVectorExportSnapshot(doc, hasRepeats(authored), pageId)
     }
     if (target.backgroundColor) {
       doc = withExportBackdrop(doc, pageId, b, target.backgroundColor).doc
@@ -889,7 +1067,7 @@ function svgSourceFromAuthored(
   // inside an SVG filter primitive or silently drops the blend.
   const blocking = issues.find(issue => issue === '线性加深/减淡混合' || issue === '投影混合模式')
   if (blocking) throw new Error(`SVG 暂不能保留${blocking}，请导出 PNG`)
-  const source = renderToStaticMarkup(
+  let source = renderToStaticMarkup(
     <svg
       xmlns="http://www.w3.org/2000/svg"
       width={dimension(b.width * scale)}
@@ -902,13 +1080,18 @@ function svgSourceFromAuthored(
       {fontMode === 'embed' && <defs>{svgEmbeddedFonts(embeddedFonts ?? doc.fonts, new Set(entries.filter((e) => doc.nodes[e.id].kind === 'text').flatMap((e) => ['default', doc.nodes[e.id].textStyle?.fontId || 'default', ...(doc.nodes[e.id].textStyle?.fallbacks || []), ...(doc.nodes[e.id].textRuns || []).map((r) => r.fontId || doc.nodes[e.id].textStyle?.fontId || 'default')])), fontByteLimit).map((font) => <style key={font.id} data-svg-font="1" data-font-id={font.id} data-font-family={font.family}>{font.css}</style>)}</defs>}
       {target.kind === 'slice' && <defs><clipPath id="futureox-slice-clip"><rect width={dimension(b.width)} height={dimension(b.height)} /></clipPath></defs>}
       {(() => {
+        const transparentPageBackground = target.transparentBackground === true
         const content = translateOrigin
-          ? <g transform={`translate(${-b.x} ${-b.y})`}><Scene doc={doc} pageId={pageId} exporting textMode={textMode} exportViewport={b} svgRamps={ramps}/></g>
-          : <Scene doc={doc} pageId={pageId} exporting textMode={textMode} exportViewport={b} svgRamps={ramps}/>
+          ? <g transform={`translate(${-b.x} ${-b.y})`}><Scene doc={doc} pageId={pageId} exporting textMode={textMode} simplifyStroke={simplifyStroke} exportViewport={b} svgRamps={ramps} transparentPageBackground={transparentPageBackground} markExportLayers={includeIds}/></g>
+          : <Scene doc={doc} pageId={pageId} exporting textMode={textMode} simplifyStroke={simplifyStroke} exportViewport={b} svgRamps={ramps} transparentPageBackground={transparentPageBackground} markExportLayers={includeIds}/>
         return target.kind === 'slice' ? <g clipPath="url(#futureox-slice-clip)">{content}</g> : content
       })()}
     </svg>,
   )
+  if (includeIds) {
+    const rootNodeId = target.kind === 'selection' && target.nodeIds.length === 1 ? target.nodeIds[0] : undefined
+    source = applySvgLayerIds(source, id => doc.nodes[id]?.name, rootNodeId)
+  }
   return { source: roundSvgCoordinates(source, precision), box: b, issues }
 }
 
@@ -963,6 +1146,7 @@ export type LayerExportRunOptions = {
   jpegQuality?: number
   svgIncludeId?: boolean
   svgOutlineText?: boolean
+  svgSimplifyStroke?: boolean
 }
 
 export const MAX_RASTER_BATCH_PIXELS = 64e6
@@ -998,6 +1182,7 @@ export type ExportSession = {
 /** Fail-closed AVIF encoder built on top of the exact CPU PNG reference bytes.
  * Never silently substitutes PNG bytes when the host lacks native AVIF encoding. */
 export async function encodePngBytesToAvifBlob(pngBytes: Uint8Array): Promise<Blob> {
+  if (detectPngColorSpaceTag(pngBytes) === 'display-p3') throw new Error(AVIF_P3_UNSUPPORTED)
   if (typeof createImageBitmap !== 'function') {
     throw new Error('当前运行环境不支持 AVIF 编码，请导出 PNG 或 WebP')
   }
@@ -1030,17 +1215,18 @@ export async function encodePngBytesToAvifBlob(pngBytes: Uint8Array): Promise<Bl
 }
 
 function targetCacheKey(pageId: string, target: ExportTarget): string {
-  if (target.kind === 'page') return `page:${pageId}:${target.padding ?? 40}`
+  const transparent = target.transparentBackground ? ':transparent=1' : ''
+  if (target.kind === 'page') return `page:${pageId}:${target.padding ?? 40}${transparent}`
   if (target.kind === 'slice') {
     const b = target.bounds
     const t = target.transform ? target.transform.join(',') : ''
-    const pbg = target.includePageBackground ? ':pbg=1' : ''
+    const pbg = target.includePageBackground && !target.transparentBackground ? ':pbg=1' : ''
     const g = target.exportGroupContentsOnly && target.groupNodeId ? `:grp=${target.groupNodeId}` : ''
     const bg = target.backgroundColor ? `:bg=${target.backgroundColor}` : ''
-    return `slice:${pageId}:${b.x},${b.y},${b.width},${b.height}:${t}${pbg}${g}${bg}`
+    return `slice:${pageId}:${b.x},${b.y},${b.width},${b.height}:${t}${pbg}${g}${bg}${transparent}`
   }
   const region = target.bounds ? `:${target.bounds.x},${target.bounds.y},${target.bounds.width},${target.bounds.height}` : ''
-  return `sel:${pageId}:${target.boundsMode ?? ''}:${target.nodeIds.join('\0')}${region}`
+  return `sel:${pageId}:${target.boundsMode ?? ''}:${target.nodeIds.join('\0')}${region}${transparent}`
 }
 
 /** Shared export session for multi-task batches (such as All Assets).
@@ -1128,11 +1314,15 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
   ) => {
     if (format !== 'png' && format !== 'avif' && colorOutput && colorOutput.space !== 'srgb' && colorOutput.space !== 'display-p3')
       throw new Error('JPEG、WebP、TIFF、HEIC 与 PDF 只标记 sRGB 或 Display P3；其他色彩空间请导出 PNG')
+    if (format === 'avif' && colorOutput?.space === 'display-p3') throw new Error(AVIF_P3_UNSUPPORTED)
     assertActive()
     if (!scales.length || scales.length > 16 || new Set(scales).size !== scales.length)
       throw new Error('请选择 1–16 个不重复的导出倍率')
     if (pageRegion && target.kind !== 'page') throw new Error('页面区域必须从完整页面内容导出')
-    const { authored } = await ensurePrepared()
+    const { authored: preparedAuthored } = await ensurePrepared()
+    const authored = target.transparentBackground && target.kind === 'selection'
+      ? withTransparentSelectedFrames(preparedAuthored, target.nodeIds)
+      : preparedAuthored
     const clipboardPng = format === 'clipboard-png'
     if (clipboardPng && (colorOutput?.space !== 'srgb' || colorOutput.toneMap !== 'clip'))
       throw new Error('Clipboard PNG requires explicit sRGB encoding')
@@ -1205,7 +1395,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     // would keep the old scale and double the physical page, so the PDF path
     // keeps the authored scale and trims the raster without refitting.
     const fitTrimmed = omittedFrameFill || format === 'pdf' ? undefined : target.fitTrimmed
-    const includePageBackground = resolvedTarget.kind === 'slice' && !!resolvedTarget.includePageBackground
+    const includePageBackground = resolvedTarget.kind === 'slice' && !!resolvedTarget.includePageBackground && !resolvedTarget.transparentBackground
     const requestedDepth = pngDepth ?? colorOutput?.bitDepth ?? (clipboardPng ? 8 : undefined)
     const wireColorOutput = colorOutput ? { space: colorOutput.space, toneMap: colorOutput.toneMap } : undefined
     const client = ensureKernel()
@@ -1246,7 +1436,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
         ? await encodePngBytesToAvifBlob(new Uint8Array(result.bytes))
         : new Blob([new Uint8Array(result.bytes)], { type: format === 'pdf' ? 'application/pdf' : `image/${clipboardPng ? 'png' : format}` })
       assets.push({
-        name: `${filename(targetName(exportDoc, resolvedTarget))}${colorOutput ? `-${colorOutput.space}` : ''}@${scale}x.${extension}`,
+        name: exportFileName(targetName(exportDoc, resolvedTarget), extension, `${colorOutput ? `-${colorOutput.space}` : ''}@${scale}x`),
         blob,
         backend: 'cpu',
         width: result.exportSize?.width ?? plan.width,
@@ -1261,7 +1451,10 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     pageId,
     target = { kind: 'page' },
   ) => {
-    const { authored, repeatedVisual } = await ensurePrepared()
+    const { authored: preparedAuthored, repeatedVisual } = await ensurePrepared()
+    const authored = target.transparentBackground && target.kind === 'selection'
+      ? withTransparentSelectedFrames(preparedAuthored, target.nodeIds)
+      : preparedAuthored
     const originalTarget = target
     const output = authored.colorManagement?.compositingSpace === 'display-p3'
       ? {space:'display-p3',toneMap:'none'} as const : undefined
@@ -1275,7 +1468,10 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     doc = cachedProjectAxes(doc, pageId, axes?.transform)
     // Slices serialize only their intersecting subtree and are re-rooted at
     // their own origin, exactly like the SVG path.
-    if (target.kind === 'slice') doc = sliceVectorSnapshot(doc, pageId, target.bounds, repeatedVisual)
+    if (target.kind === 'slice') {
+      const groupNodeId = target.exportGroupContentsOnly && target.groupNodeId ? target.groupNodeId : undefined
+      doc = sliceVectorSnapshot(doc, pageId, target.bounds, repeatedVisual, groupNodeId)
+    }
     const issues = pdfVectorIssues(doc, pageId, target)
     if (issues.includes('扩展 sRGB 预览'))
       throw new Error('矢量 PDF 无法保留扩展 sRGB 分量。请导出 Sketch 保留原始数值。')
@@ -1311,7 +1507,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       // terminate earlier page-level masks even when hidden.
       : page.children.filter(id => doc.nodes[id].visible || (doc.nodes[id].mask && doc.nodes[id].maskType === 'shape') || doc.nodes[id].maskChain === 'break')
         .map(id => ({id, matrix:doc.nodes[id].transform}))
-    if (selected && !roots.length) throw new Error('请选择当前页面的可见图层')
+    if (selected && !roots.length && target.kind === 'selection') throw new Error('请选择当前页面的可见图层')
     let shifted: DesignDocument = {
       ...doc,
       pages: [{ ...page, children: roots.map((entry) => entry.id) }],
@@ -1372,18 +1568,13 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       4 * 1024 * 1024,
       undefined,
       sessionScenes,
+      false,
+      runOptions?.svgIncludeId === true,
+      runOptions?.svgSimplifyStroke !== false,
     )
     if (issues.length)
       throw new Error(`SVG 暂不能无损保留${issues.join('、')}，请导出 PNG；原设计已保留`)
-    let source = rawSource
-    if (runOptions?.svgIncludeId && target.kind === 'selection' && target.nodeIds.length === 1) {
-      const layer = authored.nodes[target.nodeIds[0]]
-      if (layer?.name) {
-        const safeId = layer.name.replace(/[^A-Za-z0-9_.-]+/g, '_').replace(/^[^A-Za-z_]/, '_$&')
-        source = source.replace(/<svg\b/, `<svg id="${safeId}"`)
-      }
-    }
-    return { name: `${filename(targetName(authored, target))}.svg`, blob: new Blob([source], { type: 'image/svg+xml' }) }
+    return { name: `${filename(targetName(authored, target))}.svg`, blob: new Blob([rawSource], { type: 'image/svg+xml' }) }
   }
 
   return {

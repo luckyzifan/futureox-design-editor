@@ -16,6 +16,74 @@ import { killProcessTree } from './process-tree.mjs'
 import { platformFontFallbackSpec } from './font-fallbacks.mjs'
 import { DEFAULT_NATIVE_RENDER_TIMEOUT_MS } from './gpu-preference.mjs'
 
+const utf8Encoder = new TextEncoder()
+
+/** Stream UTF-8 bytes of `text` in exact `chunkBytes` slices using a single
+ * bounded scratch buffer (at most `min(totalBytes, chunkBytes)`), eliminating
+ * whole-document `Buffer.from(text, 'utf8')` allocations on up-to-512 MiB loads.
+ * Every emitted chunk view is bit-for-bit identical to
+ * `Buffer.from(text, 'utf8').subarray(offset, offset + chunkBytes)`.
+ * Note: the yielded Buffer is reused on the next iteration — consume synchronously. */
+export function* streamUtf8Chunks(text, totalBytes, chunkBytes) {
+  const chunkSize = Math.min(totalBytes, chunkBytes)
+  const chunkBuf = Buffer.allocUnsafe(chunkSize)
+  const spill = new Uint8Array(4)
+  let spillLen = 0
+  let charOffset = 0
+  const textLen = text.length
+  let sentBytes = 0
+
+  while (sentBytes < totalBytes) {
+    const targetLen = Math.min(chunkSize, totalBytes - sentBytes)
+    let filled = 0
+    if (spillLen > 0) {
+      const take = Math.min(spillLen, targetLen)
+      chunkBuf.set(spill.subarray(0, take), 0)
+      filled = take
+      spillLen -= take
+      if (spillLen > 0) spill.copyWithin(0, take, take + spillLen)
+    }
+    while (filled < targetLen && charOffset < textLen) {
+      const remain = targetLen - filled
+      let sliceEnd = Math.min(textLen, charOffset + remain)
+      if (sliceEnd < textLen) {
+        const last = text.charCodeAt(sliceEnd - 1)
+        if (last >= 0xd800 && last <= 0xdbff) sliceEnd += 1
+      }
+      const { read, written } = utf8Encoder.encodeInto(
+        text.slice(charOffset, sliceEnd),
+        chunkBuf.subarray(filled, targetLen),
+      )
+      charOffset += read
+      filled += written
+      if (written === 0 && charOffset < textLen) {
+        const c0 = text.charCodeAt(charOffset)
+        const step =
+          c0 >= 0xd800 && c0 <= 0xdbff &&
+          charOffset + 1 < textLen &&
+          text.charCodeAt(charOffset + 1) >= 0xdc00 &&
+          text.charCodeAt(charOffset + 1) <= 0xdfff
+            ? 2 : 1
+        const { written: charBytes } = utf8Encoder.encodeInto(
+          text.slice(charOffset, charOffset + step),
+          spill,
+        )
+        charOffset += step
+        const take = Math.min(charBytes, targetLen - filled)
+        chunkBuf.set(spill.subarray(0, take), filled)
+        filled += take
+        spillLen = charBytes - take
+        if (spillLen > 0) spill.copyWithin(0, take, charBytes)
+      }
+    }
+    if (filled !== targetLen) {
+      throw new Error('Native render UTF-8 chunk stream length mismatch')
+    }
+    sentBytes += filled
+    yield { slice: filled === chunkBuf.length ? chunkBuf : chunkBuf.subarray(0, filled), receivedBytes: sentBytes }
+  }
+}
+
 export const NATIVE_RENDER_MAX_PENDING = 8
 export const NATIVE_RENDER_MAX_PENDING_BYTES = 96 * 1024 * 1024
 export const NATIVE_RENDER_MAX_COMPILE_TIMEOUT_MS = 1_800_000
@@ -470,29 +538,27 @@ export class NativeRenderProcess {
     try {
       if (priorGate) await priorGate
       if (this.closed || !this.available) throw new Error('Native render process is not running')
-      const docBuffer = Buffer.from(documentJson, 'utf8')
-      const totalChunks = Math.ceil(docBuffer.length / this.loadChunkBytes)
+      const totalChunks = Math.ceil(totalBytes / this.loadChunkBytes)
       const uploadId = randomUUID()
-      for (let index = 0; index < totalChunks; index += 1) {
-        const offset = index * this.loadChunkBytes
-        const slice = docBuffer.subarray(offset, Math.min(offset + this.loadChunkBytes, docBuffer.length))
+      let index = 0
+      for (const { slice, receivedBytes } of streamUtf8Chunks(documentJson, totalBytes, this.loadChunkBytes)) {
         const isLast = index === totalChunks - 1
         const reply = await this.enqueueRequest(isLast ? 'loaded' : 'loadChunkAck', {
           cmd: 'loadChunk',
           uploadId,
           index,
           totalChunks,
-          totalBytes: docBuffer.length,
+          totalBytes,
           chunk: '',
         }, { chunkBase64: slice.toString('base64') })
         if (!isLast) {
-          const expectedReceived = offset + slice.length
-          if (reply.uploadId !== uploadId || reply.index !== index || reply.receivedBytes !== expectedReceived) {
+          if (reply.uploadId !== uploadId || reply.index !== index || reply.receivedBytes !== receivedBytes) {
             const error = new Error('Native render chunk acknowledgment mismatch')
             void this.stop(error)
             throw error
           }
         }
+        index += 1
       }
     } finally {
       releaseGate()
@@ -644,7 +710,7 @@ export function registerNativeRender(ipcMain, options) {
     ipcMain.handle(`native-render:${name}`, async (event, ...args) => {
       try {
         assertSender?.(event)
-        if (bridge?.closed) void retire()
+        if (bridge?.closed) await retire()
         observeOwner(event)
         return { ok: true, ...(await action(...args)) }
       } catch (error) {

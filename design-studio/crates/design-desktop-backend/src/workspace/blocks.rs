@@ -121,10 +121,58 @@ impl Directory {
     }
 }
 
+pub(super) fn overlaps(changed: &[Range<usize>], target: &Range<usize>) -> bool {
+    let i = changed.partition_point(|v| v.end <= target.start);
+    changed.get(i).is_some_and(|v| v.start < target.end)
+}
+
+#[derive(Clone)]
+pub(super) struct Layout {
+    header: [u8; HEADER],
+    blocks: Vec<(Range<usize>, String)>,
+    ranges: Vec<super::node_ranges::Group>,
+}
+impl Layout {
+    pub(super) fn charge(&self) -> usize {
+        self.blocks.capacity() * std::mem::size_of::<(Range<usize>, String)>()
+            + self.blocks.iter().map(|(_, h)| h.capacity()).sum::<usize>()
+            + self.ranges.capacity() * std::mem::size_of::<super::node_ranges::Group>()
+            + self
+                .ranges
+                .iter()
+                .map(super::node_ranges::Group::retained)
+                .sum::<usize>()
+    }
+    // Equal-width edits preserve the prior bounds. Keep every unchanged
+    // block and range checksum, including the suffix after the last edit.
+    pub(super) fn publish_image(
+        &mut self,
+        bytes: std::sync::Arc<Vec<u8>>,
+        assets: BTreeMap<String, Asset>,
+        changed: &[Range<usize>],
+    ) -> Snapshot {
+        for (range, digest) in &mut self.blocks {
+            if overlaps(changed, range) {
+                *digest = hash(&bytes[range.clone()]);
+            }
+        }
+        for range in &mut self.ranges {
+            range.refresh(&self.blocks, &bytes, changed);
+        }
+        Snapshot {
+            bytes,
+            assets,
+            header: self.header,
+            blocks: self.blocks.clone(),
+            ranges: self.ranges.clone(),
+            previous: None,
+        }
+    }
+}
 pub(super) struct Snapshot {
     pub(super) previous: Option<Directory>,
     pub(super) assets: BTreeMap<String, Asset>,
-    bytes: Vec<u8>,
+    bytes: std::sync::Arc<Vec<u8>>,
     header: [u8; HEADER],
     blocks: Vec<(Range<usize>, String)>,
     ranges: Vec<super::node_ranges::Group>,
@@ -132,6 +180,23 @@ pub(super) struct Snapshot {
 
 impl Snapshot {
     pub(super) fn encode(schema: i64, Encoded { bytes, assets }: Encoded) -> Self {
+        Self::from_shared(schema, std::sync::Arc::new(bytes), assets)
+    }
+    pub(super) fn layout(&self) -> Layout {
+        Layout {
+            header: self.header,
+            blocks: self.blocks.clone(),
+            ranges: self.ranges.clone(),
+        }
+    }
+    pub(super) fn encoded(&self) -> std::sync::Arc<Vec<u8>> {
+        self.bytes.clone()
+    }
+    pub(super) fn from_shared(
+        schema: i64,
+        bytes: std::sync::Arc<Vec<u8>>,
+        assets: BTreeMap<String, Asset>,
+    ) -> Self {
         let mut blocks = Vec::new();
         let mut header = [0; HEADER];
         if schema == super::SCHEMA_VERSION && bytes.len() >= THRESHOLD {
@@ -183,6 +248,7 @@ impl Snapshot {
         id: &str,
         revision: i64,
         document_hash: &str,
+        is_new_document: bool,
     ) -> Result<()> {
         if let Some(previous) = &self.previous {
             previous
@@ -190,12 +256,26 @@ impl Snapshot {
                 .await?;
         }
         let mut verified = BTreeMap::<&str, &[u8]>::new();
-        for (ordinal, (range, digest)) in self.blocks.iter().enumerate() {
+        for (range, digest) in &self.blocks {
             let bytes = &self.bytes[range.clone()];
             // The writer lock is held throughout. A repeated block in this
             // snapshot only needs a slice comparison, not another BLOB bind.
             let same = if let Some(previous) = verified.get(digest.as_str()) {
                 *previous == bytes
+            } else if is_new_document {
+                // Brand-new document (revision 1): no prior blocks exist for `id`;
+                // PRIMARY KEY(document_id, digest) still enforces uniqueness fail-closed.
+                sqlx::query(
+                    "INSERT INTO snapshot_blocks(document_id,digest,payload) VALUES(?,?,?)",
+                )
+                .bind(id)
+                .bind(digest)
+                .bind(bytes)
+                .execute(&mut *connection)
+                .await
+                .map_err(db)?;
+                verified.insert(digest, bytes);
+                true
             } else {
                 // Check first: the steady state is a small edit to a large
                 // document. Bind unchanged payloads just once without running
@@ -226,22 +306,28 @@ impl Snapshot {
             if !same {
                 return Err(corrupt("Workspace snapshot block content mismatch"));
             }
-            sqlx::query(
-                "INSERT INTO revision_blocks(document_id,revision,ordinal,digest) VALUES(?,?,?,?)",
-            )
-            .bind(id)
-            .bind(revision)
-            .bind(ordinal as i64)
-            .bind(digest)
-            .execute(&mut *connection)
-            .await
-            .map_err(db)?;
         }
-        for group in &self.ranges {
-            group
-                .publish(connection, id, revision, document_hash)
-                .await?;
+        for (chunk_idx, chunk) in self.blocks.chunks(64).enumerate() {
+            let base_ordinal = chunk_idx * 64;
+            let mut qb = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
+                "INSERT INTO revision_blocks(document_id,revision,ordinal,digest) ",
+            );
+            qb.push_values(chunk.iter().enumerate(), |mut b, (offset, (_, digest))| {
+                b.push_bind(id)
+                    .push_bind(revision)
+                    .push_bind((base_ordinal + offset) as i64)
+                    .push_bind(digest.as_str());
+            });
+            qb.build().execute(&mut *connection).await.map_err(db)?;
         }
+        super::node_ranges::Group::publish_batch(
+            &self.ranges,
+            connection,
+            id,
+            revision,
+            document_hash,
+        )
+        .await?;
         Ok(())
     }
 }

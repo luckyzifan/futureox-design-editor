@@ -84,32 +84,9 @@ enum TextureBundle {
     Passthrough,
 }
 
-/// Replay is restricted to one axis-aligned rectangular root clip. Retain the
-/// renderer's actual per-AA coverage instead of clipping to the leaf or using
-/// the root's conservative integer AABB at fractional frame boundaries.
-fn texture_clip_rectangle(mask: &impl Coverage, viewport: Rect) -> Result<Rect, String> {
-    let region = mask.rect().intersect(viewport);
-    let mut bounds = None::<Rect>;
-    let mut count = 0;
-    for y in region.y..region.bottom() {
-        for x in region.x..region.right() {
-            match mask.at(x, y) {
-                0. => (),
-                1. => {
-                    count += 1;
-                    let pixel = Rect::new(x, y, 1, 1);
-                    bounds = Some(bounds.map_or(pixel, |b| b.union(pixel)));
-                }
-                _ => return Err("Texture replay requires a binary rectangular parent clip".into()),
-            }
-        }
-    }
-    let result = bounds.unwrap_or(Rect::new(region.x, region.y, 0, 0));
-    if result.pixels() != count {
-        return Err("Texture replay parent clip is not rectangular".into());
-    }
-    Ok(result)
-}
+mod glass_optics;
+mod texture_clip_rectangle;
+use texture_clip_rectangle::texture_clip_rectangle;
 
 impl Drop for Painter<'_> {
     fn drop(&mut self) {
@@ -891,7 +868,7 @@ impl Painter<'_> {
             .backdrop_effect()
             .filter(|_| !omit_optics && !self.concealed_glass.contains(id));
         if let Some(fx) = backdrop {
-            let resolved_glass = fx.evaluated_glass();
+            let (resolved_glass, glass_tint) = self.glass_state(fx)?;
             let optical = crate::optics::GlassShape::from_node(n).zip(resolved_glass.as_ref());
             let replay = if clean_backdrop.is_none() && self.compatible && self.profile.is_export()
             {
@@ -1230,12 +1207,8 @@ impl Painter<'_> {
                         let geometry = self.resolve_effect_planes(
                             masks.as_ref().expect("legacy glass coverage"),
                         )?;
-                        background = effects::glass_unmasked(
-                            &background,
-                            &geometry,
-                            crate::material::GlassMaterial::new(fx, scale),
-                            self.compatible,
-                        )?;
+                        background =
+                            self.glass_fallback(&background, &geometry, fx, scale, glass_tint)?;
                     }
                 }
                 let sample_x = |x: i32| {
@@ -1270,25 +1243,22 @@ impl Painter<'_> {
                                 if let Some(replay) = &replay {
                                     self.stats.backdrop_reads +=
                                         replay.tiles(r.intersect(self.viewport)).len();
-                                    return crate::optics::render_captured_with_raster(
+                                    return self.glass_captured(
                                         &background,
                                         replay,
                                         shape,
                                         m,
                                         glass,
-                                        sample,
-                                        self.viewport,
-                                        self.profile.is_software(),
+                                        (sample, glass_tint),
                                     );
                                 }
-                                crate::optics::render_with_raster(
+                                self.glass_plane(
                                     &background,
                                     shape,
                                     m,
                                     glass,
                                     Some(sample),
-                                    !self.compatible,
-                                    self.profile.is_software(),
+                                    glass_tint,
                                 )
                             })
                             .transpose()?;
@@ -2362,7 +2332,9 @@ impl Painter<'_> {
         let mut rows = capture.map_or_else(Vec::new, |_| Vec::with_capacity(area.h as usize));
         let plane = key.as_ref().zip(phase_x).zip(phase_y).and_then(
             |((key, (floor_x, _)), (floor_y, _))| {
-                self.image_planes.lookup(&image, key).map(|p| (p, floor_x, floor_y))
+                self.image_planes
+                    .lookup(&image, key)
+                    .map(|p| (p, floor_x, floor_y))
             },
         );
         for y in area.y..area.bottom() {
@@ -2488,7 +2460,7 @@ impl Painter<'_> {
         // chain. They stack underneath; they do not blur the previous shadow.
         let mut shadow_basis = planes.clone();
         let mut silhouette_blurred = false;
-        let separate_outer_shadows = n.has_blended_outer_shadow();
+        let separate_outer_shadows = n.separates_outer_shadows();
         let mut under_shadows: Vec<([Arc<Surface>; 4], String)> = Vec::new();
         for fx in n
             .effects
@@ -2865,6 +2837,9 @@ impl Painter<'_> {
                     } else {
                         source.as_ref().try_clone()?
                     };
+                    if fx.kind == "texture" {
+                        out = effects::blend_texture(source.as_ref(), out, fx.effective_blend())?;
+                    }
                     if fx.kind == "noise" {
                         apply_noise_surface(
                             &mut out,
@@ -3747,7 +3722,7 @@ impl Painter<'_> {
         if let Some(fx) = n.backdrop_effect().filter(|fx| {
             apply_effects && !(self.display_degrade && effect_exceeds_display_budget(fx, scale, r))
         }) {
-            let resolved_glass = fx.evaluated_glass();
+            let (resolved_glass, glass_tint) = self.glass_state(fx)?;
             if (fx.sketch_backdrop && fx.kind == "background-blur") || fx.sketch_ramp().is_some() {
                 let rotated = (!self.compatible)
                     .then(|| {
@@ -3845,10 +3820,19 @@ impl Painter<'_> {
                         .flatten();
                     for row in 0..capture.h {
                         crate::render_cancellation::checkpoint()?;
+                        let row_start = row as usize * capture.w as usize;
+                        if color_capture.is_none() && compat_rotated.is_none() {
+                            target.sample_linear_unit_span(
+                                x,
+                                y + f64::from(row) + 0.5,
+                                &mut surface.pixels[row_start..row_start + capture.w as usize],
+                            );
+                            continue;
+                        }
                         for column in 0..capture.w {
                             let p =
                                 Point::new(x + f64::from(column) + 0.5, y + f64::from(row) + 0.5);
-                            surface.pixels[row as usize * capture.w as usize + column as usize] =
+                            surface.pixels[row_start + column as usize] =
                                 if let Some(capture) = color_capture {
                                     capture.sample_color_only(p, target)
                                 } else {
@@ -3881,14 +3865,21 @@ impl Painter<'_> {
                         self.clamp_sketch_backdrop_controls(&mut filtered);
                     }
                     let square_coverage = !self.compatible && color_capture.is_some();
+                    let mut row_samples = vec![Pixel::default(); r.w as usize];
                     for py in r.y..r.bottom() {
-                        for px in r.x..r.right() {
-                            let sx = (f64::from(px) + 0.5 - x).clamp(0.5, w - 0.5);
-                            let sy = (f64::from(py) + 0.5 - y).clamp(0.5, h - 0.5);
+                        filtered.sample_linear_clamped_span(
+                            r.x,
+                            x,
+                            0.5,
+                            w - 0.5,
+                            (f64::from(py) + 0.5 - y).clamp(0.5, h - 0.5),
+                            &mut row_samples,
+                        );
+                        for (i, px) in (r.x..r.right()).enumerate() {
                             let c = fill.at(px, py);
                             let weight = if square_coverage { c * c } else { c };
                             layer.pixels[r.index(px, py).expect("backdrop coverage")] =
-                                filtered.sample_linear(sx, sy).opacity(weight);
+                                row_samples[i].opacity(weight);
                         }
                     }
                 }
@@ -3962,6 +3953,9 @@ impl Painter<'_> {
                         self.doc.color_management,
                         fx.kind == "glass" && fx.sketch_backdrop,
                     );
+                    if fx.sketch_backdrop || fx.sketch_ramp().is_some() {
+                        self.clamp_sketch_backdrop_controls(&mut blurred);
+                    }
                 }
                 let background = if let Some((shape, glass)) =
                     crate::optics::GlassShape::from_node(n).zip(resolved_glass.as_ref())
@@ -3975,17 +3969,7 @@ impl Painter<'_> {
                     if output.empty() {
                         blurred.new_like(output)?
                     } else {
-                        crate::optics::render_region_with_raster(
-                            &blurred,
-                            domain,
-                            output,
-                            shape,
-                            m,
-                            glass,
-                            None,
-                            !self.compatible,
-                            false,
-                        )?
+                        self.glass_region(&blurred, (domain, output), shape, m, glass, glass_tint)?
                     }
                 } else if fx.kind == "glass" {
                     let mut geometry = self.allocate(r)?;
@@ -3995,12 +3979,7 @@ impl Painter<'_> {
                                 Pixel([fill.at(x, y); 4]);
                         }
                     }
-                    effects::glass_unmasked(
-                        &blurred,
-                        &geometry,
-                        crate::material::GlassMaterial::new(fx, scale),
-                        self.compatible,
-                    )?
+                    self.glass_fallback(&blurred, &geometry, fx, scale, glass_tint)?
                 } else {
                     blurred
                 };
@@ -4233,7 +4212,7 @@ impl Painter<'_> {
         self.inherited_tints.truncate(tint_depth);
         let mut shadow_basis: Option<Surface> = None;
         let mut silhouette_blurred = false;
-        let separate_outer_shadows = apply_effects && n.has_blended_outer_shadow();
+        let separate_outer_shadows = apply_effects && n.separates_outer_shadows();
         let mut under_shadows: Vec<(Surface, String)> = Vec::new();
         let shares_shadow_basis = separate_outer_shadows
             || n.effects
@@ -4463,6 +4442,24 @@ impl Painter<'_> {
                         )?
                     {
                         shadow
+                    } else if separate_outer_shadows && fx.kind == "shadow" {
+                        effects::shadow_with_filter(
+                            shadow_source,
+                            crate::color::pixel(
+                                self.doc.color_management,
+                                &fx.color,
+                                fx.opacity as f32,
+                            )?,
+                            self.blur_filter(if self.doc.color_management.is_none() {
+                                n.text_shadow_radius(fx, scale)
+                            } else {
+                                fx.radius * scale
+                            }),
+                            fx.spread * scale,
+                            offset.x,
+                            offset.y,
+                            false,
+                        )?
                     } else {
                         effects::shadow_with_filter_for_composite(
                             shadow_source,
@@ -4529,7 +4526,7 @@ impl Painter<'_> {
                 }
                 "texture" => {
                     shadow_basis = None;
-                    layer = if let Some(t) = &fx.texture {
+                    let textured = if let Some(t) = &fx.texture {
                         crate::material::texture_at(
                             &layer,
                             fx.texture_amount(),
@@ -4540,7 +4537,8 @@ impl Painter<'_> {
                         )?
                     } else {
                         effects::texture_linear(&layer, fx.amount * fx.opacity * 2., m)?
-                    }
+                    };
+                    layer = effects::blend_texture(&layer, textured, fx.effective_blend())?;
                 }
                 "noise" => {
                     shadow_basis = None;

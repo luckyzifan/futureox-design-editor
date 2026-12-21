@@ -10,7 +10,7 @@ pub use profile::{
     maximum_width, validate, MITER_LIMIT_MAX,
 };
 pub(crate) use profile::{expand_clipped_to_fill, validate_seam, validate_width_profile};
-fn polygon(mut points: Vec<Point>) -> Contour {
+pub(crate) fn polygon(mut points: Vec<Point>) -> Contour {
     if area(&points) < 0. {
         points.reverse();
     }
@@ -37,7 +37,7 @@ fn arc_segments(radius: f64, sweep: f64, tolerance: f64) -> Result<usize, String
     }
     Ok(count as usize)
 }
-fn disk(p: Point, r: f64, tolerance: f64) -> Result<Contour, String> {
+pub(crate) fn disk(p: Point, r: f64, tolerance: f64) -> Result<Contour, String> {
     let segments = arc_segments(r, std::f64::consts::TAU, tolerance)?.max(12);
     Ok(polygon(
         (0..segments)
@@ -80,9 +80,27 @@ pub fn dash(cs: &[Contour], values: &str) -> Result<Vec<Contour>, String> {
 /// A legal zero-length on-dash segment. Caps decide whether it paints a dot;
 /// the tangent keeps square caps aligned with the path direction.
 #[derive(Clone, Copy, Debug)]
-pub(super) struct DashDot {
+pub(crate) struct DashDot {
     pub at: Point,
     pub tangent: Point,
+}
+
+pub(crate) fn dash_for_stroke(
+    cs: &[Contour],
+    s: &crate::scene::Stroke,
+) -> Result<(Vec<Contour>, Vec<DashDot>), String> {
+    let pat = pattern(&s.dash)?;
+    if pat.is_empty() {
+        return Ok((cs.to_vec(), Vec::new()));
+    }
+    let mut count = 0usize;
+    let mut dots = Vec::new();
+    let dashed = if s.center_dashes {
+        dash_centered(cs, &pat, s.dash_offset, &mut count, &mut dots)?
+    } else {
+        dash_geometry_with_dots(cs, &pat, s.dash_offset, &mut count, &mut dots)?
+    };
+    Ok((dashed, dots))
 }
 
 /// SVG dash offset consumes distance into the repeated, even-length pattern.

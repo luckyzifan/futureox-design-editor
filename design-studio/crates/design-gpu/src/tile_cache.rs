@@ -67,6 +67,7 @@ use crate::device::{
 use futureox_design_kernel::fidelity::RasterProfile;
 use futureox_design_kernel::gpu::{GpuNode, GpuScene};
 use futureox_design_kernel::math::{Point, Rect};
+use futureox_design_kernel::native_accel::Sha256Stream as Sha256;
 use futureox_design_kernel::scene::selected_backdrop;
 use futureox_design_kernel::tile_stack::TILE_SIZE;
 use futureox_design_kernel::{
@@ -74,8 +75,7 @@ use futureox_design_kernel::{
     renderer::{pan_repaint_rects, shift_viewport_bytes_in_place},
 };
 use serde::Serialize;
-use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
 /// Cache upper bound: a viewport larger than this many tiles falls back to
@@ -237,11 +237,11 @@ struct PanFrame {
 }
 
 pub struct TileCache {
-    entries: HashMap<(i32, i32), CachedTile>,
+    entries: rustc_hash::FxHashMap<(i32, i32), CachedTile>,
     global_key: Option<(Key, bool)>,
     retained: Option<RetainedDesktop>,
     pan_frame: Option<PanFrame>,
-    fingerprints: HashMap<String, NodeFingerprint>,
+    fingerprints: HashMap<String, NodeFingerprint, foldhash::quality::RandomState>,
     fingerprint_bytes: usize,
     fingerprint_epoch: u64,
     witness_scratch: Vec<u8>,
@@ -335,7 +335,13 @@ fn copy_linear_rect(frame: &mut [f32], frame_w: u32, rect: Rect, packed: &[f32])
     copy_packed(frame, frame_w, rect, packed, 1)
 }
 
-fn copy_packed<T: Copy>(frame: &mut [T], frame_w: u32, rect: Rect, packed: &[T], _unit: u8) -> bool {
+fn copy_packed<T: Copy>(
+    frame: &mut [T],
+    frame_w: u32,
+    rect: Rect,
+    packed: &[T],
+    _unit: u8,
+) -> bool {
     let w = rect.w as usize;
     let h = rect.h as usize;
     if w == 0 || h == 0 || packed.len() != w * h * 4 {
@@ -344,7 +350,9 @@ fn copy_packed<T: Copy>(frame: &mut [T], frame_w: u32, rect: Rect, packed: &[T],
     let stride = frame_w as usize * 4;
     let x = rect.x as usize;
     let y = rect.y as usize;
-    if x.saturating_mul(4).saturating_add(w * 4) > stride || y.saturating_add(h) > frame.len() / stride {
+    if x.saturating_mul(4).saturating_add(w * 4) > stride
+        || y.saturating_add(h) > frame.len() / stride
+    {
         return false;
     }
     for row in 0..h {
@@ -435,8 +443,13 @@ fn curve_slice(scene: &GpuScene, first: u32, count: u32) -> &[f32] {
 
 fn feed_curve_bits(scene: &GpuScene, node: &GpuNode, mut emit: impl FnMut(&[u8])) {
     let mut push = |first: u32, count: u32| {
-        for value in curve_slice(scene, first, count) {
-            emit(&value.to_bits().to_le_bytes());
+        let slice = curve_slice(scene, first, count);
+        if let Some(bytes) = futureox_design_kernel::native_accel::f32_le_bytes(slice) {
+            emit(bytes);
+        } else {
+            for value in slice {
+                emit(&value.to_bits().to_le_bytes());
+            }
         }
     };
     if let Some(area) = &node.fill.area {
@@ -462,7 +475,12 @@ fn feed_curve_bits(scene: &GpuScene, node: &GpuNode, mut emit: impl FnMut(&[u8])
                 if let Some(area) = &path.area {
                     push(area.first, area.count);
                 }
-                spread_rects.push([path.rect.x, path.rect.y, path.rect.w as i32, path.rect.h as i32]);
+                spread_rects.push([
+                    path.rect.x,
+                    path.rect.y,
+                    path.rect.w as i32,
+                    path.rect.h as i32,
+                ]);
             }
         }
     }
@@ -484,14 +502,53 @@ fn curves_bits(scene: &GpuScene, node: &GpuNode) -> Vec<u8> {
     bits
 }
 
-struct Sha256Writer<'a>(&'a mut Sha256);
+struct Sha256Writer<'a> {
+    hasher: &'a mut Sha256,
+    buf: [u8; 4096],
+    len: usize,
+}
+
+impl<'a> Sha256Writer<'a> {
+    #[inline]
+    fn new(hasher: &'a mut Sha256) -> Self {
+        Self {
+            hasher,
+            buf: [0u8; 4096],
+            len: 0,
+        }
+    }
+
+    #[inline]
+    fn flush_inner(&mut self) {
+        if self.len > 0 {
+            self.hasher.update(&self.buf[..self.len]);
+            self.len = 0;
+        }
+    }
+}
+
+impl Drop for Sha256Writer<'_> {
+    fn drop(&mut self) {
+        self.flush_inner();
+    }
+}
 
 impl std::io::Write for Sha256Writer<'_> {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.update(buf);
-        Ok(buf.len())
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if data.len() >= self.buf.len() {
+            self.flush_inner();
+            self.hasher.update(data);
+            return Ok(data.len());
+        }
+        if self.len + data.len() > self.buf.len() {
+            self.flush_inner();
+        }
+        self.buf[self.len..self.len + data.len()].copy_from_slice(data);
+        self.len += data.len();
+        Ok(data.len())
     }
     fn flush(&mut self) -> std::io::Result<()> {
+        self.flush_inner();
         Ok(())
     }
 }
@@ -504,7 +561,11 @@ fn hash_curve_bits(hasher: &mut Sha256, scene: &GpuScene, node: &GpuNode) {
 /// the same curve words `node_key` hashes. Byte equality is the only proof
 /// that the previously hashed JSON and curve words are unchanged.
 /// Returns the byte offset where the curve words start inside `out`.
-fn write_exact_witness(out: &mut Vec<u8>, scene: &GpuScene, node: &GpuNode) -> Result<usize, String> {
+fn write_exact_witness(
+    out: &mut Vec<u8>,
+    scene: &GpuScene,
+    node: &GpuNode,
+) -> Result<usize, String> {
     out.extend_from_slice(b"exact-node-v1");
     let serde_at = out.len();
     out.extend_from_slice(&0u64.to_le_bytes());
@@ -524,9 +585,12 @@ fn write_exact_witness(out: &mut Vec<u8>, scene: &GpuScene, node: &GpuNode) -> R
 
 fn node_key_with_curves(n: &GpuNode, curves: &[u8]) -> Result<Key, String> {
     let mut hasher = Sha256::new();
-    serde_json::to_writer(Sha256Writer(&mut hasher), n).map_err(|e| e.to_string())?;
+    {
+        let mut writer = Sha256Writer::new(&mut hasher);
+        serde_json::to_writer(&mut writer, n).map_err(|e| e.to_string())?;
+    }
     hasher.update(curves);
-    Ok(hasher.finalize().into())
+    Ok(hasher.finalize())
 }
 
 /// Per-node content fingerprint: the serialized GPU command node plus the
@@ -534,16 +598,25 @@ fn node_key_with_curves(n: &GpuNode, curves: &[u8]) -> Result<Key, String> {
 /// without allocating intermediate JSON strings or curve byte buffers.
 fn node_key(scene: &GpuScene, n: &GpuNode) -> Result<Key, String> {
     let mut hasher = Sha256::new();
-    serde_json::to_writer(Sha256Writer(&mut hasher), n).map_err(|e| e.to_string())?;
+    {
+        let mut writer = Sha256Writer::new(&mut hasher);
+        serde_json::to_writer(&mut writer, n).map_err(|e| e.to_string())?;
+    }
     hash_curve_bits(&mut hasher, scene, n);
-    Ok(hasher.finalize().into())
+    Ok(hasher.finalize())
 }
 
-/// Influence rectangle per node: where edits to this node can change pixels.
-/// Starts at the compiled working rect; see the module docs for the mask and
-/// backdrop widening rules.
-fn influence_rects(scene: &GpuScene) -> BTreeMap<&str, Rect> {
-    let mut rects: BTreeMap<&str, Rect> = scene
+/// Nodes whose clamped tile footprint exceeds this threshold are stored once
+/// in `InfluenceIndex::large_nodes` rather than duplicated across many cells,
+/// preventing full-canvas backgrounds from collapsing the 2D grid back to a
+/// linear scan.
+const LARGE_NODE_TILE_THRESHOLD: i64 = 8;
+
+/// Influence rectangle per node in `scene.nodes`'s deterministic lexicographical
+/// id order: where edits to this node can change pixels. Starts at the compiled
+/// working rect; see the module docs for the mask and backdrop widening rules.
+fn influence_rects(scene: &GpuScene) -> Vec<(&str, Rect)> {
+    let mut rects: Vec<(&str, Rect)> = scene
         .nodes
         .iter()
         .map(|(id, node)| (id.as_str(), node.rect))
@@ -552,28 +625,37 @@ fn influence_rects(scene: &GpuScene) -> BTreeMap<&str, Rect> {
     // group output across the whole consumer rect.
     for node in scene.nodes.values() {
         if let Some(mask) = &node.mask_id
-            && let Some(consumer) = rects.get_mut(mask.as_str())
+            && let Ok(idx) = rects.binary_search_by(|(id, _)| (*id).cmp(mask.as_str()))
         {
-            *consumer = consumer.union(node.rect);
+            rects[idx].1 = rects[idx].1.union(node.rect);
         }
     }
     // Backdrop samplers read their capture region and emit across their own
     // rect, so content overlapping a capture inherits the sampler's rect.
-    let samplers: Vec<(&str, Rect)> = scene
-        .nodes
-        .iter()
-        .filter(|(_, n)| futureox_design_kernel::scene::selected_backdrop(&n.effects).is_some())
-        .map(|(id, n)| (id.as_str(), capture_rect(n)))
-        .collect();
-    if !samplers.is_empty() {
-        for (id, node) in &scene.nodes {
-            for (sampler_id, capture) in &samplers {
-                if *sampler_id != id.as_str()
-                    && !node.rect.intersect(*capture).empty()
-                    && let Some(rect) = rects.get_mut(id.as_str())
-                    && let Some(sampler) = scene.nodes.get(*sampler_id)
-                {
-                    *rect = rect.union(sampler.rect);
+    let mut samplers: Vec<(&str, Rect, Rect)> = Vec::new();
+    let mut capture_union: Option<Rect> = None;
+    for (id, node) in &scene.nodes {
+        if futureox_design_kernel::scene::selected_backdrop(&node.effects).is_some() {
+            let capture = capture_rect(node);
+            if !capture.empty() {
+                capture_union = Some(match capture_union {
+                    Some(existing) => existing.union(capture),
+                    None => capture,
+                });
+                samplers.push((id.as_str(), capture, node.rect));
+            }
+        }
+    }
+    if let Some(union_rect) = capture_union {
+        for (idx, (id, node)) in scene.nodes.iter().enumerate() {
+            // O(1) AABB reject for nodes outside all backdrop capture regions.
+            if node.rect.intersect(union_rect).empty() {
+                continue;
+            }
+            let rect = &mut rects[idx].1;
+            for &(sampler_id, capture, sampler_rect) in &samplers {
+                if sampler_id != id.as_str() && !node.rect.intersect(capture).empty() {
+                    *rect = rect.union(sampler_rect);
                 }
             }
         }
@@ -582,7 +664,7 @@ fn influence_rects(scene: &GpuScene) -> BTreeMap<&str, Rect> {
 }
 
 /// Nodes influencing a device rect, sorted for deterministic hashing.
-fn influencers<'a>(influence: &BTreeMap<&'a str, Rect>, rect: Rect) -> Vec<&'a str> {
+fn influencers<'a>(influence: &[(&'a str, Rect)], rect: Rect) -> Vec<&'a str> {
     influence
         .iter()
         .filter(|(_, r)| !r.intersect(rect).empty())
@@ -590,115 +672,197 @@ fn influencers<'a>(influence: &BTreeMap<&'a str, Rect>, rect: Rect) -> Vec<&'a s
         .collect()
 }
 
-/// Column-bucketed influence lookup.
+/// 2D tile-grid spatial influence lookup with large-span overflow list.
 ///
 /// [`influencers`] tests every influence rectangle for every tile, so a frame
-/// pays nodes x tiles rectangle tests. The index files each rectangle once
-/// under the tile columns its x range can touch, keeping the [`BTreeMap`] id
-/// order inside each bucket. A tile then tests only its own column and yields
-/// the identical sorted id list.
+/// pays nodes x tiles rectangle tests. The 2D index files each bounded node
+/// once under the `(col, row)` tile cells it can touch and places oversized
+/// backgrounds/artboards into a compact sorted `large_nodes` list so they
+/// never blow up the grid or trigger linear fallback. Streaming queries merge
+/// the tile cell with `large_nodes` in strictly ascending ordinal (= sorted id)
+/// order with zero per-tile heap allocations.
 struct InfluenceIndex<'a> {
-    influence: &'a BTreeMap<&'a str, Rect>,
+    influence: &'a [(&'a str, Rect)],
     first_column: i64,
-    columns: Vec<Vec<(&'a str, Rect)>>,
+    first_row: i64,
+    col_count: usize,
+    row_count: usize,
+    cells: Vec<Vec<u32>>,
+    large_nodes: Vec<u32>,
 }
 
 impl<'a> InfluenceIndex<'a> {
-    /// Bucket every influence rectangle into the tile columns of `tiles`. The
-    /// bucket count follows the tile grid, never the (host-owned) viewport
-    /// extent, so the index stays bounded by the cache budget.
-    fn new(influence: &'a BTreeMap<&'a str, Rect>, tiles: &[Tile]) -> Self {
-        let side = i64::from(TILE_SIZE as i32);
-        let Some(first_column) = tiles.iter().map(|tile| i64::from(tile.col)).min() else {
-            return Self {
-                influence,
-                first_column: 0,
-                columns: Vec::new(),
-            };
+    /// Bucket every influence rectangle into the 2D `(col, row)` tile grid of
+    /// `tiles`. The grid dimensions follow the tile grid, never the host-owned
+    /// viewport extent, so the index stays bounded by `MAX_CACHE_TILES`.
+    fn new(influence: &'a [(&'a str, Rect)], tiles: &[Tile]) -> Self {
+        let fallback = || Self {
+            influence,
+            first_column: 0,
+            first_row: 0,
+            col_count: 0,
+            row_count: 0,
+            cells: Vec::new(),
+            large_nodes: Vec::new(),
         };
-        let last_column = tiles
-            .iter()
-            .map(|tile| i64::from(tile.col))
-            .max()
-            .unwrap_or(first_column);
-        if first_column == last_column || influence.len() < 64 {
-            return Self {
-                influence,
-                first_column,
-                columns: Vec::new(),
-            };
+        let side = i64::from(TILE_SIZE as i32);
+        let Some(first_tile) = tiles.first() else {
+            return fallback();
+        };
+        let mut first_column = i64::from(first_tile.col);
+        let mut last_column = first_column;
+        let mut first_row = i64::from(first_tile.row);
+        let mut last_row = first_row;
+        for tile in &tiles[1..] {
+            let col = i64::from(tile.col);
+            let row = i64::from(tile.row);
+            first_column = first_column.min(col);
+            last_column = last_column.max(col);
+            first_row = first_row.min(row);
+            last_row = last_row.max(row);
         }
-        let mut columns = vec![Vec::new(); (last_column - first_column + 1) as usize];
-        let mut indexed = 0;
-        for (id, rect) in influence {
+        let Some(col_count) = usize::try_from(last_column - first_column + 1).ok() else {
+            return fallback();
+        };
+        let Some(row_count) = usize::try_from(last_row - first_row + 1).ok() else {
+            return fallback();
+        };
+        let Some(cell_count) = col_count.checked_mul(row_count) else {
+            return fallback();
+        };
+        if cell_count <= 1
+            || cell_count > MAX_CACHE_TILES
+            || influence.len() < 64
+            || u32::try_from(influence.len()).is_err()
+        {
+            return fallback();
+        }
+        let mut cells = vec![Vec::new(); cell_count];
+        let mut large_nodes = Vec::new();
+        for (ord, &(_, rect)) in influence.iter().enumerate() {
             // An empty rectangle intersects nothing, so no bucket needs it.
             if rect.empty() {
                 continue;
             }
             let left = i64::from(rect.x).div_euclid(side);
             let right = (i64::from(rect.x) + i64::from(rect.w) - 1).div_euclid(side);
-            let from = left.max(first_column);
-            let to = right.min(last_column);
-            if from > to {
+            let c_from = left.max(first_column);
+            let c_to = right.min(last_column);
+            if c_from > c_to {
                 continue;
             }
-            indexed += (to - from + 1) as usize;
-            if indexed > influence.len() * 2 {
-                return Self {
-                    influence,
-                    first_column,
-                    columns: Vec::new(),
-                };
+            let top = i64::from(rect.y).div_euclid(side);
+            let bottom = (i64::from(rect.y) + i64::from(rect.h) - 1).div_euclid(side);
+            let r_from = top.max(first_row);
+            let r_to = bottom.min(last_row);
+            if r_from > r_to {
+                continue;
             }
-            for column in from..=to {
-                if let Some(bucket) = usize::try_from(column - first_column)
-                    .ok()
-                    .and_then(|index| columns.get_mut(index))
-                {
-                    bucket.push((*id, *rect));
+            let ord_u32 = ord as u32;
+            let span = (c_to - c_from + 1).saturating_mul(r_to - r_from + 1);
+            if span > LARGE_NODE_TILE_THRESHOLD {
+                large_nodes.push(ord_u32);
+                continue;
+            }
+            for row in r_from..=r_to {
+                let row_offset = (row - first_row) as usize * col_count;
+                for col in c_from..=c_to {
+                    cells[row_offset + (col - first_column) as usize].push(ord_u32);
                 }
             }
         }
         Self {
             influence,
             first_column,
-            columns,
+            first_row,
+            col_count,
+            row_count,
+            cells,
+            large_nodes,
+        }
+    }
+
+    /// Visit every influencing node `(ordinal, id)` for `tile` in the exact
+    /// same sorted id order [`influencers`] returns, with zero allocations.
+    fn for_each_influencer(&self, tile: Rect, mut visit: impl FnMut(usize, &'a str)) {
+        if tile.empty() {
+            return;
+        }
+        if !self.cells.is_empty() {
+            let side = i64::from(TILE_SIZE as i32);
+            let left = i64::from(tile.x).div_euclid(side);
+            let right = (i64::from(tile.x) + i64::from(tile.w) - 1).div_euclid(side);
+            let top = i64::from(tile.y).div_euclid(side);
+            let bottom = (i64::from(tile.y) + i64::from(tile.h) - 1).div_euclid(side);
+            if left == right
+                && top == bottom
+                && let (Ok(col_idx), Ok(row_idx)) = (
+                    usize::try_from(left - self.first_column),
+                    usize::try_from(top - self.first_row),
+                )
+                && col_idx < self.col_count
+                && row_idx < self.row_count
+            {
+                let cell = &self.cells[row_idx * self.col_count + col_idx];
+                let large = &self.large_nodes;
+                // Two-way merge of two strictly sorted, disjoint ordinal lists
+                // preserves exact lexicographical node id order.
+                let (mut ci, mut li) = (0usize, 0usize);
+                while ci < cell.len() && li < large.len() {
+                    let c_ord = cell[ci];
+                    let l_ord = large[li];
+                    let ord = if c_ord < l_ord {
+                        ci += 1;
+                        c_ord as usize
+                    } else {
+                        li += 1;
+                        l_ord as usize
+                    };
+                    let (id, rect) = self.influence[ord];
+                    if !rect.intersect(tile).empty() {
+                        visit(ord, id);
+                    }
+                }
+                while ci < cell.len() {
+                    let ord = cell[ci] as usize;
+                    ci += 1;
+                    let (id, rect) = self.influence[ord];
+                    if !rect.intersect(tile).empty() {
+                        visit(ord, id);
+                    }
+                }
+                while li < large.len() {
+                    let ord = large[li] as usize;
+                    li += 1;
+                    let (id, rect) = self.influence[ord];
+                    if !rect.intersect(tile).empty() {
+                        visit(ord, id);
+                    }
+                }
+                return;
+            }
+        }
+        // Fallback for small scenes, cross-tile rects, or off-grid queries:
+        // scan the dense sorted slice so no caller receives a narrower set.
+        for (ord, &(id, rect)) in self.influence.iter().enumerate() {
+            if !rect.intersect(tile).empty() {
+                visit(ord, id);
+            }
         }
     }
 
     /// Influencing node ids for one tile, in the same order [`influencers`]
     /// returns them. Bucketing only narrows the candidates: the exact
-    /// intersection below still decides, so the id set is identical.
+    /// intersection above still decides, so the id set is identical.
+    #[cfg(test)]
     fn influencers(&self, tile: Rect) -> Vec<&'a str> {
-        let side = i64::from(TILE_SIZE as i32);
-        let left = i64::from(tile.x).div_euclid(side);
-        let right = (i64::from(tile.x) + i64::from(tile.w) - 1).div_euclid(side);
-        if left != right {
-            return influencers(self.influence, tile);
-        }
-        let column = left - self.first_column;
-        let Some(bucket) = usize::try_from(column)
-            .ok()
-            .and_then(|index| self.columns.get(index))
-        else {
-            // Not a tile of the indexed grid: answer from the full scan so no
-            // caller can receive a narrower influence set.
-            return influencers(self.influence, tile);
-        };
-        bucket
-            .iter()
-            .filter(|(_, r)| !r.intersect(tile).empty())
-            .map(|(id, _)| *id)
-            .collect()
+        let mut out = Vec::new();
+        self.for_each_influencer(tile, |_, id| out.push(id));
+        out
     }
 }
 
-fn tile_key(
-    global: &Key,
-    influence: &InfluenceIndex<'_>,
-    node_keys: &BTreeMap<&str, Key>,
-    tile: Tile,
-) -> Key {
+fn tile_key(global: &Key, influence: &InfluenceIndex<'_>, node_keys: &[Key], tile: Tile) -> Key {
     let mut hasher = Sha256::new();
     hasher.update(b"tile-v1");
     hasher.update(global);
@@ -706,12 +870,12 @@ fn tile_key(
     hasher.update(tile.row.to_le_bytes());
     hasher.update(tile.rect.w.to_le_bytes());
     hasher.update(tile.rect.h.to_le_bytes());
-    for id in influence.influencers(tile.rect) {
+    influence.for_each_influencer(tile.rect, |ord, id| {
         hasher.update(id.as_bytes());
-        if let Some(key) = node_keys.get(id) {
+        if let Some(key) = node_keys.get(ord) {
             hasher.update(key);
         }
-    }
+    });
     hasher.finalize().into()
 }
 
@@ -722,8 +886,9 @@ fn split_frame(
     width: u32,
     rgba: &[u8],
     linear: Option<&[f32]>,
-) -> HashMap<(i32, i32), CachedTile> {
-    let mut entries = HashMap::with_capacity(tiles.len());
+) -> rustc_hash::FxHashMap<(i32, i32), CachedTile> {
+    let mut entries =
+        rustc_hash::FxHashMap::with_capacity_and_hasher(tiles.len(), Default::default());
     for tile in tiles {
         let mut tile_rgba = Vec::with_capacity(tile.rect.pixels() * 4);
         let mut tile_linear = linear.map(|_| Vec::with_capacity(tile.rect.pixels() * 4));
@@ -957,11 +1122,11 @@ struct FrameTotals {
 impl TileCache {
     pub fn new() -> Self {
         TileCache {
-            entries: HashMap::new(),
+            entries: rustc_hash::FxHashMap::default(),
             global_key: None,
             retained: None,
             pan_frame: None,
-            fingerprints: HashMap::new(),
+            fingerprints: HashMap::with_hasher(foldhash::quality::RandomState::default()),
             fingerprint_bytes: 0,
             fingerprint_epoch: 0,
             witness_scratch: Vec::new(),
@@ -969,21 +1134,37 @@ impl TileCache {
         }
     }
 
-    /// Per-node keys. The returned key matches [`node_key`] for the same
-    /// scene. A stored key is reused only when the new exact witness compares
-    /// equal, byte for byte, with the witness that produced it.
-    fn node_keys<'s>(&mut self, scene: &'s GpuScene) -> Result<BTreeMap<&'s str, Key>, String> {
+    /// Dense per-node keys aligned 1:1 with `scene.nodes`'s sorted BTreeMap order.
+    /// Every returned key matches [`node_key`] for the same scene; a stored key
+    /// is reused only when the new exact witness compares equal byte-for-byte.
+    fn node_keys_dense(&mut self, scene: &GpuScene) -> Result<Vec<Key>, String> {
         self.fingerprint_epoch = self.fingerprint_epoch.checked_add(1).unwrap_or_else(|| {
             self.fingerprints.clear();
             self.fingerprint_bytes = 0;
             1
         });
-        let mut keys = BTreeMap::new();
+        let mut keys = Vec::with_capacity(scene.nodes.len());
         for (id, node) in &scene.nodes {
-            keys.insert(id.as_str(), self.fingerprint_for(id, scene, node)?);
+            keys.push(self.fingerprint_for(id, scene, node)?);
         }
         self.sweep_fingerprints();
         Ok(keys)
+    }
+
+    #[cfg(test)]
+    fn node_keys<'s>(
+        &mut self,
+        scene: &'s GpuScene,
+    ) -> Option<std::collections::BTreeMap<&'s str, Key>> {
+        let keys = self.node_keys_dense(scene).ok()?;
+        Some(
+            scene
+                .nodes
+                .keys()
+                .zip(keys)
+                .map(|(id, key)| (id.as_str(), key))
+                .collect(),
+        )
     }
 
     fn fingerprint_for(
@@ -998,12 +1179,9 @@ impl TileCache {
             self.witness_scratch = scratch;
             return node_key(scene, node);
         };
-        if self
-            .fingerprints
-            .get(id)
-            .is_some_and(|entry| entry.witness == scratch)
+        if let Some(entry) = self.fingerprints.get_mut(id)
+            && entry.witness == scratch
         {
-            let entry = self.fingerprints.get_mut(id).expect("fingerprint present");
             entry.epoch = self.fingerprint_epoch;
             let key = entry.key;
             self.witness_scratch = scratch;
@@ -1030,15 +1208,24 @@ impl TileCache {
             return;
         }
         self.fingerprint_bytes = self.fingerprint_bytes.saturating_sub(old) + charge;
-        self.fingerprints.insert(
-            id.to_owned(),
-            NodeFingerprint {
-                witness: self.witness_scratch.clone(),
-                key,
-                epoch: self.fingerprint_epoch,
-                charge,
-            },
-        );
+        if let Some(entry) = self.fingerprints.get_mut(id) {
+            // Reuse existing String key & witness Vec allocation in place.
+            entry.witness.clear();
+            entry.witness.extend_from_slice(&self.witness_scratch);
+            entry.key = key;
+            entry.epoch = self.fingerprint_epoch;
+            entry.charge = charge;
+        } else {
+            self.fingerprints.insert(
+                id.to_owned(),
+                NodeFingerprint {
+                    witness: self.witness_scratch.clone(),
+                    key,
+                    epoch: self.fingerprint_epoch,
+                    charge,
+                },
+            );
+        }
     }
 
     fn forget(&mut self, id: &str) {
@@ -1158,9 +1345,7 @@ impl TileCache {
         match self.prepare_desktop_draw(engine, options)? {
             // The replay above already answered an identical camera.
             DesktopPrepare::Replay(frame) => Ok(DesktopDraw::Replay(frame)),
-            DesktopPrepare::Miss { scene, admission } => {
-                Ok(DesktopDraw::Miss { scene, admission })
-            }
+            DesktopPrepare::Miss { scene, admission } => Ok(DesktopDraw::Miss { scene, admission }),
         }
     }
 
@@ -1451,11 +1636,18 @@ impl TileCache {
             return;
         };
         let expected = options.width as usize * options.height as usize * 4;
-        if frame.width != options.width || frame.height != options.height || frame.rgba.len() != expected {
+        if frame.width != options.width
+            || frame.height != options.height
+            || frame.rgba.len() != expected
+        {
             self.pan_frame = None;
             return;
         }
-        if frame.linear.as_ref().is_some_and(|values| values.len() != expected) {
+        if frame
+            .linear
+            .as_ref()
+            .is_some_and(|values| values.len() != expected)
+        {
             self.pan_frame = None;
             return;
         }
@@ -1477,7 +1669,11 @@ impl TileCache {
         });
     }
 
-    fn replay_pan_frame(&mut self, options: &RenderOptions, engine: &Engine) -> Option<RenderedFrame> {
+    fn replay_pan_frame(
+        &mut self,
+        options: &RenderOptions,
+        engine: &Engine,
+    ) -> Option<RenderedFrame> {
         let saved = self.pan_frame.as_ref()?;
         let lineage = Self::pan_identity(engine, options)?;
         if saved.lineage != lineage
@@ -1498,7 +1694,8 @@ impl TileCache {
         self.stats.tiles_total = tiles.len();
         self.stats.tiles_cached = tiles.len();
         self.stats.scene_reuses = 1;
-        self.stats.cache_bytes = saved.rgba.len() + saved.linear.as_ref().map_or(0, |v| v.len() * 4);
+        self.stats.cache_bytes =
+            saved.rgba.len() + saved.linear.as_ref().map_or(0, |v| v.len() * 4);
         Some(RenderedFrame {
             width: options.width,
             height: options.height,
@@ -1601,7 +1798,10 @@ impl TileCache {
         if chunks.is_empty() {
             return Ok(None);
         }
-        let prepare = chunks.iter().skip(1).fold(chunks[0], |acc, rect| acc.union(*rect));
+        let prepare = chunks
+            .iter()
+            .skip(1)
+            .fold(chunks[0], |acc, rect| acc.union(*rect));
         let mut totals = FrameTotals::default();
         let mut band_curves = 0usize;
         let mut band_nodes = 0usize;
@@ -1656,7 +1856,9 @@ impl TileCache {
             .filter(|tile| {
                 rects.iter().any(|(x, y, w, h)| {
                     let rect = Rect::new(*x as i32, *y as i32, *w, *h);
-                    tile.rect.checked_intersect(rect).is_some_and(|hit| !hit.empty())
+                    tile.rect
+                        .checked_intersect(rect)
+                        .is_some_and(|hit| !hit.empty())
                 })
             })
             .count();
@@ -1680,10 +1882,14 @@ impl TileCache {
         // A shifted frame is still a complete direct viewport; carry the
         // proven admission bound forward so the next pan step can reuse it.
         let carried = budget.map(|(curves, nodes)| {
-            (curves.saturating_add(band_curves), nodes.saturating_add(band_nodes))
+            (
+                curves.saturating_add(band_curves),
+                nodes.saturating_add(band_nodes),
+            )
         });
         self.remember_pan_frame(engine, options, &frame, carried);
-        self.stats.cache_bytes = frame.rgba.len() + frame.linear.as_ref().map_or(0, |v| v.len() * 4);
+        self.stats.cache_bytes =
+            frame.rgba.len() + frame.linear.as_ref().map_or(0, |v| v.len() * 4);
         Ok(Some(frame))
     }
 
@@ -1723,14 +1929,14 @@ impl TileCache {
 
         let key_started = Instant::now();
         let mut global = global_key(scene)?;
-        let node_keys = self.node_keys(scene)?;
+        let node_keys = self.node_keys_dense(scene)?;
         if partitioned {
             // Compound backdrop dependencies can extend beyond the usual
             // one-hop influence keys. A content change invalidates every
             // partitioned tile; an unchanged frame can replay them all.
             let mut whole = Sha256::new();
             whole.update(global);
-            for key in node_keys.values() {
+            for key in &node_keys {
                 whole.update(key);
             }
             global = whole.finalize().into();
@@ -1745,7 +1951,12 @@ impl TileCache {
         let influence_index = InfluenceIndex::new(&influence, &tiles);
         let keyed: Vec<(Tile, Key)> = tiles
             .iter()
-            .map(|tile| (*tile, tile_key(&global, &influence_index, &node_keys, *tile)))
+            .map(|tile| {
+                (
+                    *tile,
+                    tile_key(&global, &influence_index, &node_keys, *tile),
+                )
+            })
             .collect();
         self.stats.key_ms = key_started.elapsed().as_secs_f64() * 1000.;
 
@@ -2023,874 +2234,4 @@ pub fn tile_influence(scene: &GpuScene, tile: Rect) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn influence_index_matches_the_full_scan_for_every_tile() {
-        let more: Vec<_> = (0..96).map(|i| format!("local-{i}")).collect();
-        let mut influence: BTreeMap<&str, Rect> = BTreeMap::new();
-        for (id, rect) in [
-            ("a", Rect::new(0, 0, 10, 10)),
-            ("b", Rect::new(500, 0, 600, 40)),
-            ("c", Rect::new(-300, -200, 900, 700)),
-            ("d", Rect::new(1024, 1024, 1, 1)),
-            ("e", Rect::new(0, 0, 0, 5)),
-            ("f", Rect::new(2000, 0, 4, 4)),
-            ("g", Rect::new(-5, 900, 3, 3)),
-        ] {
-            influence.insert(id, rect);
-        }
-        for (i, id) in more.iter().enumerate() {
-            influence.insert(id, Rect::new((i % 6 * 200) as i32, (i / 6 * 50) as i32, 25, 30));
-        }
-        let (width, height) = (1200, 1100);
-        let tiles = tiles_for(width, height);
-        let index = InfluenceIndex::new(&influence, &tiles);
-        assert!(!index.columns.is_empty());
-        for tile in &tiles {
-            assert_eq!(
-                index.influencers(tile.rect),
-                influencers(&influence, tile.rect),
-                "tile column {} rect {:?}",
-                tile.col,
-                tile.rect
-            );
-        }
-        // A rect no bucket can hold still answers exactly like the full scan.
-        let outside = Rect::new(5000, 0, 10, 10);
-        assert_eq!(index.influencers(outside), influencers(&influence, outside));
-        assert!(index.influencers(outside).is_empty());
-        let across_columns = Rect::new(490, 0, 64, 200);
-        assert_eq!(index.influencers(across_columns), influencers(&influence, across_columns));
-    }
-
-    fn scene() -> GpuScene {
-        let mut engine = Engine::new();
-        engine
-            .load_document(&json!({
-                "schemaVersion": 1, "id": "cache-test", "name": "cache-test",
-                "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": ["a", "b"]}],
-                "nodes": {
-                    "a": {"id": "a", "kind": "rectangle", "width": 8, "height": 8,
-                        "fills": [{"kind": "solid", "color": "#ff0000"}]},
-                    "b": {"id": "b", "kind": "rectangle", "width": 8, "height": 8,
-                        "fills": [{"kind": "solid", "color": "#0000ff"}]}
-                }
-            }).to_string())
-            .unwrap();
-        let options = serde_json::from_value(json!({
-            "pageId": "p", "width": 16, "height": 16,
-            "view": {"x": 0, "y": 0, "zoom": 1}, "rasterProfile": "figmaSubpixel"
-        }))
-        .unwrap();
-        engine.compile_gpu(&options).unwrap()
-    }
-
-    #[test]
-    fn readback_groups_bound_the_staging_buffer() {
-        let side = TILE_SIZE as u32;
-        let dirty: Vec<(Tile, Key)> = (0..40)
-            .map(|index| {
-                (
-                    Tile {
-                        col: index % 8,
-                        row: index / 8,
-                        rect: Rect::new(0, 0, side, side),
-                    },
-                    [0u8; 32],
-                )
-            })
-            .collect();
-        // One 512x512 RGBA tile is 1 MiB, so the 32 MiB batch holds 32 of them.
-        let groups = readback_groups(&dirty, 4).unwrap();
-        assert_eq!(groups, vec![0..32, 32..40]);
-        assert_eq!(groups.iter().map(|g| g.len()).sum::<usize>(), dirty.len());
-        // Every tile is served exactly once, in order: the group split never
-        // reorders or drops a readback.
-        assert_eq!(
-            groups.iter().flat_map(|g| g.clone()).collect::<Vec<_>>(),
-            (0..dirty.len()).collect::<Vec<_>>()
-        );
-        // Small edge tiles all fit one group, and an empty run needs none.
-        let edges: Vec<(Tile, Key)> = vec![
-            (
-                Tile {
-                    col: 0,
-                    row: 0,
-                    rect: Rect::new(0, 0, 3, 7),
-                },
-                [1u8; 32],
-            ),
-            (
-                Tile {
-                    col: 1,
-                    row: 0,
-                    rect: Rect::new(3, 0, 1, 1),
-                },
-                [2u8; 32],
-            ),
-        ];
-        assert_eq!(readback_groups(&edges, 16).unwrap(), vec![0..2]);
-        assert!(readback_groups(&[], 4).unwrap().is_empty());
-    }
-
-    #[test]
-    fn cold_partition_requires_an_oversized_analytic_sdr_curve_buffer() {
-        let mut scene = scene();
-        scene.float_compositing = true;
-        scene.integrated_blur = false;
-        scene.coherent_samples = false;
-        scene.backdrop_samples = false;
-        scene.curves.resize(MAX_SCENE_CURVE_WORDS, 0.);
-        assert!(!needs_partitioned_crops(&scene, RasterProfile::Analytic));
-        scene.curves.extend([0.; 4]);
-        assert!(needs_partitioned_crops(&scene, RasterProfile::Analytic));
-        assert!(!needs_partitioned_crops(
-            &scene,
-            RasterProfile::FigmaSubpixel
-        ));
-        scene.float_compositing = false;
-        assert!(!needs_partitioned_crops(&scene, RasterProfile::Analytic));
-        scene.float_compositing = true;
-        scene.color_management = Some(Default::default());
-        assert!(!needs_partitioned_crops(&scene, RasterProfile::Analytic));
-    }
-
-    #[test]
-    fn partition_crop_walks_touched_backdrops_back_to_front() {
-        let frame = Rect::new(0, 0, 256, 64);
-        let output = Rect::new(54, 10, 10, 10);
-        let reads = [
-            BackdropRead {
-                capture: Rect::new(8, 6, 36, 28),
-                reach: 20,
-            },
-            BackdropRead {
-                capture: Rect::new(30, 6, 72, 28),
-                reach: 16,
-            },
-            BackdropRead {
-                capture: Rect::new(152, 0, 80, 64),
-                reach: 30,
-            },
-        ];
-        // The second backdrop reaches into the first. The unrelated third
-        // capture leaves the crop unchanged.
-        assert_eq!(
-            required_partition_crop(output, frame, &reads),
-            Rect::new(18, 6, 62, 28)
-        );
-    }
-
-    #[test]
-    fn partition_guard_allows_shadows_on_pointwise_children() {
-        let mut scene = scene();
-        scene.roots.retain(|id| id == "a");
-        let parent = scene.nodes.get_mut("a").unwrap();
-        parent.children.push("b".into());
-        parent.effects.push(
-            serde_json::from_value(json!({"kind": "shadow", "radius": 15, "color": "#000000"}))
-                .unwrap(),
-        );
-        assert!(partition_backdrop_reads(&scene).is_ok());
-
-        scene.nodes.get_mut("b").unwrap().effects.push(
-            serde_json::from_value(
-                json!({"kind": "gaussian-blur", "radius": 4, "color": "#000000"}),
-            )
-            .unwrap(),
-        );
-        assert_eq!(
-            partition_backdrop_reads(&scene).err().as_deref(),
-            Some(SCENE_WORK_BUDGET_ERROR),
-        );
-    }
-
-    #[test]
-    fn global_key_tracks_root_painter_order() {
-        let mut scene = scene();
-        let before = global_key(&scene).unwrap();
-        // Change only order: no incidental curve-buffer repacking can hide
-        // an omitted painter-order dependency in this regression.
-        scene.roots.swap(0, 1);
-        assert_ne!(before, global_key(&scene).unwrap());
-    }
-
-    #[test]
-    fn global_key_tracks_checkerboard_presence_and_size() {
-        let mut scene = scene();
-        scene.checkerboard = false;
-        let plain = global_key(&scene).unwrap();
-        scene.checkerboard = true;
-        let checkerboard = global_key(&scene).unwrap();
-        assert_ne!(plain, checkerboard);
-        scene.checkerboard_size += 1;
-        assert_ne!(checkerboard, global_key(&scene).unwrap());
-    }
-
-    #[test]
-    fn curve_slice_uses_vec4_addresses_and_checks_bounds() {
-        let mut scene = scene();
-        scene.curves = (0..20).map(|i| i as f32).collect();
-        assert_eq!(curve_slice(&scene, 1, 2), &scene.curves[4..12]);
-        assert!(curve_slice(&scene, 4, 2).is_empty());
-        assert!(curve_slice(&scene, u32::MAX, u32::MAX).is_empty());
-    }
-
-    #[test]
-    fn legacy_analytic_hash_includes_all_four_vec4s_per_segment() {
-        let mut scene = scene();
-        scene.curves = (0..20).map(|i| i as f32).collect();
-        let node = scene.nodes.get_mut("a").unwrap();
-        node.fill.area = None;
-        node.fill.analytic = Some(futureox_design_kernel::gpu::AnalyticPath {
-            first: 1,
-            count: 1,
-            bands: None,
-        });
-        let expected: Vec<u8> = scene.curves[4..20]
-            .iter()
-            .flat_map(|value| value.to_bits().to_le_bytes())
-            .collect();
-        assert_eq!(curves_bits(&scene, &scene.nodes["a"]), expected);
-    }
-
-    #[test]
-    fn managed_all_hit_frame_preserves_cached_linear_values() {
-        let mut cache = TileCache::new();
-        let values = vec![2., -0.25, 0.5, 1.];
-        cache.entries.insert(
-            (0, 0),
-            CachedTile {
-                key: [0; 32],
-                rgba: vec![255, 0, 128, 255],
-                linear: Some(values.clone()),
-            },
-        );
-        let (rgba, linear) = cache.assemble(&tiles_for(1, 1), 1, 1, &HashMap::new(), true);
-        assert_eq!(rgba, [255, 0, 128, 255]);
-        assert_eq!(linear, Some(values));
-    }
-
-    #[test]
-    fn unmanaged_all_hit_frame_does_not_invent_linear_output() {
-        let mut cache = TileCache::new();
-        cache.entries.insert(
-            (0, 0),
-            CachedTile {
-                key: [0; 32],
-                rgba: vec![1, 2, 3, 4],
-                linear: None,
-            },
-        );
-        let (rgba, linear) = cache.assemble(&tiles_for(1, 1), 1, 1, &HashMap::new(), false);
-        assert_eq!(rgba, [1, 2, 3, 4]);
-        assert!(linear.is_none());
-    }
-
-    fn desktop_document() -> String {
-        json!({
-            "schemaVersion": 1, "id": "desktop-serve", "name": "desktop-serve",
-            "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": ["a"]}],
-            "nodes": {
-                "a": {"id": "a", "kind": "rectangle", "width": 8, "height": 8,
-                    "fills": [{"kind": "solid", "color": "#ff0000"}]}
-            }
-        })
-        .to_string()
-    }
-
-    fn desktop_options(width: u32, height: u32) -> RenderOptions {
-        serde_json::from_value(json!({
-            "pageId": "p", "width": width, "height": height,
-            "view": {"x": 0.0, "y": 0.0, "zoom": 1.0}, "rasterProfile": "analytic"
-        }))
-        .unwrap()
-    }
-
-    fn presented(width: u32, height: u32, seed: u8) -> RenderedFrame {
-        let pixels = width as usize * height as usize;
-        RenderedFrame {
-            width,
-            height,
-            rgba: (0..pixels * 4)
-                .map(|i| seed.wrapping_add((i % 251) as u8))
-                .collect(),
-            linear: None,
-            draw_calls: 40,
-            submissions: 4,
-            peak_texture_bytes: 128,
-            render_ms: 3.0,
-            encode_ms: 2.0,
-            readback_ms: 0.5,
-        }
-    }
-
-    fn prepare_reuses(engine: &Engine) -> u64 {
-        engine.gpu_compile_cache_stats()["prepareReuses"]
-            .as_u64()
-            .unwrap()
-    }
-
-    #[test]
-    fn desktop_serve_replays_identical_prepared_frames_without_compiling() {
-        let mut engine = Engine::new();
-        engine.load_document(&desktop_document()).unwrap();
-        let options = desktop_options(600, 600);
-        let mut cache = TileCache::new();
-        let pattern = presented(600, 600, 9);
-        let mut misses = 0;
-        let mut reuses_after_compile = None;
-        for _ in 0..4 {
-            match cache.prepare_desktop_draw(&mut engine, &options).unwrap() {
-                DesktopPrepare::Replay(frame) => {
-                    assert_eq!(frame.draw_calls, 0);
-                    assert_eq!(frame.submissions, 0);
-                    assert_eq!(frame.rgba, pattern.rgba);
-                    assert!(frame.linear.is_none());
-                    assert_eq!(cache.stats.scene_compiles, 0);
-                    assert_eq!(cache.stats.scene_reuses, 1);
-                    assert_eq!(cache.stats.tiles_rendered, 0);
-                    assert!(cache.stats.tiles_cached > 1);
-                    assert_eq!(prepare_reuses(&engine), reuses_after_compile.unwrap());
-                }
-                DesktopPrepare::Miss { scene, admission } => {
-                    misses += 1;
-                    assert_eq!(admission, DesktopAdmission::Present);
-                    assert!(scene.presentation.is_none() && scene.resolve.is_none());
-                    cache.finish_desktop_draw(&engine, &options, admission, &pattern);
-                    assert_eq!(cache.stats.scene_compiles, 1);
-                    assert_eq!(cache.stats.scene_reuses, 0);
-                    reuses_after_compile = Some(prepare_reuses(&engine));
-                }
-            }
-        }
-        assert_eq!(misses, 1);
-        let mut broken = presented(600, 600, 9);
-        broken.rgba.pop();
-        cache.finish_desktop_draw(&engine, &options, DesktopAdmission::Present, &broken);
-        match cache.prepare_desktop_draw(&mut engine, &options).unwrap() {
-            DesktopPrepare::Replay(frame) => assert_eq!(frame.rgba, pattern.rgba),
-            DesktopPrepare::Miss { .. } => panic!("a short buffer replaced the retained frame"),
-        }
-    }
-
-    #[test]
-    fn desktop_serve_keeps_linear_bytes_on_replay() {
-        let mut engine = Engine::new();
-        engine.load_document(&desktop_document()).unwrap();
-        let options = desktop_options(16, 16);
-        let mut cache = TileCache::new();
-        let mut pattern = presented(16, 16, 4);
-        pattern.linear = Some((0..16 * 16 * 4).map(|i| i as f32 * 0.25).collect());
-        match cache.prepare_desktop_draw(&mut engine, &options).unwrap() {
-            DesktopPrepare::Miss { admission, .. } => {
-                cache.finish_desktop_draw(&engine, &options, admission, &pattern);
-            }
-            DesktopPrepare::Replay(_) => panic!("cold frame"),
-        }
-        match cache.prepare_desktop_draw(&mut engine, &options).unwrap() {
-            DesktopPrepare::Replay(frame) => {
-                assert_eq!(frame.rgba, pattern.rgba);
-                assert_eq!(frame.linear, pattern.linear);
-                assert_eq!(frame.draw_calls, 0);
-            }
-            DesktopPrepare::Miss { .. } => panic!("linear frame was not retained"),
-        }
-    }
-
-    #[test]
-    fn desktop_serve_does_not_cache_a_resampled_crop() {
-        let mut engine = Engine::new();
-        engine.load_document(&desktop_document()).unwrap();
-        let direct = desktop_options(64, 48);
-        let mut cache = TileCache::new();
-        let direct_pixels = presented(64, 48, 3);
-        match cache.prepare_desktop_draw(&mut engine, &direct).unwrap() {
-            DesktopPrepare::Miss { admission, .. } => {
-                assert_eq!(admission, DesktopAdmission::Present);
-                cache.finish_desktop_draw(&engine, &direct, admission, &direct_pixels);
-            }
-            DesktopPrepare::Replay(_) => panic!("cold frame"),
-        }
-        let mut preview = direct.clone();
-        preview.pixel_preview = Some(2);
-        match cache.prepare_desktop_draw(&mut engine, &preview).unwrap() {
-            DesktopPrepare::Miss { scene, admission } => {
-                assert!(scene.presentation.is_some());
-                assert_eq!(admission, DesktopAdmission::Reject);
-                cache.finish_desktop_draw(
-                    &engine,
-                    &preview,
-                    admission,
-                    &presented(preview.width, preview.height, 8),
-                );
-            }
-            DesktopPrepare::Replay(_) => panic!("resampled crop entered the direct cache"),
-        }
-        let reuses = prepare_reuses(&engine);
-        match cache.prepare_desktop_draw(&mut engine, &direct).unwrap() {
-            DesktopPrepare::Replay(frame) => {
-                assert_eq!(frame.rgba, direct_pixels.rgba);
-                assert_eq!(frame.draw_calls, 0);
-                assert_eq!(prepare_reuses(&engine), reuses);
-            }
-            DesktopPrepare::Miss { .. } => panic!("rejected preview dropped the direct frame"),
-        }
-
-        let mut export = desktop_options(32, 32);
-        export.raster_profile = serde_json::from_value(json!("figma")).unwrap();
-        match cache.prepare_desktop_draw(&mut engine, &export).unwrap() {
-            DesktopPrepare::Miss { scene, admission } => {
-                assert!(scene.resolve.is_some());
-                assert_eq!(admission, DesktopAdmission::Reject);
-            }
-            DesktopPrepare::Replay(_) => panic!("export resolve entered the direct cache"),
-        }
-    }
-
-    #[test]
-    fn desktop_pan_source_requires_a_direct_admission_with_a_budget() {
-        let mut engine = Engine::new();
-        engine.load_document(&desktop_document()).unwrap();
-        let options = desktop_options(64, 48);
-        // Layout must be resolved before a scene lineage exists.
-        engine.compile_gpu(&options).unwrap();
-        let mut cache = TileCache::new();
-        let frame = presented(64, 48, 7);
-        cache.remember_desktop_pan(
-            &engine,
-            &options,
-            DesktopAdmission::Present,
-            &frame,
-            Some((1200, 12)),
-        );
-        let saved = cache.pan_frame.as_ref().expect("present admitted a pan source");
-        assert_eq!(saved.budget, Some((1200, 12)));
-        assert_eq!(saved.rgba, frame.rgba);
-        // A partitioned frame rebuilds tile bytes and must never seed the pan
-        // lane, and a rejected crop is not a direct viewport either. A
-        // colour-managed frame records no budget and is not a pan source.
-        for (admission, budget) in [
-            (DesktopAdmission::Partition, Some((3_000_000, 10))),
-            (DesktopAdmission::Reject, Some((0, 0))),
-            (DesktopAdmission::Present, None),
-        ] {
-            cache.remember_desktop_pan(&engine, &options, admission, &frame, budget);
-            assert!(
-                cache.pan_frame.is_none(),
-                "{admission:?} {budget:?} became a pan source"
-            );
-            cache.remember_desktop_pan(
-                &engine,
-                &options,
-                DesktopAdmission::Present,
-                &frame,
-                Some((0, 0)),
-            );
-            assert!(cache.pan_frame.is_some());
-        }
-    }
-
-    #[test]
-    fn desktop_serve_misses_when_the_camera_or_document_changes() {
-        let mut engine = Engine::new();
-        engine.load_document(&desktop_document()).unwrap();
-        let options = desktop_options(32, 24);
-        let mut cache = TileCache::new();
-        let first = presented(32, 24, 5);
-        match cache.prepare_desktop_draw(&mut engine, &options).unwrap() {
-            DesktopPrepare::Miss { admission, .. } => {
-                cache.finish_desktop_draw(&engine, &options, admission, &first);
-            }
-            DesktopPrepare::Replay(_) => panic!("cold frame"),
-        }
-        let mut shifted = options.clone();
-        shifted.view.x = 12.5;
-        let second = presented(32, 24, 6);
-        match cache.prepare_desktop_draw(&mut engine, &shifted).unwrap() {
-            DesktopPrepare::Miss { admission, .. } => {
-                assert_eq!(admission, DesktopAdmission::Present);
-                cache.finish_desktop_draw(&engine, &shifted, admission, &second);
-            }
-            DesktopPrepare::Replay(_) => panic!("camera change replayed the previous viewport"),
-        }
-        match cache.prepare_desktop_draw(&mut engine, &shifted).unwrap() {
-            DesktopPrepare::Replay(frame) => assert_eq!(frame.rgba, second.rgba),
-            DesktopPrepare::Miss { .. } => panic!("shifted frame was not retained"),
-        }
-        match cache.prepare_desktop_draw(&mut engine, &options).unwrap() {
-            DesktopPrepare::Miss { .. } => {}
-            DesktopPrepare::Replay(_) => panic!("one retained frame served a different camera"),
-        }
-
-        engine.load_document(&desktop_document()).unwrap();
-        cache.clear();
-        assert!(matches!(
-            cache.prepare_desktop_draw(&mut engine, &options).unwrap(),
-            DesktopPrepare::Miss { .. }
-        ));
-    }
-
-    #[test]
-    fn desktop_serve_does_not_retain_a_frame_without_lineage() {
-        let mut engine = Engine::new();
-        engine.load_document(&desktop_document()).unwrap();
-        assert!(engine.gpu_scene_lineage().is_none());
-        let options = desktop_options(16, 16);
-        let mut cache = TileCache::new();
-        cache.finish_desktop_draw(
-            &engine,
-            &options,
-            DesktopAdmission::Present,
-            &presented(16, 16, 1),
-        );
-        match cache.prepare_desktop_draw(&mut engine, &options).unwrap() {
-            DesktopPrepare::Replay(_) => panic!("dirty layout was retained"),
-            DesktopPrepare::Miss { admission, .. } => {
-                assert_eq!(admission, DesktopAdmission::Present);
-            }
-        }
-
-        let doc: serde_json::Value = serde_json::from_str(&desktop_document()).unwrap();
-        let node: futureox_design_kernel::scene::Node =
-            serde_json::from_value(doc["nodes"]["a"].clone()).unwrap();
-        let pose = futureox_design_kernel::animation::Pose::from(&node);
-        let mut animated = doc;
-        animated["animations"] = json!([{
-            "id": "clip", "name": "clip", "pageId": "p", "durationMs": 100,
-            "tracks": [{"nodeId": "a", "keyframes": [{"timeMs": 0, "value": pose}]}]
-        }]);
-        engine.load_document(&animated.to_string()).unwrap();
-        let mut animated_cache = TileCache::new();
-        let frame = presented(16, 16, 2);
-        match animated_cache.prepare_desktop_draw(&mut engine, &options).unwrap() {
-            DesktopPrepare::Miss { admission, .. } => {
-                assert!(engine.gpu_scene_lineage().is_none());
-                animated_cache.finish_desktop_draw(&engine, &options, admission, &frame);
-            }
-            DesktopPrepare::Replay(_) => panic!("animated cold frame"),
-        }
-        match animated_cache.prepare_desktop_draw(&mut engine, &options).unwrap() {
-            DesktopPrepare::Miss { .. } => {}
-            DesktopPrepare::Replay(_) => panic!("animated frame was retained"),
-        }
-    }
-
-    #[test]
-    fn resampled_oversized_scene_is_rejected_before_partition() {
-        let mut scene = scene();
-        scene.float_compositing = true;
-        scene.integrated_blur = false;
-        scene.coherent_samples = false;
-        scene.backdrop_samples = false;
-        scene.curves.resize(MAX_SCENE_CURVE_WORDS + 4, 0.);
-        let options = desktop_options(16, 16);
-        let cache = TileCache::new();
-        assert_eq!(
-            cache.admit_desktop(&options, &scene),
-            DesktopAdmission::Partition
-        );
-        scene.presentation = Some(futureox_design_kernel::preview::Presentation {
-            width: 16,
-            height: 16,
-            offset_x: 0.,
-            offset_y: 0.,
-            scale: 0.5,
-            software_color_coverage: false,
-        });
-        assert_eq!(
-            cache.admit_desktop(&options, &scene),
-            DesktopAdmission::Reject
-        );
-    }
-
-    fn assert_cached_keys_match_node_key(cache: &mut TileCache, scene: &GpuScene) {
-        let keys = cache.node_keys(scene).unwrap();
-        for (id, node) in &scene.nodes {
-            assert_eq!(keys[id.as_str()], node_key(scene, node).unwrap(), "{id}");
-        }
-    }
-
-    fn witness_bytes(scene: &GpuScene, id: &str) -> Vec<u8> {
-        let mut out = Vec::new();
-        write_exact_witness(&mut out, scene, &scene.nodes[id]).unwrap();
-        out
-    }
-
-    fn assert_json_change_moves_witness(change: fn(&mut GpuNode)) {
-        let mut sample = scene();
-        let before_json = serde_json::to_string(&sample.nodes["a"]).unwrap();
-        let before = witness_bytes(&sample, "a");
-        change(sample.nodes.get_mut("a").unwrap());
-        assert_ne!(
-            before_json,
-            serde_json::to_string(&sample.nodes["a"]).unwrap()
-        );
-        assert_ne!(before, witness_bytes(&sample, "a"));
-    }
-
-    #[test]
-    fn json_change_moves_the_exact_witness() {
-        assert_json_change_moves_witness(|node| node.opacity = -0.0);
-        assert_json_change_moves_witness(|node| {
-            node.opacity = f64::from_bits(1.0_f64.to_bits() + 1);
-        });
-        assert_json_change_moves_witness(|node| node.rect = Rect::new(1, 2, 3, 4));
-        assert_json_change_moves_witness(|node| node.matrix.0[4] = -0.0);
-        assert_json_change_moves_witness(|node| node.opaque_coverage = !node.opaque_coverage);
-        assert_json_change_moves_witness(|node| node.backdrop_box[2] += 1.0);
-        assert_json_change_moves_witness(|node| node.mask = !node.mask);
-        assert_json_change_moves_witness(|node| node.blend = "multiply".into());
-        assert_json_change_moves_witness(|node| node.children.push("b".into()));
-        assert_json_change_moves_witness(|node| node.fills.push(node.fills[0].clone()));
-        assert_json_change_moves_witness(|node| {
-            node.shadow_paint_alpha = Some(f32::from_bits(0.1_f32.to_bits() + 1));
-        });
-    }
-
-    #[test]
-    fn curve_word_change_moves_the_witness_when_json_does_not() {
-        let mut scene = scene();
-        scene.curves = (0..20).map(|index| index as f32).collect();
-        scene.nodes.get_mut("a").unwrap().fill.area = Some(futureox_design_kernel::gpu::AreaPath {
-            first: 0,
-            count: 2,
-            fingerprint: None,
-        });
-        let json = serde_json::to_string(&scene.nodes["a"]).unwrap();
-        let before = witness_bytes(&scene, "a");
-        scene.curves[1] = f32::from_bits(scene.curves[1].to_bits() ^ 1);
-        assert_eq!(json, serde_json::to_string(&scene.nodes["a"]).unwrap());
-        assert_ne!(before, witness_bytes(&scene, "a"));
-    }
-
-    #[test]
-    fn reused_exact_key_requires_the_stored_witness_bytes() {
-        let scene = scene();
-        let mut cache = TileCache::new();
-        assert_cached_keys_match_node_key(&mut cache, &scene);
-        let stored = witness_bytes(&scene, "a");
-        cache.fingerprints.get_mut("a").unwrap().key = [0xAB; 32];
-        let reused = cache.node_keys(&scene).unwrap()["a"];
-        assert_eq!(
-            reused, [0xAB; 32],
-            "equal witness bytes must reuse the stored key"
-        );
-        assert_eq!(cache.fingerprints["a"].witness, stored);
-
-        cache.fingerprints.get_mut("a").unwrap().witness[10] ^= 0xFF;
-        cache.fingerprints.get_mut("a").unwrap().key = [0xAB; 32];
-        let recomputed = cache.node_keys(&scene).unwrap()["a"];
-        assert_eq!(recomputed, node_key(&scene, &scene.nodes["a"]).unwrap());
-        assert_ne!(recomputed, [0xAB; 32]);
-        assert_eq!(cache.fingerprints["a"].witness, stored);
-    }
-
-    #[test]
-    fn incremental_fingerprints_follow_edits_and_curve_words() {
-        let original = scene();
-        let mut cache = TileCache::new();
-        let before = cache.node_keys(&original).unwrap()["a"];
-        assert_eq!(before, node_key(&original, &original.nodes["a"]).unwrap());
-
-        let mut edited = scene();
-        edited.nodes.get_mut("a").unwrap().opacity = 0.5;
-        edited.nodes.get_mut("b").unwrap().rect = Rect::new(1, 2, 3, 4);
-        let after = cache.node_keys(&edited).unwrap();
-        assert_eq!(after["a"], node_key(&edited, &edited.nodes["a"]).unwrap());
-        assert_eq!(after["b"], node_key(&edited, &edited.nodes["b"]).unwrap());
-        assert_ne!(after["a"], before);
-
-        let restored = cache.node_keys(&original).unwrap();
-        assert_eq!(restored["a"], before);
-        assert_eq!(
-            restored["b"],
-            node_key(&original, &original.nodes["b"]).unwrap()
-        );
-
-        let mut curves = scene();
-        curves.curves = (0..20).map(|index| index as f32).collect();
-        curves.nodes.get_mut("a").unwrap().fill.area =
-            Some(futureox_design_kernel::gpu::AreaPath {
-                first: 0,
-                count: 2,
-                fingerprint: None,
-            });
-        let curve_before = cache.node_keys(&curves).unwrap()["a"];
-        assert_eq!(curve_before, node_key(&curves, &curves.nodes["a"]).unwrap());
-        cache.fingerprints.get_mut("a").unwrap().key = [0xCD; 32];
-        curves.curves[1] = 99.0;
-        let curve_after = cache.node_keys(&curves).unwrap()["a"];
-        assert_eq!(curve_after, node_key(&curves, &curves.nodes["a"]).unwrap());
-        assert_ne!(curve_after, [0xCD; 32]);
-        assert_ne!(curve_before, curve_after);
-    }
-
-    #[test]
-    fn signed_zero_does_not_reuse_the_positive_zero_key() {
-        let mut scene = scene();
-        scene.nodes.get_mut("a").unwrap().opacity = 0.0;
-        let mut cache = TileCache::new();
-        let positive = cache.node_keys(&scene).unwrap()["a"];
-        assert_eq!(positive, node_key(&scene, &scene.nodes["a"]).unwrap());
-        cache.fingerprints.get_mut("a").unwrap().key = [7; 32];
-        scene.nodes.get_mut("a").unwrap().opacity = -0.0;
-        let negative = cache.node_keys(&scene).unwrap()["a"];
-        assert_eq!(negative, node_key(&scene, &scene.nodes["a"]).unwrap());
-        assert_ne!(negative, positive);
-        assert_ne!(negative, [7; 32]);
-    }
-
-    #[test]
-    fn removed_nodes_and_over_budget_witnesses_drop_their_keys() {
-        let mut sample = scene();
-        let mut cache = TileCache::new();
-        cache.node_keys(&sample).unwrap();
-        assert!(cache.fingerprints.contains_key("b"));
-        sample.nodes.remove("b");
-        cache.node_keys(&sample).unwrap();
-        assert!(!cache.fingerprints.contains_key("b"));
-
-        let mut sample = scene();
-        cache.node_keys(&sample).unwrap();
-        cache.fingerprint_bytes = MAX_FINGERPRINT_BYTES;
-        cache.fingerprints.get_mut("a").unwrap().charge = 0;
-        cache.fingerprints.get_mut("a").unwrap().key = [9; 32];
-        sample.nodes.get_mut("a").unwrap().opacity = 0.33;
-        let key = cache.node_keys(&sample).unwrap()["a"];
-        assert_eq!(key, node_key(&sample, &sample.nodes["a"]).unwrap());
-        assert_ne!(key, [9; 32]);
-        assert!(!cache.fingerprints.contains_key("a"));
-    }
-
-    #[test]
-    fn many_nodes_reuse_unchanged_witnesses_and_recompute_the_edit() {
-        let count = 64;
-        let mut nodes = serde_json::Map::new();
-        let mut children = Vec::new();
-        for index in 0..count {
-            let id = index.to_string();
-            nodes.insert(
-                id.clone(),
-                json!({
-                    "id": id, "kind": "rectangle",
-                    "width": 12, "height": 10,
-                    "transform": [1, 0, 0, 1, (index % 16) as f64 * 20.0, (index / 16) as f64 * 16.0],
-                    "fills": [{"kind": "solid", "color": "#4477dd"}],
-                }),
-            );
-            children.push(id);
-        }
-        let mut engine = Engine::new();
-        engine
-            .load_document(
-                &json!({
-                    "schemaVersion": 1, "id": "wide", "name": "wide",
-                    "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": children}],
-                    "nodes": nodes,
-                })
-                .to_string(),
-            )
-            .unwrap();
-        let options = serde_json::from_value(json!({
-            "pageId": "p", "width": 512, "height": 512,
-            "view": {"x": 0.0, "y": 0.0, "zoom": 1.0}, "rasterProfile": "figmaSubpixel"
-        }))
-        .unwrap();
-        let mut compiled = engine.compile_gpu(&options).unwrap();
-        assert!(compiled.nodes.len() >= 2, "viewport dropped the grid");
-        let mut cache = TileCache::new();
-        assert_cached_keys_match_node_key(&mut cache, &compiled);
-        let untouched = compiled.nodes.keys().next_back().unwrap().clone();
-        let edited = compiled.nodes.keys().next().unwrap().clone();
-        cache.fingerprints.get_mut(&untouched).unwrap().key = [0x11; 32];
-        cache.fingerprints.get_mut(&edited).unwrap().key = [0x22; 32];
-        compiled.nodes.get_mut(&edited).unwrap().opacity = 0.25;
-        let keys = cache.node_keys(&compiled).unwrap();
-        assert_eq!(keys[untouched.as_str()], [0x11; 32]);
-        assert_eq!(
-            keys[edited.as_str()],
-            node_key(&compiled, &compiled.nodes[&edited]).unwrap()
-        );
-        assert_ne!(keys[edited.as_str()], [0x22; 32]);
-    }
-
-    #[test]
-    #[ignore = "local release timing; not a correctness gate"]
-    fn time_exact_witness_reuse_against_full_node_key() {
-        let count = 500;
-        let mut nodes = serde_json::Map::new();
-        let mut children = Vec::new();
-        for index in 0..count {
-            let id = index.to_string();
-            nodes.insert(
-                id.clone(),
-                json!({
-                    "id": id, "kind": "rectangle",
-                    "width": 18, "height": 14,
-                    "transform": [1, 0, 0, 1, (index % 25) as f64 * 28.0 + 8.0, (index / 25) as f64 * 22.0 + 8.0],
-                    "fills": [{"kind": "solid", "color": "#4477dd", "opacity": 1}],
-                }),
-            );
-            children.push(id);
-        }
-        let mut engine = Engine::new();
-        engine
-            .load_document(
-                &json!({
-                    "schemaVersion": 1, "id": "time", "name": "time",
-                    "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": children}],
-                    "nodes": nodes,
-                })
-                .to_string(),
-            )
-            .unwrap();
-        let options = serde_json::from_value(json!({
-            "pageId": "p", "width": 960, "height": 540,
-            "view": {"x": 0.0, "y": 0.0, "zoom": 1.0}, "rasterProfile": "figmaSubpixel"
-        }))
-        .unwrap();
-        let scene = engine.compile_gpu(&options).unwrap();
-        let mut cache = TileCache::new();
-        let cold_started = std::time::Instant::now();
-        let cold = cache.node_keys(&scene).unwrap();
-        let cold_ms = cold_started.elapsed().as_secs_f64() * 1000.0;
-        for (id, node) in &scene.nodes {
-            assert_eq!(cold[id.as_str()], node_key(&scene, node).unwrap());
-        }
-        let warm_started = std::time::Instant::now();
-        let passes = 5;
-        for _ in 0..passes {
-            let warm = cache.node_keys(&scene).unwrap();
-            assert_eq!(warm["0"], cold["0"]);
-        }
-        let warm_ms = warm_started.elapsed().as_secs_f64() * 1000.0 / f64::from(passes);
-        let full_started = std::time::Instant::now();
-        for node in scene.nodes.values() {
-            node_key(&scene, node).unwrap();
-        }
-        let full_ms = full_started.elapsed().as_secs_f64() * 1000.0;
-        let witness = cache
-            .fingerprints
-            .values()
-            .map(|entry| entry.witness.len())
-            .sum::<usize>();
-        eprintln!(
-            "compiled={} cold_ms={cold_ms:.3} warm_ms={warm_ms:.3} full_node_key_ms={full_ms:.3} witness_bytes={witness} entries={}",
-            scene.nodes.len(),
-            cache.fingerprints.len()
-        );
-    }
-
-    #[test]
-    fn fingerprint_charge_rejects_a_witness_past_the_byte_budget() {
-        assert!(charge_fits(0, 0, 32, 32));
-        assert!(!charge_fits(0, 0, 33, 32));
-        assert!(charge_fits(32, 8, 8, 32));
-        assert!(!charge_fits(32, 0, 8, 32));
-        assert!(fingerprint_charge(usize::MAX, 1).is_none());
-    }
-}
+mod tests;

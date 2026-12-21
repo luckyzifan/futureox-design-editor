@@ -1,22 +1,63 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { readFile, writeFile } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
+import { writeFileAtomic } from './atomic-replace.mjs'
+import { createHostErrorReporter } from './host-error-log.mjs'
 import { record } from './security.mjs'
 
 const LIMIT = 8 * 1024 * 1024
 export const MAX_PLUGIN_STORAGE_SCOPES = 32
 const SCOPE_RE = /^[a-f0-9]{64}$/
 const digest = value => createHash('sha256').update(value).digest('hex')
+const reportDefaultStorageError = createHostErrorReporter()
 
 export function createPluginStorageHost({
   folderScope,
   request,
   registryPath,
   maxScopes = MAX_PLUGIN_STORAGE_SCOPES,
+  reportError = reportDefaultStorageError,
 }) {
   let active
   let registryLoaded = false
+  let registryWrites = Promise.resolve()
   const knownScopes = new Set()
   const declaredScopes = new Set()
+  const pendingCleanups = new Map()
+  const reportStorageError = operation => {
+    try { reportError(operation) } catch (failure) { void failure }
+  }
+  const touchKnownScope = scope => {
+    knownScopes.delete(scope)
+    knownScopes.add(scope)
+  }
+  const evictableScope = () => {
+    for (const candidate of knownScopes) {
+      if (candidate !== active?.scope && !declaredScopes.has(candidate)) return candidate
+    }
+    return undefined
+  }
+  const deleteScopeKeys = async scope => {
+    const assertNoop = () => {}
+    const keys = await request('plugin.storage.read', { scope, operation: { kind: 'keys' } }, 256, assertNoop)
+    if (Array.isArray(keys)) {
+      for (const key of keys) {
+        if (typeof key !== 'string') continue
+        await request('plugin.storage.write', { scope, operation: { kind: 'delete', key } }, 256, assertNoop)
+      }
+    }
+    return Array.isArray(keys) ? keys.length : 0
+  }
+  const scheduleScopeCleanup = scope => {
+    const previous = pendingCleanups.get(scope) ?? Promise.resolve()
+    const next = previous
+      .then(() => deleteScopeKeys(scope))
+      .catch(() => { reportStorageError('plugin-storage-evict') })
+      .finally(() => {
+        if (pendingCleanups.get(scope) === next) pendingCleanups.delete(scope)
+      })
+    pendingCleanups.set(scope, next)
+    return next
+  }
 
   function leaseError() {
     return Object.assign(new Error('The plugin storage session ended'), { code: 'PLUGIN_STORAGE_SESSION' })
@@ -39,35 +80,32 @@ export function createPluginStorageHost({
       if (Array.isArray(parsed?.declared)) {
         for (const item of parsed.declared) if (typeof item === 'string' && SCOPE_RE.test(item)) declaredScopes.add(item)
       }
-    } catch { /* First run or unreadable registry starts empty without blocking. */ }
+    } catch (error) {
+      if (error?.code !== 'ENOENT') reportStorageError('plugin-storage-registry')
+    }
   }
 
   async function persistRegistry() {
     const target = typeof registryPath === 'function' ? registryPath() : registryPath
     if (!target) return
-    try {
-      await writeFile(target, JSON.stringify({
-        known: [...knownScopes],
-        declared: [...declaredScopes],
-      }), 'utf8')
-    } catch { /* Best-effort registry persistence. */ }
+    const write = registryWrites.then(() => writeFileAtomic(target, JSON.stringify({
+      known: [...knownScopes],
+      declared: [...declaredScopes],
+    }), { mode: 0o600 }))
+    registryWrites = write.then(() => undefined, () => { reportStorageError('plugin-storage-registry') })
+    await registryWrites
   }
 
   async function purgeScope(scope) {
     if (typeof scope !== 'string' || !SCOPE_RE.test(scope)) throw new Error('Invalid plugin storage scope')
     if (active?.scope === scope) active = undefined
-    const assertNoop = () => {}
-    const keys = await request('plugin.storage.read', { scope, operation: { kind: 'keys' } }, 256, assertNoop)
-    if (Array.isArray(keys)) {
-      for (const key of keys) {
-        if (typeof key !== 'string') continue
-        await request('plugin.storage.write', { scope, operation: { kind: 'delete', key } }, 256, assertNoop)
-      }
-    }
+    const pending = pendingCleanups.get(scope)
+    if (pending) await pending
+    const purgedKeys = await deleteScopeKeys(scope)
     knownScopes.delete(scope)
     declaredScopes.delete(scope)
     await persistRegistry()
-    return { purgedKeys: Array.isArray(keys) ? keys.length : 0 }
+    return { purgedKeys }
   }
 
   return {
@@ -79,10 +117,13 @@ export function createPluginStorageHost({
       if (Object.hasOwn(source, 'folderGrant')) scope = folderScope(source.folderGrant)
       else if (source.sample === true) scope = digest('bundled-plugin\0labeled-rectangles')
       else throw new Error('Invalid plugin storage origin')
-      if (!knownScopes.has(scope) && knownScopes.size >= maxScopes) {
-        throw limitError()
+      while (!knownScopes.has(scope) && knownScopes.size >= maxScopes) {
+        const evicted = evictableScope()
+        if (!evicted) throw limitError()
+        knownScopes.delete(evicted)
+        void scheduleScopeCleanup(evicted)
       }
-      knownScopes.add(scope)
+      touchKnownScope(scope)
       void persistRegistry()
       active = { scope, token: randomUUID() }
       return active.token
@@ -115,6 +156,12 @@ export function createPluginStorageHost({
       if (bytes > LIMIT) throw new Error('Plugin storage value exceeds the data limit')
       const method = operation.kind === 'set' || operation.kind === 'delete' ? 'plugin.storage.write' : 'plugin.storage.read'
       const assertCurrent = () => { if (active !== owner) throw leaseError() }
+      const pending = pendingCleanups.get(owner.scope)
+      if (pending) {
+        await pending
+        assertCurrent()
+      }
+      if (knownScopes.has(owner.scope)) touchKnownScope(owner.scope)
       const result = await request(method, { scope: owner.scope, operation }, bytes, assertCurrent)
       assertCurrent()
       return result
@@ -131,10 +178,19 @@ export function createPluginStorageHost({
         try {
           await purgeScope(scope)
           purged.push(scope)
-        } catch { /* Retry on next catalog reconciliation if backend is unavailable. */ }
+        } catch {
+          // Retry on the next catalog reconciliation if the backend is unavailable.
+          reportStorageError('plugin-storage-reconcile')
+        }
       }
       for (const scope of current) {
         declaredScopes.add(scope)
+        while (!knownScopes.has(scope) && knownScopes.size >= maxScopes) {
+          const evicted = evictableScope()
+          if (!evicted) break
+          knownScopes.delete(evicted)
+          await scheduleScopeCleanup(evicted)
+        }
         if (knownScopes.size < maxScopes) knownScopes.add(scope)
       }
       await persistRegistry()

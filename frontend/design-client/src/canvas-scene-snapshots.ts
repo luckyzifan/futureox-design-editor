@@ -2,13 +2,13 @@ import type { Bounds, DesignDocument, DesignNode } from './model'
 import { scene, scenePoseChanges, sceneRootId, SpatialIndex, unionBounds, type SceneEntry } from './geometry'
 import { pickingGeometryEpoch } from './kernel/picking'
 import { documentPatch, equalValue, MAX_TRANSITION_IDS } from './document-patch'
-import { immutableDocument } from './immutable-document'
+import { immutableDocument, tableIdentity, projectedNode } from './immutable-document'
 import { relatedPoseNodeIds } from './kernel/interaction-document-source'
 import { paperPageProjection } from './paper-page-projection'
 
 type SnapshotKey = {
   document: DesignDocument
-  nodes: DesignDocument['nodes']
+  nodes: object
   pages: DesignDocument['pages']
   fonts: DesignDocument['fonts']
   pageId: string
@@ -20,6 +20,7 @@ type SnapshotKey = {
  * immutable Editor publication path may issue this capability. */
 export type CanvasSceneBorrow = {
   entriesFor(document: DesignDocument, pageId: string, epoch: number): readonly SceneEntry[] | undefined
+  selectedFor?(document: DesignDocument, pageId: string, epoch: number, ids: readonly string[]): readonly SceneEntry[] | undefined
 }
 
 function key(document: DesignDocument, pageId: string): SnapshotKey {
@@ -28,7 +29,7 @@ function key(document: DesignDocument, pageId: string): SnapshotKey {
   // shares one scene/index with the current authored snapshot instead of
   // rebuilding or retaining a second full copy.
   const source = paperPageProjection(document)?.source ?? document
-  return { document: source, nodes: source.nodes, pages: source.pages, fonts: source.fonts,
+  return { document: source, nodes: tableIdentity(source), pages: source.pages, fonts: source.fonts,
     pageId, geometryEpoch: pickingGeometryEpoch() }
 }
 
@@ -174,7 +175,7 @@ class CanvasSceneSnapshot {
     }
     const roots = new Set<string>()
     for (const id of changed) {
-      const a = before.nodes[id], b = after.nodes[id], root = previous.rootForId.get(id)
+      const a = projectedNode(before,id), b = projectedNode(after,id), root = previous.rootForId.get(id)
       if (!a || !b || !root) return
       if (a.children !== b.children) {
         if (a.children.length !== b.children.length) return
@@ -187,7 +188,7 @@ class CanvasSceneSnapshot {
     if (!resolvedPoseIds && import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
         changedList && changedList.length > 0 && changedList.length <= MAX_TRANSITION_IDS &&
         immutableDocument(before) && immutableDocument(after) &&
-        changedList.every(id => transformOnlyNodeChange(before.nodes[id], after.nodes[id]))) {
+        changedList.every(id => transformOnlyNodeChange(projectedNode(before,id), projectedNode(after,id)))) {
       resolvedPoseIds = new Set(changedList)
     }
     return { roots, poseIds: resolvedPoseIds }
@@ -204,14 +205,30 @@ class CanvasSceneSnapshot {
     const rank = this.ranks.get(id)
     if (rank === undefined) return
     if (this.sceneEntries) return this.sceneEntries[rank]
-    const root = this.rootForId.get(id)!
-    return this.islands.get(root)![rank - this.ranks.get(root)!]
+    const root = this.rootForId.get(id)
+    if (root === undefined) return
+    const start = this.ranks.get(root)
+    if (start === undefined) return
+    return this.islands.get(root)?.[rank - start]
   }
   selected(ids: readonly string[]) {
-    return [...new Set(ids)].flatMap(id => {
+    const out: SceneEntry[] = []
+    const seen = ids.length > 1 ? new Set<string>() : undefined
+    for (const id of ids) {
+      if (seen) {
+        if (seen.has(id)) continue
+        seen.add(id)
+      }
       const entry = this.entry(id)
-      return entry ? [entry] : []
-    }).sort((a, b) => this.ranks.get(a.id)! - this.ranks.get(b.id)!)
+      if (entry) out.push(entry)
+    }
+    const rank = (id: string) => {
+      const value = this.ranks.get(id)
+      if (value === undefined) throw new Error('Published scene rank missing')
+      return value
+    }
+    if (out.length > 1) out.sort((a, b) => rank(a.id) - rank(b.id))
+    return out
   }
   get index() { return this.spatialIndex ??= new SpatialIndex(this.entries, undefined, undefined, this.ranks) }
   get overview() {
@@ -239,6 +256,8 @@ class CanvasSceneSnapshot {
  * four-number Bounds; its temporary scene is released after the calculation.
  * Consumers only read entries and indexes (query returns a new array).
  */
+const MAX_PAGE_SNAPSHOTS = 8
+
 export class CanvasSceneSnapshots {
   private owner?: object
   private session?: number
@@ -248,9 +267,42 @@ export class CanvasSceneSnapshots {
   private current?: CanvasSceneSnapshot
   private displayed?: CanvasSceneSnapshot
   private refine?: { key: SnapshotKey; overview: Bounds }
+  /** Bounded per-document LRU of inactive pages for the active immutable
+   * document so multi-page switching avoids rebuilding full scene geometry and
+   * SpatialIndex on recently visited pages. Cleared immediately whenever the
+   * owner, session, readiness, document, containers, or geometry epoch change. */
+  private readonly pageCache = new Map<string, CanvasSceneSnapshot>()
+
+  clearInactivePages() {
+    this.pageCache.clear()
+  }
+
+  private rememberPage(snapshot: CanvasSceneSnapshot | undefined) {
+    if (!snapshot || !immutableDocument(snapshot.key.document)) return
+    const first = this.pageCache.values().next().value as CanvasSceneSnapshot | undefined
+    if (first && (
+      first.key.document !== snapshot.key.document ||
+      first.key.nodes !== snapshot.key.nodes ||
+      first.key.pages !== snapshot.key.pages ||
+      first.key.fonts !== snapshot.key.fonts ||
+      first.key.geometryEpoch !== snapshot.key.geometryEpoch
+    )) {
+      this.pageCache.clear()
+    }
+    this.pageCache.delete(snapshot.key.pageId)
+    this.pageCache.set(snapshot.key.pageId, snapshot)
+    while (this.pageCache.size > MAX_PAGE_SNAPSHOTS) {
+      const oldest = this.pageCache.keys().next().value
+      if (oldest === undefined) break
+      this.pageCache.delete(oldest)
+    }
+  }
 
   begin(owner: object, session: number, pageId: string, ready: boolean) {
-    if (owner !== this.owner || session !== this.session || pageId !== this.pageId || ready !== this.ready) {
+    const scopeChanged = owner !== this.owner || session !== this.session || ready !== this.ready
+    if (scopeChanged || pageId !== this.pageId) {
+      if (scopeChanged) this.pageCache.clear()
+      else this.rememberPage(this.current)
       this.borrowScope = {}
       this.current = this.displayed = undefined
       this.refine = undefined
@@ -269,6 +321,24 @@ export class CanvasSceneSnapshots {
     // scene or index available to another owner.
     const cached = this.find(next)
     if (cached) return this.current = cached
+    if (this.pageCache.size) {
+      const pageHit = this.pageCache.get(pageId)
+      if (pageHit && matches(pageHit.key, next)) {
+        this.pageCache.delete(pageId)
+        this.pageCache.set(pageId, pageHit)
+        return this.current = pageHit
+      }
+      const sample = this.pageCache.values().next().value as CanvasSceneSnapshot | undefined
+      if (sample && (
+        sample.key.document !== next.document ||
+        sample.key.nodes !== next.nodes ||
+        sample.key.pages !== next.pages ||
+        sample.key.fonts !== next.fonts ||
+        sample.key.geometryEpoch !== next.geometryEpoch
+      )) {
+        this.pageCache.clear()
+      }
+    }
     const previous = this.current
     const current = new CanvasSceneSnapshot(next, previous, previous && relatedPoseNodeIds(previous.key.document, next.document))
     // At commit the screen can still show the previous revision. Transfer its
@@ -287,11 +357,18 @@ export class CanvasSceneSnapshots {
     const expected = key(document, pageId)
     if (!this.current || !matches(this.current.key, expected)) return
     const scope = this.borrowScope
-    return { entriesFor: (nextDocument, nextPageId, nextEpoch) => {
-      if (this.borrowScope !== scope || !this.ready || this.session !== epoch || nextEpoch !== epoch ||
-          this.pageId !== pageId || nextPageId !== pageId || !matches(expected, key(nextDocument, nextPageId))) return
-      return this.find(expected)?.entries
-    } }
+    return {
+      entriesFor: (nextDocument, nextPageId, nextEpoch) => {
+        if (this.borrowScope !== scope || !this.ready || this.session !== epoch || nextEpoch !== epoch ||
+            this.pageId !== pageId || nextPageId !== pageId || !matches(expected, key(nextDocument, nextPageId))) return
+        return this.find(expected)?.entries
+      },
+      selectedFor: (nextDocument, nextPageId, nextEpoch, ids) => {
+        if (this.borrowScope !== scope || !this.ready || this.session !== epoch || nextEpoch !== epoch ||
+            this.pageId !== pageId || nextPageId !== pageId || !matches(expected, key(nextDocument, nextPageId))) return
+        return this.find(expected)?.selected(ids)
+      },
+    }
   }
 
   displayedScene(document: DesignDocument | undefined, pageId: string | undefined, build = true) {
@@ -323,5 +400,14 @@ export class CanvasSceneSnapshots {
     const overview = active ? active.overview : rootOverview(scene(next.document, pageId))
     this.refine = { key: next, overview }
     return overview
+  }
+}
+
+export function sourceScene(scene: CanvasSceneBorrow, source: (doc: DesignDocument) => DesignDocument): CanvasSceneBorrow {
+  return {
+    entriesFor: (doc, page, epoch) => scene.entriesFor(source(doc), page, epoch),
+    selectedFor: scene.selectedFor
+      ? (doc, page, epoch, ids) => scene.selectedFor?.(source(doc), page, epoch, ids)
+      : undefined,
   }
 }

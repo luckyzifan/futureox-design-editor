@@ -5,7 +5,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 #[cfg(test)]
 use futureox_design_native_accel::{base64_encode, canonical_base64_decoded_len};
 use futureox_design_native_accel::{
-    base64_encode_slice, base64_encoded_len, canonical_base64_decode_slice,
+    base64_encode_append, base64_encoded_len, canonical_base64_decode_append,
 };
 use serde::Deserialize;
 #[cfg(test)]
@@ -202,8 +202,7 @@ impl Assembler {
         assembled
             .try_reserve(decoded_len)
             .map_err(|_| io::Error::other("Document transfer allocation failed"))?;
-        assembled.resize(old_len + decoded_len, 0);
-        let written = match canonical_base64_decode_slice(b64, &mut assembled[old_len..]) {
+        let written = match canonical_base64_decode_append(b64, assembled) {
             Some(n) if n == decoded_len => n,
             _ => {
                 assembled.truncate(old_len);
@@ -213,7 +212,7 @@ impl Assembler {
                 return Err(invalid());
             }
         };
-        assembled.truncate(old_len + written);
+        debug_assert_eq!(assembled.len(), old_len + written);
         if assembled.len() != *active_total {
             return Ok(None);
         }
@@ -241,9 +240,9 @@ pub fn chunk(bytes: &[u8], offset: usize, id: &str) -> io::Result<Vec<u8>> {
         offset
     )?;
     let start = frame.len();
-    frame.resize(start + encoded, 0);
-    let written = base64_encode_slice(data, &mut frame[start..]).ok_or_else(invalid)?;
-    frame.truncate(start + written);
+    let written = base64_encode_append(data, &mut frame).ok_or_else(invalid)?;
+    debug_assert_eq!(frame.len(), start + written);
+    debug_assert_eq!(written, encoded);
     frame.extend_from_slice(b"\"}}\n");
     Ok(frame)
 }

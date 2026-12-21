@@ -310,8 +310,12 @@ fn expand_with_open_mode(
 fn marker_back(marker: crate::stroke::Marker, width: f64) -> f64 {
     use crate::stroke::Marker;
     match marker {
-        Marker::Triangle | Marker::Arrow | Marker::Diamond | Marker::Square => width * 3.,
-        Marker::Circle => width * 1.5,
+        // Triangle base lies at -3w (narrows to shaft width at -0.866w): -2.5w seats flush inside.
+        Marker::Triangle => width * 2.5,
+        // Arrow is an open 45° chevron meeting at tip (inner miter at -0.707w): -0.5w joins seamlessly.
+        Marker::Arrow => width * 0.5,
+        // Diamond, Square, and Circle extend to -1.5w behind tip: -1.0w seats flush without seams.
+        Marker::Diamond | Marker::Square | Marker::Circle => width * 1.0,
         Marker::Bar | Marker::None => 0.,
     }
 }
@@ -372,8 +376,20 @@ fn retracted_contours(cs: &[Contour], s: &Stroke) -> Vec<Contour> {
         let mut points = c.points.clone();
         let start_width = s.width * s.width_profile.first().map_or(1., |p| p.left.max(p.right));
         let end_width = s.width * s.width_profile.last().map_or(1., |p| p.left.max(p.right));
-        trim_front(&mut points, marker_back(s.start_marker, start_width));
-        trim_back(&mut points, marker_back(s.end_marker, end_width));
+        let mut start_trim = marker_back(s.start_marker, start_width);
+        let mut end_trim = marker_back(s.end_marker, end_width);
+        let total_length: f64 = points.windows(2).map(|w| (w[1] - w[0]).length()).sum();
+        if total_length.is_finite() && total_length > 1e-6 {
+            let combined = start_trim + end_trim;
+            let max_trim = total_length * 0.9;
+            if combined > max_trim && combined > 0. {
+                let scale = max_trim / combined;
+                start_trim *= scale;
+                end_trim *= scale;
+            }
+        }
+        trim_front(&mut points, start_trim);
+        trim_back(&mut points, end_trim);
         if points.len() >= 2 && (points[0] - *points.last().unwrap()).length() > 1e-12 {
             out.push(Contour { points, closed: false });
         }
@@ -1172,4 +1188,74 @@ fn emit_dot(
     }
     out.push(shape);
     Ok(())
+}
+
+#[cfg(test)]
+mod r5_marker_tests {
+    use super::*;
+    use crate::path::winding;
+    use crate::scene::{Paint, Stroke};
+    use crate::stroke::Marker;
+
+    fn stroked_line(len: f64, width: f64, start: Marker, end: Marker) -> Vec<Contour> {
+        let s = Stroke {
+            id: "s".into(),
+            paint: Paint::blank("solid"),
+            width,
+            align: "center".into(),
+            cap: "butt".into(),
+            join: "miter".into(),
+            miter_limit: 4.,
+            dash: String::new(),
+            dash_offset: 0.,
+            center_dashes: false,
+            visible: true,
+            width_profile: Vec::new(),
+            start_marker: start,
+            end_marker: end,
+            side_weights: None,
+        };
+        let line = Contour {
+            points: vec![Point::new(0., 0.), Point::new(len, 0.)],
+            closed: false,
+        };
+        expand(&[line], &s, 0.05, 0.).unwrap()
+    }
+
+    #[test]
+    fn r5_4584_arrow_diamond_square_markers_connect_continuously_without_air_gap() {
+        for marker in [Marker::Arrow, Marker::Diamond, Marker::Square, Marker::Circle, Marker::Triangle] {
+            let cs = stroked_line(120., 10., Marker::None, marker);
+            // Sample every 1 px from x=10 to x=119 along the centerline y=0: zero air gap!
+            for x in 10..=119 {
+                let hit = winding(Point::new(x as f64, 0.), &cs);
+                assert_ne!(hit, 0, "marker {marker:?} has air gap at x={x}");
+            }
+        }
+    }
+
+    #[test]
+    fn r5_4584_short_double_marker_line_preserves_shaft_and_svg_marker_viewbox_unclipped() {
+        let cs = stroked_line(50., 10., Marker::Arrow, Marker::Arrow);
+        assert_ne!(winding(Point::new(25., 0.), &cs), 0, "50px double-Arrow line must keep shaft at midpoint");
+        let short_tri = stroked_line(30., 10., Marker::Triangle, Marker::Triangle);
+        assert_ne!(winding(Point::new(15., 0.), &short_tri), 0, "30px double-Triangle line must keep midpoint ink");
+
+        let doc: crate::scene::Document = serde_json::from_value(serde_json::json!({
+            "schemaVersion": 16,
+            "id": "svg-markers",
+            "name": "SVG Markers",
+            "pages": [{"id": "p", "name": "P", "background": "#ffffff", "children": ["l"]}],
+            "nodes": {
+                "l": {
+                    "id": "l", "kind": "line", "width": 100., "height": 0.,
+                    "strokes": [{"paint": {"kind": "solid", "color": "#000000"}, "width": 4., "endMarker": "circle", "startMarker": "diamond"}]
+                }
+            }
+        }))
+        .unwrap();
+        let svg = crate::svg_export::export_svg(&doc, "p").unwrap();
+        assert!(svg.contains("viewBox=\"-3.5 -2 5.5 4\""), "marker viewBox must cover positive X half");
+        assert!(svg.contains("overflow=\"visible\""), "marker must set overflow=visible");
+    }
 }
