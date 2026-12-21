@@ -34,6 +34,8 @@ use sketch_path_fillet::fillet_sketch_shape_path;
 use sketch_path_fillet::import_fig_via_converter;
 #[cfg(all(test, unix))]
 use sketch_path_fillet::import_fig_via_converter_at;
+#[path = "sketch_text_path.rs"]
+mod sketch_text_path;
 #[path = "start_points.rs"]
 mod start_points;
 #[path = "swatches.rs"]
@@ -440,6 +442,7 @@ struct Importer<'a> {
         std::collections::HashMap<&'a str, std::result::Result<std::sync::Arc<str>, &'static str>>,
     >,
     unsupported_image_assets: std::cell::RefCell<std::collections::BTreeSet<&'static str>>,
+    missing_image_assets: std::cell::Cell<bool>,
     available_fonts: std::collections::BTreeSet<String>,
     font_postscripts: BTreeMap<String, String>,
     opentype_receipt_bytes: usize,
@@ -756,7 +759,18 @@ impl<'a> Importer<'a> {
         // native cell period multiplied by patternTileScale. The existing
         // authored tile size drives CPU, GPU, SVG and Inspector edits alike.
         let image_paint = |part: &Value| {
-            self.image_ref(part).map(|uri| {
+            let resolved = self.image_ref(part);
+            if resolved.is_none()
+                && bool_at(part, "isEnabled")
+                && part
+                    .pointer("/image/_ref")
+                    .and_then(Value::as_str)
+                    .is_some()
+                && !self.image_resolves(part)
+            {
+                self.missing_image_assets.set(true);
+            }
+            resolved.map(|uri| {
                 let mut p = blank_paint("image");
                 p.image = Some(uri.into());
                 match part.get("patternFillType").and_then(Value::as_i64) {
@@ -2229,6 +2243,12 @@ impl<'a> Importer<'a> {
                     .and_then(Value::as_str)
                     .unwrap_or_default()
                     .into();
+                if bool_at(layer, "automaticallyDrawOnUnderlyingPath") {
+                    node.bindings.insert(
+                        sketch_text_path::SKETCH_TEXT_ON_UNDERLYING_PATH.into(),
+                        "true".into(),
+                    );
+                }
                 let mut style = crate::font::TextStyle::default();
                 // Official Sketch text sizing maps to the shared layout
                 // model: Flexible measures both axes, Fixed keeps its width,
@@ -2987,7 +3007,7 @@ impl<'a> Importer<'a> {
             }
             "bitmap" => {
                 node.bindings
-                    .insert("sketchSourceBitmap".into(), "true".into());
+                    .insert(SKETCH_SOURCE_BITMAP.into(), "true".into());
                 if let Some(uri) = self.image_ref(layer) {
                     let mut p = blank_paint("image");
                     p.image = Some(uri.into());
@@ -3004,17 +3024,17 @@ impl<'a> Importer<'a> {
                     {
                         let mut shifted = Map::new();
                         for (k, v) in map {
-                            if let Ok(idx) = k.parse::<usize>() {
-                                shifted.insert((idx + 1).to_string(), v);
-                            } else {
-                                shifted.insert(k, v);
-                            }
+                            let key = k.parse::<usize>().map_or(k, |idx| (idx + 1).to_string());
+                            shifted.insert(key, v);
                         }
                         node.bindings.insert(
                             "sketchSourceGradients".into(),
                             Value::Object(shifted).to_string(),
                         );
                     }
+                } else if !self.image_resolves(layer) {
+                    self.missing_image_assets.set(true);
+                    import_lossy.push("bitmap-image-asset-missing".into());
                 }
             }
             "symbolMaster" => {
@@ -3030,10 +3050,6 @@ impl<'a> Importer<'a> {
                 if let Some(symbol_id) = layer.get("symbolID").and_then(Value::as_str) {
                     node.bindings.insert("symbolID".into(), symbol_id.into());
                 }
-                // Symbol-master backgrounds live beside style fills. Instances
-                // inherit that color only when the source asks them to.
-                // Pre-Athens legacy Sketch (appVersion <= 101) ignores
-                // style.fills on symbolMasters and paints only backgroundColor.
                 if self.legacy_transparent_artboards {
                     node.fills.clear();
                     node.bindings.remove("sketchSourceGradients");
@@ -3283,7 +3299,7 @@ impl<'a> Importer<'a> {
                 node.strokes.clear();
                 node.effects.clear();
                 node.bindings
-                    .insert("sketchSourceHotspot".into(), "true".into());
+                    .insert(SKETCH_SOURCE_HOTSPOT.into(), "true".into());
                 // Hotspots are bare MSLayers whose prototype semantics live in
                 // the flow payload (03-layer-tree.md: MSImmutableHotspotLayer,
                 // no style) and the kernel model has no hotspot entity. Keep

@@ -1117,6 +1117,7 @@ pub(super) fn import_sketch_parts(
         source_bitmaps,
         image_sources: Default::default(),
         unsupported_image_assets: Default::default(),
+        missing_image_assets: Default::default(),
         available_fonts: doc.fonts.keys().cloned().collect(),
         font_postscripts: doc
             .fonts
@@ -1624,6 +1625,9 @@ pub(super) fn import_sketch_parts(
     // local master node (instances reference its symbolID as usual).
     foreign_symbol_import(&mut importer, &document, &mut sketch_containers, false);
     foreign_symbol_import(&mut importer, &document, &mut sketch_containers, true);
+    if importer.missing_image_assets.get() {
+        sketch_containers.insert(SKETCH_MISSING_IMAGE_ASSETS.into(), Value::Bool(true));
+    }
     if !importer.ruler_data.is_empty() {
         sketch_containers.insert("rulerData".into(), Value::Object(importer.ruler_data));
     }

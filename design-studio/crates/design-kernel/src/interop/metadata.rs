@@ -47,6 +47,9 @@ pub(crate) fn restore_legacy_sketch_line_box(node: &mut Node, metadata: Option<&
 /// Fill id for a symbol master's artboard background. It is not a style fill:
 /// Sketch draws it from `backgroundColor`, and instances include it only when
 /// `includeBackgroundColorInInstance` is set.
+pub(crate) const SKETCH_SOURCE_BITMAP: &str = "sketchSourceBitmap";
+pub(crate) const SKETCH_SOURCE_HOTSPOT: &str = "sketchSourceHotspot";
+pub(crate) const SKETCH_MISSING_IMAGE_ASSETS: &str = "sketch-missing-image-assets";
 pub(crate) const SKETCH_SYMBOL_BACKGROUND: &str = "sketch-symbol-background";
 
 pub(crate) const SKETCH_INSTANCE_TINT: &str = "sketch-instance-tint";
@@ -603,7 +606,26 @@ pub(crate) fn gradient_paint(
                     ])
                 }
             } else {
-                Transform([dx, dy, -dy, dx, x + dy * 0.5, y - dx * 0.5])
+                // Sketch `from` and `to` live in normalized [0, 1]^2, while
+                // iso-color lines are orthogonal to (dx * w, dy * h) in layer
+                // pixels (matching radial gradients above and sketch_fade.rs).
+                // Axis-aligned gradients are already pixel-orthogonal with (-dy, dx).
+                let (u, v) = if dx != 0. && dy != 0. && size[0] > 1e-6 && size[1] > 1e-6 {
+                    (
+                        -dy * (size[1] / size[0]).clamp(1e-6, 1e6),
+                        dx * (size[0] / size[1]).clamp(1e-6, 1e6),
+                    )
+                } else {
+                    (-dy, dx)
+                };
+                let candidate = Transform([dx, dy, u, v, x - u * 0.5, y - v * 0.5]);
+                if candidate.0.iter().all(|c| c.is_finite() && c.abs() <= 1e7)
+                    && candidate.inverse().is_ok()
+                {
+                    candidate
+                } else {
+                    Transform([dx, dy, -dy, dx, x + dy * 0.5, y - dx * 0.5])
+                }
             };
             if transform.0.iter().all(|v| v.is_finite() && v.abs() <= 1e7)
                 && transform.inverse().is_ok()
@@ -624,6 +646,34 @@ pub(crate) fn gradient_paint(
         }
     }
     Some(paint)
+}
+
+/// Recover Sketch normalized linear-gradient endpoints `(from, to)` from a
+/// paint transform on a layer of pixel size `[w, h]`. Iso-color lines remain
+/// perpendicular to `(to - from)` in layer pixels.
+pub(crate) fn sketch_linear_gradient_endpoints(
+    matrix: Transform,
+    size: [f64; 2],
+) -> Result<([f64; 2], [f64; 2]), String> {
+    let inverse = matrix.inverse()?;
+    let (a, b, c) = (inverse.0[0], inverse.0[2], inverse.0[4]);
+    let (dx, dy) = if size[0] > 1e-6 && size[1] > 1e-6 {
+        let gx = a / size[0];
+        let gy = b / size[1];
+        let norm_px = gx * gx + gy * gy;
+        if norm_px.is_finite() && norm_px > 0. {
+            (gx / (norm_px * size[0]), gy / (norm_px * size[1]))
+        } else {
+            let norm = a * a + b * b;
+            (a / norm, b / norm)
+        }
+    } else {
+        let norm = a * a + b * b;
+        (a / norm, b / norm)
+    };
+    let t = (a + b) * 0.5 + c;
+    let p = [0.5 - t * dx, 0.5 - t * dy];
+    Ok((p, [p[0] + dx, p[1] + dy]))
 }
 
 fn looks_like_svg(bytes: &[u8]) -> bool {

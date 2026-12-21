@@ -183,6 +183,7 @@ pub(super) fn layer_style_parts(
         source_bitmaps: &bitmaps,
         image_sources: Default::default(),
         unsupported_image_assets: Default::default(),
+        missing_image_assets: Default::default(),
         available_fonts: Default::default(),
         font_postscripts: Default::default(),
         opentype_receipt_bytes: text_features::DOCUMENT_LIMIT,
@@ -2073,6 +2074,18 @@ pub(super) fn finish_sketch_report(mut document: Document) -> Result<SketchImpor
                 .to_owned(),
         );
     }
+    if let Some(system) = document.design_system.as_mut()
+        && system
+            .sketch_containers
+            .remove(SKETCH_MISSING_IMAGE_ASSETS)
+            .and_then(|v| v.as_bool())
+            == Some(true)
+    {
+        warnings.insert(
+            "Sketch: missing embedded image asset referenced by a bitmap or image fill; layer imported without image data."
+                .to_owned(),
+        );
+    }
     if document.nodes.values().any(|n| {
         n.bindings
             .keys()
@@ -2370,6 +2383,9 @@ pub(super) fn finish_sketch_report(mut document: Document) -> Result<SketchImpor
     for (id, operations) in mixed_booleans {
         boolean_worksets::mixed(&mut document, &id, &operations)?;
     }
+    if sketch_text_path::attach_underlying_paths(&mut document) {
+        document.schema_version = document.schema_version.max(10);
+    }
     let mut omitted = false;
     for node in document.nodes.values() {
         for key in [
@@ -2386,12 +2402,15 @@ pub(super) fn finish_sketch_report(mut document: Document) -> Result<SketchImpor
             let notes =
                 serde_json::from_str::<Vec<String>>(value).unwrap_or_else(|_| vec![value.clone()]);
             for note in notes {
-                let note =
-                    if note.starts_with("override-") && note.ends_with("-image-ref-unresolved") {
-                        "image override reference unresolved; source value retained".into()
-                    } else {
-                        note.chars().take(160).collect::<String>()
-                    };
+                let note = if note.starts_with("override-")
+                    && note.ends_with("-image-ref-unresolved")
+                {
+                    "image override reference unresolved; source value retained".into()
+                } else if note == "bitmap-image-asset-missing" {
+                    "missing embedded image asset referenced by a bitmap or image fill; layer imported without image data.".into()
+                } else {
+                    note.chars().take(160).collect::<String>()
+                };
                 let warning = format!("Sketch: {note}");
                 if warnings.len() < MAX_IMPORT_WARNINGS - 1 || warnings.contains(&warning) {
                     warnings.insert(warning);
