@@ -155,6 +155,29 @@ describe('Figma plugin runtime cooperative budget (#4847, #4851)', () => {
     } finally { run.close() }
   }, 60000)
 
+  it('#4900 creates all Sierpinski ellipses in one synchronous host-progressing turn', async () => {
+    const editor = makeEditor()
+    const slow = slowHostCalls(1)
+    const run = await openPlugin(editor, makeBundle(`
+      for (let index = 0; index < 485; index++) {
+        const ellipse = figma.createEllipse()
+        ellipse.x = (index % 20) * 5
+        ellipse.y = Math.floor(index / 20) * 5
+        ellipse.resizeWithoutConstraints(4, 4)
+        ellipse.fills = [{ type: 'SOLID', color: { r: 1, g: 0.4, b: 0.2 } }]
+        figma.currentPage.appendChild(ellipse)
+      }
+      figma.closePlugin('485 ellipses')
+    `), { limits: { runtimeMs: 300 } })
+    try {
+      expect(slow.calls()).toBeGreaterThan(485)
+      expect(run.closed).toBe(true)
+      expect(run.closeMessage).toBe('485 ellipses')
+      expect(Object.values(editor.authoredDocument.nodes).filter(item => item.kind === 'ellipse')).toHaveLength(485)
+      expect(editor.canUndo).toBe(true)
+    } finally { run.close() }
+  }, 60000)
+
   it('completes long async plugin work beyond a slice budget while keeping timer limits bounded', async () => {
     const editor = makeEditor()
     const started = performance.now()
