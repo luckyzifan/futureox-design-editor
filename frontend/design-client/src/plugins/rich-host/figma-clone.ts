@@ -34,3 +34,21 @@ export const figmaPluginCloneExtension: AutomationExtension = {
     return { id: created.roots[0] }
   },
 }
+
+type CloneBatch = (operations: { method: string; params?: Record<string, unknown> }[]) => unknown
+
+/** Plugin host clone dispatch: Figma clones in place; the Sketch adapter keeps
+ * the editor duplicate behavior for Layer.duplicate(). Both go through the
+ * session batch boundary so inspect/codegen permissions remain fail-closed. */
+export function runPluginCloneOp(
+  id: string,
+  sketchCompatibility: boolean,
+  batch: CloneBatch,
+  resultId: (result: unknown) => string,
+): { id: string } {
+  if (!sketchCompatibility) return { id: resultId(batch([{ method: 'plugin.figma.clone', params: { id } }])) }
+  const duplicated = batch([{ method: 'node.duplicate', params: { ids: [id] } }]) as { operations?: { result?: { ids?: string[] } }[] }
+  const copyId = duplicated.operations?.[0]?.result?.ids?.[0]
+  if (!copyId) throw new PluginApiError('plugin_failed', 'Clone did not return a node')
+  return { id: copyId }
+}

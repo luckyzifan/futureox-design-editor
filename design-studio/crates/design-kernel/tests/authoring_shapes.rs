@@ -1,6 +1,6 @@
 use futureox_design_kernel::{
     Engine, RenderOptions, View,
-    authoring_shapes::{ellipse_arc, rounded_polygon},
+    authoring_shapes::{ellipse_arc, rounded_polygon, rounded_polygon_radii_smoothed},
     fidelity::RasterProfile,
     math::{Point, Transform},
     path::{Command, Path},
@@ -338,6 +338,76 @@ fn uniform_legacy_radii_round_partial_ellipse_like_corner_radius() {
     let (full_radii, full_radii_pixels) = render(Some(full), 0., [6.; 4]);
     assert_eq!(full_radii, full_plain);
     assert_eq!(full_radii_pixels, full_plain_pixels);
+}
+
+fn distance_to_line(point: Point, a: Point, b: Point) -> f64 {
+    let dx = b.x - a.x;
+    let dy = b.y - a.y;
+    let length = dx.hypot(dy);
+    if length <= 1e-12 {
+        return (point - a).length();
+    }
+    ((point.x - a.x) * dy - (point.y - a.y) * dx).abs() / length
+}
+
+fn assert_smoothed_handles_follow_polygon_edges(points: &[Point], radius: f64) {
+    let path = rounded_polygon_radii_smoothed(points, &vec![radius; points.len()], 1.).unwrap();
+    let mut current = Point::default();
+    let mut cubics = 0;
+    for command in &path.commands {
+        match *command {
+            Command::Move(p) | Command::Line(p) => current = p,
+            Command::Cubic(c1, c2, end) => {
+                cubics += 1;
+                let corner = points
+                    .iter()
+                    .copied()
+                    .find(|at| {
+                        distance_to_line(*at, current, c1) < 1e-8
+                            && distance_to_line(*at, end, c2) < 1e-8
+                    })
+                    .expect("both cubic handles stay on the two incident polygon edges");
+                // Handles extend from the tangent points back toward their
+                // corner, never past it or outward across the edge.
+                let start_span = (c1 - current).length();
+                let end_span = (end - c2).length();
+                assert!(start_span < (corner - current).length() + 1e-8, "start handle overshoots the corner");
+                assert!(end_span < (corner - end).length() + 1e-8, "end handle overshoots the corner");
+                assert!((c1 - current).dot(corner - current) >= 0., "start handle points outward");
+                assert!((c2 - end).dot(corner - end) >= 0., "end handle points outward");
+                let min_x = points.iter().map(|p| p.x).fold(f64::INFINITY, f64::min);
+                let max_x = points.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
+                let min_y = points.iter().map(|p| p.y).fold(f64::INFINITY, f64::min);
+                let max_y = points.iter().map(|p| p.y).fold(f64::NEG_INFINITY, f64::max);
+                for p in [c1, c2] {
+                    assert!(p.x >= min_x - 1e-8 && p.x <= max_x + 1e-8, "control escapes polygon bounds");
+                    assert!(p.y >= min_y - 1e-8 && p.y <= max_y + 1e-8, "control escapes polygon bounds");
+                }
+                current = end;
+            }
+            Command::Close => {}
+            _ => {}
+        }
+    }
+    assert_eq!(cubics, points.len());
+}
+
+#[test]
+fn smoothed_polygon_and_star_tangents_follow_the_edges_without_spikes() {
+    let triangle = [
+        Point::new(0., 100.),
+        Point::new(50., 0.),
+        Point::new(100., 100.),
+    ];
+    assert_smoothed_handles_follow_polygon_edges(&triangle, 10.);
+    assert_smoothed_handles_follow_polygon_edges(&triangle, 500.);
+    let mut star = Vec::new();
+    for i in 0..10 {
+        let angle = i as f64 * PI / 5. - PI / 2.;
+        let r = if i % 2 == 0 { 70. } else { 30. };
+        star.push(Point::new(50. + angle.cos() * r, 50. + angle.sin() * r));
+    }
+    assert_smoothed_handles_follow_polygon_edges(&star, 8.);
 }
 
 #[test]

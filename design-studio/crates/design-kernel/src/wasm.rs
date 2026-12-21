@@ -1397,7 +1397,7 @@ pub fn glass_geometry_field(
             .map_err(|_| "Glass matrix requires six values")?;
         let effect: scene::Effect = serde_json::from_str(effect).map_err(|e| format!("{e}"))?;
         effect.validate_material()?;
-        let glass = effect.glass.as_ref().ok_or("Missing glass parameters")?;
+        let glass = effect.evaluated_glass().ok_or("Missing glass parameters")?;
         if !(-1..=3).contains(&sample) {
             return Err("Invalid glass sample index".into());
         }
@@ -1412,7 +1412,7 @@ pub fn glass_geometry_field(
             rect,
             shape,
             math::Transform(matrix),
-            glass,
+            &glass,
             (sample >= 0).then_some(sample as usize),
             software.unwrap_or(false),
         )
@@ -1456,7 +1456,7 @@ pub fn glass_field_program(
                     .try_into()
                     .map_err(|_| "Glass matrix requires six values")?,
             ),
-            effect.glass.ok_or("Missing glass parameters")?,
+            effect.evaluated_glass().ok_or("Missing glass parameters")?,
             (sample >= 0).then_some(sample as usize),
         )?
         .map(GlassFieldProgram))
@@ -1481,7 +1481,7 @@ pub fn glass_geometry_interior(
             .map_err(|_| "Glass matrix requires six values")?;
         let effect: scene::Effect = serde_json::from_str(effect).map_err(|e| format!("{e}"))?;
         effect.validate_material()?;
-        let glass = effect.glass.as_ref().ok_or("Missing glass parameters")?;
+        let glass = effect.evaluated_glass().ok_or("Missing glass parameters")?;
         if !(-1..=3).contains(&sample) {
             return Err("Invalid glass sample index".into());
         }
@@ -1490,7 +1490,7 @@ pub fn glass_geometry_interior(
             region,
             shape,
             math::Transform(matrix),
-            glass,
+            &glass,
             (sample >= 0).then_some(sample as usize),
             false,
         )?;

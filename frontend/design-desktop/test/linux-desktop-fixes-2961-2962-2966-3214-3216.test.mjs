@@ -149,6 +149,7 @@ test('#2961 & #2966: Linux app-owned file dialog replaces native GTK open/save d
     assert.equal(openWin.options.webPreferences.sandbox, true)
     assert.equal(openWin.options.webPreferences.contextIsolation, true)
     assert.equal(openWin.options.webPreferences.nodeIntegration, false)
+    assert.equal(openWin.options.webPreferences.v8CacheOptions, 'bypassHeatCheck')
 
     // Verify served CSP has no unsafe-inline
     const htmlResp = await protocolHandler({ method: 'GET', url: openWin.webContents.mainFrame.url })

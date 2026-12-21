@@ -731,33 +731,36 @@ fn slide_box_tiled_16x16_shared_memory_matches_slide_box_zero_ulp() {
 
                 for wg_y in 0..out_h.div_ceil(16) {
                     for wg_x in 0..out_w.div_ceil(16) {
-                        let mut shared_rgba8 = vec![0_u32; 2112];
+                        let mut shared_rgba8 = vec![0_u32; 2048];
                         let tile_fixed_base = if horizontal { wg_y * 16 } else { wg_x * 16 };
                         let tile_var_start =
                             (if horizontal { wg_x * 16 } else { wg_y * 16 }) as i32 - radius;
-                        let total_samples = 16 * apron_len;
 
-                        for flat_lane in 0..256_usize {
-                            let mut idx = flat_lane;
-                            while idx < total_samples {
-                                let line_slot = idx / apron_len;
-                                let tap_slot = idx % apron_len;
-                                let line = tile_fixed_base + line_slot as u32;
-                                let mut packed = 0_u32;
-                                if line < lines_limit {
-                                    let mut fixed_q = fixed_origin + (line as f32 + 0.5);
-                                    if clamp_edges {
-                                        let lo = if horizontal { clamp_lo[1] } else { clamp_lo[0] };
-                                        let hi = if horizontal { clamp_hi[1] } else { clamp_hi[0] };
-                                        fixed_q = fixed_q.clamp(lo, hi);
-                                    }
-                                    let f_src = if horizontal {
-                                        src_origin[1]
-                                    } else {
-                                        src_origin[0]
-                                    };
-                                    let fixed_texel = (fixed_q - f_src).floor() as i32;
-                                    if fixed_texel >= 0 && fixed_texel < fixed_limit {
+                        for ly in 0..16_usize {
+                            let line_slot = ly;
+                            let line = tile_fixed_base + line_slot as u32;
+                            let mut fixed_valid = false;
+                            let mut fixed_texel = 0_i32;
+                            if line < lines_limit {
+                                let mut fixed_q = fixed_origin + (line as f32 + 0.5);
+                                if clamp_edges {
+                                    let lo = if horizontal { clamp_lo[1] } else { clamp_lo[0] };
+                                    let hi = if horizontal { clamp_hi[1] } else { clamp_hi[0] };
+                                    fixed_q = fixed_q.clamp(lo, hi);
+                                }
+                                let f_src = if horizontal {
+                                    src_origin[1]
+                                } else {
+                                    src_origin[0]
+                                };
+                                fixed_texel = (fixed_q - f_src).floor() as i32;
+                                fixed_valid = fixed_texel >= 0 && fixed_texel < fixed_limit;
+                            }
+                            for lx in 0..16_usize {
+                                let mut tap_slot = lx;
+                                while tap_slot < apron_len {
+                                    let mut packed = 0_u32;
+                                    if fixed_valid {
                                         let var_coord = tile_var_start + tap_slot as i32;
                                         let mut q = var_origin + var_coord as f32;
                                         if clamp_edges {
@@ -773,9 +776,9 @@ fn slide_box_tiled_16x16_shared_memory_matches_slide_box_zero_ulp() {
                                         };
                                         packed = pack_u32(rgba);
                                     }
+                                    shared_rgba8[line_slot * 128 + tap_slot] = packed;
+                                    tap_slot += 16;
                                 }
-                                shared_rgba8[line_slot * 132 + tap_slot] = packed;
-                                idx += 256;
                             }
                         }
 
@@ -791,7 +794,7 @@ fn slide_box_tiled_16x16_shared_memory_matches_slide_box_zero_ulp() {
                                 let mut block_sum = [0_u32; 4];
                                 for k in 0..16 {
                                     let tap = unpack_u32(
-                                        shared_rgba8[block_line * 132 + block_start + k],
+                                        shared_rgba8[block_line * 128 + block_start + k],
                                     );
                                     for c in 0..4 {
                                         block_sum[c] += tap[c];
@@ -810,7 +813,7 @@ fn slide_box_tiled_16x16_shared_memory_matches_slide_box_zero_ulp() {
                                 }
                                 let my_line_slot = if horizontal { ly } else { lx } as usize;
                                 let my_var_offset = if horizontal { lx } else { ly } as usize;
-                                let line_base = my_line_slot * 132;
+                                let line_base = my_line_slot * 128;
                                 let mut sum = [0_u32; 4];
                                 if radius >= 24 {
                                     let start = my_var_offset;
@@ -988,22 +991,22 @@ fn optimized_frontend_ts_wgsl_programs_compile_to_msl_hlsl_and_spirv() {
     let image_adjust_srgb = image_adjust_template
         .replace("${format}", "rgba8unorm")
         .replace(
-            "${srgb ? 'pow(straight, vec3<f32>(SRGB_GAMMA))' : 'straight'}",
-            "pow(straight, vec3<f32>(SRGB_GAMMA))",
+            "${srgb ? 'signedPow(straight, SRGB_GAMMA)' : 'select(signedPow(straight, SRGB_GAMMA), straight, params.options.y > 0.5)'}",
+            "signedPow(straight, SRGB_GAMMA)",
         )
         .replace(
-            "${srgb\n    ? 'let encoded = pow(linearOut, vec3<f32>(SRGB_INV_GAMMA));\\n  let premul = round(clamp(encoded * alpha, vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0) / 255.0;\\n  textureStore(outputTex, coord, vec4<f32>(premul, alpha));'\n    : 'textureStore(outputTex, coord, vec4<f32>(linearOut * alpha, alpha));'}",
-            "let encoded = pow(linearOut, vec3<f32>(SRGB_INV_GAMMA));\n  let premul = round(clamp(encoded * alpha, vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0) / 255.0;\n  textureStore(outputTex, coord, vec4<f32>(premul, alpha));",
+            "${srgb\n    ? 'let encoded = signedPow(linearOut, SRGB_INV_GAMMA);\\n  let premul = round(clamp(encoded * alpha, vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0) / 255.0;\\n  textureStore(outputTex, coord, vec4<f32>(premul, alpha));'\n    : 'let storageOut = select(signedPow(linearOut, SRGB_INV_GAMMA), linearOut, params.options.y > 0.5);\\n  textureStore(outputTex, coord, vec4<f32>(storageOut * alpha, alpha));'}",
+            "let encoded = signedPow(linearOut, SRGB_INV_GAMMA);\n  let premul = round(clamp(encoded * alpha, vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0) / 255.0;\n  textureStore(outputTex, coord, vec4<f32>(premul, alpha));",
         );
     let image_adjust_linear = image_adjust_template
         .replace("${format}", "rgba32float")
         .replace(
-            "${srgb ? 'pow(straight, vec3<f32>(SRGB_GAMMA))' : 'straight'}",
-            "straight",
+            "${srgb ? 'signedPow(straight, SRGB_GAMMA)' : 'select(signedPow(straight, SRGB_GAMMA), straight, params.options.y > 0.5)'}",
+            "select(signedPow(straight, SRGB_GAMMA), straight, params.options.y > 0.5)",
         )
         .replace(
-            "${srgb\n    ? 'let encoded = pow(linearOut, vec3<f32>(SRGB_INV_GAMMA));\\n  let premul = round(clamp(encoded * alpha, vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0) / 255.0;\\n  textureStore(outputTex, coord, vec4<f32>(premul, alpha));'\n    : 'textureStore(outputTex, coord, vec4<f32>(linearOut * alpha, alpha));'}",
-            "textureStore(outputTex, coord, vec4<f32>(linearOut * alpha, alpha));",
+            "${srgb\n    ? 'let encoded = signedPow(linearOut, SRGB_INV_GAMMA);\\n  let premul = round(clamp(encoded * alpha, vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0) / 255.0;\\n  textureStore(outputTex, coord, vec4<f32>(premul, alpha));'\n    : 'let storageOut = select(signedPow(linearOut, SRGB_INV_GAMMA), linearOut, params.options.y > 0.5);\\n  textureStore(outputTex, coord, vec4<f32>(storageOut * alpha, alpha));'}",
+            "let storageOut = select(signedPow(linearOut, SRGB_INV_GAMMA), linearOut, params.options.y > 0.5);\n  textureStore(outputTex, coord, vec4<f32>(storageOut * alpha, alpha));",
         );
 
     for (label, source) in [

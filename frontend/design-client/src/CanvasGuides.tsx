@@ -142,7 +142,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
     if(guidesHidden)return
     e.stopPropagation();if(existing&&intercept(e))return
     const action=utilityAction(editor,CanvasAction.guide)
-    if(guidesLocked||e.button!==0||editor.state.busy||editor.interactionActive||editor.state.tool!=='select'){action.block(ActionReason.busy);return}
+    if(guidesLocked||e.button!==0||editor.state.busy||editor.interactionActive){action.block(ActionReason.busy);return}
     e.preventDefault();e.currentTarget.setPointerCapture(e.pointerId);host.current?.focus({preventScroll:true})
     const id=existing&&!e.altKey?existing.id:uid();editor.begin(existing?(e.altKey?'复制参考线':'移动参考线'):'添加参考线')
     if(!existing||e.altKey)editor.change('添加参考线',d=>{const target=guideOwner(d,owner);if(!target)throw Error('参考线容器已移除');(target.guides??=[]).push({id,axis,position:existing?.position??guidePosition(d,owner,axis,location(e))})})
@@ -384,7 +384,9 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
       </ActionContextMenu>
     })()}
     {!guidesHidden&&selected&&selectedGuide&&(() => {
-      const originOffset = selectedGuide.axis === 'x' ? rulerOrigin.x : rulerOrigin.y
+      // Frame guides store local offsets within the frame; only page guides
+      // follow the page ruler's custom world origin.
+      const originOffset = selected.owner === page ? (selectedGuide.axis === 'x' ? rulerOrigin.x : rulerOrigin.y) : 0
       const displayedPosition = Number(((selectedGuide.position - originOffset) / pxPerUnit).toFixed(4))
       return <div className="guide-properties" onPointerDown={e=>e.stopPropagation()} onKeyDown={e=>e.stopPropagation()}>
         <span>{tr(selected.owner===page?'页面参考线':'画板参考线')}</span>

@@ -88,7 +88,7 @@ export function prototypeLinks(doc: DesignDocument, pageId: string, entries: rea
     if (!source) continue
     resolveSketchAutoLinks(doc, events, sourceId).forEach((event, eventIndex) => {
       event.actions.forEach((action, actionIndex) => {
-        if (!action.target || !['navigate', 'overlay', 'scroll-to'].includes(action.kind) || !doc.nodes[action.target]) return
+        if (!action.target || !['navigate', 'overlay', 'swap-with', 'swap-overlay', 'change-to', 'scroll-to'].includes(action.kind) || !doc.nodes[action.target]) return
         const target = onPage.get(action.target)
         const rtl = action.value===SKETCH_AUTO_LINK && activeSketchFrameOrder()==='rtl'
         const from = { x: source.bounds.x + (rtl ? 0 : source.bounds.width), y: source.bounds.y + source.bounds.height / 2 }

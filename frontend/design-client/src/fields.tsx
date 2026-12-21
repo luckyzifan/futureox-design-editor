@@ -46,6 +46,18 @@ export function sliderDisplayValue(value: number, scale: number) {
 export function sliderEditedValue(value: number, scale: number) {
   return scale === 1 ? value : Number((value / scale).toPrecision(12))
 }
+/** Arrow-key step for a numeric field. Custom keyboard nudges are spatial
+ * (length) preferences; counts, weights and percentages keep their own step. */
+export function fieldStepDelta(unit: NumericUnit, step: number, shiftKey: boolean, fine: boolean) {
+  if (unit === 'angle') return step * (shiftKey ? 15 : fine ? 0.1 : 1)
+  if (fine) return step * 0.1
+  if (unit === 'length') {
+    const nudge = nudgePreference.getSnapshot()
+    if (shiftKey) return step === 1 ? nudge.big : step * nudge.big
+    return step === 1 ? nudge.small : step
+  }
+  return shiftKey ? step * 10 : step
+}
 export function NumberField({ label, value, onChange, resolveInput, liveDimensionSteps = false, disabled = false, autoFocus = false, commitEqualValue = false, min = -1e6, max = 1e6, clampMinimum = false, clampRelative = false, step = 1, unit = propertyUnit(label), unitSuffix, hideUnitSuffix = false, unitDescription, diagnosticFamily, historyLabel = label, formatValue, caption, sliderLabel, sliderStep = step, sliderScale = 1, sliderResetValue, placeholder, displayText, testId, onSubmit, onCancel }: {
   label: string
   value: number
@@ -195,13 +207,7 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
   const scrub = useRef<{ pointer: number; x: number; base: number; session?: number; moved?: boolean; locked?: boolean; delta?: number } | null>(null)
   const range = useRef<{ pointer: number; base: number; session?: number; last?: number } | null>(null)
   const rangeInput = useRef<HTMLInputElement>(null)
-  const stepDelta = (shiftKey: boolean, fine: boolean) => {
-    if (unit === 'angle') return step * (shiftKey ? 15 : fine ? 0.1 : 1)
-    if (fine) return step * 0.1
-    const nudge = nudgePreference.getSnapshot()
-    if (shiftKey) return step === 1 ? nudge.big : step * nudge.big
-    return step === 1 ? nudge.small : step
-  }
+  const stepDelta = (shiftKey: boolean, fine: boolean) => fieldStepDelta(unit, step, shiftKey, fine)
   useEffect(() => retainAltScrub(), [])
   const applyScrub = (event: { pointerId: number; clientX: number; movementX?: number; target?: EventTarget | null }) => {
     const owner = scrub.current

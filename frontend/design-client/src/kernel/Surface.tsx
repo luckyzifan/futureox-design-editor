@@ -28,6 +28,7 @@ import { presentKernelStatus } from '../canvas-status-label'
 import { useInterfacePreferences } from '../interface-preference'
 import { useProfessionalDialogText } from '../professional-dialog-messages'
 import { floatDisplayFailureReason } from './float-canvas-configuration'
+import { pixelPreviewNeedsCpuTiles } from './pixel-preview-plan'
 type Request = {
   epoch: number
   backend: BackendPreference
@@ -186,7 +187,8 @@ export function ReferenceSurface(
     alive = useRef(true),
     latest = useRef(props)
   latest.current = props
-  const backend = props.backend
+  const oversizedPixelPreview = !!(pixelPreview && pixelPreviewNeedsCpuTiles(width, height, view, devicePixelRatio, pixelPreview))
+  const backend = oversizedPixelPreview ? 'cpu' : props.backend
   const referenceNavigation = useNavigationZoom(
     view, `${document.id}:${pageId}`,
     !props.paused && props.visible !== false && !animation && !pixelPreview,
@@ -939,7 +941,9 @@ export function KernelSurface(props: SurfaceProps) {
     // Launch policy: until the GPU displays this document, the exact CPU reference may.
     const first = target === 'gpu' && gpuPending(latestNow.presented, current, latestNow.referenceFirst)
     if (target !== 'cpu' && !first) return
-    const compute = transition ? 'cpu' : target === 'cpu' ? preference : 'cpu'
+    const tiledPixelPreview = !!current.pixelPreview && pixelPreviewNeedsCpuTiles(
+      current.width, current.height, current.view, pixelRatio, current.pixelPreview)
+    const compute = transition ? 'cpu' : target === 'cpu' ? (tiledPixelPreview ? 'cpu' : preference) : 'cpu'
     if (frame?.computeBackend && frame.computeBackend !== compute) return
     if (frame?.preview) {
       if (!first && (!transition || transition.committed) && presentationMatches(frame, { ...current,
@@ -964,9 +968,10 @@ export function KernelSurface(props: SurfaceProps) {
   const frame = presented?.frame
   const sameIdentity = frame?.document.id === props.document.id && frame.pageId === props.pageId &&
     frame.epoch === (props.presentationEpoch || 0)
-  const visualFrame = previewed && previewed.computeBackend === (fallback ? 'cpu' : backend) && presentationContentMatches(previewed, requested)
+  const tiledPixelPreview = !!props.pixelPreview && pixelPreviewNeedsCpuTiles(props.width, props.height, props.view, dpr, props.pixelPreview)
+  const targetCompute = fallback || tiledPixelPreview ? 'cpu' : backend
+  const visualFrame = previewed && previewed.computeBackend === targetCompute && presentationContentMatches(previewed, requested)
     ? previewed : sameIdentity ? frame : null
-  const targetCompute = fallback ? 'cpu' : backend
   const holding = sameIdentity && (presented?.backend !== target || presented.computeBackend !== targetCompute)
   const renderProps: SurfaceProps = { ...props, view: renderView, requestedView: props.view, onRenderFailure }
   const heldProps: SurfaceProps = frame ? { ...props, ...frame, presentationEpoch: frame.epoch, grid: !!frame.grid, checkerboard: !!frame.checkerboard } : props

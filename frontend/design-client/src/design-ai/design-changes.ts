@@ -32,6 +32,8 @@ export interface LayerSnapshot {
   fontSize: number
   visible: boolean
   rawNode?: DesignNode
+  /** Child node ids in z-order, used to restore single-parent tree moves safely. */
+  childIds: string[]
   /** Stable fingerprint of attributes the flat columns above do not cover:
    * auto layout, sizing, constraints, effects, blend, clip, variable bindings,
    * and child order. */
@@ -48,6 +50,12 @@ export interface PropertyDiff {
   isColor?: boolean
 }
 
+export interface NodeLocation {
+  pageId?: string
+  parentId?: string
+  childIndex?: number
+}
+
 export interface DesignChangeItem {
   id: string
   nodeId: string
@@ -62,6 +70,9 @@ export interface DesignChangeItem {
   childIndex?: number
   beforeNode?: DesignNode
   beforeInteractionsJson?: string
+  /** Original locations of pre-existing layers displaced into an added or
+   * modified AI container, so a revert never deletes user-owned layers. */
+  originalLocations?: Record<string, NodeLocation>
   reverted?: boolean
 }
 
@@ -153,6 +164,7 @@ export function captureCanvasSnapshot(editor: Editor, includeUndoState = true): 
       text: n.kind === 'text' ? String(n.text || '').slice(0, 120) : '',
       fontSize: n.kind === 'text' ? Math.round(n.fontSize || 0) : 0,
       visible: n.visible,
+      childIds: [...n.children],
       // Private frozen nodes remain valid across later editor commits.
       rawNode: includeUndoState ? (immutableDocument(n) ? n : cloneNode(n)) : undefined,
       advanced: JSON.stringify({
@@ -163,6 +175,40 @@ export function captureCanvasSnapshot(editor: Editor, includeUndoState = true): 
     })
   }
   return map
+}
+
+function snapshotLocation(snapshot: LayerSnapshot): NodeLocation {
+  return {
+    ...(snapshot.pageId ? { pageId: snapshot.pageId } : {}),
+    ...(snapshot.parentId ? { parentId: snapshot.parentId } : {}),
+    ...(snapshot.childIndex !== undefined ? { childIndex: snapshot.childIndex } : {}),
+  }
+}
+
+/** Records original locations for pre-existing layers that the AI moved into
+ * the subtree rooted at `rootId` (stopping at the layer itself so its own
+ * authored subtree moves intact). */
+function recordDisplacedLocations(
+  after: Map<string, LayerSnapshot>,
+  before: Map<string, LayerSnapshot>,
+  rootId: string,
+  keptIds: ReadonlySet<string>,
+  out: Record<string, NodeLocation>,
+) {
+  const visit = (id: string) => {
+    const node = after.get(id)
+    if (!node) return
+    for (const childId of node.childIds) {
+      if (childId === id || keptIds.has(childId)) continue
+      const previous = before.get(childId)
+      if (previous) {
+        out[childId] = snapshotLocation(previous)
+      } else {
+        visit(childId)
+      }
+    }
+  }
+  visit(rootId)
 }
 
 export function diffCanvasSnapshots(
@@ -182,6 +228,8 @@ export function diffCanvasSnapshots(
       ]
       if (next.fill) props.push({ field: 'fill', label: '填充', after: next.fill, isColor: next.fill.startsWith('#') })
       if (next.text) props.push({ field: 'text', label: '文本', after: next.text })
+      const originalLocations: Record<string, NodeLocation> = {}
+      recordDisplacedLocations(after, before, id, new Set(), originalLocations)
       changes.push({
         id: `chg-${id}-${now}`,
         nodeId: id,
@@ -194,6 +242,7 @@ export function diffCanvasSnapshots(
         pageId: next.pageId,
         parentId: next.parentId,
         childIndex: next.childIndex,
+        ...(Object.keys(originalLocations).length ? { originalLocations } : {}),
       })
       continue
     }
@@ -237,7 +286,17 @@ export function diffCanvasSnapshots(
     if (prev.interactionsJson !== next.interactionsJson) {
       props.push({ field: 'interactions', label: '原型交互', before: '修改前交互', after: 'AI 修改后交互' })
     }
+    if (prev.pageId !== next.pageId || prev.parentId !== next.parentId || prev.childIndex !== next.childIndex) {
+      props.push({
+        field: 'parent',
+        label: '层级位置',
+        before: prev.parentId ? '原父容器内' : '原页面顶层',
+        after: next.parentId ? '新父容器内' : '页面顶层',
+      })
+    }
     if (props.length > 0) {
+      const originalLocations: Record<string, NodeLocation> = {}
+      if (prev.rawNode) recordDisplacedLocations(after, before, id, new Set(prev.childIds), originalLocations)
       changes.push({
         id: `chg-${id}-${now}`,
         nodeId: id,
@@ -252,6 +311,7 @@ export function diffCanvasSnapshots(
         childIndex: prev.childIndex,
         beforeNode: prev.rawNode && cloneNode(prev.rawNode),
         beforeInteractionsJson: prev.interactionsJson,
+        ...(Object.keys(originalLocations).length ? { originalLocations } : {}),
       })
     }
   }
@@ -298,18 +358,22 @@ export function revertDesignChanges(editor: Editor, items: readonly DesignChange
   const list = items.filter(item => !item.reverted)
   if (!list.length) return []
   const reverted: string[] = []
-  // Added nodes go first so restoring parents never relinks AI-added children.
-  const ordered = [
-    ...list.filter(item => item.changeType === 'added'),
-    ...list.filter(item => item.changeType === 'modified'),
-    ...list.filter(item => item.changeType === 'deleted'),
-  ]
+  const added = list.filter(item => item.changeType === 'added')
+  const modified = list.filter(item => item.changeType === 'modified')
+  const deleted = deletedParentsFirst(list.filter(item => item.changeType === 'deleted'))
+  // Layers that existed before the AI turn must survive even while an added
+  // container that captured them is being removed.
+  const preserveIds = new Set(list.filter(item => item.changeType !== 'added').map(item => item.nodeId))
+  const pendingRestoreIds = new Set(deleted.map(item => item.nodeId))
   editor.change(`撤销本轮 AI 修改（${list.length} 项）`, draft => {
-    for (const item of ordered) {
-      const ok = item.changeType === 'added' ? restoreAddedNode(draft, item)
-        : item.changeType === 'modified' ? restoreModifiedNode(draft, item)
-        : restoreDeletedNode(draft, item, editor.state.page)
-      if (ok) reverted.push(item.id)
+    for (const item of added) {
+      if (restoreAddedNode(draft, item, editor.state.page, preserveIds)) reverted.push(item.id)
+    }
+    for (const item of modified) {
+      if (restoreModifiedNode(draft, item, editor.state.page, preserveIds, pendingRestoreIds)) reverted.push(item.id)
+    }
+    for (const item of deleted) {
+      if (restoreDeletedNode(draft, item, editor.state.page, pendingRestoreIds)) reverted.push(item.id)
     }
   })
   sanitizeSelection(editor)
@@ -325,29 +389,85 @@ function applyRevert(editor: Editor, item: DesignChangeItem): boolean {
   if (item.changeType === 'modified') {
     if (!item.beforeNode || !editor.state.doc.nodes[item.nodeId]) return false
     let ok = false
-    editor.change(`撤销图层修改：${item.name}`, draft => { ok = restoreModifiedNode(draft, item) })
+    editor.change(`撤销图层修改：${item.name}`, draft => { ok = restoreModifiedNode(draft, item, editor.state.page) })
     return ok
   }
 
   if (item.changeType === 'added') {
     if (!editor.state.doc.nodes[item.nodeId]) return false
-    editor.change(`撤销新增图层：${item.name}`, draft => { restoreAddedNode(draft, item) })
-    return true
+    let ok = false
+    editor.change(`撤销新增图层：${item.name}`, draft => { ok = restoreAddedNode(draft, item, editor.state.page) })
+    return ok
   }
 
   if (item.changeType === 'deleted') {
     if (!item.beforeNode || editor.state.doc.nodes[item.nodeId]) return false
-    editor.change(`恢复被删图层：${item.name}`, draft => { restoreDeletedNode(draft, item, editor.state.page) })
-    return true
+    let ok = false
+    editor.change(`恢复被删图层：${item.name}`, draft => { ok = restoreDeletedNode(draft, item, editor.state.page) })
+    return ok
   }
 
   return false
 }
 
-function purgeDraftNode(draft: DesignDocument, id: string) {
-  const target = draft.nodes[id]
-  if (!target) return
-  for (const child of [...target.children]) purgeDraftNode(draft, child)
+function detachNode(draft: DesignDocument, id: string) {
+  for (const page of draft.pages) {
+    if (page.children.includes(id)) page.children = page.children.filter(childId => childId !== id)
+  }
+  for (const node of Object.values(draft.nodes)) {
+    if (node.id === id || !node.children.includes(id)) continue
+    node.children = node.children.filter(childId => childId !== id)
+  }
+}
+
+function attachNode(draft: DesignDocument, id: string, location: NodeLocation, fallbackPageId: string) {
+  const parent = location.parentId && location.parentId !== id ? draft.nodes[location.parentId] : undefined
+  if (parent) {
+    if (parent.children.includes(id)) return
+    const index = Math.max(0, Math.min(location.childIndex ?? parent.children.length, parent.children.length))
+    parent.children.splice(index, 0, id)
+    return
+  }
+  const page = draft.pages.find(item => item.id === location.pageId)
+    || draft.pages.find(item => item.id === fallbackPageId)
+    || draft.pages[0]
+  if (!page || page.children.includes(id)) return
+  const index = Math.max(0, Math.min(location.childIndex ?? page.children.length, page.children.length))
+  page.children.splice(index, 0, id)
+}
+
+function relocateNode(draft: DesignDocument, id: string, location: NodeLocation, fallbackPageId: string) {
+  if (!draft.nodes[id]) return
+  detachNode(draft, id)
+  attachNode(draft, id, location, fallbackPageId)
+}
+
+function restoreOriginalLocations(draft: DesignDocument, item: DesignChangeItem, fallbackPageId: string) {
+  if (!item.originalLocations) return
+  for (const [id, location] of Object.entries(item.originalLocations)) {
+    if (draft.nodes[id]) relocateNode(draft, id, location, fallbackPageId)
+  }
+}
+
+function subtreeIds(draft: DesignDocument, rootId: string): Set<string> {
+  const ids = new Set<string>()
+  const visit = (id: string) => {
+    if (ids.has(id)) return
+    ids.add(id)
+    const node = draft.nodes[id]
+    if (!node) return
+    for (const childId of node.children) visit(childId)
+  }
+  visit(rootId)
+  return ids
+}
+
+/** Deletes an AI-created subtree while never touching pre-existing layers that
+ * were relocated out first (or are still owned by another revert item). */
+function purgeCreatedSubtree(draft: DesignDocument, id: string) {
+  const node = draft.nodes[id]
+  if (!node) return
+  for (const childId of [...node.children]) purgeCreatedSubtree(draft, childId)
   delete draft.nodes[id]
 }
 
@@ -365,59 +485,103 @@ function restoreInteractions(draft: DesignDocument, item: DesignChangeItem) {
 
 /** Restores the whole snapshot node — layout, sizing, constraints, effects, blend,
  * clip, interactions, variable bindings and children order — while keeping node
- * identity and dropping only children that no longer exist in the document. */
-function restoreModifiedNode(draft: DesignDocument, item: DesignChangeItem): boolean {
-  const target = draft.nodes[item.nodeId]
-  if (!item.beforeNode || !target) return false
-  const restored = cloneNode(item.beforeNode)
-  const children = restored.children.filter(id => id !== item.nodeId && !!draft.nodes[id])
-  for (const id of target.children) {
-    if (!children.includes(id)) purgeDraftNode(draft, id)
+ * identity, reclaiming pre-existing children, and reclaiming only AI-created
+ * descendants so user layers are never deleted. */
+function restoreModifiedNode(
+  draft: DesignDocument,
+  item: DesignChangeItem,
+  fallbackPageId: string,
+  preserveIds: ReadonlySet<string> = new Set(),
+  pendingRestoreIds: ReadonlySet<string> = new Set(),
+): boolean {
+  if (!item.beforeNode || !draft.nodes[item.nodeId]) return false
+  restoreOriginalLocations(draft, item, fallbackPageId)
+  const beforeChildren = item.beforeNode.children.filter(id => id !== item.nodeId)
+  const beforeSet = new Set(beforeChildren)
+  const currentTarget = draft.nodes[item.nodeId]
+  if (!currentTarget) return false
+  for (const childId of [...currentTarget.children]) {
+    if (beforeSet.has(childId)) continue
+    if (preserveIds.has(childId) || item.originalLocations?.[childId]) {
+      detachNode(draft, childId)
+      continue
+    }
+    detachNode(draft, childId)
+    purgeCreatedSubtree(draft, childId)
   }
-  // Reclaimed children may have been reparented by the AI; single-parent invariant
-  // means they must leave any other container first.
-  for (const id of children) {
-    for (const page of draft.pages) page.children = page.children.filter(cid => cid !== id)
+  const restored = cloneNode(item.beforeNode)
+  const children = beforeChildren.filter(id => id !== item.nodeId && (!!draft.nodes[id] || pendingRestoreIds.has(id)))
+  for (const childId of children) {
+    for (const page of draft.pages) {
+      if (page.children.includes(childId)) page.children = page.children.filter(cid => cid !== childId)
+    }
     for (const node of Object.values(draft.nodes)) {
-      if (node.id !== item.nodeId && node.children.includes(id)) node.children = node.children.filter(cid => cid !== id)
+      if (node.id !== item.nodeId && node.children.includes(childId)) {
+        node.children = node.children.filter(cid => cid !== childId)
+      }
     }
   }
   draft.nodes[item.nodeId] = { ...restored, id: item.nodeId, children }
   restoreInteractions(draft, item)
+  relocateNode(draft, item.nodeId, { pageId: item.pageId, parentId: item.parentId, childIndex: item.childIndex }, fallbackPageId)
   return true
 }
 
-function restoreAddedNode(draft: DesignDocument, item: DesignChangeItem): boolean {
+function restoreAddedNode(
+  draft: DesignDocument,
+  item: DesignChangeItem,
+  fallbackPageId: string,
+  preserveIds: ReadonlySet<string> = new Set(),
+): boolean {
   if (!draft.nodes[item.nodeId]) return false
-  for (const page of draft.pages) {
-    page.children = page.children.filter(id => id !== item.nodeId)
+  // Pre-existing layers moved into the AI container go back to their original
+  // parent/page before the container itself is removed.
+  restoreOriginalLocations(draft, item, fallbackPageId)
+  for (const id of subtreeIds(draft, item.nodeId)) {
+    if (id !== item.nodeId && preserveIds.has(id)) detachNode(draft, id)
   }
-  for (const node of Object.values(draft.nodes)) {
-    if (node.children.includes(item.nodeId)) {
-      node.children = node.children.filter(id => id !== item.nodeId)
-    }
-  }
-  purgeDraftNode(draft, item.nodeId)
+  detachNode(draft, item.nodeId)
+  purgeCreatedSubtree(draft, item.nodeId)
   return true
 }
 
-function restoreDeletedNode(draft: DesignDocument, item: DesignChangeItem, fallbackPageId: string): boolean {
+function deletedParentsFirst(items: readonly DesignChangeItem[]): DesignChangeItem[] {
+  const byNodeId = new Map(items.map(item => [item.nodeId, item]))
+  const ordered: DesignChangeItem[] = []
+  const visiting = new Set<string>()
+  const done = new Set<string>()
+  const visit = (item: DesignChangeItem) => {
+    if (done.has(item.nodeId)) return
+    if (visiting.has(item.nodeId)) return
+    visiting.add(item.nodeId)
+    const parent = item.parentId ? byNodeId.get(item.parentId) : undefined
+    if (parent) visit(parent)
+    visiting.delete(item.nodeId)
+    done.add(item.nodeId)
+    ordered.push(item)
+  }
+  for (const item of items) visit(item)
+  return ordered
+}
+
+function restoreDeletedNode(
+  draft: DesignDocument,
+  item: DesignChangeItem,
+  fallbackPageId: string,
+  pendingRestoreIds: ReadonlySet<string> = new Set(),
+): boolean {
   if (!item.beforeNode || draft.nodes[item.nodeId]) return false
   const restored = cloneNode(item.beforeNode)
-  draft.nodes[item.nodeId] = restored
-  const parent = item.parentId ? draft.nodes[item.parentId] : undefined
-  if (parent) {
-    if (!parent.children.includes(item.nodeId)) {
-      const idx = Math.min(item.childIndex ?? parent.children.length, parent.children.length)
-      parent.children.splice(idx, 0, item.nodeId)
-    }
-  } else {
-    const page = draft.pages.find(p => p.id === item.pageId) || draft.pages.find(p => p.id === fallbackPageId) || draft.pages[0]
-    if (page && !page.children.includes(item.nodeId)) {
-      const idx = Math.min(item.childIndex ?? page.children.length, page.children.length)
-      page.children.splice(idx, 0, item.nodeId)
-    }
+  const children = restored.children.filter(id => id !== item.nodeId && (!!draft.nodes[id] || pendingRestoreIds.has(id)))
+  // Existing children may have been reparented by the AI; reclaim them so the
+  // restored tree keeps the single-parent invariant.
+  for (const childId of children) {
+    if (draft.nodes[childId]) detachNode(draft, childId)
   }
+  restored.children = children
+  detachNode(draft, item.nodeId)
+  draft.nodes[item.nodeId] = restored
+  attachNode(draft, item.nodeId, { pageId: item.pageId, parentId: item.parentId, childIndex: item.childIndex }, fallbackPageId)
   restoreInteractions(draft, item)
   return true
 }

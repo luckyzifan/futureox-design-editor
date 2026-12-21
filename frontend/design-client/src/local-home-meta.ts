@@ -11,6 +11,7 @@ export type LocalHomeMeta = Readonly<{
 
 const MAX_PINNED = 64
 const MAX_FOLDERS = 32
+export const MAX_FOLDER_ENTRIES = 256
 const MAX_THUMBNAILS = 24
 const MAX_THUMBNAIL_BYTES = 262_144
 const SAFE_THUMBNAIL_URL = /^(?:data:image\/(?:png|jpeg|webp|svg\+xml);base64,[a-z0-9+/=]+|blob:[^\s]+)$/i
@@ -46,10 +47,13 @@ function sanitizeMeta(input: unknown): LocalHomeMeta {
   }
   const folders: Record<string, string> = {}
   if (record.folders && typeof record.folders === 'object' && !Array.isArray(record.folders)) {
+    let folderEntries = 0
     for (const [id, folder] of Object.entries(record.folders as Record<string, unknown>)) {
+      if (folderEntries >= MAX_FOLDER_ENTRIES) break
       if (id.length > 0 && id.length <= 256 && typeof folder === 'string' && folder.trim() && folder.trim().length <= 64) {
         const clean = folder.trim()
         folders[id] = clean
+        folderEntries += 1
         if (folderNamesSet.size < MAX_FOLDERS) folderNamesSet.add(clean)
       }
     }
@@ -127,6 +131,10 @@ export function createLocalHomeMetaStore(storage: () => Pick<Storage, 'getItem' 
         folderNames.add(clean)
       } else {
         delete folders[id]
+      }
+      const folderIds = Object.keys(folders)
+      if (folderIds.length > MAX_FOLDER_ENTRIES) {
+        for (const stale of folderIds.slice(0, folderIds.length - MAX_FOLDER_ENTRIES)) delete folders[stale]
       }
       write({ ...current, folders, folderNames: [...folderNames] })
     },

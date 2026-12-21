@@ -230,6 +230,11 @@ export function VectorBrushPanel({ editor, node }: { editor: Editor; node: Desig
                   n => {
                     n.network = network
                     delete n.vectorBrush
+                    // The fitted pressure profile followed the open guide
+                    // centerline. The expanded outline is its own closed
+                    // silhouette, so keeping that profile would fail seam
+                    // validation and distort the new shape.
+                    for (const stroke of n.strokes) delete stroke.widthProfile
                   },
                   '展开矢量笔刷（可撤销）',
                 )

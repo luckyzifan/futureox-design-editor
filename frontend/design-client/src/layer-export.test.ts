@@ -156,6 +156,8 @@ test('ordinary sRGB layer presets use the top bar sRGB encoding and HDR still re
   expect(blocked).toContain('请先选择与顶部导出相同的输出编码')
   expect(blocked).toContain('disabled')
   expect(metadata.layerExportColorOutput(blank(), shape.id, '')).toBeUndefined()
+  expect(metadata.layerExportColorOutput(blank(), shape.id, 'srgb')).toBeUndefined()
+  expect(metadata.layerExportColorOutput(blank(), shape.id, 'display-p3')).toEqual({ space: 'display-p3', toneMap: 'clip' })
 })
 
 test('Sketch offers vector PDF for Classic, Perceptual and Vibrant ramps and blocks HDR compositions', () => {

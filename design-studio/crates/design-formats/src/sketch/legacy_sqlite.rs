@@ -12,7 +12,6 @@ use plist::{
     stream::{BinaryReader, Event},
 };
 use serde_json::{Map, Value, json};
-use sha1::{Digest as _, Sha1};
 use std::collections::{BTreeMap, HashSet};
 use std::io::Cursor;
 
@@ -498,9 +497,7 @@ fn hex_bytes(bytes: &[u8]) -> String {
 }
 
 fn sha1_hex(bytes: &[u8]) -> String {
-    let mut h = Sha1::new();
-    h.update(bytes);
-    hex_bytes(&h.finalize())
+    futureox_design_runtime::native_accel::sha1_hex(bytes)
 }
 
 fn mapped_sketch_class(raw: &str) -> Option<&'static str> {

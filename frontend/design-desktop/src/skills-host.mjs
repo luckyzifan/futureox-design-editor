@@ -6,11 +6,13 @@
 import { lstat, mkdir, readdir, readFile, realpath, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { writeFileAtomic } from './atomic-replace.mjs'
+import { createHostErrorReporter } from './host-error-log.mjs'
 import { hasHostPathOrOsError } from './security.mjs'
 
 const MAX_SKILL_BYTES = 64 * 1024
 const SLUG_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/
 const STATE_FILENAME = '.skills-state.json'
+const reportDefaultSkillsError = createHostErrorReporter()
 
 function sanitizeFrontmatterValue(raw, maxLen) {
   return String(raw ?? '')
@@ -164,14 +166,18 @@ function presentBuiltinSkill(skill, locale) {
   }
 }
 
-export function createDesignSkillsHost({ skillsDir, locale } = {}) {
+export function createDesignSkillsHost({ skillsDir, locale, reportError = reportDefaultSkillsError } = {}) {
   const rootDir = () => typeof skillsDir === 'function' ? skillsDir() : skillsDir
   const currentLocale = requested => resolveSkillsLocale(locale, requested)
   const stateFilePath = () => {
     const dir = rootDir()
     return dir ? path.join(dir, STATE_FILENAME) : ''
   }
+  const reportSkillsError = operation => {
+    try { reportError(operation) } catch (failure) { void failure }
+  }
   let disabledSet = null
+  let disabledKey = null
   let tail = Promise.resolve()
   const enqueue = task => {
     const run = tail.then(task, task)
@@ -180,15 +186,18 @@ export function createDesignSkillsHost({ skillsDir, locale } = {}) {
   }
 
   async function loadDisabledSet() {
-    if (disabledSet) return disabledSet
     const file = stateFilePath()
+    const key = file || ''
+    if (disabledSet && disabledKey === key) return disabledSet
     if (!file) {
       disabledSet = new Set()
+      disabledKey = key
       return disabledSet
     }
-    const raw = await readFile(file, 'utf8').catch(err => (err?.code === 'ENOENT' ? '' : Promise.reject(err)))
+    const raw = await readFile(file, 'utf8').catch(err => (err?.code === 'ENOENT' || err?.code === 'ENOTDIR' ? '' : Promise.reject(err)))
     if (!raw.trim()) {
       disabledSet = new Set()
+      disabledKey = key
       return disabledSet
     }
     let parsed
@@ -204,6 +213,7 @@ export function createDesignSkillsHost({ skillsDir, locale } = {}) {
       ? parsed.disabled.filter(name => typeof name === 'string' && SLUG_RE.test(name))
       : []
     disabledSet = new Set(entries)
+    disabledKey = key
     return disabledSet
   }
 
@@ -213,13 +223,20 @@ export function createDesignSkillsHost({ skillsDir, locale } = {}) {
       await writeFileAtomic(file, JSON.stringify({ disabled: [...nextSet].sort() }, null, 2), { mode: 0o600 })
     }
     disabledSet = nextSet
+    disabledKey = file || ''
   }
 
   async function scanUserSkills() {
     const dir = rootDir()
     if (!dir) return []
-    const entries = await readdir(dir, { withFileTypes: true }).catch(() => [])
-    const realRoot = await realpath(dir).catch(() => '')
+    const entries = await readdir(dir, { withFileTypes: true }).catch(error => {
+      if (error?.code !== 'ENOENT') reportSkillsError('skills-scan')
+      return []
+    })
+    const realRoot = await realpath(dir).catch(error => {
+      if (error?.code !== 'ENOENT') reportSkillsError('skills-scan')
+      return ''
+    })
     if (!realRoot) return []
     const out = []
     for (const ent of entries) {

@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, test } from 'vitest'
 import { Editor } from './engine'
-import { blank, node, paint, type Paint } from './model'
+import { blank, defaultImageAdjust, node, paint, type Matrix, type Paint } from './model'
 import {
   applyImageFillMode,
   canFillNodeWithPlacedImage,
   cancelImageCropEdit,
+  cancelImageCropSession,
   clearPlaceImageQueue,
   closeImageCrop,
   commitImageCropEdit,
@@ -22,11 +23,12 @@ import {
   previewImageCrop,
   requestImageCrop,
   resizeCropBounds,
+  replaceImageFill,
   updateImageAdjustField,
 } from './image-editing'
 import { allParents, worldMatrix } from './geometry'
 import { boxFromPoints } from './ImageCropAndPlaceOverlay'
-import { panImageTransform } from './image-crop'
+import { panImageTransform, rotateImageTransform } from './image-crop'
 
 const PNG_1X1 = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO7+fX8AAAAASUVORK5CYII='
 
@@ -282,4 +284,53 @@ describe('image-editing (#1927)', () => {
     expect(upper.height).toBeCloseTo(50, 6)
     expect(boxFromPoints({ x: 10, y: 10 }, { x: 110, y: 20 }, null)).toEqual({ x: 10, y: 10, width: 100, height: 10 })
   })
+})
+
+
+test('Esc cancel rolls back every committed crop rotation without polluting undo history', () => {
+  const { editor, rect } = makeEditor()
+  editor.update([rect.id], node => { node.name = 'Earlier rename' }, '重命名')
+  const baseline = editor.state.doc
+  const paintId = baseline.nodes[rect.id].fills[0].id
+  expect(requestImageCrop(editor, rect.id, paintId)).toBe(true)
+  const start = [1, 0, 0, 1, 0, 0] as Matrix
+  const first = rotateImageTransform(start, rect.width, rect.height, true)
+  expect(previewImageCrop(editor, rect.id, paintId, first)).toBe(true)
+  expect(commitImageCropEdit(editor)).toBe(true)
+  const second = rotateImageTransform(first, rect.width, rect.height, true)
+  expect(previewImageCrop(editor, rect.id, paintId, second)).toBe(true)
+  expect(commitImageCropEdit(editor)).toBe(true)
+  expect(editor.state.doc.nodes[rect.id].fills[0].transform).toBeDefined()
+  // An in-progress uncommitted drag after committed turns is also discarded.
+  const third = rotateImageTransform(second, rect.width, rect.height, true)
+  expect(previewImageCrop(editor, rect.id, paintId, third)).toBe(true)
+  cancelImageCropSession(editor)
+  const canceled = editor.state.doc.nodes[rect.id]
+  expect(canceled.name).toBe('Earlier rename')
+  expect(canceled.fills[0].transform).toBeUndefined()
+  expect(editor.canUndo).toBe(true)
+  editor.undo()
+  expect(editor.state.doc.nodes[rect.id].name).not.toBe('Earlier rename')
+  expect(editor.state.doc.nodes[rect.id].fills[0].transform).toBeUndefined()
+})
+
+test('replacing an image fill preserves Fit/Tile/crop placement and all seven adjustments', () => {
+  const original: Paint = {
+    ...paint('#ffffff', 'image'),
+    image: 'data:image/png;base64,old',
+    fit: 'contain',
+    transform: [1.2, 0.1, -0.1, 0.9, 0.2, 0.3],
+    tile: { mode: 'grid', size: [12, 8], offset: [2, 3], scale: 1.5, rotation: 30 },
+    adjust: { ...defaultImageAdjust(), exposure: 0.5, contrast: -0.2, color: 0.4, temperature: 0.3, tint: -0.1, highlights: 0.2, shadows: 0.25 },
+    video: 'data:video/webm;base64,AAAA',
+    videoSettings: { autoplay: true, muted: true },
+  }
+  const replaced = replaceImageFill(original, 'data:image/png;base64,new')
+  expect(replaced.image).toBe('data:image/png;base64,new')
+  expect(replaced.fit).toBe('contain')
+  expect(replaced.transform).toEqual(original.transform)
+  expect(replaced.tile).toEqual(original.tile)
+  expect(replaced.adjust).toEqual(original.adjust)
+  expect(replaced.video).toBeUndefined()
+  expect(replaced.videoSettings).toBeUndefined()
 })

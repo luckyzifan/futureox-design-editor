@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { aaBoundary, contrastRatio, convertEncoded, hsbToRgb, srgbLuminance, type PickerSpace } from './color-field'
+import { aaBoundary, contrastRatio, hsbToRgb, srgbLuminance, type PickerSpace } from './color-field'
 
 function referenceSrgbLuminance(rgb: readonly [number, number, number]) {
   const linear = rgb.map(channel => {
@@ -15,16 +15,23 @@ function referenceContrastRatio(foreground: readonly [number, number, number], b
   return (lighter + 0.05) / (darker + 0.05)
 }
 
-function referenceSrgbOf(space: PickerSpace, rgb: readonly [number, number, number]) {
-  const encoded = space === 'srgb' ? rgb : convertEncoded(rgb, 'display-p3', 'srgb')
-  return encoded.map(channel => Math.min(1, Math.max(0, channel))) as [number, number, number]
+const P3_Y: readonly [number, number, number] = [0.2289745640697488, 0.6917385218365064, 0.079286914093745]
+function referenceP3Luminance(rgb: readonly [number, number, number]) {
+  const linear = rgb.map(channel => {
+    const value = Math.max(0, channel)
+    return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4
+  })
+  return Math.max(0, P3_Y[0] * linear[0] + P3_Y[1] * linear[1] + P3_Y[2] * linear[2])
 }
-
 function referenceAaBoundary(hue: number, space: PickerSpace, background: readonly [number, number, number], target = 4.5) {
   const points: string[] = []
+  const backgroundLuminance = referenceSrgbLuminance(background)
   const at = (saturation: number, brightness: number) => {
     const rgb = hsbToRgb(hue, saturation, brightness).map(channel => channel / 255) as [number, number, number]
-    return referenceContrastRatio(referenceSrgbOf(space, rgb), background)
+    const foregroundLuminance = space === 'srgb' ? referenceSrgbLuminance(rgb) : referenceP3Luminance(rgb)
+    const lighter = Math.max(foregroundLuminance, backgroundLuminance)
+    const darker = Math.min(foregroundLuminance, backgroundLuminance)
+    return (lighter + 0.05) / (darker + 0.05)
   }
   for (let step = 0; step <= 24; step++) {
     const brightness = step / 24

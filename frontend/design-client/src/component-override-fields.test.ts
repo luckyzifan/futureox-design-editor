@@ -8,7 +8,7 @@ import { Editor } from './engine'
 import { editableNetwork } from './editable-network'
 import { editableInstancePath } from './sketch-instance-path'
 import { kernelLayout } from './kernel/picking'
-import { blank, node, paint, type DesignDocument } from './model'
+import { blank, node, paint, validateDocument, type DesignDocument } from './model'
 
 // test-setup.ts initializes the actual packaged CPU WASM. No renderer is used.
 function overrideFixture() {
@@ -221,4 +221,47 @@ test('precise vector descendant overrides and network conversion survive regener
       e.undo(); expect(layer(e, a).network).toEqual(network); expect(layer(e, a).vectorGeometry).toBeUndefined()
       e.redo(); expect(layer(e, a).vectorGeometry).toEqual(original); expectCanonical(e.state.doc)
     } finally { reopened?.dispose(); e.dispose() }
+})
+
+test('component instance spatial overrides survive edits, master updates and descendant resolution', async () => {
+  const { originNode } = await import('./component-fixtures')
+  const doc = blank('Component spatial overrides')
+  doc.schemaVersion = 24
+  const main = node('frame', 0, 0, 120, 120)
+  main.fills = []
+  main.component = { variants: {}, properties: {} }
+  const shape = node('rectangle', 0, 0, 40, 40)
+  main.children = [shape.id]
+  doc.nodes[main.id] = main
+  doc.nodes[shape.id] = shape
+  doc.pages[0].children = [main.id]
+  stampKeys(doc, main.id)
+  const a = insertInstance(doc, main.id, doc.pages[0].id, { x: 200, y: 0 })
+  const b = insertInstance(doc, main.id, doc.pages[0].id, { x: 400, y: 0 })
+  const e = new Editor(doc)
+  const pose = (rotateY: number) => ({
+    rotateX: 0, rotateY, rotateZ: 0, depth: 0, origin: [0.5, 0.5] as [number, number],
+    backfaceVisible: true, visible: true,
+  })
+  try {
+    e.update([a], { spatial: { pose: pose(30) } })
+    expect(e.state.doc.nodes[a].spatial?.pose?.rotateY, e.state.message).toBe(30)
+    expect(e.authoredDocument.nodes[a].instance!.overrides.$root?.spatial).toMatchObject({ pose: { rotateY: 30 } })
+    expect(e.state.doc.nodes[b].spatial).toBeUndefined()
+
+    e.update([main.id], { spatial: { pose: pose(45) } })
+    expect(e.state.doc.nodes[a].spatial?.pose?.rotateY).toBe(30)
+    expect(e.state.doc.nodes[b].spatial?.pose?.rotateY).toBe(45)
+    expect(e.state.doc.nodes[main.id].spatial?.pose?.rotateY).toBe(45)
+
+    const childId = originNode(e.state.doc, a, shape.id).id
+    e.update([childId], { spatial: { pose: pose(15) } })
+    expect(e.state.doc.nodes[childId].spatial?.pose?.rotateY).toBe(15)
+    expect(e.authoredDocument.nodes[a].instance!.overrides[shape.id]?.spatial).toMatchObject({ pose: { rotateY: 15 } })
+    expect(originNode(e.state.doc, b, shape.id).spatial).toBeUndefined()
+    expect(() => validateDocument(JSON.parse(JSON.stringify(e.authoredDocument)))).not.toThrow()
+    expectCanonical(e.authoredDocument)
+  } finally {
+    e.dispose()
+  }
 })

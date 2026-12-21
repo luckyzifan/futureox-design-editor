@@ -10,6 +10,16 @@
 
 #include <string.h>
 
+#if defined(FUTUREOX_HAVE_AARCH64_ASM)
+extern void futureox_asm_aarch64_dct8x8_quantize_zigzag_f64(
+    const double block[64],
+    const double cos_tab[64],
+    const double cos_tab_t[64],
+    const uint8_t quant[64],
+    int16_t out_zz[64]
+);
+#endif
+
 #if defined(__aarch64__) || defined(_M_ARM64)
 #include <arm_neon.h>
 #define FUTUREOX_HAVE_NEON 1
@@ -385,6 +395,7 @@ void futureox_simd_rgb24_fill_block(
 // 4. Exact binary64 8x8 separable DCT-II + quantization + zigzag
 // ============================================================================
 
+#if !defined(FUTUREOX_HAVE_AARCH64_ASM)
 static const uint8_t FUTUREOX_JPEG_ZIGZAG[64] = {
      0u,  1u,  8u, 16u,  9u,  2u,  3u, 10u,
     17u, 24u, 32u, 25u, 18u, 11u,  4u,  5u,
@@ -395,6 +406,7 @@ static const uint8_t FUTUREOX_JPEG_ZIGZAG[64] = {
     58u, 59u, 52u, 45u, 38u, 31u, 39u, 46u,
     53u, 60u, 61u, 54u, 47u, 55u, 62u, 63u
 };
+#endif
 
 #if !defined(FUTUREOX_HAVE_NEON)
 // Exact headerless C11 mirror of Rust `(x).round().clamp(-1023.0, 1023.0) as i16`
@@ -488,7 +500,15 @@ void futureox_simd_dct8x8_quantize_zigzag_f64(
         return;
     }
 
-#if defined(FUTUREOX_HAVE_NEON)
+#if defined(FUTUREOX_HAVE_AARCH64_ASM)
+    // Leaf AArch64 assembly fast path: 4-row/4-v register-blocked exact
+    // binary64 dot products with fcvtas/saturating-narrow quantization and
+    // vector TBL zigzag packing. Keeps the C NEON path as the portable
+    // AArch64 fallback (e.g. MSVC ARM64) and the differential reference.
+    futureox_asm_aarch64_dct8x8_quantize_zigzag_f64(
+        block, cos_tab, cos_tab_t, quant, out_zz
+    );
+#elif defined(FUTUREOX_HAVE_NEON)
     // Pre-load `cos_tab_t` rows on demand without transposing per block; each
     // `x = 0..8` step updates all 8 independent output frequencies `u = 0..7`
     // in exact summation order.

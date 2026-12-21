@@ -1,4 +1,5 @@
 import type { DesignDocument, LayoutGrid } from '../../model'
+import type { FigmaColorSpace } from './colors'
 import { PluginApiError } from './errors'
 import { documentLayoutGridsToFigma, figmaLayoutGridsToDocument } from './layout-grids'
 import {
@@ -16,10 +17,10 @@ export type GridStyleView = {
   layoutGrids: StoredFigmaLayoutGrid[]
 }
 
-export function gridStyleView(id: string, style: { name: string; value: unknown }, description = ''): GridStyleView {
+export function gridStyleView(id: string, style: { name: string; value: unknown }, description = '', colorSpace: FigmaColorSpace = 'srgb'): GridStyleView {
   return {
     id, type: 'GRID', name: style.name, description,
-    layoutGrids: Array.isArray(style.value) ? documentLayoutGridsToFigma(style.value as LayoutGrid[]) : [],
+    layoutGrids: Array.isArray(style.value) ? documentLayoutGridsToFigma(style.value as LayoutGrid[], colorSpace) : [],
   }
 }
 
@@ -51,6 +52,7 @@ export type GridStyleHost = {
   currentStore(): PluginDataStore
   setStoreDirty(): void
   validateLayoutGrids(value: unknown): StoredFigmaLayoutGrid[]
+  colorSpace?: () => FigmaColorSpace
 }
 
 const assertGrid = (style: StyleRecord) => {
@@ -67,7 +69,7 @@ export function handleGridStyleHostOp(op: string, host: GridStyleHost): { handle
     for (const [id, style] of Object.entries(host.stagedDocument().designSystem?.styles ?? {})) {
       if (style.kind !== 'grid') continue
       seen.add(id)
-      items.push(gridStyleView(id, style, descriptionFor(stored, id)))
+      items.push(gridStyleView(id, style, descriptionFor(stored, id), host.colorSpace?.()))
     }
     for (const legacy of gridStyleList(stored)) {
       if (!seen.has(legacy.id)) items.push(legacyGridView(legacy, descriptionFor(stored, legacy.id, legacy.description)))
@@ -79,7 +81,7 @@ export function handleGridStyleHostOp(op: string, host: GridStyleHost): { handle
     const style = host.styleRecord(id)
     if (style) {
       assertGrid(style)
-      return { handled: true, value: gridStyleView(id, style, descriptionFor(host.currentStore(), id)) }
+      return { handled: true, value: gridStyleView(id, style, descriptionFor(host.currentStore(), id), host.colorSpace?.()) }
     }
     const stored = host.currentStore()
     const item = gridStyleGet(stored, id)
@@ -106,7 +108,7 @@ export function handleGridStyleHostOp(op: string, host: GridStyleHost): { handle
         host.markCommandsDirty()
       }
       if (body.layoutGrids !== undefined) {
-        host.writeStyle(id, { value: figmaLayoutGridsToDocument(host.validateLayoutGrids(body.layoutGrids)) })
+        host.writeStyle(id, { value: figmaLayoutGridsToDocument(host.validateLayoutGrids(body.layoutGrids), host.colorSpace?.()) })
       }
       return { handled: true, value: null }
     }

@@ -564,8 +564,14 @@ async fn dispatch_sqlite(backend: &Backend, method: &str, params: &RawValue) -> 
                 revision: i64,
                 title: String,
                 note: Option<String>,
+                #[serde(default)]
+                session_id: Option<String>,
             }
             let request = parse_params::<LabelRevision>(params)?;
+            backend
+                .workspace()?
+                .authorize_document_write(&request.id, request.session_id.as_deref())
+                .await?;
             backend
                 .workspace()?
                 .label_revision(
@@ -585,11 +591,20 @@ async fn dispatch_sqlite(backend: &Backend, method: &str, params: &RawValue) -> 
                 mutation_id: String,
                 title: String,
                 note: Option<String>,
+                #[serde(default)]
+                session_id: Option<String>,
             }
             let request = parse_params::<CreateMilestone>(params)?;
             let document: Value = serde_json::from_str(&request.document_json).map_err(|_| {
                 BackendError::new("INVALID_REQUEST", "documentJson must be valid JSON")
             })?;
+            let document_id = document.get("id").and_then(Value::as_str).ok_or_else(|| {
+                BackendError::new("INVALID_REQUEST", "Milestone document must include an ID")
+            })?;
+            backend
+                .workspace()?
+                .authorize_document_write(document_id, request.session_id.as_deref())
+                .await?;
             output(
                 backend
                     .workspace()?
@@ -1013,6 +1028,27 @@ pub(crate) struct FrameBuffer {
     limit: usize,
 }
 
+/// First `\n` byte index, scanning eight bytes per iteration. Supported
+/// targets are little-endian, so trailing zeros selects the first lane.
+fn find_newline(bytes: &[u8]) -> Option<usize> {
+    const LANES: u64 = 0x0101_0101_0101_0101;
+    const HIGHS: u64 = 0x8080_8080_8080_8080;
+    let mut chunks = bytes.chunks_exact(8);
+    for (index, chunk) in (&mut chunks).enumerate() {
+        let word = u64::from_le_bytes(chunk.try_into().unwrap());
+        let x = word ^ 0x0a0a_0a0a_0a0a_0a0a;
+        let zero = x.wrapping_sub(LANES) & !x & HIGHS;
+        if zero != 0 {
+            return Some(index * 8 + (zero.trailing_zeros() as usize >> 3));
+        }
+    }
+    let remainder = chunks.remainder();
+    remainder
+        .iter()
+        .position(|&byte| byte == b'\n')
+        .map(|index| bytes.len() - remainder.len() + index)
+}
+
 impl FrameBuffer {
     pub(crate) fn new(limit: usize) -> Self {
         Self {
@@ -1027,7 +1063,7 @@ impl FrameBuffer {
     /// the newline-terminated frame is complete.
     pub(crate) fn feed(&mut self, available: &[u8]) -> (usize, bool) {
         self.saw_data = true;
-        let newline = available.iter().position(|&c| c == b'\n');
+        let newline = find_newline(available);
         let length = newline.unwrap_or(available.len());
         if !self.oversized {
             if length > self.limit.saturating_sub(self.bytes.len()) {
@@ -1129,6 +1165,97 @@ pub fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sqlite_request(method: &str, params: Value) -> Request {
+        Request {
+            id: json!(1),
+            method: method.into(),
+            params: serde_json::value::to_raw_value(&params).unwrap(),
+            scheduling: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn milestone_and_label_writes_require_the_document_write_lease() {
+        let root = std::env::temp_dir().join(format!("milestone-lease-{}", crate::unique_id()));
+        std::fs::create_dir_all(root.join("recovery")).unwrap();
+        let id = "10000000-0000-0000-0000-000000000001";
+        let writer = "20000000-0000-0000-0000-000000000001";
+        let observer = "20000000-0000-0000-0000-000000000002";
+        let workspace = crate::workspace::WorkspaceStore::open(&root.join("workspace.sqlite3"))
+            .await
+            .unwrap();
+        let document = json!({
+            "schemaVersion": 6,
+            "id": id,
+            "name": "Design",
+            "pages": [{"id": "10000000-0000-0000-0000-000000000002", "name": "Page", "background": "#ffffff", "children": []}],
+            "nodes": {}
+        });
+        workspace.commit(&document, None, "seed").await.unwrap();
+        let presence = crate::workspace::LocalPresence {
+            id: writer.into(),
+            name: "Writer".into(),
+            document_id: id.into(),
+            page_id: "10000000-0000-0000-0000-000000000002".into(),
+            view: [0.0, 0.0, 1.0],
+            cursor: None,
+            selection: Vec::new(),
+            writing: false,
+        };
+        let observed = workspace
+            .observe(
+                futureox_design_kernel::protocol::Envelope::Subscribe {
+                    view_name: "workspace".into(),
+                    view_hash: String::new(),
+                },
+                presence,
+            )
+            .await
+            .unwrap();
+        assert_eq!(observed["writable"], true);
+        let backend = Backend::new(&root.join("recovery"))
+            .unwrap()
+            .with_workspace(workspace);
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let label = sqlite_request(
+            "workspace.labelRevision",
+            json!({"id": id, "revision": 1, "title": "Release", "sessionId": observer}),
+        );
+        let denied = handle_sqlite_request(&backend, label, &cancel).await;
+        assert_eq!(denied.error.unwrap().code, "WORKSPACE_LOCKED");
+        let document_json = serde_json::to_string(&json!({
+            "schemaVersion": 6,
+            "id": id,
+            "name": "Milestone",
+            "pages": [{"id": "10000000-0000-0000-0000-000000000002", "name": "Page", "background": "#ffffff", "children": []}],
+            "nodes": {}
+        }))
+        .unwrap();
+        let milestone = sqlite_request(
+            "workspace.createMilestone",
+            json!({"documentJson": document_json, "expectedRevision": 1, "mutationId": "milestone-denied", "title": "Release", "sessionId": observer}),
+        );
+        let denied = handle_sqlite_request(&backend, milestone, &cancel).await;
+        assert_eq!(denied.error.unwrap().code, "WORKSPACE_LOCKED");
+        let milestone = sqlite_request(
+            "workspace.createMilestone",
+            json!({"documentJson": document_json, "expectedRevision": 1, "mutationId": "milestone-allowed", "title": "Release", "sessionId": writer}),
+        );
+        let allowed = handle_sqlite_request(&backend, milestone, &cancel).await;
+        assert!(allowed.error.is_none(), "{:?}", allowed.error);
+        assert_eq!(allowed.result.unwrap()["revision"], 2);
+        let label = sqlite_request(
+            "workspace.labelRevision",
+            json!({"id": id, "revision": 1, "title": "Release", "sessionId": writer}),
+        );
+        let allowed = handle_sqlite_request(&backend, label, &cancel).await;
+        assert!(allowed.error.is_none(), "{:?}", allowed.error);
+        assert_eq!(allowed.result.unwrap()["isMilestone"], true);
+        backend.close_stores().await;
+        drop(backend);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn frame_limit_drains_and_resynchronizes() {
@@ -1247,5 +1374,36 @@ printf '\000\000\000\030ftypisom\000\000\000\000isomavc1' > "$out"
         assert_eq!(response.result.unwrap()["container"], "mp4");
         assert!(output.is_file());
         std::fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod newline_scan_tests {
+    use super::find_newline;
+
+    #[test]
+    fn swar_newline_index_matches_scalar_scan_for_every_offset_and_pattern() {
+        let scalar = |bytes: &[u8]| bytes.iter().position(|&byte| byte == b'\n');
+        for len in 0..=80usize {
+            for newline in 0..=len {
+                let mut bytes = vec![0x41u8; len];
+                if newline < len {
+                    bytes[newline] = b'\n';
+                }
+                assert_eq!(find_newline(&bytes), scalar(&bytes), "len={len} newline={newline}");
+            }
+        }
+        let mut seed = 0x1234_5678u32;
+        let alphabet = [0u8, 1, 0x0a, 0x0b, 0x80, 0xff];
+        for len in 0..=96usize {
+            let mut bytes = Vec::with_capacity(len);
+            for _ in 0..len {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                bytes.push(alphabet[seed as usize % alphabet.len()]);
+            }
+            assert_eq!(find_newline(&bytes), scalar(&bytes), "adversarial len={len}");
+        }
     }
 }

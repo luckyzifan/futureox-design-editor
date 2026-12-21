@@ -51,7 +51,7 @@ export function captureDesignAiOwner(editor: Editor) {
 export function selectedDesignAiImage(editor: Editor): string | undefined {
   if (editor.state.selection.length !== 1) return
   const selected = editor.state.doc.nodes[editor.state.selection[0]]
-  if (!selected) return
+  if (!selected || selected.locked) return
   const images = selected.fills.filter(fill => fill.visible && fill.kind === 'image')
   return images.length === 1 && /^data:image\/(png|jpeg);base64,/.test(images[0].image || '') ? images[0].image : undefined
 }

@@ -4,7 +4,6 @@
 use crate::{font::FontResource, interop::Error, scene::Document};
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use serde_json::{Value, json};
-use sha1::{Digest, Sha1};
 use std::{borrow::Cow, collections::BTreeMap};
 
 const FONT_LIMIT: usize = 20 * 1024 * 1024;
@@ -80,8 +79,8 @@ pub(crate) fn export_fonts(doc: &Document, output: &mut Value) -> Result<(), Err
             .filter(|s| !s.is_empty())
             .or_else(|| face_name(&face, ttf_parser::name_id::POST_SCRIPT_NAME))
             .unwrap_or_else(|| font.family.clone());
-        let hash = Sha1::digest(&bytes);
-        let hex = format!("{hash:x}");
+        let hash = crate::native_accel::sha1_digest(&bytes);
+        let hex = futureox_design_foundation::hex::encode_lower(&hash);
         let mut duplicate_ref = false;
         if let Some(previous) = names.insert(name.clone(), (hex.clone(), font.index)) {
             if previous != (hex.clone(), font.index) {
@@ -245,8 +244,8 @@ pub(crate) fn import_fonts(
         if total > TOTAL_LIMIT {
             return Err(invalid("Sketch font resources exceed 24 MiB"));
         }
-        let hash = Sha1::digest(&bytes);
-        let hex = format!("{hash:x}");
+        let hash = crate::native_accel::sha1_digest(&bytes);
+        let hex = futureox_design_foundation::hex::encode_lower(&hash);
         let digest = data
             .pointer("/sha1/_data")
             .and_then(Value::as_str)

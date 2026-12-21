@@ -8,6 +8,8 @@ import type { AutomationCapabilities, AutomationMethod, AutomationRequest, Autom
 import { createEditorDesignAutomation } from './index'
 import { captureDesignPreview, PREVIEW_FORMATS, PREVIEW_LIMITS } from './export'
 import { captureRaster, rasterMethods, rasterParams, RASTER_LIMITS } from './raster'
+import { createBoundedFailureReporter } from '../bounded-error'
+import { recordLocalError } from '../local-diagnostics'
 
 const MAX_MESSAGE_BYTES = 32 * 1024 * 1024
 const STANDARD_MESSAGE_BYTES = 8 * 1024 * 1024
@@ -109,6 +111,14 @@ export function attachDesktopAutomation(editor: Editor, transport: DesktopAutoma
   let disposed = false
   let identity = ''
   const currentIdentity = () => `${editor.sessionGeneration}:${editor.state.doc.id}`
+  const reportRegistrationFailure = createBoundedFailureReporter({
+    label: 'Local automation registration failed',
+    record: error => { recordLocalError('automation', error) },
+  })
+  const reportEditHistoryFailure = createBoundedFailureReporter({
+    label: 'Local edit history could not be saved',
+    record: error => { recordLocalError('automation', error) },
+  })
   const register = () => {
     if (disposed || identity === currentIdentity()) return
     identity = currentIdentity()
@@ -116,7 +126,7 @@ export function attachDesktopAutomation(editor: Editor, transport: DesktopAutoma
     for (const controller of active.values()) controller.abort(bridgeError('STALE_SESSION', 'The selected design session changed'))
     // No paths, tokens, socket addresses, or generic IPC enter this renderer.
     void transport.register({ documentId: editor.state.doc.id, session: editor.sessionGeneration, name: editor.state.doc.name.slice(0, 256), methods })
-      .catch(error => console.warn('Local automation registration failed:', String(error)))
+      .catch(reportRegistrationFailure)
   }
   const respond = async (requestId: string, result: unknown, allowLarge = false) => {
     if (disposed) return
@@ -341,7 +351,7 @@ export function attachDesktopAutomation(editor: Editor, transport: DesktopAutoma
   const unsubscribeCancel = transport.onCancel(({ requestId }) => active.get(requestId)?.abort(bridgeError('CANCELLED', 'The automation request was cancelled')))
   const unsubscribeEditor = editor.subscribe(register)
   const unsubscribeEdits = editor.subscribeEdits(event => {
-    if (!disposed) void transport.recordEdit(event).catch(error => console.warn('Local edit history could not be saved:', String(error)))
+    if (!disposed) void transport.recordEdit(event).catch(reportEditHistoryFailure)
   })
   register()
   return () => {

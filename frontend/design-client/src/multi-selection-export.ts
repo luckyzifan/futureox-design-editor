@@ -1,8 +1,7 @@
-import { filename } from './export-names'
 import {
   SKETCH_EPS_REASON,
   fitSketchExport,
-  formatLayerExportStem,
+  formatLayerExportPath,
   layerExportColorOutput,
   layerPresetTarget,
   readLayerExportOptions,
@@ -122,13 +121,15 @@ export async function buildMultiSelectionExportFiles(
     const asset = await exportImage(doc, pageId, renderFormat, row.scale, colorOutput, options.signal, fitted, runOptions)
     let blob = asset.blob
     if (customPng || customJpeg || customWebp) {
-      blob = (await transcodePngBlob(blob, row.encoded as 'png' | 'jpeg' | 'webp', row.scale, rasterOpts)).blob
+      blob = (await transcodePngBlob(blob, row.encoded as 'png' | 'jpeg' | 'webp', row.scale, {
+        ...rasterOpts,
+        colorSpace: colorOutput?.space === 'display-p3' ? 'display-p3' : 'srgb',
+      })).blob
     }
     if (asset.width && asset.height) remaining = Math.max(0, remaining - asset.width * asset.height)
     const affixMode = readSketchExportAffixMode(doc, node, row.index)
     const naming = row.size.unit === 'x' ? row.setting : { ...row.setting, scale: 1 }
-    const ext = row.setting.format === 'jpeg' ? 'jpg' : row.setting.format === 'pdf-vector' ? 'pdf' : row.setting.format
-    const name = `${filename(formatLayerExportStem(node.name, naming, affixMode))}.${ext}`
+    const name = formatLayerExportPath(node.name, naming, affixMode)
     const key = name.normalize('NFC').toLowerCase()
     if (names.has(key)) throw new Error('导出设置生成了同名文件，请填写不同后缀')
     names.add(key)

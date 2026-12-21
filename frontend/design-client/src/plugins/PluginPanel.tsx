@@ -20,6 +20,7 @@ import {
 } from './rich-host/manifest'
 import type { PluginFetch } from './rich-host/network'
 import { openPlugin, openPluginParameterDiscovery, type PluginController } from './rich-host/runtime'
+import { desktopSystemFontRead } from './rich-host/system-font-source'
 import type { PluginCodegenOutput, PluginPromptRequest, PluginPromptResult } from './rich-host/session'
 import { buildSketchPluginBundle, isSketchPluginManifest, parseSketchManifest } from './rich-host/sketch-plugin'
 import { isNativePluginManifest, parseNativePluginManifest, type NativePluginManifest } from './rich-host/native-plugin'
@@ -821,7 +822,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
         fetch: desktopFetch,
         systemFonts: desktop?.fonts ? {
           list: async () => { const fonts = desktop.fonts!; let listed = await fonts.list(); for (let pages = 0; listed.status === 'ok' && listed.complete === false && pages < 64; pages++) listed = await fonts.list(); return listed.status === 'ok' ? listed.fonts : null },
-          read: async request => { const read = await desktop.fonts!.read(request); return read.status === 'ok' ? { face: read.font, data: read.data } : null },
+          read: async request => { const read = await desktop.fonts!.read(request); return read.status === 'ok' ? desktopSystemFontRead(read) : null },
         } : undefined,
         onNotify: message => { if (token === generation.current) { notified = true; setStatus(message) } },
         onUi: ui => {
@@ -833,15 +834,17 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
             if (desktop?.plugins) void desktop.plugins.closeUi()
             return
           }
-          uiState.current = { html: ui.html, width: ui.width, height: ui.height, visible: ui.visible }
+          // Keep collapsed panels running without showing a clamped native window.
+          const visible = ui.visible && ui.height > 0
+          uiState.current = { html: ui.html, width: ui.width, height: ui.height, visible }
           if (!desktop?.plugins) { if (!notified) setStatus(text.webUi); return }
           if (uiOpen.current && previous && previous.html === ui.html) {
-            if (previous.visible !== ui.visible) {
-              const toggled = desktop.plugins.setUiVisible?.({ visible: ui.visible })
+            if (ui.height > 0 && (previous.width !== ui.width || previous.height !== ui.height))
+              void desktop.plugins.resizeUi?.({ width: ui.width, height: ui.height })
+            if (previous.visible !== visible) {
+              const toggled = desktop.plugins.setUiVisible?.({ visible })
               void toggled?.then(result => { if (result?.status === 'error') setError(result.message) })
             }
-            if (previous.width !== ui.width || previous.height !== ui.height)
-              void desktop.plugins.resizeUi?.({ width: ui.width, height: ui.height })
             return
           }
           // Headless figma.showUI(..., { visible: false }) still opens a hidden
@@ -853,12 +856,12 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
             width: ui.width,
             height: ui.height,
             title: ui.title,
-            ...(ui.visible === false ? { visible: false } : {}),
+            ...(!visible ? { visible: false } : {}),
             ...(grant ? { grant } : {}),
           }).then(opened => {
             if (token !== generation.current) return
             if (opened.status === 'error') setError(opened.message)
-            else if (ui.visible && !notified) setStatus(text.desktopUi)
+            else if (visible && !notified) setStatus(text.desktopUi)
           })
         },
         onPostMessage: message => {

@@ -75,7 +75,7 @@ fn open(f: &Fixture) -> (Value, String) {
     let path = f.root.join("workset.json");
     fs::write(&path, serde_json::to_vec(&contents).unwrap()).unwrap();
     let status = f.open(path);
-    let slot = f.sessions.current.lock().unwrap();
+    let slot = f.sessions.current.write().unwrap();
     let rows = &slot.as_ref().unwrap().parts[0].index.entries;
     let key = format!("0:{}", rows.iter().position(|row| row.id == ROOT).unwrap());
     (status, key)
@@ -101,7 +101,7 @@ fn repeated_local_edits_reopen_undo_and_preserve_cold_source_without_global_rein
     assert_eq!(selected["nodes"], 2);
     assert!(!selected["json"].as_str().unwrap().contains("coldPayload"));
     let rows = || {
-        let slot = f.sessions.current.lock().unwrap();
+        let slot = f.sessions.current.write().unwrap();
         slot.as_ref().unwrap().parts[0].index.entries.as_ptr()
     };
     let initial_rows = rows();

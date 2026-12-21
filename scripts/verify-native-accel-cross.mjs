@@ -27,6 +27,7 @@ export const PORTABLE_C11_UNITS = Object.freeze([
   'cpu_features.c',
   'simd_scan.c',
   'png_filter_simd.c',
+  'sha1_hw.c',
   'sha256_hw.c',
   'platform_shm.c',
   'android_font_ndk.c',
@@ -72,10 +73,12 @@ export const AARCH64_ASM_UNITS = Object.freeze([
   'aarch64_blur_pixel_kernels.S',
   'aarch64_vector_color_kernels.S',
   'aarch64_resample_tint_kernels.S',
+  'aarch64_dct_kernels.S',
 ])
 
 export const AARCH64_ASM_CONSUMERS = Object.freeze([
   'simd_scan.c',
+  'surface_ops_simd.c',
   'gpu_buffer_simd.cpp',
   'scanline_simd.cpp',
   'box_blur_simd.cpp',
@@ -253,6 +256,7 @@ function buildCheckPlan({
     path.join(csrcDir, 'vector_color_simd.hpp'),
     path.join(csrcDir, 'surface_ops_simd.h'),
     path.join(csrcDir, 'bilinear_tint_simd.hpp'),
+    path.join(csrcDir, 'sha1_hw.h'),
     path.join(csrcDir, 'sha256_hw.h'),
     path.join(csrcDir, 'platform_shm.h'),
     path.join(csrcDir, 'android_font_ndk.h'),

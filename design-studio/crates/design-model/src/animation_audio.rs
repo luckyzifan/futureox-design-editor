@@ -77,6 +77,27 @@ pub struct AudioTrack {
     pub muted: bool,
 }
 
+#[inline]
+fn base64_data_byte(byte: u8) -> bool {
+    (byte.wrapping_sub(b'A') < 26)
+        | (byte.wrapping_sub(b'a') < 26)
+        | (byte.wrapping_sub(b'0') < 10)
+        | (byte == b'+')
+        | (byte == b'/')
+}
+
+/// Branchless standard-base64 alphabet check; LLVM folds the boolean bytes
+/// across each 16-byte block instead of short-circuiting per character.
+fn valid_base64_data(bytes: &[u8]) -> bool {
+    let (chunks, remainder) = bytes.as_chunks::<16>();
+    let whole = chunks.iter().fold(true, |ok, chunk| {
+        ok & chunk
+            .iter()
+            .fold(true, |block, &byte| block & base64_data_byte(byte))
+    });
+    whole & remainder.iter().fold(true, |ok, &byte| ok & base64_data_byte(byte))
+}
+
 pub fn validate(
     assets: &BTreeMap<String, AudioAsset>,
     tracks: &[AudioTrack],
@@ -100,9 +121,7 @@ pub fn validate(
         }
         let literal = asset.data.trim_end_matches('=');
         if asset.data.len() - literal.len() > 2
-            || !literal
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'/' || byte == b'+')
+            || !valid_base64_data(literal.as_bytes())
             || !header_matches(asset.format, &asset.data)
         {
             return Err("Motion audio must be embedded base64".into());
@@ -136,4 +155,31 @@ pub fn validate(
         return Err("Motion audio catalog contains an unreferenced asset".into());
     }
     Ok(chars)
+}
+
+#[cfg(test)]
+mod base64_validation_tests {
+    use super::*;
+
+    #[test]
+    fn branchless_base64_predicate_matches_scalar_alphabet_for_all_bytes() {
+        for byte in 0..=255u8 {
+            let expected = byte.is_ascii_alphanumeric() || byte == b'+' || byte == b'/';
+            assert_eq!(base64_data_byte(byte), expected, "byte={byte:#x}");
+        }
+        let alphabet: Vec<u8> = (b'A'..=b'Z')
+            .chain(b'a'..=b'z')
+            .chain(b'0'..=b'9')
+            .chain([b'+', b'/'])
+            .collect();
+        for len in 0..=80 {
+            let good: Vec<u8> = alphabet.iter().cycle().take(len).copied().collect();
+            assert!(valid_base64_data(&good), "len={len}");
+            for index in 0..len {
+                let mut bad = good.clone();
+                bad[index] = b'=';
+                assert!(!valid_base64_data(&bad), "len={len} index={index}");
+            }
+        }
+    }
 }

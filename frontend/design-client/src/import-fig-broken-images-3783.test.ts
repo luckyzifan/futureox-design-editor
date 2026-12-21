@@ -100,11 +100,17 @@ test('#3783 a hidden undecodable image is skipped with an explicit warning', () 
   expect(photo.fills ?? []).toHaveLength(0)
 })
 
-test('#3783 placeholder recovery does not flatten high-precision input or bypass the decoded image budget', () => {
+test('#3783 placeholder recovery degrades high-precision and oversized images per layer with warnings', () => {
   const deep = PNG_1X1.slice()
   deep[24] = 16
-  expect(() => importFig(figWithImage(deep))).toThrow(/color-managed/)
+  const highPrecision = importFig(figWithImage(deep))
+  validateDocument(highPrecision.document)
+  expect(Object.values(highPrecision.document.nodes).find(node => node.name === 'Photo')!.fills).toMatchObject([{ kind: 'solid', color: '#e5e7eb' }])
+  expect(highPrecision.warnings.some(warning => warning.includes('占位填充') && /16-bit|High-precision|color-managed/.test(warning))).toBe(true)
   const wide = PNG_1X1.slice()
   new DataView(wide.buffer).setUint32(16, 8193)
-  expect(() => importFig(figWithImage(wide))).toThrow(/8192/)
+  const oversized = importFig(figWithImage(wide))
+  validateDocument(oversized.document)
+  expect(Object.values(oversized.document.nodes).find(node => node.name === 'Photo')!.fills).toMatchObject([{ kind: 'solid', color: '#e5e7eb' }])
+  expect(oversized.warnings.some(warning => warning.includes('占位填充') && warning.includes('8192'))).toBe(true)
 })

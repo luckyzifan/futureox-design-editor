@@ -14,14 +14,26 @@ function previewKey(id: string, revision: number) {
   return `${id}:${revision}`
 }
 
+function touchHomePreview(key: string) {
+  const at = cacheOrder.indexOf(key)
+  if (at >= 0) cacheOrder.splice(at, 1)
+  cacheOrder.push(key)
+}
+
 export function cachedHomePreview(id: string, revision: number) {
-  return cache.get(previewKey(id, revision))
+  const key = previewKey(id, revision)
+  const url = cache.get(key)
+  if (url) touchHomePreview(key)
+  return url
 }
 
 export function rememberHomePreview(id: string, revision: number, blob: Blob) {
   const key = previewKey(id, revision)
   const existing = cache.get(key)
-  if (existing) return existing
+  if (existing) {
+    touchHomePreview(key)
+    return existing
+  }
   const url = URL.createObjectURL(blob)
   cache.set(key, url)
   cacheOrder.push(key)
@@ -32,6 +44,13 @@ export function rememberHomePreview(id: string, revision: number, blob: Blob) {
     if (revoked) URL.revokeObjectURL(revoked)
   }
   return url
+}
+
+/** Release all retained Home preview object URLs (session teardown/tests). */
+export function clearHomePreviewCache() {
+  for (const url of cache.values()) URL.revokeObjectURL(url)
+  cache.clear()
+  cacheOrder.length = 0
 }
 
 /** First visible frame on the first page, otherwise that page. */

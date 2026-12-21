@@ -68,6 +68,9 @@ void futureox_simd_rgb24_fill_block(
 //
 // `cos_tab_t` is the pre-transposed basis (`cos_tab_t[x*8 + u] == cos_tab[u*8 + x]`),
 // computed once per image so the hot block loop performs zero per-block transpose.
+// On AArch64 macOS/iOS/Linux/Android the call dispatches to the hand-written
+// `aarch64_dct_kernels.S` leaf kernel; C11 NEON / AVX / SSE2 / scalar paths
+// remain the portable fallback and differential oracle.
 void futureox_simd_dct8x8_quantize_zigzag_f64(
     const double block[64],
     const double cos_tab[64],
