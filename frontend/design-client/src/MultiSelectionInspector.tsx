@@ -294,7 +294,8 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
   }, [sharedTextValue, textIds.join(',')])
   const textSizing = textNodes.length === nodes.length && <TextSizingControls editor={editor} nodes={textNodes} sketch={sketch} />
   const roundedLayers = nodes.every(node => ROUNDED_RADIUS_KINDS.has(node.kind))
-  const cornerRadius = roundedLayers ? commonValue(nodes.map(node => commonValue(node.radii.map(radius => radius * readUnits(node.id).style)))) : undefined
+  const cornerRadii = roundedLayers ? nodes.map(node => node.radii.map(radius => radius * readUnits(node.id).style)) : []
+  const cornerRadius = roundedLayers ? commonValue(cornerRadii.map(values => commonValue(values))) : undefined
   const fillRuleState = selectionFillRuleState(editor.state.doc, ids, parents)
   const componentOptionsControl = showComponentOptions && <>
     <button type="button" aria-label={componentOptionsLabel} title={componentOptionsLabel}
@@ -459,7 +460,12 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
         <div className={sketch ? undefined : 'multi-appearance-row'}>
           {metricField('opacity', '透明度 %')}
           {roundedLayers && <MixedNumberField label={tr('圆角')} caption="⌜" historyLabel="圆角" unit="length" diagnosticFamily={2}
-            value={cornerRadius} min={0} onChange={radius => update('修改所选图层圆角', (node, units) => {
+            value={cornerRadius} bases={cornerRadii.flat()} min={0}
+            onExpression={expr => update('修改所选图层圆角', (node, units) => {
+              const scale = units(node.id).style
+              node.radii = node.radii.map(radius => Math.max(0, propertyExpression(expr, radius * scale, 'length') / scale)) as DesignNode['radii']
+            })}
+            onChange={radius => update('修改所选图层圆角', (node, units) => {
               const value = radius / units(node.id).style
               node.radii = [value, value, value, value]
             })} />}
@@ -559,11 +565,25 @@ export function MultiSelectionInspector({ editor, nodes }: { editor: Editor; nod
             />
           </label>
         )}
-        <MixedNumberField unitDescription={styleUnitDescription(editor.state.doc, textIds, editor.parentMap())} historyLabel="字号" diagnosticFamily={2} unit="length" label={tr("字号")} caption={locale === 'en' ? 'Sz' : '字号'} min={1} max={4096}
-          value={commonValue(textNodes.map(n => n.fontSize * readUnits(n.id).style))}
-          onChange={v => update('批量修改字号', (n, units) => setWholeTextFontSize(n, v / units(n.id).style), textIds)}/>
-        <MixedNumberField historyLabel="字重" diagnosticFamily={2} unit="number" label={tr("字重")} min={1} max={1000} value={commonValue(textNodes.map(n => n.textStyle?.weight ?? 400))}
-          onChange={weight => update('批量修改字重', n => applyWholeTextStyle(n, { weight }), textIds)}/>
+        {(() => {
+          const sizes = textNodes.map(n => n.fontSize * readUnits(n.id).style)
+          const weights = textNodes.map(n => n.textStyle?.weight ?? 400)
+          return <>
+            <MixedNumberField unitDescription={styleUnitDescription(editor.state.doc, textIds, editor.parentMap())} historyLabel="字号" diagnosticFamily={2} unit="length" label={tr("字号")} caption={locale === 'en' ? 'Sz' : '字号'} min={1} max={4096}
+              value={commonValue(sizes)} bases={sizes}
+              onExpression={expr => update('批量修改字号', (n, units) => {
+                const scale = units(n.id).style
+                const value = Math.max(1, Math.min(4096, propertyExpression(expr, n.fontSize * scale, 'length')))
+                setWholeTextFontSize(n, value / scale)
+              }, textIds)}
+              onChange={v => update('批量修改字号', (n, units) => setWholeTextFontSize(n, v / units(n.id).style), textIds)}/>
+            <MixedNumberField historyLabel="字重" diagnosticFamily={2} unit="number" label={tr("字重")} min={1} max={1000} value={commonValue(weights)} bases={weights}
+              onExpression={expr => update('批量修改字重', n => applyWholeTextStyle(n, {
+                weight: Math.max(1, Math.min(1000, propertyExpression(expr, n.textStyle?.weight ?? 400, 'number'))),
+              }), textIds)}
+              onChange={weight => update('批量修改字重', n => applyWholeTextStyle(n, { weight }), textIds)}/>
+          </>
+        })()}
         <label className="labeled-select">{tr("文字对齐")}<AppSelect
           ariaLabel={tr("文字对齐")}
           value={commonValue(textNodes.map(n => n.textStyle?.align ?? 'start')) ?? ''}

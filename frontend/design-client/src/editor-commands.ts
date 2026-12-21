@@ -1796,15 +1796,14 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
           editor.moveLayersToPage(target.id)
           break
         }
-        const receipt = editor.committedEditReceipt(editor.reparentMany(editor.topSelection(), target.id))
+        const moved = editor.topSelection()
+        const receipt = editor.committedEditReceipt(editor.reparentMany(moved, target.id, undefined, []))
         if (!receipt) break
         const ownsMove = () => editor.state.doc === receipt.document && editor.state.version === receipt.revision &&
           editor.state.page === page && editor.sessionGeneration === epoch
         if (!ownsMove()) break
-        editor.clearSelection()
-        if (!ownsMove()) break
-        const count = receipt.selection.length
-        const layerName = count === 1 ? before.nodes[receipt.selection[0]]?.name : undefined
+        const count = moved.length
+        const layerName = count === 1 ? before.nodes[moved[0]]?.name : undefined
         const subject = layerName || `${count} 个图层`
         editor.notify(`已将 ${subject} 移动到 ${target.name}`, { key: 'layersMovedToPage', pageName: target.name, layerName, count })
         break

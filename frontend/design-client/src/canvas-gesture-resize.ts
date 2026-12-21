@@ -13,11 +13,11 @@ export function resizeGestureArgs(
 ): Parameters<typeof resizeInBasis> | null {
   if (d.kind !== 'resize' && d.kind !== 'scale') return null
   const snapPixels = d.kind !== 'scale' && editor.state.snapPixels
+  const constrained = d.ids.length > 0 && d.ids.every(id => !!editor.state.doc.nodes[id]?.constrainProportions)
   if (d.basis && d.localBox) {
-    const n = editor.state.doc.nodes[d.ids[0]]
-    if (!n) return null
+    if (d.ids.length === 1 && !editor.state.doc.nodes[d.ids[0]]) return null
     return [d.basis, d.localBox, d.start, p, d.handle || 0,
-      d.kind === 'scale' || (!e.ctrlKey && ((d.ids.length === 1 && !!n.constrainProportions) || e.shiftKey)),
+      d.kind === 'scale' || (!e.ctrlKey && (constrained || e.shiftKey)),
       e.altKey,
       // Control suspends object snap and the aspect lock. Layer and frame
       // pixel snapping still follows the preference.
@@ -25,7 +25,7 @@ export function resizeGestureArgs(
   }
   return [[1, 0, 0, 1, d.box.x, d.box.y], { x: 0, y: 0, width: d.box.width, height: d.box.height },
     d.start, p, d.handle || 0,
-    d.kind === 'scale' || (e.shiftKey && !e.ctrlKey), e.altKey,
+    d.kind === 'scale' || (!e.ctrlKey && (constrained || e.shiftKey)), e.altKey,
     snapPixels, undefined, d.view.zoom]
 }
 
