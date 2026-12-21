@@ -1580,6 +1580,16 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           {warnings.map(warning => <p key={warning}>{warning}</p>)}
           {codegen.length ? <section className="dialog-card plugin-codegen" aria-label={text.codegen}>
             <h3>{text.codegen}</h3>
+            {running && controller.current?.mode === 'codegen' && controller.current.codegenPreferences.some(pref => pref.itemType === 'action') ? <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              {controller.current.codegenPreferences.filter(pref => pref.itemType === 'action').map(pref => (
+                <button key={pref.propertyName} type="button" onClick={() => {
+                  controller.current?.dispatchPreferencesChange(pref.propertyName).catch(cause => {
+                    setError(cause instanceof Error ? cause.message : String(cause))
+                    stop()
+                  })
+                }}>{pref.label}</button>
+              ))}
+            </div> : null}
             {codegen.map((output, index) => <div key={index}>
               {output.error ? <p role="alert">{output.error}</p> : null}
               {output.sections.map((section, sectionIndex) => <div key={sectionIndex}>

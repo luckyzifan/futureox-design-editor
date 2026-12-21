@@ -488,3 +488,28 @@ export const pluginDataExtension: AutomationExtension = {
     return { namespace: PLUGIN_DATA_NAMESPACE }
   },
 }
+
+/** Mode aliases recorded while a plugin batch renames collection modes, so a
+ * later queued `variable.setValue` still targets the renamed mode. */
+export type VariableModeAliases = Map<string, Map<string, string>>
+
+export function resolveVariableModeAlias(aliases: VariableModeAliases, collectionId: string, rawMode: string): string {
+  const map = aliases.get(collectionId)
+  if (!map) return rawMode
+  let current = rawMode
+  for (let hop = 0; hop < 64; hop++) {
+    const next = map.get(current)
+    if (!next || next === current) break
+    current = next
+  }
+  return current
+}
+
+export function recordVariableModeAlias(aliases: VariableModeAliases, collectionId: string, oldMode: string, newMode: string) {
+  let map = aliases.get(collectionId)
+  if (!map) { map = new Map(); aliases.set(collectionId, map) }
+  for (const [key, value] of map) {
+    if (value === oldMode) map.set(key, newMode)
+  }
+  map.set(oldMode, newMode)
+}
