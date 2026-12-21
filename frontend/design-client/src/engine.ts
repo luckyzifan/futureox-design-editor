@@ -1778,7 +1778,7 @@ export class Editor {
     this.clearTransientPreview()
     if (this.disposed || this.state.busy || this.transaction || !commitPendingEdits(this)) return null
     if (this.transaction || !targets.length || targets.length > 1000) return null
-    const seen = new Set<string>(), parents = allParents(this.state.doc)
+    const seen = new Set<string>(), parents = this.parentMap()
     for (const target of targets) {
       const index = target.kind === 'solid-fill' ? target.fillIndex : target.kind === 'solid-stroke' ? target.strokeIndex : -1
       if (!Number.isSafeInteger(index) || index < 0 || !this.state.selection.includes(target.nodeId)) return null
@@ -3447,7 +3447,7 @@ export class Editor {
         : this.state.doc.nodes[Components.instanceOwner(this.state.doc, id) || '']
     const target = owner?.instance?.componentId
     if (!target || !this.state.doc.nodes[target]) return
-    const parents = allParents(this.state.doc)
+    const parents = this.parentMap()
     let page = target
     while (parents.has(page)) page = parents.get(page)!
     this.switchPage(page)
@@ -3777,7 +3777,7 @@ export class Editor {
     const action = beginEditorAction(this, CanvasAction.layer, ActionSource.unknown, 222)
     try {
     ids = [...new Set(ids)]
-    const d = this.state.doc, parents = allParents(d), selected = new Set(ids)
+    const d = this.state.doc, parents = this.parentMap(), selected = new Set(ids)
     const roots = ids.filter(id => {
       if (!d.nodes[id] || d.nodes[id].locked) return false
       let p = parents.get(id)
@@ -4078,7 +4078,7 @@ export class Editor {
       if (replace) this.notifyEmptyClipboard()
       return
     }
-    const content=this.clipboard, before=this.state.doc, parents=allParents(before), selected=this.topSelection()
+    const content=this.clipboard, before=this.state.doc, parents=this.parentMap(), selected=this.topSelection()
     if(this.topSelection(true).length!==selected.length) {this.notify('粘贴目标包含锁定图层，请先解锁');return}
     const shared = selected.length && selected.every(id => parents.get(id) === parents.get(selected[0])) ? parents.get(selected[0]) : undefined
     const selectedContainers = !!selected.length && selected.every(id => {
@@ -4167,7 +4167,7 @@ export class Editor {
           if (sketch && !replace && !inPlace) tileSketchSection(d, destination, roots, parents)
           if (!replace && !sketch) numberFigmaSiblingCopies(d, content.roots, roots)
         },roots)
-        if(!roots.every(id=>allParents(this.state.doc).get(id)===destination))throw new Error(this.state.message)
+        if(!roots.every(id=>this.parentMap().get(id)===destination))throw new Error(this.state.message)
         selection.push(...roots)
       }
       if(!replace && !inPlace) this.duplicateOffset += 10
@@ -4251,7 +4251,7 @@ export class Editor {
       }, created)
       const committed = this.commit()
       if (!committed) throw new Error(this.state.message || '未能粘贴图层')
-      if (created.some((id, i) => allParents(this.state.doc).get(id) !== plan[i].parent)) {
+      if (created.some((id, i) => this.parentMap().get(id) !== plan[i].parent)) {
         this.undo()
         throw new Error('粘贴父级无效')
       }
@@ -4274,7 +4274,7 @@ export class Editor {
     return ids[0]
   }
   private activePasteContainer(copiedRoots: readonly string[], copiedNodes: Record<string, DesignNode>): string | undefined {
-    const doc = this.state.doc, parents = allParents(doc), selected = this.topSelection()
+    const doc = this.state.doc, parents = this.parentMap(), selected = this.topSelection()
     const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
     const valid = (target: string | undefined): string | undefined => {
       if (!target || copiedRoots.includes(target)) return undefined
@@ -4856,7 +4856,7 @@ export class Editor {
   }
   transformSelection(m: Matrix, label = '变换图层') {
     if (this.selectionSplitsLocked()) return
-    const doc = this.state.doc, ids = this.topSelection(), parents = allParents(doc)
+    const doc = this.state.doc, ids = this.topSelection(), parents = this.parentMap()
     const patches = uprightTransformPatches(doc, ids.map(id => ({ id, world: multiply(m, worldMatrix(doc, id, parents)) })), parents)
     const targetIds = Object.keys(patches)
     if (!targetIds.length) return
