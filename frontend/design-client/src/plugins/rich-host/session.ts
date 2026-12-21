@@ -2647,6 +2647,14 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         const stored = pluginStoreDirty ? pluginStore : readPluginData(editor.authoredDocument)
         return relaunchDataGet(stored, scope, id, pluginId)
       }
+      if (op === 'readPageBackgrounds') {
+        const id = shortText(body.id, 'id', 80)
+        const { document } = stagedView()
+        const page = document.pages.find(candidate => candidate.id === id)
+        if (!page) throw new PluginApiError('not_found', 'Page does not exist')
+        const { r, g, b, a = 1 } = hexToFigmaColor(page.background, figmaDocumentColorSpace(document))
+        return [{ type: 'SOLID', color: { r, g, b }, opacity: a, visible: true, blendMode: 'NORMAL' }]
+      }
       if (op === 'readDocument') { return documentView() }
       if (op === 'readNode') {
         const id = shortText(body.id, 'id', 80)
