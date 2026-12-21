@@ -67,8 +67,8 @@ function defaultChecked(tasks: readonly AllAssetTask[]): Set<string> {
   return new Set(tasks.filter(task => task.executable).map(task => task.id))
 }
 
-export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
-  editor: Editor; encode?: AllAssetEncoder; selectionOnly?: boolean
+export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose }: {
+  editor: Editor; encode?: AllAssetEncoder; selectionOnly?: boolean; onClose?: () => void
 }) {
   const { locale, uiMode } = useInterfacePreferences()
   const figmaMode = uiMode === 'figma'
@@ -169,9 +169,10 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false }: {
     run.scope === plan.scope && run.pageId === plan.pageId && runEncoding === encodingForRun &&
     run.items.length === checked.size && run.items.every(item => checked.has(item.task.id)) ? run : null
   function focusLayer(pageId: string, nodeId: string) {
-    if (editor.state.page !== pageId) editor.set({ page: pageId })
+    if (editor.state.page !== pageId && !editor.switchPage(pageId)) return
     editor.select([nodeId])
     void dispatchEditorCommand(editor, 'center-selection')
+    onClose?.()
   }
   useEffect(() => {
     for (const group of groups) {

@@ -1,3 +1,5 @@
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { AppSelect } from './AppSelect'
 import { worldToScreen, type CanvasCamera } from './canvas-camera'
 import type { PrototypeLink } from './canvas-navigation'
 import type { Editor } from './engine'
@@ -195,12 +197,12 @@ const WRITABLE_TRANSITION_KINDS = new Set<PrototypeAction['kind']>(['navigate', 
 export function CanvasPrototypeInteractionPopover({
   editor,
   link,
-  interaction,
-  action,
+  interaction: interactionProp,
+  action: actionProp,
   sourceId,
   eventIdx,
   actionIdx,
-  document,
+  document: documentProp,
   displayView,
   size,
   uiMode,
@@ -224,13 +226,23 @@ export function CanvasPrototypeInteractionPopover({
   onClose: () => void
 }) {
   const en = locale === 'en'
+  const [, bumpRevision] = useState(0)
+  const document = editor.state.doc ?? documentProp
+  const liveInteractions = prototypeCanvasInteractions(document, sourceId, uiMode === 'figma')
+  const interaction = liveInteractions?.[eventIdx] ?? interactionProp
+  const action = interaction.actions[actionIdx] ?? actionProp
+  const popoverRef = useRef<HTMLDivElement>(null)
+  const [measuredHeight, setMeasuredHeight] = useState(300)
   const midWorld = { x: (link.from.x + link.to.x) / 2, y: (link.from.y + link.to.y) / 2 }
   const midScreen = worldToScreen(displayView, midWorld)
-  const popW = 264, popH = 300
+  const popW = 264
   const minTop = (uiMode === 'sketch' ? 52 : 8) + (rulers ? 20 : 0)
   const safeBottom = uiMode === 'figma' ? 64 : 16
+  const availableHeight = Math.max(120, size.height - minTop - safeBottom)
+  const popH = Math.max(120, Math.min(measuredHeight, availableHeight))
   const left = Math.max(8, Math.min(midScreen.x - popW / 2, Math.max(8, size.width - popW - 8)))
-  const top = Math.max(minTop, Math.min(midScreen.y + 12, Math.max(minTop, size.height - popH - safeBottom)))
+  const maxTop = Math.max(minTop, size.height - popH - safeBottom)
+  const top = Math.max(minTop, Math.min(midScreen.y + 12, maxTop))
   const triggerLabels = en ? TRIGGER_LABELS_EN : TRIGGER_LABELS_ZH
   const actionLabels = en ? ACTION_LABELS_EN : ACTION_LABELS_ZH
   const actionOptions = WIRE_ACTION_OPTIONS.includes(action.kind)
@@ -267,18 +279,105 @@ export function CanvasPrototypeInteractionPopover({
       if (!ev || !act) return
       fn(ev, act)
     })
+    bumpRevision(value => value + 1)
   }
+  const durationValueRef = useRef(action.durationMs ?? 300)
+  const [durationDraft, setDurationDraft] = useState(() => String(action.durationMs ?? 300))
+  useEffect(() => {
+    const next = action.durationMs ?? 300
+    durationValueRef.current = next
+    setDurationDraft(String(next))
+  }, [action.durationMs, sourceId, eventIdx, actionIdx])
+  const commitDuration = (raw: string) => {
+    const trimmed = raw.trim()
+    const value = trimmed === '' ? NaN : Number(trimmed)
+    if (!Number.isFinite(value)) {
+      setDurationDraft(String(durationValueRef.current))
+      return
+    }
+    const next = Math.max(0, Math.min(10000, Math.round(value)))
+    if (next === durationValueRef.current) {
+      setDurationDraft(String(next))
+      return
+    }
+    durationValueRef.current = next
+    setDurationDraft(String(next))
+    updateInteraction(en ? 'Change prototype duration' : '修改原型时长', (_, targetAction) => {
+      targetAction.durationMs = next
+    })
+  }
+  useLayoutEffect(() => {
+    const element = popoverRef.current
+    if (!element) return
+    const measure = () => {
+      const rect = element.getBoundingClientRect()
+      const height = rect.height > 0 ? rect.height : (element.offsetHeight || element.scrollHeight)
+      if (height > 0) setMeasuredHeight(previous => Math.abs(previous - height) > 0.5 ? height : previous)
+    }
+    measure()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(measure)
+    observer.observe(element)
+    return () => observer.disconnect()
+  })
+  useLayoutEffect(() => {
+    const root = popoverRef.current
+    if (!root) return
+    const target = root.querySelector<HTMLElement>('.prototype-interaction-fields [role="combobox"], .prototype-interaction-fields input, .prototype-interaction-fields select, .prototype-interaction-fields button') ?? root
+    target.focus({ preventScroll: true })
+  }, [sourceId, eventIdx, actionIdx])
+  useEffect(() => {
+    const onPointerDown = (event: Event) => {
+      const root = popoverRef.current
+      if (!root) return
+      const target = event.target
+      if (target instanceof Node && root.contains(target)) return
+      if (target instanceof Element && target.closest('.app-select-menu')) return
+      onClose()
+    }
+    window.addEventListener('pointerdown', onPointerDown, true)
+    return () => window.removeEventListener('pointerdown', onPointerDown, true)
+  }, [onClose])
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      if (event.isComposing || event.keyCode === 229) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (!event.repeat) onClose()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [onClose])
+  const triggerOptions = TRIGGER_OPTIONS.map(trigger => ({ value: trigger, label: triggerLabels[trigger] }))
+  const actionSelectOptions = actionOptions.map(kind => ({ value: kind, label: actionLabels[kind] }))
+  const destinationOptions = [
+    ...(!action.target ? [{ value: '', label: en ? 'None' : '无' }] : []),
+    ...destinationIds.map(id => ({ value: id, label: document.nodes[id]?.name || id })),
+  ]
+  const originOptions = OVERLAY_ORIGINS.map(item => ({ value: item.value, label: en ? item.en : item.zh }))
+  const transitionOptions = [
+    { value: '', label: en ? 'Smart Animate' : '智能动画' },
+    ...styles.map(style => ({ value: style, label: labels[style] })),
+  ]
+  const easingSelectOptions = easingOptions.map(item => ({ value: item.value, label: en ? item.en : item.zh }))
   return <div
+    ref={popoverRef}
     className="prototype-interaction-popover"
     data-testid="prototype-interaction-popover"
     role="group"
     aria-label={en ? 'Interaction details' : '交互详情'}
-    style={{ left, top }}
+    tabIndex={-1}
+    style={{ left, top, maxHeight: availableHeight, overflowY: 'auto' }}
     onPointerDown={event => event.stopPropagation()}
     onDoubleClick={event => event.stopPropagation()}
     onKeyDown={event => {
       event.stopPropagation()
-      if (event.key === 'Escape') { event.preventDefault(); onClose() }
+      if (event.key === 'Escape') {
+        if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+        event.preventDefault()
+        if (!event.repeat) onClose()
+      }
     }}
   >
     <header>
@@ -288,26 +387,26 @@ export function CanvasPrototypeInteractionPopover({
     <div className="prototype-interaction-fields">
       <label>
         <span>{en ? 'Trigger' : '触发'}</span>
-        <select
-          aria-label={en ? 'Trigger' : '触发'}
+        <AppSelect
+          ariaLabel={en ? 'Trigger' : '触发'}
           value={interaction.trigger}
-          onChange={event => {
-            const nextTrigger = event.currentTarget.value as Interaction['trigger']
+          minMenuWidth={160}
+          options={triggerOptions}
+          onChange={nextTrigger => {
             updateInteraction(en ? 'Change prototype trigger' : '修改原型触发方式', ev => {
               ev.trigger = nextTrigger
             })
           }}
-        >
-          {TRIGGER_OPTIONS.map(trigger => <option key={trigger} value={trigger}>{triggerLabels[trigger]}</option>)}
-        </select>
+        />
       </label>
       <label>
         <span>{en ? 'Action' : '动作'}</span>
-        <select
-          aria-label={en ? 'Action' : '动作'}
+        <AppSelect
+          ariaLabel={en ? 'Action' : '动作'}
           value={action.kind}
-          onChange={event => {
-            const nextKind = event.currentTarget.value as PrototypeAction['kind']
+          minMenuWidth={160}
+          options={actionSelectOptions}
+          onChange={nextKind => {
             updateInteraction(en ? 'Change prototype action' : '修改原型动作', (_, targetAction) => {
               targetAction.kind = nextKind
               if (nextKind === 'overlay' || nextKind === 'swap-overlay') {
@@ -323,34 +422,31 @@ export function CanvasPrototypeInteractionPopover({
               }
             })
           }}
-        >
-          {actionOptions.map(kind => <option key={kind} value={kind}>{actionLabels[kind]}</option>)}
-        </select>
+        />
       </label>
       {showDestination && <label>
         <span>{en ? 'Destination' : '目标'}</span>
-        <select
-          aria-label={en ? 'Destination' : '目标'}
+        <AppSelect
+          ariaLabel={en ? 'Destination' : '目标'}
           value={action.target ?? ''}
-          onChange={event => {
-            const nextTarget = event.currentTarget.value || undefined
+          minMenuWidth={160}
+          options={destinationOptions}
+          onChange={nextTarget => {
             updateInteraction(en ? 'Change prototype destination' : '修改原型目标', (_, targetAction) => {
               if (nextTarget) targetAction.target = nextTarget
               else delete targetAction.target
             })
           }}
-        >
-          {!action.target && <option value="">{en ? 'None' : '无'}</option>}
-          {destinationIds.map(id => <option key={id} value={id}>{document.nodes[id]?.name || id}</option>)}
-        </select>
+        />
       </label>}
       {showOverlay && <label>
         <span>{en ? 'Position' : '浮层位置'}</span>
-        <select
-          aria-label={en ? 'Overlay position' : '浮层位置'}
+        <AppSelect
+          ariaLabel={en ? 'Overlay position' : '浮层位置'}
           value={action.overlayPosition?.origin ?? 'center'}
-          onChange={event => {
-            const origin = event.currentTarget.value as OverlayPosition['origin']
+          minMenuWidth={160}
+          options={originOptions}
+          onChange={origin => {
             updateInteraction(en ? 'Change overlay position' : '修改浮层位置', (_, targetAction) => {
               const previous = targetAction.overlayPosition
               targetAction.overlayPosition = {
@@ -363,49 +459,48 @@ export function CanvasPrototypeInteractionPopover({
               }
             })
           }}
-        >
-          {OVERLAY_ORIGINS.map(item => <option key={item.value} value={item.value}>{en ? item.en : item.zh}</option>)}
-        </select>
+        />
       </label>}
       {showTransition && <label>
         <span>{en ? 'Animation' : '过渡动画'}</span>
-        <select aria-label={en ? 'Transition' : '过渡动画'} value={transitionValue} onChange={event => {
-          const nextStyle = event.currentTarget.value
-          updateInteraction(en ? 'Change prototype transition' : '修改原型过渡动画', (_, targetAction) => {
-            if (!writableTransition) {
-              delete targetAction.transitionStyle
-              targetAction.durationMs = nextStyle === 'none' ? 0 : (targetAction.durationMs || 300)
-              return
-            }
-            if (nextStyle === '') {
-              delete targetAction.transitionStyle
-              if (targetAction.durationMs === 0) targetAction.durationMs = 300
-            } else {
-              targetAction.transitionStyle = nextStyle as PrototypeTransitionStyle
-              if (nextStyle === 'none') targetAction.durationMs = 0
-              else if (targetAction.durationMs === 0) targetAction.durationMs = 300
-            }
-          })
-        }}>
-          <option value="">{en ? 'Smart Animate' : '智能动画'}</option>
-          {styles.map(style => <option key={style} value={style}>{labels[style]}</option>)}
-        </select>
+        <AppSelect
+          ariaLabel={en ? 'Transition' : '过渡动画'}
+          value={transitionValue}
+          minMenuWidth={180}
+          options={transitionOptions}
+          onChange={nextStyle => {
+            updateInteraction(en ? 'Change prototype transition' : '修改原型过渡动画', (_, targetAction) => {
+              if (!writableTransition) {
+                delete targetAction.transitionStyle
+                targetAction.durationMs = nextStyle === 'none' ? 0 : (targetAction.durationMs || 300)
+                return
+              }
+              if (nextStyle === '') {
+                delete targetAction.transitionStyle
+                if (targetAction.durationMs === 0) targetAction.durationMs = 300
+              } else {
+                targetAction.transitionStyle = nextStyle as PrototypeTransitionStyle
+                if (nextStyle === 'none') targetAction.durationMs = 0
+                else if (targetAction.durationMs === 0) targetAction.durationMs = 300
+              }
+            })
+          }}
+        />
       </label>}
       {showMotionDetails && <>
         <label>
           <span>{en ? 'Easing' : '缓动'}</span>
-          <select
-            aria-label={en ? 'Easing' : '缓动'}
+          <AppSelect
+            ariaLabel={en ? 'Easing' : '缓动'}
             value={currentEasing}
-            onChange={event => {
-              const nextEasing = event.currentTarget.value as PrototypeEasing
+            minMenuWidth={160}
+            options={easingSelectOptions}
+            onChange={nextEasing => {
               updateInteraction(en ? 'Change prototype easing' : '修改原型缓动', (_, targetAction) => {
                 targetAction.easingCurve = nextEasing
               })
             }}
-          >
-            {easingOptions.map(item => <option key={item.value} value={item.value}>{en ? item.en : item.zh}</option>)}
-          </select>
+          />
         </label>
         <label>
           <span>{en ? 'Duration (ms)' : '时长 (ms)'}</span>
@@ -415,14 +510,15 @@ export function CanvasPrototypeInteractionPopover({
             min={0}
             max={10000}
             step={50}
-            value={action.durationMs ?? 300}
-            onChange={event => {
-              const raw = Number(event.currentTarget.value)
-              if (!Number.isFinite(raw)) return
-              const durationMs = Math.max(0, Math.min(10000, Math.round(raw)))
-              updateInteraction(en ? 'Change prototype duration' : '修改原型时长', (_, targetAction) => {
-                targetAction.durationMs = durationMs
-              })
+            value={durationDraft}
+            onChange={event => setDurationDraft(event.currentTarget.value)}
+            onInput={event => setDurationDraft(event.currentTarget.value)}
+            onBlur={event => commitDuration(event.currentTarget.value)}
+            onKeyDown={event => {
+              if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+              if (event.key !== 'Enter') return
+              event.preventDefault()
+              commitDuration(event.currentTarget.value)
             }}
           />
         </label>

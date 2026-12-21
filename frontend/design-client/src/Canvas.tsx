@@ -1255,7 +1255,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (!selectedLinkId || !figmaPrototype) return
     const onKey = (event: KeyboardEvent) => {
       if (!figmaPrototype) return
-      if ((event.target as Element | null)?.closest?.('input,select,textarea,[contenteditable="true"]')) return
+      if ((event.target as Element | null)?.closest?.('input,select,textarea,[contenteditable="true"],[role="combobox"],.app-select-menu')) return
       if (event.key === 'Escape') {
         event.preventDefault(); event.stopPropagation()
         setSelectedLinkId(null)
@@ -1275,7 +1275,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     }
     window.addEventListener('keydown', onKey, true)
     const onPointerDown = (event: PointerEvent) => {
-      if (!(event.target as Element | null)?.closest?.('[data-testid="prototype-interaction-popover"]')) setSelectedLinkId(null)
+      if (!(event.target as Element | null)?.closest?.('[data-testid="prototype-interaction-popover"], .app-select-menu')) setSelectedLinkId(null)
     }
     window.addEventListener('pointerdown', onPointerDown, true)
     return () => {
