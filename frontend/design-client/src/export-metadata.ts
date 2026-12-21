@@ -744,8 +744,15 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
       issues.add('Sketch Tint')
     // Vector PDF cannot encode image colour adjustments or custom tiling. Do
     // not emit a silently different picture; report the unsupported material.
-    if (n.fills.some(p => p.visible && p.kind === 'image' &&
-        (!!p.adjust || (!!p.tile && p.tile.mode !== 'none')))) issues.add('图片调色/平铺')
+    const unsupportedImagePaint = (p: DesignNode['fills'][number]) => p.visible && p.kind === 'image' &&
+      (!!p.adjust || (!!p.tile && p.tile.mode !== 'none'))
+    if (n.fills.some(unsupportedImagePaint) ||
+        n.strokes.some(s => s.visible && unsupportedImagePaint(s.paint)))
+      issues.add('图片调色/平铺')
+    // Figma pattern fills reference another layer and have no vector PDF form.
+    if (n.fills.some(p => p.visible && p.kind === 'pattern') ||
+        n.strokes.some(s => s.visible && s.paint.visible && s.paint.kind === 'pattern'))
+      issues.add('图案填充')
     const mask = maskChild(doc, n)
     if (mask?.visible && !orderedSketchMask(mask)) issues.add('蒙版')
     if (n.mask && !orderedSketchMask(n) && (n.sketchFade?.enabled || (n.maskType === 'outline' && n.children.length > 0))) issues.add('蒙版')

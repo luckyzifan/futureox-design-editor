@@ -3765,9 +3765,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               </button>
               <button
                 aria-pressed={s.doc.rasterProfile === 'figmaSoftware'}
+                aria-label={menuText.figmaExportQuality}
                 title={menuText.figmaQualityTitle}
                 onClick={() =>
-                  editor.change('Figma 导出兼容渲染', (d) => {
+                  editor.change('Figma 软件光栅渲染', (d) => {
                     d.rasterProfile = 'figmaSoftware'
                   })
                 }

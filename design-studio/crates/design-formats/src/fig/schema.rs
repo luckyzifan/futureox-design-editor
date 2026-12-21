@@ -163,6 +163,9 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                 ("SATURATION", "", false),
                 ("COLOR", "", false),
                 ("LUMINOSITY", "", false),
+                ("UNSET", "", false),
+                ("PLUS_DARKER", "", false),
+                ("PLUS_LIGHTER", "", false),
             ],
         ),
         (
@@ -264,7 +267,22 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                 ("ARROW_EQUILATERAL", "", false),
                 ("DIAMOND_FILLED", "", false),
                 ("TRIANGLE_FILLED", "", false),
+                ("HIGHLIGHT", "", false),
+                ("WASHI_TAPE_1", "", false),
+                ("WASHI_TAPE_2", "", false),
+                ("WASHI_TAPE_3", "", false),
+                ("WASHI_TAPE_4", "", false),
+                ("WASHI_TAPE_5", "", false),
+                ("WASHI_TAPE_6", "", false),
                 ("CIRCLE_FILLED", "", false),
+                ("ERD_ZERO_OR_ONE", "", false),
+                ("ERD_EXACTLY_ONE", "", false),
+                ("ERD_ZERO_OR_MORE", "", false),
+                ("ERD_ONE_OR_MORE", "", false),
+                ("ERD_ONE", "", false),
+                ("ERD_MANY", "", false),
+                ("SQUARE_FILLED", "", false),
+                ("BAR", "", false),
             ],
         ),
         (
@@ -540,6 +558,8 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                 ("ALIAS", "", false),
                 ("COLOR", "", false),
                 ("EXPRESSION", "", false),
+                ("EASING", "", false),
+                ("TIMING", "", false),
             ],
         ),
         (
@@ -550,6 +570,8 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                 ("FLOAT", "", false),
                 ("STRING", "", false),
                 ("COLOR", "", false),
+                ("EASING", "", false),
+                ("TIMING", "", false),
             ],
         ),
         (
@@ -602,12 +624,18 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
             vec![
                 ("ON_CLICK", "", false),
                 ("AFTER_TIMEOUT", "", false),
+                ("MOUSE_IN", "", false),
+                ("MOUSE_OUT", "", false),
                 ("ON_HOVER", "", false),
                 ("MOUSE_DOWN", "", false),
                 ("MOUSE_UP", "", false),
                 ("ON_PRESS", "", false),
+                ("NONE", "", false),
                 ("DRAG", "", false),
                 ("ON_KEY_DOWN", "", false),
+                ("ON_VOICE", "", false),
+                ("ON_MEDIA_HIT", "", false),
+                ("ON_MEDIA_END", "", false),
                 ("MOUSE_ENTER", "", false),
                 ("MOUSE_LEAVE", "", false),
             ],
@@ -625,6 +653,8 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                 ("UPDATE_MEDIA_RUNTIME", "", false),
                 ("CONDITIONAL", "", false),
                 ("SET_VARIABLE_MODE", "", false),
+                ("OBJECT_ANIMATION", "", false),
+                ("UPDATE_ANIMATION_TIMELINE_STATE", "", false),
             ],
         ),
         (
@@ -644,11 +674,30 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
             vec![
                 ("INSTANT_TRANSITION", "", false),
                 ("DISSOLVE", "", false),
+                ("FADE", "", false),
                 ("SLIDE_FROM_LEFT", "", false),
                 ("SLIDE_FROM_RIGHT", "", false),
                 ("SLIDE_FROM_TOP", "", false),
                 ("SLIDE_FROM_BOTTOM", "", false),
+                ("PUSH_FROM_LEFT", "", false),
+                ("PUSH_FROM_RIGHT", "", false),
+                ("PUSH_FROM_TOP", "", false),
+                ("PUSH_FROM_BOTTOM", "", false),
+                ("MOVE_FROM_LEFT", "", false),
+                ("MOVE_FROM_RIGHT", "", false),
+                ("MOVE_FROM_TOP", "", false),
+                ("MOVE_FROM_BOTTOM", "", false),
+                ("SLIDE_OUT_TO_LEFT", "", false),
+                ("SLIDE_OUT_TO_RIGHT", "", false),
+                ("SLIDE_OUT_TO_TOP", "", false),
+                ("SLIDE_OUT_TO_BOTTOM", "", false),
+                ("MOVE_OUT_TO_LEFT", "", false),
+                ("MOVE_OUT_TO_RIGHT", "", false),
+                ("MOVE_OUT_TO_TOP", "", false),
+                ("MOVE_OUT_TO_BOTTOM", "", false),
+                ("MAGIC_MOVE", "", false),
                 ("SMART_ANIMATE", "", false),
+                ("SCROLL_ANIMATE", "", false),
             ],
         ),
         (
@@ -659,7 +708,18 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                 ("OUT_CUBIC", "", false),
                 ("INOUT_CUBIC", "", false),
                 ("LINEAR", "", false),
+                ("IN_BACK_CUBIC", "", false),
+                ("OUT_BACK_CUBIC", "", false),
+                ("INOUT_BACK_CUBIC", "", false),
+                ("CUSTOM_CUBIC", "", false),
                 ("SPRING", "", false),
+                ("GENTLE_SPRING", "", false),
+                ("CUSTOM_SPRING", "", false),
+                ("SPRING_PRESET_ONE", "", false),
+                ("SPRING_PRESET_TWO", "", false),
+                ("SPRING_PRESET_THREE", "", false),
+                ("HOLD", "", false),
+                ("EASE_IN", "", false),
             ],
         ),
         (
@@ -675,6 +735,7 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                 ("SKIP_FORWARD", "", false),
                 ("SKIP_BACKWARD", "", false),
                 ("SKIP_TO", "", false),
+                ("SET_PLAYBACK_RATE", "", false),
                 ("STOP", "", false),
             ],
         ),
@@ -760,13 +821,16 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
             "PaintFilterMessage",
             2,
             vec![
-                ("exposure", "float", false),
-                ("contrast", "float", false),
-                ("vibrance", "float", false),
-                ("temperature", "float", false),
                 ("tint", "float", false),
-                ("highlights", "float", false),
                 ("shadows", "float", false),
+                ("highlights", "float", false),
+                ("detail", "float", false),
+                ("exposure", "float", false),
+                ("vignette", "float", false),
+                ("temperature", "float", false),
+                ("vibrance", "float", false),
+                ("contrast", "float", false),
+                ("brightness", "float", false),
             ],
         ),
         (
@@ -830,6 +894,47 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
             ],
         ),
         (
+            "BezierHandles",
+            2,
+            vec![
+                ("p1x", "float", false),
+                ("p1y", "float", false),
+                ("p2x", "float", false),
+                ("p2y", "float", false),
+            ],
+        ),
+        (
+            "SpringType",
+            0,
+            vec![("NORMALIZED", "", false), ("PHYSICAL", "", false)],
+        ),
+        (
+            "SpringParams",
+            2,
+            vec![
+                ("stiffness", "float", false),
+                ("damping", "float", false),
+                ("mass", "float", false),
+                ("springType", "SpringType", false),
+            ],
+        ),
+        (
+            "TransitionEasingAnyValue",
+            2,
+            vec![
+                ("springEasing", "SpringParams", false),
+                ("bezierEasing", "BezierHandles", false),
+            ],
+        ),
+        (
+            "EasingData",
+            2,
+            vec![
+                ("easingType", "EasingType", false),
+                ("easingValue", "TransitionEasingAnyValue", false),
+            ],
+        ),
+        (
             "VariableAnyValue",
             2,
             vec![
@@ -839,6 +944,7 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                 ("alias", "VariableID", false),
                 ("colorValue", "Color", false),
                 ("expressionValue", "Expression", false),
+                ("easingValue", "EasingData", false),
             ],
         ),
         (
@@ -1146,39 +1252,65 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
             vec![("nodeID", "GUID", false), ("name", "string", false)],
         ),
         (
+            "TriggerDevice",
+            0,
+            vec![
+                ("KEYBOARD", "", false),
+                ("UNKNOWN_CONTROLLER", "", false),
+                ("XBOX_ONE", "", false),
+                ("PS4", "", false),
+                ("SWITCH_PRO", "", false),
+                ("GAMEPAD", "", false),
+            ],
+        ),
+        (
+            "KeyTrigger",
+            2,
+            vec![
+                ("keyCodes", "int", true),
+                ("triggerDevice", "TriggerDevice", false),
+            ],
+        ),
+        (
             "PrototypeEvent",
             2,
             vec![
                 ("interactionType", "InteractionType", false),
                 ("interactionMaintained", "bool", false),
+                ("interactionDuration", "float", false),
+                ("keyTrigger", "KeyTrigger", false),
+                ("voiceEventPhrase", "string", false),
                 ("transitionTimeout", "float", false),
+                ("mediaHitTime", "float", false),
+                ("transitionTimeoutVar", "VariableData", false),
             ],
         ),
         (
             "PrototypeAction",
             2,
             vec![
-                ("connectionType", "ConnectionType", false),
-                ("navigationType", "NavigationType", false),
                 ("transitionNodeID", "GUID", false),
                 ("transitionType", "TransitionType", false),
                 ("transitionDuration", "float", false),
                 ("easingType", "EasingType", false),
-                ("overlayRelativePosition", "Vector", false),
-                ("transitionPreserveScroll", "bool", false),
-                ("transitionResetScrollPosition", "bool", false),
-                ("transitionResetInteractiveComponents", "bool", false),
-                ("transitionShouldSmartAnimate", "bool", false),
+                ("easingFunction", "float", true),
+                ("connectionType", "ConnectionType", false),
                 ("connectionURL", "string", false),
-                ("openUrlInNewTab", "bool", false),
+                ("overlayRelativePosition", "Vector", false),
+                ("navigationType", "NavigationType", false),
+                ("transitionPreserveScroll", "bool", false),
                 ("targetVariableID", "GUID", false),
-                ("targetVariableData", "VariableData", false),
-                ("targetVariableSetID", "VariableSetID", false),
-                ("targetVariableModeID", "GUID", false),
                 ("mediaAction", "MediaAction", false),
+                ("openUrlInNewTab", "bool", false),
+                ("targetVariableData", "VariableData", false),
                 ("mediaSkipToTime", "float", false),
                 ("mediaSkipByAmount", "float", false),
                 ("conditionalActions", "ConditionalActions", true),
+                ("transitionResetScrollPosition", "bool", false),
+                ("transitionResetInteractiveComponents", "bool", false),
+                ("targetVariableSetID", "VariableSetID", false),
+                ("targetVariableModeID", "GUID", false),
+                ("transitionShouldSmartAnimate", "bool", false),
             ],
         ),
         (
@@ -1315,6 +1447,7 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                 ("prototypeInteractions", "PrototypeInteraction", true),
                 ("backgroundEnabled", "bool", false),
                 ("backgroundOpacity", "float", false),
+                ("devStatus", "string", false),
             ],
         ),
         (
@@ -2102,7 +2235,36 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                         ("Paint", "opacityVar") => 38,
                         ("Paint", "interpolationColorSpace") => 41,
                         ("Message", "blobs") => 6,
+                        ("NodeChange", "devStatus") => 711,
+                        ("VariableDataType", "EASING") => 22,
+                        ("VariableDataType", "TIMING") => 23,
                         ("VariableResolvedDataType", "COLOR") => 4,
+                        ("VariableResolvedDataType", "EASING") => 15,
+                        ("VariableResolvedDataType", "TIMING") => 16,
+                        ("VariableAnyValue", "easingValue") => 21,
+                        ("PrototypeAction", "transitionNodeID") => 1,
+                        ("PrototypeAction", "transitionType") => 2,
+                        ("PrototypeAction", "transitionDuration") => 3,
+                        ("PrototypeAction", "easingType") => 4,
+                        ("PrototypeAction", "transitionTimeout") => 5,
+                        ("PrototypeAction", "transitionShouldSmartAnimate") => 6,
+                        ("PrototypeAction", "connectionType") => 7,
+                        ("PrototypeAction", "connectionURL") => 8,
+                        ("PrototypeAction", "overlayRelativePosition") => 9,
+                        ("PrototypeAction", "navigationType") => 10,
+                        ("PrototypeAction", "transitionPreserveScroll") => 11,
+                        ("PrototypeAction", "easingFunction") => 12,
+                        ("PrototypeAction", "targetVariableID") => 14,
+                        ("PrototypeAction", "mediaAction") => 16,
+                        ("PrototypeAction", "openUrlInNewTab") => 18,
+                        ("PrototypeAction", "targetVariableData") => 20,
+                        ("PrototypeAction", "mediaSkipToTime") => 21,
+                        ("PrototypeAction", "mediaSkipByAmount") => 22,
+                        ("PrototypeAction", "conditionalActions") => 24,
+                        ("PrototypeAction", "transitionResetScrollPosition") => 25,
+                        ("PrototypeAction", "transitionResetInteractiveComponents") => 26,
+                        ("PrototypeAction", "targetVariableSetID") => 27,
+                        ("PrototypeAction", "targetVariableModeID") => 28,
                         ("VariableField", "LETTER_SPACING") => 34,
                         ("VariableField", "LINE_HEIGHT") => 36,
                         ("VariableField", "FONT_WEIGHT") => 37,
@@ -2468,6 +2630,26 @@ mod schema_ordinals {
         assert_eq!(ordinal("DocumentColorProfile", "LEGACY"), 0);
         assert_eq!(ordinal("DocumentColorProfile", "SRGB"), 1);
         assert_eq!(ordinal("DocumentColorProfile", "DISPLAY_P3"), 2);
+        assert_eq!(ordinal("PaintFilterMessage", "exposure"), 5);
+        assert_eq!(ordinal("PaintFilterMessage", "detail"), 4);
+        assert_eq!(ordinal("PaintFilterMessage", "vignette"), 6);
+        assert_eq!(ordinal("PaintFilterMessage", "brightness"), 10);
+        assert_eq!(ordinal("PrototypeEvent", "keyTrigger"), 4);
+        assert_eq!(ordinal("KeyTrigger", "keyCodes"), 1);
+        assert_eq!(ordinal("TriggerDevice", "KEYBOARD"), 0);
+        assert_eq!(ordinal("BlendMode", "PLUS_DARKER"), 20);
+        assert_eq!(ordinal("BlendMode", "PLUS_LIGHTER"), 21);
+        assert_eq!(ordinal("StrokeCap", "CIRCLE_FILLED"), 14);
+        assert_eq!(ordinal("StrokeCap", "SQUARE_FILLED"), 21);
+        assert_eq!(ordinal("StrokeCap", "BAR"), 22);
+        assert_eq!(ordinal("EasingType", "CUSTOM_CUBIC"), 7);
+        assert_eq!(ordinal("EasingType", "GENTLE_SPRING"), 9);
+        assert_eq!(ordinal("VariableDataType", "TIMING"), 23);
+        assert_eq!(ordinal("VariableResolvedDataType", "EASING"), 15);
+        assert_eq!(ordinal("VariableResolvedDataType", "TIMING"), 16);
+        assert_eq!(ordinal("VariableAnyValue", "easingValue"), 21);
+        assert_eq!(ordinal("TransitionEasingAnyValue", "bezierEasing"), 2);
+        assert_eq!(ordinal("NodeChange", "devStatus"), 711);
         assert_eq!(ordinal("Paint", "imageScaleMode"), 10);
         assert_eq!(ordinal("Paint", "rotation"), 11);
         assert_eq!(ordinal("Paint", "scale"), 12);

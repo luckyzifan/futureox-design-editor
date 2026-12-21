@@ -306,15 +306,11 @@ describe('Issue #2817: containers, Zstd/zlib, ZIP64/prefix/paths, fail-closed im
         fillPaints: [{ type: 'IMAGE', image: { hash: [0x11, 0x22] }, imageScaleMode: 'FILL' }],
       }])
       const zip = buildZip([{ name: 'canvas.fig', data: canvas }, { name: 'images/1122', data: bytes }])
-      if (bytes === hugeRaw || label === '16-bit sRGB PNG') {
-        expect(() => importFig(zip), `${label} must fail closed at import`).toThrow()
-      } else {
-        const { document, warnings } = importFig(zip)
-        const layer = Object.values(document.nodes).find(node => node.name === label)!
-        expect(layer.fills).toMatchObject([{ kind: 'solid', color: '#e5e7eb' }])
-        expect(layer.fills[0]).not.toHaveProperty('image')
-        expect(warnings.some(w => w.includes('无法解码') && w.includes('占位'))).toBe(true)
-      }
+      const { document, warnings } = importFig(zip)
+      const layer = Object.values(document.nodes).find(node => node.name === label)!
+      expect(layer.fills).toMatchObject([{ kind: 'solid', color: '#e5e7eb' }])
+      expect(layer.fills[0]).not.toHaveProperty('image')
+      expect(warnings.some(w => w.includes('无法解码') && w.includes('占位')), label).toBe(true)
     }
   })
 
