@@ -5,6 +5,7 @@ import { serializeDocumentJson } from './document-compact-json'
 import type { AnimationClip } from './animation'
 import type { DesignDocument } from './model'
 import { createAnimationBakeSession, kernelBakeRevision } from './kernel/bake-session'
+import { clamp } from './shared/format-helpers'
 
 // ---------------------------------------------------------------------------
 // 1. Gate ladder
@@ -46,7 +47,6 @@ export type PlaybackGateDeps = {
   bakeSource?: AnimationBakeSource
 }
 
-const clamp = (v: number, lo: number, hi: number) => Math.min(Math.max(v, lo), hi)
 const clamp01 = (v: number) => (Number.isFinite(v) ? clamp(v, 0, 1) : 0)
 
 export function clipHasMotion(clip: AnimationClip): boolean {

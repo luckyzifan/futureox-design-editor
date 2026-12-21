@@ -367,8 +367,9 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
  const showFiles=fileSections.includes(section)||(section==='projects'&&!!folderId)
  const showSearch=showFiles||section==='templates'||section==='libraries'
  const activeFolder=organization.folders.find(folder=>folder.id===folderId)
- const filteredTemplates=homeTemplates.filter(template=>template.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase())||text[templateLabel(template.id)].toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
- const filteredLibraries=libraries.filter(library=>library.name.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()))
+ const searchNeedle=query.trim().toLocaleLowerCase()
+ const filteredTemplates=homeTemplates.filter(template=>template.name.toLocaleLowerCase().includes(searchNeedle)||text[templateLabel(template.id)].toLocaleLowerCase().includes(searchNeedle))
+ const filteredLibraries=libraries.filter(library=>library.name.toLocaleLowerCase().includes(searchNeedle))
  async function trashIds(ids:string[],restore:boolean):Promise<boolean|'handled'>{
   const op=restore?latest.current.ops?.restore:latest.current.ops?.trash
   const targets=ids.filter(id=>orderedIds.includes(id))
