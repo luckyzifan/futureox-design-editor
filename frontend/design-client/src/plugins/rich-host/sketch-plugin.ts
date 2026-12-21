@@ -2531,6 +2531,9 @@ function __createSketchRuntime(figma) {
   }
 
   const UI = {
+    getStringFromUser: function () {
+      throw new Error('unsupported_api: synchronous Sketch getStringFromUser prompts are unavailable; use UI.getInputFromUser')
+    },
     INPUT_TYPE: { string: 'string', selection: 'selection' },
     message: function (msg) { figma.notify(String(msg ?? '')) },
     alert: function (title, msg) {
@@ -2778,9 +2781,7 @@ function __createSketchRuntime(figma) {
     find: findLayers,
     export: exportLayers,
     getLibraries: function () { return [] },
-    getStringFromUser: function () {
-      throw new Error('unsupported_api: synchronous Sketch getStringFromUser prompts are unavailable; use UI.getInputFromUser')
-    },
+    getStringFromUser: UI.getStringFromUser,
     version: { sketch: '101.0', api: '1.0.0' },
   })
   // Legacy Sketch API 1.x property (context.api().selectedDocument), used by
