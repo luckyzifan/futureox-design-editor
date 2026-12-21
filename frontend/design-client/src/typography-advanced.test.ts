@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from 'vitest'
 import { Editor } from './engine'
 import { blank, defaultTextStyle, node, validateDocument, type Network } from './model'
-import { styleTextRange } from './text'
+import { applyWholeTextStyle, styleTextRange } from './text'
 import {
   buildTextPathPolyline,
   clampListLevel,
@@ -70,6 +70,30 @@ describe('OpenType visual feature toggles', () => {
     doc.pages[0].children = [text.id]
     expect(validateDocument(structuredClone(doc))).toBeTruthy()
   })
+})
+
+test('#4500 HarfBuzz feature syntax validates on styles and runs; whole-layer features clear run overrides', () => {
+  const doc = blank('opentype-harfbuzz')
+  doc.schemaVersion = 38
+  const text = node('text', 20, 20, 200, 40)
+  text.text = '1/2 Office'
+  text.textStyle = { ...defaultTextStyle(), features: ['+smcp', 'salt=2', 'liga=off', 'kern[0:2]=0', 'kern[5:]'] }
+  text.textRuns = [{ start: 0, end: 3, features: ['+liga', 'cv01=on', 'salt=2'] }]
+  doc.nodes[text.id] = text
+  doc.pages[0].children = [text.id]
+  expect(validateDocument(structuredClone(doc)).nodes[text.id].textStyle?.features).toEqual(['+smcp', 'salt=2', 'liga=off', 'kern[0:2]=0', 'kern[5:]'])
+  for (const invalid of ['salt=bad', 'toolong', 'salt[0:2', '=']) {
+    const bad = structuredClone(doc)
+    bad.nodes[text.id].textStyle = { ...defaultTextStyle(), features: [invalid] }
+    expect(() => validateDocument(bad)).toThrow('文字样式或字体引用无效')
+  }
+  const runBad = structuredClone(doc)
+  runBad.nodes[text.id].textStyle = defaultTextStyle()
+  runBad.nodes[text.id].textRuns = [{ start: 0, end: 3, features: ['salt=2 extra'] }]
+  expect(() => validateDocument(runBad)).toThrow('文字样式区间必须位于完整字素边界')
+  applyWholeTextStyle(text, { features: ['salt=2'] })
+  expect(text.textStyle?.features).toEqual(['salt=2'])
+  expect(text.textRuns?.[0].features).toBeUndefined()
 })
 
 describe('multi-level nested list helpers and document persistence', () => {

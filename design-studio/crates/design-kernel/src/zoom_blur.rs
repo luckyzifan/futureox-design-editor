@@ -256,28 +256,39 @@ pub(crate) fn apply_sampled(
             crate::sampling::bilinear(pixels.map(|p| p.0[c]), table[xc + 1], table[yc + 1])
         }))
     };
-    for y in 0..input.rect.h as usize {
-        for x in 0..input.rect.w as usize {
-            if x % 16 == 0 {
-                crate::render_cancellation::checkpoint()?;
+    crate::scanline_parallel::map_rows(
+        &mut output.pixels,
+        input.rect.w as usize,
+        |y, row| {
+            for (x, dst) in row.iter_mut().enumerate() {
+                if x % 16 == 0 {
+                    crate::render_cancellation::checkpoint()?;
+                }
+                *dst = if let Some(support) = &support {
+                    let endpoints =
+                        |base| [table[base] as i32, table[base + (count - 1) * 4] as i32];
+                    support
+                        .constant(
+                            endpoints((1 + x * count) * 4),
+                            endpoints((ybase + y * count) * 4),
+                        )
+                        .unwrap_or_else(|| {
+                            sketch_average((0..SKETCH_SAMPLES / 4).map(|group| {
+                                mean(std::array::from_fn(|tap| sample(x, y, group * 4 + tap)))
+                            }))
+                        })
+                } else {
+                    let groups = std::array::from_fn(|g| {
+                        mean(std::array::from_fn(|q| {
+                            mean(std::array::from_fn(|t| sample(x, y, g * 16 + q * 4 + t)))
+                        }))
+                    });
+                    mean(groups)
+                };
             }
-            let value = if let Some(support) = &support {
-                let endpoints = |base| [table[base] as i32, table[base + (count - 1) * 4] as i32];
-                support.constant(endpoints((1 + x * count) * 4), endpoints((ybase + y * count) * 4))
-                    .unwrap_or_else(|| sketch_average((0..SKETCH_SAMPLES / 4).map(|group| {
-                        mean(std::array::from_fn(|tap| sample(x, y, group * 4 + tap)))
-                    })))
-            } else {
-                let groups = std::array::from_fn(|g| {
-                    mean(std::array::from_fn(|q| {
-                        mean(std::array::from_fn(|t| sample(x, y, g * 16 + q * 4 + t)))
-                    }))
-                });
-                mean(groups)
-            };
-            output.pixels[y * input.rect.w as usize + x] = value;
-        }
-    }
+            Ok::<(), String>(())
+        },
+    )?;
     Ok(output)
 }
 #[cfg(test)]
@@ -336,5 +347,28 @@ mod tests {
         let output = apply(&surface, p, Transform::default(), [32., 32.]).unwrap();
         assert!(output.at(26, 16).0[3] > 0.);
         assert_eq!(output.at(20, 16), Pixel::default());
+    }
+}
+
+#[cfg(test)]
+mod parallel_parity_tests {
+    use super::*;
+    use crate::blend::{Pixel, Surface};
+
+    #[test]
+    fn zoom_blur_matches_forced_serial_bits_above_pool_threshold() {
+        let rect = Rect::new(0, 0, 512, 512);
+        let mut input = Surface::new(rect).unwrap();
+        input.pixels.fill(Pixel([0.25, 0.5, 0.75, 1.]));
+        let params = ZoomBlur { amount: 8., center: [0.25, 0.75] };
+        let parallel = apply_sampled(&input, params, Transform::default(), [512., 512.], true).unwrap();
+        let serial = {
+            let _force = crate::scanline_parallel::ForceSerial::new();
+            apply_sampled(&input, params, Transform::default(), [512., 512.], true).unwrap()
+        };
+        let bits = |surface: &Surface| -> Vec<[u32; 4]> {
+            surface.pixels.iter().map(|p| p.0.map(f32::to_bits)).collect()
+        };
+        assert_eq!(bits(&parallel), bits(&serial));
     }
 }

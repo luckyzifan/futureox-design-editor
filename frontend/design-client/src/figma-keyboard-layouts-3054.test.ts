@@ -51,7 +51,7 @@ test('#3054 U.K. Windows uses the documented hash, slash and backtick chords', (
   // Quick actions stays on Ctrl+/ so Ctrl+, keeps opening Settings.
   expect(resolve('/', { code: 'Slash', ctrlKey: true })).toBe('open-command-search')
   expect(resolve(',', { code: 'Comma', ctrlKey: true })).toBeUndefined()
-  expect(shortcutLabels('open-command-search', ukWindows)).toBe('Ctrl+K / Ctrl+/ / Ctrl+P')
+  expect(shortcutLabels('open-command-search', ukWindows)).toBe('Ctrl+K / Ctrl+/')
   // The U.K. PC # key occupies the ISO Backslash position.
   expect(resolve('#', { code: 'Backslash' })).toBe('select-parent')
   // Remove fill and stroke move to the slash key on both U.K. platforms.

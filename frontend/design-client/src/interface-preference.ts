@@ -88,6 +88,16 @@ export function sketchCommandBarCombo(value: unknown) {
 }
 export type SketchAppearance = 'system' | 'light' | 'dark'
 export type MarqueeContainMode = 'intersect' | 'contain'
+export type LetterSpacingUnit = 'px' | 'percent'
+export type LetterSpacingUnits = Readonly<Record<UiMode, LetterSpacingUnit>>
+export const DEFAULT_LETTER_SPACING_UNITS: LetterSpacingUnits = Object.freeze({ figma: 'px', sketch: 'px' })
+function readLetterSpacingUnits(value: unknown): LetterSpacingUnits {
+  const raw = value && typeof value === 'object' ? value as Record<string, unknown> : undefined
+  return Object.freeze({
+    figma: raw?.figma === 'percent' ? 'percent' : 'px',
+    sketch: raw?.sketch === 'percent' ? 'percent' : 'px',
+  })
+}
 /** Sketch's Colors > Guides default, also the historical ruler-guide ink. */
 export const DEFAULT_SKETCH_GUIDE_COLOR = '#f24822'
 const GUIDE_COLOR = /^#[0-9a-f]{6}$/i
@@ -102,6 +112,8 @@ export function clampInterfaceScale(value: unknown): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) return 1
   return Math.round(Math.max(INTERFACE_SCALE_MIN, Math.min(INTERFACE_SCALE_MAX, value)) * 100) / 100
 }
+/** Settings presets cover every 0.1 shortcut step plus the original 125% preset. */
+export const INTERFACE_SCALE_STEPS: readonly number[] = Object.freeze([0.75, 0.8, 0.9, 1, 1.1, 1.2, 1.25, 1.3, 1.4, 1.5])
 export type InterfacePreferences = Readonly<{ sketchAppearance: SketchAppearance; sketchCanvas: SketchAppearance; interfaceScale: number;
   sketchFrameOrder: SketchFrameOrder;
   sketchHideInsertWindow: boolean;
@@ -110,9 +122,10 @@ export type InterfacePreferences = Readonly<{ sketchAppearance: SketchAppearance
   figmaScreenReader: boolean; figmaSimplifyActionsFocus: boolean; figmaEnhancedContrast: boolean; figmaIgnoreTextShortcuts: boolean;
   sketchSelectionColorsAutoCollapse: boolean; sketchSelectionColorsExpanded: boolean | null; sketchSelectionColorsCombineOpacity: boolean;
   sketchComments: boolean; sketchResolved: boolean; sketchPrototyping: boolean; sketchPreserveInstanceSize: boolean; sketchCommandBar: string; sketchOutlines: boolean; sketchHighlights: boolean; sketchGuides: boolean; leftWidth: number; leftWidths: LayersWidths; rightWidth: number; inspectorWidths: InspectorWidths; panelVisibility: PanelVisibilityByMode; leftOpen: boolean; rightOpen: boolean; reducedMotion: boolean; rememberViewport: boolean; locale: InterfaceLocale; uiMode: UiMode; figmaKeyboardLayout: FigmaKeyboardLayout; figmaPropertyLabels: boolean;
-  sketchAnimateZoom: boolean; sketchZoomSelection: boolean; sketchZoomBack: boolean; sketchInvertScroll: boolean; sketchGuideColor: string }>
+  sketchAnimateZoom: boolean; sketchZoomSelection: boolean; sketchZoomBack: boolean; sketchInvertScroll: boolean; sketchGuideColor: string;
+  letterSpacingUnits: LetterSpacingUnits }>
 export const INTERFACE_PREFERENCE_KEY = 'forma.interface-preferences.v1'
-export const DEFAULT_INTERFACE_PREFERENCES: InterfacePreferences = Object.freeze({ sketchAppearance: 'system', sketchCanvas: 'system', interfaceScale: 1, sketchPreserveInstanceSize: true, sketchFrameOrder: 'ltr', sketchHideInsertWindow: true, marqueeContainMode: 'intersect', sketchCommandBar: DEFAULT_SKETCH_COMMAND_BAR, sketchOutlines: true, sketchHighlights: true, sketchGuides: true, figmaComments: true, figmaAnnotations: true, figmaResolved: false, figmaMaskOutlines: false, figmaScreenReader: false, figmaSimplifyActionsFocus: false, figmaEnhancedContrast: false, figmaIgnoreTextShortcuts: false, sketchSelectionColorsAutoCollapse: true, sketchSelectionColorsExpanded: null, sketchSelectionColorsCombineOpacity: false, sketchComments: true, sketchResolved: false, sketchPrototyping: false, leftWidth: FIGMA_LAYERS_WIDTH, leftWidths: DEFAULT_LAYERS_WIDTHS, rightWidth: FIGMA_INSPECTOR_WIDTH, inspectorWidths: OFFICIAL_INSPECTOR_WIDTHS, panelVisibility: defaultVisibility, leftOpen: true, rightOpen: true, reducedMotion: false, rememberViewport: false, locale: 'zh-CN', uiMode: 'figma', figmaKeyboardLayout: 'us-qwerty', figmaPropertyLabels: false, sketchAnimateZoom: false, sketchZoomSelection: false, sketchZoomBack: false, sketchInvertScroll: false, sketchGuideColor: DEFAULT_SKETCH_GUIDE_COLOR })
+export const DEFAULT_INTERFACE_PREFERENCES: InterfacePreferences = Object.freeze({ sketchAppearance: 'system', sketchCanvas: 'system', interfaceScale: 1, sketchPreserveInstanceSize: true, sketchFrameOrder: 'ltr', sketchHideInsertWindow: true, marqueeContainMode: 'intersect', sketchCommandBar: DEFAULT_SKETCH_COMMAND_BAR, sketchOutlines: true, sketchHighlights: true, sketchGuides: true, figmaComments: true, figmaAnnotations: true, figmaResolved: false, figmaMaskOutlines: false, figmaScreenReader: false, figmaSimplifyActionsFocus: false, figmaEnhancedContrast: false, figmaIgnoreTextShortcuts: false, sketchSelectionColorsAutoCollapse: true, sketchSelectionColorsExpanded: null, sketchSelectionColorsCombineOpacity: false, sketchComments: true, sketchResolved: false, sketchPrototyping: false, leftWidth: FIGMA_LAYERS_WIDTH, leftWidths: DEFAULT_LAYERS_WIDTHS, rightWidth: FIGMA_INSPECTOR_WIDTH, inspectorWidths: OFFICIAL_INSPECTOR_WIDTHS, panelVisibility: defaultVisibility, leftOpen: true, rightOpen: true, reducedMotion: false, rememberViewport: false, locale: 'zh-CN', uiMode: 'figma', figmaKeyboardLayout: 'us-qwerty', figmaPropertyLabels: false, sketchAnimateZoom: false, sketchZoomSelection: false, sketchZoomBack: false, sketchInvertScroll: false, sketchGuideColor: DEFAULT_SKETCH_GUIDE_COLOR, letterSpacingUnits: DEFAULT_LETTER_SPACING_UNITS })
 export function panelWidth(value: number, side: 'left' | 'right') { return Math.round(Math.min(RIGHT_PANEL_MAX, Math.max(side === 'left' ? 208 : RIGHT_PANEL_MIN, value))) }
 function finiteLeft(value: unknown, fallback: number) {
   return typeof value === 'number' && Number.isFinite(value) ? panelWidth(value, 'left') : fallback
@@ -192,6 +205,7 @@ export function createInterfacePreference(
       sketchZoomBack: value.sketchZoomBack === true,
       sketchInvertScroll: value.sketchInvertScroll === true,
       sketchGuideColor: guideColorValue(value.sketchGuideColor),
+      letterSpacingUnits: readLetterSpacingUnits(value.letterSpacingUnits),
     })
   }
   const read = () => {
