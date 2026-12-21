@@ -352,3 +352,91 @@ test('#4777 All Assets lazily previews visible layer thumbnails before export an
     io.restore()
   }
 })
+
+test('#4867 All Assets thumbnails share one 64px Blob URL per layer revision, ignore unrelated edits, and revoke on refresh/unmount', async () => {
+  interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
+  const doc = blank('Thumb cache')
+  doc.schemaVersion = 10
+  const target = node('rectangle', 0, 0, 40, 30)
+  target.name = 'Target'
+  target.fills = [paint('#e11d48')]
+  target.exportSettings = [
+    { id: 'target-1x', format: 'png', scale: 1, suffix: '@1x' },
+    { id: 'target-2x', format: 'png', scale: 2, suffix: '@2x' },
+    { id: 'target-svg', format: 'svg', scale: 1, suffix: '' },
+  ]
+  const other = node('rectangle', 80, 0, 40, 30)
+  other.name = 'Other'
+  other.fills = [paint('#2563eb')]
+  other.exportSettings = [{ id: 'other-png', format: 'png', scale: 1, suffix: '' }]
+  doc.nodes = { [target.id]: target, [other.id]: other }
+  doc.pages[0].children = [target.id, other.id]
+  const current = new Editor(doc)
+  editor = current
+  const io = installIntersectionObserver()
+  const blobs: Blob[] = []
+  let sequence = 0
+  const create = vi.spyOn(URL, 'createObjectURL').mockImplementation(value => {
+    blobs.push(value as Blob)
+    return `blob:thumb-${++sequence}`
+  })
+  const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+  const exportImage = vi.spyOn(exportApi, 'exportImage').mockResolvedValue({
+    name: 'thumb.png', blob: new Blob(['thumb'], { type: 'image/png' }), width: 40, height: 30,
+  })
+  try {
+    await mount(<AllAssetsExport editor={current} encode={async () => ({ bytes: new Uint8Array([137, 80, 78, 71]), width: 40, height: 30 })} />)
+    expect(document.querySelectorAll('.all-assets-thumb')).toHaveLength(4)
+    expect(io.observers).toHaveLength(4)
+    await act(async () => {
+      io.observers[0]?.trigger()
+      io.observers[1]?.trigger()
+      io.observers[2]?.trigger()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    await vi.waitFor(() => expect(document.querySelectorAll('.all-assets-thumb img')).toHaveLength(3))
+    expect(exportImage).toHaveBeenCalledTimes(1)
+    expect(create).toHaveBeenCalledTimes(1)
+    expect(blobs[0]).toBeInstanceOf(Blob)
+    const scale = exportImage.mock.calls[0]?.[3] as number
+    expect(scale).toBeGreaterThan(0)
+    expect(Math.max(40, 30) * scale).toBeLessThanOrEqual(64 + 1e-6)
+    const sources = [...document.querySelectorAll<HTMLImageElement>('.all-assets-thumb img')].map(img => img.getAttribute('src'))
+    expect(sources.every(src => src === 'blob:thumb-1')).toBe(true)
+
+    // An unrelated layer edit keeps the cached thumbnail and does not re-export.
+    await act(async () => {
+      current.updateProperties([other.id], next => { next.fills = [paint('#16a34a')] })
+      await Promise.resolve()
+    })
+    expect(exportImage).toHaveBeenCalledTimes(1)
+    expect(document.querySelectorAll('.all-assets-thumb img')).toHaveLength(3)
+
+    // Editing the layer changes its revision hash, revokes the old URL, and exports once.
+    await act(async () => {
+      current.updateProperties([target.id], next => { next.fills = [paint('#f97316')] })
+      await Promise.resolve()
+    })
+    expect(revoke).toHaveBeenCalledWith('blob:thumb-1')
+    const refreshed = io.observers.slice(io.observers.length - 3)
+    await act(async () => {
+      for (const observer of refreshed) observer.trigger()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    await vi.waitFor(() => expect(document.querySelectorAll('.all-assets-thumb img')).toHaveLength(3))
+    expect(exportImage).toHaveBeenCalledTimes(2)
+    expect(create).toHaveBeenCalledTimes(2)
+    expect([...document.querySelectorAll<HTMLImageElement>('.all-assets-thumb img')].every(img => img.getAttribute('src') === 'blob:thumb-2')).toBe(true)
+
+    await act(async () => { await root?.unmount(); root = undefined })
+    expect(revoke).toHaveBeenCalledWith('blob:thumb-2')
+  } finally {
+    await act(async () => root?.unmount())
+    root = undefined
+    editor?.dispose()
+    editor = undefined
+    io.restore()
+  }
+})

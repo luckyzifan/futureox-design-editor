@@ -37,9 +37,10 @@ test('full source uses its actual surface and bounds, opens a material in hand m
  expect(open).toHaveBeenCalledWith({x:200,y:300})
  act(()=>document.querySelector('.horizontal')!.dispatchEvent(new dom.window.MouseEvent('dblclick',{bubbles:true,button:0,clientX:300,clientY:400})))
  expect(open).toHaveBeenCalledTimes(1)
- const nativeThumb=parseFloat((document.querySelector('.horizontal .canvas-scrollbar-thumb') as HTMLElement).style.width)
+ const thumbScale=()=>{const transform=(document.querySelector('.horizontal .canvas-scrollbar-thumb') as HTMLElement).style.transform;return parseFloat(/scaleX\(([-0-9.e]+)\)/.exec(transform)?.[1]??'NaN')}
+ const nativeThumb=thumbScale()
  await act(async()=>root.render(<Canvas editor={editor}/>))
  expect(document.querySelector('[data-testid="native-source-surface"]')).toBeNull()
  expect(document.querySelector('[data-testid="ordinary-surface"]')).not.toBeNull()
- expect(nativeThumb).toBeLessThan(parseFloat((document.querySelector('.horizontal .canvas-scrollbar-thumb') as HTMLElement).style.width))
+ expect(nativeThumb).toBeLessThan(thumbScale())
 })

@@ -170,10 +170,12 @@ test('DevInspector exposes HTML/SCSS/CSS tabs, HTML copy, and sandboxed live pre
       )
     })
 
-    // HTML tab generates HTML + CSS snippet
-    const htmlTab = [...document.querySelectorAll<HTMLButtonElement>('[role="tab"]')].find(b => b.textContent === 'HTML')!
-    expect(htmlTab).toBeTruthy()
-    await act(async () => { htmlTab.click() })
+    // Choosing HTML in the unified selector generates an HTML + CSS snippet
+    const langTrigger = document.querySelector<HTMLButtonElement>('[data-testid="dev-code-lang"]')!
+    await act(async () => langTrigger.click())
+    const htmlOption = document.querySelector<HTMLButtonElement>('[role="listbox"] [role="option"][data-value="html"]')!
+    expect(htmlOption).toBeTruthy()
+    await act(async () => htmlOption.click())
     await vi.waitFor(() => expect(document.querySelector('pre')?.textContent).toContain('<main class="design-scene">'))
     expect(document.querySelector('pre')?.textContent).toContain('display:flex')
 

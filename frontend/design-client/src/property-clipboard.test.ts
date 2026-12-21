@@ -86,7 +86,7 @@ test('pasting a video fill preserves original local media and promotes the desti
   expect(validateDocument(target).schemaVersion).toBe(34)
   expect(target.nodes[destination.id].fills).toEqual(original.fills)
 })
-test('#4415 property clipboard scopes auto layout to containers and preserves target layout both ways', () => {
+test('#4415 property clipboard never overwrites or deletes container layout', () => {
   const doc = blank('layout clipboard')
   doc.schemaVersion = 7
   const frame = node('frame', 0, 0, 240, 120)
@@ -133,11 +133,12 @@ test('#4415 property clipboard scopes auto layout to containers and preserves ta
     editor.undo()
     expect(editor.state.doc).toEqual(beforeFramePaste)
 
-    // Container -> container keeps copying the layout appearance.
+    // Appearance paste never injects layout into a plain container either.
     editor.select([other.id])
     const beforeOtherPaste = editor.state.doc
     editor.change('粘贴属性', draft => pasteProperties(draft, [other.id], framePacket))
-    expect(editor.state.doc.nodes[other.id].layout).toEqual(frame.layout)
+    expect(editor.state.doc.nodes[other.id].layout).toBeUndefined()
+    expect(editor.state.doc.nodes[other.id].fills).toEqual(frame.fills)
     editor.undo()
     expect(editor.state.doc).toEqual(beforeOtherPaste)
   } finally {

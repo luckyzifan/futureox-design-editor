@@ -30,6 +30,16 @@ export function resolveEditorShortcut(editor: Editor, event: ShortcutKey, contex
       ? { figjam: boardShortcutContext(state.tool, state.selection, state.doc) } : {}),
   }
   const binding = resolveShortcut(event, contextual)
+  if (!binding && !event.defaultPrevented && !event.isComposing && event.keyCode !== 229 &&
+      !event.getModifierState?.('AltGraph') && context.uiMode === 'sketch' &&
+      editor.state.selection.length > 0 && !editor.state.busy && !editor.interactionActive &&
+      event.shiftKey && !event.altKey && (event.code === 'KeyO' || event.key.toLowerCase() === 'o')) {
+    const primary = context.platform === 'mac' ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey
+    // File > Open is display-only in the Sketch native menu. Keep the chord
+    // available for opening files when nothing is selected, but when a layer
+    // is selected it outlines that selection like the menu command (#4802).
+    if (primary) return { command: 'outline-stroke', combo: 'Mod+Shift+O', physicalCode: 'KeyO' }
+  }
   if (binding?.command === 'join-paths' && editor.state.tool !== 'vector') return null
   if (binding?.command === 'set-tool-marquee' && editor.state.tool === 'vector') {
     return { ...binding, command: 'set-tool-cut' }

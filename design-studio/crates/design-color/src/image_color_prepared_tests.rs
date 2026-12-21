@@ -587,3 +587,76 @@ fn cmyk_and_ycck_jpegs_with_cmyk_icc_decode_accurately_into_working_space() {
         );
     }
 }
+
+#[test]
+fn parallel_working_transform_matches_serial_bits_for_large_images_and_icc() {
+    use crate::scanline_parallel::ForceSerial;
+    let width = 1024u32;
+    let height = 256u32;
+    let mut samples = Vec::with_capacity(width as usize * height as usize * 4);
+    let mut state = 0x9e37_79b9u32;
+    for _ in 0..width as usize * height as usize {
+        let mut next = || {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 24) as u8
+        };
+        samples.extend_from_slice(&[
+            f32::from(next()) / 255.,
+            f32::from(next()) / 255.,
+            f32::from(next()) / 255.,
+            f32::from(next()) / 255.,
+        ]);
+    }
+    let settings = ColorSettings::default();
+    let p3 = moxcms::ColorProfile::new_display_p3().encode().unwrap();
+    let mut gray_profile = moxcms::ColorProfile::new_gray_with_gamma(2.2);
+    gray_profile.cicp = None;
+    let gray = gray_profile.encode().unwrap();
+    let mut encoded_p3 = settings;
+    encoded_p3.document_space = ColorSpace::DisplayP3;
+    encoded_p3.compositing_space = Some(ColorSpace::DisplayP3);
+    let cases = [
+        (None, ColorSpace::Srgb),
+        (None, ColorSpace::DisplayP3),
+        (None, ColorSpace::LinearSrgb),
+        (None, ColorSpace::Rec2020),
+        (Some(p3.as_slice()), ColorSpace::Srgb),
+        (Some(gray.as_slice()), ColorSpace::Srgb),
+    ];
+    for settings in [settings, encoded_p3] {
+        for (profile, space) in cases {
+            let (transform_space, icc) = match profile {
+                Some(profile) => (None, Some(profile)),
+                None => (Some(space), None),
+            };
+            let base = Rgba32FImage::from_raw(width, height, samples.clone()).unwrap();
+            let mut serial = base.clone();
+            {
+                let _force = ForceSerial::new();
+                WorkingTransform::new(settings, transform_space, icc)
+                    .unwrap()
+                    .apply(&mut serial)
+                    .unwrap();
+            }
+            let mut parallel = base;
+            WorkingTransform::new(settings, transform_space, icc)
+                .unwrap()
+                .apply(&mut parallel)
+                .unwrap();
+            assert_eq!(
+                parallel
+                    .as_raw()
+                    .iter()
+                    .map(|v| v.to_bits())
+                    .collect::<Vec<_>>(),
+                serial
+                    .as_raw()
+                    .iter()
+                    .map(|v| v.to_bits())
+                    .collect::<Vec<_>>(),
+                "profile={} space={space:?}",
+                profile.is_some()
+            );
+        }
+    }
+}

@@ -5,7 +5,7 @@ import { sketchBooleanCommands, sketchBooleanCommandIds } from './sketch-boolean
 
 export type ShortcutProfile = 'figma-like' | 'sketch-like'
 export type ShortcutPlatform = 'mac' | 'windows' | 'linux'
-export type ShortcutAction = EditorCommand | 'opacity-digit' | 'toggle-lock' | 'toggle-visibility' | 'open-command-search' | 'open-quick-insert' | 'open-sketch-components' | 'open-layer-find' | 'toggle-layout-guides' | 'toggle-pixel-grid' | 'toggle-pixel-snapping' | 'select-parent' | 'open-shortcut-reference' | 'keyboard-box-select' | 'decrease-font-size' | 'increase-font-size' | 'decrease-font-weight' | 'increase-font-weight' | 'decrease-letter-spacing' | 'increase-letter-spacing' | 'decrease-line-height' | 'increase-line-height' | 'toggle-text-underline' | 'text-bullet-list' | 'text-numbered-list' | 'sketch-toggle-agents' | 'sketch-start-agent-session' | 'sketch-show-prototyping' | 'open-agent-entry' | 'show-layers-panel' | 'show-assets-panel' | 'show-libraries-panel' | 'show-design-panel' | 'show-prototype-panel' | 'show-inspect-panel' | 'interface-scale-in' | 'interface-scale-out' | 'interface-scale-reset' | 'preview-actual-size'
+export type ShortcutAction = EditorCommand | 'opacity-digit' | 'toggle-lock' | 'toggle-visibility' | 'open-command-search' | 'open-quick-insert' | 'open-sketch-components' | 'open-layer-find' | 'toggle-layout-guides' | 'toggle-pixel-grid' | 'toggle-pixel-snapping' | 'select-parent' | 'open-shortcut-reference' | 'keyboard-box-select' | 'decrease-font-size' | 'increase-font-size' | 'decrease-font-weight' | 'increase-font-weight' | 'decrease-letter-spacing' | 'increase-letter-spacing' | 'decrease-line-height' | 'increase-line-height' | 'toggle-text-underline' | 'text-bullet-list' | 'text-numbered-list' | 'sketch-toggle-agents' | 'sketch-start-agent-session' | 'sketch-show-prototyping' | 'open-agent-entry' | 'show-layers-panel' | 'show-assets-panel' | 'show-libraries-panel' | 'show-design-panel' | 'show-prototype-panel' | 'show-inspect-panel' | 'interface-scale-in' | 'interface-scale-out' | 'interface-scale-reset' | 'preview-actual-size' | 'figma-run-last-plugin'
 export type ShortcutContext = { profile: ShortcutProfile; platform: ShortcutPlatform; desktop?: boolean; uiMode?: UiMode; keyboardLayout?: FigmaKeyboardLayout; figmaDraw?: boolean; /** Figma vector edit: B paints vector regions instead of inserting code. */ vectorEdit?: boolean; /** FigJam/whiteboard context: S arms Sticky note instead of Slice. */ figjam?: boolean; profileExplicit?: boolean }
 export type ShortcutBinding = { command: ShortcutAction; combo: string; repeat?: boolean; preserveFrameContents?: true; physicalCode?: string }
 export type ShortcutKey = Pick<KeyboardEvent, 'key' | 'code' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'repeat' | 'isComposing' | 'defaultPrevented'> & { keyCode?: number; getModifierState?: (key: string) => boolean }
@@ -52,6 +52,10 @@ const common: ShortcutBinding[] = [
 const figmaBindings: ShortcutBinding[] = [
   { command: 'copy-as-png', combo: 'Mod+Shift+C' },
   { command: 'figma-show-comments', combo: 'Shift+C' },
+  // Figma Run Last Plugin: Alt+Ctrl+P on Windows/Linux, Option+Command+P on Mac.
+  // The native Plugins item displays this accelerator; the renderer owns it
+  // because Windows/Linux Alt chords stay out of the native menu accelerator table.
+  { command: 'figma-run-last-plugin', combo: 'Alt+Mod+P', physicalCode: 'KeyP' },
   { command: 'toggle-outlines', combo: 'Shift+O' },
   { command: 'toggle-outlines', combo: 'Mod+Y' },
   { command: 'detach-instance', combo: 'Mod+Alt+B' },
@@ -330,6 +334,15 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
       // Convert to Outlines key.
       { command: 'outline-stroke', combo: 'Mod+Alt+O' },
     )
+    if (uiMode === 'sketch') {
+      bindings.push({ command: 'edit-parent-component', combo: 'Mod+Shift+Enter' })
+      const resetStyle: ShortcutBinding = { command: 'sketch-style-reset', combo: 'Ctrl+Alt+S', physicalCode: 'KeyS' }
+      // On macOS Control+Alt+S is distinct from Subtract (Option+Command+S).
+      // On Windows/Linux both display Ctrl+Alt+S; prefer Reset Overrides for the
+      // menu-it-emitted chord instead of letting the earlier boolean binding win.
+      if (platform === 'mac') bindings.push(resetStyle)
+      else bindings.unshift(resetStyle)
+    }
     // Sketch 2026.4 Show Pixels on Zoom is Control+P, separate from Control+X.
     bindings.push({ command: 'toggle-pixel-preview', combo: 'Ctrl+P', physicalCode: 'KeyP' })
     // Control+X is Cut on Windows and Linux, so the pixel grid takes the Alt
@@ -349,12 +362,9 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
       { command: 'text-align-left', combo: 'Mod+{', physicalCode: 'BracketLeft' },
       { command: 'text-align-center', combo: 'Mod+|', physicalCode: 'Backslash' },
       { command: 'text-align-right', combo: 'Mod+}', physicalCode: 'BracketRight' },
-      { command: 'text-change-typeface', combo: 'Mod+T', physicalCode: 'KeyT' },
       { command: 'increase-font-size', combo: 'Mod+Alt+=', physicalCode: 'Equal', repeat: true },
       { command: 'increase-font-size', combo: 'Mod+Alt++', physicalCode: 'Equal', repeat: true },
       { command: 'decrease-font-size', combo: 'Mod+Alt+-', physicalCode: 'Minus', repeat: true },
-      { command: 'text-bullet-list', combo: 'Mod+Shift+8', physicalCode: 'Digit8' },
-      { command: 'text-numbered-list', combo: 'Mod+Shift+7', physicalCode: 'Digit7' },
     )
     if (platform === 'mac') bindings.push(
       { command: 'toggle-rotation-origin', combo: 'Ctrl+Mod+R', physicalCode: 'KeyR' },
@@ -554,6 +564,16 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
     bindings.push(
       step('increase-font-size', 'Alt+Mod+=', 'Equal'), step('decrease-font-size', 'Alt+Mod+-', 'Minus'),
       step('decrease-letter-spacing', 'Ctrl+Alt+T', 'KeyT'), step('increase-letter-spacing', 'Ctrl+Alt+L', 'KeyL'),
+    )
+    if (platform === 'mac' || uiMode === 'sketch') bindings.push(
+      { command: 'text-change-typeface', combo: 'Mod+T', physicalCode: 'KeyT' },
+      { command: 'text-bullet-list', combo: 'Mod+Shift+8', physicalCode: 'Digit8' },
+      { command: 'text-numbered-list', combo: 'Mod+Shift+7', physicalCode: 'Digit7' },
+    )
+    if (platform !== 'mac' && uiMode === 'sketch') bindings.push(
+      { command: 'text-align-left', combo: 'Mod+Shift+[', physicalCode: 'BracketLeft' },
+      { command: 'text-align-center', combo: 'Mod+Shift+\\', physicalCode: 'Backslash' },
+      { command: 'text-align-right', combo: 'Mod+Shift+]', physicalCode: 'BracketRight' },
     )
   }
   const overrides = preferences.shortcutOverrides

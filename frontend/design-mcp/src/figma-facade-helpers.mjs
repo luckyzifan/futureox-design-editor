@@ -219,16 +219,23 @@ export function exportPlan(node, args, { presetFirst = false } = {}) {
 export function nodesInSubtree(nodes, rootId) {
   const list = (Array.isArray(nodes) ? nodes : []).filter(node => isRecord(node) && typeof node.id === 'string')
   const byId = new Map(list.map(node => [node.id, node]))
+  const cache = new Map()
   const inside = node => {
-    let current = node
+    const path = []
     const seen = new Set()
+    let current = node
+    let result = false
     while (current && !seen.has(current.id)) {
-      if (current.id === rootId) return true
+      const cached = cache.get(current.id)
+      if (cached !== undefined) { result = cached; break }
+      if (current.id === rootId) { result = true; break }
       seen.add(current.id)
-      if (typeof current.parentId !== 'string') return false
+      path.push(current.id)
+      if (typeof current.parentId !== 'string') break
       current = byId.get(current.parentId)
     }
-    return false
+    for (const id of path) cache.set(id, result)
+    return result
   }
   return list.filter(inside)
 }
@@ -255,27 +262,38 @@ export function selectSvgAssetNodes(nodes) {
     return out
   }
   const pure = []
+  const pureDescendants = new Map()
   for (const node of list) {
     if (!SVG_CONTAINER_KINDS.has(node.kind)) continue
     const below = descendantIds(node.id)
-    if (below.length && below.every(id => SVG_LEAF_KINDS.has(byId.get(id)?.kind))) pure.push(node)
+    if (below.length && below.every(id => SVG_LEAF_KINDS.has(byId.get(id)?.kind))) {
+      pure.push(node)
+      pureDescendants.set(node.id, below)
+    }
   }
   const pureIds = new Set(pure.map(node => node.id))
+  const insideCache = new Map()
   const insidePure = id => {
+    const path = []
     let current = byId.get(id)
     const seen = new Set()
+    let result = false
     while (current && typeof current.parentId === 'string' && !seen.has(current.id)) {
+      const cached = insideCache.get(current.id)
+      if (cached !== undefined) { result = cached; break }
       seen.add(current.id)
-      if (pureIds.has(current.parentId)) return true
+      if (pureIds.has(current.parentId)) { result = true; break }
+      path.push(current.id)
       current = byId.get(current.parentId)
     }
-    return false
+    for (const item of path) insideCache.set(item, result)
+    return result
   }
   const chosen = pure.filter(node => !insidePure(node.id))
   const covered = new Set()
   for (const node of chosen) {
     covered.add(node.id)
-    for (const id of descendantIds(node.id)) covered.add(id)
+    for (const id of pureDescendants.get(node.id) ?? []) covered.add(id)
   }
   for (const node of list) if (!covered.has(node.id) && SVG_LEAF_KINDS.has(node.kind)) chosen.push(node)
   return chosen

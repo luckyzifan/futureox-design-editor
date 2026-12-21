@@ -7,20 +7,38 @@ import { requestSketchWorkspaceAction } from './sketch-workspace-actions'
 import { copySketchLayerIds, showSketchPluginsFolder } from './sketch-plugin-actions'
 
 type PluginLaunch = { grant?: string; pluginId?: string; command?: string; token: number }
-
-/** Routes Sketch plugin menu commands to the existing local panel/editor actions. */
-export function handleSketchPluginCommand(name: DesktopCommand, options: {
-  editor: Editor
-  desktop?: DesktopBridge
-  uiMode: UiMode
+type PluginLaunchState = {
   setMenu: (open: boolean) => void
   setPluginPanelView: (view: 'plugins' | null) => void
   setPluginLaunch: (value: PluginLaunch | null) => void
   pluginLaunchToken: { current: number }
+}
+
+/** Runs the last locally remembered plugin in the active layout's plugin panel. */
+export function launchLastPlugin(options: PluginLaunchState): boolean {
+  const last = lastPluginLaunch()
+  if (!last) return false
+  options.pluginLaunchToken.current += 1
+  options.setMenu(false)
+  options.setPluginPanelView('plugins')
+  options.setPluginLaunch({ ...last, token: options.pluginLaunchToken.current })
+  return true
+}
+
+/** Routes plugin menu commands to the existing local panel/editor actions. */
+export function handleSketchPluginCommand(name: DesktopCommand, options: PluginLaunchState & {
+  editor: Editor
+  desktop?: DesktopBridge
+  uiMode: UiMode
 }): boolean {
   if (name === 'plugins') {
     options.setMenu(false)
     options.setPluginPanelView('plugins')
+    return true
+  }
+  if (name === 'figma-run-last-plugin') {
+    if (options.uiMode !== 'figma') return true
+    launchLastPlugin(options)
     return true
   }
   if (name !== 'sketch-run-script' && name !== 'sketch-run-last-plugin' && name !== 'sketch-show-plugins-folder' &&
@@ -30,12 +48,7 @@ export function handleSketchPluginCommand(name: DesktopCommand, options: {
     options.setMenu(false)
     requestSketchRunScript()
   } else if (name === 'sketch-run-last-plugin') {
-    const last = lastPluginLaunch()
-    if (!last) return true
-    options.pluginLaunchToken.current += 1
-    options.setMenu(false)
-    options.setPluginPanelView('plugins')
-    options.setPluginLaunch({ ...last, token: options.pluginLaunchToken.current })
+    launchLastPlugin(options)
   } else if (name === 'sketch-show-plugins-folder') {
     void showSketchPluginsFolder(options.desktop)
   } else if (name === 'sketch-start-mcp-server') {

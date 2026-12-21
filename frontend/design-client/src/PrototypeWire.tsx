@@ -34,7 +34,7 @@ export function PrototypeFlowBadges({ document, page, entries, view, size, local
         : Math.min(point.y - 35, Math.max(8, size.height - 32))
       const label = locale === 'en' ? `Preview ${flow.name}` : `预览 ${flow.name}`
       return <button key={flow.id} type="button" className={sketch ? 'prototype-flow-badge sketch-flow-capsule' : 'prototype-flow-badge'}
-        data-testid="prototype-flow-badge" aria-label={label} title={label} style={{ left, top }} onClick={() => onPreview(flow.startNode)}>
+        data-testid="prototype-flow-badge" aria-label={label} title={label} style={{ left: 0, top: 0, transform: `translate3d(${left}px, ${top}px, 0)` }} onClick={() => onPreview(flow.startNode)}>
         <Play size={11} aria-hidden="true" /><span>{flow.name}</span>
       </button>
     })}
@@ -259,7 +259,7 @@ export function PrototypeWire({ editor, entries, view, locale, sketch = false, o
         : autoLinkLabel(locale)
       return <button key={mode} type="button" className="prototype-wire-handle sketch-wire-shortcut"
         aria-label={title} title={title} data-testid={`sketch-wire-${mode}`} data-active={quick?.mode === mode}
-        style={{ left: point.x, top: point.y }} onPointerDown={event => event.stopPropagation()}
+        style={{ left: 0, top: 0, transform: `translate3d(${point.x}px, ${point.y}px, 0) translate(-50%, -50%)` }} onPointerDown={event => event.stopPropagation()}
         onClick={() => link('', undefined, mode)}>
         {right ? <ArrowRight size={13} /> : <ArrowLeft size={13} />}
       </button>
@@ -268,7 +268,7 @@ export function PrototypeWire({ editor, entries, view, locale, sketch = false, o
       data-testid={testId} data-wire-edge={edge} data-node-id={source.id} className="prototype-wire-handle"
       aria-label={isHead ? (en ? 'Edit prototype destination' : '修改原型目标') : label}
       title={isHead ? (en ? 'Drag to change target' : '拖动以修改目标') : label}
-      style={{ left: anchor.x, top: anchor.y }}
+      style={{ left: 0, top: 0, transform: `translate3d(${anchor.x}px, ${anchor.y}px, 0) translate(-50%, -50%)` }}
       onPointerEnter={() => setPinnedHoverId(source.id)}
       onPointerLeave={() => setPinnedHoverId(current => current === source.id ? null : current)}
       onPointerDown={event => {
@@ -321,7 +321,7 @@ export function PrototypeWire({ editor, entries, view, locale, sketch = false, o
       const selectW = 160, selectH = 30
       const choiceLeft = Math.max(8, Math.min(choiceOrigin.x + 14, Math.max(8, maxW - selectW - 8)))
       const choiceTop = Math.max(8, Math.min(choiceOrigin.y, Math.max(8, maxH - selectH - 8)))
-      return <select ref={choiceSelect} autoFocus className="prototype-wire-choice" style={{ left: choiceLeft, top: choiceTop }}
+      return <select ref={choiceSelect} autoFocus className="prototype-wire-choice" style={{ left: 0, top: 0, transform: `translate3d(${choiceLeft}px, ${choiceTop}px, 0)` }}
         aria-label={en ? 'Prototype destination' : '原型目标'} value=""
         onPointerDown={event => event.stopPropagation()}
         onBlur={() => setChoosing(null)}

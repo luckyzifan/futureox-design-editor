@@ -38,6 +38,11 @@ function CanvasScrollbarsImpl({ editor, entries, view, size, onPanGestureChange,
       const frozen = d?.key === key ? d.axis : undefined
       const fraction = frozen?.range ? Math.max(0, Math.min(1, (-view[key] / view.zoom - frozen.minimum) / frozen.range)) : 0
       const axis = frozen ? { ...frozen, fraction, offset: fraction * frozen.travel } : axes[key], horizontal = key === 'x'
+      // The thumb is a 1px base scaled to its pixel length; neither size nor
+      // position touches layout during a pan/zoom camera write.
+      const thumbTransform = horizontal
+        ? `translate3d(${axis.offset}px, 0, 0) scaleX(${axis.thumb})`
+        : `translate3d(0, ${axis.offset}px, 0) scaleY(${axis.thumb})`
       return <div key={key} className={`canvas-scrollbar ${horizontal ? 'horizontal' : 'vertical'}`}
         data-scrollable={String(axis.scrollable)}
         role="scrollbar" aria-label={tr(horizontal ? '水平画布滚动条' : '垂直画布滚动条')} aria-orientation={horizontal ? 'horizontal' : 'vertical'}
@@ -87,7 +92,7 @@ function CanvasScrollbarsImpl({ editor, entries, view, size, onPanGestureChange,
           editor.set({ view: { ...camera, [key]: value } })
           action.finish(value !== camera[key], { motionObserved: value !== camera[key] })
         }}>
-        <div className="canvas-scrollbar-thumb" style={horizontal ? { width: axis.thumb, left: axis.offset } : { height: axis.thumb, top: axis.offset }} />
+        <div className="canvas-scrollbar-thumb" style={{ transform: thumbTransform }} />
       </div>
     })}
   </div>

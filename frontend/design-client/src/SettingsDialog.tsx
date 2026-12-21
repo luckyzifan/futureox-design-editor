@@ -24,6 +24,7 @@ import { validRenderMemoryTier } from './kernel/page-memory-policy'
 import { AgentSettings } from './design-ai/AgentSettings'
 import { ExportPresetsManager } from './ExportPresetsManager'
 import { exportPresetsPreference } from './export-presets'
+import { SketchLibrariesManager } from './SketchLibrariesManager'
 import { ColorInput } from './ColorInput'
 import { AppSelect } from './AppSelect'
 import { requestSettingsSection, subscribeSettingsSection, type SettingsSection } from './settings-section'
@@ -59,7 +60,13 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
     figmaKeepToolSelected, figmaRightClickDragToPan,
     sketchAnimateZoom, sketchZoomSelection, sketchZoomBack, sketchInvertScroll, sketchGuideColor } = useInterfacePreferences()
   const sections: typeof commonSections = uiMode === 'sketch'
-    ? [...commonSections.slice(0, 2), { id: 'layers', label: 'layersTab' }, { id: 'data', label: 'dataTab' }, ...commonSections.slice(2)]
+    ? [
+        ...commonSections.slice(0, 2),
+        { id: 'layers', label: 'layersTab' },
+        { id: 'libraries', label: 'librariesTab' },
+        { id: 'data', label: 'dataTab' },
+        ...commonSections.slice(2),
+      ]
     : [...commonSections]
   const state = useEditorPanelSlice(editor, panel => ({
     doc: panel.doc,
@@ -93,13 +100,19 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
   }, [tab, uiMode, id])
   const [message, setMessage] = useState<InterfaceMessageKey | ''>(''), [wheelTemporary, setWheelTemporary] = useState(false)
   const [keyboardReset, setKeyboardReset] = useState(0)
+  const [nudgeFocus, setNudgeFocus] = useState(0)
   const nudgeGuard = useRef<(() => boolean) | null>(null)
   const registerNudgeGuard = useCallback((guard: (() => boolean) | null) => { nudgeGuard.current = guard }, [])
   close.current = onClose
+  useEffect(() => {
+    if (!nudgeFocus || section !== 'input') return
+    dialog.current?.querySelector<HTMLInputElement>('.nudge-settings input[aria-invalid="true"]')?.focus({ preventScroll: true })
+  }, [nudgeFocus, section])
   const dismiss = () => {
     if (busy || closing.current) return
     if (nudgeGuard.current && !nudgeGuard.current()) {
       setSection('input')
+      setNudgeFocus(value => value + 1)
       return
     }
     closing.current = true
@@ -193,9 +206,6 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
         event.stopPropagation()
         if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
         if (event.key === 'Escape') {
-          // A nested search field consumes Escape itself (clear/blur); it must
-          // not close the whole settings dialog.
-          if ((event.target as Element | null)?.closest?.('.nomi-preset-search, .command-search-input')) return
           event.preventDefault(); if (!event.repeat) dismiss(); return
         }
         if (event.key !== 'Tab') return
@@ -437,6 +447,12 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                 : `作用于 ${platform === 'mac' ? '⌘D' : 'Ctrl+D'} 等复制命令；偏移采用原生的 10pt 步长。`}</p>
             </div>
             {(!interfacePersistence || sketchPersistence === 'session-only') && <p role="status">{text.temporary}</p>}
+          </section>}
+          {uiMode === 'sketch' && <section role="tabpanel" id={`${id}-panel-libraries`} aria-labelledby={`${id}-tab-libraries`} hidden={section !== 'libraries'} data-testid="libraries-settings-panel">
+            <div className="settings-card">
+              <h3>{text.librariesTab}</h3>
+              <SketchLibrariesManager editor={editor} compact />
+            </div>
           </section>}
           <section role="tabpanel" id={`${id}-panel-canvas`} aria-labelledby={`${id}-tab-canvas`} hidden={section !== 'canvas'}>
             <InterfaceSettings />

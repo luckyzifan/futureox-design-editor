@@ -381,6 +381,8 @@ export function mountGestureFollow(host: HTMLElement, options: {
   hint = document.createElement('div')
   hint.className = 'canvas-rotation-hint'
   hint.dataset.testid = 'rotation-feedback'
+  hint.style.left = '0'
+  hint.style.top = '0'
   hint.style.display = 'none'
   root.append(hint)
   host.append(root)
@@ -411,8 +413,7 @@ export function mountGestureFollow(host: HTMLElement, options: {
       else {
         const clamped = clampRotationHintPosition(screen, { width, height })
         hint.style.display = 'block'
-        hint.style.left = `${clamped.x}px`
-        hint.style.top = `${clamped.y}px`
+        hint.style.transform = `translate3d(${clamped.x}px, ${clamped.y}px, 0)`
         hint.textContent = formatRotationHint(degrees)
       }
       if (import.meta.env.DEV) {

@@ -644,7 +644,7 @@ test('#2813.3 VariablesWorkspace & VariablesPanel: Esc hierarchy, visible/focuse
   // Sketch English mode creates "Color" (not "新color变量") and English collection reference text.
   interfacePreference.set({ locale: 'en', uiMode: 'sketch' })
   await act(async () => root.render(<VariablesPanel editor={editor} />))
-  const addColorBtn = [...mount.querySelectorAll<HTMLButtonElement>('.variables-add button')].find(b => b.textContent === '+ color')!
+  const addColorBtn = [...mount.querySelectorAll<HTMLButtonElement>('.variables-add button')].find(b => b.textContent === '+ Color')!
   await act(async () => { addColorBtn.click() })
   const createdVarNames = Object.values(editor.state.doc.designSystem!.variables).map(v => v.name)
   expect(createdVarNames.some(n => n.includes('新color变量'))).toBe(false)

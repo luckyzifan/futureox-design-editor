@@ -8,6 +8,7 @@ import type { DesktopBridge } from '../desktop'
 import DesignAgentPanel from './DesignAgentPanel'
 import { DesignAgentDock } from './DesignAgentDock'
 import { openAgentDock, requestAgentSettings, resetAgentDockForTests } from './design-agent-dock'
+import { interfacePreference } from '../interface-preference'
 
 let root: Root | undefined
 const editors: Editor[] = []
@@ -165,6 +166,73 @@ test('the AI settings modal traps focus and closes on Escape', async () => {
   })
   expect(document.querySelector('.nomi-settings-modal')).toBeNull()
   expect(document.activeElement).toBe(gear)
+})
+
+test('#4860 AgentSettingsModal search Escape clears the query before closing and document switch resets panel state', async () => {
+  interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
+  const { editor } = titledEditor()
+  const hostElement = document.createElement('div')
+  document.body.append(hostElement)
+  root = createRoot(hostElement)
+  await act(async () => { root!.render(<DesignAgentPanel editor={editor} desktop={host(body => quietTurn(body))} onClose={() => {}} />) })
+  const gear = document.querySelector<HTMLButtonElement>('button[aria-label="打开 AI 助手设置"]')!
+  await act(async () => { gear.click() })
+  const modal = document.querySelector<HTMLElement>('.nomi-settings-modal')!
+  const search = modal.querySelector<HTMLInputElement>('.nomi-preset-search')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'glm')
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  expect(search.value).toBe('glm')
+  await act(async () => { search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+  expect(document.querySelector('.nomi-settings-modal')).not.toBeNull()
+  expect(search.value).toBe('')
+  await act(async () => { search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
+  expect(document.querySelector('.nomi-settings-modal')).toBeNull()
+
+  const compare = document.querySelector<HTMLInputElement>('.design-agent-compare input')!
+  Object.defineProperty(compare, 'files', { configurable: true, value: [new File(['FIG'], 'compare.fig')] })
+  await act(async () => { compare.dispatchEvent(new Event('change', { bubbles: true })) })
+  expect(document.querySelector('.design-agent-compare')?.textContent).toContain('compare.fig')
+  const imageInput = document.querySelector<HTMLInputElement>('input[type="file"][accept*="image/png"]')!
+  Object.defineProperty(imageInput, 'files', { configurable: true, value: [new File(['x'], 'ref.png', { type: 'image/png' })] })
+  await act(async () => { imageInput.dispatchEvent(new Event('change', { bubbles: true })) })
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
+  const thumb = document.querySelector<HTMLImageElement>('.nomi-attach-thumb')
+  if (thumb) await act(async () => { thumb.click() })
+  await act(async () => { editor.load(blank('Next document')) })
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 10)) })
+  expect(document.querySelector('.design-agent-compare')?.textContent).toContain('未选择文件')
+  expect(document.querySelector('.design-agent-compare')?.textContent).not.toContain('compare.fig')
+  expect(document.querySelector('.nomi-lightbox')).toBeNull()
+})
+
+test('#4860 English design assistant displays fallback and redaction metadata without Chinese copy', async () => {
+  localStorage.clear()
+  interfacePreference.set({ locale: 'en', uiMode: 'figma' })
+  const { editor } = titledEditor()
+  localStorage.setItem('futureox.design-agent.sessions.v1', JSON.stringify([{
+    id: 'saved-en', title: 'Saved', rows: [{ id: 'a1', role: 'agent', text: 'Done', fallbackFrom: 'Backup', redactedCount: 2 }],
+    llmMessages: [], usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 }, updatedAt: 1, documentId: editor.state.doc.id,
+  }]))
+  const hostElement = document.createElement('div')
+  document.body.append(hostElement)
+  root = createRoot(hostElement)
+  try {
+    await act(async () => { root!.render(<DesignAgentPanel editor={editor} desktop={host(body => quietTurn(body))} onClose={() => {}} />) })
+    const tab = document.querySelector<HTMLButtonElement>('.nomi-session-tab')!
+    expect(tab).toBeTruthy()
+    await act(async () => { tab.click() })
+    const text = hostElement.textContent || ''
+    expect(text).toContain('Fallback from Backup')
+    expect(text).toContain('Redacted 2')
+    expect(text).not.toContain('故障转移自')
+    expect(text).not.toContain('隐私脱敏')
+    expect(text).not.toContain('回到底部')
+  } finally {
+    localStorage.clear()
+    interfacePreference.reset()
+  }
 })
 
 test('a pinned page target can be released back to following the current page', async () => {

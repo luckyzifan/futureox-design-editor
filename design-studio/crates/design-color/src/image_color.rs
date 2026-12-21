@@ -2,7 +2,7 @@
 //! PNG cICP takes precedence over ICC per PNG 3. ICC transforms use moxcms;
 //! unsupported source models fail rather than being mislabeled as sRGB.
 use crate::blend::Pixel;
-use crate::color::{ColorSettings, ColorSpace, srgb_encode};
+use crate::color::{ColorSettings, ColorSpace, ToWorkingTransform, srgb_encode};
 use image::{ImageDecoder, Rgba32FImage};
 
 pub fn png_space(bytes: &[u8]) -> Result<Option<ColorSpace>, String> {
@@ -116,6 +116,7 @@ pub fn exif_orientation(bytes: &[u8]) -> Result<image::metadata::Orientation, St
         .unwrap_or(Orientation::NoTransforms))
 }
 
+#[derive(Clone)]
 enum IccTransform {
     Rgba(std::sync::Arc<moxcms::TransformF32Executor>),
     Gray(std::sync::Arc<moxcms::TransformF32Executor>),
@@ -250,52 +251,63 @@ impl WorkingTransform {
         })
     }
     pub fn apply(&mut self, image: &mut Rgba32FImage) -> Result<(), String> {
-        let to_working = self.settings.prepare_to_working(self.space);
-        if let Some(transform) = &self.icc {
-            let width = image.width() as usize;
-            let stride = width * 4;
-            match transform {
-                IccTransform::Rgba(transform) => {
-                    self.row.resize(stride, 0.);
-                    for pixels in image.as_mut().chunks_exact_mut(stride) {
-                        transform
-                            .transform(pixels, &mut self.row)
-                            .map_err(|e| e.to_string())?;
-                        pixels.copy_from_slice(&self.row);
-                    }
+        let width = image.width() as usize;
+        let height = image.height() as usize;
+        let stride = width * 4;
+        if width != 0 && height != 0 {
+            let to_working = self.settings.prepare_to_working(self.space);
+            let encoded_p3 = self.settings.uses_encoded_p3().then_some(to_working);
+            let parallel = height >= 2
+                && crate::scanline_parallel::worth(
+                    u64::from(image.width()) * u64::from(image.height()),
+                    image.height(),
+                );
+            let icc = self.icc.clone();
+            if let Some(transform) = icc.as_ref() {
+                if parallel {
+                    let band_rows = height
+                        .div_ceil(crate::scanline_parallel::workers().min(height))
+                        .max(1);
+                    let bands: Vec<&mut [f32]> =
+                        image.as_mut().chunks_mut(band_rows * stride).collect();
+                    let transform = transform;
+                    crate::scanline_parallel::run_bands(bands, true, |_, band, _| {
+                        let mut row = Vec::new();
+                        let mut gray_in = Vec::new();
+                        apply_icc_band(
+                            band,
+                            width,
+                            stride,
+                            transform,
+                            encoded_p3,
+                            &mut row,
+                            &mut gray_in,
+                        )
+                    })?;
+                } else {
+                    apply_icc_band(
+                        image.as_mut(),
+                        width,
+                        stride,
+                        transform,
+                        encoded_p3,
+                        &mut self.row,
+                        &mut self.gray_in,
+                    )?;
                 }
-                IccTransform::Gray(transform) => {
-                    self.gray_in.resize(width, 0.);
-                    self.row.resize(width * 3, 0.);
-                    for pixels in image.as_mut().chunks_exact_mut(stride) {
-                        for x in 0..width {
-                            self.gray_in[x] = pixels[x * 4];
-                        }
-                        transform
-                            .transform(&self.gray_in, &mut self.row)
-                            .map_err(|e| e.to_string())?;
-                        for x in 0..width {
-                            pixels[x * 4..x * 4 + 3].copy_from_slice(&self.row[x * 3..x * 3 + 3]);
-                        }
-                    }
-                }
-            }
-            if self.settings.uses_encoded_p3() {
-                for p in image.pixels_mut() {
-                    let rgb = to_working.apply_linear_srgb([
-                        f64::from(p[0]),
-                        f64::from(p[1]),
-                        f64::from(p[2]),
-                    ]);
-                    p.0[..3].copy_from_slice(&rgb.map(|c| c as f32));
-                }
-            }
-        } else {
-            for p in image.pixels_mut() {
-                let rgb = to_working.apply([f64::from(p[0]), f64::from(p[1]), f64::from(p[2])]);
-                for i in 0..3 {
-                    p[i] = rgb[i] as f32;
-                }
+            } else if parallel {
+                let band_rows = height
+                    .div_ceil(crate::scanline_parallel::workers().min(height))
+                    .max(1);
+                let bands: Vec<&mut [f32]> =
+                    image.as_mut().chunks_mut(band_rows * stride).collect();
+                let to_working = &to_working;
+                crate::scanline_parallel::run_bands(bands, true, |_, band, _| {
+                    convert_working_band(band, to_working);
+                    Ok::<(), String>(())
+                })?;
+            } else {
+                convert_working_band(image.as_mut(), &to_working);
             }
         }
         if image
@@ -308,6 +320,70 @@ impl WorkingTransform {
         Ok(())
     }
 }
+#[inline]
+fn convert_working_band(band: &mut [f32], to_working: &ToWorkingTransform) {
+    for p in band.chunks_exact_mut(4) {
+        let rgb = to_working.apply([f64::from(p[0]), f64::from(p[1]), f64::from(p[2])]);
+        p[0] = rgb[0] as f32;
+        p[1] = rgb[1] as f32;
+        p[2] = rgb[2] as f32;
+    }
+}
+
+#[inline]
+fn apply_encoded_p3(pixels: &mut [f32], to_working: &ToWorkingTransform) {
+    for p in pixels.chunks_exact_mut(4) {
+        let rgb = to_working.apply_linear_srgb([f64::from(p[0]), f64::from(p[1]), f64::from(p[2])]);
+        p[0] = rgb[0] as f32;
+        p[1] = rgb[1] as f32;
+        p[2] = rgb[2] as f32;
+    }
+}
+
+fn apply_icc_band(
+    band: &mut [f32],
+    width: usize,
+    stride: usize,
+    transform: &IccTransform,
+    encoded_p3: Option<ToWorkingTransform>,
+    row: &mut Vec<f32>,
+    gray_in: &mut Vec<f32>,
+) -> Result<(), String> {
+    match transform {
+        IccTransform::Rgba(transform) => {
+            row.resize(stride, 0.);
+            for pixels in band.chunks_exact_mut(stride) {
+                transform
+                    .transform(pixels, row)
+                    .map_err(|e| e.to_string())?;
+                pixels.copy_from_slice(row);
+                if let Some(to_working) = &encoded_p3 {
+                    apply_encoded_p3(pixels, to_working);
+                }
+            }
+        }
+        IccTransform::Gray(transform) => {
+            gray_in.resize(width, 0.);
+            row.resize(width * 3, 0.);
+            for pixels in band.chunks_exact_mut(stride) {
+                for x in 0..width {
+                    gray_in[x] = pixels[x * 4];
+                }
+                transform
+                    .transform(gray_in, row)
+                    .map_err(|e| e.to_string())?;
+                for x in 0..width {
+                    pixels[x * 4..x * 4 + 3].copy_from_slice(&row[x * 3..x * 3 + 3]);
+                }
+                if let Some(to_working) = &encoded_p3 {
+                    apply_encoded_p3(pixels, to_working);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn to_working(
     image: &mut Rgba32FImage,
     settings: ColorSettings,

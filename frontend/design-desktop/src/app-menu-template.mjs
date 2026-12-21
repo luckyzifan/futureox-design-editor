@@ -95,7 +95,12 @@ export function buildApplicationMenuTemplate({
             click: () => sendCommand('sketch-document-settings') },
           { id: 'sketch-convert-groups-to-frames', label: 'Convert Groups to Frames…', click: () => sendCommand('convert-groups-to-frames') },
         ] : []),
-        { label: 'Open…', accelerator: sketchMenu ? crossPlatformAccelerator('Shift+Command+O', 'CmdOrCtrl+Shift+O', platform) : 'CmdOrCtrl+O', click: () => { void openFromFileMenu().catch(reportWindowError) } },
+        // In Sketch mode the renderer owns both open chords; keeping this row
+        // display-only prevents the native accelerator from swallowing an
+        // editor chord before the renderer can route it (#4802).
+        { label: 'Open…', accelerator: sketchMenu ? crossPlatformAccelerator('Shift+Command+O', 'CmdOrCtrl+Shift+O', platform) : 'CmdOrCtrl+O',
+          ...(sketchMenu ? { registerAccelerator: false } : {}),
+          click: () => { void openFromFileMenu().catch(reportWindowError) } },
         { label: 'Reopen Closed Tab', accelerator: 'CmdOrCtrl+Shift+T', registerAccelerator: false, click: () => sendCommand('reopen-closed-tab') },
         ...(pendingFiles.length > 0 ? [{ label: pendingNativeFileMenuLabel(platform), click: () => sendCommand('openPending') }] : []),
         ...(platform === 'darwin' ? [{ role: 'recentDocuments', submenu: [
@@ -179,6 +184,10 @@ export function buildApplicationMenuTemplate({
           { id: 'editor-copy-properties', label: platform === 'linux' && interfaceLocale !== 'en' ? '拷贝属性' : 'Copy Properties', preserveLabel: platform === 'linux', accelerator: 'CmdOrCtrl+Alt+C', click: () => sendCommand('copy-properties') },
           { type: 'separator' },
           { id: 'sketch-copy-css', label: 'Copy CSS Code', click: () => sendCommand('sketch-copy-css') },
+          { id: 'editor-copy-as-html', label: 'Copy as HTML', click: () => sendCommand('copy-as-html') },
+          { id: 'editor-copy-as-tailwind', label: 'Copy Tailwind CSS', click: () => sendCommand('copy-as-tailwind') },
+          { id: 'editor-copy-as-swiftui', label: 'Copy SwiftUI Code', click: () => sendCommand('copy-as-swiftui') },
+          { id: 'editor-copy-as-compose', label: 'Copy Compose Code', click: () => sendCommand('copy-as-compose') },
           { id: 'editor-copy-as-svg', label: 'Copy SVG Code', click: () => sendCommand('copy-as-svg') },
           { id: 'editor-copy-as-png', label: platform === 'linux' && interfaceLocale !== 'en' ? '拷贝为 PNG' : 'Copy as PNG', preserveLabel: platform === 'linux', registerAccelerator: false, click: () => sendCommand('copy-as-png') },
         ] },
@@ -230,6 +239,10 @@ export function buildApplicationMenuTemplate({
         { id: 'editor-copy-as-svg', label: 'Copy as SVG', click: () => sendCommand('copy-as-svg') },
         ...(figmaMenu ? [
           { id: 'editor-copy-as-css', label: 'Copy as CSS', click: () => sendCommand('copy-as-css') },
+          { id: 'editor-copy-as-html', label: 'Copy as HTML', click: () => sendCommand('copy-as-html') },
+          { id: 'editor-copy-as-tailwind', label: 'Copy Tailwind CSS', click: () => sendCommand('copy-as-tailwind') },
+          { id: 'editor-copy-as-swiftui', label: 'Copy SwiftUI Code', click: () => sendCommand('copy-as-swiftui') },
+          { id: 'editor-copy-as-compose', label: 'Copy Compose Code', click: () => sendCommand('copy-as-compose') },
           { label: 'Copy as Text', click: () => sendCommand('copy-as-text') },
         ] : []),
         { label: 'Paste', accelerator: 'CmdOrCtrl+V', click: () => sendCommand('paste') },
@@ -241,7 +254,7 @@ export function buildApplicationMenuTemplate({
         ...(figmaMenu ? [
           { type: 'separator' },
           { label: 'Set Default Properties', click: () => sendCommand('set-default-properties') },
-          { label: 'Pick Color', accelerator: 'Control+C', registerAccelerator: false, click: () => sendCommand('set-tool-eyedropper') },
+          { label: 'Pick Color', accelerator: crossPlatformAccelerator('Control+C', 'Shift+I', platform), registerAccelerator: false, click: () => sendCommand('set-tool-eyedropper') },
           { type: 'separator' },
           { label: 'Find…', accelerator: 'CmdOrCtrl+F', registerAccelerator: false, click: () => sendCommand('open-layer-find') },
           { label: 'Find and Replace…', click: () => sendCommand('find-and-replace') },
@@ -266,7 +279,7 @@ export function buildApplicationMenuTemplate({
           ...(figmaMenu ? [{ id: 'select-same-variant', label: 'Same Variant', click: () => sendCommand('select-variant') }] : []),
         ] },
         { label: 'Select Children', accelerator: 'Enter', registerAccelerator: false, click: () => sendCommand('select-children') },
-        { label: 'Select Parent', accelerator: 'Shift+Enter', registerAccelerator: false, click: () => sendCommand('select-parent') },
+        { label: 'Select Parent', accelerator: '\\', registerAccelerator: false, click: () => sendCommand('select-parent') },
       ] : buildSketchSelectSubmenu(sendCommand, sketchView.renameFormat, platform)),
     ] },
     ...(figmaMenu ? [viewMenu] : []),
@@ -335,7 +348,7 @@ export function buildApplicationMenuTemplate({
           ],
         },
         { type: 'separator' },
-        { label: 'Remove Fill', accelerator: 'Alt+/', registerAccelerator: false, click: () => sendCommand('remove-fill') },
+        { label: 'Remove Fill', accelerator: crossPlatformAccelerator('Alt+/', 'Alt+,', platform), registerAccelerator: false, click: () => sendCommand('remove-fill') },
         { label: 'Remove Stroke', accelerator: 'Shift+/', registerAccelerator: false, click: () => sendCommand('remove-stroke') },
         { label: 'Swap Fill and Stroke', accelerator: 'Shift+X', registerAccelerator: false, click: () => sendCommand('swap-fills-and-strokes') },
         { type: 'separator' },

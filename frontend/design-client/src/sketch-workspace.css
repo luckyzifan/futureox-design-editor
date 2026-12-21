@@ -878,7 +878,7 @@
     .property-color-tabs button[aria-selected="true"] { background: #3a3a3e; color: #ffffff; box-shadow: 0 1px 2px #0006; }
     .property-color-kinds button { color: #d4d4d8; }
     .property-color-kinds button[aria-pressed="true"] { background: #3a3a3e; color: #ffffff; }
-    .property-color-mode > button, .property-color-hex, .popover-gradient-tools > button { background: #2e2e30; color: #ededee; }
+    .property-color-mode > button, .property-color-hex, .popover-gradient-tools > button, .popover-gradient-stop-delete { background: #2e2e30; color: #ededee; }
     .property-color-close, .property-color-add, .property-color-dropper { color: #c8c8ce; }
     .muted { color: #a8a8b0; }
   }
@@ -906,15 +906,17 @@
     .figma-font-import-btn { background: #2e2e30 !important; color: #ededee; border-color: #424247 !important; }
     .figma-font-status { color: #a8a8b0; }
   }
-  .shape-builder-canvas-hud button { background: #2e2e30; color: #ededee; border-color: #424247; }
-  .shape-builder-canvas-hud button:hover:not(:disabled) { background: #3a3a3e; color: #ffffff; }
   .canvas-context-menu[data-ui-mode="sketch"] button:not(:disabled):is(:focus-visible,:hover,[aria-expanded=true]) {
     background-color: var(--menu-accent); color: white;
   }
   /* Error banners inside every modal/portal share the dark semantic palette.
      The light #fef3f2 background with #ededee text measured 1.08:1. */
   :is(.remote-modal, .design-tools, .plugin-panel, .frame-preset-panel, .batch-rename-dialog,
-      .shape-builder-dialog, .modal-backdrop, .settings-dialog, .dialog, .modal-card, [role=dialog]) [role="alert"] {
+      .shape-builder-dialog, .specification-editor, .check-designs-panel, .nomi-settings-modal,
+      .modal-backdrop, .settings-backdrop, .feature-backdrop, .plugin-panel-backdrop,
+      .batch-rename-backdrop, .shape-builder-backdrop, .frame-preset-backdrop,
+      .specification-backdrop, .check-designs-backdrop, .nomi-settings-backdrop,
+      .settings-dialog, .dialog, .modal-card, [role=dialog]) [role="alert"] {
     background: #3b1619; border-color: #7f2a2f; color: #ffb4b4;
   }
   .properties-tab-buttons > [role=tab][aria-selected=true] {
@@ -932,8 +934,30 @@
   .prototype-native .prototype-player > header {
     background: var(--sketch-panel); color: var(--sketch-ink); border-color: var(--sketch-line);
   }
-  :is(.animation-panel, .animation-player) :is(input,select,textarea,.animation-curve-card,.animation-curve-svg,.animation-export-code) {
+  :is(.animation-panel, .animation-player) :is(input,select,textarea,.app-select-trigger,.animation-curve-card,.animation-export-box,.animation-graph-container) {
     background: var(--sketch-field); color: var(--sketch-ink); border-color: var(--sketch-line);
+  }
+  :is(.animation-panel, .animation-player) :is(.animation-curve-svg,.animation-graph-svg,.animation-export-code) {
+    background: var(--sketch-panel); color: var(--sketch-ink); border-color: var(--sketch-line);
+  }
+  .animation-panel .app-select-trigger,
+  .animation-panel .animation-graph-container,
+  .animation-panel .animation-export-box {
+    background: var(--sketch-field); color: var(--sketch-ink); border-color: var(--sketch-line);
+  }
+  .animation-panel .animation-curve-svg,
+  .animation-panel .animation-graph-svg,
+  .animation-panel .animation-export-code {
+    background: var(--sketch-panel); color: var(--sketch-ink); border-color: var(--sketch-line);
+  }
+  .animation-panel .animation-keyframe-badge {
+    background: color-mix(in srgb, var(--workspace-accent) 16%, var(--sketch-panel)); color: var(--sketch-ink);
+  }
+  .animation-panel .animation-export-warnings { color: var(--sketch-ink); }
+  .animation-panel button[aria-pressed="true"],
+  .animation-panel button.is-active {
+    background: color-mix(in srgb, var(--workspace-accent) 16%, var(--sketch-panel));
+    color: var(--sketch-ink); border-color: var(--workspace-accent);
   }
   .animation-player { background: var(--sketch-panel); color: var(--sketch-ink); }
   :is(.animation-panel, .image-fill-mode-bar, .opentype-visual-panel, .rich-text-toolbar,

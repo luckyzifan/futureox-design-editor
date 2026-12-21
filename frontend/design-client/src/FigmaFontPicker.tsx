@@ -241,8 +241,10 @@ export type ResolvedFontSelection = {
   resource?: FontResource
 }
 
-const INITIAL_RENDER_COUNT = 80
-const RENDER_STEP_COUNT = 80
+const FONT_ROW_HEIGHT = 30
+const FONT_ROW_STRIDE = 31
+const FONT_LIST_OVERSCAN = 6
+const FONT_LIST_VIEWPORT = 276
 const MAX_FONT_PREVIEW_CACHE = 32
 const fontPreviewCache = new Map<string, { fontId: string; resource?: FontResource }>()
 
@@ -411,7 +413,7 @@ export function FigmaFontPicker({
   const [catalogPending, setCatalogPending] = useState(false)
   const [status, setStatus] = useState<PropertyStatus>('')
   const [highlightIndex, setHighlightIndex] = useState(0)
-  const [visibleLimit, setVisibleLimit] = useState(INITIAL_RENDER_COUNT)
+  const [scrollTop, setScrollTop] = useState(0)
   const [draggingFiles, setDraggingFiles] = useState(false)
   const [popoverCoords, setPopoverCoords] = useState<{ left: number; top: number }>({ left: 16, top: 64 })
 
@@ -421,6 +423,9 @@ export function FigmaFontPicker({
   const fileInputRef = useRef<HTMLInputElement>(null)
   const pickingImportFiles = useRef(false)
   const listRef = useRef<HTMLDivElement>(null)
+  const observerRef = useRef<IntersectionObserver | null>(null)
+  const observedRowsRef = useRef(new Set<HTMLElement>())
+  const renderedFamiliesRef = useRef(new Map<string, UnifiedFontFamily>())
   const [owner] = useState(() => new ImportOwner())
   const [catalogOwner] = useState(() => new ImportOwner())
   const cancelCatalog = useCallback(() => {
@@ -464,30 +469,37 @@ export function FigmaFontPicker({
     () => filterUnifiedFontFamilies(families, query, tab),
     [families, query, tab],
   )
-  const visibleFamilies = useMemo(
-    () => filtered.slice(0, visibleLimit),
-    [filtered, visibleLimit],
+  const inheritRow = allowInherit && !query && tab === 'all' && !!onSelectInherit
+  const rowOffset = inheritRow ? 1 : 0
+  const totalRows = filtered.length + rowOffset
+  const firstVisibleRow = Math.max(0, Math.floor(scrollTop / FONT_ROW_STRIDE) - FONT_LIST_OVERSCAN)
+  const lastVisibleRow = Math.min(totalRows, Math.ceil((scrollTop + FONT_LIST_VIEWPORT) / FONT_ROW_STRIDE) + FONT_LIST_OVERSCAN)
+  const windowStart = Math.max(0, firstVisibleRow - rowOffset)
+  const windowEnd = Math.min(filtered.length, Math.max(windowStart, lastVisibleRow - rowOffset))
+  const renderedFamilies = useMemo(
+    () => filtered.slice(windowStart, windowEnd),
+    [filtered, windowStart, windowEnd],
   )
+  renderedFamiliesRef.current = new Map(renderedFamilies.map(family => [family.key, family]))
 
   // Load CSS @font-face previews lazily ONLY for rows intersecting (or just outside)
   // the visible scroll viewport instead of firing 45+ concurrent TTF fetches (~34 MiB) on open.
   useEffect(() => {
     if (!open) return
     ensureLiveFontPreviews(docFonts, draftFonts)
+  }, [open, docFonts, draftFonts])
+
+  useEffect(() => {
+    if (!open) return
     const list = listRef.current
-    if (!list || typeof IntersectionObserver !== 'function') {
-      ensureBundledFamilyPreviews(visibleFamilies.slice(0, 14))
-      return
-    }
-    const byKey = new Map<string, UnifiedFontFamily>()
-    for (const family of visibleFamilies) byKey.set(family.key, family)
+    if (!list || typeof IntersectionObserver !== 'function') return
     const observer = new IntersectionObserver(
       (entries) => {
         const entering: UnifiedFontFamily[] = []
         for (const entry of entries) {
           if (!entry.isIntersecting) continue
           const key = (entry.target as HTMLElement).dataset.familyKey
-          const family = key ? byKey.get(key) : undefined
+          const family = key ? renderedFamiliesRef.current.get(key) : undefined
           if (family) entering.push(family)
           observer.unobserve(entry.target)
         }
@@ -495,9 +507,45 @@ export function FigmaFontPicker({
       },
       { root: list, rootMargin: '80px 0px', threshold: 0.01 },
     )
-    list.querySelectorAll<HTMLElement>('[data-family-key]').forEach((row) => observer.observe(row))
-    return () => observer.disconnect()
-  }, [open, docFonts, draftFonts, visibleFamilies])
+    observerRef.current = observer
+    for (const row of list.querySelectorAll<HTMLElement>('[data-family-key]')) {
+      observer.observe(row)
+      observedRowsRef.current.add(row)
+    }
+    return () => {
+      observer.disconnect()
+      observedRowsRef.current.clear()
+      if (observerRef.current === observer) observerRef.current = null
+    }
+  }, [open])
+
+  useEffect(() => {
+    const observer = observerRef.current
+    const list = listRef.current
+    if (!open || !observer || !list) return
+    const mounted = new Set<HTMLElement>(Array.from(list.querySelectorAll<HTMLElement>('[data-family-key]')))
+    for (const row of [...observedRowsRef.current]) {
+      if (mounted.has(row)) continue
+      observer.unobserve(row)
+      observedRowsRef.current.delete(row)
+    }
+    for (const row of mounted) {
+      if (observedRowsRef.current.has(row)) continue
+      observer.observe(row)
+      observedRowsRef.current.add(row)
+    }
+  }, [open, windowStart, windowEnd, filtered])
+
+  useEffect(() => {
+    if (!open || typeof IntersectionObserver === 'function') return
+    ensureBundledFamilyPreviews(filtered.slice(0, 14))
+  }, [open, filtered])
+
+  useEffect(() => {
+    if (!open) return
+    setScrollTop(0)
+    if (listRef.current) listRef.current.scrollTop = 0
+  }, [open, query, tab])
 
   const loadLocalCatalog = useCallback(
     async (forceRefresh = false) => {
@@ -604,7 +652,7 @@ export function FigmaFontPicker({
     if (variant === 'inspector' && !commitPendingEdits(editor)) return
     onBeforeOpen?.()
     setQuery('')
-    setVisibleLimit(INITIAL_RENDER_COUNT)
+    setScrollTop(0)
     setOpen(true)
     // Auto-enumerate Electron local fonts on first open (no OS permission popup needed in Electron)
     if (isElectronFonts && localFonts.length === 0) {
@@ -737,11 +785,19 @@ export function FigmaFontPicker({
     if (event.nativeEvent.isComposing) return
     const moveHighlight = (nextIndex: number) => {
       const clamped = Math.max(0, Math.min(filtered.length - 1, nextIndex))
-      if (clamped >= visibleLimit - 4) setVisibleLimit((limit) => Math.max(limit, clamped + RENDER_STEP_COUNT))
       setHighlightIndex(clamped)
       previewFamily(filtered[clamped] ?? null)
+      const list = listRef.current
+      if (list) {
+        const rowTop = (rowOffset + clamped) * FONT_ROW_STRIDE
+        const viewHeight = Math.max(FONT_ROW_HEIGHT, list.clientHeight || FONT_LIST_VIEWPORT)
+        if (rowTop < list.scrollTop) list.scrollTop = rowTop
+        else if (rowTop + FONT_ROW_HEIGHT > list.scrollTop + viewHeight)
+          list.scrollTop = rowTop + FONT_ROW_HEIGHT - viewHeight
+        setScrollTop(list.scrollTop)
+      }
       requestAnimationFrame(() => {
-        const option = listRef.current?.querySelectorAll<HTMLElement>('[role="option"]')[clamped + (allowInherit && !query && tab === 'all' && onSelectInherit ? 1 : 0)]
+        const option = listRef.current?.querySelector<HTMLElement>(`[data-font-option-index="${clamped}"]`)
         option?.scrollIntoView?.({ block: 'nearest' })
       })
     }
@@ -853,7 +909,7 @@ export function FigmaFontPicker({
             onChange={(e) => {
               setQuery(e.currentTarget.value)
               setHighlightIndex(0)
-              setVisibleLimit(INITIAL_RENDER_COUNT)
+              setScrollTop(0)
             }}
           />
           {query && (
@@ -903,7 +959,7 @@ export function FigmaFontPicker({
               cancelCatalog()
               setTab(key)
               setHighlightIndex(0)
-              setVisibleLimit(INITIAL_RENDER_COUNT)
+              setScrollTop(0)
               if ((key === 'local' || (key === 'all' && isElectronFonts)) && localFonts.length === 0) {
                 void loadLocalCatalog(false)
               }
@@ -941,65 +997,65 @@ export function FigmaFontPicker({
         role="listbox"
         aria-label={tr('字体家族列表')}
         onMouseLeave={() => clearFontPreview()}
-        onScroll={(e) => {
-          const el = e.currentTarget
-          if (el.scrollTop + el.clientHeight >= el.scrollHeight - 80 && visibleLimit < filtered.length) {
-            setVisibleLimit((prev) => Math.min(filtered.length, prev + RENDER_STEP_COUNT))
-          }
-        }}
+        onScroll={(e) => setScrollTop(e.currentTarget.scrollTop)}
       >
-        {allowInherit && !query && tab === 'all' && onSelectInherit && (
-          <button
-            type="button"
-            role="option"
-            aria-selected={isInherited}
-            className={`figma-font-item${isInherited ? ' is-selected' : ''}`}
-            onClick={() => {
-              onSelectInherit()
-              closePopover(true)
-            }}
-          >
-            <span className="figma-font-check">{isInherited ? '✓' : ''}</span>
-            <span className="figma-font-item-name">{tr('跟随文本样式')}</span>
-            <span className="figma-font-item-meta">{tr('默认')}</span>
-          </button>
-        )}
-
-        {visibleFamilies.map((family, index) => {
-          const isSelected = !isInherited && family.key === activeFamily?.key
-          const isHighlighted = index === highlightIndex
-          const styleCount = family.styles.length
-          return (
+        <div className="figma-font-list-rows" style={{ position: 'relative', width: '100%', flex: '0 0 auto', height: totalRows * FONT_ROW_STRIDE }}>
+          {inheritRow && (
             <button
-              key={family.key}
               type="button"
               role="option"
-              aria-selected={isSelected}
-              data-family-key={family.key}
-              disabled={busy}
-              className={`figma-font-item${isSelected ? ' is-selected' : ''}${isHighlighted ? ' is-highlighted' : ''}`}
-              style={{ fontFamily: familyPreviewCssStack(family) }}
-              onMouseEnter={() => { setHighlightIndex(index); previewFamily(family) }}
-              onClick={() => void selectFamily(family)}
+              aria-selected={isInherited}
+              className={`figma-font-item${isInherited ? ' is-selected' : ''}`}
+              style={{ position: 'absolute', top: 0, left: 0, right: 0, height: FONT_ROW_HEIGHT }}
+              onClick={() => {
+                onSelectInherit?.()
+                closePopover(true)
+              }}
             >
-              <span className="figma-font-check">{isSelected ? '✓' : ''}</span>
-              <span
-                className="figma-font-item-name"
-                style={{ fontFamily: familyPreviewCssStack(family) }}
-              >
-                {family.family}
-              </span>
-              <span className="figma-font-item-meta">
-                {family.variable && <em className="figma-font-badge">VF</em>}
-                {styleCount > 1
-                  ? locale === 'en'
-                    ? `${styleCount} styles`
-                    : `${styleCount} 款`
-                  : family.styles[0]?.label || 'Regular'}
-              </span>
+              <span className="figma-font-check">{isInherited ? '✓' : ''}</span>
+              <span className="figma-font-item-name">{tr('跟随文本样式')}</span>
+              <span className="figma-font-item-meta">{tr('默认')}</span>
             </button>
-          )
-        })}
+          )}
+
+          {renderedFamilies.map((family, offset) => {
+            const index = windowStart + offset
+            const isSelected = !isInherited && family.key === activeFamily?.key
+            const isHighlighted = index === highlightIndex
+            const styleCount = family.styles.length
+            return (
+              <button
+                key={family.key}
+                type="button"
+                role="option"
+                aria-selected={isSelected}
+                data-family-key={family.key}
+                data-font-option-index={index}
+                disabled={busy}
+                className={`figma-font-item${isSelected ? ' is-selected' : ''}${isHighlighted ? ' is-highlighted' : ''}`}
+                style={{ position: 'absolute', top: (rowOffset + index) * FONT_ROW_STRIDE, left: 0, right: 0, height: FONT_ROW_HEIGHT }}
+                onMouseEnter={() => { setHighlightIndex(index); previewFamily(family) }}
+                onClick={() => void selectFamily(family)}
+              >
+                <span className="figma-font-check">{isSelected ? '✓' : ''}</span>
+                <span
+                  className="figma-font-item-name"
+                  style={{ fontFamily: familyPreviewCssStack(family) }}
+                >
+                  {family.family}
+                </span>
+                <span className="figma-font-item-meta">
+                  {family.variable && <em className="figma-font-badge">VF</em>}
+                  {styleCount > 1
+                    ? locale === 'en'
+                      ? `${styleCount} styles`
+                      : `${styleCount} 款`
+                    : family.styles[0]?.label || 'Regular'}
+                </span>
+              </button>
+            )
+          })}
+        </div>
 
         {filtered.length === 0 && (
           <div className="figma-font-empty">

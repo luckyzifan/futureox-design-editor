@@ -94,6 +94,13 @@ export function exportRequestKey(input: {
   sliceTransform?: readonly number[]
   gamut: string
   jpegQuality: number
+  jpegMatteColor?: string
+  webpLossless?: boolean
+  webpQuality?: number
+  sliceGroupOnly?: boolean
+  sliceUseBg?: boolean
+  sliceBgColor?: string
+  selectedSliceId?: string
   figmaTarget: string
   pngDepth?: 8 | 16
   exportArtboards?: boolean
@@ -118,6 +125,13 @@ export function exportRequestKey(input: {
     sliceTransform: input.kind === 'slice' ? input.sliceTransform ?? [] : [],
     gamut: input.gamut,
     jpegQuality: input.jpegQuality,
+    jpegMatteColor: input.jpegMatteColor ?? null,
+    webpLossless: input.webpLossless ?? null,
+    webpQuality: input.webpQuality ?? null,
+    sliceGroupOnly: input.sliceGroupOnly ?? null,
+    sliceUseBg: input.sliceUseBg ?? null,
+    sliceBgColor: input.sliceBgColor ?? null,
+    selectedSliceId: input.selectedSliceId ?? null,
     figmaTarget: input.figmaTarget,
     pngDepth: input.format === 'png' ? (input.pngDepth ?? 8) : '',
     exportArtboards: input.format === 'png' ? Boolean(input.exportArtboards) : false,
@@ -254,9 +268,11 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
   const [exportArtboards, setExportArtboards] = useState(false)
   const [chosenArtboards, setChosenArtboards] = useState<string[] | null>(null)
   const [jpegQuality, setJpegQuality] = useState(100)
+  const [jpegQualityDraft, setJpegQualityDraft] = useState('100')
   const [jpegMatteColor, setJpegMatteColor] = useState(DEFAULT_JPEG_MATTE)
   const [webpLossless, setWebpLossless] = useState(true)
   const [webpQuality, setWebpQuality] = useState(90)
+  const [webpQualityDraft, setWebpQualityDraft] = useState('90')
   const [transparentBackground, setTransparentBackground] = useState(false)
   const [selectedSliceId, setSelectedSliceId] = useState('')
   const [sliceGroupOnly, setSliceGroupOnly] = useState(false)
@@ -329,7 +345,14 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
   const urls = useRef<string[]>([])
   const dialog = useRef<HTMLElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
-  useModalOwnership(dialog, closeButton, null, !pickCanvas)
+  const returnFocusRef = useRef<HTMLElement | null>(null)
+  const capturedReturnFocus = useRef(false)
+  if (!capturedReturnFocus.current) {
+    capturedReturnFocus.current = true
+    const active = typeof document !== 'undefined' ? document.activeElement : null
+    if (active instanceof HTMLElement && active !== document.body) returnFocusRef.current = active
+  }
+  useModalOwnership(dialog, closeButton, returnFocusRef.current, !pickCanvas)
   const videoReady = useVideoEncodeAvailable()
   const pageClips = (s.doc.animations || []).filter(clip => clip.pageId === s.page)
   const [selectedClipId, setSelectedClipId] = useState('')
@@ -346,6 +369,34 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     for (const url of urls.current) URL.revokeObjectURL(url)
     urls.current = []
   }, [])
+  const commitQualityDraft = (field: 'jpeg' | 'webp', raw: string) => {
+    const trimmed = raw.trim()
+    const value = trimmed === '' ? NaN : Number(trimmed)
+    const current = field === 'jpeg' ? jpegQuality : webpQuality
+    const min = 1
+    const max = field === 'jpeg' ? 100 : 99
+    if (!Number.isFinite(value)) {
+      if (field === 'jpeg') setJpegQualityDraft(String(current))
+      else setWebpQualityDraft(String(current))
+      return
+    }
+    const next = Math.max(min, Math.min(max, Math.round(value)))
+    if (next === current) {
+      if (field === 'jpeg') setJpegQualityDraft(String(next))
+      else setWebpQualityDraft(String(next))
+      return
+    }
+    if (field === 'jpeg') {
+      setJpegQuality(next)
+      setJpegQualityDraft(String(next))
+    } else {
+      setWebpQuality(next)
+      setWebpQualityDraft(String(next))
+    }
+    release()
+    setAssets([])
+    setStatus('')
+  }
   const artboards = useMemo(
     () => (uiMode === 'sketch' ? sketchExportArtboards(s.doc, s.page) : []),
     [uiMode, s.doc, s.page],
@@ -369,6 +420,13 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     sliceTransform: selectedSliceTransform,
     gamut,
     jpegQuality,
+    jpegMatteColor: normalizeMatteHex(jpegMatteColor),
+    webpLossless,
+    webpQuality,
+    sliceGroupOnly,
+    sliceUseBg,
+    sliceBgColor: normalizeMatteHex(sliceBgColor),
+    selectedSliceId,
     figmaTarget,
     pngDepth,
     exportArtboards: separateArtboardsActive,
@@ -531,6 +589,13 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       sliceTransform: selectedSliceTransform,
       gamut,
       jpegQuality,
+      jpegMatteColor: normalizeMatteHex(jpegMatteColor),
+      webpLossless,
+      webpQuality,
+      sliceGroupOnly,
+      sliceUseBg,
+      sliceBgColor: normalizeMatteHex(sliceBgColor),
+      selectedSliceId,
       figmaTarget,
       pngDepth,
       exportArtboards: separateArtboardsActive,
@@ -1173,13 +1238,14 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       return { srcDoc: null, width: 0, height: 0, error: error instanceof Error ? error.message : String(error) }
     }
   }, [htmlPreviewOpen, htmlPreviewKey])
-  if(pickCanvas)return <ExportRegionPicker editor={editor} canvas={pickCanvas} english={locale==='en'} onCancel={stopPicking} onPick={box=>{
-    setRegion({x:String(box.x),y:String(box.y),width:String(box.width),height:String(box.height)})
-    setSelectedSliceId('');setSliceGroupOnly(false);setSliceUseBg(false)
-    setKind('slice');stopPicking();release();setAssets([]);setStatus('')
-  }}/>
   return (
-    <div className="feature-backdrop" onPointerDown={e => { if (e.target === e.currentTarget && !busy) onClose() }}>
+    <>
+    {pickCanvas && <ExportRegionPicker editor={editor} canvas={pickCanvas} english={locale==='en'} onCancel={stopPicking} onPick={box=>{
+      setRegion({x:String(box.x),y:String(box.y),width:String(box.width),height:String(box.height)})
+      setSelectedSliceId('');setSliceGroupOnly(false);setSliceUseBg(false)
+      setKind('slice');stopPicking();release();setAssets([]);setStatus('')
+    }}/>}
+    <div className="feature-backdrop" style={pickCanvas ? { visibility: 'hidden' } : undefined} onPointerDown={e => { if (e.target === e.currentTarget && !busy) onClose() }}>
       {figReview.dialog}
       {sketchReview.dialog}
       {refusalChoice && <ExportRefusalChoiceDialog prompt={refusalChoice} busy={refusalChoiceBusy}
@@ -1276,13 +1342,18 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
             {kind === 'slice' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4 }}>
                 {canvasSlices.length > 0 && (
-                  <label className="dialog-field">
+                  <div className="dialog-field">
                     <span>{tx('画布切片', 'Canvas slice')}</span>
-                    <select
-                      aria-label={tx('选择画布切片', 'Select canvas slice')}
+                    <AppSelect
+                      ariaLabel={tx('选择画布切片', 'Select canvas slice')}
                       value={selectedSliceId}
-                      onChange={(event) => {
-                        const id = event.target.value
+                      disabled={busy}
+                      minMenuWidth={180}
+                      options={[
+                        { value: '', label: tx('自定义坐标区域', 'Custom coordinate region') },
+                        ...canvasSlices.map(item => ({ value: item.id, label: item.name })),
+                      ]}
+                      onChange={id => {
                         setSelectedSliceId(id)
                         if (!id) {
                           setSliceGroupOnly(false)
@@ -1291,25 +1362,20 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                         }
                         const sliceNode = s.doc.nodes[id]
                         if (!sliceNode) return
-                        const t = sliceExportTarget(s.doc, id)
+                        const target = sliceExportTarget(s.doc, id)
                         setRegion({
-                          x: String(t.bounds.x),
-                          y: String(t.bounds.y),
-                          width: String(t.bounds.width),
-                          height: String(t.bounds.height),
+                          x: String(target.bounds.x),
+                          y: String(target.bounds.y),
+                          width: String(target.bounds.width),
+                          height: String(target.bounds.height),
                         })
                         setSliceGroupOnly(readSliceExportGroupContentsOnly(s.doc, sliceNode))
                         const bg = readSliceBackgroundColor(s.doc, sliceNode)
                         setSliceUseBg(Boolean(bg))
                         if (bg) setSliceBgColor(normalizeMatteHex(bg))
                       }}
-                    >
-                      <option value="">{tx('自定义坐标区域', 'Custom coordinate region')}</option>
-                      {canvasSlices.map((item) => (
-                        <option key={item.id} value={item.id}>{item.name}</option>
-                      ))}
-                    </select>
-                  </label>
+                    />
+                  </div>
                 )}
                 <div className="dialog-grid-4">
                   {(['x', 'y', 'width', 'height'] as const).map((key) => (
@@ -1386,7 +1452,14 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                   scale={previewScale}
                   format={format}
                   colorOutput={previewColorOutput}
-                  quality={format === 'jpeg' ? jpegQuality : undefined}
+                  quality={format === 'jpeg' ? jpegQuality : format === 'webp' ? webpQuality : undefined}
+                  jpegMatteColor={normalizeMatteHex(jpegMatteColor)}
+                  webpLossless={webpLossless}
+                  webpQuality={webpQuality}
+                  sliceGroupOnly={sliceGroupOnly}
+                  sliceUseBg={sliceUseBg}
+                  sliceBgColor={normalizeMatteHex(sliceBgColor)}
+                  selectedSliceId={selectedSliceId}
                   label={tx}
                 />
               ) : (
@@ -1423,7 +1496,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
             </div>
           )}
 
-          {kind === 'assets' && <Suspense fallback={<p role="status">{tx('正在读取导出预设…', 'Loading export presets…')}</p>}><AllAssetsExport editor={editor} selectionOnly={selectionPresets} /></Suspense>}
+          {kind === 'assets' && <Suspense fallback={<p role="status">{tx('正在读取导出预设…', 'Loading export presets…')}</p>}><AllAssetsExport editor={editor} selectionOnly={selectionPresets} onClose={onClose} /></Suspense>}
 
           <div className="dialog-card" data-testid="export-panel-presets-card">
             <div className="dialog-row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
@@ -1558,7 +1631,9 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                       disabled={busy}
                       style={{ flex: 1 }}
                       onChange={event => {
-                        setJpegQuality(Math.max(1, Math.min(100, Number(event.target.value) || 100)))
+                        const next = Math.max(1, Math.min(100, Number(event.target.value) || 100))
+                        setJpegQuality(next)
+                        setJpegQualityDraft(String(next))
                         release(); setAssets([]); setStatus('')
                       }}
                     />
@@ -1568,15 +1643,17 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                       min={1}
                       max={100}
                       step={1}
-                      value={jpegQuality}
+                      value={jpegQualityDraft}
                       disabled={busy}
                       style={{ width: 64, textAlign: 'right' }}
-                      onChange={event => {
-                        const next = Math.round(Number(event.target.value))
-                        if (Number.isFinite(next)) {
-                          setJpegQuality(Math.max(1, Math.min(100, next)))
-                          release(); setAssets([]); setStatus('')
-                        }
+                      onChange={event => setJpegQualityDraft(event.target.value)}
+                      onInput={event => setJpegQualityDraft(event.currentTarget.value)}
+                      onBlur={event => commitQualityDraft('jpeg', event.currentTarget.value)}
+                      onKeyDown={event => {
+                        if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+                        if (event.key !== 'Enter') return
+                        event.preventDefault()
+                        commitQualityDraft('jpeg', event.currentTarget.value)
                       }}
                     />
                     <span style={{ fontSize: 11, color: 'var(--workspace-muted)' }}>%</span>
@@ -1600,6 +1677,10 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                       style={{ width: 88, fontFamily: 'monospace', fontSize: 12 }}
                       onChange={event => {
                         setJpegMatteColor(event.target.value)
+                        release(); setAssets([]); setStatus('')
+                      }}
+                      onInput={event => {
+                        setJpegMatteColor(event.currentTarget.value)
                         release(); setAssets([]); setStatus('')
                       }}
                       onBlur={() => setJpegMatteColor(normalizeMatteHex(jpegMatteColor))}
@@ -1635,7 +1716,9 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                         disabled={busy}
                         style={{ flex: 1 }}
                         onChange={event => {
-                          setWebpQuality(Math.max(1, Math.min(99, Number(event.target.value) || 90)))
+                          const next = Math.max(1, Math.min(99, Number(event.target.value) || 90))
+                          setWebpQuality(next)
+                          setWebpQualityDraft(String(next))
                           release(); setAssets([]); setStatus('')
                         }}
                       />
@@ -1645,15 +1728,17 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                         min={1}
                         max={99}
                         step={1}
-                        value={webpQuality}
+                        value={webpQualityDraft}
                         disabled={busy}
                         style={{ width: 64, textAlign: 'right' }}
-                        onChange={event => {
-                          const next = Math.round(Number(event.target.value))
-                          if (Number.isFinite(next)) {
-                            setWebpQuality(Math.max(1, Math.min(99, next)))
-                            release(); setAssets([]); setStatus('')
-                          }
+                        onChange={event => setWebpQualityDraft(event.target.value)}
+                        onInput={event => setWebpQualityDraft(event.currentTarget.value)}
+                        onBlur={event => commitQualityDraft('webp', event.currentTarget.value)}
+                        onKeyDown={event => {
+                          if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+                          if (event.key !== 'Enter') return
+                          event.preventDefault()
+                          commitQualityDraft('webp', event.currentTarget.value)
                         }}
                       />
                       <span style={{ fontSize: 11, color: 'var(--workspace-muted)' }}>%</span>
@@ -1763,33 +1848,31 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
           {kind !== 'assets' && videoReady && pageClip && <fieldset className="dialog-card" disabled={busy}>
             <legend>{tx('动效预览', 'Motion preview')}</legend>
             <div className="dialog-grid-2" style={{ marginBottom: 8 }}>
-              <label className="dialog-field">
+              <div className="dialog-field">
                 <span>{tx('动画片段', 'Animation clip')}</span>
-                <select
-                  aria-label={tx('导出动画片段', 'Animation clip')}
+                <AppSelect
+                  ariaLabel={tx('导出动画片段', 'Animation clip')}
                   value={pageClip.id}
-                  onChange={e => setSelectedClipId(e.target.value)}
-                >
-                  {pageClips.map(item => (
-                    <option key={item.id} value={item.id}>{item.name}</option>
-                  ))}
-                </select>
-              </label>
-              <label className="dialog-field">
+                  disabled={busy}
+                  minMenuWidth={180}
+                  options={pageClips.map(item => ({ value: item.id, label: item.name }))}
+                  onChange={setSelectedClipId}
+                />
+              </div>
+              <div className="dialog-field">
                 <span>{tx('帧率', 'Frame rate')}</span>
-                <select
-                  aria-label={tx('视频帧率', 'Video frame rate')}
-                  value={motionFps}
-                  onChange={e => {
+                <AppSelect
+                  ariaLabel={tx('视频帧率', 'Video frame rate')}
+                  value={String(motionFps)}
+                  disabled={busy}
+                  minMenuWidth={120}
+                  options={MOTION_VIDEO_FPS_OPTIONS.map(fps => ({ value: String(fps), label: `${fps} fps` }))}
+                  onChange={value => {
                     fpsChosenByUser.current = true
-                    setMotionFps(Number(e.target.value))
+                    setMotionFps(Number(value))
                   }}
-                >
-                  {MOTION_VIDEO_FPS_OPTIONS.map(fps => (
-                    <option key={fps} value={fps}>{fps} fps</option>
-                  ))}
-                </select>
-              </label>
+                />
+              </div>
             </div>
             <div className="dialog-row">
               <span className="dialog-status-note">{tx(`把「${pageClip.name}」按 ${motionFps} 帧/秒烘焙完整一轮${pageClip.repeat === 'alternate' ? '（含往返）' : ''}（最多 300 帧），再交给打包的 FFmpeg。`, `Bakes one full cycle of “${pageClip.name}”${pageClip.repeat === 'alternate' ? ' (including return)' : ''} at ${motionFps} fps (up to 300 frames), then the bundled FFmpeg encodes it.`)}</span>
@@ -1800,8 +1883,8 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
             </div>
           </fieldset>}
 
-          {kind !== 'assets' && <fieldset className="dialog-card" disabled={busy}>
-            <legend>{tx('HTML / CSS 代码转化 (Flex / Grid)', 'HTML / CSS Handoff (Flex / Grid)')}</legend>
+          <fieldset className="dialog-card" disabled={busy}>
+            <legend>{tx('HTML / CSS / Tailwind 代码转化 (Flex / Grid)', 'HTML / CSS / Tailwind Handoff (Flex / Grid)')}</legend>
             <div className="dialog-row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
               <button
                 type="button"
@@ -1900,7 +1983,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                 height={htmlPreview.height}
               />
             )}
-          </fieldset>}
+          </fieldset>
 
           {kind !== 'assets' && !!assets.length && <div className="export-assets-grid export-assets">
             {assets.map((asset) => (
@@ -2016,5 +2099,6 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         </footer>}
       </section>
     </div>
+    </>
   )
 }

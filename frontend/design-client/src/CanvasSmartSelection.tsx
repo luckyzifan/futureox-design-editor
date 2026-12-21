@@ -100,7 +100,9 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
     return uiMode === 'sketch' && selection.length === 1
       ? smartSelectionForLayer(doc, page, selection[0], entries) : null
   }, [editor, doc, page, selection, entries, uiMode])
-  const model = selectionModel || active.current?.model
+  const activeModel = active.current && active.current.session === session && active.current.page === page
+    ? active.current.model : undefined
+  const model = activeModel || selectionModel
   const tidyOffer = useMemo(
     () => !model && selection.length >= 3 && panel.tool === 'select' && canTidySelection(editor),
     [model, selection, panel.tool, editor, doc, page],
@@ -199,7 +201,7 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
   return <div ref={host} className="canvas-smart-selection" data-ui-mode={uiMode} onPointerMove={move} onPointerUp={end} onPointerCancel={cancel} onLostPointerCapture={()=>{if(active.current)cancel()}}>
     {tidyCorner && <button type="button" className="canvas-tidy-up" data-testid="canvas-tidy-up"
       aria-label={locale === 'en' ? 'Tidy Up' : '整理对齐'} title={locale === 'en' ? 'Tidy Up' : '整理对齐'}
-      style={{ left: tidyLeft, top: tidyTop }}
+      style={{ left: 0, top: 0, transform: `translate3d(${tidyLeft}px, ${tidyTop}px, 0)` }}
       onPointerDown={event => { event.preventDefault(); event.stopPropagation() }}
       onClick={event => { event.stopPropagation(); tidySelection(editor) }}>
       <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">

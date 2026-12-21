@@ -283,40 +283,48 @@ export function AgentSettings({
   }
 
   const save = async () => {
+    if (pendingRef.current) return
     if (!desktop?.designAgent) { setTone('error'); setMessage('请在桌面版里保存 API、Token plan 或 CC Switch。'); return }
-    const id = draftProviderId
-    const parsedExtras = extraSecrets
-      .split(/\r?\n/)
-      .map(line => line.trim())
-      .filter(Boolean)
-    const trimmedSecret = secret.trim()
-    const secrets = trimmedSecret ? [trimmedSecret, ...parsedExtras] : parsedExtras
-    const payload: Record<string, unknown> = {
-      id,
-      name: name.trim(),
-      kind,
-      base_url: baseUrl.trim(),
-      model: model.trim(),
-      secret: trimmedSecret,
-      wire,
-    }
-    if (secrets.length > 1) payload.secrets = secrets
-    if (selectedPresetId && selectedPresetId !== 'custom') payload.preset_id = selectedPresetId
-    if (fullUrl) payload.full_url = true
-    if (selectedPreset?.codingPlan) payload.coding_plan = true
-    if (selectedPreset?.urls) payload.urls = selectedPreset.urls
-    if (selectedPreset?.quirks) payload.quirks = selectedPreset.quirks
-    if (candidateModels.length) payload.models = candidateModels.slice(0, 40)
+    pendingRef.current = 'save'
+    setPending('save')
+    try {
+      const id = draftProviderId
+      const parsedExtras = extraSecrets
+        .split(/\r?\n/)
+        .map(line => line.trim())
+        .filter(Boolean)
+      const trimmedSecret = secret.trim()
+      const secrets = trimmedSecret ? [trimmedSecret, ...parsedExtras] : parsedExtras
+      const payload: Record<string, unknown> = {
+        id,
+        name: name.trim(),
+        kind,
+        base_url: baseUrl.trim(),
+        model: model.trim(),
+        secret: trimmedSecret,
+        wire,
+      }
+      if (secrets.length > 1) payload.secrets = secrets
+      if (selectedPresetId && selectedPresetId !== 'custom') payload.preset_id = selectedPresetId
+      if (fullUrl) payload.full_url = true
+      if (selectedPreset?.codingPlan) payload.coding_plan = true
+      if (selectedPreset?.urls) payload.urls = selectedPreset.urls
+      if (selectedPreset?.quirks) payload.quirks = selectedPreset.quirks
+      if (candidateModels.length) payload.models = candidateModels.slice(0, 40)
 
-    const result = await desktop.designAgent.upsert(payload)
-    if (result.status !== 'ok') { setTone('error'); setMessage(refused(result, en)); return }
-    setSecret('')
-    setExtraSecrets('')
-    const activated = await desktop.designAgent.activate({ id })
-    if (activated.status !== 'ok') { setTone('error'); setMessage(refused(activated, en)); await refresh(); return }
-    if (!await refresh()) return
-    setTone('status')
-    setMessage('已保存到本机助手，密钥不会出现在列表里。')
+      const result = await desktop.designAgent.upsert(payload)
+      if (result.status !== 'ok') { setTone('error'); setMessage(refused(result, en)); return }
+      setSecret('')
+      setExtraSecrets('')
+      const activated = await desktop.designAgent.activate({ id })
+      if (activated.status !== 'ok') { setTone('error'); setMessage(refused(activated, en)); await refresh(); return }
+      if (!await refresh()) return
+      setTone('status')
+      setMessage(en ? 'Saved to the local assistant. Secrets never appear in the list.' : '已保存到本机助手，密钥不会出现在列表里。')
+    } finally {
+      pendingRef.current = ''
+      setPending('')
+    }
   }
 
   const useLocal = async () => {
@@ -543,6 +551,13 @@ export function AgentSettings({
                   placeholder={en ? 'Search GLM / Bailian / DeepSeek / Kimi / Ollama…' : '搜索 GLM / 百炼 / DeepSeek / Kimi / Ollama…'}
                   value={presetQuery}
                   onChange={event => setPresetQuery(event.target.value)}
+                  onKeyDown={event => {
+                    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.key !== 'Escape') return
+                    if (!presetQuery) return
+                    event.preventDefault()
+                    event.stopPropagation()
+                    setPresetQuery('')
+                  }}
                 />
               </div>
 

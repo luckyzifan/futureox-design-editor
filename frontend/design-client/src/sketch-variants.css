@@ -19,6 +19,16 @@
 .sketch-variant-pills button { background: #f2dffa; color: #a612c5; }
 .sketch-variant-pills [data-missing-value] { border: 1px dashed currentColor; line-height: 15px; background: transparent; }
 .sketch-variant-pills input { width: 132px; background: #fff; color: #252529; }
+:root[data-sketch-appearance="dark"] .sketch-variant-pills { color: #c7c7ce; }
+:root[data-sketch-appearance="dark"] .sketch-variant-pills :is(span, button, input) { background: #38383d; color: #e4e4e7; }
+:root[data-sketch-appearance="dark"] .sketch-variant-pills button { background: #33244a; color: #e9d5ff; }
+:root[data-sketch-appearance="dark"] .sketch-variant-pills input { background: #2e2e30; color: #f3f3f6; }
+:root[data-sketch-appearance="dark"] .sketch-variant-pills [data-missing-value] { background: transparent; color: inherit; }
+:root[data-figma-appearance="dark"] .sketch-variant-pills { color: #c7c7ce; }
+:root[data-figma-appearance="dark"] .sketch-variant-pills :is(span, button, input) { background: #38383d; color: #e4e4e7; }
+:root[data-figma-appearance="dark"] .sketch-variant-pills button { background: #33244a; color: #e9d5ff; }
+:root[data-figma-appearance="dark"] .sketch-variant-pills input { background: #2e2e30; color: #f3f3f6; }
+:root[data-figma-appearance="dark"] .sketch-variant-pills [data-missing-value] { background: transparent; color: inherit; }
 .sketch-add-variant {
   position: absolute;
   z-index: 12;

@@ -1,4 +1,4 @@
-import React from 'react'
+import React, { memo } from 'react'
 import { presentChrome } from './english-chrome'
 import { blurStopOffset, insertBlurStop } from './blur-settings'
 import type { canvasText } from './canvas-interface-messages'
@@ -65,7 +65,7 @@ function concentricParentRadius(doc: DesignDocument, id: string): number | undef
   return Math.max(0, p.radii?.[0] ?? p.cornerRadius ?? 0)
 }
 
-export function CanvasMaterialAndShapeHandlesSvg({
+export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndShapeHandlesSvg({
   showTransformHandles,
   showLineEndpoints,
   canTransform,
@@ -727,4 +727,4 @@ export function CanvasMaterialAndShapeHandlesSvg({
         })()}
     </>
   )
-}
+})

@@ -86,10 +86,12 @@ function inflateDeflateSync(bytes: Uint8Array): { json: string; chunks: readonly
     const text = decoder.decode(chunk, { stream: true })
     if (!text) return
     pending += text
-    while (pending.length >= chunkBytes) {
-      chunks.push(pending.slice(0, chunkBytes))
-      pending = pending.slice(chunkBytes)
+    let offset = 0
+    while (pending.length - offset >= chunkBytes) {
+      chunks.push(pending.slice(offset, offset + chunkBytes))
+      offset += chunkBytes
     }
+    if (offset) pending = pending.slice(offset)
   })
   for (let offset = 0; offset < raw.byteLength; offset += inflateStepBytes) {
     const end = Math.min(offset + inflateStepBytes, raw.byteLength)
@@ -129,7 +131,6 @@ function deflateTextReader(documentDeflate: Uint8Array<ArrayBuffer>) {
 
 async function inflateDeflateAsync(bytes: Uint8Array<ArrayBuffer>): Promise<{ json: string; chunks: readonly string[] }> {
   const reader = deflateTextReader(bytes)
-  let json = ''
   const chunks: string[] = []
   try {
     for (;;) {
@@ -137,11 +138,11 @@ async function inflateDeflateAsync(bytes: Uint8Array<ArrayBuffer>): Promise<{ js
       if (done) break
       if (!value) continue
       chunks.push(value)
-      json += value
     }
   } finally {
     reader.releaseLock()
   }
+  const json = chunks.length === 1 ? chunks[0] : chunks.join('')
   if (!json) throw Error('Invalid document codec receipt')
   return { json, chunks }
 }

@@ -1,4 +1,5 @@
-:root { color-scheme: light dark; }
+:root { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; margin: 0; }
 body { font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #f2f3f5; color: #1b1d22; }
@@ -31,31 +32,37 @@ body { font: 13px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 .assistant-composer > div { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .assistant-composer > div span { color: #6a7080; font-size: 11px; }
 .assistant-composer p[role="alert"] { margin: 0; color: #b42318; font-size: 12px; }
-@media (prefers-color-scheme: dark) {
-  body { background: #1f2023; color: #f1f2f5; }
-  .assistant-window, .assistant-window > header, .assistant-composer, .assistant-canvas-state { background: #242426; }
-  .assistant-window > header, .assistant-composer, .assistant-canvas-state { border-color: #3a3a3d; }
-  .assistant-window > header small, .assistant-row b, .assistant-empty, .assistant-composer > div span { color: #aeaeb5; }
-  .assistant-window button { background: #2e2e31; border-color: #3f3f44; }
-  .assistant-window button:hover:not(:disabled) { background: #38383b; }
-  .assistant-transcript { background: #1f2022; }
-  .assistant-row { background: #29292c; border-color: #3a3a3d; }
-  .assistant-row.is-user { background: #2c2d4a; border-color: #40416f; }
-  .assistant-row.is-system { background: #2a2a2d; color: #aeaeb5; }
-  .assistant-composer textarea { background: #2e2e31; border-color: #3f3f44; }
-  .assistant-working { color: #b0b0ff; }
-  /* The shared transcript renderer uses the docked panel's --cd-* tokens. */
-  .assistant-window {
-    --cd-color-bg: #242426;
-    --cd-color-surface: #29292c;
-    --cd-color-surface-sunken: #2e2e31;
-    --cd-color-text: #f1f2f5;
-    --cd-color-text-muted: #aeaeb5;
-    --cd-color-text-subtle: #aeaeb5;
-    --cd-color-border: #3a3a3d;
-    --cd-color-border-strong: #4a4a4e;
-    --cd-color-hover: #38383b;
-    --cd-color-accent-soft: color-mix(in srgb, #8c8cff 18%, transparent);
-    --cd-color-accent-strong: #b0b0ff;
-  }
+:root[data-theme="dark"] body { background: #1f2023; color: #f1f2f5; }
+:root[data-theme="dark"] .assistant-window,
+:root[data-theme="dark"] .assistant-window > header,
+:root[data-theme="dark"] .assistant-composer,
+:root[data-theme="dark"] .assistant-canvas-state { background: #242426; }
+:root[data-theme="dark"] .assistant-window > header,
+:root[data-theme="dark"] .assistant-composer,
+:root[data-theme="dark"] .assistant-canvas-state { border-color: #3a3a3d; }
+:root[data-theme="dark"] .assistant-window > header small,
+:root[data-theme="dark"] .assistant-row b,
+:root[data-theme="dark"] .assistant-empty,
+:root[data-theme="dark"] .assistant-composer > div span { color: #aeaeb5; }
+:root[data-theme="dark"] .assistant-window button { background: #2e2e31; border-color: #3f3f44; }
+:root[data-theme="dark"] .assistant-window button:hover:not(:disabled) { background: #38383b; }
+:root[data-theme="dark"] .assistant-transcript { background: #1f2022; }
+:root[data-theme="dark"] .assistant-row { background: #29292c; border-color: #3a3a3d; }
+:root[data-theme="dark"] .assistant-row.is-user { background: #2c2d4a; border-color: #40416f; }
+:root[data-theme="dark"] .assistant-row.is-system { background: #2a2a2d; color: #aeaeb5; }
+:root[data-theme="dark"] .assistant-composer textarea { background: #2e2e31; border-color: #3f3f44; }
+:root[data-theme="dark"] .assistant-working { color: #b0b0ff; }
+/* The shared transcript renderer uses the docked panel's --cd-* tokens. */
+:root[data-theme="dark"] .assistant-window {
+  --cd-color-bg: #242426;
+  --cd-color-surface: #29292c;
+  --cd-color-surface-sunken: #2e2e31;
+  --cd-color-text: #f1f2f5;
+  --cd-color-text-muted: #aeaeb5;
+  --cd-color-text-subtle: #aeaeb5;
+  --cd-color-border: #3a3a3d;
+  --cd-color-border-strong: #4a4a4e;
+  --cd-color-hover: #38383b;
+  --cd-color-accent-soft: color-mix(in srgb, #8c8cff 18%, transparent);
+  --cd-color-accent-strong: #b0b0ff;
 }

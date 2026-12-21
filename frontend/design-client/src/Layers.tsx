@@ -16,7 +16,7 @@ import { ActionContextMenu } from './ActionContextMenu'
 import { PageList, type PageLinkResolver } from './PageList'
 import { usePageNameDialog } from './PageNameDialog'
 import { AssetsPanel } from './AssetsPanel'
-import { memo, useCallback, useMemo, useState, useSyncExternalStore, useRef, useEffect, useId, useLayoutEffect, type ReactNode } from 'react'
+import { memo, useCallback, useDeferredValue, useMemo, useState, useSyncExternalStore, useRef, useEffect, useId, useLayoutEffect, type ReactNode } from 'react'
 import { layerScrollWindow, sameLayerScrollWindow } from './layer-scroll-window'
 import {
   ChevronsDownUp, List, ListFilter,
@@ -142,10 +142,9 @@ const FIGMA_LAYER_FILTERS: readonly [SketchLayerFilter, string, string][] = [
   ['shape', '形状', 'Shapes'],
 ]
 
-function renderHighlightedLayerName(name: string, query: string): ReactNode {
+function renderHighlightedLayerName(name: string, query: string, lower = name.toLocaleLowerCase()): ReactNode {
   const needle = query.trim()
   if (!needle) return name
-  const lower = name.toLocaleLowerCase()
   const idx = lower.indexOf(needle.toLocaleLowerCase())
   if (idx < 0) return name
   const end = idx + needle.length
@@ -331,6 +330,10 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   const pendingScroll = useRef<number | null>(null)
   const scrollValue = useRef(0)
   const scrollMetrics = useRef({ height: 500, rowHeight: 25, rowCount: 0 })
+  // The controlled input echoes every keystroke immediately; flattening, filtering
+  // and highlight matching consume the deferred value in an interruptible render.
+  const deferredSearch = useDeferredValue(search)
+  const layerQuery = deferredSearch
   const [relatedOnly, setRelatedOnly] = useState(false)
   const findGeneration = useSyncExternalStore(subscribeLayerFind, layerFindSnapshot)
   const findRefocus = useSyncExternalStore(subscribeLayerFind, layerFindRefocus)
@@ -515,7 +518,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     if (!node) return false
     const index = rowIndexRef.current.get(target)
     const row = index === undefined ? undefined : rowsRef.current[index]
-    return (uiMode === 'sketch' && !!search.trim()) || layerExpanded(node, row?.depth ?? 0, expansion)
+    return (uiMode === 'sketch' && !!layerQuery.trim()) || layerExpanded(node, row?.depth ?? 0, expansion)
   }
   const resolvePointerRowDrop = (host: HTMLDivElement, bounds: DOMRect, clientX: number, clientY: number) => {
     const underPointer = document.elementFromPoint?.(clientX, clientY)
@@ -885,7 +888,6 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   const onRenamePage = useCallback((pageId: string) => renameIntendedPageRef.current(pageId), [])
   // A session owns one cache; unmount/editor replacement releases it.
   const rowCache = useMemo(() => new LayerRowsCache(), [editor, renderSession])
-  const layerQuery = search
   const activeTypeFilters = typeFilters.size > 0
   // Rows can disappear through search/filter/virtualization without a
   // pointerleave; never leave the canvas painting a ghost layer hover.
@@ -1584,7 +1586,8 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                 data-inherited-hidden={inheritedHidden || undefined}
                 style={{
                   position: 'absolute',
-                  top: (start + offset) * rowHeight,
+                  transform: `translate3d(0, ${(start + offset) * rowHeight}px, 0)`,
+                  top: 0,
                   height: rowHeight,
                   left: 0,
                   right: 0,
@@ -1739,7 +1742,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                     onCommit={(value) => { editor.update([id], { name: value }, '重命名图层'); setRenaming(null); restoreFocusAfterRename(id) }} />
                 </span> : <span className="layer-name" title={n.name}>
                   {n.mask ? '◐ ' : ''}
-                  {renderHighlightedLayerName(n.name, layerQuery)}
+                  {renderHighlightedLayerName(n.name, layerQuery, loweredLayerName(n))}
                   {explicitVariableModeLabel(effectiveNodeVariableModes(n)) &&
                     <span className="layer-mode-badge">{explicitVariableModeLabel(effectiveNodeVariableModes(n))}</span>}
                 </span>}

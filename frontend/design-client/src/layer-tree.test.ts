@@ -1,4 +1,4 @@
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 import { blank, defaultLayout, node, type DesignDocument } from './model'
 import { documentPatch } from './document-patch'
 import { allParents } from './geometry'
@@ -96,6 +96,51 @@ test('operation-count benchmark: wide, balanced and deep trees match the full tr
   console.log('LAYER_ROW_OPERATION_BENCHMARK', JSON.stringify(results))
 })
 
+
+test('unfiltered render warms the lowercase index so the first search does not re-lower node names', () => {
+  const doc = fixture(200), page = doc.pages[0].id, cache = new LayerRowsCache(), collapsed = new Set<string>()
+  cache.read(doc, page, collapsed, '')
+  const original = String.prototype.toLocaleLowerCase
+  let lowered = 0
+  const spy = vi.spyOn(String.prototype, 'toLocaleLowerCase').mockImplementation(function (this: string) {
+    lowered++
+    return original.call(this)
+  })
+  try {
+    const rows = cache.read(doc, page, collapsed, 'Layer 19')
+    expect(rows.length).toBeGreaterThan(0)
+    // Only the search query itself may be lowered; node names come from the prebuilt index.
+    expect(lowered).toBeLessThanOrEqual(2)
+  } finally {
+    spy.mockRestore()
+  }
+})
+
+test('prebuilt search index matches the recursive oracle including context siblings', () => {
+  const doc = blank('Search index')
+  const root = node('frame', 0, 0, 400, 300); root.id = 'root'; root.name = 'Root'
+  const group = node('group', 10, 10, 200, 100); group.id = 'group'; group.name = 'Group'
+  const leaf = node('text', 0, 0, 80, 20); leaf.id = 'leaf'; leaf.name = 'Card 12'
+  const sibling = node('rectangle', 0, 40, 80, 20); sibling.id = 'sibling'; sibling.name = 'Sibling'
+  const other = node('text', 0, 0, 80, 20); other.id = 'other'; other.name = 'Other'
+  group.children = [leaf.id, sibling.id]
+  root.children = [group.id, other.id]
+  doc.nodes = { [root.id]: root, [group.id]: group, [leaf.id]: leaf, [sibling.id]: sibling, [other.id]: other }
+  doc.pages[0].children = [root.id]
+  const page = doc.pages[0].id, cache = new LayerRowsCache(), collapsed = new Set<string>()
+  expect(cache.read(doc, page, collapsed, '')).toEqual(layerTreeRows(doc, page, collapsed, ''))
+  for (const search of ['Card 12', 'Sibling', 'Group', 'Other', 'missing', '', 'card']) {
+    const actual = cache.read(doc, page, collapsed, search)
+    expect(actual).toEqual(layerTreeRows(doc, page, collapsed, search))
+  }
+  const hit = cache.read(doc, page, collapsed, 'Card 12')
+  expect(hit).toEqual([
+    { id: 'root', depth: 0, context: true },
+    { id: 'group', depth: 1, context: true },
+    { id: 'sibling', depth: 2, context: true },
+    { id: 'leaf', depth: 2, context: false },
+  ])
+})
 
 test('auto layout lists children in flow order and a mode change rebuilds the rows', () => {
   let doc = fixture(3)

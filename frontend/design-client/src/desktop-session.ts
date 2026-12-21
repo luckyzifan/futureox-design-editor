@@ -34,6 +34,11 @@ import { AUTOSAVE_IDLE_MS, BufferedAutosave } from './buffered-autosave'
 import { WorkspacePager, type WorkspacePageEntry, type WorkspacePageText } from './workspace-pager'
 import type { DesktopBridge, DesktopFile, DesktopOpenDialogResult, DesktopResult, WorkspaceBridge, WorkspaceDocument, WorkspaceOpened } from './desktop'
 
+function localizedSessionText(zh: string, en: string) {
+  const english = interfacePreference.getSnapshot().locale === 'en'
+  return english ? en : zh
+}
+
 export type LeaveDecision = 'save' | 'discard' | 'cancel'
 export type LeaveReason = 'open' | 'new' | 'recover' | 'revert' | 'close' | 'tab'
 export type DesktopStatus = {
@@ -184,6 +189,27 @@ export class DesktopSession {
     this.tabsValue = [...this.tabsValue, { id, name: label.slice(0, 200), persisted: true }]
     this.tabListeners.forEach(listener => listener())
     return true
+  }
+  /** Flush every open tab for a host-mediated window merge; fail closed if any tab cannot be saved. */
+  async prepareWorkspaceMerge(): Promise<Array<{ id: string; name: string }> | false> {
+    if (this.disposed || this.closeSnapshot !== undefined || this.active || !this.bridge.workspace || this.editor.interactionActive || this.editor.state.busy || !commitPendingEdits(this.editor)) return false
+    for (const tab of this.tabsValue) {
+      if (tab.id === this.currentDocument.id || !this.tabNeedsConfirmation(tab.id)) continue
+      if (this.active || this.disposed || !(await this.run('save', () => this.saveInactiveWorkspaceTab(tab.id)))) return false
+    }
+    const activeId = this.currentDocument.id, pristineBlank = this.isPristineBlank && !this.workspaceHeads.has(activeId)
+    if (!pristineBlank && (!this.workspaceHeads.has(activeId) || this.dirty || this.sourceDirty)) {
+      if (this.active || this.disposed || !(await this.save()) || this.dirty || this.sourceDirty) return false
+    }
+    if (this.editor.interactionActive || hasPendingEdits(this.editor)) return false
+    this.publish()
+    const documents: Array<{ id: string; name: string }> = []
+    for (const tab of this.tabsValue) {
+      if (tab.id === activeId && pristineBlank) continue
+      if (!tab.persisted) return false
+      documents.push({ id: tab.id, name: tab.name.slice(0, 200) })
+    }
+    return documents
   }
   // A tab that leaves the workspace reopens at the default fit unless the user
   // asked to remember each document's view. Switching between open tabs is unaffected.
@@ -360,9 +386,9 @@ export class DesktopSession {
     if (!this.bridge.workspace) throw new Error('本机文档库不可用')
     return this.bridge.workspace.list(limit === undefined ? { includeDeleted } : { includeDeleted, limit })
   }
-  listRevisions(id: string, beforeRevision?: number) {
+  listRevisions(id: string, beforeRevision?: number, milestonesOnly?: boolean) {
     if (!this.bridge.workspace) throw new Error('本机文档库不可用')
-    return this.bridge.workspace.revisions({ id, beforeRevision })
+    return this.bridge.workspace.revisions(milestonesOnly ? { id, beforeRevision, milestonesOnly: true } : { id, beforeRevision })
   }
   async trashWorkspace(document: Pick<WorkspaceDocument, 'id' | 'revision'>, deleted = true) {
     const trace = beginEditorAction(this.editor, CanvasAction.delete, ActionSource.menu, deleted ? 330 : 331)
@@ -370,20 +396,8 @@ export class DesktopSession {
     const store = this.bridge.workspace
     if (!store) throw new Error('本机文档库不可用')
     const id = document.id
-    if (id === this.currentDocument.id) throw new Error('请先打开其他设计，再移入回收站')
-    const openTab = this.tabsValue.find(tab => tab.id === id)
-    if (deleted && openTab && this.tabNeedsConfirmation(id)) {
-      if (this.active || this.closeSnapshot !== undefined) throw new Error('另一个文件操作正在进行中，请稍后重试')
-      const decision = await this.promptLeave('tab', openTab.name)
-      if (decision === 'cancel') {
-        trace.result(ActionOutcome.cancelled, ActionReason.none)
-        return { status: 'cancelled' as const }
-      }
-      if (decision === 'save') {
-        const saved = await this.run('save', () => this.saveInactiveWorkspaceTab(id))
-        if (!saved) throw new Error(this.error ?? '保存失败')
-      }
-    }
+    if (id === this.currentDocument.id) throw new Error(localizedSessionText('请先打开其他设计，再移入回收站', 'Open or switch to another design before moving this one to the trash'))
+    if (deleted && this.tabsValue.some(tab => tab.id === id)) throw new Error(localizedSessionText('该设计已在标签页中打开，请先关闭标签页后再移入回收站', 'This design is open in a tab. Close the tab before moving it to the trash'))
     const expectedRevision = Math.max(document.revision, this.workspaceHeads.get(id) ?? 0)
     const result = await store.trash({ id, expectedRevision, mutationId: crypto.randomUUID(), deleted })
     if (result.status === 'ok' && deleted) {
@@ -406,7 +420,7 @@ export class DesktopSession {
     try {
       const store = this.bridge.workspace
       if (!store?.purge) throw new Error('本机文档库不支持永久删除')
-      if (document.id === this.currentDocument.id) throw new Error('请先打开其他设计，再永久删除')
+      if (document.id === this.currentDocument.id) throw new Error(localizedSessionText('请先打开其他设计，再永久删除', 'Open or switch to another design before deleting this one permanently'))
       const result = await store.purge({
         id: document.id, expectedRevision: document.revision, mutationId: crypto.randomUUID(),
       })
@@ -423,7 +437,7 @@ export class DesktopSession {
     const trace = beginEditorAction(this.editor, CanvasAction.delete, ActionSource.menu, 333)
     try {
       const store = this.bridge.workspace
-      if (!store?.emptyTrash) throw new Error('本机文档库不支持清空回收站')
+      if (!store?.emptyTrash) throw new Error(localizedSessionText('本机文档库不支持清空回收站', 'This local library does not support emptying the trash'))
       const result = await store.emptyTrash()
       if (result.status !== 'ok') {
         trace.result(result.status === 'cancelled' ? ActionOutcome.cancelled : ActionOutcome.rejected, ActionReason.validation)
@@ -446,6 +460,7 @@ export class DesktopSession {
     const trimmed = name.trim()
     if (!trimmed) throw new Error('名称不能为空')
     if (id === this.currentDocument.id) throw new Error('当前打开的设计请用编辑器标题重命名')
+    if (this.tabsValue.some(tab => tab.id === id)) throw new Error('该设计已在标签页中打开，请先关闭标签页后再重命名')
     const store = this.bridge.workspace
     if (!store) throw new Error('本机文档库不可用')
     return this.run('save', async () => {
@@ -616,7 +631,7 @@ export class DesktopSession {
       // A newer save since the history list was viewed must not silently widen
       // the user's restore authorization. A Save choice below may advance it.
       if (expectedRevision > 0 && (this.workspaceHeads.get(id) || 0) > expectedRevision)
-        return this.failed({ status: 'conflict', code: 'WORKSPACE_CONFLICT', message: '历史列表已过期，请刷新后再恢复；当前画布已保留' })
+        return this.failed({ status: 'conflict', code: 'WORKSPACE_CONFLICT', message: localizedSessionText('历史列表已过期，请刷新后再恢复；当前画布已保留', 'The history list is stale. Refresh before restoring; the current canvas was kept.') })
       let fence = this.generation
       if (id === this.currentDocument.id) {
         if (this.editor.settleOwnedPropertyPreview?.('navigation') === false) return false

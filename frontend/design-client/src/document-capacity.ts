@@ -80,10 +80,37 @@ export function documentCapacity(): DocumentCapacity {
   // This is deliberately fail-safe, not a claim that wasm32 has 4 GiB free.
   return pinDocumentCapacity(UNKNOWN_RUNTIME_MEMORY_BYTES, 'unknown-runtime-conservative-fallback')
 }
+const utf8Encoder = typeof TextEncoder === 'function' ? new TextEncoder() : undefined
+let utf8Scratch: Uint8Array | undefined
 /** Exact UTF-8 count without allocating a second document-sized byte array. */
 export function utf8Bytes(value: string): number {
+  const encoder = utf8Encoder
+  if (encoder && typeof encoder.encodeInto === 'function') {
+    const scratch = utf8Scratch ??= new Uint8Array(64 * 1024)
+    let bytes = 0
+    let at = 0
+    while (at < value.length) {
+      let end = Math.min(value.length, at + 16 * 1024)
+      if (end < value.length) {
+        const last = value.charCodeAt(end - 1)
+        // Never split a surrogate pair across encodeInto chunks.
+        if (last >= 0xd800 && last <= 0xdbff) end--
+      }
+      const { read, written } = encoder.encodeInto(value.slice(at, end), scratch)
+      bytes += written
+      if (read === 0) break
+      at += read
+    }
+    if (at === value.length) return bytes
+    // encodeInto could not consume a unit (only possible with a tiny custom
+    // encoder); fall back to the exact scalar count for the remaining suffix.
+    return bytes + utf8BytesScalar(value, at)
+  }
+  return utf8BytesScalar(value, 0)
+}
+function utf8BytesScalar(value: string, at: number): number {
   let bytes = 0
-  for (let i = 0; i < value.length; i++) {
+  for (let i = at; i < value.length; i++) {
     const c = value.charCodeAt(i)
     if (c < 0x80) bytes++
     else if (c < 0x800) bytes += 2

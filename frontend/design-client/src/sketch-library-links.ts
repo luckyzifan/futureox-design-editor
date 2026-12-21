@@ -9,35 +9,44 @@ import { placeAsset, assetTree } from './sketch-asset-actions'
 import { cloneValue } from './draft'
 import { captureLayerStyle } from './sketch-layer-style'
 import { createSketchSwatch } from './sketch-swatch'
-import { variableValue } from './design-system'
+import { variableValue, type LibraryPackage } from './design-system'
+import { validColor } from './color'
+import { registerSketchLibrary, sketchLibrarySourceFile } from './sketch-library-registry'
 
 export type LinkedAsset = { library: string; category: Category; id: string; remote?: string }
 type ForeignStyle = { libraryID: string; remoteStyleID?: string; localSharedStyle?: { do_objectID: string } }
 type ForeignSwatch = { libraryID: string; remoteSwatchID?: string; localSwatch?: { do_objectID: string } }
 
 // The actual source file is supplied by the user, never by file paths embedded
-// in Sketch or FD metadata. The digest ties it to a particular installed release.
-type Source = { file: File; workingId?: string }
-const sources = new WeakMap<Editor, Map<string, Source>>()
-const address = (doc: DesignDocument, lib: string) =>
-  doc.id + '/' + lib + '/' + doc.designSystem?.libraries[lib]?.digest
-export function registerLibrarySource(editor: Editor, lib: string, file: File, workingId?: string) {
+// in Sketch or FD metadata. The application-level registry keys it by the
+// library identity and release digest so closing/reopening a document does not
+// sever the link. The digest ties it to a particular installed release.
+export type LibrarySource = { file?: File; workingId?: string }
+export function registerLibrarySource(
+  editor: Editor,
+  lib: string,
+  file: File | undefined,
+  workingId?: string,
+  pkg?: LibraryPackage,
+) {
   const doc = editor.authoredDocument
-  if (!doc.designSystem?.libraries[lib]) return
-  const files = sources.get(editor) ?? new Map<string, Source>()
-  const key = address(doc, lib)
-  files.delete(key)
-  files.set(key, { file, workingId })
-  let retained = Array.from(files.values()).reduce((n, value) => n + value.file.size, 0)
-  while (files.size > 1 && (files.size > 32 || retained > 64 * 1024 * 1024)) {
-    const first = files.keys().next().value!
-    retained -= files.get(first)!.file.size
-    files.delete(first)
-  }
-  sources.set(editor, files)
+  const library = doc.designSystem?.libraries[lib]
+  if (!library) return
+  registerSketchLibrary({
+    id: lib,
+    name: library.name,
+    version: library.version,
+    digest: library.digest,
+    file,
+    workingId,
+    package: pkg,
+  })
 }
-export const librarySource = (editor: Editor, lib: string) =>
-  sources.get(editor)?.get(address(editor.authoredDocument, lib))
+export const librarySource = (editor: Editor, lib: string): LibrarySource | undefined => {
+  const library = editor.authoredDocument.designSystem?.libraries[lib]
+  if (!library) return
+  return sketchLibrarySourceFile(lib, library.digest)
+}
 
 export function assetLink(doc: DesignDocument, category: Category, id: string): LinkedAsset | undefined {
   const system = doc.designSystem
@@ -187,23 +196,58 @@ export function unlinkAsset(editor: Editor, base: DesignDocument, link: LinkedAs
     if (link.category === 'color') {
       const v = s.variables[key]
       const collection = v ? s.collections[v.collection] : undefined
-      const raw = v && collection ? v.values[collection.defaultMode] : undefined
-      let color = typeof raw === 'string' ? raw : undefined
-      if (!color && v?.kind === 'color' && raw && typeof raw === 'object') {
+      const values: Record<string, string> = {}
+      if (v?.kind === 'color' && collection) {
+        for (const mode of collection.modes) {
+          let candidate = typeof v.values[mode] === 'string' ? v.values[mode] : undefined
+          if (typeof candidate !== 'string' || !validColor(candidate, !!draft.colorManagement)) {
+            let resolved: unknown
+            try {
+              resolved = variableValue(s, key, { ...s.activeModes, [v.collection]: mode })
+            } catch {
+              resolved = undefined
+            }
+            candidate = typeof resolved === 'string' && validColor(resolved, !!draft.colorManagement)
+              ? resolved
+              : undefined
+          }
+          if (candidate) values[mode] = candidate
+        }
+      }
+      const defaultMode = collection?.defaultMode ?? collection?.modes[0] ?? ''
+      const orderedModes = collection?.modes ?? []
+      let color = values[defaultMode] ?? values[orderedModes[0]]
+      if (!color) {
+        let resolved: unknown
         try {
-          const resolved = variableValue(s, key)
-          if (typeof resolved === 'string') color = resolved
-        } catch {}
+          resolved = variableValue(s, key)
+        } catch {
+          resolved = undefined
+        }
+        if (typeof resolved === 'string') color = resolved
       }
       if (
         v?.kind !== 'color' ||
         !collection ||
-        collection.modes.length !== 1 ||
-        typeof color !== 'string'
+        !orderedModes.length ||
+        typeof color !== 'string' ||
+        !validColor(color, !!draft.colorManagement)
       )
-        throw Error('无法转换此颜色变量')
-      resultId = createSketchSwatch(draft, v.name, color)
-      if (v.description) s.variables[resultId].description = v.description
+        throw Error(en ? 'This color variable cannot be converted.' : '无法转换此颜色变量')
+      const preserveModes = orderedModes.length > 1
+      resultId = createSketchSwatch(
+        draft,
+        v.name,
+        color,
+        preserveModes
+          ? {
+              modes: orderedModes,
+              defaultMode: collection.defaultMode,
+              values,
+              description: v.description,
+            }
+          : { description: v.description },
+      )
     } else if (link.category === 'text' || link.category === 'layer') {
       resultId = uid().toUpperCase()
       s.styles[resultId] = original ? captureLayerStyle(original, s.styles[key].name) : cloneValue(s.styles[key])

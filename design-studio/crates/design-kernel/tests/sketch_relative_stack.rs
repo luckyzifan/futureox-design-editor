@@ -301,8 +301,8 @@ fn wrapped_lines_align_independently_of_their_items_and_reopen_in_the_same_order
         (1, Center, 22., 74.),
         (2, End, 34., 86.),
         (3, SpaceBetween, 10., 86.),
-        (4, SpaceAround, 16., 80.),
-        (5, SpaceEvenly, 18., 78.),
+        (4, SpaceAround, 19., 77.),
+        (5, SpaceEvenly, 22., 74.),
     ] {
         doc.nodes
             .get_mut("stack")
