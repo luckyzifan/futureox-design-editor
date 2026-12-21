@@ -19,7 +19,11 @@ pub struct NavigationImage {
     pub png: Vec<u8>,
 }
 
-fn image_lod(paint: &mut Paint, images: &mut HashMap<Arc<str>, Arc<str>>, side:u32) -> Result<(), String> {
+fn image_lod(
+    paint: &mut Paint,
+    images: &mut HashMap<Arc<str>, Arc<str>>,
+    side: u32,
+) -> Result<(), String> {
     let Some(uri) = &mut paint.image else {
         return Ok(());
     };
@@ -86,10 +90,15 @@ fn image_lod(paint: &mut Paint, images: &mut HashMap<Arc<str>, Arc<str>>, side:u
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn render(document: Document, page_id: String, bounds: [f64; 4], font: &[u8]) -> Result<NavigationImage, String> {
-    let mut engine=Engine::new();
+pub fn render(
+    document: Document,
+    page_id: String,
+    bounds: [f64; 4],
+    font: &[u8],
+) -> Result<NavigationImage, String> {
+    let mut engine = Engine::new();
     engine.load_font(font)?;
-    render_fit(&mut engine,document,page_id,bounds,256)
+    render_fit(&mut engine, document, page_id, bounds, 256)
 }
 
 pub fn render_fit(
@@ -99,34 +108,91 @@ pub fn render_fit(
     bounds: [f64; 4],
     side: u32,
 ) -> Result<NavigationImage, String> {
-    if !(1..=384).contains(&side) { return Err("Invalid navigation image size".into()); }
+    if !(1..=384).contains(&side) {
+        return Err("Invalid navigation image size".into());
+    }
     let bound = side.max(256);
-    render_bounded(engine,document,page_id,bounds,side,bound*bound,None)
+    render_bounded(engine, document, page_id, bounds, side, bound * bound, None)
 }
 
 /// A disposable multi-material viewport preview. Its world bounds and density
 /// accompany the pixels. The original scene still supplies the precise frame.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn render_overview_window(engine:&mut Engine,document:Document,page_id:String,bounds:[f64;4])->Result<NavigationImage,String>{
-    render_bounded(engine,document,page_id,bounds,1024,262_144,Some(270_000))
+pub fn render_overview_window(
+    engine: &mut Engine,
+    document: Document,
+    page_id: String,
+    bounds: [f64; 4],
+) -> Result<NavigationImage, String> {
+    render_bounded(
+        engine,
+        document,
+        page_id,
+        bounds,
+        1024,
+        262_144,
+        Some(270_000),
+    )
 }
 
 /// One of the visible artboards while the full source index is being verified.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn render_opening_material(engine:&mut Engine,document:Document,page_id:String,bounds:[f64;4])->Result<NavigationImage,String>{
-    render_bounded(engine,document,page_id,bounds,768,384*384,Some(270_000))
+pub fn render_opening_material(
+    engine: &mut Engine,
+    document: Document,
+    page_id: String,
+    bounds: [f64; 4],
+) -> Result<NavigationImage, String> {
+    render_bounded(
+        engine,
+        document,
+        page_id,
+        bounds,
+        768,
+        384 * 384,
+        Some(270_000),
+    )
 }
 
-fn render_bounded(engine:&mut Engine,mut document:Document,page_id:String,bounds:[f64;4],side:u32,max_pixels:u32,max_png_bytes:Option<usize>)->Result<NavigationImage,String>{
-    if document.color_management.is_some_and(|c|c.document_space!=ColorSpace::Srgb) ||
-       !bounds.iter().all(|v|v.is_finite())||bounds[2]<=0.||bounds[3]<=0.{return Err("Unavailable SDR navigation view".into());}
-    let mut scale=(f64::from(side)/bounds[2].max(bounds[3])).min(1.);
-    if max_png_bytes.is_some() { scale=scale.min((f64::from(max_pixels)/(bounds[2]*bounds[3])).sqrt()); }
-    if scale<0.001{return Err("Navigation density is outside the supported range".into());}
-    let dimensions=|s:f64|((bounds[2]*s).ceil().clamp(1.,f64::from(side)) as u32,(bounds[3]*s).ceil().clamp(1.,f64::from(side)) as u32);
-    let (mut width,mut height)=dimensions(scale);
-    if width*height>max_pixels {scale*=0.995;(width,height)=dimensions(scale);}
-    if width*height>max_pixels{return Err("Navigation image working set exceeded".into())}
+fn render_bounded(
+    engine: &mut Engine,
+    mut document: Document,
+    page_id: String,
+    bounds: [f64; 4],
+    side: u32,
+    max_pixels: u32,
+    max_png_bytes: Option<usize>,
+) -> Result<NavigationImage, String> {
+    if document
+        .color_management
+        .is_some_and(|c| c.document_space != ColorSpace::Srgb)
+        || !bounds.iter().all(|v| v.is_finite())
+        || bounds[2] <= 0.
+        || bounds[3] <= 0.
+    {
+        return Err("Unavailable SDR navigation view".into());
+    }
+    let mut scale = (f64::from(side) / bounds[2].max(bounds[3])).min(1.);
+    if max_png_bytes.is_some() {
+        scale = scale.min((f64::from(max_pixels) / (bounds[2] * bounds[3])).sqrt());
+    }
+    if scale < 0.001 {
+        return Err("Navigation density is outside the supported range".into());
+    }
+    let dimensions = |s: f64| {
+        (
+            (bounds[2] * s).ceil().clamp(1., f64::from(side)) as u32,
+            (bounds[3] * s).ceil().clamp(1., f64::from(side)) as u32,
+        )
+    };
+    let (mut width, mut height) = dimensions(scale);
+    if width * height > max_pixels {
+        scale *= 0.995;
+        (width, height) = dimensions(scale);
+    }
+    if width * height > max_pixels {
+        return Err("Navigation image working set exceeded".into());
+    }
     let mut images = HashMap::new();
     for node in document.nodes.values_mut() {
         crate::render_cancellation::checkpoint()?;
@@ -135,7 +201,15 @@ fn render_bounded(engine:&mut Engine,mut document:Document,page_id:String,bounds
             .iter_mut()
             .chain(node.strokes.iter_mut().map(|stroke| &mut stroke.paint))
         {
-            image_lod(paint, &mut images, if max_png_bytes.is_some(){width.max(height).clamp(256,768)}else{side.clamp(256,384)})?;
+            image_lod(
+                paint,
+                &mut images,
+                if max_png_bytes.is_some() {
+                    width.max(height).clamp(256, 768)
+                } else {
+                    side.clamp(256, 384)
+                },
+            )?;
         }
     }
     drop(images);
@@ -163,14 +237,29 @@ fn render_bounded(engine:&mut Engine,mut document:Document,page_id:String,bounds
     };
     crate::render_cancellation::checkpoint()?;
     loop {
-        let mut png=Vec::new();
+        let mut png = Vec::new();
         image::codecs::png::PngEncoder::new(&mut png)
-            .write_image(&rgba,width,height,image::ExtendedColorType::Rgba8).map_err(|e|e.to_string())?;
-        if max_png_bytes.is_none_or(|limit| png.len() <= limit){return Ok(NavigationImage{width,height,scale,png});}
+            .write_image(&rgba, width, height, image::ExtendedColorType::Rgba8)
+            .map_err(|e| e.to_string())?;
+        if max_png_bytes.is_none_or(|limit| png.len() <= limit) {
+            return Ok(NavigationImage {
+                width,
+                height,
+                scale,
+                png,
+            });
+        }
         crate::render_cancellation::checkpoint()?;
-        let original=image::RgbaImage::from_raw(width,height,rgba).ok_or("Invalid navigation raster")?;
-        scale*=0.75;
-        (width,height)=dimensions(scale);
-        rgba=image::imageops::resize(&original,width,height,image::imageops::FilterType::Triangle).into_raw();
+        let original =
+            image::RgbaImage::from_raw(width, height, rgba).ok_or("Invalid navigation raster")?;
+        scale *= 0.75;
+        (width, height) = dimensions(scale);
+        rgba = image::imageops::resize(
+            &original,
+            width,
+            height,
+            image::imageops::FilterType::Triangle,
+        )
+        .into_raw();
     }
 }

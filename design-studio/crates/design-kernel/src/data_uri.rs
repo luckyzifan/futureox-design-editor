@@ -79,7 +79,10 @@ mod tests {
                 assert_eq!(actual, expected, "len={len} mime={mime:?}");
             }
         }
-        assert_eq!(encode_base64("图/片", &bytes[..7]), reference_encode("图/片", &bytes[..7]));
+        assert_eq!(
+            encode_base64("图/片", &bytes[..7]),
+            reference_encode("图/片", &bytes[..7])
+        );
     }
 
     #[test]
@@ -87,11 +90,24 @@ mod tests {
         let bytes: Vec<u8> = (0..=255u8).collect();
         for len in [0, 1, 2, 3, 4, 15, 16, 17, 23, 24, 25, 63, 64, 65] {
             let encoded = STANDARD.encode(&bytes[..len]);
-            assert_eq!(decode_base64_payload(&encoded).unwrap(), STANDARD.decode(&encoded).unwrap());
+            assert_eq!(
+                decode_base64_payload(&encoded).unwrap(),
+                STANDARD.decode(&encoded).unwrap()
+            );
             let padded = format!("  {encoded}\n");
             assert_eq!(decode_base64_payload(&padded).unwrap(), &bytes[..len]);
         }
-        for invalid in ["A", "AAA", "A===", "AA=A", "AB==", "ABC=", "##==", "éééé", "AAAA AAAA"] {
+        for invalid in [
+            "A",
+            "AAA",
+            "A===",
+            "AA=A",
+            "AB==",
+            "ABC=",
+            "##==",
+            "éééé",
+            "AAAA AAAA",
+        ] {
             let expected = STANDARD.decode(invalid);
             let actual = decode_base64_payload(invalid);
             match (expected, actual) {
@@ -100,8 +116,16 @@ mod tests {
                 (a, b) => panic!("invalid input mismatch for {invalid:?}: {a:?} vs {b:?}"),
             }
         }
-        assert_eq!(decode_base64("data:image/png;base64,AQID").unwrap(), ("image/png".into(), vec![1, 2, 3]));
-        assert_eq!(decode_base64("data:image/svg+xml;charset=utf-8, AQID ").unwrap().0, "image/svg+xml");
+        assert_eq!(
+            decode_base64("data:image/png;base64,AQID").unwrap(),
+            ("image/png".into(), vec![1, 2, 3])
+        );
+        assert_eq!(
+            decode_base64("data:image/svg+xml;charset=utf-8, AQID ")
+                .unwrap()
+                .0,
+            "image/svg+xml"
+        );
         assert!(decode_base64("image/png;base64,AQID").is_none());
         assert!(decode_base64("data:image/png;base64,!").is_none());
         // The untrimmed helper preserves whitespace rejection exactly.
