@@ -118,10 +118,7 @@ pub(super) fn splice(
     let mut end = text.len();
     while end > 0 {
         check_cancel(cancel).map_err(issue)?;
-        let mut start = end.saturating_sub(max);
-        while !text.is_char_boundary(start) {
-            start += 1;
-        }
+        let start = text.ceil_char_boundary(end.saturating_sub(max));
         changes
             .splice(target, text.as_bytes()[start..end].to_vec(), base)
             .map_err(issue)?;

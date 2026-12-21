@@ -509,10 +509,12 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   }
   useEffect(() => () => { stopAutoScroll(); clearTrailingClickSuppression() }, [])
   // Window pointer/blur/escape listeners are owned alongside sweep & drag handlers below.
+  const rowIndexRef = useRef<Map<string, number>>(new Map())
   const rowExpandedNow = (target: string) => {
     const node = editor.state.doc.nodes[target]
     if (!node) return false
-    const row = rowsRef.current.find(entry => entry.id === target)
+    const index = rowIndexRef.current.get(target)
+    const row = index === undefined ? undefined : rowsRef.current[index]
     return (uiMode === 'sketch' && !!search.trim()) || layerExpanded(node, row?.depth ?? 0, expansion)
   }
   const resolvePointerRowDrop = (host: HTMLDivElement, bounds: DOMRect, clientX: number, clientY: number) => {
@@ -955,6 +957,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     }
     return { index, ids }
   }, [rows])
+  rowIndexRef.current = rowIndex
   useEffect(() => {
     if (findOpen) return
     const host = list.current
@@ -1178,9 +1181,14 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     }
     const id = resolveSweepRowAt(clientX, clientY)
     if (!id || active.ids.includes(id) || !sweepAccepts(id, active.kind, active.value, active.ids)) return
-    const nextIds = active.kind === 'locked' && active.value
-      ? [...active.ids.filter(existing => !hasAncestorIn(existing, new Set([id]), editor.parentMap())), id]
-      : [...active.ids, id]
+    let nextIds: string[]
+    if (active.kind === 'locked' && active.value) {
+      const parents = editor.parentMap()
+      const target = new Set([id])
+      nextIds = [...active.ids.filter(existing => !hasAncestorIn(existing, target, parents)), id]
+    } else {
+      nextIds = [...active.ids, id]
+    }
     const next = { ...active, ids: nextIds }
     sweep.current = next
     setSweepView(next)

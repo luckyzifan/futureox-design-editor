@@ -261,10 +261,14 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     () => (n ? nodeRelaunchActions(s.doc, n.id) : pageRelaunchActions(s.doc, s.page)),
     [s.doc, n, s.page],
   )
+  const selectedNodes = useMemo(
+    () => (ids.length > 1 ? ids.map((id) => s.doc.nodes[id]).filter(Boolean) : []),
+    [ids, s.doc.nodes],
+  )
   if (s.tool === 'frame') return <SketchFrameTemplates editor={editor}/>
   if (sketchStyles && s.tool === 'graphic') return <GraphicTemplatePanel editor={editor} />
   if (s.tool === 'scale') return <ScaleInspector key={`${editor.sessionGeneration}:${s.page}:${s.selection.join(',')}`} editor={editor} />
-  if (ids.length > 1) return <MultiSelectionInspector editor={editor} nodes={ids.map((id) => s.doc.nodes[id]).filter(Boolean)} />
+  if (ids.length > 1) return <MultiSelectionInspector editor={editor} nodes={selectedNodes} />
   if (!n) {
     const space = s.doc.colorManagement?.documentSpace
     const defaultProfile = s.doc.designSystem?.sketchContainers?.sketchDocumentColorSpace === 1 ? 'sRGB' : tr('sRGB（默认）')

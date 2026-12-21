@@ -82,14 +82,28 @@ export function graphemeBoundaries(text: string): number[] {
   return out
 }
 
+// Text edits repeatedly ask for boundaries of the previous and next string, so
+// reuse recent immutable boundary sets instead of re-segmenting on every
+// keystroke. Callers only query membership; bound the cache to avoid retaining
+// every intermediate draft text in a long editing session.
+const BOUNDARY_SET_CACHE_LIMIT = 64
+const boundarySetCache = new Map<string, Set<number>>()
+
 /** Grapheme boundary set of `text`, including 0 and `text.length`. */
 export function graphemeBoundarySet(text: string): Set<number> {
+  const cached = boundarySetCache.get(text)
+  if (cached) return cached
   const boundaries = new Set<number>([0, text.length])
   if (isPrintableAscii(text)) {
     for (let i = 1; i < text.length; i++) boundaries.add(i)
-    return boundaries
+  } else {
+    for (const part of getGraphemeSegmenter().segment(text)) boundaries.add(part.index)
   }
-  for (const part of getGraphemeSegmenter().segment(text)) boundaries.add(part.index)
+  if (boundarySetCache.size >= BOUNDARY_SET_CACHE_LIMIT) {
+    const oldest = boundarySetCache.keys().next().value
+    if (oldest !== undefined) boundarySetCache.delete(oldest)
+  }
+  boundarySetCache.set(text, boundaries)
   return boundaries
 }
 

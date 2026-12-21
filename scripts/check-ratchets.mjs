@@ -127,7 +127,9 @@ function walkFiles(root, relDir = '') {
 function listFiles(root) {
   try {
     const out = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 1 << 28 })
-    return out.split('\0').filter(Boolean).sort()
+    // `--cached` still lists deleted paths until the deletion is committed;
+    // measure the working tree the tree actually contains.
+    return out.split('\0').filter(rel => rel && existsSync(path.join(root, rel))).sort()
   } catch {
     return walkFiles(root)
   }
@@ -405,7 +407,7 @@ export function evaluateRatchets(recorded, measured) {
         rule: 'file-line-budget',
         id: 'file-line-budget',
         file: rel,
-        message: `${lines} lines exceed the limit of ${limit}; split the file or shrink it`,
+        message: `${rel}: ${lines} lines exceed the limit of ${limit}; split the file or shrink it`,
       })
     }
   }

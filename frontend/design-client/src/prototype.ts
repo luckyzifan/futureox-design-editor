@@ -561,11 +561,8 @@ export function prototypeEase(kind: PrototypeEasing | undefined, t: number, spri
 }
 /** Isolate a preview frame visually while retaining every graph/resource
  * owner required by native document admission and component resolution. */
-export function prototypeFrameView(doc: DesignDocument, root: string, allowOverflow = false): {document: DesignDocument; pageId: string} {
+export function prototypeFrameView(doc: DesignDocument, root: string, allowOverflow = false, parents = parentMapOf(doc)): {document: DesignDocument; pageId: string} {
   if (!doc.nodes[root]) throw new Error('原型目标已删除')
-  const parents=new Map<string,string>()
-  for (const p of doc.pages) for (const id of p.children) parents.set(id,p.id)
-  for (const n of Object.values(doc.nodes)) for (const id of n.children) parents.set(id,n.id)
   const nodes={...doc.nodes};let at=root
   if (allowOverflow) nodes[root] = { ...nodes[root], clip: false }
   while (parents.has(at)) {
@@ -616,10 +613,8 @@ export function prototypeFixedViews(doc: DesignDocument, root: string, allowOver
   }
   doc.nodes[root].children.forEach(visit)
   if (!fixed.length) return null
-  const base = prototypeFrameView(doc, root, allowOverflow)
-  const parents = new Map<string, string>()
-  for (const page of doc.pages) for (const id of page.children) parents.set(id, page.id)
-  for (const node of Object.values(doc.nodes)) for (const id of node.children) parents.set(id, node.id)
+  const parents = parentMapOf(doc)
+  const base = prototypeFrameView(doc, root, allowOverflow, parents)
   const chosen = new Set(fixed)
   const top = fixed.filter(id => {
     for (let at = parents.get(id); at && at !== root; at = parents.get(at))

@@ -155,19 +155,23 @@ impl<'a> Writer<'a> {
     }
 
     pub fn str_ref(&mut self, value: &'a str) {
-        match self.index.get(value) {
-            Some(&i) => self.varuint(i as u64),
-            None => {
+        // `&str` keys are Copy, so `entry` hashes each new string once instead
+        // of doing a separate `get` + `insert` lookup. FxHash is appropriate
+        // for this short-lived local table (never persisted or exposed).
+        let id = match self.index.entry(value) {
+            std::collections::hash_map::Entry::Occupied(entry) => *entry.get(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
                 let id = self.strings.len() as u32;
-                self.index.insert(value, id);
+                entry.insert(id);
                 self.strings.push(value);
                 self.string_table_bytes = self
                     .string_table_bytes
                     .saturating_add(encoded_varuint_len(value.len() as u64))
                     .saturating_add(value.len());
-                self.varuint(id as u64);
+                id
             }
-        }
+        };
+        self.varuint(id as u64);
     }
 
     pub fn bytes(&mut self, value: &[u8]) {

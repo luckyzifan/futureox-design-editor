@@ -179,6 +179,34 @@ export function sampleNamedEasing(name: NamedEasing, t: number): number {
   }
 }
 
+/** Structural equality for easing presets; avoids replacing state on scrub ticks. */
+export function sameEasing(a: Easing, b: Easing): boolean {
+  if (a.kind !== b.kind) return false
+  if (a.kind === 'named') return a.name === (b as typeof a).name
+  if (a.kind === 'cubic') {
+    const other = b as typeof a
+    return a.x1 === other.x1 && a.y1 === other.y1 && a.x2 === other.x2 && a.y2 === other.y2
+  }
+  if (a.kind === 'spring') {
+    const other = b as typeof a
+    return a.mass === other.mass && a.stiffness === other.stiffness &&
+      a.damping === other.damping && a.velocity === other.velocity
+  }
+  return true
+}
+
+/** Last entry with `timeMs <= timeMs`, via binary search on a sorted track. */
+export function lastKeyframeAtOrBefore<T extends { timeMs: number }>(keys: readonly T[], timeMs: number): T | undefined {
+  let lo = 0
+  let hi = keys.length
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (keys[mid].timeMs <= timeMs) lo = mid + 1
+    else hi = mid
+  }
+  return lo > 0 ? keys[lo - 1] : undefined
+}
+
 /** Deterministic easing sampler matching design-kernel/src/animation.rs (exact analytical spring & 48-step cubic). */
 export function sampleEasing(easing: Easing, progress: number, durationMs = 1000): number {
   if (!Number.isFinite(progress) || progress <= 0) return 0
@@ -506,6 +534,24 @@ function interpolatePropertyValue<C extends AnimationPropertyChannel>(
   }
 }
 
+// First keyframe ending at or after `timeMs`, minus one. Callers only reach
+// this when keys[0].timeMs < timeMs < keys[last].timeMs, so the result is a
+// valid segment index [0, keys.length - 2] and matches the old forward scan
+// (earliest segment whose end is >= timeMs) without an O(keyframes) walk.
+function keyframeSegmentIndex<T extends { timeMs: number }>(
+  keys: readonly T[],
+  timeMs: number,
+): number {
+  let lo = 1
+  let hi = keys.length - 1
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1
+    if (keys[mid].timeMs >= timeMs) hi = mid
+    else lo = mid + 1
+  }
+  return lo - 1
+}
+
 export function samplePropertyChannel<C extends AnimationPropertyChannel>(
   keyframes: readonly PropertyKeyframe<C>[],
   channel: C,
@@ -515,18 +561,14 @@ export function samplePropertyChannel<C extends AnimationPropertyChannel>(
   if (keyframes.length === 1 || timeMs <= keyframes[0].timeMs) return cloneValue(keyframes[0].value)
   const last = keyframes[keyframes.length - 1]
   if (timeMs >= last.timeMs) return cloneValue(last.value)
-  for (let i = 0; i < keyframes.length - 1; i++) {
-    const a = keyframes[i]
-    const b = keyframes[i + 1]
-    if (timeMs >= a.timeMs && timeMs <= b.timeMs) {
-      const span = b.timeMs - a.timeMs
-      if (span <= 0) return cloneValue(a.value)
-      const progress = (timeMs - a.timeMs) / span
-      const eased = sampleEasing(a.easing, progress, span)
-      return interpolatePropertyValue(channel, a.value, b.value, eased)
-    }
-  }
-  return cloneValue(last.value)
+  const i = keyframeSegmentIndex(keyframes, timeMs)
+  const a = keyframes[i]
+  const b = keyframes[i + 1]
+  const span = b.timeMs - a.timeMs
+  if (span <= 0) return cloneValue(a.value)
+  const progress = (timeMs - a.timeMs) / span
+  const eased = sampleEasing(a.easing, progress, span)
+  return interpolatePropertyValue(channel, a.value, b.value, eased)
 }
 
 function clampFinite(value: number, lo: number, hi: number): number {
@@ -560,66 +602,79 @@ export function validateMotionPath(path: MotionPath): boolean {
   return true
 }
 
-/** Arc-length parameterized cubic bezier motion path evaluator matching design-kernel/src/animation.rs. */
-export function sampleMotionPath(
-  path: MotionPath,
-  u: number,
-): { x: number; y: number; tangentRad: number; tangentDeg: number } | null {
-  if (!validateMotionPath(path)) return null
-  const clampedU = Number.isFinite(u) ? Math.min(1, Math.max(0, u)) : 0
-  const segCount = path.points.length - 1
-  const STEPS_PER_SEG = 32
+const MOTION_PATH_STEPS_PER_SEG = 32
+type MotionPathArcTable = { segCount: number; lengths: number[]; acc: number }
+const motionPathArcTables = new WeakMap<MotionPath, MotionPathArcTable>()
 
-  const evalCubic = (seg: number, t: number) => {
-    const p0 = path.points[seg]
-    const p3 = path.points[seg + 1]
-    const x0 = p0.x
-    const y0 = p0.y
-    const x1 = p0.outX ?? x0
-    const y1 = p0.outY ?? y0
-    const x3 = p3.x
-    const y3 = p3.y
-    const x2 = p3.inX ?? x3
-    const y2 = p3.inY ?? y3
-    const mt = 1 - t
-    const mt2 = mt * mt
-    const t2 = t * t
-    const x = mt2 * mt * x0 + 3 * mt2 * t * x1 + 3 * mt * t2 * x2 + t2 * t * x3
-    const y = mt2 * mt * y0 + 3 * mt2 * t * y1 + 3 * mt * t2 * y2 + t2 * t * y3
-    let dx = 3 * mt2 * (x1 - x0) + 6 * mt * t * (x2 - x1) + 3 * t2 * (x3 - x2)
-    let dy = 3 * mt2 * (y1 - y0) + 6 * mt * t * (y2 - y1) + 3 * t2 * (y3 - y2)
+function evalMotionPathCubic(path: MotionPath, seg: number, t: number) {
+  const p0 = path.points[seg]
+  const p3 = path.points[seg + 1]
+  const x0 = p0.x
+  const y0 = p0.y
+  const x1 = p0.outX ?? x0
+  const y1 = p0.outY ?? y0
+  const x3 = p3.x
+  const y3 = p3.y
+  const x2 = p3.inX ?? x3
+  const y2 = p3.inY ?? y3
+  const mt = 1 - t
+  const mt2 = mt * mt
+  const t2 = t * t
+  const x = mt2 * mt * x0 + 3 * mt2 * t * x1 + 3 * mt * t2 * x2 + t2 * t * x3
+  const y = mt2 * mt * y0 + 3 * mt2 * t * y1 + 3 * mt * t2 * y2 + t2 * t * y3
+  let dx = 3 * mt2 * (x1 - x0) + 6 * mt * t * (x2 - x1) + 3 * t2 * (x3 - x2)
+  let dy = 3 * mt2 * (y1 - y0) + 6 * mt * t * (y2 - y1) + 3 * t2 * (y3 - y2)
+  if (Math.hypot(dx, dy) < 1e-8) {
+    const eps = t < 0.5 ? 1e-4 : -1e-4
+    const ta = Math.min(1, Math.max(0, t + eps))
+    const mta = 1 - ta
+    const xa = mta ** 3 * x0 + 3 * mta * mta * ta * x1 + 3 * mta * ta * ta * x2 + ta ** 3 * x3
+    const ya = mta ** 3 * y0 + 3 * mta * mta * ta * y1 + 3 * mta * ta * ta * y2 + ta ** 3 * y3
+    const sign = eps > 0 ? 1 : -1
+    dx = (xa - x) * sign
+    dy = (ya - y) * sign
     if (Math.hypot(dx, dy) < 1e-8) {
-      const eps = t < 0.5 ? 1e-4 : -1e-4
-      const ta = Math.min(1, Math.max(0, t + eps))
-      const mta = 1 - ta
-      const xa = mta ** 3 * x0 + 3 * mta * mta * ta * x1 + 3 * mta * ta * ta * x2 + ta ** 3 * x3
-      const ya = mta ** 3 * y0 + 3 * mta * mta * ta * y1 + 3 * mta * ta * ta * y2 + ta ** 3 * y3
-      const sign = eps > 0 ? 1 : -1
-      dx = (xa - x) * sign
-      dy = (ya - y) * sign
-      if (Math.hypot(dx, dy) < 1e-8) {
-        dx = x3 - x0
-        dy = y3 - y0
-      }
+      dx = x3 - x0
+      dy = y3 - y0
     }
-    return { x, y, dx, dy }
   }
+  return { x, y, dx, dy }
+}
 
+function motionPathArcTable(path: MotionPath): MotionPathArcTable {
+  const cached = motionPathArcTables.get(path)
+  if (cached) return cached
+  const segCount = path.points.length - 1
   const lengths: number[] = [0]
   let prevX = path.points[0].x
   let prevY = path.points[0].y
   let acc = 0
   for (let seg = 0; seg < segCount; seg++) {
-    for (let step = 1; step <= STEPS_PER_SEG; step++) {
-      const pt = evalCubic(seg, step / STEPS_PER_SEG)
+    for (let step = 1; step <= MOTION_PATH_STEPS_PER_SEG; step++) {
+      const pt = evalMotionPathCubic(path, seg, step / MOTION_PATH_STEPS_PER_SEG)
       acc += Math.hypot(pt.x - prevX, pt.y - prevY)
       lengths.push(acc)
       prevX = pt.x
       prevY = pt.y
     }
   }
+  const table = { segCount, lengths, acc }
+  // Motion paths are immutable values in the document snapshot model; edits
+  // replace the path object, so identity remains a sound cache key.
+  motionPathArcTables.set(path, table)
+  return table
+}
+
+/** Arc-length parameterized cubic bezier motion path evaluator matching design-kernel/src/animation.rs. */
+export function sampleMotionPath(
+  path: MotionPath,
+  u: number,
+): { x: number; y: number; tangentRad: number; tangentDeg: number } | null {
+  if (!path || typeof path !== 'object' || !validateMotionPath(path)) return null
+  const clampedU = Number.isFinite(u) ? Math.min(1, Math.max(0, u)) : 0
+  const { segCount, lengths, acc } = motionPathArcTable(path)
   if (acc <= 1e-9) {
-    const pt = evalCubic(0, 0)
+    const pt = evalMotionPathCubic(path, 0, 0)
     const tangentRad = Math.atan2(pt.dy, pt.dx)
     return { x: pt.x, y: pt.y, tangentRad, tangentDeg: (tangentRad * 180) / Math.PI }
   }
@@ -645,10 +700,10 @@ export function sampleMotionPath(
     const l1 = lengths[lo]
     const frac = l1 > l0 ? (target - l0) / (l1 - l0) : 0
     const globalStep = lo - 1 + frac
-    seg = Math.min(segCount - 1, Math.floor(globalStep / STEPS_PER_SEG))
-    localT = Math.min(1, Math.max(0, (globalStep - seg * STEPS_PER_SEG) / STEPS_PER_SEG))
+    seg = Math.min(segCount - 1, Math.floor(globalStep / MOTION_PATH_STEPS_PER_SEG))
+    localT = Math.min(1, Math.max(0, (globalStep - seg * MOTION_PATH_STEPS_PER_SEG) / MOTION_PATH_STEPS_PER_SEG))
   }
-  const sampled = evalCubic(seg, localT)
+  const sampled = evalMotionPathCubic(path, seg, localT)
   const tangentRad = Math.atan2(sampled.dy, sampled.dx)
   return {
     x: clampFinite(sampled.x, -1e7, 1e7),
@@ -846,19 +901,15 @@ function sampleKeyframesPoseWithProgress(
   }
   const firstMs = keyframes[0].timeMs
   const totalSpan = last.timeMs - firstMs
-  for (let i = 0; i < keyframes.length - 1; i++) {
-    const a = keyframes[i]
-    const b = keyframes[i + 1]
-    if (timeMs >= a.timeMs && timeMs <= b.timeMs) {
-      const span = b.timeMs - a.timeMs
-      if (span <= 0) return { pose: cloneValue(a.value), pathProgress: totalSpan > 0 ? (a.timeMs - firstMs) / totalSpan : 0 }
-      const progress = (timeMs - a.timeMs) / span
-      const eased = sampleEasing(a.easing, progress, span)
-      const pathProgress = totalSpan > 0 ? clampFinite(((a.timeMs + eased * span) - firstMs) / totalSpan, 0, 1) : 0
-      return { pose: interpolatePose(a.value, b.value, eased, rotationTurns), pathProgress }
-    }
-  }
-  return { pose: cloneValue(last.value), pathProgress: 1 }
+  const i = keyframeSegmentIndex(keyframes, timeMs)
+  const a = keyframes[i]
+  const b = keyframes[i + 1]
+  const span = b.timeMs - a.timeMs
+  if (span <= 0) return { pose: cloneValue(a.value), pathProgress: totalSpan > 0 ? (a.timeMs - firstMs) / totalSpan : 0 }
+  const progress = (timeMs - a.timeMs) / span
+  const eased = sampleEasing(a.easing, progress, span)
+  const pathProgress = totalSpan > 0 ? clampFinite(((a.timeMs + eased * span) - firstMs) / totalSpan, 0, 1) : 0
+  return { pose: interpolatePose(a.value, b.value, eased, rotationTurns), pathProgress }
 }
 
 function copySemanticKeyframe(key: Keyframe): Keyframe {
@@ -876,11 +927,19 @@ function hasActivePropertyChannels(track: AnimationTrack): boolean {
   return ANIMATION_PROPERTY_CHANNELS.some((ch) => (track.properties?.[ch]?.length ?? 0) > 0)
 }
 
+const semanticKeyframeCache = new WeakMap<readonly Keyframe[], Keyframe[]>()
+
 /** Returns the authored whole-pose keyframes, excluding synthetic baked composite samples. */
 export function semanticTrackKeyframes(track: AnimationTrack): Keyframe[] {
   if (track.authoredKeyframes?.length) return track.authoredKeyframes
-  const authored = track.keyframes.filter((k) => !k.baked)
-  return authored.length ? authored : track.keyframes
+  const cached = semanticKeyframeCache.get(track.keyframes)
+  if (cached) return cached
+  const authored = track.keyframes.some((k) => k.baked)
+    ? track.keyframes.filter((k) => !k.baked)
+    : track.keyframes
+  const result = authored.length ? authored : track.keyframes
+  semanticKeyframeCache.set(track.keyframes, result)
+  return result
 }
 
 function ensureAuthoredKeyframes(track: AnimationTrack): Keyframe[] {
@@ -1496,23 +1555,21 @@ export function duplicateKeyframeAt(
   if (!list || index < 0 || index >= list.length || durationMs <= 0) return null
   const source = list[index]
   const occupied = new Set(list.map((k) => k.timeMs))
-  const candidates: number[] = []
+  const free = (t: number) =>
+    Number.isFinite(t) && t >= 0 && t <= durationMs && !occupied.has(t) ? t : undefined
   const step = Math.min(100, Math.max(TIMELINE_SNAP_MS, Math.round(durationMs * 0.1 / TIMELINE_SNAP_MS) * TIMELINE_SNAP_MS))
-  if (source.timeMs + step <= durationMs) candidates.push(source.timeMs + step)
-  if (source.timeMs - step >= 0) candidates.push(source.timeMs - step)
+  let targetTime = free(source.timeMs + step) ?? free(source.timeMs - step)
   const next = list[index + 1]
-  if (next && next.timeMs - source.timeMs >= 2) {
-    candidates.push(Math.round((source.timeMs + next.timeMs) / 2))
+  if (targetTime === undefined && next && next.timeMs - source.timeMs >= 2) {
+    targetTime = free(Math.round((source.timeMs + next.timeMs) / 2))
   }
   const prev = list[index - 1]
-  if (prev && source.timeMs - prev.timeMs >= 2) {
-    candidates.push(Math.round((prev.timeMs + source.timeMs) / 2))
+  if (targetTime === undefined && prev && source.timeMs - prev.timeMs >= 2) {
+    targetTime = free(Math.round((prev.timeMs + source.timeMs) / 2))
   }
-  for (let delta = TIMELINE_SNAP_MS; delta <= durationMs; delta += TIMELINE_SNAP_MS) {
-    if (source.timeMs + delta <= durationMs) candidates.push(source.timeMs + delta)
-    if (source.timeMs - delta >= 0) candidates.push(source.timeMs - delta)
+  for (let delta = TIMELINE_SNAP_MS; targetTime === undefined && delta <= durationMs; delta += TIMELINE_SNAP_MS) {
+    targetTime = free(source.timeMs + delta) ?? free(source.timeMs - delta)
   }
-  const targetTime = candidates.find((t) => Number.isFinite(t) && t >= 0 && t <= durationMs && !occupied.has(t))
   if (targetTime === undefined) return null
   const copy = { ...cloneValue(source), timeMs: targetTime }
   if (channel && track.properties?.[channel]) {

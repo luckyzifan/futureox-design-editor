@@ -1,7 +1,7 @@
 //! Private SQLite encoding. References live in a versioned envelope and are
 //! interpreted only at schema-known asset leaves, never in arbitrary user text.
 use crate::digest_hex;
-use crate::{BackendError, Result, bounded_json, count_bounded_json, document_byte_limit};
+use crate::{BackendError, Result, bounded_json, document_byte_limit, exact_json_value_len};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{Row, SqliteConnection};
@@ -299,10 +299,6 @@ pub fn encode(document: &Value) -> Result<Encoded> {
     )?;
     Ok(Encoded { bytes, assets })
 }
-#[allow(dead_code)]
-pub fn encode_owned(document: Value) -> Result<Encoded> {
-    encode_owned_with_known(document, &BTreeMap::new(), |_| false)
-}
 pub fn encode_owned_with_known(
     document: Value,
     known_pointers: &BTreeMap<String, (String, Kind)>,
@@ -556,19 +552,6 @@ pub async fn checked_asset(
     }
     Ok(value)
 }
-#[allow(dead_code)]
-pub async fn decode(
-    connection: &mut SqliteConnection,
-    bytes: &[u8],
-    encoding: i64,
-    id: &str,
-    revision: i64,
-) -> Result<Value> {
-    decode_with_verified_assets(connection, bytes, encoding, id, revision)
-        .await
-        .map(|(doc, _)| doc)
-}
-
 pub async fn decode_with_verified_assets(
     connection: &mut SqliteConnection,
     bytes: &[u8],
@@ -633,7 +616,7 @@ async fn decode_inner(
     let allowed = (!envelope.resources.is_empty()).then(|| resource_paths(&envelope.document));
     let mut pointers = BTreeSet::new();
     let mut expected_assets: BTreeMap<String, (Kind, usize)> = BTreeMap::new();
-    let mut expanded = count_bounded_json(
+    let mut expanded = exact_json_value_len(
         &envelope.document,
         document_byte_limit(),
         "WORKSPACE_CORRUPT",

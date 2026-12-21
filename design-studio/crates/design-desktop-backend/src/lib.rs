@@ -80,11 +80,7 @@ impl BackendError {
     pub(crate) fn new(code: &'static str, message: impl Into<String>) -> Self {
         let mut message = message.into();
         if message.len() > 4096 {
-            let mut end = 4096;
-            while !message.is_char_boundary(end) {
-                end -= 1;
-            }
-            message.truncate(end);
+            message.truncate(message.floor_char_boundary(4096));
             message.push('…');
         }
         Self { code, message }
@@ -970,13 +966,22 @@ mod lock_safety_tests {
         })
         .join();
 
-        assert_eq!(backend.file_write_gate(&path).unwrap_err().code, "INTERNAL_ERROR");
-        assert_eq!(backend.poll_file(&path).unwrap_err().code, "INTERNAL_ERROR");
         assert_eq!(
-            backend.note_file_saved(&path, &"0".repeat(64)).unwrap_err().code,
+            backend.file_write_gate(&path).unwrap_err().code,
             "INTERNAL_ERROR"
         );
-        assert_eq!(backend.release_file(&path).unwrap_err().code, "INTERNAL_ERROR");
+        assert_eq!(backend.poll_file(&path).unwrap_err().code, "INTERNAL_ERROR");
+        assert_eq!(
+            backend
+                .note_file_saved(&path, &"0".repeat(64))
+                .unwrap_err()
+                .code,
+            "INTERNAL_ERROR"
+        );
+        assert_eq!(
+            backend.release_file(&path).unwrap_err().code,
+            "INTERNAL_ERROR"
+        );
         assert_eq!(backend.open(&path).unwrap_err().code, "INTERNAL_ERROR");
         let _ = std::fs::remove_dir_all(&root);
     }
