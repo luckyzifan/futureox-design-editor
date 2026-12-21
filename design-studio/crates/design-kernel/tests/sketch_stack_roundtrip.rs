@@ -566,7 +566,11 @@ fn sketch_overflow_center_and_end_use_signed_overflow_while_figma_safe_clamps() 
     let mut figma_reopened = import_sketch_report(&figma_archive).unwrap().document;
     layout::resolve(&mut figma_reopened, &fonts).unwrap();
     assert_eq!(
-        figma_reopened.nodes["stack"].layout.as_ref().unwrap().justify,
+        figma_reopened.nodes["stack"]
+            .layout
+            .as_ref()
+            .unwrap()
+            .justify,
         layout::Align::Center
     );
     assert_eq!(box_at(&figma_reopened, "a"), [0., 0., 80., 10.]);
@@ -587,7 +591,11 @@ fn sketch_overflow_center_and_end_use_signed_overflow_while_figma_safe_clamps() 
     let mut sketch_reopened = import_sketch_report(&sketch_archive).unwrap().document;
     layout::resolve(&mut sketch_reopened, &fonts).unwrap();
     assert_eq!(
-        sketch_reopened.nodes["stack"].layout.as_ref().unwrap().justify,
+        sketch_reopened.nodes["stack"]
+            .layout
+            .as_ref()
+            .unwrap()
+            .justify,
         layout::Align::UnsafeCenter
     );
     assert_eq!(box_at(&sketch_reopened, "a"), [-30., 0., 80., 10.]);
@@ -614,8 +622,16 @@ fn sketch_overflow_center_and_end_use_signed_overflow_while_figma_safe_clamps() 
         }))
         .unwrap();
         layout::resolve(&mut figma_cross, &fonts).unwrap();
-        assert_eq!(box_at(&figma_cross, "a"), [15., 0., 80., 60.], "figma {align}");
-        assert_eq!(box_at(&figma_cross, "b"), [105., 0., 80., 60.], "figma {align}");
+        assert_eq!(
+            box_at(&figma_cross, "a"),
+            [15., 0., 80., 60.],
+            "figma {align}"
+        );
+        assert_eq!(
+            box_at(&figma_cross, "b"),
+            [105., 0., 80., 60.],
+            "figma {align}"
+        );
 
         let mut sketch_cross: Document = serde_json::from_value(json!({
             "schemaVersion": 29, "id": "d", "name": "Sketch cross overflow",
@@ -631,8 +647,16 @@ fn sketch_overflow_center_and_end_use_signed_overflow_while_figma_safe_clamps() 
         }))
         .unwrap();
         layout::resolve(&mut sketch_cross, &fonts).unwrap();
-        assert_eq!(box_at(&sketch_cross, "a"), [15., sketch_y, 80., 60.], "sketch {align}");
-        assert_eq!(box_at(&sketch_cross, "b"), [105., sketch_y, 80., 60.], "sketch {align}");
+        assert_eq!(
+            box_at(&sketch_cross, "a"),
+            [15., sketch_y, 80., 60.],
+            "sketch {align}"
+        );
+        assert_eq!(
+            box_at(&sketch_cross, "b"),
+            [105., sketch_y, 80., 60.],
+            "sketch {align}"
+        );
     }
 }
 
@@ -670,7 +694,11 @@ fn wrapped_sketch_center_and_end_match_sketch_2026_signed_overflow() {
         assert_eq!(layout.align, layout::Align::UnsafeCenter);
         layout::resolve(&mut reopened, &fonts).unwrap();
         // alignContent defaults to Start (0), so cross block stays at y=0 while main axis uses signed overflow.
-        assert_eq!(box_at(&reopened, "a"), [expected_x, 0., 160., 80.], "{justify}");
+        assert_eq!(
+            box_at(&reopened, "a"),
+            [expected_x, 0., 160., 80.],
+            "{justify}"
+        );
 
         let centered_lines = with_first_sketch_layer(&native, |layer| {
             layer["groupLayout"]["alignContent"] = json!(1);
@@ -678,7 +706,11 @@ fn wrapped_sketch_center_and_end_match_sketch_2026_signed_overflow() {
         let mut centered = import_sketch_report(&centered_lines).unwrap().document;
         layout::resolve(&mut centered, &fonts).unwrap();
         // With alignContent=1 (Center), cross block also centers with signed overflow (y=-20).
-        assert_eq!(box_at(&centered, "a"), [expected_x, -20., 160., 80.], "{justify} alignContent=1");
+        assert_eq!(
+            box_at(&centered, "a"),
+            [expected_x, -20., 160., 80.],
+            "{justify} alignContent=1"
+        );
     }
 }
 

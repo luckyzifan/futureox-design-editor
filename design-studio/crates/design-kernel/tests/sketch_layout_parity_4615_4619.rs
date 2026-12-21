@@ -143,7 +143,12 @@ fn issue_4615_sketch_min_max_nssize_roundtrip_and_padding_selection() {
         .unwrap()
         .document;
     layout::resolve(&mut doc, &fonts).unwrap();
-    assert_approx(rect_box(&doc, "fit_stack"), [0., 0., 220., 80.], 1e-6, "C5_Fit_ContainerMinMax");
+    assert_approx(
+        rect_box(&doc, "fit_stack"),
+        [0., 0., 220., 80.],
+        1e-6,
+        "C5_Fit_ContainerMinMax",
+    );
 
     // 2. C5_Fill_MinMax: 300x100 Row Stack, pad 10, gap 10 (inner 280, gaps 20 -> 260),
     //    3 Fill children: minW=150, maxW=60, free -> 150 / 55 / 55.
@@ -181,9 +186,24 @@ fn issue_4615_sketch_min_max_nssize_roundtrip_and_padding_selection() {
         .unwrap()
         .document;
     layout::resolve(&mut doc, &fonts).unwrap();
-    assert_approx(rect_box(&doc, "a"), [10., 10., 150., 40.], 1e-6, "C5_Fill_MinMax a");
-    assert_approx(rect_box(&doc, "b"), [170., 10., 55., 40.], 1e-6, "C5_Fill_MinMax b");
-    assert_approx(rect_box(&doc, "c"), [235., 10., 55., 40.], 1e-6, "C5_Fill_MinMax c");
+    assert_approx(
+        rect_box(&doc, "a"),
+        [10., 10., 150., 40.],
+        1e-6,
+        "C5_Fill_MinMax a",
+    );
+    assert_approx(
+        rect_box(&doc, "b"),
+        [170., 10., 55., 40.],
+        1e-6,
+        "C5_Fill_MinMax b",
+    );
+    assert_approx(
+        rect_box(&doc, "c"),
+        [235., 10., 55., 40.],
+        1e-6,
+        "C5_Fill_MinMax c",
+    );
 
     // 3. C3_Wrap_FillMain: 160x200 Wrap Stack, pad 10, gap 10 (inner 140),
     //    3 Fill children with minW=60 -> 2 rows: (65, 65) + (140).
@@ -214,9 +234,24 @@ fn issue_4615_sketch_min_max_nssize_roundtrip_and_padding_selection() {
         .unwrap()
         .document;
     layout::resolve(&mut doc, &fonts).unwrap();
-    assert_approx(rect_box(&doc, "w1"), [10., 10., 65., 30.], 1e-6, "C3_Wrap_FillMain w1");
-    assert_approx(rect_box(&doc, "w2"), [85., 10., 65., 30.], 1e-6, "C3_Wrap_FillMain w2");
-    assert_approx(rect_box(&doc, "w3"), [10., 40., 140., 30.], 1e-6, "C3_Wrap_FillMain w3");
+    assert_approx(
+        rect_box(&doc, "w1"),
+        [10., 10., 65., 30.],
+        1e-6,
+        "C3_Wrap_FillMain w1",
+    );
+    assert_approx(
+        rect_box(&doc, "w2"),
+        [85., 10., 65., 30.],
+        1e-6,
+        "C3_Wrap_FillMain w2",
+    );
+    assert_approx(
+        rect_box(&doc, "w3"),
+        [10., 40., 140., 30.],
+        1e-6,
+        "C3_Wrap_FillMain w3",
+    );
 
     // 4. Export writes NSSize strings "{w, h}" and Sketch paddingSelection 0 / 1 / 2.
     for (padding, expected_sel) in [
@@ -242,7 +277,11 @@ fn issue_4615_sketch_min_max_nssize_roundtrip_and_padding_selection() {
         .unwrap();
         let bytes = export_sketch(&doc).unwrap();
         let exported = first_page_layer(&bytes);
-        assert_eq!(exported["paddingSelection"], json!(expected_sel), "padding {padding:?}");
+        assert_eq!(
+            exported["paddingSelection"],
+            json!(expected_sel),
+            "padding {padding:?}"
+        );
         assert_eq!(exported["layers"][0]["minSize"], json!("{80, 30}"));
         assert_eq!(exported["layers"][0]["maxSize"], json!("{180, 90}"));
         let reopened = import_sketch_report(&bytes).unwrap().document;
@@ -281,7 +320,13 @@ fn issue_4616_sketch_signed_overflow_and_auto_distribution_oracle() {
         ("C1_Row_J1_Overflow", 100., 0., 1, [-20., 30., 80.]),
         ("C1_Row_J2_Overflow", 100., 0., 2, [-40., 10., 60.]),
         ("C1_Row_J3_Overflow", 100., 0., 3, [0., 40., 80.]),
-        ("C1_Row_J4_Normal", 240., 10., 4, [26.666667, 100., 173.333333]),
+        (
+            "C1_Row_J4_Normal",
+            240.,
+            10.,
+            4,
+            [26.666667, 100., 173.333333],
+        ),
         ("C1_Row_J5_Normal", 240., 10., 5, [35., 100., 165.]),
         ("C1_Row_J4_Tight", 130., 0., 4, [1.666667, 45., 88.333333]),
         ("C1_Row_J5_Tight", 130., 0., 5, [2.5, 45., 87.5]),
@@ -313,7 +358,10 @@ fn issue_4616_sketch_signed_overflow_and_auto_distribution_oracle() {
             rect_box(&doc, "c")[0],
         ];
         for (i, (a, e)) in actual.iter().zip(expected_xs).enumerate() {
-            assert!((a - e).abs() < 1e-3, "{name}[{i}]: actual={actual:?} expected={expected_xs:?}");
+            assert!(
+                (a - e).abs() < 1e-3,
+                "{name}[{i}]: actual={actual:?} expected={expected_xs:?}"
+            );
         }
     }
 
@@ -322,7 +370,13 @@ fn issue_4616_sketch_signed_overflow_and_auto_distribution_oracle() {
         ("C1_Col_J1_Overflow", 100., 0., 1, [-20., 30., 80.]),
         ("C1_Col_J2_Overflow", 100., 0., 2, [-40., 10., 60.]),
         ("C1_Col_J3_Overflow", 100., 0., 3, [0., 40., 80.]),
-        ("C1_Col_J4_Normal", 240., 10., 4, [26.666667, 100., 173.333333]),
+        (
+            "C1_Col_J4_Normal",
+            240.,
+            10.,
+            4,
+            [26.666667, 100., 173.333333],
+        ),
         ("C1_Col_J5_Normal", 240., 10., 5, [35., 100., 165.]),
         ("C1_Col_J4_Tight", 130., 0., 4, [1.666667, 45., 88.333333]),
         ("C1_Col_J5_Tight", 130., 0., 5, [2.5, 45., 87.5]),
@@ -354,12 +408,18 @@ fn issue_4616_sketch_signed_overflow_and_auto_distribution_oracle() {
             rect_box(&doc, "c")[1],
         ];
         for (i, (a, e)) in actual.iter().zip(expected_ys).enumerate() {
-            assert!((a - e).abs() < 1e-3, "{name}[{i}]: actual={actual:?} expected={expected_ys:?}");
+            assert!(
+                (a - e).abs() < 1e-3,
+                "{name}[{i}]: actual={actual:?} expected={expected_ys:?}"
+            );
         }
     }
 
     // Cross-axis overflow: h=50, Tall.h=80 -> Center y=-15, End y=-30.
-    for (align_code, expected_y, label) in [(1, -15., "C2_Align1_Overflow"), (2, -30., "C2_Align2_Overflow")] {
+    for (align_code, expected_y, label) in [
+        (1, -15., "C2_Align1_Overflow"),
+        (2, -30., "C2_Align2_Overflow"),
+    ] {
         let stack = sketch_stack_layer(
             "s",
             200.,
@@ -382,7 +442,12 @@ fn issue_4616_sketch_signed_overflow_and_auto_distribution_oracle() {
             .unwrap()
             .document;
         layout::resolve(&mut doc, &fonts).unwrap();
-        assert_approx(rect_box(&doc, "tall"), [0., expected_y, 40., 80.], 1e-6, label);
+        assert_approx(
+            rect_box(&doc, "tall"),
+            [0., expected_y, 40., 80.],
+            1e-6,
+            label,
+        );
     }
 
     // Wrapped cross-axis alignContent still preserves crossAxisGutterGap.
@@ -410,8 +475,18 @@ fn issue_4616_sketch_signed_overflow_and_auto_distribution_oracle() {
         .document;
     layout::resolve(&mut doc, &fonts).unwrap();
     // Free = 200 - (20 + 20 + 12) = 148; SpaceAround adds 148/2 = 74 to cross gap (total gap 86) and 37 outer margin.
-    assert_approx(rect_box(&doc, "a"), [0., 37., 60., 20.], 1e-6, "wrapped alignContent a");
-    assert_approx(rect_box(&doc, "b"), [0., 143., 60., 20.], 1e-6, "wrapped alignContent b");
+    assert_approx(
+        rect_box(&doc, "a"),
+        [0., 37., 60., 20.],
+        1e-6,
+        "wrapped alignContent a",
+    );
+    assert_approx(
+        rect_box(&doc, "b"),
+        [0., 143., 60., 20.],
+        1e-6,
+        "wrapped alignContent b",
+    );
 }
 
 #[test]
@@ -452,11 +527,25 @@ fn issue_4617_rotated_stack_children_unrotated_frame_and_90deg_relative_converge
         .unwrap()
         .document;
     layout::resolve(&mut doc, &fonts).expect("Sketch 90-deg relative stack must converge");
-    assert_approx(rect_box(&doc, "c2"), [0., 0., 40., 92.307692], 1e-3, "C2_Rel80");
+    assert_approx(
+        rect_box(&doc, "c2"),
+        [0., 0., 40., 92.307692],
+        1e-3,
+        "C2_Rel80",
+    );
     let c1 = &doc.nodes["c1"];
-    assert!((c1.width - 100.).abs() < 1e-6, "C1 fixed width preserved: {}", c1.width);
-    assert!((c1.height - 57.692308).abs() < 1e-3, "C1 relative height: {}", c1.height);
-    let c1_center_y = c1.transform.0[5] + 0.5 * (c1.transform.0[1] * c1.width + c1.transform.0[3] * c1.height);
+    assert!(
+        (c1.width - 100.).abs() < 1e-6,
+        "C1 fixed width preserved: {}",
+        c1.width
+    );
+    assert!(
+        (c1.height - 57.692308).abs() < 1e-3,
+        "C1 relative height: {}",
+        c1.height
+    );
+    let c1_center_y =
+        c1.transform.0[5] + 0.5 * (c1.transform.0[1] * c1.width + c1.transform.0[3] * c1.height);
     let expected_c1_center_y = 92.307692 + 57.692308 * 0.5;
     assert!(
         (c1_center_y - expected_c1_center_y).abs() < 1e-2,
@@ -532,15 +621,35 @@ fn issue_4617_rotated_stack_children_unrotated_frame_and_90deg_relative_converge
             .unwrap()
             .document;
         layout::resolve(&mut doc, &fonts).unwrap();
-        assert_approx(rect_box(&doc, "s"), [0., 0., 130., 40.], 1e-6, &format!("C7_Rot_{angle} stack"));
-        assert_approx(rect_box(&doc, "plain"), [80., 10., 40., 20.], 1e-6, &format!("C7_Rot_{angle} plain"));
+        assert_approx(
+            rect_box(&doc, "s"),
+            [0., 0., 130., 40.],
+            1e-6,
+            &format!("C7_Rot_{angle} stack"),
+        );
+        assert_approx(
+            rect_box(&doc, "plain"),
+            [80., 10., 40., 20.],
+            1e-6,
+            &format!("C7_Rot_{angle} plain"),
+        );
 
         if angle == 45. {
             // M6_Rot45_Check: live resize 60 -> 80 grows container to 150x40.
             doc.nodes.get_mut("rot").unwrap().width = 80.;
             layout::resolve(&mut doc, &fonts).unwrap();
-            assert_approx(rect_box(&doc, "s"), [0., 0., 150., 40.], 1e-6, "M6_Rot45_Check stack");
-            assert_approx(rect_box(&doc, "plain"), [100., 10., 40., 20.], 1e-6, "M6_Rot45_Check plain");
+            assert_approx(
+                rect_box(&doc, "s"),
+                [0., 0., 150., 40.],
+                1e-6,
+                "M6_Rot45_Check stack",
+            );
+            assert_approx(
+                rect_box(&doc, "plain"),
+                [100., 10., 40., 20.],
+                1e-6,
+                "M6_Rot45_Check plain",
+            );
         }
     }
 
@@ -609,13 +718,22 @@ fn issue_4618_fit_cross_fill_all_hidden_collapse_and_over_100_relative() {
     doc.nodes.get_mut("fix").unwrap().height = 50.;
     layout::resolve(&mut doc, &fonts).unwrap();
     assert!((doc.nodes["s"].height - 70.).abs() < 1e-6, "grew to 70");
-    assert!((doc.nodes["fill"].height - 50.).abs() < 1e-6, "fill stretched to 50");
+    assert!(
+        (doc.nodes["fill"].height - 50.).abs() < 1e-6,
+        "fill stretched to 50"
+    );
 
     // Reversibility on shrink back to 30
     doc.nodes.get_mut("fix").unwrap().height = 30.;
     layout::resolve(&mut doc, &fonts).unwrap();
-    assert!((doc.nodes["s"].height - 50.).abs() < 1e-6, "shrank back to 50");
-    assert!((doc.nodes["fill"].height - 30.).abs() < 1e-6, "fill shrank back to 30");
+    assert!(
+        (doc.nodes["s"].height - 50.).abs() < 1e-6,
+        "shrank back to 50"
+    );
+    assert!(
+        (doc.nodes["fill"].height - 30.).abs() < 1e-6,
+        "fill shrank back to 30"
+    );
 
     // 2. M3_Fit_HideLast / C5_Fit_AllHidden: hiding sole child collapses Sketch Fit main axis
     //    from 90 to 30 (pad 15+15) while preserving cross axis 70; Figma Hug stays 90x70.
@@ -642,7 +760,12 @@ fn issue_4618_fit_cross_fill_all_hidden_collapse_and_over_100_relative() {
         .unwrap()
         .document;
     layout::resolve(&mut sketch_doc, &fonts).unwrap();
-    assert_approx(rect_box(&sketch_doc, "s"), [0., 0., 30., 70.], 1e-6, "M3_Fit_HideLast Sketch");
+    assert_approx(
+        rect_box(&sketch_doc, "s"),
+        [0., 0., 30., 70.],
+        1e-6,
+        "M3_Fit_HideLast Sketch",
+    );
 
     let mut figma_doc: Document = serde_json::from_value(json!({
         "schemaVersion": 31, "id": "d", "name": "FigmaHiddenHug",
@@ -658,7 +781,12 @@ fn issue_4618_fit_cross_fill_all_hidden_collapse_and_over_100_relative() {
     }))
     .unwrap();
     layout::resolve(&mut figma_doc, &fonts).unwrap();
-    assert_approx(rect_box(&figma_doc, "s"), [0., 0., 90., 70.], 1e-6, "Figma hidden Hug stays 90x70");
+    assert_approx(
+        rect_box(&figma_doc, "s"),
+        [0., 0., 90., 70.],
+        1e-6,
+        "Figma hidden Hug stays 90x70",
+    );
 
     // 3. M2_Rel_Over100: percentageSize="{1.2, 1.5}" imported from Sketch, stack resized 200x100 -> 300x120 -> 280x150.
     let over_stack = sketch_stack_layer(
@@ -689,7 +817,12 @@ fn issue_4618_fit_cross_fill_all_hidden_collapse_and_over_100_relative() {
     doc.nodes.get_mut("s").unwrap().width = 300.;
     doc.nodes.get_mut("s").unwrap().height = 120.;
     layout::resolve(&mut doc, &fonts).unwrap();
-    assert_approx(rect_box(&doc, "r120"), [10., 10., 280., 150.], 1e-6, "M2_Rel_Over100");
+    assert_approx(
+        rect_box(&doc, "r120"),
+        [10., 10., 280., 150.],
+        1e-6,
+        "M2_Rel_Over100",
+    );
 }
 
 #[test]
@@ -699,8 +832,18 @@ fn issue_4619_sketch_pin_and_frame_resize_oracle() {
     // Frame 200x200 -> 300x400, child initially (20, 30, 40x50).
     let cases: &[(&str, i64, i64, [f64; 4])] = &[
         ("Pin.None + Fixed", 0, 0, [40., 85., 40., 50.]),
-        ("Pin.Min + Relative", 1, 3, [20., 30., 62.222222, 108.823529]),
-        ("Pin.Max + Relative", 4, 3, [53.333333, 105., 106.666667, 175.]),
+        (
+            "Pin.Min + Relative",
+            1,
+            3,
+            [20., 30., 62.222222, 108.823529],
+        ),
+        (
+            "Pin.Max + Relative",
+            4,
+            3,
+            [53.333333, 105., 106.666667, 175.],
+        ),
         ("Pin.All + Relative", 5, 3, [20., 30., 140., 250.]),
     ];
 
@@ -720,21 +863,41 @@ fn issue_4619_sketch_pin_and_frame_resize_oracle() {
             .unwrap()
             .document;
         layout::resolve(&mut doc, &fonts).unwrap();
-        assert_approx(rect_box(&doc, "child"), [20., 30., 40., 50.], 1e-6, &format!("{label} initial"));
+        assert_approx(
+            rect_box(&doc, "child"),
+            [20., 30., 40., 50.],
+            1e-6,
+            &format!("{label} initial"),
+        );
 
         doc.nodes.get_mut("frame").unwrap().width = 300.;
         doc.nodes.get_mut("frame").unwrap().height = 400.;
         layout::resolve(&mut doc, &fonts).unwrap();
-        assert_approx(rect_box(&doc, "child"), expected, 1e-3, &format!("{label} resized"));
+        assert_approx(
+            rect_box(&doc, "child"),
+            expected,
+            1e-3,
+            &format!("{label} resized"),
+        );
 
         // Repeated resolve must be idempotent.
         layout::resolve(&mut doc, &fonts).unwrap();
-        assert_approx(rect_box(&doc, "child"), expected, 1e-3, &format!("{label} idempotent"));
+        assert_approx(
+            rect_box(&doc, "child"),
+            expected,
+            1e-3,
+            &format!("{label} idempotent"),
+        );
 
         // Resizing back to 200x200 restores original geometry cleanly.
         doc.nodes.get_mut("frame").unwrap().width = 200.;
         doc.nodes.get_mut("frame").unwrap().height = 200.;
         layout::resolve(&mut doc, &fonts).unwrap();
-        assert_approx(rect_box(&doc, "child"), [20., 30., 40., 50.], 1e-3, &format!("{label} reversed"));
+        assert_approx(
+            rect_box(&doc, "child"),
+            [20., 30., 40., 50.],
+            1e-3,
+            &format!("{label} reversed"),
+        );
     }
 }

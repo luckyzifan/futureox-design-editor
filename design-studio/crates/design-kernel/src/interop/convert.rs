@@ -3872,9 +3872,7 @@ impl<'a> Importer<'a> {
                     continue;
                 };
                 let (width, height) = if let Some([w, h]) = sketch_point(value) {
-                    let valid = |n: f64| {
-                        (n.is_finite() && n > 0. && n <= 1e7).then(|| n.max(0.01))
-                    };
+                    let valid = |n: f64| (n.is_finite() && n > 0. && n <= 1e7).then(|| n.max(0.01));
                     (valid(w), valid(h))
                 } else if value.is_object() {
                     let size = |axis: &str| {

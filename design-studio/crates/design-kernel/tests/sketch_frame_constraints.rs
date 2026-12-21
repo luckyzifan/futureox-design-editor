@@ -264,7 +264,11 @@ fn relative_sizing_keeps_a_single_pinned_edge() {
         },
         &fonts,
     );
-    assert_box(&trailing, "child", [53.33333333333334, 75., 106.66666666666666, 25.]);
+    assert_box(
+        &trailing,
+        "child",
+        [53.33333333333334, 75., 106.66666666666666, 25.],
+    );
     assert_eq!(
         export_sketch_layer_fields(&trailing, "child").unwrap()["resizingConstraint"],
         54
