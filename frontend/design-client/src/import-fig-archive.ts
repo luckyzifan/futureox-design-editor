@@ -1,6 +1,7 @@
 import { documentCapacity, WASM_ADDRESS_BYTES } from './document-capacity'
 import { assertImportInputBytes } from './import-input-policy'
 import { localizedRuntimeError } from './runtime-error-i18n'
+import { crc32Update } from './shared/checksums'
 import { Inflate } from 'fflate'
 
 /** One zip member still cannot inflate past this ceiling. Issue #1362's
@@ -47,41 +48,7 @@ function budgetLabel(bytes: number) {
 const RATIO_LIMIT = 200
 const SMALL_ENTRY = 4096
 const fail = (reason: string): never => { throw localizedRuntimeError(`无效 FIG 归档：${reason}`) }
-// Slicing-by-8 CRC32 tables: the same polynomial and bit-exact result as the
-// byte-at-a-time loop, consuming eight input bytes per recurrence.
-const crcTables: Uint32Array[] = []
-{
-  const first = new Uint32Array(256)
-  for (let n = 0; n < 256; n++) {
-    let c = n
-    for (let bit = 0; bit < 8; bit++) c = (c >>> 1) ^ ((c & 1) ? 0xedb88320 : 0)
-    first[n] = c >>> 0
-  }
-  crcTables.push(first)
-  for (let k = 1; k < 8; k++) {
-    const previous = crcTables[k - 1], next = new Uint32Array(256)
-    for (let n = 0; n < 256; n++) next[n] = (previous[n] >>> 8) ^ first[previous[n] & 255]
-    crcTables.push(next)
-  }
-}
-function crcUpdate(crc: number, data: Uint8Array) {
-  const t0 = crcTables[0], t1 = crcTables[1], t2 = crcTables[2], t3 = crcTables[3]
-  const t4 = crcTables[4], t5 = crcTables[5], t6 = crcTables[6], t7 = crcTables[7]
-  const length = data.length
-  let at = 0
-  while (at + 8 <= length) {
-    const one = (crc ^ (data[at] | data[at + 1] << 8 | data[at + 2] << 16 | data[at + 3] << 24)) >>> 0
-    const two = (data[at + 4] | data[at + 5] << 8 | data[at + 6] << 16 | data[at + 7] << 24) >>> 0
-    crc = t7[one & 255] ^ t6[(one >>> 8) & 255] ^ t5[(one >>> 16) & 255] ^ t4[one >>> 24] ^
-      t3[two & 255] ^ t2[(two >>> 8) & 255] ^ t1[(two >>> 16) & 255] ^ t0[two >>> 24]
-    at += 8
-  }
-  while (at < length) {
-    crc = (crc >>> 8) ^ t0[(crc ^ data[at]) & 255]
-    at++
-  }
-  return crc
-}
+// CRC-32 shares the slicing-by-8 tables in shared/checksums.ts.
 /** Streaming raw DEFLATE with an exact compressed endpoint and a caller-owned sink. */
 export function inflateFigDeflate(bytes: Uint8Array, limit: number, onData: (chunk: Uint8Array) => void): void {
   if (!bytes.length || !Number.isSafeInteger(limit) || limit < 0 || limit > FIG_KIWI_DATA_CEILING)
@@ -362,20 +329,20 @@ export function figArchive(bytes: Uint8Array, budget = figArchiveBudget()): Reco
     const entryCap = isCanvas ? Math.max(budget.entry, budget.kiwiData) : budget.entry
     const retain = isCanvas || isImage || (isMeta && entry.expanded <= (budget.metaBytes ?? FIG_META_JSON_LIMIT))
     const content = retain && entry.method !== 0 ? new Uint8Array(entry.expanded) : undefined
-    let size = 0, crc = 0xffffffff
+    let size = 0, crc = 0
     const consume = (chunk: Uint8Array) => {
       size += chunk.length
       total += chunk.length
       if (size > entry.expanded || size > entryCap) fail('实际展开长度超限')
       if (total > budget.total) fail(`展开超过 ${budgetLabel(budget.total)}`)
       if (!isCanvas && size > SMALL_ENTRY && size > entry.compressed * RATIO_LIMIT) fail('实际展开比例超过 200')
-      crc = crcUpdate(crc, chunk)
+      crc = crc32Update(crc, chunk)
       content?.set(chunk, size - chunk.length)
     }
     const data = bytes.subarray(entry.start, entry.start + entry.compressed)
     if (entry.method === 0) consume(data)
     else inflateFigDeflate(data, entry.expanded, consume)
-    if (size !== entry.expanded || ((crc ^ 0xffffffff) >>> 0) !== entry.crc) fail('实际长度或 CRC 校验失败')
+    if (size !== entry.expanded || crc !== entry.crc) fail('实际长度或 CRC 校验失败')
     if (retain) {
       const payload = content ?? data.slice()
       if (isCanvas) {

@@ -8,9 +8,40 @@ pub const SCENE_LIMIT: f64 = 1e7;
 const MAX_XREF_ENTRIES: u64 = 1 << 20;
 const MAX_PARSE_DEPTH: usize = 128;
 
+/// Decode one RFC 1950 zlib/Flate stream with the existing 64 MiB hard ceiling.
+/// Native builds use libdeflate's zlib decoder (the same bounded growth loop as
+/// the FIG inflater); wasm32 and feature builds without libdeflater keep the
+/// pure-Rust miniz_oxide path. Both produce identical decompressed bytes and
+/// map every malformed/truncated/over-limit input to the same error string.
+fn inflate_zlib_bounded(raw: &[u8], limit: usize) -> Result<Vec<u8>, String> {
+    #[cfg(all(not(target_arch = "wasm32"), feature = "pdf-interop"))]
+    {
+        let mut decoder = libdeflater::Decompressor::new();
+        let mut capacity = raw.len().saturating_mul(4).max(1 << 16).min(limit.max(1));
+        loop {
+            let mut bytes = vec![0; capacity];
+            match decoder.zlib_decompress(raw, &mut bytes) {
+                Ok(written) => {
+                    bytes.truncate(written);
+                    return Ok(bytes);
+                }
+                Err(libdeflater::DecompressionError::InsufficientSpace) if capacity < limit => {
+                    capacity = capacity.saturating_mul(2).min(limit);
+                }
+                Err(_) => return Err("pdf flate stream decompression failed".into()),
+            }
+        }
+    }
+    #[cfg(not(all(not(target_arch = "wasm32"), feature = "pdf-interop")))]
+    {
+        miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(raw, limit)
+            .map_err(|_| "pdf flate stream decompression failed".to_string())
+    }
+}
+
 fn header_offset(bytes: &[u8]) -> Option<usize> {
     let scan = &bytes[..bytes.len().min(1024)];
-    scan.windows(5).position(|w| w == b"%PDF-")
+    memchr::memmem::find(scan, b"%PDF-")
 }
 
 /// A PDF carries a `%PDF-` header within its first 1024 bytes.
@@ -416,10 +447,7 @@ impl<'a> PdfFile<'a> {
         } else {
             "1.4".into()
         };
-        let marker = bytes
-            .windows(9)
-            .rposition(|w| w == b"startxref")
-            .ok_or("pdf missing startxref")?;
+        let marker = memchr::memmem::rfind(bytes, b"startxref").ok_or("pdf missing startxref")?;
         let mut parser = Parser::new(bytes);
         parser.p = marker + 9;
         parser.skip_ws();
@@ -688,9 +716,7 @@ impl<'a> PdfFile<'a> {
             let (mut data_end, exact_length) = match length.and_then(|len| start.checked_add(len)) {
                 Some(end) if end <= bytes.len() && stream_ends_at(bytes, end) => (end, true),
                 _ => {
-                    let end = bytes[start..]
-                        .windows(9)
-                        .position(|w| w == b"endstream")
+                    let end = memchr::memmem::find(&bytes[start..], b"endstream")
                         .map(|i| start + i)
                         .ok_or("pdf stream missing endstream")?;
                     (end, false)
@@ -858,9 +884,7 @@ impl<'a> PdfFile<'a> {
         if filter.len() != 1 || filter[0] != "FlateDecode" {
             return Err(format!("unsupported stream filter: {}", filter.join(" ")));
         }
-        let mut data =
-            miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(raw, MAX_STREAM_BYTES)
-                .map_err(|_| "pdf flate stream decompression failed".to_string())?;
+        let mut data = inflate_zlib_bounded(raw, MAX_STREAM_BYTES)?;
         if let Some(raw_parms) = dict.get("DecodeParms").or_else(|| dict.get("DP")).cloned() {
             let resolved = self.resolve(&raw_parms)?;
             let parms = match resolved {
@@ -1514,6 +1538,64 @@ mod tests {
         assert_eq!(pages[0].contents, vec![6]);
         let decoded = file.decoded_stream(6).unwrap();
         assert_eq!(decoded.1.as_slice(), raw.as_slice());
+    }
+
+    #[test]
+    fn pdf_flate_decoder_matches_miniz_oracle_for_payloads_limits_and_errors() {
+        let oracle = |raw: &[u8], limit: usize| {
+            miniz_oxide::inflate::decompress_to_vec_zlib_with_limit(raw, limit)
+                .map_err(|_| "pdf flate stream decompression failed".to_string())
+        };
+        for len in [0usize, 1, 7, 255, 4096, 70_000, 300_000] {
+            let payload: Vec<u8> = (0..len)
+                .map(|i| ((i * 37 + i / 251) & 0xff) as u8)
+                .collect();
+            let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&payload, 6);
+            let expected = oracle(&compressed, MAX_STREAM_BYTES).unwrap();
+            assert_eq!(expected, payload);
+            assert_eq!(
+                inflate_zlib_bounded(&compressed, MAX_STREAM_BYTES).unwrap(),
+                expected,
+                "len={len}"
+            );
+            // Truncated, corrupted-checksum, and trailing-garbage streams must
+            // agree with the oracle on both acceptance and exact bytes.
+            let mut cases = vec![
+                compressed[..compressed.len().saturating_sub(1).max(1)].to_vec(),
+                compressed.clone(),
+                compressed.clone(),
+            ];
+            if compressed.len() > 5 {
+                let last = compressed.len() - 1;
+                let mut bad_checksum = compressed.clone();
+                bad_checksum[last] ^= 1;
+                cases.push(bad_checksum);
+            }
+            cases[2].push(0x5a);
+            for (index, case) in cases.iter().enumerate() {
+                assert_eq!(
+                    inflate_zlib_bounded(case, MAX_STREAM_BYTES),
+                    oracle(case, MAX_STREAM_BYTES),
+                    "len={len} case={index}"
+                );
+            }
+        }
+        assert_eq!(
+            inflate_zlib_bounded(b"not a zlib stream", MAX_STREAM_BYTES).unwrap_err(),
+            "pdf flate stream decompression failed"
+        );
+        // The stream limit remains a hard ceiling, with the exact boundary accepted.
+        let payload = vec![0u8; 80_000];
+        let compressed = miniz_oxide::deflate::compress_to_vec_zlib(&payload, 6);
+        assert_eq!(inflate_zlib_bounded(&compressed, 80_000).unwrap(), payload);
+        assert_eq!(
+            inflate_zlib_bounded(&compressed, 79_999).unwrap_err(),
+            "pdf flate stream decompression failed"
+        );
+        assert_eq!(
+            oracle(&compressed, 79_999).unwrap_err(),
+            "pdf flate stream decompression failed"
+        );
     }
 
     #[test]

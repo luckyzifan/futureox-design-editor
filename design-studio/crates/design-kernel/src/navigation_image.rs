@@ -31,9 +31,7 @@ fn image_lod(paint: &mut Paint, images: &mut HashMap<Arc<str>, Arc<str>>, side:u
         return Err("Navigation image working set exceeded".into());
     }
     let (_, payload) = uri.split_once(',').ok_or("Invalid navigation image URI")?;
-    let data = base64::engine::general_purpose::STANDARD
-        .decode(payload)
-        .map_err(|e| e.to_string())?;
+    let data = crate::data_uri::decode_base64_exact(payload).map_err(|e| e.to_string())?;
     let space = crate::image_color::png_space(&data)?;
     let mut reader = image::ImageReader::new(Cursor::new(data))
         .with_guessed_format()

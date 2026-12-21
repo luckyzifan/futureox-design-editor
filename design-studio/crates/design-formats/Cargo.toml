@@ -11,7 +11,7 @@ default = ["fig-zstd", "sketch-legacy-plist", "pdf-interop"]
 fig = ["dep:libdeflater"]
 fig-zstd = ["fig", "dep:ruzstd"]
 sketch-legacy-plist = ["dep:plist", "dep:sha1", "dep:base64", "dep:unicode-segmentation", "dep:futureox-design-color"]
-pdf-interop = []
+pdf-interop = ["dep:libdeflater"]
 heic = []
 heic-export = ["heic"]
 
@@ -24,6 +24,8 @@ serde_json.workspace = true
 crc32fast.workspace = true
 zip.workspace = true
 miniz_oxide.workspace = true
+memchr.workspace = true
+simdutf8.workspace = true
 ruzstd = { workspace = true, optional = true }
 sha1 = { workspace = true, optional = true }
 base64 = { workspace = true, optional = true }

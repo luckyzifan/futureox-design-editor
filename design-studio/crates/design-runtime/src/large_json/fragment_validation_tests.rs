@@ -145,6 +145,7 @@ fn utf8_and_escaped_keys_cross_internal_buffer_boundaries() {
         let mut scanner = Scanner {
             compact_keys:false,
             short_names: HashMap::new(),
+            key_fingerprint: KeyFingerprint::default(),
             input: BufReader::with_capacity(capacity, text),
             at: 0,
             limit: MAX_FRAGMENT_BYTES,
@@ -229,6 +230,7 @@ fn active_key_sets_release_after_children_and_do_not_emit_index_rows() {
     let mut scanner = Scanner {
             compact_keys:false,
             short_names: HashMap::new(),
+            key_fingerprint: KeyFingerprint::default(),
         input: BufReader::with_capacity(64 * 1024, text.as_bytes()),
         at: 0,
         limit: MAX_FRAGMENT_BYTES,
@@ -291,6 +293,7 @@ fn selected_entry_count_rejects_only_address_overflow() {
     let mut scanner = Scanner {
             compact_keys:false,
             short_names: HashMap::new(),
+            key_fingerprint: KeyFingerprint::default(),
         input: BufReader::with_capacity(64 * 1024, text),
         at: 0,
         limit: MAX_FRAGMENT_BYTES,

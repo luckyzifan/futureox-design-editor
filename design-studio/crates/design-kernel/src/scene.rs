@@ -2936,14 +2936,13 @@ impl Document {
         if repeated_bytes < REPEAT_THRESHOLD_BYTES {
             return;
         }
-        use sha2::Digest;
         let system = self.design_system.get_or_insert_with(Default::default);
         let mut uri_to_key: HashMap<std::sync::Arc<str>, std::sync::Arc<str>> = HashMap::new();
         for (uri, count) in counts {
             if count < 2 {
                 continue;
             }
-            let digest = sha2::Sha256::digest(uri.as_bytes());
+            let digest = futureox_design_native_accel::sha256_digest(uri.as_bytes());
             let mut uuid_bytes = [0u8; 16];
             uuid_bytes.copy_from_slice(&digest[..16]);
             uuid_bytes[6] = (uuid_bytes[6] & 0x0f) | 0x40;
@@ -5092,8 +5091,6 @@ fn validate_embedded_image_uri(
     color_managed: bool,
     declared_encoded_srgb: bool,
 ) -> Result<(), String> {
-    use base64::Engine;
-    use sha2::Digest;
     if uri.starts_with("source-bitmap://") || uri.starts_with("design-app://app/source-image/") {
         return Ok(());
     }
@@ -5102,8 +5099,7 @@ fn validate_embedded_image_uri(
         return Err("Image exceeds 12 MB encoded limit".into());
     }
     let digest_key = if uri.len() >= 1024 {
-        let mut digest = [0u8; 32];
-        digest.copy_from_slice(&sha2::Sha256::digest(uri.as_bytes()));
+        let digest = futureox_design_native_accel::sha256_digest(uri.as_bytes());
         let key = (digest, color_managed, declared_encoded_srgb);
         if let Ok(guard) = VALIDATED_IMAGE_DIGESTS.lock()
             && guard.0.contains(&key)
@@ -5116,9 +5112,7 @@ fn validate_embedded_image_uri(
     };
     let kind = crate::raster_import::declared_kind(uri).ok_or("Unsupported image URI")?;
     let (_, b64) = uri.split_once(',').ok_or("Invalid image URI")?;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(b64)
-        .map_err(|_| "Invalid image data")?;
+    let bytes = crate::data_uri::decode_base64_exact(b64).map_err(|_| "Invalid image data")?;
     if bytes.is_empty() {
         return Err("Invalid image data".into());
     }

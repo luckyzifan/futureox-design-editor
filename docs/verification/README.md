@@ -13,6 +13,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [2026-12-21 项目级库与算法优化验证](LIBRARY_ALGORITHM_OPTIMIZATIONS_20261221.zh-CN.md)（memchr/simdutf8 格式扫描、LibDeflate PDF FlateDecode、foldhash 读缓存与 large_json 去重指纹、既有 SIMD Base64 与硬件 SHA-256 接线、zlib slicing-by-8 CRC 与 NMAX Adler-32；含论文/上游基准与未采用候选，Rust/WASM/TS 定向测试）
 - [2026-12-21 macOS 原生优化与原生边界验证](MACOS_NATIVE_OPTIMIZATIONS_20261221.zh-CN.md)（原生菜单撤销/重做就地更新、Dock 图标缓存与打包态跳过、macOS 最近文档跳过无用 JSON 镜像、Mach `host_statistics64` 替换 Rust `vm_stat` 子进程、Apple Silicon NEON UNORM 无除法补偿乘法；多智能体分析结论与 Swift/AppKit/Metal 边界；单测、Rust 位级/ASan/UBSan/交叉编译通过，未做 Electron 实窗与跨平台实机）
 - [2026-12-21 子节点重排编译不再 splice](OP_SYNC_REORDER_NO_SPLICE_20261221.zh-CN.md)（`reorderOps` 对 ≥ 512 个子节点的列表改为先 `indexOf`、扫描超过 4n 才建索引、计数代替 splice，操作序列与原扫描逐个相同；Apple M4 Node V8 合成夹具：单层移动持平（与 511 对照同一噪声带），反转 5×（512）到 119×（20000 个子节点，176 → 1.6 ms）；仓库内 26 项 + 差分 7 万余组 0 差异；未做 Electron 实窗、真实文档或其它引擎验收）
 - [2026-12-21 WGSL 有理滤波/精确前缀加载与商估计优化](WGSL_RATIONAL_FILTER_LOADS_20261221.zh-CN.md)（`rational-filter`/`certified-rational` 维度提升、连续字增量寻址与精确认证快速商；`certified-prefix`/`prefix-int256` 系数复用与 256 位快速商；Apple M2 Pro Metal wgpu 微基准 1.15–2.32×、两次独立运行逐字节一致；保留了既有协议的精确回退；Windows/Linux 与其他 GPU 未运行）

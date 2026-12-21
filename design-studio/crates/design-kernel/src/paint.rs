@@ -446,9 +446,7 @@ fn decode(
     }
     let kind = crate::raster_import::declared_kind(data).ok_or("Unsupported image URI")?;
     let (_, b64) = data.split_once(',').ok_or("Invalid image URI")?;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(b64)
-        .map_err(|_| "Invalid image data")?;
+    let bytes = crate::data_uri::decode_base64_exact(b64).map_err(|_| "Invalid image data")?;
     crate::raster_import::admit_declared_bytes(kind, &bytes)?;
     decode_bytes(bytes, settings, encoded_srgb, resident)
 }
@@ -715,9 +713,7 @@ fn decode_tiff_data_uri_bytes(data: &str) -> Result<Vec<u8>, String> {
         .strip_prefix("data:image/tiff;base64,")
         .or_else(|| data.strip_prefix("data:image/x-tiff;base64,"))
         .ok_or("Expected a TIFF data URI")?;
-    base64::engine::general_purpose::STANDARD
-        .decode(b64)
-        .map_err(|_| "Invalid TIFF base64 data".into())
+    crate::data_uri::decode_base64_exact(b64).map_err(|_| "Invalid TIFF base64 data".into())
 }
 
 /// Inspect classic TIFF page dimensions without decoding pixels.
