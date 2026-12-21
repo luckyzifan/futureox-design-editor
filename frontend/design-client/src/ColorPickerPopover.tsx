@@ -28,6 +28,7 @@ import { VariablePicker } from './VariablePicker'
 import { AppSelect } from './AppSelect'
 import { useSketchStyleOptions } from './StylePropertyRow'
 import { rotateGradientPaint, setGradientAngle, sketchGradientStopOffset } from './canvas-material-handles'
+import { applyGradientStops, flipGradientStops } from './gradient-paint-editing'
 import { gradientCanvasEdit, selectGradientCanvasStop, subscribeGradientCanvasEdit } from './gradient-canvas-edit'
 import { desktopBridge } from './desktop'
 import { bodyPortalScale, menuPlacementScale } from './menu-placement-scale'
@@ -1125,8 +1126,8 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
     </div> : <>
       {onKind && <div className="property-color-kinds" role="toolbar" aria-label={tr('填充类型')}>
         {(['solid', 'linear', 'radial', 'angular', 'diamond', 'mesh', 'image', 'pattern'] as const).map(id => <button type="button" key={id} aria-label={tr(kindLabel[id])} aria-pressed={!isVideo && kind === id} onClick={() => onKind?.(id)}>{typeIcon(id)}</button>)}
-        {uiMode === 'figma' && <button type="button" aria-label={tr('视频')} aria-pressed={!!isVideo}
-          disabled={!onVideo || !valid} onClick={onVideo}>{typeIcon('video')}</button>}
+        <button type="button" aria-label={tr('视频')} aria-pressed={!!isVideo}
+          disabled={!onVideo || !valid} onClick={onVideo}>{typeIcon('video')}</button>
         <button ref={variableTrigger} type="button" aria-label={tr('变量')} aria-expanded={canBindVariable ? variablesOpen : undefined}
           disabled={!canBindVariable} title={tr(canBindVariable ? '本地颜色变量' : '变量填色尚未提供')}
           onClick={() => setVariablesOpen(value => !value)}>{typeIcon('variables')}</button>
@@ -1547,9 +1548,11 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
   }, [editor, selected, source.id, source.kind, channel, selectionScope])
   const color = draft.color ?? stop.color
   const menuIndex = stopMenu ? [...source.stops].sort((a, b) => a.offset - b.offset).indexOf(stopMenu.stop) : -1
-  // Gradient picker alpha edits the active stop's color alpha; the whole-paint
-  // opacity stays owned by the fill row and is never changed here.
-  const opacity = draft.opacity ?? pickerOpacityPercent(stop.color, documentSpace)
+  // Opening from the swatch edits the active stop's color alpha; opening from
+  // the row's whole-paint opacity button edits paint.opacity instead.
+  const opacity = draft.opacity ?? (focusOpacity
+    ? opacityDraft(source.opacity)
+    : pickerOpacityPercent(stop.color, documentSpace))
   const opacityOk = (value: string) => /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(value.trim()) && Number(value) >= 0 && Number(value) <= 100
   const bar = useRef<HTMLDivElement>(null)
   const hideStopMenu = (focus = false) => {
@@ -1582,7 +1585,7 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
     if (stops.length === current.stops.length && stops.every((entry, i) => entry === current.stops[i])) return
     setStopAt(index)
     setDraft({})
-    write({ ...current, stops, color: stops[0]?.color ?? current.color })
+    write(applyGradientStops(current, stops, sketch))
   }
   const placeStop = (index: number, key: string) => {
     const { ordered, index: at } = sortedStops(stopsRef.current, index)
@@ -1655,7 +1658,7 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
       at === index && clientX !== undefined ? { ...entry, offset: offsetAt(clientX) } : entry)
     const placed = sortedStops(stops, index)
     setStopAt(placed.index)
-    write({ ...paintRef.current, stops: placed.ordered, color: placed.ordered[0]?.color ?? paintRef.current.color })
+    write(applyGradientStops(paintRef.current, placed.ordered, sketch))
     // Release can dispatch lostpointercapture before the dialog's bubbling
     // pointerup. Close this history transaction while the thumb still owns it.
     finishGesture('commit')
@@ -1691,6 +1694,31 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
     }}
     onGestureEnd={finishGesture}
     onUpdate={patch => {
+      if (focusOpacity) {
+        let next = paintRef.current
+        const draftPatch: { color?: string; opacity?: string } = {}
+        if (patch.opacity !== undefined) {
+          draftPatch.opacity = patch.opacity
+          if (opacityOk(patch.opacity)) next = { ...next, opacity: Math.max(0, Math.min(1, Number(patch.opacity) / 100)) }
+        }
+        if (patch.color !== undefined) {
+          draftPatch.color = patch.color
+          if (validColor(patch.color, managed)) {
+            const keepOpacity = pickerOpacityPercent(color, documentSpace)
+            const parsedNext = parsePickerColor(patch.color)
+            const inputNext = parseColorInput(patch.color)
+            const explicitAlpha = parsedNext?.alpha !== undefined || inputNext?.opacity !== undefined
+            const appliedColor = explicitAlpha ? patch.color : withPickerOpacity(patch.color, keepOpacity, documentSpace)
+            if (validColor(appliedColor, managed)) {
+              const stops = next.stops.map((item, index) => index === selected ? { ...item, color: appliedColor } : item)
+              next = applyGradientStops(next, stops, sketch)
+            }
+          }
+        }
+        setDraft(value => ({ ...value, ...draftPatch }))
+        if (next !== paintRef.current) write(next)
+        return
+      }
       const nextColor = patch.color ?? color
       const nextOpacity = patch.opacity ?? opacity
       setDraft(value => ({ ...value, ...patch }))
@@ -1711,8 +1739,8 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
         appliedColor = withPickerOpacity(color, nextOpacity, documentSpace)
       }
       if (appliedColor !== null && validColor(appliedColor, managed)) {
-        const stops = next.stops.map((item, index) => index === selected ? { ...item, color: appliedColor! } : item)
-        write({ ...next, stops, color: stops[0]?.color ?? appliedColor })
+        const stops = next.stops.map((item, index) => index === selected ? { ...item, color: appliedColor } : item)
+        write(applyGradientStops(next, stops, sketch))
       }
     }}
     onComposition={() => {}}
@@ -1768,7 +1796,7 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
         const stops = current.stops.map((item, at) => at === index ? { ...item, color: picked } : item)
         setDraft({})
         editor.clearTransientPreview()
-        write({ ...current, stops, color: stops[0]?.color ?? picked })
+        write(applyGradientStops(current, stops, sketch))
       }).catch(() => undefined).finally(() => {
         if (sampling.current === controller) sampling.current = null
       })
@@ -1790,7 +1818,7 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
           const placed = sortedStops(stops, stops.length - 1)
           setStopAt(placed.index)
           setDraft({})
-          write({ ...source, stops: placed.ordered, color: placed.ordered[0]?.color ?? source.color })
+          write(applyGradientStops(source, placed.ordered, sketch))
         }}>
         {source.stops.map((item, index) => <button type="button" key={index} className="gradient-stop-thumb" aria-pressed={index === selected}
           aria-label={`${tr('选择色标')} ${index + 1}`} style={{ left: `${item.offset * 100}%`, background: item.color }}
@@ -1806,7 +1834,7 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
             if (!stopDrag.current.moved && Math.abs(event.clientX - stopDrag.current.origin) < 1) return
             stopDrag.current.moved = true
             const stops = stopsRef.current.map((entry, at) => at === index ? { ...entry, offset: offsetAt(event.clientX) } : entry)
-            write({ ...paintRef.current, stops })
+            write(applyGradientStops(paintRef.current, stops, sketch))
           } }}
           onPointerUp={event => {
             if (!event.isPrimary) return
@@ -1844,13 +1872,10 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
         title={spread ? (en ? 'Distribute Stops' : '均匀分布色标') : tr('翻转渐变')}
         disabled={spread && source.stops.length < 3} onClick={() => {
         if (spread) { distribute(selected); return }
-        const ordered = [...source.stops].sort((a, b) => a.offset - b.offset)
-        const stops = ordered
-          .map(item => ({ ...item, offset: Math.max(0, Math.min(1, Number((1 - item.offset).toFixed(6)))) }))
-          .reverse()
-        setStopAt(Math.max(0, stops.length - 1 - selected))
+        const flipped = flipGradientStops(source.stops, selected)
+        setStopAt(flipped.selectedIndex ?? selected)
         setDraft({})
-        write({ ...source, stops, color: stops[0]?.color ?? source.color })
+        write(applyGradientStops(source, flipped.stops, sketch))
       }}>{spread ? '↔' : '⇄'}</button>
       <button type="button" aria-label={tr('旋转渐变 90°')} title={tr('旋转渐变 90°')}
         onClick={() => write(rotateGradientPaint(paintRef.current, 90, nodeSize))}>↻</button>

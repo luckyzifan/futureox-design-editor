@@ -33,7 +33,8 @@ import { MenuSelect, type MenuSelectOption } from './MenuSelect'
 import { AppSelect } from './AppSelect'
 import { formatPercent } from './numeric-expression'
 import { interfacePreference } from './interface-preference'
-import { setGradientAngle, sketchGradientStopOffset } from './canvas-material-handles'
+import { rotateGradientPaint, setGradientAngle, sketchGradientStopOffset } from './canvas-material-handles'
+import { applyGradientStops, flipGradientStops, sketchClassicInterpolation } from './gradient-paint-editing'
 import type { PencilCap } from './freehand'
 import type { Editor } from './engine'
 import {
@@ -140,11 +141,6 @@ export function preparePaintForKind(paint: Paint, next: Paint['kind']): Paint {
   return out
 }
 
-function sketchClassicInterpolation(stops: Paint['stops']): 'rgb' | undefined {
-  const alpha = (value: string) => Number(value.match(/\/\s*([^)]*)\)$/)?.[1] ?? 1)
-  return stops.some(s => alpha(s.color) !== alpha(stops[0].color)) ? 'rgb' : undefined
-}
-
 export function PaintEditor({
   value: p,
   onChange,
@@ -219,7 +215,7 @@ export function PaintEditor({
     setGradientPicker(keepOpen ? { focusOpacity: false } : null)
   }
   const figma = interfacePreference.getSnapshot().uiMode === 'figma'
-  const chooseVideo = channel === 'fill' && figma
+  const chooseVideo = channel === 'fill'
     ? () => videoFile.current?.click() : undefined
   const importVideo = async (file: File) => {
     videoRead.current?.abort()
@@ -522,10 +518,11 @@ export function PaintEditor({
               title={locale === 'en' ? 'Flip gradient' : '翻转渐变色标'}
               aria-label={locale === 'en' ? 'Flip gradient' : '翻转渐变色标'}
               onClick={() => {
-                const stops = p.stops
-                  .map(s => ({ ...s, offset: Number((1 - s.offset).toFixed(4)) }))
-                  .sort((a, b) => a.offset - b.offset)
-                onChange({ ...p, stops })
+                const flipped = flipGradientStops(p.stops, stopAt)
+                const nextStop = flipped.selectedIndex ?? stopAt
+                setStopAt(nextStop)
+                rememberGradientStop(editor, { channel, stopIndex: nextStop })
+                onChange(applyGradientStops(p, flipped.stops, !figma))
               }}
             >⇄</button>
             <button
@@ -533,10 +530,7 @@ export function PaintEditor({
               data-testid="gradient-rotate-90"
               title={locale === 'en' ? 'Rotate gradient 90°' : '顺时针旋转 90°'}
               aria-label={locale === 'en' ? 'Rotate gradient 90°' : '顺时针旋转 90°'}
-              onClick={() => {
-                const nextAngle = (((p.angle ?? 0) + 90) % 360 + 360) % 360
-                onChange(setGradientAngle(p, nextAngle, nodeSize))
-              }}
+              onClick={() => onChange(rotateGradientPaint(p, 90, nodeSize))}
             >↻90°</button>
           </div>
           <div
@@ -582,9 +576,7 @@ export function PaintEditor({
                 value={s.color}
                 onChange={color => {
                   const stops = p.stops.map((s, k) => k === i ? { ...s, color } : s)
-                  const colorInterpolation = !figma && (!p.colorInterpolation || p.colorInterpolation === 'rgb')
-                    ? sketchClassicInterpolation(stops) : p.colorInterpolation
-                  onChange({ ...p, stops, colorInterpolation })
+                  onChange(applyGradientStops(p, stops, !figma))
                 }}
               />
               <NumberField historyLabel="位置 %" diagnosticFamily={2} unit="percent"
@@ -598,13 +590,13 @@ export function PaintEditor({
                     .map((entry, k) => (k === i ? moved : entry))
                     .sort((a, b) => a.offset - b.offset)
                   setStopAt(Math.max(0, stops.indexOf(moved)))
-                  onChange({ ...p, stops })
+                  onChange(applyGradientStops(p, stops, !figma))
                 }}
               />
               <button
                 title={tr("删除色标")}
                 disabled={p.stops.length <= 2}
-                onClick={() => onChange({ ...p, stops: p.stops.filter((_, k) => k !== i) })}
+                onClick={() => onChange(applyGradientStops(p, p.stops.filter((_, k) => k !== i), !figma))}
               >
                 <Trash2 size={13} />
               </button>
@@ -613,12 +605,9 @@ export function PaintEditor({
           <button
             className="text-button"
             onClick={() =>
-              onChange({
-                ...p,
-                stops: [...p.stops, { offset: 0.5, color: '#ffffff' }].sort(
-                  (a, b) => a.offset - b.offset,
-                ),
-              })
+              onChange(applyGradientStops(p, [...p.stops, { offset: 0.5, color: '#ffffff' }].sort(
+                (a, b) => a.offset - b.offset,
+              ), !figma))
             }
           >{tr("＋ 添加色标")}</button>
         </>
