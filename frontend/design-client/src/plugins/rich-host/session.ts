@@ -44,7 +44,7 @@ import {
   BLEND_TO_FIGMA, FIGMA_TO_BLEND, blankStroke, mapEffects, mapFills, mapNodeFills, mapStrokePaint,
   toFigmaEffects, toFigmaFills, type PluginImage,
 } from './figma-paints'
-import { PluginApiError, PluginClosed, textReviewUnavailable } from './errors'
+import { PluginApiError, PluginClosed, PluginPromptSuspend, textReviewUnavailable } from './errors'
 import { createSketchHostSupport } from './sketch-host'
 import { handleSketchSessionVariable } from './sketch-session-variables'
 import type { SketchProcessRunner } from './sketch-process'
@@ -181,6 +181,8 @@ export type PluginSessionOptions = {
   limits?: PluginHostLimitOverrides
   /** Optional host-owned interactive prompt handler (e.g. Sketch UI.getInputFromUser). Absent fails closed. */
   onPromptInput?: (request: PluginPromptRequest) => Promise<PluginPromptResult> | PluginPromptResult
+  /** Host-internal recorded outcomes replayed synchronously for Sketch UI.getInputFromUser passes. */
+  resolvedPrompts?: readonly PluginPromptOutcome[]
   /** Optional host-owned synchronous process bridge for Sketch package resource executables. */
   runSketchCommand?: SketchProcessRunner
   /** Optional serializable Sketch action context for an action-launched command. */
@@ -200,6 +202,19 @@ const ALIGN_TO_FIGMA: Record<string, string> = {
 const FIGMA_TO_ALIGN: Record<string, Constraints['horizontal']> = { MIN: 'start', CENTER: 'center', MAX: 'end', STRETCH: 'stretch', SCALE: 'scale' }
 /** There is no account or collaboration session; the plugin still sees a stable local identity. */
 const LOCAL_USER = Object.freeze({ id: 'local', name: 'Local user', color: '#0D99FF', photoUrl: null })
+
+export type PluginPromptOutcome =
+  | { ok: true; value: string }
+  | { ok: false; code: string; message: string }
+
+const IRREVERSIBLE_REPLAY_OPS = new Set([
+  'postMessage', 'showUI', 'uiResize', 'uiShow', 'uiHide', 'uiClose',
+  'viewportZoom', 'sketchCanvasZoom', 'viewportCenter', 'viewportReveal',
+  'fetch', 'sketchProcessExec', 'sketchTextSupplyApply',
+  'clientStorageSet', 'clientStorageDelete',
+  'sketchSessionVariableSet', 'sketchSessionVariableDelete',
+  'timerSchedule', 'export', 'loadFont',
+])
 
 export type PluginSession = ReturnType<typeof createPluginSession>
 
@@ -242,6 +257,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   const fontCatalogJobs: { id: string }[] = []
   const exportJobs: PluginExportJob[] = []
   const promptJobs: PluginPromptJob[] = []
+  const resolvedPrompts = options.resolvedPrompts ?? []
+  let promptReplayCursor = 0
+  let suspendedPrompt: PluginPromptRequest | null = null
+  let irreversibleSideEffect = false
   const timers = new Map<number, { due: number; period: number | null }>()
   const systemFonts = options.systemFonts
   const systemFontAliases = new Map<string, string>()
@@ -2003,15 +2022,23 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     takeExportJobs: () => exportJobs.shift() ?? null,
     hasPromptJobs: () => promptJobs.length > 0,
     takePromptJob: () => promptJobs.shift() ?? null,
+    hasSuspendedPrompt: () => suspendedPrompt !== null,
+    takeSuspendedPrompt: () => {
+      const request = suspendedPrompt
+      suspendedPrompt = null
+      return request
+    },
     limits: hostLimits,
     matchSystemFont,
     importSystemFont,
     captureRasterExport,
     call(op: string, payload: unknown): unknown {
       if (closed) throw new PluginClosed(closeMessage)
+      if (suspendedPrompt) throw new PluginPromptSuspend()
       failIfReplaced()
       calls += 1
       if (calls > PLUGIN_LIMITS.hostCalls) throw new PluginApiError('plugin_limit', `Plugin exceeded ${PLUGIN_LIMITS.hostCalls} host calls`)
+      if (IRREVERSIBLE_REPLAY_OPS.has(op)) irreversibleSideEffect = true
       const body = payload && typeof payload === 'object' ? payload as Record<string, unknown> : {}
       if (op === 'sketchFormatDate') {
         if (!formatSketchDate) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
@@ -2201,6 +2228,16 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         editor.set({ view: { x: vp.width / 2 - center.x * zoom, y: vp.height / 2 - center.y * zoom, zoom } })
         return null
       }
+      if (op === 'sketchCanvasZoom') {
+        if (!options.sketchCompatibility) {
+          throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+        }
+        const zoom = finite(body.zoom, 'zoom', 0.01, 256)
+        const center = worldCenter()
+        const vp = viewportSize()
+        editor.set({ view: { x: vp.width / 2 - center.x * zoom, y: vp.height / 2 - center.y * zoom, zoom } })
+        return null
+      }
       if (op === 'viewportCenter') {
         const x = finite(body.x, 'center.x', -1e7, 1e7)
         const y = finite(body.y, 'center.y', -1e7, 1e7)
@@ -2225,7 +2262,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         editor.requestReveal(targetIds)
         return null
       }
-      if (op === 'promptInputBegin') {
+      if (op === 'promptInputBegin' || op === 'promptInputSync') {
+        if (op === 'promptInputSync' && !options.sketchCompatibility) {
+          throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+        }
         if (!options.onPromptInput) {
           throw new PluginApiError('ui_input_unavailable', 'Interactive input prompt is not available in this host')
         }
@@ -2238,6 +2278,18 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           ...(Array.isArray(opts.possibleValues)
             ? { possibleValues: opts.possibleValues.slice(0, 100).map(v => String(v)) }
             : {}),
+        }
+        if (op === 'promptInputSync') {
+          if (promptReplayCursor < resolvedPrompts.length) {
+            const outcome = resolvedPrompts[promptReplayCursor]
+            promptReplayCursor += 1
+            return { resolved: true, outcome }
+          }
+          if (flushes === 0 && !irreversibleSideEffect && resolvedPrompts.length < 16) {
+            suspendedPrompt = request
+            throw new PluginPromptSuspend()
+          }
+          return { resolved: false, fallbackAsync: true }
         }
         promptJobSerial += 1
         const id = `prompt-${promptJobSerial}`

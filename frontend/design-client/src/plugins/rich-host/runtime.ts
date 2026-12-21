@@ -3,7 +3,7 @@ import { newQuickJSWASMModuleFromVariant, shouldInterruptAfterDeadline, type Qui
 import RELEASE_SYNC from '@jitl/quickjs-wasmfile-release-sync'
 import { AutomationError } from '../../automation/types'
 import { bundleStorageScope, type PluginStorage, type PluginStorageRequest } from './client-storage'
-import { PluginApiError, PluginClosed } from './errors'
+import { PluginApiError, PluginClosed, PluginPromptSuspend } from './errors'
 import { matchNetworkAccess, type PluginFetch } from './network'
 import { PLUGIN_LIMITS, type PluginHostLimitOverrides } from './limits'
 import { assertPluginBundle, pluginEditorType, pluginLaunchContext, type PluginBundle, type PluginEditorType, type PluginLaunchMode } from './manifest'
@@ -11,13 +11,14 @@ import { PLUGIN_PRELUDE } from './prelude'
 import { normalizeSystemFontFaces } from './figma-font-catalog'
 import { resolvePluginSystemFontRead } from './system-font-source'
 import {
-  createPluginSession, type PluginCodegenOutput, type PluginFontJob, type PluginPromptRequest, type PluginPromptResult, type PluginSystemFonts, type PluginUiState,
+  createPluginSession, type PluginCodegenOutput, type PluginFontJob, type PluginPromptOutcome, type PluginPromptRequest, type PluginPromptResult, type PluginSystemFonts, type PluginUiState,
 } from './session'
 import type { PluginDocumentChanges } from './document-changes'
 import type { PluginEditorEvent } from './ui-document'
 import type { SketchProcessRunner } from './sketch-process'
 
 const CLOSED_PREFIX = '__futureox_plugin_closed__:'
+const PROMPT_SUSPEND_TOKEN = '__futureox_prompt_suspend__'
 let quickJsModule: Promise<QuickJSWASMModule> | null = null
 
 async function quickJs() {
@@ -34,6 +35,10 @@ function guestText(context: QuickJSContext, handle: QuickJSHandle): string {
 function closedNotice(message: string): string | null {
   const index = message.indexOf(CLOSED_PREFIX)
   return index < 0 ? null : message.slice(index + CLOSED_PREFIX.length)
+}
+
+function isPromptSuspend(message: string): boolean {
+  return message.includes(PROMPT_SUSPEND_TOKEN)
 }
 
 function errorFromGuest(message: string): Error {
@@ -136,99 +141,134 @@ export class PluginController {
     const launch = pluginLaunchContext(bundle.manifest, hooks?.mode ?? 'default', hooks?.command)
     hooks?.signal?.throwIfAborted()
     const quick = await quickJs()
-    hooks?.signal?.throwIfAborted()
-    if (hooks?.isModeCurrent && !hooks.isModeCurrent())
-      throw new PluginApiError('editor_mode_changed', 'The editor mode changed before the plugin started')
-    const runtime = quick.newRuntime()
-    // Each step releases what the earlier ones created if it throws.
-    let release = (): void => { runtime.dispose() }
-    try {
-      runtime.setMemoryLimit(PLUGIN_LIMITS.guestMemoryBytes)
-      runtime.setMaxStackSize(PLUGIN_LIMITS.guestStackBytes)
-      const context = runtime.newContext()
-      release = () => { try { context.dispose() } finally { runtime.dispose() } }
-      const effectiveDomains = hooks?.allowDevDomains && bundle.manifest.devNetworkDomains?.length
-        ? [...bundle.manifest.networkDomains, ...bundle.manifest.devNetworkDomains]
-        : bundle.manifest.networkDomains
-      const effectiveStorageScope = hooks?.storageScope ?? bundleStorageScope(bundle)
-      const session = createPluginSession(editor, {
-        name: bundle.manifest.name,
-        pluginId: bundle.manifest.id,
-        sketchCompatibility: bundle.sketchAdapter === true,
-        sketchResources: bundle.sketchAdapter === true ? bundle.sketchResources : undefined,
-        storageScope: effectiveStorageScope,
-        command: hooks?.command,
-        locale: hooks?.locale,
-        mode: launch.mode,
-        codegenLanguages: bundle.manifest.codegenLanguages.map(language => language.value),
-        isModeCurrent: hooks?.isModeCurrent,
-        uiHtml: bundle.ui,
-        storage: hooks?.storage,
-        storageRequest: hooks?.storageRequest,
-        networkDomains: effectiveDomains,
-        permissions: bundle.manifest.permissionsIgnored,
-        parameters: hooks?.parameters ?? null,
-        fetch: hooks?.fetch,
-        systemFonts: hooks?.systemFonts,
-        fileKey: hooks?.fileKey ?? null,
-        viewport: hooks?.viewport,
-        limits: hooks?.limits,
-        onPromptInput: hooks?.onPromptInput,
-        runSketchCommand: hooks?.runSketchCommand,
-        sketchActionContext: hooks?.sketchActionContext,
-        hooks,
-      })
-      const controller = new PluginController(session, runtime, context, hooks?.fetch, effectiveDomains, hooks?.systemFonts, hooks?.signal, hooks?.onError, hooks?.onPromptInput)
-      release = () => { session.abandonTurn(); controller.release() }
-      const postMessagePayloadCap = Math.ceil(PLUGIN_LIMITS.messageBytes * 4 / 3) + 65536
-      const host = context.newFunction('__host', (opHandle, payloadHandle) => {
-        try {
-          const op = context.getString(opHandle)
-          if (parameterDiscovery && !PARAMETER_DISCOVERY_OPS.has(op))
-            throw new PluginApiError('unsupported_api', 'Parameter suggestions can only read document context')
-          if (hooks?.rejectOps?.has(op)) throw new PluginApiError('unsupported_api', `${op} is not supported by use_figma`)
-          const payloadText = context.getString(payloadHandle)
-          const limit = op === 'postMessage' ? postMessagePayloadCap : BINARY_HOST_OPS.has(op) ? PLUGIN_LIMITS.binaryPayloadBytes : PLUGIN_LIMITS.payloadBytes
-          if (payloadText.length > limit) throw new PluginApiError('plugin_limit', 'Plugin payload is too large')
-          const payload = JSON.parse(payloadText) as unknown
-          const result = session.call(op, payload)
-          return context.newString(JSON.stringify({ ok: true, result: result ?? null }))
-        } catch (error) {
-          if (error instanceof PluginClosed) return context.newString(JSON.stringify({ ok: false, code: 'plugin_closed', message: error.message }))
-          const code = error instanceof PluginApiError ? error.code : 'plugin_failed'
-          const message = error instanceof Error ? error.message : String(error)
-          return context.newString(JSON.stringify({ ok: false, code, message: message.slice(0, 2000) }))
-        }
-      })
-      // A handle that outlives its write aborts QuickJS when the runtime is freed.
-      try { context.setProp(context.global, '__host', host) } finally { host.dispose() }
-      const html = context.newString(bundle.ui ?? '')
-      try { context.setProp(context.global, '__html__', html) } finally { html.dispose() }
-      if (bundle.uiFiles) {
-        const uiFiles = context.newObject(context.null)
-        try {
-          for (const [name, content] of Object.entries(bundle.uiFiles)) {
-            const file = context.newString(content)
-            try { context.setProp(uiFiles, name, file) } finally { file.dispose() }
-          }
-          context.setProp(context.global, '__uiFiles__', uiFiles)
-        } finally { uiFiles.dispose() }
-      }
-      // The first guest expression can begin with '(' after Node strips a type-only import.
-      const pending = controller.evaluate(PLUGIN_PRELUDE + '\n;\n' + bundle.main)
-      if (pending) await pending
+    const resolvedPrompts: PluginPromptOutcome[] = []
+    for (;;) {
       hooks?.signal?.throwIfAborted()
-      if (!parameterDiscovery) {
-        await controller.deliverRun()
-        hooks?.signal?.throwIfAborted()
-        controller.finishTurn()
+      if (hooks?.isModeCurrent && !hooks.isModeCurrent())
+        throw new PluginApiError('editor_mode_changed', 'The editor mode changed before the plugin started')
+      const runtime = quick.newRuntime()
+      // Each step releases what the earlier ones created if it throws.
+      let release = (): void => { runtime.dispose() }
+      let suspendedPrompt: PluginPromptRequest | null = null
+      try {
+        runtime.setMemoryLimit(PLUGIN_LIMITS.guestMemoryBytes)
+        runtime.setMaxStackSize(PLUGIN_LIMITS.guestStackBytes)
+        const context = runtime.newContext()
+        release = () => { try { context.dispose() } finally { runtime.dispose() } }
+        const effectiveDomains = hooks?.allowDevDomains && bundle.manifest.devNetworkDomains?.length
+          ? [...bundle.manifest.networkDomains, ...bundle.manifest.devNetworkDomains]
+          : bundle.manifest.networkDomains
+        const effectiveStorageScope = hooks?.storageScope ?? bundleStorageScope(bundle)
+        const session = createPluginSession(editor, {
+          name: bundle.manifest.name,
+          pluginId: bundle.manifest.id,
+          sketchCompatibility: bundle.sketchAdapter === true,
+          sketchResources: bundle.sketchAdapter === true ? bundle.sketchResources : undefined,
+          storageScope: effectiveStorageScope,
+          command: hooks?.command,
+          locale: hooks?.locale,
+          mode: launch.mode,
+          codegenLanguages: bundle.manifest.codegenLanguages.map(language => language.value),
+          isModeCurrent: hooks?.isModeCurrent,
+          uiHtml: bundle.ui,
+          storage: hooks?.storage,
+          storageRequest: hooks?.storageRequest,
+          networkDomains: effectiveDomains,
+          permissions: bundle.manifest.permissionsIgnored,
+          parameters: hooks?.parameters ?? null,
+          fetch: hooks?.fetch,
+          systemFonts: hooks?.systemFonts,
+          fileKey: hooks?.fileKey ?? null,
+          viewport: hooks?.viewport,
+          limits: hooks?.limits,
+          onPromptInput: hooks?.onPromptInput,
+          resolvedPrompts,
+          runSketchCommand: hooks?.runSketchCommand,
+          sketchActionContext: hooks?.sketchActionContext,
+          hooks,
+        })
+        const controller = new PluginController(session, runtime, context, hooks?.fetch, effectiveDomains, hooks?.systemFonts, hooks?.signal, hooks?.onError, hooks?.onPromptInput)
+        release = () => { session.abandonTurn(); controller.release() }
+        const postMessagePayloadCap = Math.ceil(PLUGIN_LIMITS.messageBytes * 4 / 3) + 65536
+        const host = context.newFunction('__host', (opHandle, payloadHandle) => {
+          try {
+            const op = context.getString(opHandle)
+            if (parameterDiscovery && !PARAMETER_DISCOVERY_OPS.has(op))
+              throw new PluginApiError('unsupported_api', 'Parameter suggestions can only read document context')
+            if (hooks?.rejectOps?.has(op)) throw new PluginApiError('unsupported_api', `${op} is not supported by use_figma`)
+            const payloadText = context.getString(payloadHandle)
+            const limit = op === 'postMessage' ? postMessagePayloadCap : BINARY_HOST_OPS.has(op) ? PLUGIN_LIMITS.binaryPayloadBytes : PLUGIN_LIMITS.payloadBytes
+            if (payloadText.length > limit) throw new PluginApiError('plugin_limit', 'Plugin payload is too large')
+            const payload = JSON.parse(payloadText) as unknown
+            const result = session.call(op, payload)
+            return context.newString(JSON.stringify({ ok: true, result: result ?? null }))
+          } catch (error) {
+            if (error instanceof PluginClosed) return context.newString(JSON.stringify({ ok: false, code: 'plugin_closed', message: error.message }))
+            if (error instanceof PluginPromptSuspend) return context.newString(JSON.stringify({ ok: false, code: 'prompt_suspend', message: 'prompt_suspend' }))
+            const code = error instanceof PluginApiError ? error.code : 'plugin_failed'
+            const message = error instanceof Error ? error.message : String(error)
+            return context.newString(JSON.stringify({ ok: false, code, message: message.slice(0, 2000) }))
+          }
+        })
+        // A handle that outlives its write aborts QuickJS when the runtime is freed.
+        try { context.setProp(context.global, '__host', host) } finally { host.dispose() }
+        const html = context.newString(bundle.ui ?? '')
+        try { context.setProp(context.global, '__html__', html) } finally { html.dispose() }
+        if (bundle.uiFiles) {
+          const uiFiles = context.newObject(context.null)
+          try {
+            for (const [name, content] of Object.entries(bundle.uiFiles)) {
+              const file = context.newString(content)
+              try { context.setProp(uiFiles, name, file) } finally { file.dispose() }
+            }
+            context.setProp(context.global, '__uiFiles__', uiFiles)
+          } finally { uiFiles.dispose() }
+        }
+        // The first guest expression can begin with '(' after Node strips a type-only import.
+        const pending = controller.evaluate(PLUGIN_PRELUDE + '\n;\n' + bundle.main)
+        if (pending) await pending
+        suspendedPrompt = session.takeSuspendedPrompt()
+        if (suspendedPrompt) {
+          release()
+        } else {
+          hooks?.signal?.throwIfAborted()
+          if (!parameterDiscovery) {
+            await controller.deliverRun()
+            hooks?.signal?.throwIfAborted()
+            controller.finishTurn()
+          }
+          return controller
+        }
+      } catch (error) {
+        // A failed turn drops only the unflushed queue. commitUndo, closePlugin,
+        // export, and reads that already flushed stay in the undo history.
+        release()
+        throw error
       }
-      return controller
-    } catch (error) {
-      // A failed turn drops only the unflushed queue. commitUndo, closePlugin,
-      // export, and reads that already flushed stay in the undo history.
-      release()
-      throw error
+      hooks?.signal?.throwIfAborted()
+      if (hooks?.isModeCurrent && !hooks.isModeCurrent())
+        throw new PluginApiError('editor_mode_changed', 'The editor mode changed before the plugin resumed')
+      let outcome: PluginPromptOutcome
+      try {
+        if (!hooks?.onPromptInput) {
+          outcome = { ok: false, code: 'ui_input_unavailable', message: 'Interactive input prompt is not available in this host' }
+        } else {
+          const response = await hooks.onPromptInput(suspendedPrompt)
+          outcome = response.cancelled
+            ? { ok: false, code: 'user_cancelled', message: 'User cancelled input prompt' }
+            : { ok: true, value: response.value }
+        }
+      } catch (error) {
+        outcome = {
+          ok: false,
+          code: error instanceof PluginApiError ? error.code : 'prompt_failed',
+          message: (error instanceof Error ? error.message : String(error)).slice(0, 500),
+        }
+      }
+      hooks?.signal?.throwIfAborted()
+      if (hooks?.isModeCurrent && !hooks.isModeCurrent())
+        throw new PluginApiError('editor_mode_changed', 'The editor mode changed before the plugin resumed')
+      resolvedPrompts.push(outcome)
     }
   }
 
@@ -435,7 +475,7 @@ export class PluginController {
       this.drain()
       this.observeIntervalResults()
       const waiting = this.completionPending(result)
-      if (!this.session.closed && (this.session.hasNetwork() || this.session.hasFontJobs() || this.session.hasFontCatalogJobs() || this.session.hasExportJobs() || this.session.hasPromptJobs() || this.session.hasTimers() || this.session.hasStorageJobs())) {
+      if (!this.session.closed && !this.session.hasSuspendedPrompt() && (this.session.hasNetwork() || this.session.hasFontJobs() || this.session.hasFontCatalogJobs() || this.session.hasExportJobs() || this.session.hasPromptJobs() || this.session.hasTimers() || this.session.hasStorageJobs())) {
         // Hold completion promises so an asynchronous throw reaches the
         // caller, and dispose them before closing a suspended QuickJS turn.
         this.asyncResults.add(result)
@@ -459,7 +499,7 @@ export class PluginController {
     if (evaluated.error) {
       const message = guestText(context, evaluated.error)
       evaluated.dispose()
-      if (closedNotice(message) != null) return
+      if (closedNotice(message) != null || isPromptSuspend(message)) return
       throw errorFromGuest(message)
     }
     return evaluated.value
@@ -476,7 +516,7 @@ export class PluginController {
     }
     const message = guestText(this.context, state.error)
     state.error.dispose()
-    if (closedNotice(message) != null) return false
+    if (closedNotice(message) != null || isPromptSuspend(message)) return false
     throw errorFromGuest(message)
   }
 
@@ -499,7 +539,7 @@ export class PluginController {
 
   private async finishAsync(deadline: number) {
     let firedTimers = 0
-    while (this.context && !this.session.closed) {
+    while (this.context && !this.session.closed && !this.session.hasSuspendedPrompt()) {
       const storage = this.session.takeStorageJob()
       if (storage) {
         let payload: Record<string, unknown>
@@ -654,7 +694,7 @@ export class PluginController {
       try {
         if (jobs.error) {
           const message = guestText(this.context, jobs.error)
-          if (closedNotice(message) == null) throw errorFromGuest(message)
+          if (closedNotice(message) == null && !isPromptSuspend(message)) throw errorFromGuest(message)
         }
       } finally { jobs.dispose() }
     }

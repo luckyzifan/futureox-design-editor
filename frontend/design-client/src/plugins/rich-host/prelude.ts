@@ -37,6 +37,7 @@ function host(op, payload) {
   const parsed = JSON.parse(raw)
   if (!parsed.ok) {
     if (parsed.code === 'plugin_closed') throw new Error('__futureox_plugin_closed__:' + (parsed.message || ''))
+    if (parsed.code === 'prompt_suspend') throw new Error('__futureox_prompt_suspend__')
     throw new Error((parsed.code || 'plugin_failed') + ': ' + (parsed.message || 'Plugin failed'))
   }
   return parsed.result
