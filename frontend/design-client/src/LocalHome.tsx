@@ -1,5 +1,5 @@
 import { webPath } from './web-path'
-import { useEffect,useId,useLayoutEffect,useRef,useState,type KeyboardEvent,type ReactNode } from 'react'
+import { useEffect,useId,useLayoutEffect,useRef,useState,useSyncExternalStore,type KeyboardEvent,type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { File,FileText,Folder,FolderOpen,Grid2X2,LayoutTemplate,Library,List,MoreVertical,Plus,Search,Settings,Star,Trash2 } from 'lucide-react'
 import { FileMark } from './chrome-icons'
@@ -15,8 +15,8 @@ import { specificationText } from './specifications'
 import { homeTemplates } from './home-templates'
 import {
   createHomeFolder, defaultHomeSortDirection, deleteHomeFolder, homeFileFormat, homeUsesFinderReveal,
-  loadHomeOrganization, moveHomeEntries, nextHomeSelection, removeHomeEntries, saveHomeOrganization, toggleHomeStar,
-  visibleHomeEntries, type HomeOrganization, type HomeSection, type HomeSortDirection, type HomeSortKey,
+  loadHomeOrganization, moveHomeEntries, nextHomeSelection, removeHomeEntries, renameHomeFolder, restoreHomeFolder, saveHomeOrganization, toggleHomeStar,
+  visibleHomeEntries, type HomeFolder, type HomeOrganization, type HomeSection, type HomeSortDirection, type HomeSortKey,
 } from './home-organization'
 import { isSafeHomeThumbnail, isSupportedHomeDropFile, useLocalHomeMeta } from './local-home-meta'
 import './local-home.css'
@@ -33,6 +33,8 @@ const RECENT_LIMIT = 48
 const PREVIEW_LIMIT = 12
 const MENU_VIEWPORT_PAD = 8
 const SECTIONS: HomeSection[] = ['recent','drafts','starred','projects','templates','libraries','trash']
+const NO_HOME_OPEN_IDS: readonly string[] = []
+const subscribeNoHomeIds = () => () => {}
 
 /** Clamp a floating menu box inside all four viewport edges, flipping above
  * an anchor when requested and capping height when the menu is taller than the viewport. */
@@ -91,14 +93,19 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
  const [menu,setMenu]=useState<{id:string;anchor:'cursor'|'button';x:number;y:number}|null>(null)
  const [renaming,setRenaming]=useState<{id:string;name:string}|null>(null)
  const [folderDraft,setFolderDraft]=useState<string|null>(null)
- const [confirmTrash,setConfirmTrash]=useState<{kind:'empty'}|{kind:'purge';id:string}|{kind:'purge-selected';ids:string[]}|null>(null)
- const folderCommit=useRef(false)
+ const [folderRenaming,setFolderRenaming]=useState<{id:string;name:string}|null>(null)
+ const [folderUndo,setFolderUndo]=useState<{folder:HomeFolder;membership:Record<string,string>}|null>(null)
+ const [confirmTrash,setConfirmTrash]=useState<{kind:'empty'}|{kind:'purge';id:string}|{kind:'purge-selected';ids:string[]}|{kind:'folder';id:string}|null>(null)
+ const folderCommit=useRef(false),folderRenameCommit=useRef(false)
  const confirmTrashReturn=useRef<HTMLElement|null>(null)
  const [previews,setPreviews]=useState<Record<string,string>>({})
  const root=useRef<HTMLElement>(null),search=useRef<HTMLInputElement>(null),alive=useRef(false),ticket=useRef(0),operation=useRef(false)
  const latest=useRef(source),composing=useRef(false),sectionRef=useRef(section),anchor=useRef<string|null>(null),shift=useRef(false)
  const entryMenu=useRef<HTMLDivElement>(null),entryMenuTrigger=useRef<HTMLButtonElement|null>(null)
  const previewSettled=useRef(new Set<string>())
+ const openIds=useSyncExternalStore(source.subscribeOpenIds??subscribeNoHomeIds,source.openIdsSnapshot??(()=>source.openIds??NO_HOME_OPEN_IDS))
+ const openIdSet=new Set(openIds)
+ if(source.currentId)openIdSet.add(source.currentId)
  latest.current=source
  sectionRef.current=section
  const knownStatus = (value: string) => {
@@ -337,7 +344,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   return()=>{cancelled=true;clearTimeout(timer)}
  },[ready,previewKey,section])
  function chooseSort(next:HomeSortKey){setSort(next);setDirection(defaultHomeSortDirection(next));setMenu(null)}
- function startNewFolder(){folderCommit.current=false;setFolderDraft('')}
+ function startNewFolder(){folderCommit.current=false;folderRenameCommit.current=true;setFolderRenaming(null);setFolderDraft('')}
  function cancelNewFolder(){folderCommit.current=true;setFolderDraft(null)}
  function submitNewFolder(rawValue:string){
   if(folderCommit.current)return
@@ -346,13 +353,41 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   if(rawValue.trim()&&next!==organization)commitOrganization(next)
   setFolderDraft(null)
  }
+ function startFolderRename(folder:HomeFolder){
+  folderRenameCommit.current=false
+  setFolderRenaming({id:folder.id,name:folder.name});setMenu(null)
+ }
+ function cancelFolderRename(){folderRenameCommit.current=true;setFolderRenaming(null)}
+ function commitFolderRename(id:string,rawValue:string){
+  if(folderRenameCommit.current)return
+  folderRenameCommit.current=true
+  const next=renameHomeFolder(organization,id,rawValue)
+  setFolderRenaming(null)
+  if(next!==organization){commitOrganization(next);setFolderUndo(null);setNotice(text.homeFolderRenamed)}
+ }
+ function deleteFolder(id:string){
+  const folder=organization.folders.find(item=>item.id===id)
+  if(!folder)return
+  const membership:Record<string,string>={}
+  for(const [file,folderId] of Object.entries(organization.membership))if(folderId===id)membership[file]=folder.id
+  commitOrganization(deleteHomeFolder(organization,id))
+  setFolderUndo({folder,membership})
+  setNotice(`${text.homeFolderDeleted} · ${folder.name}`)
+  if(folderId===id)setFolderId(null)
+ }
+ function undoFolderDelete(){
+  if(!folderUndo)return
+  const next=restoreHomeFolder(organization,folderUndo.folder,folderUndo.membership)
+  if(next!==organization)commitOrganization(next)
+  setFolderUndo(null);setNotice(text.homeFolderRestored)
+ }
  function chooseSection(next:HomeSection){
   setSection(next);setFolderId(null);setQuery('');setFolderDraft(null);folderCommit.current=false
-  setSelected([]);anchor.current=null;shift.current=false;setMenu(null);setRenaming(null)
+  setSelected([]);anchor.current=null;shift.current=false;setMenu(null);setRenaming(null);setFolderRenaming(null)
  }
  function openFolder(id:string|null){
   setFolderId(id);setQuery('');setFolderDraft(null);folderCommit.current=false
-  setSelected([]);anchor.current=null;shift.current=false;setMenu(null);setRenaming(null)
+  setSelected([]);anchor.current=null;shift.current=false;setMenu(null);setRenaming(null);setFolderRenaming(null)
  }
  function toggleSelected(id:string,shiftKey:boolean){
   shift.current=false
@@ -372,8 +407,8 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   const targets=ids.filter(id=>orderedIds.includes(id))
   if(!op||!targets.length)return false
   // Atomic pre-validation (AGENTS.md Rule 3): fail closed BEFORE mutating any
-  // document if the selection contains the currently open design or a stale ID.
-  if(!restore&&targets.some(id=>latest.current.currentId===id)){
+  // document if the selection contains any open tab (active or background) or a stale ID.
+  if(!restore&&targets.some(id=>openIdSet.has(id))){
    setNotice(text.trashCurrentDesignHint)
    return 'handled'
   }
@@ -437,9 +472,11 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
       onClick={event=>{confirmTrashReturn.current=event.currentTarget;setConfirmTrash({kind:'empty'})}}>{locale==='en'?'Empty trash':'清空废纸篓'}</button>
    </div>}
    {confirmTrash&&<HomeTrashConfirm kind={confirmTrash.kind} count={confirmTrash.kind==='purge-selected'?confirmTrash.ids.length:undefined} locale={locale} returnFocus={confirmTrashReturn.current}
+     folderName={confirmTrash.kind==='folder'?organization.folders.find(folder=>folder.id===confirmTrash.id)?.name:undefined}
      onCancel={()=>setConfirmTrash(null)} onConfirm={()=>{
       const choice=confirmTrash
       setConfirmTrash(null)
+      if(choice.kind==='folder'){deleteFolder(choice.id);return}
       void operate(async()=>{
         if(choice.kind==='empty'){
           const purgedIds=deletedEntries.filter(entry=>entry.deleted).map(entry=>entry.id)
@@ -475,23 +512,32 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
         return ok
       })
      }}/>}
-   {(error||importError)&&<p role="alert" className="local-home-error">{shown(error||importError||'')}</p>}{notice&&<p role="status">{shown(notice)}</p>}
+   {(error||importError)&&<p role="alert" className="local-home-error">{shown(error||importError||'')}</p>}{notice&&<p role="status" className="local-home-notice">{shown(notice)}{folderUndo&&<button type="button" className="local-home-undo" data-home-command="undo-folder-delete" onClick={undoFolderDelete}>{text.homeUndo}</button>}</p>}
    {!ready&&<p className="activity-line" role={startupError?"alert":"status"}>{shown(startupError||"正在读取本机设计…")} {shown("文档操作暂不可用，仍可调整本机设置。")}{!startupError&&<span className="activity-track" aria-hidden="true"><i/></span>}</p>}
    {showSearch&&<div className="local-home-filter"><label><Search size={16}/><input ref={search} aria-label={text.searchRecentDesigns} placeholder={text.searchDesignNames} value={query} onChange={e=>setQuery(e.target.value)}/></label>{showFiles&&<><button type="button" disabled={loading||disabled} onClick={()=>void (section==='trash'&&(source.listDeleted??source.listTrash)?reloadDeleted():refresh())}>{text.refresh}</button><AppSelect<'all'|'fd'|'fig'|'sketch'> ariaLabel={text.homeFormatFilter} value={format} onChange={setFormat} minMenuWidth={120} options={[{value:'all',label:text.homeFormatAll},{value:'fd',label:'.fd'},{value:'fig',label:'.fig'},{value:'sketch',label:'.sketch'}]}/><div role="group" aria-label={text.fileDisplay}><button type="button" aria-label={text.gridDisplay} aria-pressed={layout==='grid'} onClick={()=>setLayout('grid')}><Grid2X2 size={17}/></button><button type="button" aria-label={text.listDisplay} aria-pressed={layout==='list'} onClick={()=>setLayout('list')}><List size={17}/></button></div><div role="group" className="local-home-sort" aria-label={text.sortDesigns}><button type="button" aria-pressed={sort==='updated'} onClick={()=>chooseSort('updated')}>{text.sortByUpdated}</button><button type="button" aria-pressed={sort==='name'} onClick={()=>chooseSort('name')}>{text.sortByName}</button><button type="button" data-home-sort-direction={direction} aria-pressed={direction==='asc'} onClick={()=>setDirection(value=>value==='asc'?'desc':'asc')}>{direction==='asc'?text.homeSortAscending:text.homeSortDescending}</button></div></>}</div>}
    {section==='templates'&&<div className="local-home-templates" aria-label={text.homeTemplates}>{filteredTemplates.length?filteredTemplates.map(template=><button key={template.id} type="button" data-home-template={template.id} disabled={disabled||!onCreateTemplate} onClick={()=>void run(()=>onCreateTemplate!(template.id))}><span className="local-home-placeholder" aria-hidden="true"><LayoutTemplate size={28}/></span><span className="local-home-file-meta"><strong>{text[templateLabel(template.id)]}</strong><small>{'sizes' in template?template.sizes.join(' · '):`${template.width} × ${template.height}`}</small></span></button>):<p className="local-home-empty">{text.noMatchingDesigns}</p>}</div>}
    {section==='libraries'&&<div className="local-home-libraries" aria-label={text.homeLibraries}>{!libraries.length?<p className="local-home-empty">{text.homeLibrariesEmpty}</p>:filteredLibraries.length?filteredLibraries.map(library=><div className="local-home-folder" key={library.id}><Library size={16}/><strong>{library.name}</strong></div>):<p className="local-home-empty">{text.noMatchingDesigns}</p>}</div>}
    {section==='projects'&&!folderId&&<div className="local-home-folders" aria-label={text.homeProjects}>
     <div className="local-home-folder-create">{folderDraft===null?<button type="button" disabled={disabled} onClick={startNewFolder}>{text.homeNewFolder}</button>:<input aria-label={text.homeFolderName} value={folderDraft} autoFocus onChange={e=>setFolderDraft(e.target.value)} onKeyDown={e=>{if(e.nativeEvent.isComposing||e.nativeEvent.keyCode===229)return;if(e.key==='Enter'&&!e.repeat){e.preventDefault();submitNewFolder(e.currentTarget.value)}if(e.key==='Escape'){e.preventDefault();e.stopPropagation();cancelNewFolder()}}} onBlur={e=>submitNewFolder(e.currentTarget.value)}/>}</div>
-    {organization.folders.map(folder=><div className="local-home-folder" key={folder.id}><button type="button" onClick={()=>openFolder(folder.id)}><Folder size={16}/>{folder.name}</button><button type="button" aria-label={`${text.homeDeleteFolder} · ${folder.name}`} onClick={()=>commitOrganization(deleteHomeFolder(organization,folder.id))}>{text.homeDeleteFolder}</button></div>)}
+    {organization.folders.map(folder=>{const renamingFolder=folderRenaming?.id===folder.id;return <div className="local-home-folder" key={folder.id}>
+     {renamingFolder?<input className="local-home-folder-rename" aria-label={`${text.homeFolderName} · ${folder.name}`} value={folderRenaming?.name ?? ''} autoFocus
+       onChange={e=>setFolderRenaming({id:folder.id,name:e.target.value})}
+       onKeyDown={e=>{if(e.nativeEvent.isComposing||e.nativeEvent.keyCode===229)return;if(e.key==='Enter'&&!e.repeat){e.preventDefault();commitFolderRename(folder.id,e.currentTarget.value)}if(e.key==='Escape'){e.preventDefault();e.stopPropagation();cancelFolderRename()}}}
+       onBlur={e=>commitFolderRename(folder.id,e.currentTarget.value)}/>
+      :<button type="button" onClick={()=>openFolder(folder.id)}><Folder size={16}/>{folder.name}</button>}
+     <button type="button" aria-label={`${text.homeRenameFolder} · ${folder.name}`} disabled={disabled||renamingFolder} onClick={()=>startFolderRename(folder)}>{text.homeRenameFolder}</button>
+     <button type="button" aria-label={`${text.homeDeleteFolder} · ${folder.name}`} disabled={disabled||renamingFolder} onClick={e=>{confirmTrashReturn.current=e.currentTarget;setConfirmTrash({kind:'folder',id:folder.id})}}>{text.homeDeleteFolder}</button>
+    </div>})}
     {!organization.folders.length&&<p className="local-home-empty">{text.homeEmptyProjects}</p>}
    </div>}
-   {showFiles&&visibleSelected.length>0&&<div className="local-home-batch" role="toolbar" aria-label={text.homeBatchActions}><span>{locale==='en'?`${visibleSelected.length} selected`:`已选 ${visibleSelected.length}`}</span>{section==='trash'?<><button type="button" disabled={disabled||!source.ops?.restore} onClick={()=>void operate(()=>trashIds(visibleSelected,true))}>{text.homeBatchRestore}</button>{source.ops?.purge&&<button type="button" className="local-home-batch-delete" disabled={disabled} onClick={event=>{confirmTrashReturn.current=event.currentTarget;setConfirmTrash({kind:'purge-selected',ids:[...visibleSelected]})}}>{text.homeBatchPurge}</button>}</>:<button type="button" disabled={disabled||!source.ops?.trash} onClick={()=>void operate(()=>trashIds(visibleSelected,false))}>{text.homeBatchTrash}</button>}{section!=='trash'&&organization.folders.length>0&&<select aria-label={text.homeMoveToFolder} defaultValue="" disabled={disabled} onChange={e=>{const value=e.target.value;e.currentTarget.value='';if(!value)return;commitOrganization(moveHomeEntries(organization,visibleSelected,value==='drafts'?null:value));setSelected([])}}><option value="">{text.homeMoveToFolder}</option><option value="drafts">{text.homeRemoveFromFolder}</option>{organization.folders.map(folder=><option key={folder.id} value={folder.id}>{folder.name}</option>)}</select>}</div>}
+   {showFiles&&visibleSelected.length>0&&<div className="local-home-batch" role="toolbar" aria-label={text.homeBatchActions}><span>{locale==='en'?`${visibleSelected.length} selected`:`已选 ${visibleSelected.length}`}</span>{section==='trash'?<><button type="button" disabled={disabled||!source.ops?.restore} onClick={()=>void operate(()=>trashIds(visibleSelected,true))}>{text.homeBatchRestore}</button>{source.ops?.purge&&<button type="button" className="local-home-batch-delete" disabled={disabled} onClick={event=>{confirmTrashReturn.current=event.currentTarget;setConfirmTrash({kind:'purge-selected',ids:[...visibleSelected]})}}>{text.homeBatchPurge}</button>}</>:<button type="button" disabled={disabled||!source.ops?.trash} onClick={()=>void operate(()=>trashIds(visibleSelected,false))}>{text.homeBatchTrash}</button>}{section!=='trash'&&organization.folders.length>0&&<AppSelect ariaLabel={text.homeMoveToFolder} value="" disabled={disabled} minMenuWidth={160} onChange={value=>{if(!value)return;commitOrganization(moveHomeEntries(organization,visibleSelected,value==='drafts'?null:value));setSelected([])}} options={[{value:'',label:text.homeMoveToFolder,disabled:true},{value:'drafts',label:text.homeRemoveFromFolder},...organization.folders.map(folder=>({value:folder.id,label:folder.name}))]}/>}</div>}
    {showFiles&&activeFolder&&<p className="local-home-folder-path"><button type="button" onClick={()=>openFolder(null)}>{text.homeAllFolders}</button><span>{activeFolder.name}</span></p>}
    {showFiles&&listReady&&(loading&&!entries.length&&section!=='trash'?(ready&&<p className="activity-line" role="status">{shown("正在读取本机设计…")}<span className="activity-track" aria-hidden="true"><i/></span></p>):<div className={`local-home-files ${layout}`} aria-label={text.recentDesignList}>{ordered.map(entry=>{
     const when = formatLocalTimestamp(entry.updatedAt, locale)
     const meta = locale === 'en' ? `Version ${entry.revision} · Updated ${when}` : `版本 ${entry.revision} · 更新于 ${when}`
     const editing = renaming?.id === entry.id ? renaming : null
     const current = source.currentId === entry.id
+    const isOpen = openIdSet.has(entry.id)
     const entryFormat = homeFileFormat(entry.name, entry.format ?? homeMeta.formats[entry.id])
     const previewUrl = previews[`${entry.id}:${entry.revision}`] ?? (isSafeHomeThumbnail(entry.thumbnail) ? entry.thumbnail : undefined) ?? homeMeta.thumbnails[entry.id]
     const card = <><span className="local-home-placeholder" aria-hidden="true">{previewUrl?<img className="local-home-thumb" alt="" src={previewUrl}/>:<FileMark kind={entryFormat} size={40}/>}<span className="local-home-format-badge">.{entryFormat}</span></span>
@@ -536,8 +582,8 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
         return ok??false
       })
      }}>{locale==='en'?'Open in New Tab':'在新标签页中打开'}</button>}
-     {ops?.rename&&!entry.deleted&&<button type="button" role="menuitem" tabIndex={-1} disabled={current} title={current?text.renameCurrentDesignHint:undefined} aria-description={current?text.renameCurrentDesignHint:undefined}
-      onClick={()=>{if(current)return;setRenaming({id:entry.id,name:entry.name});setMenu(null)}}>{text.renameDesignEntry}</button>}
+     {ops?.rename&&!entry.deleted&&<button type="button" role="menuitem" tabIndex={-1} disabled={isOpen} title={isOpen?text.renameCurrentDesignHint:undefined} aria-description={isOpen?text.renameCurrentDesignHint:undefined}
+      onClick={()=>{if(isOpen)return;setRenaming({id:entry.id,name:entry.name});setMenu(null)}}>{text.renameDesignEntry}</button>}
      {ops?.duplicate&&!entry.deleted&&<button type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenu(null);void operate(()=>ops.duplicate!(entry.id))}}>{text.duplicateDesignEntry}</button>}
      {!entry.deleted&&<button type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenu(null);commitOrganization(toggleHomeStar(organization,entry.id))}}>{starred?text.homeUnstarEntry:text.homeStarEntry}</button>}
      {!entry.deleted&&organization.folders.map(folder=><button key={folder.id} type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenu(null);commitOrganization(moveHomeEntries(organization,[entry.id],folder.id))}}>{text.homeMoveToFolder} · {folder.name}</button>)}
@@ -546,8 +592,8 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
      {ops?.reveal&&!entry.deleted&&<button type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenu(null);void operate(async()=>{const ok=await ops.reveal!(entry.id);if(ok)setNotice(revealDone);return ok})}}>{revealLabel}</button>}
      {entry.deleted&&ops?.restore&&<button type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenu(null);void operate(async()=>{const ok=await ops.restore!(entry.id,entry.revision);if(ok)setSelected(current=>current.filter(id=>id!==entry.id));return ok})}}>{text.homeRestoreEntry}</button>}
      {entry.deleted&&ops?.purge&&<button type="button" role="menuitem" tabIndex={-1} onClick={()=>{setMenu(null);confirmTrashReturn.current=entryMenuTrigger.current;setConfirmTrash({kind:'purge',id:entry.id})}}>{locale==='en'?'Delete permanently':'永久删除'}</button>}
-     {!entry.deleted&&ops?.trash&&<button type="button" role="menuitem" tabIndex={-1} disabled={current} title={current?text.trashCurrentDesignHint:undefined} aria-description={current?text.trashCurrentDesignHint:undefined}
-      onClick={()=>{if(current)return;setMenu(null);void operate(async()=>{const ok=await ops.trash!(entry.id,entry.revision);if(ok)setSelected(current=>current.filter(id=>id!==entry.id));return ok})}}>{text.trashDesignEntry}</button>}
+     {!entry.deleted&&ops?.trash&&<button type="button" role="menuitem" tabIndex={-1} disabled={isOpen} title={isOpen?text.trashCurrentDesignHint:undefined} aria-description={isOpen?text.trashCurrentDesignHint:undefined}
+      onClick={()=>{if(isOpen)return;setMenu(null);void operate(async()=>{const ok=await ops.trash!(entry.id,entry.revision);if(ok)setSelected(current=>current.filter(id=>id!==entry.id));return ok})}}>{text.trashDesignEntry}</button>}
     </div>}
    </div>})}{!ordered.length&&!partial&&ready&&<div className="local-home-empty-state">
     <p className="local-home-empty">{query?text.noMatchingDesigns:section==='trash'?text.homeEmptyTrash:section==='starred'?text.homeEmptyStarred:section==='drafts'?text.homeEmptyDrafts:section==='projects'?text.homeEmptyFolder:source.kind==='desktop-files'?text.desktopFilesEmpty:text.noSavedDesigns}</p>
@@ -562,11 +608,10 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
  </section>
 }
 
-function HomeTrashConfirm({kind,count,locale,returnFocus,onCancel,onConfirm}:{
- kind:'empty'|'purge'|'purge-selected';count?:number;locale:'zh-CN'|'en';returnFocus:HTMLElement|null;onCancel:()=>void;onConfirm:()=>void
+function HomeTrashConfirm({kind,count,locale,folderName,returnFocus,onCancel,onConfirm}:{
+ kind:'empty'|'purge'|'purge-selected'|'folder';count?:number;locale:'zh-CN'|'en';folderName?:string;returnFocus:HTMLElement|null;onCancel:()=>void;onConfirm:()=>void
 }) {
- const dialog=useRef<HTMLElement>(null),cancel=useRef<HTMLButtonElement>(null),title=useId(),body=useId()
- const en=locale==='en'
+ const en=locale==='en',dialog=useRef<HTMLElement>(null),cancel=useRef<HTMLButtonElement>(null),title=useId(),body=useId()
  // Reuses the shared modal ownership contract: the Home chrome becomes inert,
  // Tab stays inside the alert, Escape cancels instead of resuming the editor,
  // and focus returns to the opener when the confirmation closes.
@@ -579,15 +624,21 @@ function HomeTrashConfirm({kind,count,locale,returnFocus,onCancel,onConfirm}:{
   <section ref={dialog} className="remote-modal dialog-compact-alert" role="alertdialog" aria-modal="true"
    aria-labelledby={title} aria-describedby={body} tabIndex={-1}
    onKeyDown={event=>modalKeyDown(event,onCancel)}>
-   <h2 id={title}>{en?'Confirm permanent deletion':'确认永久删除'}</h2>
-   <p id={body}>{kind==='empty'
-    ? (en?'Permanently delete every item in the trash? This cannot be undone.':'永久删除回收站中的全部设计？此操作无法撤销。')
-    : kind==='purge-selected'
-    ? (en?`Permanently delete ${count??0} selected ${(count??0)===1?'design':'designs'} and their history? This cannot be undone.`:`永久删除所选的 ${count??0} 个设计及其历史记录？此操作无法撤销。`)
-    : (en?'Permanently delete this design and its history? This cannot be undone.':'永久删除该设计及其历史记录？此操作无法撤销。')}</p>
+   <h2 id={title}>{kind==='folder'
+    ? (en?'Delete folder?':'确认删除文件夹？')
+    : (en?'Confirm permanent deletion':'确认永久删除')}</h2>
+   <p id={body}>{kind==='folder'
+    ? `${folderName?(en?`“${folderName}” `:`「${folderName}」 `):''}${en?'Designs in this folder move back to Drafts. No designs are deleted.':'文件夹中的设计会移回草稿，不会删除设计。'}`
+    : kind==='empty'
+      ? (en?'Permanently delete every item in the trash? This cannot be undone.':'永久删除回收站中的全部设计？此操作无法撤销。')
+      : kind==='purge-selected'
+      ? (en?`Permanently delete ${count??0} selected ${(count??0)===1?'design':'designs'} and their history? This cannot be undone.`:`永久删除所选的 ${count??0} 个设计及其历史记录？此操作无法撤销。`)
+      : (en?'Permanently delete this design and its history? This cannot be undone.':'永久删除该设计及其历史记录？此操作无法撤销。')}</p>
    <div className="remote-actions">
     <button ref={cancel} type="button" onClick={onCancel}>{en?'Cancel':'取消'}</button>
-    <button type="button" className="danger" data-testid="home-confirm-purge" onClick={onConfirm}>{en?'Delete permanently':'永久删除'}</button>
+    <button type="button" className="danger" data-testid={kind==='folder'?'home-confirm-folder-delete':'home-confirm-purge'} onClick={onConfirm}>{kind==='folder'
+      ? (en?'Delete folder':'删除文件夹')
+      : (en?'Delete permanently':'永久删除')}</button>
    </div>
   </section>
  </div>,document.body)

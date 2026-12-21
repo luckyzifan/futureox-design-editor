@@ -460,6 +460,11 @@ contextBridge.exposeInMainWorld(
       observe:value=>invoke('live-observe',value),
       openWindow:value=>invoke('live-new-window',value),
       claimWrite:value=>invoke('live-claim-write',value),
+      mergeAllWindows:()=>invoke('merge-all-windows'),
+      respondMerge:value=>invoke('merge-response',value),
+      onMergeRequest:callback=>subscribe('design-desktop:merge-request',callback,
+        value=>!!value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).length===1&&
+          typeof value.requestId==='string'&&/^[A-Za-z0-9_-]{1,128}$/.test(value.requestId)),
     }),
     clipboard: Object.freeze({
       read: () => invoke('clipboard-read'),

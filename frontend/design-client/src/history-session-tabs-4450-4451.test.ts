@@ -231,8 +231,8 @@ describe('#4450 history restore lifecycle', () => {
   })
 })
 
-describe('#4451 home trash of an open dirty tab', () => {
-  it('aborts on cancel and confirms discard before trashing with full session cleanup', async () => {
+describe('#4862 home write protection for background open tabs', () => {
+  it('rejects trashing a background open tab without prompting or mutating it', async () => {
     const f = fixture()
     await f.session.start()
     f.rename('Base')
@@ -247,17 +247,12 @@ describe('#4451 home trash of an open dirty tab', () => {
     expect(row).toBeDefined()
     const revision = row?.revision ?? 1
     f.confirm.mockClear()
-    f.confirm.mockResolvedValueOnce('cancel')
-    expect((await f.session.trashWorkspace({ id: draftId, revision }, true)).status).toBe('cancelled')
-    expect(f.confirm).toHaveBeenCalledWith('tab')
+    f.trash.mockClear()
+    await expect(f.session.trashWorkspace({ id: draftId, revision }, true)).rejects.toThrow('已在标签页中打开')
+    expect(f.confirm).not.toHaveBeenCalled()
     expect(f.trash).not.toHaveBeenCalled()
     expect(f.session.tabsSnapshot().some(tab => tab.id === draftId)).toBe(true)
-    f.confirm.mockResolvedValueOnce('discard')
-    const result = await f.session.trashWorkspace({ id: draftId, revision }, true)
-    expect(result.status).toBe('ok')
-    expect(f.trash).toHaveBeenCalledWith(expect.objectContaining({ id: draftId, deleted: true }))
-    expect(f.session.tabsSnapshot().some(tab => tab.id === draftId)).toBe(false)
-    expect(f.session.isWorkspacePersisted(draftId)).toBe(false)
+    expect(f.session.isWorkspacePersisted(draftId)).toBe(true)
     expect(f.session.activeDocumentId).toBe(baseId)
   })
 })

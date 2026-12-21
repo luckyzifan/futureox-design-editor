@@ -521,6 +521,9 @@ export interface DesktopBridge {
     observe(value:{documentId:string;pageId:string;view:[number,number,number];cursor:[number,number]|null;selection:string[];viewHash:string}):Promise<DesktopResult<{viewHash:string;changed:boolean;writable?:boolean;peers:LocalPeer[];documents:WorkspaceDocument[]|null}>>
     openWindow(value:{id:string}):Promise<DesktopResult<{windowId:string}>>
     claimWrite?(value:{documentId:string}):Promise<DesktopResult<{writable:boolean}>>
+    mergeAllWindows?():Promise<DesktopResult<{documents:Array<{id:string;name:string}>}>>
+    respondMerge?(value:{requestId:string;ok:boolean;documents?:Array<{id:string;name:string}>}):Promise<DesktopResult<{accepted:boolean}>>
+    onMergeRequest?(callback:(request:{requestId:string})=>void):()=>void
   }
   readonly initialInterfaceLocale?: 'zh-CN' | 'en'
   setInterfaceLocale?(locale: 'zh-CN' | 'en'): Promise<DesktopResult>
