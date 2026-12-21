@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, writeFile, rm, symlink } from 'node:fs/promis
 import os from 'node:os'
 import path from 'node:path'
 import { writeDesktopFixture } from './desktop-build-fixture.mjs'
-import { assertCurrentDesktopBuild, buildInputs, buildOutput, buildProfile, nativeBuildEnvironment, isCurrentDesktopBuild, renderExperiments, rendererSwitchEnvironment, BUILD_DIRECTORIES, BUILD_FILES, PROFILING_SIDECAR_MARKER } from '../scripts/build-inputs.mjs'
+import { assertCurrentDesktopBuild, buildInputs, buildOutput, buildProfile, desktopNativeFeatures, nativeBuildEnvironment, isCurrentDesktopBuild, renderExperiments, rendererSwitchEnvironment, staticDxcBuildRequested, BUILD_DIRECTORIES, BUILD_FILES, PROFILING_SIDECAR_MARKER } from '../scripts/build-inputs.mjs'
 
 test('isolated desktop output is explicit and cannot erase an existing directory or symlink', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'forma-build-output-'))
@@ -271,6 +271,33 @@ test('profile capture admits a completed profiling install while a normal deskto
   } finally { await rm(root, { recursive: true, force: true }) }
 })
 
+
+test('static DXC is an exact trusted build opt-in recorded in native features', async () => {
+  assert.equal(staticDxcBuildRequested({}), false)
+  assert.equal(staticDxcBuildRequested({ FUTUREOX_DX12_STATIC_DXC: '1' }), true)
+  for (const value of ['', '0', 'true', 'yes', 'on', ' 1 ', '01', '10'])
+    assert.equal(staticDxcBuildRequested({ FUTUREOX_DX12_STATIC_DXC: value }), false, JSON.stringify(value))
+
+  assert.deepEqual(desktopNativeFeatures(), ['futureox-design-desktop-backend/multi-call'])
+  assert.deepEqual(desktopNativeFeatures({ separateBinaries: true }), [])
+  assert.deepEqual(desktopNativeFeatures({ mappedSourceSnapshot: true }), [
+    'futureox-design-desktop-backend/multi-call',
+    'futureox-design-kernel/mapped-source-snapshot',
+    'futureox-design-desktop-backend/mapped-source-snapshot',
+  ])
+  assert.deepEqual(desktopNativeFeatures({ staticDxc: true }), [
+    'futureox-design-desktop-backend/multi-call',
+    'futureox-design-gpu/static-dxc',
+  ])
+  assert.deepEqual(desktopNativeFeatures({ separateBinaries: true, mappedSourceSnapshot: true, staticDxc: true }), [
+    'futureox-design-kernel/mapped-source-snapshot',
+    'futureox-design-desktop-backend/mapped-source-snapshot',
+    'futureox-design-gpu/static-dxc',
+  ])
+  const buildScript = await readFile(new URL('../scripts/build.mjs', import.meta.url), 'utf8')
+  assert.match(buildScript, /desktopNativeFeatures\(\{/)
+  assert.match(buildScript, /staticDxc:\s*staticDxcBuildRequested\(process\.env\)/)
+})
 
 test('opt-in idle-warm selection flags are not forced off by desktop switch forwarding', () => {
   const forced = rendererSwitchEnvironment(renderExperiments({}))

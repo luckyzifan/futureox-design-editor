@@ -215,6 +215,11 @@ export class NativeRenderProcess {
       ...(this.gpuPreference ? { CORE_GPU_PREFERENCE: this.gpuPreference } : {}),
       ...(this.gpuWorkingBudgetMiB !== undefined ? { CORE_GPU_WORKING_BUDGET_MIB: String(this.gpuWorkingBudgetMiB) } : {}),
       ...(this.pipelineCacheDir ? { FUTUREOX_PIPELINE_CACHE_DIR: this.pipelineCacheDir } : {}),
+      // Host-owned Windows DX12 compiler selection; the sidecar validates and
+      // falls back to FXC for unknown or empty values.
+      ...(process.env.FUTUREOX_DX12_COMPILER !== undefined
+        ? { FUTUREOX_DX12_COMPILER: process.env.FUTUREOX_DX12_COMPILER }
+        : {}),
     }
     // The renderer expands component documents under the same trusted startup
     // budget as the backend/preparation children and receives a sanitized child
