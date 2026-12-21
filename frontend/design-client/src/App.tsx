@@ -3063,7 +3063,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       },
     })
     async function readHomeDocument(entry: HomeEntry) {
-      const current = editor.authoredDocument
+      const current = editor.authoredDocument; if (entry.deleted) return undefined
       // A dirty current document is the freshest Home export even before its
       // autosave lands; reading the SQLite head here exported the stale row.
       if (current.id === entry.id && (!desktopSession || desktopSession.status.revision === entry.revision)) {
@@ -3111,7 +3111,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     }
     return {
       ...browserSource,
-      preview: (entry: HomeEntry) => loadHomeArtboardPreview(entry, () => readHomeDocument(entry)),
+      preview: (entry: HomeEntry) => entry.deleted ? Promise.resolve(undefined) : loadHomeArtboardPreview(entry, () => readHomeDocument(entry)),
       ops: {
         ...browserSource.ops,
         exportFile: exportHomeEntry,

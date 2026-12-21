@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest'
 import {
   createHomeFolder, deleteHomeFolder, homeFileFormat, loadHomeOrganization, moveHomeEntries,
-  parseHomeOrganization, saveHomeOrganization, toggleHomeStar, visibleHomeEntries,
+  parseHomeOrganization, removeHomeEntries, saveHomeOrganization, toggleHomeStar, visibleHomeEntries,
 } from './home-organization'
 
 const designs = [
@@ -39,4 +39,15 @@ test('drafts are unfiled designs, stars do not move them, and format follows the
   expect(homeFileFormat('Board.fig')).toBe('fig')
   expect(homeFileFormat('Poster.sketch')).toBe('sketch')
   expect(homeFileFormat('未命名设计')).toBe('fd')
+})
+
+test('permanently deleted designs drop star and folder metadata without touching other entries', () => {
+  let organization = createHomeFolder({ folders: [], membership: {}, starred: [] }, 'Client', 'folder-1')
+  organization = moveHomeEntries(organization, ['a', 'b'], 'folder-1')
+  organization = toggleHomeStar(organization, 'a')
+  organization = toggleHomeStar(organization, 'b')
+  const next = removeHomeEntries(organization, ['a'])
+  expect(next.membership).toEqual({ b: 'folder-1' })
+  expect(next.starred).toEqual(['b'])
+  expect(removeHomeEntries(next, ['missing'])).toBe(next)
 })
