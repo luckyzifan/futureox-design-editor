@@ -505,9 +505,10 @@ describe('Issue #1529 — Figma & Sketch 2025.1.3 Shortcuts and Canvas Operation
     // 1. Double-clicking empty padding inside Component Instance `ids.a` drills into its children without detaching!
     await act(async () => { editor.select([ids.a]) })
     const instWorld = worldMatrix(editor.state.doc, ids.a)
+    const instPoint = apply(instWorld, { x: editor.state.doc.nodes[ids.a].width - 8, y: 8 })
     await act(async () => {
       canvasHost.dispatchEvent(new dom.window.MouseEvent('dblclick', {
-        bubbles: true, cancelable: true, button: 0, clientX: instWorld[4] + 2, clientY: instWorld[5] + 2,
+        bubbles: true, cancelable: true, button: 0, clientX: instPoint.x, clientY: instPoint.y,
       }))
     })
     expect(editor.state.doc.nodes[ids.a].instance).toBeDefined()

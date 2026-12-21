@@ -25,24 +25,36 @@ export interface ValidatedFigImage {
   height: number
 }
 
-// Only missing assets and unreadable image headers are recoverable. A
-// color-management or resource limit still rejects the import atomically.
-export class UnreadableFigImage extends Error {}
+// Missing assets, unreadable image headers, and per-image feature/resource
+// limits are recoverable as a placeholder on that layer. The reason is kept
+// for the per-layer warning while the error message stays stable for callers.
+export class UnreadableFigImage extends Error {
+  readonly reason?: string
+  constructor(message: string, reason?: string) {
+    super(message)
+    this.name = 'UnreadableFigImage'
+    this.reason = reason
+  }
+}
 
 function assertDimensions(width: number, height: number) {
   if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 ||
       width > MAX_FIG_IMAGE_DIM || height > MAX_FIG_IMAGE_DIM) {
-    throw new Error('FIG 嵌入图片尺寸无效或超过 8192×8192 上限')
+    const message = 'FIG 嵌入图片尺寸无效或超过 8192×8192 上限'
+    throw new UnreadableFigImage(message, message)
   }
   if (width * height > MAX_FIG_IMAGE_PIXELS) {
-    throw new Error('FIG 嵌入图片像素总数超过 16M 上限')
+    const message = 'FIG 嵌入图片像素总数超过 16M 上限'
+    throw new UnreadableFigImage(message, message)
   }
 }
 
 /** Fail-closed header inspection for embedded `.fig` images (PNG/JPEG/WebP/GIF/single-page TIFF).
  * Rejects unsupported containers (SVG/AVIF/fake RIFF), >12 MiB encoded data URIs,
  * corrupt/truncated headers, oversized dimensions, BigTIFF/multi-page TIFF, and
- * 16-bit/float bitmaps in unmanaged sRGB documents BEFORE publishing to the document. */
+ * 16-bit/float bitmaps in unmanaged sRGB documents BEFORE publishing to the document.
+ * Per-image failures throw UnreadableFigImage so callers can degrade that layer to
+ * a placeholder with a warning instead of rejecting the whole file. */
 export function validateFigImageBytes(
   bytes: Uint8Array,
   colorManaged: boolean,
@@ -72,7 +84,10 @@ export function validateFigImageBytes(
       throw new UnreadableFigImage('FIG 嵌入 PNG IHDR 参数无效')
     }
     if (bitDepth === 16 && !colorManaged) {
-      throw new Error('High-precision bitmap requires a color-managed document; source bytes retained')
+      throw new UnreadableFigImage(
+        'High-precision bitmap requires a color-managed document; source bytes retained',
+        '16-bit PNG: High-precision bitmap requires a color-managed document',
+      )
     }
     mime = 'image/png'
   }
@@ -95,7 +110,10 @@ export function validateFigImageBytes(
         if (segLen < 7) throw new UnreadableFigImage('FIG 嵌入 JPEG SOF 段截断')
         const precision = bytes[at + 2]
         if (precision > 8 && !colorManaged) {
-          throw new Error('High-precision bitmap requires a color-managed document; source bytes retained')
+          throw new UnreadableFigImage(
+            'High-precision bitmap requires a color-managed document; source bytes retained',
+            'High-precision JPEG bitmap requires a color-managed document',
+          )
         }
         height = view.getUint16(at + 3, false)
         width = view.getUint16(at + 5, false)
@@ -145,7 +163,7 @@ export function validateFigImageBytes(
     const nextIfdPos = ifdOffset + 2 + entryCount * 12
     if (entryCount === 0 || nextIfdPos + 4 > bytes.length) throw new UnreadableFigImage('FIG 嵌入 TIFF IFD 截断')
     const nextIfd = view.getUint32(nextIfdPos, le)
-    if (nextIfd !== 0) throw new Error('FIG 嵌入多页 TIFF 暂不支持')
+    if (nextIfd !== 0) throw new UnreadableFigImage('FIG 嵌入多页 TIFF 暂不支持', 'FIG 嵌入多页 TIFF 暂不支持')
     const readTagValue = (type: number, count: number, valuePos: number): number | undefined => {
       if (type === 3 && count === 1) return view.getUint16(valuePos, le)
       if (type === 4 && count === 1) return view.getUint32(valuePos, le)
@@ -174,7 +192,10 @@ export function validateFigImageBytes(
       }
     }
     if ((maxBitsPerSample > 8 || sampleFormat === 3) && !colorManaged) {
-      throw new Error('High-precision bitmap requires a color-managed document; source bytes retained')
+      throw new UnreadableFigImage(
+        'High-precision bitmap requires a color-managed document; source bytes retained',
+        'High-precision TIFF bitmap requires a color-managed document',
+      )
     }
     mime = 'image/tiff'
   } else {
@@ -184,7 +205,7 @@ export function validateFigImageBytes(
   assertDimensions(width, height)
   const encodedLen = 5 + mime.length + 8 + Math.ceil(bytes.length / 3) * 4
   if (encodedLen > maxEncodedBytes) {
-    throw new Error('Image exceeds 12 MB encoded limit')
+    throw new UnreadableFigImage('Image exceeds 12 MB encoded limit', 'Image exceeds 12 MB encoded limit')
   }
   return { mime, width, height }
 }

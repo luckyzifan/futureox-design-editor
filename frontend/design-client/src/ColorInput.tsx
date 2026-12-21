@@ -117,6 +117,7 @@ function LegacyColorInput({
   const documentSpace = editor?.state.doc.colorManagement?.documentSpace
   const shown = documentSpace === 'display-p3' && /^#[0-9a-f]{6}$/i.test(value) ? null : displayColorHex(value)
   const previewPaint = shown ? null : swatchPaint(value, documentSpace)
+  const wideReadout = previewPaint ? paintReadout(value) : ''
   return (
     <span
       className="color-input"
@@ -185,11 +186,11 @@ function LegacyColorInput({
             onCancel={() => setPickerOpen(false)}
             onSample={() => void sample()} />}
           {editableHex ? (
-            <DraftInput type="text" aria-label={label} className="color-readout" size={8} spellCheck={false}
-              value={paintReadout(value)} diagnosticFamily={InputFamily.color}
+            <DraftInput type="text" aria-label={label} className="color-readout" size={Math.max(8, wideReadout.length + 1)} spellCheck={false}
+              value={wideReadout} diagnosticFamily={InputFamily.color}
               normalize={text => commitPaintReadout(text, value, documentSpace)}
               validate={next => validColor(next, true)} onCommit={next => onChange(next)} />
-          ) : <span className="color-readout" title={value}>{paintReadout(value)}</span>}
+          ) : <span className="color-readout" title={value}>{wideReadout}</span>}
         </>
       ) : (
         <>

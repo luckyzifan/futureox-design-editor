@@ -100,6 +100,26 @@ function scaledPaints<T extends Paint>(paints: readonly T[], factor: number): T[
   if (!paints.some(paint => paint.tile)) return undefined
   return paints.map(paint => paint.tile ? { ...paint, tile: scaleTile(paint.tile, factor) } : paint)
 }
+function scaledSpatial(spatial: NonNullable<DesignNode['spatial']>, factor: number): NonNullable<DesignNode['spatial']> {
+  return {
+    ...spatial,
+    ...(spatial.pose ? {
+      pose: {
+        ...spatial.pose,
+        depth: clamp(spatial.pose.depth * factor, -1e6, 1e6),
+        ...(spatial.pose.extrusion ? {
+          extrusion: {
+            ...spatial.pose.extrusion,
+            depth: clamp(spatial.pose.extrusion.depth * factor, 0, 2000),
+          },
+        } : {}),
+      },
+    } : {}),
+    ...(spatial.perspective ? {
+      perspective: { ...spatial.perspective, distance: clamp(spatial.perspective.distance * factor, 1, 1e7) },
+    } : {}),
+  }
+}
 function bakedStyle(n: DesignNode, factor: number): Partial<DesignNode> {
   const patch: Partial<DesignNode> = { width: n.width * factor, height: n.height * factor }
   if (n.pathOffset !== undefined) patch.pathOffset = clamp(n.pathOffset * factor, -10000, 10000)
@@ -122,15 +142,7 @@ function bakedStyle(n: DesignNode, factor: number): Partial<DesignNode> {
       layers: n.vectorBrush.layers.map(layer => ({ ...layer, source: scaleNetwork(layer.source, factor) })),
     } : {}),
   }
-  if (n.spatial) patch.spatial = {
-    ...n.spatial,
-    ...(n.spatial.pose ? {
-      pose: { ...n.spatial.pose, depth: clamp(n.spatial.pose.depth * factor, -1e7, 1e7) },
-    } : {}),
-    ...(n.spatial.perspective ? {
-      perspective: { ...n.spatial.perspective, distance: clamp(n.spatial.perspective.distance * factor, 0.01, 1e7) },
-    } : {}),
-  }
+  if (n.spatial) patch.spatial = scaledSpatial(n.spatial, factor)
   const fills = scaledPaints(n.fills, factor)
   if (fills) patch.fills = fills
   if (n.radii.some(value => value !== 0)) patch.radii = n.radii.map(value => value * factor) as DesignNode['radii']
@@ -155,8 +167,12 @@ function bakedStyle(n: DesignNode, factor: number): Partial<DesignNode> {
   if (n.layout) {
     const layout = n.layout
     const track = (value: number) => clamp(value * factor, 0, 1e5)
-    const scaleTracks = (tracks: NonNullable<typeof layout.gridColumns> | undefined) => tracks?.map(item =>
-      item.mode === 'fixed' ? { ...item, value: track(item.value) } : item)
+    const scaleTracks = (tracks: NonNullable<typeof layout.gridColumns> | undefined) => tracks?.map(item => ({
+      ...item,
+      ...(item.mode === 'fixed' ? { value: track(item.value) } : {}),
+      ...(item.min !== undefined ? { min: track(item.min) } : {}),
+      ...(item.max !== undefined ? { max: track(item.max) } : {}),
+    }))
     patch.layout = {
       ...layout,
       gap: clamp(layout.gap * factor, -1e5, 1e5),
@@ -231,34 +247,83 @@ const INSTANCE_SCALE_FIELDS = new Set([
   'width', 'height', 'transform', 'fontSize', 'textStyle', 'textRuns',
   'fills', 'strokes', 'strokeWeights', 'effects', 'radii', 'cornerRadius',
   'layout', 'sizing', 'network', 'vectorGeometry', 'arc', 'points',
-  'innerRadius', 'clip', 'opacity', 'visible', 'blend', 'mask', 'repeat', 'constraints',
+  'innerRadius', 'clip', 'opacity', 'visible', 'blend', 'mask', 'repeat', 'constraints', 'spatial',
 ])
+type OverrideFields = Record<string, Record<string, unknown>>
+function mergeOverrideFields(...sources: Array<Record<string, unknown> | undefined>): Record<string, unknown> {
+  const merged: Record<string, unknown> = {}
+  for (const source of sources) if (source) for (const [field, value] of Object.entries(source))
+    if (value !== undefined) merged[field] = value
+  return merged
+}
+function overriddenNode(base: DesignNode, ...sources: Array<Record<string, unknown> | undefined>): DesignNode {
+  const node: Record<string, unknown> = { ...base }
+  for (const [field, value] of Object.entries(mergeOverrideFields(...sources))) {
+    if (!INSTANCE_SCALE_FIELDS.has(field)) continue
+    const current = node[field]
+    if ((field === 'sizing' || field === 'layout' || field === 'textStyle' || field === 'spatial') &&
+        value && typeof value === 'object' && !Array.isArray(value) &&
+        current && typeof current === 'object' && !Array.isArray(current)) {
+      node[field] = { ...(current as Record<string, unknown>), ...(value as Record<string, unknown>) }
+    } else node[field] = value
+  }
+  return node as unknown as DesignNode
+}
+function scaledOverrideFields(node: DesignNode, factor: number): Record<string, unknown> {
+  const fields: Record<string, unknown> = {}
+  for (const [field, value] of Object.entries(bakedStyle(node, factor)))
+    if (INSTANCE_SCALE_FIELDS.has(field) && value !== undefined) fields[field] = value
+  const t = node.transform
+  fields.transform = [t[0], t[1], t[2], t[3], t[4] * factor, t[5] * factor]
+  return fields
+}
 function scaledInstanceSubtree(doc: DesignDocument, n: DesignNode, factor: number): DesignNode['instance'] | undefined {
-  if (!n.instance) return undefined
-  const template = doc.nodes[n.instance.componentId]
+  const source = n.instance
+  if (!source) return undefined
+  const template = doc.nodes[source.componentId]
   if (!template?.component) return undefined
-  const overrides: Record<string, Record<string, unknown>> = {}
-  const visit = (parent: string, prefix: string) => {
-    for (const childId of doc.nodes[parent]?.children ?? []) {
+  const overrides: OverrideFields = {}
+  const qualify = (fields: Record<string, Record<string, unknown>>, prefix: string): OverrideFields => {
+    const qualified: OverrideFields = {}
+    for (const [path, value] of Object.entries(fields)) {
+      const key = path === '$root' ? `${prefix}/$root` : `${prefix}/${path}`
+      qualified[key] = value
+    }
+    return qualified
+  }
+  const visit = (parent: string, prefix: string, local: OverrideFields, depth: number): void => {
+    if (depth > 32) return
+    const container = doc.nodes[parent]
+    if (!container) return
+    for (const childId of container.children) {
       const child = doc.nodes[childId]
       if (!child) continue
       const key = prefix + (child.componentKey || child.id)
-      const t = child.transform
-      const fields: Record<string, unknown> = {}
-      for (const [field, value] of Object.entries(bakedStyle(child, factor)))
-        if (INSTANCE_SCALE_FIELDS.has(field) && value !== undefined) fields[field] = value
-      fields.transform = [t[0], t[1], t[2], t[3], t[4] * factor, t[5] * factor]
-      overrides[key] = { ...(n.instance!.overrides[key] ?? {}), ...fields }
-      if (!child.instance) visit(child.id, key + '/')
+      const owned: Record<string, unknown> | undefined = source.overrides[key]
+      const rootScoped: Record<string, unknown> | undefined = child.instance
+        ? mergeOverrideFields(local[`${key}/$root`], source.overrides[`${key}/$root`])
+        : undefined
+      const base = overriddenNode(child, local[key], rootScoped, owned)
+      const fields = scaledOverrideFields(base, factor)
+      overrides[key] = { ...(owned ?? {}), ...fields }
+      if (!child.instance) continue
+      const nestedLocal = { ...qualify(child.instance.overrides, key), ...local }
+      const swap: string | undefined = typeof owned?.swapComponent === 'string' ? owned.swapComponent
+        : typeof rootScoped?.swapComponent === 'string' ? rootScoped.swapComponent : undefined
+      const target = swap ?? child.instance.componentId
+      if (doc.nodes[target]?.component) visit(target, `${key}/`, nestedLocal, depth + 1)
     }
   }
-  visit(template.id, '')
-  const root: Record<string, unknown> = { ...(n.instance.overrides.$root ?? {}), width: n.width * factor, height: n.height * factor }
-  const rootStyle = bakedStyle(n, factor)
-  if (n.sizing && rootStyle.sizing) root.sizing = rootStyle.sizing
+  visit(template.id, '', {}, 0)
+  const rootBase = overriddenNode(template, source.overrides.$root)
+  if (!source.overrides.$root || !Object.hasOwn(source.overrides.$root, 'width')) rootBase.width = n.width
+  if (!source.overrides.$root || !Object.hasOwn(source.overrides.$root, 'height')) rootBase.height = n.height
+  const root: Record<string, unknown> = { ...(source.overrides.$root ?? {}) }
+  for (const [field, value] of Object.entries(bakedStyle(rootBase, factor)))
+    if (INSTANCE_SCALE_FIELDS.has(field) && value !== undefined) root[field] = value
   return {
-    ...n.instance,
-    overrides: { ...n.instance.overrides, ...overrides, $root: root },
+    ...source,
+    overrides: { ...source.overrides, ...overrides, $root: root },
   }
 }
 /** Bake a uniform factor into geometry for the selected roots and their
@@ -282,6 +347,14 @@ export function scaleSubtreePatches(doc: DesignDocument, ids: readonly string[],
     if (n.instance) {
       const instance = scaledInstanceSubtree(doc, n, factor)
       if (instance) patches[id] = { ...patches[id], instance }
+      const rootOverrides = n.instance.overrides.$root ?? {}
+      const rootSpatial = instance?.overrides.$root?.spatial
+      if (Object.hasOwn(rootOverrides, 'spatial') && rootOverrides.spatial === null) {
+        const rest = { ...patches[id] }
+        delete rest.spatial
+        patches[id] = rest
+      } else if (rootSpatial && typeof rootSpatial === 'object')
+        patches[id] = { ...patches[id], spatial: rootSpatial as DesignNode['spatial'] }
       return
     }
     if (n.instanceOrigin) return

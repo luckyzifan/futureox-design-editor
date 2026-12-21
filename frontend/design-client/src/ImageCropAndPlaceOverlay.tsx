@@ -3,7 +3,7 @@ import type { Editor } from './engine'
 import { apply, inverse, matrixString, worldMatrix } from './geometry'
 import { rotatedResizeCursor } from './rotated-cursor'
 import { screenToWorld, type CanvasCamera, type CanvasSize } from './canvas-camera'
-import { imagePixelMatrix, panImageTransform, resizeImageTransform } from './image-crop'
+import { imageCursorMatrix, imagePixelMatrix, panImageTransform, resizeImageTransform } from './image-crop'
 import type { Bounds, DesignNode, Matrix, Point } from './model'
 import {
   canFillNodeWithPlacedImage,
@@ -85,6 +85,9 @@ export function InteractiveCropSvg({
   const drag = useRef<{ pointerId: number; handle: CropHandle; startLocal: Point; startTransform: Matrix } | null>(null)
   const inv = inverse(world)
   const pixels = imagePixelMatrix(transform, node.width, node.height)
+  // Crop handle axes follow the placed image transform, then the node world
+  // matrix, so a 90-degree image rotation swaps edge/corner cursors honestly.
+  const cursorMatrix = imageCursorMatrix(world, transform, node.width, node.height)
   const pointAt = (u: number, v: number) => ({
     x: pixels[0] * u + pixels[2] * v + pixels[4],
     y: pixels[1] * u + pixels[3] * v + pixels[5],
@@ -212,7 +215,7 @@ export function InteractiveCropSvg({
               fill="#ffffff"
               stroke="#0d99ff"
               strokeWidth={1.25 / zoom}
-              style={{ cursor: rotatedResizeCursor(handle.rx - 0.5, handle.ry - 0.5, world) }}
+              style={{ cursor: rotatedResizeCursor(handle.rx - 0.5, handle.ry - 0.5, cursorMatrix) }}
               onPointerDown={event => begin(event, handle.id)}
               {...events}
             />

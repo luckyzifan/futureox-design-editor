@@ -100,6 +100,33 @@ test('HTML ZIP admission accepts only the fixed design bundle', () => {
   assert.equal(reason(() => validateProductExport('html-zip', Buffer.concat([productZip(), Buffer.from([0])]))), 'eocd')
 })
 
+test('Tailwind ZIP admission accepts only the fixed two-entry handoff bundle', () => {
+  const html = '<!doctype html>\n<html lang="en">\n<head>\n  <meta charset="utf-8" />\n  <title>Demo</title>\n</head>\n<body class="m-0 antialiased">\n<main class="relative min-h-screen">\n  <section class="w-[80px] h-[40px]"></section>\n</main>\n</body>\n</html>'
+  const manifest = { nodeCount: 1, truncated: false, classesByNode: { n1: 'w-[80px] h-[40px]' } }
+  const tailwindZip = ({ html: page = html, manifest: data = manifest, extra = [] } = {}) => makeZip([
+    ['index.html', Buffer.from(page)],
+    ['tailwind-classes.json', Buffer.from(JSON.stringify(data))],
+    ...extra,
+  ])
+  const zip = tailwindZip()
+  assert.deepEqual(validateProductExport('tailwind-zip', zip), zip)
+  assert.equal(reason(() => validateProductExport('html-zip', zip)), 'entries')
+  assert.equal(reason(() => validateProductExport('tailwind-zip', productZip())), 'entries')
+  assert.equal(reason(() => validateProductExport('tailwind-zip', tailwindZip({ extra: [['styles.css', Buffer.from('.x{}')]] }))), 'entries')
+  assert.equal(reason(() => validateProductExport('tailwind-zip', makeZip([['index.html', Buffer.from(html)]]))), 'entries')
+  assert.equal(reason(() => validateProductExport('tailwind-zip', tailwindZip({ html: '<!doctype html><main class="relative"><script>bad()</script></main></html>' }))), 'bundle')
+  assert.equal(reason(() => validateProductExport('tailwind-zip', tailwindZip({ html: '<!doctype html><main class="relative"><img src=x></main></html>' }))), 'bundle')
+  assert.equal(reason(() => validateProductExport('tailwind-zip', tailwindZip({ html: '<!doctype html><main class="other"></main></html>' }))), 'bundle')
+  assert.equal(reason(() => validateProductExport('tailwind-zip', tailwindZip({ manifest: { ...manifest, nodeCount: -1 } }))), 'bundle')
+  assert.equal(reason(() => validateProductExport('tailwind-zip', tailwindZip({ manifest: { ...manifest, extra: true } }))), 'bundle')
+  assert.equal(reason(() => validateProductExport('tailwind-zip', tailwindZip({ manifest: { ...manifest, classesByNode: { n1: '<script>' } } }))), 'bundle')
+  assert.equal(reason(() => validateProductExport('tailwind-zip', tailwindZip({ manifest: { ...manifest, classesByNode: { a: 'x', b: 'y' }, nodeCount: 1 } }))), 'bundle')
+  assert.equal(exportDialogName('tailwind-zip', '../outside.zip'), 'design-tailwind.zip')
+  for (const locale of ['zh-CN', 'en']) {
+    assert.match(desktopText[locale].productExportRejected('tailwind-zip'), /Tailwind|tailwind/)
+  }
+})
+
 test('asset ZIP admission binds the manifest to the delivered entries', () => {
   const item = { path: 'Layer..v2.png', format: 'png', status: 'delivered', bytes: PNG.length,
     sha256: createHash('sha256').update(PNG).digest('hex') }
@@ -250,7 +277,9 @@ test('HTML ZIP admits fixed local vector paths and rejects unknown SVG content (
   const vector = start + path + '</svg>'
   const gradient = start + '<defs><linearGradient id="shape-fill" color-interpolation="sRGB"><stop offset="0" stop-color="#111"/></linearGradient></defs>' +
     '<path d="M0 0 L20 0 Z" fill="url(#shape-fill)"/></svg>'
-  for (const markup of [vector, gradient, start + '<image href="assets/image-1.png" x="0" y="0"/></svg>']) {
+  const repeated = start + '<defs><linearGradient id="shape-fill" spreadMethod="repeat" color-interpolation="sRGB"><stop offset="0" stop-color="#111"/></linearGradient></defs>' +
+    '<path d="M0 0 L20 0 Z" fill="url(#shape-fill)"/></svg>'
+  for (const markup of [vector, gradient, repeated, start + '<image href="assets/image-1.png" x="0" y="0"/></svg>']) {
     const zip = wrap(markup)
     assert.deepEqual(validateProductExport('html-zip', zip), zip)
   }
@@ -263,6 +292,8 @@ test('HTML ZIP admits fixed local vector paths and rejects unknown SVG content (
     start + '<image href="https://example.invalid/picture.png"/></svg>',
     start + '<image href="assets/missing.png"/></svg>',
     start + '<path d="M0 0" fill="url(https://example.invalid)"/></svg>',
+    repeated.replace('spreadMethod="repeat"', 'spreadMethod="arbitrary"'),
+    repeated.replace('spreadMethod="repeat"', 'spreadMethod="repeat" onload="bad"'),
     start + vector + '</svg>', start + path, vector + '</svg>',
   ]) assert.equal(reason(() => validateProductExport('html-zip', wrap(markup))), 'bundle')
 })

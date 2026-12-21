@@ -99,6 +99,75 @@ test('a wrapped first glyph reports its own line for the caret and selection rec
   expect(Number(caretRect.getAttribute('y'))).toBeCloseTo(layout.lines[1].y, 3)
 })
 
+test('text-on-path caret and selection overlays align to glyph top above the path baseline (#4453)', async () => {
+  editor.update([text.id], n => {
+    n.text = 'Hello path'
+    n.width = 240
+    n.height = 80
+    n.fontSize = 20
+    n.textStyle = { ...defaultTextStyle(), lineHeight: 1.3 }
+    n.textPath = {
+      network: {
+        fillRule: 'nonzero',
+        vertices: [{ id: 'a', x: 0, y: 50 }, { id: 'b', x: 220, y: 50 }],
+        edges: [{ id: 'e', from: 'a', to: 'b' }],
+      },
+      offset: 0, normal: 0, reverse: false,
+    }
+  }, 'path fixture')
+  const pathNode = editor.state.doc.nodes[text.id]
+  const layout = kernelTextLayout(pathNode)
+  expect(layout.glyphs.every(glyph => glyph.pathTransform)).toBe(true)
+  const line = layout.lines[0], baseline = layout.glyphs[0].y
+  const expectedTop = line.baselineOffset !== undefined ? line.baselineOffset - line.height : line.y - baseline
+  expect(expectedTop).toBeLessThan(-8)
+  await render([1, 0, 0, 1, 0, 0])
+  const area = input()
+  await act(async () => {
+    area.focus()
+    area.setSelectionRange(1, 4)
+    document.dispatchEvent(new Event('selectionchange', { bubbles: true }))
+  })
+  const selectionRect = mount.querySelector('svg rect[fill="#0d99ff"]')!
+  expect(selectionRect.getAttribute('transform')).toBeTruthy()
+  expect(Number(selectionRect.getAttribute('y'))).toBeCloseTo(expectedTop, 5)
+  expect(Number(selectionRect.getAttribute('y')) + Number(selectionRect.getAttribute('height'))).toBeCloseTo(expectedTop + line.height, 5)
+  await act(async () => {
+    area.setSelectionRange(2, 2)
+    document.dispatchEvent(new Event('selectionchange', { bubbles: true }))
+  })
+  const caretRect = mount.querySelector('svg rect[fill="#7755dd"]')!
+  expect(caretRect.getAttribute('transform')).toBeTruthy()
+  expect(Number(caretRect.getAttribute('y'))).toBeCloseTo(expectedTop, 5)
+  expect(Number(caretRect.getAttribute('y'))).toBeLessThan(0)
+  expect(Number(caretRect.getAttribute('height'))).toBeCloseTo(line.height, 5)
+})
+
+test('Cmd+I and Cmd+U cancel inherited whole-layer styles on a substring with explicit false (#4453)', async () => {
+  Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' })
+  editor.update([text.id], n => {
+    n.text = 'Hello'
+    n.textStyle = { ...defaultTextStyle(), italic: true }
+    n.textRuns = [{ start: 0, end: 5, underline: true }]
+  }, 'whole layer styles')
+  await render([1, 0, 0, 1, 0, 0])
+  const area = input()
+  await act(async () => {
+    area.focus()
+    area.setSelectionRange(1, 3)
+    document.dispatchEvent(new Event('selectionchange', { bubbles: true }))
+  })
+  type DraftRun = { start: number; end: number; underline?: boolean; italic?: boolean }
+  await act(async () => area.dispatchEvent(new KeyboardEvent('keydown', { key: 'u', code: 'KeyU', metaKey: true, bubbles: true, cancelable: true })))
+  let runs = preview.mock.calls.at(-1)![0].textRuns as DraftRun[] | undefined
+  expect(runs).toEqual(expect.arrayContaining([expect.objectContaining({ start: 1, end: 3, underline: false })]))
+  expect(runs?.filter(run => run.start < 1 || run.end > 3).every(run => run.underline === true)).toBe(true)
+  await act(async () => area.dispatchEvent(new KeyboardEvent('keydown', { key: 'i', code: 'KeyI', metaKey: true, bubbles: true, cancelable: true })))
+  runs = preview.mock.calls.at(-1)![0].textRuns as DraftRun[] | undefined
+  expect(runs).toEqual(expect.arrayContaining([expect.objectContaining({ start: 1, end: 3, italic: false })]))
+  expect(runs?.find(run => run.start <= 1 && run.end >= 3)?.italic).toBe(false)
+})
+
 test('Tab indents the edited list instead of moving focus out and closing the editor', async () => {
   editor.update([text.id], n => {
     n.text = 'One\nTwo'
@@ -118,6 +187,34 @@ test('Tab indents the edited list instead of moving focus out and closing the ed
   expect(back.defaultPrevented).toBe(true)
   expect(editor.state.doc.nodes[text.id].textRuns?.every(run => run.paragraph?.listLevel === 0)).toBe(true)
   expect(close).not.toHaveBeenCalled()
+})
+
+test('Tab in plain text is prevented instead of blurring and closing the edit session', async () => {
+  await render([1, 0, 0, 1, 0, 0])
+  const area = input()
+  await act(async () => area.focus())
+  const tab = new KeyboardEvent('keydown', { key: 'Tab', code: 'Tab', bubbles: true, cancelable: true })
+  await act(async () => area.dispatchEvent(tab))
+  expect(tab.defaultPrevented).toBe(true)
+  expect(close).not.toHaveBeenCalled()
+  expect(document.activeElement).toBe(area)
+})
+
+test('caret and edit border stay one CSS pixel wide at high zoom', async () => {
+  await render([16, 0, 0, 16, 0, 0])
+  const area = input()
+  await act(async () => {
+    area.focus()
+    area.setSelectionRange(0, 0)
+    document.dispatchEvent(new Event('selectionchange', { bubbles: true }))
+  })
+  const caret = mount.querySelector('svg rect[fill="#7755dd"]')!
+  expect(Number(caret.getAttribute('width'))).toBeCloseTo(1 / 16, 6)
+  const border = mount.querySelector('[data-testid="canvas-text-edit-border"]')!
+  expect(Number(border.getAttribute('stroke-width'))).toBeCloseTo(1 / 16, 6)
+  await render([2, 0, 0, 2, 0, 0])
+  expect(Number(mount.querySelector('svg rect[fill="#7755dd"]')!.getAttribute('width'))).toBeCloseTo(0.5, 6)
+  expect(Number(mount.querySelector('[data-testid="canvas-text-edit-border"]')!.getAttribute('stroke-width'))).toBeCloseTo(0.5, 6)
 })
 
 test('floating underline toggles off and a collapsed caret formats without throwing', async () => {
@@ -253,6 +350,41 @@ test.each(['figma', 'sketch'] as const)('%s leaves Escape with the active compos
   }
 })
 
+test('#4416 cancelling an empty new text layer rolls back creation so one undo restores the prior shape state', async () => {
+  editor.load(blank('empty text creation'))
+  const before = editor.state.doc
+  const rect = node('rectangle', 40, 50, 60, 40)
+  const createdRect = editor.change('创建矩形', draft => {
+    draft.nodes[rect.id] = rect
+    draft.pages[0].children.push(rect.id)
+  }, [rect.id])
+  expect(createdRect.status).toBe('committed')
+  const empty = node('text', 120, 90, 1, 20)
+  empty.text = ''
+  const createdText = editor.change('创建文字', draft => {
+    draft.nodes[empty.id] = empty
+    draft.pages[0].children.push(empty.id)
+  }, [empty.id])
+  expect(createdText.status).toBe('committed')
+  expect(editor.undoLabel).toBe('创建文字')
+  expect(editor.state.doc.nodes[empty.id]).toBeDefined()
+  await act(async () => root.render(<CanvasTextEditor
+    node={editor.state.doc.nodes[empty.id]} document={editor.state.doc} editor={editor}
+    matrix={[1, 0, 0, 1, 0, 0]} viewport={{ width: 1000, height: 700 }} onClose={close} onPreview={preview}
+    discardIfEmpty newLayer />))
+  const area = input()
+  await act(async () => area.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })))
+  expect(close).toHaveBeenCalledTimes(1)
+  expect(editor.state.doc.nodes[empty.id]).toBeUndefined()
+  expect(editor.state.doc.nodes[rect.id]).toBeDefined()
+  expect(editor.undoLabel).toBe('创建矩形')
+  expect(editor.canUndo).toBe(true)
+  editor.undo()
+  expect(editor.state.doc).toEqual(before)
+  expect(editor.state.doc.nodes[empty.id]).toBeUndefined()
+  expect(editor.canUndo).toBe(false)
+})
+
 test('sketch CanvasTextEditor commits on Escape and syncs default text layer name', async () => {
   const previousMode = interfacePreference.getSnapshot().uiMode
   interfacePreference.set({ uiMode: 'sketch' })
@@ -338,7 +470,6 @@ test('active IME composition preserves draft text and typingStyle until composit
     area.dispatchEvent(new KeyboardEvent('keydown', { key: 'b', code: 'KeyB', ctrlKey: true, bubbles: true, cancelable: true }))
   })
   const previewCountBeforeIme = preview.mock.calls.length
-  const preImeText = preview.mock.calls.at(-1)?.[0]?.text ?? 'Hello text'
 
   await act(async () => {
     area.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '' }))
@@ -350,9 +481,12 @@ test('active IME composition preserves draft text and typingStyle until composit
       area.dispatchEvent(new Event('input', { bubbles: true }))
     })
   }
-  // Pre-edit must NOT mutate committed draft.text or consume typingStyle!
-  expect(preview.mock.calls.length).toBe(previewCountBeforeIme)
-  expect(preview.mock.calls.at(-1)?.[0]?.text ?? 'Hello text').toBe(preImeText)
+  // Pre-edit is visible on the canvas preview without mutating the committed
+  // document or consuming typingStyle.
+  const previewCountBeforeCommit = preview.mock.calls.length
+  expect(previewCountBeforeCommit).toBeGreaterThan(previewCountBeforeIme)
+  expect(preview.mock.calls.at(-1)![0].text).toBe('Hello nihao text')
+  expect(editor.state.doc.nodes[text.id].text).toBe('Hello text')
 
   // Now commit IME result ('你好') once on compositionend.
   await act(async () => {
@@ -362,12 +496,113 @@ test('active IME composition preserves draft text and typingStyle until composit
     // Browser may also fire a trailing input event with the identical value right after compositionend.
     area.dispatchEvent(new Event('input', { bubbles: true }))
   })
-  expect(preview.mock.calls.length).toBe(previewCountBeforeIme + 1)
+  expect(preview.mock.calls.length).toBe(previewCountBeforeCommit + 1)
   const committedDraft = preview.mock.calls.at(-1)![0]
   expect(committedDraft.text).toBe('Hello你好 text')
   expect(committedDraft.textRuns).toEqual(
     expect.arrayContaining([expect.objectContaining({ start: 5, end: 7, weight: 700 })]),
   )
+})
+
+test('right inspector focus keeps rich text editing alive and preserves range formatting', async () => {
+  await render([1, 0, 0, 1, 0, 0])
+  const area = input()
+  await act(async () => {
+    area.focus()
+    area.setSelectionRange(0, 5)
+    document.dispatchEvent(new Event('selectionchange', { bubbles: true }))
+  })
+  const bold = toolbar().querySelector<HTMLButtonElement>('button[aria-label="粗体"]')!
+  await act(async () => bold.click())
+  const inspector = document.createElement('div')
+  inspector.className = 'properties-content'
+  const inspectorInput = document.createElement('input')
+  inspector.append(inspectorInput)
+  document.body.append(inspector)
+  try {
+    await act(async () => {
+      inspectorInput.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 }))
+      inspectorInput.focus()
+    })
+    expect(close).not.toHaveBeenCalled()
+    expect(mount.querySelector('.rich-text-editor')).not.toBeNull()
+    expect(editor.state.doc.nodes[text.id].textRuns).toEqual(
+      expect.arrayContaining([expect.objectContaining({ start: 0, end: 5, weight: 700 })]),
+    )
+    // A whole-layer inspector edit lands without clearing the range run.
+    await act(async () => {
+      editor.updateProperties([text.id], n => { n.fontSize = 24 }, '修改文字排版')
+    })
+    await render([1, 0, 0, 1, 0, 0])
+    expect(preview.mock.calls.at(-1)![0].fontSize).toBe(24)
+    expect(preview.mock.calls.at(-1)![0].textRuns).toEqual(
+      expect.arrayContaining([expect.objectContaining({ start: 0, end: 5, weight: 700 })]),
+    )
+    const complete = Array.from(toolbar().querySelectorAll<HTMLButtonElement>('button')).find(button => button.textContent === '完成')!
+    await act(async () => complete.click())
+    expect(editor.state.doc.nodes[text.id].fontSize).toBe(24)
+    expect(editor.state.doc.nodes[text.id].textRuns).toEqual(
+      expect.arrayContaining([expect.objectContaining({ start: 0, end: 5, weight: 700 })]),
+    )
+  } finally {
+    inspector.remove()
+  }
+})
+
+test('floating rich text toolbar reports Mixed states and font size commits on Enter/blur only', async () => {
+  editor.update([text.id], n => {
+    n.text = 'Hello text'
+    n.fontSize = 12
+    n.textRuns = [
+      { start: 0, end: 5, weight: 700, fontSize: 20 },
+      { start: 5, end: 10, weight: 400, fontSize: 12 },
+    ]
+  }, 'mixed fixture')
+  const previous = interfacePreference.getSnapshot()
+  interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
+  try {
+    await render([1, 0, 0, 1, 0, 0])
+    const area = input()
+    await act(async () => {
+      area.focus()
+      area.setSelectionRange(0, 10)
+      document.dispatchEvent(new Event('selectionchange', { bubbles: true }))
+    })
+    expect(toolbar().querySelector('button[aria-label="粗体"]')!.getAttribute('aria-pressed')).toBe('mixed')
+    const sizeInput = toolbar().querySelector<HTMLInputElement>('input[aria-label="选中文字字号"]')!
+    const weightInput = toolbar().querySelector<HTMLInputElement>('input[aria-label="选中文字字重"]')!
+    expect(sizeInput.value).toBe('')
+    expect(sizeInput.placeholder).toBe('混合')
+    expect(weightInput.value).toBe('')
+    expect(weightInput.placeholder).toBe('混合')
+    const styleSelect = toolbar().querySelector<HTMLElement>('[data-testid="rich-text-font-style-select"]')!
+    const styleLabel = styleSelect.tagName === 'SELECT'
+      ? styleSelect.querySelector('option')?.textContent
+      : styleSelect.querySelector('.figma-font-style-label')?.textContent
+    expect(styleLabel).toBe('混合')
+
+    const beforeInput = preview.mock.calls.length
+    const setValue = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!
+    await act(async () => {
+      sizeInput.focus()
+      setValue.call(sizeInput, '2')
+      sizeInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    await act(async () => {
+      setValue.call(sizeInput, '24')
+      sizeInput.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(preview.mock.calls.length).toBe(beforeInput)
+    await act(async () => {
+      sizeInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    })
+    expect(preview.mock.calls.length).toBeGreaterThan(beforeInput)
+    const sizedRuns = preview.mock.calls.at(-1)![0].textRuns
+    expect(sizedRuns.length).toBe(2)
+    expect(sizedRuns.every((run: any) => run.start >= 0 && run.end <= 10 && run.fontSize === 24)).toBe(true)
+  } finally {
+    interfacePreference.set({ locale: previous.locale, uiMode: previous.uiMode })
+  }
 })
 
 test('double click selects a word and triple click selects the paragraph', async () => {

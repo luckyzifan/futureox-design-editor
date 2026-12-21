@@ -64,6 +64,8 @@ mod gradient_composite;
 pub use gradient_composite::{
     gradient_blur_composite, gradient_blur_composite_at, gradient_endpoint_mix_at,
 };
+mod tint;
+pub(crate) use tint::{blend_texture, tint_atop};
 
 /// One separable tent whose radius follows the two authored endpoints.
 /// The pass along the segment runs first, so a row or column of one radius
@@ -3265,6 +3267,18 @@ pub(crate) fn glass_unmasked(
     material: crate::material::GlassMaterial,
     rgba8: bool,
 ) -> Result<Surface, String> {
+    glass_unmasked_tinted(backdrop, mask, material, rgba8, None)
+}
+
+/// Apply the authored material tint before any RGBA8 materialization so the
+/// CPU fallback agrees with the GPU materialGlass shader.
+pub(crate) fn glass_unmasked_tinted(
+    backdrop: &Surface,
+    mask: &Surface,
+    material: crate::material::GlassMaterial,
+    rgba8: bool,
+    tint: Option<Pixel>,
+) -> Result<Surface, String> {
     let depth = material.depth;
     let refraction = material.refraction;
     let light = material.light;
@@ -3399,6 +3413,7 @@ pub(crate) fn glass_unmasked(
                     material,
                     !rgba8,
                 );
+                let pixel = tint_atop(pixel, tint);
                 result.pixels[y as usize * r.w as usize + x as usize] = if rgba8 {
                     pixel.rgba8_quantized()
                 } else {

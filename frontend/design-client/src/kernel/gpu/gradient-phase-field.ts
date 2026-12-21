@@ -25,25 +25,30 @@ fn gpfAxisTuple(point:vec2<i32>,phase:u32,shape:vec2<i32>)->vec4<f32>{
  let index=phase*u32(shape.x*shape.y)+u32(q.y*shape.x+q.x);let width=textureDimensions(sourceD,0).x;
  return textureLoad(sourceD,vec2<i32>(i32(index%width),i32(index/width)),0);
 }
+// The uploaded phase field is always 2048 pixels wide (gradientPhaseFieldLayout).
+// Constant width turns every word lookup into a mask/shift instead of a runtime
+// textureDimensions query plus integer division/modulo.
 fn gpfWord(index:u32)->u32{
- let width=textureDimensions(sourceD,0).x;
- let bytes=vec4<u32>(round(textureLoad(sourceD,vec2<i32>(i32(index%width),i32(index/width)),0)*255.));
+ let bytes=vec4<u32>(round(textureLoad(sourceD,vec2<i32>(i32(index&2047u),i32(index>>11u)),0)*255.));
  return bytes.x|(bytes.y<<8u)|(bytes.z<<16u)|(bytes.w<<24u);
 }
-fn gpfEntry(point:vec2<i32>)->vec3<u32>{
- let size=vec2<i32>(i32(gpfWord(1u)),i32(gpfWord(2u)));
- let q=vec2<u32>(clamp(point,vec2<i32>(0),size-1));
- let entry=gpfWord(8u+(q.y/8u)*gpfWord(3u)+q.x/8u);
+struct GpfHeader{size:vec2<i32>,stride:u32}
+fn gpfHeader()->GpfHeader{
+ return GpfHeader(vec2<i32>(i32(gpfWord(1u)),i32(gpfWord(2u))),gpfWord(3u));
+}
+fn gpfEntry(point:vec2<i32>,header:GpfHeader)->vec3<u32>{
+ let q=vec2<u32>(clamp(point,vec2<i32>(0),header.size-1));
+ let entry=gpfWord(8u+(q.y/8u)*header.stride+q.x/8u);
  return vec3<u32>(entry>>30u,entry&0x3fffffffu,(q.y%8u)*8u+q.x%8u);
 }
-fn gpfBase(point:vec2<i32>)->u32{
- let e=gpfEntry(point);
+fn gpfBase(point:vec2<i32>,header:GpfHeader)->u32{
+ let e=gpfEntry(point,header);
  if(e.x==3u){return gpfWord(e.y);}
  if(e.x==2u){return gpfWord(e.y+e.z*4u);}
  return gpfWord(e.y+2u+e.z);
 }
-fn gpfCode(point:vec2<i32>,phase:u32)->u32{
- let e=gpfEntry(point);let mode=e.x;let at=e.y;let pixel=e.z;
+fn gpfCode(point:vec2<i32>,phase:u32,header:GpfHeader)->u32{
+ let e=gpfEntry(point,header);let mode=e.x;let at=e.y;let pixel=e.z;
  if(mode==3u){return gpfWord(at);}
  if(mode==2u){return gpfWord(at+pixel*4u+phase);}
  let q=gpfWord(at+2u+pixel);if(phase==0u){return q;}
@@ -57,23 +62,23 @@ fn gpfCode(point:vec2<i32>,phase:u32)->u32{
  let packed=gpfWord(at+2u+64u+index/perWord)>>((index%perWord)*bits);
  let residual=bitcast<i32>(packed<<(32u-bits))>>(32u-bits);
  let base=bitcast<i32>(q);
- let dy=bitcast<i32>(gpfBase(point+vec2<i32>(0,1)))-base;
+ let dy=bitcast<i32>(gpfBase(point+vec2<i32>(0,1),header))-base;
  var prediction=0;
  if(phase==2u){
-  let dl=bitcast<i32>(gpfBase(point+vec2<i32>(-1,0)))-base;
-  let dly=bitcast<i32>(gpfBase(point+vec2<i32>(-1,1)))-base;
+  let dl=bitcast<i32>(gpfBase(point+vec2<i32>(-1,0),header))-base;
+  let dly=bitcast<i32>(gpfBase(point+vec2<i32>(-1,1),header))-base;
   prediction=(dl+dly+3*dy)/8;
  }else{
-  let dx=bitcast<i32>(gpfBase(point+vec2<i32>(1,0)))-base;
-  let dxy=bitcast<i32>(gpfBase(point+vec2<i32>(1,1)))-base;
+  let dx=bitcast<i32>(gpfBase(point+vec2<i32>(1,0),header))-base;
+  let dxy=bitcast<i32>(gpfBase(point+vec2<i32>(1,1),header))-base;
   if(phase==1u){prediction=(3*dx+dy+dxy)/8;}else{prediction=(dx+9*dy+3*dxy)/16;}
  }
  return q+bitcast<u32>(prediction+residual);
 }
 fn gpfTuple(point:vec2<i32>,phase:u32)->vec4<f32>{
- let size=vec2<i32>(i32(gpfWord(1u)),i32(gpfWord(2u)));
+ let header=gpfHeader();let size=header.size;
  if(any(point<vec2<i32>(0))||any(point>=size)){return vec4<f32>(0);}
- let code=gpfCode(point,phase);
+ let code=gpfCode(point,phase,header);
  if(code==0x40a00000u){return vec4<f32>(-1.,-1.,0.,0.);}
  if(code>=0x40000000u&&code<=0x40800000u){let i=f32((code-0x40000000u)>>22u);return vec4<f32>(i,i,0.,0.);}
  let i=f32(code>>31u);return vec4<f32>(i,i+1.,bitcast<f32>(code&0x7fffffffu),0.);

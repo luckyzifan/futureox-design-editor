@@ -16,6 +16,7 @@ import { GRADIENT_PAINT_OVER_MODE, gradientFieldMaximumStop, gradientPaintOverWg
 import { captureDeviceDiagnosticRequest, deviceDiagnosticFields, registerDeviceDiagnosticOwner, recordDeviceLifecycle, recordDeviceDiagnostic, recordDeviceCallback, deviceLifecyclePhase, deviceLostReason } from './device-lifecycle-diagnostics'
 import { markRenderFailure, renderFailureFields, withRenderFailureStage } from '../render-failure-telemetry'
 import { recordGpuDiagnostic, gpuDiagnosticsEnabled } from '../../../../design-desktop/src/render-terminal-diagnostics.mjs'
+import { reportOptionalRenderFallback } from './fallback-diagnostics'
 import { QueueWaitStats, queueWaitReasons, type QueueWaitReason } from './queue-wait-stats'
 import { isOptInFlagEnabled } from '../render-flag-policy'
 import { ReadbackStagingPool, type ReadbackStagingLease } from './readback-staging-pool'
@@ -1550,7 +1551,7 @@ fn canonicalShadowZero(v:vec4<f32>)->vec4<f32>{
       return specialization
     } catch (error) {
       // Fail closed to the generic entries and their constants.
-      console.warn('Compositor entry specialization unavailable; using generic entries', error)
+      reportOptionalRenderFallback('Compositor entry specialization unavailable; using generic entries', error)
       this.noteSpecialization({ ready: 0 })
       return undefined
     }
@@ -1831,7 +1832,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
           this.canvasGaussianScalarPipeline = scalarPipe
         } catch (error) {
           this.canvasGaussianFailed = true
-          console.warn('Canvas separable gaussian unavailable; using box filter path', error)
+          reportOptionalRenderFallback('Canvas separable gaussian unavailable; using box filter path', error)
         }
       }
       if (this.canvasTextureRequested && !this.canvasTexturePipeline && !this.canvasTextureFailed) {
@@ -1855,7 +1856,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
           this.canvasTexturePipeline = pipeline
         } catch (error) {
           this.canvasTextureFailed = true
-          console.warn('Canvas procedural texture unavailable; using CPU displacement field', error)
+          reportOptionalRenderFallback('Canvas procedural texture unavailable; using CPU displacement field', error)
         }
       }
     })() : undefined
@@ -2014,7 +2015,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         this.canvasSpatialPipelines.set(mode, pipeline)
       } catch (error) {
         this.canvasSpatialFailed.add(mode)
-        console.warn('Canvas spatial blur unavailable; using exact filter', error)
+        reportOptionalRenderFallback('Canvas spatial blur unavailable; using exact filter', error)
       }
     }
   }
@@ -2058,7 +2059,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         if (this.packedCoverageEnabled) this.packedCoveragePipeline = pipelines[3]
       } catch (error) {
         this.sampleOnlyUnavailable = true
-        console.warn('Sample-only coverage unavailable; retaining the original area pipeline', error)
+        reportOptionalRenderFallback('Sample-only coverage unavailable; retaining the original area pipeline', error)
       }
     })()
     await this.sampleOnlyPreparing
@@ -2097,7 +2098,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       } catch (error) {
         this.displayImageUnavailable = true
         this.displayImageRequested = false
-        console.warn('Screen finite image source unavailable; using exact image arithmetic', error)
+        reportOptionalRenderFallback('Screen finite image source unavailable; using exact image arithmetic', error)
       }
     })()
     return this.displayImagePreparing
@@ -2130,7 +2131,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     } catch (error) {
       void pending?.catch(() => {})
       if (!this.disposed && !this.lost && this.device === device)
-        console.warn('Small exact box unavailable; using exact channel filters', error)
+        reportOptionalRenderFallback('Small exact box unavailable; using exact channel filters', error)
     }
   }
   async prepareFilters(prefixUseful = false) {
@@ -2169,7 +2170,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       } catch (error) {
         if (this.device === device && !this.lost && !this.disposed) {
           this.variableFilterFailed = true
-          console.warn('Variable blur scanline unavailable; using the fragment filter', error)
+          reportOptionalRenderFallback('Variable blur scanline unavailable; using the fragment filter', error)
         }
       }
     }
@@ -2180,7 +2181,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
       try{pending=BoxPrefix.create(device,this.gaussianAutoEnabled&&import.meta.env.VITE_DESIGN_GAUSSIAN_PREFIX!=='1')}catch(error){pending=Promise.reject(error)}
       const checked=device.popErrorScope()
       try{const [pipeline,error]=await Promise.all([pending,checked]);if(error)throw Error(error.message);this.assertPipelinePublicationOwner(device);this.boxPrefix=pipeline}
-      catch(error){this.boxPrefixFailed=true;console.warn('Box prefix unavailable; using original Gaussian passes',error)}
+      catch(error){this.boxPrefixFailed=true;reportOptionalRenderFallback('Box prefix unavailable; using original Gaussian passes',error)}
     }
     const bounded = this.displayFilterRadiusLimit !== undefined
     if (this.managed && this.displayFilters) {
@@ -2211,7 +2212,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
           this.pairedDisplay = pipeline
         } catch (error) {
           this.pairedDisplayFailed = true
-          console.warn('Paired integrated display filter unavailable; using integrated tent filter', error)
+          reportOptionalRenderFallback('Paired integrated display filter unavailable; using integrated tent filter', error)
         }
       }
       if (!this.displayFilterPipeline) {
@@ -2230,7 +2231,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
           if (!bounded) throw error
           this.boundedDisplayFilterFailed = true
           if (this.displayFilterRadiusLimit !== undefined) this.displayFilters = false
-          console.warn('Bounded display filter unavailable; using exact filters', error)
+          reportOptionalRenderFallback('Bounded display filter unavailable; using exact filters', error)
         }
       }
       if (!bounded && !this.requiresExactBoxFilters) return
@@ -2285,7 +2286,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
           const pipeline=await validated(()=>device.createRenderPipelineAsync({layout,vertex:{module:rgba,entryPoint:'quad'},
             fragment:{module:rgba,entryPoint:'fragmentRgba',targets:[{format:this.layerFormat}]},primitive:{topology:'triangle-list'}}))
           this.assertPipelinePublicationOwner(device);this.canvasBlurRgbaPipeline=pipeline
-        }catch(error){console.warn('Canvas RGBA blur unavailable; using channel filters',error)}
+        }catch(error){reportOptionalRenderFallback('Canvas RGBA blur unavailable; using channel filters',error)}
         // RGBA is the preferred colour path. Its three RGB channel pipelines
         // are only needed after explicit opt-out or failed RGBA compilation.
         // Alpha-only RGBA and scalar targets retain their original reducers.
@@ -2297,7 +2298,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         this.canvasBlurFailed = true
         this.canvasBlurPipelines = []
         this.canvasBlurAlphaPipeline = undefined; this.canvasBlurScalarPipeline = undefined
-        console.warn('Canvas blur arithmetic unavailable; using exact filters', error)
+        reportOptionalRenderFallback('Canvas blur arithmetic unavailable; using exact filters', error)
       }
     }
     if (import.meta.env.VITE_DESIGN_CANVAS_UNIFORM_BOX !== '0' && this.canvasBlurRequested && this.requiresExactBoxFilters &&
@@ -2325,7 +2326,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
         this.canvasUniformBoxPipeline = pipeline
       } catch (error) {
         this.canvasUniformBoxFailed = true
-        console.warn('Canvas uniform box unavailable; using the general RGBA filter', error)
+        reportOptionalRenderFallback('Canvas uniform box unavailable; using the general RGBA filter', error)
       }
     }
     if (this.displayFilters && !bounded) return
@@ -2793,7 +2794,7 @@ this.queuedNativeInteractionPresentation = this.interactionPresentation && this.
     return this.interactiveShaders.adjustImage({
       device: this.device, lost: this.lost, disposed: this.disposed, textures: this.textures, bindingCache: this.bindingCache,
       createFormat: (w, h, format, storage) => this.createFormat(w, h, format, storage),
-      destroy: (t) => this.destroy(t), noteDraw: (m, d, px) => this.noteDraw(m, d, px), source, adjust,
+      destroy: (t) => this.destroy(t), noteDraw: (m, d, px) => this.noteDraw(m, d, px), source, adjust, encodedP3: this.encodedP3,
     })
   }
   variableFilterMode(mode: number) {

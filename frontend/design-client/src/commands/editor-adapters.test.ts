@@ -94,12 +94,17 @@ for (const locked of ['root', 'ancestor', 'child'] as const) test(`locked ${lock
 test('mixed valid and invalid unwrap never removes the valid container first', () => {
   const f = childrenFixture(); rejectedParity(f.doc, [f.wrapper.id, f.outside.id], ui => ui.ungroup(), 'node.ungroup', { ids: [f.wrapper.id, f.outside.id] }, 'invalid_kind')
 })
-for (const operation of ['align', 'wrap', 'unwrap'] as const) test(`auto-layout ${operation} refusal has UI/MCP parity`, () => {
+test('auto-layout align refusal has UI/MCP parity', () => {
   const f = childrenFixture('frame'); f.wrapper.layout = { ...defaultLayout(), mode: 'horizontal' }
-  const ids = operation === 'unwrap' ? [f.wrapper.id] : [f.a.id]
-  const method = operation === 'align' ? 'node.align' : operation === 'wrap' ? 'node.group' : 'node.ungroup'
-  const params = operation === 'align' ? { ids, axis: 'x', mode: 'start' } : { ids }
-  rejectedParity(f.doc, ids, ui => operation === 'align' ? ui.align('x', 'start') : operation === 'wrap' ? ui.group() : ui.ungroup(), method, params, operation === 'align' ? 'auto_layout_position' : 'unsupported_layout_topology')
+  rejectedParity(f.doc, [f.a.id], ui => ui.align('x', 'start'), 'node.align', { ids: [f.a.id], axis: 'x', mode: 'start' }, 'auto_layout_position')
+})
+test('auto-layout grouping has UI/MCP parity', () => {
+  const f = childrenFixture('frame'); f.wrapper.layout = { ...defaultLayout(), mode: 'horizontal' }
+  completeParity(f.doc, [f.a.id], ui => ui.group(), 'node.group', ui => ({ ids: [f.a.id], id: ui.state.selection[0] }))
+})
+test('auto-layout ungroup has UI/MCP parity', () => {
+  const f = childrenFixture('frame'); f.wrapper.layout = { ...defaultLayout(), mode: 'horizontal' }
+  completeParity(f.doc, [f.wrapper.id], ui => ui.ungroup(), 'node.ungroup', () => ({ ids: [f.wrapper.id] }))
 })
 test('a group supplies the bounds of its moved contents when aligning one child', () => {
   const { doc, wrapper, a, b } = childrenFixture()
@@ -207,11 +212,13 @@ test('moving layers to another page rejects a mixed selection containing an inst
     editor.dispose()
   }
 })
-test('real materialized instance roots and internal children cannot be structurally wrapped or unwrapped', () => {
+test('real materialized instance roots wrap as whole placements while internal children and unwrap remain protected', () => {
   const f = actualInstanceFixture()
   expect(f.doc.nodes[f.child].instanceOrigin?.owner).toBe(f.id)
-  for (const id of [f.id, f.child])
-    rejectedParity(f.doc, [id], ui => ui.group(), 'node.group', { ids: [id] }, 'instance_structure')
+  rejectedParity(f.doc, [f.child], ui => ui.group(), 'node.group', { ids: [f.child] }, 'instance_structure')
+  const wrapped = completeParity(f.doc, [f.id], ui => ui.group(), 'node.group', ui => ({ ids: [f.id], id: ui.state.selection[0] }))
+  const wrapper = Object.values(wrapped.nodes).find(node => node.kind === 'group' && node.children.includes(f.id))!
+  expect(wrapper.children).toEqual([f.id])
   rejectedParity(f.doc, [f.id], ui => ui.ungroup(), 'node.ungroup', { ids: [f.id] }, 'instance_structure')
 })
 test('real instance root alignment preserves links and internal alignment uses native overrides', () => {

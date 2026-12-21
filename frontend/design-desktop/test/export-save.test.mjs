@@ -22,19 +22,24 @@ import {
   validateExportBytes,
   validateExportFilename,
   validateExportFilters,
+  validateExportRelativePath,
   validateFolderExportFiles,
 } from '../src/export-save.mjs'
 
 test('validateExportFilename rejects traversal, separators, NUL, reserved Windows names, and unsafe extensions', () => {
   assert.deepEqual(validateExportFilename('hero@2x.png'), { name: 'hero@2x.png', ext: 'png' })
   assert.deepEqual(validateExportFilename('component.html'), { name: 'component.html', ext: 'html' })
+  assert.deepEqual(validateExportFilename('hero.avif'), { name: 'hero.avif', ext: 'avif' })
+  assert.deepEqual(validateExportFilename('x'.repeat(176) + '.png'), { name: 'x'.repeat(176) + '.png', ext: 'png' })
   for (const bad of [
-    '', '.', '..', '../a.png', 'a/b.png', 'a\\b.png', 'hero\0.png',
+    '', '.', '..', '../a.png', 'a/b.png', 'a\\b.png', 'hero\0.png', 'Loading...state.png',
     'CON.png', 'nul.jpg', 'COM1.svg', 'script.sh', 'payload.exe', 'noext', 'x'.repeat(185) + '.png',
   ]) {
     assert.throws(() => validateExportFilename(bad), error => error?.code === 'EXPORT_SAVE_REJECTED', bad)
   }
   assert.throws(() => sanitizeDefaultExportName('../escape.png'), error => error?.code === 'EXPORT_SAVE_REJECTED')
+  const avif = validateExportFilters([{ name: 'AVIF', extensions: ['.avif'] }], 'avif')
+  assert.equal(avif.allowedExtensions.has('avif'), true)
 })
 
 test('validateExportFilters only admits allowlisted design export extensions', () => {
@@ -66,6 +71,80 @@ test('validateFolderExportFiles rejects duplicates, empty batches, oversized pay
   )
   assert.throws(() => validateFolderExportFiles([]), error => error?.code === 'EXPORT_SAVE_REJECTED')
   assert.throws(() => validateExportBytes(new Uint8Array(0)), error => error?.code === 'EXPORT_SAVE_REJECTED')
+})
+
+test('validateFolderExportFiles admits safe relative subdirectories and rejects traversal and collisions', () => {
+  const one = Uint8Array.from([1, 2, 3, 4])
+  const nested = validateFolderExportFiles([
+    { relativeName: 'mdpi/Icons/Home.png', bytes: one },
+    { relativeName: 'drawable-xhdpi/Icon.avif', bytes: one },
+  ])
+  assert.deepEqual(nested.map(item => item.name), ['mdpi/Icons/Home.png', 'drawable-xhdpi/Icon.avif'])
+  assert.deepEqual(validateExportRelativePath('res/drawable-xhdpi/icon.png'), {
+    name: 'res/drawable-xhdpi/icon.png',
+    ext: 'png',
+  })
+  for (const bad of [
+    '', '.', '..', '/absolute.png', 'trailing/', '../escape.png', 'icons/../../escape.png',
+    'icons//home.png', 'icons/./home.png', 'a..b/home.png', 'icons/Loading...state.png',
+    'icons\\home.png', 'CON/home.png', 'icons/CON.png', 'icons/nul.jpg',
+    'icons/' + 'x'.repeat(181) + '/home.png', 'icons/' + 'x'.repeat(177) + '.png',
+    'a'.repeat(100) + '/' + 'b'.repeat(101) + '.png', 'icons/home.sh', 'icons/home.png/',
+  ]) {
+    assert.throws(() => validateExportRelativePath(bad), error => error?.code === 'EXPORT_SAVE_REJECTED', bad)
+  }
+  for (const duplicate of [
+    [{ relativeName: 'Icons/Icon.png', bytes: one }, { relativeName: 'icons/icon.png', bytes: one }],
+    [{ relativeName: 'Caf\u00e9.png', bytes: one }, { relativeName: 'Cafe\u0301.png', bytes: one }],
+    [{ relativeName: 'icons.png', bytes: one }, { relativeName: 'icons.png/arrow.png', bytes: one }],
+    [{ relativeName: 'icons/arrow.png', bytes: one }, { relativeName: 'icons.png', bytes: one }, { relativeName: 'ICONS.PNG/arrow.png', bytes: one }],
+  ]) {
+    assert.throws(
+      () => validateFolderExportFiles(duplicate),
+      error => error?.code === 'EXPORT_SAVE_REJECTED',
+    )
+  }
+})
+
+test('nested folder export creates subdirectories safely, reports existing paths, and refuses symlinked parents', async () => {
+  const dir = await realpath(await mkdtemp(path.join(os.tmpdir(), 'futureox-export-nested-')))
+  const outside = await realpath(await mkdtemp(path.join(os.tmpdir(), 'futureox-export-outside-')))
+  try {
+    const one = Uint8Array.from([1, 2, 3, 4])
+    const bytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 5])
+    const validated = validateFolderExportFiles([
+      { relativeName: 'mdpi/Icons/Home.png', bytes: one },
+      { relativeName: 'drawable-xhdpi/idle.webp', bytes },
+    ])
+    const inspection = await inspectFolderExportTargets(dir, validated)
+    assert.deepEqual(inspection.existingNames, [])
+    const committed = await commitFolderExport(inspection)
+    assert.deepEqual(committed.writtenNames, ['mdpi/Icons/Home.png', 'drawable-xhdpi/idle.webp'])
+    assert.deepEqual(new Uint8Array(await readFile(path.join(dir, 'mdpi', 'Icons', 'Home.png'))), one)
+    assert.deepEqual(new Uint8Array(await readFile(path.join(dir, 'drawable-xhdpi', 'idle.webp'))), bytes)
+
+    const second = await inspectFolderExportTargets(dir, validated)
+    assert.deepEqual(second.existingNames, ['mdpi/Icons/Home.png', 'drawable-xhdpi/idle.webp'])
+
+    await symlink(outside, path.join(dir, 'linked'))
+    const linkedInspection = validateFolderExportFiles([{ relativeName: 'linked/escape.png', bytes: one }])
+    await assert.rejects(
+      () => inspectFolderExportTargets(dir, linkedInspection),
+      error => error?.code === 'EXPORT_SAVE_REJECTED' && error.reason === 'symlink',
+    )
+
+    const raced = validateFolderExportFiles([{ relativeName: 'race/escape.png', bytes: one }])
+    const racedInspection = await inspectFolderExportTargets(dir, raced)
+    await symlink(outside, path.join(dir, 'race'))
+    await assert.rejects(
+      () => commitFolderExport(racedInspection),
+      error => error?.code === 'EXPORT_SAVE_REJECTED',
+    )
+    assert.deepEqual(await readdir(outside), [])
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+    await rm(outside, { recursive: true, force: true })
+  }
 })
 
 test('export-save writes Buffer and offset Uint8Array views byte-exact without copying surrounding bytes', async () => {

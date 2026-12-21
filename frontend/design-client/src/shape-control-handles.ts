@@ -100,6 +100,21 @@ function ellipsePointerAngle(width: number, height: number, point: Point): numbe
   return Math.atan2(y, x)
 }
 
+/** Signed elliptical radius on the inner handle's radial line. Projecting on
+ * the mid-angle axis instead of measuring distance from the center keeps the
+ * drag monotonic through the center and reaches both 0 and 1 exactly even when
+ * the visible handle was offset to avoid overlapping the arc endpoints. */
+export function ellipseArcInnerRadius(
+  width: number, height: number, arc: EllipseArc, point: Point,
+): number {
+  const rx = width / 2, ry = height / 2
+  if (!(rx > 1e-9) || !(ry > 1e-9) || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return arc.innerRadius
+  const x = (point.x - rx) / rx, y = (point.y - ry) / ry
+  const mid = arc.startAngle + arc.sweepAngle / 2
+  const radial = x * Math.cos(mid) + y * Math.sin(mid)
+  return Number.isFinite(radial) ? Math.max(0, Math.min(1, radial)) : arc.innerRadius
+}
+
 /** Unwrapped drag state. Comparing each sample with the previous angle avoids
  * the ±π `atan2` fold that used to snap a sweep past 180° back to a full ring. */
 export type ArcDragState = {
@@ -122,14 +137,17 @@ export function dragEllipseArc(state: ArcDragState, width: number, height: numbe
   const angle = ellipsePointerAngle(width, height, at)
   let step = angle - state.lastAngle
   step = Math.atan2(Math.sin(step), Math.cos(step))
-  let accumulated = state.accumulated + step
-  if (shift) accumulated = Math.round(accumulated / (Math.PI / 12)) * (Math.PI / 12)
+  // Keep the raw unwrapped travel across frames. Snapping only the applied
+  // angle lets small per-frame moves accumulate instead of rounding each move
+  // back to zero before the next sample arrives.
+  const accumulated = state.accumulated + step
+  const applied = shift ? Math.round(accumulated / (Math.PI / 12)) * (Math.PI / 12) : accumulated
   const arc = { ...state.arc }
-  if (field === 'arcStart') arc.startAngle = state.baseStart + accumulated
+  if (field === 'arcStart') arc.startAngle = state.baseStart + applied
   else if (Math.abs(Math.abs(state.baseSweep) - TAU) <= 1e-3) {
-    const delta = Math.max(-TAU, Math.min(TAU, accumulated))
+    const delta = Math.max(-TAU, Math.min(TAU, applied))
     arc.sweepAngle = Math.abs(delta) >= TAU - 1e-9 ? 0 : (delta >= 0 ? -1 : 1) * (TAU - Math.abs(delta))
-  } else arc.sweepAngle = Math.max(-TAU, Math.min(TAU, state.baseSweep + accumulated))
+  } else arc.sweepAngle = Math.max(-TAU, Math.min(TAU, state.baseSweep + applied))
   return { ...state, arc, lastAngle: angle, accumulated }
 }
 

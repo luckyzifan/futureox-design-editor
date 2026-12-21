@@ -76,7 +76,8 @@ it('keeps the advertised keyboard profile in sync with the active layout during 
   const f = fixture()
   vi.stubGlobal('localStorage', f.storage)
   interfacePreference.reset()
-  cleanups.push(() => { interfacePreference.reset(); shortcutPreference.set('figma-like') })
+  shortcutPreference.setMode('follow-layout')
+  cleanups.push(() => { interfacePreference.reset(); shortcutPreference.setMode('follow-layout') })
   shortcutPreference.set('sketch-like')
   const adapter = createAutomationSettingsAdapter(f.editor, { canvas: f.canvas, storage: () => f.storage })
   cleanups.push(() => adapter.dispose())
@@ -89,4 +90,22 @@ it('keeps the advertised keyboard profile in sync with the active layout during 
   expect(reply.settingsRevision).toBeGreaterThan(before.settingsRevision)
   expect(f.editor.authoredDocument).toBe(doc)
   expect(f.editor.canUndo).toBe(false)
+
+  // An explicit keyboard scheme is decoupled from layout: MCP updates the
+  // advertised profile without silently switching uiMode.
+  interfacePreference.set({ uiMode: 'figma' })
+  shortcutPreference.setMode('figma-like')
+  const decoupled = adapter.get()
+  expect(decoupled.values.shortcutProfile).toBe('figma-like')
+  const updated = adapter.update({ patch: { shortcutProfile: 'sketch-like' }, expectedSettingsRevision: decoupled.settingsRevision, mutationId: 'decoupled-keyboard' },
+    f.guard(), new AbortController().signal)
+  expect(updated.values.shortcutProfile).toBe('sketch-like')
+  expect(shortcutPreference.getMode()).toBe('sketch-like')
+  expect(interfacePreference.getSnapshot().uiMode).toBe('figma')
+
+  // External store changes bump settingsRevision through the shortcut subscription.
+  const staleRevision = updated.settingsRevision
+  shortcutPreference.setMode('figma-like')
+  expect(() => adapter.update({ patch: { snap: false }, expectedSettingsRevision: staleRevision, mutationId: 'stale-keyboard' },
+    f.guard(), new AbortController().signal)).toThrow(expect.objectContaining({ code: 'SETTINGS_REVISION_CONFLICT' }))
 })

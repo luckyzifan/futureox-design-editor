@@ -68,6 +68,37 @@ test('#4042 Figma panels and toolbar consume theme tokens instead of hardcoded w
   }
 })
 
+test('#4418 Figma dark appearance covers floating comment/toolbar surfaces and excludes light-only inspector colors', () => {
+  const popover = rules(figma, selector => selector === ':root[data-figma-appearance="dark"] :is(.comment-popover, .rich-text-toolbar)')
+  expect(popover).toHaveLength(1)
+  expect(declarations(popover[0])).toMatchObject({
+    background: 'var(--workspace-panel)',
+    color: 'var(--workspace-text)',
+    'border-color': 'var(--workspace-border)',
+  })
+  const buttons = rules(figma, selector => selector === ':root[data-figma-appearance="dark"] :is(.comment-popover, .rich-text-toolbar) button')
+  expect(buttons).toHaveLength(1)
+  expect(declarations(buttons[0])).toMatchObject({
+    background: 'var(--workspace-field)',
+    color: 'var(--workspace-text)',
+  })
+  const fields = rules(figma, selector => selector === '.comment-popover textarea' || selector.includes('.rich-text-toolbar :is(input, select)'))
+  expect(fields.length).toBeGreaterThan(0)
+  expect(fields.some(rule => declarations(rule).background === 'var(--workspace-field)' && declarations(rule).color === 'var(--workspace-text)')).toBe(true)
+
+  const muted = rules(styles, selector => selector.includes('data-sketch-appearance="dark"') && selector.includes('data-figma-appearance="dark"') && selector.includes('.inspector') && selector.includes('.muted'))
+  expect(muted.length).toBeGreaterThan(0)
+  const placeholders = rules(styles, selector => selector.includes('data-sketch-appearance="dark"') && selector.includes('data-figma-appearance="dark"') && selector.includes('::placeholder'))
+  expect(placeholders.length).toBeGreaterThan(0)
+  expect(rules(styles, selector => selector.startsWith(':root:not([data-sketch-appearance="dark"]) ') && selector.includes('.inspector') && selector.includes('.muted'))).toHaveLength(0)
+
+  const polish = read('chrome-polish.css')
+  const banner = rules(polish, selector => selector === '.document-transition.activity-banner')
+  expect(banner).toHaveLength(1)
+  expect(declarations(banner[0]).background).toContain('var(--workspace-panel')
+  expect(declarations(banner[0]).background).not.toContain('#fffc')
+})
+
 test('#4045 docked narrow panels stay full-height and the Figma toolbar stays centered in the canvas', () => {
   const media = '(min-width: 781px) and (max-width: 900px)'
   const inspector = rules(styles, (selector, scope) => scope === media &&

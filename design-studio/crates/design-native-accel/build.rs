@@ -33,6 +33,8 @@ fn main() {
         "csrc/simd_scan.c",
         "csrc/png_filter_simd.h",
         "csrc/png_filter_simd.c",
+        "csrc/sha1_hw.h",
+        "csrc/sha1_hw.c",
         "csrc/sha256_hw.h",
         "csrc/sha256_hw.c",
         "csrc/platform_shm.h",
@@ -64,6 +66,7 @@ fn main() {
         "csrc/bilinear_tint_simd.hpp",
         "csrc/bilinear_tint_simd.cpp",
         "csrc/aarch64_resample_tint_kernels.S",
+        "csrc/aarch64_dct_kernels.S",
     ] {
         println!("cargo::rerun-if-changed={file}");
     }
@@ -99,6 +102,7 @@ fn main() {
         .file("csrc/cpu_features.c")
         .file("csrc/simd_scan.c")
         .file("csrc/png_filter_simd.c")
+        .file("csrc/sha1_hw.c")
         .file("csrc/sha256_hw.c")
         .file("csrc/platform_shm.c")
         .file("csrc/android_font_ndk.c")
@@ -142,6 +146,7 @@ fn main() {
             .file("csrc/aarch64_blur_pixel_kernels.S")
             .file("csrc/aarch64_vector_color_kernels.S")
             .file("csrc/aarch64_resample_tint_kernels.S")
+            .file("csrc/aarch64_dct_kernels.S")
             .opt_level(3);
         asm_build.compile("futureox_native_accel_asm");
     }

@@ -4,13 +4,14 @@ import { node, uid, type DesignDocument, type DesignNode, type Matrix, type Poin
 import { allParents, multiply, translate, worldMatrix } from './geometry'
 import { instanceReferences } from './components'
 import type { DesignDependencyMap } from './design-system'
-import type { Prototype, PrototypeAction } from './prototype'
+import type { Interaction, Prototype, PrototypeAction } from './prototype'
 import type { AnimationClip } from './animation'
 import { MOTION_TRACKS_SCHEMA } from './motion-tracks'
+import { remapPrototypeClipIds } from './prototype-clip-remap'
 
 export type ClipboardSemantics = { prototype?: Prototype; animations: AnimationClip[]; variables: Set<string>; retainedTargets: Set<string> }
 /** Every action whose `target` is a node reference, not a variable id. */
-const nodeActions = new Set(['navigate', 'overlay', 'swap-overlay', 'change-to', 'scroll-to', 'set-visibility', 'media'])
+const nodeActions = new Set(['navigate', 'swap-with', 'overlay', 'swap-overlay', 'change-to', 'scroll-to', 'set-visibility', 'media'])
 /** `set-variable` accepts three historical spellings of its variable id. */
 const variableTarget = (action: { target?: string; targetVariable?: string; targetVariableData?: { id?: string } }) =>
   action.targetVariable || action.targetVariableData?.id || action.target
@@ -192,6 +193,7 @@ export function applyClipboardSemantics(
   }
   const rootIds = new Map(roots.map(id => [id, ids.get(id)!]))
   const delta = typeof offset === 'number' ? { x: offset, y: offset } : offset
+  let importedInteractions: Record<string, Interaction[]> | undefined
   if (semantics.prototype) {
     const remapped = cloneValue(semantics.prototype)
     if (remapped.startNode) {
@@ -217,6 +219,7 @@ export function applyClipboardSemantics(
       return event
     })]))
     target.prototype = { ...target.prototype, ...remapped, interactions: { ...target.prototype?.interactions, ...remapped.interactions } }
+    importedInteractions = remapped.interactions
   }
   if (!semantics.animations.length) return rootIds
   const page = target.pages.find(page => page.id === pageId)
@@ -242,6 +245,7 @@ export function applyClipboardSemantics(
   }
   target.animations ??= []
   let hasMotion = false
+  const clipIdMap = new Map<string, string>()
   for (const clip of semantics.animations) {
     const imported = cloneValue(clip)
     imported.id = uid(); imported.pageId = pageId
@@ -271,7 +275,13 @@ export function applyClipboardSemantics(
         delete imported.motion
       }
     }
-    if (imported.tracks.length || imported.motion) target.animations.push(imported)
+    if (imported.tracks.length || imported.motion) {
+      target.animations.push(imported)
+      clipIdMap.set(clip.id, imported.id)
+    }
+  }
+  if (importedInteractions && clipIdMap.size) {
+    for (const events of Object.values(importedInteractions)) remapPrototypeClipIds(events, clipIdMap)
   }
   if (hasMotion && target.schemaVersion < MOTION_TRACKS_SCHEMA) {
     target.schemaVersion = MOTION_TRACKS_SCHEMA

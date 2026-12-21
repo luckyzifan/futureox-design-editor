@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import {
-  createHostErrorReporter, hostErrorLogEnabled, HOST_ERROR_LOG_ENV, HOST_ERROR_LOG_FILENAME,
+  createHostErrorReporter, configureHostErrorLog, hostErrorLogEnabled, HOST_ERROR_LOG_ENV, HOST_ERROR_LOG_FILENAME,
   HOST_ERROR_LOG_MAX_ENTRIES, HOST_ERROR_LOG_MAX_BYTES,
 } from '../src/host-error-log.mjs'
 
@@ -102,11 +102,13 @@ test('expanded host error vocabulary and preparation error sanitizer reject host
   const { sanitizePreparationError } = await import('../src/preparation.mjs')
   const f = await fixture(t)
   const report = createHostErrorReporter({ ...f, enabled: true, now: () => 500 })
-  for (const op of ['native-render-shm-cleanup', 'preparation-fatal', 'automation-error-dialog']) report(op)
-  assert.equal(f.calls.length, 3)
-  assert.deepEqual(JSON.parse(await readFile(f.log, 'utf8')).entries.map(e => e.operation), [
+  const expanded = [
     'native-render-shm-cleanup', 'preparation-fatal', 'automation-error-dialog',
-  ])
+    'plugin-storage-registry', 'recent-documents-read', 'recent-documents-persist', 'skills-scan',
+  ]
+  for (const op of expanded) report(op)
+  assert.equal(f.calls.length, expanded.length)
+  assert.deepEqual(JSON.parse(await readFile(f.log, 'utf8')).entries.map(e => e.operation), expanded)
   assert.equal(
     sanitizePreparationError(new Error('spawn /opt/private/bin ENOENT')),
     'Native preparation failed',
@@ -119,4 +121,26 @@ test('expanded host error vocabulary and preparation error sanitizer reject host
     sanitizePreparationError(new Error('DOCUMENT_TOO_LARGE: limit reached')),
     'DOCUMENT_TOO_LARGE: limit reached',
   )
+})
+
+test('configured host log receives reports from module-default reporters in one bounded snapshot', async t => {
+  const f = await fixture(t)
+  const shared = configureHostErrorLog({ enabled: true, directory: f.directory, sink: f.sink, now: () => 500 })
+  try {
+    createHostErrorReporter()('preparation-fatal')
+    createHostErrorReporter()('plugin-scan')
+    shared('figma-mcp-start')
+    assert.equal(f.calls.length, 3)
+    assert.deepEqual(f.calls.map(call => call[1]), [
+      '[design-desktop] Native preparation session failed',
+      '[design-desktop] Local plugin scan skipped',
+      '[design-desktop] Local Figma MCP loopback endpoint unavailable',
+    ])
+    const data = JSON.parse(await readFile(f.log, 'utf8'))
+    assert.deepEqual(data.entries.map(entry => entry.operation), [
+      'preparation-fatal', 'plugin-scan', 'figma-mcp-start',
+    ])
+  } finally {
+    configureHostErrorLog({ enabled: false, sink: { warn() {}, error() {} } })
+  }
 })

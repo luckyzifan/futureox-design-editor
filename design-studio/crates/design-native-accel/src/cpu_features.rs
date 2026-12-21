@@ -558,6 +558,18 @@ mod tests {
     }
 
     #[test]
+    fn hardware_sha1_dispatch_agrees_with_shared_features() {
+        let features = CpuFeatures::detect();
+        #[cfg(target_arch = "aarch64")]
+        let expected = features.has(ARM_SHA1);
+        #[cfg(target_arch = "x86_64")]
+        let expected = features.has(X86_SHA | X86_SSSE3 | X86_SSE41);
+        #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
+        let expected = false;
+        assert_eq!(crate::sha1_hw_supported(), expected);
+    }
+
+    #[test]
     fn c_header_feature_bitmasks_match_rust_constants() {
         let header = include_str!("../csrc/cpu_features.h");
         let rust_constants: &[(&str, u64)] = &[

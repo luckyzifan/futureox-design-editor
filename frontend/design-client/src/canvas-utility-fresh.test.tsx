@@ -36,6 +36,35 @@ test('eraser cannot remove locked targets',async()=>{const line=node('line');lin
 test('lasso selection and bend use real authored scene state, not handler returns',async()=>{const line=node('line',20,20,80,80);line.fills=[];editor.change('fixture',d=>{d.nodes[line.id]=line;d.pages[0].children.push(line.id)});await renderUtility('vector-lasso');await act(async()=>{utility.start(event(0,0),{x:0,y:0},1);for(const [x,y] of [[200,0],[200,200],[0,200],[0,0]])utility.move(event(x,y),{x,y});utility.end(event(0,0),{x:0,y:0})});expect(editor.state.selection).toContain(line.id);expect(outcomes(CanvasAction.lasso).at(-1)?.selectionChanged).toBe(1);target=line.id;await renderUtility('bend');const version=editor.state.version;await act(async()=>{utility.start(event(60,60),{x:60,y:60},1);utility.end(event(80,40),{x:80,y:40})});expect(editor.state.version).toBeGreaterThan(version);expect(outcomes(CanvasAction.bend).at(-1)?.actionOutcome).toBe(ActionOutcome.committed)})
 test('smart selection gap handle snaps, commits and undo restores transforms',async()=>{const {CanvasSmartSelection}=await import('./CanvasSmartSelection');const nodes=[node('rectangle',20,20,40,40),node('rectangle',100,20,40,40),node('rectangle',180,20,40,40)];editor.change('fixture',d=>{for(const n of nodes){d.nodes[n.id]=n;d.pages[0].children.push(n.id)}});editor.select(nodes.map(n=>n.id));const before=editor.state.doc;await act(async()=>root.render(<CanvasSmartSelection editor={editor} view={view} size={size} visible/>));await hoverSmart(80,40);const layer=host.querySelector('.canvas-smart-selection')!,handle=host.querySelector('[data-testid=smart-gap-x]')!;expect(handle).not.toBeNull();await act(async()=>{fire(handle,'pointerdown',80,40);fire(layer,'pointermove',95.4,40);fire(layer,'pointerup',95.4,40)});expect(editor.state.doc.nodes[nodes[1].id].transform[4]-editor.state.doc.nodes[nodes[0].id].transform[4]).toBe(95);expect(outcomes(CanvasAction.smartSelection).at(-1)?.actionOutcome).toBe(ActionOutcome.committed);editor.undo();expect(editor.state.doc).toBe(before)})
 
+test('Figma smart selection gap drag redistributes all gaps and keeps handles after release',async()=>{
+  const { CanvasSmartSelection } = await import('./CanvasSmartSelection')
+  const nodes = [node('rectangle', 20, 20, 40, 40), node('rectangle', 80, 20, 40, 40), node('rectangle', 140, 20, 40, 40)]
+  editor.change('fixture', d => { for (const n of nodes) { d.nodes[n.id] = n; d.pages[0].children.push(n.id) } })
+  editor.select(nodes.map(n => n.id))
+  const before = editor.state.doc
+  const render = () => act(async () => root.render(<CanvasSmartSelection editor={editor} view={view} size={size} visible />))
+  await render()
+  await hoverSmart(70, 40)
+  const layer = host.querySelector('.canvas-smart-selection')!, handle = host.querySelector('[data-testid=smart-gap-x]')!
+  expect(handle).not.toBeNull()
+  expect(host.querySelectorAll('[data-testid=smart-gap-x]')).toHaveLength(2)
+  await act(async () => {
+    fire(handle, 'pointerdown', 70, 40)
+    fire(layer, 'pointermove', 90, 40)
+    fire(layer, 'pointerup', 90, 40)
+  })
+  const xs = nodes.map(n => editor.state.doc.nodes[n.id].transform[4])
+  expect(xs).toEqual([20, 100, 180])
+  expect(xs[1] - xs[0] - 40).toBe(40)
+  expect(xs[2] - xs[1] - 40).toBe(40)
+  expect(editor.state.selection).toEqual(nodes.map(n => n.id))
+  await render()
+  expect(host.querySelectorAll('[data-testid=smart-gap-x]')).toHaveLength(2)
+  expect(outcomes(CanvasAction.smartSelection).at(-1)?.actionOutcome).toBe(ActionOutcome.committed)
+  editor.undo()
+  expect(editor.state.doc).toBe(before)
+})
+
 test('Sketch spacing controls hide when a selection fits inside a handle and return on zoom', async () => {
   const { CanvasSmartSelection } = await import('./CanvasSmartSelection')
   interfacePreference.set({ uiMode: 'sketch' })

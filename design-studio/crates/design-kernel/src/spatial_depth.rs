@@ -118,6 +118,25 @@ impl PlaneDepth {
         self.0[0] * p.x + self.0[1] * p.y + self.0[2]
     }
 
+    pub(crate) fn from_projected(samples: &[(Point, f64)]) -> Option<Self> {
+        if samples.len() < 3 {
+            return None;
+        }
+        for i in 0..samples.len() {
+            for j in i + 1..samples.len() {
+                for k in j + 1..samples.len() {
+                    let (a, za) = samples[i];
+                    let (b, zb) = samples[j];
+                    let (c, zc) = samples[k];
+                    if (b - a).cross(c - a).abs() > 1e-12 {
+                        return Some(depth_plane(a, b, c, za, zb, zc));
+                    }
+                }
+            }
+        }
+        None
+    }
+
     pub(crate) fn difference(self, other: Self) -> Self {
         Self(std::array::from_fn(|i| self.0[i] - other.0[i]))
     }
@@ -186,6 +205,13 @@ struct Face<'a> {
     paint_projection: Option<crate::spatial::PaintProjection>,
     pivot_plane: Option<PivotPlane>,
     selection_corners: Option<[Point; 4]>,
+    extrusion: Vec<Contour>,
+}
+
+struct ExtrusionPlane {
+    paints: Vec<Material>,
+    depth: PlaneDepth,
+    opacity: f64,
 }
 
 fn bounded_boolean(
@@ -270,6 +296,7 @@ struct Collector<'a> {
     page_from_frame: Transform,
     tolerance: f64,
     faces: Vec<Face<'a>>,
+    extrusion_planes: Vec<ExtrusionPlane>,
     points: usize,
     remaining: usize,
     patches: BTreeMap<String, Projection>,
@@ -280,8 +307,10 @@ impl<'a> Collector<'a> {
         &mut self,
         id: &str,
         parent: SpatialMatrix,
+        parent_orientation: SpatialMatrix,
         placement: Transform,
         ancestor_backface_hidden: bool,
+        ancestor_3d: bool,
     ) -> Result<(), String> {
         let node = &self.doc.nodes[id];
         if !node.visible || node.opacity <= 0. {
@@ -292,11 +321,22 @@ impl<'a> Collector<'a> {
             .as_ref()
             .and_then(|effects| effects.pose.as_ref().filter(|pose| pose.visible));
         let node_basis = parent.concat(SpatialMatrix::embed(node.transform));
-        let world = node_basis.concat(SpatialMatrix::pose(node, pose));
+        let pose_matrix = SpatialMatrix::pose(node, pose);
+        let world = node_basis.concat(pose_matrix);
+        let orientation = parent_orientation
+            .concat(SpatialMatrix::embed(node.transform))
+            .concat(pose_matrix);
+        let own_lens = node
+            .spatial
+            .as_ref()
+            .and_then(|effects| effects.perspective)
+            .is_some_and(|lens| lens.visible);
+        let in_3d = ancestor_3d || pose.is_some() || own_lens;
         let pivot =
             pose.and_then(|pose| projected_pivot(node, self.page_from_frame, node_basis, pose));
-        let selection_corners =
-            pose.and_then(|_| projected_selection(node, self.page_from_frame, world));
+        let selection_corners = in_3d
+            .then(|| projected_selection(node, self.page_from_frame, world))
+            .flatten();
         let placement = placement.concat(node.transform);
         // A preserve3d container's backfaceVisible=false applies to every layer
         // in its shared space; a child pose may override it explicitly.
@@ -333,15 +373,22 @@ impl<'a> Collector<'a> {
                     Point::new(node.width * ox, node.height * oy),
                 ));
             }
-            if node.spatial.is_some() {
+            if node.spatial.is_some() || in_3d {
                 let mut patch = Projection::new(node.transform, true);
-                patch.hide_fills = keep_depth;
+                patch.hide_fills = keep_depth && node.spatial.is_some();
                 patch.pivot_plane = pivot;
                 patch.selection_corners = selection_corners;
                 self.patches.insert(id.into(), patch);
             }
             for child in &node.children {
-                self.visit(child, child_space, placement, backface_hidden)?;
+                self.visit(
+                    child,
+                    child_space,
+                    orientation,
+                    placement,
+                    backface_hidden,
+                    in_3d,
+                )?;
             }
             return Ok(());
         }
@@ -358,7 +405,7 @@ impl<'a> Collector<'a> {
                 );
             }
             // Prevent a second pass processing a 3D setting on an empty face.
-            if node.spatial.is_some() {
+            if node.spatial.is_some() || in_3d {
                 let mut patch = Projection::new(node.transform, node.visible);
                 patch.pivot_plane = pivot;
                 patch.selection_corners = selection_corners;
@@ -387,8 +434,8 @@ impl<'a> Collector<'a> {
         let (br, _, _) = world.point(Point::new(node.width, node.height))?;
         let (c, _, zc) = world.point(Point::new(0., node.height))?;
         let [ma, mb, mc, md, _, _] = placement.0;
-        let orientation = (b - a).cross(c - a) / ((ma * md - mb * mc) * node.width * node.height);
-        if orientation.abs() < 1e-12 || orientation < 0. && backface_hidden {
+        let facing = (b - a).cross(c - a) / ((ma * md - mb * mc) * node.width * node.height);
+        if facing.abs() < 1e-12 || facing < 0. && backface_hidden {
             let mut patch = Projection::new(node.transform, false);
             patch.pivot_plane = pivot;
             self.patches.insert(id.into(), patch);
@@ -440,7 +487,53 @@ impl<'a> Collector<'a> {
                 spatial_material::materials(node, self.tolerance, project, &mut self.remaining)?;
             (shape.contours, shape.even_odd, paints, None)
         };
-        self.points += outline.iter().map(|c| c.points.len()).sum::<usize>();
+        let mut extrusion = Vec::new();
+        if let Some(ext) = pose
+            .and_then(|pose| pose.extrusion.as_ref())
+            .filter(|ext| ext.depth > 0.)
+        {
+            let path = if is_text {
+                self.fonts
+                    .expect("text projection has resident fonts")
+                    .text_outline(node)?
+            } else {
+                std::sync::Arc::new(node.paths()?.0)
+            };
+            let transform_sign = (ma * md - mb * mc).signum();
+            let columns = std::array::from_fn(|column| {
+                [
+                    orientation.0[0][column],
+                    orientation.0[1][column],
+                    orientation.0[2][column],
+                ]
+            });
+            let faces = spatial_material::extrude_faces(
+                node,
+                &path,
+                ext.depth,
+                ext.color.as_deref(),
+                ext.lighting.unwrap_or(0.5),
+                self.tolerance,
+                columns,
+                transform_sign,
+                facing >= 0.,
+                self.doc.color_management.as_ref(),
+                |point, z| world.concat(SpatialMatrix::offset(0., 0., z)).point(point),
+            )?;
+            for face in faces {
+                if let Some(depth) = PlaneDepth::from_projected(&face.depths) {
+                    let material = face.material();
+                    self.extrusion_planes.push(ExtrusionPlane {
+                        paints: vec![material],
+                        depth,
+                        opacity: 1.,
+                    });
+                }
+                extrusion.extend(face.contours);
+            }
+        }
+        self.points += outline.iter().map(|c| c.points.len()).sum::<usize>()
+            + extrusion.iter().map(|c| c.points.len()).sum::<usize>();
         if self.points > 24_000 {
             return Err("Shared 3D outline budget exceeded".into());
         }
@@ -456,6 +549,7 @@ impl<'a> Collector<'a> {
                 paint_projection,
                 pivot_plane: pivot,
                 selection_corners,
+                extrusion,
             });
         } else {
             let mut patch = Projection::new(node.transform, false);
@@ -507,6 +601,7 @@ pub(crate) fn project_scene(
         );
     }
     let mut local = SpatialMatrix::pose(frame, pose);
+    let frame_orientation = SpatialMatrix::pose(frame, pose);
     let frame_basis = if let Some(camera) = camera {
         let basis = SpatialMatrix::embed(camera.parent_to_scene.inverse()?)
             .concat(SpatialMatrix::perspective(camera.distance, camera.center))
@@ -523,6 +618,7 @@ pub(crate) fn project_scene(
         page_from_frame,
         tolerance: PAGE_TOLERANCE / page_from_frame.max_scale().max(1.),
         faces: Vec::new(),
+        extrusion_planes: Vec::new(),
         points: 0,
         remaining: INTERSECTION_BUDGET,
         patches: BTreeMap::new(),
@@ -534,20 +630,36 @@ pub(crate) fn project_scene(
     frame_patch.selection_corners =
         pose.and_then(|_| projected_selection(frame, page_from_frame, local));
     let frame_backface_hidden = pose.is_some_and(|pose| !pose.backface_visible);
+    let frame_3d = pose.is_some() || camera.is_some();
     for child in &frame.children {
-        collector.visit(child, local, Transform::default(), frame_backface_hidden)?;
+        collector.visit(
+            child,
+            local,
+            frame_orientation,
+            Transform::default(),
+            frame_backface_hidden,
+            frame_3d,
+        )?;
     }
     let mut remaining = collector.remaining;
-    if collector
+    let has_extrusion = !collector.extrusion_planes.is_empty();
+    let all_material = collector.faces.iter().all(|face| !face.paints.is_empty());
+    if has_extrusion && !all_material {
+        return Err("Shared 3D extrusion requires solid vector faces without other effects".into());
+    }
+    if (collector
         .faces
         .iter()
         .any(|face| spatial_material::needs_cells(face.node))
-        && collector.faces.iter().all(|face| !face.paints.is_empty())
+        || has_extrusion)
+        && all_material
     {
         if doc.color_management.is_some() {
-            return Err("Shared 3D translucent or stroked faces require SDR color".into());
+            return Err(
+                "Shared 3D translucent, stroked or extruded faces require SDR color".into(),
+            );
         }
-        let planes = collector
+        let mut planes = collector
             .faces
             .iter()
             .map(|face| MaterialPlane {
@@ -556,11 +668,19 @@ pub(crate) fn project_scene(
                 opacity: face.node.opacity,
             })
             .collect::<Vec<_>>();
+        planes.extend(collector.extrusion_planes.iter().map(|plane| MaterialPlane {
+            paints: &plane.paints,
+            depth: plane.depth,
+            opacity: plane.opacity,
+        }));
         frame_patch.composed = true;
+        frame_patch.extruded |= has_extrusion;
         frame_patch.hide_fills = true;
         frame_patch.appearances =
             spatial_material::appearances(&planes, Transform::default(), &mut remaining)?;
-        if let [face] = collector.faces.as_slice() {
+        if let [face] = collector.faces.as_slice()
+            && !has_extrusion
+        {
             frame_patch.inset = spatial_material::inset_appearance(
                 face.node,
                 &frame_patch.appearances,
@@ -600,22 +720,31 @@ pub(crate) fn project_scene(
                 rules.push(previous.even_odd);
             }
         }
+        let front_even_odd = inputs.len() > 1 || face.even_odd;
         let visible = if inputs.len() == 1 {
             inputs.pop().unwrap()
         } else {
             bounded_boolean(&inputs, Operation::Subtract, &rules, &mut remaining)?
         };
         let geometry = (!visible.is_empty())
-            .then(|| {
-                outline_geometry(
-                    &visible,
-                    face.scene_to_local,
-                    inputs.len() > 1 || face.even_odd,
-                )
-            })
+            .then(|| outline_geometry(&visible, face.scene_to_local, front_even_odd))
             .transpose()?;
-        let mut patch = Projection::new(face.node.transform, geometry.is_some());
+        let mut patch = Projection::new(
+            face.node.transform,
+            geometry.is_some() || !face.extrusion.is_empty(),
+        );
         patch.vector_geometry = geometry;
+        if !face.extrusion.is_empty() {
+            let mut parts = Vec::new();
+            if !visible.is_empty() {
+                parts.push((visible.clone(), front_even_odd));
+            }
+            parts.push((face.extrusion.clone(), true));
+            let (merged, even_odd) = crate::spatial::merge_shape_contours(&parts);
+            patch.viewport_geometry =
+                outline_geometry(&merged, face.scene_to_local, even_odd).ok();
+            patch.extruded = true;
+        }
         patch.paint_projected = face.paint_projection.is_some();
         patch.paint_projection = face.paint_projection;
         patch.hide_strokes = spatial_material::has_strokes(face.node);

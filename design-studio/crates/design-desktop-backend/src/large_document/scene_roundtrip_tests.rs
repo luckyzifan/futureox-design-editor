@@ -16,6 +16,40 @@ const SOURCE_PAGE: &str = r#"{
 }"#;
 
 #[test]
+fn session_reads_run_concurrently_while_mutations_stay_exclusive() {
+    let (f, status) = Fixture::new(SOURCE_PAGE);
+    std::thread::scope(|scope| {
+        let guard = f.sessions.current.read().unwrap();
+        let sessions = &f.sessions;
+        let pending = Fixture::request(&status, json!({}));
+        let reply = scope
+            .spawn(move || sessions.dispatch("large.status", pending, &AtomicBool::new(false)))
+            .join()
+            .unwrap()
+            .unwrap();
+        assert_eq!(reply["revision"], status["revision"]);
+        drop(guard);
+    });
+    let blocked = std::thread::scope(|scope| {
+        let guard = f.sessions.current.write().unwrap();
+        let sessions = &f.sessions;
+        let pending = Fixture::request(&status, json!({}));
+        let error = scope
+            .spawn(move || sessions.dispatch("large.status", pending, &AtomicBool::new(false)))
+            .join()
+            .unwrap()
+            .unwrap_err();
+        drop(guard);
+        error
+    });
+    assert_eq!(blocked.code, "BUSY");
+    assert_eq!(
+        f.call(&status, "large.status", json!({})).unwrap()["revision"],
+        status["revision"]
+    );
+}
+
+#[test]
 fn indexed_spool_preserves_exact_bytes_and_hash_across_short_reads() {
     struct Short(std::io::Cursor<Vec<u8>>);
     impl Read for Short {
@@ -129,7 +163,7 @@ impl Fixture {
         )
     }
     fn key(&self, id: &str) -> String {
-        let slot = self.sessions.current.lock().unwrap();
+        let slot = self.sessions.current.write().unwrap();
         let session = slot.as_ref().unwrap();
         let matches = session
             .parts
@@ -168,7 +202,7 @@ impl Fixture {
                 }
             }
         }
-        let slot = self.sessions.current.lock().unwrap();
+        let slot = self.sessions.current.write().unwrap();
         let s = slot.as_ref().unwrap();
         // Include index/checkpoint/spill files, not only the original part spools.
         let mut files = BTreeMap::new();
@@ -262,7 +296,7 @@ fn duplicate_file_backed_bitmap_keeps_the_original_member() {
         .call(&status, "large.scene", json!({"key":working_key}))
         .unwrap();
     let (mut children, mut duplicate, preset_bindings) = {
-        let lock = fixture.sessions.current.lock().unwrap();
+        let lock = fixture.sessions.current.write().unwrap();
         let doc = &lock.as_ref().unwrap().scene.as_ref().unwrap().document;
         assert!(!doc.nodes[GROUP].export_settings.is_empty());
         let bindings = &doc.design_system.as_ref().unwrap().sketch_containers["nodeMetadata"][RECT]
@@ -368,8 +402,7 @@ fn source_working_group_transform_survives_reopen_and_full_canvas_without_touchi
     f.call(&status, "large.scene", json!({"key":key})).unwrap();
     let mut expected = f
         .sessions
-        .current
-        .lock()
+        .current.write()
         .unwrap()
         .as_ref()
         .unwrap()
@@ -393,8 +426,7 @@ fn source_working_group_transform_survives_reopen_and_full_canvas_without_touchi
         .unwrap();
     let reopened = f
         .sessions
-        .current
-        .lock()
+        .current.write()
         .unwrap()
         .as_ref()
         .unwrap()
@@ -453,8 +485,7 @@ fn source_working_group_transform_survives_reopen_and_full_canvas_without_touchi
         .unwrap();
     assert_eq!(
         f.sessions
-            .current
-            .lock()
+            .current.write()
             .unwrap()
             .as_ref()
             .unwrap()
@@ -473,8 +504,7 @@ fn source_working_group_transform_survives_reopen_and_full_canvas_without_touchi
         .unwrap();
     assert_eq!(
         f.sessions
-            .current
-            .lock()
+            .current.write()
             .unwrap()
             .as_ref()
             .unwrap()
@@ -520,7 +550,7 @@ fn source_working_group_retains_matrix_across_property_edits_and_validates_check
     f.call(&next, "large.scene", json!({"key":next["key"]}))
         .unwrap();
     let journal = {
-        let slot = f.sessions.current.lock().unwrap();
+        let slot = f.sessions.current.write().unwrap();
         let s = slot.as_ref().unwrap();
         let doc = &s.scene.as_ref().unwrap().document;
         assert_eq!(doc.nodes[GROUP].transform, transform);
@@ -601,7 +631,7 @@ fn native_sketch_snapshots_keep_the_archive_background_semantics() {
         let rendered = fixture
             .call(&status, "large.canvasSnapshot", json!({}))
             .unwrap();
-        let slot = fixture.sessions.current.lock().unwrap();
+        let slot = fixture.sessions.current.write().unwrap();
         let early = opening::selected_snapshot_for_test(slot.as_ref().unwrap(), RECT, &cancel)
             .unwrap()
             .unwrap();
@@ -649,13 +679,20 @@ fn native_canvas_snapshot_has_one_artboard_and_keeps_all_original_subtrees() {
         assert_eq!(node.transform.0[4], item["placed"]["x"].as_f64().unwrap());
         assert_eq!(node.transform.0[5], item["placed"]["y"].as_f64().unwrap());
     }
+    let layout_pointer = {
+        let slot = f.sessions.current.read().unwrap();
+        std::sync::Arc::as_ptr(slot.as_ref().unwrap().canvas_layout.as_ref().unwrap()) as usize
+    };
     assert_eq!(
         f.call(&status, "large.canvasSnapshot", json!({})).unwrap(),
         result
     );
     {
-        let slot = f.sessions.current.lock().unwrap();
+        let slot = f.sessions.current.write().unwrap();
         let s = slot.as_ref().unwrap();
+        let layout = s.canvas_layout.as_ref().unwrap();
+        assert_eq!(std::sync::Arc::as_ptr(layout) as usize, layout_pointer);
+        assert_eq!(std::sync::Arc::strong_count(layout), 1);
         assert_eq!(s.snapshot_account.builds, 1);
         assert_eq!(s.snapshot_account.scene_writes, 1);
         assert_eq!(s.snapshot_account.descriptor_hits, 1);
@@ -700,7 +737,7 @@ fn canvas_display_store_omits_only_opaque_export_receipts() {
     let (f, status) = Fixture::new(&page.to_string());
     let cancel = AtomicBool::new(false);
     let mut original = {
-        let slot = f.sessions.current.lock().unwrap();
+        let slot = f.sessions.current.write().unwrap();
         let s = slot.as_ref().unwrap();
         let layout = canvas_layout::build(s, &cancel).unwrap();
         canvas_snapshot::build(s, &layout, &cancel).unwrap().0
@@ -755,7 +792,7 @@ fn batched_source_canvas_matches_individual_conversion_and_keeps_source_unchange
     let (f, status) = Fixture::new(SOURCE_PAGE);
     let before = f.snapshot();
     {
-        let slot = f.sessions.current.lock().unwrap();
+        let slot = f.sessions.current.write().unwrap();
         let s = slot.as_ref().unwrap();
         let cancel = AtomicBool::new(false);
         let layout = canvas_layout::build(s, &cancel).unwrap();
@@ -781,7 +818,7 @@ fn batching_does_not_add_component_keys_to_unrelated_plain_roots() {
         {"_class":"symbolMaster","do_objectID":OTHER,"symbolID":"20000000-0000-4000-8000-000000000001","frame":{"x":50,"y":0,"width":20,"height":20},"layers":[]}
     ]}).to_string();
     let (f, _) = Fixture::new(&page);
-    let slot = f.sessions.current.lock().unwrap();
+    let slot = f.sessions.current.write().unwrap();
     let s = slot.as_ref().unwrap();
     let cancel = AtomicBool::new(false);
     let layout = canvas_layout::build(s, &cancel).unwrap();
@@ -814,7 +851,7 @@ fn complete_topology_batched_canvas_matches_individual_conversion() {
         )
         .unwrap();
     eprintln!("topology open seconds {}", at.elapsed().as_secs_f64());
-    let slot = sessions.current.lock().unwrap();
+    let slot = sessions.current.write().unwrap();
     let s = slot.as_ref().unwrap();
     let layout = canvas_layout::build(s, &cancel).unwrap();
     assert_eq!(layout.items.len(), 306);
@@ -931,7 +968,7 @@ fn converted_source_windows_reuse_exact_values_recover_corruption_and_follow_rev
     let key = f.key(RECT);
     let first = f.call(&status, "large.scene", json!({"key":key})).unwrap();
     let (files, initial) = {
-        let slot = f.sessions.current.lock().unwrap();
+        let slot = f.sessions.current.write().unwrap();
         let s = slot.as_ref().unwrap();
         (
             s.converted_windows.lock().unwrap().files(),
@@ -949,7 +986,7 @@ fn converted_source_windows_reuse_exact_values_recover_corruption_and_follow_rev
     let second = f.call(&status, "large.scene", json!({"key":key})).unwrap();
     assert_eq!(second["hash"], first["hash"]);
     {
-        let slot = f.sessions.current.lock().unwrap();
+        let slot = f.sessions.current.write().unwrap();
         let s = slot.as_ref().unwrap();
         let windows = s.converted_windows.lock().unwrap();
         assert_eq!(windows.hits, 1);
@@ -961,7 +998,7 @@ fn converted_source_windows_reuse_exact_values_recover_corruption_and_follow_rev
     let repaired = f.call(&status, "large.scene", json!({"key":key})).unwrap();
     assert_eq!(repaired["hash"], first["hash"]);
     {
-        let slot = f.sessions.current.lock().unwrap();
+        let slot = f.sessions.current.write().unwrap();
         let s = slot.as_ref().unwrap();
         let windows = s.converted_windows.lock().unwrap();
         assert_eq!(windows.hits, 1);
@@ -980,7 +1017,7 @@ fn converted_source_windows_reuse_exact_values_recover_corruption_and_follow_rev
         .unwrap();
     assert!(files.iter().all(|path| !path.exists()));
     {
-        let slot = f.sessions.current.lock().unwrap();
+        let slot = f.sessions.current.write().unwrap();
         let s = slot.as_ref().unwrap();
         assert_eq!(
             s.scene.as_ref().unwrap().document.nodes[RECT].name,
@@ -1100,7 +1137,7 @@ fn page_ranges_cover_every_source_root_in_order_and_reject_cancelled_or_invalid_
             .unwrap();
         assert_eq!(result["pageRange"]["end"], (offset + 2).min(7));
         assert_eq!(result["pageRange"]["totalRoots"], 7);
-        let slot = f.sessions.current.lock().unwrap();
+        let slot = f.sessions.current.write().unwrap();
         narrowed_roots.extend(
             slot.as_ref()
                 .unwrap()
@@ -1128,7 +1165,7 @@ fn page_ranges_cover_every_source_root_in_order_and_reject_cancelled_or_invalid_
     f.call(&status, "large.scene", json!({"key":key})).unwrap();
     let snapshot = f.snapshot();
     {
-        let slot = f.sessions.current.lock().unwrap();
+        let slot = f.sessions.current.write().unwrap();
         let s = slot.as_ref().unwrap();
         let (p, n) = location(s, Some(&key)).unwrap();
         let (full, _) = scene::build(s, p, n, &AtomicBool::new(false)).unwrap();
@@ -1209,7 +1246,7 @@ fn later_page_range_edits_preserve_cold_roots_and_reopen_all_members() {
         .call(&reopened, "large.scene", json!({"key":key}))
         .unwrap();
     assert_eq!(loaded["pageRange"]["end"], 2);
-    let slot = f.sessions.current.lock().unwrap();
+    let slot = f.sessions.current.write().unwrap();
     let doc = &slot.as_ref().unwrap().scene.as_ref().unwrap().document;
     assert_eq!(doc.nodes[RECT].name, "original rectangle");
     assert_eq!(doc.nodes[OTHER].name, "edited later range");
@@ -1593,8 +1630,7 @@ fn source_subtree_edits_preserve_raw_children_across_regrouping() {
     f.call(&status, "large.scene", json!({"key":key})).unwrap();
     let baseline = f
         .sessions
-        .current
-        .lock()
+        .current.write()
         .unwrap()
         .as_ref()
         .unwrap()
@@ -2437,7 +2473,7 @@ fn material_snapshot_converts_only_requested_roots_and_keeps_full_source_placeme
     let doc = load(&scoped);
     let id = layout["items"][0]["id"].as_str().unwrap();
     {
-        let guard = f.sessions.current.lock().unwrap();
+        let guard = f.sessions.current.write().unwrap();
         let s = guard.as_ref().unwrap();
         let early = opening::selected_snapshot_for_test(s, id, &AtomicBool::new(false))
             .unwrap()
@@ -2487,8 +2523,7 @@ fn material_snapshot_converts_only_requested_roots_and_keeps_full_source_placeme
     );
     let hits = || {
         f.sessions
-            .current
-            .lock()
+            .current.write()
             .unwrap()
             .as_ref()
             .unwrap()
@@ -2555,7 +2590,7 @@ fn unresolved_source_symbol_must_wait_for_the_authoritative_dependency_index() {
     layer["symbolID"] = json!("external-symbol");
     let id = layer["do_objectID"].as_str().unwrap().to_owned();
     let (fixture, _) = Fixture::new(&source.to_string());
-    let session = fixture.sessions.current.lock().unwrap();
+    let session = fixture.sessions.current.write().unwrap();
     let early = opening::selected_snapshot_for_test(
         session.as_ref().unwrap(),
         &id,
@@ -2800,7 +2835,7 @@ fn topology_source_snapshot_load_measures_production_entries() {
             retained_reads,
             convert_width,
         ) = {
-            let slot = sessions.current.lock().unwrap();
+            let slot = sessions.current.write().unwrap();
             let s = slot.as_ref().unwrap();
             let windows = s.converted_windows.lock().unwrap();
             (
@@ -2939,7 +2974,7 @@ fn measure_preview_open_snapshot_tiles() {
         );
     }
     let (builds, scene_writes, source_batches, conversions, retained_reads) = {
-        let slot = sessions.current.lock().unwrap();
+        let slot = sessions.current.write().unwrap();
         let s = slot.as_ref().unwrap();
         let windows = s.converted_windows.lock().unwrap();
         (
@@ -3067,7 +3102,7 @@ fn ghent_source_can_activate_partial_variants_and_switch_a_placed_instance() {
     let placed = f.key(USE);
     f.call(&result, "large.scene", json!({"key":placed}))
         .unwrap();
-    let slot = f.sessions.current.lock().unwrap();
+    let slot = f.sessions.current.write().unwrap();
     let scene = &slot.as_ref().unwrap().scene.as_ref().unwrap().document;
     assert!(scene.nodes[SET].component_set);
     let mut instance = serde_json::to_value(&scene.nodes[USE].instance).unwrap();
@@ -3107,7 +3142,7 @@ fn ghent_page_color_persists_in_partial_source_without_rewriting_cold_roots() {
     let key = f.key(PAGE);
     f.call(&opened, "large.scene", json!({"key":key,"limit":1}))
         .unwrap();
-    let slot = f.sessions.current.lock().unwrap();
+    let slot = f.sessions.current.write().unwrap();
     let doc = &slot.as_ref().unwrap().scene.as_ref().unwrap().document;
     let working_id = doc.pages[0].id.clone();
     let color = &doc.design_system.as_ref().unwrap().sketch_containers["sketchPageMetadata"]
@@ -3154,7 +3189,7 @@ fn ghent_page_color_persists_in_partial_source_without_rewriting_cold_roots() {
     assert_eq!(f.export_members(&redo, "after.sketch"), members);
     let key = f.key(OTHER);
     f.call(&redo, "large.scene", json!({"key":key})).unwrap();
-    let slot = f.sessions.current.lock().unwrap();
+    let slot = f.sessions.current.write().unwrap();
     assert_eq!(
         slot.as_ref()
             .unwrap()
@@ -3180,7 +3215,7 @@ fn source_set_under_an_outer_section_is_not_also_a_dependency_page_root() {
     );
     f.call(&opened, "large.scene", json!({"key":f.key(PAGE)}))
         .unwrap();
-    let slot = f.sessions.current.lock().unwrap();
+    let slot = f.sessions.current.write().unwrap();
     let doc = &slot.as_ref().unwrap().scene.as_ref().unwrap().document;
     assert!(doc.nodes[SET].component_set);
     assert!(doc.pages[1].children.is_empty());
@@ -3454,7 +3489,7 @@ fn duplicate_inline_jpeg_and_small_png_keeps_exact_archive_ref_and_bitmap_class(
         .call(&status, "large.scene", json!({"key": working_key}))
         .unwrap();
     let (mut children, mut jpg_dup, mut png_dup) = {
-        let lock = fixture.sessions.current.lock().unwrap();
+        let lock = fixture.sessions.current.write().unwrap();
         let doc = &lock.as_ref().unwrap().scene.as_ref().unwrap().document;
         assert!(
             doc.nodes[JPG_LAYER].fills[0]
@@ -3545,7 +3580,7 @@ fn duplicate_inline_jpeg_and_small_png_keeps_exact_archive_ref_and_bitmap_class(
         )
         .unwrap();
     let reopen_key = {
-        let slot = reopen_sessions.current.lock().unwrap();
+        let slot = reopen_sessions.current.write().unwrap();
         let s = slot.as_ref().unwrap();
         s.parts
             .iter()
@@ -3615,7 +3650,7 @@ fn property_edits_on_file_backed_image_fills_and_disabled_paints_succeed_lossles
         .call(&status, "large.scene", json!({"key": key}))
         .unwrap();
     let mut fills = {
-        let lock = fixture.sessions.current.lock().unwrap();
+        let lock = fixture.sessions.current.write().unwrap();
         let doc = &lock.as_ref().unwrap().scene.as_ref().unwrap().document;
         assert!(
             doc.nodes[RECT].fills[0]
@@ -3734,7 +3769,7 @@ fn delete_autosave_undo_restores_bitmaps_presets_and_updates_undo_indexed_object
         .call(&status, "large.scene", json!({"key": working_key}))
         .unwrap();
     let (original_node, original_meta) = {
-        let lock = fixture.sessions.current.lock().unwrap();
+        let lock = fixture.sessions.current.write().unwrap();
         let doc = &lock.as_ref().unwrap().scene.as_ref().unwrap().document;
         let meta =
             doc.design_system.as_ref().unwrap().sketch_containers["nodeMetadata"][RECT].clone();
@@ -3873,7 +3908,7 @@ fn stage_subtree_promotes_schema_version_and_rejects_materialized_instance_origi
         )
         .unwrap();
     assert_eq!(saved["revision"], 1);
-    let lock = fixture.sessions.current.lock().unwrap();
+    let lock = fixture.sessions.current.write().unwrap();
     assert!(
         lock.as_ref()
             .unwrap()

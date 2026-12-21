@@ -21,14 +21,16 @@ test.each(cases)('$operation preserves $source stops when converting the result 
     { offset: 1, color: '#0000ff' },
   ]
   bottom.fills = [fill]
-  top.fills = [paint('#112244')]
+  top.fills = [structuredClone(fill)]
   doc.nodes[bottom.id] = bottom
   doc.nodes[top.id] = top
   doc.pages[0].children = [bottom.id, top.id]
 
   const editor = new Editor(doc)
   try {
-    const original = editor.state.doc.nodes[bottom.id].fills[0]
+    // Only subtract inherits the bottom operand; union/intersect/exclude inherit the top operand.
+    const styleSourceId = operation === 'subtract' ? bottom.id : top.id
+    const original = editor.state.doc.nodes[styleSourceId].fills[0]
     editor.select([top.id, bottom.id])
     editor.group(false, operation)
     const result = editor.state.doc.nodes[editor.state.selection[0]].fills[0]

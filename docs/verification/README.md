@@ -14,6 +14,9 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 ## 记录
 
 - [滑窗盒式模糊的无除法分块装载与 8 KiB 工作组数组](WGSL_SLIDE_BLUR_LOADER_20261220.zh-CN.md)（`loadSlideTile` 每线程固定一行、按 16 步进 tap 并上提行相关计算；`shared_rgba8` stride 132→128、2112→2048 u32 避开 Metal/Naga 单工作组数组 >8 KiB 慢路径；真实 Metal wgpu 18 组 ABBA 中位改善 94.4%–98.0%，Electron/Tint 1.9%–36.6%，旧/新与 CPU oracle 逐字节一致；未测其他 GPU/帧时）
+- [2026-12-21 AArch64 汇编精确 8×8 DCT-II 量化与渐进式 JPEG 编码](AARCH64_DCT_JPEG_20261221.zh-CN.md)（渐进式导出 opt-in 路径：CPU 剖析 DCT 占典型 1080p 45%–52%；新增 `aarch64_dct_kernels.S` 叶子内核，内核 32,400 块中位 159.75→125.1 ns/块约 1.278×，完整 `encode_progressive_jpeg` 在 512/1024/1080p flat/UI/photo q80 降 10%–13%、高熵 photo/noise q100 降 4%–6%；24 个夹具逐字节一致、2600 组特殊值/异常 cos/quant 与标量 oracle 0 差异、ASan/UBSan 与 187 项 Zig 交叉编译通过；未在 Linux/Windows/iOS/Android 实机、Electron 或默认非渐进路径运行）
+- [原生硬件 SHA-1（ARMv8 SHA1 / x86 SHA-NI）](NATIVE_SHA1_HARDWARE_20261220.zh-CN.md)（C11 标量 oracle、ARMv8 SHA1 与 x86 SHA-NI intrinsics、Sketch/FIG 生产调用接线；NIST 向量/填充边界/集成套件/Zig 六目标/ASan/UBSan 通过；Apple M2 Pro 微基准硬件最快约 1.94 GB/s，较 Rust `sha1` 软实现约 2.31×，实际 Sketch/FIG 集成路径导入约 −9.35%；x86 SHA-NI 实机未运行）
+- [桌面错误日志、渲染回退输出与热切换缓存](DESKTOP_ERROR_CACHE_SWITCH_20261221.zh-CN.md)（共享主机有界错误日志与插件/Figma MCP 封装、WebGPU 回退单行日志与本地诊断、工作区 zswap 快照保留/流式解码/`isWellFormed` 快路径、Home 预览状态回收；补充客户端单行失败摘要与抑制、插件存储注册表原子串行写入、最近文档批量写入、skills 状态缓存键修正、Home 元数据/预览 LRU 边界；单元测试、typecheck、desktop-dev 构建与真实 Electron Metal 连续操作 5 项通过；未测 Windows/Linux/Android/iOS）
 - [视口批绘和导航预览的回收](VIEWPORT_GPU_ZOOM_DEFAULT_20261220.zh-CN.md)
 
 - [选择预热的时机和边界](IDLE_WARM_SELECTION_DEFAULT_20261220.zh-CN.md)

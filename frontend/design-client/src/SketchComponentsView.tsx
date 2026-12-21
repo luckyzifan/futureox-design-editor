@@ -1,4 +1,5 @@
 import { Orbit, Scan, LayoutGrid, List, Paintbrush, Plus, Search, SquarePen, Type } from 'lucide-react'
+import { reconcilePaintRowBindings } from './paint-row-clipboard'
 import { useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
 import { formatAriaKeyShortcuts, formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
 import { placeSketchTemplate } from './sketch-templates'
@@ -339,6 +340,7 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
         if (node.kind === 'slice' || node.locked) return
         if (node.fills.length) {
           node.fills[0] = { ...node.fills[0], kind: 'solid', color: swatchColor, visible: true }
+          reconcilePaintRowBindings(node, 'fills', 0)
         } else {
           node.fills = [paint(swatchColor)]
         }

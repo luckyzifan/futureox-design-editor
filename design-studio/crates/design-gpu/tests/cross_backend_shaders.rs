@@ -991,22 +991,22 @@ fn optimized_frontend_ts_wgsl_programs_compile_to_msl_hlsl_and_spirv() {
     let image_adjust_srgb = image_adjust_template
         .replace("${format}", "rgba8unorm")
         .replace(
-            "${srgb ? 'pow(straight, vec3<f32>(SRGB_GAMMA))' : 'straight'}",
-            "pow(straight, vec3<f32>(SRGB_GAMMA))",
+            "${srgb ? 'signedPow(straight, SRGB_GAMMA)' : 'select(signedPow(straight, SRGB_GAMMA), straight, params.options.y > 0.5)'}",
+            "signedPow(straight, SRGB_GAMMA)",
         )
         .replace(
-            "${srgb\n    ? 'let encoded = pow(linearOut, vec3<f32>(SRGB_INV_GAMMA));\\n  let premul = round(clamp(encoded * alpha, vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0) / 255.0;\\n  textureStore(outputTex, coord, vec4<f32>(premul, alpha));'\n    : 'textureStore(outputTex, coord, vec4<f32>(linearOut * alpha, alpha));'}",
-            "let encoded = pow(linearOut, vec3<f32>(SRGB_INV_GAMMA));\n  let premul = round(clamp(encoded * alpha, vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0) / 255.0;\n  textureStore(outputTex, coord, vec4<f32>(premul, alpha));",
+            "${srgb\n    ? 'let encoded = signedPow(linearOut, SRGB_INV_GAMMA);\\n  let premul = round(clamp(encoded * alpha, vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0) / 255.0;\\n  textureStore(outputTex, coord, vec4<f32>(premul, alpha));'\n    : 'let storageOut = select(signedPow(linearOut, SRGB_INV_GAMMA), linearOut, params.options.y > 0.5);\\n  textureStore(outputTex, coord, vec4<f32>(storageOut * alpha, alpha));'}",
+            "let encoded = signedPow(linearOut, SRGB_INV_GAMMA);\n  let premul = round(clamp(encoded * alpha, vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0) / 255.0;\n  textureStore(outputTex, coord, vec4<f32>(premul, alpha));",
         );
     let image_adjust_linear = image_adjust_template
         .replace("${format}", "rgba32float")
         .replace(
-            "${srgb ? 'pow(straight, vec3<f32>(SRGB_GAMMA))' : 'straight'}",
-            "straight",
+            "${srgb ? 'signedPow(straight, SRGB_GAMMA)' : 'select(signedPow(straight, SRGB_GAMMA), straight, params.options.y > 0.5)'}",
+            "select(signedPow(straight, SRGB_GAMMA), straight, params.options.y > 0.5)",
         )
         .replace(
-            "${srgb\n    ? 'let encoded = pow(linearOut, vec3<f32>(SRGB_INV_GAMMA));\\n  let premul = round(clamp(encoded * alpha, vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0) / 255.0;\\n  textureStore(outputTex, coord, vec4<f32>(premul, alpha));'\n    : 'textureStore(outputTex, coord, vec4<f32>(linearOut * alpha, alpha));'}",
-            "textureStore(outputTex, coord, vec4<f32>(linearOut * alpha, alpha));",
+            "${srgb\n    ? 'let encoded = signedPow(linearOut, SRGB_INV_GAMMA);\\n  let premul = round(clamp(encoded * alpha, vec3<f32>(0.0), vec3<f32>(1.0)) * 255.0) / 255.0;\\n  textureStore(outputTex, coord, vec4<f32>(premul, alpha));'\n    : 'let storageOut = select(signedPow(linearOut, SRGB_INV_GAMMA), linearOut, params.options.y > 0.5);\\n  textureStore(outputTex, coord, vec4<f32>(storageOut * alpha, alpha));'}",
+            "let storageOut = select(signedPow(linearOut, SRGB_INV_GAMMA), linearOut, params.options.y > 0.5);\n  textureStore(outputTex, coord, vec4<f32>(storageOut * alpha, alpha));",
         );
 
     for (label, source) in [

@@ -9,7 +9,7 @@ function fixture() {
   const doc = blank(), board = node('frame', 0, 0, 400, 300),
     group = node('group', 0, 0, 400, 300), text = node('text', 40, 40, 100, 30),
     container = node('frame', 20, 20, 300, 200)
-  text.text = 'Small label'; container.fills = []; container.clip = false
+  text.text = 'Small label'; container.clip = false
   board.children = [group.id, container.id]; group.children = [text.id]
   doc.nodes = Object.fromEntries([board, group, text, container].map(n => [n.id, n]))
   doc.pages[0].children = [board.id]

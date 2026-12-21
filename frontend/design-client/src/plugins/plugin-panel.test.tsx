@@ -775,3 +775,63 @@ test('#2679 permanently mounted PluginPanel refreshes stale catalog on reopen an
     current.dispose()
   }
 })
+
+test('a collapsed local plugin panel is not shown at a clamped native size (#4545)', async () => {
+  interfacePreference.set({ locale: 'en' })
+  const calls: unknown[] = []
+  const html = '<!doctype html><p>Local panel</p>'
+  const code = `
+    figma.showUI(__html__, { width: 70, height: 0 });
+    figma.ui.postMessage("collapsed");
+    figma.ui.onmessage = () => {
+      figma.ui.resize(380, 200);
+      figma.ui.hide();
+      figma.ui.resize(0, 0);
+      figma.ui.resize(420, 210);
+      figma.ui.postMessage("still hidden");
+      figma.ui.show();
+    };
+  `
+  let receive!: (request: { pluginMessage: unknown }) => void
+  const desktop = {
+    plugins: {
+      list: async () => ({ status: 'ok', plugins: [{ grant, manifestText }] }),
+      read: async () => ({ status: 'ok', files: { 'code.js': code, 'ui.html': html } }),
+      openUi: async (x: unknown) => { calls.push(['open', x]); return { status: 'ok' } },
+      closeUi: async () => ({ status: 'ok' }),
+      postUi: async (x: unknown) => { calls.push(['post', x]); return { status: 'ok' } },
+      resizeUi: async (x: unknown) => { calls.push(['resize', x]); return { status: 'ok' } },
+      setUiVisible: async (x: unknown) => { calls.push(['visible', x]); return { status: 'ok' } },
+      onUiMessage: (listener: typeof receive) => { receive = listener; return () => {} },
+      onUiClosed: () => () => {},
+    },
+  } as unknown as DesktopBridge
+  const { Editor: EditorClass } = await import('../engine')
+  const { blank } = await import('../model')
+  const current = new EditorClass(blank('Collapsed plugin UI'))
+  try {
+    await act(async () => root.render(<PluginPanel editor={current} desktop={desktop} onClose={() => {}} />))
+    const run = [...document.querySelectorAll('button')].find(button => button.textContent === 'Run')
+    expect(run).toBeTruthy()
+    await act(async () => {
+      run!.click()
+      await vi.waitFor(() => expect(calls).toHaveLength(2))
+    })
+    expect(calls).toEqual([
+      ['open', { html, width: 80, height: 0, title: 'Declared', grant, visible: false }],
+      ['post', { pluginMessage: 'collapsed' }],
+    ])
+    await act(async () => {
+      receive({ pluginMessage: {} })
+      await vi.waitFor(() => expect(calls).toHaveLength(8))
+    })
+    expect(calls.slice(2)).toEqual([
+      ['resize', { width: 380, height: 200 }],
+      ['visible', { visible: true }],
+      ['visible', { visible: false }],
+      ['resize', { width: 420, height: 210 }],
+      ['post', { pluginMessage: 'still hidden' }],
+      ['visible', { visible: true }],
+    ])
+  } finally { current.dispose() }
+})

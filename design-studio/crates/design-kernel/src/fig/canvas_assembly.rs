@@ -612,7 +612,7 @@ pub fn document_from_canvas_generated(
             canvases.push((position, id.clone()));
         } else {
             let mut node = if let Some((layer, regions)) =
-                importer.styled_mixed_vector(record, &mut untranslated)?
+                mixed_vector::styled_mixed_vector(&importer, record, &mut untranslated)?
             {
                 let children = children_of.entry(layer.id.clone()).or_default();
                 for (index, region) in regions.into_iter().enumerate() {
@@ -1326,6 +1326,10 @@ pub fn document_from_canvas_generated(
     let prototype_floor = prototype.schema_floor;
     document::import_styles(&mut doc, &records, &importer, &mut document_notes)?;
     components::import(&mut doc, &records, &importer, &mut document_notes)?;
+    document_notes.extend(crate::fig_prototype::install_fig_prototype_overrides(
+        &mut doc,
+        &records,
+    ));
     normalize_mask_runs(&mut doc)?;
     document::apply_component_sets(&mut doc, &records, &mut document_notes)?;
     import_fig_annotations(&mut doc, &records);
@@ -1345,7 +1349,12 @@ pub fn document_from_canvas_generated(
     if doc
         .nodes
         .values()
-        .any(|n| n.arc.is_some() || n.corner_radius != 0. || n.constrain_proportions)
+        .any(|n| {
+            n.arc.is_some()
+                || n.corner_radius != 0.
+                || n.constrain_proportions
+                || n.target_aspect_ratio.is_some()
+        })
     {
         version = version.max(7);
     }

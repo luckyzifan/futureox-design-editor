@@ -583,6 +583,23 @@ void scale_f32x4_avx2(float* pixels, size_t pixel_count, float factor) noexcept 
         vreinterpretq_u16_u8(vcombine_u8(ba, ba)));
     vst1q_u8(dp, vreinterpretq_u8_u16(wide));
 }
+
+[[maybe_unused]] inline void composite_over_normal_neon4(
+    const float32x4x4_t& s,
+    const float32x4x4_t& d,
+    float32x4x4_t& out,
+    float32x4_t zero,
+    float32x4_t one,
+    uint32x4_t copy
+) noexcept {
+    const uint32x4_t skip = vcleq_f32(s.val[3], zero);
+    const float32x4_t inv = vsubq_f32(one, s.val[3]);
+    for (int c = 0; c < 4; ++c) {
+        // Separate multiply + add (never FMA) preserves the scalar IEEE-754 order.
+        const float32x4_t mixed = vaddq_f32(s.val[c], vmulq_f32(d.val[c], inv));
+        out.val[c] = vbslq_f32(skip, d.val[c], vbslq_f32(copy, s.val[c], mixed));
+    }
+}
 #endif
 
 extern "C" void futureox_cpp_simd_quantize_rgba8_f32x4(
@@ -857,7 +874,20 @@ extern "C" void futureox_cpp_simd_composite_over_normal_f32x4(
         return;
     }
 #if defined(FUTUREOX_PIXEL_NEON)
-    for (size_t i = 0; i < pixel_count; ++i) {
+    const float32x4_t zero = vdupq_n_f32(0.0f);
+    const float32x4_t one = vdupq_n_f32(1.0f);
+    size_t i = 0;
+    for (; i + 4 <= pixel_count; i += 4) {
+        const float32x4x4_t s = vld4q_f32(src_f32x4 + i * 4);
+        const float32x4x4_t d = vld4q_f32(dst_f32x4 + i * 4);
+        const uint32x4_t copy = vorrq_u32(
+            vceqq_f32(s.val[3], one),
+            vcleq_f32(d.val[3], zero));
+        float32x4x4_t out;
+        composite_over_normal_neon4(s, d, out, zero, one, copy);
+        vst4q_f32(dst_f32x4 + i * 4, out);
+    }
+    for (; i < pixel_count; ++i) {
         const float* sp = src_f32x4 + i * 4;
         float* dp = dst_f32x4 + i * 4;
         const float sa = sp[3];
@@ -923,7 +953,21 @@ extern "C" void futureox_cpp_simd_composite_over_normal_opacity_f32x4(
     }
 #if defined(FUTUREOX_PIXEL_NEON)
     const float32x4_t op_v = vdupq_n_f32(opacity);
-    for (size_t i = 0; i < pixel_count; ++i) {
+    const float32x4_t zero = vdupq_n_f32(0.0f);
+    const float32x4_t one = vdupq_n_f32(1.0f);
+    size_t i = 0;
+    for (; i + 4 <= pixel_count; i += 4) {
+        const float32x4x4_t raw = vld4q_f32(src_f32x4 + i * 4);
+        float32x4x4_t s;
+        for (int c = 0; c < 4; ++c) {
+            s.val[c] = vmulq_f32(raw.val[c], op_v);
+        }
+        const float32x4x4_t d = vld4q_f32(dst_f32x4 + i * 4);
+        float32x4x4_t out;
+        composite_over_normal_neon4(s, d, out, zero, one, vcleq_f32(d.val[3], zero));
+        vst4q_f32(dst_f32x4 + i * 4, out);
+    }
+    for (; i < pixel_count; ++i) {
         const float* sp = src_f32x4 + i * 4;
         float* dp = dst_f32x4 + i * 4;
         const float32x4_t s = vmulq_f32(vld1q_f32(sp), op_v);
@@ -995,7 +1039,23 @@ extern "C" void futureox_cpp_simd_composite_over_normal_masked_f32x4(
         return;
     }
 #if defined(FUTUREOX_PIXEL_NEON)
-    for (size_t i = 0; i < pixel_count; ++i) {
+    const float32x4_t op_v = vdupq_n_f32(opacity);
+    const float32x4_t zero = vdupq_n_f32(0.0f);
+    const float32x4_t one = vdupq_n_f32(1.0f);
+    size_t i = 0;
+    for (; i + 4 <= pixel_count; i += 4) {
+        const float32x4_t alpha = vmulq_f32(op_v, vld1q_f32(masks_f32 + i));
+        const float32x4x4_t raw = vld4q_f32(src_f32x4 + i * 4);
+        float32x4x4_t s;
+        for (int c = 0; c < 4; ++c) {
+            s.val[c] = vmulq_f32(raw.val[c], alpha);
+        }
+        const float32x4x4_t d = vld4q_f32(dst_f32x4 + i * 4);
+        float32x4x4_t out;
+        composite_over_normal_neon4(s, d, out, zero, one, vcleq_f32(d.val[3], zero));
+        vst4q_f32(dst_f32x4 + i * 4, out);
+    }
+    for (; i < pixel_count; ++i) {
         const float alpha = opacity * masks_f32[i];
         const float* sp = src_f32x4 + i * 4;
         float* dp = dst_f32x4 + i * 4;

@@ -13,7 +13,7 @@ use std::{
     io::{self, BufReader, BufWriter, Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     sync::{
-        Mutex,
+        Mutex, RwLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
@@ -373,7 +373,7 @@ struct Session {
     #[serde(skip)]
     scene: Option<scene::Scene>,
     #[serde(skip)]
-    canvas_layout: Option<canvas_layout::Layout>,
+    canvas_layout: Option<std::sync::Arc<canvas_layout::Layout>>,
     #[serde(skip)]
     canvas_snapshot: Option<canvas_snapshot::Snapshot>,
     #[serde(skip)]
@@ -473,7 +473,7 @@ impl Fragments {
 pub(crate) struct Sessions {
     opening: opening::Opening,
     root: PathBuf,
-    current: Mutex<Option<Session>>,
+    current: RwLock<Option<Session>>,
     progress: Progress,
     fragments: Mutex<Fragments>,
 }
@@ -545,7 +545,7 @@ impl Sessions {
     pub(crate) fn new(root: PathBuf) -> Self {
         Self {
             root,
-            current: Mutex::new(None),
+            current: RwLock::new(None),
             progress: Progress::default(),
             opening: opening::Opening::default(),
             fragments: Mutex::new(Fragments::default()),
@@ -558,7 +558,7 @@ impl Sessions {
             path: crate::storage::normalize_long_path(&request.path),
             ..request
         };
-        let mut slot = self.current.lock().map_err(issue)?;
+        let mut slot = self.current.write().map_err(issue)?;
         if slot.is_some() {
             return Err(issue(
                 "Close the current large document before opening another",
@@ -1083,28 +1083,30 @@ impl Sessions {
         if method == "large.export" {
             return self.export_snapshot(request, cancel);
         }
-        let mut slot = if matches!(
-            method,
-            "large.status" | "large.children" | "large.read" | "large.canvasLayout"
-        ) {
-            self.current.try_lock().map_err(|_| {
-                BackendError::new(
-                    "BUSY",
-                    "Large source mutation is in progress; retry this read",
-                )
-            })?
-        } else {
-            self.current.lock().map_err(issue)?
-        };
-        let s = slot
-            .as_mut()
-            .ok_or_else(|| issue("No large document is open"))?;
-        if s.owner != request.owner
-            || method != "large.status" && s.revision != request.expected_revision
-        {
-            return Err(issue("Stale or foreign large document revision"));
+        // Read-only dispatches share the session read lock instead of failing
+        // BUSY against each other; mutations and layout writes stay exclusive.
+        if matches!(method, "large.status" | "large.children" | "large.read") {
+            let slot = self.current.try_read().map_err(|_| busy_read())?;
+            let s = slot.as_ref().ok_or_else(|| issue("No large document is open"))?;
+            validate_dispatch(s, method, &request, cancel)?;
+            return match method {
+                "large.status" => Ok(status(s)),
+                "large.children" => children(s, request),
+                "large.read" => {
+                    let (part, node) = location(s, request.key.as_deref())?;
+                    let (text, omitted) = self.fragments.lock().map_err(issue)?.read(s, request.key.as_deref().unwrap(), part, node)?;
+                    Ok(json!({"owner":s.owner,"revision":s.revision,"key":request.key,"json":text,"hash":crate::hash(text.as_bytes()),"omittedFields":omitted}))
+                }
+                _ => unreachable!(),
+            };
         }
-        check_cancel(cancel).map_err(issue)?;
+        let mut slot = if method == "large.canvasLayout" {
+            self.current.try_write().map_err(|_| busy_read())?
+        } else {
+            self.current.write().map_err(issue)?
+        };
+        let s = slot.as_mut().ok_or_else(|| issue("No large document is open"))?;
+        validate_dispatch(s, method, &request, cancel)?;
         if matches!(
             method,
             "large.apply"
@@ -1117,8 +1119,6 @@ impl Sessions {
             self.opening.clear(Some(&request.owner));
         }
         match method {
-            "large.status" => Ok(status(s)),
-            "large.children" => children(s, request),
             "large.canvasLayout" => canvas_layout::list(s, request, cancel),
             "large.canvasSnapshot" => canvas_snapshot::prepare(
                 s,
@@ -1134,18 +1134,6 @@ impl Sessions {
                 .and_then(|snapshot| snapshot.navigation.as_ref())
                 .map(|preview| preview.poll())
                 .unwrap_or_else(|| json!({"phase":"unavailable"}))),
-            "large.read" => {
-                let (part, node) = location(s, request.key.as_deref())?;
-                let (text, omitted) = self.fragments.lock().map_err(issue)?.read(
-                    s,
-                    request.key.as_deref().unwrap(),
-                    part,
-                    node,
-                )?;
-                Ok(
-                    json!({"owner":s.owner,"revision":s.revision,"key":request.key,"json":text,"hash":crate::hash(text.as_bytes()),"omittedFields":omitted}),
-                )
-            }
             "large.apply" => apply(s, request, cancel),
             "large.project" => projection::project(s, request, cancel),
             "large.scene" => scene::load(s, request, cancel),
@@ -1205,6 +1193,15 @@ impl Sessions {
             _ => Err(issue("Unknown large document method")),
         }
     }
+}
+fn busy_read() -> BackendError {
+    BackendError::new("BUSY", "Large source mutation is in progress; retry this read")
+}
+fn validate_dispatch(s: &Session, method: &str, request: &Request, cancel: &AtomicBool) -> Result<()> {
+    if s.owner != request.owner || method != "large.status" && s.revision != request.expected_revision {
+        return Err(issue("Stale or foreign large document revision"));
+    }
+    check_cancel(cancel).map_err(issue)
 }
 fn status(s: &Session) -> Value {
     let json_bytes: u64 = s.parts.iter().map(|p| p.base_bytes).sum();
@@ -2280,7 +2277,7 @@ struct ExportSnapshot {
 impl Sessions {
     fn export_snapshot(&self, request: Request, cancel: &AtomicBool) -> Result<Value> {
         let (snapshot, selection) = {
-            let guard = self.current.lock().map_err(issue)?;
+            let guard = self.current.read().map_err(issue)?;
             let s = guard
                 .as_ref()
                 .ok_or_else(|| issue("No large document is open"))?;
@@ -2341,7 +2338,7 @@ impl Sessions {
                 json!({"document":snapshot.status,"exported":true,"exportedRevision":snapshot.revision,"warning":warning}),
             );
         }
-        let mut guard = self.current.lock().map_err(issue)?;
+        let mut guard = self.current.write().map_err(issue)?;
         let mut output = snapshot.status;
         output["dirty"] = json!(false);
         let mut checkpoint_warning = None;
@@ -2810,7 +2807,7 @@ mod tests {
         // Undo to the state already installed: the skip needs a pristine index,
         // so a part whose index extent no longer matches its source is rebuilt.
         {
-            let mut slot = f.sessions.current.lock().unwrap();
+            let mut slot = f.sessions.current.write().unwrap();
             let s = slot.as_mut().unwrap();
             assert_eq!(s.parts[0].index.bytes, s.parts[0].base_bytes);
             s.parts[0].index.bytes += 1;
@@ -2819,7 +2816,7 @@ mod tests {
         INDEX_REBUILDS.with(|count| count.set(0));
         let undone = call(&f, &status, "large.undo", json!({}));
         assert_eq!(INDEX_REBUILDS.with(|count| count.get()), 1);
-        let slot = f.sessions.current.lock().unwrap();
+        let slot = f.sessions.current.write().unwrap();
         let s = slot.as_ref().unwrap();
         assert_eq!(s.parts[0].index.bytes, s.parts[0].base_bytes);
         drop(slot);
@@ -2925,7 +2922,7 @@ mod tests {
         }
     }
     fn field_span(f: &Fixture, key: &str, name: &str) -> Span {
-        let slot = f.sessions.current.lock().unwrap();
+        let slot = f.sessions.current.write().unwrap();
         let s = slot.as_ref().unwrap();
         let (p, n) = location(s, Some(key)).unwrap();
         s.parts[p]
@@ -2962,7 +2959,7 @@ mod tests {
             ).unwrap_err();
             assert_eq!(err.code, "LARGE_DOCUMENT_ERROR", "expected rejection for {name}");
             assert!(err.message.contains("design document"), "unexpected error for {name}: {}", err.message);
-            assert!(f.sessions.current.lock().unwrap().is_none());
+            assert!(f.sessions.current.write().unwrap().is_none());
         }
 
         #[cfg(unix)]
@@ -3092,8 +3089,7 @@ mod tests {
         let status = f.open(path);
         let directory = f
             .sessions
-            .current
-            .lock()
+            .current.write()
             .unwrap()
             .as_ref()
             .unwrap()
@@ -3165,7 +3161,7 @@ mod tests {
         fs::write(&path, serde_json::to_vec(&value).unwrap()).unwrap();
         let status = f.open(path);
         let key = {
-            let slot = f.sessions.current.lock().unwrap();
+            let slot = f.sessions.current.write().unwrap();
             let s = slot.as_ref().unwrap();
             format!(
                 "0:{}",
@@ -3311,7 +3307,7 @@ mod tests {
         assert_eq!(status["expandedBytes"], MAX_EXPANDED_BYTES);
         assert!(status["indexedObjects"].as_u64().unwrap() > 500_000);
         let key = {
-            let slot = f.sessions.current.lock().unwrap();
+            let slot = f.sessions.current.write().unwrap();
             let s = slot.as_ref().unwrap();
             format!(
                 "0:{}",
@@ -3530,7 +3526,7 @@ mod tests {
         let source = PathBuf::from(std::env::var("CORE_LARGE_SKETCH_INPUT").unwrap());
         let opened = f.open(source.clone());
         let key = {
-            let slot = f.sessions.current.lock().unwrap();
+            let slot = f.sessions.current.write().unwrap();
             let s = slot.as_ref().unwrap();
             let p = s
                 .parts
@@ -3602,7 +3598,7 @@ mod tests {
         let mut exported = zip::ZipArchive::new(File::open(&output).unwrap()).unwrap();
         assert_eq!(original.len(), exported.len());
         let part = {
-            let slot = f.sessions.current.lock().unwrap();
+            let slot = f.sessions.current.write().unwrap();
             slot.as_ref().unwrap().parts[key.split(':').next().unwrap().parse::<usize>().unwrap()]
                 .name
                 .clone()
@@ -3632,7 +3628,7 @@ mod tests {
         let reopened = f.open(output.clone());
         call(&f, &reopened, "large.scene", json!({"key":key}));
         {
-            let slot = f.sessions.current.lock().unwrap();
+            let slot = f.sessions.current.write().unwrap();
             let node = &slot
                 .as_ref()
                 .unwrap()
@@ -3681,7 +3677,7 @@ mod tests {
             std::env::var("CORE_LARGE_SKETCH_INPUT").unwrap(),
         ));
         let key = {
-            let slot = f.sessions.current.lock().unwrap();
+            let slot = f.sessions.current.write().unwrap();
             let s = slot.as_ref().unwrap();
             s.parts
                 .iter()
@@ -3701,7 +3697,7 @@ mod tests {
             let start = std::time::Instant::now();
             let result = call(&f, &opened, "large.scene", json!({"key":key}));
             hashes.push(result["hash"].clone());
-            let slot = f.sessions.current.lock().unwrap();
+            let slot = f.sessions.current.write().unwrap();
             let s = slot.as_ref().unwrap();
             println!(
                 "{}",
@@ -3824,7 +3820,7 @@ mod tests {
         ));
         for (name, expected) in [("控件", 42), ("深色", 55), ("浅色", 209)] {
             let key = {
-                let slot = f.sessions.current.lock().unwrap();
+                let slot = f.sessions.current.write().unwrap();
                 let s = slot.as_ref().unwrap();
                 let p = s
                     .parts
@@ -3857,7 +3853,7 @@ mod tests {
                         <= futureox_design_kernel::capacity::document_byte_limit() as u64
                 );
                 {
-                    let slot = f.sessions.current.lock().unwrap();
+                    let slot = f.sessions.current.write().unwrap();
                     let doc = &slot.as_ref().unwrap().scene.as_ref().unwrap().document;
                     assert_eq!(
                         doc.pages[0].children.len(),
@@ -3892,7 +3888,7 @@ mod tests {
         f.open(PathBuf::from(
             std::env::var("CORE_LARGE_SKETCH_INPUT").unwrap(),
         ));
-        let slot = f.sessions.current.lock().unwrap();
+        let slot = f.sessions.current.write().unwrap();
         let s = slot.as_ref().unwrap();
         let names = std::env::var("CORE_SOURCE_PAGES").unwrap_or("控件,深色,浅色".into());
         for name in names.split(',') {
@@ -3940,7 +3936,7 @@ mod tests {
         f.open(PathBuf::from(
             std::env::var("CORE_LARGE_SKETCH_INPUT").unwrap(),
         ));
-        let slot = f.sessions.current.lock().unwrap();
+        let slot = f.sessions.current.write().unwrap();
         let s = slot.as_ref().unwrap();
         let mut results = Vec::new();
         for (p, part) in s
@@ -4006,7 +4002,7 @@ mod tests {
             status["expandedBytes"], status["indexedObjects"]
         );
         let (key, part_name, root_id) = {
-            let slot = f.sessions.current.lock().unwrap();
+            let slot = f.sessions.current.write().unwrap();
             let s = slot.as_ref().unwrap();
             let (p, part, n, entry) = s
                 .parts
