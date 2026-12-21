@@ -6,6 +6,7 @@ import type { PluginBundle, PluginCommand, PluginManifest } from './manifest'
 import { expandSketchCocoaImports } from './sketch-cocoa-imports'
 import { SKETCH_EVENTS_SHIM } from './sketch-events'
 import { SKETCH_COCOA_BRIDGE_SHIM } from './sketch-cocoa-bridge'
+import { SKETCH_PATH_SHIM } from './sketch-path-shim'
 
 type SketchCommandSpec = {
   identifier: string
@@ -1867,10 +1868,9 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
     })
   }
   function makeLegacyStyle(node) {
-    return {
-      fills: function () { return makeLegacyPaintList(node, 'fills') },
-      borders: function () { return makeLegacyPaintList(node, 'strokes') },
-    }
+    const style = { fills: function () { return makeLegacyPaintList(node, 'fills') }, borders: function () { return makeLegacyPaintList(node, 'strokes') } }
+    Object.defineProperty(style, '__sketchStyleNode', { value: node && typeof node.id === 'string' ? node.id : undefined, enumerable: false })
+    return style
   }
   function selectLegacyNode(node, select, expand) {
     if (!node || node.type === 'PAGE' || node.type === 'DOCUMENT') return
@@ -2070,6 +2070,9 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
         if (name === 'MSShapePathLayer') return target === 'MSShapeGroup'
         return false
       },
+      pathInFrameWithTransforms: function () { return __sketchPathFromLayer(node) },
+      setStyle: function (style) { __sketchApplyLegacyStyle(node, style); return obj },
+      changeSelectionBySelectingLayers: function (layers) { return __sketchChangeSelection(node, layers) },
       duplicate: function () {
         if (node.type === 'PAGE' || node.type === 'DOCUMENT' || typeof node.clone !== 'function') {
           throw new Error('unsupported_api: duplicate() requires a scene layer')
@@ -2220,6 +2223,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       },
       addLayer: function (child) {
         if (!child || child.__transient) return
+        if (child.__pathLayer) { __sketchMaterializePathLayer(child, node); return }
         const target = child._figmaNode || child
         if (target && typeof node.appendChild === 'function') {
           detachedLegacyNodes.delete(target.id)
@@ -2318,6 +2322,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
   }
 
   globalThis.MSShapeGroup = __makeClassToken('MSShapeGroup', {
+    layerWithPath: function (path) { return __sketchShapeGroupWithPath(path) },
     shapeWithRect: function (rect) {
       const r = figma.createRectangle()
       r.name = 'Shape'
@@ -2341,6 +2346,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
   })
   globalThis.MSLayer = __makeClassToken('MSLayer', {
     alloc: function () { return { init: makeTransientLegacyLayer } },
+    layerWithPath: function (path) { return __sketchLayerWithPath(path) },
   })
   globalThis.MSSymbolCreator = Object.freeze({
     createSymbolFromLayers_withName_onSymbolsPage: function (rawLayers, rawName, sendToSymbolsPage) {
@@ -3074,6 +3080,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
     createFiber: Async.createFiber,
   })
 
+${SKETCH_PATH_SHIM}
   return {
     sketch: sketch,
     dom: dom,

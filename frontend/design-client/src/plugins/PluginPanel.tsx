@@ -27,6 +27,7 @@ import { isNativePluginManifest, parseNativePluginManifest, type NativePluginMan
 import { readNativeDocument, writeNativeDocument } from './native-plugin-rpc'
 import { pluginEditorEvents } from './rich-host/ui-document'
 import { samplePlugin } from './sample-plugin'
+import { rememberLastPlugin } from './last-plugin'
 import './plugin-panel.css'
 
 const copy = {
@@ -375,7 +376,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   const [enabled, setEnabled] = useState<DeclaredPlugin[] | null>(null)
   const [rescan, setRescan] = useState(0)
   const [activeTab, setActiveTab] = useState<'installed' | 'discover'>('installed')
-  const [catalogSource, setCatalogSource] = useState<PluginCatalogSource>('figma')
+  const [catalogSource, setCatalogSource] = useState<PluginCatalogSource>(() => uiMode === 'sketch' ? 'sketch' : 'figma')
   const [catalogState, setCatalogState] = useState<Partial<Record<PluginCatalogSource, CatalogLoadState>>>({})
   const [catalogQuery, setCatalogQuery] = useState('')
   const [catalogLimit, setCatalogLimit] = useState(CATALOG_PAGE_SIZE)
@@ -623,6 +624,10 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   }, [])
 
   useEffect(() => {
+    setCatalogSource(uiMode === 'sketch' ? 'sketch' : 'figma')
+  }, [uiMode])
+
+  useEffect(() => {
     setCatalogLimit(CATALOG_PAGE_SIZE)
   }, [catalogSource, catalogQuery])
 
@@ -754,6 +759,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     try {
       const manifest = bundle.manifest
       const grant = source && 'folderGrant' in source ? source.folderGrant : undefined
+      if (grant) rememberLastPlugin({ grant, pluginId: manifest.id, ...(command === undefined ? {} : { command }) })
       const nativeStorage = desktop?.plugins?.storage
       let storageRequest: PluginStorageRequest | undefined
       if (nativeStorage) {
@@ -1028,6 +1034,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     }
     const offRequest = plugins?.onNativeHostRequest?.(request => { void handleRequest(request) })
     setRunning(true)
+    rememberLastPlugin({ grant, pluginId: manifest.id, ...(command === undefined ? {} : { command }) })
     try {
       const reply = await runNative({ grant, input: command === undefined ? {} : { command } })
       if (token !== generation.current) return
@@ -1134,14 +1141,17 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     if (launch.grant && enabled === null) return
     if (!launch.grant && launch.pluginId && enabled === null && desktop?.plugins?.list) return
     launchSeen.current = launch.token
-    const findPlugin = (plugins: DeclaredPlugin[]) => launch.grant
-      ? plugins.find(plugin => plugin.grant === launch.grant)
-      : launch.pluginId
-        ? plugins.find(plugin => {
-            try { return String((JSON.parse(plugin.manifestText) as { id?: unknown }).id ?? '') === launch.pluginId }
-            catch { return false }
-          })
-        : undefined
+    const findPlugin = (plugins: DeclaredPlugin[]) => (launch.pluginId
+      ? plugins.find(plugin => {
+          try {
+            const raw = JSON.parse(plugin.manifestText) as { id?: unknown }
+            const id = typeof raw.id === 'string'
+              ? raw.id
+              : isSketchPluginManifest(raw, plugin.manifestPath ?? '') ? parseSketchManifest(raw).id : ''
+            return id === launch.pluginId
+          } catch { return false }
+        })
+      : undefined) ?? (launch.grant ? plugins.find(plugin => plugin.grant === launch.grant) : undefined)
     const entry = enabled ? findPlugin(enabled) : undefined
     if (entry) {
       void runListedRef.current(entry, mode, launch.command)

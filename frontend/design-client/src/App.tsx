@@ -23,6 +23,7 @@ import { SketchSmartLayoutDialog } from './SketchSmartLayoutDialog'
 import { SketchSendControls } from './SketchSendControls'
 import { SketchDistributionDialog } from './SketchDistributionDialog'
 import { ShortcutReference } from './ShortcutReference'
+import { handleSketchPluginCommand, SketchRunScriptDialog } from './sketch-plugin-command-router'
 import { closeShortcutReference, requestShortcutReference, shortcutReferenceOpen, subscribeShortcutReference } from './shortcut-reference-session'
 import { keyboardPlacementPoint } from './keyboard-placement'
 import { defaultLayerExportSetting } from './export-metadata'
@@ -2537,7 +2538,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         return
       }
       if (name === 'automation-settings') { setMenu(false); setShowAutomation(true); return }
-      if (name === 'plugins') { setMenu(false); setPluginPanelView('plugins'); return }
+      if (handleSketchPluginCommand(name, { editor, desktop, uiMode, setMenu, setPluginPanelView, setPluginLaunch, pluginLaunchToken })) return
       if (name === 'export-all-assets') {
         if (ready && !showHome && !switching && !desktopStatus.busy && !desktopStatus.transitioning &&
             !editor.interactionActive && !modalOwnsKeyboard(document.activeElement)) {
@@ -3705,7 +3706,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           {!figmaNameInSidebar && documentNameField}
           <span className="draft-badge">{panelText.localBadge}</span>
           {!figmaNameInSidebar && uiCollapseButton}
-
         </div>}
         {!documentChooserActive && figmaTabs}
         {uiMode === 'sketch' && !sketchComponentsVisible && <SketchWindowTools editor={editor} disabled={toolbarDisabled}
@@ -4357,7 +4357,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {uiMode === 'sketch' && <SketchDistributionDialog editor={editor} />}
       {uiMode === 'sketch' && <SketchImageDialogs editor={editor} />}
       <CommandSearch editor={editor} />
-      {!showHome && <ShortcutReference />}
+      {!showHome && <><ShortcutReference /><SketchRunScriptDialog editor={editor} /></>}
       {showShapeBuilder && <ErrorBoundary variant="panel" label="形状生成器" onClose={() => setShowShapeBuilder(false)}><Suspense fallback={null}><ShapeBuilderDialog editor={editor} onClose={() => setShowShapeBuilder(false)} /></Suspense></ErrorBoundary>}
       {sketchMode && desktop && <NativeSketchDialog bridge={desktop} mode={sketchMode} suspended={!!desktopPrompt} onClose={() => setSketchMode(null)} returnFocus={fileMenuTrigger.current} onImportCompatibility={() => {
         fileImports.invalidate()

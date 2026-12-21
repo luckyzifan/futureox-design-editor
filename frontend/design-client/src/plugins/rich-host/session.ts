@@ -84,6 +84,7 @@ import { resolvePageInsert } from './figma-page-order'
 import { listSketchSourceOverrides, sketchSourceOverrideExtension, sketchSourceOverrideParams } from './sketch-source-override-plugin'
 import { handleSketchMaskHostOp, sketchMaskExtension, sketchMaskWithShapeActionExtension } from './sketch-masking'
 import { SKETCH_FILL_ENABLED_KEY, applySketchFillEnabledAssignment, handleSketchFillHostOp } from './sketch-fills'
+import { handleSketchPathHostOp } from './sketch-path-compat'
 import { gridStyleView, handleGridStyleHostOp, legacyGridView } from './grid-style-host'
 import { applyFigmaMaskAssignment, figmaMaskType } from './figma-masks'
 type Assignment = { key: string; value: unknown }
@@ -120,8 +121,6 @@ type Command =
   | { type: 'variableUpdateMeta'; id: string; description?: string; scopes?: string[]; codeSyntax?: Record<string, string | null> }
   | { type: 'variableSet'; id: string; mode: string; value: unknown }
   | { type: 'variableBind'; nodeId: string; path: string; variableId: string | null }
-
-
 type Working = {
   kind: Kind
   transform: Matrix
@@ -147,7 +146,6 @@ type Working = {
   mask: boolean; maskType?: DesignNode['maskType']
   textRuns?: TextRun[]
 }
-
 type AutomationOp = { method: string; params?: Record<string, unknown> }
 type Hooks = {
   onNotify?: (message: string) => void
@@ -2979,6 +2977,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         if (!id || style?.kind !== 'text') return null
         return { id, name: style.name, styleType: 'Text' }
       }
+      const sketchPath = handleSketchPathHostOp(op, body, { sketchCompatibility: options.sketchCompatibility === true, stagedDocument: () => stagedView().document })
+      if (sketchPath.handled) return sketchPath.value
       if (op === 'readSketchTextFragments') {
         if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
         const id = shortText(body.id, 'id', 80)

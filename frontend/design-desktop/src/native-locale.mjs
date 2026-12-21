@@ -112,7 +112,7 @@ const menuLabels = {
   'Select All with': '选择全部相同', 'Same Properties': '相同属性', 'Same Fill': '相同填充', 'Same Stroke': '相同描边',
   'Same Effect': '相同效果', 'Same Text Properties': '相同文本属性', 'Same Font': '相同字体', 'Same Instance': '相同实例',
   'Select': '选择', 'Select Children': '选择子级', 'Select Parent': '选择父级',
-  'Object': '对象', 'Group': '编组', 'Ungroup': '取消编组', 'Group as Frame': '编组画框', 'Plugins': '插件', 'Open plugin host…': '打开插件宿主…',
+  'Object': '对象', 'Group': '编组', 'Ungroup': '取消编组', 'Group as Frame': '编组画框', 'Plugins': '插件', 'Open plugin host…': '打开插件宿主…', 'Manage Plugins…': '管理插件…', 'Run Script…': '运行脚本…', 'Run Last Plugin': '运行上一个插件', 'Show Plugins Folder': '显示插件文件夹', 'Start MCP Server': '启动 MCP 服务器', 'Copy Layer ID': '拷贝图层 ID', 'Developer': '开发者',
   'Duplicate Behind': '在后面复制', 'Transform': '变换', 'Rotate': '旋转', 'Scale…': '缩放…', 'Combine': '结合', 'Convert to Outlines': '轮廓化',
   'Prototype': '原型', 'Preview Prototype…': '预览原型…', 'Use Frame as Start Point': '将画框设为起点',
   'Convert to Hotspot Layer': '转换为热区', 'Remove Links': '移除链接',

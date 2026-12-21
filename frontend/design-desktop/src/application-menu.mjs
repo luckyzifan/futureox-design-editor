@@ -734,20 +734,45 @@ export function buildFigmaSecondaryMenus(sendCommand, platform) {
 }
 
 export function buildTrailingMenus({ platform, figmaMenu, sketchMenu, viewMenu, localPlugins, launchDeclaredPlugin, automationMenu, sendCommand }) {
-  return [
-    { label: 'Plugins', submenu: [
+  const localPluginItems = localPlugins.length ? [
+    { type: 'separator' },
+    ...localPlugins.map(plugin => ({
+      label: plugin.name,
+      preserveLabel: true,
+      click: () => launchDeclaredPlugin(plugin.grant),
+    })),
+  ] : []
+  const pluginsMenu = sketchMenu ? {
+    label: 'Plugins',
+    submenu: [
+      { label: 'Run Script…', accelerator: 'Control+Shift+K', click: () => sendCommand('sketch-run-script') },
+      { label: 'Run Last Plugin', accelerator: 'Control+Shift+R', click: () => sendCommand('sketch-run-last-plugin') },
+      { type: 'separator' },
+      { label: 'Manage Plugins…', click: () => sendCommand('plugins') },
+      { label: 'Show Plugins Folder', click: () => sendCommand('sketch-show-plugins-folder') },
+      ...localPluginItems,
+      { type: 'separator' },
+      { label: 'MCP', submenu: [
+        { label: 'Start MCP Server', click: () => sendCommand('sketch-start-mcp-server') },
+        ...(automationMenu && Array.isArray(automationMenu.submenu) && automationMenu.submenu.length
+          ? [{ type: 'separator' }, ...automationMenu.submenu]
+          : []),
+      ] },
+      { label: 'Developer', submenu: [
+        { label: 'Copy Layer ID', click: () => sendCommand('sketch-copy-layer-id') },
+      ] },
+    ],
+  } : {
+    label: 'Plugins',
+    submenu: [
       { label: 'Open plugin host…', click: () => sendCommand('plugins') },
-      ...(localPlugins.length ? [
-        { type: 'separator' },
-        ...localPlugins.map(plugin => ({
-          label: plugin.name,
-          preserveLabel: true,
-          click: () => launchDeclaredPlugin(plugin.grant),
-        })),
-      ] : []),
-    ] },
+      ...localPluginItems,
+    ],
+  }
+  return [
+    pluginsMenu,
     ...(!figmaMenu ? [viewMenu] : []),
-    automationMenu,
+    ...(sketchMenu ? [] : [automationMenu]),
     ...(platform === 'darwin' ? [{
       role: 'windowMenu',
       submenu: [

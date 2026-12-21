@@ -229,7 +229,7 @@ test('Sketch macOS menu bar includes Ghent sections, keeps Figma Object intact, 
     const top = label => state.menu.find(item => item.label === label)
     assert.deepEqual(
       state.menu.map(item => item.label).filter(Boolean),
-      ['File', 'Edit', 'Insert', 'Layer', 'Text', 'Prototype', 'Arrange', 'Plugins', 'View', 'Automation', 'Window', 'Help'],
+      ['File', 'Edit', 'Insert', 'Layer', 'Text', 'Prototype', 'Arrange', 'Plugins', 'View', 'Window', 'Help'],
     )
     assert.equal(top('Object'), undefined)
 
