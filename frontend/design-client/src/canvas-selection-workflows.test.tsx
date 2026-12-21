@@ -7,7 +7,7 @@ import type { Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Canvas } from './Canvas'
 import { Editor } from './engine'
-import { blank, node, paint, uid, type DesignNode } from './model'
+import { blank, defaultLayout, defaultSizing, node, paint, uid, type DesignNode } from './model'
 import { applyInterfaceLayout } from './interface-layout'
 import { interfacePreference } from './interface-preference'
 import { scene } from './geometry'
@@ -525,6 +525,52 @@ test('Option-drag duplicates inside the frame, leaves the original, and undoes o
   const after = editor.state.doc
   await act(async () => editor.undo()); expect(editor.state.doc).toEqual(before); expect(editor.canUndo).toBe(false)
   await act(async () => editor.redo()); expect(editor.state.doc).toEqual(after)
+})
+
+test('#4454 Option-drag of a Fill flow child to free canvas normalizes the copy sizing', async () => {
+  applyInterfaceLayout('figma')
+  const frame = node('frame', 0, 0, 200, 120)
+  frame.layout = { ...defaultLayout(), mode: 'horizontal', gap: 0, padding: [0, 0, 0, 0] }
+  const child = node('rectangle', 0, 0, 80, 40)
+  child.sizing = { ...defaultSizing(), width: 'fill', height: 'fixed' }
+  frame.children = [child.id]
+  const before = await render([frame, child], [frame.id])
+  await act(async () => { applyInterfaceLayout('figma'); editor.select([child.id]) })
+  const entry = scene(editor.state.doc, editor.state.page).find(item => item.id === child.id)!
+  const x = entry.bounds.x + entry.bounds.width / 2, y = entry.bounds.y + entry.bounds.height / 2
+  await act(async () => pointer('pointerdown', x, y, { altKey: true }))
+  await act(async () => pointer('pointermove', 620, 420, { altKey: true }))
+  await act(async () => pointer('pointerup', 640, 440, { altKey: true }))
+  const copy = editor.state.selection[0]
+  expect(copy).not.toBe(child.id)
+  expect(editor.parentMap().get(copy)).toBe(editor.state.page)
+  expect(editor.state.doc.nodes[copy].sizing).toMatchObject({ width: 'fixed', height: 'fixed', absolute: false })
+  expect(editor.state.doc.nodes[frame.id].children).toEqual([child.id])
+  expect(editor.state.doc.nodes[child.id].sizing).toMatchObject({ width: 'fill', height: 'fixed' })
+  await act(async () => editor.undo())
+  expect(editor.state.doc).toEqual(before)
+})
+
+test('#4454 Option-drag of an oversize flow child stays in the clipped frame', async () => {
+  applyInterfaceLayout('figma')
+  const frame = node('frame', 0, 0, 200, 120)
+  frame.layout = { ...defaultLayout(), mode: 'horizontal', gap: 0, padding: [0, 0, 0, 0] }
+  const target = node('frame', 320, 40, 50, 50)
+  target.clip = true
+  const child = node('rectangle', 0, 0, 80, 40)
+  child.sizing = { ...defaultSizing(), width: 'fill', height: 'fixed' }
+  frame.children = [child.id]
+  await render([frame, target, child], [frame.id, target.id])
+  await act(async () => { applyInterfaceLayout('figma'); editor.select([child.id]) })
+  const entry = scene(editor.state.doc, editor.state.page).find(item => item.id === child.id)!
+  const x = entry.bounds.x + entry.bounds.width / 2, y = entry.bounds.y + entry.bounds.height / 2
+  await act(async () => pointer('pointerdown', x, y, { altKey: true }))
+  await act(async () => pointer('pointermove', 345, 65, { altKey: true }))
+  await act(async () => pointer('pointerup', 345, 65, { altKey: true }))
+  const copy = editor.state.selection[0]
+  expect(copy).not.toBe(child.id)
+  expect(editor.parentMap().get(copy)).toBe(target.id)
+  expect(editor.state.doc.pages[0].children).not.toContain(copy)
 })
 
 test('releasing Option before mouseup moves the original and drops the copy', async () => {

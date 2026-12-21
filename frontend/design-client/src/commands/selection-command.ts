@@ -7,6 +7,8 @@ import { planArrangement, type ArrangementMode } from './arrangement-plan'
 import { planChildReparent, planContainerPlacement, type TransformPatch } from './structure-plan'
 import { applyChildListPlan, applyTransformPlan } from './apply-plan'
 import { CORE_SELECTION_PROFILE } from './profiles'
+import type { AlignCommand } from '../align-engine'
+import { isMultiFrameSelection, multiFrameAlignPatches } from '../multi-edit'
 
 /** Internal command facts, not caller-supplied authority or an API version.
  * A mutable batch draft is fresh only before its first operation. A later
@@ -225,6 +227,12 @@ export function prepareSelectionArrangement(doc: DesignDocument, selected: reado
   const index = indexSelection(doc, selected); assertPositionable(doc, index)
   if (mode === 'distribute' && index.ids.length < 2) reject('invalid_params', 'Distribution requires at least two nodes')
   if (mode === 'distribute' && index.ids.length === 2) return { ids: index.ids, patches: [] }
+  if (!target && mode !== 'distribute' && isMultiFrameSelection(doc, index.ids)) {
+    const command: AlignCommand = axis === 'x' ? (mode === 'start' ? 'align-left' : mode === 'center' ? 'align-hcenter' : 'align-right')
+      : (mode === 'start' ? 'align-top' : mode === 'center' ? 'align-vcenter' : 'align-bottom')
+    const patches = multiFrameAlignPatches(doc, index.pageId, index.ids, command)
+    return { ids: index.ids, patches: Object.entries(patches ?? {}).map(([id, patch]) => ({ id, transform: patch.transform })) }
+  }
   const single = index.ids.length === 1, parent = index.parents.get(index.ids[0])!, parentNode = doc.nodes[parent]
   if (single && !parentNode) reject('invalid_parent', 'Single-node alignment requires a finite node parent')
   // Build the parent basis once; the geometry reader independently memoizes

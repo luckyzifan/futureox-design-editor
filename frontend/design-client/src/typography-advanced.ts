@@ -1,5 +1,6 @@
 import { cubicAt, networkD, strokeWalks, vertexIndex } from './geometry'
 import type { Network, Point } from './model'
+import { parseOpenTypeFeature } from './opentype-features'
 
 export const MAX_OPENTYPE_FEATURES = 16
 export const MAX_LIST_LEVEL = 4
@@ -72,14 +73,7 @@ export const OPENTYPE_GROUPS: readonly OpenTypeGroup[] = [
 const ALL_OPENTYPE_SPECS: readonly OpenTypeFeatureSpec[] = OPENTYPE_GROUPS.flatMap(g => g.items)
 
 function parseFeatureEntry(entry: string): { tag: string; enabled: boolean } | null {
-  const trimmed = entry.trim()
-  const match = /^([+-])?([A-Za-z0-9]{4})(?:=(\d+|on|off))?$/.exec(trimmed)
-  if (!match) return null
-  const [, sign, tag, value] = match
-  const enabled = value !== undefined
-    ? (value !== '0' && value !== 'off')
-    : sign !== '-'
-  return { tag, enabled }
+  return parseOpenTypeFeature(entry.trim())
 }
 
 export function openTypeFeatureState(

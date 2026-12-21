@@ -108,6 +108,7 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `figma.currentPage.findAll` | partial | Walks at most 10,000 nodes by default (host-narrowable via `limits.findNodes`) and throws a structured `plugin_limit` error on overflow. The callback runs inside the plugin sandbox. |
 | `figma.currentPage.findOne` | partial | Same host-configurable walk limit (default 10,000) as `findAll`. |
 | `figma.root` | supported | Document name and page children. The root is not a frame. |
+| `DocumentNode.documentColorProfile` | supported | Read-only LEGACY, SRGB, or DISPLAY_P3 profile derived from the local document color management configuration. Writes throw unsupported_api; managed spaces outside the Figma enum fail closed. |
 | `figma.notify` | supported | Shows the editor status line and the plugin log. No toast UI. |
 | `figma.closePlugin` | supported | Flushes pending edits, then stops the script. The message is returned to the host. |
 | `figma.showUI` | partial | Accepts __html__, a manifest page from __uiFiles__, or an HTML string up to 512 KiB. The desktop panel opens a sandboxed window. themeColors is ignored. |
@@ -120,7 +121,7 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `figma.pluginId` | partial | The manifest id. It is not a published Figma plugin id. |
 | `figma.command` | partial | The menu command the host launched, or undefined when the manifest has no menu. |
 | `figma.fileKey` | partial | Always null. Local documents have no Figma file key. |
-| `figma.mixed` | partial | A frozen object. Mixed corner radius reads as this value. Assigning it throws. |
+| `figma.mixed` | partial | A unique Symbol. Mixed corner radius and mixed text run properties read as this value. Assigning it throws. |
 | `figma.ui.postMessage` | supported | Delivers a JSON value as event.data.pluginMessage. The frame also receives pluginId. |
 | `figma.ui.onmessage` | supported | Called when the UI posts { pluginMessage }. |
 | `figma.ui.on` | partial | Only the message event is accepted. |
@@ -192,10 +193,12 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `SceneNode.appendChild` | supported | Preserves world position. |
 | `SceneNode.insertChild` | supported | Index is the final sibling index. |
 | `SceneNode.remove` | supported | Deletes the subtree. |
-| `SceneNode.clone` | partial | Uses editor duplicate. Figma places a page-level or free-section frame or section to the right by the world-bounds width plus 40, and leaves other selections in place above the source. Sketch steps +10,+10. |
+| `SceneNode.clone` | partial | Clones the node graph in the same parent at the exact source coordinates and name, leaving the selection unchanged. A ComponentNode clone stays an independent COMPONENT definition instead of becoming a linked instance; an InstanceNode clone stays linked to its main component. |
 | `SceneNode.findAll` | partial | Walks at most 10,000 nodes by default (host-narrowable via `limits.findNodes`) and throws a structured `plugin_limit` error on overflow. |
 | `SceneNode.findOne` | partial | Same host-configurable walk limit (default 10,000) as `findAll`. |
 | `ComponentNode.createInstance` | supported | Local component only. No team library. |
+| `figma.combineAsVariants` | partial | Combines one or more local main components into a component set. Honors the optional parent container and insertion index without leaving components at page root; remote components are unavailable. |
+| `InstanceNode.masterComponent` | partial | Legacy read-only alias of mainComponent for local instances, returning the linked ComponentNode or null. No team library. |
 | `InstanceNode.detachInstance` | partial | Detaches a resolved outer instance. A brand-new instance is committed before detach. |
 | `PageNode.name` | supported | Renames a page. |
 | `PageNode.insertChild` | supported | Current-list index for page-level children; preserves world position when reparenting. |
@@ -250,7 +253,7 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `SceneNode.reactions` | partial | Reads complete authored navigation reactions with supported transitions. Conditions, other actions, imported inert receipts, and writes are outside this projection. |
 | `SceneNode.getRelaunchData` | supported | Reads descriptions written by `setRelaunchData`. Nodes with none return an empty object. |
 | `SceneNode.boundVariables` | partial | Reads official VARIABLE_ALIAS shapes for scalar bindings written by setBoundVariable across width, height, opacity, characters, visible, fontSize, itemSpacing, padding, and corner radii, plus fills and strokes paint color/opacity/width. |
-| `TextNode.getStyledTextSegments` | partial | Reads UTF-16 ranges and groups equal adjacent styles. Supports fontSize, fontWeight, fontStyle, textDecoration, textCase, lineHeight, letterSpacing, paragraphSpacing, and paragraphIndent. |
+| `TextNode.getStyledTextSegments` | partial | Reads UTF-16 ranges and groups equal adjacent styles. Supports fontSize, fontWeight, fontStyle, fontName, fills, fillStyleId, hyperlink, textDecoration, textCase, lineHeight, letterSpacing, paragraphSpacing, paragraphIndent, and textStyleId. |
 | `figma.currentPage.findAllWithCriteria` | partial | Filters by types only, up to the host `findNodes` limit (default 10,000). `pluginData` criteria throws. |
 | `figma.createNodeFromSvg` | partial | Imports the SVG through the editor SVG importer and returns the created root. Scripts, external URLs, and animation are rejected. A multi-root import is grouped. The import is its own undo step. |
 | `figma.createPaintStyle` | partial | Creates a local paint style. name, description and paints can be set. No cloud library or style key. |
@@ -289,5 +292,7 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `TextNode.setRangeLetterSpacing` | supported | Writes `PIXELS` or `PERCENT` `letterSpacing` on `[start, end)` and `getRangeLetterSpacing` reads it back. |
 | `TextNode.setRangeLineHeight` | supported | Writes `AUTO`, `PERCENT`, or `PIXELS` `lineHeight` on `[start, end)` and `getRangeLineHeight` reads it back. |
 | `TextNode.setRangeHyperlink` | partial | Writes `http://`, `https://`, or `mailto:` URL targets (or `null`) on `[start, end)` and `getRangeHyperlink` reads it back. |
+| `TextNode.setRangeFillStyleId` | partial | Reads the local fill style id through `getRangeFillStyleId` or `figma.mixed`; a full-range `setRangeFillStyleId`/`setRangeFillStyleIdAsync` applies a local paint style, while partial-range style ids throw `unsupported_api`. |
+| `TextNode.setRangeTextStyleId` | partial | Reads the local text style id through `getRangeTextStyleId` or `figma.mixed`; a full-range `setRangeTextStyleId`/`setRangeTextStyleIdAsync` applies a local text style, while partial-range style ids throw `unsupported_api`. |
 
 Local `.sketchplugin` bundles (`Contents/Sketch/manifest.json` + command scripts) are also accepted by the archive and folder loaders and execute inside the same offline QuickJS sandbox through a built-in `sketch` / `sketch/dom` / `sketch/ui` / `sketch/settings` compatibility shim. Legacy CocoaScript command callbacks also receive `context.command.identifier()` / `name()`, `context.selection.count()` / `objectEnumerator()`, `layer.name()` / `setName()` and `document.showMessage()`. Each script module runs with an isolated CommonJS-style `this` receiver, so skpm entries written as `var globalThis = this; globalThis['onRun'] = ...` resolve only their own declared handlers. Synchronous CocoaScript input methods such as `document.askForUserInput_initialValue` cannot block the sandbox and reject with an explicit `unsupported_api` error naming that method; use callback-based `sketch/ui` `UI.getInputFromUser` instead.

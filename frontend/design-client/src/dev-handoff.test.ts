@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest'
 import { devBoxModel, devHandoffCode, devTokenRows } from './dev-handoff'
 import { emptySystem } from './design-system'
-import { blank, defaultLayout, node, stroke } from './model'
+import { blank, defaultLayout, node, paint, stroke } from './model'
 
 test('dev handoff shows padding, border, gap, live CSS, SwiftUI, and Compose from the layer', () => {
   const doc = blank('交接')
@@ -36,6 +36,77 @@ test('dev handoff shows padding, border, gap, live CSS, SwiftUI, and Compose fro
   const compose = devHandoffCode(doc, doc.pages[0].id, [frame.id], 'compose').text
   expect(compose).toContain('.size(392.dp, 96.dp)')
   expect(compose).toContain('Ink')
+})
+
+test('#4445 SwiftUI uses HorizontalAlignment for VStack and emits padding before frame/background', () => {
+  const doc = blank('Swift layout')
+  const card = node('frame', 0, 0, 200, 120)
+  card.name = 'Card'
+  card.fills = [paint('#ffffff')]
+  card.radii = [12, 12, 12, 12]
+  card.layout = { ...defaultLayout(), mode: 'vertical', align: 'start', gap: 4, lineGap: 4, padding: [8, 12, 8, 12] }
+  const child = node('text', 0, 0, 80, 20)
+  child.text = 'Hello'
+  card.children = [child.id]
+  doc.nodes = { [card.id]: card, [child.id]: child }
+  doc.pages[0].children = [card.id]
+  const swift = devHandoffCode(doc, doc.pages[0].id, [card.id], 'swiftui').text
+  expect(swift).toContain('VStack(alignment: .leading, spacing: 4)')
+  expect(swift).not.toContain('VStack(alignment: .top')
+  const padding = swift.indexOf('.padding(EdgeInsets(')
+  const frame = swift.indexOf('.frame(width: 200')
+  const background = swift.indexOf('.background(')
+  expect(padding).toBeGreaterThan(-1)
+  expect(padding).toBeLessThan(frame)
+  expect(frame).toBeLessThan(background)
+
+  card.layout = { ...card.layout, mode: 'vertical', align: 'end' }
+  expect(devHandoffCode(doc, doc.pages[0].id, [card.id], 'swiftui').text).toContain('VStack(alignment: .trailing')
+  card.layout = { ...card.layout, mode: 'horizontal', align: 'end' }
+  expect(devHandoffCode(doc, doc.pages[0].id, [card.id], 'swiftui').text).toContain('HStack(alignment: .bottom')
+})
+
+test('#4445 Compose Column uses verticalArrangement, offsets stay on Modifier, and P3 args are floats', () => {
+  const doc = blank('Compose layout')
+  const column = node('frame', 0, 0, 200, 120)
+  column.name = 'Column'
+  column.layout = { ...defaultLayout(), mode: 'vertical', align: 'start', gap: 8, lineGap: 8, padding: [0, 0, 0, 0] }
+  const child = node('rectangle', 0, 0, 40, 40)
+  child.transform = [1, 0, 0, 1, 10, 20]
+  child.fills = [{ ...paint('color(display-p3 1 0 0 / 0.5)'), opacity: 0.5 }]
+  column.children = [child.id]
+  const freeBox = node('frame', 0, 0, 80, 80)
+  const placed = node('rectangle', 0, 0, 30, 30)
+  placed.transform = [1, 0, 0, 1, 10, 20]
+  placed.fills = [{ ...paint('color(display-p3 1 0 0 / 0.5)'), opacity: 0.5 }]
+  freeBox.children = [placed.id]
+  doc.nodes = { [column.id]: column, [child.id]: child, [freeBox.id]: freeBox, [placed.id]: placed }
+  doc.pages[0].children = [column.id, freeBox.id]
+  const compose = devHandoffCode(doc, doc.pages[0].id, [column.id], 'compose').text
+  expect(compose).toContain('Column(verticalArrangement = Arrangement.spacedBy(8.dp))')
+  expect(compose).not.toContain('Column(horizontalArrangement')
+  expect(compose).toContain('Color(colorSpace = ColorSpaces.DisplayP3, red = 1f, green = 0f, blue = 0f, alpha = 0.25f)')
+  const box = devHandoffCode(doc, doc.pages[0].id, [freeBox.id], 'compose').text
+  expect(box).toContain('.offset(x = 10.dp, y = 20.dp)')
+  expect(box).not.toMatch(/\n\)\s*\n\s*\.offset\(/)
+})
+
+test('#4446 devBoxModel ignores hidden/removed strokes and reports Grid gap', () => {
+  const frame = node('frame', 0, 0, 200, 100)
+  frame.strokes = [{ ...stroke('#000000', 4), visible: false }]
+  frame.strokeWeights = [4, 4, 4, 4]
+  expect(devBoxModel(frame).border).toBe(0)
+  frame.strokes = []
+  expect(devBoxModel(frame).border).toBe(0)
+  frame.strokes = [{ ...stroke('#000000', 2), paint: { ...paint('#000000'), visible: false } }]
+  expect(devBoxModel(frame).border).toBe(0)
+  frame.strokes = [stroke('#000000', 2)]
+  frame.strokeWeights = [1, 3, 1, 1]
+  expect(devBoxModel(frame).border).toBe(3)
+  frame.strokeWeights = undefined
+  expect(devBoxModel(frame).border).toBe(2)
+  frame.layout = { ...defaultLayout(), mode: 'grid', gap: 8, lineGap: 12 }
+  expect(devBoxModel(frame).gap).toBe(8)
 })
 
 test('mobile snippets preserve quotes, interpolation characters and line breaks as literals', () => {
