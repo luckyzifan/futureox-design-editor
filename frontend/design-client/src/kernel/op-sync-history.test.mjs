@@ -485,3 +485,145 @@ test('single childless leaf append compiles to one insertNode op without augment
   history.undo(); assertProjection(graph, before)
   history.redo(); assertProjection(graph, after)
 })
+
+/** The splice-based decomposition every list used before indexed reorders.
+ * It stays the reference for the index, op for op. */
+function scanReorderReference(parent, current, final) {
+  if (current.length !== final.length || new Set(current).size !== current.length) return null
+  const list = [...current]
+  const ops = []
+  for (let k = 0; k < final.length; k++) {
+    if (list[k] === final[k]) continue
+    const from = list.indexOf(final[k], k)
+    if (from < 0) return null
+    const [moved] = list.splice(from, 1)
+    list.splice(k, 0, moved)
+    ops.push({ type: 'reorderChild', parent, from, to: k })
+  }
+  return ops
+}
+function wideDocument(count) {
+  const ids = Array.from({ length: count }, (_, i) => 'layer-' + i)
+  const nodes = { frame: node('frame', ids) }
+  for (const id of ids) nodes[id] = node(id)
+  return { id: 'imported', name: 'Imported document', schemaVersion: 1,
+    pages: [{ id: 'page', name: 'Imported page', children: ['frame'], background: '#fff' }], nodes, fonts: {},
+    colorManagement: { documentSpace: 'srgb', referenceWhiteNits: 203, peakLuminanceNits: 203 }, prototype: {}, animations: [] }
+}
+function reordered(before, children, changed = {}) {
+  return { ...before, nodes: { ...before.nodes, ...changed, frame: { ...before.nodes.frame, children } } }
+}
+function seeded(seed) {
+  return () => { seed ^= seed << 13; seed ^= seed >>> 17; seed ^= seed << 5; return (seed >>> 0) / 4294967296 }
+}
+function shuffled(random, ids) {
+  const out = ids.slice()
+  for (let i = out.length - 1; i > 0; i--) { const j = Math.floor(random() * (i + 1)); [out[i], out[j]] = [out[j], out[i]] }
+  return out
+}
+const reorderShapes = {
+  reverse: ids => ids.slice().reverse(),
+  'reverse-first-half': ids => ids.map((id, i) => { const half = ids.length >> 1; return i < half ? ids[half - 1 - i] : id }),
+  'rotate-half': ids => [...ids.slice(ids.length >> 1), ...ids.slice(0, ids.length >> 1)],
+  'adjacent-swaps': ids => ids.map((id, i) => i % 2 ? ids[i - 1] : ids[i + 1] ?? id),
+  'swap-two': ids => { const out = ids.slice(), a = ids.length / 3 | 0, b = ids.length * 2 / 3 | 0; [out[a], out[b]] = [out[b], out[a]]; return out },
+  'block-move': ids => { const out = ids.slice(), at = ids.length / 3 | 0, block = out.splice(at, Math.max(1, ids.length >> 3)); out.splice(Math.max(0, at - (ids.length >> 2)), 0, ...block); return out },
+  'last-to-first': ids => [...ids.slice(1), ids[0]].reverse(),
+  'first-to-last': ids => [...ids.slice(1), ids[0]],
+  'one-step-at-the-end': ids => { const out = ids.slice(), at = ids.length - 2; [out[at], out[at + 1]] = [out[at + 1], out[at]]; return out },
+}
+function assertReordersLikeTheScan(before, children, label) {
+  const expected = scanReorderReference('frame', before.nodes.frame.children, children)
+  const batch = compileEditOps(before, reordered(before, children))
+  const reorders = batch.mode === 'ops' ? batch.ops.filter(op => op.type === 'reorderChild') : []
+  // A null reference means the fast path declined; the structural path then
+  // compiles whatever it did before, but never a reorder.
+  if (expected === null) return assert.deepEqual(reorders, [], label)
+  assert.equal(batch.mode, 'ops', label)
+  assert.deepEqual(batch.ops, expected, label)
+}
+
+test('every permutation of a short list compiles to the splice scan, op for op', () => {
+  function* permutations(a, n = a.length) {
+    if (n <= 1) { yield a.slice(); return }
+    for (let i = 0; i < n; i++) { yield* permutations(a, n - 1); const j = n % 2 ? 0 : i; [a[j], a[n - 1]] = [a[n - 1], a[j]] }
+  }
+  for (let count = 0; count <= 6; count++) {
+    const ids = Array.from({ length: count }, (_, i) => 'layer-' + i)
+    for (const order of [ids, ids.slice().reverse()]) {
+      const before = wideDocument(count)
+      before.nodes.frame.children = order
+      for (const children of permutations(ids.slice())) assertReordersLikeTheScan(before, children.slice(), `n=${count}`)
+    }
+  }
+})
+
+test('indexed reorders of long lists compile to the splice scan, op for op', () => {
+  for (const count of [512, 513, 560]) {
+    const before = wideDocument(count), ids = before.nodes.frame.children, random = seeded(0x2545f491)
+    for (const [shape, permute] of Object.entries(reorderShapes)) {
+      assertReordersLikeTheScan(before, permute(ids), `${shape} n=${count}`)
+      const scattered = shuffled(random, ids)
+      before.nodes.frame.children = scattered
+      assertReordersLikeTheScan(before, permute(scattered), `${shape} of a scattered list n=${count}`)
+    }
+    before.nodes.frame.children = ids
+    for (let round = 0; round < 25; round++) assertReordersLikeTheScan(before, shuffled(random, ids), `random n=${count}`)
+    for (let round = 0; round < 25; round++) {
+      // Nearly the same list: one to six transpositions keep most ranks at 0 or 1.
+      const children = ids.slice()
+      for (let t = 0, swaps = 1 + Math.floor(random() * 6); t < swaps; t++) { const a = Math.floor(random() * count), b = Math.floor(random() * count); [children[a], children[b]] = [children[b], children[a]] }
+      assertReordersLikeTheScan(before, children, `transpositions n=${count}`)
+    }
+  }
+})
+
+test('a long list that is already in order needs no index, and mismatches still decline', () => {
+  const count = 512, before = wideDocument(count), ids = before.nodes.frame.children
+  assert.deepEqual(compileEditOps(before, reordered(before, ids.slice())), { mode: 'ops', ops: [] })
+  const settled = compileEditOps(before, reordered(before, [...ids.slice(0, 400), ...ids.slice(400).reverse()]))
+  assert.deepEqual(settled.ops, scanReorderReference('frame', ids, [...ids.slice(0, 400), ...ids.slice(400).reverse()]))
+  assertReordersLikeTheScan(before, [...ids.slice(0, count - 1), 'ghost'], 'unknown id')
+  assertReordersLikeTheScan(before, ['ghost', ...ids.slice(1)], 'unknown id first')
+  assertReordersLikeTheScan(before, [ids[1], ids[1], ...ids.slice(2)], 'repeated id')
+  assertReordersLikeTheScan(before, [...ids.slice(1), ids[count - 2]], 'repeated id last')
+  assertReordersLikeTheScan(before, ids.slice(1), 'removed child')
+  const duplicated = clone(before)
+  duplicated.nodes.frame.children[5] = ids[4]
+  assertReordersLikeTheScan(duplicated, [...ids.slice(1), ids[0]], 'duplicated source')
+  // The structural path that takes over declines exactly as it did before the index.
+  for (const children of [[...ids.slice(0, count - 1), 'ghost'], [ids[1], ids[1], ...ids.slice(2)], ids.slice(1)]) {
+    const batch = compileEditOps(before, reordered(before, children))
+    assert.equal(batch.mode, 'replace')
+    assert.match(batch.reason, /^compile failed: TypeError/)
+  }
+  assert.deepEqual(compileEditOps(duplicated, reordered(duplicated, [...ids.slice(1), ids[0]])), { mode: 'replace', reason: 'structure mismatch at frame' })
+  // A scattered final indexes the ids, and the index must prove them unique itself.
+  for (const children of [ids.slice().reverse(), [...ids.slice(count / 2), ...ids.slice(0, count / 2)]]) {
+    assert.deepEqual(compileEditOps(duplicated, reordered(duplicated, children)), { mode: 'replace', reason: 'structure mismatch at frame' })
+  }
+  // Either proof of uniqueness has a case only it covers: two entries of the
+  // duplicated list that swap never index the ids, and a reversed tail indexes
+  // them with both duplicates already settled.
+  const source = duplicated.nodes.frame.children
+  for (const children of [[source[1], source[0], ...source.slice(2)], [...source.slice(0, count - (count >> 2)), ...source.slice(count - (count >> 2)).reverse()]]) {
+    assert.deepEqual(compileEditOps(duplicated, reordered(duplicated, children)), { mode: 'replace', reason: 'structure mismatch at frame' })
+  }
+  assert.deepEqual(compileEditOps(duplicated, reordered(duplicated, duplicated.nodes.frame.children.slice())), { mode: 'ops', ops: [] })
+  assert.deepEqual(compileEditOps(before, reordered(before, [...ids, 'extra'])), { mode: 'replace', reason: 'structure mismatch at frame' })
+})
+
+test('the structural path reorders a long list like the splice scan, op for op', () => {
+  const count = 560, before = wideDocument(count), ids = before.nodes.frame.children
+  const renamed = { ...before.nodes['layer-3'], name: 'renamed' }
+  for (const children of [[...ids.slice(150), ...ids.slice(0, 150)], ids.slice().reverse(), reordered(before, reorderShapes['block-move'](ids)).nodes.frame.children]) {
+    const batch = compileEditOps(before, reordered(before, children, { 'layer-3': renamed }))
+    assert.equal(batch.mode, 'ops')
+    assert.deepEqual(batch.ops.filter(op => op.type === 'reorderChild'), scanReorderReference('frame', ids, children))
+    assert.deepEqual(batch.ops.filter(op => op.type !== 'reorderChild'), [{ type: 'setName', id: 'layer-3', name: 'renamed' }])
+    const graph = new MemoryGraph(before), history = createGraphHistoryState(before, graph)
+    const after = reordered(before, children, { 'layer-3': renamed })
+    history.apply(0, after); assertProjection(graph, after)
+    history.undo(); assertProjection(graph, before); history.redo(); assertProjection(graph, after)
+  }
+})

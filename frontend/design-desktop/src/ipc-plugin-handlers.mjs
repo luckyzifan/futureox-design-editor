@@ -150,6 +150,7 @@ export function createDesktopPluginHost({
       session,
       ipcMain,
       preloadPath: path.join(here, 'plugin-ui-preload.cjs'),
+      reportError: reportHostError,
       dialog,
       getParent: getWindow,
       getLocale: () => getInterfaceLocale?.() === 'en' ? 'en' : 'zh-CN',

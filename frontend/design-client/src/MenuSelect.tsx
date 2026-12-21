@@ -150,7 +150,7 @@ export function MenuSelect<T extends string>({
       <span className="menu-select-value">{selected?.label ?? ''}</span>
       <ChevronDown size={12} aria-hidden="true" className="menu-select-chevron" />
     </button>
-    {open && anchor && <AnchoredMenu anchor={anchor} className="menu-select-menu" prefer="below"
+    {open && anchor && <AnchoredMenu anchor={anchor} className="menu-select-menu" prefer="below" avoidTrigger
       role="listbox" label={label} onKeyDown={onMenuKeyDown}>
       {options.map((option, index) => <button
         key={option.value}

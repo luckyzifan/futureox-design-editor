@@ -37,6 +37,18 @@ for (const sx of [-1, 1]) for (const sy of [-1, 1]) for (const snap of [false, t
   })
 }
 
+test('#4732 arrow creation names the layer in the interface language', () => {
+  const previous = interfacePreference.getSnapshot()
+  try {
+    interfacePreference.set({ locale: 'en' })
+    expect(createShapeSeed('arrow').name).toBe('Arrow')
+    interfacePreference.set({ locale: 'zh-CN' })
+    expect(createShapeSeed('arrow').name).toBe('箭头')
+  } finally {
+    interfacePreference.set({ locale: previous.locale })
+  }
+})
+
 test('Space translates the creation anchor without changing the span', () => {
   const anchor = { x: 40.25, y: 18.5 }
   const origin = { x: 90.75, y: 48.25 }

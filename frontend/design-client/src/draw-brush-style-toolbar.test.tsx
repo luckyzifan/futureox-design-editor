@@ -1,10 +1,13 @@
 // Mounted Canvas brush chrome. jsdom + Editor/WASM. The GPU surface is replaced.
 // @ts-expect-error jsdom is a test-only runtime dependency.
 import { JSDOM } from 'jsdom'
+import { readFileSync } from 'node:fs'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Canvas } from './Canvas'
+import { DrawPencilToolbar } from './FigmaDrawTools'
+import { translateProfessional } from './professional-dialog-messages'
 import { Editor } from './engine'
 import { blank } from './model'
 import { interfacePreference } from './interface-preference'
@@ -330,4 +333,49 @@ test('pointer strokes use the style chosen before drawing, preview stays a cente
   expect(cleared.network!.edges.length).toBeGreaterThan(0)
   expect(editor.state.doc.nodes[scatteredId].vectorBrush!.mode).toBe('scatter')
   expect(editor.state.doc.nodes[styledId].vectorBrush!.mode).toBe('stretch')
+})
+
+
+test('#4744 pencil toolbar uses localized labels and an adaptive numeric field that does not collide with the slider', async () => {
+  await act(async () => { interfacePreference.set({ locale: 'en', uiMode: 'figma' }) })
+  await act(async () => { root.render(<DrawPencilToolbar editor={editor} />) })
+  const bar = document.querySelector<HTMLElement>('.draw-pencil-tools')!
+  expect(bar).not.toBeNull()
+  const field = bar.querySelector<HTMLElement>('.number-field')!
+  expect(field.querySelector('span')?.textContent).toBe('Stroke weight')
+  const value = field.querySelector<HTMLInputElement>('input[role="spinbutton"]')!
+  expect(value.getAttribute('aria-label')).toBe('Stroke weight')
+  expect(value.value).toBe('1')
+  const slider = bar.querySelector<HTMLInputElement>('input[type="range"]')!
+  expect(slider.getAttribute('aria-label')).toBe('Stroke weight slider')
+  const css = readFileSync(new URL('./styles.css', import.meta.url), 'utf8')
+  const fieldRule = css.match(/\.draw-pencil-tools \.number-field\s*\{([^}]*)\}/)?.[1] ?? ''
+  expect(fieldRule).not.toMatch(/(?:^|;)\s*width:\s*62px/)
+  expect(fieldRule).toMatch(/width:\s*auto/)
+  expect(fieldRule).toMatch(/min-width:\s*132px/)
+  expect(css).toMatch(/\.draw-pencil-tools \.number-field input\s*\{[^}]*flex:\s*1 1 42px;/)
+  expect(css).toMatch(/\.draw-pencil-tools input\[type="range"\]\s*\{[^}]*flex:\s*0 0 88px;/)
+  await act(async () => { interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' }) })
+  expect(document.querySelector('.draw-pencil-tools .number-field span')?.textContent).toBe('描边粗细')
+  expect(document.querySelector('.draw-pencil-tools input[role="spinbutton"]')?.getAttribute('aria-label')).toBe('描边粗细')
+})
+
+test('#4744 brush stroke commits a brush action label, history entry and localized toast', async () => {
+  await show()
+  await act(async () => { interfacePreference.set({ uiMode: 'figma' }) })
+  await act(async () => { await dispatchEditorCommand(editor, 'set-tool-brush') })
+  expect(editor.state.tool).toBe('brush')
+  await draw([[140, 160], [200, 160], [260, 170]])
+  expect(editor.state.message).toBe('绘制画笔路径')
+  expect(editor.undoLabel).toBe('绘制画笔路径')
+  expect(translateProfessional(editor.state.message, 'en')).toBe('Draw brush path')
+  await act(async () => { editor.undo() })
+  expect(editor.state.message).toBe('撤销：绘制画笔路径')
+  expect(translateProfessional(editor.state.message, 'en')).toBe('Undo: Draw brush path')
+
+  await act(async () => { await dispatchEditorCommand(editor, 'set-tool-pencil') })
+  await draw([[120, 260], [180, 270], [240, 260]])
+  expect(editor.state.message).toBe('绘制铅笔路径')
+  expect(editor.undoLabel).toBe('绘制铅笔路径')
+  expect(translateProfessional(editor.state.message, 'en')).toBe('Draw pencil path')
 })

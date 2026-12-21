@@ -54,6 +54,36 @@ function isUnstackedFrame(node: DesignNode | undefined): node is DesignNode {
   return node?.kind === 'frame' && !node.graphic && (node.layout?.mode ?? 'none') === 'none'
 }
 
+/** Space-between alignment controls show three alignment lines instead of
+ * the 3×3 dot grid. Horizontal flow chooses vertical alignment (top/middle/
+ * bottom bars); vertical flow chooses horizontal alignment (left/middle/
+ * right bars). Kept as inline SVG so the icon inherits the button state. */
+function AlignmentLineIcon({ axis, align }: { axis: 'horizontal' | 'vertical'; align: PackedAlignment }) {
+  const shift = align === 'start' ? -3 : align === 'end' ? 3 : 0
+  if (axis === 'horizontal') {
+    return <svg className="align-line-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
+      {[11, 8, 10].map((width, index) => {
+        const centerY = 8 + shift + (index - 1) * 3
+        return <rect key={index} x={8 - width / 2} y={centerY - 0.8} width={width} height="1.6" rx="0.8" fill="currentColor" />
+      })}
+    </svg>
+  }
+  return <svg className="align-line-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
+    {[11, 8, 10].map((height, index) => {
+      const centerX = 8 + shift + (index - 1) * 3
+      return <rect key={index} x={centerX - 0.8} y={8 - height / 2} width="1.6" height={height} rx="0.8" fill="currentColor" />
+    })}
+  </svg>
+}
+
+function BaselineAlignmentIcon() {
+  return <svg className="align-baseline-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
+    <rect x="3" y="3" width="2.8" height="8.5" rx="1" fill="currentColor" />
+    <rect x="7.4" y="6" width="2.8" height="5.5" rx="1" fill="currentColor" />
+    <path d="M2 13h12" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" fill="none" />
+  </svg>
+}
+
 function readSketchSmartLayout(document: DesignDocument, node: DesignNode) {
   const metadata = document.designSystem?.sketchContainers?.nodeMetadata as
     Record<string, { bindings?: Record<string, unknown> }> | undefined
@@ -377,12 +407,16 @@ export function LayoutPanel({
                     onClick={event => {
                       if (uiMode === 'figma') event.currentTarget.parentElement?.focus()
                       setAlignment(row, col)
-                    }} />
+                    }}>
+                    {autoGap && <AlignmentLineIcon axis={verticalFlow ? 'vertical' : 'horizontal'} align={verticalFlow ? col : row} />}
+                  </button>
                 }))}
               </div>
               {layout.mode === 'horizontal' && <button type="button" className="align-baseline"
                 aria-pressed={layout.align === 'baseline'} aria-label={tr("文字基线")} title={tr("文字基线")}
-                onClick={() => updateLayout({ align: layout.align === 'baseline' ? 'start' : 'baseline' })}>B</button>}
+                onClick={() => updateLayout({ align: layout.align === 'baseline' ? 'start' : 'baseline' })}>
+                <BaselineAlignmentIcon />
+              </button>}
             </div>}
             <div className={uiMode === 'figma' && (layout.mode === 'horizontal' || layout.mode === 'vertical') ? 'figma-autolayout-gaps' : 'field-grid'}>
               {(() => {

@@ -169,14 +169,15 @@ describe('Issue #1528 Sketch 2025.1.3 Toolbar, Sidebar Filters, Components View 
     // The Ghent insert popover includes Section and retains both shape presets.
     await act(async () => mount.querySelector<HTMLButtonElement>('button[aria-label="置入"]')!.click())
     const insertMenu = document.querySelector<HTMLElement>('[role="menu"][aria-label="置入"]')!
-    const items = [...insertMenu.querySelectorAll('button')].map(btn => btn.textContent)
+    const itemLabel = (btn: Element) => btn.querySelector('span')?.textContent ?? btn.textContent
+    const items = [...insertMenu.querySelectorAll('button')].map(itemLabel)
     expect(items).toContain('分区')
     expect(items).toContain('圆角矩形')
     expect(items).toContain('三角形')
 
     // Click Triangle in + Insert menu -> arms the polygon drag tool with a
     // three-point preset instead of placing a default-size layer.
-    const triBtn = [...insertMenu.querySelectorAll('button')].find(btn => btn.textContent === '三角形')!
+    const triBtn = [...insertMenu.querySelectorAll('button')].find(btn => itemLabel(btn) === '三角形')!
     await act(async () => triBtn.click())
     expect(editor.state.doc.pages[0].children).toHaveLength(1)
     expect(editor.state.tool).toBe('polygon')

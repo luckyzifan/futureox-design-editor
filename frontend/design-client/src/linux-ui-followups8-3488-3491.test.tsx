@@ -438,7 +438,7 @@ test('#3488-#3491 listbox CSS keeps the inspector field rows and app menu chrome
   expect(declarations(styles, '.text-style-panel .menu-select-trigger')).toMatchObject({ 'max-width': '150px' })
   expect(declarations(styles, '.text-style-panel label:not(.labeled-select) > .menu-select-trigger')).toMatchObject({ flex: '0 1 auto' })
   const figma = sheet('./figma-editor-workspace.css')
-  expect(declarations(figma, '.figma-line-height-cell > .menu-select-trigger')).toMatchObject({ flex: '0 0 auto', 'min-width': '66px', height: '28px' })
+  expect(declarations(figma, '.figma-line-height-cell > .menu-select-trigger')).toMatchObject({ flex: '0 0 auto', 'min-width': '76px', height: '28px', gap: '4px' })
   expect(declarations(figma, '.letter-spacing-field-group > .menu-select-trigger')).toMatchObject({ flex: '0 1 52px', height: '28px' })
   expect(declarations(figma, '.figma-type-align-row > .menu-select-trigger')).toMatchObject({ 'min-width': '72px', height: '28px' })
   expect(declarations(figma, '.figma-constraints-selects .menu-select-trigger')).toMatchObject({ width: '100%', 'min-width': '0' })

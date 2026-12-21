@@ -4,7 +4,14 @@ import { getDateTimeFormat } from './intl-text'
 const AUTHOR_STORAGE_KEY = 'futureox-review-author-name'
 const EDITED_AT_STORAGE_KEY = 'futureox-review-edited-at'
 const MAX_EDITED_ENTRIES = 500
-const DEFAULT_AUTHOR = '本机用户'
+
+const DEFAULT_AUTHORS: Readonly<Record<'zh-CN' | 'en', string>> = Object.freeze({ 'zh-CN': '本机用户', en: 'Local user' })
+
+/** Default author for newly created comments and annotations, per interface
+ * language. Stored reviews keep the author they were saved with. */
+export function defaultReviewAuthor(language: 'zh-CN' | 'en' = 'zh-CN'): string {
+  return DEFAULT_AUTHORS[language]
+}
 
 /** Formula prefixes neutralized in spreadsheet CSV exports (OWASP CSV injection defense). */
 const FORMULA_TRIGGER_RE = /^[\s]*[=+\-@\t\r]/
@@ -43,18 +50,20 @@ export function reviewEditKey(documentId: string, reviewId: string, messageId: s
   return `${documentId}:${reviewId}:${messageId}`
 }
 
-export function loadReviewAuthorName(): string {
+export function loadReviewAuthorName(locale: 'zh-CN' | 'en' = 'zh-CN'): string {
   try {
     const saved = localStorage.getItem(AUTHOR_STORAGE_KEY)?.trim()
-    if (saved && saved.length <= 200) return saved
+    // A stored built-in default follows the interface language; only a typed
+    // name is the user's own in every language.
+    if (saved && saved.length <= 200) return Object.values(DEFAULT_AUTHORS).includes(saved) ? defaultReviewAuthor(locale) : saved
   } catch {
     /* Storage denied; use default. */
   }
-  return DEFAULT_AUTHOR
+  return defaultReviewAuthor(locale)
 }
 
-export function saveReviewAuthorName(name: string): string {
-  const clean = name.trim().slice(0, 200) || DEFAULT_AUTHOR
+export function saveReviewAuthorName(name: string, locale: 'zh-CN' | 'en' = 'zh-CN'): string {
+  const clean = name.trim().slice(0, 200) || defaultReviewAuthor(locale)
   try {
     localStorage.setItem(AUTHOR_STORAGE_KEY, clean)
   } catch {

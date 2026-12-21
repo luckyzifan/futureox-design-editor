@@ -719,10 +719,18 @@ main {
 .layer-find-toolbar, .layer-find-nav { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin: 0 10px 6px; }
 .layer-find-toolbar button, .layer-find-nav button { font-size: 11px; line-height: 1.4; padding: 2px 6px; border-radius: 6px; color: var(--workspace-muted); background: transparent; }
 .layer-find-toolbar button[aria-pressed="true"] { color: var(--workspace-text); background: var(--workspace-selected); }
+/* Segmented mode / scope / filter groups separate the controls from the
+   primary replace actions and the result navigation (#4720). */
+.layer-find-toolbar .layer-find-group { display: inline-flex; align-items: center; gap: 2px; padding: 2px; border: 1px solid var(--workspace-border); border-radius: 8px; }
+.layer-find-toolbar .layer-find-group + .layer-find-group { margin-left: 4px; }
 .layer-find-options { display: flex; flex-direction: column; gap: 4px; margin: 0 10px 6px; font-size: 11px; }
 .layer-find-options label { display: flex; align-items: center; gap: 6px; }
 .layer-find-page { display: flex; align-items: center; padding: 0 12px; font-size: 11px; color: var(--workspace-muted); box-sizing: border-box; }
 .layer-find-kind { flex: none; min-width: 3.2em; font-size: 10px; color: var(--workspace-muted); }
+/* Matched copy preview: keyword highlighted so same-named hits stay apart (#4720). */
+.layer-find .layer-find-excerpt { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--workspace-muted); }
+.layer-find .layer-row:has(.layer-find-excerpt) .layer-name { flex: 0 1 auto; }
+.layer-find .layer-find-excerpt mark { background: var(--workspace-selected); color: var(--workspace-accent); border-radius: 2px; padding: 0 1px; }
 .layer-find-nav span { font-size: 11px; color: var(--workspace-muted); }
 .layer-find .layer-row { width: 100%; text-align: left; background: transparent; border: 0; box-sizing: border-box; }
 .layer-find .layer-row[aria-selected="true"] { background: var(--workspace-selected); }
@@ -1059,12 +1067,14 @@ main {
 }
 /* Stroke inspector controls are app-owned listboxes (#3516 #3517 #3520 #3521 #3558). */
 .stroke-advanced-fields > .app-select,
+.stroke-advanced-fields > label > .app-select,
 .stroke-marker-fields > label > .app-select,
 .stroke-profile > label > .app-select {
   width: 100%;
   min-width: 0;
 }
 .stroke-advanced-fields > .app-select > .app-select-trigger,
+.stroke-advanced-fields > label > .app-select > .app-select-trigger,
 .stroke-marker-fields > label > .app-select > .app-select-trigger,
 .stroke-profile > label > .app-select > .app-select-trigger {
   width: 100%;
@@ -1074,6 +1084,7 @@ main {
   border-radius: 8px;
   font-size: 11px;
 }
+.stroke-advanced-fields > label,
 .stroke-marker-fields > label {
   display: flex;
   align-items: center;
@@ -2453,7 +2464,9 @@ footer button {
 .effect-fields .number-field input { min-width: 0; }
 .effect-fill-notice { margin: 8px 0; padding: 8px; border-radius: 6px; background: var(--workspace-field); }
 .effect-fill-notice p { margin: 0 0 6px; }
-.effect-fill-notice .paint-opacity-trigger { text-align: left; }
+/* #4718: the caption-length trigger kept its 64px readout minimum while the
+   English button text ran 81px wide, painting it past the card's accent edge. */
+.effect-fill-notice .paint-opacity-trigger { text-align: left; min-width: max-content; max-width: 100%; }
 .page-search { margin-bottom:4px; }
 
 .number-scrub { cursor:ew-resize; touch-action:none; user-select:none; }
@@ -2461,9 +2474,12 @@ footer button {
 .number-scrub:focus-visible { outline:2px solid #168bff; outline-offset:2px; }
 
 .selection-color-row { display:flex; align-items:center; gap:8px; margin:6px 0; }
-.selection-color-row .linked-color { flex:1; overflow:hidden; text-overflow:ellipsis; }
+.selection-color-row .linked-color-swatch { flex:none; width:16px; height:16px; border-radius:4px; border:1px solid var(--workspace-border); }
+.selection-color-row .linked-color { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .selection-color-row button { font-size:11px; }
 .selection-color-row .selection-color-select { display:inline-flex; align-items:center; justify-content:center; width:23px; height:24px; padding:3px; flex:none; }
+/* The linked detach action stays an icon so a long style path never squeezes the value (#4721). */
+.selection-color-row .selection-color-convert { display:inline-flex; align-items:center; justify-content:center; width:23px; height:24px; padding:3px; flex:none; }
 
 .canvas-arrow { cursor: crosshair; }
 .canvas-hotspot { cursor: crosshair; }
@@ -2474,7 +2490,9 @@ footer button {
 .node-export-panel .section-title h3 { flex: none; white-space: nowrap; }
 .node-export-title-actions { display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; flex: 1 1 auto; min-width: 0; }
 .node-export-title-actions select { flex: 1 1 0; min-width: 0; max-width: 100%; }
-.node-export-title-actions .menu-select-trigger { flex: 1 1 0; min-width: 0; max-width: 100%; }
+/* #4718: squeezed behind Manage/＋ the presets trigger collapsed below its own
+   caption; keep room for "Presets…"/"预设…" and clip longer preset names. */
+.node-export-title-actions .menu-select-trigger { flex: 1 1 0; min-width: 80px; max-width: 100%; overflow: hidden; }
 .node-export-title-actions > button { flex: none; white-space: nowrap; }
 .node-export-setting { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0; }
 .node-export-setting > .number-field { flex: 1 1 96px; min-width: 0; }
@@ -2556,8 +2574,8 @@ footer button {
 .editor-workspace.ui-minimized .workspace-rail { display: none; }
 .editor-workspace .page.active { background: var(--workspace-hover); color: var(--workspace-text); }
 .floating-toolbar { bottom: 16px; }
-.tool-popover-content > button[role=menuitemradio]::before { content: ''; width: 12px; flex: 0 0 12px; }
-.tool-popover-content > button[role=menuitemradio][aria-checked=true]::before { content: '✓'; }
+.tool-popover-content > button::before { content: ''; width: 12px; flex: 0 0 12px; }
+.tool-popover-content > button[aria-checked=true]::before { content: '✓'; }
 
 .scale-inspector h3 { display: flex; align-items: center; justify-content: space-between; }
 .scale-inspector .field-grid > label { display: flex; flex-direction: column; gap: 6px; min-width: 0; color: var(--workspace-muted); }
@@ -2653,9 +2671,10 @@ footer button {
 /* Electron on macOS uses titleBarStyle hiddenInset, so the traffic lights
    overlay this bar. Linux and Windows keep the OS frame outside the page
    and do not receive this inset. 80px clears the three lights; it is not a
-   measured content-y. */
+   measured content-y. The zoomed shell shrinks physical lengths, so divide
+   by the interface scale to keep the physical clearance (#4725). */
 .editor-shell[data-window-controls="inset"] > .editor-header {
-  padding-left: 80px;
+  padding-left: calc(80px / var(--workspace-ui-scale, 1));
   -webkit-app-region: drag;
 }
 .editor-shell[data-window-controls="inset"] > .editor-header :is(button, input, select, a, label, .header-right, .document-title) {
@@ -2710,6 +2729,12 @@ footer button {
 .workspace-actions-menu { position: absolute; top: 38px; right: 0; z-index: 65; width: 220px; padding: 6px; background: var(--workspace-panel); color: var(--workspace-text); border: 1px solid var(--workspace-border); border-radius: 9px; box-shadow: 0 8px 24px #0002; }
 .workspace-actions-menu button { display: flex; width: 100%; justify-content: flex-start; min-height: 32px; font-size: 12px; }
 .workspace-actions-menu button:hover { background: var(--workspace-selected); color: var(--workspace-accent); }
+/* The Sketch More-Actions menu is text-first (#4731): reveal the collapse and
+   local-window labels that the compact header hides, and drop the bare count. */
+.workspace-actions-menu .ui-collapse-toggle-label { display: inline; }
+.workspace-actions-menu .local-window-control-label { display: inline; }
+.workspace-actions-menu .local-window-control .local-window-count { display: none; }
+.workspace-actions-menu .local-window-control > button { font-size: 12px; height: auto; min-height: 32px; padding: 4px 8px; }
 .editor-shell .properties-tabs { height: 32px; padding: 0 8px; gap: 0; justify-content: space-between; overflow: visible; }
 .properties-tab-buttons { display: flex; min-width: 0; }
 .editor-shell .properties-tabs button { padding: 5px 8px; }
@@ -2946,6 +2971,13 @@ footer button {
 .prototype-player .kernel-status:not(.error) { display: none; }
 
 .local-reviews {padding:16px;overflow:auto}.local-reviews .review-thread{display:grid;width:100%;text-align:left;padding:12px;margin:8px 0;gap:5px;border:1px solid var(--workspace-border);border-radius:6px;white-space:normal}.local-reviews textarea{width:100%;min-height:100px;resize:vertical;margin:12px 0}.local-reviews article{padding:10px 0;border-bottom:1px solid var(--workspace-border)}
+/* Review filters: status, kind and page scope each get their own segmented row
+   with a readable active pill; the checkbox keeps a labeled gap (#4720). */
+.local-reviews .review-filter-row { display: flex; flex-wrap: wrap; gap: 4px; }
+.local-reviews .review-filter { font-size: 11px; padding: 3px 9px; border: 1px solid var(--workspace-border); border-radius: 999px; background: transparent; color: var(--workspace-muted); }
+.local-reviews .review-filter:hover:not(:disabled) { background: var(--workspace-hover); color: var(--workspace-text); }
+.local-reviews .review-filter[aria-pressed="true"] { background: var(--workspace-selected); border-color: var(--workspace-accent); color: var(--workspace-accent); }
+.local-reviews .review-show-resolved { display: flex; align-items: center; gap: 6px; }
 .annotation-category-badge { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; margin-bottom: 8px; border: 1px solid var(--workspace-border); border-radius: 999px; background: var(--workspace-field); font-size: 11px; font-weight: 500; }
 .annotation-category-badge > i { display: inline-block; flex: none; width: 10px; height: 10px; border-radius: 50%; }
 .annotation-meta { display: grid; gap: 8px; margin: 6px 0 10px; }
@@ -2959,6 +2991,10 @@ footer button {
 
 .local-window-control{position:relative;font-size:11px}.local-window-popover{position:absolute;right:0;top:32px;width:250px;padding:12px;background:white;border:1px solid #e5e5e5;border-radius:8px;box-shadow:0 6px 24px #0002;z-index:100}.local-window-popover button{display:block;width:100%;text-align:left;padding:8px}.local-window-popover p{font-size:11px;color:#777;line-height:1.5}
 .local-window-control{flex:none}.local-window-control>button{display:flex;align-items:center;gap:3px;height:32px;padding:4px;white-space:nowrap;font-size:10px}
+/* Compact chrome shows the icon and count only; the full label is a menu row
+   affordance re-enabled inside .workspace-actions-menu (#4731). */
+.local-window-control-label{display:none}
+.ui-collapse-toggle-label{display:none}
 /* Wide export is the label plus the menu chevron. The download glyph is hidden
    here and returns in the desk band, where the label is set to 0px. */
 .editor-shell .header-right>.primary>svg:first-child,
@@ -3384,6 +3420,12 @@ html[data-reduced-motion=true] .editor-shell *, html[data-reduced-motion=true] .
 .prototype-interaction-fields select, .prototype-interaction-fields input { width: 100%; min-width: 0; height: 24px; padding: 0 6px; font-size: 11px; box-sizing: border-box; }
 .prototype-interaction-actions { display: flex; justify-content: flex-end; }
 .ellipse-arc-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; margin: 8px 0; }
+/* #4718: three equal arc columns left ~27px for the value, clipping a full
+   -360~360 sweep to "-30". Reclaim the scrub padding, gap and unit margin and
+   drop the input a font step so the signed degrees stay complete. */
+.properties-content .ellipse-arc-fields .number-field { gap: 3px; padding-left: 3px; }
+.properties-content .ellipse-arc-fields .number-field input { font-size: 11px; padding-inline: 1px; }
+.properties-content .ellipse-arc-fields .number-field > .number-unit { margin-right: 2px; }
 .multi-appearance-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 5px; margin: 8px 0; }
 /* #4390: the default narrow inspector must show a full 6-digit hex value and
    the opacity field without squeezing the readout into an ellipsis. */
@@ -3820,6 +3862,14 @@ html[data-reduced-motion=true] .animation-modal * {
 .editor-shell .header-right .locale-switch .menu-select-trigger { min-width: 84px; max-width: none; }
 .figma-constraints-badge { white-space: nowrap; flex-shrink: 0; }
 .figma-wrap-gap-mode { width: 100%; margin-top: 6px; }
+/* The panel used to run the apply button, its hint and the local-font picker
+   buttons together inline (#4727). A column keeps one hierarchy in the
+   inspector and in the Document Settings modal, where the two picker buttons
+   share one row and the picker status and list take the full width. */
+.font-management-panel { display: flex; flex-direction: column; gap: 8px; }
+.font-management-panel .font-management-picker-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.font-management-panel .font-management-picker-row > p { flex-basis: 100%; }
+.font-management-panel .font-management-picker-row > section { flex-basis: 100%; }
 .font-management-panel label.font-management-search { display: grid; gap: 4px; width: 100%; }
 .font-management-panel label.font-management-search input { width: 100%; min-width: 0; }
 /* A document-settings modal styles bare labels as blocks with a full-width
@@ -3844,6 +3894,9 @@ html[data-reduced-motion=true] .animation-modal * {
 /* The zh-CN audit summary carries the count and size on one line at the 240px
    inspector width (#3338 #3339). */
 :root:lang(zh-CN) .editor-shell .properties-content .inspector .font-management-panel .embedded-fonts-audit-summary { white-space: nowrap; font-size: 9.5px; }
+/* The en audit summary is longer than the zh line and clipped at the default
+   inspector width (#4730), so it wraps instead of sharing the zh one-line fit. */
+:root:lang(en) .editor-shell .properties-content .inspector .font-management-panel .embedded-fonts-audit-summary { white-space: normal; overflow-wrap: anywhere; }
 /* The embedded badge stays on one line while the family name yields width
    (#3342 #3343). */
 .font-management-panel .font-audit-family { min-width: 0; word-break: keep-all; overflow-wrap: anywhere; }
@@ -3859,6 +3912,17 @@ html[data-reduced-motion=true] .animation-modal * {
   height: 22px; padding: 0 8px; border-radius: 999px; font-size: 11px;
   border: 1px solid var(--workspace-border, #d4d4d4); background: var(--workspace-field, #f5f5f5);
 }
+/* With rulers on, the top canvas overlays start below the 20px ruler, and the
+   outlines banner and the selected-guide bar stack instead of overlapping
+   head-on (#4719). The ruler layer only mounts while rulers are shown, and
+   Sketch offsets these overlays under its own window toolbar separately. */
+.editor-shell[data-ui-mode="figma"] .canvas:has(.canvas-guide-layer) .canvas-outlines-banner { top: 32px; }
+.editor-shell[data-ui-mode="figma"] .canvas:has(.canvas-guide-layer) .guide-properties { top: 48px; }
+.editor-shell[data-ui-mode="figma"] .canvas:has(.canvas-outlines-banner) .guide-properties { top: 52px; }
+.editor-shell[data-ui-mode="figma"] .canvas:has(.canvas-outlines-banner):has(.canvas-guide-layer) .guide-properties { top: 72px; }
+/* The ruler menu's disabled entries sit on the dark menu in light mode too;
+   keep them dimmed but readable instead of melting into the background (#4719). */
+.canvas-context-menu.guide-ruler-menu button:disabled { color: #ffffffb3; }
 .prototype-inline-field { display: grid; gap: 3px; font-size: 11px; color: var(--workspace-muted); }
 .prototype-export-actions { display: inline-flex; flex-wrap: nowrap; gap: 6px; align-items: center; }
 .prototype-export-actions button { white-space: nowrap; }
@@ -4101,15 +4165,32 @@ html[data-reduced-motion=true] .animation-modal * {
   transform: translateX(-50%);
   display: flex;
   align-items: center;
+  flex-wrap: nowrap;
   gap: 8px;
+  max-width: calc(100vw - 32px);
   padding: 5px 8px;
   background: var(--workspace-panel);
   border: 1px solid var(--workspace-border);
   border-radius: 8px;
   box-shadow: 0 6px 16px #0002;
 }
-.draw-pencil-tools .number-field { width: 62px; }
-.draw-pencil-tools input[type="range"] { width: 88px; }
+/* The field expands with its localized label (e.g. "Stroke weight") and
+   keeps the numeric value clear of the adjacent slider. */
+.draw-pencil-tools .number-field {
+  width: auto;
+  min-width: 132px;
+  flex: 0 0 auto;
+}
+.draw-pencil-tools .number-field input {
+  width: 42px;
+  min-width: 28px;
+  flex: 1 1 42px;
+}
+.draw-pencil-tools input[type="range"] {
+  width: 88px;
+  flex: 0 0 88px;
+  margin: 0;
+}
 /* Figma Draw keeps one freehand options panel above the bottom toolbelt for
    pencil, brush, marker and washi tape. The canvas-top .pencil-controls is a
    Sketch layout, so switching tools must not move this panel to the top. */
@@ -4201,7 +4282,7 @@ html[data-reduced-motion=true] .animation-modal * {
   z-index: 32;
   overflow: visible;
 }
-.editor-shell[data-ui-mode="sketch"][data-window-controls="inset"] > .editor-header { padding-left: 80px; }
+.editor-shell[data-ui-mode="sketch"][data-window-controls="inset"] > .editor-header { padding-left: calc(80px / var(--workspace-ui-scale, 1)); }
 .editor-shell[data-window-controls="inset"] > .editor-header .floating-toolbar { -webkit-app-region: no-drag; }
 .workspace-tabs.sketch-document-list {
   flex-direction: column;
@@ -4962,6 +5043,14 @@ html[data-reduced-motion=true] .animation-modal * {
   background: color-mix(in srgb, var(--workspace-text) 8%, transparent);
   color: var(--workspace-text);
 }
+/* Replace actions read as primary commands, distinct from the segmented
+   mode / scope / filter groups above and the result navigation below (#4720). */
+.layer-find-nav[data-find-actions] { gap: 6px; }
+.layer-find-nav[data-find-actions] button[data-find-action="replace"] { border: 1px solid var(--workspace-border); color: var(--workspace-text); }
+.layer-find-nav[data-find-actions] button[data-find-action="replace"]:hover:not(:disabled) { background: var(--workspace-hover); color: var(--workspace-text); }
+.layer-find-nav[data-find-actions] button[data-find-action="replace-all"] { background: var(--workspace-accent); color: #fff; }
+.layer-find-nav[data-find-actions] button[data-find-action="replace-all"]:hover:not(:disabled) { background: var(--workspace-accent-hover); color: #fff; }
+.layer-find-nav[data-find-actions] button:disabled { opacity: .5; cursor: not-allowed; }
 .vector-network-summary { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 6px; font-size: 11px; color: var(--workspace-muted); }
 .vector-hub-badge, .vector-degree-chip {
   display: inline-flex;
@@ -5495,6 +5584,28 @@ html[data-reduced-motion="true"] :is(
   background: var(--badge-danger-bg);
   color: var(--badge-danger-fg);
 }
+/* Blocked Fill/Stroke edit feedback floats above the color row and wraps to
+   the full message instead of clipping inside the single-line value slot. */
+.color-input-alert {
+  position: fixed;
+  z-index: 3200;
+  box-sizing: border-box;
+  width: max-content;
+  max-width: min(232px, calc(100vw - 16px));
+  padding: 6px 8px;
+  border: 1px solid color-mix(in srgb, currentColor 22%, transparent);
+  border-radius: 6px;
+  background: var(--badge-danger-bg);
+  color: var(--badge-danger-fg);
+  box-shadow: 0 6px 18px #00000026;
+  font-size: 10.5px;
+  line-height: 1.35;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  pointer-events: none;
+  text-align: start;
+}
 .shape-builder-canvas-warnings,
 .sketch-edit-variants-grid td[role="status"] {
   color: var(--badge-warn-fg);
@@ -5575,6 +5686,7 @@ html[data-reduced-motion="true"] :is(
 .menu-select-menu > button {
   display: flex;
   align-items: center;
+  justify-content: flex-start;
   width: 100%;
   height: 28px;
   padding: 0 8px;
@@ -5788,4 +5900,18 @@ html[data-reduced-motion="true"] :is(
 :root[data-interface-scale] .file-menu-layer > .file-menu {
   scale: var(--workspace-ui-scale, 1);
   transform-origin: top left;
+}
+/* Members whose viewport cap lives in a stylesheet (JS sets none) would scale
+   that cap visually past the window edge; divide it so the cap stays physical. */
+:root[data-interface-scale] body > .canvas-context-menu {
+  max-height: calc((100dvh - 16px) / var(--workspace-ui-scale, 1));
+}
+:root[data-interface-scale] body > .tool-popover-content {
+  max-height: min(calc(65dvh / var(--workspace-ui-scale, 1)), calc((100dvh - 16px) / var(--workspace-ui-scale, 1)), calc(540px / var(--workspace-ui-scale, 1)));
+}
+:root[data-interface-scale] body > .figma-font-popover {
+  max-height: min(calc(430px / var(--workspace-ui-scale, 1)), calc((100vh - 16px) / var(--workspace-ui-scale, 1)));
+}
+:root[data-interface-scale] body > .sketch-fade-popup {
+  max-height: calc((100vh - 16px) / var(--workspace-ui-scale, 1));
 }

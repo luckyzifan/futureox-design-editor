@@ -19,9 +19,10 @@ import {
 import { PrototypePlayer } from './PrototypePlayer'
 
 vi.mock('./kernel/Surface', () => ({
-  KernelSurface: ({ document, width, height, view }: { document: { nodes: Record<string, { kind: string; width: number }> }; width: number; height: number; view: { zoom: number } }) =>
+  KernelSurface: ({ document, width, height, view, gpuFallbackOnBusy }: { document: { nodes: Record<string, { kind: string; width: number }> }; width: number; height: number; view: { zoom: number }; gpuFallbackOnBusy?: boolean }) =>
     React.createElement('div', {
       'data-testid': 'mock-kernel-surface', 'data-width': width, 'data-height': height, 'data-zoom': view.zoom,
+      'data-gpu-fallback-on-busy': String(!!gpuFallbackOnBusy),
       'data-frame-widths': Object.values(document.nodes).filter(node => node.kind === 'frame').map(node => node.width).join(','),
     }),
 }))
@@ -307,6 +308,7 @@ describe('mounted PrototypePlayer Figma & Sketch parity interactions', () => {
       const scrollEl = host.querySelector<HTMLElement>('[data-testid="prototype-scroll"]')!
       expect(parseInt(scrollEl.style.width, 10)).toBeLessThanOrEqual(parseInt(card.style.width, 10))
       expect(card.querySelector('header strong')?.textContent).toContain('Home v1')
+      expect([...host.querySelectorAll('[data-testid="mock-kernel-surface"]')].every(el => el.getAttribute('data-gpu-fallback-on-busy') === 'true')).toBe(true)
 
       // Edit canvas document while inline preview stays open -> title updates live
       const edited = structuredClone(doc)
@@ -321,6 +323,47 @@ describe('mounted PrototypePlayer Figma & Sketch parity interactions', () => {
         }))
       })
       expect(card.querySelector('header strong')?.textContent).toContain('Home v2 Live')
+    } finally {
+      await act(async () => root.unmount())
+    }
+  })
+
+  test('Figma Inline Preview marks opaque overlays and fixed layers as fail-fast GPU fallback surfaces', async () => {
+    const { host, root } = mountDom(1440, 900)
+    const doc = blank('Inline Overlay')
+    doc.schemaVersion = 39
+    const home = node('frame', 0, 0, 260, 320); home.name = 'ProtoHome'; home.prototypeOverflow = 'vertical'
+    const header = node('group', 0, 0, 260, 40); header.name = 'Fixed Header'; header.fixedToViewport = true
+    const headerBg = node('rectangle', 0, 0, 260, 40); headerBg.fills = [paint('#fef08a')]
+    header.children = [headerBg.id]
+    const trigger = node('rectangle', 20, 60, 120, 40); trigger.name = 'Open overlay'
+    home.children = [header.id, trigger.id]
+    const overlay = node('frame', 0, 0, 180, 120); overlay.name = 'ProtoOverlay'; overlay.fills = [paint('#fef08a')]
+    const red = node('rectangle', 20, 20, 60, 40); red.fills = [paint('#ef4444')]
+    overlay.children = [red.id]
+    doc.nodes = { [home.id]: home, [header.id]: header, [headerBg.id]: headerBg, [trigger.id]: trigger,
+      [overlay.id]: overlay, [red.id]: red }
+    doc.pages[0].children = [home.id, overlay.id]
+    doc.prototype = {
+      interactions: {
+        [trigger.id]: [{ trigger: 'click', actions: [{ kind: 'overlay', target: overlay.id }] }],
+      },
+    }
+    try {
+      await act(async () => {
+        root.render(React.createElement(PrototypePlayer, {
+          document: doc, inline: true, pageId: doc.pages[0].id, startNode: home.id, onClose: () => {},
+        }))
+      })
+      const surfaces = () => [...host.querySelectorAll<HTMLElement>('[data-testid="mock-kernel-surface"]')]
+      expect(surfaces().length).toBeGreaterThanOrEqual(2) // base + fixed layer
+      expect(host.querySelector('[data-testid="prototype-fixed-layer"]')).not.toBeNull()
+      expect(surfaces().every(el => el.dataset.gpuFallbackOnBusy === 'true')).toBe(true)
+      await act(async () => {
+        host.querySelector<HTMLButtonElement>(`.prototype-hotspot[data-prototype-owner="${trigger.id}"]`)!.click()
+      })
+      expect(host.querySelector(`[data-prototype-overlay="${overlay.id}"]`)).not.toBeNull()
+      expect(surfaces().every(el => el.dataset.gpuFallbackOnBusy === 'true')).toBe(true)
     } finally {
       await act(async () => root.unmount())
     }

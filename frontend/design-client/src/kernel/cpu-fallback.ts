@@ -18,6 +18,10 @@ export function resetSessionGpuUnavailableForTests(): void {
 }
 
 const TRANSIENT_DEVICE_LOST = /device lost|has been lost|设备已丢失|上下文已丢失/i
+/** Host-owned narrowing policy for auxiliary preview surfaces: when the page GPU
+ * holder budget is full, they take the exact CPU reference path immediately
+ * instead of waiting in the FIFO queue behind primary canvases. */
+export const GPU_CONTENTION_FALLBACK_MESSAGE = 'GPU 显示队列繁忙，已切换精确 CPU 渲染'
 const PERMANENT_GPU_LOSS = /GPU_UNAVAILABLE:|recovery failed|KERNEL_RESET_LOOP|渲染线程连续异常重置|PREVIEW_CPU_FALLBACK:|Out of memory|GPUOutOfMemoryError|GPUInternalError/i
 const FALLBACK_ERROR_PATTERN = new RegExp(
   [
@@ -40,6 +44,7 @@ const FALLBACK_ERROR_PATTERN = new RegExp(
     '画布瓦片预览超时',
     '画布预览超时',
     'GPU 显示队列等待超时',
+    'GPU 显示队列繁忙',
     'KERNEL_RESET_LOOP',
     '渲染线程连续异常重置',
   ].join('|'),

@@ -3,7 +3,7 @@
  * Pure helpers for parsing, formatting, `@`-mention lookup, and building a
  * strictly bounded local layer context summary for agent turns.
  */
-import type { UiMode } from '../interface-preference'
+import type { InterfaceLocale, UiMode } from '../interface-preference'
 import type { DesignDocument, DesignNode } from '../model'
 
 export const LAYER_REF_PATTERN = /\[((?:\\.|[^\]\\])*)\]\((layer:[^)\s]+)\)/g
@@ -137,7 +137,51 @@ export function parseLayerRefs(text: string): LayerReferenceMatch[] {
   return matches
 }
 
-export function layerKindBadge(node: DesignNode, uiMode: UiMode): string {
+const ZH_KIND_LABELS: Readonly<Record<string, string>> = {
+  Variant: '变体',
+  Component: '组件',
+  Instance: '实例',
+  Graphic: '图形',
+  Stack: '层叠',
+  Frame: '画框',
+  Section: '分区',
+  Group: '分组',
+  Text: '文字',
+  Vector: '矢量',
+  Rectangle: '矩形',
+  Oval: '椭圆',
+  Line: '线条',
+  Polygon: '多边形',
+  Star: '星形',
+  Slice: '切片',
+  'Component Set': '组件集',
+  'Auto Layout': '自动布局',
+}
+
+const ZH_RAW_KINDS: Readonly<Record<string, string>> = {
+  frame: '画框',
+  section: '分区',
+  group: '分组',
+  text: '文字',
+  vector: '矢量',
+  rectangle: '矩形',
+  ellipse: '椭圆',
+  line: '线条',
+  polygon: '多边形',
+  star: '星形',
+  slice: '切片',
+  component: '组件',
+  instance: '实例',
+  layer: '图层',
+}
+
+/** Localize a raw model node kind for Chinese chrome (e.g. /page cards). */
+export function localizedLayerKind(kind: string, locale: InterfaceLocale = 'en'): string {
+  if (locale === 'zh-CN') return ZH_RAW_KINDS[kind] ?? kind
+  return kind
+}
+
+function englishLayerKindBadge(node: DesignNode, uiMode: UiMode): string {
   if (uiMode === 'sketch') {
     if (node.componentSet) return 'Variant'
     if (node.component) return 'Component'
@@ -167,6 +211,12 @@ export function layerKindBadge(node: DesignNode, uiMode: UiMode): string {
   return node.kind.charAt(0).toUpperCase() + node.kind.slice(1)
 }
 
+export function layerKindBadge(node: DesignNode, uiMode: UiMode, locale: InterfaceLocale = 'en'): string {
+  const label = englishLayerKindBadge(node, uiMode)
+  if (locale === 'zh-CN') return ZH_KIND_LABELS[label] ?? localizedLayerKind(label.toLowerCase(), locale)
+  return label
+}
+
 export function activeAtMention(input: string, cursor = input.length): AtMentionToken | null {
   const pos = Math.max(0, Math.min(cursor, input.length))
   const head = input.slice(0, pos)
@@ -187,6 +237,7 @@ export function listMentionableLayers(
   query: string,
   uiMode: UiMode,
   limit = 16,
+  locale: InterfaceLocale = 'en',
 ): MentionableLayer[] {
   const page = doc.pages.find(p => p.id === pageId)
   if (!page) return []
@@ -201,9 +252,9 @@ export function listMentionableLayers(
     seen.add(item.id)
     const node = doc.nodes[item.id]
     if (!node) continue
-    const kindLabel = layerKindBadge(node, uiMode)
+    const kindLabel = layerKindBadge(node, uiMode, locale)
     const label = node.name || kindLabel
-    if (!needle || label.toLocaleLowerCase().includes(needle) || node.id.toLocaleLowerCase().includes(needle) || kindLabel.toLocaleLowerCase().includes(needle)) {
+    if (!needle || label.toLocaleLowerCase().includes(needle) || node.id.toLocaleLowerCase().includes(needle) || kindLabel.toLocaleLowerCase().includes(needle) || node.kind.toLocaleLowerCase().includes(needle)) {
       out.push({
         id: node.id,
         name: label,

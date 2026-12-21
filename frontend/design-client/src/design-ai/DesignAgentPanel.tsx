@@ -32,6 +32,7 @@ import type { DesktopBridge } from '../desktop'
 import { agentAvailability, AGENT_CONNECTION_CHANGED, type AgentAvailability } from './agent-availability'
 import { applyAgentOperations, explainApplyFailure, summarizeAgentOperations, type AgentFence } from './apply-operations'
 import { assistantStatus, cancelTurn, requestTurn, snapshotContext, type AgentTurn } from './agent-client'
+import { selectionAiLocalBlockedMessage, selectionAiModelSettingsLabel } from './selection-ai-actions'
 import { compareUserFile, sketchRoundTripGaps, type DesignGap } from './format-gap'
 import type { AgentTargetDetail } from './target-event'
 import { subscribeAgentSettings, takePendingAgentSettings } from './design-agent-dock'
@@ -274,6 +275,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   const pinnedDocument = useRef(editor.state.doc.id)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [modelSetupNeeded, setModelSetupNeeded] = useState(false)
   const [failurePrompt, setFailurePrompt] = useState<{ message: string; pageId: string } | null>(null)
   const [gaps, setGaps] = useState<DesignGap[]>([])
   const [gapLabel, setGapLabel] = useState('')
@@ -390,8 +392,8 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   const atMention = useMemo(() => (active && !mentionDismissed && !slashMatches.length ? activeAtMention(input, cursorPos) : null), [active, mentionDismissed, input, cursorPos, slashMatches.length])
   const mentionPageId = page ? target : snapshot.page
   const mentionMatches = useMemo(
-    () => (atMention ? listMentionableLayers(snapshot.doc, mentionPageId, snapshot.selection, atMention.query, uiMode, 14) : []),
-    [atMention, snapshot.doc, mentionPageId, snapshot.selection, uiMode],
+    () => (atMention ? listMentionableLayers(snapshot.doc, mentionPageId, snapshot.selection, atMention.query, uiMode, 14, locale) : []),
+    [atMention, snapshot.doc, mentionPageId, snapshot.selection, uiMode, locale],
   )
   const inputLayerRefs = useMemo(() => parseLayerRefs(input), [input])
   const activeProvider = useMemo(() => providers.find(p => p.active), [providers])
@@ -561,6 +563,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     setLocalWritePrompt(null)
     setActor('')
     setError('')
+    setModelSetupNeeded(false)
     setFailurePrompt(null)
     setPendingPermission(null)
     setPendingQueue([])
@@ -617,7 +620,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       if (existing.has(id)) continue
       const n = editor.state.doc.nodes[id]
       if (!n) continue
-      tokens.push(formatLayerRef(n.name || layerKindBadge(n, uiMode), id))
+      tokens.push(formatLayerRef(n.name || layerKindBadge(n, uiMode, locale), id))
     }
     if (!tokens.length) {
       composerRef.current?.focus({ preventScroll: true })
@@ -635,7 +638,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         el.setSelectionRange(next.length, next.length)
       }
     })
-  }, [editor, input, uiMode])
+  }, [editor, input, locale, uiMode])
 
   const pickLayerMention = useCallback((layer: MentionableLayer) => {
     if (!atMention) return
@@ -740,6 +743,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     setInput('')
     setActor('')
     setError('')
+    setModelSetupNeeded(false)
     setFailurePrompt(null)
     setPendingPermission(null)
     setPendingQueue([])
@@ -1057,20 +1061,20 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         setSelectedModel(parsed.args)
         setModelOwner(activeProvider?.id || '')
         pushSystemCard({
-          title: `本会话模型已切换为 ${parsed.args}`,
-          subtitle: activeProvider ? `当前连接：${activeProvider.name}` : undefined,
+          title: tr(`本会话模型已切换为 ${parsed.args}`),
+          subtitle: activeProvider ? tr(`当前连接：${activeProvider.name}`) : undefined,
         })
       } else {
         pushSystemCard({
-          title: '模型与连接',
+          title: tr('模型与连接'),
           metrics: [
-            { label: '当前连接', value: activeProvider?.name || '本机模式' },
-            { label: '当前模型', value: activeModel || '本机规则' },
+            { label: tr('当前连接'), value: tr(activeProvider?.name || '本机模式') },
+            { label: tr('当前模型'), value: tr(activeModel || '本机规则') },
           ],
           items: providers.map(p => ({
-            label: p.name,
-            badge: p.active ? '使用中' : p.coding_plan ? 'Coding Plan' : p.kind,
-            detail: p.model,
+            label: tr(p.name),
+            badge: p.active ? tr('使用中') : p.coding_plan ? 'Coding Plan' : p.kind,
+            detail: tr(p.model),
           })),
         })
       }
@@ -1330,6 +1334,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
 
     setBusy(true)
     setError('')
+    setModelSetupNeeded(false)
     setLayerNotice('')
     setFailurePrompt(null)
     setInput('')
@@ -1725,7 +1730,34 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
       queueMicrotask(() => composerRef.current?.focus({ preventScroll: true }))
       return
     }
-    if (initial.prompt) void send(initial.prompt, initial.pageId)
+    const pageId = initial.pageId
+    const action = initial.selectionAction
+    const prompt = initial.prompt
+    if (action) {
+      const block = (message: string) => {
+        setError(message)
+        setModelSetupNeeded(true)
+      }
+      if (!desktop?.designAgent) {
+        if (prompt) void send(prompt, pageId)
+        return
+      }
+      void desktop.designAgent.status().then(result => {
+        if (result.status !== 'ok') {
+          block(result.status === 'cancelled' ? tr('已取消') : result.message || tr('设计助手不可用'))
+          return
+        }
+        if (agentAvailability(result).tone === 'local') {
+          block(selectionAiLocalBlockedMessage(action, locale))
+          return
+        }
+        if (prompt) void send(prompt, pageId)
+      }).catch(failure => {
+        block(failure instanceof Error ? failure.message : tr('设计助手不可用'))
+      })
+      return
+    }
+    if (prompt) void send(prompt, pageId)
     else queueMicrotask(() => composerRef.current?.focus({ preventScroll: true }))
   }, [initial])
 
@@ -1742,6 +1774,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     setRows(saved.rows || [])
     setSessionUsage(saved.usage || { inputTokens: 0, outputTokens: 0, totalTokens: 0 })
     setError('')
+    setModelSetupNeeded(false)
     setFailurePrompt(null)
     setTaskPlan(null)
     setEditingDraft(null)
@@ -2828,6 +2861,11 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
           </div>
         )}
         {error && <p className="design-agent-failure" role="alert">{tr(error)}</p>}
+        {modelSetupNeeded && error && !settingsOpen && (
+          <div className="design-ai-actions">
+            <button type="button" onClick={() => setSettingsOpen('models')}>{selectionAiModelSettingsLabel(locale)}</button>
+          </div>
+        )}
         {failurePrompt && (
           <div className="design-ai-actions">
             <button type="button" disabled={busy} onClick={() => void send(failurePrompt.message, failurePrompt.pageId)}>{tr('重试')}</button>

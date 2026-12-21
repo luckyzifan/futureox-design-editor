@@ -40,7 +40,8 @@
   /* The canvas starts under the 52px window toolbar. Keep the horizontal
      ruler and the draggable origin in that unobstructed band instead of
      leaving them underneath the toolbar's hit targets. The vertical ruler
-     remains at the left edge. */
+     keeps the canvas y=0 coordinate origin and clips the toolbar band, so its
+     ticks stay aligned with canvas coordinates and horizontal guides (#4739). */
   .canvas-guide-layer > .canvas-ruler.horizontal,
   .canvas-guide-layer > .ruler-origin {
     top: var(--sketch-ruler-inset);
@@ -49,12 +50,12 @@
   .canvas-workspace:has(.source-canvas-status) .import-notice { top: auto; bottom: 16px; }
   .export-region-prompt { top: 64px; }
   /* Every top canvas HUD starts below the 52px floating toolbar. The vertical
-     ruler starts below the horizontal one so it cannot pierce the toolbar. */
+     ruler keeps layer y=0 for exact tick alignment and clips the toolbar band. */
   :is(.canvas-outlines-banner, .shape-builder-canvas-hud, .guide-properties, .canvas-text-error) {
     top: calc(var(--sketch-ruler-inset) + 28px);
   }
   .shape-builder-canvas-hud { z-index: 26; }
-  .canvas-ruler.vertical { top: var(--sketch-ruler-inset); }
+  .canvas-ruler.vertical { top: 0; clip-path: inset(var(--sketch-ruler-inset) 0 0 0); }
   .canvas-ruler.vertical + .ruler-origin, .ruler-origin { top: var(--sketch-ruler-inset); }
   .sketch-inactive-corner:not(:hover) { opacity: 0; }
   .selection-size-pill { fill: #595bff; }
@@ -672,6 +673,11 @@
     --context-menu-surface: #242424;
     --context-menu-text: #ededee;
   }
+  .canvas-context-menu[data-ui-mode=sketch] button:disabled {
+    color: rgba(255, 255, 255, 0.45);
+    opacity: 1;
+  }
+  .canvas-context-menu[data-ui-mode=sketch] button:disabled kbd { opacity: 1; }
   --sketch-field: #252525;
   --sketch-line: #333337;
   --sketch-ink: #ededee;
@@ -807,11 +813,16 @@
   }
   :is(.sketch-file-menu, .tool-popover-content, .canvas-context-menu[data-ui-mode="sketch"], .page-menu,
       .workspace-actions-menu, .editor-shell .view-menu-body, .sketch-fade-popup, .property-color-popover,
-      .command-search-dialog, .settings-dialog, .dialog, .modal-card, .import-notice, [role=dialog]:not(.editor-shell)) {
+      .command-search-dialog, .settings-dialog, .remote-modal, .dialog, .modal-card, .import-notice,
+      [role=dialog]:not(.editor-shell)) {
     background-color: var(--sketch-panel); color: var(--sketch-ink); border-color: var(--sketch-line);
     :is(h2,h3,h4,p,summary,label,button:not(.primary):not(:disabled):not([aria-pressed="true"])) { color: inherit; }
     :is([role="alert"], .property-color-contrast[data-grade="fail"]) { color: #f0a35e; }
-    button:disabled, [aria-disabled="true"] { color: #77777f; }
+    button:disabled, [aria-disabled="true"] { color: rgba(255, 255, 255, 0.45); opacity: 1; }
+    :is(.dialog-segmented > button:disabled, .dialog-segmented > label:has(input:disabled)) {
+      color: rgba(255, 255, 255, 0.45);
+      opacity: 1;
+    }
     .sketch-fade-mode button[aria-pressed="true"] { color: #fff; background: #595bff; }
     .property-color-menu .property-color-menu-item[aria-selected="true"],
     .property-color-menu button[aria-pressed="true"] { color: #fff; background: #8586ff; }

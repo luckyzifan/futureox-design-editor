@@ -16,6 +16,7 @@ import { Check, ChevronRight } from 'lucide-react'
 import { memo, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useEditorPanelSlice } from './editor-selectors'
 import { AppSelect } from './AppSelect'
+import { wholeRowsMaxHeight } from './menu-rows'
 
 const noopSubscribe = () => () => {}
 
@@ -223,7 +224,8 @@ export function ViewControls({
         body.style.left = `${left}px`
         body.style.right = 'auto'
         body.style.bottom = 'auto'
-        body.style.maxHeight = `${Math.max(180, Math.floor(window.innerHeight - top - 8))}px`
+        const available = Math.max(180, Math.floor(window.innerHeight - top - 8))
+        body.style.maxHeight = `${wholeRowsMaxHeight(body, available)}px`
         body.style.overflowY = 'auto'
         return
       }
@@ -232,7 +234,8 @@ export function ViewControls({
         return
       }
       const top = body.getBoundingClientRect().top
-      body.style.maxHeight = `${Math.max(180, Math.floor(window.innerHeight - top - 8))}px`
+      const available = Math.max(180, Math.floor(window.innerHeight - top - 8))
+      body.style.maxHeight = `${wholeRowsMaxHeight(body, available)}px`
     }
     const onScroll = (event: Event) => {
       if (!root.open) return
@@ -412,7 +415,7 @@ export function ViewControls({
             onChange={e => editor.setScrollWheelZoom(e.target.checked)}/>{text.wheelZoom}</label>
           <small>{platformModifierText(text.viewNavigationHelp, shortcut.platform)}</small>
           {sketch ? <label>
-            {text.pixelPreview}{pixelPreviewKey && <kbd>{pixelPreviewKey}</kbd>}
+            {text.pixelPreview}
             <AppSelect<'0' | '1' | '2'>
               ariaLabel={text.pixelPreview}
               value={String(viewState.pixelPreview) as '0' | '1' | '2'}
@@ -423,6 +426,7 @@ export function ViewControls({
               ]}
               onChange={(next) => preview(Number(next) as 0 | 1 | 2)}
             />
+            {pixelPreviewKey && <kbd>{pixelPreviewKey}</kbd>}
           </label> : <div className="pixel-preview-submenu" onBlur={event => {
             if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setPixelOpen(false)
           }}>

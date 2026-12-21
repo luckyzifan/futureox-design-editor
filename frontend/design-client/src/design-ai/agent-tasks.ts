@@ -12,7 +12,9 @@
  * buttons.
  */
 import { userPages } from '../fig-document'
+import type { InterfaceLocale } from '../interface-preference'
 import type { DesignDocument, DesignNode } from '../model'
+import { localizedLayerKind } from './layer-references'
 
 export type AgentTaskRun =
   | { kind: 'slash'; input: string }
@@ -176,12 +178,16 @@ export function summarizePage(doc: DesignDocument, pageId?: string): PageSummary
   }
 }
 
+const SUMMARY_LOCALES: Readonly<Record<'en' | 'zh', InterfaceLocale>> = { en: 'en', zh: 'zh-CN' }
+
 export function pageSummaryCard(summary: PageSummary, locale: 'en' | 'zh') {
   const en = locale === 'en'
+  const kindLocale = SUMMARY_LOCALES[locale]
+  const displayKind = (kind: string) => localizedLayerKind(kind, kindLocale)
   const kindRows = Object.entries(summary.kinds)
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
     .slice(0, 8)
-    .map(([kind, count]) => `${kind} ×${count}`)
+    .map(([kind, count]) => `${displayKind(kind)} ×${count}`)
     .join(' · ')
   return {
     title: en ? `Page summary · ${summary.pageName}` : `页面摘要 · ${summary.pageName}`,
@@ -202,7 +208,7 @@ export function pageSummaryCard(summary: PageSummary, locale: 'en' | 'zh') {
         : []),
       ...summary.topLevel.map(row => ({
         label: row.name,
-        badge: row.kind,
+        badge: displayKind(row.kind),
         detail: `${row.width} × ${row.height}`,
       })),
       ...(summary.topLevel.length >= 12

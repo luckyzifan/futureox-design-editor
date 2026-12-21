@@ -332,10 +332,11 @@ test('Midpoint insert, interior anchor delete, Reverse Path sync sketchPointCorn
     expect(editor.state.doc.nodes[coinc.id].network!.vertices).toHaveLength(3)
     expect(editor.state.doc.nodes[coinc.id].network!.edges).toHaveLength(2)
 
-    // 6. Sketch outline-stroke (Mod+Shift+O) and close-path (Mod+Alt+O) have distinct shortcuts.
+    // 6. Sketch Convert to Outlines is Mod+Alt+O (#4726); Close Path has no Sketch
+    //    chord, so the two commands still cannot collide.
     const sketchMac = shortcutBindings({ uiMode: 'sketch', profile: 'sketch-like', platform: 'mac', desktop: true })
-    expect(sketchMac.find(b => b.command === 'outline-stroke')?.combo).toBe('Mod+Shift+O')
-    expect(sketchMac.find(b => b.command === 'close-path')?.combo).toBe('Mod+Alt+O')
+    expect(sketchMac.find(b => b.command === 'outline-stroke')?.combo).toBe('Mod+Alt+O')
+    expect(sketchMac.find(b => b.command === 'close-path')).toBeUndefined()
   } finally {
     editor.dispose()
   }
