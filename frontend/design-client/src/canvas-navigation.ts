@@ -3,7 +3,7 @@ import type { Editor } from './engine'
 import { selectTopLevelCanvasIds } from './canvas-workflow-shortcuts'
 import { realPages } from './fig-document'
 import type { Bounds, DesignDocument, Point } from './model'
-import { allParents, scene, type SceneEntry } from './geometry'
+import { allParents, scene, type ParentMap, type SceneEntry } from './geometry'
 import { fitBounds, type CanvasSize } from './canvas-camera'
 import { interactivePath } from './selection-hierarchy'
 import { prototypeCanvasInteractions } from './prototype'
@@ -39,15 +39,17 @@ export function selectedTopLevelFrameBounds(editor: Editor): Bounds | undefined 
   return frame ? editor.entries().find(entry => entry.id === frame)?.bounds : undefined
 }
 
-export function pageOfNode(doc: DesignDocument, id: string): string | null {
+/** Page owning a node. Callers that walk many nodes pass one shared parent map;
+ * without one it is built for an existing node, which is a full document pass. */
+export function pageOfNode(doc: DesignDocument, id: string, parents?: ParentMap): string | null {
   if (!doc.nodes[id]) return null
-  const parents = allParents(doc)
   const pages = new Set(doc.pages.map(page => page.id))
+  const links = parents ?? allParents(doc)
   let at: string | undefined = id
   const seen = new Set<string>()
   while (at && !seen.has(at)) {
     seen.add(at)
-    const parent = parents.get(at)
+    const parent = links.get(at)
     if (parent && pages.has(parent)) return parent
     at = parent
   }
@@ -91,6 +93,8 @@ export function prototypeLinks(doc: DesignDocument, pageId: string, entries: rea
     if (local && local !== direct[id]) (interactions ??= new Map(Object.entries(direct))).set(id, local)
   }
   const links: PrototypeLink[] = []
+  // One topology pass for every link: pageOfNode would rebuild it per action.
+  const parents = allParents(doc)
   for (const [sourceId, events] of interactions ?? Object.entries(direct)) {
     const source = onPage.get(sourceId)
     if (!source) continue
@@ -104,7 +108,7 @@ export function prototypeLinks(doc: DesignDocument, pageId: string, entries: rea
           ? { x: target.bounds.x + (rtl ? target.bounds.width : 0), y: target.bounds.y + target.bounds.height / 2 }
           : { x: from.x + 72, y: from.y }
         const bend = (rtl ? -1 : 1) * Math.max(48, Math.abs(to.x - from.x) * 0.45)
-        const page = pageOfNode(doc, action.target)
+        const page = pageOfNode(doc, action.target, parents)
         links.push({
           id: `${sourceId}:${eventIndex}:${actionIndex}`,
           sourceId,
@@ -168,7 +172,7 @@ export function hitPrototypeHead(link: PrototypeLink, point: Point, zoom: number
 export function jumpToNode(editor: Editor, id: string, size: CanvasSize): boolean {
   const node = editor.state.doc.nodes[id]
   if (!node) return false
-  const page = pageOfNode(editor.state.doc, id)
+  const page = pageOfNode(editor.state.doc, id, editor.parentMap())
   if (!page) return false
   if (page !== editor.state.page && !editor.switchPage(page)) return false
   if (editor.state.doc.nodes[id] !== node && !editor.state.doc.nodes[id]) return false

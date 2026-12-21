@@ -1980,7 +1980,9 @@ function planTransition(doc: DesignDocument, from: string, to: string) {
 function planTransitionPair(beforeDoc: DesignDocument, afterDoc: DesignDocument, from: string, to: string) {
   if (from === to || !beforeDoc.nodes[from] || !afterDoc.nodes[to]) return undefined
   try {
-    const plan = JSON.parse(animation_plan_json(serializeDocumentJson(beforeDoc), serializeDocumentJson(afterDoc), from, to))
+    // One document on both sides is encoded once: the kernel reads the same bytes either way.
+    const beforeJson = serializeDocumentJson(beforeDoc)
+    const plan = JSON.parse(animation_plan_json(beforeJson, afterDoc === beforeDoc ? beforeJson : serializeDocumentJson(afterDoc), from, to))
     if (!plan || !Array.isArray(plan.magicMove) || !Array.isArray(plan.dissolveStart) || !Array.isArray(plan.dissolveEnd)) return undefined
     return {
       from, to,
