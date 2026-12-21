@@ -47,6 +47,8 @@
   min-height: 0;
   display: flex;
   flex-direction: column;
+  container-type: inline-size;
+  container-name: design-agent;
 }
 .assistant-window,
 .design-agent-panel,
@@ -226,7 +228,6 @@
 .nomi-task-item small { color: var(--cd-color-text-muted); font-size: 11px; }
 .nomi-task-item:hover:not(:disabled) { background: var(--cd-color-hover); }
 .nomi-task-item:disabled { opacity: 0.5; cursor: default; }
-.nomi-context-pill-bar { padding-top: 4px; }
 .nomi-layer-pill-wrap.is-excluded .nomi-layer-pill { opacity: 0.55; border-style: dashed; background: var(--cd-color-surface-sunken); color: var(--cd-color-text-muted); }
 
 /* Turn Rows (retains .design-agent-row for lifecycle tests) */
@@ -369,7 +370,8 @@
   cursor: pointer;
 }
 .nomi-node-chip:hover, .nomi-undo-chip:hover { filter: brightness(0.95); }
-.nomi-layer-pill { font-family: inherit; font-weight: 500; }
+.nomi-layer-pill { font-family: inherit; font-weight: 500; height: 18px; padding: 0 7px; box-sizing: border-box; line-height: 1.1; max-width: 100%; }
+.nomi-layer-pill > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nomi-layer-pill.is-missing { opacity: 0.65; border-style: dashed; color: var(--cd-color-text-muted); background: var(--cd-color-surface-sunken); }
 /* The composer is capped at 48% of the panel. A canvas selection of up to 24
  * layers used to wrap into 6-12 rows and grow the composer past that cap, which
@@ -385,7 +387,19 @@
   overflow-y: auto;
   overscroll-behavior: contain;
 }
-.nomi-layer-pill-wrap { display: inline-flex; align-items: center; gap: 2px; }
+/* Selection chips: two complete rows (18px chip + 4px gap) plus 4px top
+ * padding. Border-box keeps a third row from peeking in half-clipped (#4753). */
+.nomi-context-pill-bar {
+  box-sizing: border-box;
+  padding: 4px 8px 0;
+  max-height: 44px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  align-content: flex-start;
+  scroll-snap-type: y proximity;
+  scroll-padding-block-start: 4px;
+}
+.nomi-layer-pill-wrap { display: inline-flex; align-items: center; gap: 2px; flex: none; scroll-snap-align: start; }
 .nomi-layer-pill-remove { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; padding: 0; border: 0; border-radius: 999px; background: transparent; color: var(--cd-color-text-muted); cursor: pointer; }
 .nomi-layer-pill-remove:hover { background: var(--cd-color-hover); color: var(--cd-color-text); }
 .design-agent-layer-notice { margin: 4px 0 0; font-size: 11px; color: var(--cd-color-warning, #b45309); }
@@ -651,6 +665,9 @@
   box-sizing: border-box;
   max-height: 260px;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 6px;
+  scroll-snap-type: y proximity;
   padding: 6px;
   border-radius: var(--cd-radius-lg);
   background: var(--cd-color-surface-raised);
@@ -664,6 +681,8 @@
   display: flex;
   align-items: flex-start;
   gap: 8px;
+  flex: none;
+  scroll-snap-align: start;
   padding: 6px 8px;
   border: none;
   border-radius: var(--cd-radius-sm);
@@ -1520,6 +1539,68 @@
 @media (max-height: 700px) {
   .design-agent-composer { max-height: 44%; padding: 5px 8px 6px; }
   .design-agent-panel .nomi-composer-box textarea { min-height: 34px; max-height: 96px; }
+}
+
+/* Sketch's docked 262px inspector: secondary chrome used to consume >680px of
+ * a 900px window, leaving the conversation viewport ~140px. Compact the top
+ * metadata, hide the secondary import/compare drawer, keep the composer at or
+ * below 32% and reserve at least half of the panel for the conversation. */
+@container design-agent (max-width: 300px) {
+  .design-agent-header { gap: 2px; padding: 4px 6px; }
+  .design-agent-header h2 { font-size: 12px; gap: 4px; }
+  .design-agent-header button { min-height: 22px; padding: 1px 5px; font-size: 11px; }
+  .design-agent-target, .design-agent-mode { margin: 4px 8px 0; }
+  .design-agent-mode {
+    padding: 3px 7px;
+    font-size: 10px;
+    line-height: 1.35;
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+  }
+  .design-agent-target, .design-agent-context, .design-agent-actor {
+    margin: 2px 8px 0;
+    font-size: 10px;
+    line-height: 1.35;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .design-agent-context { margin-top: 1px; }
+  .nomi-session-bar { padding: 2px 8px; }
+  .nomi-session-tab { padding: 1px 6px; font-size: 10px; }
+  .design-agent-compare { display: none; }
+  .nomi-log-wrap { flex: 1 1 50%; min-height: 50%; }
+  .design-agent-log { min-height: 0; padding: 8px; gap: 10px; }
+  .design-agent-composer { max-height: 30%; padding: 5px 6px 6px; gap: 4px; }
+  .design-agent-panel .design-ai-actions { gap: 4px; margin: 0; }
+  .design-agent-panel .design-ai-actions button { min-height: 26px; padding: 3px 7px; font-size: 11px; }
+  .design-agent-panel .nomi-composer-box { padding: 6px 6px 5px 7px; gap: 4px; }
+  .design-agent-panel .nomi-composer-box textarea { min-height: 34px; max-height: 72px; }
+  .nomi-composer-bar { gap: 4px; }
+  .nomi-composer-left {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    padding-bottom: 1px;
+  }
+  .nomi-composer-left::-webkit-scrollbar { display: none; }
+  .nomi-composer-left > * { flex: none; }
+  .nomi-context-pill-bar {
+    flex-wrap: nowrap;
+    max-height: none;
+    padding: 2px 0 0;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    scroll-snap-type: none;
+    scroll-padding-block-start: 0;
+  }
+  .nomi-context-pill-bar::-webkit-scrollbar { display: none; }
+  .nomi-layer-pill { max-width: 150px; }
+  .nomi-attach-thumb { max-width: 72px; }
 }
 
 /* Nomi Quota & Budget Cards Grid */
