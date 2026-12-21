@@ -2842,12 +2842,12 @@
   background: #383838;
   color: #ffffff;
 }
-:root[data-figma-appearance="dark"] .property-color-popover[data-ui-mode="figma"] :is(.property-color-mode > button, .property-color-hex, .popover-gradient-tools > button, input:not([type="range"]):not(.property-color-raw), select, .app-select-trigger) {
+:root[data-figma-appearance="dark"] .property-color-popover[data-ui-mode="figma"] :is(.property-color-mode > button, .property-color-hex, .popover-gradient-tools > button, .popover-gradient-stop-delete, input:not([type="range"]):not(.property-color-raw), select, .app-select-trigger) {
   background: #383838;
   color: #ffffff;
   border-color: rgba(255, 255, 255, 0.16);
 }
-:root[data-figma-appearance="dark"] .property-color-popover[data-ui-mode="figma"] :is(.property-color-mode > button, .popover-gradient-tools > button):hover:not(:disabled) {
+:root[data-figma-appearance="dark"] .property-color-popover[data-ui-mode="figma"] :is(.property-color-mode > button, .popover-gradient-tools > button, .popover-gradient-stop-delete):hover:not(:disabled) {
   background: #484848;
   color: #ffffff;
 }

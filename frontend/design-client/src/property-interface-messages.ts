@@ -51,6 +51,7 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "翻转渐变": "Reverse gradient",
   "旋转渐变 90°": "Rotate gradient 90°",
   "位置 %": "Position %",
+  "偏移 %": "Offset %",
   "删除色标": "Remove color stop",
   "＋ 添加色标": "＋ Add color stop",
   "选择图片": "Choose image",
