@@ -80,6 +80,18 @@ export function pluginRelativePath(value: unknown, extension: string): string {
     throw new PluginApiError('invalid_manifest', `Plugin file must end with ${extension}`)
   return path
 }
+/**
+ * A single Figma UI asset is text passed as __html__. Build tools such as
+ * create-figma-plugin emit a .js payload that their controller wraps in HTML.
+ * Importing it as text does not execute it or change the panel sandbox.
+ */
+function defaultUiAssetPath(value: unknown): string {
+  const path = pluginRelativeFile(value)
+  if (!path.endsWith('.html') && !path.endsWith('.js'))
+    throw new PluginApiError('invalid_manifest', 'Plugin UI file must end with .html or .js')
+  return path
+}
+
 /** A manifest main entry: built JavaScript, or TypeScript the desktop host can strip. */
 export function pluginEntryPath(value: unknown): string {
   const path = pluginRelativeFile(value)
@@ -239,7 +251,7 @@ export function parsePluginManifest(value: unknown, { desktopFolder = false, all
   if (record.api !== '1.0.0') throw new PluginApiError('invalid_manifest', 'api must be "1.0.0"')
   const main = pluginEntryPath(record.main)
   const uiFiles = namedUiFiles(record.ui)
-  const ui = uiFiles ? uiFiles.main ?? null : record.ui === undefined ? null : pluginRelativePath(record.ui, '.html')
+  const ui = uiFiles ? uiFiles.main ?? null : record.ui === undefined ? null : defaultUiAssetPath(record.ui)
   const editorType = record.editorType === undefined ? ['figma'] as PluginEditorType[] : editorTypeList(record.editorType)
   const capabilities = capabilityList(record.capabilities)
   const codegenLanguages = codegenLanguageList(record.codegenLanguages, capabilities)

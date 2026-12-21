@@ -44,7 +44,6 @@ import {
   type Network,
   type Stroke,
   type Effect,
-  type GridTrack,
   type AnnotationCategory,
   type LocalReview,
 } from './model'
@@ -61,6 +60,7 @@ import { applyFigDocumentSemantics, figGuides, importFigVariableNodes, includeFi
 import { inverse } from './commands/affine'
 import type { RepeatTransform } from './repeat-transforms'
 import { validateVectorBrush, type VectorBrush } from './vector-brush'
+import { cachedFigGridTracks, guidKeyOf, isFixedGridTrack, type FigLayoutRecord } from './fig-grid-import'
 
 const BYTE_ARRAY_LIMIT = 64 * 1024 * 1024
 function collector(limit = BYTE_ARRAY_LIMIT) {
@@ -393,121 +393,6 @@ function vectorBlob(bytes: Uint8Array, sx: number, sy: number, warnings: {add(me
   }
 }
 
-/** The field names and enum values here come from the embedded native FIG schema,
- * not the REST/plugin API. Keep unsupported layout semantics explicit: silently
- * treating GRID, baseline alignment or weighted growth as a vertical stack loses
- * both the imported appearance and subsequent editing behavior. */
-type FigLayoutRecord = Record<string, unknown> & {
-  stackMode?: string
-  stackChildPrimaryGrow?: number
-  size?: { x: number; y: number }
-  minSize?: { value?: { x: number; y: number } }
-  maxSize?: { value?: { x: number; y: number } }
-}
-type ParsedFigGridTracks = {
-  columns: number
-  fillRows: boolean
-  hasFlexRow: boolean
-  gridColumns?: GridTrack[]
-  gridRows?: GridTrack[]
-  colIds: string[]
-  rowIds: string[]
-}
-
-function guidKeyOf(id: unknown): string | undefined {
-  if (!id || typeof id !== 'object') return undefined
-  const g = id as { sessionID?: unknown; localID?: unknown }
-  if (typeof g.sessionID !== 'number' || typeof g.localID !== 'number') return undefined
-  return `${g.sessionID}:${g.localID}`
-}
-
-const parsedGridTracksCache = new WeakMap<FigLayoutRecord, ParsedFigGridTracks | 'unsupported' | 'invalid'>()
-
-function cachedFigGridTracks(r: FigLayoutRecord): ParsedFigGridTracks | 'unsupported' | 'invalid' {
-  const cached = parsedGridTracksCache.get(r)
-  if (cached !== undefined) return cached
-  const parsed = parseFigGridTracks(r)
-  parsedGridTracksCache.set(r, parsed)
-  return parsed
-}
-
-function parseFigGridTracks(r: FigLayoutRecord): ParsedFigGridTracks | 'unsupported' | 'invalid' {
-  const colEntries = (r.gridColumns as { entries?: any[] } | undefined)?.entries
-  const rowEntries = (r.gridRows as { entries?: any[] } | undefined)?.entries
-  const colSizing = (r.gridColumnsSizing as { entries?: any[] } | undefined)?.entries
-  const rowSizing = (r.gridRowsSizing as { entries?: any[] } | undefined)?.entries
-  if (
-    !Array.isArray(colEntries) || colEntries.length < 1 || colEntries.length > 64 ||
-    !Array.isArray(rowEntries) || rowEntries.length < 1 || rowEntries.length > 64 ||
-    !Array.isArray(colSizing) || colSizing.length !== colEntries.length ||
-    !Array.isArray(rowSizing) || rowSizing.length !== rowEntries.length
-  ) {
-    return 'invalid'
-  }
-  const validBound = (bound: any) => {
-    if (!bound || typeof bound !== 'object') return false
-    if (bound.type === 'HUG') return true
-    if (bound.type === 'FLEX') return typeof bound.value === 'number' && Number.isFinite(bound.value) && bound.value >= 0.01 && bound.value <= 1e5
-    if (bound.type === 'FIXED') return typeof bound.value === 'number' && Number.isFinite(bound.value) && bound.value >= 0 && bound.value <= 1e5
-    return false
-  }
-  const validTracks = (entries: any[]) =>
-    entries.every(entry => validBound(entry?.trackSize?.minSizing) && validBound(entry?.trackSize?.maxSizing))
-  if (!validTracks(colSizing) || !validTracks(rowSizing)) return 'invalid'
-
-  const decodeAxis = (entries: any[], sizing: any[]): { tracks: GridTrack[]; ids: string[] } | null => {
-    const ordered = entries
-      .map((entry, idx) => ({ entry, idx, pos: typeof entry?.position === 'string' ? entry.position : '' }))
-      .sort((a, b) => (a.pos < b.pos ? -1 : a.pos > b.pos ? 1 : a.idx - b.idx))
-    const tracks: GridTrack[] = []
-    const ids: string[] = []
-    for (let i = 0; i < ordered.length; i++) {
-      const gid = guidKeyOf(ordered[i].entry?.id)
-      ids.push(gid ?? `__idx_${i}`)
-      const szEntry = (gid ? sizing.find(s => guidKeyOf(s?.id) === gid) : undefined) ?? sizing[i]
-      const minS = szEntry?.trackSize?.minSizing
-      const maxS = szEntry?.trackSize?.maxSizing
-      if (!minS || !maxS) return null
-      const minV = typeof minS.value === 'number' ? minS.value : 0
-      const maxV = typeof maxS.value === 'number' ? maxS.value : 0
-      if (minS.type === 'HUG' && maxS.type === 'HUG') {
-        tracks.push({ mode: 'hug' })
-      } else if (minS.type === 'FIXED' && maxS.type === 'FIXED' && Math.abs(minV - maxV) <= 1e-4) {
-        tracks.push({ mode: 'fixed', value: maxV })
-      } else if (
-        (minS.type === 'FLEX' && maxS.type === 'FLEX' && Math.abs(minV - maxV) <= 1e-4) ||
-        (minS.type === 'HUG' && maxS.type === 'FLEX') ||
-        (minS.type === 'FIXED' && minV === 0 && maxS.type === 'FLEX')
-      ) {
-        tracks.push({ mode: 'flex', value: maxV })
-      } else {
-        return null
-      }
-    }
-    return { tracks, ids }
-  }
-  const cols = decodeAxis(colEntries, colSizing)
-  const rows = decodeAxis(rowEntries, rowSizing)
-  if (!cols || !rows) return 'unsupported'
-
-  const isUniformFlex = (tracks: GridTrack[]) =>
-    tracks[0]?.mode === 'flex' && tracks.every(t => t.mode === 'flex' && Math.abs(t.value - (tracks[0] as { value: number }).value) <= 1e-6)
-  const colsUniform = isUniformFlex(cols.tracks)
-  const rowsUniformFlex = isUniformFlex(rows.tracks)
-  const rowsUniformHug = rows.tracks.every(t => t.mode === 'hug')
-  const hasFlexRow = rows.tracks.some(t => t.mode === 'flex')
-
-  return {
-    columns: cols.tracks.length,
-    fillRows: rowsUniformFlex,
-    hasFlexRow,
-    ...(colsUniform ? {} : { gridColumns: cols.tracks }),
-    ...(rowsUniformFlex || rowsUniformHug ? {} : { gridRows: rows.tracks }),
-    colIds: cols.ids,
-    rowIds: rows.ids,
-  }
-}
-
 function figSingleChainLength(network: Network): number | undefined {
   const { vertices, edges } = network
   if (vertices.length < 2 || vertices.length > 10000 || edges.length < 1 || edges.length > 10000) return undefined
@@ -668,7 +553,7 @@ function importLayout(n: DesignNode, r: FigLayoutRecord, parent: FigLayoutRecord
         hasLayout = false
         note?.('stackMode=GRID(non-uniform tracks retained with authored child geometry)')
       } else {
-        gridFixedHeight = gridTracks.hasFlexRow || (!!gridTracks.gridRows?.length && gridTracks.gridRows.every(t => t.mode === 'fixed'))
+        gridFixedHeight = gridTracks.hasFlexRow || (!!gridTracks.gridRows?.length && gridTracks.gridRows.every(isFixedGridTrack))
         n.layout = {
           ...defaultLayout(),
           mode: 'grid',
@@ -810,19 +695,16 @@ function importLayout(n: DesignNode, r: FigLayoutRecord, parent: FigLayoutRecord
     const gridAlign = { ...align, STRETCH: 'stretch', AUTO: 'start' } as const
     const hAlign = choice('gridChildHorizontalAlign', gridAlign, 'start')
     const vAlign = choice('gridChildVerticalAlign', gridAlign, 'start')
-    if (hAlign === 'stretch') { sizing.width = 'fill'; hasSizing = true }
-    if (vAlign === 'stretch') { sizing.height = 'fill'; hasSizing = true }
-    const nonStretchH = hAlign === 'stretch' ? null : hAlign
-    const nonStretchV = vAlign === 'stretch' ? null : vAlign
-    if (nonStretchH && nonStretchV && nonStretchH !== nonStretchV) {
-      // The authored model has one cross-axis alignment. Retain the
-      // horizontal value rather than rejecting an otherwise valid grid; the
-      // note makes the lossy axis explicit.
-      note?.(`gridChildHorizontalAlign=${String(r.gridChildHorizontalAlign)},gridChildVerticalAlign=${String(r.gridChildVerticalAlign)}`)
+    const hExplicit = r.gridChildHorizontalAlign !== undefined && r.gridChildHorizontalAlign !== 'AUTO'
+    const vExplicit = r.gridChildVerticalAlign !== undefined && r.gridChildVerticalAlign !== 'AUTO'
+    if (hExplicit && hAlign === 'stretch') { sizing.width = 'fill'; hasSizing = true }
+    else if (hExplicit) {
+      sizing.justifySelf = hAlign
+      hasSizing = true
     }
-    const cellAlign = nonStretchH ?? nonStretchV
-    if (cellAlign && cellAlign !== 'start') {
-      sizing.alignSelf = cellAlign
+    if (vExplicit && vAlign === 'stretch') { sizing.height = 'fill'; hasSizing = true }
+    else if (vExplicit) {
+      sizing.alignSelf = vAlign
       hasSizing = true
     }
   }
@@ -2990,7 +2872,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
   if (files['meta.json'] && files['meta.json'].byteLength <= 64 * 1024) {
     try {
       const candidate = JSON.parse(new TextDecoder().decode(files['meta.json']))?.file_name
-      if (typeof candidate === 'string' && candidate.trim() && candidate.length <= 200 && new TextDecoder().decode(new TextEncoder().encode(candidate)) === candidate) archiveName = candidate
+      if (typeof candidate === 'string' && candidate.trim() && !/^(?:untitled|未命名(?:设计)?|document)$/i.test(candidate) && candidate.length <= 200 && new TextDecoder().decode(new TextEncoder().encode(candidate)) === candidate) archiveName = candidate
     } catch { /* Older archives may omit optional display metadata. */ }
   }
   applyFigDocumentSemantics(doc, records, ids, guid, { toPaint, effectsOf, strokesOf, fallbackName: archiveName ?? name }, warnings)

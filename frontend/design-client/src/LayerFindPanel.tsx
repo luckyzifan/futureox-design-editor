@@ -112,15 +112,17 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
     const selected = selectedIndex >= 0 ? results[selectedIndex] : null
     const targets = which === 'all' ? results : selected?.type === 'text' ? [selected] : []
     if (!targets.length || editor.state.busy || editor.interactionActive) return
+    const next = which === 'one' ? adjacentLayerFindResult(results, selected, 1) : null
     const outcome = replaceLayerFindTextDetailed(editor, targets, query, replacement, matchCase, wholeWords, which)
     if (outcome.rejection) {
       // A transaction rejected by grapheme protection is not a lock. Keep the
       // editor's structured reason instead of mislabeling it as locked.
       setReplaceNotice(outcome.rejection)
-    } else if (outcome.changed === 0) {
+    } else if (outcome.changed === 0 && outcome.editable === 0) {
       setReplaceNotice(en ? 'Locked or read-only text layers cannot be replaced.' : '锁定或只读文字图层无法替换。')
     } else {
       setReplaceNotice('')
+      if (which === 'one' && outcome.changed > 0 && next) locateLayerFindResult(editor, next)
     }
   }
   function toggleType(type: LayerFindType) {
