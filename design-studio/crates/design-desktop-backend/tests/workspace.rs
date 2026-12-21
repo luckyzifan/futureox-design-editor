@@ -122,6 +122,48 @@ async fn history_cursor_keeps_descending_pages_and_skips_the_cursor_revision() {
 }
 
 #[tokio::test]
+async fn milestone_only_revision_cursor_filters_before_limit() {
+    let f = Fixture::new();
+    let store = WorkspaceStore::open(&f.db()).await.unwrap();
+    store.commit(&document(), None, "m1").await.unwrap();
+    store
+        .label_revision(ID, 1, "Release", Some("first"))
+        .await
+        .unwrap();
+    for index in 2..=4 {
+        let mut next = document();
+        next["name"] = json!(format!("edit-{index}"));
+        store
+            .commit(&next, Some(index - 1), &format!("m{index}"))
+            .await
+            .unwrap();
+    }
+    store.label_revision(ID, 4, "Final", None).await.unwrap();
+    let all = store.revisions(ID, None).await.unwrap();
+    assert_eq!(
+        all["revisions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["revision"].as_i64().unwrap())
+            .collect::<Vec<_>>(),
+        vec![4, 3, 2, 1]
+    );
+    let milestones = store.revisions_filtered(ID, None, true).await.unwrap();
+    let rows = milestones["revisions"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["revision"], 4);
+    assert_eq!(rows[0]["isMilestone"], true);
+    assert_eq!(rows[1]["revision"], 1);
+    assert_eq!(rows[1]["milestoneTitle"], "Release");
+    assert_eq!(milestones["hasMore"], false);
+    let earlier = store.revisions_filtered(ID, Some(4), true).await.unwrap();
+    assert_eq!(earlier["revisions"].as_array().unwrap().len(), 1);
+    assert_eq!(earlier["revisions"][0]["revision"], 1);
+    store.close().await;
+}
+
+#[tokio::test]
 async fn commit_restart_history_and_identical_retry_return_original_revision() {
     let f = Fixture::new();
     let store = WorkspaceStore::open(&f.db()).await.unwrap();
@@ -398,25 +440,33 @@ async fn trash_undelete_and_history_restore_create_new_revisions_with_cas() {
         store.restore(ID, 1, 2, "restore").await.unwrap_err().code,
         "WORKSPACE_CONFLICT"
     );
-    let restored = store.restore(ID, 1, 3, "restore").await.unwrap();
-    assert_eq!(restored.entry.revision, 4);
+    // History restore must not resurrect a trashed document; undelete through trash first.
+    assert_eq!(
+        store.restore(ID, 1, 3, "restore").await.unwrap_err().code,
+        "WORKSPACE_DELETED"
+    );
+    let undeleted = store.trash(ID, 3, "undelete", false).await.unwrap();
+    assert!(!undeleted.deleted);
+    assert_eq!(undeleted.revision, 4);
+    let restored = store.restore(ID, 1, 4, "restore").await.unwrap();
+    assert_eq!(restored.entry.revision, 5);
     assert!(!restored.entry.deleted);
     assert_eq!(restored.document, document());
     assert_eq!(
-        store.restore(ID, 1, 3, "restore").await.unwrap().entry,
+        store.restore(ID, 1, 4, "restore").await.unwrap().entry,
         restored.entry
     );
     assert_eq!(
-        store.revisions(ID, Some(3)).await.unwrap()["revisions"]
+        store.revisions(ID, Some(5)).await.unwrap()["revisions"]
             .as_array()
             .unwrap()
             .len(),
-        2
+        4
     );
-    store.trash(ID, 4, "trash2", true).await.unwrap();
-    let undeleted = store.trash(ID, 5, "undelete", false).await.unwrap();
+    store.trash(ID, 5, "trash2", true).await.unwrap();
+    let undeleted = store.trash(ID, 6, "undelete2", false).await.unwrap();
     assert!(!undeleted.deleted);
-    assert_eq!(undeleted.revision, 6);
+    assert_eq!(undeleted.revision, 7);
     assert_eq!(
         store
             .trash("20000000-0000-0000-0000-000000000001", 1, "missing", true)

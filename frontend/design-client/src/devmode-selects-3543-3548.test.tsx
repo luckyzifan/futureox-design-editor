@@ -165,6 +165,8 @@ test('#3544 #3545 #3546 code language, code unit and scale dropdowns are app lis
     ['css', 'CSS'],
     ['scss', 'SCSS'],
     ['tailwind', 'Tailwind CSS'],
+    ['react-tailwind', 'React JSX + Tailwind'],
+    ['html', 'HTML'],
     ['swiftui', 'iOS (SwiftUI)'],
     ['compose', 'Android (Compose)'],
   ])

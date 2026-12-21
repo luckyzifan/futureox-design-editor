@@ -3,6 +3,7 @@ import { effectiveVariableModesForNode } from './design-system'
 import { blendModeLabel, usePropertyText } from './property-interface-messages'
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
+import { Trash2 } from 'lucide-react'
 import { AngleDial } from './AngleDial'
 import { ColorEditSession, type ColorDraft } from './color-edit-session'
 import { PendingEditContext } from './pending-edit-context'
@@ -32,6 +33,11 @@ import { applyGradientStops, flipGradientStops } from './gradient-paint-editing'
 import { gradientCanvasEdit, selectGradientCanvasStop, subscribeGradientCanvasEdit } from './gradient-canvas-edit'
 import { desktopBridge } from './desktop'
 import { bodyPortalScale, menuPlacementScale } from './menu-placement-scale'
+import { createSketchSwatch } from './sketch-swatch'
+
+function libraryVariableReadOnly(variableId: string | undefined) {
+  return !!variableId && variableId.includes('/')
+}
 
 type KindChoice = Paint['kind'] | 'none'
 type KindPatch = { color?: string; opacity?: number; keepOpen?: boolean }
@@ -200,6 +206,19 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
   const bindingPath = target.kind === 'solid-fill' ? `fills.${target.fillIndex}.color` : `strokes.${target.strokeIndex}.paint.color`
   const boundVariableId = editor?.state.doc.nodes[target.nodeId]?.bindings?.[bindingPath]
   const boundVariable = boundVariableId ? editor?.state.doc.designSystem?.variables[boundVariableId] : undefined
+  const boundVariableReadOnly = libraryVariableReadOnly(boundVariableId)
+  const bindBoundVariable = (variableId: string) => {
+    if (!editor) return
+    const nodeId = target.nodeId
+    editor.change('切换颜色变量', document => {
+      if (!document.nodes[nodeId]) return
+      executeDesignSystemOperation(document, 'variable.bind', { nodeId, path: bindingPath, variableId }, {
+        pageId: editor.state.page,
+        selection: editor.state.selection,
+      })
+    })
+    setBoundDraft(null)
+  }
   const open = () => {
     rememberPaintChannel(editor, channel)
     if (!editor) { showError('颜色编辑需要有效文档'); return }
@@ -237,7 +256,23 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
     {!session && boundDraft && editor && boundVariableId && <MacColorDialog
       trigger={trigger} focusOpacity={opacity} preview={false}
       color={boundDraft.color} opacity={boundDraft.opacity} valid={boundValid} error={error} kind={kind}
-      bindingPath={bindingPath} boundVariableId={boundVariableId}
+      targetNodeId={target.nodeId}
+      targetFillIndex={target.kind === 'solid-fill' ? target.fillIndex : undefined}
+      bindingPath={bindingPath} bindingKind={editor.state.doc.nodes[target.nodeId]?.kind}
+      boundVariableId={boundVariableId} variableReadOnly={boundVariableReadOnly}
+      onBindVariable={boundVariable ? bindBoundVariable : undefined}
+      onKind={onKind ? kindName => {
+        const current = boundDraft
+        if (!current) return
+        const keepOpen = isEditableGradient(kindName)
+        setBoundDraft(null)
+        onKind(kindName, {
+          color: current.color,
+          opacity: Number(current.opacity) / 100,
+          ...(keepOpen ? { keepOpen: true } : {}),
+        })
+      } : undefined}
+      onVideo={onVideo ? () => { setBoundDraft(null); onVideo() } : undefined}
       blend={blend} onBlend={onBlend}
       onBlendHover={hovered => {
         if (!hovered) { editor.clearTransientPreview(); return }
@@ -291,7 +326,7 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
         setBoundDraft(null)
       }}
       onUpdateVariable={() => {
-        if (!boundValid) return
+        if (boundVariableReadOnly || !boundValid) return
         const doc = editor.state.doc
         const system = doc.designSystem
         const variable = system?.variables[boundVariableId]
@@ -302,16 +337,25 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
         if (!mode) return
         const nextColor = boundDraft.color
         recentColorsStore.record(nextColor)
+        let changed = false
         editor.change('更新颜色变量值', document => {
+          if (boundVariableId.includes('/')) {
+            changed = false
+            return
+          }
           const v = document.designSystem?.variables[boundVariableId]
-          if (v) v.values[mode] = nextColor
+          if (v) {
+            v.values[mode] = nextColor
+            changed = true
+          }
         })
-        setBoundDraft(null)
+        if (changed) setBoundDraft(null)
       }}
       onRenameVariable={nextName => {
         const trimmed = nextName.trim()
-        if (!trimmed) return
+        if (boundVariableReadOnly || !trimmed) return
         editor.change('重命名颜色变量', document => {
+          if (boundVariableId.includes('/')) return
           const v = document.designSystem?.variables[boundVariableId]
           if (v) v.name = trimmed
         })
@@ -457,6 +501,7 @@ export function ColorPickerPopover({ session, trigger, focusOpacity = false, onC
   blend?: Blend
   onBlend?: (blend: Blend) => void
 }) {
+  const { uiMode } = useInterfacePreferences()
   const [, render] = useState(0)
   const closed = useRef(false), close = useRef(onClose)
   close.current = onClose
@@ -500,6 +545,7 @@ export function ColorPickerPopover({ session, trigger, focusOpacity = false, onC
     if (!fillTarget || !session.active || !session.canCommit) return
     const editor = session.editor
     const generation = editor.sessionGeneration, { page, selection, doc } = editor.state
+    const nextColor = session.draft.color
     const targetNode = doc.nodes[fillTarget.nodeId]
     const sourcePaint = fillTarget.kind === 'solid-fill'
       ? targetNode.fills[fillTarget.fillIndex]
@@ -508,7 +554,26 @@ export function ColorPickerPopover({ session, trigger, focusOpacity = false, onC
     const strokes = fillTarget.kind === 'solid-stroke'
       ? [JSON.parse(JSON.stringify(targetNode.strokes[fillTarget.strokeIndex])) as typeof targetNode.strokes[number]]
       : undefined
+    const sketchMode = uiMode === 'sketch'
     if (!session.commit() || editor.sessionGeneration !== generation || editor.state.page !== page) return
+    if (sketchMode) {
+      editor.change('新建颜色变量', document => {
+        const id = createSketchSwatch(document, name, nextColor)
+        if (fillTarget && bindingPath) {
+          const node = document.nodes[fillTarget.nodeId]
+          if (node) {
+            try {
+              executeDesignSystemOperation(document, 'variable.bind', {
+                nodeId: fillTarget.nodeId, path: bindingPath, variableId: id,
+              }, { pageId: page, selection })
+            } catch {
+              node.bindings = { ...(node.bindings ?? {}), [bindingPath]: id }
+            }
+          }
+        }
+      })
+      return
+    }
     editor.change('新建本地颜色样式', document => {
       executeDesignSystemOperation(document, 'style.create', {
         name,
@@ -522,6 +587,7 @@ export function ColorPickerPopover({ session, trigger, focusOpacity = false, onC
   const boundVariableId = fillTarget && bindingPath
     ? session.editor.state.doc.nodes[fillTarget.nodeId]?.bindings?.[bindingPath]
     : undefined
+  const boundVariableReadOnly = libraryVariableReadOnly(boundVariableId)
   const detachVariable = () => {
     if (!fillTarget || !bindingPath || !boundVariableId || !session.active) return
     const editor = session.editor
@@ -534,7 +600,7 @@ export function ColorPickerPopover({ session, trigger, focusOpacity = false, onC
     })
   }
   const updateVariableValue = () => {
-    if (!fillTarget || !boundVariableId || !session.active || !session.canCommit) return
+    if (!fillTarget || !boundVariableId || !session.active || !session.canCommit || boundVariableReadOnly) return
     const editor = session.editor
     const nextColor = session.draft.color
     const doc = editor.state.doc
@@ -547,15 +613,17 @@ export function ColorPickerPopover({ session, trigger, focusOpacity = false, onC
     if (!mode) return
     session.cancel()
     editor.change('更新颜色变量值', document => {
+      if (boundVariableId.includes('/')) return
       const target = document.designSystem?.variables[boundVariableId]
       if (target) target.values[mode] = nextColor
     })
   }
   const renameVariable = (nextName: string) => {
     const trimmed = nextName.trim()
-    if (!fillTarget || !boundVariableId || !trimmed || !session.active) return
+    if (!fillTarget || !boundVariableId || !trimmed || !session.active || boundVariableReadOnly) return
     const editor = session.editor
     editor.change('重命名颜色变量', document => {
+      if (boundVariableId.includes('/')) return
       const target = document.designSystem?.variables[boundVariableId]
       if (target) target.name = trimmed
     })
@@ -596,7 +664,7 @@ export function ColorPickerPopover({ session, trigger, focusOpacity = false, onC
     targetNodeId={fillTarget?.nodeId}
     targetFillIndex={fillTarget?.kind === 'solid-fill' ? fillTarget.fillIndex : undefined}
     bindingPath={bindingPath} bindingKind={bindingKind}
-    boundVariableId={boundVariableId}
+    boundVariableId={boundVariableId} variableReadOnly={boundVariableReadOnly}
     onDetachVariable={boundVariableId ? detachVariable : undefined}
     onUpdateVariable={boundVariableId ? updateVariableValue : undefined}
     onRenameVariable={boundVariableId ? renameVariable : undefined}
@@ -728,7 +796,7 @@ export function InlineColorDialog({ trigger, color, opacity, opacityMixed = fals
   />
 }
 
-function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color: colorValue, opacity: opacityValue, opacityPlaceholder, valid, error, kind, targetNodeId, targetFillIndex, bindingPath, bindingKind: bindingNodeKind, boundVariableId, onDetachVariable, onUpdateVariable, onRenameVariable, blend, onBlend, onBlendHover, onPreviewSwatch, onPreviewVariable, onUpdate, onComposition, onCommit, onCancel, onUndo, onRedo, onSample, onScreenSample, onKind, onVideo, isVideo, imageControls, onBindVariable, onCreateStyle, leading, liveGradient = false, onGestureStart, onGestureEnd }: {
+function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color: colorValue, opacity: opacityValue, opacityPlaceholder, valid, error, kind, targetNodeId, targetFillIndex, bindingPath, bindingKind: bindingNodeKind, boundVariableId, variableReadOnly = false, onDetachVariable, onUpdateVariable, onRenameVariable, blend, onBlend, onBlendHover, onPreviewSwatch, onPreviewVariable, onUpdate, onComposition, onCommit, onCancel, onUndo, onRedo, onSample, onScreenSample, onKind, onVideo, isVideo, imageControls, onBindVariable, onCreateStyle, leading, liveGradient = false, onGestureStart, onGestureEnd }: {
   trigger: RefObject<HTMLElement | null>; focusOpacity: boolean; preview: boolean
   portalContainer?: HTMLElement | null
   color: string; opacity: string; opacityPlaceholder?: string; valid: boolean; error: string; kind?: Paint['kind']
@@ -737,6 +805,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
   bindingPath?: string
   bindingKind?: import('./model').Kind
   boundVariableId?: string
+  variableReadOnly?: boolean
   onDetachVariable?: () => void
   onUpdateVariable?: () => void
   onRenameVariable?: (name: string) => void
@@ -775,13 +844,16 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
   // the close button/alpha field on the picker's right edge.
   useEffect(() => {
     const anchor = trigger.current
+    const host = anchor?.closest?.('[popover]') as HTMLElement | null | undefined
+    host?.setAttribute('data-color-popover-host', '')
     for (const element of document.querySelectorAll<HTMLElement>('[popover]:popover-open')) {
       // Keep the settings popover that anchors this picker open so its trigger
-      // keeps its layout rect for placement. CSS hides that panel behind the
-      // color picker while this top-layer popover is open.
+      // keeps its layout rect for placement; it belongs to the same popover
+      // chain and stays visible beneath the nested color picker (#4855).
       if (panel.current?.contains(element) || (anchor && element.contains(anchor))) continue
-      try { element.hidePopover() } catch { /* Browser without popover retains z-index. */ }
+      try { element.hidePopover() } catch (error) { void error }
     }
+    return () => { host?.removeAttribute('data-color-popover-host') }
   }, [trigger])
   const variableTrigger = useRef<HTMLButtonElement>(null)
   const styleNameField = useRef<HTMLInputElement>(null), styleTrigger = useRef<HTMLButtonElement>(null)
@@ -859,13 +931,17 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
       // while zoomed hosts scale every CSS length; rects stay visual either way,
       // so only layout sizes and the viewport cap are converted back (#4725).
       const { scale, zoom } = menuPlacementScale(panel.current, portalContainer ?? document.body)
-      const toolbar = document.querySelector<HTMLElement>('.canvas-workspace > .floating-toolbar')
-      const toolbarBox = toolbar?.getBoundingClientRect()
+      const chromeBoxes = [...document.querySelectorAll<HTMLElement>(
+        '.canvas-workspace > .floating-toolbar, .figma-view-tools',
+      )].map(element => element.getBoundingClientRect())
       const dockLeft = inspectorDockLeft(rect?.left ?? 8, window.innerWidth)
       const width = Math.min(252, Math.max(0, window.innerWidth / scale - 16)) * scale
       const predictedLeft = Math.max(8, Math.min((dockLeft === undefined ? (rect?.left ?? 8) - width - 8 : dockLeft - 8 - width), window.innerWidth - width - 8))
-      const overlapsToolbarHoriz = !!toolbarBox && toolbarBox.width > 0 && predictedLeft < toolbarBox.right + 8 && predictedLeft + width > toolbarBox.left - 8
-      const bottomClearance = overlapsToolbarHoriz ? Math.ceil(window.innerHeight - toolbarBox.top + 8) : 8
+      const bottomClearance = chromeBoxes.reduce((clearance, box) => {
+        if (!(box.width > 0 && box.height > 0 && Number.isFinite(box.top)) ||
+            predictedLeft >= box.right + 8 || predictedLeft + width <= box.left - 8) return clearance
+        return Math.max(clearance, Math.ceil(window.innerHeight - box.top + 8))
+      }, 8)
       const clearance = Math.max(8, bottomClearance)
       const maxHeightVisual = Math.max(120, window.innerHeight - 8 - clearance)
       const maxHeight = maxHeightVisual / scale
@@ -999,6 +1075,11 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
     bindingPath ? variableVisibleForBinding(variable, bindingPath, bindingNodeKind) : variable.kind === 'color') : []
   const canBindVariable = !!onBindVariable && (kind === undefined || kind === 'solid' || isEditableGradient(kind))
   const canCreateStyle = liveColor && !!onCreateStyle && valid
+  const newColorLabel = uiMode === 'sketch' ? tr('新建本地颜色变量') : tr('新建本地颜色样式')
+  const colorNameLabel = uiMode === 'sketch' ? tr('颜色变量名称') : tr('颜色样式名称')
+  const createColorLabel = uiMode === 'sketch' ? tr('创建颜色变量') : tr('创建颜色样式')
+  const localSourceLabel = uiMode === 'sketch' ? tr('颜色变量从本文件读取') : tr('颜色样式从本文件读取')
+  const readOnlyVariableLabel = tr('外部组件库变量为只读')
   const savedName = styleName?.trim() ?? ''
   const validStyleName = !!savedName && savedName.length <= 512 && !/[\u0000-\u001f\u007f]/.test(savedName) &&
     !['__proto__', 'constructor', 'prototype'].includes(savedName)
@@ -1028,6 +1109,11 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
     data-picker-space={editable ? parsed?.space : undefined} data-channel-depth={editable ? String(depth) : undefined} style={{ left: position.left, top: position.top, ...(position.maxHeight !== undefined ? { maxHeight: position.maxHeight } : {}), outline: 'none' }}
     onKeyDown={event => {
       if (composing.current || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+      if (['Backspace', 'Delete', 'ArrowLeft', 'ArrowRight'].includes(event.key)) {
+        // The picker owns these keys over the canvas layer shortcuts. Text
+        // inputs keep native editing because default prevention is untouched.
+        event.stopPropagation()
+      }
       if (eyedropperChord(event, platform)) { event.preventDefault(); event.stopPropagation(); onSample(); return }
       if (event.key === 'Escape' || ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === 'z')) {
         if (event.key === 'Escape' && editor && hasCanvasColorPicker(editor)) {
@@ -1098,15 +1184,15 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
       <button type="button" role="tab" aria-selected={tab === 'libraries'} onClick={() => { setVariablesOpen(false); setTab('libraries') }}>{tr('资料库')}</button>
     </div>
     {tab === 'libraries' && <button ref={styleTrigger} type="button" className="property-color-add" disabled={!canCreateStyle}
-      aria-label={tr('新建本地颜色样式')} aria-expanded={canCreateStyle ? namingStyle : undefined}
-      title={tr(liveSolidFill ? '新建本地颜色样式' : '颜色样式从本文件读取')}
+      aria-label={newColorLabel} aria-expanded={canCreateStyle ? namingStyle : undefined}
+      title={liveSolidFill ? newColorLabel : localSourceLabel}
       onClick={() => setStyleName(value => value === null ? '' : null)}>+</button>}
     {tab === 'libraries' && canCreateStyle && namingStyle && <form
       onKeyDown={event => { if (event.key === 'Enter') event.stopPropagation() }}
       onSubmit={event => { event.preventDefault(); if (validStyleName) onCreateStyle?.(savedName) }}>
-      <label>{tr('颜色样式名称')}<input ref={styleNameField} maxLength={512} value={styleName}
+      <label>{colorNameLabel}<input ref={styleNameField} maxLength={512} value={styleName}
         onChange={event => setStyleName(event.target.value)} /></label>
-      <button type="submit" disabled={!validStyleName}>{tr('创建颜色样式')}</button>
+      <button type="submit" disabled={!validStyleName}>{createColorLabel}</button>
     </form>}
     {tab === 'libraries' ? <div className="property-color-libraries" onMouseLeave={() => onPreviewSwatch?.(null)}>
       <p>{tr('颜色样式')}</p>
@@ -1351,8 +1437,13 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
           ) : (
             <>
               <span className="property-color-variable-name" title={boundVariable.name}>{boundVariable.name}</span>
-              {onUpdateVariable && <button type="button" onClick={onUpdateVariable}>{tr('更新变量')}</button>}
-              {onRenameVariable && <button type="button" onClick={() => setRenamingVariable(boundVariable.name)}>{tr('重命名')}</button>}
+              {variableReadOnly && <span className="muted" title={readOnlyVariableLabel}>{readOnlyVariableLabel}</span>}
+              {onUpdateVariable && <button type="button" disabled={variableReadOnly}
+                title={variableReadOnly ? readOnlyVariableLabel : undefined}
+                onClick={onUpdateVariable}>{tr('更新变量')}</button>}
+              {onRenameVariable && <button type="button" disabled={variableReadOnly}
+                title={variableReadOnly ? readOnlyVariableLabel : undefined}
+                onClick={() => setRenamingVariable(boundVariable.name)}>{tr('重命名')}</button>}
               {onDetachVariable && <button type="button" onClick={onDetachVariable}>{tr('解绑')}</button>}
             </>
           )}
@@ -1600,6 +1691,42 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
       .sort((a, b) => a.offset - b.offset)
     updateStops(next, Math.max(0, next.indexOf(moved)))
   }
+  const nudgeStop = (index: number, delta: number) => {
+    const { ordered, index: at } = sortedStops(stopsRef.current, index)
+    if (!ordered[at]) return
+    const lower = ordered[at - 1]?.offset ?? 0
+    const upper = ordered[at + 1]?.offset ?? 1
+    const offset = Math.max(lower, Math.min(upper, Math.round((ordered[at].offset + delta) * 10000) / 10000))
+    if (offset === ordered[at].offset) return
+    const moved = { ...ordered[at], offset }
+    const next = ordered
+      .map((entry, i) => i === at ? moved : entry)
+      .sort((a, b) => a.offset - b.offset)
+    updateStops(next, Math.max(0, next.indexOf(moved)))
+  }
+  const setStopOffset = (index: number, percent: number) => {
+    const { ordered, index: at } = sortedStops(stopsRef.current, index)
+    if (!ordered[at] || !Number.isFinite(percent)) return
+    const lower = ordered[at - 1]?.offset ?? 0
+    const upper = ordered[at + 1]?.offset ?? 1
+    const offset = Math.max(lower, Math.min(upper, Math.max(0, Math.min(1, percent / 100))))
+    if (offset === ordered[at].offset) return
+    const moved = { ...ordered[at], offset }
+    const next = ordered
+      .map((entry, i) => i === at ? moved : entry)
+      .sort((a, b) => a.offset - b.offset)
+    setStopAt(Math.max(0, next.indexOf(moved)))
+    setDraft({})
+    write({ ...paintRef.current, stops: next, color: next[0]?.color ?? paintRef.current.color })
+  }
+  const setStopOpacity = (index: number, percent: number) => {
+    if (!Number.isFinite(percent)) return
+    const clamped = Math.max(0, Math.min(100, percent))
+    const stops = stopsRef.current.map((entry, at) => at === index
+      ? { ...entry, color: withPickerOpacity(entry.color, String(clamped), documentSpace) }
+      : entry)
+    updateStops(stops, index)
+  }
   const distribute = (index: number) => {
     const { ordered, index: at } = sortedStops(stopsRef.current, index)
     if (ordered.length < 3) return
@@ -1809,7 +1936,8 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
       onKind(kindName, isEditableGradient(kindName) ? { keepOpen: true } : undefined)
     }}
     onVideo={onVideo ? () => { onClose(); onVideo() } : undefined}
-    leading={<div className="popover-gradient-tools">
+    leading={<>
+      <div className="popover-gradient-tools">
       <div ref={bar} className="gradient-preview gradient-stop-bar" data-testid="popover-gradient-stops" role="listbox" aria-label={tr('色标')}
         style={{ background: `linear-gradient(90deg,${[...source.stops].sort((a, b) => a.offset - b.offset).map(item => `${item.color} ${item.offset * 100}%`).join(',')})` }}
         onPointerDown={event => {
@@ -1830,6 +1958,7 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
             if (editor && gestureOwner.current === null) return
             stopDrag.current = { index, pointer: event.pointerId, origin: event.clientX, moved: false }
             setStopAt(index)
+            event.currentTarget.focus({ preventScroll: true })
             event.currentTarget.setPointerCapture?.(event.pointerId)
           }}
           onPointerMove={event => { if (event.isPrimary && stopDrag.current?.index === index && stopDrag.current.pointer === event.pointerId) {
@@ -1860,8 +1989,18 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
           }}
           onKeyDown={event => {
             if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
-            if (event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10') {
+            if (event.key === 'Backspace' || event.key === 'Delete') {
               event.preventDefault()
+              event.stopPropagation()
+              if (!event.repeat && stopsRef.current.length > 2) removeStop(index)
+            } else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+              event.preventDefault()
+              event.stopPropagation()
+              const step = event.shiftKey ? 0.1 : 0.01
+              nudgeStop(index, event.key === 'ArrowLeft' ? -step : step)
+            } else if (event.key === 'ContextMenu' || event.shiftKey && event.key === 'F10') {
+              event.preventDefault()
+              event.stopPropagation()
               const anchor = event.currentTarget.getBoundingClientRect()
               openStopMenu(index, anchor.left, anchor.bottom)
             } else if (!event.altKey && !event.ctrlKey && !event.metaKey && /^[=0-9]$/.test(event.key)) {
@@ -1951,7 +2090,28 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
             if (stopsRef.current[stopMenu.index] === stopMenu.stop) action()
           }}>{label}</button>)}
       </div>}
-    </div>}
+    </div>
+    <div className="popover-gradient-stop-list" data-testid="gradient-stop-list" role="list" aria-label={tr('色标')}>
+      <div className="popover-gradient-stop-head" aria-hidden="true">
+        <span>{tr('偏移 %')}</span><span>{tr('颜色')}</span><span>{tr('不透明度 %')}</span><span>{tr('删除')}</span>
+      </div>
+      {source.stops.map((item, index) => <div key={index} className="popover-gradient-stop-row" data-testid="gradient-stop-row"
+        data-selected={index === selected ? 'true' : undefined} role="listitem" onPointerDown={() => setStopAt(index)}>
+        <input type="number" className="popover-gradient-stop-offset" aria-label={`${tr('偏移 %')} ${index + 1}`} title={tr('偏移 %')}
+          min={0} max={100} step={1} value={Math.round(item.offset * 1000) / 10}
+          onChange={event => setStopOffset(index, Number(event.target.value))}
+          onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); event.currentTarget.blur() } }} />
+        <button type="button" className="popover-gradient-stop-color" aria-label={`${tr('色标')} ${index + 1}`} title={item.color}
+          aria-pressed={index === selected} style={{ background: item.color }} onClick={() => setStopAt(index)} />
+        <input type="number" className="popover-gradient-stop-opacity" aria-label={`${tr('不透明度 %')} ${index + 1}`} title={tr('不透明度 %')}
+          min={0} max={100} step={1} value={Math.round(Number(pickerOpacityPercent(item.color, documentSpace)) * 10) / 10}
+          onChange={event => setStopOpacity(index, Number(event.target.value))}
+          onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); event.currentTarget.blur() } }} />
+        <button type="button" className="popover-gradient-stop-delete" aria-label={`${tr('删除色标')} ${index + 1}`} title={tr('删除色标')}
+          disabled={source.stops.length <= 2} onClick={() => removeStop(index)}><Trash2 size={12} /></button>
+      </div>)}
+    </div>
+  </>}
   />
 }
 

@@ -24,6 +24,10 @@ export type HomeDocumentOps = {
 export type HomeSource = {
   kind:'web-local'|'desktop-workspace'|'desktop-files'
   currentId?:string
+  /** Every document currently open in a workspace tab (active and background). */
+  openIds?: readonly string[]
+  openIdsSnapshot?: ()=>readonly string[]
+  subscribeOpenIds?: (listener:()=>void)=>()=>void
   list:(limit?:number)=>Promise<HomeEntry[]>
   listPage?:(request: HomeListRequest) => Promise<HomeListPage>
   listDeleted?:()=>Promise<HomeEntry[]>
@@ -39,13 +43,31 @@ export type HomeSource = {
   ops?:HomeDocumentOps
 }
 type DesktopHomeSession = Pick<DesktopSession,'supportsWorkspace'|'activeDocumentId'|'listWorkspace'|'openWorkspace'|'status'|'trashWorkspace'|'renameWorkspaceFile'|'duplicateWorkspaceFile'> &
-  Partial<Pick<DesktopSession,'purgeWorkspaceFile'|'emptyWorkspaceTrash'|'openWorkspaceAndWait'|'addWorkspaceTab'>>
+  Partial<Pick<DesktopSession,'purgeWorkspaceFile'|'emptyWorkspaceTrash'|'openWorkspaceAndWait'|'addWorkspaceTab'|'tabsSnapshot'|'subscribeTabs'>>
 /** Capability routing only. No backend, authentication, document decoding or
  * preview generation while listing metadata. Opening retains existing guards. */
 export function localHomeSource(desktop: DesktopHomeSession | null | undefined, web: { list:()=>Promise<HomeEntry[]>; listPage?:(request: HomeListRequest) => Promise<HomeListPage>; open:(id:string)=>Promise<boolean>; ops?:HomeDocumentOps; listDeleted?:()=>Promise<HomeEntry[]>; listDeletedPage?:(request: HomeListRequest) => Promise<HomeListPage>; listTrash?:()=>Promise<HomeEntry[]> }): HomeSource {
   if (!desktop) return {kind:'web-local',...web}
   if (!desktop.supportsWorkspace) return {kind:'desktop-files',list:async()=>[],open:async()=>false}
-  return {kind:'desktop-workspace',currentId:desktop.activeDocumentId,list:async limit=>{
+  const tabsSnapshot = desktop.tabsSnapshot
+  const subscribeTabs = desktop.subscribeTabs
+  let cachedTabs: readonly { id: string }[] | undefined
+  let cachedIds: readonly string[] = []
+  const openIdsSnapshot = () => {
+    if (!tabsSnapshot) return desktop.activeDocumentId ? [desktop.activeDocumentId] : []
+    const tabs = tabsSnapshot()
+    if (tabs !== cachedTabs) {
+      cachedTabs = tabs
+      const ids = tabs.map(tab => tab.id)
+      if (desktop.activeDocumentId && !ids.includes(desktop.activeDocumentId)) ids.push(desktop.activeDocumentId)
+      cachedIds = ids
+    }
+    return cachedIds
+  }
+  return {kind:'desktop-workspace',currentId:desktop.activeDocumentId,
+  ...(tabsSnapshot ? { openIdsSnapshot } : {}),
+  ...(subscribeTabs ? { subscribeOpenIds: subscribeTabs } : {}),
+  list:async limit=>{
     const result=await (limit===undefined?desktop.listWorkspace(false):desktop.listWorkspace(false,limit))
     if(result.status==='cancelled')return []
     if(result.status!=='ok')throw new Error(result.message)

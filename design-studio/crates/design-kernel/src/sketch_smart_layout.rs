@@ -429,11 +429,35 @@ fn identity_rows(node: &Node) -> bool {
 }
 
 fn main_position(node: &Node, axis: usize) -> f64 {
-    node.transform.0[4 + axis]
+    let [a, b, c, d, ..] = node.transform.0;
+    if a == 1. && b == 0. && c == 0. && d == 1. {
+        return node.transform.0[4 + axis];
+    }
+    crate::sketch::geometry::frame_placement(node.transform, node.width, node.height)
+        .map(|(frame, _, _)| frame[axis])
+        .unwrap_or(node.transform.0[4 + axis])
 }
 
 fn main_size(node: &Node, axis: usize) -> f64 {
     if axis == 0 { node.width } else { node.height }
+}
+
+/// Place the unrotated Sketch frame's main-axis origin while preserving a
+/// rotated layer's centre-based transform and cross-axis position.
+fn place_main_position(node: &mut Node, axis: usize, at: f64) {
+    let [a, b, c, d, ..] = node.transform.0;
+    if a == 1. && b == 0. && c == 0. && d == 1. {
+        node.transform.0[4 + axis] = at;
+        return;
+    }
+    if let Some((mut frame, rotation, flip)) =
+        crate::sketch::geometry::frame_placement(node.transform, node.width, node.height)
+    {
+        frame[axis] = at;
+        node.transform = crate::sketch::geometry::layer_transform(frame, rotation, flip);
+    } else {
+        node.transform.0[4 + axis] = at;
+    }
 }
 
 const FLOW_EPS: f64 = 0.5;
@@ -931,7 +955,12 @@ fn children_differ_from_baseline(
         })
 }
 
-fn reflow_with_plan(doc: &mut Document, id: &str, model: &SmartLayoutModel, plan: &FlowPlan) -> bool {
+fn reflow_with_plan(
+    doc: &mut Document,
+    id: &str,
+    model: &SmartLayoutModel,
+    plan: &FlowPlan,
+) -> bool {
     let Some(node) = doc.nodes.get(id) else {
         return false;
     };
@@ -998,7 +1027,10 @@ fn reflow_with_plan(doc: &mut Document, id: &str, model: &SmartLayoutModel, plan
                     return None;
                 }
                 let child = doc.nodes.get(id)?;
-                (child.visible && identity_rows(child))
+                // Rotated siblings still occupy a flow slot and must be pushed
+                // along the main axis; reflow only translates their transform.
+                child
+                    .visible
                     .then(|| (index, id.clone(), main_size(child, axis)))
             })
             .collect();
@@ -1061,7 +1093,7 @@ fn reflow_with_plan(doc: &mut Document, id: &str, model: &SmartLayoutModel, plan
     // space around a middle or trailing anchor.
     for (child, at) in placements {
         if let Some(child) = doc.nodes.get_mut(&child) {
-            child.transform.0[4 + axis] = at + anchor_shift;
+            place_main_position(child, axis, at + anchor_shift);
         }
     }
     if let Some(index) = plan.background
@@ -1516,7 +1548,11 @@ mod tests {
         let fonts = crate::font::Fonts::new();
         crate::components::resolve(&mut doc).unwrap();
         crate::layout::resolve(&mut doc, &fonts).unwrap();
-        assert!((doc.nodes["inst"].width - 160.).abs() < 1e-3, "Edit #1 expected 160, got {}", doc.nodes["inst"].width);
+        assert!(
+            (doc.nodes["inst"].width - 160.).abs() < 1e-3,
+            "Edit #1 expected 160, got {}",
+            doc.nodes["inst"].width
+        );
 
         // Edit #2: expand lbl further while inst.width (160) != master.width (120)
         doc.nodes
@@ -1526,10 +1562,17 @@ mod tests {
             .as_mut()
             .unwrap()
             .overrides
-            .insert("lbl".into(), serde_json::from_value(json!({"width": 150.0})).unwrap());
+            .insert(
+                "lbl".into(),
+                serde_json::from_value(json!({"width": 150.0})).unwrap(),
+            );
         crate::components::resolve(&mut doc).unwrap();
         crate::layout::resolve(&mut doc, &fonts).unwrap();
-        assert!((doc.nodes["inst"].width - 210.).abs() < 1e-3, "Edit #2 froze at {}", doc.nodes["inst"].width);
+        assert!(
+            (doc.nodes["inst"].width - 210.).abs() < 1e-3,
+            "Edit #2 froze at {}",
+            doc.nodes["inst"].width
+        );
     }
 
     #[test]
@@ -1610,15 +1653,104 @@ mod tests {
             .values()
             .find(|n| n.kind == "text")
             .expect("reimported text");
-        let vis_fill = txt
-            .fills
-            .iter()
-            .find(|f| f.visible)
-            .expect("visible fill");
+        let vis_fill = txt.fills.iter().find(|f| f.visible).expect("visible fill");
         assert!(
             (vis_fill.opacity - 0.4).abs() < 0.02,
             "expected ~0.4 opacity, got {:?}",
             vis_fill
         );
+    }
+    #[test]
+    fn rotated_flow_siblings_participate_in_smart_layout_push() {
+        use serde_json::json;
+        let smart = serde_json::to_string(&SmartLayoutModel {
+            axis: 0,
+            anchor: 0,
+            min_size: 0.,
+            max_size: 0.,
+            gap: 10.,
+            leading: 0.,
+            trailing: 10.,
+            group_size: 70.,
+            cross_extent: 30.,
+            baseline: vec![
+                ArchivedChild {
+                    id: Some("a".into()),
+                    visible: true,
+                    main: 0.,
+                    size: 30.,
+                    cross: 0.,
+                    cross_size: 20.,
+                    text: None,
+                    font_size: None,
+                },
+                ArchivedChild {
+                    id: Some("b".into()),
+                    visible: true,
+                    main: 40.,
+                    size: 20.,
+                    cross: 5.,
+                    cross_size: 20.,
+                    text: None,
+                    font_size: None,
+                },
+            ],
+        })
+        .unwrap();
+        let mut doc: Document = serde_json::from_value(json!({
+            "schemaVersion": 4,
+            "id": "d",
+            "name": "rotated-smart",
+            "pages": [{"id": "p", "name": "P", "background": "#ffffff", "children": ["grp"]}],
+            "designSystem": {
+                "collections": {}, "variables": {}, "styles": {}, "libraries": {},
+                "sketchContainers": {"nodeMetadata": {"grp": {"bindings": {"sketchSmartLayout": smart}}}}
+            },
+            "nodes": {
+                "grp": {"id": "grp", "kind": "group", "width": 70., "height": 30., "children": ["a", "b"]},
+                "a": {"id": "a", "kind": "rectangle", "width": 30., "height": 20., "transform": [1,0,0,1,0,0]},
+                "b": {"id": "b", "kind": "rectangle", "width": 20., "height": 40., "transform": [1,0,0,1,40,5]}
+            }
+        }))
+        .unwrap();
+        doc.nodes.get_mut("b").unwrap().transform =
+            crate::sketch::geometry::layer_transform([40., 5., 20., 40.], 90., [false, false]);
+        // Pristine rotated siblings match their archived frame and stay put.
+        reflow(&mut doc, "grp");
+        let placed = crate::sketch::geometry::frame_placement(
+            doc.nodes["b"].transform,
+            doc.nodes["b"].width,
+            doc.nodes["b"].height,
+        )
+        .unwrap()
+        .0;
+        assert!(
+            (placed[0] - 40.).abs() < 1e-6,
+            "pristine rotated frame {placed:?}"
+        );
+        // Resizing the first sibling must push the rotated sibling and grow
+        // the group instead of dropping it from the flow.
+        doc.nodes.get_mut("a").unwrap().width = 50.;
+        reflow(&mut doc, "grp");
+        assert!(
+            (doc.nodes["grp"].width - 90.).abs() < 1e-6,
+            "group {}",
+            doc.nodes["grp"].width
+        );
+        let b = &doc.nodes["b"];
+        let placed =
+            crate::sketch::geometry::frame_placement(b.transform, b.width, b.height).unwrap();
+        assert!(
+            (placed.0[0] - 60.).abs() < 1e-6,
+            "rotated frame x {}",
+            placed.0[0]
+        );
+        assert!(
+            (placed.0[1] - 5.).abs() < 1e-6,
+            "rotated frame y {}",
+            placed.0[1]
+        );
+        assert!((placed.1 - 90.).abs() < 1e-6, "rotation {}", placed.1);
+        assert!((b.width - 20.).abs() < 1e-6);
     }
 }

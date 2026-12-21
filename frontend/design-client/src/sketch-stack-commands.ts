@@ -119,7 +119,7 @@ export function editSketchStack(editor: Editor, command: SketchStackCommand) {
         }, true)
         if (draft.schemaVersion < 38) draft.schemaVersion = 38
       } else {
-        setLayoutProperties(node, { wrap: false, alignContent: undefined }, true)
+        setLayoutProperties(node, { wrap: false, alignContent: undefined, sketchWrapAlignment: undefined }, true)
       }
     }, '切换层叠换行')
     return
@@ -172,7 +172,7 @@ export function editSketchStack(editor: Editor, command: SketchStackCommand) {
     const layout = node.layout!
     // Stretch is incompatible with wrapping in SketchStackControls; preserve wrap alignment when switching cross-align.
     if (command === 'sketch-stack-cross-stretch' && layout.wrap) {
-      setLayoutProperties(node, { ...patch, wrap: false, alignContent: undefined }, true)
+      setLayoutProperties(node, { ...patch, wrap: false, alignContent: undefined, sketchWrapAlignment: undefined }, true)
     } else {
       const block = layout.alignContent ?? layout.sketchWrapAlignment ?? 'start'
       setLayoutProperties(node, {

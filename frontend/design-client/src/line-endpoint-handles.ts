@@ -1,5 +1,5 @@
 import type { DesignNode, Matrix, Network, Point, Vertex } from './model'
-import { apply, inverse, multiply, translate } from './geometry'
+import { apply, cloneNetwork, inverse, multiply, translate } from './geometry'
 
 /** A 2-vertex line (including an arrow, which is a line with an end marker)
  * has a single authored edge. Imported vector paths keep the vector tool. */
@@ -96,7 +96,7 @@ export function lineEndpointDragPatch(
     target = apply(inverseMatrix, constrainEndpointWorld(apply(matrix, other), pointer))
   }
   if (!finite(target)) return null
-  const network = structuredClone(node.network!)
+  const network = cloneNetwork(node.network!)
   const vertex = network.vertices.find(point => point.id === (endpoint === 'start' ? endpoints.start.id : endpoints.end.id))
   if (!vertex) return null
   vertex.x = target.x

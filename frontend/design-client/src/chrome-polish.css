@@ -215,21 +215,18 @@ body > * *::-webkit-scrollbar-button {
   width: 0;
   height: 0;
 }
+.canvas-scrollbar { --canvas-scrollbar-thumb-color: #5d66738c; --canvas-scrollbar-thumb-inset: 3px; }
 .canvas-scrollbar.horizontal { height: 10px; bottom: 4px; }
 .canvas-scrollbar.vertical { width: 10px; right: 4px; }
 .canvas-scrollbar-thumb {
   border-radius: 99px;
-  background: #5d66738c;
-  border: 3px solid transparent;
   background-clip: padding-box;
 }
-.canvas-scrollbar.horizontal .canvas-scrollbar-thumb { height: 10px; }
-.canvas-scrollbar.vertical .canvas-scrollbar-thumb { width: 10px; }
+.canvas-scrollbar.horizontal .canvas-scrollbar-thumb { height: 10px; border-radius: 50%; }
+.canvas-scrollbar.vertical .canvas-scrollbar-thumb { width: 10px; border-radius: 50%; }
 .canvas-scrollbar:hover,
-.canvas-scrollbar:focus-visible { background: transparent; }
-.canvas-scrollbar:hover .canvas-scrollbar-thumb,
-.canvas-scrollbar:focus-visible .canvas-scrollbar-thumb,
-.canvas-scrollbar:active .canvas-scrollbar-thumb { background-color: #3c4658d0; }
+.canvas-scrollbar:focus-visible { background: transparent; --canvas-scrollbar-thumb-color: #3c4658d0; }
+.canvas-scrollbar:active { --canvas-scrollbar-thumb-color: #3c4658d0; }
 .prototype-player[data-transition-kind="smart"] .prototype-hotspot { opacity: 0; transition: opacity 180ms var(--workspace-ease, ease); }
 .prototype-player[data-transition-progress="1"] .prototype-hotspot { opacity: 1; }
 @media (prefers-reduced-motion: reduce) {

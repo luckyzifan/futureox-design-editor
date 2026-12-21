@@ -71,6 +71,25 @@ export function captureImmutable<T>(value: T): T | undefined {
   catch (error) { if (error !== unsupported) throw error }
 }
 
+/** Hot path for the common 6-number matrix: same validation/freeze/immutability
+ * contract as captureImmutable, without descriptors machinery for 6 indices. */
+function captureImmutableMatrix(input: Matrix): Matrix | undefined {
+  if (immutable.has(input)) return input
+  if (!Array.isArray(input) || Object.getPrototypeOf(input) !== Array.prototype ||
+      Object.getOwnPropertySymbols(input).length !== 0 ||
+      input.length !== 6 || Object.getOwnPropertyNames(input).length !== 7) return captureImmutable(input)
+  const values: number[] = []
+  for (let i = 0; i < 6; i++) {
+    const desc = Object.getOwnPropertyDescriptor(input, i)
+    if (!desc || !desc.enumerable || !('value' in desc) || typeof desc.value !== 'number') return captureImmutable(input)
+    values.push(desc.value)
+  }
+  const copy: Matrix = [values[0], values[1], values[2], values[3], values[4], values[5]]
+  Object.freeze(copy)
+  immutable.add(copy)
+  return copy
+}
+
 // A transform cannot insert, remove or reorder a key. Reuse the exact own-key
 // order across this immutable lineage, without retaining any previous records.
 const poseTableKeys = new WeakMap<DesignDocument['nodes'], readonly string[]>()
@@ -263,7 +282,7 @@ function pagedTransforms(before:DesignDocument, source:Table, transforms:readonl
   const changed:[string,Row][]=[]
   for(const [id,input] of transforms) {
     if(!hasProjectedNode(before,id)) return
-    const transform=captureImmutable(input)
+    const transform=captureImmutableMatrix(input)
     if(!transform)return
     if(reuse && previous && shared) {
       const rank=shared.roster.ranks.get(id)
@@ -315,7 +334,7 @@ export function captureImmutableTransforms(before: DesignDocument,
   const prepared: [string, Matrix][] = []
   for (const [id, input] of transforms) {
     if (!Object.hasOwn(before.nodes, id)) return
-    const transform = captureImmutable(input)
+    const transform = captureImmutableMatrix(input)
     if (!transform) return
     if (reuse && shared && prior) {
       const previous = shared[id]?.transform

@@ -4,7 +4,7 @@ import path from 'node:path'
 import { mkdir } from 'node:fs/promises'
 import { desktopText } from './native-locale.mjs'
 import { createPluginCatalog } from './plugin-catalog.mjs'
-import { PLUGIN_ZIP_BYTES, createPluginCatalogWatcher, createPluginDirectoryHost, scanDeclaredPlugins } from './plugin-package.mjs'
+import { PLUGIN_ZIP_BYTES, createPluginCatalogWatcher, createPluginDirectoryHost, installLocalPluginFolder, scanDeclaredPlugins } from './plugin-package.mjs'
 import { createPluginStorageHost } from './plugin-storage-host.mjs'
 import { compilePluginTypeScript } from './plugin-source.mjs'
 import { createPluginRuntimeNetwork } from './plugin-ui-network.mjs'
@@ -22,6 +22,17 @@ function publicDeclaredPlugin(plugin) {
     name: plugin.name,
     displayName: plugin.displayName,
     manifestText: plugin.manifestText,
+    ...(plugin.sketchFiles ? { sketchFiles: plugin.sketchFiles, manifestPath: plugin.manifestPath } : {}),
+    ...(plugin.sketchResources ? { sketchResources: plugin.sketchResources } : {}),
+    ...(plugin.native ? { native: true, nativePlatforms: plugin.nativePlatforms, manifestPath: plugin.manifestPath } : {}),
+  }
+}
+
+function publicPluginDirectoryGrant(plugin) {
+  return {
+    grant: plugin.grant,
+    manifestText: plugin.manifestText,
+    displayName: plugin.displayName,
     ...(plugin.sketchFiles ? { sketchFiles: plugin.sketchFiles, manifestPath: plugin.manifestPath } : {}),
     ...(plugin.sketchResources ? { sketchResources: plugin.sketchResources } : {}),
     ...(plugin.native ? { native: true, nativePlatforms: plugin.nativePlatforms, manifestPath: plugin.manifestPath } : {}),
@@ -59,6 +70,7 @@ export function createDesktopPluginHost({
   let pluginCatalogWatcher = null
   let pendingPluginLaunch = null
   let pluginCatalog = null
+  let folderInstallQueue = Promise.resolve()
   const pluginRuntimeNetwork = createPluginRuntimeNetwork()
   const nativeSessions = new Map()
   const pluginCatalogNetwork = catalogNetwork ?? createPluginRuntimeNetwork({
@@ -175,6 +187,20 @@ export function createDesktopPluginHost({
       ? dialog.showOpenDialog(parent, options)
       : dialog.showOpenDialog(options)
   }
+  async function installPickedPluginFolder(sourcePath) {
+    const installed = await installLocalPluginFolder(sourcePath, { profileRoot: getProfileRoot() })
+    await loadDeclaredPlugins()
+    let entry = localPlugins.find(plugin => plugin.id === installed.pluginId)
+    if (!entry) {
+      // An initial startup scan may have started before the copy committed.
+      await loadDeclaredPlugins()
+      entry = localPlugins.find(plugin => plugin.id === installed.pluginId)
+    }
+    if (!entry) {
+      throw Object.assign(new Error('Could not install the local plugin. Existing plugins were kept.'), { code: 'PLUGIN_INSTALL_FAILED' })
+    }
+    return entry
+  }
   register('plugins-pick', async () => {
     const { text, sketch } = pluginDialogText()
     const selected = await openPluginDialog({
@@ -182,7 +208,10 @@ export function createDesktopPluginHost({
       properties: ['openDirectory'],
     })
     if (selected.canceled || selected.filePaths.length !== 1) return { status: 'cancelled' }
-    return { status: 'ok', ...await pluginDirectoryHost().take(selected.filePaths[0]) }
+    const install = folderInstallQueue.then(() => installPickedPluginFolder(selected.filePaths[0]))
+    folderInstallQueue = install.then(() => undefined, () => undefined)
+    const entry = await install
+    return { status: 'ok', ...publicPluginDirectoryGrant(entry) }
   }, false)
   register('plugins-pick-archive', async () => {
     const { text, sketch } = pluginDialogText()

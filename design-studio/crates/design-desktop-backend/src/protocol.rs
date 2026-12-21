@@ -522,9 +522,17 @@ async fn dispatch_sqlite(backend: &Backend, method: &str, params: &RawValue) -> 
         "workspace.emptyTrash" => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase", deny_unknown_fields)]
-            struct EmptyTrash {}
-            parse_params::<EmptyTrash>(params)?;
-            output(backend.workspace()?.empty_trash().await?)
+            struct EmptyTrash {
+                #[serde(default)]
+                session_id: Option<String>,
+            }
+            let request = parse_params::<EmptyTrash>(params)?;
+            output(
+                backend
+                    .workspace()?
+                    .empty_trash_with_session(request.session_id.as_deref())
+                    .await?,
+            )
         }
         "workspace.revisions" => {
             #[derive(Deserialize)]
@@ -532,11 +540,17 @@ async fn dispatch_sqlite(backend: &Backend, method: &str, params: &RawValue) -> 
             struct Revisions {
                 id: String,
                 before_revision: Option<i64>,
+                #[serde(default)]
+                milestones_only: bool,
             }
             let request = parse_params::<Revisions>(params)?;
             backend
                 .workspace()?
-                .revisions(&request.id, request.before_revision)
+                .revisions_filtered(
+                    &request.id,
+                    request.before_revision,
+                    request.milestones_only,
+                )
                 .await
         }
         "workspace.restore" => {
@@ -1266,6 +1280,40 @@ mod tests {
         let allowed = handle_sqlite_request(&backend, label, &cancel).await;
         assert!(allowed.error.is_none(), "{:?}", allowed.error);
         assert_eq!(allowed.result.unwrap()["isMilestone"], true);
+        let trash = sqlite_request(
+            "workspace.trash",
+            json!({"id": id, "expectedRevision": 2, "mutationId": "trash-for-empty", "deleted": true, "sessionId": writer}),
+        );
+        let trashed = handle_sqlite_request(&backend, trash, &cancel).await;
+        assert!(trashed.error.is_none(), "{:?}", trashed.error);
+        let empty_denied = handle_sqlite_request(
+            &backend,
+            sqlite_request("workspace.emptyTrash", json!({})),
+            &cancel,
+        )
+        .await;
+        assert_eq!(empty_denied.error.unwrap().code, "WORKSPACE_LOCKED");
+        let empty_observer = handle_sqlite_request(
+            &backend,
+            sqlite_request("workspace.emptyTrash", json!({"sessionId": observer})),
+            &cancel,
+        )
+        .await;
+        assert_eq!(empty_observer.error.unwrap().code, "WORKSPACE_LOCKED");
+        let empty_allowed = handle_sqlite_request(
+            &backend,
+            sqlite_request("workspace.emptyTrash", json!({"sessionId": writer})),
+            &cancel,
+        )
+        .await;
+        assert!(empty_allowed.error.is_none(), "{:?}", empty_allowed.error);
+        assert_eq!(
+            empty_allowed.result.unwrap()["documents"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
         backend.close_stores().await;
         drop(backend);
         std::fs::remove_dir_all(root).unwrap();

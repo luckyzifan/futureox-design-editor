@@ -2572,18 +2572,18 @@ footer button {
 .canvas.canvas-object-dragging { cursor: grabbing; }
 .canvas.canvas-alt-duplicate, .canvas.canvas-alt-duplicate.canvas-object-dragging { cursor: copy; }
 .canvas-scrollbars { position:absolute; inset:0; pointer-events:none; z-index:25; }
-.canvas-scrollbar { position:absolute; pointer-events:auto; border-radius:6px; touch-action:none; outline:none; }
+.canvas-scrollbar { position:absolute; pointer-events:auto; border-radius:6px; touch-action:none; outline:none; --canvas-scrollbar-thumb-color:#757b8580; --canvas-scrollbar-thumb-inset:2px; }
 /* A fitted document has no real scroll range; the axis still reserves a pan
    allowance, so do not paint that track under the Figma floating toolbar
    (#2993). Any content outside the visible viewport keeps its scrollbar. */
 .canvas-scrollbar[data-scrollable="false"] { display:none; }
 .canvas-scrollbar.horizontal { left:4px; right:16px; bottom:3px; height:11px; }
 .canvas-scrollbar.vertical { top:4px; bottom:16px; right:3px; width:11px; }
-.canvas-scrollbar-thumb { position:absolute; border-radius:6px; background:#757b8580; border:2px solid transparent; background-clip:padding-box; }
-.canvas-scrollbar.horizontal .canvas-scrollbar-thumb { height:11px; top:0; }
-.canvas-scrollbar.vertical .canvas-scrollbar-thumb { width:11px; left:0; }
-.canvas-scrollbar:hover,.canvas-scrollbar:focus-visible { background:#757b8518; }
-.canvas-scrollbar:hover .canvas-scrollbar-thumb,.canvas-scrollbar:focus-visible .canvas-scrollbar-thumb { background-color:#757b85b8; }
+.canvas-scrollbar-thumb { position:absolute; left:0; top:0; border-radius:6px; background-clip:padding-box; transform-origin:0 0; will-change:transform; }
+.canvas-scrollbar.horizontal .canvas-scrollbar-thumb { width:1px; height:11px; border-radius:50%; background:linear-gradient(to bottom,transparent var(--canvas-scrollbar-thumb-inset),var(--canvas-scrollbar-thumb-color) var(--canvas-scrollbar-thumb-inset),var(--canvas-scrollbar-thumb-color) calc(100% - var(--canvas-scrollbar-thumb-inset)),transparent calc(100% - var(--canvas-scrollbar-thumb-inset))); }
+.canvas-scrollbar.vertical .canvas-scrollbar-thumb { width:11px; height:1px; border-radius:50%; background:linear-gradient(to right,transparent var(--canvas-scrollbar-thumb-inset),var(--canvas-scrollbar-thumb-color) var(--canvas-scrollbar-thumb-inset),var(--canvas-scrollbar-thumb-color) calc(100% - var(--canvas-scrollbar-thumb-inset)),transparent calc(100% - var(--canvas-scrollbar-thumb-inset))); }
+.canvas-scrollbar:hover,.canvas-scrollbar:focus-visible { background:#757b8518; --canvas-scrollbar-thumb-color:#757b85b8; }
+.canvas-scrollbar:active { --canvas-scrollbar-thumb-color:#3c4658d0; }
 .canvas.canvas-space-held .handle, .canvas.canvas-panning .handle { cursor: inherit; }
 
 /* A neutral active page keeps layer selection as the primary blue highlight. */
@@ -3032,7 +3032,7 @@ footer button {
 .canvas-guide-layer{position:absolute;inset:0;z-index:13;pointer-events:none;outline:none}.ruler-guide-lines{position:absolute;inset:0;pointer-events:none}
 .canvas-ruler{position:absolute;background:var(--workspace-panel,#fff);border-color:var(--workspace-border,#e6e6e6);color:var(--workspace-muted,#959595);pointer-events:auto;touch-action:none;overflow:hidden;font-size:9px;font-variant-numeric:tabular-nums;user-select:none}
 .canvas-ruler.horizontal{left:0;right:0;top:0;height:20px;border-bottom:1px solid var(--workspace-border,#e6e6e6);cursor:ns-resize}.canvas-ruler.vertical{left:0;top:0;bottom:0;width:20px;border-right:1px solid var(--workspace-border,#e6e6e6);cursor:ew-resize}
-.canvas-ruler span{position:absolute;pointer-events:none}.canvas-ruler.horizontal span{border-left:1px solid var(--workspace-border,#d0d0d0);padding-left:2px;top:5px;height:15px}.canvas-ruler.vertical span{border-top:1px solid var(--workspace-border,#d0d0d0);padding-top:2px;left:3px;width:17px;writing-mode:vertical-rl}
+.canvas-ruler canvas{position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none}.canvas-ruler span{position:absolute;pointer-events:none}.canvas-ruler.horizontal span{border-left:1px solid var(--workspace-border,#d0d0d0);padding-left:2px;top:5px;height:15px}.canvas-ruler.vertical span{border-top:1px solid var(--workspace-border,#d0d0d0);padding-top:2px;left:3px;width:17px;writing-mode:vertical-rl}
 .ruler-origin{position:absolute;left:0;top:0;width:20px;height:20px;background:var(--workspace-panel,#fff);border-right:1px solid var(--workspace-border,#e6e6e6);border-bottom:1px solid var(--workspace-border,#e6e6e6);z-index:1;box-sizing:border-box}
 .ruler-origin::before,.ruler-origin::after{content:'';position:absolute;background:#c5c8d0;pointer-events:none}
 .ruler-origin::before{left:5px;right:5px;top:9px;height:1px}
@@ -3190,7 +3190,9 @@ fieldset.geometry-position, fieldset.geometry-frame-edges { border: 0; padding: 
 .geometry-actions button, .geometry-proportion { display: grid; place-items: center; width: 23px; height: 27px; padding: 0; border-radius: 5px; }
 .geometry-actions button:hover:not(:disabled), .geometry-proportion:hover { background: var(--workspace-hover); }
 .geometry-actions button[aria-pressed="true"] { color: var(--workspace-accent); background: var(--workspace-selected); }
+.geometry-proportion-pair { display: inline-flex; align-items: center; gap: 2px; }
 .geometry-proportion { position: relative; cursor: pointer; color: var(--workspace-muted); }
+.geometry-proportion:disabled { cursor: default; opacity: 0.45; }
 .geometry-proportion:has(input:checked) { color: var(--workspace-accent); background: var(--workspace-selected); }
 .geometry-proportion:focus-within { outline: 2px solid var(--workspace-accent); outline-offset: -2px; }
 .geometry-proportion input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: inherit; }
@@ -3434,6 +3436,16 @@ html[data-reduced-motion=true] .editor-shell *, html[data-reduced-motion=true] .
 .popover-gradient-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .popover-gradient-tools .gradient-stop-bar { flex: 1 1 110px; height: 18px; margin: 0; }
 .popover-gradient-tools > button { flex: none; width: 28px; height: 28px; padding: 0; border: 0; border-radius: 6px; background: #f3f3f3; }
+.popover-gradient-stop-list { grid-column: 1 / -1; display: grid; gap: 3px; margin-top: 2px; }
+.popover-gradient-stop-head, .popover-gradient-stop-row { display: grid; grid-template-columns: 52px 26px minmax(0, 1fr) 26px; gap: 4px; align-items: center; }
+.popover-gradient-stop-head { padding: 0 2px; color: var(--workspace-muted, #666); font-size: 10px; }
+.popover-gradient-stop-head span:first-child, .popover-gradient-stop-head span:nth-child(3) { text-align: center; }
+.popover-gradient-stop-head span:last-child { text-align: center; }
+.popover-gradient-stop-row[data-selected="true"] { border-radius: 5px; outline: 1px solid var(--workspace-accent, #4597f7); }
+.popover-gradient-stop-row input { width: 100%; min-width: 0; height: 24px; padding: 0 4px; border-radius: 5px; font-size: 11px; box-sizing: border-box; }
+.popover-gradient-stop-color { width: 22px; height: 22px; padding: 0; border: 1px solid #00000022; border-radius: 5px; justify-self: center; }
+.popover-gradient-stop-delete { display: grid; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 5px; background: var(--workspace-field, #f3f3f3); color: inherit; place-items: center; cursor: pointer; }
+.popover-gradient-stop-delete:disabled { opacity: .4; cursor: default; }
 .popover-gradient-angle { display: inline-flex; align-items: center; gap: 4px; flex: 1 0 100%; }
 .property-color-popover .popover-gradient-angle-input { width: 54px; min-width: 54px; border: 1px solid var(--workspace-border, #ddd); }
 .popover-gradient-angle-input { width: 54px; height: 24px; padding: 0 5px; font-size: 11px; border-radius: 5px; background: var(--workspace-field, #f3f3f3); border: 1px solid var(--workspace-border, #ddd); color: var(--workspace-text, inherit); }
@@ -3451,6 +3463,8 @@ html[data-reduced-motion=true] .editor-shell *, html[data-reduced-motion=true] .
 .prototype-interaction-fields label { display: grid; grid-template-columns: 76px minmax(0, 1fr); align-items: center; gap: 8px; }
 .prototype-interaction-fields label > span { color: var(--workspace-muted, #6c7280); white-space: nowrap; }
 .prototype-interaction-fields select, .prototype-interaction-fields input { width: 100%; min-width: 0; height: 24px; padding: 0 6px; font-size: 11px; box-sizing: border-box; }
+.prototype-interaction-fields .app-select { width: 100%; min-width: 0; }
+.prototype-interaction-fields .app-select-trigger { width: 100%; min-height: 24px; height: 24px; padding: 0 6px; font-size: 11px; }
 .prototype-interaction-actions { display: flex; justify-content: flex-end; }
 .ellipse-arc-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; margin: 8px 0; }
 /* #4718: three equal arc columns left ~27px for the value, clipping a full
@@ -4723,7 +4737,8 @@ html[data-reduced-motion=true] .animation-modal * {
   border: 1px solid var(--workspace-border); border-radius: 9px;
   background: var(--workspace-panel); color: var(--workspace-text); box-shadow: 0 8px 24px #17203330;
 }
-.shortcut-reference header { display: flex; justify-content: space-between; align-items: center; padding: 6px 12px; }
+.shortcut-reference header { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 12px; }
+.shortcut-reference-search { flex: 1 1 auto; min-width: 70px; max-width: 210px; margin-inline-start: auto; margin-inline-end: 6px; }
 .shortcut-reference [role="tablist"] { display: flex; gap: 6px; padding: 0 12px 5px; border-bottom: 1px solid var(--workspace-border); }
 .shortcut-reference button { padding: 4px 8px; border: 0; background: transparent; color: inherit; border-radius: 4px; cursor: pointer; }
 .shortcut-reference [role="tab"][aria-selected="true"] { background: var(--workspace-selected); }
@@ -5982,7 +5997,7 @@ html[data-reduced-motion="true"] :is(
   border-color: var(--workspace-muted, #a1a1aa);
 }
 .mesh-gradient-editor .mesh-preset-button[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--workspace-accent, #0d99ff) 16%, #fff);
+  background: color-mix(in srgb, var(--workspace-accent, #0d99ff) 16%, var(--workspace-panel));
   border-color: var(--workspace-accent, #0d99ff);
   color: var(--workspace-accent, #0d99ff);
   font-weight: 600;

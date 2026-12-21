@@ -36,9 +36,11 @@ export function WidgetCatalog({ desktop, onOpenPlugins, onRunWidget, onClose }: 
       if (!current) return
       if (result.status !== 'ok') { setWidgets('unavailable'); return }
       setWidgets(acceptedDeclaredPlugins(result.plugins).flatMap(plugin => {
-        const manifest = JSON.parse(plugin.manifestText)
-        return manifest.containsWidget === true && typeof manifest.widgetApi === 'string' && manifest.widgetApi.length
-          ? [{ grant: plugin.grant, id: plugin.id, name: plugin.name }] : []
+        try {
+          const manifest = JSON.parse(plugin.manifestText)
+          return manifest.containsWidget === true && typeof manifest.widgetApi === 'string' && manifest.widgetApi.length
+            ? [{ grant: plugin.grant, id: plugin.id, name: plugin.name }] : []
+        } catch { return [] }
       }))
     }).catch(() => { if (current) setWidgets('unavailable') })
     return () => { current = false }

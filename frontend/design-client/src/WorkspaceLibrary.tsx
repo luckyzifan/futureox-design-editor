@@ -117,11 +117,11 @@ export function WorkspaceLibrary({ session, onClose }: { session: DesktopSession
             <button type="button" style={{ flex: 1, display: 'flex', alignItems: 'center', gap: 10, border: 0, background: 'transparent', cursor: 'pointer' }} disabled={busy || d.deleted} onClick={() => void action(async () => { if (await session.openWorkspace(d.id)) onClose(); else throw new Error(session.status.error || '当前设计已保留') })}>
               <span className="library-file-icon"><FileMark name={d.name} size={20} /></span><span className="library-file-name"><b>{d.name}</b><small>{libraryVersionLine(d.revision, formatLocalTimestamp(d.updatedAt, locale), locale)}</small></span>
             </button>
-            <button type="button" className="dialog-btn library-row-action" disabled={busy} onClick={() => void action(async () => {
+            {!d.deleted && <button type="button" className="dialog-btn library-row-action" disabled={busy} onClick={() => void action(async () => {
               const r = await session.listRevisions(d.id)
               if (r.status !== 'ok') throw new Error(r.status === 'cancelled' ? '已取消' : r.message)
               setHistory({ document: d, revisions: r.revisions, nextBeforeRevision: r.hasMore ? r.nextBeforeRevision : undefined })
-            })}><History size={13} aria-hidden="true" />{tr('历史版本')}</button>
+            })}><History size={13} aria-hidden="true" />{tr('历史版本')}</button>}
             <button type="button" className="dialog-btn library-row-action" disabled={busy || d.id === session.activeDocumentId} title={d.id === session.activeDocumentId ? tr('正在编辑的设计') : undefined} onClick={() => void action(async () => {
               const r = await session.trashWorkspace(d, !d.deleted)
               if (r.status !== 'ok') throw new Error(r.status === 'cancelled' ? '已取消' : r.message)
@@ -135,7 +135,7 @@ export function WorkspaceLibrary({ session, onClose }: { session: DesktopSession
           {!visibleDocuments.length && <div className="library-empty">{query ? <Search size={26} aria-hidden="true" /> : trash ? <Trash2 size={26} aria-hidden="true" /> : <FileMark size={26} kind="fd" />}<strong>{query ? tr('没有匹配的设计') : trash ? tr('回收站为空') : tr('你的设计从这里开始')}</strong><p>{query ? tr('试试其他名称，或清空搜索。') : trash ? tr('移入回收站的设计可以在这里恢复。') : tr('编辑设计后会自动保存到这里。')}</p></div>}
         </div>
         {hasMore && <div className="library-load-more"><button type="button" className="secondary" data-testid="library-load-more" disabled={busy} onClick={() => void action(loadMore)}>{tr('加载更多')}</button></div>}
-        {history && <section className="dialog-card library-history" style={{ marginTop: 4 }} aria-label={tr('文档历史版本')}>
+        {history && !history.document.deleted && <section className="dialog-card library-history" style={{ marginTop: 4 }} aria-label={tr('文档历史版本')}>
           <h3>{libraryHistoryTitle(history.document.name, locale)}</h3>
           <p className="dialog-status-note">{tr('恢复会创建新版本，保留现有历史。')}</p>
           {history.revisions.map(r => <div className="local-file-row" key={r.revision}><span>{libraryVersionLine(r.revision, formatLocalTimestamp(r.updatedAt, locale), locale)}</span>

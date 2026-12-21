@@ -7,9 +7,8 @@ use super::{
     not_found, snapshot_refs,
 };
 use crate::BackendError;
-use serde_json::{Value, json};
+use serde_json::json;
 use sqlx::{Row, Sqlite as SqlxSqlite, Transaction as SqlxTransaction};
-use std::fs;
 
 impl WorkspaceStore {
     pub async fn trash(
@@ -150,41 +149,6 @@ impl WorkspaceStore {
         Ok(head)
     }
 
-    /// Permanently delete every trashed document and compact the SQLite file.
-    /// Returns the deleted heads plus the file size before/after compaction.
-    pub async fn empty_trash(&self) -> Result<Value> {
-        self.require_reopen_reserve().await?;
-        self.delta_head.lock().await.clear();
-        let before = fs::metadata(&self.database).map(|m| m.len()).unwrap_or(0);
-        let mut tx = self.begin_immediate().await?;
-        let rows = sqlx::query("SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted FROM revisions r JOIN documents d ON d.id=r.document_id AND d.head_revision=r.revision WHERE r.deleted=1 ORDER BY r.updated_at DESC")
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(db)?;
-        let mut documents = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let head = entry(row)?;
-            Self::delete_document_rows(&mut tx, &head.id, self.schema_version).await?;
-            documents.push(head);
-        }
-        tx.commit().await.map_err(db)?;
-        let _ = self.fold_wal().await;
-        // VACUUM must run outside a transaction. Only an explicit user action
-        // pays this cost; ordinary commits stay incremental.
-        sqlx::query("VACUUM")
-            .execute(&self.sqlite().await)
-            .await
-            .map_err(db)?;
-        let _ = self.fold_wal().await;
-        let after = fs::metadata(&self.database).map(|m| m.len()).unwrap_or(0);
-        Ok(json!({
-            "documents": documents,
-            "reclaimedBytes": before.saturating_sub(after),
-            "bytesBefore": before,
-            "bytesAfter": after,
-        }))
-    }
-
     async fn replay_purge(
         tx: &mut SqlxTransaction<'_, SqlxSqlite>,
         mutation: &str,
@@ -239,7 +203,13 @@ impl WorkspaceStore {
         }
         let (head_doc, mut verified_assets) =
             Self::head_with_assets(&mut tx, id, Some(expected)).await?;
-        head_doc.ok_or_else(not_found)?;
+        let head_doc = head_doc.ok_or_else(not_found)?;
+        if head_doc.entry.deleted {
+            return Err(BackendError::new(
+                "WORKSPACE_DELETED",
+                "Restore this deleted document from the trash before restoring a revision",
+            ));
+        }
         let row = sqlx::query("SELECT document_id,revision,name,hash,updated_at,deleted,encoding,CASE WHEN length(snapshot)<=? THEN snapshot ELSE NULL END AS snapshot FROM revisions WHERE document_id=? AND revision=?")
             .bind(crate::workspace_snapshot::snapshot_byte_limit() as i64).bind(id)
             .bind(revision)

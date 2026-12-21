@@ -440,6 +440,13 @@ function devicePresetFromFigma(device: Record<string, unknown>): DeviceFramePres
   }
   if (identifier.includes('IPHONE')) {
     if (identifier.includes('_SE')) return 'iphone-se'
+    if (identifier.includes('18') && (identifier.includes('PRO_MAX') || identifier.includes('PROMAX'))) return 'iphone-18-pro-max'
+    if (identifier.includes('18') && identifier.includes('PRO')) return 'iphone-18-pro'
+    if (identifier.includes('17') && identifier.includes('AIR')) return 'iphone-17-air'
+    if (identifier.includes('17') && (identifier.includes('PRO_MAX') || identifier.includes('PROMAX') || identifier.includes('PLUS'))) return 'iphone-17-pro-max'
+    if (identifier.includes('17') && identifier.includes('PRO')) return 'iphone-17-pro'
+    if (identifier.includes('17')) return 'iphone-17'
+    if (identifier.includes('AIR')) return 'iphone-17-air'
     if (identifier.includes('PRO_MAX') || identifier.includes('PROMAX') || identifier.includes('PLUS')) return 'iphone-16-pro-max'
     if (identifier.includes('PRO')) return 'iphone-16-pro'
     if (identifier.includes('16')) return 'iphone-16'
@@ -452,6 +459,10 @@ function devicePresetFromFigma(device: Record<string, unknown>): DeviceFramePres
 
 function devicePresetFromSize(width: number, height: number): DeviceFramePresetId | undefined {
   const short = Math.min(width, height), long = Math.max(width, height)
+  if (short === 420 && long === 912) return 'iphone-17-air'
+  if (short === 393 && long === 852) return 'iphone-16'
+  if (short === 402 && long === 874) return 'iphone-16-pro'
+  if (short === 440 && long === 956) return 'iphone-16-pro-max'
   if (short >= 400 && short <= 460 && long >= 900) return 'iphone-16-pro-max'
   if (short >= 360 && short <= 400 && long >= 780 && long <= 900) {
     return short <= 380 ? 'iphone-se' : 'iphone-16-pro'

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent } from 'react'
 import { desktopBridge } from './desktop'
 import { withDesktopProgress } from './desktop-progress'
 import type { Editor } from './engine'
@@ -74,6 +74,15 @@ export function PrintDialog({
 
   const [mode, setMode] = useState<PrintDialogMode>(initialMode)
   const [setup, setSetup] = useState<PageSetupConfig>(() => loadPageSetup())
+  const [numericDrafts, setNumericDrafts] = useState<Record<string, string>>(() => ({
+    customWidthMm: String(setup.customWidthMm),
+    customHeightMm: String(setup.customHeightMm),
+    scalePercent: String(setup.scalePercent),
+    'margin-top': String(setup.marginsMm.top),
+    'margin-right': String(setup.marginsMm.right),
+    'margin-bottom': String(setup.marginsMm.bottom),
+    'margin-left': String(setup.marginsMm.left),
+  }))
   const [scope, setScope] = useState<PrintScope>(() => {
     const frames = collectPrintableSheets(s.doc, s.page, s.selection, 'page-frames')
     if (frames.length > 0) return 'page-frames'
@@ -117,6 +126,51 @@ export function PrintDialog({
     setSetup(prev => normalizePageSetup({ ...prev, ...patch }))
     setStatus('')
   }, [])
+  const collectDraftSetup = (): PageSetupConfig => {
+    const valueOf = (key: string, fallback: number) => {
+      const draft = numericDrafts[key]
+      if (draft === undefined) return fallback
+      const trimmed = draft.trim()
+      const parsed = trimmed === '' ? NaN : Number(trimmed)
+      return Number.isFinite(parsed) ? parsed : fallback
+    }
+    return normalizePageSetup({
+      ...setup,
+      customWidthMm: valueOf('customWidthMm', setup.customWidthMm),
+      customHeightMm: valueOf('customHeightMm', setup.customHeightMm),
+      scalePercent: valueOf('scalePercent', setup.scalePercent),
+      marginsMm: {
+        top: valueOf('margin-top', setup.marginsMm.top),
+        right: valueOf('margin-right', setup.marginsMm.right),
+        bottom: valueOf('margin-bottom', setup.marginsMm.bottom),
+        left: valueOf('margin-left', setup.marginsMm.left),
+      },
+    })
+  }
+
+  const commitNumericDraft = (
+    key: string,
+    raw: string,
+    apply: (value: number, current: PageSetupConfig) => Partial<PageSetupConfig>,
+    read: (next: PageSetupConfig) => number,
+  ) => {
+    const trimmed = raw.trim()
+    const value = trimmed === '' ? NaN : Number(trimmed)
+    if (!Number.isFinite(value)) {
+      setNumericDrafts(prev => ({ ...prev, [key]: String(read(setup)) }))
+      return
+    }
+    const next = normalizePageSetup({ ...setup, ...apply(value, setup) })
+    setSetup(next)
+    setNumericDrafts(prev => ({ ...prev, [key]: String(read(next)) }))
+    setStatus('')
+  }
+  const numericKeyDown = (commit: (raw: string) => void) => (event: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+    if (event.key !== 'Enter') return
+    event.preventDefault()
+    commit(event.currentTarget.value)
+  }
 
   const renderAllSheets = useCallback(async (
     signal: AbortSignal,
@@ -133,7 +187,9 @@ export function PrintDialog({
     if (renderSheet) {
       for (const [index, plan] of plans.entries()) {
         if (signal.aborted) throw new Error(tx('打印已取消', 'Printing cancelled'))
-        deliver(await renderSheet(plan, signal), index)
+        const sheet = await renderSheet(plan, signal)
+        if (signal.aborted) throw new Error(tx('打印已取消', 'Printing cancelled'))
+        deliver(sheet, index)
       }
       return rendered
     }
@@ -238,7 +294,11 @@ export function PrintDialog({
   async function executePrint(outputMode: 'print' | 'pdf') {
     if (busy || !plans.length) return
     if (!commitExportEdits(editor)) return
-    savePageSetup(setup)
+    const session = editor.sessionGeneration
+    const documentRef = editor.state.doc
+    const documentChanged = () => editor.sessionGeneration !== session || editor.state.doc !== documentRef
+    const printSetup = collectDraftSetup()
+    savePageSetup(printSetup)
     previewAbortRef.current?.abort()
     previewAbortRef.current = null
     setPreviewBusy(false)
@@ -248,6 +308,17 @@ export function PrintDialog({
     abortRef.current = controller
     const requestId = createPrintRequestId()
     hostRequestRef.current = requestId
+    let sessionChanged = false
+    const stopSessionWatch = editor.subscribe(() => {
+      if (!documentChanged()) return
+      sessionChanged = true
+      controller.abort()
+      const pendingRequest = hostRequestRef.current
+      if (pendingRequest) {
+        hostRequestRef.current = null
+        void desktopBridge()?.cancelPrintDocument?.(pendingRequest).catch(() => {})
+      }
+    })
     setBusy(true)
     setStatus(
       outputMode === 'pdf'
@@ -259,32 +330,36 @@ export function PrintDialog({
         let prepared = 0
         const rendered = await renderAllSheets(controller.signal, report, {
           onSheet: () => {
-            if (controller.signal.aborted) return
+            if (controller.signal.aborted || documentChanged()) return
             prepared += 1
             setStatus(outputMode === 'pdf'
               ? tx(`正在生成打印 PDF… ${prepared}/${plans.length}`, `Generating print PDF… ${prepared}/${plans.length}`)
               : tx(`正在准备打印页… ${prepared}/${plans.length}`, `Preparing print sheets… ${prepared}/${plans.length}`))
           },
         })
-        if (controller.signal.aborted) return rendered
+        if (controller.signal.aborted || documentChanged()) return rendered
         setPreviews(rendered)
         report(0.85)
-        const html = buildPrintableHtmlDocument(rendered, setup, s.doc.name)
+        const html = buildPrintableHtmlDocument(rendered, printSetup, s.doc.name)
         if (utf8ByteLength(html) > PRINT_HTML_BYTE_LIMIT) {
           throw new Error(tx(
             '打印内容超过 32 MiB 上限。请缩小打印范围或降低缩放比例后重试。',
             'Printable content exceeds the 32 MiB limit. Reduce the print scope or scale and try again.',
           ))
         }
+        if (documentChanged()) {
+          controller.abort()
+          return rendered
+        }
         if (desktop?.printDocument) {
-          const request = toDesktopPrintRequest(setup, {
+          const request = toDesktopPrintRequest(printSetup, {
             mode: outputMode,
             html,
             filename: `${s.doc.name || 'Untitled'}.pdf`,
             requestId,
           })
           const result = await desktop.printDocument(request)
-          if (controller.signal.aborted) return rendered
+          if (controller.signal.aborted || documentChanged()) return rendered
           if (result.status === 'cancelled') {
             setStatus(tx('已取消打印', 'Print cancelled.'))
           } else if (result.status === 'ok') {
@@ -300,18 +375,23 @@ export function PrintDialog({
         }
         // Web fallback: cleanly frame exact rendered sheets via @media print and window.print().
         webCleanupRef.current?.()
-        webCleanupRef.current = runWebPrintFallback(rendered, setup)
+        webCleanupRef.current = runWebPrintFallback(rendered, printSetup)
         setStatus(tx(`已调用浏览器打印（共 ${rendered.length} 页）`, `Opened browser print dialog (${rendered.length} sheet(s)).`))
         return rendered
       }, 0.1, controller.signal)
-      if (!controller.signal.aborted && !sheets.length) {
+      if (sessionChanged || documentChanged()) {
+        setStatus(tx('文档已切换，请重新打印。', 'The document changed. Print again.'))
+      } else if (!controller.signal.aborted && !sheets.length) {
         setStatus(tx('没有可打印内容', 'Nothing to print.'))
       }
     } catch (error) {
-      if (!controller.signal.aborted) {
+      if (sessionChanged || documentChanged()) {
+        setStatus(tx('文档已切换，请重新打印。', 'The document changed. Print again.'))
+      } else if (!controller.signal.aborted) {
         setStatus(error instanceof Error ? error.message : String(error))
       }
     } finally {
+      stopSessionWatch()
       if (hostRequestRef.current === requestId) hostRequestRef.current = null
       if (abortRef.current === controller) {
         abortRef.current = null
@@ -424,8 +504,19 @@ export function PrintDialog({
                     type="number"
                     min={50}
                     max={1000}
-                    value={setup.customWidthMm}
-                    onChange={event => updateSetup({ customWidthMm: Number(event.target.value) })}
+                    value={numericDrafts.customWidthMm ?? String(setup.customWidthMm)}
+                    onChange={event => {
+                      const value = event.target.value
+                      setNumericDrafts(prev => ({ ...prev, customWidthMm: value }))
+                    }}
+                    onInput={event => {
+                      const value = event.currentTarget.value
+                      setNumericDrafts(prev => ({ ...prev, customWidthMm: value }))
+                    }}
+                    onBlur={event => commitNumericDraft('customWidthMm', event.currentTarget.value,
+                      (value) => ({ customWidthMm: value }), next => next.customWidthMm)}
+                    onKeyDown={numericKeyDown(raw => commitNumericDraft('customWidthMm', raw,
+                      (value) => ({ customWidthMm: value }), next => next.customWidthMm))}
                   />
                 </label>
                 <label className="dialog-field">
@@ -435,8 +526,19 @@ export function PrintDialog({
                     type="number"
                     min={50}
                     max={1000}
-                    value={setup.customHeightMm}
-                    onChange={event => updateSetup({ customHeightMm: Number(event.target.value) })}
+                    value={numericDrafts.customHeightMm ?? String(setup.customHeightMm)}
+                    onChange={event => {
+                      const value = event.target.value
+                      setNumericDrafts(prev => ({ ...prev, customHeightMm: value }))
+                    }}
+                    onInput={event => {
+                      const value = event.currentTarget.value
+                      setNumericDrafts(prev => ({ ...prev, customHeightMm: value }))
+                    }}
+                    onBlur={event => commitNumericDraft('customHeightMm', event.currentTarget.value,
+                      (value) => ({ customHeightMm: value }), next => next.customHeightMm)}
+                    onKeyDown={numericKeyDown(raw => commitNumericDraft('customHeightMm', raw,
+                      (value) => ({ customHeightMm: value }), next => next.customHeightMm))}
                   />
                 </label>
               </div>
@@ -476,8 +578,19 @@ export function PrintDialog({
                   type="number"
                   min={10}
                   max={400}
-                  value={setup.scalePercent}
-                  onChange={event => updateSetup({ scalePercent: Number(event.target.value) })}
+                  value={numericDrafts.scalePercent ?? String(setup.scalePercent)}
+                  onChange={event => {
+                    const value = event.target.value
+                    setNumericDrafts(prev => ({ ...prev, scalePercent: value }))
+                  }}
+                  onInput={event => {
+                    const value = event.currentTarget.value
+                    setNumericDrafts(prev => ({ ...prev, scalePercent: value }))
+                  }}
+                  onBlur={event => commitNumericDraft('scalePercent', event.currentTarget.value,
+                    (value) => ({ scalePercent: value }), next => next.scalePercent)}
+                  onKeyDown={numericKeyDown(raw => commitNumericDraft('scalePercent', raw,
+                    (value) => ({ scalePercent: value }), next => next.scalePercent))}
                 />
               </label>
             )}
@@ -492,12 +605,21 @@ export function PrintDialog({
                       type="number"
                       min={0}
                       max={100}
-                      value={setup.marginsMm[edge]}
-                      onChange={event =>
-                        updateSetup({
-                          marginsMm: { ...setup.marginsMm, [edge]: Number(event.target.value) },
-                        })
-                      }
+                      value={numericDrafts[`margin-${edge}`] ?? String(setup.marginsMm[edge])}
+                      onChange={event => {
+                        const value = event.target.value
+                        setNumericDrafts(prev => ({ ...prev, [`margin-${edge}`]: value }))
+                      }}
+                      onInput={event => {
+                        const value = event.currentTarget.value
+                        setNumericDrafts(prev => ({ ...prev, [`margin-${edge}`]: value }))
+                      }}
+                      onBlur={event => commitNumericDraft(`margin-${edge}`, event.currentTarget.value,
+                        (value, current) => ({ marginsMm: { ...current.marginsMm, [edge]: value } }),
+                        next => next.marginsMm[edge])}
+                      onKeyDown={numericKeyDown(raw => commitNumericDraft(`margin-${edge}`, raw,
+                        (value, current) => ({ marginsMm: { ...current.marginsMm, [edge]: value } }),
+                        next => next.marginsMm[edge]))}
                     />
                   </label>
                 ))}
@@ -632,7 +754,10 @@ export function PrintDialog({
             type="button"
             className="dialog-btn"
             disabled={busy}
-            onClick={() => setMode(mode === 'page-setup' ? 'print' : 'page-setup')}
+            onClick={() => {
+              setSetup(collectDraftSetup())
+              setMode(mode === 'page-setup' ? 'print' : 'page-setup')
+            }}
           >
             {mode === 'page-setup' ? tx('前往打印…', 'Continue to Print…') : tx('打印设置…', 'Page Setup…')}
           </button>
@@ -646,7 +771,7 @@ export function PrintDialog({
                 className="dialog-btn primary"
                 disabled={busy}
                 onClick={() => {
-                  savePageSetup(setup)
+                  savePageSetup(collectDraftSetup())
                   setStatus(tx('已保存页面设置', 'Page setup saved.'))
                   closeDialog()
                 }}

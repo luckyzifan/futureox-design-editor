@@ -12,6 +12,7 @@ import { interfacePreference } from './interface-preference'
 import { topPerformanceFindDocument } from './layer-find-fixture'
 import { closeLayerFind, layerFindSnapshot } from './layer-find-session'
 import { shortcutPreference } from './shortcut-preference'
+import { blank, node } from './model'
 
 vi.mock('./kernel/Surface', async () => {
   const { useLayoutEffect } = await import('react')
@@ -304,6 +305,46 @@ test('single replace replaces the selected match, jumps to the next match, and k
   expect(replaceOne().disabled).toBe(false)
   expect(document.querySelector('.layer-find-locked-notice')).toBeNull()
 
+})
+
+test('#4860 replace labels are distinct, whitespace queries are searchable, and single replace keeps the layer while matches remain', async () => {
+  const doc = blank('Find replace fixes')
+  const first = node('text'); first.name = 'First'; first.text = 'foo  bar foo'
+  const second = node('text'); second.name = 'Second'; second.text = 'foo only'
+  doc.nodes[first.id] = first; doc.nodes[second.id] = second; doc.pages[0].children = [first.id, second.id]
+  editor.load(doc)
+  await renderLayers()
+  await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="搜索图层"]')!.click())
+  const search = document.querySelector<HTMLInputElement>('.layer-search input')!
+  await typeQuery('foo')
+  await act(async () => document.querySelector<HTMLButtonElement>('[data-find-mode="replace"]')!.click())
+  expect(document.querySelectorAll('button').length).toBeGreaterThan(0)
+  const replaceButtons = [...document.querySelectorAll<HTMLButtonElement>('button')].filter(item => item.textContent === '替换')
+  expect(replaceButtons).toHaveLength(1)
+  expect(document.querySelector<HTMLButtonElement>('[data-find-mode="replace"]')!.textContent).toBe('查找替换')
+  const field = document.querySelector<HTMLInputElement>('[aria-label="替换为"]')!
+  await act(async () => {
+    field.focus()
+    const tracker = (field as HTMLInputElement & { _valueTracker?: { setValue(value: string): void } })._valueTracker
+    tracker?.setValue('')
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(field, 'baz')
+    field.dispatchEvent(new Event('input', { bubbles: true }))
+    field.dispatchEvent(new KeyboardEvent('keyup', { key: 'z', bubbles: true }))
+  })
+  const status = () => document.querySelector<HTMLElement>('.layer-find-nav:not([data-find-actions]) [role="status"]')!
+  await typeQuery('  ')
+  expect(status().textContent).not.toBe('输入图层名称或文字')
+  await typeQuery('foo')
+  await act(async () => { editor.select([first.id]) })
+  const replaceOne = document.querySelector<HTMLButtonElement>('[data-find-action="replace"]')!
+  expect(replaceOne.disabled).toBe(false)
+  await act(async () => replaceOne.click())
+  expect(editor.state.doc.nodes[first.id].text).toBe('baz  bar foo')
+  expect(editor.state.selection).toEqual([first.id])
+  await act(async () => replaceOne.click())
+  expect(editor.state.doc.nodes[first.id].text).toBe('baz  bar baz')
+  expect(editor.state.doc.nodes[second.id].text).toBe('foo only')
+  expect(editor.state.selection).toEqual([second.id])
 })
 
 test('case-insensitive same-text replacement is a no-op, not a locked notice', async () => {

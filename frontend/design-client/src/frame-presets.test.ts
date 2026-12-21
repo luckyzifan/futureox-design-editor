@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest'
 import { Editor } from './engine'
 import { blank,node } from './model'
+import { interfacePreference } from './interface-preference'
 import { createPresetFrame,framePlacementRight,filterFramePresets,frameCategories,framePresets,sketchFramePresets,validFrameSize } from './frame-presets'
 
 test('reference catalogue preserves logical sizes, category and searchable names',()=>{
@@ -118,4 +119,20 @@ test('placement rejects shared child references and nonfinite geometry without s
  expect(()=>framePlacementRight(doc,doc.pages[0].id)).toThrow('Invalid frame placement hierarchy')
  doc.pages[0].children=[a.id];b.transform[4]=Infinity
  expect(()=>framePlacementRight(doc,doc.pages[0].id)).toThrow('Invalid frame placement bounds')
+})
+
+
+test('successive Sketch preset frames tile horizontally with their top edges aligned', () => {
+  interfacePreference.set({ uiMode: 'sketch' })
+  const editor = new Editor(blank())
+  try {
+    const a = createPresetFrame(editor, { name: 'First', width: 200, height: 100 }).id!
+    const b = createPresetFrame(editor, { name: 'Second', width: 120, height: 80 }).id!
+    const first = editor.state.doc.nodes[a], second = editor.state.doc.nodes[b]
+    expect(first.transform.slice(4)).toEqual([0, 0])
+    expect(second.transform.slice(4)).toEqual([264, 0])
+  } finally {
+    interfacePreference.reset()
+    editor.dispose()
+  }
 })

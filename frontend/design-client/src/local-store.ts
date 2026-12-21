@@ -271,7 +271,7 @@ export async function localSave(
   }
 }
 /** Newest-first revision list of one local document, without snapshot payloads. */
-export async function listRevisions(documentId: string): Promise<LocalRevisionEntry[]> {
+export async function listRevisions(documentId: string, milestonesOnly = false): Promise<LocalRevisionEntry[]> {
   return localTransaction(['revisions'], 'readonly', (tx) => new Promise<LocalRevisionEntry[]>((resolve, reject) => {
     const entries: LocalRevisionEntry[] = []
     // A value cursor still clones one stored snapshot per step. Retain only its
@@ -284,15 +284,17 @@ export async function listRevisions(documentId: string): Promise<LocalRevisionEn
         const row = cursor.result
         if (!row) { resolve(entries); return }
         const { documentId: id, revision, summary, milestoneTitle, milestoneNote, isMilestone, createdAt } = row.value as LocalRevisionRecord
-        entries.push({
-          documentId: id,
-          revision,
-          summary,
-          ...(milestoneTitle ? { milestoneTitle } : {}),
-          ...(milestoneNote ? { milestoneNote } : {}),
-          ...(isMilestone ? { isMilestone } : {}),
-          createdAt,
-        })
+        if (!milestonesOnly || isMilestone || milestoneTitle) {
+          entries.push({
+            documentId: id,
+            revision,
+            summary,
+            ...(milestoneTitle ? { milestoneTitle } : {}),
+            ...(milestoneNote ? { milestoneNote } : {}),
+            ...(isMilestone ? { isMilestone } : {}),
+            createdAt,
+          })
+        }
         row.continue()
       } catch (error) { reject(error) }
     }

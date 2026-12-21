@@ -1,13 +1,15 @@
 import { pageOfNode } from './canvas-navigation'
+import { cloneValue } from './draft'
 import { editableNetwork } from './editable-network'
 import type { Editor } from './engine'
 import { bounds, inverse, multiply, worldMatrix } from './geometry'
 import { interfacePreference } from './interface-preference'
 import { activateDocumentFonts, kernelTextLayout } from './kernel/picking'
-import { container, node, paint, type DesignNode, type Matrix, type Network, type Point } from './model'
+import { container, node, paint, type DesignDocument, type DesignNode, type Matrix, type Network, type Point } from './model'
 import { pathNetwork } from './path-network'
 import { sketchLayerPreference } from './sketch-layer-preference'
 import { bytesToDataUrl, readBlobBytes } from './shared/encoding'
+import { strokeHasInk } from './stroke-ink'
 
 function hasLockedAncestorOrSelf(editor: Editor): boolean {
   const { doc, selection } = editor.state
@@ -147,8 +149,12 @@ function rebaseNetwork(network: Network): { network: Network; offset: Point; wid
 }
 
 function canOutlineSingleInSketch(layer: DesignNode | undefined): boolean {
-  if (!layer || container(layer) || layer.kind === 'slice' || layer.instanceOrigin) return false
-  if (layer.strokes.some(stroke => stroke.visible && stroke.width > 0) && layer.kind !== 'text') return true
+  if (!layer || layer.kind === 'slice' || layer.instanceOrigin) return false
+  if (container(layer)) {
+    if (layer.component || layer.componentSet || layer.instance) return false
+    return layer.strokes.some(stroke => strokeHasInk(layer, stroke))
+  }
+  if (layer.strokes.some(stroke => strokeHasInk(layer, stroke)) && layer.kind !== 'text') return true
   if (layer.kind === 'text') return layer.text.trim().length > 0
   return layer.kind !== 'vector'
 }
@@ -163,10 +169,12 @@ export function canSketchConvertToOutlines(editor: Editor): boolean {
   const { doc } = editor.state
   const parents = editor.parentMap(doc)
   if (ids.some(id => !parents.get(id))) return false
-  return ids.every(id => canOutlineSingleInSketch(doc.nodes[id]))
+  const layers = ids.map(id => doc.nodes[id])
+  if (layers.some(layer => layer.kind === 'text') && layers.some(container)) return false
+  return layers.every(canOutlineSingleInSketch)
 }
 
-type OutlinePlan = { network: Network; width: number; height: number; transform: Matrix; fillColor?: string }
+export type OutlinePlan = { network: Network; width: number; height: number; transform: Matrix; fillColor?: string }
 
 function clearOutlineSource(target: DesignNode) {
   target.text = ''
@@ -204,6 +212,7 @@ function applyOutlinePlan(target: DesignNode, plan: OutlinePlan) {
 }
 
 function textOutlinePlans(layer: DesignNode): OutlinePlan[] {
+  if (!layer.text.trim().length) return []
   const layout = kernelTextLayout(layer)
   const spans = layout.spans.filter(span => span.path.trim())
   if (!spans.length) return []
@@ -232,13 +241,58 @@ function outlineGroupChildren(source: DesignNode, plans: OutlinePlan[]): DesignN
   return plans.map((plan, index) => {
     const child = node('vector')
     child.name = `${source.name} ${index + 1}`
-    child.fills = structuredClone(source.fills)
-    child.strokes = structuredClone(source.strokes)
+    child.fills = cloneValue(source.fills)
+    child.strokes = cloneValue(source.strokes)
     if (source.styleRefs?.fills) child.styleRefs = { fills: source.styleRefs.fills }
     if (source.styleRefs?.strokes) (child.styleRefs ??= {}).strokes = source.styleRefs.strokes
     applyOutlinePlan(child, plan)
     return child
   })
+}
+
+export function planTextOutlines(doc: DesignDocument, layers: readonly DesignNode[]): Map<string, OutlinePlan[]> {
+  const textLayers = layers.filter(layer => layer.kind === 'text')
+  if (!textLayers.length) return new Map()
+  activateDocumentFonts(doc)
+  const plans = new Map<string, OutlinePlan[]>()
+  for (const layer of textLayers) {
+    const next = textOutlinePlans(layer)
+    if (next.length) plans.set(layer.id, next)
+  }
+  return plans
+}
+
+/** Apply outline plans in place inside the caller's atomic change. */
+export function applyTextOutlines(draft: DesignDocument, plansById: ReadonlyMap<string, OutlinePlan[]>): void {
+  const groups = new Map<string, DesignNode[]>()
+  for (const [id, plans] of plansById) {
+    if (plans.length > 1) {
+      const source = draft.nodes[id]
+      if (source) groups.set(id, outlineGroupChildren(source, plans))
+    }
+  }
+  for (const [id, plans] of plansById) {
+    const target = draft.nodes[id]
+    if (!target) continue
+    const children = groups.get(id)
+    if (!children) {
+      applyOutlinePlan(target, plans[0])
+      continue
+    }
+    clearOutlineSource(target)
+    target.kind = 'group'
+    target.fills = []
+    target.strokes = []
+    delete target.styleRefs?.fills
+    delete target.styleRefs?.strokes
+    if (target.bindings) {
+      for (const field of Object.keys(target.bindings)) {
+        if (field.startsWith('fills.') || field.startsWith('strokes.')) delete target.bindings[field]
+      }
+    }
+    target.children = children.map(child => child.id)
+    for (const child of children) draft.nodes[child.id] = child
+  }
 }
 
 export async function sketchConvertToOutlines(editor: Editor): Promise<void> {
@@ -247,17 +301,13 @@ export async function sketchConvertToOutlines(editor: Editor): Promise<void> {
   const ids = editor.topSelection()
   const layers = ids.map(id => doc.nodes[id]).filter(Boolean)
   if (layers.every(layer => layer.kind !== 'text') &&
-      layers.some(layer => layer.strokes.some(stroke => stroke.visible && stroke.width > 0))) {
+      layers.some(layer => layer.strokes.some(stroke => strokeHasInk(layer, stroke)))) {
     await editor.geometry('outline')
     return
   }
-  activateDocumentFonts(doc)
-  const converted = new Map<string, OutlinePlan[]>()
+  const converted = planTextOutlines(doc, layers)
   for (const layer of layers) {
-    if (layer.kind === 'text') {
-      const plans = textOutlinePlans(layer)
-      if (plans.length) converted.set(layer.id, plans)
-    } else if (layer.kind !== 'vector') {
+    if (layer.kind !== 'text' && layer.kind !== 'vector') {
       converted.set(layer.id, [{
         network: editableNetwork(layer),
         width: layer.width,
@@ -267,30 +317,7 @@ export async function sketchConvertToOutlines(editor: Editor): Promise<void> {
     }
   }
   if (!converted.size) return
-  const groups = new Map<string, DesignNode[]>()
-  for (const [id, plans] of converted) {
-    if (plans.length > 1) groups.set(id, outlineGroupChildren(doc.nodes[id], plans))
-  }
   editor.change('转换为轮廓', draft => {
-    for (const [id, plans] of converted) {
-      const target = draft.nodes[id]
-      if (!target) continue
-      const children = groups.get(id)
-      if (!children) {
-        applyOutlinePlan(target, plans[0])
-        continue
-      }
-      clearOutlineSource(target)
-      target.kind = 'group'
-      target.fills = []
-      target.strokes = []
-      delete target.styleRefs?.fills
-      delete target.styleRefs?.strokes
-      for (const field of Object.keys(target.bindings ?? {})) {
-        if (field.startsWith('fills.') || field.startsWith('strokes.')) delete target.bindings![field]
-      }
-      target.children = children.map(child => child.id)
-      for (const child of children) draft.nodes[child.id] = child
-    }
+    applyTextOutlines(draft, converted)
   }, ids, ids)
 }

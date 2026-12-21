@@ -15,6 +15,12 @@ import './export-presets-manager.css'
 
 const EMPTY_ITEM = (): ExportPresetItem => ({ scale: 1, suffix: '', format: 'png', mode: 'suffix' })
 
+function presetFormatLabel(format: ExportPresetFormat): string {
+  if (format === 'jpeg') return 'JPG'
+  if (format === 'pdf-vector') return 'PDF (Vector)'
+  return format.toUpperCase()
+}
+
 export function ExportPresetsManager({
   onApply,
   compact = false,
@@ -30,13 +36,19 @@ export function ExportPresetsManager({
   const [creating, setCreating] = useState(false)
   const [draftName, setDraftName] = useState('')
   const [draftItems, setDraftItems] = useState<ExportPresetItem[]>([EMPTY_ITEM()])
+  const [scaleDrafts, setScaleDrafts] = useState<string[]>([String(EMPTY_ITEM().scale)])
   const [status, setStatus] = useState('')
+
+  const setItemsDraft = (items: ExportPresetItem[]) => {
+    setDraftItems(items)
+    setScaleDrafts(items.map(item => String(item.scale)))
+  }
 
   const startCreate = () => {
     setEditingId(null)
     setCreating(true)
     setDraftName('')
-    setDraftItems([
+    setItemsDraft([
       { scale: 1, suffix: '', format: 'png', mode: 'suffix' },
       { scale: 2, suffix: '@2x', format: 'png', mode: 'suffix' },
     ])
@@ -47,24 +59,33 @@ export function ExportPresetsManager({
     setCreating(false)
     setEditingId(preset.id)
     setDraftName(preset.name)
-    setDraftItems(preset.items.map(item => ({ ...item })))
+    setItemsDraft(preset.items.map(item => ({ ...item })))
     setStatus('')
   }
 
   const cancelDraft = () => {
     setCreating(false)
     setEditingId(null)
+    setScaleDrafts([])
     setStatus('')
   }
 
   const saveDraft = () => {
     try {
+      const items = draftItems.map((item, index) => {
+        const raw = scaleDrafts[index]
+        if (raw === undefined) return item
+        const trimmed = raw.trim()
+        const value = trimmed === '' ? NaN : Number(trimmed)
+        if (!Number.isFinite(value) || value < 0.001 || value > 128) return item
+        return { ...item, scale: Number(value.toFixed(4)) }
+      })
       if (creating) {
-        exportPresetsPreference.createPreset(draftName, draftItems)
+        exportPresetsPreference.createPreset(draftName, items)
         setCreating(false)
         setStatus(tx('已创建导出预设', 'Export preset created.'))
       } else if (editingId) {
-        exportPresetsPreference.updatePreset(editingId, { name: draftName, items: draftItems })
+        exportPresetsPreference.updatePreset(editingId, { name: draftName, items })
         setEditingId(null)
         setStatus(tx('已更新导出预设', 'Export preset updated.'))
       }
@@ -75,6 +96,25 @@ export function ExportPresetsManager({
 
   const updateRow = (index: number, patch: Partial<ExportPresetItem>) => {
     setDraftItems(prev => prev.map((item, i) => (i === index ? { ...item, ...patch } : item)))
+  }
+
+  const commitScale = (index: number, raw: string) => {
+    const item = draftItems[index]
+    if (!item) return
+    const trimmed = raw.trim()
+    const value = trimmed === '' ? NaN : Number(trimmed)
+    if (!Number.isFinite(value) || value < 0.001 || value > 128) {
+      setScaleDrafts(prev => prev.map((draft, i) => (i === index ? String(item.scale) : draft)))
+      return
+    }
+    const scale = Number(value.toFixed(4))
+    updateRow(index, { scale })
+    setScaleDrafts(prev => prev.map((draft, i) => (i === index ? String(scale) : draft)))
+  }
+
+  const removeRow = (index: number) => {
+    setDraftItems(prev => prev.filter((_, i) => i !== index))
+    setScaleDrafts(prev => prev.filter((_, i) => i !== index))
   }
 
   return (
@@ -112,6 +152,13 @@ export function ExportPresetsManager({
         <div
           className="export-preset-editor"
           data-testid="export-preset-editor"
+          onKeyDown={event => {
+            if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+            if (event.key !== 'Escape') return
+            event.preventDefault()
+            event.stopPropagation()
+            if (!event.repeat) cancelDraft()
+          }}
           style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: 10, border: '1px solid var(--workspace-border, #d5d8df)', borderRadius: 8, background: 'var(--workspace-field, #f7f8fa)' }}
         >
           <label style={{ display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11 }}>
@@ -136,8 +183,22 @@ export function ExportPresetsManager({
                   max={128}
                   step="any"
                   style={{ width: 64 }}
-                  value={item.scale}
-                  onChange={event => updateRow(index, { scale: Number(event.target.value) })}
+                  value={scaleDrafts[index] ?? String(item.scale)}
+                  onChange={event => {
+                    const value = event.target.value
+                    setScaleDrafts(prev => prev.map((draft, i) => (i === index ? value : draft)))
+                  }}
+                  onInput={event => {
+                    const value = event.currentTarget.value
+                    setScaleDrafts(prev => prev.map((draft, i) => (i === index ? value : draft)))
+                  }}
+                  onBlur={event => commitScale(index, event.currentTarget.value)}
+                  onKeyDown={event => {
+                    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+                    if (event.key !== 'Enter') return
+                    event.preventDefault()
+                    commitScale(index, event.currentTarget.value)
+                  }}
                 />
                 <AppSelect<'suffix' | 'prefix'>
                   ariaLabel={tx(`规则前后缀模式 ${index + 1}`, `Item affix mode ${index + 1}`)}
@@ -164,7 +225,7 @@ export function ExportPresetsManager({
                   minMenuWidth={130}
                   options={EXPORT_PRESET_FORMATS.map(fmt => ({
                     value: fmt,
-                    label: fmt === 'jpeg' ? 'JPG' : fmt === 'pdf-vector' ? 'PDF (Vector)' : fmt.toUpperCase(),
+                    label: presetFormatLabel(fmt),
                   }))}
                   onChange={format => updateRow(index, { format })}
                 />
@@ -172,7 +233,7 @@ export function ExportPresetsManager({
                   type="button"
                   aria-label={tx(`删除规则 ${index + 1}`, `Remove item ${index + 1}`)}
                   disabled={draftItems.length <= 1}
-                  onClick={() => setDraftItems(prev => prev.filter((_, i) => i !== index))}
+                  onClick={() => removeRow(index)}
                 >
                   ×
                 </button>
@@ -185,7 +246,11 @@ export function ExportPresetsManager({
               type="button"
               className="dialog-btn"
               disabled={draftItems.length >= MAX_ITEMS_PER_PRESET}
-              onClick={() => setDraftItems(prev => [...prev, EMPTY_ITEM()])}
+              onClick={() => {
+                const item = EMPTY_ITEM()
+                setDraftItems(prev => [...prev, item])
+                setScaleDrafts(prev => [...prev, String(item.scale)])
+              }}
             >
               {tx('＋ 添加规则', '+ Add item')}
             </button>
@@ -256,7 +321,7 @@ export function ExportPresetsManager({
             <small className="export-preset-description">
               {preset.items.map((item, index) => (
                 <span key={index} className="export-preset-description-item" style={{ whiteSpace: 'nowrap' }}>
-                  {`${item.scale}x ${item.suffix ? `(${item.mode === 'prefix' ? `${tx('前缀', 'prefix')} ` : ''}${item.suffix}) ` : ''}${item.format.toUpperCase()}`}
+                  {`${item.scale}x ${item.suffix ? `(${item.mode === 'prefix' ? `${tx('前缀', 'prefix')} ` : ''}${item.suffix}) ` : ''}${presetFormatLabel(item.format)}`}
                   {index < preset.items.length - 1 ? ' · ' : ''}
                 </span>
               ))}

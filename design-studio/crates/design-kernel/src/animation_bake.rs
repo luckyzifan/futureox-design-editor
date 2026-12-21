@@ -444,6 +444,7 @@ struct SaBakedSample {
     from: String,
     to: String,
     plan: SaBakedPlan,
+    validation: std::sync::OnceLock<Result<(), String>>,
 }
 
 /// One-bake-many-samples session over a [`SaBakeContext`]: the stateful core
@@ -509,11 +510,14 @@ impl SaBakeSession {
             &self.context,
             revision,
         )?;
+        let mut snapshot = new_doc.clone();
+        snapshot.nodes.share();
         self.baked = Some(SaBakedSample {
-            document: new_doc.clone(),
+            document: snapshot,
             from: old_root.to_string(),
             to: new_root.to_string(),
             plan,
+            validation: std::sync::OnceLock::new(),
         });
         Ok(())
     }
@@ -526,7 +530,11 @@ impl SaBakeSession {
             .baked
             .as_ref()
             .ok_or_else(|| "No baked animation plan; call bake first".to_string())?;
-        PlanTree::sample_document_with_plan(
+        baked
+            .validation
+            .get_or_init(|| baked.document.validate())
+            .clone()?;
+        PlanTree::sample_document_with_plan_prevalidated(
             &baked.document,
             &baked.from,
             &baked.to,

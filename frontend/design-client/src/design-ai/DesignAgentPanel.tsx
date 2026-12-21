@@ -29,6 +29,7 @@ import {
 import { userPages } from '../fig-document'
 import type { Editor } from '../engine'
 import type { DesktopBridge } from '../desktop'
+import { interfacePreference, useInterfacePreferences } from '../interface-preference'
 import { agentAvailability, AGENT_CONNECTION_CHANGED, type AgentAvailability } from './agent-availability'
 import { applyAgentOperations, explainApplyFailure, summarizeAgentOperations, type AgentFence } from './apply-operations'
 import {
@@ -95,7 +96,6 @@ import {
   parseLayerRefs,
   type MentionableLayer,
 } from './layer-references'
-import { useInterfacePreferences } from '../interface-preference'
 import { PermissionCard } from './PermissionCard'
 import { ModelPickerPopover, placeFixedPopoverAboveAnchor, type PickerProvider } from './ModelPickerPopover'
 import { peekImageAssistantRequest, subscribeImageAssistant } from './image-assistant-session'
@@ -107,8 +107,12 @@ import { ContextUsageRing } from './ContextUsageRing'
 import { AgentSettings, type AgentSettingsSectionId } from './AgentSettings'
 import {
   createUnsupportedFeatureDiagnostic,
+  imageAttachmentLimitNotice,
+  imageAttachmentReadError,
   isSupportedImageAttachmentFile,
   isVideoReferenceFile,
+  MAX_IMAGE_ATTACHMENTS,
+  selectImageAttachmentFiles,
   type UnsupportedFeatureDiagnostic,
 } from './unsupported-features'
 import {
@@ -264,7 +268,8 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   onToggleFloating?: () => void
 }) {
   const { locale, tr } = useProfessionalDialogText()
-  const { uiMode } = useInterfacePreferences()
+  const en = locale === 'en'
+  const { uiMode, sketchAppearance } = useInterfacePreferences()
   const sketchMode = uiMode === 'sketch'
   const snapshot = useEditorPanelSlice(
     editor,
@@ -575,6 +580,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     setUnsupportedDiagnostic(null)
     setGaps([])
     setGapLabel('')
+    setComparisonFile(null); setLightboxSrc(null)
     setActiveSkillNote('')
     setTaskPlan(null)
     setDesignChanges([])
@@ -688,12 +694,16 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     const bridge = getBridge()
     const res = await bridge.executeTool('get_screenshot', { scale: 1 }, gateRef.current)
     if (res.ok && res.images?.length) {
-      setAttachments(prev => [...prev, ...res.images!].slice(-4))
+      const room = Math.max(0, MAX_IMAGE_ATTACHMENTS - attachments.length)
+      if (!room) { setError(imageAttachmentLimitNotice(locale, 0, 1)); return false }
+      const accepted = res.images.slice(0, room)
+      if (res.images.length > room) setError(imageAttachmentLimitNotice(locale, 0, res.images.length - room))
+      setAttachments(prev => prev.length >= MAX_IMAGE_ATTACHMENTS ? prev : [...prev, ...accepted].slice(0, MAX_IMAGE_ATTACHMENTS))
       return true
     }
     setError(res.error || '当前无法截取画布预览')
     return false
-  }, [getBridge])
+  }, [attachments.length, getBridge, locale])
 
   const addImageFiles = useCallback((files: FileList | File[]) => {
     const incoming = Array.from(files)
@@ -705,16 +715,22 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     if (validImages.length > 0 && videoFiles.length === 0) {
       setUnsupportedDiagnostic(null)
     }
-    for (const f of validImages.slice(0, 4)) {
+    const { accepted, tooLarge, overflow } = selectImageAttachmentFiles(validImages, attachments.length)
+    const notice = imageAttachmentLimitNotice(locale, tooLarge, overflow)
+    if (notice) setError(notice)
+    else if (accepted.length) setError('')
+    for (const f of accepted) {
       const reader = new FileReader()
       reader.onload = () => {
-        if (typeof reader.result === 'string') {
-          setAttachments(prev => [...prev, { mimeType: f.type || 'image/png', data: reader.result as string }].slice(-4))
+        const data = reader.result
+        if (typeof data === 'string') {
+          setAttachments(prev => prev.length >= MAX_IMAGE_ATTACHMENTS ? prev : [...prev, { mimeType: f.type || 'image/png', data }])
         }
       }
+      reader.onerror = () => setError(imageAttachmentReadError(locale))
       reader.readAsDataURL(f)
     }
-  }, [])
+  }, [attachments.length, locale])
 
   const pushSystemCard = useCallback((card: SystemCardData) => {
     setRows(current => [
@@ -1622,6 +1638,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
   const assistantSnapshot = () => ({
     locale: (locale === 'en' ? 'en' : 'zh-CN') as 'en' | 'zh-CN',
     title: tr('设计助手'),
+    appearance: sketchAppearance,
     context: [editor.state.doc.name, page?.name,
       editor.state.selection.length
         ? editor.state.selection.map(id => editor.state.doc.nodes[id]?.name).filter(Boolean).slice(0, 4).join(', ') ||
@@ -1658,7 +1675,7 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
     if (!host || !poppedOut) return
     const timer = setTimeout(() => { void host.update(assistantSnapshot()).catch(() => {}) }, 120)
     return () => clearTimeout(timer)
-  }, [poppedOut, rows, input, busy, locale, page?.name, editor, editor.sessionGeneration, editor.state.selection.length, snapshot.version, taskPlan, designChanges])
+  }, [poppedOut, rows, input, busy, locale, page?.name, editor, editor.sessionGeneration, editor.state.selection.length, snapshot.version, taskPlan, designChanges, sketchAppearance])
 
   const popOutAssistant = async () => {
     const host = assistantWindowHost()
@@ -2283,8 +2300,8 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
                       {row.usage && row.usage.totalTokens > 0 && (
                         <><span className="nomi-row-sep">·</span><span>{formatTokenCount(row.usage.totalTokens)} tok</span></>
                       )}
-                      {row.fallbackFrom && <span className="nomi-badge-warn">故障转移自 {row.fallbackFrom}</span>}
-                      {(row.redactedCount ?? 0) > 0 && <span className="nomi-badge-info">隐私脱敏 {row.redactedCount}</span>}
+                      {row.fallbackFrom && <span className="nomi-badge-warn">{en ? 'Fallback from' : '故障转移自'} {row.fallbackFrom}</span>}
+                      {(row.redactedCount ?? 0) > 0 && <span className="nomi-badge-info">{en ? 'Redacted' : '隐私脱敏'} {row.redactedCount}</span>}
                     </div>
                   )}
                   <AssistantMessageView
@@ -2351,9 +2368,9 @@ export default function DesignAgentPanel({ editor, desktop, onClose, endpoint, i
         </div>
 
         {showJump && (
-          <button type="button" className="nomi-jump" onClick={scrollToBottom} aria-label="回到底部">
+          <button type="button" className="nomi-jump" onClick={scrollToBottom} aria-label={en ? 'Back to bottom' : '回到底部'}>
             <ArrowDown size={13} />
-            <span>回到底部</span>
+            <span>{en ? 'Back to bottom' : '回到底部'}</span>
           </button>
         )}
       </div>
