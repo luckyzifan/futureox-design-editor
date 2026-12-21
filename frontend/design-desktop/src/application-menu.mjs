@@ -389,9 +389,11 @@ export function buildSketchMenus({
       { label: 'Path', submenu: [
         { label: 'Join', click: () => sendCommand('join-paths') },
         { type: 'separator' },
+        // Sketch 2026.4 gives Close Path no keyboard chord; Alt+Cmd+O belongs
+        // to Convert to Outlines below.
         { label: sketchPathAction === 'open' ? 'Open Path' : 'Close Path',
           enabled: sketchPathAction !== 'none',
-          accelerator: sketchPathAction === 'close' ? crossPlatformAccelerator('Alt+Command+O', 'CmdOrCtrl+Alt+O', platform) : undefined, registerAccelerator: false,
+          registerAccelerator: false,
           click: sendIfEnabled(sendCommand, sketchPathAction === 'open' ? 'open-path' : 'close-path') },
         { label: 'Scissors', click: () => sendCommand('set-tool-cut') },
         { label: 'Offset…', click: () => sendCommand('set-tool-offset-path') },
@@ -428,7 +430,8 @@ export function buildSketchMenus({
           { label: 'Resize to Original Size', click: () => sendCommand('resize-to-original-size') },
           { label: 'Edit Bitmap', click: () => sendCommand('edit-bitmap') },
           { type: 'separator' },
-          { label: 'Convert to Outlines', accelerator: 'CmdOrCtrl+Shift+O',
+          // Sketch 2026.4 Layer > Convert to Outlines is Alt+Cmd+O on macOS.
+          { label: 'Convert to Outlines', accelerator: crossPlatformAccelerator('Alt+Command+O', 'CmdOrCtrl+Alt+O', platform),
             registerAccelerator: false, click: () => sendCommand('outline-stroke') },
           { label: 'Convert to Vector', click: () => sendCommand('convert-vector') },
         ],
@@ -436,7 +439,7 @@ export function buildSketchMenus({
         { label: 'Flatten Selection to Bitmap', click: () => sendCommand('flatten-to-bitmap') },
         { label: 'Resize to Original Size', click: () => sendCommand('resize-to-original-size') },
         { label: 'Edit Bitmap', click: () => sendCommand('edit-bitmap') },
-        { label: 'Convert to Outlines', accelerator: 'CmdOrCtrl+Shift+O',
+        { label: 'Convert to Outlines', accelerator: crossPlatformAccelerator('Alt+Command+O', 'CmdOrCtrl+Alt+O', platform),
           registerAccelerator: false, click: () => sendCommand('outline-stroke') },
         { label: 'Convert to Vector', click: () => sendCommand('convert-vector') },
       ]),

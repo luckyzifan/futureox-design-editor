@@ -211,7 +211,9 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
     <label><input type="checkbox" checked={detach} onChange={event => setDetach(event.target.checked)} />{tr("转为本地文字样式")}</label>
     <button type="button" disabled={!textIds.length} onClick={() => setMessage(fontEditStatus(applySelectionFont(editor, textIds, targetId, { detachSharedStyle: detach }), 'apply'))}>{locale === 'en' ? `Apply to selected text (${textIds.length})` : `应用所选文字（${textIds.length}）`}</button>
     <small>{tr("应用后将统一所选文字的字体，保留字号、字重和颜色。")}</small>
-    {includeNative && <SystemFontPicker editor={editor} ids={textIds} detachSharedStyle={detach} />}
+    {/* Row keeps the two local-font buttons on one line; the picker status and
+        list drop below via .font-management-picker-row (#4727). */}
+    {includeNative && <div className="font-management-picker-row"><SystemFontPicker editor={editor} ids={textIds} detachSharedStyle={detach} /></div>}
     {missing.length > 0 && <details open><summary>{tr('缺失字体')} ({missing.length})</summary>
       <small>{tr('下列原字体没有对应的字体文件。确认后才替换，不会下载或安装字体。本机若已安装同名字体，用「匹配文档原字体」。')}</small>
       {missing.map(item => {

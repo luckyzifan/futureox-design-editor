@@ -1016,6 +1016,18 @@ const defaultNodeNamesEn: Readonly<Record<Kind, string>> = {
 export function defaultNodeName(kind: Kind, locale: 'zh-CN' | 'en') {
   return locale === 'en' ? defaultNodeNamesEn[kind] : defaultNodeNames[kind]
 }
+/** Localized name for a generated layer whose source name must stay intact. */
+export function localizedGeneratedName(locale: 'zh-CN' | 'en', zh: string, en: string) {
+  const names: Record<'zh-CN' | 'en', string> = { 'zh-CN': zh, en }
+  return names[locale]
+}
+/** Derived fill/outline layer names follow the interface language, never the document. */
+export function fillLayerName(sourceName: string, locale: 'zh-CN' | 'en') {
+  return `${sourceName} / ${localizedGeneratedName(locale, '填充', 'Fill')}`
+}
+export function outlineLayerName(sourceName: string, locale: 'zh-CN' | 'en') {
+  return `${sourceName} / ${localizedGeneratedName(locale, '描边轮廓', 'Outline')}`
+}
 /** True while a layer still carries a generated name in either interface
  * language. Preset creation tools that name their layer (Triangle, Rounded
  * Rectangle) keep that name through the commit. */

@@ -52,6 +52,11 @@ export function SketchFindColor({editor,doc,close}: {editor:Editor;doc:DesignDoc
     return {find:choice(find),replace:choice(replace),create,allOpacities:all,preserveOpacity:preserve}
   },[system,find,replace,all,preserve,create])
   const {changes,skipped}=useMemo(()=>colorPlan(doc,options),[doc,options])
+  // colorPlan treats an unparseable or out-of-range opacity as "nothing to
+  // change", so surface the reason inline instead of a silent 0/0 status (#4731).
+  const percentValid=(percent:string)=>{const value=Number(percent);return /^\d+(\.\d+)?$/.test(percent)&&value>=0&&value<=100}
+  const findPercentValid=percentValid(find.percent),replacePercentValid=percentValid(replace.percent)
+  const percentInvalid=!findPercentValid||!replacePercentValid
   function fields(search:boolean) {
     const caption=search?label('查找','Find'):label('替换为','Replace with')
     const draft=search?find:replace, set=search?setFind:setReplace
@@ -70,6 +75,7 @@ export function SketchFindColor({editor,doc,close}: {editor:Editor;doc:DesignDoc
           value={draft.variable?value:draft.value} spellCheck={false}
           onChange={e=>patch({value:e.target.value.trim(),variable:''})}/>
         <input aria-label={caption+label('不透明度',' opacity')} value={draft.percent} inputMode="decimal"
+          aria-invalid={!(search?findPercentValid:replacePercentValid)||undefined}
           disabled={search?all:preserve} onChange={e=>patch({percent:e.target.value.replace(/%$/,'')})}/><span>%</span>
       </div>
       {!!palette.length && (search || create===undefined) && <AppSelect
@@ -121,6 +127,9 @@ export function SketchFindColor({editor,doc,close}: {editor:Editor;doc:DesignDoc
       <h2>{title}</h2>
       <p>{label('在整个文档中替换匹配的颜色。','Replace matching colors throughout this document.')}</p>
       {fields(true)}{fields(false)}
+      {percentInvalid && <p className="sketch-find-percent-error" role="alert">
+        {label('不透明度需为 0 到 100 的数字。','Opacity must be a number from 0 to 100.')}
+      </p>}
       <p role="status">{label(`将更改 ${changes.length} 处，跳过 ${skipped} 处。`,
         `Change ${changes.length} matches and skip ${skipped}.`)}</p>
       {error && <p role="alert">{label('文档已变化或无法应用替换，请重试。','The document changed or could not be updated. Try again.')}</p>}

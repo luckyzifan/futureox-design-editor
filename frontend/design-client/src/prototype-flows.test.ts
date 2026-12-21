@@ -1,8 +1,11 @@
 import { expect, test } from 'vitest'
 import { Editor } from './engine'
-import { blank, node, validateDocument } from './model'
+import { blank, node, uid, validateDocument } from './model'
 import { initialPrototype } from './prototype'
-import { addPrototypeFlow, presentationFrame, prototypeFlowsOnPage, removePrototypeFlow, updatePrototypeFlow } from './prototype-flows'
+import {
+  addPrototypeFlow, defaultPrototypeNavigateTarget, presentationFrame, prototypeFlowsOnPage,
+  removePrototypeFlow, topLevelPrototypeTargets, updatePrototypeFlow,
+} from './prototype-flows'
 
 function fixture() {
   const doc = blank()
@@ -54,6 +57,51 @@ test('duplicate remaps flow identities and frame deletion prunes only the affect
   editor.undo()
   expect(flows().map(flow => flow.startNode)).toEqual([first, second, duplicate])
   editor.dispose()
+})
+
+test('navigate defaults choose another top-level frame on the current page', () => {
+  const doc = blank('Navigate defaults')
+  const mask = node('group', 10, 10, 100, 80); mask.name = 'Mask group'
+  const home = node('frame', 0, 0, 240, 480); home.name = 'ProtoHome'
+  const nested = node('frame', 20, 20, 100, 80); nested.name = 'Nested frame'
+  const button = node('rectangle', 24, 24, 80, 40); button.name = 'GoDetailBtn'
+  const detail = node('frame', 300, 0, 240, 480); detail.name = 'ProtoDetail'
+  const section = node('section', 600, 0, 260, 520)
+  const sectionFrame = node('frame', 24, 24, 200, 300); sectionFrame.name = 'Section frame'
+  section.children = [sectionFrame.id]
+  const loose = node('rectangle', 900, 0, 80, 40); loose.name = 'Loose shape'
+  home.children = [nested.id, button.id]
+  for (const item of [mask, home, nested, button, detail, section, sectionFrame, loose]) doc.nodes[item.id] = item
+  doc.pages[0].children = [mask.id, home.id, detail.id, section.id, loose.id]
+  const page = doc.pages[0].id
+  const otherPage = { id: uid(), name: 'Other page', background: '#ffffff', children: [] as string[] }
+  const otherFrame = node('frame', 0, 0, 200, 200); otherFrame.name = 'Other page frame'
+  otherPage.children = [otherFrame.id]
+  doc.nodes[otherFrame.id] = otherFrame
+  doc.pages.push(otherPage)
+
+  expect(topLevelPrototypeTargets(doc, page).map(node => node.id)).toEqual([
+    home.id, detail.id, section.id, sectionFrame.id,
+  ])
+  expect(defaultPrototypeNavigateTarget(doc, page, button.id)).toBe(detail.id)
+  expect(defaultPrototypeNavigateTarget(doc, page, home.id)).toBe(detail.id)
+  // A loose top-level layer deterministically falls back to the first top-level frame.
+  expect(defaultPrototypeNavigateTarget(doc, page, loose.id)).toBe(home.id)
+  // Frames on other pages are never a Navigate to fallback.
+  expect(defaultPrototypeNavigateTarget(doc, page, button.id)).not.toBe(otherFrame.id)
+
+  const onlySource = blank('Only source frame')
+  const sourceFrame = node('frame', 0, 0, 200, 200)
+  const sourceChild = node('rectangle', 10, 10, 40, 40)
+  const onlyMask = node('group', 220, 0, 80, 80)
+  sourceFrame.children = [sourceChild.id]
+  onlySource.nodes = {
+    [onlyMask.id]: onlyMask, [sourceFrame.id]: sourceFrame, [sourceChild.id]: sourceChild, [otherFrame.id]: otherFrame,
+  }
+  onlySource.pages[0].children = [onlyMask.id, sourceFrame.id]
+  onlySource.pages.push({ ...otherPage, id: uid(), children: [otherFrame.id] })
+  expect(defaultPrototypeNavigateTarget(onlySource, onlySource.pages[0].id, sourceChild.id)).toBeUndefined()
+  expect(defaultPrototypeNavigateTarget(onlySource, onlySource.pages[0].id, onlyMask.id)).toBe(sourceFrame.id)
 })
 
 test('document admission rejects older schemas and duplicate or missing flow starts', () => {

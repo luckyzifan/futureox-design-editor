@@ -95,6 +95,7 @@ import { boardObjects, boardTextEntryTarget, nextStickyNoteBounds, stickyNoteRoo
 import { CommentDraftComposer, CommentThreadPopover } from './ReviewsPanel'
 import { formatShortcutCombo, shortcutLabel, shortcutPlatform } from './shortcut-profiles'
 import { getShortcutProfile, isShortcutProfileExplicit } from './shortcut-preference'
+import { shortcutReferenceChord } from './shortcut-reference-chord'
 import { closeShortcutReference, recordShortcutUse, shortcutReferenceOpen } from './shortcut-reference-session'
 import { isSketchBooleanCommand } from './sketch-boolean-commands'
 import { requestCommandSearch } from './command-search-session'
@@ -2748,10 +2749,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         return
       }
       if (e.key === 'Escape' && !e.repeat && !drag.current && gradientCanvasEdit()) endGradientCanvasEdit()
-      if (shortcut?.command === 'open-shortcut-reference') {
-        void dispatchEditorShortcut(editor, e, shortcutContext)
-        return
-      }
+      if (shortcutReferenceChord(editor, e, shortcut, shortcutContext)) return
       if (shortcut?.command === 'select-parent') {
         // This is selection navigation. A live pen or vector edit owns input
         // and must not be committed just by pressing Backslash.
@@ -3520,7 +3518,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     }
     if (d.creationTool === 'hotspot') {
       const box = result.click && d.hotspotBounds ? d.hotspotBounds : result.bounds
-      result.node.name = '热点'
+      result.node.name = presentChrome('热点', locale)
       result.node.width = Math.max(.01, box.width)
       result.node.height = Math.max(.01, box.height)
       result.node.transform = [1, 0, 0, 1, box.x, box.y]

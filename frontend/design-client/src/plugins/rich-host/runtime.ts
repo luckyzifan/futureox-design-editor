@@ -6,7 +6,7 @@ import { bundleStorageScope, type PluginStorage, type PluginStorageRequest } fro
 import { PluginApiError, PluginClosed, PluginPromptSuspend } from './errors'
 import { matchNetworkAccess, type PluginFetch } from './network'
 import { PLUGIN_LIMITS, type PluginHostLimitOverrides } from './limits'
-import { assertPluginBundle, pluginEditorType, pluginLaunchContext, type PluginBundle, type PluginEditorType, type PluginLaunchMode } from './manifest'
+import { assertPluginBundle, pluginEditorType, pluginLaunchContext, type PluginBundle, type PluginCodegenPreference, type PluginEditorType, type PluginLaunchMode } from './manifest'
 import { PLUGIN_PRELUDE } from './prelude'
 import { normalizeSystemFontFaces } from './figma-font-catalog'
 import { resolvePluginSystemFontRead } from './system-font-source'
@@ -138,6 +138,7 @@ export class PluginController {
     private readonly session: ReturnType<typeof createPluginSession>,
     runtime: QuickJSRuntime,
     context: QuickJSContext,
+    private readonly declaredCodegenPreferences: readonly PluginCodegenPreference[],
     private readonly fetchImpl: PluginFetch | undefined,
     private readonly networkDomains: readonly string[],
     private readonly systemFonts: PluginSystemFonts | undefined,
@@ -203,7 +204,7 @@ export class PluginController {
           sketchActionContext: hooks?.sketchActionContext,
           hooks,
         })
-        const controller = new PluginController(session, runtime, context, hooks?.fetch, effectiveDomains, hooks?.systemFonts, hooks?.signal, hooks?.onError, hooks?.onPromptInput)
+        const controller = new PluginController(session, runtime, context, bundle.manifest.codegenPreferences ?? [], hooks?.fetch, effectiveDomains, hooks?.systemFonts, hooks?.signal, hooks?.onError, hooks?.onPromptInput)
         release = () => { session.abandonTurn(); controller.release() }
         const postMessagePayloadCap = Math.ceil(PLUGIN_LIMITS.messageBytes * 4 / 3) + 65536
         const host = context.newFunction('__host', (opHandle, payloadHandle) => {
@@ -299,6 +300,8 @@ export class PluginController {
   get editorType(): PluginEditorType { return pluginEditorType(this.session.launchMode) }
   /** Sections from the latest codegen generate event. */
   get codegen(): readonly PluginCodegenOutput[] { return this.session.codegenOutputs }
+  /** Manifest-declared codegenPreferences entries; only actions get host entry points. */
+  get codegenPreferences(): readonly PluginCodegenPreference[] { return this.declaredCodegenPreferences }
   /** Ask the plugin's generate handler for code sections for the current selection.
    * Resolves false when nothing is selected or the plugin has no runnable context. */
   async requestCodegen(): Promise<boolean> {
@@ -312,6 +315,15 @@ export class PluginController {
       if (!this.session.takeCodegenRefresh()) return true
     }
     return true
+  }
+
+  /** Run one declared codegenPreferences action inside this plugin's sandbox only. */
+  async dispatchPreferencesChange(propertyName: string): Promise<void> {
+    if (this.session.launchMode !== 'codegen')
+      throw new PluginApiError('unsupported_codegen', 'Codegen preferences only run in codegen mode')
+    if (!this.context || this.session.closed) return
+    const pending = this.dispatch(`globalThis.__deliverPluginPreferencesChange(${JSON.stringify(String(propertyName))})`)
+    if (pending) await pending
   }
 
   watches(type: PluginEditorEvent | 'drop' | 'run') { return this.session.watches(type) }
