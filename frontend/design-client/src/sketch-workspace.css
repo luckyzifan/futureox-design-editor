@@ -863,7 +863,7 @@
     .property-color-tabs button[aria-selected="true"] { background: #3a3a3e; color: #ffffff; box-shadow: 0 1px 2px #0006; }
     .property-color-kinds button { color: #d4d4d8; }
     .property-color-kinds button[aria-pressed="true"] { background: #3a3a3e; color: #ffffff; }
-    .property-color-mode > button, .property-color-hex, .popover-gradient-tools > button { background: #2e2e30; color: #ededee; }
+    .property-color-mode > button, .property-color-hex, .popover-gradient-tools > button, .popover-gradient-stop-delete { background: #2e2e30; color: #ededee; }
     .property-color-close, .property-color-add, .property-color-dropper { color: #c8c8ce; }
     .muted { color: #a8a8b0; }
   }
