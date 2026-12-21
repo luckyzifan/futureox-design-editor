@@ -844,29 +844,64 @@ ${SKETCH_RECTANGLE_SOURCE}  function applyStyleObject(node, styleObj) {
     return list
   }
 
+  function makeSketchStyleItem(node, group, index, item, values) {
+    for (const field of Object.keys(values)) {
+      Object.defineProperty(item, field, {
+        enumerable: true,
+        get: values[field],
+        set: function (value) { host('setSketchStyleValue', { id: node.id, group: group, index: index, field: field, value: value }) },
+      })
+    }
+    return item
+  }
+
+  function makeSketchShadows(node, inner) {
+    const type = inner ? 'INNER_SHADOW' : 'DROP_SHADOW'
+    const effects = Array.isArray(node.effects) ? node.effects : []
+    return effects.flatMap(function (e, index) {
+      if (!e || e.type !== type) return []
+      const read = function () {
+        const current = node.effects[index]
+        return current && current.type === type ? current : e
+      }
+      return [makeSketchStyleItem(node, inner ? 'inner-shadow' : 'shadow', index, {
+        color: rgbaToSketchHex(e.color, e.color && typeof e.color.a === 'number' ? e.color.a : 1),
+        isInnerShadow: inner,
+      }, {
+        enabled: function () { return read().visible !== false },
+        x: function () { return read().offset?.x ?? 0 },
+        y: function () { return read().offset?.y ?? 0 },
+        blur: function () { return read().radius ?? 0 },
+        spread: function () { return read().spread ?? 0 },
+      })]
+    })
+  }
+
+  function readBasicSketchBlur(node) {
+    const effects = Array.isArray(node.effects) ? node.effects : []
+    const e = effects.find(function (item) {
+      return item && (item.type === 'LAYER_BLUR' || item.type === 'BACKGROUND_BLUR')
+    })
+    if (!e) return undefined
+    return { enabled: e.visible !== false, radius: e.radius ?? 0, blurType: e.type === 'BACKGROUND_BLUR' ? 'Background' : 'Gaussian' }
+  }
+
   function makeStyleProxy(node) {
     return new Proxy({}, {
       get: function (_t, prop) {
         if (prop === 'opacity') return node.opacity
         if (prop === 'fills') return makeLiveSketchFills(node)
         if (prop === 'borders') {
-          const w = typeof node.strokeWeight === 'number' ? node.strokeWeight : 1
-          return figmaFillsToSketch(node.strokes).map(function (b) { return Object.assign({}, b, { thickness: w }) })
-        }
-        if (prop === 'shadows') {
-          const effects = Array.isArray(node.effects) ? node.effects : []
-          return effects
-            .filter(function (e) { return e && e.type === 'DROP_SHADOW' })
-            .map(function (e) {
-              return {
-                enabled: e.visible !== false,
-                color: rgbaToSketchHex(e.color, e.color && typeof e.color.a === 'number' ? e.color.a : 1),
-                x: e.offset && typeof e.offset.x === 'number' ? e.offset.x : 0,
-                y: e.offset && typeof e.offset.y === 'number' ? e.offset.y : 0,
-                blur: typeof e.radius === 'number' ? e.radius : 0,
-                spread: typeof e.spread === 'number' ? e.spread : 0,
-              }
+          return figmaFillsToSketch(node.strokes).map(function (border, index) {
+            return makeSketchStyleItem(node, 'border', index, border, {
+              thickness: function () { return node.strokes[index]?.strokeWeight ?? node.strokeWeight ?? 1 },
             })
+          })
+        }
+        if (prop === 'shadows' || prop === 'innerShadows') return makeSketchShadows(node, prop === 'innerShadows')
+        if (prop === 'blurs' || prop === 'blur') {
+          const blur = readBasicSketchBlur(node)
+          return prop === 'blur' ? blur : blur ? [blur] : []
         }
         if (prop === 'fontSize' && node.type === 'TEXT') return node.fontSize
         if (prop === 'fontFamily' && node.type === 'TEXT') {
