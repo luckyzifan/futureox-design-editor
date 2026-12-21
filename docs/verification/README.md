@@ -13,6 +13,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [2026-12-21 性能热点与优化面调研](PERF_HOTSPOT_SURVEY_20261221.zh-CN.md)（合成 2.2 万／10.9 万节点文档上的真实 WASM 阶段计时与 V8 CPU 剖析：加载 5.5 s 在 JS 侧的校验／紧凑编解码／深冻结；通用编辑入口 `produceDocumentDraft` 因 Immer 复制整张节点表而线性增长到 57 ms，拖动旁路 0.01 ms；C／C++、Electron、GPU、Rust 构建、SQLite、竞争项目各项的只读调研与优先级；紧凑 JSON 编码器实验输出一致但无收益，已撤回；未做 Electron 实窗与 GPU 验收）
 - [2026-12-21 子节点重排编译不再 splice](OP_SYNC_REORDER_NO_SPLICE_20261221.zh-CN.md)（`reorderOps` 对 ≥ 512 个子节点的列表改为先 `indexOf`、扫描超过 4n 才建索引、计数代替 splice，操作序列与原扫描逐个相同；Apple M4 Node V8 合成夹具：单层移动持平（与 511 对照同一噪声带），反转 5×（512）到 119×（20000 个子节点，176 → 1.6 ms）；仓库内 26 项 + 差分 7 万余组 0 差异；未做 Electron 实窗、真实文档或其它引擎验收）
 - [2026-12-21 WGSL 有理滤波/精确前缀加载与商估计优化](WGSL_RATIONAL_FILTER_LOADS_20261221.zh-CN.md)（`rational-filter`/`certified-rational` 维度提升、连续字增量寻址与精确认证快速商；`certified-prefix`/`prefix-int256` 系数复用与 256 位快速商；Apple M2 Pro Metal wgpu 微基准 1.15–2.32×、两次独立运行逐字节一致；保留了既有协议的精确回退；Windows/Linux 与其他 GPU 未运行）
 - [精确覆盖与采样 WGSL 的固定循环展开和常量位运算](WGSL_COVERAGE_SAMPLING_LOOPS_20261221.zh-CN.md)（`coverage64.wgsl`/`sampling.wgsl` 固定循环展开、常量无符号除模改位运算；Metal 硬件 oracle 逐字节一致，配对 compute 微基准覆盖约 2.40–2.55×/完整解析覆盖约 1.31×/精确采样 1.66–1.71×，未测 Windows/Vulkan/WebGL 实窗）
