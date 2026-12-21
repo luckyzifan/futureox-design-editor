@@ -14,6 +14,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [2026-12-22 深度优化第二轮验证](DEEP_OPTIMIZATIONS_ROUND2_20261222.zh-CN.md)（QuickJS 宿主 ArrayBuffer Base64/image/postMessage 二进制桥、文档紧凑 JSON 显式投影替代 `JSON.stringify` replacer、颜色管理 ICC/宽色域行带并行；含旧实现差分 1000 份 0 差异、Rust 位级并行对拍与高负载下配对墙钟方向性记录）
 - [2026-12-21 项目级库与算法优化验证](LIBRARY_ALGORITHM_OPTIMIZATIONS_20261221.zh-CN.md)（memchr/simdutf8 格式扫描、LibDeflate PDF FlateDecode、foldhash 读缓存与 large_json 去重指纹、既有 SIMD Base64 与硬件 SHA-256 接线、zlib slicing-by-8 CRC 与 NMAX Adler-32；含论文/上游基准与未采用候选，Rust/WASM/TS 定向测试）
 - [2026-12-21 性能热点与优化面调研](PERF_HOTSPOT_SURVEY_20261221.zh-CN.md)（合成 2.2 万／10.9 万节点文档上的真实 WASM 阶段计时与 V8 CPU 剖析：加载 5.5 s 在 JS 侧的校验／紧凑编解码／深冻结；通用编辑入口 `produceDocumentDraft` 因 Immer 复制整张节点表而线性增长到 57 ms，拖动旁路 0.01 ms；C／C++、Electron、GPU、Rust 构建、SQLite、竞争项目各项的只读调研与优先级；紧凑 JSON 编码器实验输出一致但无收益，已撤回；未做 Electron 实窗与 GPU 验收）
 - [2026-12-21 macOS 原生优化与原生边界验证](MACOS_NATIVE_OPTIMIZATIONS_20261221.zh-CN.md)（原生菜单撤销/重做就地更新、Dock 图标缓存与打包态跳过、macOS 最近文档跳过无用 JSON 镜像、Mach `host_statistics64` 替换 Rust `vm_stat` 子进程、Apple Silicon NEON UNORM 无除法补偿乘法；多智能体分析结论与 Swift/AppKit/Metal 边界；单测、Rust 位级/ASan/UBSan/交叉编译通过，未做 Electron 实窗与跨平台实机）
