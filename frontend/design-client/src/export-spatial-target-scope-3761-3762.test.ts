@@ -4,10 +4,10 @@
 // production export session.
 import { afterEach, beforeAll, expect, test, vi } from 'vitest'
 import { readFile } from 'node:fs/promises'
-import { blank, node, paint, type DesignNode, type Paint } from './model'
-import { exportImage, svgSource, sliceExportTarget } from './export'
+import { blank, node, paint, validateDocument, type DesignNode, type Paint } from './model'
+import { exportImage, exportVisualSvg, svgSource, sliceExportTarget } from './export'
 import { setSliceExportGroupContentsOnly } from './export-metadata'
-import { initializePicking } from './kernel/picking'
+import { initializePicking, requiresSpatialRaster, targetRequiresSpatialRaster } from './kernel/picking'
 import type { KernelOptions } from './kernel/client'
 import { VectorEngine } from './generated/design-kernel/design_kernel'
 
@@ -314,4 +314,82 @@ test('#3762: 3D geometry inside the export target still rejects editable SVG and
   const selection = svgScene()
   expect(() => svgSource(selection.doc, selection.pageA.id, { kind: 'selection', nodeIds: [selection.rect.id] })).not.toThrow()
   expect(() => svgSource(selection.doc, selection.pageB.id, { kind: 'selection', nodeIds: [selection.gradient.id] })).toThrow(/3D/)
+})
+
+function extrusionScene(shared: boolean): { doc: ReturnType<typeof blank>; card: DesignNode; stage?: DesignNode } {
+  const doc = blank(shared ? 'Preserve3DExtrusion4447' : 'Extrusion4447')
+  doc.schemaVersion = 42
+  const card = node('rectangle', 80, 70, 100, 80)
+  card.name = 'ExtrudedCard'
+  card.fills = [paint('#3b82f6')]
+  card.spatial = {
+    pose: {
+      rotateX: 54.74, rotateY: 0, rotateZ: 45, depth: 0, origin: [0.5, 0.5],
+      backfaceVisible: true, visible: true,
+      extrusion: { depth: 28, color: '#1d4ed8', lighting: 0.75 },
+    },
+  }
+  doc.nodes = { [card.id]: card }
+  doc.pages[0].children = [card.id]
+  if (shared) {
+    const stage = node('frame', 0, 0, 300, 240)
+    stage.name = 'Stage'
+    stage.fills = []
+    stage.spatial = { preserve3d: true }
+    stage.children = [card.id]
+    doc.nodes[stage.id] = stage
+    doc.pages[0].children = [stage.id]
+    validateDocument(doc)
+    return { doc, card, stage }
+  }
+  validateDocument(doc)
+  return { doc, card }
+}
+
+test('#4447: 3D extrusion forces spatial raster material and exports rendered side walls', async () => {
+  installWorker()
+  const { doc, card, stage } = extrusionScene(true)
+  if (!stage) throw new Error('stage missing')
+  expect(requiresSpatialRaster(doc, [card.id])).toBe(true)
+  expect(targetRequiresSpatialRaster(doc, [card.id])).toBe(true)
+  expect(requiresSpatialRaster(doc, [stage.id])).toBe(true)
+  expect(requiresSpatialRaster(doc, [])).toBe(true)
+
+  const exportTarget = { kind: 'selection' as const, nodeIds: [card.id] }
+  expect(() => svgSource(doc, doc.pages[0].id, exportTarget)).toThrow(/3D/)
+
+  const png = await exportImage(doc, doc.pages[0].id, 'png', 1, undefined, undefined, exportTarget)
+  const image = decodePngRgba(new Uint8Array(await png.blob.arrayBuffer()))
+  const colors = new Set<string>()
+  let minX = image.width, minY = image.height, maxX = -1, maxY = -1
+  for (let y = 0; y < image.height; y++) for (let x = 0; x < image.width; x++) {
+    const pixel = pixelAt(image, x, y)
+    if (pixel[3] === 0) continue
+    colors.add(`${pixel[0]},${pixel[1]},${pixel[2]}`)
+    minX = Math.min(minX, x); minY = Math.min(minY, y)
+    maxX = Math.max(maxX, x); maxY = Math.max(maxY, y)
+  }
+  expect(colors.size).toBeGreaterThan(2)
+  expect([...colors]).not.toContain('0,0,0')
+  // The extruded silhouette is taller than the flat front face alone.
+  expect(maxY - minY).toBeGreaterThan(70)
+
+  const visual = await exportVisualSvg(doc, doc.pages[0].id, 1)
+  const visualSource = await visual.blob.text()
+  expect(visualSource).toContain('data:image/png;base64,')
+  expect(visualSource).toContain('投影 3D 材质')
+
+  const stagePng = await exportImage(doc, doc.pages[0].id, 'png', 1, undefined, undefined, { kind: 'selection', nodeIds: [stage.id] })
+  const stageImage = decodePngRgba(new Uint8Array(await stagePng.blob.arrayBuffer()))
+  const stageColors = new Set<string>()
+  for (let i = 0; i < stageImage.rgba.length; i += 4) {
+    if (stageImage.rgba[i + 3] === 0) continue
+    stageColors.add(`${stageImage.rgba[i]},${stageImage.rgba[i + 1]},${stageImage.rgba[i + 2]}`)
+  }
+  expect(stageColors.size).toBeGreaterThan(2)
+
+  for (const format of ['jpeg', 'webp', 'pdf', 'pdf-vector'] as const) {
+    const asset = await exportImage(doc, doc.pages[0].id, format, 1, undefined, undefined, exportTarget)
+    expect(asset.blob.size).toBeGreaterThan(0)
+  }
 })

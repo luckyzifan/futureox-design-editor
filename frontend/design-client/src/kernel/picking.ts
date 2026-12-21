@@ -84,7 +84,7 @@ function repeatDisjoint(doc: DesignDocument, ids: Iterable<string>): boolean {
 }
 export type SpatialPivotPlane = readonly [readonly [number, number, number], readonly [number, number, number], readonly [number, number, number]]
 type SpatialPatch = Pick<DesignNode, 'visible' | 'transform' | 'vectorGeometry'> &
-  { hideFills?: boolean; hideStrokes?: boolean; composed?: boolean; paintProjected?: boolean; pivotPlane?: SpatialPivotPlane; selectionCorners?: Point[] }
+  { hideFills?: boolean; hideStrokes?: boolean; composed?: boolean; paintProjected?: boolean; pivotPlane?: SpatialPivotPlane; selectionCorners?: Point[]; extrusion?: boolean; viewportGeometry?: VectorGeometry }
 const composedSpatialRoots = new WeakMap<DesignDocument, Set<string>>()
 const spatialPivotPlanes = new WeakMap<DesignDocument, ReadonlyMap<string, SpatialPivotPlane>>()
 const spatialSelections = new WeakMap<DesignDocument, ReadonlyMap<string, Point[]>>()
@@ -341,7 +341,7 @@ export function kernelSpatialDocument(doc: DesignDocument): DesignDocument {
   const composed = new Set<string>(), pivots = new Map<string, SpatialPivotPlane>()
   const selections = new Map<string, Point[]>()
   for (const [id, patch] of Object.entries(patches)) {
-    if (patch.composed || patch.paintProjected) composed.add(id)
+    if (patch.composed || patch.paintProjected || patch.extrusion) composed.add(id)
     if (patch.pivotPlane) pivots.set(id, patch.pivotPlane)
     if (patch.selectionCorners?.length === 4 && patch.selectionCorners.every(p => Number.isFinite(p.x) && Number.isFinite(p.y))) {
       selections.set(id, patch.selectionCorners)
@@ -360,7 +360,8 @@ function applySpatialPatches(doc: DesignDocument, patches: Record<string, Spatia
   if (!ids.length) return doc
   const nodes = { ...doc.nodes }
   for (const id of ids) {
-    const { visible, transform, vectorGeometry, hideFills, hideStrokes } = patches[id]
+    const { visible, transform, vectorGeometry: renderedGeometry, viewportGeometry, hideFills, hideStrokes } = patches[id]
+    const vectorGeometry = viewportGeometry ?? renderedGeometry
     const original = doc.nodes[id]
     nodes[id] = { ...original, visible, transform }
     if (hideFills) nodes[id].fills = original.fills.map(paint => ({ ...paint, visible: false }))

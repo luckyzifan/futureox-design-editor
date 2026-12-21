@@ -68,7 +68,12 @@ fn is_false(value: &bool) -> bool {
 }
 
 impl SpatialEffects {
-    pub(crate) fn validate(&self, node: &Node, schema: u32) -> Result<(), String> {
+    pub(crate) fn validate(
+        &self,
+        node: &Node,
+        schema: u32,
+        management: Option<&crate::color::ColorSettings>,
+    ) -> Result<(), String> {
         if schema < 24 {
             return Err("Spatial effects require document schema 24".into());
         }
@@ -96,10 +101,10 @@ impl SpatialEffects {
                     || extrusion
                         .lighting
                         .is_some_and(|l| !l.is_finite() || !(0. ..=1.).contains(&l))
-                    || extrusion
-                        .color
-                        .as_deref()
-                        .is_some_and(|c| crate::color::unmanaged_straight(c).is_err())
+                    || extrusion.color.as_deref().is_some_and(|c| match management {
+                        Some(settings) => settings.parse_straight(c).is_err(),
+                        None => crate::color::unmanaged_straight(c).is_err(),
+                    })
                 {
                     return Err("Invalid 3D extrusion parameters".into());
                 }
@@ -293,6 +298,11 @@ pub(crate) struct Projection {
     // Page-space corners of the layer's rotated plane, in contour order.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) selection_corners: Option<[Point; 4]>,
+    // Full projection bounds including extruded walls, serialized for picking/export views.
+    #[serde(rename = "viewportGeometry", skip_serializing_if = "Option::is_none")]
+    pub(crate) viewport_geometry: Option<VectorGeometry>,
+    #[serde(rename = "extrusion", skip_serializing_if = "is_false")]
+    pub(crate) extruded: bool,
     #[serde(skip)]
     pub(crate) appearances: Vec<Appearance>,
     #[serde(skip)]
@@ -317,6 +327,8 @@ impl Projection {
             paint_projected: false,
             pivot_plane: None,
             selection_corners: None,
+            viewport_geometry: None,
+            extruded: false,
             appearances: Vec::new(),
             extrusion_faces: Vec::new(),
             extrusion_in_front: false,
@@ -370,6 +382,7 @@ fn project(
     camera: Option<Camera>,
     page_parent: Transform,
     color_managed: bool,
+    management: Option<&crate::color::ColorSettings>,
     fonts: Option<&dyn crate::text_model::TextMetrics>,
     defer_text: bool,
 ) -> Result<Projection, String> {
@@ -510,6 +523,7 @@ fn project(
         )?);
         patch.paint_projected = true;
     }
+    patch.extruded = extrusion.is_some();
     if deferred_text {
         return Ok(patch);
     }
@@ -535,6 +549,7 @@ fn project(
             plane.rotation_columns(),
             transform_det.signum(),
             normal >= 0.,
+            management,
             inverse,
             &project3,
         )?;
@@ -563,6 +578,11 @@ fn project(
         patch.composed = true;
         patch.hide_strokes = true;
         patch.visible = !patch.appearances.is_empty() || !patch.extrusion_faces.is_empty();
+        if !patch.extrusion_faces.is_empty()
+            && let Some(front) = patch.vector_geometry.as_ref()
+        {
+            patch.viewport_geometry = Some(extrusion_viewport_geometry(front, &patch.extrusion_faces));
+        }
     } else {
         let owned;
         let path = if let Some(ext_path) = extrusion_path.as_ref() {
@@ -577,7 +597,11 @@ fn project(
             &owned
         };
         let contours = project_contours(path, tolerance, point)?;
-        patch.vector_geometry = Some(outline_geometry(&contours, inverse, node.fill_even_odd())?);
+        let front = outline_geometry(&contours, inverse, node.fill_even_odd())?;
+        if !patch.extrusion_faces.is_empty() {
+            patch.viewport_geometry = Some(extrusion_viewport_geometry(&front, &patch.extrusion_faces));
+        }
+        patch.vector_geometry = Some(front);
     }
     Ok(patch)
 }
@@ -609,6 +633,99 @@ pub(crate) fn outline_geometry(
     };
     geometry.validate()?;
     Ok(geometry)
+}
+
+fn geometry_contours(geometry: &VectorGeometry) -> Option<Vec<Contour>> {
+    let mut contours = Vec::new();
+    let mut current: Option<Contour> = None;
+    for curve in &geometry.fill {
+        match curve {
+            Curve::Move([x, y]) => {
+                if let Some(contour) = current.take()
+                    && contour.closed
+                    && contour.points.len() >= 3
+                {
+                    contours.push(contour);
+                }
+                current = Some(Contour {
+                    points: vec![Point::new(*x, *y)],
+                    closed: false,
+                });
+            }
+            Curve::Line([x, y]) => {
+                current.as_mut()?.points.push(Point::new(*x, *y));
+            }
+            Curve::Close => {
+                let mut contour = current.take()?;
+                contour.closed = true;
+                if contour.points.len() >= 3 {
+                    contours.push(contour);
+                }
+            }
+            _ => return None,
+        }
+    }
+    if let Some(contour) = current
+        && contour.closed
+        && contour.points.len() >= 3
+    {
+        contours.push(contour);
+    }
+    Some(contours)
+}
+
+pub(crate) fn merge_shape_contours(parts: &[(Vec<Contour>, bool)]) -> (Vec<Contour>, bool) {
+    match parts {
+        [] => (Vec::new(), false),
+        [(contours, even_odd)] => (contours.clone(), *even_odd),
+        _ => {
+            let edges = parts
+                .iter()
+                .flat_map(|(contours, _)| contours.iter())
+                .map(|contour| contour.points.len())
+                .sum::<usize>();
+            let inputs: Vec<Vec<Contour>> =
+                parts.iter().map(|(contours, _)| contours.clone()).collect();
+            let rules: Vec<bool> = parts.iter().map(|(_, even_odd)| *even_odd).collect();
+            if edges <= 12_000
+                && let Ok(merged) = crate::boolean::boolean_with_rules(
+                    &inputs,
+                    crate::boolean::Operation::Union,
+                    &rules,
+                )
+            {
+                return (merged, true);
+            }
+            (
+                parts
+                    .iter()
+                    .flat_map(|(contours, _)| contours.iter().cloned())
+                    .collect(),
+                false,
+            )
+        }
+    }
+}
+
+fn extrusion_viewport_geometry(front: &VectorGeometry, faces: &[Appearance]) -> VectorGeometry {
+    let Some(front_contours) = geometry_contours(front) else {
+        return front.clone();
+    };
+    let mut parts = vec![(front_contours, front.fill_rule == "evenodd")];
+    let mut complete = true;
+    for face in faces {
+        if let Some(contours) = geometry_contours(&face.geometry) {
+            parts.push((contours, face.geometry.fill_rule == "evenodd"));
+        } else {
+            complete = false;
+            break;
+        }
+    }
+    if !complete {
+        return front.clone();
+    }
+    let (merged, even_odd) = merge_shape_contours(&parts);
+    outline_geometry(&merged, Transform::default(), even_odd).unwrap_or_else(|_| front.clone())
 }
 
 pub(crate) fn has_spatial(doc: &Document) -> bool {
@@ -733,6 +850,7 @@ fn projections_resolved(
                     camera,
                     page_parent,
                     doc.color_management.is_some(),
+                    doc.color_management.as_ref(),
                     fonts,
                     defer_text,
                 )?,
@@ -881,9 +999,16 @@ fn apply_projection(
         node.blend = blend.into();
         node.locked = true;
         node.vector_geometry = Some(Arc::new(cell.geometry));
+        let (color, opacity) = match cell.color {
+            Some(color) => (color, 1.),
+            None => (
+                format!("#{:02x}{:02x}{:02x}", cell.rgb[0], cell.rgb[1], cell.rgb[2]),
+                f64::from(cell.alpha) / 255.,
+            ),
+        };
         node.fills.push(crate::scene::Paint {
-            color: format!("#{:02x}{:02x}{:02x}", cell.rgb[0], cell.rgb[1], cell.rgb[2]),
-            opacity: f64::from(cell.alpha) / 255.,
+            color,
+            opacity,
             ..crate::scene::Paint::blank("solid")
         });
         node
@@ -1303,5 +1428,182 @@ mod parity_tests {
         engine.load_document(&make_scene(128).to_string()).unwrap();
         let err = engine.load_document(&make_scene(129).to_string()).unwrap_err();
         assert!(err.contains("128"), "expected 128 face cap error, got: {err}");
+    }
+}
+
+#[cfg(test)]
+mod extrusion_preserve3d_tests {
+    use super::*;
+    use crate::renderer::{Engine, RenderOptions};
+    use serde_json::json;
+
+    fn iso_doc(preserve3d: bool, with_extrusion: bool) -> serde_json::Value {
+        let mut card = json!({
+            "id": "card", "kind": "rectangle", "width": 100, "height": 80,
+            "transform": [1, 0, 0, 1, 90, 70],
+            "fills": [{"kind": "solid", "color": "#3b82f6", "opacity": 1, "visible": true}],
+            "spatial": {"pose": {
+                "rotateX": 54.74, "rotateY": 0, "rotateZ": 45, "depth": 0,
+                "origin": [0.5, 0.5], "backfaceVisible": true, "visible": true
+            }}
+        });
+        if with_extrusion {
+            card["spatial"]["pose"]["extrusion"] = json!({
+                "depth": 28,
+                "color": "#1d4ed8",
+                "lighting": 0.75
+            });
+        }
+        let mut stage = json!({
+            "id": "stage", "kind": "frame", "width": 300, "height": 240,
+            "children": ["card"],
+            "fills": []
+        });
+        if preserve3d {
+            stage["spatial"] = json!({"preserve3d": true});
+        }
+        json!({
+            "id": "extrusion-4447",
+            "name": "Extrusion 4447",
+            "schemaVersion": 42,
+            "pages": [{"id": "p", "name": "P", "children": ["stage"], "background": "#ffffff"}],
+            "nodes": {"stage": stage, "card": card}
+        })
+    }
+
+    fn render(doc: &serde_json::Value) -> Vec<u8> {
+        let options: RenderOptions = serde_json::from_value(json!({
+            "pageId": "p",
+            "width": 300,
+            "height": 240,
+            "transparent": true,
+            "view": {"x": 0, "y": 0, "zoom": 1}
+        }))
+        .unwrap();
+        let mut engine = Engine::new();
+        engine.load_document(&doc.to_string()).unwrap();
+        engine.render(&options).unwrap()
+    }
+
+    #[test]
+    fn extrusion_patch_marks_raster_requirement_and_materializes_export_sides() {
+        let extruded = iso_doc(false, true);
+        let document: Document = serde_json::from_value(extruded.clone()).unwrap();
+        let patches = super::projections(&document).unwrap();
+        let patch = &patches["card"];
+        assert!(patch.extruded, "extrusion must gate the spatial raster path");
+        assert!(
+            patch.viewport_geometry.is_some(),
+            "picking/export bounds must include the extruded walls"
+        );
+        let serialized = serde_json::to_value(&patches).unwrap();
+        assert_eq!(serialized["card"]["extrusion"], json!(true));
+        assert!(serialized["card"]["viewportGeometry"].is_object());
+
+        let mut selected: Document = serde_json::from_value(extruded).unwrap();
+        selected.validate().unwrap();
+        let outlines = super::export_view(&mut selected, &["card".into()], false, None).unwrap();
+        assert_eq!(outlines["card"]["extrusion"], json!(true));
+        assert_eq!(selected.nodes["card"].kind, "group");
+        assert!(selected.nodes["card"].children.len() >= 3);
+        let side_nodes = selected.nodes["card"]
+            .children
+            .iter()
+            .filter(|id| selected.nodes[*id].kind == "vector")
+            .count();
+        assert!(side_nodes >= 3, "expected side faces plus front face");
+    }
+
+    #[test]
+    fn preserve3d_frame_renders_extruded_sides_and_child_selection_corners() {
+        let flat = render(&iso_doc(false, true));
+        let shared = render(&iso_doc(true, true));
+        let plain = render(&iso_doc(true, false));
+        assert!(
+            flat.chunks_exact(4).any(|p| p[3] > 0),
+            "flat extrusion render must not be empty"
+        );
+        let mut differing = 0usize;
+        let mut max_delta = 0u8;
+        let mut large = 0usize;
+        for (left, right) in flat.chunks_exact(4).zip(shared.chunks_exact(4)) {
+            let delta = left.iter().zip(right).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+            if delta > 0 {
+                differing += 1;
+            }
+            if delta > 8 {
+                large += 1;
+            }
+            max_delta = max_delta.max(delta);
+        }
+        assert!(differing > 0 && large * 50 < flat.len() / 4,
+            "Preserve 3D extrusion diverged: differing={differing} large={large} max={max_delta}");
+        assert_ne!(shared, plain, "Preserve 3D frame must not drop extrusion sides");
+
+        let mut camera = iso_doc(true, true);
+        camera["nodes"]["stage"]["spatial"]["perspective"] = json!({
+            "distance": 540, "visible": true
+        });
+        let mut without_extrusion = camera.clone();
+        without_extrusion["nodes"]["card"]["spatial"]["pose"]
+            .as_object_mut()
+            .unwrap()
+            .remove("extrusion");
+        assert_ne!(
+            render(&camera),
+            render(&without_extrusion),
+            "perspective Preserve 3D frame must keep extruded sides"
+        );
+
+        let mut tilted = iso_doc(true, false);
+        tilted["nodes"]["stage"]["spatial"] = json!({
+            "preserve3d": true,
+            "pose": {
+                "rotateX": 30, "rotateY": 25, "rotateZ": 10, "depth": 0,
+                "origin": [0.5, 0.5], "backfaceVisible": true, "visible": true
+            }
+        });
+        let document: Document = serde_json::from_value(tilted).unwrap();
+        document.validate().unwrap();
+        let patches = super::projections(&document).unwrap();
+        let corners = patches["card"]
+            .selection_corners
+            .expect("ordinary child inside a 3D frame needs projected selection corners");
+        assert!((corners[1].y - corners[0].y).abs() > 1.0);
+        assert!((corners[1].x - corners[0].x).abs() > 1.0);
+
+        let mut perspective_only = iso_doc(true, false);
+        perspective_only["nodes"]["stage"]["spatial"] = json!({
+            "preserve3d": true,
+            "perspective": {"distance": 540, "visible": true}
+        });
+        let perspective_doc: Document = serde_json::from_value(perspective_only).unwrap();
+        perspective_doc.validate().unwrap();
+        let patches = super::projections(&perspective_doc).unwrap();
+        assert!(
+            patches["card"].selection_corners.is_some(),
+            "children in a perspective Preserve 3D frame keep projected selection corners"
+        );
+    }
+
+    #[test]
+    fn managed_display_p3_extrusion_colors_are_admitted_only_in_managed_docs() {
+        let mut managed = iso_doc(false, true);
+        managed["colorManagement"] = json!({
+            "documentSpace": "display-p3",
+            "referenceWhiteNits": 203,
+            "peakLuminanceNits": 1000
+        });
+        managed["nodes"]["card"]["spatial"]["pose"]["extrusion"]["color"] =
+            json!("color(display-p3 1 0 0 / 0.8)");
+        let mut engine = Engine::new();
+        engine.load_document(&managed.to_string()).unwrap();
+        let image = render(&managed);
+        assert!(image.chunks_exact(4).any(|pixel| pixel[3] > 0));
+
+        let mut unmanaged = iso_doc(false, true);
+        unmanaged["nodes"]["card"]["spatial"]["pose"]["extrusion"]["color"] =
+            json!("color(display-p3 1 0 0 / 0.8)");
+        assert!(Engine::new().load_document(&unmanaged.to_string()).is_err());
     }
 }

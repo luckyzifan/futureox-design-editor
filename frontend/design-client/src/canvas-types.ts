@@ -132,6 +132,7 @@ export type Drag = {
   hotspotBounds?: Bounds
   parameter?: FadeHandle | 'points' | 'innerRadius' | 'arcStart' | 'arcSweep' | 'arcInner' | 'cornerRadius' | 'rectangleCorner' | 'glassLight' | 'gradientAngle' | 'gradientStop' | 'gradientCross' | 'meshPoint' | 'blurEndpoint' | 'blurStop' | 'zoomBlurCenter' | 'lineStart' | 'lineEnd'
   spatial?: { handle: SpatialHandle; plane: SpatialPivotPlane; pivot: Point }
+  perspective?: { origin: [number, number]; startLocal: Point; width: number; height: number; matrix: Matrix }
   textPath?: { mode: 'offset' | 'normal'; polyline: TextPathPolyline; inverse: Matrix; normal: Point }
   materialFill?: number
   materialChannel?: 'fill' | 'stroke'

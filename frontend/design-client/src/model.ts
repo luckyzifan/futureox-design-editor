@@ -1686,7 +1686,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         if (!isObject(ext) || Object.keys(ext).some(key => !['depth', 'color', 'lighting'].includes(key)) ||
             !inRange(ext.depth, 0, 2000) ||
             (ext.lighting !== undefined && !inRange(ext.lighting, 0, 1)) ||
-            (ext.color !== undefined && (typeof ext.color !== 'string' || !validColor(ext.color, false))))
+            (ext.color !== undefined && (typeof ext.color !== 'string' || !validColor(ext.color, managed))))
           throw new Error('无效的 3D 挤出参数')
       }
       const perspective = spatial.perspective
