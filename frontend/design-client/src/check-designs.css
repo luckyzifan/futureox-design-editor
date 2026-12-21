@@ -2,14 +2,16 @@
   position: fixed;
   inset: 0;
   z-index: 1200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
   background: rgb(0 0 0 / 12%);
 }
 .check-designs-panel {
-  position: absolute;
-  top: 48px;
-  right: 18px;
-  width: min(430px, calc(100vw - 36px));
-  max-height: calc(100dvh - 76px);
+  position: relative;
+  width: min(460px, calc(100vw - 40px));
+  max-height: calc(100dvh - 40px);
   display: flex;
   flex-direction: column;
   overflow: hidden;

@@ -2619,6 +2619,87 @@
   color: var(--workspace-text);
 }
 
+/* #4679: Figma dark mode inspector section headings and color picker contrast (WCAG AA). */
+:root[data-figma-appearance="dark"] .editor-shell[data-ui-mode="figma"] .properties-content .inspector :is(h3, .layout-section-heading, .section-title h3, .layout-guide-section > h3),
+:root[data-figma-appearance="dark"] .editor-shell[data-ui-mode="figma"] .inspector-scroll section h3,
+:root[data-figma-appearance="dark"] .editor-shell[data-ui-mode="figma"] .properties-content .panel-tabs {
+  color: #ffffff;
+}
+:root[data-figma-appearance="dark"] .editor-shell[data-ui-mode="figma"] .properties-content .inspector h4,
+:root[data-figma-appearance="dark"] .editor-shell[data-ui-mode="figma"] .inspector-scroll section h4 {
+  color: #e0e0e0;
+}
+:root[data-figma-appearance="dark"] .editor-shell[data-ui-mode="figma"] .inspector-scroll section {
+  background: var(--workspace-panel);
+  border-bottom-color: var(--workspace-border);
+}
+:root[data-figma-appearance="dark"] .property-color-popover[data-ui-mode="figma"] {
+  background: #2c2c2c;
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.12);
+}
+:root[data-figma-appearance="dark"] .property-color-popover[data-ui-mode="figma"] .property-color-tabs {
+  background: #1e1e1e;
+}
+:root[data-figma-appearance="dark"] .property-color-popover[data-ui-mode="figma"] .property-color-tabs button {
+  color: #d4d4d8;
+}
+:root[data-figma-appearance="dark"] .property-color-popover[data-ui-mode="figma"] .property-color-tabs button:not([aria-selected="true"]):hover:not(:disabled) {
+  color: #ffffff;
+  background: #383838;
+}
+:root[data-figma-appearance="dark"] .property-color-popover[data-ui-mode="figma"] .property-color-tabs button[aria-selected="true"] {
+  background: #383838;
+  color: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+:root[data-figma-appearance="dark"] .property-color-popover[data-ui-mode="figma"] .property-color-kinds button {
+  color: #e0e0e0;
+}
+:root[data-figma-appearance="dark"] .property-color-popover[data-ui-mode="figma"] .property-color-kinds button:not([aria-pressed="true"]):hover:not(:disabled),
+:root[data-figma-appearance="dark"] .property-color-popover[data-ui-mode="figma"] .property-color-kinds button[aria-pressed="true"] {
+  background: #383838;
+  color: #ffffff;
+}
+:root[data-figma-appearance="dark"] .property-color-popover[data-ui-mode="figma"] :is(.property-color-close, .property-color-add, .property-color-dropper) {
+  color: #e0e0e0;
+}
+:root[data-figma-appearance="dark"] .property-color-popover[data-ui-mode="figma"] :is(.property-color-close, .property-color-add, .property-color-dropper):hover:not(:disabled) {
+  background: #383838;
+  color: #ffffff;
+}
+:root[data-figma-appearance="dark"] .property-color-popover[data-ui-mode="figma"] :is(.property-color-mode > button, .property-color-hex, .popover-gradient-tools > button, input:not([type="range"]):not(.property-color-raw), select, .app-select-trigger) {
+  background: #383838;
+  color: #ffffff;
+  border-color: rgba(255, 255, 255, 0.16);
+}
+:root[data-figma-appearance="dark"] .property-color-popover[data-ui-mode="figma"] :is(.property-color-mode > button, .popover-gradient-tools > button):hover:not(:disabled) {
+  background: #484848;
+  color: #ffffff;
+}
+:root[data-figma-appearance="dark"] .property-color-popover[data-ui-mode="figma"] .property-color-menu {
+  background: #2c2c2c;
+  color: #ffffff;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+:root[data-figma-appearance="dark"] .property-color-popover[data-ui-mode="figma"] .property-color-menu button:not([aria-selected="true"]):hover:not(:disabled) {
+  background: #383838;
+  color: #ffffff;
+}
+:root[data-figma-appearance="dark"] .property-color-popover[data-ui-mode="figma"] .property-color-contrast {
+  color: #d4d4d8;
+}
+:root[data-figma-appearance="dark"] .property-color-popover[data-ui-mode="figma"] .property-color-contrast[data-grade="不足"] {
+  color: #fde68a;
+}
+:root[data-figma-appearance="dark"] .property-color-popover[data-ui-mode="figma"] :is(.muted, .property-color-gamut-note) {
+  color: #b3b3b3;
+}
+:root[data-figma-appearance="dark"] .color-gamut-badge[data-gamut="hdr"] {
+  background: #2c1b45;
+  color: #e9d5ff;
+}
+
 /* Floating canvas editing surfaces keep dark tokens under Figma dark appearance. */
 :root[data-figma-appearance="dark"] :is(.comment-popover, .rich-text-toolbar) {
   background: var(--workspace-panel);

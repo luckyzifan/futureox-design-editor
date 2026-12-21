@@ -23,6 +23,7 @@ import { validate_sketch_srgb_png } from './generated/design-kernel/design_kerne
 import { MAX_FIG_IMAGE_URI_BYTES, validateFigImageBytes } from './import-fig-image'
 import { isLocalVideoData } from './local-video-fill'
 import { defaultMeshGradient, validMeshGradient, type MeshGradient } from './mesh-gradient'
+import { localizedRuntimeError } from './runtime-error-i18n'
 export { defaultMeshGradient, validMeshGradient, type MeshGradient, type MeshPoint } from './mesh-gradient'
 export const MAX_GRADIENT_STOPS = 64
 export type Point = { x: number; y: number }
@@ -1659,7 +1660,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
   let hasRepeat = false
   for (let index = 0; index < nodes.length; index++) {
     const id = nodeIds[index], n = nodes[index]
-    if (!isObject(n)) throw new Error(`图层数据无效：${id}`)
+    if (!isObject(n)) throw localizedRuntimeError(`图层数据无效：${id}`)
     if (n.sketchData !== undefined) validateSketchDataBinding(n.sketchData, d.designSystem?.sketchDatasets, d.schemaVersion)
     if (n.sketchLayerStyleOverridden !== undefined && (typeof n.sketchLayerStyleOverridden !== 'boolean' ||
         n.sketchLayerStyleOverridden && d.schemaVersion < 26)) throw new Error('图层样式覆盖需要设计文件版本 26')
@@ -1928,7 +1929,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
       n.text.length > MAX_TEXT_CODE_UNITS ||
       !finite(n.fontSize, 1, 4096)
     )
-      throw new Error(`图层数据无效：${id}`)
+      throw localizedRuntimeError(`图层数据无效：${id}`)
     if (n.board?.kind === 'spec' && (d.schemaVersion < 10 || n.kind !== 'text' ||
         n.board.rows !== undefined || n.board.columns !== undefined || n.board.language !== undefined))
       throw new Error('规格文档需要 Markdown 文本图层')
@@ -2090,27 +2091,27 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         n.instanceOrigin ||
         n.componentSet
       )
-        throw new Error('主组件数据无效')
+        throw localizedRuntimeError('主组件数据无效')
       if (n.component.variants !== undefined && !isObject(n.component.variants))
-        throw new Error('变体属性无效')
+        throw localizedRuntimeError('变体属性无效')
       if (n.component.properties !== undefined && !isObject(n.component.properties))
-        throw new Error('组件属性无效')
+        throw localizedRuntimeError('组件属性无效')
     }
     if (
       n.componentSet !== undefined &&
       (typeof n.componentSet !== 'boolean' || (n.componentSet && !container(n)))
     )
-      throw new Error('组件集数据无效')
+      throw localizedRuntimeError('组件集数据无效')
     if (
       n.componentSetProperties !== undefined &&
       (!n.componentSet || !isObject(n.componentSetProperties))
     )
-      throw new Error('组件集属性无效')
+      throw localizedRuntimeError('组件集属性无效')
     if (
       n.componentKey !== undefined &&
       (typeof n.componentKey !== 'string' || !n.componentKey || n.componentKey.length > 4096)
     )
-      throw new Error('组件图层标识无效')
+      throw localizedRuntimeError('组件图层标识无效')
     if (n.instance !== undefined) {
       if (
         !isObject(n.instance) ||
@@ -2119,16 +2120,16 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         (n.instance.overrides !== undefined && !isObject(n.instance.overrides)) ||
         (n.instance.propertyValues !== undefined && !isObject(n.instance.propertyValues))
       )
-        throw new Error('实例引用或覆盖数据无效')
+        throw localizedRuntimeError('实例引用或覆盖数据无效')
       if (n.instance.overrides) {
         for (const fields of Object.values(n.instance.overrides)) {
           if (Array.isArray(fields?.textRuns) && fields.textRuns.some(run =>
             run?.variations !== undefined && !validRangeAxes(run.variations)))
-            throw new Error('实例文字区间的可变字体轴无效')
+            throw localizedRuntimeError('实例文字区间的可变字体轴无效')
           if (isObject(fields) && Object.hasOwn(fields, 'strokeWeights') && fields.strokeWeights !== null && fields.strokeWeights !== undefined) {
             if (!Array.isArray(fields.strokeWeights) || fields.strokeWeights.length !== 4 ||
                 !(fields.strokeWeights as unknown[]).every(w => finite(w, 0, 10000)))
-              throw new Error('实例引用或覆盖数据无效')
+              throw localizedRuntimeError('实例引用或覆盖数据无效')
           }
         }
       }
@@ -2144,13 +2145,13 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         o.key.length > 4096 ||
         typeof o.source !== 'string'
       )
-        throw new Error('实例图层来源无效')
+        throw localizedRuntimeError('实例图层来源无效')
     }
   }
   if (hasRepeat) validateRepeatDocument(d)
   const visit = (id: string, depth: number) => {
     if (depth > 64 || seen.has(id) || !d.nodes[id])
-      throw new Error('图层结构包含循环、重复或无效引用')
+      throw localizedRuntimeError('图层结构包含循环、重复或无效引用')
     seen.add(id)
     d.nodes[id].children.forEach((c) => visit(c, depth + 1))
   }
@@ -2166,7 +2167,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
       !color.test(p.background) ||
       !Array.isArray(p.children)
     )
-      throw new Error('页面数据无效')
+      throw localizedRuntimeError('页面数据无效')
     pages.add(p.id)
     if (!scope) p.children.forEach((id) => visit(id, 0))
   }
@@ -2178,11 +2179,11 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     return d
   }
   if (scope) {
-    if (!pages.has(scope.pageId)) throw new Error('页面数据无效')
-    for (const id of scope.ids) if (!d.nodes[id]) throw new Error('文件包含未归属页面的图层')
+    if (!pages.has(scope.pageId)) throw localizedRuntimeError('页面数据无效')
+    for (const id of scope.ids) if (!d.nodes[id]) throw localizedRuntimeError('文件包含未归属页面的图层')
     return finalizeSpatial()
   }
-  if (seen.size !== nodes.length) throw new Error('文件包含未归属页面的图层')
+  if (seen.size !== nodes.length) throw localizedRuntimeError('文件包含未归属页面的图层')
   return finalizeSpatial()
 }
 
@@ -2219,14 +2220,14 @@ export function validateStructure(doc: DesignDocument) {
   assertDocumentStructure(count, doc.pages.length)
   const seen = new Set<string>()
   const visit = (id: string, depth: number) => {
-    if (depth > 64) throw new Error('图层嵌套最多支持 64 层；本次操作未应用')
+    if (depth > 64) throw localizedRuntimeError('图层嵌套最多支持 64 层；本次操作未应用')
     const n = doc.nodes[id]
-    if (!n || seen.has(id)) throw new Error('图层结构包含无效或重复引用；本次操作未应用')
+    if (!n || seen.has(id)) throw localizedRuntimeError('图层结构包含无效或重复引用；本次操作未应用')
     seen.add(id)
     for (const child of n.children) visit(child, depth + 1)
   }
   for (const page of doc.pages) for (const root of page.children) visit(root, 0)
-  if (seen.size !== count) throw new Error('存在未归属页面的图层；本次操作未应用')
+  if (seen.size !== count) throw localizedRuntimeError('存在未归属页面的图层；本次操作未应用')
 }
 
 /** Structure check for a document that differs from a valid one only by moving
@@ -2245,9 +2246,9 @@ export function validateMovedStructure(
   const moved = new Set(moving)
   if (!moved.size) return
   // Typed declarations: a call that never returns lets the checks narrow.
-  const invalid: () => never = () => { throw new Error('图层结构包含无效或重复引用；本次操作未应用') }
-  const tooDeep: () => never = () => { throw new Error('图层嵌套最多支持 64 层；本次操作未应用') }
-  const orphan: () => never = () => { throw new Error('存在未归属页面的图层；本次操作未应用') }
+  const invalid: () => never = () => { throw localizedRuntimeError('图层结构包含无效或重复引用；本次操作未应用') }
+  const tooDeep: () => never = () => { throw localizedRuntimeError('图层嵌套最多支持 64 层；本次操作未应用') }
+  const orphan: () => never = () => { throw localizedRuntimeError('存在未归属页面的图层；本次操作未应用') }
   const list = (doc: DesignDocument, container: string) =>
     doc.nodes[container]?.children ?? doc.pages.find(page => page.id === container)?.children
   const containers = new Set<string>([target])
