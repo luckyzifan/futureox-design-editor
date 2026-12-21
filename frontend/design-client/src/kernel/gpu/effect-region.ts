@@ -3,8 +3,18 @@ import { intersect, type GpuScene, type Rect } from './types'
 /** Integer pixel centres remain exactly representable through both global
  * subtraction and a cropped destination copy. Fractional/large coordinates
  * keep the full-target path: rebasing them can change sampling rounding. */
+export function exactLatticeRect(r: Rect): boolean {
+  for (const key in r) {
+    if (!Object.hasOwn(r, key)) continue
+    const value = (r as unknown as Record<string, unknown>)[key]
+    if (typeof value !== 'number' || !Number.isInteger(value) || Math.abs(value) > 1048576) return false
+  }
+  return true
+}
+
 export function exactBlendLattice(rects: Rect[]): boolean {
-  return rects.every(r => Object.values(r).every(v => Number.isInteger(v) && Math.abs(v) <= 1048576))
+  for (let i = 0; i < rects.length; i++) if (!exactLatticeRect(rects[i])) return false
+  return true
 }
 
 /** A rounded glass leaf only consumes optics through its fill mask. Expand

@@ -7,7 +7,7 @@ use crate::{
     path::{Command, Path},
     scene::Network,
 };
-use std::collections::HashMap;
+use foldhash::HashMap;
 use std::sync::Arc;
 
 enum Value {

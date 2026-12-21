@@ -5,6 +5,27 @@ import type {Surface, GpuRendererHost } from './renderer-surface-math'
 import { sceneScale as scale } from './scene-index'
 import { parameters, rect, type GpuNode, type Rect } from './types'
 import { ZOOM_MASK_COMPOSITE_MODE, ZOOM_MASK_SUMMARY_MODE, ZOOM_UNIFORM_BLOCK, ZOOM_UNIFORM_LEAF } from './zoom-focus-mask'
+const STAGES = [1, 2, 1, 2, 1, 2]
+const frozenPlanJson = new WeakMap<object, string>()
+function planJson(plan: object): string {
+  if (!Object.isFrozen(plan)) return JSON.stringify(plan)
+  let json = frozenPlanJson.get(plan)
+  if (json === undefined) {
+    json = JSON.stringify(plan)
+    frozenPlanJson.set(plan, json)
+  }
+  return json
+}
+const planLayouts = new WeakMap<object, { rect: [number, number, number, number]; layout: Int32Array }>()
+function sketchGaussianLayout(plan: NonNullable<GpuNode['sketchLayerGaussian']>, encoded: string, rect: Rect): Int32Array {
+  if (!Object.isFrozen(plan)) return sketch_gaussian_regions(encoded, JSON.stringify(rect))
+  const cached = planLayouts.get(plan)
+  if (cached && Object.is(cached.rect[0], rect.x) && Object.is(cached.rect[1], rect.y) &&
+      Object.is(cached.rect[2], rect.w) && Object.is(cached.rect[3], rect.h)) return cached.layout
+  const layout = sketch_gaussian_regions(encoded, JSON.stringify(rect))
+  planLayouts.set(plan, { rect: [rect.x, rect.y, rect.w, rect.h], layout })
+  return layout
+}
 export function zoomFilterKernel(this: GpuRendererHost, bounds: Rect, n: GpuNode, zoom: NonNullable<Effect['zoomBlur']>) {
     return this.filterKernel(`zoom:${JSON.stringify([bounds,n.matrix,n.size,zoom.center,!!n.sketchZoomSampling])}`,zoom.amount,
       ()=>zoom_blur_coordinates(JSON.stringify(zoom),new Float64Array(n.matrix),new Float64Array(n.size),
@@ -41,8 +62,8 @@ export async function sketchLayerGaussian(this: GpuRendererHost, input: Surface,
     const rotates = !!plan.rotation
     const readsBitmap = rotates || plan.phase.some(Boolean)
     if (input.texture.transparentZero && !readsBitmap) return input
-    const encoded = JSON.stringify(plan)
-    const layout = sketch_gaussian_regions(encoded, JSON.stringify(input.rect))
+    const encoded = planJson(plan)
+    const layout = sketchGaussianLayout(plan, encoded, input.rect)
     const header = 16, bandLength = 16
     const draw = async (r: Rect, inputs: Surface[], configure: (u: Float32Array) => void) => {
       await this.reclaimForSurface(r)
@@ -96,7 +117,7 @@ export async function sketchLayerGaussian(this: GpuRendererHost, input: Surface,
           u[36] = rotates ? 6 : 0
           u.set(bitmap ? [bitmap.rect.x, bitmap.rect.y, 1, 1] : layout.subarray(0, 4), 44)
         })
-        for (const stage of [1, 2, 1, 2, 1, 2]) {
+        for (const stage of STAGES) {
           const next = await draw(work, [current], u => u.set([stage, plan.tapCount], 36))
           this.release(current)
           current = next

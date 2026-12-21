@@ -271,6 +271,26 @@ fn charge(live: &AtomicUsize, peak: &AtomicUsize, local: &Cell<usize>, bytes: us
     };
     peak.fetch_max(held, Ordering::Relaxed);
 }
+struct RawPixelLut {
+    rgb: Box<[[f32; 256]; 256]>,
+    alpha: [f32; 256],
+}
+fn raw_pixel_lut() -> &'static RawPixelLut {
+    static LUT: std::sync::OnceLock<RawPixelLut> = std::sync::OnceLock::new();
+    LUT.get_or_init(|| {
+        let mut rgb = vec![[0_f32; 256]; 256].into_boxed_slice();
+        let mut alpha = [0_f32; 256];
+        for (a, (row, alpha_out)) in rgb.iter_mut().zip(alpha.iter_mut()).enumerate() {
+            let af = a as f32 / 255.;
+            *alpha_out = Pixel::rgba(0., 0., 0., af).rgba8_quantized().0[3];
+            for (c, slot) in row.iter_mut().enumerate() {
+                *slot = Pixel::rgba(c as f32 / 255., 0., 0., af).rgba8_quantized().0[0];
+            }
+        }
+        let rgb: Box<[[f32; 256]; 256]> = rgb.into_vec().try_into().expect("exact LUT shape");
+        RawPixelLut { rgb, alpha }
+    })
+}
 fn pixel_from(settings: Option<ColorSettings>, p: &[u8]) -> Pixel {
     if let Some(settings) = settings {
         let [rgb, alpha] = crate::image_rows::srgb8_channels();
@@ -284,13 +304,14 @@ fn pixel_from(settings: Option<ColorSettings>, p: &[u8]) -> Pixel {
         };
         Pixel::rgba(r, g, b, alpha[p[3] as usize])
     } else {
-        Pixel::rgba(
-            p[0] as f32 / 255.,
-            p[1] as f32 / 255.,
-            p[2] as f32 / 255.,
-            p[3] as f32 / 255.,
-        )
-        .rgba8_quantized()
+        let lut = raw_pixel_lut();
+        let a = p[3] as usize;
+        Pixel([
+            lut.rgb[a][p[0] as usize],
+            lut.rgb[a][p[1] as usize],
+            lut.rgb[a][p[2] as usize],
+            lut.alpha[a],
+        ])
     }
 }
 impl Rows {
@@ -396,9 +417,12 @@ impl Rows {
             return Pixel::default();
         }
         let y = y as u32;
-        let mut cache = self.cache.borrow_mut();
-        if let Some(span) = &cache.span {
-            if y >= span.y0 && y < span.y0 + span.rows {
+        {
+            let cache = self.cache.borrow();
+            if let Some(span) = &cache.span
+                && y >= span.y0
+                && y < span.y0 + span.rows
+            {
                 let index = ((y - span.y0) as usize * self.width as usize + x as usize) * 4;
                 let p = [
                     span.bytes[index],
@@ -409,6 +433,7 @@ impl Rows {
                 return pixel_from(self.settings, &p);
             }
         }
+        let mut cache = self.cache.borrow_mut();
         let Cache {
             file,
             lines,
@@ -456,6 +481,28 @@ impl Drop for Rows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raw_pixel_lut_matches_scalar_expression_for_all_alpha_and_channel_bytes() {
+        for a in 0..=255u8 {
+            for c in 0..=255u8 {
+                let p = [c, 255 - c, c.rotate_left(1), a];
+                let expected = Pixel::rgba(
+                    p[0] as f32 / 255.,
+                    p[1] as f32 / 255.,
+                    p[2] as f32 / 255.,
+                    p[3] as f32 / 255.,
+                )
+                .rgba8_quantized();
+                let actual = pixel_from(None, &p);
+                assert_eq!(
+                    actual.0.map(f32::to_bits),
+                    expected.0.map(f32::to_bits),
+                    "a={a} c={c}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn resolve_and_archive_key_reject_foreign_owners_and_invalid_names() {
