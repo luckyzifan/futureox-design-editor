@@ -1,4 +1,4 @@
-import { exactBlendLattice } from './effect-region'
+import { exactLatticeRect } from './effect-region'
 import { intersect, type PathMesh, type Rect, type Texture } from './types'
 
 export const HORIZONTAL_FILTER_CACHE_BYTES = 64 * 1024 * 1024
@@ -11,20 +11,21 @@ type Entry = { lease: object; key: string; image: Texture; plane: Plane }
  * General endpoint arithmetic and non-sample programs keep the ordinary path. */
 export function fullSampleCoverage(path: PathMesh, curves: number[] | Float32Array | undefined, region: Rect): boolean {
   if (!curves || !path.area || !path.count || path.sampleCount !== 4 ||
-      !exactBlendLattice([path.rect, region]) || region.w <= 0 || region.h <= 0 ||
+      !exactLatticeRect(path.rect) || !exactLatticeRect(region) || region.w <= 0 || region.h <= 0 ||
       region.w > 8192 || region.h > 8192 || region.x < path.rect.x || region.y < path.rect.y ||
       region.x + region.w > path.rect.x + path.rect.w || region.y + region.h > path.rect.y + path.rect.h) return false
   const { first, count } = path.area, start = first * 4, end = start + count * 4
-  if (![first, count].every(Number.isSafeInteger) || first < 0 || count < 1 || end > curves.length ||
+  if (!Number.isSafeInteger(first) || !Number.isSafeInteger(count) || first < 0 || count < 1 || end > curves.length ||
       curves[start] !== 3 || curves[start + 1] !== 1 ||
       curves[start + 2] !== path.rect.w || curves[start + 3] !== path.rect.h) return false
   const left = region.x - path.rect.x, right = left + region.w
-  for (let row = region.y - path.rect.y; row < region.y - path.rect.y + region.h; row++) {
-    for (let sample = 0; sample < 4; sample++) {
-      const record = start + 4 + (row * 4 + sample) * 4
+  const minSpan = 1 + path.rect.h * 4
+  let record = start + 4 + (region.y - path.rect.y) * 16
+  for (let row = 0; row < region.h; row++) {
+    for (let sample = 0; sample < 4; sample++, record += 4) {
       if (record + 4 > end || curves[record + 1] !== 1) return false
       const span = curves[record], at = start + span * 4
-      if (!Number.isSafeInteger(span) || span < 1 + path.rect.h * 4 || at + 12 > end ||
+      if (!Number.isSafeInteger(span) || span < minSpan || at + 12 > end ||
           !Number.isSafeInteger(curves[at]) || !Number.isSafeInteger(curves[at + 1]) ||
           curves[at] > left || curves[at + 1] < right) return false
       // range.zw and the two encoded f64 remainders must all be exact zero.
@@ -39,7 +40,7 @@ export function fullSampleCoverage(path: PathMesh, curves: number[] | Float32Arr
  * fully covered input. Check the program words, including endpoint bits. */
 export function fullAnalyticCoverage(path: PathMesh, curves: number[] | Float32Array | undefined, region: Rect): boolean {
   const {area,rect}=path
-  if(!area||!curves||!path.count||!exactBlendLattice([rect,region])||
+  if(!area||!curves||!path.count||!exactLatticeRect(rect)||!exactLatticeRect(region)||
       region.w<=0||region.h<=0||region.x<rect.x||region.y<rect.y||
       region.x+region.w>rect.x+rect.w||region.y+region.h>rect.y+rect.h)return false
   const start=area.first*4,end=start+area.count*4,headers=1+rect.h*8
@@ -47,9 +48,10 @@ export function fullAnalyticCoverage(path: PathMesh, curves: number[] | Float32A
       curves[start]!==0||curves[start+1]!==1||curves[start+2]!==rect.w||curves[start+3]!==rect.h||
       area.count<headers)return false
   const left=region.x-rect.x,right=left+region.w
-  const from=(region.y-rect.y)*8,to=from+region.h*8
-  for(let row=from;row<to;row++){
-    const header=start+4+row*4,span=curves[header],at=start+span*4
+  let header=start+4+(region.y-rect.y)*32
+  const rows=region.h*8
+  for(let row=0;row<rows;row++,header+=4){
+    const span=curves[header],at=start+span*4
     if(curves[header+1]!==1||!Number.isSafeInteger(span)||span<headers||at+12>end||
         !Number.isSafeInteger(curves[at])||!Number.isSafeInteger(curves[at+1])||
         curves[at]>left||curves[at+1]<right)return false
@@ -95,7 +97,7 @@ export class HorizontalFilterCache {
     const entry = this.entry
     if (!entry || entry.lease !== lease || entry.key !== key || entry.image !== image ||
         entry.plane.rect.x !== requested.x || entry.plane.rect.w !== requested.w ||
-        !exactBlendLattice([entry.plane.rect, requested])) return
+        !exactLatticeRect(entry.plane.rect) || !exactLatticeRect(requested)) return
     const overlap = intersect(entry.plane.rect, requested)
     if (!overlap.w || !overlap.h) return
     return { plane: entry.plane, overlap }

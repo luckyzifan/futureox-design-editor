@@ -122,6 +122,19 @@ test('clip bake produces the {timelineDefId, durationUs} activation handle', () 
   expect(source.bake({ ...doc, animations: [dangling] } as typeof doc, dangling.id, pageId)).toBeNull()
 })
 
+test('session start bakes once and reuses the gate handle', () => {
+  const { doc, clip, pageId } = fixture()
+  const source = createClipBakeSource(() => true)
+  const bake = vi.fn((d: typeof doc, c: string, p: string) => source.bake(d, c, p))
+  const started = startOrchestratedPlayback(doc, { clipId: clip.id, pageId }, {
+    isKernelReady: () => true,
+    bakeSource: { available: source.available, bake },
+  })
+  expect(started.gate.implementation).toBe('jit')
+  expect(bake).toHaveBeenCalledTimes(1)
+  expect(started.bake?.timelineDefId).toBe(clip.id)
+})
+
 test('session start runs the gate once and assembles playback either way', () => {
   const { doc, clip, pageId } = fixture()
   const started = startOrchestratedPlayback(doc, { clipId: clip.id, pageId }, { isKernelReady: () => true })

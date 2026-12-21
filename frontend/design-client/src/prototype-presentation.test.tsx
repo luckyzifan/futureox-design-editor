@@ -141,7 +141,8 @@ describe('Smart Animate matching, overlay backdrop & device frame presets', () =
   })
 
   test('resolveDeviceFrame handles explicit and auto-matched frame sizes', () => {
-    expect(resolveDeviceFrame('auto', 393, 852).id).toBe('iphone-16-pro')
+    expect(resolveDeviceFrame('auto', 393, 852).id).toBe('iphone-16')
+    expect(resolveDeviceFrame('auto', 402, 874).id).toBe('iphone-16-pro')
     expect(resolveDeviceFrame('auto', 834, 1194).id).toBe('ipad-pro-11')
     expect(resolveDeviceFrame('auto', 1440, 900).id).toBe('macbook-pro-14')
     expect(resolveDeviceFrame('none', 393, 852).id).toBe('none')

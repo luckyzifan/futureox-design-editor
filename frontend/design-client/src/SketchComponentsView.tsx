@@ -1,4 +1,4 @@
-import { LayoutGrid, List, Plus, Search } from 'lucide-react'
+import { Orbit, Scan, LayoutGrid, LibraryBig, List, Paintbrush, Plus, Search, SquarePen, Type } from 'lucide-react'
 import { reconcilePaintRowBindings } from './paint-row-clipboard'
 import { useContext, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react'
 import { formatAriaKeyShortcuts, formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
@@ -24,6 +24,9 @@ import { lookupDocumentEditor, rememberDocumentEditor } from './sketch-document-
 import { applyAssetTextStyle, type Typography } from './sketch-shared-style'
 import { applySketchLayerStyle } from './sketch-layer-style'
 import { clearWholeTextRunColor } from './text'
+import { copyDesignHtml } from './html-handoff'
+import { importSketchLibraryFile } from './sketch-library-operations'
+import { translateProfessional } from './professional-dialog-messages'
 
 function pageContainingNode(doc: DesignDocument, nodeId: string): string | undefined {
   for (const page of doc.pages) {
@@ -148,7 +151,7 @@ function symbolCount(doc: DesignDocument) {
   return count
 }
 
-export function SketchComponentsView({ document: sourceDocument, editor: propEditor, category, onCategory, viewMode: controlledViewMode, onViewMode, searchField, onInsert, onReturnToCanvas, commandRef, initialAssetId }: {
+export function SketchComponentsView({ document: sourceDocument, editor: propEditor, category, onCategory, viewMode: controlledViewMode, onViewMode, searchField, onInsert, onReturnToCanvas, onManageLibraries, commandRef, initialAssetId }: {
   commandRef?: AssetCommandRef
   document: DesignDocument
   editor?: Editor
@@ -160,6 +163,7 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
   onInsert: (id: string) => void
   initialAssetId?: string
   onReturnToCanvas?: () => void
+  onManageLibraries?: () => void
 }) {
   const { tr, locale } = usePropertyText()
   const en = locale === 'en'
@@ -186,6 +190,8 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
   const colorFormRef = useRef<HTMLFormElement>(null)
   const newColorButtonRef = useRef<HTMLButtonElement>(null)
   const [handoffNotice, setHandoffNotice] = useState('')
+  const libraryFileRef = useRef<HTMLInputElement>(null)
+  const [libraryBusy, setLibraryBusy] = useState(false)
 
   useEffect(() => {
     if (!creatingColor) return
@@ -396,6 +402,32 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
         })}
       </div>
       <div className="sketch-components-controls">
+        <input ref={libraryFileRef} hidden type="file" accept=".sketch,.fdlib,.fig,.fd"
+          aria-label={tr('选择组件库文件')} data-testid="sketch-assets-library-input"
+          onChange={async event => {
+            const file = event.currentTarget.files?.[0]
+            event.currentTarget.value = ''
+            if (!file || !activeEditor) return
+            setLibraryBusy(true)
+            try {
+              const result = await importSketchLibraryFile(activeEditor, file, locale)
+              setHandoffNotice(translateProfessional(result.updated ? '组件库已更新' : '组件库已导入', locale))
+            } catch (reason) {
+              setHandoffNotice(translateProfessional(reason instanceof Error ? reason.message : String(reason), locale))
+            } finally {
+              setLibraryBusy(false)
+            }
+          }} />
+        <button type="button" className="sketch-components-library-import" disabled={!activeEditor || libraryBusy}
+          title={tr('导入组件库…')} aria-label={tr('导入组件库…')}
+          onClick={() => libraryFileRef.current?.click()}>
+          <LibraryBig size={17} aria-hidden="true" /><span>{tr('导入组件库…')}</span>
+        </button>
+        <button type="button" className="sketch-components-library-manage"
+          title={tr('管理组件库…')} aria-label={tr('管理组件库…')}
+          onClick={() => onManageLibraries?.()}>
+          {tr('管理组件库…')}
+        </button>
         {category === 'color' && activeEditor && (
           <button ref={newColorButtonRef} type="button" className="asset-new" title={en ? 'New Color Variable' : '新建颜色变量'} aria-expanded={creatingColor}
             aria-label={en ? 'New Color Variable' : '新建颜色变量'} onClick={openCreateColor}>

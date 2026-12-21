@@ -108,7 +108,7 @@ const groupLabels: Readonly<Record<string, readonly [string, string]>> = {
   effects: ['效果', 'Effects'], style: ['样式', 'Style'], plugins: ['插件', 'Plugins'],
   edit: ['编辑', 'Edit'], typography: ['文字排版', 'Typography'],
   variables: ['变量', 'Variables'], templates: ['模板', 'Templates'],
-  panels: ['面板', 'Panels'], pages: ['页面', 'Pages'],
+  panels: ['面板', 'Panels'], pages: ['页面', 'Pages'], libraries: ['组件库', 'Libraries'],
   ai: ['AI 助手', 'AI assistant'],
 }
 
@@ -275,8 +275,11 @@ const catalog: readonly Spec[] = [
   { command: 'copy-effects', layout: 'figma', zh: '复制效果', en: 'Copy effects', group: 'clipboard' },
   { command: 'copy-as-png', zh: '复制为 PNG', en: 'Copy as PNG', group: 'clipboard' },
   { command: 'copy-as-svg', zh: '复制为 SVG', en: 'Copy as SVG', group: 'clipboard' },
-  { command: 'copy-as-css', layout: 'figma', zh: '复制为 CSS', en: 'Copy as CSS', group: 'clipboard' },
+  { command: 'copy-as-css', zh: '复制为 CSS', en: 'Copy as CSS', group: 'clipboard', aliases: ['css', '复制 CSS', 'Copy CSS', '导出 CSS'] },
   { command: 'copy-as-html', zh: '复制为 HTML', en: 'Copy as HTML', group: 'clipboard', aliases: ['html', 'css', '复制 HTML', 'Copy HTML', '导出 HTML'] },
+  { command: 'copy-as-tailwind', zh: '复制 Tailwind CSS', en: 'Copy Tailwind CSS', group: 'clipboard', aliases: ['tailwind', 'tailwind css', 'tailwindcss', '复制 Tailwind', 'Copy Tailwind', '导出 Tailwind', 'Copy Tailwind HTML'] },
+  { command: 'copy-as-swiftui', zh: '复制 SwiftUI 代码', en: 'Copy SwiftUI Code', group: 'clipboard', aliases: ['swiftui', 'swift', 'ios', '复制 SwiftUI', 'Copy SwiftUI'] },
+  { command: 'copy-as-compose', zh: '复制 Jetpack Compose 代码', en: 'Copy Jetpack Compose Code', group: 'clipboard', aliases: ['compose', 'jetpack compose', 'android', '复制 Compose', 'Copy Compose'] },
   { command: 'bring-to-front', zh: '置于顶层', en: 'Bring to front', group: 'order' },
   { command: 'bring-forward', zh: '向上一层', en: 'Bring forward', group: 'order' },
   { command: 'send-backward', zh: '向下一层', en: 'Send backward', group: 'order' },
@@ -659,7 +662,8 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     if (command === 'previous-page' && index <= 0) return phrase(locale, '已经是第一页', 'Already on the first page')
     return undefined
   }
-  if (command === 'copy' || command === 'copy-as-png' || command === 'copy-as-svg' || command === 'copy-as-css' || command === 'copy-as-html')
+  if (command === 'copy' || command === 'copy-as-png' || command === 'copy-as-svg' || command === 'copy-as-css' ||
+      command === 'copy-as-html' || command === 'copy-as-tailwind' || command === 'copy-as-swiftui' || command === 'copy-as-compose')
     return nodes.length ? undefined : none
   if (command === 'copy-properties' || command === 'copy-fills' || command === 'copy-strokes' || command === 'copy-effects')
     return nodes.length === 1 ? undefined : phrase(locale, '请选择一个来源图层', 'Select one source layer')
@@ -943,7 +947,7 @@ function librarySearchRows(editor: Editor, locale: InterfaceLocale): CommandSear
   const push = (entry: Omit<CommandSearchEntry, 'order' | 'disabled' | 'reason'> & { disabled?: boolean; reason?: string }) => {
     rows.push({ ...entry, order: order++, disabled: !!entry.disabled || busy, reason: entry.reason })
   }
-  const locked = () => lockedSelectionIds(editor).length > 0
+  const selectionLocked = selection.length > 0 && lockedSelectionIds(editor).length > 0
   for (const [id, style] of Object.entries(doc.designSystem?.styles ?? {})) {
     const fields = style.kind === 'text' ? ['textStyle'] as const
       : style.kind === 'effect' ? ['effects'] as const
@@ -956,7 +960,7 @@ function librarySearchRows(editor: Editor, locale: InterfaceLocale): CommandSear
         : style.kind === 'effect' ? true
           : fields.some(field => field === 'fills' || field === 'strokes')))
     const reason = !selection.length ? phrase(locale, '没有选中图层', 'Select at least one node')
-      : locked() ? phrase(locale, '选区或父级已锁定', 'Selection or an affected ancestor is locked')
+      : selectionLocked ? phrase(locale, '选区或父级已锁定', 'Selection or an affected ancestor is locked')
         : !fields.length ? phrase(locale, '样式没有可应用的填充或描边', 'This style has no paints to apply')
           : !targets.length ? phrase(locale, '所选图层不能应用此样式', 'The selection cannot use this style')
             : editor.interactionActive ? phrase(locale, '请先结束拖动', 'Finish the drag first') : undefined
@@ -975,8 +979,8 @@ function librarySearchRows(editor: Editor, locale: InterfaceLocale): CommandSear
           : variable.kind === 'boolean' ? 'visible' : undefined
     const targets = nodes.filter(node => node.kind !== 'slice' && !!pathOf(node))
     const reason = !selection.length ? phrase(locale, '没有选中图层', 'Select at least one node')
-      : locked() ? phrase(locale, '选区或父级已锁定', 'Selection or an affected ancestor is locked')
-        : !variable.kind || !['color', 'number', 'string', 'boolean'].includes(variable.kind)
+      : selectionLocked ? phrase(locale, '选区或父级已锁定', 'Selection or an affected ancestor is locked')
+        : !variable.kind || (variable.kind !== 'color' && variable.kind !== 'number' && variable.kind !== 'string' && variable.kind !== 'boolean')
           ? phrase(locale, '此变量类型不能直接应用', 'This variable type cannot be applied directly')
           : !targets.length ? phrase(locale, '所选图层没有兼容的可绑定属性', 'The selection has no compatible binding')
             : editor.interactionActive ? phrase(locale, '请先结束拖动', 'Finish the drag first') : undefined
@@ -1134,6 +1138,23 @@ export function commandSearchEntries(
       label: phrase(locale, '在资源视图中显示', 'Show in Assets View'),
       aliases: ['show in assets view', 'assets view', '在资源视图中显示', '查看组件源'],
       action: { kind: 'sketch-action', action: 'show-in-assets' },
+    })
+    push({
+      id: 'sketch-add-library',
+      group: 'libraries',
+      label: phrase(locale, '添加 / 导入组件库…', 'Add / Import Library…'),
+      aliases: [
+        'add library', 'import library', 'library', 'libraries', 'open library',
+        '添加组件库', '导入组件库', '组件库', '导入组件库文件',
+      ],
+      action: { kind: 'sketch-action', action: 'add-library' },
+    })
+    push({
+      id: 'sketch-manage-libraries',
+      group: 'libraries',
+      label: phrase(locale, '管理组件库…', 'Manage Libraries…'),
+      aliases: ['manage libraries', 'library settings', 'manage library', '管理组件库', '组件库设置', '组件库'],
+      action: { kind: 'sketch-action', action: 'manage-libraries' },
     })
   }
   const selectedNodes = editor.state.selection.map(id => editor.state.doc.nodes[id]).filter(Boolean)

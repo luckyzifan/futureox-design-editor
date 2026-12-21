@@ -2,6 +2,7 @@
 //! the writer, then reads the byte-aligned sample planes.
 
 use super::DecodedHeic;
+use std::borrow::Cow;
 
 pub const MAX_PIXELS: u64 = 16_777_216;
 pub const CODING_BLOCK: u32 = 32;
@@ -131,7 +132,7 @@ fn parse_length_prefixed_nals(data: &[u8]) -> Result<Vec<&[u8]>, String> {
     Ok(out)
 }
 
-fn unescape_rbsp(ebsp: &[u8]) -> Result<Vec<u8>, String> {
+fn unescape_rbsp(ebsp: &[u8]) -> Result<Cow<'_, [u8]>, String> {
     if ebsp.len() < 2 {
         return Err("HEIC NAL unit is truncated".into());
     }
@@ -140,6 +141,9 @@ fn unescape_rbsp(ebsp: &[u8]) -> Result<Vec<u8>, String> {
         return Err("HEIC decode currently supports lossless I_PCM HEIC stills; convert compressed HEVC HEIC to PNG or JPEG".into());
     }
     let body = &ebsp[2..];
+    if !body.windows(3).any(|window| window == [0, 0, 3]) {
+        return Ok(Cow::Borrowed(body));
+    }
     let mut out = Vec::with_capacity(body.len());
     let mut zeros = 0u8;
     let mut i = 0;
@@ -154,7 +158,7 @@ fn unescape_rbsp(ebsp: &[u8]) -> Result<Vec<u8>, String> {
         zeros = if byte == 0 { zeros + 1 } else { 0 };
         i += 1;
     }
-    Ok(out)
+    Ok(Cow::Owned(out))
 }
 
 fn decode_ipcm_slice(
@@ -167,6 +171,7 @@ fn decode_ipcm_slice(
     alpha: bool,
 ) -> Result<(), String> {
     let rbsp = unescape_rbsp(nal)?;
+    let rbsp = rbsp.as_ref();
     let cols = padded_w / CODING_BLOCK;
     let rows = padded_h / CODING_BLOCK;
     let channels: &[usize] = if alpha { &[3] } else { &[1, 2, 0] };

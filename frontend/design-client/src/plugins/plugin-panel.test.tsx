@@ -62,10 +62,11 @@ test('declared plugin records keep the manifest identity and drop paths', () => 
   expect(acceptedDeclaredPlugins([{ grant, manifestText: figjam }], ['figma', 'figjam', 'dev', 'slides', 'buzz'])).toHaveLength(1)
 })
 
-test('the plugin manager floats without inerting or modality-blocking the canvas', async () => {
+test('the plugin manager owns keyboard modality without inerting the canvas', async () => {
   const desktop = { plugins: { list: async () => ({ status: 'ok' as const, plugins: [] }) } } as unknown as DesktopBridge
   await act(async () => { root.render(<PluginPanel editor={editor} desktop={desktop} onClose={() => {}} />) })
-  expect(document.querySelector('.plugin-panel')?.getAttribute('aria-modal')).toBe('false')
+  expect(document.querySelector('.plugin-panel')?.getAttribute('aria-modal')).toBe('true')
+  expect(document.querySelector('[aria-modal="true"]')).not.toBeNull()
   expect(document.querySelector('[inert]')).toBeNull()
   expect(document.body.style.overflow).not.toBe('hidden')
 })

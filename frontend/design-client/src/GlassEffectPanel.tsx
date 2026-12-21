@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { SlidersHorizontal, X } from 'lucide-react'
 import { GLASS_DEFAULT_TINT_OPACITY, defaultColorControls, effect, type ColorControls, type DesignNode, type Effect } from './model'
 import { NumberField } from './fields'
@@ -72,13 +72,24 @@ type Props = {
   onChange: (apply: (effect: Effect) => void) => void
 }
 
+function popoverOpen(panel: HTMLElement | null) {
+  if (!panel) return false
+  if (typeof panel.showPopover !== 'function') return true
+  try {
+    return panel.matches(':popover-open')
+  } catch (error) {
+    void error
+    return true
+  }
+}
+
 /** Both native apps place glass settings in a panel anchored to the effect. */
 export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescription, documentSpace, openOnCreate, onOpened, onChange }: Props) {
   const { locale, tr } = usePropertyText()
   const id = useId(), button = useRef<HTMLButtonElement>(null), popup = useRef<HTMLDivElement>(null)
   const [settingsRevision, setSettingsRevision] = useState(0)
   const [expanded, setExpanded] = useState(false)
-  const glass = fx.glass!
+  const glass = fx.glass || { depth: 0, refraction: 0, dispersion: 0, lightAngle: 0, lightIntensity: 0 }
   const [specularEnabled, setSpecularEnabled] = useState(glass.lightIntensity !== 0)
   useEffect(() => {
     setSpecularEnabled(glass.lightIntensity !== 0)
@@ -86,58 +97,79 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
   useEffect(() => {
     if (glass.lightIntensity !== 0) setSpecularEnabled(true)
   }, [glass.lightIntensity])
-  const isPopoverOpen = (panel: HTMLElement | null) => {
-    try { return !!panel?.matches(':popover-open') } catch { return false }
-  }
+  const close = useCallback((restoreFocus = false) => {
+    setExpanded(false)
+    setSettingsRevision(value => value + 1)
+    if (restoreFocus) button.current?.focus()
+  }, [])
   const place = useCallback(() => {
     const panel = popup.current
     const anchor = button.current?.getBoundingClientRect()
-    if (!panel || !isPopoverOpen(panel) || !anchor) return
+    if (!panel || !anchor || !popoverOpen(panel)) return
     if (!anchor.width || !anchor.height) {
-      panel?.hidePopover?.()
+      try { panel.hidePopover?.() } catch (error) { void error }
+      setExpanded(false)
       return
     }
+    const margin = 8
+    const width = panel.offsetWidth
     const dockLeft = inspectorDockLeft(anchor.left, window.innerWidth)
-    const preferredLeft = (dockLeft === undefined ? anchor.left : dockLeft) - panel.offsetWidth - 8
-    panel.style.left = `${Math.max(8, Math.min(preferredLeft, window.innerWidth - panel.offsetWidth - 8))}px`
-    panel.style.top = `${Math.max(8, Math.min(anchor.top, window.innerHeight - panel.offsetHeight - 8))}px`
+    const preferredLeft = (dockLeft === undefined ? anchor.left : dockLeft) - width - margin
+    panel.style.left = `${Math.max(margin, Math.min(preferredLeft, window.innerWidth - width - margin))}px`
+    const help = document.querySelector<HTMLElement>('.canvas-workspace > .figma-help-trigger, .canvas-workspace > .sketch-help-trigger')
+    const helpBox = help?.getBoundingClientRect()
+    const bottomLimit = helpBox && helpBox.width > 0 && helpBox.height > 0 && Number.isFinite(helpBox.top)
+      ? Math.max(margin, Math.min(window.innerHeight - margin, helpBox.top - margin))
+      : Math.max(margin, window.innerHeight - margin)
+    const maxHeight = Math.max(0, bottomLimit - margin)
+    panel.style.maxHeight = `${maxHeight}px`
+    const height = Math.min(Math.max(panel.scrollHeight, panel.offsetHeight), maxHeight)
+    panel.style.top = `${Math.max(margin, Math.min(anchor.top, bottomLimit - height))}px`
   }, [])
-  const open = () => {
-    const panel = popup.current
-    if (!panel || isPopoverOpen(panel)) return
-    setExpanded(true)
-    panel.showPopover?.()
-    place()
-  }
-  useEffect(() => {
-    if (openOnCreate) { open(); onOpened() }
-  }, [openOnCreate])
-  useEffect(() => {
-    if (!expanded) return
-    // Native `popover=auto` light-dismiss closes on Escape; consume the key in
-    // capture so the canvas does not clear the selection behind the panel.
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' && isPopoverOpen(popup.current)) event.stopPropagation()
-    }
-    document.addEventListener('keydown', escape, true)
-    return () => document.removeEventListener('keydown', escape, true)
-  }, [expanded])
-  useEffect(() => {
+  useLayoutEffect(() => {
     const panel = popup.current, trigger = button.current
     if (!expanded || !panel || !trigger) return
+    try { panel.showPopover?.() } catch (error) { void error }
     place()
     const resize = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(place)
     resize?.observe(panel)
     const inspector = trigger.closest('.properties-workspace')
     if (inspector) resize?.observe(inspector)
+    const help = document.querySelector<HTMLElement>('.canvas-workspace > .figma-help-trigger, .canvas-workspace > .sketch-help-trigger')
+    if (help) resize?.observe(help)
+    const outside = (event: PointerEvent) => {
+      const target = event.target
+      if (!(target instanceof Element)) return
+      // Nested color pickers are portaled to body outside this popover's DOM
+      // subtree; they belong to the same popover chain and must not dismiss it.
+      if (trigger.contains(target) || panel.contains(target) || target.closest('.property-color-popover')) return
+      close()
+    }
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+      if (document.querySelector('[aria-modal="true"]') || document.querySelector('.property-color-popover')) return
+      event.preventDefault()
+      event.stopPropagation()
+      close(panel.contains(document.activeElement))
+    }
+    document.addEventListener('pointerdown', outside, true)
+    document.addEventListener('keydown', escape)
     window.addEventListener('resize', place)
     window.addEventListener('scroll', place, true)
     return () => {
       resize?.disconnect()
+      document.removeEventListener('pointerdown', outside, true)
+      document.removeEventListener('keydown', escape)
       window.removeEventListener('resize', place)
       window.removeEventListener('scroll', place, true)
+      try {
+        if (typeof panel.matches === 'function' && panel.matches(':popover-open')) panel.hidePopover?.()
+      } catch (error) { void error }
     }
-  }, [expanded, place])
+  }, [expanded, place, close])
+  useEffect(() => {
+    if (openOnCreate) { setExpanded(true); onOpened() }
+  }, [openOnCreate])
   const changeGlass = (key: 'depth' | 'refraction' | 'dispersion' | 'lightAngle' | 'lightIntensity' | 'bevelSize' | 'splay', value: number) => onChange(effect => {
     if (!effect.glass) return
     if (key === 'splay' && value === 0) delete effect.glass.splay
@@ -166,27 +198,15 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
   return <>
     <button ref={button} type="button" className="glass-settings-trigger"
       aria-haspopup="dialog" aria-expanded={expanded} aria-controls={id} aria-label={tr('玻璃设置')} title={tr('玻璃设置')}
-      onClick={() => {
-        if (isPopoverOpen(popup.current)) { popup.current?.hidePopover?.(); setExpanded(false) }
-        else open()
-      }}>
+      onClick={() => expanded ? close() : setExpanded(true)}>
       <SlidersHorizontal size={15} />
     </button>
-    <div ref={popup} id={id} popover="auto" className="glass-settings-popover" data-ui-mode={mode} role="dialog" aria-label={tr('玻璃设置')}
-      onToggle={event => {
-        const isOpen = isPopoverOpen(event.currentTarget)
-        setExpanded(isOpen)
-        // A dismissed popover must release any incomplete field draft.
-        if (!isOpen) setSettingsRevision(value => value + 1)
-      }}>
+    <div ref={popup} id={id} popover="manual" className="glass-settings-popover" data-ui-mode={mode} role="dialog" aria-label={tr('玻璃设置')}
+      hidden={!expanded}>
       {mounted && <>
       <div className="glass-settings-header">
         <strong>{tr('玻璃')}</strong>
-        <button type="button" aria-label={tr('关闭')} onClick={() => {
-          popup.current?.hidePopover?.()
-          setExpanded(false)
-          button.current?.focus()
-        }}><X size={15}/></button>
+        <button type="button" aria-label={tr('关闭')} onClick={() => close(true)}><X size={15}/></button>
       </div>
       <div key={settingsRevision} className="field-grid glass-fields effect-fields">
         {settings.map(setting => {

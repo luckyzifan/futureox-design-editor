@@ -244,19 +244,15 @@ describe('#2636 Animation timeline, scrubber, and video export regressions', () 
       await Promise.resolve()
     })
 
-    const clipSelect = host.querySelector<HTMLSelectElement>('select[aria-label="导出动画片段"]')!
-    expect(clipSelect).toBeTruthy()
-    expect([...clipSelect.options].map((o) => o.textContent)).toEqual(['Clip A', 'Clip B Alternate'])
-
-    act(() => {
-      clipSelect.value = clipB.id
-      clipSelect.dispatchEvent(new Event('change', { bubbles: true }))
-    })
-    const fpsSelect = host.querySelector<HTMLSelectElement>('select[aria-label="视频帧率"]')!
-    act(() => {
-      fpsSelect.value = '30'
-      fpsSelect.dispatchEvent(new Event('change', { bubbles: true }))
-    })
+    const clipTrigger = host.querySelector<HTMLButtonElement>('button[aria-label="导出动画片段"]')!
+    expect(clipTrigger).toBeTruthy()
+    await act(async () => { clipTrigger.click() })
+    const clipOptions = [...host.querySelectorAll<HTMLButtonElement>('[role="listbox"][aria-label="导出动画片段"] [role="option"]')]
+    expect(clipOptions.map(o => o.textContent)).toEqual(['Clip A', 'Clip B Alternate'])
+    await act(async () => { clipOptions.find(o => o.getAttribute('data-value') === clipB.id)!.click() })
+    const fpsTrigger = host.querySelector<HTMLButtonElement>('button[aria-label="视频帧率"]')!
+    await act(async () => { fpsTrigger.click() })
+    await act(async () => { host.querySelector<HTMLButtonElement>('[role="listbox"][aria-label="视频帧率"] [role="option"][data-value="30"]')!.click() })
 
     const mp4Btn = [...host.querySelectorAll('button')].find((b) => b.textContent === 'MP4')!
     await act(async () => {

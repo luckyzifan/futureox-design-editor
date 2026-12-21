@@ -82,6 +82,7 @@ import {
 } from './prototype-device'
 import { formatOverlayBackdropCss, readAuthoredOverlayBackdropConfig, readPrototypeDevicePreset } from './prototype-presentation'
 import {
+  clampFrameOffset,
   computeFigmaPreviewMetrics,
   computeInitialInlineSize,
   computeInlinePreviewArea,
@@ -89,6 +90,7 @@ import {
   nextFigmaScaleMode,
   orderedPageFrames,
   orderedSteppablePreviewFrames,
+  previewFrameRadiiCss,
   scaleDeviceMetrics,
   type FigmaScaleMode,
 } from './prototype-preview-layout'
@@ -424,7 +426,14 @@ export function PrototypePlayer({
     const crossfade = animateBaseScreen && (lightweight || state.transitionStyle === 'dissolve' || isDirectional)
     if ((!transition && !crossfade) || !state.transitionMs || reducedMotionRequested()) { setProgress(1); return }
     setProgress(0)
-    return startTransitionClock(state.transitionMs, setProgress)
+    const stop = startTransitionClock(state.transitionMs, setProgress)
+    // rAF can stall between frames; converge exactly at the authored duration
+    // so the departing screen can never linger as a translucent ghost.
+    const finish = setTimeout(() => setProgress(1), state.transitionMs)
+    return () => {
+      stop()
+      clearTimeout(finish)
+    }
   }, [animateBaseScreen, lightweight, transition, state.transitionMs, state.transitionSerial, state.transitionStyle, state.transitionFallback])
   const valuesKey = useMemo(() => JSON.stringify([state.values, state.modeValues, state.activeModes, state.instanceStates, state.layerVisibility]),
     [state.values, state.modeValues, state.activeModes, state.instanceStates, state.layerVisibility])
@@ -562,9 +571,12 @@ export function PrototypePlayer({
   const scrollY = overflow === 'vertical' || overflow === 'both'
   const screen = sketch && (scrollX || scrollY) ? sketchViewport(doc, n) ?? frame : frame
   const devicePreset = deviceOverride ?? readPrototypeDevicePreset(doc, doc.nodes[current])
+  const activeOrientation: DeviceOrientation = !sketch && !native && devicePreset === 'auto'
+    ? (frame.width > frame.height ? 'landscape' : 'portrait')
+    : deviceOrientation
   const device = useMemo(
-    () => resolveDeviceFrame(sketch || native ? 'none' : devicePreset, frame.width, frame.height, deviceOrientation),
-    [sketch, native, devicePreset, frame.width, frame.height, deviceOrientation],
+    () => resolveDeviceFrame(sketch || native ? 'none' : devicePreset, frame.width, frame.height, activeOrientation),
+    [sketch, native, devicePreset, frame.width, frame.height, activeOrientation],
   )
   const activeShellColor = useMemo(
     () => DEVICE_SHELL_COLORS.find((c) => c.id === deviceShellColor) ?? DEVICE_SHELL_COLORS[0],
@@ -661,11 +673,12 @@ export function PrototypePlayer({
   // or neighboring frames around it. Scrolling frames keep their viewport surface.
   const frameScaledWidth = Math.max(1, Math.ceil(frame.width * zoom))
   const frameScaledHeight = Math.max(1, Math.ceil(frame.height * zoom))
-  const deviceFrameCrop = device.id !== 'none' && !scrollX && !scrollY
-  const deviceFrameLeft = deviceFrameCrop ? Math.round((width - frameScaledWidth) / 2) : 0
-  const deviceFrameTop = deviceFrameCrop ? Math.round((height - frameScaledHeight) / 2) : 0
+  const deviceFrameCrop = device.id !== 'none'
+  const deviceFrameLeft = deviceFrameCrop ? clampFrameOffset(width, frameScaledWidth) : 0
+  const deviceFrameTop = deviceFrameCrop ? clampFrameOffset(height, frameScaledHeight) : 0
   const contentRenderWidth = deviceFrameCrop ? frameScaledWidth : width
   const contentRenderHeight = deviceFrameCrop ? frameScaledHeight : height
+  const frameRadiiCss = previewFrameRadiiCss(n?.radii ?? [], zoom)
   const scaledDevice = useMemo(() => scaleDeviceMetrics(device, zoom), [device, zoom])
   // Keep the renderer viewport-sized. Only the scroll spacer grows with
   // the visible descendants, and clipped nested frames constrain that growth.
@@ -720,8 +733,10 @@ export function PrototypePlayer({
     window.addEventListener('resize', measure)
     return () => { observer?.disconnect(); window.removeEventListener('resize', measure) }
   }, [width, height, contentWidth, contentHeight, scrollX, scrollY, device.id])
-  const layerWidth = scrollViewport.width > 0 ? Math.min(width, scrollViewport.width) : width
-  const layerHeight = scrollViewport.height > 0 ? Math.min(height, scrollViewport.height) : height
+  const frameViewportWidth = deviceFrameCrop ? Math.min(frameScaledWidth, width) : width
+  const frameViewportHeight = deviceFrameCrop ? Math.min(frameScaledHeight, height) : height
+  const layerWidth = scrollViewport.width > 0 ? Math.min(frameViewportWidth, scrollViewport.width) : frameViewportWidth
+  const layerHeight = scrollViewport.height > 0 ? Math.min(frameViewportHeight, scrollViewport.height) : frameViewportHeight
   const entryTable = useMemo(() => new Map(entries.map(item => [item.id, item])), [entries])
   const nestedEntries = nested.ranges.size ? entryTable : undefined
   const touchPoint = useRef<{ id: number; x: number; y: number } | null>(null)
@@ -818,6 +833,8 @@ export function PrototypePlayer({
     }
     return undefined
   }, [settled, beforeChangeDoc, state.transitionFrom, state.changeToTransition, current, scrollX, scrollY])
+  const previousFrameWidth = previous?.entry ? Math.max(1, Math.ceil(previous.entry.bounds.width * zoom)) : 1
+  const previousFrameHeight = previous?.entry ? Math.max(1, Math.ceil(previous.entry.bounds.height * zoom)) : 1
   const scrollHistoryRef = useRef<PrototypeScrollOffset[]>([])
   const scrollSnapshotRef = useRef<PrototypeScrollOffset>({ left: 0, top: 0 })
   const prevNavStateRef = useRef(state)
@@ -1923,10 +1940,10 @@ export function PrototypePlayer({
                 <button
                   type="button"
                   data-testid="prototype-device-orientation"
-                  aria-pressed={deviceOrientation === 'landscape'}
+                  aria-pressed={activeOrientation === 'landscape'}
                   onClick={() => setDeviceOrientation((o) => (o === 'portrait' ? 'landscape' : 'portrait'))}
                 >
-                  {deviceOrientation === 'portrait'
+                  {activeOrientation === 'portrait'
                     ? (locale === 'en' ? 'Orientation: Portrait' : '方向：竖屏')
                     : (locale === 'en' ? 'Orientation: Landscape' : '方向：横屏')}
                 </button>
@@ -2051,7 +2068,7 @@ export function PrototypePlayer({
       className={device.id === 'none' ? 'prototype-frame-stage' : `prototype-device-shell prototype-device-${device.category}`}
       data-testid={device.id === 'none' ? undefined : 'prototype-device-shell'}
       data-device-frame={device.id === 'none' ? undefined : device.id}
-      data-device-orientation={device.id === 'none' ? undefined : deviceOrientation}
+      data-device-orientation={device.id === 'none' ? undefined : activeOrientation}
       data-device-color={device.id === 'none' ? undefined : activeShellColor.id}
       style={device.id === 'none'
         ? { marginTop: native && hideToolbar ? 'auto' : undefined }
@@ -2071,9 +2088,10 @@ export function PrototypePlayer({
         </div>
       )}
       <div
+        data-testid="prototype-viewport"
         data-sketch-hints={native && !hideHints && !!hint || undefined}
         data-figma-hints={!sketch && showHotspotHints && !!hint ? 'true' : undefined}
-        style={{ position: 'relative', borderRadius: scaledDevice.screenRadius || undefined, overflow: scaledDevice.screenRadius ? 'hidden' : undefined }}
+        style={{ position: 'relative', borderRadius: device.id === 'none' ? frameRadiiCss : (scaledDevice.screenRadius || undefined), overflow: 'hidden' }}
         onClickCapture={sketch ? event => {
           const top = visibleOverlays.at(-1)
           if (!top || sketchOverlay(doc, doc.nodes[top.id])?.interaction !== 1) return
@@ -2093,7 +2111,7 @@ export function PrototypePlayer({
           <div
             className="prototype-device-island"
             aria-hidden="true"
-            style={deviceOrientation === 'landscape' && device.supportsOrientation ? {
+            style={activeOrientation === 'landscape' && device.supportsOrientation ? {
               left: scaledDevice.islandTop + (scaledDevice.islandHeight - scaledDevice.islandWidth) / 2,
               top: '50%',
               width: scaledDevice.islandWidth,
@@ -2106,7 +2124,7 @@ export function PrototypePlayer({
           <div
             className="prototype-device-camera"
             aria-hidden="true"
-            style={deviceOrientation === 'landscape' && device.supportsOrientation ? {
+            style={activeOrientation === 'landscape' && device.supportsOrientation ? {
               left: scaledDevice.cameraTop,
               top: '50%',
               width: scaledDevice.cameraSize,
@@ -2135,8 +2153,8 @@ export function PrototypePlayer({
             background: 'transparent',
           }}
         >
-          {animateBaseScreen && previous?.entry && progress < 1 && (lightweight || directionalTransition || state.transitionStyle === 'dissolve') && <div key={previous.key} aria-hidden="true" style={{ position: 'absolute', inset: 0, pointerEvents: 'none', zIndex: isOutOnly ? 2 : 0, transform: `translate(${previousOffset})`, opacity: state.transitionStyle === 'dissolve' ? 1 - slideProgress : lightweight ? 1 - progress : 1 }}>
-            <StillFrame document={previous.document} pageId={previous.pageId} width={sketch ? width : Math.ceil(frame.width * zoom)} height={sketch ? height : Math.ceil(frame.height * zoom)} x={-previous.entry.bounds.x * zoom} y={-previous.entry.bounds.y * zoom} zoom={zoom} />
+          {animateBaseScreen && previous?.entry && progress < 1 && (lightweight || directionalTransition || state.transitionStyle === 'dissolve') && <div key={previous.key} data-testid="prototype-previous-layer" aria-hidden="true" style={{ position: 'absolute', left: deviceFrameCrop ? deviceFrameLeft : 0, top: deviceFrameCrop ? deviceFrameTop : 0, width: previousFrameWidth, height: previousFrameHeight, borderRadius: frameRadiiCss || undefined, overflow: 'hidden', pointerEvents: 'none', zIndex: isOutOnly ? 2 : 0, transform: `translate(${previousOffset})`, opacity: state.transitionStyle === 'dissolve' ? 1 - slideProgress : lightweight ? 1 - progress : 1 }}>
+            <StillFrame document={previous.document} pageId={previous.pageId} width={previousFrameWidth} height={previousFrameHeight} x={-previous.entry.bounds.x * zoom} y={-previous.entry.bounds.y * zoom} zoom={zoom} />
           </div>}
           <div
             key={current}
@@ -2146,6 +2164,8 @@ export function PrototypePlayer({
               top: deviceFrameCrop ? deviceFrameTop : undefined,
               width: contentWidth,
               height: contentHeight,
+              borderRadius: frameRadiiCss || undefined,
+              overflow: frameRadiiCss ? 'hidden' : undefined,
               transform: `translate(${slideOffset})`,
               opacity: animateBaseScreen && state.transitionStyle === 'dissolve' && progress < 1 ? slideProgress : animateBaseScreen && lightweight && progress < 1 ? progress : 1,
               background: 'transparent',
@@ -2252,7 +2272,7 @@ export function PrototypePlayer({
           {stickySplit && <div data-testid="prototype-sticky-layer"
             data-sticky-node={stickySplit.layers[0]?.id}
             data-sticky-screen={String(scrollY ? computeStickyScreenTop(stickySplit.layers[0].naturalY, stickySplit.layers[0].maxY, scrollPosition.top / zoom) : stickySplit.layers[0].naturalY)}
-            style={{ position: 'absolute', left: 0, top: 0, width: layerWidth, height: layerHeight, pointerEvents: 'none', zIndex: 1, overflow: 'hidden' }}>
+            style={{ position: 'absolute', left: deviceFrameCrop ? deviceFrameLeft : 0, top: deviceFrameCrop ? deviceFrameTop : 0, width: layerWidth, height: layerHeight, borderRadius: frameRadiiCss || undefined, pointerEvents: 'none', zIndex: 1, overflow: 'hidden' }}>
             <div aria-hidden="true" style={{ position: 'absolute', inset: 0 }}>
               <StillFrame document={stickyView ?? stickySplit.sticky} pageId={page.id} width={layerWidth} height={layerHeight}
                 x={-frame.x * zoom} y={-frame.y * zoom} zoom={zoom} transparent />
@@ -2310,7 +2330,7 @@ export function PrototypePlayer({
               return [...stickyVideos, ...stickyHotspots]
             })}
           </div>}
-          {fixedViews && <div data-testid="prototype-fixed-layer" style={{ position: 'absolute', left: 0, top: 0, width: layerWidth, height: layerHeight, pointerEvents: 'none', zIndex: 2, overflow: 'hidden' }}>
+          {fixedViews && <div data-testid="prototype-fixed-layer" style={{ position: 'absolute', left: deviceFrameCrop ? deviceFrameLeft : 0, top: deviceFrameCrop ? deviceFrameTop : 0, width: layerWidth, height: layerHeight, borderRadius: frameRadiiCss || undefined, pointerEvents: 'none', zIndex: 2, overflow: 'hidden' }}>
             <div aria-hidden="true" style={{ position: 'absolute', inset: 0 }}>
               <StillFrame document={fixedViews.fixed} pageId={page.id} width={layerWidth} height={layerHeight}
                 x={-frame.x * zoom} y={-frame.y * zoom} zoom={zoom} transparent />

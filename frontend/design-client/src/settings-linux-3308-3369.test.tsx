@@ -292,7 +292,7 @@ test('#3308 #3314 #3352 #3353 #3354 #3356 #3359 #3360 #3368 #3369 settings help/
   dialog = await mountSettings({ initialSection: 'diagnostics' })
   const privacy = dialog.querySelector('[id$="-panel-diagnostics"] .dialog-details-body')!.textContent || ''
   expect(privacy).toContain('不记录文档内容、原始错误文本、调用栈、令牌或文件路径')
-  expect(privacy).toContain('清除网站数据或桌面配置会删除对应记录')
+  expect(privacy).toContain('清除本机应用数据会删除对应记录')
 })
 
 test('#3310 #3316 #3351 #3355 assistant cards, selects and checkbox rows stop clipping or collapsing', () => {

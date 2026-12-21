@@ -71,6 +71,16 @@ inline unsigned clz32_nonzero(uint32_t mask) noexcept {
 #endif
 }
 
+inline unsigned ctz32_nonzero(uint32_t mask) noexcept {
+#if defined(_MSC_VER) && !defined(__clang__)
+    unsigned long index = 0;
+    _BitScanForward(&index, static_cast<unsigned long>(mask));
+    return static_cast<unsigned>(index);
+#else
+    return static_cast<unsigned>(__builtin_ctz(mask));
+#endif
+}
+
 inline unsigned ctz64_nonzero(uint64_t mask) noexcept {
 #if defined(_MSC_VER) && !defined(__clang__)
     unsigned long index = 0;
@@ -144,21 +154,13 @@ size_t find_first_mismatch_avx2(const uint8_t* a, const uint8_t* b, size_t len) 
         const __m256i b0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b + i));
         const uint32_t m0 = static_cast<uint32_t>(_mm256_movemask_epi8(_mm256_cmpeq_epi8(a0, b0)));
         if (m0 != 0xFFFFFFFFu) {
-            for (size_t k = 0; k < 32; ++k) {
-                if (a[i + k] != b[i + k]) {
-                    return i + k;
-                }
-            }
+            return i + ctz32_nonzero(~m0);
         }
         const __m256i a1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(a + i + 32));
         const __m256i b1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b + i + 32));
         const uint32_t m1 = static_cast<uint32_t>(_mm256_movemask_epi8(_mm256_cmpeq_epi8(a1, b1)));
         if (m1 != 0xFFFFFFFFu) {
-            for (size_t k = 32; k < 64; ++k) {
-                if (a[i + k] != b[i + k]) {
-                    return i + k;
-                }
-            }
+            return i + 32u + ctz32_nonzero(~m1);
         }
     }
     for (; i < len; ++i) {
@@ -182,20 +184,13 @@ size_t find_last_mismatch_end_avx2(
         const __m256i b1 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b + block + 32));
         const uint32_t m1 = static_cast<uint32_t>(_mm256_movemask_epi8(_mm256_cmpeq_epi8(a1, b1)));
         if (m1 != 0xFFFFFFFFu) {
-            while (end > block + 32 && a[end - 1] == b[end - 1]) {
-                --end;
-            }
-            return end;
+            return block + 64u - clz32_nonzero(~m1);
         }
         const __m256i a0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(a + block));
         const __m256i b0 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(b + block));
         const uint32_t m0 = static_cast<uint32_t>(_mm256_movemask_epi8(_mm256_cmpeq_epi8(a0, b0)));
         if (m0 != 0xFFFFFFFFu) {
-            end = block + 32;
-            while (end > block && a[end - 1] == b[end - 1]) {
-                --end;
-            }
-            return end;
+            return block + 32u - clz32_nonzero(~m0);
         }
         end = block;
     }
@@ -316,12 +311,9 @@ size_t find_first_mismatch_bytes(const uint8_t* a, const uint8_t* b, size_t len)
     for (; i + 16 <= len; i += 16) {
         const __m128i va = _mm_loadu_si128(reinterpret_cast<const __m128i*>(a + i));
         const __m128i vb = _mm_loadu_si128(reinterpret_cast<const __m128i*>(b + i));
-        if (_mm_movemask_epi8(_mm_cmpeq_epi8(va, vb)) != 0xFFFF) {
-            for (size_t k = 0; k < 16; ++k) {
-                if (a[i + k] != b[i + k]) {
-                    return i + k;
-                }
-            }
+        const uint32_t eq = static_cast<uint32_t>(_mm_movemask_epi8(_mm_cmpeq_epi8(va, vb))) & 0xFFFFu;
+        if (eq != 0xFFFFu) {
+            return i + ctz32_nonzero((~eq) & 0xFFFFu);
         }
     }
     for (; i < len; ++i) {

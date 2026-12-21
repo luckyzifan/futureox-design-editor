@@ -54,6 +54,31 @@ test('#2910 the panel opens with its first row at the top of the list', async ()
   expect(list.querySelector('[data-shortcut-command]')).not.toBeNull()
 })
 
+test('#4860 shortcut reference is a dialog with search, file/window, nudge and collapse shortcuts', async () => {
+  const panel = await open()
+  expect(panel.getAttribute('role')).toBe('dialog')
+  const search = panel.querySelector<HTMLInputElement>('.shortcut-reference-search')!
+  expect(search.getAttribute('aria-label')).toBe('搜索快捷键')
+  const type = async (value: string) => act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, value)
+    search.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await type('保存')
+  const saveRow = panel.querySelector<HTMLElement>('[data-shortcut-command="save"]')
+  expect(saveRow?.textContent).toContain('保存')
+  expect(saveRow?.querySelector('kbd')?.textContent).toMatch(/[⌘⇧]?.*S$/)
+  await type('微调')
+  expect(panel.querySelector('[data-shortcut-command="nudge-small"]')?.textContent).toContain('微调')
+  expect(panel.querySelector('[data-shortcut-command="nudge-large"]')?.textContent).toContain('微调')
+  await type('折叠')
+  expect(panel.querySelector('[data-shortcut-command="collapse-layers"]')?.textContent).toContain('折叠')
+  await act(async () => {
+    search.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+  })
+  expect(search.value).toBe('')
+  expect(document.querySelector('.shortcut-reference')).not.toBeNull()
+})
+
 test('#2910 switching tabs starts the new list at the top instead of half a row down', async () => {
   await open()
   const before = content()

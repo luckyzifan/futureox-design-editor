@@ -18,6 +18,8 @@ export interface UnsupportedFeatureDiagnostic {
   readonly messageEn: string
 }
 
+export const MAX_IMAGE_ATTACHMENTS = 4
+export const MAX_IMAGE_ATTACHMENT_BYTES = 10 * 1024 * 1024
 const SUPPORTED_IMAGE_MIME_RE = /^image\/(png|jpeg|webp|gif)$/i
 const SUPPORTED_IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif)$/i
 const VIDEO_MIME_RE = /^video\//i
@@ -34,6 +36,33 @@ export function isSupportedImageAttachmentFile(file: { type?: string; name?: str
   if (mime) return SUPPORTED_IMAGE_MIME_RE.test(mime)
   const name = typeof file.name === 'string' ? file.name.trim() : ''
   return SUPPORTED_IMAGE_EXT_RE.test(name)
+}
+
+/** Bound image references before FileReader reads them into memory. Returns the
+ * accepted files plus explicit counts so callers can report rejected input. */
+export function selectImageAttachmentFiles<T extends { size: number }>(files: readonly T[], existing: number) {
+  const room = Math.max(0, MAX_IMAGE_ATTACHMENTS - existing)
+  const sized = files.filter(file => file.size <= MAX_IMAGE_ATTACHMENT_BYTES)
+  const accepted = sized.slice(0, room)
+  return { accepted, tooLarge: files.length - sized.length, overflow: sized.length - accepted.length }
+}
+
+export function imageAttachmentLimitNotice(locale: 'zh-CN' | 'en', tooLarge: number, overflow: number): string {
+  const parts: string[] = []
+  if (tooLarge > 0) {
+    if (locale === 'en') parts.push(`Image attachments must be ${MAX_IMAGE_ATTACHMENT_BYTES / (1024 * 1024)} MiB or smaller; oversized files were not added.`)
+    else parts.push(`图片附件不能超过 ${MAX_IMAGE_ATTACHMENT_BYTES / (1024 * 1024)} MiB，超大的文件未添加。`)
+  }
+  if (overflow > 0) {
+    if (locale === 'en') parts.push(`Up to ${MAX_IMAGE_ATTACHMENTS} image attachments are supported; extra images were not added.`)
+    else parts.push(`最多可附带 ${MAX_IMAGE_ATTACHMENTS} 张图片附件，超出的图片未添加。`)
+  }
+  return parts.join(' ')
+}
+
+export function imageAttachmentReadError(locale: 'zh-CN' | 'en'): string {
+  if (locale === 'en') return 'Could not read the image attachment.'
+  return '无法读取图片附件。'
 }
 
 export function createUnsupportedFeatureDiagnostic(

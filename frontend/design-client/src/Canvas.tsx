@@ -1255,7 +1255,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (!selectedLinkId || !figmaPrototype) return
     const onKey = (event: KeyboardEvent) => {
       if (!figmaPrototype) return
-      if ((event.target as Element | null)?.closest?.('input,select,textarea,[contenteditable="true"]')) return
+      if ((event.target as Element | null)?.closest?.('input,select,textarea,[contenteditable="true"],[role="combobox"],.app-select-menu')) return
       if (event.key === 'Escape') {
         event.preventDefault(); event.stopPropagation()
         setSelectedLinkId(null)
@@ -1275,7 +1275,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     }
     window.addEventListener('keydown', onKey, true)
     const onPointerDown = (event: PointerEvent) => {
-      if (!(event.target as Element | null)?.closest?.('[data-testid="prototype-interaction-popover"]')) setSelectedLinkId(null)
+      if (!(event.target as Element | null)?.closest?.('[data-testid="prototype-interaction-popover"], .app-select-menu')) setSelectedLinkId(null)
     }
     window.addEventListener('pointerdown', onPointerDown, true)
     return () => {
@@ -2090,6 +2090,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const chromeScene = chromeDocument === state.doc ? currentScene : snapshots.displayedScene(chromeDocument, state.page)!
   const chromeSelected = useMemo(() => chromeScene === currentScene ? selected : chromeScene.selected(selectionFeedback.ids),
     [chromeScene, currentScene, selected, selectionFeedback.ids])
+  const chromeParents = useMemo(() => editor.parentMap(chromeDocument), [editor, chromeDocument])
   const soleChrome = chromeSelected.length === 1 ? chromeDocument.nodes[chromeSelected[0].id] : undefined
   const chromeComponentSelection = componentChromeSelection(uiMode, chromeSelected.map(entry => chromeDocument.nodes[entry.id]))
   const componentSetSelection = uiMode === 'figma' && !!soleChrome?.componentSet
@@ -2423,7 +2424,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     !filterGesture && !editor.interactionActive && gpuPreviewAvailable
   const checkPreview = checkVisual?.base === state.doc ? checkVisual.preview : undefined
   const surfaceDocument = checkPreview ?? (!immediateSurface && (editPreviewSupported || filterGesture) && refineScope ? refineDocument : renderedDocument)
-  const displayedSurface = useMemo(() => paperDocument(surfaceDocument, state.page, paper), [surfaceDocument, state.page, paper])
+  const displayedSurface = useMemo(() => paperDocument(surfaceDocument, state.page, paper), [surfaceDocument, state.page, paper, uiMode])
   preflightSurfaceEligible.current = !paper && !checkPreview && !textEdit && !drawingPreview && !utility.preview && !filterGesture &&
     (!editPreviewSupported || gpuPreviewAvailable)
   const refineOverview = snapshots.refineOverview(displayedSurface, state.page)
@@ -2676,8 +2677,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         return
       }
       if (shortcutTargetOwnsKeyboard(e.target)) { nudge.finish(); return }
-      if (e.code === 'KeyD' && e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && !e.repeat &&
-          interfacePreference.getSnapshot().uiMode === 'figma') {
+      if (e.code === 'KeyD' && e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && !e.repeat) {
         if (drag.current || pencil.current || penRef.current || editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) return
         e.preventDefault()
         if (!figmaDevMode()) cancelComponentPlacement(editor)
@@ -6867,7 +6867,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
               })}
               {uiMode === 'figma' && showSelectionChrome && chromeSelected.length === 1 && (() => {
                 const entry = chromeSelected[0]
-                const parents = editor.parentMap(chromeDocument)
+                const parents = chromeParents
                 const parentId = parents.get(entry.id)
                 const parent = parentId ? chromeDocument.nodes[parentId] : undefined
                 if (!parent || parent.kind !== 'frame') return null
@@ -6897,7 +6897,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
                 </g>
               })()}
               {uiMode === 'sketch' && showSelectionChrome && (() => {
-                const parents = editor.parentMap(chromeDocument)
+                const parents = chromeParents
                 const ids = new Set(chromeSelected.map(entry => entry.id))
                 const containers = new Set(chromeSelected.map(entry => parents.get(entry.id)))
                 return [...containers].map(id => {

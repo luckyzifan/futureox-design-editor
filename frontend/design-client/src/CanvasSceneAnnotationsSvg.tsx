@@ -1,4 +1,4 @@
-import React from 'react'
+import React, { memo, useMemo } from 'react'
 import type { CanvasCamera } from './canvas-camera'
 import type { canvasOverlayCommands } from './canvas-overlay-commands'
 import type { Drag, FrameTitleEditState } from './canvas-types'
@@ -24,8 +24,29 @@ import { ERASER_SCREEN_PX } from './vector-eraser'
 type SceneSnapshot = NonNullable<CanvasSceneSnapshots['current']>
 type SceneEntry = ReturnType<typeof scene>[number]
 type OverlayLabel = ReturnType<typeof canvasOverlayCommands>['commands']['labels'][number]
+type ViewportBounds = { minX: number; maxX: number; minY: number; maxY: number }
 
-export function CanvasSceneAnnotationsSvg({
+function viewportWorldBounds(
+  displayView: CanvasCamera,
+  zoom: number,
+  size: { width: number; height: number },
+  marginPx = 256,
+): ViewportBounds | null {
+  if (!(size.width > 0 && size.height > 0 && Number.isFinite(zoom) && zoom > 0)) return null
+  return {
+    minX: (-marginPx - displayView.x) / zoom,
+    maxX: (size.width + marginPx - displayView.x) / zoom,
+    minY: (-marginPx - displayView.y) / zoom,
+    maxY: (size.height + marginPx - displayView.y) / zoom,
+  }
+}
+
+function boundsInViewport(bounds: { x: number; y: number; width: number; height: number }, viewport: ViewportBounds | null) {
+  return !viewport || (bounds.x + bounds.width >= viewport.minX && bounds.x <= viewport.maxX &&
+    bounds.y + bounds.height >= viewport.minY && bounds.y <= viewport.maxY)
+}
+
+export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg({
   uiMode,
   hidePanChrome,
   hasSourceSurface,
@@ -114,6 +135,106 @@ export function CanvasSceneAnnotationsSvg({
   measurementTarget: string | null | undefined
   dragRef: React.MutableRefObject<Drag | null>
 }) {
+  const stateParentMap = useMemo(() => editor.parentMap(state.doc), [editor, state.doc])
+  const viewport = useMemo(
+    () => viewportWorldBounds(displayView, zoom, size),
+    [displayView.x, displayView.y, zoom, size.width, size.height],
+  )
+  const visibleSlices = useMemo(() => {
+    if (!viewport || sliceEntries.length <= 64) return sliceEntries
+    return sliceEntries.filter(entry =>
+      selection.has(entry.id) || hover === entry.id || boundsInViewport(entry.bounds, viewport))
+  }, [sliceEntries, viewport, selection, hover])
+  const visibleComponentSets = useMemo(
+    () => componentSetEntries.filter(entry => boundsInViewport(entry.bounds, viewport)),
+    [componentSetEntries, viewport],
+  )
+  const visibleMasks = useMemo(
+    () => maskEntries.filter(entry => boundsInViewport(entry.bounds, viewport)),
+    [maskEntries, viewport],
+  )
+  const visibleFrameTitles = useMemo(() => {
+    if (!viewport || frameTitles.length <= 64) return frameTitles
+    return frameTitles.filter(entry =>
+      selection.has(entry.id) || hover === entry.id || frameTitleEdit?.id === entry.id ||
+      boundsInViewport(entry.bounds, viewport))
+  }, [frameTitles, viewport, selection, hover, frameTitleEdit])
+  const hoverEntry = hover ? currentScene.entry(hover) : undefined
+  const hoverNode = hover ? state.doc.nodes[hover] : undefined
+  const hoverAuthored = useMemo(() => {
+    if (!hoverEntry || !hoverNode || !boundsInViewport(hoverEntry.bounds, viewport)) return []
+    const node = hoverNode
+    const authored = !node.mask && (
+      ['ellipse', 'polygon', 'star', 'vector'].includes(node.kind) ||
+      node.kind === 'rectangle' && (
+        node.radii.some(radius => radius > 0) || node.smoothing > 0 ||
+        !!node.cornerStyle || !!node.cornerStyles
+      ) ||
+      !!node.booleanOperation || !!node.network
+    )
+      ? authoredContours(node).filter(ring => ring.length > 2)
+      : []
+    return authored
+  }, [hoverEntry, hoverNode, viewport])
+  const hoverAuthoredPath = useMemo(() => {
+    if (!hoverEntry || !hoverAuthored.length) return undefined
+    return hoverAuthored.map(ring => ring.map((point, index) => {
+      const world = apply(hoverEntry.matrix, point)
+      return `${index ? 'L' : 'M'}${world.x} ${world.y}`
+    }).join(' ') + ' Z').join(' ')
+  }, [hoverEntry, hoverAuthored])
+  const authoredLayoutGrids = useMemo(() => {
+    if (hidePanChrome || state.showAuthoredLayout === false) return null
+    const sketchGrids = uiMode === 'sketch' ? sketchGridMap(state.doc) : undefined
+    const frames = currentScene.entries.filter((entry) => {
+      if (!boundsInViewport(entry.bounds, viewport)) return false
+      const frame = state.doc.nodes[entry.id]
+      if (!frame || frame.kind !== 'frame') return false
+      if (uiMode === 'sketch' && sketchGridFor(sketchGrids, frame.id).layout) return false
+      return !!(frame.layoutGrids?.length || frame.layoutGrid)
+    })
+    return frames.flatMap((entry) => {
+      const frame = state.doc.nodes[entry.id]
+      if (!frame) return []
+      const grids = frame.layoutGrids ?? (frame.layoutGrid ? [frame.layoutGrid] : [])
+      return grids.flatMap((grid, index) => {
+        if (!grid.visible) return []
+        return layoutGridRectangles(grid, frame.id, state.doc).filter(rect => boundsInViewport(rect, viewport)).map((r, i) => {
+          const key = `layout-grid-${entry.id}-${index}-${i}`
+          const [start, topRight, end, bottomLeft] = r.points
+          const collapsed = (Math.abs(start.x - topRight.x) < 1e-9 && Math.abs(start.y - topRight.y) < 1e-9) ||
+            (Math.abs(start.x - bottomLeft.x) < 1e-9 && Math.abs(start.y - bottomLeft.y) < 1e-9)
+          if (collapsed) {
+            return (
+              <line
+                key={key}
+                x1={start.x}
+                y1={start.y}
+                x2={end.x}
+                y2={end.y}
+                stroke={grid.color}
+                strokeOpacity={grid.opacity}
+                strokeWidth={1}
+                vectorEffect="non-scaling-stroke"
+                pointerEvents="none"
+                data-testid="authored-layout-grid-band"
+              />
+            )
+          }
+          return (
+            <polygon
+              key={key}
+              points={r.points.map((p) => `${p.x},${p.y}`).join(' ')}
+              fill={grid.color}
+              fillOpacity={grid.opacity}
+              pointerEvents="none"
+              data-testid="authored-layout-grid-band"
+            />
+          )
+        })
+      })
+    })
+  }, [hidePanChrome, state.showAuthoredLayout, uiMode, state.doc, currentScene, viewport])
   return (
     <>
       {uiMode === 'sketch' &&
@@ -124,7 +245,7 @@ export function CanvasSceneAnnotationsSvg({
             <SketchCanvasGuides
               doc={state.doc}
               pageId={state.page}
-              parents={editor.parentMap(state.doc)}
+              parents={stateParentMap}
               viewport={{
                 x: -displayView.x / zoom,
                 y: -displayView.y / zoom,
@@ -158,17 +279,7 @@ export function CanvasSceneAnnotationsSvg({
         transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}
         visibility={presentationScopeMatches ? 'visible' : 'hidden'}
       >
-        {(size.width > 0 && size.height > 0 && sliceEntries.length > 64
-          ? sliceEntries.filter((e) => {
-              if (selection.has(e.id) || hover === e.id) return true
-              const minX = (-256 - displayView.x) / zoom,
-                maxX = (size.width + 256 - displayView.x) / zoom
-              const minY = (-256 - displayView.y) / zoom,
-                maxY = (size.height + 256 - displayView.y) / zoom
-              return e.bounds.x + e.bounds.width >= minX && e.bounds.x <= maxX && e.bounds.y + e.bounds.height >= minY && e.bounds.y <= maxY
-            })
-          : sliceEntries
-        ).map((e) => {
+        {visibleSlices.map((e) => {
           const sliceEntry = chromeScene === currentScene ? e : chromeScene.entry(e.id)
           if (!sliceEntry && !exactOverlayMatches) return null
           const slicePose = sliceEntry ?? e
@@ -191,7 +302,7 @@ export function CanvasSceneAnnotationsSvg({
             </g>
           )
         })}
-        {componentSetEntries.map((entry) => {
+        {visibleComponentSets.map((entry) => {
           if (componentSetSelection && entry.id === chromeSelected[0].id) return null
           const pose = chromeScene === currentScene ? entry : (chromeScene.entry(entry.id) ?? entry)
           const node = state.doc.nodes[entry.id]
@@ -211,7 +322,7 @@ export function CanvasSceneAnnotationsSvg({
             </g>
           )
         })}
-        {maskEntries.map((entry) => {
+        {visibleMasks.map((entry) => {
           if (maskSelection && entry.id === chromeSelected[0].id) return null
           const pose = chromeScene === currentScene ? entry : (chromeScene.entry(entry.id) ?? entry)
           const node = state.doc.nodes[entry.id]
@@ -231,24 +342,14 @@ export function CanvasSceneAnnotationsSvg({
             </g>
           )
         })}
-        {(size.width > 0 && size.height > 0 && frameTitles.length > 64
-          ? frameTitles.filter((entry) => {
-              if (selection.has(entry.id) || hover === entry.id || frameTitleEdit?.id === entry.id) return true
-              const minX = (-256 - displayView.x) / zoom,
-                maxX = (size.width + 256 - displayView.x) / zoom
-              const minY = (-256 - displayView.y) / zoom,
-                maxY = (size.height + 256 - displayView.y) / zoom
-              return entry.bounds.x + entry.bounds.width >= minX && entry.bounds.x <= maxX && entry.bounds.y + entry.bounds.height >= minY && entry.bounds.y <= maxY
-            })
-          : frameTitles
-        ).map((entry) => {
+        {visibleFrameTitles.map((entry) => {
           const label = frameTitleLabels.get(entry.id)
           const matchedEntry = chromeScene === currentScene ? entry : chromeScene.entry(entry.id)
           if (!matchedEntry && !exactOverlayMatches) return null
           const chromeEntry = matchedEntry ?? entry
           if (!label) {
             const node = state.doc.nodes[entry.id],
-              owner = variantOwner(state.doc, node.id, editor.parentMap())
+              owner = variantOwner(state.doc, node.id, stateParentMap)
             if (uiMode !== 'sketch' || !node.component || !owner) return null
             return (
               <g key={entry.id} transform={matrixString(chromeEntry.matrix) + ' scale(' + 1 / zoom + ')'}>
@@ -345,7 +446,7 @@ export function CanvasSceneAnnotationsSvg({
         {utilityPins}
         {!hidePanChrome &&
           widthNode && (() => {
-            const m = worldMatrix(state.doc, widthNode.id, editor.parentMap(state.doc))
+            const m = worldMatrix(state.doc, widthNode.id, stateParentMap)
             return widthHandles.map((h) => {
             const st = widthNode.strokes[state.widthStroke],
               p = st.widthProfile![h.index]
@@ -405,57 +506,7 @@ export function CanvasSceneAnnotationsSvg({
             />
           ))
         })()}
-        {(() => {
-          if (hidePanChrome || state.showAuthoredLayout === false) return null
-          const sketchGrids = uiMode === 'sketch' ? sketchGridMap(state.doc) : undefined
-          const frames = currentScene.entries.filter((entry) => {
-            const frame = state.doc.nodes[entry.id]
-            if (!frame || frame.kind !== 'frame') return false
-            if (uiMode === 'sketch' && sketchGridFor(sketchGrids, frame.id).layout) return false
-            return !!(frame.layoutGrids?.length || frame.layoutGrid)
-          })
-          return frames.flatMap((entry) => {
-            const frame = state.doc.nodes[entry.id]
-            if (!frame) return []
-            const grids = frame.layoutGrids ?? (frame.layoutGrid ? [frame.layoutGrid] : [])
-            return grids.flatMap((grid, index) => {
-              if (!grid.visible) return []
-              return layoutGridRectangles(grid, frame.id, state.doc).map((r, i) => {
-                const key = `layout-grid-${entry.id}-${index}-${i}`
-                const [start, topRight, end, bottomLeft] = r.points
-                const collapsed = (Math.abs(start.x - topRight.x) < 1e-9 && Math.abs(start.y - topRight.y) < 1e-9) ||
-                  (Math.abs(start.x - bottomLeft.x) < 1e-9 && Math.abs(start.y - bottomLeft.y) < 1e-9)
-                if (collapsed) {
-                  return (
-                    <line
-                      key={key}
-                      x1={start.x}
-                      y1={start.y}
-                      x2={end.x}
-                      y2={end.y}
-                      stroke={grid.color}
-                      strokeOpacity={grid.opacity}
-                      strokeWidth={1}
-                      vectorEffect="non-scaling-stroke"
-                      pointerEvents="none"
-                      data-testid="authored-layout-grid-band"
-                    />
-                  )
-                }
-                return (
-                  <polygon
-                    key={key}
-                    points={r.points.map((p) => `${p.x},${p.y}`).join(' ')}
-                    fill={grid.color}
-                    fillOpacity={grid.opacity}
-                    pointerEvents="none"
-                    data-testid="authored-layout-grid-band"
-                  />
-                )
-              })
-            })
-          })
-        })()}
+        {authoredLayoutGrids}
         {zoom <= 16 &&
           !hidePanChrome &&
           hover &&
@@ -463,8 +514,8 @@ export function CanvasSceneAnnotationsSvg({
           hover !== measurementTarget &&
           !dragRef.current &&
           (() => {
-            const e = currentScene.entry(hover)
-            const node = state.doc.nodes[hover]
+            const e = hoverEntry
+            const node = hoverNode
             if (!e || !node) return null
             const color = node.mask ? MASK_OUTLINE_GREEN : uiMode === 'sketch' ? selectionColor : componentChromeNode(node) ? COMPONENT_PURPLE : HOVER_BLUE
             const points = selectionMemberCorners(state.doc, hover, e.matrix)
@@ -477,23 +528,9 @@ export function CanvasSceneAnnotationsSvg({
                 d={`M${a.x} ${a.y} L${b.x} ${b.y}`} stroke={color} strokeWidth={2 / zoom}
                 fill="none" pointerEvents="none" />
             }
-            const authored = !node.mask && (
-              ['ellipse', 'polygon', 'star', 'vector'].includes(node.kind) ||
-              node.kind === 'rectangle' && (
-                node.radii.some(radius => radius > 0) || node.smoothing > 0 ||
-                !!node.cornerStyle || !!node.cornerStyles
-              ) ||
-              !!node.booleanOperation || !!node.network
-            )
-              ? authoredContours(node).filter(ring => ring.length > 2)
-              : []
-            if (authored.length) {
-              const d = authored.map(ring => ring.map((point, index) => {
-                const world = apply(e.matrix, point)
-                return `${index ? 'L' : 'M'}${world.x} ${world.y}`
-              }).join(' ') + ' Z').join(' ')
+            if (hoverAuthoredPath) {
               return <path data-testid="canvas-hover-outline" data-chrome="hover" data-node-id={hover}
-                d={d} fill="none" stroke={color} strokeWidth={2 / zoom} strokeLinejoin="round"
+                d={hoverAuthoredPath} fill="none" stroke={color} strokeWidth={2 / zoom} strokeLinejoin="round"
                 fillRule="evenodd" pointerEvents="none" />
             }
             // Group and Auto-Layout containers render a dashed hover outline to
@@ -546,8 +583,8 @@ export function CanvasSceneAnnotationsSvg({
         !dragRef.current &&
         (exactOverlayMatches || ownedDrag?.kind === 'width') &&
         (() => {
-          const e = currentScene.entry(hover)
-          const node = state.doc.nodes[hover]
+          const e = hoverEntry
+          const node = hoverNode
           if (!e || !node) return null
           const points = selectionMemberCorners(state.doc, hover, e.matrix)
           if (!points) return null
@@ -593,4 +630,4 @@ export function CanvasSceneAnnotationsSvg({
         })()}
     </>
   )
-}
+})

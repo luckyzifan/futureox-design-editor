@@ -64,6 +64,12 @@ function asDraft(active: OwnedDialog) {
   return { square, layout }
 }
 
+type GridDraftKey =
+  | 'blockSize' | 'thickEvery' | 'totalWidth' | 'offset' | 'columns'
+  | 'gutterWidth' | 'columnWidth' | 'rowHeight' | 'gutterHeight'
+
+const gridNumber = (value: number) => Number.isFinite(value) ? String(Number(value.toFixed(4))) : ''
+
 function GridSettings({ editor, active, close }: { editor: Editor; active: OwnedDialog; close: () => void }) {
   const { locale } = useInterfacePreferences()
   const rulerUnit = useRulerUnit()
@@ -72,6 +78,18 @@ function GridSettings({ editor, active, close }: { editor: Editor; active: Owned
   const initial = asDraft(active)
   const [square, setSquare] = useState(initial.square)
   const [layout, setLayout] = useState(initial.layout)
+  const [drafts, setDrafts] = useState<Record<GridDraftKey, string>>(() => ({
+    blockSize: gridNumber(pxToRulerUnit(initial.square.blockSize, rulerUnit)),
+    thickEvery: String(initial.square.thickEvery),
+    totalWidth: gridNumber(initial.layout.totalWidth),
+    offset: gridNumber(initial.layout.offset),
+    columns: String(initial.layout.columns),
+    gutterWidth: gridNumber(initial.layout.gutterWidth),
+    columnWidth: gridNumber(layoutColumnWidth(initial.layout)),
+    rowHeight: gridNumber(initial.layout.rowHeight),
+    gutterHeight: gridNumber(initial.layout.gutterHeight),
+  }))
+  const [draftErrors, setDraftErrors] = useState<Partial<Record<GridDraftKey, boolean>>>({})
   const [message, setMessage] = useState('')
   const dialog = useRef<HTMLDivElement>(null)
   const first = useRef<HTMLInputElement>(null)
@@ -80,10 +98,169 @@ function GridSettings({ editor, active, close }: { editor: Editor; active: Owned
   const isSquare = active.kind === 'square'
   useModalOwnership(dialog, isSquare ? first : closeButton, active.opener)
   const title = isSquare ? t('网格设置', 'Grid settings') : t('布局设置', 'Layout settings')
-  const valid = isSquare ? validSquareGrid(square) : validSketchLayout(layout)
+  const hasDraftError = Object.values(draftErrors).some(Boolean)
+  const valid = (isSquare ? validSquareGrid(square) : validSketchLayout(layout)) && !hasDraftError
   const target = active.target
-  const save = () => {
-    if (!valid) return
+  const clearDraftError = (key: GridDraftKey) => {
+    setDraftErrors(prev => {
+      if (!prev[key]) return prev
+      const next = { ...prev }
+      delete next[key]
+      return next
+    })
+  }
+  const update = (patch: Partial<SketchLayoutGrid>) => {
+    const next = { ...layout, ...patch }
+    setLayout(next)
+    setDrafts(prev => ({
+      ...prev,
+      ...('totalWidth' in patch ? { totalWidth: gridNumber(next.totalWidth) } : {}),
+      ...('offset' in patch ? { offset: gridNumber(next.offset) } : {}),
+      ...('columns' in patch ? { columns: String(next.columns) } : {}),
+      ...('gutterWidth' in patch ? { gutterWidth: gridNumber(next.gutterWidth) } : {}),
+      ...('rowHeight' in patch ? { rowHeight: gridNumber(next.rowHeight) } : {}),
+      ...('gutterHeight' in patch ? { gutterHeight: gridNumber(next.gutterHeight) } : {}),
+      ...(('totalWidth' in patch || 'columns' in patch || 'gutterWidth' in patch || 'outsideGutter' in patch)
+        ? { columnWidth: gridNumber(layoutColumnWidth(next)) }
+        : {}),
+    }))
+  }
+  const currentDraftValue = (key: GridDraftKey): string => {
+    switch (key) {
+      case 'blockSize': return gridNumber(pxToRulerUnit(square.blockSize, rulerUnit))
+      case 'thickEvery': return String(square.thickEvery)
+      case 'totalWidth': return gridNumber(layout.totalWidth)
+      case 'offset': return gridNumber(layout.offset)
+      case 'columns': return String(layout.columns)
+      case 'gutterWidth': return gridNumber(layout.gutterWidth)
+      case 'columnWidth': return gridNumber(layoutColumnWidth(layout))
+      case 'rowHeight': return gridNumber(layout.rowHeight)
+      case 'gutterHeight': return gridNumber(layout.gutterHeight)
+    }
+  }
+  const resolveField = (key: GridDraftKey, raw: string, baseSquare: typeof square, baseLayout: typeof layout):
+    { square: typeof square; layout: typeof layout } | null => {
+    const trimmed = raw.trim()
+    const value = trimmed === '' ? NaN : Number(trimmed)
+    const integer = key === 'thickEvery' || key === 'columns'
+    if (!Number.isFinite(value) || (integer && !Number.isInteger(value))) return null
+    let nextSquare = baseSquare
+    let nextLayout = baseLayout
+    switch (key) {
+      case 'blockSize': {
+        nextSquare = { ...baseSquare, blockSize: rulerUnitToPx(value, rulerUnit) }
+        if (!validSquareGrid(nextSquare)) return null
+        break
+      }
+      case 'thickEvery': {
+        nextSquare = { ...baseSquare, thickEvery: value }
+        if (!validSquareGrid(nextSquare)) return null
+        break
+      }
+      case 'totalWidth': {
+        nextLayout = { ...baseLayout, totalWidth: value }
+        if (!validSketchLayout(nextLayout)) return null
+        break
+      }
+      case 'offset': {
+        nextLayout = { ...baseLayout, offset: value }
+        if (!validSketchLayout(nextLayout)) return null
+        break
+      }
+      case 'columns': {
+        nextLayout = { ...baseLayout, columns: value }
+        if (!validSketchLayout(nextLayout)) return null
+        break
+      }
+      case 'gutterWidth': {
+        nextLayout = { ...baseLayout, gutterWidth: value }
+        if (!validSketchLayout(nextLayout)) return null
+        break
+      }
+      case 'columnWidth': {
+        if (!(value >= 0.01 && value <= 1e6)) return null
+        const totalWidth = value * baseLayout.columns + baseLayout.gutterWidth * (baseLayout.columns - Number(!baseLayout.outsideGutter))
+        nextLayout = { ...baseLayout, totalWidth }
+        if (!validSketchLayout(nextLayout)) return null
+        break
+      }
+      case 'rowHeight': {
+        nextLayout = { ...baseLayout, rowHeight: value }
+        if (!validSketchLayout(nextLayout)) return null
+        break
+      }
+      case 'gutterHeight': {
+        nextLayout = { ...baseLayout, gutterHeight: value }
+        if (!validSketchLayout(nextLayout)) return null
+        break
+      }
+    }
+    return { square: nextSquare, layout: nextLayout }
+  }
+  const refreshDrafts = (nextSquare: typeof square, nextLayout: typeof layout) => {
+    setDrafts({
+      blockSize: gridNumber(pxToRulerUnit(nextSquare.blockSize, rulerUnit)),
+      thickEvery: String(nextSquare.thickEvery),
+      totalWidth: gridNumber(nextLayout.totalWidth),
+      offset: gridNumber(nextLayout.offset),
+      columns: String(nextLayout.columns),
+      gutterWidth: gridNumber(nextLayout.gutterWidth),
+      columnWidth: gridNumber(layoutColumnWidth(nextLayout)),
+      rowHeight: gridNumber(nextLayout.rowHeight),
+      gutterHeight: gridNumber(nextLayout.gutterHeight),
+    })
+  }
+  const commitField = (key: GridDraftKey, raw: string): { square: typeof square; layout: typeof layout } | null => {
+    const committed = resolveField(key, raw, square, layout)
+    if (!committed) {
+      setDraftErrors(prev => ({ ...prev, [key]: true }))
+      return null
+    }
+    setSquare(committed.square)
+    setLayout(committed.layout)
+    setDrafts(prev => {
+      const next = { ...prev }
+      switch (key) {
+        case 'blockSize': next.blockSize = gridNumber(pxToRulerUnit(committed.square.blockSize, rulerUnit)); break
+        case 'thickEvery': next.thickEvery = String(committed.square.thickEvery); break
+        case 'totalWidth': next.totalWidth = gridNumber(committed.layout.totalWidth); next.columnWidth = gridNumber(layoutColumnWidth(committed.layout)); break
+        case 'offset': next.offset = gridNumber(committed.layout.offset); break
+        case 'columns': next.columns = String(committed.layout.columns); next.columnWidth = gridNumber(layoutColumnWidth(committed.layout)); break
+        case 'gutterWidth': next.gutterWidth = gridNumber(committed.layout.gutterWidth); next.columnWidth = gridNumber(layoutColumnWidth(committed.layout)); break
+        case 'columnWidth': next.columnWidth = gridNumber(layoutColumnWidth(committed.layout)); next.totalWidth = gridNumber(committed.layout.totalWidth); break
+        case 'rowHeight': next.rowHeight = gridNumber(committed.layout.rowHeight); break
+        case 'gutterHeight': next.gutterHeight = gridNumber(committed.layout.gutterHeight); break
+      }
+      return next
+    })
+    clearDraftError(key)
+    setMessage('')
+    return committed
+  }
+  const commitPendingDrafts = (): { square: typeof square; layout: typeof layout } | null => {
+    let nextSquare = square
+    let nextLayout = layout
+    const keys = Object.keys(drafts) as GridDraftKey[]
+    for (const key of keys) {
+      if (drafts[key] === currentDraftValue(key)) continue
+      const committed = resolveField(key, drafts[key], nextSquare, nextLayout)
+      if (!committed) {
+        setDraftErrors(prev => ({ ...prev, [key]: true }))
+        return null
+      }
+      nextSquare = committed.square
+      nextLayout = committed.layout
+    }
+    setSquare(nextSquare)
+    setLayout(nextLayout)
+    refreshDrafts(nextSquare, nextLayout)
+    setDraftErrors({})
+    setMessage('')
+    return { square: nextSquare, layout: nextLayout }
+  }
+  const save = (nextSquare = square, nextLayout = layout, allowedError?: GridDraftKey | 'all') => {
+    if (!(isSquare ? validSquareGrid(nextSquare) : validSketchLayout(nextLayout))) return
+    if (allowedError !== 'all' && Object.entries(draftErrors).some(([key, flagged]) => flagged && key !== allowedError)) return
     const latest = sketchGridTarget(editor)
     if (editor.sessionGeneration !== active.session || editor.state.doc !== active.document ||
         latest?.pageId !== target.pageId || latest.id !== target.id || editor.state.busy || editor.interactionActive) {
@@ -91,8 +268,8 @@ function GridSettings({ editor, active, close }: { editor: Editor; active: Owned
       return
     }
     const result = editor.change(title, draft => {
-      if (isSquare) writeSketchGrid(draft, target.id, 'square', square)
-      else writeSketchGrid(draft, target.id, 'layout', layout)
+      if (isSquare) writeSketchGrid(draft, target.id, 'square', nextSquare)
+      else writeSketchGrid(draft, target.id, 'layout', nextLayout)
     })
     if (result.status !== 'committed' && result.status !== 'unchanged') {
       setMessage(t('无法保存网格设置。', 'The grid settings could not be saved.'))
@@ -104,13 +281,14 @@ function GridSettings({ editor, active, close }: { editor: Editor; active: Owned
   }
   const setDefault = () => {
     if (!valid) return
+    const committed = commitPendingDrafts()
+    if (!committed) return
     try {
-      if (isSquare) setSketchGridDefault('square', square)
-      else setSketchGridDefault('layout', layout)
+      if (isSquare) setSketchGridDefault('square', committed.square)
+      else setSketchGridDefault('layout', committed.layout)
       setMessage(t('已保存默认设置。', 'Default settings saved.'))
     } catch { setMessage(t('无法保存默认设置。', 'The default settings could not be saved.')) }
   }
-  const update = (patch: Partial<SketchLayoutGrid>) => setLayout(current => ({ ...current, ...patch }))
   const center = () => {
     const frameWidth = target.frame?.width
     if (frameWidth !== undefined) update({ offset: (frameWidth - layout.totalWidth) / 2 })
@@ -120,36 +298,57 @@ function GridSettings({ editor, active, close }: { editor: Editor; active: Owned
       if (width) update({ offset: (width / 2 - view.x) / view.zoom - layout.totalWidth / 2 })
     }
   }
-  const number = (name: string, label: string, value: number, min: number, max: number,
-    onChange: (value: number) => void, integer = false, focus = false) =>
+  const inputDraftProps = (key: GridDraftKey, focus = false) => ({
+    ref: focus ? first : undefined,
+    value: drafts[key],
+    onChange: (event: { currentTarget: HTMLInputElement }) => {
+      const value = event.currentTarget.value
+      setDrafts(prev => ({ ...prev, [key]: value }))
+      clearDraftError(key)
+      setMessage('')
+    },
+    onInput: (event: { currentTarget: HTMLInputElement }) => {
+      const value = event.currentTarget.value
+      setDrafts(prev => ({ ...prev, [key]: value }))
+      clearDraftError(key)
+      setMessage('')
+    },
+    onBlur: (event: { currentTarget: HTMLInputElement }) => { commitField(key, event.currentTarget.value) },
+    onKeyDown: (event: {
+      key: string
+      nativeEvent: { isComposing: boolean; keyCode: number }
+      preventDefault: () => void
+      currentTarget: HTMLInputElement
+    }) => {
+      if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+      if (event.key !== 'Enter') return
+      event.preventDefault()
+      const committed = commitField(key, event.currentTarget.value)
+      if (committed) save(committed.square, committed.layout, key)
+    },
+  })
+  const number = (key: GridDraftKey, name: string, label: string, min: number, max: number,
+    integer = false, focus = false) =>
     <label className="sketch-grid-field"><span>{label}</span>
-      <input ref={focus ? first : undefined} type="number" name={name} value={Number.isFinite(value) ? value : ''}
-        min={min} max={max} step={integer ? '1' : 'any'} onChange={event => onChange(event.target.valueAsNumber)} />
+      <input type="number" name={name} {...inputDraftProps(key, focus)}
+        min={min} max={max} step={integer ? '1' : 'any'} />
     </label>
   const check = (label: string, checked: boolean, onChange: (value: boolean) => void) =>
     <label className="sketch-grid-check"><input type="checkbox" checked={checked} onChange={event => onChange(event.target.checked)} />{label}</label>
   const field = (key: 'totalWidth' | 'offset' | 'columns' | 'gutterWidth' | 'rowHeight' | 'gutterHeight',
     label: string, min: number, max: number, integer = false) =>
-    number(key, label, layout[key], min, max, value => update({ [key]: value }), integer)
+    number(key, key, label, min, max, integer)
   const palette = isSquare ? square : layout
   return createPortal(<div className="sketch-grid-backdrop" onPointerDown={event => { if (event.target === event.currentTarget) close() }}>
     <div ref={dialog} role="dialog" aria-modal="true" aria-labelledby={id} tabIndex={-1}
       className="sketch-grid-dialog" data-testid={isSquare ? 'sketch-grid-settings' : 'sketch-layout-settings'}
-      onKeyDown={event => {
-        if (event.key === 'Enter' && valid && event.target instanceof HTMLInputElement && event.target.type === 'number') {
-          event.preventDefault(); save()
-        }
-        modalKeyDown(event, close)
-      }}>
+      onKeyDown={event => modalKeyDown(event, close)}>
       <header><h2 id={id}>{title}</h2><button type="button" ref={closeButton} aria-label={t('关闭', 'Close')} onClick={close}>×</button></header>
       <p className="sketch-grid-target">{target.frame?.name ?? active.document.pages.find(page => page.id === target.pageId)?.name}</p>
       {isSquare ? <div className="sketch-grid-fields">
-        {number('blockSize', t(`网格块尺寸 (${rulerUnit})`, `Grid block size (${rulerUnit})`),
-          Number(pxToRulerUnit(square.blockSize, rulerUnit).toFixed(4)),
-          pxToRulerUnit(1, rulerUnit), pxToRulerUnit(1024, rulerUnit),
-          value => setSquare(previous => ({ ...previous, blockSize: rulerUnitToPx(value, rulerUnit) })), false, true)}
-        {number('thickEvery', t('粗线间隔（格）', 'Thick lines every (blocks)'), square.thickEvery, 1, 64,
-          value => setSquare(previous => ({ ...previous, thickEvery: value })), true)}
+        {number('blockSize', 'blockSize', t(`网格块尺寸 (${rulerUnit})`, `Grid block size (${rulerUnit})`),
+          pxToRulerUnit(1, rulerUnit), pxToRulerUnit(1024, rulerUnit), false, true)}
+        {number('thickEvery', 'thickEvery', t('粗线间隔（格）', 'Thick lines every (blocks)'), 1, 64, true)}
       </div> : <>
         <fieldset>
           <legend>{check(t('列', 'Columns'), layout.columnsEnabled, columnsEnabled => update({ columnsEnabled }))}</legend>
@@ -159,8 +358,7 @@ function GridSettings({ editor, active, close }: { editor: Editor; active: Owned
             <button type="button" onClick={center}>{t('居中', 'Center')}</button>
             {field('columns', t('列数', 'Number of columns'), 1, 64, true)}
             {field('gutterWidth', t('槽宽', 'Gutter width'), 0, 1e5)}
-            {number('columnWidth', t('列宽', 'Column width'), Number(layoutColumnWidth(layout).toFixed(4)), .01, 1e6,
-              width => update({ totalWidth: width * layout.columns + layout.gutterWidth * (layout.columns - Number(!layout.outsideGutter)) }))}
+            {number('columnWidth', 'columnWidth', t('列宽', 'Column width'), .01, 1e6)}
             {check(t('外侧槽宽', 'Gutter on outside'), layout.outsideGutter, outsideGutter => update({ outsideGutter }))}
           </div>
         </fieldset>
@@ -200,7 +398,10 @@ function GridSettings({ editor, active, close }: { editor: Editor; active: Owned
       <footer>
         <button type="button" disabled={!valid} onClick={setDefault}>{t('设为默认设置', 'Make default settings')}</button>
         <button type="button" onClick={close}>{t('取消', 'Cancel')}</button>
-        <button type="button" className="primary" disabled={!valid} onClick={save}>{t('应用', 'Apply')}</button>
+        <button type="button" className="primary" disabled={!valid} onClick={() => {
+          const committed = commitPendingDrafts()
+          if (committed) save(committed.square, committed.layout, 'all')
+        }}>{t('应用', 'Apply')}</button>
       </footer>
     </div>
   </div>, document.body)

@@ -406,34 +406,30 @@ test('#2807: MP4/WebM export keeps download link and status across renders, inva
     expect(revokedUrls).toEqual(['blob:motion-0'])
 
     // User changes FPS to 30 -> invalidates stale 24fps WebM link & revokes its URL
-    const fpsSelect = document.querySelector<HTMLSelectElement>('[aria-label="Video frame rate"]')!
-    expect(fpsSelect.value).toBe('24')
-    await act(async () => {
-      fpsSelect.value = '30'
-      fpsSelect.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
-    })
+    const fpsTrigger = () => document.querySelector<HTMLButtonElement>('button[aria-label="Video frame rate"]')!
+    const chooseOption = async (label: string, value: string) => {
+      await act(async () => { document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!.click() })
+      await act(async () => {
+        document.querySelector<HTMLButtonElement>(`[role="listbox"][aria-label="${label}"] [role="option"][data-value="${value}"]`)!.click()
+      })
+    }
+    expect(fpsTrigger().textContent).toContain('24 fps')
+    await chooseOption('Video frame rate', '30')
     expect(document.querySelector('.export-assets-grid a')).toBeNull()
     expect(revokedUrls).toEqual(['blob:motion-0', 'blob:motion-1'])
 
     // Switching clip from Clip A (1s) -> Clip B (2s) MUST preserve user's chosen 30 fps!
-    const clipSelect = document.querySelector<HTMLSelectElement>('[aria-label="Animation clip"]')!
-    await act(async () => {
-      clipSelect.value = clipBId
-      clipSelect.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
-    })
-    expect(fpsSelect.value).toBe('30')
+    await chooseOption('Animation clip', clipBId)
+    expect(fpsTrigger().textContent).toContain('30 fps')
 
-    // Switching to LongReel (15s, where 30 fps = 450 frames > 300 limit) clamps down to 12 fps
-    await act(async () => {
-      clipSelect.value = clipLongId
-      clipSelect.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
-    })
-    expect(fpsSelect.value).toBe('12')
+    // Switching to LongReel (15s) stays within the current 1800-frame budget at 30 fps.
+    await chooseOption('Animation clip', clipLongId)
+    expect(fpsTrigger().textContent).toContain('30 fps')
 
     // Pure helper contract checks
     expect(defaultMotionFps(motionClipExportDurationMs(doc.animations[0]))).toBe(24)
     expect(resolveMotionFpsForClip(30, 2000, true)).toBe(30)
-    expect(resolveMotionFpsForClip(30, 15000, true)).toBe(12)
+    expect(resolveMotionFpsForClip(30, 15000, true)).toBe(30)
     expect(resolveMotionFpsForClip(12, 1000, false)).toBe(24)
     expect(motionExportRequestKey({ documentId: 'd', page: 'p', version: 1, clipId: 'a', fps: 24 }))
       .not.toBe(motionExportRequestKey({ documentId: 'd', page: 'p', version: 1, clipId: 'b', fps: 24 }))
@@ -770,5 +766,5 @@ test('#2808.6: timestamps follow active interface locale and local-home.css fixe
   expect(css).toMatch(/\.local-home-files\.list \.local-home-entry-menu \{ position: static;/)
   expect(css).toMatch(/\.local-home-folder > button:not\(:first-child\) \{[^}]*border: 1px solid var\(--workspace-border\)/)
   expect(css).toMatch(/\.local-home-libraries \.local-home-folder \{[^}]*border: 1px solid var\(--workspace-border\)/)
-  expect(css).toMatch(/\.local-home-batch select \{[^}]*border: 1px solid var\(--workspace-border\)/)
+  expect(css).toMatch(/\.local-home-batch \.app-select > \.app-select-trigger \{[^}]*border: 1px solid var\(--workspace-border\)/)
 })

@@ -299,7 +299,7 @@ fn gaussian_ramp_kernel(
     } else {
         [true, false]
     };
-    let mut kernels: std::collections::HashMap<[u32; 3], Vec<f64>> =
+    let mut kernels: std::collections::HashMap<[u32; 3], std::sync::Arc<Vec<f64>>> =
         std::collections::HashMap::new();
     for horizontal in passes {
         let rect = current.rect;
@@ -328,7 +328,7 @@ fn gaussian_ramp_kernel(
                 }
             };
             let mut previous = [u32::MAX; 3];
-            let mut weights = vec![1_f64];
+            let mut weights: Option<std::sync::Arc<Vec<f64>>> = None;
             for at in 0..len {
                 let (sx, sy) = if horizontal {
                     (rect.x + at, rect.y + scan)
@@ -338,12 +338,15 @@ fn gaussian_ramp_kernel(
                 let sigma = gaussian_sigma_at(projection, sx, sy, origin, start_sigma, end_sigma);
                 let radii = gaussian_box_radii(sigma)?;
                 if radii != previous {
-                    if let std::collections::hash_map::Entry::Vacant(entry) = kernels.entry(radii) {
-                        entry.insert(compose_gaussian_kernel(radii));
-                    }
-                    weights.clone_from(kernels.get(&radii).expect("kernel cached"));
+                    let entry = kernels
+                        .entry(radii)
+                        .or_insert_with(|| std::sync::Arc::new(compose_gaussian_kernel(radii)));
+                    weights = Some(std::sync::Arc::clone(entry));
                     previous = radii;
                 }
+                let Some(weights) = weights.as_deref() else {
+                    return Err("Gradient blur kernel was not initialized".into());
+                };
                 let reach = (weights.len() / 2) as i32;
                 let mut acc = [0_f64; 4];
                 for (index, weight) in weights.iter().enumerate() {

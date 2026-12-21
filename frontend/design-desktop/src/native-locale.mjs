@@ -106,7 +106,9 @@ const menuLabels = {
   'Offset…': '偏移…', 'Convert Groups to Frames…': '将编组转换为画框…',
   'Fill Rule': '填充规则', 'Even-Odd': '奇偶', 'Non-Zero': '非零',
   'Edit': '编辑', 'Settings… / 设置': '设置…', 'Undo': '撤销', 'Redo': '重做', 'Cut': '剪切', 'Copy': '复制',
-  'Copy as PNG': '复制为 PNG', 'Copy Properties': '复制属性', 'Paste Properties': '粘贴属性', 'Copy Style': '拷贝样式', 'Paste Style': '粘贴样式', 'Copy as SVG': '复制为 SVG',
+  'Copy as PNG': '复制为 PNG', 'Copy as CSS': '复制为 CSS', 'Copy as HTML': '复制为 HTML', 'Copy Tailwind CSS': '复制 Tailwind CSS',
+  'Copy SwiftUI Code': '复制 SwiftUI 代码', 'Copy Compose Code': '复制 Compose 代码',
+  'Copy Properties': '复制属性', 'Paste Properties': '粘贴属性', 'Copy Style': '拷贝样式', 'Paste Style': '粘贴样式', 'Copy as SVG': '复制为 SVG',
   'Paste': '粘贴', 'Paste to Replace': '粘贴并替换', 'Paste Over Selection': '粘贴到所选图层上方', 'Paste in Place': '原位粘贴',
   'Duplicate': '创建副本', 'Select Matching': '选择相似图层', 'Select Inverse': '反向选择', 'Select All': '全选',
   'Select All with': '选择全部相同', 'Same Properties': '相同属性', 'Same Fill': '相同填充', 'Same Stroke': '相同描边',
@@ -244,6 +246,8 @@ const menuLabels = {
 /** Sketch 2026.4.2 Chinese terminology for shared native rows (#4742). */
 const sketchMenuLabels = {
   'Copy': '拷贝', 'Copy Properties': '拷贝属性', 'Copy as PNG': '拷贝为 PNG', 'Duplicate': '复制',
+  'Copy as HTML': '拷贝为 HTML', 'Copy Tailwind CSS': '拷贝 Tailwind CSS',
+  'Copy SwiftUI Code': '拷贝 SwiftUI 代码', 'Copy Compose Code': '拷贝 Compose 代码',
 }
 const roles = {
   recentDocuments: ['最近打开', 'Open Recent'], close: ['关闭窗口', 'Close Window'],
@@ -293,6 +297,10 @@ const en = {
   recoveredDisplayName: name => `${name} (Recovered)`,
   localWindowName: suffix => `Local window ${suffix}`,
   tooManyLocalWindows: 'Close unused local windows before opening another.',
+  mergeUnavailable: 'Only the main window can merge local windows.',
+  mergeBusy: 'Another window operation is in progress. Try again shortly.',
+  mergeFailed: 'Could not merge all windows; the open windows were left unchanged.',
+  mergeTimeout: 'Merging windows timed out; the open windows were left unchanged.',
   workspaceRevealUnavailable: 'The local design library cannot be shown.',
   recoveryUnreadable: 'Recovery files were found but could not be read. They have been preserved.',
   recoveryWarning: count => `${count} recovery file(s) could not be read and have been preserved. Other snapshots are still available.\n\n`,
@@ -428,6 +436,10 @@ const zhCN = {
   recoveredDisplayName: name => `${name}（已恢复）`,
   localWindowName: suffix => `本机窗口 ${suffix}`,
   tooManyLocalWindows: '请先关闭不再使用的本机窗口',
+  mergeUnavailable: '只有主窗口可以合并本机窗口',
+  mergeBusy: '另一个窗口操作正在进行中，请稍后重试',
+  mergeFailed: '无法合并所有窗口；当前已打开的窗口保持不变',
+  mergeTimeout: '合并窗口超时；当前已打开的窗口保持不变',
   workspaceRevealUnavailable: '本机文档库不可显示',
   recoveryUnreadable: '找到了恢复文件，但无法读取。文件已保留。',
   recoveryWarning: count => `${count} 个恢复文件无法读取，已保留。仍可使用其他快照。\n\n`,

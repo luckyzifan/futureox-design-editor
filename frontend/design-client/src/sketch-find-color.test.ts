@@ -2,8 +2,8 @@ import { afterEach, expect, test } from 'vitest'
 import { Editor } from './engine'
 import { emptySystem } from './design-system'
 import { interfacePreference } from './interface-preference'
-import { blank, node, paint, uid } from './model'
-import { colorPlan, replaceDocumentColors, type FindColorOptions } from './sketch-find-color'
+import { blank, effect, node, paint, uid } from './model'
+import { colorPlan, documentColorChoices, replaceDocumentColors, type FindColorOptions } from './sketch-find-color'
 import { inheritLibraryTextSize } from './sketch-library-resources'
 import { previewLibraryResources } from './sketch-library-replacement'
 
@@ -55,6 +55,67 @@ test('replacement requires the same component kind and complete group path and r
   delete layer.sketchLayerStyleOverridden
   s.styles['B/conflict']=style
   expect(row().problem).toBe('ambiguous')
+})
+
+test('#4860 duo noise secondary color writes back to the document effect',()=>{
+  interfacePreference.set({uiMode:'sketch'})
+  const doc=blank(), layer=node('rectangle')
+  const noise=effect('noise')
+  noise.color='#0000ff'
+  noise.opacity=1
+  noise.noise={mode:'duotone',density:0.5,noiseSize:[4,4],secondaryColor:'#ff0000'}
+  layer.effects=[noise]
+  doc.nodes[layer.id]=layer
+  doc.pages[0].children=[layer.id]
+  const options:FindColorOptions={find:{color:'#ff0000',opacity:1},replace:{color:'#00ff00',opacity:1},allOpacities:false,preserveOpacity:true}
+  expect(colorPlan(doc,options).changes).toHaveLength(1)
+  const editor=new Editor(doc)
+  try {
+    expect(replaceDocumentColors(editor,editor.state.doc,options)).toBe(true)
+    expect(editor.state.doc.nodes[layer.id].effects[0].noise?.secondaryColor).toBe('#00ff00')
+  } finally { editor.dispose() }
+})
+
+test('#4860 eight-digit hex alpha is parsed instead of forced opaque',()=>{
+  interfacePreference.set({uiMode:'sketch'})
+  const doc=blank(), layer=node('rectangle')
+  layer.fills=[{...paint('#ff0000'),color:'#ff000080',opacity:1}]
+  doc.nodes[layer.id]=layer
+  doc.pages[0].children=[layer.id]
+  const options:FindColorOptions={find:{color:'#ff000080',opacity:1},replace:{color:'#0000ff',opacity:1},allOpacities:false,preserveOpacity:true}
+  const plan=colorPlan(doc,options)
+  expect(plan.changes).toHaveLength(1)
+  expect(plan.changes[0].next.opacity).toBeCloseTo(128/255,5)
+  const editor=new Editor(doc)
+  try {
+    expect(replaceDocumentColors(editor,editor.state.doc,options)).toBe(true)
+    const fill=editor.state.doc.nodes[layer.id].fills[0]
+    expect(fill.color).toBe('#0000ff')
+    expect(fill.opacity).toBeCloseTo(128/255,5)
+  } finally { editor.dispose() }
+})
+
+test('#4860 sketch find color ignores unrelated instances, missing nodes and auxiliary pages',()=>{
+  interfacePreference.set({uiMode:'sketch'})
+  const doc=blank(), normal=node('rectangle'), matching=node('frame'), unrelated=node('frame'), hidden=node('rectangle')
+  normal.fills=[paint('#ff0000')]
+  matching.fills=[paint('#ff0000')]
+  matching.instance={componentId:'component',overrides:{},propertyValues:{}}
+  unrelated.fills=[paint('#00ff00')]
+  unrelated.instance={componentId:'component',overrides:{},propertyValues:{}}
+  hidden.fills=[paint('#123456')]
+  doc.nodes[normal.id]=normal; doc.nodes[matching.id]=matching; doc.nodes[unrelated.id]=unrelated; doc.nodes[hidden.id]=hidden
+  const auxiliary={id:uid(),name:'Auxiliary',background:'#ffffff',children:[hidden.id]}
+  doc.pages.push(auxiliary)
+  const sys=emptySystem()
+  sys.sketchContainers={sketchAuxiliaryPages:{[auxiliary.id]:auxiliary.name}}
+  doc.designSystem=sys
+  doc.pages[0].children=[normal.id,matching.id,unrelated.id,'missing-node']
+  const options:FindColorOptions={find:{color:'#ff0000',opacity:1},replace:{color:'#0000ff',opacity:1},allOpacities:true,preserveOpacity:true}
+  const plan=colorPlan(doc,options)
+  expect(plan.changes.map(change=>change.id)).toEqual([normal.id])
+  expect(plan.skipped).toBe(1)
+  expect(documentColorChoices(doc).some(choice=>choice.color==='#123456')).toBe(false)
 })
 
 test('library font size changes keep explicit mixed runs and manual layer overrides',()=>{

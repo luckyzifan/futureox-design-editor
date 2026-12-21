@@ -173,10 +173,16 @@ export class TranslationPreviewPlan {
     for(const id of this.ids){const before=this.base.nodes[id],patch=patches[id],m=patch?.transform
       if(!before||!m||Object.keys(patch).some(key=>key!=='transform')||m.length!==6||m.some(v=>!Number.isFinite(v)||Math.abs(v)>1e7)||!affine&&m.slice(0,4).some((v,i)=>!Object.is(v,before.transform[i])))return false
       let at:string|undefined=id
-      while(at){const source=this.base.nodes[at],parentId=this.topology.nodeParent(at),parent=parentId?this.base.nodes[parentId]:undefined
-        const node=patches[at]?.transform?{...source,transform:patches[at].transform!}:source
-        const parentNode=parent&&patches[parent.id]?.transform?{...parent,transform:patches[parent.id].transform!}:parent
-        if(!fixedConstraints(node,parentNode,this.topology.isRoot(at)))return false
+      while(at){
+        const source=this.base.nodes[at],parentId=this.topology.nodeParent(at)
+        if(source?.constraints){
+          const parent=parentId?this.base.nodes[parentId]:undefined
+          const transform=patches[at]?.transform
+          const node=transform?{...source,transform}:source
+          const parentTransform=parent?patches[parent.id]?.transform:undefined
+          const parentNode=parent&&parentTransform?{...parent,transform:parentTransform}:parent
+          if(!fixedConstraints(node,parentNode,this.topology.isRoot(at)))return false
+        }
         at=parentId
       }
     }

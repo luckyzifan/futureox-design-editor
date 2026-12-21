@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useEffect, useMemo, useState } from 'react'
+import React, { lazy, memo, Suspense, useEffect, useMemo, useState } from 'react'
 import { screenToWorld, type CanvasCamera } from './canvas-camera'
 import { SPACING_RED } from './canvas-measurements'
 import { hitPrototypeHead, jumpToNode, prototypeArrowPoints, type prototypeLinks } from './canvas-navigation'
@@ -62,7 +62,7 @@ export type CanvasMarqueeChrome = {
   size: string
 }
 
-export function CanvasVectorAndPenSvg({
+export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
   panMarker,
   displayView,
   zoom,
@@ -765,4 +765,4 @@ export function CanvasVectorAndPenSvg({
       })}
     </g>
   )
-}
+})

@@ -630,8 +630,17 @@ impl MotionPath {
             (x, y, dx, dy)
         };
 
+        if u <= 0. {
+            let (x, y, dx, dy) = eval_cubic(0, 0.);
+            return Some((
+                clamp_finite(x, -1e7, 1e7),
+                clamp_finite(y, -1e7, 1e7),
+                dy.atan2(dx),
+            ));
+        }
         let total_samples = seg_count * STEPS_PER_SEG;
-        let mut lengths = Vec::with_capacity(total_samples + 1);
+        // Typical motion paths fit inline; long paths spill directly to the exact heap capacity.
+        let mut lengths = smallvec::SmallVec::<[f64; 256]>::with_capacity(total_samples + 1);
         lengths.push(0.0f64);
         let mut prev_x = self.points[0].x;
         let mut prev_y = self.points[0].y;
@@ -1211,21 +1220,39 @@ pub(crate) fn interpolate(
     if t == 1. {
         return b.clone();
     }
-    let mut out = a.clone();
-    out.width = clamp_finite(mix(a.width, b.width, t), 0.01, 1e7);
-    out.height = clamp_finite(mix(a.height, b.height, t), 0.01, 1e7);
-    out.transform = transform_around_pivot(
-        a.transform,
-        b.transform,
-        t,
-        turns,
-        [a.width * 0.5, a.height * 0.5],
-        [b.width * 0.5, b.height * 0.5],
-        [out.width * 0.5, out.height * 0.5],
-    );
-    out.opacity = clamp_finite(mix(a.opacity, b.opacity, t), 0., 1.);
-    out.smoothing = clamp_finite(mix(a.smoothing, b.smoothing, t), 0., 1.);
-    out.corner_radius = clamp_finite(mix(a.corner_radius, b.corner_radius, t), 0., 1e7);
+    let width = clamp_finite(mix(a.width, b.width, t), 0.01, 1e7);
+    let height = clamp_finite(mix(a.height, b.height, t), 0.01, 1e7);
+    let mut out = Pose {
+        kind: a.kind.clone(),
+        transform: transform_around_pivot(
+            a.transform,
+            b.transform,
+            t,
+            turns,
+            [a.width * 0.5, a.height * 0.5],
+            [b.width * 0.5, b.height * 0.5],
+            [width * 0.5, height * 0.5],
+        ),
+        width,
+        height,
+        opacity: clamp_finite(mix(a.opacity, b.opacity, t), 0., 1.),
+        radii: a.radii,
+        smoothing: clamp_finite(mix(a.smoothing, b.smoothing, t), 0., 1.),
+        arc: a.arc,
+        corner_radius: clamp_finite(mix(a.corner_radius, b.corner_radius, t), 0., 1e7),
+        fills: a
+            .fills
+            .iter()
+            .zip(&b.fills)
+            .map(|(a, b)| paint(a, b, t, settings))
+            .collect(),
+        strokes: a.strokes.clone(),
+        effects: a.effects.clone(),
+        network: a.network.clone(),
+        vector_geometry: a.vector_geometry.clone(),
+        layout_gap: a.layout_gap,
+        spatial: a.spatial.clone(),
+    };
     if a.arc.is_some() || b.arc.is_some() {
         let full = crate::scene::EllipseArc {
             start_angle: 0.,
@@ -1245,12 +1272,6 @@ pub(crate) fn interpolate(
         });
     }
     out.radii = std::array::from_fn(|i| clamp_finite(mix(a.radii[i], b.radii[i], t), 0., 1e7));
-    out.fills = a
-        .fills
-        .iter()
-        .zip(&b.fills)
-        .map(|(a, b)| paint(a, b, t, settings))
-        .collect();
     for ((s, a), b) in out.strokes.iter_mut().zip(&a.strokes).zip(&b.strokes) {
         s.width = clamp_finite(mix(a.width, b.width, t), 0., 4096.);
         s.dash_offset = clamp_finite(mix(a.dash_offset, b.dash_offset, t), -1e7, 1e7);

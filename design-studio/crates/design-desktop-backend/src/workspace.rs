@@ -18,8 +18,10 @@ use std::{
 use tokio::sync::Mutex as AsyncMutex;
 
 mod delete_rows;
+mod empty_trash;
 #[path = "workspace_reserve.rs"]
 mod reserve;
+mod write_lock;
 
 pub(crate) mod blocks;
 mod incremental;
@@ -37,6 +39,8 @@ const MAX_REVISION: i64 = 9_007_199_254_740_991;
 const HISTORY_PAGE: i64 = 1000;
 const FIRST_REVISIONS: &str = "SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted,m.title AS milestone_title,m.note AS milestone_note FROM revisions r LEFT JOIN revision_milestones m ON m.document_id=r.document_id AND m.revision=r.revision WHERE r.document_id=? ORDER BY r.revision DESC LIMIT ?";
 const EARLIER_REVISIONS: &str = "SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted,m.title AS milestone_title,m.note AS milestone_note FROM revisions r LEFT JOIN revision_milestones m ON m.document_id=r.document_id AND m.revision=r.revision WHERE r.document_id=? AND r.revision<? ORDER BY r.revision DESC LIMIT ?";
+const FIRST_MILESTONE_REVISIONS: &str = "SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted,m.title AS milestone_title,m.note AS milestone_note FROM revisions r JOIN revision_milestones m ON m.document_id=r.document_id AND m.revision=r.revision WHERE r.document_id=? ORDER BY r.revision DESC LIMIT ?";
+const EARLIER_MILESTONE_REVISIONS: &str = "SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted,m.title AS milestone_title,m.note AS milestone_note FROM revisions r JOIN revision_milestones m ON m.document_id=r.document_id AND m.revision=r.revision WHERE r.document_id=? AND r.revision<? ORDER BY r.revision DESC LIMIT ?";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RetentionPolicy {
@@ -1573,6 +1577,17 @@ impl WorkspaceStore {
             .filter(|entry| entry.revision == revision && entry.hash == digest && !entry.deleted))
     }
     pub async fn revisions(&self, id: &str, before_revision: Option<i64>) -> Result<Value> {
+        self.revisions_filtered(id, before_revision, false).await
+    }
+    /// Revision cursor query with an optional SQLite-side milestone filter.
+    /// Filtering before LIMIT keeps `hasMore`, the continuation cursor and
+    /// selected comparisons over the same named-version sequence.
+    pub async fn revisions_filtered(
+        &self,
+        id: &str,
+        before_revision: Option<i64>,
+        milestones_only: bool,
+    ) -> Result<Value> {
         validate_id(id)?;
         if let Some(revision) = before_revision {
             validate_revision(revision)?;
@@ -1586,9 +1601,13 @@ impl WorkspaceStore {
         {
             return Err(not_found());
         }
-        let query = match before_revision {
-            Some(revision) => sqlx::query(EARLIER_REVISIONS).bind(id).bind(revision),
-            None => sqlx::query(FIRST_REVISIONS).bind(id),
+        let query = match (before_revision, milestones_only) {
+            (Some(revision), true) => {
+                sqlx::query(EARLIER_MILESTONE_REVISIONS).bind(id).bind(revision)
+            }
+            (Some(revision), false) => sqlx::query(EARLIER_REVISIONS).bind(id).bind(revision),
+            (None, true) => sqlx::query(FIRST_MILESTONE_REVISIONS).bind(id),
+            (None, false) => sqlx::query(FIRST_REVISIONS).bind(id),
         };
         let rows = query
             .bind(HISTORY_PAGE + 1)
@@ -2517,41 +2536,6 @@ impl WorkspaceStore {
         Ok(head)
     }
 
-    /// Permanently delete every trashed document and compact the SQLite file.
-    /// Returns the deleted heads plus the file size before/after compaction.
-    pub async fn empty_trash(&self) -> Result<Value> {
-        self.require_reopen_reserve().await?;
-        self.delta_head.lock().await.clear();
-        let before = fs::metadata(&self.database).map(|m| m.len()).unwrap_or(0);
-        let mut tx = self.begin_immediate().await?;
-        let rows = sqlx::query("SELECT r.document_id,r.revision,r.name,r.hash,r.updated_at,r.deleted FROM revisions r JOIN documents d ON d.id=r.document_id AND d.head_revision=r.revision WHERE r.deleted=1 ORDER BY r.updated_at DESC")
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(db)?;
-        let mut documents = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let head = entry(row)?;
-            Self::delete_document_rows(&mut tx, &head.id).await?;
-            documents.push(head);
-        }
-        tx.commit().await.map_err(db)?;
-        let _ = self.fold_wal().await;
-        // VACUUM must run outside a transaction. Only an explicit user action
-        // pays this cost; ordinary commits stay incremental.
-        sqlx::query("VACUUM")
-            .execute(&self.sqlite().await)
-            .await
-            .map_err(db)?;
-        let _ = self.fold_wal().await;
-        let after = fs::metadata(&self.database).map(|m| m.len()).unwrap_or(0);
-        Ok(json!({
-            "documents": documents,
-            "reclaimedBytes": before.saturating_sub(after),
-            "bytesBefore": before,
-            "bytesAfter": after,
-        }))
-    }
-
     async fn replay_purge(
         tx: &mut Transaction<'_, Sqlite>,
         mutation: &str,
@@ -2606,7 +2590,13 @@ impl WorkspaceStore {
         }
         let (head_doc, mut verified_assets) =
             Self::head_with_assets(&mut tx, id, Some(expected)).await?;
-        head_doc.ok_or_else(not_found)?;
+        let head_doc = head_doc.ok_or_else(not_found)?;
+        if head_doc.entry.deleted {
+            return Err(BackendError::new(
+                "WORKSPACE_DELETED",
+                "Restore this deleted document from the trash before restoring a revision",
+            ));
+        }
         let row = sqlx::query("SELECT document_id,revision,name,hash,updated_at,deleted,encoding,CASE WHEN length(snapshot)<=? THEN snapshot ELSE NULL END AS snapshot FROM revisions WHERE document_id=? AND revision=?")
             .bind(crate::workspace_snapshot::snapshot_byte_limit() as i64).bind(id)
             .bind(revision)
@@ -2848,53 +2838,6 @@ impl WorkspaceStore {
         Ok(
             json!({"viewHash":hash,"changed":changed,"control":Envelope::ViewLoaded{view_name},"presenceControl":Envelope::Presence{session},"peers":peers,"documents":documents,"writable":writable}),
         )
-    }
-
-    /// Reject a write when another live window holds this document.
-    /// The editing window passes its host session id. A missing session is
-    /// allowed only while no other window has published a presence row.
-    pub async fn authorize_document_write(&self, id: &str, session: Option<&str>) -> Result<()> {
-        validate_id(id)?;
-        if let Some(session) = session {
-            validate_id(session)?;
-        }
-        let time = now()?;
-        let rows = sqlx::query(
-            "SELECT id, payload FROM local_sessions WHERE document_id=? AND updated_at>=?",
-        )
-        .bind(id)
-        .bind(time - 15000)
-        .fetch_all(&self.sqlite().await)
-        .await
-        .map_err(db)?;
-        if rows.is_empty() {
-            return Ok(());
-        }
-        let mut writer = None;
-        let mut ids = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let sid: String = row.try_get("id").map_err(db)?;
-            let payload: Vec<u8> = row.try_get("payload").map_err(db)?;
-            let presence = serde_json::from_slice::<LocalPresence>(&payload)
-                .map_err(|_| corrupt("Invalid local session"))?;
-            if presence.writing {
-                writer = Some(sid.clone());
-            }
-            ids.push(sid);
-        }
-        let allowed = match (writer.as_deref(), session) {
-            (Some(writer), Some(session)) if writer == session => true,
-            (None, Some(session)) if ids.len() == 1 && ids[0] == session => true,
-            _ => false,
-        };
-        if allowed {
-            Ok(())
-        } else {
-            Err(BackendError::new(
-                "WORKSPACE_LOCKED",
-                "Another local window has this design open. Close it, reload, or take over editing before writing.",
-            ))
-        }
     }
 
     /// Move the write lease to the window that already has this document open.
