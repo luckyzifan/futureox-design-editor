@@ -170,10 +170,6 @@ impl TileStack {
         }
     }
 
-    pub fn set_background(&mut self, color: Color) {
-        self.background = color;
-    }
-
     pub fn tile_handle(&mut self, key: TileKey) -> Handle {
         let (dx, dy, w, h) = key.device_rect();
         let viewport = Rect {

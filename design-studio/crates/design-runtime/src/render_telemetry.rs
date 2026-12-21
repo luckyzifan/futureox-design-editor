@@ -129,13 +129,6 @@ impl RenderingTelemetry {
         }
     }
 
-    /// Abandon any still-open spans (an error path must not leak a stack the
-    /// next frame pairs with a stale begin).
-    pub fn discard_open_rasterisations(&mut self) {
-        self.rasterisation_start_stack.clear();
-        self.overlay_start_stack.clear();
-    }
-
     /// `beginOverlayRasterisationWithItemCount:`.
     pub fn begin_overlay_rasterisation_with_item_count(&mut self, item_count: u64) {
         self.overlay_start_stack.push(OverlayStart {

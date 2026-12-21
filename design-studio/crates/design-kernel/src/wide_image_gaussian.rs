@@ -109,7 +109,7 @@ impl BoxLattice {
             let shift = widths.into_iter().enumerate()
                 .filter_map(|(index, width)| (mask & (1 << index) != 0).then_some(width))
                 .sum();
-            (shift, if mask.count_ones() % 2 == 0 { 1. } else { -1. })
+            (shift, if mask.count_ones().is_multiple_of(2) { 1. } else { -1. })
         });
         Self {
             support: output_support(radii),

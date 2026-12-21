@@ -22,6 +22,7 @@ import {
   createClip,
   duplicateKeyframeAt,
   easeInOut,
+  lastKeyframeAtOrBefore,
   motionBlurSubframeTimes,
   movePropertyKeyframeTime,
   moveTrackKeyframeTime,
@@ -32,6 +33,7 @@ import {
   removeTrackKeyframeAt,
   sampleEasingCurvePoints,
   sampleTrackNumericGraph,
+  sameEasing,
   semanticTrackKeyframes,
   scaleClipDuration,
   setKeyframeEasing,
@@ -767,6 +769,7 @@ export function Timeline({
 
   const activeGraphTrack =
     clip.tracks.find((t) => t.nodeId === selectedKey?.nodeId) ?? clip.tracks[0]
+  const docNodes = editor.snapshot().doc.nodes
 
   return (
     <div className="animation-timeline">
@@ -925,12 +928,10 @@ export function Timeline({
             </div>
           </div>
           {clip.tracks.map((track) => {
-            const nodeName = editor.snapshot().doc.nodes[track.nodeId]?.name || tr('图层')
+            const nodeName = docNodes[track.nodeId]?.name || tr('图层')
             const semanticKeyframes = semanticTrackKeyframes(track)
             const visibleKeyframes = semanticKeyframes.map((keyframe, index) => ({ keyframe, index }))
-            const active =
-              visibleKeyframes.filter(({ keyframe }) => keyframe.timeMs <= time).at(-1)?.keyframe ||
-              visibleKeyframes[0]?.keyframe
+            const active = lastKeyframeAtOrBefore(semanticKeyframes, time) || semanticKeyframes[0]
             const kind = active?.easing.kind || 'linear'
             const hasPropertyChannels = Boolean(
               track.properties &&
@@ -2264,6 +2265,9 @@ export function AnimationPanel({
   const selectedNode = s.selection[0]
 
   useEffect(() => {
+    const syncEasing = (source: Easing) => {
+      setEasing(prev => (sameEasing(prev, source) ? prev : structuredClone(source)))
+    }
     if (selectedKey && clip) {
       const track = clip.tracks.find((t) => t.nodeId === selectedKey.nodeId)
       if (track) {
@@ -2272,21 +2276,22 @@ export function AnimationPanel({
             (k) => k.timeMs === selectedKey.timeMs,
           )
           if (pk) {
-            setEasing(structuredClone(pk.easing))
+            syncEasing(pk.easing)
             return
           }
         } else {
           const kf = semanticTrackKeyframes(track).find((k) => k.timeMs === selectedKey.timeMs)
           if (kf) {
-            setEasing(structuredClone(kf.easing))
+            syncEasing(kf.easing)
             return
           }
         }
       }
     }
     const track = clip?.tracks.find((t) => t.nodeId === selectedNode) || clip?.tracks[0]
-    const key = track && (semanticTrackKeyframes(track).filter((k) => k.timeMs <= time).at(-1) || semanticTrackKeyframes(track)[0])
-    if (key) setEasing(structuredClone(key.easing))
+    const keys = track ? semanticTrackKeyframes(track) : []
+    const key = lastKeyframeAtOrBefore(keys, time) || keys[0]
+    if (key) syncEasing(key.easing)
   }, [clip?.id, selectedKey, selectedNode, time])
 
   const activeKeyframeTarget = useMemo<SelectedKeyframe | null>(() => {

@@ -41,6 +41,11 @@ fn parse_params<T: DeserializeOwned>(params: &RawValue) -> Result<T> {
         .map_err(|e| BackendError::new("INVALID_REQUEST", format!("Invalid parameters: {e}")))
 }
 
+fn parse_borrowed_params<'a, T: Deserialize<'a>>(params: &'a RawValue) -> Result<T> {
+    serde_json::from_str(params.get())
+        .map_err(|e| BackendError::new("INVALID_REQUEST", format!("Invalid parameters: {e}")))
+}
+
 fn output(value: impl Serialize) -> Result<Value> {
     serde_json::to_value(value).map_err(|e| BackendError::new("INTERNAL_ERROR", e.to_string()))
 }
@@ -716,10 +721,13 @@ fn dispatch(
     }
     #[derive(Deserialize)]
     #[serde(rename_all = "camelCase", deny_unknown_fields)]
-    struct SaveParams {
+    struct SaveParams<'a> {
         path: PathBuf,
         directory_id: Option<String>,
-        document: Box<RawValue>,
+        // Borrow the raw document span from the request frame instead of
+        // copying the whole document into a second Box<RawValue>.
+        #[serde(borrow)]
+        document: &'a RawValue,
         // Value rather than Option makes an omitted baseline an invalid request.
         expected_hash: Value,
     }
@@ -878,7 +886,7 @@ fn dispatch(
             Ok(result)
         }
         "save" => {
-            let request = parse_params::<SaveParams>(params)?;
+            let request = parse_borrowed_params::<SaveParams<'_>>(params)?;
             if !request.expected_hash.is_null() && !request.expected_hash.is_string() {
                 return Err(BackendError::new(
                     "INVALID_REQUEST",
@@ -889,7 +897,7 @@ fn dispatch(
             backend.file_write_gate(&request.path)?;
             let mut saved = crate::storage::save_raw_guarded(
                 &request.path,
-                &request.document,
+                request.document,
                 request.expected_hash.as_str(),
                 || check_directory(backend, request.directory_id.as_deref(), &request.path),
             )?;

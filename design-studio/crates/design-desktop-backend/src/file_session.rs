@@ -330,9 +330,6 @@ impl FileSessions {
                 Err(LockFail::Io(_)) => {}
             }
         }
-        if prepared.mode_readonly {
-            session.immutable = prepared.immutable;
-        }
         Ok(PollSnapshot {
             readonly: session.readonly,
             immutable: session.immutable,

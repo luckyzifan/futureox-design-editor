@@ -40,7 +40,7 @@ pub(crate) fn leaf_control_bounds(node: &Node, matrix: Transform) -> Option<Rect
                 Curve::Cubic(p) => p,
                 Curve::Close => continue,
             };
-            for p in coordinates.chunks_exact(2) {add(Point::new(p[0],p[1]));}
+            for [x, y] in coordinates.as_chunks::<2>().0 { add(Point::new(*x, *y)); }
         }
     } else { return None; }
     let Some([x0,y0,x1,y1]) = hull else { return Some(Rect::default()); };

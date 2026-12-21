@@ -593,12 +593,12 @@ fn png_straight_rgba8(png: &[u8], label: &str) -> Result<(u32, u32, Vec<u8>), St
 /// Round a big-endian 16-bit sample to 8-bit: `(v * 255 + 32767) / 65535`.
 /// Alpha is coverage and uses the same integer map, not a transfer curve.
 fn quantize_be_u16(samples: &[u8]) -> Result<Vec<u8>, String> {
-    if samples.len() % 2 != 0 {
+    if !samples.len().is_multiple_of(2) {
         return Err("Truncated 16-bit PNG samples".into());
     }
     let mut out = Vec::with_capacity(samples.len() / 2);
-    for pair in samples.chunks_exact(2) {
-        let value = u16::from_be_bytes([pair[0], pair[1]]);
+    for pair in samples.as_chunks::<2>().0 {
+        let value = u16::from_be_bytes(*pair);
         out.push(((u32::from(value) * 255 + 32767) / 65535) as u8);
     }
     Ok(out)

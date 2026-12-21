@@ -659,25 +659,34 @@ export function PrototypePlayer({
   const scaledDevice = useMemo(() => scaleDeviceMetrics(device, zoom), [device, zoom])
   // Keep the renderer viewport-sized. Only the scroll spacer grows with
   // the visible descendants, and clipped nested frames constrain that growth.
-  let contentRight = frame.x + frame.width
-  let contentBottom = frame.y + frame.height
-  if (scrollX || scrollY) {
-    const bounds = new Map(entries.map(e => [e.id, e.bounds]))
-    for (const layer of entries) {
-      if (!layer.ancestors.includes(current)) continue
-      let right = layer.bounds.x + layer.bounds.width
-      let bottom = layer.bounds.y + layer.bounds.height
-      for (const parent of layer.ancestors.slice(layer.ancestors.indexOf(current) + 1)) {
-        const clip = bounds.get(parent)
-        if (clip && doc.nodes[parent].clip) {
-          right = Math.min(right, clip.x + clip.width)
-          bottom = Math.min(bottom, clip.y + clip.height)
+  // This depends on the scene, not on the scroll position, so memoize it
+  // instead of rescanning all entries on every scroll event.
+  const contentBounds = useMemo(() => {
+    let right = frame.x + frame.width
+    let bottom = frame.y + frame.height
+    if (scrollX || scrollY) {
+      const bounds = new Map(entries.map(e => [e.id, e.bounds]))
+      for (const layer of entries) {
+        if (!descendants.has(layer.id)) continue
+        let layerRight = layer.bounds.x + layer.bounds.width
+        let layerBottom = layer.bounds.y + layer.bounds.height
+        const start = layer.ancestors.indexOf(current) + 1
+        for (let i = start; i < layer.ancestors.length; i++) {
+          const parent = layer.ancestors[i]
+          const clip = bounds.get(parent)
+          if (clip && doc.nodes[parent].clip) {
+            layerRight = Math.min(layerRight, clip.x + clip.width)
+            layerBottom = Math.min(layerBottom, clip.y + clip.height)
+          }
         }
+        right = Math.max(right, layerRight)
+        bottom = Math.max(bottom, layerBottom)
       }
-      contentRight = Math.max(contentRight, right)
-      contentBottom = Math.max(contentBottom, bottom)
     }
-  }
+    return { right, bottom }
+  }, [entries, descendants, doc, current, frame.x, frame.y, frame.width, frame.height, scrollX, scrollY])
+  const contentRight = contentBounds.right
+  const contentBottom = contentBounds.bottom
   const contentWidth = scrollX ? Math.max(width, Math.ceil((contentRight - frame.x) * zoom)) :
     Math.ceil(screen.width * zoom)
   const contentHeight = scrollY ? Math.max(height, Math.ceil((contentBottom - frame.y) * zoom))

@@ -54,7 +54,8 @@ pub struct EncodeReceipt {
     pub container: VideoContainer,
 }
 
-pub fn encode_png_sequence(
+#[cfg(test)]
+fn encode_png_sequence(
     request: &EncodePngSequence<'_>,
     cancel: &AtomicBool,
 ) -> Result<EncodeReceipt, String> {
@@ -138,9 +139,10 @@ pub fn encode_png_sequence_with_audio(
     })
 }
 
-/// Fixed argv after the executable. Exposed so tests can see that a path is one
-/// argument and that the codec flags are not a shell string.
-pub fn encode_plan(request: &EncodePngSequence<'_>) -> Result<EncodePlan, String> {
+/// Fixed argv after the executable (test-visible so a path stays one argument
+/// and the codec flags are not a shell string).
+#[cfg(test)]
+fn encode_plan(request: &EncodePngSequence<'_>) -> Result<EncodePlan, String> {
     encode_plan_with_audio(request, None)
 }
 

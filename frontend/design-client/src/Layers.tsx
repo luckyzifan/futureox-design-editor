@@ -504,10 +504,12 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   }
   useEffect(() => () => { stopAutoScroll(); clearTrailingClickSuppression() }, [])
   // Window pointer/blur/escape listeners are owned alongside sweep & drag handlers below.
+  const rowIndexRef = useRef<Map<string, number>>(new Map())
   const rowExpandedNow = (target: string) => {
     const node = editor.state.doc.nodes[target]
     if (!node) return false
-    const row = rowsRef.current.find(entry => entry.id === target)
+    const index = rowIndexRef.current.get(target)
+    const row = index === undefined ? undefined : rowsRef.current[index]
     return (uiMode === 'sketch' && !!search.trim()) || layerExpanded(node, row?.depth ?? 0, expansion)
   }
   const resolvePointerRowDrop = (host: HTMLDivElement, bounds: DOMRect, clientX: number, clientY: number) => {
@@ -947,6 +949,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     }
     return { index, ids }
   }, [rows])
+  rowIndexRef.current = rowIndex
   useEffect(() => {
     if (findOpen) return
     const host = list.current
@@ -1147,9 +1150,14 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     }
     const id = resolveSweepRowAt(clientX, clientY)
     if (!id || active.ids.includes(id) || !sweepAccepts(id, active.kind, active.value, active.ids)) return
-    const nextIds = active.kind === 'locked' && active.value
-      ? [...active.ids.filter(existing => !hasAncestorIn(existing, new Set([id]), editor.parentMap())), id]
-      : [...active.ids, id]
+    let nextIds: string[]
+    if (active.kind === 'locked' && active.value) {
+      const parents = editor.parentMap()
+      const target = new Set([id])
+      nextIds = [...active.ids.filter(existing => !hasAncestorIn(existing, target, parents)), id]
+    } else {
+      nextIds = [...active.ids, id]
+    }
     const next = { ...active, ids: nextIds }
     sweep.current = next
     setSweepView(next)
@@ -1459,16 +1467,18 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
           {drop?.id === null && <div className="layer-drop-bottom" style={{ top: rows.length * rowHeight - 2 }} aria-hidden="true" />}
           {(() => {
             const layerParents = editor.parentMap(s.doc)
-            const sweepLockSet = sweepView?.kind === 'locked' && sweepView.value ? new Set(sweepView.ids) : null
+            const sweepSet = sweepView ? new Set(sweepView.ids) : null
+            const sweepLockSet = sweepView?.kind === 'locked' && sweepView.value ? sweepSet : null
+            const selectedSet = new Set(s.selection)
             return rows.slice(start, end).map(({ id, depth }, offset) => {
             const n = s.doc.nodes[id],
-              ownLocked = sweepView?.kind === 'locked' && sweepView.ids.includes(id) ? sweepView.value : n.locked,
+              ownLocked = sweepView?.kind === 'locked' && sweepSet!.has(id) ? sweepView.value : n.locked,
               inheritedLocked = !ownLocked && (hasLockedAncestor(s.doc, id, layerParents) || (!!sweepLockSet && hasAncestorIn(id, sweepLockSet, layerParents))),
               shownLocked = ownLocked || inheritedLocked,
-              ownVisible = sweepView?.kind === 'visible' && sweepView.ids.includes(id) ? sweepView.value : n.visible,
+              ownVisible = sweepView?.kind === 'visible' && sweepSet!.has(id) ? sweepView.value : n.visible,
               inheritedHidden = ownVisible && hasHiddenAncestor(s.doc, id, layerParents),
               shownHidden = !ownVisible || inheritedHidden,
-              selected = s.selection.includes(id),
+              selected = selectedSet.has(id),
               expanded = layerExpanded(n, depth, expansion),
               sketchSet = uiMode === 'sketch' && (n.componentSet || dormantVariantSet(s.doc,n)),
               figmaComponent = uiMode === 'figma' && !!(n.component || n.instance || n.componentSet),
