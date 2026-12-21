@@ -128,9 +128,15 @@ export function glass(this: GpuRendererHost,
     const out = this.run(11, n.rect, [backdrop, field, mask], (u) => {
       u.set([Math.max(4, fx.radius * s * 2), fx.amount * s, fx.opacity, unmasked ? 1 : 0], 36)
       if (resolvedGlass) {
-        const values = glass_material_uniforms(fxJson ??= JSON.stringify(fx), s)
+        const raw = glass_material_uniforms(fxJson ??= JSON.stringify(fx), s)
+        const values = new Float32Array(13)
+        values.set(raw.subarray(0, Math.min(raw.length, 13)))
+        values[7] = resolvedGlass.material != null ? 2 : raw[7]
+        values[10] = n.matrix[0] * n.size[0] * 0.5 + n.matrix[2] * n.size[1] * 0.5 + n.matrix[4]
+        values[11] = n.matrix[1] * n.size[0] * 0.5 + n.matrix[3] * n.size[1] * 0.5 + n.matrix[5]
+        values[12] = s
         u.set(values.subarray(0, 3), 36)
-        u.set(values.subarray(4, Math.min(values.length, 10)), 40)
+        u.set(values.subarray(4, 13), 40)
       }
       u.set(glassTint, 60)
     })

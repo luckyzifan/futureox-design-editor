@@ -18,7 +18,7 @@ import type { SpatialHandle } from './spatial-canvas-controls'
 import type { TextPathPolyline } from './typography-advanced'
 
 export type TextEditEntry = { id: string; session: number; page: string; token: number }
-export type GradientStopKeyboardTarget = { nodeId: string; paintId: string; index: number; session: number; page: string; revision: number }
+export type GradientStopKeyboardTarget = { nodeId: string; paintId: string; index: number; channel?: 'fill' | 'stroke'; session: number; page: string; revision: number }
 export type CanvasHandleTap = {
   id: string
   session: number
@@ -138,6 +138,7 @@ export type Drag = {
   materialFill?: number
   materialChannel?: 'fill' | 'stroke'
   materialStop?: number
+  materialStopCurrent?: number
   blurEndpoint?: 'start' | 'end'
   blurStop?: number
   pointer?: Point

@@ -876,3 +876,61 @@ fn translucent_glass_tint_preserves_backdrop_refraction_and_scene_alpha() {
         .unwrap();
     assert_eq!(scene.colors.get(tint).map(|c| c[3]).unwrap_or(0.), 0.35);
 }
+
+#[test]
+fn sketch_glass_material_keeps_radial_uniform_rim_optics_on_non_rect_and_smoothed_shapes() {
+    let document = |kind: &str, smoothing: f64, material: Option<&str>| {
+        let mut doc = fixture("#778899", false);
+        doc["schemaVersion"] = json!(5);
+        let node = doc["nodes"]["glass"].as_object_mut().unwrap();
+        node.insert("kind".into(), json!(kind));
+        node.insert("smoothing".into(), json!(smoothing));
+        if kind == "rectangle" {
+            node.insert("radii".into(), json!([4., 4., 4., 4.]));
+        } else {
+            node.remove("radii");
+        }
+        let mut glass = json!({
+            "depth": 8., "refraction": 0.5, "dispersion": 0.,
+            "lightAngle": 45., "lightIntensity": 0.5
+        });
+        if let Some(material) = material {
+            glass["material"] = json!(material);
+        }
+        node.insert(
+            "effects".into(),
+            json!([{
+                "kind": "glass", "radius": 0., "amount": 0., "opacity": 0.,
+                "color": "#000000", "glass": glass
+            }]),
+        );
+        doc
+    };
+    let render = |doc: &Value| {
+        engine(doc)
+            .render(&options("figma", 1))
+            .unwrap_or_else(|error| panic!("{error}"))
+    };
+    for (kind, smoothing) in [("ellipse", 0.), ("rectangle", 0.5)] {
+        let sketch = render(&document(kind, smoothing, Some("custom")));
+        let figma = render(&document(kind, smoothing, None));
+        assert_ne!(
+            sketch, figma,
+            "{kind} smoothing={smoothing} must use Sketch optics"
+        );
+        // A constant backdrop plus the Sketch radial lens and uniform rim is
+        // left-right symmetric up to raster edge rounding; the Figma
+        // directional specular is not.
+        for y in 20..28 {
+            for (left, right) in [(14, 33), (15, 32), (16, 31)] {
+                let a = (y * 48 + left) * 4;
+                let b = (y * 48 + right) * 4;
+                let delta = (0..4)
+                    .map(|c| (i32::from(sketch[a + c]) - i32::from(sketch[b + c])).abs())
+                    .max()
+                    .unwrap();
+                assert!(delta <= 2, "{kind} y={y} {left}/{right} delta={delta}");
+            }
+        }
+    }
+}

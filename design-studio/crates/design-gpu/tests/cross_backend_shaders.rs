@@ -189,7 +189,7 @@ fn all_native_and_webgpu_shaders_compile_to_msl_hlsl_and_spirv() {
 
     let (dx12_vec_raw, dx12_vec_info) = parse_and_validate("dx12-vector", &dx12.vector);
     let (dx12_byte_raw, dx12_byte_info) = parse_and_validate("dx12-byte-vector", &dx12.byte_vector);
-    for mode in [0, 3, 14, 22, 34, 46, 61, 62, 98] {
+    for mode in [0, 3, 11, 14, 22, 34, 46, 61, 62, 98] {
         let overrides = [("COMPOSITOR_MODE", f64::from(mode))];
         let vec_label = format!("dx12-vector-mode-{mode}");
         let (vec_mod, vec_vinfo) =

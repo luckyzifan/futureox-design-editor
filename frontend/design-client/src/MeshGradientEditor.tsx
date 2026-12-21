@@ -1,8 +1,11 @@
-import { useContext, useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { ColorInput } from './ColorInput'
 import { NumberField } from './fields'
 import { PendingEditContext } from './pending-edit-context'
 import {
+  MESH_COORDINATE_MAX,
+  MESH_COORDINATE_MIN,
+  clampMeshCoordinate,
   createMeshPreset,
   defaultMeshGradient,
   meshCssPreviewBackground,
@@ -10,6 +13,12 @@ import {
   type MeshGradient,
   type MeshPresetId,
 } from './mesh-gradient'
+import {
+  gradientCanvasEdit,
+  selectGradientCanvasMeshPoint,
+  subscribeGradientCanvasEdit,
+  type GradientCanvasEdit,
+} from './gradient-canvas-edit'
 import { usePropertyText } from './property-interface-messages'
 
 import type { ColorSettings } from './color'
@@ -182,6 +191,15 @@ export function MeshGradientEditor({
   const [chosenPreset, setChosenPreset] = useState<MeshPresetId | null>(null)
   const chosenPresetMeshRef = useRef<MeshGradient | null>(null)
   const [draftMesh, setDraftMesh] = useState<MeshGradient | null>(null)
+  const canvasEdit = useSyncExternalStore(subscribeGradientCanvasEdit, gradientCanvasEdit)
+  const ownsEdit = (edit: GradientCanvasEdit | null): boolean =>
+    !!edit && !!nodeId && !!paintId && edit.nodeId === nodeId && edit.paintId === paintId &&
+    (!editor || (edit.session === editor.sessionGeneration && edit.page === editor.state.page))
+  const selectMeshIndex = (index: number) => {
+    setSelectedIndex(index)
+    const active = gradientCanvasEdit()
+    if (active && ownsEdit(active)) selectGradientCanvasMeshPoint(index)
+  }
   const draftRef = useRef<MeshGradient | null>(null)
   const draggingRef = useRef<{
     index: number
@@ -225,6 +243,12 @@ export function MeshGradientEditor({
 
   const displayMesh = draftMesh ?? mesh
   const activeIdx = Math.min(selectedIndex, Math.max(0, displayMesh.points.length - 1))
+  useEffect(() => {
+    if (canvasEdit && ownsEdit(canvasEdit) && canvasEdit.selectedMeshPoint !== undefined &&
+        canvasEdit.selectedMeshPoint >= 0 && canvasEdit.selectedMeshPoint < displayMesh.points.length) {
+      setSelectedIndex(canvasEdit.selectedMeshPoint)
+    }
+  }, [canvasEdit, nodeId, paintId, editor, displayMesh.points.length])
   const activePoint = displayMesh.points[activeIdx] ?? { x: 0, y: 0, color: '#4f46e5', opacity: 1 }
   const activePreset = chosenPreset ?? detectPreset(displayMesh)
 
@@ -275,8 +299,8 @@ export function MeshGradientEditor({
   const moveVertexFromPointer = (index: number, clientX: number, clientY: number) => {
     const rect = padRef.current?.getBoundingClientRect()
     if (!rect || rect.width <= 0 || rect.height <= 0) return
-    const x = Math.round(Math.max(-0.25, Math.min(1.25, (clientX - rect.left) / rect.width)) * 1000) / 1000
-    const y = Math.round(Math.max(-0.25, Math.min(1.25, (clientY - rect.top) / rect.height)) * 1000) / 1000
+    const x = clampMeshCoordinate((clientX - rect.left) / rect.width)
+    const y = clampMeshCoordinate((clientY - rect.top) / rect.height)
     const next = patchPoint(draftRef.current ?? mesh, index, { x, y })
     if (draggingRef.current) draggingRef.current.moved = true
     setChosenPreset(null)
@@ -318,7 +342,7 @@ export function MeshGradientEditor({
           max={8}
           step={1}
           onChange={rows => {
-            setSelectedIndex(0)
+            selectMeshIndex(0)
             setChosenPreset(null)
             onChange(resizeMeshGradient(mesh, rows, mesh.columns, colorSettings))
           }}
@@ -330,7 +354,7 @@ export function MeshGradientEditor({
           max={8}
           step={1}
           onChange={columns => {
-            setSelectedIndex(0)
+            selectMeshIndex(0)
             setChosenPreset(null)
             onChange(resizeMeshGradient(mesh, mesh.rows, columns, colorSettings))
           }}
@@ -355,7 +379,7 @@ export function MeshGradientEditor({
               aria-pressed={pressed}
               onClick={() => {
                 const next = resizeMeshGradient(createMeshPreset(id), mesh.rows, mesh.columns, colorSettings)
-                setSelectedIndex(0)
+                selectMeshIndex(0)
                 setChosenPreset(id)
                 chosenPresetMeshRef.current = next
                 onChange(next)
@@ -451,12 +475,12 @@ export function MeshGradientEditor({
                 data-mesh-point={index}
                 aria-pressed={selected}
                 aria-label={`${tr('网格顶点')} ${r},${c}`}
-                onClick={() => setSelectedIndex(index)}
+                onClick={() => selectMeshIndex(index)}
                 onPointerDown={event => {
                   event.stopPropagation()
                   draggingRef.current?.cleanup()
                   clearTransientPreview()
-                  setSelectedIndex(index)
+                  selectMeshIndex(index)
                   draftRef.current = mesh
                   const pointerId = event.pointerId
                   const onWinUp = (e: PointerEvent) => finishDrag(true, e.pointerId)
@@ -505,15 +529,15 @@ export function MeshGradientEditor({
         <NumberField
           label={tr('顶点 X %')}
           value={Math.round(activePoint.x * 1000) / 10}
-          min={-25}
-          max={125}
+          min={MESH_COORDINATE_MIN * 100}
+          max={MESH_COORDINATE_MAX * 100}
           onChange={v => updatePoint(activeIdx, { x: Math.round(v * 10) / 1000 })}
         />
         <NumberField
           label={tr('顶点 Y %')}
           value={Math.round(activePoint.y * 1000) / 10}
-          min={-25}
-          max={125}
+          min={MESH_COORDINATE_MIN * 100}
+          max={MESH_COORDINATE_MAX * 100}
           onChange={v => updatePoint(activeIdx, { y: Math.round(v * 10) / 1000 })}
         />
         <NumberField

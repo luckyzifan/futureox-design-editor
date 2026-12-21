@@ -177,3 +177,30 @@ test('#2619 authored corner radii stop at half the shorter side', () => {
   expect(cornerRadiiAfterDrag(100, 60, [0, 0, 0, 0], 0, { x: 900, y: 900 }, true, { x: 0, y: 0 }))
     .toEqual([30, 30, 30, 30])
 })
+
+test('#4864 non-square linear angle handles use the normalized UV mapping', () => {
+  for (const angle of [0, 30, 45, 135]) {
+    const ends = gradientEndpoints(400, 100, angle)
+    expect(gradientAngleFromLocal(400, 100, ends.end, false, -999)).toBeCloseTo(angle, 6)
+    const handle = gradientAngleHandle(400, 100, angle, 14)
+    expect(gradientAngleFromLocal(400, 100, handle, false, -999)).toBeCloseTo(angle, 6)
+  }
+  // Radial handles retain their pixel-metric crossBasis direction.
+  const radial = gradientAngleHandle(400, 100, 45, 14, 'radial')
+  expect(gradientAngleFromLocal(400, 100, radial, false, -999, 'radial')).toBeCloseTo(45, 6)
+})
+
+test('#4864 cross drag preserves imported gradient centre and tangent scale', () => {
+  const base = [2, 0, 0, 1.5, 0.25, -0.1] as [number, number, number, number, number, number]
+  const center = apply(base, { x: 0.5, y: 0.5 })
+  const next = gradientEllipseTransform(200, 100, 0, 0.25, base)
+  expect(next).toBeDefined()
+  expect(apply(next!, { x: 0.5, y: 0.5 }).x).toBeCloseTo(center.x, 6)
+  expect(apply(next!, { x: 0.5, y: 0.5 }).y).toBeCloseTo(center.y, 6)
+  // The perpendicular (primary) tangent keeps its imported linear scale.
+  expect(next![0]).toBeCloseTo(base[0], 6)
+  expect(next![1]).toBeCloseTo(base[1], 6)
+  expect(readGradientCrossRadius(200, 100, 0, next)).toBeCloseTo(0.25, 6)
+  const handle = gradientCrossHandle(200, 100, 0, 0.25, next)
+  expect(gradientCrossRadiusFromLocal(200, 100, 0, handle, next)).toBeCloseTo(0.25, 6)
+})

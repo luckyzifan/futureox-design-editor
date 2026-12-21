@@ -2678,6 +2678,15 @@ pub(crate) fn glass_unmasked_tinted(
     tint: Option<Pixel>,
 ) -> Result<Surface, String> {
     let depth = material.depth;
+    let mut material = material;
+    if material.center.iter().any(|v| !v.is_finite()) {
+        let r = if mask.rect.w > 0 && mask.rect.h > 0 {
+            mask.rect
+        } else {
+            backdrop.rect
+        };
+        material.center = [r.x as f32 + r.w as f32 * 0.5, r.y as f32 + r.h as f32 * 0.5];
+    }
     let refraction = material.refraction;
     let light = material.light;
     let r = backdrop.rect;
