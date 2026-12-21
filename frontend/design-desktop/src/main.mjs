@@ -38,7 +38,6 @@ import { parsePeerLifecycleMessage, requestPeerChildrenQuit, sendPeerLifecycleMe
 import { readDesignClipboard, writeDesignClipboard } from './clipboard.mjs'
 import { createLinuxDialogFacade } from './linux-file-dialog.mjs'
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell, utilityProcess } from 'electron'
-import module from 'node:module'
 import path from 'node:path'
 import { constants as fsConstants, existsSync, mkdtempSync, realpathSync, statSync, watch } from 'node:fs'
 import { spawn } from 'node:child_process'
@@ -127,11 +126,6 @@ import { selectTileFrameBudgetMs } from './tile-frame-budget.mjs'
 import sketchPrototypeMenu from './sketch-prototype-menu.json' with { type: 'json' }
 import { createPrototypeWindow } from './prototype-window.mjs'
 import { createAssistantWindow } from './assistant-window.mjs'
-// V8 compile cache for the host module graph. Warm launches reuse compiled
-// bytecode instead of re-parsing every host module. Best-effort by design: an
-// unavailable or read-only cache directory is an optimization miss, never a
-// startup failure or a policy decision.
-try { module.enableCompileCache?.() } catch { /* compile cache unavailable */ }
 let interfaceLocale = detectSystemLocale(app)
 const fileDialog = createLinuxDialogFacade({
   dialog,
