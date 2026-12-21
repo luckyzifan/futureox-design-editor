@@ -273,7 +273,8 @@ function wrap(id) {
       if (key === 'clone' || NODE_METHODS[key]) return true
       if (TEXT_MEMBERS[key]) return read(id).type === 'TEXT'
       if (VECTOR_MEMBERS[key]) return read(id).type === 'VECTOR'
-      if (key === 'mainComponent' || key === 'masterComponent') return read(id).type === 'INSTANCE'
+      if (key === 'mainComponent' || key === 'masterComponent' || key === 'getMainComponentAsync') return read(id).type === 'INSTANCE'
+      if (key === 'remote') { const kind = read(id).type; return kind === 'COMPONENT' || kind === 'COMPONENT_SET' }
       if (key === 'locked') return typeof read(id).locked === 'boolean'
       if (key === 'type' || key === 'name') return typeof read(id)[key] === 'string'
       if (key === 'visible') return typeof read(id).visible === 'boolean'
@@ -373,6 +374,17 @@ function wrap(id) {
         if (snap.type !== 'INSTANCE') return null
         const main = snap.mainComponentId
         return main ? wrap(main) : null
+      }
+      if (prop === 'getMainComponentAsync' && read(nodeId).type === 'INSTANCE') {
+        return async function () {
+          const main = read(nodeId).mainComponentId
+          return main ? wrap(main) : null
+        }
+      }
+      // Every component in this host is local; published library components do not exist.
+      if (prop === 'remote') {
+        const kind = read(nodeId).type
+        return kind === 'COMPONENT' || kind === 'COMPONENT_SET' ? false : undefined
       }
       if (prop === 'cornerRadius') { const radius = read(nodeId).cornerRadius; return radius === null ? figma.mixed : radius }
       if (prop === 'resize') return function (width, height) { host('resize', { id: nodeId, width: width, height: height, applyConstraints: true }) }
@@ -1286,6 +1298,42 @@ const figma = {
       const collectionId = typeof collection === 'string' ? collection : (collection && collection.id)
       return variableProxy(host('variableCreate', { name: String(name), collectionId: collectionId, resolvedType: String(resolvedType) }).id)
     },
+    setBoundVariableForPaint: function (paint, field, variable) {
+      if (!paint || typeof paint !== 'object' || Array.isArray(paint) || paint.type !== 'SOLID')
+        throw new Error('unsupported_api: setBoundVariableForPaint requires a SOLID paint')
+      if (field !== 'color' && field !== 'opacity')
+        throw new Error('unsupported_api: setBoundVariableForPaint field must be color or opacity')
+      const next = Object.assign({}, paint)
+      const bound = Object.assign({}, paint.boundVariables || {})
+      if (variable == null) {
+        // Unbinding keeps the authored paint value and only drops the alias.
+        delete bound[field]
+        if (Object.keys(bound).length) next.boundVariables = bound
+        else delete next.boundVariables
+        return next
+      }
+      const id = variable && typeof variable === 'object' && typeof variable.id === 'string' ? variable.id : ''
+      const info = id ? host('variableRead', { id: id }) : null
+      if (!info) throw new Error('not_found: Variable alias target does not exist')
+      const withValues = host('variableRead', { id: id, includeValues: true })
+      const values = withValues && withValues.valuesByMode ? withValues.valuesByMode : {}
+      const mode = host('collectionRead', { id: info.collectionId })
+      const resolved = values[mode ? mode.defaultModeId : Object.keys(values)[0]]
+      if (field === 'color') {
+        if (!resolved || typeof resolved !== 'object' || [resolved.r, resolved.g, resolved.b].some(channel => typeof channel !== 'number'))
+          throw new Error('invalid_value: setBoundVariableForPaint color requires a color variable')
+        next.color = { r: resolved.r, g: resolved.g, b: resolved.b }
+        // The variable defines the whole colour: its alpha replaces the paint
+        // opacity, so a variable made from this paint binds with no visible change.
+        if (typeof resolved.a === 'number') next.opacity = Math.min(1, Math.max(0, resolved.a))
+      } else {
+        if (typeof resolved !== 'number') throw new Error('invalid_value: setBoundVariableForPaint opacity requires a number variable')
+        next.opacity = resolved
+      }
+      bound[field] = { type: 'VARIABLE_ALIAS', id: info.id }
+      next.boundVariables = bound
+      return next
+    },
   },
   createNodeFromSvg: function (svg) { return wrap(host('svg', { svg: String(svg) }).id) },
   getLocalPaintStyles: function () { return host('styleList', { kind: 'paint' }).map(function (item) { return styleProxy(item.id, true) }) },
@@ -1488,6 +1536,20 @@ globalThis.__deliverPluginCodegen = function () {
   }
   finish()
   if (!done) return new Promise(function (resolve) { resolveWait = resolve })
+}
+// A manifest-declared codegenPreferences action runs only in this plugin's own
+// sandbox; the host never dispatches it to another plugin or editor context.
+globalThis.__deliverPluginPreferencesChange = function (propertyName) {
+  const entries = codegenListeners.preferenceschange.slice()
+  if (!entries.length) return
+  const promises = []
+  const event = { propertyName: String(propertyName) }
+  for (let i = 0; i < entries.length; i++) {
+    const ret = entries[i].callback(event)
+    if (ret && typeof ret.then === 'function') promises.push(ret)
+  }
+  if (promises.length === 1) return promises[0]
+  if (promises.length > 1) return Promise.all(promises)
 }
 // The desktop host supplies only the PNG from this canvas gesture.
 globalThis.__deliverPluginPngDrop = function (name, base64, x, y) {

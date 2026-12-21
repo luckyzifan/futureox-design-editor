@@ -147,6 +147,7 @@ export function createDesktopPluginHost({
       session,
       ipcMain,
       preloadPath: path.join(here, 'plugin-ui-preload.cjs'),
+      reportError: reportHostError,
       send: (channel, value) => {
         const win = getWindow()
         if (win && !win.isDestroyed()) win.webContents.send(channel, value)

@@ -181,7 +181,7 @@ export function wrapPluginUiDocument(html) {
   return `<!doctype html><html><head>${csp}</head><body>${html}</body></html>`
 }
 
-export function createPluginUiHost({ BrowserWindow, session, ipcMain, preloadPath, send, network = createPluginUiNetwork, platform = process.platform }) {
+export function createPluginUiHost({ BrowserWindow, session, ipcMain, preloadPath, send, network = createPluginUiNetwork, platform = process.platform, reportError = null }) {
   let child = null
   let pluginSession = null
   let listening = false
@@ -262,7 +262,13 @@ export function createPluginUiHost({ BrowserWindow, session, ipcMain, preloadPat
     })
     ipcMain.on('design-desktop:plugin-ui-message', (event, value) => {
       if (!isTrustedSender(event, child, true)) return
-      try { send('design-desktop:plugin-ui-message', { pluginMessage: jsonPluginMessage(value?.pluginMessage) }) } catch { /* Drop malformed UI messages. */ }
+      try {
+        send('design-desktop:plugin-ui-message', { pluginMessage: jsonPluginMessage(value?.pluginMessage) })
+      } catch {
+        // Fail closed, but never silently: report the bounded, content-free reason (#4717).
+        // The host error reporter guards its own writes, so no extra catch here.
+        reportError?.('plugin-ui-message')
+      }
     })
     ipcMain.on('design-desktop:plugin-ui-drop', (event, value) => {
       if (!isTrustedSender(event, child, true)) return
