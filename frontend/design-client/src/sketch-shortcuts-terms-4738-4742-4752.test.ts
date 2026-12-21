@@ -40,8 +40,8 @@ describe('#4742 / #4752 Sketch Chinese shortcut reference terms', () => {
   })
 
   test('Sketch multi-selection style labels use 边框 while Figma keeps 描边', () => {
-    expect(stylePropertyLabel('strokes', 0, '颜色', 'zh-CN', 'sketch')).toBe('边框 1颜色')
-    expect(stylePropertyLabel('strokes', 0, '颜色', 'zh-CN', 'figma')).toBe('描边 1颜色')
+    expect(stylePropertyLabel('strokes', 0, '颜色', 'zh-CN', 'sketch')).toBe('边框 1 颜色')
+    expect(stylePropertyLabel('strokes', 0, '颜色', 'zh-CN', 'figma')).toBe('描边 1 颜色')
     expect(stylePropertyLabel('strokes', 0, '颜色', 'en', 'sketch')).toBe('Border 1 color')
   })
 
