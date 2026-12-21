@@ -1099,6 +1099,22 @@ export function CanvasTextEditor({
   }
   const [fontWeightDraft, setFontWeightDraft] = useState<string | null>(null)
   const [linkDraft, setLinkDraft] = useState<string | null>(null)
+  const linkDraftRef = useRef<string | null>(null)
+  const setLinkInputDraft = (value: string | null) => {
+    linkDraftRef.current = value
+    setLinkDraft(value)
+  }
+  const commitLink = (value: string, restoreFocus: boolean): boolean => {
+    if (!/^(https?:\/\/|mailto:)/.test(value)) {
+      setError('请输入 HTTP(S) 或邮件链接')
+      return false
+    }
+    patchStyle({ link: value }, selection, undefined, false)
+    setLinkInputDraft(null)
+    setError('')
+    if (restoreFocus) select(...selection)
+    return true
+  }
   const [textContextMenu, setTextContextMenu] = useState<{ x: number; y: number; range: [number, number] } | null>(null)
   const textContextOpen = useRef(false)
   textContextOpen.current = !!textContextMenu
@@ -1165,7 +1181,7 @@ export function CanvasTextEditor({
     const activeEl = globalThis.document?.activeElement
     if (activeEl !== fontSizeInput.current) setFontSizeInputDraft(null)
     if (activeEl !== fontWeightInput.current) setFontWeightDraft(null)
-    if (activeEl !== linkInput.current) setLinkDraft(null)
+    if (activeEl !== linkInput.current) setLinkInputDraft(null)
   }, [selection[0], selection[1], runFontSize, runWeight, runLink])
   // Matrix maps document coordinates into canvas CSS pixels. Only the anchor
   // uses it: controls remain outside the transformed text surface.
@@ -1390,20 +1406,24 @@ export function CanvasTextEditor({
           type="url"
           placeholder="https://…"
           value={linkDraft ?? runLink}
-          onChange={(e) => setLinkDraft(e.target.value)}
-          onBlur={() => setLinkDraft(null)}
+          onChange={(e) => setLinkInputDraft(e.target.value)}
+          onBlur={() => {
+            const draft = linkDraftRef.current
+            if (draft !== null) commitLink(draft, false)
+            else setLinkDraft(null)
+          }}
           onKeyDown={(e) => {
-            if (e.key === 'Enter') {
-              const link = e.currentTarget.value
-              if (/^(https?:\/\/|mailto:)/.test(link)) {
-                patchStyle({ link }, selection, undefined, false)
-                setLinkDraft(null)
-                select(...selection)
-              } else setError('请输入 HTTP(S) 或邮件链接')
-            }
+            if (e.key !== 'Enter' || e.nativeEvent.isComposing) return
+            e.preventDefault()
+            e.stopPropagation()
+            commitLink(e.currentTarget.value, true)
           }}
         />
-        <button type="button" onClick={() => finish(false, true)}>
+        <button type="button" onClick={() => {
+          const draft = linkDraftRef.current
+          if (draft !== null && !commitLink(draft, false)) return
+          finish(false, true)
+        }}>
           {tr('完成')}
         </button>
         <button type="button" onClick={() => finish(true, true)}>
