@@ -1,5 +1,6 @@
 import { PluginApiError, textReviewUnavailable } from './errors'
 import { PLUGIN_LIMITS } from './limits'
+import { boolean } from './value-guards'
 
 export type PluginCommand = { name: string; command: string; parameters?: PluginParameter[] }
 /** Figma launch contexts this host can provide. `codegen` renders the code section. */
@@ -15,6 +16,16 @@ export function pluginEditorType(mode: PluginLaunchMode): PluginEditorType {
 const LOCAL_FOLDER_ID_PREFIX = 'futureox.local.folder:'
 
 export type PluginCodegenLanguage = { label: string; value: string }
+/** One manifest codegenPreferences entry. Only `action` entries get a host entry point. */
+export type PluginCodegenPreference = {
+  itemType: 'action' | 'select'
+  propertyName: string
+  label: string
+  /** Languages (codegenLanguages values) this entry applies to; omitted means all. */
+  includedLanguages?: string[]
+  /** select entries carry fixed choices; the host renders no select editor. */
+  options?: { label: string; value: string; isDefault?: boolean }[]
+}
 /** One quick-action parameter declared by the manifest. The host has no prompt; values may come from a launcher. */
 export type PluginParameter = { name: string; key: string; description?: string; type: 'string' | 'boolean' }
 export type PluginManifest = {
@@ -29,6 +40,8 @@ export type PluginManifest = {
   capabilities: string[]
   /** Codegen languages from the manifest. The first value is the event language. */
   codegenLanguages: PluginCodegenLanguage[]
+  /** Codegen preference entries from the manifest, validated but not edited here. */
+  codegenPreferences?: PluginCodegenPreference[]
   /** Quick-action parameters from the manifest, validated but not prompted. */
   parameters: PluginParameter[]
   commands: PluginCommand[]
@@ -206,6 +219,55 @@ function codegenLanguageList(value: unknown, capabilities: string[]): PluginCode
   })
 }
 
+function codegenPreferenceList(value: unknown, codegenLanguages: PluginCodegenLanguage[]): PluginCodegenPreference[] | undefined {
+  if (value === undefined) return undefined
+  if (!Array.isArray(value) || value.length === 0 || value.length > 16)
+    throw new PluginApiError('invalid_manifest', 'codegenPreferences must list 1–16 entries')
+  const languages = new Set(codegenLanguages.map(language => language.value))
+  const seen = new Set<string>()
+  return value.map(item => {
+    if (!item || typeof item !== 'object' || Array.isArray(item))
+      throw new PluginApiError('invalid_manifest', 'codegenPreferences entries must be objects')
+    const entry = item as Record<string, unknown>
+    const itemType = entry.itemType
+    if (itemType !== 'action' && itemType !== 'select')
+      throw new PluginApiError('invalid_manifest', 'codegenPreferences itemType must be action or select')
+    const propertyName = text(entry.propertyName, 'codegenPreferences propertyName', 80)
+    if (seen.has(propertyName)) throw new PluginApiError('invalid_manifest', 'codegenPreferences must not repeat a propertyName')
+    seen.add(propertyName)
+    const label = text(entry.label, 'codegenPreferences label', 80)
+    let includedLanguages: string[] | undefined
+    if (entry.includedLanguages !== undefined) {
+      if (!Array.isArray(entry.includedLanguages) || entry.includedLanguages.some(item => typeof item !== 'string'))
+        throw new PluginApiError('invalid_manifest', 'codegenPreferences includedLanguages must be an array of strings')
+      includedLanguages = [...entry.includedLanguages].map(language => text(language, 'codegenPreferences includedLanguages', 80))
+      if (includedLanguages.some(language => !languages.has(language)))
+        throw new PluginApiError('invalid_manifest', 'codegenPreferences includedLanguages must match declared codegenLanguages')
+    }
+    if (itemType === 'action') return { itemType, propertyName, label, ...(includedLanguages ? { includedLanguages } : {}) }
+    const options = entry.options
+    if (!Array.isArray(options) || options.length === 0 || options.length > 32)
+      throw new PluginApiError('invalid_manifest', 'select codegenPreferences must list 1–32 options')
+    const optionValues = new Set<string>()
+    return {
+      itemType, propertyName, label, ...(includedLanguages ? { includedLanguages } : {}),
+      options: options.map(option => {
+        if (!option || typeof option !== 'object' || Array.isArray(option))
+          throw new PluginApiError('invalid_manifest', 'codegenPreferences options must be objects')
+        const choice = option as Record<string, unknown>
+        const value = text(choice.value, 'codegenPreferences option value', 80)
+        if (optionValues.has(value)) throw new PluginApiError('invalid_manifest', 'codegenPreferences options must not repeat a value')
+        optionValues.add(value)
+        const isDefault = choice.isDefault
+        return {
+          label: text(choice.label, 'codegenPreferences option label', 80), value,
+          ...(isDefault === undefined ? {} : { isDefault: boolean(isDefault, 'codegenPreferences option isDefault') }),
+        }
+      }),
+    }
+  })
+}
+
 function parameterList(value: unknown): PluginParameter[] {
   if (value === undefined) return []
   if (!Array.isArray(value) || value.length > 16)
@@ -255,6 +317,7 @@ export function parsePluginManifest(value: unknown, { desktopFolder = false, all
   const editorType = record.editorType === undefined ? ['figma'] as PluginEditorType[] : editorTypeList(record.editorType)
   const capabilities = capabilityList(record.capabilities)
   const codegenLanguages = codegenLanguageList(record.codegenLanguages, capabilities)
+  const codegenPreferences = codegenPreferenceList(record.codegenPreferences, codegenLanguages)
   const parameters = parameterList(record.parameters)
   if (record.documentAccess !== undefined && typeof record.documentAccess !== 'string')
     throw new PluginApiError('invalid_manifest', 'documentAccess must be a string. The open document is already local.')
@@ -285,6 +348,7 @@ export function parsePluginManifest(value: unknown, { desktopFolder = false, all
   menuCommands(record.menu, commands, 0)
   return {
     name, id, api: '1.0.0', main, ui, ...(uiFiles ? { uiFiles } : {}), editorType, capabilities, codegenLanguages, parameters, commands,
+    ...(codegenPreferences ? { codegenPreferences } : {}),
     networkIgnored, networkDomains, permissionsIgnored,
     ...(uiNetworkDomains.length ? { uiNetworkDomains } : {}),
     ...(devNetworkDomains.length ? { devNetworkDomains } : {}),

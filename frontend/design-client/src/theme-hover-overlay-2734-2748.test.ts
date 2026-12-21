@@ -95,7 +95,7 @@ test('#2736 docked Sketch prototyping, glass slider layout, dark tab and Figma r
 
 test('#2737 canvas HUD inset, toolbar tiers, floating agent and capped panel persistence', () => {
   expect(css.sketch).toContain('top: calc(var(--sketch-ruler-inset) + 28px);')
-  expect(css.sketch).toContain('.canvas-ruler.vertical { top: var(--sketch-ruler-inset); }')
+  expect(css.sketch).toContain('.canvas-ruler.vertical { top: 0; clip-path: inset(var(--sketch-ruler-inset) 0 0 0); }')
   expect(css.sketch).not.toContain('@container sketch-tools (max-width: 770px)')
   expect(css.sketch).toContain('.tool-popover:has(> button.sketch-tier-3)')
   expect(css.sketch).toContain('.editor-header .header-right { grid-column: 4; gap: 2px; min-width: 0; }')

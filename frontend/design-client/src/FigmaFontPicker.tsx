@@ -13,6 +13,7 @@ import { createPortal } from 'react-dom'
 import { isBundledCjkTypeface, isBundledTypeface, loadBundledCjkTypeface, loadBundledTypeface } from './bundled-import-fonts'
 import { desktopBridge } from './desktop'
 import { pickedFilesToFiles } from './host-picked-files'
+import { menuPlacementScale } from './menu-placement-scale'
 import type { Editor } from './engine'
 import {
   activeDigestSourceFontKey,
@@ -569,11 +570,16 @@ export function FigmaFontPicker({
     const btn = triggerRef.current
     if (!btn || typeof window === 'undefined') return
     const rect = btn.getBoundingClientRect()
-    const popoverWidth = 300
+    // The body portal scales the popover visually around its top-left anchor,
+    // so anchor offsets reserve the visual width and height floors; zoomed
+    // hosts scale every CSS length and take the divided left/top (#4725).
+    const { scale, zoom } = menuPlacementScale(popoverRef.current, portalContainer ?? document.body)
+    const toLayout = (value: number) => zoom ? value / scale : value
+    const visualWidth = 300 * scale
     const vw = window.innerWidth || 1280
     const vh = window.innerHeight || 800
     const measuredHeight = popoverRef.current?.getBoundingClientRect().height || 0
-    const popoverHeight = Math.min(Math.max(430, Math.ceil(measuredHeight)), Math.max(160, vh - 16))
+    const popoverHeight = Math.min(Math.max(430 * scale, Math.ceil(measuredHeight)), Math.max(160 * scale, vh - 16))
 
     let left = rect.left
     let top = rect.bottom + 6
@@ -582,17 +588,17 @@ export function FigmaFontPicker({
       // Sit against the inspector's left edge so the list does not cover the
       // property column. Fall back under the trigger only when that side is
       // narrower than the popover.
-      const beside = rect.left - popoverWidth - 16
-      left = beside >= 8 ? beside : Math.max(8, Math.min(vw - popoverWidth - 8, rect.left))
+      const beside = rect.left - visualWidth - 16
+      left = beside >= 8 ? beside : Math.max(8, Math.min(vw - visualWidth - 8, rect.left))
     } else {
-      left = Math.max(8, Math.min(vw - popoverWidth - 8, rect.left))
+      left = Math.max(8, Math.min(vw - visualWidth - 8, rect.left))
     }
     if (top + popoverHeight > vh - 8) {
       const above = rect.top - popoverHeight - 6
       top = above >= 8 ? above : Math.max(8, vh - popoverHeight - 8)
     }
-    setPopoverCoords({ left: Math.round(left), top: Math.round(top) })
-  }, [variant])
+    setPopoverCoords({ left: Math.round(toLayout(left)), top: Math.round(toLayout(top)) })
+  }, [portalContainer, variant])
 
   const openPopover = useCallback(() => {
     if (variant === 'inspector' && !commitPendingEdits(editor)) return

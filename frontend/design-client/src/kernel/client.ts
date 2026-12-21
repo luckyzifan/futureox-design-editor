@@ -46,7 +46,7 @@ import { subscribeDesktopMemoryPressure } from './memory-pressure'
 import { clearVerifiedBundledFontCache } from '../bundled-import-fonts'
 import { certifiedKernelModuleSha256, postKernelModuleShare } from './module-sharing'
 import { retireWorker } from './retired-worker'
-import { isSessionGpuUnavailable, markSessionGpuUnavailable } from './cpu-fallback'
+import { GPU_CONTENTION_FALLBACK_MESSAGE, isSessionGpuUnavailable, markSessionGpuUnavailable } from './cpu-fallback'
 
 function figmaExportPngProfile(
   document: DesignDocument,
@@ -753,6 +753,13 @@ export class KernelClient {
   private readonly resetWindowMs: number
   private readonly resetBackoffBaseMs: number
   private readonly resetBackoffMaxMs: number
+  /** Auxiliary preview surfaces narrow scheduling: they never queue for a
+   * GPU holder slot and instead fail fast to the exact CPU reference path.
+   * This preserves the host-owned page limit and never widens it. */
+  private readonly gpuContention: 'queue' | 'fallback'
+  /** Fallback-mode auxiliary clients only start their worker once a GPU slot
+   * is actually granted, so a busy page never pays for a throwaway worker. */
+  private readonly deferWorker: boolean
   /** Patch-damage sink. Assigned by the surface that owns this client; fires
    * before any tile message of the same request so residents can be evicted
    * before replacements arrive. */
@@ -795,13 +802,16 @@ export class KernelClient {
     resetWindowMs?: number
     resetBackoffBaseMs?: number
     resetBackoffMaxMs?: number
+    gpuContention?: 'queue' | 'fallback'
   }) {
+    this.gpuContention = options?.gpuContention === 'fallback' ? 'fallback' : 'queue'
+    this.deferWorker = this.gpuContention === 'fallback'
     this.maxConsecutiveResets = Math.max(1, Math.trunc(options?.maxConsecutiveResets ?? 5))
     this.resetWindowMs = Math.max(100, Math.trunc(options?.resetWindowMs ?? 10_000))
     this.resetBackoffBaseMs = Math.max(0, Math.trunc(options?.resetBackoffBaseMs ?? 150))
     this.resetBackoffMaxMs = Math.max(this.resetBackoffBaseMs, Math.trunc(options?.resetBackoffMaxMs ?? 2_000))
     activeClients.add(this)
-    this.startWorker()
+    if (!this.deferWorker) this.startWorker()
     this.stopTileSchedule = subscribeTileSchedulePolicy(policy => {
       if (!this.disposed) this.worker?.postMessage({ command: 'display-frequency', hz: policy.displayFrequencyHz })
     })
@@ -1146,6 +1156,9 @@ export class KernelClient {
     if (this.gpuPermit === 'held') return undefined
     if (this.gpuPermitWaiter) return this.gpuPermitWaiter.join(signal)
     if (activeGpuClients >= MAX_ACTIVE_GPU_CLIENTS) {
+      if (this.gpuContention === 'fallback') {
+        return Promise.reject(new Error(GPU_CONTENTION_FALLBACK_MESSAGE))
+      }
       // Queue a client once, but cancel each request independently. The last
       // cancellation retires the slot immediately, including its timeout.
       const requests = new Set<(error?: Error) => void>()

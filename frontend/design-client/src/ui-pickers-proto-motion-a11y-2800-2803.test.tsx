@@ -436,7 +436,7 @@ describe('Issue #2800: ColorPickerPopover & FigmaFontPicker popovers', () => {
         <StrokeProfilePanel editor={editor} n={editor.state.doc.nodes[pathNode.id]} index={0} update={() => {}} />
       </PendingEditContext.Provider>,
     )
-    expect(mount!.textContent).toContain('Position 1')
+    expect(mount!.textContent).toContain('Pos 1 (%)')
     expect(mount!.textContent).not.toContain('(%)%')
     expect(mount!.textContent).not.toContain('%%')
 
@@ -554,7 +554,7 @@ describe('Issue #2801: PrototypePlayer & PrototypeLogicBuilder dialogs', () => {
         onClose={() => {}}
       />,
     )
-    expect(mount!.querySelector('[data-testid="prototype-zoom-fit"]')?.classList.contains('prototype-narrow-hide')).toBe(true)
+    expect(mount!.querySelector('[data-testid="prototype-toggle-present"]')?.classList.contains('prototype-narrow-hide')).toBe(true)
     const presentOptions = mount!.querySelector<HTMLDetailsElement>('[data-testid="prototype-options"]')!
     await act(async () => { presentOptions.open = true })
     expect(presentOptions.open).toBe(true)

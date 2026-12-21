@@ -137,6 +137,10 @@ export type SurfaceProps = {
   paused?: boolean
   /** After the surface has stayed paused, drop retained source copies but keep the client. */
   releaseRetainedSource?: boolean
+  /** Auxiliary preview layers: when the host-owned GPU holder limit is full,
+   * immediately take the exact CPU reference path instead of queueing. This
+   * only narrows scheduling and never widens the permit limit. */
+  gpuFallbackOnBusy?: boolean
 }
 type SurfaceStatus = { scope?: string; status: string; detail: string; error: boolean }
 function surfaceStatusScope(documentId: string, pageId: string, epoch: number) {

@@ -232,7 +232,6 @@
 .nomi-task-item small { color: var(--cd-color-text-muted); font-size: 11px; }
 .nomi-task-item:hover:not(:disabled) { background: var(--cd-color-hover); }
 .nomi-task-item:disabled { opacity: 0.5; cursor: default; }
-.nomi-context-pill-bar { padding-top: 4px; }
 .nomi-layer-pill-wrap.is-excluded .nomi-layer-pill { opacity: 0.55; border-style: dashed; background: var(--cd-color-surface-sunken); color: var(--cd-color-text-muted); }
 
 /* Turn Rows (retains .design-agent-row for lifecycle tests) */
@@ -384,7 +383,8 @@
   cursor: pointer;
 }
 .nomi-node-chip:hover, .nomi-undo-chip:hover { filter: brightness(0.95); }
-.nomi-layer-pill { font-family: inherit; font-weight: 500; }
+.nomi-layer-pill { font-family: inherit; font-weight: 500; height: 18px; padding: 0 7px; box-sizing: border-box; line-height: 1.1; max-width: 100%; }
+.nomi-layer-pill > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .nomi-layer-pill.is-missing { opacity: 0.65; border-style: dashed; color: var(--cd-color-text-muted); background: var(--cd-color-surface-sunken); }
 /* The composer is capped at 48% of the panel. A canvas selection of up to 24
  * layers used to wrap into 6-12 rows and grow the composer past that cap, which
@@ -400,7 +400,19 @@
   overflow-y: auto;
   overscroll-behavior: contain;
 }
-.nomi-layer-pill-wrap { display: inline-flex; align-items: center; gap: 2px; }
+/* Selection chips: two complete rows (18px chip + 4px gap) plus 4px top
+ * padding. Border-box keeps a third row from peeking in half-clipped (#4753). */
+.nomi-context-pill-bar {
+  box-sizing: border-box;
+  padding: 4px 8px 0;
+  max-height: 44px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  align-content: flex-start;
+  scroll-snap-type: y proximity;
+  scroll-padding-block-start: 4px;
+}
+.nomi-layer-pill-wrap { display: inline-flex; align-items: center; gap: 2px; flex: none; scroll-snap-align: start; }
 .nomi-layer-pill-remove { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; padding: 0; border: 0; border-radius: 999px; background: transparent; color: var(--cd-color-text-muted); cursor: pointer; }
 .nomi-layer-pill-remove:hover { background: var(--cd-color-hover); color: var(--cd-color-text); }
 .design-agent-layer-notice { margin: 4px 0 0; font-size: 11px; color: var(--cd-color-warning, #b45309); }
@@ -668,6 +680,9 @@
   box-sizing: border-box;
   max-height: 260px;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 6px;
+  scroll-snap-type: y proximity;
   padding: 6px;
   border-radius: var(--cd-radius-lg);
   background: var(--cd-color-surface-raised);
@@ -681,6 +696,8 @@
   display: flex;
   align-items: flex-start;
   gap: 8px;
+  flex: none;
+  scroll-snap-align: start;
   padding: 6px 8px;
   border: none;
   border-radius: var(--cd-radius-sm);

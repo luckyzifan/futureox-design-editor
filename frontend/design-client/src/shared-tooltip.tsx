@@ -166,12 +166,21 @@ export function SharedTooltipHost() {
       present(anchor, true)
     }
     const down = () => hide()
+    // Editing the anchored field makes a value bubble like "0" stale the moment
+    // the first keystroke lands; dismiss it with the edit instead of leaving it
+    // floating over the field while the user types.
+    const typed = (event: Event) => {
+      const anchor = hintRef.current?.anchor
+      if (!anchor || !(event.target instanceof Node) || !anchor.contains(event.target)) return
+      hide()
+    }
     const key = (event: KeyboardEvent) => { if (event.key === 'Escape') hide() }
     const gone = () => { if (!hintRef.current) return; hide() }
     document.addEventListener('pointerover', over, true)
     document.addEventListener('pointerout', out, true)
     document.addEventListener('focusin', focus, true)
     document.addEventListener('pointerdown', down, true)
+    document.addEventListener('input', typed, true)
     document.addEventListener('keydown', key, true)
     document.addEventListener('scroll', gone, true)
     window.addEventListener('blur', gone)
@@ -184,6 +193,7 @@ export function SharedTooltipHost() {
       document.removeEventListener('pointerout', out, true)
       document.removeEventListener('focusin', focus, true)
       document.removeEventListener('pointerdown', down, true)
+      document.removeEventListener('input', typed, true)
       document.removeEventListener('keydown', key, true)
       document.removeEventListener('scroll', gone, true)
       window.removeEventListener('blur', gone)

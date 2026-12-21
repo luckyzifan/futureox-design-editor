@@ -5,7 +5,7 @@ import { displayColorHex } from './color'
 import { opaqueHexColor, swatchPaint } from './color-field'
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { useEditorPanelSlice } from './editor-selectors'
-import { ChevronDown, ChevronRight, ListFilter, Settings } from 'lucide-react'
+import { ChevronDown, ChevronRight, Link2Off, ListFilter, Settings } from 'lucide-react'
 import type { Editor } from './engine'
 import { DraftInput } from './DraftInput'
 import { AppSelect } from './AppSelect'
@@ -114,7 +114,7 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
   const showAll = showAllFor === selection
   const shown = capped && !showAll ? groups.slice(0, 15) : groups
   const headingLabel = en ? 'Selection colors' : '选区颜色'
-  return <section aria-label={headingLabel}><h3 className="selection-colors-header"><span className="selection-colors-title">{headingLabel}</span><small className="selection-colors-count">{groups.length}</small>
+  return <section aria-label={headingLabel}><h3 className="selection-colors-header"><span className="selection-colors-title">{headingLabel}</span>{' '}<small className="selection-colors-count">{groups.length}</small>
       <span className="sketch-color-options">
         <span className="sketch-selection-sort" title={en ? 'Sort colors' : '颜色排序'}>
           <ListFilter size={14} aria-hidden />
@@ -202,10 +202,14 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
       return <div className="selection-color-row" data-selection-color={group.color} data-selection-opacity={group.opacityKey} key={rowKey}
         onPointerEnter={() => editor.set({ sketchColorHover: selectionColorLayerIds(group) })}
         onPointerLeave={clearHover}>
-        {linked ? <span className="linked-color" title={pathOf(group) || `${paintReadout(group.color)} (${group.color})`}>
-          {!pathOf(group) && <GamutBadge color={group.color} />}
-          {pathOf(group) || paintReadout(group.color)}
-        </span> : allLocked ? <fieldset className="sketch-locked-fieldset" disabled>
+        {linked ? <>
+          <span className="linked-color-swatch" aria-hidden="true"
+            style={{ background: swatchPaint(group.color, doc.colorManagement?.documentSpace) ?? group.color }} />
+          <span className="linked-color" title={pathOf(group) || `${paintReadout(group.color)} (${group.color})`}>
+            {!pathOf(group) && <GamutBadge color={group.color} />}
+            {pathOf(group) || paintReadout(group.color)}
+          </span>
+        </> : allLocked ? <fieldset className="sketch-locked-fieldset" disabled>
           <ColorInput editableHex label={`${tr("选区颜色")} ${index + 1}`} value={group.color}
             opacity={typeof opacity === 'number' ? opacity : undefined}
             onChange={() => {}} />
@@ -275,10 +279,12 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
           onClick={() => selectLayersUsingColor(editor, group)}>
           <ChevronRight size={13} />
         </button>
-        {linked && <button type="button" disabled={allLocked} title={tr("保留当前外观；所在填充、描边或效果列表的共享样式将转为本地属性")} onClick={() => {
+        {linked && <button type="button" className="selection-color-convert" disabled={allLocked}
+          aria-label={tr("转为本地颜色")}
+          title={`${tr("转为本地颜色")} · ${tr("保留当前外观；所在填充、描边或效果列表的共享样式将转为本地属性")}`} onClick={() => {
           if (!editableIds.length) return
           editor.updateProperties(editableIds, node => replaceSelectionColor(node, editableUses, group.color, true), '将选区颜色转为本地覆盖')
-        }}>{tr("转为本地颜色")}</button>}
+        }}><Link2Off size={13} aria-hidden="true" /></button>}
       </div>
     })}
     {expanded && capped && !showAll && <button type="button" className="sketch-selection-colors-show-all"

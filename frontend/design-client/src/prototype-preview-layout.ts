@@ -116,7 +116,10 @@ export function computeInlinePreviewArea(width: number, height: number, canvas?:
   const top = Math.max(54, Math.round(usable?.top ?? 0) + 12)
   const right = Math.max(left + 1, Math.floor(Math.min(width, usable?.right ?? width)) - 12)
   const bottom = Math.max(top + 1, Math.floor(Math.min(height, usable?.bottom ?? height)) - 12)
-  return { left, top, right, bottom, defaultBottom: Math.min(bottom, height - 78) }
+  // The default dock keeps the window above the bottom canvas chrome (zoom
+  // pill at bottom 48px, floating toolbar below it) instead of covering the
+  // pill outright (#4719). Dragging and resizing still use the full area.
+  return { left, top, right, bottom, defaultBottom: Math.min(bottom, height - 112) }
 }
 
 export function fitInlinePreviewWindow(area: InlinePreviewArea, preferred: { width: number; height: number },

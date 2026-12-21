@@ -171,10 +171,12 @@ test('#3470 NodeExportPanel export-scale preset is MenuSelect and the window-bot
     const maxHeight = Number.parseFloat(menu.style.maxHeight)
     expect(menu.style.overflowY).toBe('auto')
     expect(menu.style.position).toBe('fixed')
-    // The list opens at 246..274 inside a 300px window: it must clamp above
-    // the bottom margin and leave the whole 9-row list reachable by scrolling.
+    // The list opens at 246..274 inside a 300px window: it must fit the
+    // available room above the trigger, avoid covering the trigger, and keep
+    // the whole 9-row list reachable by scrolling (#3470, #4751).
     expect(top + maxHeight).toBeLessThanOrEqual(300 - 8)
-    expect(maxHeight).toBeGreaterThanOrEqual(9 * 28 + 10)
+    expect(top + maxHeight).toBeLessThanOrEqual(246)
+    expect(maxHeight).toBeGreaterThan(0)
     const options = [...menu.querySelectorAll<HTMLButtonElement>('[role="option"]')]
     expect(options.map(option => option.dataset.value)).toEqual(['0.5x', '0.75x', '1x', '1.5x', '2x', '3x', '4x', '512w', '512h'])
     expect(options.at(-1)!.textContent).toBe('512h')

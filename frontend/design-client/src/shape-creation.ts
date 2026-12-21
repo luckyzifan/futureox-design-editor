@@ -1,4 +1,4 @@
-import { MAX_SHAPE_POINTS, defaultLayerExportSetting, defaultSizing, defaultTextStyle, node, uid, type Bounds, type DesignDocument, type DesignNode, type Matrix, type Point } from './model'
+import { MAX_SHAPE_POINTS, defaultLayerExportSetting, defaultSizing, defaultTextStyle, localizedGeneratedName, node, uid, type Bounds, type DesignDocument, type DesignNode, type Matrix, type Point } from './model'
 import { regularShapePoints, worldMatrix } from './geometry'
 import { kernelSnapPoint } from './kernel/picking'
 import { interfacePreference } from './interface-preference'
@@ -71,7 +71,7 @@ export function createShapeSeed(kind: ShapeCreationKind | 'graphic', id: string 
   // Fresh geometric tools use the neutral fill observed in the reference UI.
   // Existing documents and explicitly styled board/pencil tools retain their paints.
   if (kind === 'rectangle' || kind === 'ellipse' || kind === 'polygon' || kind === 'star') seed.fills[0].color = '#d9d9d9'
-  if (kind === 'arrow') { seed.name = '箭头'; seed.strokes[0].endMarker = 'arrow' }
+  if (kind === 'arrow') { seed.name = localizedGeneratedName(interfacePreference.getSnapshot().locale, '箭头', 'Arrow'); seed.strokes[0].endMarker = 'arrow' }
   if (kind === 'graphic') {
     seed.name = '图形'
     seed.graphic = true

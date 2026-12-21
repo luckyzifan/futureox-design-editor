@@ -332,3 +332,27 @@ for (const choice of ['continue', 'cancel', 'dialog-error']) {
     assert.deepEqual(await readFile(f.roots.selectionFile), selection)
   })
 }
+
+test('the default workspace display name follows the host-resolved interface locale (#4730)', async t => {
+  const f = await fixture(t)
+  const build = async (name, getLocale) => {
+    const profile = path.join(f.base, name)
+    await mkdir(profile)
+    const roots = new WorkspaceRoots({ profileRoot: profile, dialog: f.dialog, probe: async () => {}, getLocale })
+    await roots.startup({ isolated: true })
+    return roots
+  }
+  const en = await build('profile-en', () => 'en')
+  const zh = await build('profile-zh', () => 'zh-CN')
+  const switched = await build('profile-switched', () => 'zh-CN')
+  try {
+    // The Settings badge renders this label; the host owns the locale, so the
+    // default name resolves per status read instead of being fixed text.
+    assert.equal(en.status().displayName, 'Original default workspace')
+    assert.equal(zh.status().displayName, '原默认工作区')
+    switched.getLocale = () => 'en'
+    assert.equal(switched.status().displayName, 'Original default workspace')
+  } finally {
+    for (const roots of [en, zh, switched]) roots.current = undefined
+  }
+})

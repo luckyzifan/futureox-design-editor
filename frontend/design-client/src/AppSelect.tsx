@@ -10,6 +10,7 @@ import {
   type ReactNode,
 } from 'react'
 import { createPortal } from 'react-dom'
+import { menuPlacementScale } from './menu-placement-scale'
 import './app-select.css'
 
 export type AppSelectOption<T extends string = string> = {
@@ -45,25 +46,6 @@ function scrollBounds(start: HTMLElement): { top: number; bottom: number } | nul
 function containsTarget(element: HTMLElement | null, target: EventTarget | null): boolean {
   if (!element || !target) return false
   return typeof Node !== 'undefined' && target instanceof Node ? element.contains(target) : false
-}
-
-/** Coordinate space of the portaled menu. Body-portaled menus are scaled
- * around their top-left corner by styles.css, while dialogs inside the zoomed
- * editor shell inherit CSS zoom on every offset and size. Both report trigger
- * rects in visual viewport pixels, so sizes must be converted back once. */
-function menuPlacementScale(menu: HTMLElement | null, portal: HTMLElement | null) {
-  if (typeof document === 'undefined') return { scale: 1, zoom: false }
-  const root = document.documentElement
-  const declared = root?.getAttribute('data-interface-scale')
-  if (declared == null) return { scale: 1, zoom: false }
-  const raw = root?.style.getPropertyValue('--workspace-ui-scale') || declared
-  const parsed = Number(raw)
-  const scale = Number.isFinite(parsed) && parsed > 0 ? parsed : 1
-  if (scale === 1) return { scale: 1, zoom: false }
-  const host = menu?.parentElement ?? portal
-  if (host === document.body) return { scale, zoom: false }
-  if (host && typeof host.closest === 'function' && host.closest('.editor-shell')) return { scale, zoom: true }
-  return { scale: 1, zoom: false }
 }
 
 /**

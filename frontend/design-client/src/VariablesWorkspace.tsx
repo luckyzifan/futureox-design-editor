@@ -31,7 +31,10 @@ export function VariablesWorkspace({ editor, floating, onToggleFloating, onClose
 }) {
   const { locale, tr } = useProfessionalDialogText()
   const host = useRef<HTMLElement>(null)
-  const [place, setPlace] = useState<Place>(() => clampPlace({ x: 280, y: 72, width: 720, height: 480 }))
+  // 640px keeps the mode configuration above a visible table (at least a few
+  // variable rows) at the 1440×900 default; clampPlace still bounds it to the
+  // viewport and the window stays resizable.
+  const [place, setPlace] = useState<Place>(() => clampPlace({ x: 280, y: 72, width: 720, height: 640 }))
   const placeRef = useRef(place)
   placeRef.current = place
   useEffect(() => {

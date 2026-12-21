@@ -66,6 +66,7 @@ import {
   textStyleMetaDelete, textStyleMetaGet, textStyleMetaSet,
   counterAxisSpacingLinked, setCounterAxisSpacingLinked,
   pluginDataExtension, type PluginDataScope, type PluginDataStore, type StoredFigmaLayoutGrid,
+  recordVariableModeAlias, resolveVariableModeAlias,
 } from './plugin-data'
 import { documentLayoutGridsToFigma, figmaLayoutGridsToDocument } from './layout-grids'
 import { appendPluginRemoveOps, figmaPluginGroupExtension, runFigmaPluginGroupOp } from './figma-plugin-group'
@@ -86,6 +87,8 @@ import { handleSketchMaskHostOp, sketchMaskExtension, sketchMaskWithShapeActionE
 import { SKETCH_FILL_ENABLED_KEY, applySketchFillEnabledAssignment, handleSketchFillHostOp } from './sketch-fills'
 import { gridStyleView, handleGridStyleHostOp, legacyGridView } from './grid-style-host'
 import { applyFigmaMaskAssignment, figmaMaskType } from './figma-masks'
+import { transformWriteMirrorsStaged } from './figma-plugin-staged-transform'
+import { fillBindingWrites, variableBindPath, attachFillBindings } from './figma-variable-bind'
 type Assignment = { key: string; value: unknown }
 type GroupFitPatch = Pick<Partial<DesignNode>, 'transform' | 'width' | 'height' | 'constraints'>
 type Command =
@@ -360,23 +363,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     cachedStaged = null
   }
   function resolveModeName(collectionId: string, rawMode: string): string {
-    const map = modeAliases.get(collectionId)
-    if (!map) return rawMode
-    let cur = rawMode
-    for (let i = 0; i < 64; i++) {
-      const next = map.get(cur)
-      if (!next || next === cur) break
-      cur = next
-    }
-    return cur
+    return resolveVariableModeAlias(modeAliases, collectionId, rawMode)
   }
   function recordModeRename(collectionId: string, oldMode: string, newMode: string) {
-    let map = modeAliases.get(collectionId)
-    if (!map) { map = new Map(); modeAliases.set(collectionId, map) }
-    for (const [k, v] of map) {
-      if (v === oldMode) map.set(k, newMode)
-    }
-    map.set(oldMode, newMode)
+    recordVariableModeAlias(modeAliases, collectionId, oldMode, newMode)
   }
   function pendingFontImportOps(): { method: string; params: Record<string, unknown> }[] {
     return [...pendingFonts.values()].map(font => ({ method: 'font.import', params: font.params }))
@@ -530,6 +520,11 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     const current = workingForValidation(id)
     const candidate = cloneWorking(current)
     applyAssignment(candidate, { key, value }, {}, id, true)
+    // A fills write carries paint-level variable bindings on the paints (#4723).
+    // They are validated before anything is queued, like the setter above, so an
+    // invalid alias throws immediately and never poisons commands[].
+    const bindings = key === 'fills' && Array.isArray(value)
+      ? fillBindingWrites(value, editor.authoredDocument.nodes[id]?.bindings) : undefined
     workingPreview.set(id, candidate)
     if (!options.sketchCompatibility && key === 'locked' && value === true) {
       const authored = editor.authoredDocument.nodes[id]
@@ -544,7 +539,32 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       setCounterAxisSpacingLinked(pluginStore, id, candidate.counterAxisLinked)
       pluginStoreDirty = true
     }
+    // Bulk position loops (e.g. Randomiser moving a frame's children, #4710)
+    // must not pay one full staged recompute per write. A transform-only write
+    // under plain fixed frames mirrors into the cached staged view; writes the
+    // kernel re-derives (groups, sections, instances, auto-layout) still
+    // invalidate the cache and re-stage exactly as before.
+    if ((key === 'x' || key === 'y' || key === 'rotation') && mirrorStagedTransform(id, candidate.transform)) return
+    // Queued binds and unbinds land in the document bindings, so they survive
+    // flush, undo/redo and a cold re-read of the saved file (#4723).
+    for (const binding of bindings ?? []) {
+      ensureRoom()
+      commands.push({ type: 'variableBind', nodeId: id, path: binding.path, variableId: binding.variableId })
+    }
     markCommandsDirty()
+  }
+  /** Mirrors one transform-only write into the cached staged document. Returns
+   * false when the cache is absent (the next staged view compiles this write
+   * anyway) or the placement is kernel-derived and needs a full re-stage. */
+  function mirrorStagedTransform(id: string, transform: Matrix): boolean {
+    if (!cachedStaged) return true
+    const staged = cachedStaged.document
+    const node = staged.nodes[id]
+    if (!node || !transformWriteMirrorsStaged(staged, id, findParentInDoc(staged, id).parents)) return false
+    // Replace only this node's record; children arrays and every other staged
+    // node stay identical, so the shared parent topology index stays valid.
+    staged.nodes[id] = { ...node, transform: [...transform] as Matrix }
+    return true
   }
   function queueTextResult(id: string, docNode: DesignNode, styleChanged: boolean) {
     let latestQueued: Extract<Command, { type: 'textRange' }> | undefined
@@ -1644,7 +1664,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       absoluteTransform: toTransform(absolute),
       absoluteBoundingBox: absoluteBox(id, node, doc, absolute),
       visible: node.visible, locked: node.locked, opacity: node.opacity, blendMode: BLEND_TO_FIGMA[node.blend] || 'NORMAL', isMask: node.mask, maskType: figmaMaskType(node),
-      fills: toFigmaFills(node.fills, images, imageUrls, id, figmaDocumentColorSpace(doc)), ...(supportsBackgrounds(type) ? { backgrounds: toFigmaFills(node.fills, images, imageUrls, id, figmaDocumentColorSpace(doc)) } : {}),
+      fills: attachFillBindings(toFigmaFills(node.fills, images, imageUrls, id, figmaDocumentColorSpace(doc)), node.bindings), ...(supportsBackgrounds(type) ? { backgrounds: attachFillBindings(toFigmaFills(node.fills, images, imageUrls, id, figmaDocumentColorSpace(doc)), node.bindings) } : {}),
       strokes: node.strokes.map(item => ({ ...toFigmaFills([item.paint], images, imageUrls, undefined, figmaDocumentColorSpace(doc))[0], strokeWeight: item.width })),
       strokeWeight: firstStroke?.width ?? prefs?.weight ?? 1,
       strokeAlign: (firstStroke?.align ?? prefs?.align ?? 'center').toUpperCase(),
@@ -3651,34 +3671,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         return null
       }
       if (op === 'variableBind') {
-        const field = String(body.field || '')
-        const aliasMap: Record<string, string> = {
-          characters: 'text',
-          itemSpacing: 'layout.gap',
-          counterAxisSpacing: 'layout.lineGap',
-          paddingTop: 'layout.padding.0',
-          paddingRight: 'layout.padding.1',
-          paddingBottom: 'layout.padding.2',
-          paddingLeft: 'layout.padding.3',
-          topLeftRadius: 'radii.0',
-          topRightRadius: 'radii.1',
-          bottomRightRadius: 'radii.2',
-          bottomLeftRadius: 'radii.3',
-          fills: 'fills.0.color',
-          strokes: 'strokes.0.paint.color',
-        }
-        const path = aliasMap[field] ?? field
-        const validScalar = [
-          'width', 'height', 'opacity', 'fontSize', 'text', 'visible',
-          'layout.gap', 'layout.lineGap',
-          'layout.padding.0', 'layout.padding.1', 'layout.padding.2', 'layout.padding.3',
-          'radii.0', 'radii.1', 'radii.2', 'radii.3', 'cornerRadius',
-        ].includes(path)
-        const validIndexed =
-          /^fills\.(?:[0-9]|1[0-5])\.(?:color|opacity)$/.test(path) ||
-          /^strokes\.(?:[0-9]|1[0-5])\.(?:paint\.color|width)$/.test(path)
-        if (!validScalar && !validIndexed)
-          throw new PluginApiError('unsupported_api', `setBoundVariable(${field}) is not available`)
+        const path = variableBindPath(String(body.field || ''))
         ensureRoom()
         commands.push({ type: 'variableBind', nodeId: shortText(body.id, 'id', 80), path, variableId: body.variableId == null ? null : shortText(body.variableId, 'variableId', 128) })
         markCommandsDirty()
