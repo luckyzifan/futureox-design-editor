@@ -551,7 +551,7 @@ mod tests {
             output: Path::new("/tmp/out.mp4"),
             container: VideoContainer::Mp4,
             fps: 12,
-            frame_count: 301,
+            frame_count: crate::capacity::ffmpeg_frame_limit() + 1,
             timeout: Duration::from_secs(1),
         })
         .unwrap_err();

@@ -103,12 +103,13 @@ test('Dev Mode inspects a frame with more than 200 descendants', () => {
   doc.nodes[frame.id] = frame
   doc.pages[0].children = [frame.id]
   mount(doc, [frame.id])
+  act(() => { document.querySelector<HTMLButtonElement>('[data-testid="dev-generate-code"]')?.click() })
   expect(pre()?.textContent).toContain('width:400px')
   expect(status()?.textContent ?? '').not.toContain('maxNodes')
 })
 
 test('a selection beyond the host-derived export budget shows an explicit message instead of code', () => {
-  const limit = resourceLimits().maxHtmlExportNodes
+  const limit = resourceLimits().maxCodegenNodes
   const doc = blank('Over budget')
   const frame = node('frame', 0, 0, 400, 300)
   for (let index = 0; index < limit + 1; index++) {
@@ -119,6 +120,7 @@ test('a selection beyond the host-derived export budget shows an explicit messag
   doc.nodes[frame.id] = frame
   doc.pages[0].children = [frame.id]
   mount(doc, [frame.id])
+  act(() => { document.querySelector<HTMLButtonElement>('[data-testid="dev-generate-code"]')?.click() })
   expect(pre()).toBeNull()
   expect(status()?.textContent).toContain(`maxNodes (${limit})`)
 })

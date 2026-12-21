@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from 'vitest'
+import { afterEach, expect, test, vi } from 'vitest'
 import { resetResourceLimitsForTests, resourceLimits, selectResourceLimits } from './resource-budget'
 
 const MiB = 1024 * 1024
@@ -70,4 +70,16 @@ test('malformed bridge readings fail closed to the conservative memory-derived p
   const limits = resourceLimits()
   expect(limits.memoryBytes).toBeGreaterThanOrEqual(MiB)
   expect(limits.maxFillsPerLayer).toBeGreaterThanOrEqual(16)
+})
+
+test('reading resourceLimits before worker/test bootstrap never prematurely pins documentCapacity', async () => {
+  vi.resetModules()
+  const freshBudget = await import('./resource-budget')
+  const freshCapacity = await import('./document-capacity')
+  expect(freshBudget.resourceLimits().maxFillsPerLayer).toBeGreaterThanOrEqual(16)
+  // Simulates a worker or test entrypoint pinning its trusted startup budget
+  // after module-level imports have already evaluated resourceLimits().
+  expect(() => freshCapacity.pinDocumentCapacity(2 * GiB, 'trusted-worker-bootstrap')).not.toThrow()
+  expect(freshBudget.resourceLimits().memoryBytes).toBe(2 * GiB)
+  expect(freshBudget.resourceLimits().maxFillsPerLayer).toBe(64)
 })

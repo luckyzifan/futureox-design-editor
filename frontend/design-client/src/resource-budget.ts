@@ -6,7 +6,7 @@
  * bridge once, validation fails closed to the conservative baseline, and the
  * process-wide policy never changes after startup.
  */
-import { documentCapacity } from './document-capacity'
+import { peekDocumentCapacity } from './document-capacity'
 
 const KIB = 1024
 const MIB = 1024 * KIB
@@ -358,16 +358,18 @@ function bridgeBudget(): ResourceBudgetInput | undefined {
 }
 
 /** The single process-wide startup policy. A malformed host reading fails
- * closed to the documented baseline derived from the pinned memory allowance. */
+ * closed to the documented baseline derived from the pinned memory allowance.
+ * Never pins `document-capacity` prematurely before worker/test bootstrap. */
 export function resourceLimits(): ResourceLimits {
   if (pinned) return pinned
   const bridge = bridgeBudget()
   if (bridge) {
     try { return pinned = selectResourceLimits(bridge) }
-    catch { return pinned = selectResourceLimits({ memoryBytes: documentCapacity().memoryBytes }) }
+    catch { return pinned = selectResourceLimits({ memoryBytes: peekDocumentCapacity().capacity.memoryBytes }) }
   }
-  const memoryBytes = documentCapacity().memoryBytes
-  return pinned = selectResourceLimits({ memoryBytes })
+  const current = peekDocumentCapacity()
+  const result = selectResourceLimits({ memoryBytes: current.capacity.memoryBytes })
+  return current.pinned ? (pinned = result) : result
 }
 
 export function resetResourceLimitsForTests(): void {

@@ -394,7 +394,8 @@ describe('document font metadata', () => {
     expect(() => apply(d, 'font.import', { data: testFont, embeddingAllowed: false })).toThrow(/permission/)
     expect(() => apply(d, 'font.import', { data: 'AAAA', embeddingAllowed: true })).toThrow()
     expect(() => apply(d, 'font.import', { data: testFont, faceIndex: 1, embeddingAllowed: true })).toThrow(/index/)
-    expect(() => apply(d, 'font.import', { data: 'A'.repeat(27_962_032), embeddingAllowed: true })).toThrow(/20 MiB/)
+    const maxFontBytes = resourceLimits().maxDocumentFontBytes
+    expect(() => apply(d, 'font.import', { data: 'A'.repeat(Math.ceil(maxFontBytes / 3) * 4 + 4), embeddingAllowed: true })).toThrow(new RegExp(`${Math.round(maxFontBytes / 1024 / 1024)} MiB`))
     expect(() => apply(d, 'font.import', { id: 'default', data: testFont, embeddingAllowed: true })).toThrow(/Invalid font/)
     expect(() => apply(imported.document, 'font.import', { id: 'test-font', data: testFont, embeddingAllowed: true })).toThrow(/exists/)
   })

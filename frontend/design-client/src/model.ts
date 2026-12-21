@@ -4,7 +4,6 @@ import { validOpenTypeFeature } from './opentype-features'
 import {sourceBitmap} from './source-bitmap'
 import { assertDocumentStructure, documentCapacity } from './document-capacity'
 import { resourceLimits } from './resource-budget'
-const limits = resourceLimits()
 import { immutableDocument } from './immutable-document'
 import { validSharedCorners } from './sketch-shared-corners'
 import { GRADIENT_SPREAD_SCHEMA, hasSchema15Features, hasSchema38Features, hasSchema42Features, hasTextRangeAxes, INDIVIDUAL_STROKE_SCHEMA, prototypeNeedsSchema38, supportsIndividualStrokes, VERTEX_CORNER_SMOOTHING_SCHEMA } from './schema-features'
@@ -27,13 +26,13 @@ import { isLocalVideoData } from './local-video-fill'
 import { defaultMeshGradient, validMeshGradient, type MeshGradient } from './mesh-gradient'
 import { localizedRuntimeError } from './runtime-error-i18n'
 export { defaultMeshGradient, validMeshGradient, type MeshGradient, type MeshPoint } from './mesh-gradient'
-export const MAX_GRADIENT_STOPS = limits.maxGradientStops
+export const MAX_GRADIENT_STOPS = resourceLimits().maxGradientStops
 export type Point = { x: number; y: number }
 export type Matrix = [number, number, number, number, number, number]
 export type Bounds = { x: number; y: number; width: number; height: number }
 export type RulerGuide = {id:string;axis:'x'|'y';position:number}
-export const MAX_SHAPE_POINTS = limits.maxShapePoints
-export const MAX_TEXT_CODE_UNITS = limits.maxTextCodeUnits
+export const MAX_SHAPE_POINTS = resourceLimits().maxShapePoints
+export const MAX_TEXT_CODE_UNITS = resourceLimits().maxTextCodeUnits
 export type Kind =
   | 'slice'
   | 'frame'
@@ -275,7 +274,7 @@ export function validZoomBlur(value:unknown):value is ZoomBlur {
   return Object.keys(value).every(k=>['amount','center'].includes(k)) && Number.isFinite(z.amount) && z.amount>=0 && z.amount<=1000 &&
     Array.isArray(z.center) && z.center.length===2 && z.center.every(v=>Number.isFinite(v)&&Math.abs(v)<=1e6)
 }
-export const MAX_BLUR_STOPS = limits.maxBlurStops
+export const MAX_BLUR_STOPS = resourceLimits().maxBlurStops
 export type BlurStop = { offset: number; strength: number }
 export type SketchBlurRamp = { shape: 'linear' | 'radial'; ellipse: number; stops: BlurStop[] }
 export type GradientBlur = {
@@ -603,7 +602,7 @@ export type Constraints = {
   frameScoped?: boolean
 }
 /** A missing alignment keeps the original stretched grid. Count 0 means Auto. */
-export const MAX_LAYOUT_GRIDS = limits.maxLayoutGrids
+export const MAX_LAYOUT_GRIDS = resourceLimits().maxLayoutGrids
 export type LayoutGrid = {
   axis: 'column' | 'row' | 'uniform'
   count: number
@@ -1466,6 +1465,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
   validateAnimatedLayoutSpacing(d)
   validateAnimatedSpatialPose(d)
   validateMotionTracks(d)
+  const limits = resourceLimits()
   if (d.fonts !== undefined && !validatedFontCatalogues.has(d.fonts)) {
     if (!isObject(d.fonts) ||
       Object.keys(d.fonts).length > limits.maxDocumentFonts ||
