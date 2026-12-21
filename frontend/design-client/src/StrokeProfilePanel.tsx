@@ -70,6 +70,7 @@ export function StrokeProfilePanel({
 }) {
   const { tr } = useProfessionalDialogText()
   const { locale, tr: trProp } = usePropertyText()
+  const en = locale === 'en'
   const { uiMode } = useInterfacePreferences()
   const [customExpandedId, setCustomExpandedId] = useState<string | null>(null)
   const [sideSelection, setSideSelection] = useState<IndividualStrokeSide | null>(null)
@@ -199,9 +200,9 @@ export function StrokeProfilePanel({
                     path={`strokeWeights.${sideIdx}`}
                     kinds={['number']}
                     preserveField
-                    applyLabel={locale === 'en' ? `Apply ${trProp(labelKey)} variable` : `应用${labelKey}变量`}
+                    applyLabel={en ? `Apply ${trProp(labelKey)} variable` : `应用${labelKey}变量`}
                     boundPrefix={{ zh: `${labelKey}变量`, en: `${trProp(labelKey)} variable` }}
-                    unbindLabel={locale === 'en' ? `Detach ${trProp(labelKey)} variable` : `解除${labelKey}变量`}
+                    unbindLabel={en ? `Detach ${trProp(labelKey)} variable` : `解除${labelKey}变量`}
                     searchLabel="搜索描边变量"
                     filterLabel="描边变量集合"
                     listLabel="描边变量"
@@ -269,7 +270,9 @@ export function StrokeProfilePanel({
             <div className="profile-point" key={`${i}-${p.position}`}>
               <div className="field-grid">
                 <NumberField
-                  label={locale === 'en' ? `Position ${i + 1} (%)` : `位置 ${i + 1} (%)`}
+                  label={en ? `Position ${i + 1} (%)` : `位置 ${i + 1} (%)`}
+                  caption={en ? `Pos ${i + 1} (%)` : undefined}
+                  hideUnitSuffix={en}
                   value={p.position * 100}
                   min={i ? ps[i - 1].position * 100 + 0.001 : 0}
                   max={i + 1 < ps.length ? ps[i + 1].position * 100 - 0.001 : 100}
@@ -277,7 +280,8 @@ export function StrokeProfilePanel({
                   onChange={(v) => change(i, { position: v / 100 })}
                 />
                 <NumberField
-                  label={locale === 'en' ? `Left width ${i + 1}` : `左宽 ${i + 1}`}
+                  label={en ? `Left width ${i + 1}` : `左宽 ${i + 1}`}
+                  caption={en ? `Left ${i + 1}` : undefined}
                   value={p.left}
                   min={0}
                   max={4}
@@ -285,7 +289,8 @@ export function StrokeProfilePanel({
                   onChange={(v) => change(i, { left: v })}
                 />
                 <NumberField
-                  label={locale === 'en' ? `Right width ${i + 1}` : `右宽 ${i + 1}`}
+                  label={en ? `Right width ${i + 1}` : `右宽 ${i + 1}`}
+                  caption={en ? `Right ${i + 1}` : undefined}
                   value={p.right}
                   min={0}
                   max={4}

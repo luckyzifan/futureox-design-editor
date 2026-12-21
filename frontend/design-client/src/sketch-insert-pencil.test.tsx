@@ -171,11 +171,11 @@ test('Sketch Insert pencil starts the same tool and stroke settings as P, then k
   const insertMenu = await openInsert()
   const chinese = itemLabels(insertMenu)
   expect(chinese).toEqual([
-    '画框', '图形', '分区', '切片', '热区', '矩形', '圆角矩形', '椭圆', '三角形', '直线', '箭头', '多边形', '星形', '钢笔', '铅笔', '文本',
+    '画框', '图形', '分区', '切片', '热点', '矩形', '圆角矩形', '椭圆', '三角形', '直线', '箭头', '多边形', '星形', '钢笔', '铅笔', '文本',
     '图片…', '批量置入图片…', '设备与尺寸预设…',
   ])
   expect(itemShortcut(insertMenu, '画框')).toBe('F / A')
-  expect(itemShortcut(insertMenu, '热区')).toBe('W')
+  expect(itemShortcut(insertMenu, '热点')).toBe('W')
   expect(itemShortcut(insertMenu, '矩形')).toBe('R')
   expect(itemShortcut(insertMenu, '圆角矩形')).toBe('U')
   expect(itemShortcut(insertMenu, '椭圆')).toBe('O')

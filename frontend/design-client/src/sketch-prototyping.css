@@ -67,6 +67,11 @@
   grid-template-columns: 68px minmax(0, 1fr);
   min-height: 24px;
 }
+/* #4740: the short Target label should not squeeze the long auto-link option. */
+.sketch-prototype-popup .sketch-interaction-panel > label.sketch-prototype-target,
+.editor-shell .properties-content .sketch-prototype-popup .sketch-interaction-panel > label.sketch-prototype-target {
+  grid-template-columns: auto minmax(0, 1fr);
+}
 .sketch-prototype-popup .sketch-interaction-panel label[hidden],
 .editor-shell[data-ui-mode="sketch"]:has(.sketch-prototype-popup) .sketch-interaction-panel[data-inline="true"] { display: none; }
 .sketch-prototype-popup .sketch-interaction-panel label:has(input[type=checkbox]) {

@@ -37,7 +37,7 @@ export const TOOL_COMMANDS: ToolCommand[] = [
   { id: 'set-tool-eraser', tool: 'eraser', label: '橡皮', category: 'utility', shortcut: 'E' },
   { id: 'set-tool-scale', label: '缩放', category: 'utility', tool: 'scale', shortcut: 'K' },
   { id: 'set-tool-slice', label: '切片', category: 'utility', tool: 'slice', shortcut:'S' },
-  { id: 'set-tool-hotspot', label: '热区', category: 'utility', tool: 'hotspot' },
+  { id: 'set-tool-hotspot', label: '热点', category: 'utility', tool: 'hotspot' },
   { id: 'set-tool-comments', tool: 'comments', label: '评论', category: 'utility', shortcut: 'C' },
   { id: 'set-tool-measure', tool: 'measure', label: '测量', category: 'utility' },
   { id: 'set-tool-annotate', tool: 'annotate', label: '标注', category: 'utility', shortcut: 'Y' },

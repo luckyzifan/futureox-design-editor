@@ -123,6 +123,7 @@ export function Overlay({
         view={{ x: -box.x * zoom, y: -box.y * zoom, zoom }}
         grid={false}
         suppressLoadingPlaceholder
+        gpuFallbackOnBusy
       />}
       {entries
         .filter((e) => {

@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from 'vitest'
 import {
+  GPU_CONTENTION_FALLBACK_MESSAGE,
   isSessionGpuUnavailable,
   markSessionGpuUnavailable,
   resetSessionGpuUnavailableForTests,
@@ -23,6 +24,7 @@ test.each(['auto', 'webgpu', 'webgl2'] as const)('%s application surface recover
     'SHADER_COMPILE failed',
     'GPU 画布程序准备超时',
     'GPU 显示队列等待超时',
+    GPU_CONTENTION_FALLBACK_MESSAGE,
     'KERNEL_RESET_LOOP',
     '渲染线程连续异常重置，已停止自动重启，请重新加载页面',
   ])

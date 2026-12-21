@@ -72,7 +72,7 @@ function key(value: string, options: KeyboardEventInit = {}, type = 'keydown', t
 }
 
 for (const platform of ['MacIntel', 'Win32', 'Linux']) for (const desktop of [false, true]) {
-  test(`${platform} desktop=${desktop}: configured position/dimension repeats commit once, independent taps remain distinct`, async () => {
+  test(`${platform} desktop=${desktop}: configured position/dimension repeats commit once, quick taps coalesce into one undo`, async () => {
     Object.defineProperty(navigator, 'platform', { configurable: true, value: platform })
     if (desktop) Object.defineProperty(window, 'coreDesktop', { configurable: true, value: { version: 1, onCommand: () => () => {} } })
     const n = node('rectangle', 20, 40, 100, 80), before = await render([n])
@@ -92,8 +92,10 @@ for (const platform of ['MacIntel', 'Win32', 'Linux']) for (const desktop of [fa
     await act(async () => editor.undo()); expect(editor.state.doc).toEqual(moved)
     for (let i = 0; i < 2; i++) await act(async () => { key('ArrowLeft'); key('ArrowLeft', {}, 'keyup') })
     expect(editor.state.doc.nodes[n.id].transform[4]).toBe(20.25)
-    await act(async () => editor.undo()); expect(editor.state.doc.nodes[n.id].transform[4]).toBe(20.5)
+    // Quick taps amend the preceding nudge entry instead of fragmenting undo:
+    // one undo from 20.25 lands straight on `moved` (20.75).
     await act(async () => editor.undo()); expect(editor.state.doc).toEqual(moved)
+    await act(async () => editor.undo()); expect(editor.state.doc).toEqual(before)
   })
 }
 

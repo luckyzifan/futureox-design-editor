@@ -112,9 +112,9 @@ test('#4751 Sketch insert and shape popovers share aligned labels and right-alig
     .find(button => button.querySelector('span')?.textContent === label)
   const label = (menu: ParentNode, text: string) => item(menu, text)?.querySelector('span')?.textContent
   const shortcut = (menu: ParentNode, text: string) => item(menu, text)?.querySelector('kbd')?.textContent ?? ''
-  expect(label(insertMenu, '热区')).toBe('热区')
+  expect(label(insertMenu, '热点')).toBe('热点')
   expect(insertMenu.textContent).not.toContain('\u4ea4\u4e92')
-  expect(shortcut(insertMenu, '热区')).toBe('W')
+  expect(shortcut(insertMenu, '热点')).toBe('W')
   expect(shortcut(insertMenu, '画框')).toBe('F / A')
   expect(shortcut(insertMenu, '圆角矩形')).toBe('U')
   expect(shortcut(insertMenu, '三角形')).toBe('')

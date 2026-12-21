@@ -10,6 +10,7 @@ import { deleteSketchNodeBinding, readSketchNodeBinding } from './sketch-node-bi
 import { usePropertyText } from './property-interface-messages'
 import { useInterfacePreferences } from './interface-preference'
 import { canUseSketchFade, defaultSketchFade } from './sketch-shared-fade'
+import { bodyPortalScale } from './menu-placement-scale'
 
 export { canUseSketchFade, defaultSketchFade }
 
@@ -35,10 +36,14 @@ export function SketchFadeSection({ editor, node, doc, update }: { editor: Edito
     const element = popup.current, button = trigger.current
     const anchor = button.closest('.properties-workspace') ?? button
     const place = () => {
-      const left = anchor.getBoundingClientRect().left - element.offsetWidth - 10
+      // The body portal scales the popup visually around its top-left corner;
+      // offset sizes are layout pixels and convert to visual once (#4725).
+      const scale = bodyPortalScale()
+      const width = element.offsetWidth * scale, height = element.offsetHeight * scale
+      const left = anchor.getBoundingClientRect().left - width - 10
       const top = button.getBoundingClientRect().top - 12
-      element.style.left = Math.max(8, Math.min(left, window.innerWidth - element.offsetWidth - 8)) + 'px'
-      element.style.top = Math.max(8, Math.min(top, window.innerHeight - element.offsetHeight - 8)) + 'px'
+      element.style.left = Math.max(8, Math.min(left, window.innerWidth - width - 8)) + 'px'
+      element.style.top = Math.max(8, Math.min(top, window.innerHeight - height - 8)) + 'px'
     }
     place()
     if (!element.contains(document.activeElement)) element.focus({ preventScroll: true })

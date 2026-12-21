@@ -7,6 +7,7 @@ import { export_sketch_json, import_sketch_json } from './generated/design-kerne
 import { interfacePreference } from './interface-preference'
 import { apply, worldMatrix } from './geometry'
 import { blank, effect, node, stroke, type DesignDocument } from './model'
+import { shortcutBindings } from './shortcut-profiles'
 import { canCloseSelectionPath, canJoinSelectionPaths, canReverseSelectionPath, closeablePath, reversiblePath, sketchPathAction } from './sketch-path-commands'
 
 const editors: Editor[] = []
@@ -249,24 +250,24 @@ test.each([
   expect(editor.canUndo).toBe(false)
 })
 
-test('Sketch Option+Command+O closes an open contour without blocking Shift+Command+O Convert to Outlines', async () => {
+test('Sketch Option+Command+O is Convert to Outlines and Close Path stays a menu-only command with undo', async () => {
   const { editor, path } = openPathEditor()
   const before = editor.state.doc
   const closeEvent = { key: 'ø', code: 'KeyO', metaKey: true, altKey: true, shiftKey: false, ctrlKey: false,
     repeat: false, isComposing: false, defaultPrevented: false }
-  const outlineEvent = { key: 'O', code: 'KeyO', metaKey: true, altKey: false, shiftKey: true, ctrlKey: false,
-    repeat: false, isComposing: false, defaultPrevented: false }
   const context = { uiMode: 'sketch', profile: 'sketch-like', platform: 'mac', desktop: true } as const
   expect(sketchPathAction(editor)).toBe('close')
-  expect(resolveEditorShortcut(editor, closeEvent, context)?.command).toBe('close-path')
-  expect(resolveEditorShortcut(editor, outlineEvent, context)?.command).toBe('outline-stroke')
+  // Sketch 2026.4 reserves Option+Command+O for Convert to Outlines (#4726). Close
+  // Path has no native chord there, so it stays a menu command.
+  expect(shortcutBindings(context).find(binding => binding.combo === 'Mod+Alt+O')?.command).toBe('outline-stroke')
+  expect(shortcutBindings(context).some(binding => binding.command === 'close-path')).toBe(false)
+  expect(resolveEditorShortcut(editor, closeEvent, context)?.command).not.toBe('close-path')
   await dispatchEditorCommand(editor, 'close-path')
   expect(editor.state.doc.nodes[path.id].network?.edges).toHaveLength(3)
   expect(sketchPathAction(editor)).toBe('open')
-  expect(resolveEditorShortcut(editor, closeEvent, context)).toBeNull()
-  expect(resolveEditorShortcut(editor, outlineEvent, context)?.command).toBe('outline-stroke')
+  expect(resolveEditorShortcut(editor, closeEvent, context)?.command).not.toBe('close-path')
   editor.set({ tool: 'vector' })
-  expect(resolveEditorShortcut(editor, outlineEvent, context)?.command).toBe('outline-stroke')
+  expect(resolveEditorShortcut(editor, closeEvent, context)?.command).not.toBe('close-path')
   editor.undo()
   expect(editor.state.doc).toEqual(before)
   expect(sketchPathAction(editor)).toBe('close')

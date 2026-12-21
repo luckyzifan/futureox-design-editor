@@ -31,7 +31,7 @@ import { findTableCellContext, stepTableCellTextId } from './board-tools'
 import { growStickyNoteToText } from './sticky-note-sizing'
 import { ActionContextMenu } from './ActionContextMenu'
 import { dispatchEditorCommand } from './editor-commands'
-import { applyWholeTextStyle, updateTextLayerTitle } from './text'
+import { applyWholeTextStyle, baselineTextStylePatch, updateTextLayerTitle } from './text'
 import { clearLiveTextGeometry, setLiveTextGeometry } from './live-text-geometry'
 
 const INSPECTOR_EDIT_TARGETS = '.properties-workspace, .properties-content, .inspector, .inspector-scroll, .text-style-panel, [data-property-section]'
@@ -315,6 +315,7 @@ export function CanvasTextEditor({
   const editedSource = useRef<FontSourceRecord | undefined>(undefined)
   const beforeInputRange = useRef<[number, number] | null>(null)
   const compositionRange = useRef<[number, number] | null>(null)
+  const pendingSelection = useRef<[number, number] | null>(null)
   const typingStyle = useRef<{ offset: number; patch: Partial<TextRun> } | null>(null)
   const [fontRequests] = useState(() => new ImportOwner())
   const pendingFont = useRef<ImportRequest | undefined>(undefined)
@@ -355,6 +356,13 @@ export function CanvasTextEditor({
     return next
   }, [draft, compositionText])
   useLayoutEffect(() => { onPreview(previewDraft, previewFonts) }, [previewDraft, previewFonts, onPreview])
+  useLayoutEffect(() => {
+    const pending = pendingSelection.current
+    if (!pending) return
+    pendingSelection.current = null
+    const field = input.current
+    if (field) field.setSelectionRange(pending[0], pending[1])
+  }, [draft])
   useLayoutEffect(() => () => {
     if (draftFonts.current) activateDocumentFonts(editor.state.doc)
     onPreview(null)
@@ -583,6 +591,10 @@ export function CanvasTextEditor({
     try {
       const n = structuredClone(latest.current)
       const fonts = styleTextRange(n, ...range, patch, editedSource.current ?? originalSource)
+      // A whole-text range edit also normalizes the baseline style and retires
+      // the now-redundant runs, exactly like applyWholeTextStyle in the
+      // non-editing shortcuts (#4729). Partial ranges keep producing runs.
+      if (range[0] === 0 && range[1] === n.text.length) applyWholeTextStyle(n, baselineTextStylePatch(patch))
       if (patch.fontId && resource) {
         const current = { ...editor.state.doc.fonts, ...draftFonts.current }
         if (withFontResource(current, patch.fontId, resource) !== current)
@@ -1111,10 +1123,11 @@ export function CanvasTextEditor({
     }
     if (fonts) editedSource.current = fonts
     latest.current = n
+    const caretOffset = safeStart + inserted.length
+    pendingSelection.current = [caretOffset, caretOffset]
     setDraft(n)
     pendingEditsChanged(editor)
     setError('')
-    const caretOffset = safeStart + inserted.length
     select(caretOffset, caretOffset)
   }
   const applyTextCase = (textCase: 'original' | 'upper' | 'lower' | 'title', range: [number, number]) => {
@@ -1544,6 +1557,20 @@ export function CanvasTextEditor({
           }
           const letter = e.key.toLowerCase()
           const primary = shortcutPlatform() === 'mac' ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
+          if (primary && !e.altKey && !e.shiftKey && letter === 'k' && e.nativeEvent.keyCode !== 229) {
+            e.preventDefault()
+            if (e.repeat || done.current || (isCurrent && !isCurrent())) return
+            const field = e.currentTarget
+            const range: [number, number] = [field.selectionStart, field.selectionEnd]
+            clearMovedTypingStyle(range[0], range[1])
+            setSelection(range)
+            const target = linkInput.current
+            if (target) {
+              target.focus({ preventScroll: true })
+              target.select()
+            }
+            return
+          }
           if (primary && !e.altKey && e.nativeEvent.keyCode !== 229 && (
             (!e.shiftKey && ['b', 'i', 'u'].includes(letter)) ||
             (e.shiftKey && letter === 'x')
@@ -1576,9 +1603,11 @@ export function CanvasTextEditor({
               }
               return
             }
-            // Plain text has no list/table target for Tab. Keep focus in the
-            // field instead of letting the browser move it and blur-commit.
+            // Plain text has no list/table target for Tab: insert a literal
+            // tab at the caret and keep focus/selection inside the editor.
             e.preventDefault()
+            if (done.current || (isCurrent && !isCurrent())) return
+            replaceSelectionText(range, '\t')
             return
           }
           if (primary && !e.altKey && letter === 'z') {

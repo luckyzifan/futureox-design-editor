@@ -2,6 +2,7 @@ import type { Editor } from './engine'
 import { allParents, scene } from './geometry'
 import { interactivePath } from './selection-hierarchy'
 import { emptySystem } from './design-system'
+import { interfacePreference } from './interface-preference'
 import { SKETCH_DATA_CATALOG_BYTES } from './sketch-data-contract'
 import { cloneValue } from './draft'
 import { paint, uid, type DesignDocument, type DesignNode } from './model'
@@ -747,6 +748,8 @@ export function detachSketchData(editor: Editor): number {
   return targets.length
 }
 
+const noBoundTargetsMessage = Object.freeze({ 'zh-CN': '当前没有已绑定 Sketch Data 的图层可刷新', en: 'No layers bound to Sketch Data are available to refresh' })
+
 export function refreshSketchData(
   editor: Editor,
   targetIds?: string[],
@@ -754,7 +757,7 @@ export function refreshSketchData(
   locale?: 'zh-CN' | 'en',
 ): { refreshed: number } {
   const ordered = sketchDataTargets(editor, targetIds)
-  if (!ordered.length) throw new Error('当前没有已绑定 Sketch Data 的图层可刷新')
+  if (!ordered.length) throw new Error(noBoundTargetsMessage[locale ?? interfacePreference.getSnapshot().locale])
 
   let refreshed = 0
   changeDataset(editor, '刷新 Sketch Data 填充数据', draft => {

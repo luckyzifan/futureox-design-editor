@@ -612,11 +612,12 @@ describe('Issue #1264 Sketch 2025.1.3 UI, Inspector Interaction, Command Bar, Pa
     await dispatchEditorCommand(editor, 'toggle-pixel-grid')
     expect(editor.state.pixelGrid).toBe(initialGrid)
 
-    // 4. ⇧⌘O Convert to Outlines converts both text and shapes to Bezier vectors with 1 undo without conflicting with ⌥⌘O Close Path!
-    expect(resolveShortcut(press(canvas, 'O', { code: 'KeyO', metaKey: true, shiftKey: true }), sketchMac)?.command).toBe('outline-stroke')
+    // 4. Sketch 2026.4 binds Convert to Outlines to ⌥⌘O; ⇧⌘O stays free (Close Path has no chord).
+    expect(resolveShortcut(press(canvas, 'ø', { code: 'KeyO', metaKey: true, altKey: true }), sketchMac)?.command).toBe('outline-stroke')
+    expect(resolveShortcut(press(canvas, 'O', { code: 'KeyO', metaKey: true, shiftKey: true }), sketchMac)?.command).toBeUndefined()
     editor.select([textLayer.id])
     const beforeOutline = editor.state.doc
-    await dispatchEditorShortcut(editor, press(canvas, 'O', { code: 'KeyO', metaKey: true, shiftKey: true }), sketchMac)
+    await dispatchEditorShortcut(editor, press(canvas, 'ø', { code: 'KeyO', metaKey: true, altKey: true }), sketchMac)
     const outlinedText = editor.state.doc.nodes[textLayer.id]
     expect(outlinedText.kind).toBe('vector')
     expect(outlinedText.network?.edges.length).toBeGreaterThan(0)
