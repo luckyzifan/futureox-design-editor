@@ -297,7 +297,7 @@ test('#2665-4b: MultiStylePanel accepts Display P3 wide-gamut colors and never p
       <MultiStylePanel editor={editor!} nodes={[editor!.state.doc.nodes[r1.id], editor!.state.doc.nodes[r2.id]]} field="strokes" />
     </PendingEditContext.Provider>,
   ))
-  const strokeColorInput = document.querySelector<HTMLInputElement>('input[aria-label="描边 1颜色"]')!
+  const strokeColorInput = document.querySelector<HTMLInputElement>('input[aria-label="描边 1 颜色"]')!
   await act(async () => {
     strokeColorInput.focus()
     setInput(strokeColorInput, 'color(display-p3 1 0 0)')

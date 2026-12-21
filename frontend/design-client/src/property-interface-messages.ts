@@ -109,6 +109,7 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "圆弧扫过 °": "Arc sweep °",
   "圆环内径 %": "Inner diameter %",
   "裁剪超出内容": "Clip content",
+  "调整大小时调整内容": "Adjust content on resize",
   "外观": "Appearance",
   "透明度 %": "Opacity %",
   "混合模式": "Blend mode",
@@ -1048,7 +1049,8 @@ export function propertyLayerCount(count: number, locale: InterfaceLocale) { ret
 /** Source labels here are generated UI metadata, never authored node/font text. */
 export function stylePropertyLabel(field: 'fills' | 'strokes' | 'effects', index: number, suffix: string, locale: InterfaceLocale, uiMode: UiMode = 'figma') {
   const titles = { fills: '填充', strokes: uiMode === 'sketch' ? '边框' : '描边', effects: '效果' }
-  if (locale !== 'en') return `${titles[field]} ${index + 1}${suffix}`
+  const detailSuffix = suffix.trim()
+  if (locale !== 'en') return detailSuffix ? `${titles[field]} ${index + 1} ${detailSuffix}` : `${titles[field]} ${index + 1}`
   const details: Record<string, string> = {
     '颜色': 'color', '不透明度 %': 'opacity %', '混合模式': 'blend mode', '渐变角度': 'gradient angle',
     '图片适配': 'image fit', '粗细': 'width', '四边': 'sides', '上边粗细': 'top width', '右边粗细': 'right width', '下边粗细': 'bottom width', '左边粗细': 'left width', '位置': 'position', '端点': 'cap', '连接': 'join',
@@ -1058,8 +1060,8 @@ export function stylePropertyLabel(field: 'fills' | 'strokes' | 'effects', index
     '角度': 'angle',
     '纹理宽': 'texture width', '纹理高': 'texture height',
   }
-  const stop = /^色标 (\d+)$/.exec(suffix), offset = /^色标位置 (\d+) %$/.exec(suffix)
-  const detail = stop ? `color stop ${stop[1]}` : offset ? `color stop ${offset[1]} position %` : details[suffix] ?? translateProperty(suffix, locale, uiMode)
+  const stop = /^色标 (\d+)$/.exec(detailSuffix), offset = /^色标位置 (\d+) %$/.exec(detailSuffix)
+  const detail = stop ? `color stop ${stop[1]}` : offset ? `color stop ${offset[1]} position %` : details[detailSuffix] ?? translateProperty(detailSuffix, locale, uiMode)
   return `${translateProperty(titles[field], locale, uiMode)} ${index + 1}${detail ? ` ${detail}` : ''}`
 }
 

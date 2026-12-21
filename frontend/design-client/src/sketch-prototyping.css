@@ -454,3 +454,5 @@
 .prototype-window-more[open] .prototype-frame-picker,
 .prototype-window-more[open] .prototype-frame-picker > summary { width: 100%; max-width: none; }
 .prototype-window-more[open] .prototype-frame-picker > summary { justify-content: space-between; height: 28px; }
+
+.sketch-spring-editor { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
