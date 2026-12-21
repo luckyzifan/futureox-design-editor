@@ -9,6 +9,7 @@ import * as Components from './components'
 import {remapDesignDependencies} from './design-system'
 import {copySketchOrdinaryGroupBinding} from './sketch-node-bindings'
 import {captureClipboardSemantics,clipboardDependencyNodes,applyClipboardSemantics,hasClipboardSemantics} from './clipboard-semantics'
+import {remapPrototypeClipIds} from './prototype-clip-remap'
 import {copyProperties,readProperties,pasteProperties,PROPERTY_PREFIX,type PropertyKind} from './property-clipboard'
 
 export const MAX_PACKET_BYTES=32*1024*1024
@@ -145,7 +146,14 @@ export function parsePortablePacket(source:string){
   const pageIds=new Map(projected.pages.map((page,index)=>[page.id,document.pages[index].id]))
   projected.pages.forEach((page,index)=>{page.id=document.pages[index].id})
   if((projected.animations?.length||0)!==(document.animations?.length||0))throw Error('Clipboard contains unrelated animations')
-  projected.animations?.forEach((clip,index)=>{clip.id=document.animations![index].id;clip.pageId=pageIds.get(clip.pageId)||clip.pageId})
+  const projectedClipIds=new Map<string,string>()
+  projected.animations?.forEach((clip,index)=>{
+    const original=document.animations?.[index]
+    if(!original)throw Error('Clipboard contains unrelated animations')
+    projectedClipIds.set(clip.id,original.id)
+    clip.id=original.id;clip.pageId=pageIds.get(clip.pageId)||clip.pageId
+  })
+  if(projectedClipIds.size&&projected.prototype)for(const events of Object.values(projected.prototype.interactions))remapPrototypeClipIds(events,projectedClipIds)
   if(canonical(projected)!==canonical(document))throw Error('Clipboard is not a minimal selected dependency carrier')
   return {document,nodes,roots,selection:(packet.selection||roots) as string[]}
 }

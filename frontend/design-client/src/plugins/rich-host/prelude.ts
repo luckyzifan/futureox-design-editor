@@ -1,9 +1,10 @@
 import { TEXT_REVIEW_UNAVAILABLE } from './errors'
+import { GUEST_CONSOLE_FORMAT } from './guest-console-format'
 import { GUEST_NUMERIC_COLLATION } from './guest-numeric-collation'
 
 /** Guest-side Figma-shaped API. It can only reach the host through __host. */
 export const PLUGIN_PRELUDE = String.raw`
-${GUEST_NUMERIC_COLLATION}
+${GUEST_NUMERIC_COLLATION}${GUEST_CONSOLE_FORMAT}
 const __bridge = globalThis.__host
 try { delete globalThis.__host } catch (error) {}
 const DEFAULT_FIND_LIMIT = 10000
@@ -141,6 +142,7 @@ function pageProxy(id) {
     setRelaunchData: relaunch.setRelaunchData,
   }
   pageProxies.set(id, page)
+  __consoleFormat.label(page, 'PageNode')
   return page
 }
 function visit(id, callback, into, state, inInstance, hiddenInstance) {
@@ -301,6 +303,7 @@ function wrap(id) {
         const snap = read(id)
         return snap.type === 'ELLIPSE' && Object.prototype.hasOwnProperty.call(snap, key)
       }
+      if (key === 'defaultVariant') return read(id).type === 'COMPONENT_SET'
       if (key === 'exportSettings') {
         const snap = read(id)
         return Object.prototype.hasOwnProperty.call(snap, key)
@@ -326,6 +329,24 @@ function wrap(id) {
         return snap.parentIsPage ? pageProxy(snap.parentId) : wrap(snap.parentId)
       }
       if (prop === 'children') return read(nodeId).childIds.map(wrap)
+      if (prop === 'defaultVariant') {
+        const set = read(nodeId)
+        if (set.type !== 'COMPONENT_SET') return undefined
+        const limit = currentFindLimit()
+        if (set.childIds.length > limit) throw new Error('plugin_limit: defaultVariant examined more than ' + limit + ' nodes')
+        let id, top = Infinity, left = Infinity
+        for (const childId of set.childIds) {
+          const child = read(childId)
+          if (child.type !== 'COMPONENT') continue
+          const [x, y] = child.relativeTransform
+          const childLeft = x[2] + Math.min(0, x[0] * child.width) + Math.min(0, x[1] * child.height)
+          const childTop = y[2] + Math.min(0, y[0] * child.width) + Math.min(0, y[1] * child.height)
+          if (childTop < top || (childTop === top && childLeft < left)) {
+            id = childId; top = childTop; left = childLeft
+          }
+        }
+        return id === undefined ? undefined : wrap(id)
+      }
       if (prop === 'mainComponent' || prop === 'masterComponent') {
         const snap = read(nodeId)
         if (snap.type !== 'INSTANCE') return null
@@ -398,6 +419,9 @@ function wrap(id) {
           else if (entry && typeof entry === 'object') bound[key] = Object.assign({}, entry)
         }
         return bound
+      }
+      if (prop === 'getRangeAllFontNames' && read(nodeId).type === 'TEXT') return function (start, end) {
+        return host('textRangeFontNames', { id: nodeId, start: start, end: end })
       }
       if (prop === 'getStyledTextSegments' && read(nodeId).type === 'TEXT') return function (fields, start, end) {
         return host('textSegments', { id: nodeId, fields: fields, start: start, end: end })
@@ -516,6 +540,7 @@ function wrap(id) {
     },
   })
   proxies.set(id, proxy)
+  __consoleFormat.label(proxy, 'SceneNode')
   return proxy
 }
 function criteriaMatch(criteria, node) {
@@ -541,7 +566,7 @@ function gridStyleProxy(id) {
     if (!snap) throw new Error('Style does not exist')
     return snap
   }
-  return {
+  const proxy = {
     get id() { return id },
     get type() { return 'GRID' },
     get name() { return read().name },
@@ -553,6 +578,8 @@ function gridStyleProxy(id) {
     set layoutGrids(value) { host('gridStylePatch', { id: id, layoutGrids: gridAutoCount(value, Infinity, 0) }) },
     remove: function () { host('gridStyleDelete', { id: id }) },
   }
+  __consoleFormat.label(proxy, 'GridStyle')
+  return proxy
 }
 function styleProxy(id, paint) {
   function read() {
@@ -561,7 +588,7 @@ function styleProxy(id, paint) {
     return snap
   }
   const paintData = paint ? pluginDataMethods('paintStyle', id) : null
-  return {
+  const proxy = {
     ...(paintData ? {
       getPluginData: paintData.getPluginData,
       setPluginData: paintData.setPluginData,
@@ -599,6 +626,8 @@ function styleProxy(id, paint) {
     set paragraphIndent(value) { host('stylePatch', { id: id, paragraphIndent: value }) },
     remove: function () { host('styleDelete', { id: id }) },
   }
+  __consoleFormat.label(proxy, 'Style')
+  return proxy
 }
 function imageObject(hash) {
   return {
@@ -612,7 +641,7 @@ function imageObject(hash) {
   }
 }
 function variableProxy(id) {
-  return {
+  const proxy = {
     get id() { return id },
     get name() { return host('variableRead', { id: id }).name },
     set name(value) { host('variableRename', { id: id, name: String(value) }) },
@@ -623,6 +652,8 @@ function variableProxy(id) {
     resolveForConsumer: function (node) { return host('variableResolve', { id: id, nodeId: node && node.id }) },
     remove: function () { host('variableDelete', { id: id }) },
   }
+  __consoleFormat.label(proxy, 'Variable')
+  return proxy
 }
 function collectionProxy(id) {
   function read() {
@@ -630,7 +661,7 @@ function collectionProxy(id) {
     if (!snap) throw new Error('Variable collection does not exist')
     return snap
   }
-  return {
+  const proxy = {
     get id() { return id },
     get name() { return read().name },
     set name(value) { host('collectionRename', { id: id, name: String(value) }) },
@@ -641,6 +672,8 @@ function collectionProxy(id) {
     renameMode: function (modeId, name) { host('collectionRenameMode', { id: id, mode: String(modeId), name: String(name) }) },
     remove: function () { host('collectionDelete', { id: id }) },
   }
+  __consoleFormat.label(proxy, 'VariableCollection')
+  return proxy
 }
 function create(kind) { return wrap(host('create', { kind: kind }).id) }
 function booleanOp(operation, nodes, parent, index) {
@@ -1462,11 +1495,11 @@ globalThis.__deliverPluginEvent = function (type, changes) {
 }
 globalThis.figma = figma
 globalThis.console = {
-  log: function () { host('log', { level: 'log', message: Array.prototype.join.call(arguments, ' ') }) },
-  info: function () { host('log', { level: 'info', message: Array.prototype.join.call(arguments, ' ') }) },
-  debug: function () { host('log', { level: 'debug', message: Array.prototype.join.call(arguments, ' ') }) },
-  warn: function () { host('log', { level: 'warn', message: Array.prototype.join.call(arguments, ' ') }) },
-  error: function () { host('log', { level: 'error', message: Array.prototype.join.call(arguments, ' ') }) },
+  log: function () { host('log', { level: 'log', message: __consoleFormat.format(arguments) }) },
+  info: function () { host('log', { level: 'info', message: __consoleFormat.format(arguments) }) },
+  debug: function () { host('log', { level: 'debug', message: __consoleFormat.format(arguments) }) },
+  warn: function () { host('log', { level: 'warn', message: __consoleFormat.format(arguments) }) },
+  error: function () { host('log', { level: 'error', message: __consoleFormat.format(arguments) }) },
   clear: function () { host('logClear', null) },
 }
 const fetchWaiters = {}
