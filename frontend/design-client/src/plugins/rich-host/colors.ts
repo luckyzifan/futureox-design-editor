@@ -68,7 +68,7 @@ export function figmaColorToHex(color: unknown): { hex: string; alpha: number; r
   const red = channel(r, 'color.r')
   const green = channel(g, 'color.g')
   const blue = channel(b, 'color.b')
-  const alpha = record.a === undefined ? 1 : unitChannel(record.a, 'color.a')
+  const alpha = record.a == null ? 1 : unitChannel(record.a, 'color.a')
   const hex = `#${red.toString(16).padStart(2, '0')}${green.toString(16).padStart(2, '0')}${blue.toString(16).padStart(2, '0')}`
   return { hex, alpha, r, g, b }
 }

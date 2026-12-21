@@ -124,6 +124,7 @@ function pageProxy(id) {
     findOne: function (callback) { return findOne(id, callback) },
     findAllWithCriteria: function (criteria) { return findAll(id, function (node) { return criteriaMatch(criteria, node) }) },
     findChildren: function (callback) { return findChildren(id, callback) },
+    findChild: function (callback) { return findChild(id, callback) },
     get exportSettings() { return [] },
     getPluginData: data.getPluginData,
     setPluginData: data.setPluginData,
@@ -169,6 +170,14 @@ function findOne(id, callback, startInInstance) {
 }
 function findChildren(id, callback) {
   return host('children', { id: id }).ids.map(wrap).filter(function (node) { return !callback || callback(node) })
+}
+function findChild(id, callback) {
+  const ids = host('children', { id: id }).ids
+  for (let i = 0; i < ids.length; i++) {
+    const child = wrap(ids[i])
+    if (callback(child)) return child
+  }
+  return null
 }
 function findAllDocument(callback) {
   const pages = readDocument().pages
@@ -227,7 +236,7 @@ const CONTAINER_TYPES = {
   FRAME: 1, GROUP: 1, SECTION: 1, COMPONENT: 1, COMPONENT_SET: 1, INSTANCE: 1, BOOLEAN_OPERATION: 1,
 }
 const NODE_METHODS = {
-  clone: 1, remove: 1, findAll: 1, findAllWithCriteria: 1, findOne: 1, findChildren: 1,
+  clone: 1, remove: 1, findAll: 1, findAllWithCriteria: 1, findOne: 1, findChildren: 1, findChild: 1,
   createInstance: 1, detachInstance: 1, exportAsync: 1, setBoundVariable: 1,
   getPluginData: 1, setPluginData: 1, getPluginDataKeys: 1,
   getSharedPluginData: 1, setSharedPluginData: 1, getSharedPluginDataKeys: 1,
@@ -244,7 +253,7 @@ const TEXT_MEMBERS = {
   setRangeTextCase: 1, setRangeLetterSpacing: 1, setRangeLineHeight: 1, setRangeHyperlink: 1,
   setRangeFillStyleId: 1, setRangeTextStyleId: 1, setRangeFillStyleIdAsync: 1, setRangeTextStyleIdAsync: 1,
 }
-const VECTOR_MEMBERS = { vectorNetwork: 1, vectorPaths: 1, setVectorNetworkAsync: 1 }
+const VECTOR_MEMBERS = { vectorNetwork: 1, vectorPaths: 1, setVectorNetworkAsync: 1, handleMirroring: 1 }
 // Keep host paint provenance out of ordinary guest JSON. Enumerable symbols
 // follow object spread, but not a fresh Figma paint literal.
 const nodePaintOrigin = Symbol()
@@ -275,7 +284,7 @@ function wrap(id) {
       if (key === 'clone' || NODE_METHODS[key]) return true
       if (TEXT_MEMBERS[key]) return read(id).type === 'TEXT'
       if (VECTOR_MEMBERS[key]) return read(id).type === 'VECTOR'
-      if (key === 'mainComponent' || key === 'masterComponent') return read(id).type === 'INSTANCE'
+      if (key === 'mainComponent' || key === 'masterComponent' || key === 'getMainComponentAsync') return read(id).type === 'INSTANCE'
       if (key === 'locked') return typeof read(id).locked === 'boolean'
       if (key === 'type' || key === 'name') return typeof read(id)[key] === 'string'
       if (key === 'visible') return typeof read(id).visible === 'boolean'
@@ -334,7 +343,7 @@ function wrap(id) {
       if (key === 'children' || key === 'appendChild' || key === 'insertChild') {
         return Boolean(CONTAINER_TYPES[read(id).type])
       }
-      if (key === 'mainComponent' || key === 'masterComponent') return read(id).type === 'INSTANCE'
+      if (key === 'mainComponent' || key === 'masterComponent' || key === 'getMainComponentAsync') return read(id).type === 'INSTANCE'
       return key === 'resize' || key === 'resizeWithoutConstraints' || key === 'rescale' || key === 'getCSSAsync' || Reflect.has(target, key)
     },
     get: function (target, prop) {
@@ -380,6 +389,14 @@ function wrap(id) {
         const main = snap.mainComponentId
         return main ? wrap(main) : null
       }
+      if (prop === 'getMainComponentAsync') {
+        return async function () {
+          const snap = read(nodeId)
+          if (snap.type !== 'INSTANCE') return null
+          const main = snap.mainComponentId
+          return main ? wrap(main) : null
+        }
+      }
       if (prop === 'cornerRadius') { const radius = read(nodeId).cornerRadius; return radius === null ? figma.mixed : radius }
       if (prop === 'resize') return function (width, height) { host('resize', { id: nodeId, width: width, height: height, applyConstraints: true }) }
       if (prop === 'resizeWithoutConstraints') return function (width, height) { host('resize', { id: nodeId, width: width, height: height, applyConstraints: false }) }
@@ -392,6 +409,7 @@ function wrap(id) {
       if (prop === 'findAllWithCriteria') return function (criteria) { return findAll(nodeId, function (node) { return criteriaMatch(criteria, node) }, read(nodeId).type === 'INSTANCE') }
       if (prop === 'findOne') return function (callback) { return findOne(nodeId, callback, read(nodeId).type === 'INSTANCE') }
       if (prop === 'findChildren') return function (callback) { return findChildren(nodeId, callback) }
+      if (prop === 'findChild') return function (callback) { return findChild(nodeId, callback) }
       if (prop === 'createInstance') return function () { return wrap(host('instance', { componentId: nodeId }).id) }
       if (prop === 'detachInstance') return function () { host('detach', { id: nodeId }); return wrap(nodeId) }
       if (prop === 'getPluginData' || prop === 'setPluginData' || prop === 'getPluginDataKeys' || prop === 'getSharedPluginData' || prop === 'setSharedPluginData' || prop === 'getSharedPluginDataKeys')
@@ -678,13 +696,33 @@ function imageObject(hash) {
   }
 }
 function variableProxy(id) {
+  function read(includeValues) {
+    const snap = host('variableRead', includeValues ? { id: id, includeValues: true } : { id: id })
+    if (!snap) throw new Error('not_found: Variable does not exist')
+    return snap
+  }
   const proxy = {
     get id() { return id },
-    get name() { return host('variableRead', { id: id }).name },
+    get key() { read(false); return id },
+    get remote() { read(false); return false },
+    get hiddenFromPublishing() { read(false); return false },
+    set hiddenFromPublishing(value) { if (typeof value !== 'boolean') throw new Error('invalid_value: hiddenFromPublishing must be a boolean') },
+    get name() { return read(false).name },
     set name(value) { host('variableRename', { id: id, name: String(value) }) },
-    get resolvedType() { return host('variableRead', { id: id }).resolvedType },
-    get variableCollectionId() { return host('variableRead', { id: id }).collectionId },
-    get valuesByMode() { return host('variableRead', { id: id, includeValues: true }).valuesByMode },
+    get description() { return read(false).description },
+    set description(value) { host('variableUpdateMeta', { id: id, description: String(value == null ? '' : value) }) },
+    get scopes() { return read(false).scopes.slice() },
+    set scopes(value) { host('variableUpdateMeta', { id: id, scopes: value }) },
+    get codeSyntax() { return Object.assign({}, read(false).codeSyntax) },
+    setVariableCodeSyntax: function (platform, value) {
+      host('variableUpdateMeta', { id: id, codeSyntaxPlatform: String(platform), codeSyntaxValue: String(value) })
+    },
+    removeVariableCodeSyntax: function (platform) {
+      host('variableUpdateMeta', { id: id, codeSyntaxPlatform: String(platform), removeCodeSyntax: true })
+    },
+    get resolvedType() { return read(false).resolvedType },
+    get variableCollectionId() { return read(false).collectionId },
+    get valuesByMode() { return read(true).valuesByMode },
     setValueForMode: function (modeId, value) { host('variableSet', { id: id, mode: String(modeId), value: value }) },
     resolveForConsumer: function (node) { return host('variableResolve', { id: id, nodeId: node && node.id }) },
     remove: function () { host('variableDelete', { id: id }) },
@@ -700,6 +738,10 @@ function collectionProxy(id) {
   }
   const proxy = {
     get id() { return id },
+    get key() { read(); return id },
+    get remote() { read(); return false },
+    get hiddenFromPublishing() { read(); return false },
+    set hiddenFromPublishing(value) { if (typeof value !== 'boolean') throw new Error('invalid_value: hiddenFromPublishing must be a boolean') },
     get name() { return read().name },
     set name(value) { host('collectionRename', { id: id, name: String(value) }) },
     get modes() { return read().modes },
@@ -707,6 +749,7 @@ function collectionProxy(id) {
     get variableIds() { return read().variableIds },
     addMode: function (name) { return host('collectionAddMode', { id: id, name: String(name) }).modeId },
     renameMode: function (modeId, name) { host('collectionRenameMode', { id: id, mode: String(modeId), name: String(name) }) },
+    removeMode: function (modeId) { host('collectionRemoveMode', { id: id, mode: String(modeId) }) },
     remove: function () { host('collectionDelete', { id: id }) },
   }
   __consoleFormat.label(proxy, 'VariableCollection')
@@ -1023,6 +1066,16 @@ const rawFigma = {
         return pages.map(function (page) { return pageProxy(page.id) })
           .filter(function (page) { return !callback || callback(page) })
       },
+      findChild: function (callback) {
+        const pages = readDocument().pages
+        const limit = currentFindLimit()
+        if (pages.length > limit) throw new Error('plugin_limit: findChild visited more than ' + limit + ' pages')
+        for (let i = 0; i < pages.length; i++) {
+          const page = pageProxy(pages[i].id)
+          if (callback(page)) return page
+        }
+        return null
+      },
       findAll: function (callback) { return findAllDocument(callback) },
       findOne: function (callback) { return findOneDocument(callback) },
       findAllWithCriteria: function (criteria) { return findAllDocument(function (node) { return criteriaMatch(criteria, node) }) },
@@ -1305,6 +1358,9 @@ const rawFigma = {
     createVariable: function (name, collection, resolvedType) {
       const collectionId = typeof collection === 'string' ? collection : (collection && collection.id)
       return variableProxy(host('variableCreate', { name: String(name), collectionId: collectionId, resolvedType: String(resolvedType) }).id)
+    },
+    importVariableByKeyAsync: function () {
+      return Promise.reject(new Error('library_unavailable: Team library variable import is not available in this local offline host'))
     },
   },
   createNodeFromSvg: function (svg) { return wrap(host('svg', { svg: String(svg) }).id) },
