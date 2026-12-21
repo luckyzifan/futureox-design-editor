@@ -589,6 +589,7 @@ let recoveryId = randomUUID()
 let shutdownPromise
 let shutdownComplete = false
 let quitRequested = false
+function processExitReason(reason) { return ['clean-exit','abnormal-exit','killed','crashed','oom','launch-failed','integrity-failure','memory-eviction'].indexOf(reason)+1 }
 const gpuCrashTracker = createGpuCrashTracker()
 app.on('child-process-gone', (_event, details) => {
   if (details.type !== 'GPU') return

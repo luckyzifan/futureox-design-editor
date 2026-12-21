@@ -190,26 +190,16 @@ export class DesktopSession {
     this.tabListeners.forEach(listener => listener())
     return true
   }
-  /** Flush every open tab for a host-mediated window merge. Returns the
-   * workspace documents that must remain reachable as tabs in the primary
-   * window, or false when any tab cannot be saved (fail closed: the host keeps
-   * the peer window open when preparation is rejected). */
+  /** Flush every open tab for a host-mediated window merge; fail closed if any tab cannot be saved. */
   async prepareWorkspaceMerge(): Promise<Array<{ id: string; name: string }> | false> {
-    if (this.disposed || this.closeSnapshot !== undefined || this.active || !this.bridge.workspace) return false
-    if (this.editor.interactionActive || this.editor.state.busy) return false
-    if (!commitPendingEdits(this.editor)) return false
-    const inactive = this.tabsValue.filter(tab => tab.id !== this.currentDocument.id)
-    for (const tab of inactive) {
-      if (!this.tabNeedsConfirmation(tab.id)) continue
-      if (this.active || this.disposed) return false
-      const saved = await this.run('save', () => this.saveInactiveWorkspaceTab(tab.id))
-      if (!saved) return false
+    if (this.disposed || this.closeSnapshot !== undefined || this.active || !this.bridge.workspace || this.editor.interactionActive || this.editor.state.busy || !commitPendingEdits(this.editor)) return false
+    for (const tab of this.tabsValue) {
+      if (tab.id === this.currentDocument.id || !this.tabNeedsConfirmation(tab.id)) continue
+      if (this.active || this.disposed || !(await this.run('save', () => this.saveInactiveWorkspaceTab(tab.id)))) return false
     }
-    const activeId = this.currentDocument.id
-    const pristineBlank = this.isPristineBlank && !this.workspaceHeads.has(activeId)
+    const activeId = this.currentDocument.id, pristineBlank = this.isPristineBlank && !this.workspaceHeads.has(activeId)
     if (!pristineBlank && (!this.workspaceHeads.has(activeId) || this.dirty || this.sourceDirty)) {
-      if (this.active || this.disposed) return false
-      if (!(await this.save()) || this.dirty || this.sourceDirty) return false
+      if (this.active || this.disposed || !(await this.save()) || this.dirty || this.sourceDirty) return false
     }
     if (this.editor.interactionActive || hasPendingEdits(this.editor)) return false
     this.publish()
