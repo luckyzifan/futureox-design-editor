@@ -36,6 +36,7 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "填充不透明度 %": "Fill opacity %",
   "填充不透明度": "Fill opacity",
   "不透明度 %": "Opacity %",
+  "染色不透明度 %": "Tint opacity %",
   "不透明度": "Opacity",
   "填充混合模式": "Fill blend mode",
   "填充选项": "Fill options",

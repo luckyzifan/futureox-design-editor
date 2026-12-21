@@ -962,6 +962,10 @@ export const stroke = (color = '#303344', width = 2): Stroke => ({
   dash: '',
   visible: true,
 })
+/** Default translucent glass tint (sRGB #172033 at 35%). Glass tint alpha
+ * lives in the authored color so CPU, native GPU and WebGPU keep one value. */
+export const GLASS_DEFAULT_TINT_COLOR = 'color(srgb 0.090196 0.12549 0.2 / 0.35)'
+export const GLASS_DEFAULT_TINT_OPACITY = 0.35
 export const effect = (kind: Effect['kind']): Effect => ({
   id: uid(),
   kind,
@@ -970,7 +974,7 @@ export const effect = (kind: Effect['kind']): Effect => ({
   x: 0,
   y: kind === 'shadow' ? 8 : 0,
   spread: 0,
-  color: '#172033',
+  color: kind === 'glass' ? GLASS_DEFAULT_TINT_COLOR : '#172033',
   opacity: kind === 'noise' ? 0.2 : kind === 'glass' ? 0.5 : 0.25,
   amount: kind === 'glass' ? 14 : kind === 'texture' ? 3 : kind === 'noise' ? 0.5 : 0.65,
   ...(kind === 'zoom-blur' ? {zoomBlur:{amount:10,center:[0.5,0.5] as [number,number]},radius:0,amount:0,opacity:1} : {}),

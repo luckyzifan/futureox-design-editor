@@ -269,7 +269,7 @@ export function mapEffects(value: unknown, colorSpace: FigmaColorSpace = 'srgb')
           }
           glass.tintColor = effectValue.tintColor.trim().toLowerCase()
         } else {
-          glass.tintColor = figmaColorToOpaqueColor(effectValue.tintColor, colorSpace).color
+          glass.tintColor = figmaColorToDocumentColor(effectValue.tintColor, colorSpace)
         }
         made.color = glass.tintColor
       }
