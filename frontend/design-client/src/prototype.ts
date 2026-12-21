@@ -766,22 +766,52 @@ function normalizedOverrideInteractions(fields: Record<string, unknown> | undefi
   return out
 }
 
+function instancePrototypeFields(doc: DesignDocument, node: DesignNode): Record<string, unknown> | undefined {
+  const origin = node.instanceOrigin
+  if (!origin) return node.instance?.overrides?.['$root']
+  const overrides = doc.nodes[origin.owner]?.instance?.overrides
+  return overrides?.[origin.key] ?? overrides?.[origin.source]
+}
+
+/** Resolve the owned store; never expose inherited master actions for editing. */
+export function prototypeCanvasInteractions(doc: DesignDocument, id: string, includeInstanceOverride: boolean): Interaction[] | undefined {
+  const node = includeInstanceOverride ? doc.nodes[id] : undefined
+  if (node) {
+    const fields = instancePrototypeFields(doc, node)
+    const events = normalizedOverrideInteractions(fields)
+    if (fields && events && (node.instanceOrigin || events.length))
+      return fields.prototypeInteractions as Interaction[]
+  }
+  return doc.prototype?.interactions[id]
+}
+
+export function editablePrototypeWireInteractions(doc: DesignDocument, id: string): Interaction[] {
+  const active = prototypeCanvasInteractions(doc, id, true)
+  if (active) return active
+  const prototype = doc.prototype ??= { interactions: {} }
+  return prototype.interactions[id] = []
+}
+
+export function removePrototypeCanvasAction(doc: DesignDocument, id: string, eventIndex: number, actionIndex: number, includeInstanceOverride: boolean) {
+  const list = prototypeCanvasInteractions(doc, id, includeInstanceOverride)
+  const event = list?.[eventIndex]
+  if (!list || !event?.actions[actionIndex]) return
+  const direct = doc.prototype?.interactions[id]
+  if (list !== direct && !doc.nodes[id]?.instanceOrigin && direct?.length && list.length === 1 &&
+      event.actions.length === 1 && !event.endActions?.length)
+    throw new Error('无法删除最后一条导入的实例交互：这会启用此前被覆盖的本地交互')
+  event.actions.splice(actionIndex, 1)
+  if (!event.actions.length && !event.endActions?.length) list.splice(eventIndex, 1)
+  if (list === direct && !list.length) delete doc.prototype!.interactions[id]
+}
+
 export function effectivePrototypeInteractions(doc: DesignDocument, id: string): Interaction[] {
   const node = doc.nodes[id]
   if (!node) return doc.prototype?.interactions[id] || []
-  if (!node.instanceOrigin && node.instance) {
-    const rootOverride = normalizedOverrideInteractions(node.instance.overrides?.['$root'])
-    if (rootOverride) {
-      if (rootOverride.length) return rootOverride
-      return doc.prototype?.interactions[id] || []
-    }
-  }
-  if (node.instanceOrigin) {
-    const owner = doc.nodes[node.instanceOrigin.owner]
-    const overrides = owner?.instance?.overrides
-    const fields = overrides?.[node.instanceOrigin.key] ?? overrides?.[node.instanceOrigin.source]
-    const override = normalizedOverrideInteractions(fields)
-    if (override) return override
+  const override = normalizedOverrideInteractions(instancePrototypeFields(doc, node))
+  if (override) {
+    if (node.instanceOrigin || override.length) return override
+    return doc.prototype?.interactions[id] || []
   }
   if (!doc.prototype) return []
   const sources = [id]

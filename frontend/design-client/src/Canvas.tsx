@@ -1,4 +1,5 @@
 import type { CanvasProps } from './canvas-props'
+import { prototypeCanvasInteractions, removePrototypeCanvasAction } from './prototype'
 import { useLazyRef } from './use-lazy-ref'
 import { isEffectivelyLocked } from './layer-lock'
 import { blurStopOffset } from './blur-settings'
@@ -1247,12 +1248,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         if (!Number.isInteger(eventIdx) || !Number.isInteger(actionIdx)) return
         event.preventDefault(); event.stopPropagation()
         editor.change(interfacePreference.getSnapshot().locale === 'en' ? 'Remove prototype link' : '删除原型连线', draft => {
-          const list = draft.prototype?.interactions[sourceId]
-          const ev = list?.[eventIdx]
-          if (!ev) return
-          ev.actions.splice(actionIdx, 1)
-          if (!ev.actions.length) list!.splice(eventIdx, 1)
-          if (!list!.length) delete draft.prototype!.interactions[sourceId]
+          removePrototypeCanvasAction(draft, sourceId, eventIdx, actionIdx, true)
         })
         setSelectedLinkId(null)
       }
@@ -1540,7 +1536,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   [sketchInteraction, entries, state.doc])
   const links = useMemo(() => {
     if (!figmaPrototype && !sketchInteraction) return []
-    return prototypeLinks(state.doc, state.page, entries)
+    return prototypeLinks(state.doc, state.page, entries, figmaPrototype)
   }, [figmaPrototype, sketchInteraction, state.doc, state.page, entries, uiMode, sketchFrameOrder])
   const gridFrameId = state.selection.length === 1 && state.doc.nodes[state.selection[0]]?.kind === 'frame' &&
     state.doc.nodes[state.selection[0]].layout?.mode === 'grid' ? state.selection[0] : undefined
@@ -7121,7 +7117,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         if (!link) return null
         const parts = link.id.split(':')
         const actionIdx = Number(parts.pop()), eventIdx = Number(parts.pop()), sourceId = parts.join(':')
-        const interaction = state.doc.prototype?.interactions[sourceId]?.[eventIdx]
+        const interaction = prototypeCanvasInteractions(state.doc, sourceId, figmaPrototype)?.[eventIdx]
         const action = interaction?.actions[actionIdx]
         if (!interaction || !action) return null
         return <CanvasPrototypeInteractionPopover

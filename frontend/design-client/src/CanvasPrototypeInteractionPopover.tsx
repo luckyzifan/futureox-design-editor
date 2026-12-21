@@ -3,7 +3,7 @@ import type { PrototypeLink } from './canvas-navigation'
 import type { Editor } from './engine'
 import type { DesignDocument } from './model'
 import {
-  PROTOTYPE_TRANSITION_STYLES,
+  PROTOTYPE_TRANSITION_STYLES, prototypeCanvasInteractions, removePrototypeCanvasAction,
   type Interaction,
   type PrototypeAction,
   type PrototypeTransitionStyle,
@@ -205,7 +205,7 @@ export function CanvasPrototypeInteractionPopover({
         <select aria-label={en ? 'Transition' : '过渡动画'} value={transitionValue} onChange={event => {
           const nextStyle = event.currentTarget.value
           editor.change(en ? 'Change prototype transition' : '修改原型过渡动画', draft => {
-            const targetAction = draft.prototype?.interactions[sourceId]?.[eventIdx]?.actions[actionIdx]
+            const targetAction = prototypeCanvasInteractions(draft, sourceId, uiMode === 'figma')?.[eventIdx]?.actions[actionIdx]
             if (!targetAction) return
             if (!writableTransition) {
               delete targetAction.transitionStyle
@@ -224,12 +224,7 @@ export function CanvasPrototypeInteractionPopover({
     <div className="prototype-interaction-actions">
       <button type="button" data-testid="prototype-interaction-delete" onClick={() => {
         editor.change(en ? 'Remove prototype link' : '删除原型连线', draft => {
-          const list = draft.prototype?.interactions[sourceId]
-          const ev = list?.[eventIdx]
-          if (!ev) return
-          ev.actions.splice(actionIdx, 1)
-          if (!ev.actions.length) list.splice(eventIdx, 1)
-          if (!list.length) delete draft.prototype?.interactions[sourceId]
+          removePrototypeCanvasAction(draft, sourceId, eventIdx, actionIdx, uiMode === 'figma')
         })
         onClose()
       }}>{en ? 'Remove interaction' : '删除交互'}</button>
