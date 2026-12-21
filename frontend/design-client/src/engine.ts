@@ -2418,9 +2418,9 @@ export class Editor {
       this.redoStack = cachedHistory.redo
       this.historyCore = cachedHistory.core
     } else {
+      if (!restoreHistory) { const stale = this.tabHistories.get(doc.id); if (stale) { this.tabHistories.delete(doc.id); if (stale.core !== this.historyCore) stale.core.free() } }
       if (this.historyCore && this.historyCore !== cachedCore) this.historyCore.free()
-      this.undoStack = []
-      this.redoStack = []
+      this.undoStack = []; this.redoStack = []
       this.historyCore = null
     }
     this.transaction = null

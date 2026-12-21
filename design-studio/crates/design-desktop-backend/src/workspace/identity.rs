@@ -14,6 +14,14 @@ pub(super) fn validate_id(id: &str) -> Result<()> {
     }
     Ok(())
 }
+pub(super) fn validate_node_id(id: &str) -> Result<()> {
+    if !crate::valid_document_node_id(id) {
+        return Err(invalid(
+            "Node ID must be 1–128 bounded identifier characters",
+        ));
+    }
+    Ok(())
+}
 pub(super) fn validate_mutation(id: &str) -> Result<()> {
     if id.is_empty()
         || id.len() > 128
