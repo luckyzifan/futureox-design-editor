@@ -41,7 +41,8 @@ function sketchAlignments(platform = 'darwin') {
   ]
 }
 
-export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMenu, sketchMenu, sketchView, figmaPropertyLabels, figmaReview = { comments: true, annotations: true }, guidesLocked = false, appearance = 'system', sendCommand }) {
+export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMenu, sketchMenu, sketchView, figmaPropertyLabels, figmaReview = { comments: true, annotations: true }, guidesLocked = false, appearance = 'system', pixelPreview, sendCommand }) {
+  const showPixels = pixelPreview ?? sketchView?.pixelPreview ?? false
   // The Assets View tabs own their contextual keyboard shortcuts.
   const assetViewItems = sketchMenu ? [
     { label: 'Components', click: () => sendCommand('sketch-assets-symbols') },
@@ -81,7 +82,7 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
         { label: 'Show/Hide Sidebar', accelerator: crossPlatformAccelerator('Alt+Command+1', 'CmdOrCtrl+Alt+1', platform), registerAccelerator: false, click: () => sendCommand('toggle-left-sidebar') },
         { label: 'Show/Hide Inspector', accelerator: crossPlatformAccelerator('Alt+Command+2', 'CmdOrCtrl+Alt+2', platform), registerAccelerator: false, click: () => sendCommand('toggle-right-inspector') },
         { label: 'Show Minimap', click: () => sendCommand('toggle-overview') },
-        { label: 'Show Pixels on Zoom', click: () => sendCommand('toggle-pixel-preview') },
+        { label: 'Show Pixels on Zoom', type: 'checkbox', checked: showPixels, click: item => { if (item) item.checked = showPixels; sendCommand('toggle-pixel-preview') } },
         { label: 'Show/Hide UI', accelerator: 'CmdOrCtrl+\\', registerAccelerator: false, click: () => sendCommand('toggle-ui') },
         { label: 'Minimize UI', accelerator: 'Shift+\\', registerAccelerator: false, click: () => sendCommand('minimize-ui') },
         { label: 'Switch to Dev Mode', accelerator: 'Shift+D', registerAccelerator: false, click: () => sendCommand('toggle-dev-mode') },
@@ -146,11 +147,11 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
         { type: 'separator' },
         { label: 'Fit Canvas', accelerator: crossPlatformAccelerator('CmdOrCtrl+1', 'Shift+1', platform), registerAccelerator: false, click: () => sendCommand('zoom-fit') },
         { label: 'Zoom to Selection', accelerator: crossPlatformAccelerator('CmdOrCtrl+2', 'Shift+2', platform), registerAccelerator: false, click: () => sendCommand('zoom-selection') },
-        { label: 'Show Pixels on Zoom', accelerator: 'Control+P', registerAccelerator: false, click: () => sendCommand('toggle-pixel-preview') },
+        { label: 'Show Pixels on Zoom', type: 'checkbox', checked: showPixels, accelerator: 'Control+P', registerAccelerator: false, click: item => { if (item) item.checked = showPixels; sendCommand('toggle-pixel-preview') } },
         // Sketch 2026.4 Control+X is Cut on Linux and Windows, so the pixel grid
         // takes the Alt form there, which the renderer also binds.
         { label: 'Toggle Pixel Grid', accelerator: crossPlatformAccelerator('Control+X', 'Alt+X', platform), registerAccelerator: false, click: () => sendCommand('toggle-pixel-grid') },
-        { label: 'Outlines', click: () => sendCommand('toggle-outlines') },
+        { label: 'Outlines', accelerator: 'Shift+O', registerAccelerator: false, click: () => sendCommand('toggle-outlines') },
         { type: 'separator' },
       ] : figmaMenu ? [
         { label: 'Zoom to Fit', accelerator: 'Shift+1', registerAccelerator: false, click: () => sendCommand('zoom-fit') },

@@ -256,6 +256,9 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
     tools.set('set-tool-section', 'S')
     tools.set('set-tool-graphic', 'G')
     tools.set('set-tool-rounded-rectangle', 'U')
+    // Outline view remains available in Sketch mode; its advertised exit chord
+    // must exist in the profile so the banner and menus stay truthful.
+    bindings.push({ command: 'toggle-outlines', combo: 'Shift+O' })
     if (uiMode === 'sketch') {
       bindings.push({ command: 'sketch-create-interaction', combo: 'I' })
       bindings.push({ command: 'open-sketch-components', combo: 'C' }, { command: 'open-sketch-components', combo: 'Y' })

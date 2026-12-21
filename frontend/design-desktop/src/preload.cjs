@@ -406,6 +406,7 @@ contextBridge.exposeInMainWorld(
     setEditorMenuState: state => invoke('set-editor-menu-state', state),
     setEditHistory: value => invoke('set-edit-history', value),
     setSketchViewOptions: value => invoke('set-sketch-view-options', value),
+    setPixelPreview: active => invoke('set-pixel-preview', active),
     setSketchSmartLayoutPause: value => invoke('set-sketch-smart-layout-pause', value),
     setFigmaReviewVisibility: value => invoke('set-figma-review-visibility', value),
     setFigmaKeyboardLayout: layout => invoke('set-figma-keyboard-layout', layout),

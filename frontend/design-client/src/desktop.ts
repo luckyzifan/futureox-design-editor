@@ -553,6 +553,7 @@ export interface DesktopBridge {
     layout?: boolean
     minimap?: boolean
     pixelFitting?: boolean
+    pixelPreview?: boolean
     thumbnail?: boolean
     stack?: {
       active: boolean
@@ -574,6 +575,7 @@ export interface DesktopBridge {
       includeAlignment: boolean
     } | null
   }): Promise<DesktopResult>
+  setPixelPreview?(active: boolean): Promise<DesktopResult>
   setSketchSmartLayoutPause?(paused: boolean | null): Promise<DesktopResult>
   setFigmaReviewVisibility?(options: { comments: boolean; annotations: boolean }): Promise<DesktopResult>
   /** Host-policy-gated local vision background removal (never uploads to network). */

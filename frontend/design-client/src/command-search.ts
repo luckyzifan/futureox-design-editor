@@ -909,8 +909,6 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     }
     return undefined
   }
-  if ((command as string) === 'toggle-outlines' && (context.uiMode ?? interfacePreference.getSnapshot().uiMode) === 'sketch')
-    return phrase(locale, 'Sketch 模式没有轮廓视图', 'Outline view is not available in Sketch mode')
   if (['toggle-rotation-origin', 'style-add-tint', 'sketch-remove-unused-styles', 'convert-groups-to-frames'].includes(command) && !nodes.length)
     return none
   if (command === 'sketch-transform') {

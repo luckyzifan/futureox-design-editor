@@ -145,7 +145,7 @@ let sketchSmartLayoutPause = null
 let sketchLibrarySwap = 'none'
 let sketchLibraryEdit = 'none'
 let sketchView = { commandBar:'Mod+K', selection:true, highlight:true, guides:true, comments:true, resolved:false, prototyping:false, renameFormat:false,
-  grid:false, rulers:false, layout:false, minimap:false, pixelFitting:false }
+  grid:false, rulers:false, layout:false, minimap:false, pixelFitting:false, pixelPreview:false }
 let sketchThumbnailChecked = false
 let sketchStackState = null
 let sketchSharedStyleState = null
@@ -1149,7 +1149,7 @@ register('set-editor-menu-state', value => {
 }, false)
 register('set-sketch-view-options', value => {
   const requiredBooleans = ['selection', 'highlight', 'guides', 'comments', 'resolved']
-  const optionalBooleans = ['prototyping', 'renameFormat', 'grid', 'rulers', 'layout', 'minimap']
+  const optionalBooleans = ['prototyping', 'renameFormat', 'grid', 'rulers', 'layout', 'minimap', 'pixelPreview']
   if (!value || typeof value.commandBar !== 'string' ||
       !/^Mod[+](?:Ctrl[+])?(?:Alt[+])?(?:Shift[+])?[A-Z]$/.test(value.commandBar) ||
       !requiredBooleans.every(key => typeof value[key] === 'boolean') ||
@@ -1187,7 +1187,7 @@ register('set-sketch-view-options', value => {
     rulers: value.rulers ?? sketchView.rulers,
     layout: value.layout ?? sketchView.layout,
     minimap: value.minimap ?? sketchView.minimap,
-    pixelFitting: nextPixelFitting,
+    pixelFitting: nextPixelFitting, pixelPreview: value.pixelPreview ?? sketchView.pixelPreview,
   }
   const changed =
     sketchFrameOrder !== frameOrder ||
@@ -1205,9 +1205,14 @@ register('set-sketch-view-options', value => {
     sketchStackState = nextStack
     sketchSharedStyleState = nextSharedStyle
     sketchView = nextView
-    if (interfaceMode === 'sketch') rebuildApplicationMenu()
+    if (interfaceMode === 'sketch' || value.pixelPreview !== undefined) rebuildApplicationMenu()
   }
   return { status:'ok' }
+}, false)
+register('set-pixel-preview', value => {
+  if (typeof value !== 'boolean') throw new TypeError('Unsupported pixel preview state')
+  if (value !== sketchView.pixelPreview) { sketchView = { ...sketchView, pixelPreview: value }; rebuildApplicationMenu() }
+  return { status: 'ok' }
 }, false)
 register('set-sketch-smart-layout-pause', value => {
   if (value !== null && typeof value !== 'boolean') throw new TypeError('Invalid Smart Layout pause state')

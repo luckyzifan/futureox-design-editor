@@ -82,13 +82,15 @@ describe('#4030 controls keep their platform, layout and profile semantics', () 
     expect(duplicateChords(context)).toEqual([])
   })
 
-  test('macOS Sketch layout with the Sketch profile keeps create-component on Mod+Y without outline view', () => {
+  test('macOS Sketch layout with the Sketch profile keeps create-component on Mod+Y and binds outline view to Shift+O', () => {
     const context: ShortcutContext = { platform: 'mac', uiMode: 'sketch', profile: 'sketch-like', desktop: true, profileExplicit: true }
     const bindings = shortcutBindings(context)
     expect(bindings.filter(binding => binding.combo === 'Mod+Y').map(binding => binding.command)).toEqual(['create-component'])
-    expect(bindings.filter(binding => binding.command === 'toggle-outlines')).toEqual([])
+    expect(bindings.filter(binding => binding.command === 'toggle-outlines').map(binding => binding.combo)).toEqual(['Shift+O'])
     expect(resolveShortcut(key('y', { metaKey: true }), context)?.command).toBe('create-component')
+    expect(resolveShortcut(key('O', { code: 'KeyO', shiftKey: true }), context)?.command).toBe('toggle-outlines')
     expect(shortcutLabel('create-component', context)).toBe('⌘Y')
+    expect(shortcutLabel('toggle-outlines', context)).toBe('⇧O')
     expect(duplicateChords(context)).toEqual([])
   })
 
@@ -96,8 +98,9 @@ describe('#4030 controls keep their platform, layout and profile semantics', () 
     const context: ShortcutContext = { platform: 'mac', uiMode: 'sketch', profile: 'figma-like', desktop: true, profileExplicit: false }
     const bindings = shortcutBindings(context)
     expect(bindings.filter(binding => binding.combo === 'Mod+Y').map(binding => binding.command)).toEqual(['create-component'])
-    expect(bindings.filter(binding => binding.command === 'toggle-outlines')).toEqual([])
+    expect(bindings.filter(binding => binding.command === 'toggle-outlines').map(binding => binding.combo)).toEqual(['Shift+O'])
     expect(resolveShortcut(key('y', { metaKey: true }), context)?.command).toBe('create-component')
+    expect(resolveShortcut(key('O', { code: 'KeyO', shiftKey: true }), context)?.command).toBe('toggle-outlines')
     expect(duplicateChords(context)).toEqual([])
   })
 
