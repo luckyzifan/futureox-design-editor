@@ -83,7 +83,7 @@ function openGlassPopover(host: HTMLElement) {
   const popover = host.querySelector<HTMLElement>('.glass-settings-popover')!
   let open = false
   const matches = popover.matches.bind(popover)
-  popover.matches = (selector: string) => selector === ':popover-open' ? open : matches(selector)
+  Object.defineProperty(popover, 'matches', { configurable: true, value: (selector: string) => selector === ':popover-open' ? open : matches(selector) })
   Object.defineProperties(popover, {
     showPopover: { configurable: true, value: () => { open = true; popover.dispatchEvent(new Event('toggle')) } },
     hidePopover: { configurable: true, value: () => { open = false; popover.dispatchEvent(new Event('toggle')) } },
