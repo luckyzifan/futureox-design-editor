@@ -98,7 +98,6 @@ function pageProxy(id) {
   const page = {
     get id() { return id },
     get type() { return 'PAGE' },
-    get parent() { pageRecord(id); return figma.root },
     get name() { return pageRecord(id).name },
     set name(value) { host('renamePage', { id: id, name: value }) },
     get documentColorProfile() { return readDocumentColorProfile() },
@@ -133,6 +132,7 @@ function pageProxy(id) {
     getRelaunchData: relaunch.getRelaunchData,
     setRelaunchData: relaunch.setRelaunchData,
   }
+  Object.defineProperty(page, 'parent', { get: function () { pageRecord(id); return figma.root }, enumerable: false, configurable: true })
   pageProxies.set(id, page)
   __consoleFormat.label(page, 'PageNode')
   return page
@@ -223,6 +223,25 @@ const CLIPS_TYPES = { FRAME: 1, COMPONENT: 1, COMPONENT_SET: 1, INSTANCE: 1 }
 const CONTAINER_TYPES = {
   FRAME: 1, GROUP: 1, SECTION: 1, COMPONENT: 1, COMPONENT_SET: 1, INSTANCE: 1, BOOLEAN_OPERATION: 1,
 }
+const NODE_METHODS = {
+  clone: 1, remove: 1, findAll: 1, findAllWithCriteria: 1, findOne: 1, findChildren: 1,
+  createInstance: 1, detachInstance: 1, exportAsync: 1, setBoundVariable: 1,
+  getPluginData: 1, setPluginData: 1, getPluginDataKeys: 1,
+  getSharedPluginData: 1, setSharedPluginData: 1, getSharedPluginDataKeys: 1,
+  getRelaunchData: 1, setRelaunchData: 1, getCSSAsync: 1, resize: 1, resizeWithoutConstraints: 1, rescale: 1,
+}
+const TEXT_MEMBERS = {
+  characters: 1, fontSize: 1, fontName: 1, textAlignHorizontal: 1, textAlignVertical: 1,
+  lineHeight: 1, letterSpacing: 1, textCase: 1, textDecoration: 1, textAutoResize: 1,
+  paragraphSpacing: 1, paragraphIndent: 1, getStyledTextSegments: 1, getRangeAllFontNames: 1, insertCharacters: 1, deleteCharacters: 1,
+  getRangeFontSize: 1, getRangeFontName: 1, getRangeFills: 1, getRangeTextDecoration: 1,
+  getRangeTextCase: 1, getRangeLetterSpacing: 1, getRangeLineHeight: 1, getRangeHyperlink: 1,
+  getRangeFillStyleId: 1, getRangeTextStyleId: 1,
+  setRangeFontSize: 1, setRangeFontName: 1, setRangeFills: 1, setRangeTextDecoration: 1,
+  setRangeTextCase: 1, setRangeLetterSpacing: 1, setRangeLineHeight: 1, setRangeHyperlink: 1,
+  setRangeFillStyleId: 1, setRangeTextStyleId: 1, setRangeFillStyleIdAsync: 1, setRangeTextStyleIdAsync: 1,
+}
+const VECTOR_MEMBERS = { vectorNetwork: 1, vectorPaths: 1, setVectorNetworkAsync: 1 }
 // Keep host paint provenance out of ordinary guest JSON. Enumerable symbols
 // follow object spread, but not a fresh Figma paint literal.
 const nodePaintOrigin = Symbol()
@@ -250,6 +269,10 @@ function wrap(id) {
     has: function (target, key) {
       if (dead.has(id)) return key === 'id' || key === 'removed' || Reflect.has(target, key)
       // Keep scene-node introspection aligned with Figma's per-type property mixins.
+      if (key === 'clone' || NODE_METHODS[key]) return true
+      if (TEXT_MEMBERS[key]) return read(id).type === 'TEXT'
+      if (VECTOR_MEMBERS[key]) return read(id).type === 'VECTOR'
+      if (key === 'mainComponent' || key === 'masterComponent') return read(id).type === 'INSTANCE'
       if (key === 'locked') return typeof read(id).locked === 'boolean'
       if (key === 'type' || key === 'name') return typeof read(id)[key] === 'string'
       if (key === 'visible') return typeof read(id).visible === 'boolean'
@@ -278,9 +301,9 @@ function wrap(id) {
         const snap = read(id)
         return typeof snap[key] === 'number'
       }
-      if (key === 'opacity') {
+      if (key === 'opacity' || key === 'isMask' || key === 'maskType') {
         const snap = read(id)
-        return Boolean(BLEND_TYPES[snap.type]) && typeof snap.opacity === 'number'
+        return Boolean(BLEND_TYPES[snap.type]) && typeof snap[key] === (key === 'opacity' ? 'number' : key === 'isMask' ? 'boolean' : 'string')
       }
       if (key === 'cornerRadius') {
         const snap = read(id)
@@ -503,7 +526,7 @@ function wrap(id) {
       if (prop === 'fills' && Array.isArray(snap.fills)) return exposeNodePaints(snap.fills)
       if (prop === 'exportSettings' && Array.isArray(snap.exportSettings)) return cloneExportSettings(snap.exportSettings)
       if (prop === 'layoutGrids' && Array.isArray(snap.layoutGrids)) return gridAutoCount(snap.layoutGrids, 0, Infinity)
-      if (Object.prototype.hasOwnProperty.call(snap, prop)) return snap[prop]
+      if (Object.prototype.hasOwnProperty.call(snap, prop)) return (prop === 'isMask' || prop === 'maskType') && !BLEND_TYPES[snap.type] ? undefined : snap[prop]
       return undefined
     },
     set: function (target, prop, value) {
@@ -778,6 +801,7 @@ function unpackBinaryMessage(value) {
 }
 const __pluginMeta = host('meta', null)
 const listeners = { selectionchange: [], currentpagechange: [], documentchange: [], drop: [], close: [], run: [] }
+const onceOriginals = new WeakMap()
 const uiMessageListeners = []
 const parameterListeners = []
 const codegenListeners = { generate: [], preferenceschange: [] }
@@ -1047,11 +1071,25 @@ const figma = {
     listeners[type].push(callback)
     if (type !== 'close' && listeners[type].length === 1) host('listen', { type: type, active: true })
   },
+  once: function (type, callback) {
+    if (type === 'textreview') textReviewUnavailable()
+    if (!Object.prototype.hasOwnProperty.call(listeners, type) || typeof callback !== 'function') unsupported('figma.once(' + type + ')')
+    let fired = false
+    const wrapper = function (event) {
+      if (fired) return
+      fired = true
+      figma.off(type, wrapper)
+      return callback(event)
+    }
+    onceOriginals.set(wrapper, callback)
+    figma.on(type, wrapper)
+  },
   off: function (type, callback) {
     if (type === 'textreview') textReviewUnavailable()
     if (!Object.prototype.hasOwnProperty.call(listeners, type)) unsupported('figma.off(' + type + ')')
+    if (typeof callback !== 'function') return
     const list = listeners[type]
-    const index = list.indexOf(callback)
+    const index = list.findIndex(function (entry) { return entry === callback || onceOriginals.get(entry) === callback })
     if (index >= 0) {
       list.splice(index, 1)
       if (type !== 'close' && !list.length) host('listen', { type: type, active: false })
@@ -1164,7 +1202,15 @@ const figma = {
       else resolve(undefined)
     })
   },
-  listAvailableFontsAsync: function () { return Promise.resolve().then(function () { return host('fonts', null) }) },
+  listAvailableFontsAsync: function () {
+    return new Promise(function (resolve, reject) {
+      let result
+      try { result = host('fonts', null) }
+      catch (error) { reject(error); return }
+      if (result && result.pending) fontCatalogWaiters[result.pending] = { resolve: resolve, reject: reject }
+      else resolve(result)
+    })
+  },
   createImage: function (data) {
     if (!data || typeof data.length !== 'number') throw new Error('invalid_value: createImage expects bytes')
     return imageObject(host('imageCreate', { base64: figma.base64Encode(data) }).hash)
@@ -1498,6 +1544,14 @@ globalThis.__finishFont = function (id, payload) {
   if (!waiter) return
   if (!payload || payload.ok === false) waiter.reject(new Error((payload && payload.code || 'font_unavailable') + ': ' + (payload && payload.message || 'Font did not load')))
   else waiter.resolve(undefined)
+}
+const fontCatalogWaiters = {}
+globalThis.__finishFontCatalog = function (id, payload) {
+  const waiter = fontCatalogWaiters[id]
+  delete fontCatalogWaiters[id]
+  if (!waiter) return
+  if (!payload || payload.ok === false) waiter.reject(new Error((payload && payload.code || 'font_unavailable') + ': ' + (payload && payload.message || 'Font catalog is unavailable')))
+  else waiter.resolve(payload.fonts)
 }
 globalThis.fetch = function (input, init) {
   return new Promise(function (resolve, reject) {
