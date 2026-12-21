@@ -1,4 +1,5 @@
 import { SketchLibraryActions } from './SketchLibraryActions'
+import { applySharedStyleInDraft } from './shared-style-apply'
 import { SketchSourceOverrideSettings } from './SketchSourceOverrideSettings'
 import { sketchSourcePropertyFilter } from './sketch-source-overrides'
 import { ChevronDown, ImagePlus, Orbit, RotateCcw } from 'lucide-react'
@@ -386,14 +387,14 @@ function SketchSymbolOverridesSection({
                   disabled={instance.locked}
                   onChange={e => {
                     const styleId = e.currentTarget.value
-                    editor.updateProperties([child.id], node => {
+                    editor.updateProperties([child.id], (node, document) => {
                       if (!styleId) {
                         if (node.styleRefs) {
                           delete node.styleRefs.textStyle
                           if (!Object.keys(node.styleRefs).length) delete node.styleRefs
                         }
                       } else {
-                        node.styleRefs = { ...node.styleRefs, textStyle: styleId }
+                        applySharedStyleInDraft(document, child.id, 'textStyle', styleId)
                       }
                     }, '覆盖实例文本样式')
                   }}
@@ -412,15 +413,14 @@ function SketchSymbolOverridesSection({
                   disabled={instance.locked}
                   onChange={e => {
                     const styleId = e.currentTarget.value
-                    editor.updateProperties([child.id], node => {
+                    editor.updateProperties([child.id], (node, document) => {
                       if (!styleId) {
                         if (node.styleRefs) {
                           delete node.styleRefs.fills
                           if (!Object.keys(node.styleRefs).length) delete node.styleRefs
                         }
                       } else {
-                        node.styleRefs = { ...node.styleRefs, fills: styleId }
-                        delete node.sketchLayerStyleOverridden
+                        applySharedStyleInDraft(document, child.id, 'fills', styleId)
                       }
                     }, '覆盖实例图层样式')
                   }}

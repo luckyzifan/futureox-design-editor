@@ -3,7 +3,7 @@ import { StylePropertyRow, useSketchStyleOptions, useSketchStyleReorder } from '
 import { PaintRowShell } from './PaintRowShell'
 import { MenuSelect } from './MenuSelect'
 import { AppSelect } from './AppSelect'
-import { appendCopiedPaintRow, copyPaintRow, duplicatePaintRow, movePaintRow, removePaintRow, removePaintRowById, type PaintRowField } from './paint-row-clipboard'
+import { appendCopiedPaintRow, copyPaintRow, duplicateEffectRow, duplicatePaintRow, moveEffectRow, movePaintRow, pruneInvalidIndexedBindings, reconcilePaintRowBindings, removeEffectRow, removeEffectRowById, removePaintRow, removePaintRowById, type PaintRowField } from './paint-row-clipboard'
 import { usePropertyText, propertyOwnerLabel, blendModeLabel, booleanOperationLabel } from './property-interface-messages'
 import { RepeatPanel } from './RepeatPanel'
 import {BoardPanel} from './BoardPanel'
@@ -198,6 +198,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       if (typeof fn === 'function') fn(node, doc)
       else Object.assign(node, fn)
       if (styleEdit) detachEditedSharedStyles(node, styleEdit)
+      pruneInvalidIndexedBindings(node)
     }, label)
   const update = (fn: Parameters<Editor['updateProperties']>[1], label = '修改属性') => editTargets(ids, fn, label)
   const [glassToOpen, setGlassToOpen] = useState<string | null>(null)
@@ -671,23 +672,15 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     clipboard: field !== 'effects',
     onSelect: (next: string) => setPaintRow({ field, id: next }),
     onReorder: (from: number, to: number) => rowEdit(node => {
-      if (field === 'effects') {
-        const list = node.effects
-        if (from === to || !list[from] || !list[to]) return
-        const [item] = list.splice(from, 1)
-        list.splice(to, 0, item)
-        return
-      }
-      movePaintRow(node, field as PaintRowField, from, to)
+      if (field === 'effects') moveEffectRow(node, from, to)
+      else movePaintRow(node, field as PaintRowField, from, to)
     }, `调整${stackNames[field]}顺序`),
     onCopy: () => { const item = n[field][index]; if (field !== 'effects' && item) copyPaintRow(field, item as Paint | Stroke) },
     onPaste: () => { if (field !== 'effects') rowEdit(node => { appendCopiedPaintRow(node, field as PaintRowField) }, `粘贴${stackNames[field]}`) },
-    onDuplicate: () => { if (field !== 'effects') rowEdit(node => { duplicatePaintRow(node, field as PaintRowField, index) }, `复制${stackNames[field]}`) },
+    onDuplicate: () => { rowEdit(node => { if (field === 'effects') duplicateEffectRow(node, index); else duplicatePaintRow(node, field as PaintRowField, index) }, `复制${stackNames[field]}`) },
     onDelete: () => rowEdit(node => {
-      if (field === 'effects') {
-        const at = node.effects.findIndex(item => item.id === id)
-        if (at >= 0) node.effects.splice(at, 1)
-      } else removePaintRowById(node, field as PaintRowField, id)
+      if (field === 'effects') removeEffectRowById(node, id)
+      else removePaintRowById(node, field as PaintRowField, id)
     }, `删除${stackNames[field]}`),
     onUndo: () => void dispatchEditorCommand(editor, 'undo'),
     onRedo: () => void dispatchEditorCommand(editor, 'redo'),
@@ -715,10 +708,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         disabled={!i}
         onClick={() =>
           update((n) => {
-            if (field === 'effects') {
-              const a = n.effects
-              if (a[i] && a[i - 1]) [a[i - 1], a[i]] = [a[i], a[i - 1]]
-            } else movePaintRow(n, field, i, i - 1)
+            if (field === 'effects') moveEffectRow(n, i, i - 1)
+            else movePaintRow(n, field, i, i - 1)
           })
         }
       >
@@ -729,10 +720,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         disabled={i === n[field].length - 1}
         onClick={() =>
           update((n) => {
-            if (field === 'effects') {
-              const a = n.effects
-              if (a[i + 1]) [a[i + 1], a[i]] = [a[i], a[i + 1]]
-            } else movePaintRow(n, field, i, i + 1)
+            if (field === 'effects') moveEffectRow(n, i, i + 1)
+            else movePaintRow(n, field, i, i + 1)
           })
         }
       >
@@ -756,9 +745,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         title={tr("删除")}
         onClick={() =>
           update((n) => {
-            if (field === 'effects') {
-              if (n.effects[i]) n.effects.splice(i, 1)
-            } else removePaintRow(n, field, i)
+            if (field === 'effects') removeEffectRow(n, i)
+            else removePaintRow(n, field, i)
           })
         }
       >
@@ -1468,6 +1456,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                       if (p.video && document.schemaVersion < 34) document.schemaVersion = 34
                       n.fills[i] = { ...p, id: n.fills[i].id }
                       clearWholeTextRunColor(n)
+                      reconcilePaintRowBindings(n, 'fills', i)
                     }
                   }, '修改填充')
                 }
@@ -1655,7 +1644,10 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                       target={st.paint.kind === 'solid' ? { kind: 'solid-stroke', nodeId: n.id, strokeId: st.id, strokeIndex: i } : undefined}
                       onChange={(p) =>
                         update((n) => {
-                          if (n.strokes[i]) n.strokes[i].paint = p
+                          if (n.strokes[i]) {
+                            n.strokes[i].paint = p
+                            reconcilePaintRowBindings(n, 'strokes', i)
+                          }
                         })
                       }
                     />
@@ -1688,7 +1680,10 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   target={st.paint.kind === 'solid' ? { kind: 'solid-stroke', nodeId: n.id, strokeId: st.id, strokeIndex: i } : undefined}
                   onChange={(p) =>
                     update((n) => {
-                      if (n.strokes[i]) n.strokes[i].paint = p
+                      if (n.strokes[i]) {
+                        n.strokes[i].paint = p
+                        reconcilePaintRowBindings(n, 'strokes', i)
+                      }
                     })
                   }
                 />
@@ -2144,14 +2139,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               <button type="button" role="menuitem" data-menu-command="duplicate-row" disabled={n[field].length >= 16} onClick={() => {
                 setRowContext(null)
                 rowEdit(node => {
-                  if (field === 'effects') {
-                    const source = node.effects[index]
-                    if (source && node.effects.length < 16) {
-                      node.effects.splice(index + 1, 0, { ...(JSON.parse(JSON.stringify(source)) as Effect), id: uid() })
-                    }
-                  } else {
-                    duplicatePaintRow(node, field as PaintRowField, index)
-                  }
+                  if (field === 'effects') duplicateEffectRow(node, index)
+                  else duplicatePaintRow(node, field as PaintRowField, index)
                 }, `复制${stackNames[field]}`)
               }}>
                 {en ? 'Duplicate' : '创建副本'}
@@ -2173,11 +2162,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 setRowContext(null)
                 if (field === 'effects') onEditBlur?.(null)
                 rowEdit(node => {
-                  if (field === 'effects') {
-                    if (node.effects[index]) node.effects.splice(index, 1)
-                  } else {
-                    removePaintRow(node, field as PaintRowField, index)
-                  }
+                  if (field === 'effects') removeEffectRow(node, index)
+                  else removePaintRow(node, field as PaintRowField, index)
                 }, `删除${stackNames[field]}`)
               }}>
                 {en ? 'Delete' : '删除'}
