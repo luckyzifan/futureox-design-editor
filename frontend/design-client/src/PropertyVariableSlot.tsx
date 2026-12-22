@@ -185,15 +185,17 @@ export function PropertyVariableSlot({ editor, nodeId, path, additionalPaths, ki
     </div>
   )
   const displayValue = formatBoundPropertyValue(node, path)
-  return <div ref={slotRef} className="property-variable-slot" data-variable-path={path}>
+  return <div ref={slotRef} className="property-variable-slot" data-variable-path={path} data-bound={bound ? 'true' : undefined}>
     {(!bound || (preserveField && children != null)) && <div className="property-variable-field">{children}
       {!bound && <button ref={opener} type="button" aria-label={tr(applyLabel)} aria-expanded={open} onClick={() => setOpen(value => !value)}>{tr('应用变量')}</button>}
     </div>}
-    {bound && <button ref={opener} type="button" className="variable-capsule" aria-pressed="true" aria-expanded={open}
-      aria-label={boundLabel} onClick={() => setOpen(value => !value)}>
-      <b>{bound.name}</b>{!preserveField && displayValue && <span>{displayValue}</span>}
-    </button>}
-    {bound && <button type="button" aria-label={tr(unbindLabel)} onClick={unbind}>×</button>}
+    {bound && <div className="property-variable-bound">
+      <button ref={opener} type="button" className="variable-capsule" aria-pressed="true" aria-expanded={open}
+        aria-label={boundLabel} onClick={() => setOpen(value => !value)}>
+        <b>{bound.name}</b>{!preserveField && displayValue && <span>{displayValue}</span>}
+      </button>
+      <button type="button" className="variable-unbind-btn" aria-label={tr(unbindLabel)} onClick={unbind}>×</button>
+    </div>}
     {picker}
   </div>
 }

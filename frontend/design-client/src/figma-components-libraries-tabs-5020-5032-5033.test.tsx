@@ -498,7 +498,9 @@ describe('Issue #5032: Figma components & instances', () => {
       root?.render(<Inspector editor={editor} />)
     })
     const quickBtn = document.querySelector<HTMLButtonElement>('[data-testid="figma-quick-create-component"]')
-    expect(quickBtn?.disabled).toBe(true)
+    // A single section omits unsupported inspector controls. Mixed
+    // selections keep the command visible but disabled (checked below).
+    expect(quickBtn).toBeNull()
     const menuCreate = canvasMenuItems(editor).find(item => item.command === 'create-component')
     expect(menuCreate?.disabled).toBe(true)
     const createdFromSec = editor.createComponent()

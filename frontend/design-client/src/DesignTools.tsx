@@ -762,10 +762,34 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                   }
                                   return
                                 }
-                                if (selected === 'navigate') {
+                                if (selected === 'navigate' || selected === 'overlay' || selected === 'swap-with' || selected === 'swap-overlay') {
                                   const target = defaultPrototypeNavigateTarget(doc, page, n.id)
                                   e.actions[j] = {
-                                    kind: 'navigate',
+                                    kind: selected,
+                                    ...(target ? { target } : {}),
+                                    ...(selected === 'overlay'
+                                      ? { overlayPosition: { origin: 'center' as const, padding: 0, background: true } }
+                                      : {}),
+                                  }
+                                  return
+                                }
+                                if (selected === 'scroll-to') {
+                                  const scrollFrameId = outerPrototypeFrame(doc, n.id)
+                                  const scrollCandidates: string[] = []
+                                  const collectScroll = (id: string) => {
+                                    const cur = doc.nodes[id]
+                                    if (!cur) return
+                                    for (const childId of cur.children) {
+                                      if (doc.nodes[childId]) {
+                                        if (childId !== n.id) scrollCandidates.push(childId)
+                                        collectScroll(childId)
+                                      }
+                                    }
+                                  }
+                                  if (scrollFrameId) collectScroll(scrollFrameId)
+                                  const target = scrollCandidates[0] ?? nonInstanceNodes.find((x) => x.id !== n.id && !x.componentSet)?.id
+                                  e.actions[j] = {
+                                    kind: 'scroll-to',
                                     ...(target ? { target } : {}),
                                   }
                                   return
@@ -911,12 +935,17 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                               value={a.target || ''}
                               onChange={(ev) =>
                                 interaction(i, (e) => {
-                                  e.actions[j].target = ev.target.value
-                                  if (a.kind === 'set-variable')
-                                    e.actions[j].value = variableValue(system, ev.target.value)
+                                  const nextTarget = ev.target.value
+                                  if (nextTarget) e.actions[j].target = nextTarget
+                                  else delete e.actions[j].target
+                                  if (a.kind === 'set-variable' && nextTarget)
+                                    e.actions[j].value = variableValue(system, nextTarget)
                                 })
                               }
                             >
+                              {!a.target && ['navigate', 'overlay', 'swap-with', 'swap-overlay', 'scroll-to'].includes(a.kind) && (
+                                <option value="">{tr('无')}</option>
+                              )}
                               {a.kind === 'set-variable'
                                 ? Object.entries(system.variables).map(([id, v]) => (
                                     <option key={id} value={id}>
@@ -935,10 +964,11 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                         ? topLevelTargets
                                         : nonInstanceNodes.filter(
                                             (x) =>
-                                              x.kind === 'frame' ||
-                                              (a.kind === 'swap-with' && x.kind === 'section') ||
-                                              x.id === n.id ||
-                                              ['scroll-to', 'set-visibility', 'media'].includes(a.kind),
+                                              !x.componentSet &&
+                                              ((x.kind === 'frame' && x.id !== n.id) ||
+                                                (a.kind === 'swap-with' && x.kind === 'section') ||
+                                                (a.kind === 'scroll-to' && x.id !== n.id) ||
+                                                ['set-visibility', 'media'].includes(a.kind)),
                                           ),
                                       a.target,
                                     ).map((x) => (

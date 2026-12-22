@@ -6,7 +6,7 @@ import type { Bounds, DesignDocument, Point } from './model'
 import { allParents, scene, type ParentMap, type SceneEntry } from './geometry'
 import { fitBounds, type CanvasSize } from './canvas-camera'
 import { interactivePath } from './selection-hierarchy'
-import { prototypeCanvasInteractions } from './prototype'
+import { prototypeCanvasInteractions, type Interaction, type PrototypeAction } from './prototype'
 
 export type PrototypeLink = {
   id: string
@@ -132,6 +132,65 @@ function cubic(link: PrototypeLink, t: number): Point {
   return {
     x: uu * u * link.from.x + 3 * uu * t * link.c1.x + 3 * u * tt * link.c2.x + tt * t * link.to.x,
     y: uu * u * link.from.y + 3 * uu * t * link.c1.y + 3 * u * tt * link.c2.y + tt * t * link.to.y,
+  }
+}
+
+export type SelectedPrototypeInteraction = {
+  link: PrototypeLink
+  interaction: Interaction
+  action: PrototypeAction
+  sourceId: string
+  eventIdx: number
+  actionIdx: number
+}
+
+export function parsePrototypeLinkId(id: string): { sourceId: string; eventIdx: number; actionIdx: number } | null {
+  const parts = id.split(':')
+  if (parts.length < 3) return null
+  const actionIdx = Number(parts.pop()), eventIdx = Number(parts.pop()), sourceId = parts.join(':')
+  if (!sourceId || !Number.isInteger(eventIdx) || eventIdx < 0 || !Number.isInteger(actionIdx) || actionIdx < 0) return null
+  return { sourceId, eventIdx, actionIdx }
+}
+
+/** Resolve the currently opened prototype interaction popover target.
+ * Link-less actions (`open-link`, `back`, `close-overlay`, or unset target)
+ * stay anchored to their source node while the popover remains open (#5035). */
+export function resolveSelectedPrototypeInteraction(
+  doc: DesignDocument,
+  entries: readonly SceneEntry[],
+  links: readonly PrototypeLink[],
+  selectedLinkId: string | null,
+  includeInstanceOverrides: boolean,
+): SelectedPrototypeInteraction | null {
+  if (!selectedLinkId) return null
+  const parsed = parsePrototypeLinkId(selectedLinkId)
+  if (!parsed) return null
+  const { sourceId, eventIdx, actionIdx } = parsed
+  const interaction = prototypeCanvasInteractions(doc, sourceId, includeInstanceOverrides)?.[eventIdx]
+  const action = interaction?.actions[actionIdx]
+  if (!interaction || !action) return null
+  const existing = links.find(item => item.id === selectedLinkId)
+  if (existing) return { link: existing, interaction, action, sourceId, eventIdx, actionIdx }
+  const source = entries.find(entry => entry.id === sourceId)
+  if (!source) return null
+  const from = { x: source.bounds.x + source.bounds.width, y: source.bounds.y + source.bounds.height / 2 }
+  const to = { x: from.x + 72, y: from.y }
+  return {
+    link: {
+      id: selectedLinkId,
+      sourceId,
+      targetId: action.target ?? '',
+      from,
+      to,
+      c1: { x: from.x + 48, y: from.y },
+      c2: { x: to.x - 48, y: to.y },
+      offPage: false,
+    },
+    interaction,
+    action,
+    sourceId,
+    eventIdx,
+    actionIdx,
   }
 }
 

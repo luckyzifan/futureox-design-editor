@@ -675,6 +675,8 @@ function ensureSchema4(d: DesignDocument) {
 }
 export function createMain(d: DesignDocument, ids: string[], page: string, figma = false): string {
   if (!ids.length) throw new Error('请先选择图层')
+  if (figma && ids.some((id) => d.nodes[id]?.kind === 'section'))
+    throw new Error('分区不支持创建为组件')
   const parents = allParents(d)
   const hasSubtreeMatch = (rootId: string, predicate: (node: DesignNode) => boolean): boolean => {
     const current = d.nodes[rootId]
