@@ -1,4 +1,5 @@
-use super::ColorSettings;
+//! Raster & JPEG header decoding helpers for PDF image XObjects.
+use crate::color::ColorSettings;
 
 /// Untagged samples stay byte-for-byte and are declared sRGB. Explicit Display
 /// P3 PNGs preserve their P3 primaries & code values with a Display P3 ICCBased
@@ -100,4 +101,63 @@ pub(super) fn decode_image_for_pdf(bytes: &[u8]) -> Result<(image::RgbaImage, bo
         }
     }
     Ok((out, false))
+}
+
+pub(super) struct JpegHeaderInfo {
+    pub(super) width: u32,
+    pub(super) height: u32,
+    pub(super) components: u8,
+    pub(super) orientation: image::metadata::Orientation,
+}
+
+pub(super) fn jpeg_header_info(bytes: &[u8]) -> Result<JpegHeaderInfo, String> {
+    use image::metadata::Orientation;
+    let mut at = 2;
+    let mut sof: Option<(u32, u32, u8)> = None;
+    let mut orientation = Orientation::NoTransforms;
+    while at + 4 <= bytes.len() {
+        if bytes[at] != 0xFF {
+            return Err("Malformed JPEG marker stream".into());
+        }
+        let marker = bytes[at + 1];
+        if marker == 0xDA || marker == 0xD9 {
+            break;
+        }
+        if (0xD0..=0xD7).contains(&marker) || marker == 0x01 {
+            at += 2;
+            continue;
+        }
+        if marker == 0xFF {
+            at += 1;
+            continue;
+        }
+        let length = u16::from_be_bytes([bytes[at + 2], bytes[at + 3]]) as usize;
+        if length < 2 || at + 2 + length > bytes.len() {
+            return Err("Truncated JPEG marker".into());
+        }
+        let payload = &bytes[at + 4..at + 2 + length];
+        if marker == 0xE1 && payload.starts_with(b"Exif\0\0") {
+            let parsed = crate::image_color::exif_orientation(payload)?;
+            if parsed != Orientation::NoTransforms {
+                orientation = parsed;
+            }
+        } else if sof.is_none()
+            && (0xC0..=0xCF).contains(&marker)
+            && !matches!(marker, 0xC4 | 0xC8 | 0xCC)
+            && payload.len() >= 6
+        {
+            let height = u16::from_be_bytes([payload[1], payload[2]]);
+            let width = u16::from_be_bytes([payload[3], payload[4]]);
+            let components = payload[5];
+            sof = Some((u32::from(width), u32::from(height), components));
+        }
+        at += 2 + length;
+    }
+    let (width, height, components) = sof.ok_or("JPEG SOF marker not found")?;
+    Ok(JpegHeaderInfo {
+        width,
+        height,
+        components,
+        orientation,
+    })
 }

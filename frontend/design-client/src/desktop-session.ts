@@ -36,8 +36,7 @@ import { WorkspacePager, type WorkspacePageEntry, type WorkspacePageText } from 
 import type { DesktopBridge, DesktopFile, DesktopOpenDialogResult, DesktopResult, WorkspaceBridge, WorkspaceDocument, WorkspaceOpened } from './desktop'
 
 function localizedSessionText(zh: string, en: string) {
-  const english = interfacePreference.getSnapshot().locale === 'en'
-  return english ? en : zh
+  return interfacePreference.getSnapshot().locale === 'en' ? en : zh
 }
 
 export type LeaveDecision = 'save' | 'discard' | 'cancel'
@@ -677,6 +676,10 @@ export class DesktopSession {
       if (!this.adoptWorkspace(document, result, false, true, true, undefined, false, false)) return false
       this.localDrafts.delete(id)
       this.editedDocuments.delete(id)
+      if (this.sourceBindings.has(id)) {
+        this.sourceDirtyDocuments.add(id)
+        this.publish()
+      }
       progress?.adopted()
       await this.updateRecovery()
       return { document: this.editor.state.doc, revision: result.revision }
@@ -1110,7 +1113,7 @@ export class DesktopSession {
           if (!current()) return
           if (head.status === 'ok' && !head.deleted && head.revision === revision &&
               head.hash === cachedEntry.hash && head.name === cachedEntry.name) return
-        } catch { /* Older or unavailable metadata falls back to the full open below. */ }
+        } catch { if (!current()) return } // Only the live tab may retry a full open.
       }
       const result = await this.bridge.workspace.open({ id })
       if (!current() || result.status !== 'ok' || result.revision < revision) return

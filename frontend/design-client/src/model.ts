@@ -965,6 +965,16 @@ export const stroke = (color = '#303344', width = 2): Stroke => ({
   dash: '',
   visible: true,
 })
+export const figmaDefaultStroke = (): Stroke => ({
+  id: uid(),
+  paint: paint('#000000'),
+  width: 1,
+  align: 'inside',
+  cap: 'butt',
+  join: 'miter',
+  dash: '',
+  visible: true,
+})
 /** Default translucent glass tint (sRGB #172033 at 35%). Glass tint alpha
  * lives in the authored color so CPU, native GPU and WebGPU keep one value. */
 export const GLASS_DEFAULT_TINT_COLOR = 'color(srgb 0.090196 0.12549 0.2 / 0.35)'

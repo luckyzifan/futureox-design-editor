@@ -53,3 +53,12 @@ test('a dense new viewport starts with its zoom anchor and skips redundant provi
   expect(firstVisibleMaterialKeys(data,wanted,v,keys,{x:18,y:40})).toBeUndefined()
   expect(firstVisibleMaterialKeys(data,[0,1,2],v,[])).toBeUndefined()
 })
+
+test('visible material selection preserves byte and original-order ties',async()=>{
+ const {firstVisibleMaterialKeys}=await import('./source-material-scope')
+ const v={x:0,y:0,width:800,height:100}
+ const tied=Array.from({length:8},(_,i)=>({...items[0],key:['z','a','m','b','c','d','e','f'][i],bytes:2*1024**2,placed:{x:0,y:0,width:42,height:70}}))
+ expect(firstVisibleMaterialKeys(tied,tied.map((_,i)=>i),v,[])).toEqual(['a','z'])
+ const byBytes=tied.map((item,index)=>({...item,bytes:(index%3===0?3:2)*1024**2}))
+ expect(firstVisibleMaterialKeys(byBytes,byBytes.map((_,i)=>i),v,[])).toEqual(['a','m'])
+})

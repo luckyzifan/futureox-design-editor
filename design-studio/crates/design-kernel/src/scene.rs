@@ -249,15 +249,21 @@ impl LayoutGrid {
             return crate::layout_grid::tracks_to_spans(&self.tracks(extent))
                 .1
                 .into_iter()
-                .map(|band| Span {
-                    start: band.start + self.margin,
-                    end: band.end + self.margin,
+                .filter_map(|band| {
+                    let lo = (band.start + self.margin).max(0.);
+                    let hi = (band.end + self.margin).min(extent);
+                    (lo < hi).then_some(Span { start: lo, end: hi })
                 })
                 .collect();
         };
         let stride = size + self.gutter;
+        let effective_margin = if self.alignment.as_deref() == Some("center") {
+            0.
+        } else {
+            self.margin
+        };
         let count = if self.count == 0 {
-            ((extent - self.margin).max(0.) / stride)
+            ((extent - effective_margin).max(0.) / stride)
                 .ceil()
                 .clamp(0., 256.) as usize
         } else {
@@ -1278,7 +1284,15 @@ impl Effect {
         if let Some(g) = &self.glass {
             // The distance-field neighbourhood must include the whole bevel,
             // even with zero refraction (lighting/dispersion still use it).
-            return g.depth.max(g.bevel_size()) * (1. + (g.refraction + g.dispersion * 0.125) * 2.);
+            let bevel_halo = g.depth.max(g.bevel_size())
+                * (1. + (g.refraction.abs() + g.dispersion.abs() * 0.125) * 2.);
+            // Sketch liquid glass refraction reaches `|refraction| * 58.17`
+            // independently of `depth` (optics.rs).
+            if self.sketch_backdrop {
+                let refraction_halo = g.refraction.abs() * 58.17 + g.dispersion.abs() * 8.;
+                return bevel_halo.max(refraction_halo);
+            }
+            return bevel_halo;
         }
         if self.texture.is_some() {
             return self.radius * 2.;
@@ -1324,23 +1338,34 @@ impl Effect {
         }
     }
 
-    /// Sketch clamps frost at the lens aperture. An integral axis-aligned
-    /// capture shares its device lattice with the subsequent optical pass.
-    pub fn sketch_frost_aperture(&self, matrix: Transform, bounds: [f64; 4]) -> Option<Rect> {
+    /// Sketch clamps frost at the lens aperture. Expand subpixel or slightly
+    /// rotated device bounds to their enclosing pixel lattice so micro-nudges
+    /// and small rotations do not suddenly drop the aperture and bleed far
+    /// outside the lens.
+    pub fn sketch_frost_aperture(&self, _matrix: Transform, bounds: [f64; 4]) -> Option<Rect> {
         if !self.sketch_backdrop
             || self.kind != "glass"
             || self.radius <= 0.
             || self.glass.is_none()
             || self.gradient_blur.is_some()
-            || matrix.0[1] != 0.
-            || matrix.0[2] != 0.
-            || !bounds.iter().all(|value| value.fract() == 0.)
+            || !bounds.iter().all(|value| value.is_finite())
         {
             return None;
         }
         let [x, y, width, height] = bounds;
-        (width > 0. && height > 0.)
-            .then(|| Rect::new(x as i32, y as i32, width as u32, height as u32))
+        if width <= 0. || height <= 0. {
+            return None;
+        }
+        let x0 = x.floor();
+        let y0 = y.floor();
+        let x1 = (x + width).ceil();
+        let y1 = (y + height).ceil();
+        let rw = x1 - x0;
+        let rh = y1 - y0;
+        if !(rw > 0. && rh > 0. && rw <= f64::from(u32::MAX) && rh <= f64::from(u32::MAX)) {
+            return None;
+        }
+        Some(Rect::new(x0 as i32, y0 as i32, rw as u32, rh as u32))
     }
 
     pub(crate) fn backdrop_outset(&self, scale: f64) -> f64 {
@@ -1349,7 +1374,7 @@ impl Effect {
             // The uniform filter keeps the three-sigma pad. A progressive
             // mask must also cover the full footprint of its upper octave,
             // scaled by strongest stop and bounded within the 2048px halo cap.
-            if let Some(ramp) = self.sketch_ramp() {
+            let blur_pad = if let Some(ramp) = self.sketch_ramp() {
                 let strongest = ramp
                     .sketch
                     .as_ref()
@@ -1367,6 +1392,12 @@ impl Effect {
                 pad.max(reach).min(2048.)
             } else {
                 3. * sigma + 2.
+            };
+            let raw = blur_pad + self.material_halo() * scale;
+            if self.sketch_ramp().is_some() {
+                raw.min(2048.)
+            } else {
+                raw
             }
         } else {
             let raw = (self.blur_radius() * 2. + self.material_halo()) * scale;
@@ -1803,12 +1834,10 @@ impl Node {
         &self,
         color_management: Option<crate::color::ColorSettings>,
     ) -> f32 {
-        let figma_knockout = self.effects.iter().any(|effect| {
-            effect.visible
-                && effect.kind == "shadow"
-                && effect.show_shadow_behind_node == Some(false)
+        let figma_shadow = self.effects.iter().any(|effect| {
+            effect.visible && effect.kind == "shadow" && effect.show_shadow_behind_node.is_some()
         });
-        if !figma_knockout {
+        if !figma_shadow {
             return self.shadow_paint_alpha();
         }
         if !self.render_children().is_empty()

@@ -74,7 +74,7 @@ export function shortcutConflictCommand(combo: string, command: string, context:
 export function applyShortcutOverride(command: string, combo: string, context: ShortcutContext): ShortcutAssignmentResult {
   if (!isShortcutCombo(combo)) return { ok: false, reason: 'invalid' }
   const commandId = command.trim()
-  if (!/^[a-z][a-z0-9-]{1,64}$/.test(commandId)) return { ok: false, reason: 'invalid' }
+  if (commandId === 'opacity-digit' || !/^[a-z][a-z0-9-]{1,64}$/.test(commandId)) return { ok: false, reason: 'invalid' }
   const conflict = shortcutConflictCommand(combo, commandId, context)
   if (conflict) return { ok: false, reason: 'conflict', command: conflict }
   const current = interfacePreference.getSnapshot().shortcutOverrides

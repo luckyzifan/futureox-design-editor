@@ -367,6 +367,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   function applyDraftOperations(operations: { method: string; params?: Record<string, unknown> }[]): unknown {
     if (!operations.length) return null
     const state = ensureDraft()
+    findParentInDoc.invalidate(state.document)
     if (operationsMayNeedLayout(operations)) draftNeedsLayout = true
     let current = state
     const results: { method: string; result: unknown }[] = []
@@ -448,7 +449,6 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     if (draftNeedsLayout) resolveDraftLayout()
     return { document: draft.document, pageId: draft.pageId, selection: draft.selection }
   }
-  // The guest reads serialized snapshots derived from the current draft/editor state.
   const findParentInDoc = createSnapshotParentFinder()
 
   function failIfReplaced() {

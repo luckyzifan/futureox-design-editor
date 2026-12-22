@@ -351,6 +351,13 @@ export function clearVerifiedBundledFontCache(): void {
   verifiedBundledFontCache.clear()
 }
 
+export function peekVerifiedBundledFont(id: string): FontResource | undefined {
+  const face = selectableFaces.get(id)
+  if (!face) return undefined
+  const cached = verifiedBundledFontCache.get(bundledFontCacheKey(face))
+  return cached ? { ...cached } : undefined
+}
+
 function rememberVerifiedBundledFont(key: string, resource: Readonly<FontResource>): void {
   if (verifiedBundledFontCache.has(key)) verifiedBundledFontCache.delete(key)
   else if (verifiedBundledFontCache.size >= MAX_VERIFIED_BUNDLED_FONTS) {

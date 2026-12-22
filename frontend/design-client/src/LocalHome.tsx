@@ -151,26 +151,31 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   const el=entryMenu.current
   if(el){
    const rect=el.getBoundingClientRect()
-   const vw=typeof window==='undefined'?0:window.innerWidth
-   const vh=typeof window==='undefined'?0:window.innerHeight
+   const rawScale=typeof getComputedStyle==='function'&&typeof document!=='undefined'
+    ? parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--workspace-ui-scale')) : 1
+   const uiScale=Number.isFinite(rawScale)&&rawScale>0?rawScale:1
+   const vw=(typeof window==='undefined'?0:window.innerWidth)/uiScale
+   const vh=(typeof window==='undefined'?0:window.innerHeight)/uiScale
+   const menuW=rect.width/uiScale
+   const menuH=rect.height/uiScale
    if(menu.anchor==='cursor'){
-    if(rect.width>0||rect.height>0){
+    if(menuW>0||menuH>0){
      const clamped=clampFloatingMenuPosition({
-      anchorX:menu.x,anchorY:menu.y,menuWidth:rect.width,menuHeight:rect.height,
+      anchorX:menu.x/uiScale,anchorY:menu.y/uiScale,menuWidth:menuW,menuHeight:menuH,
       viewportWidth:vw,viewportHeight:vh,pad:MENU_VIEWPORT_PAD,
      })
      el.style.left=`${clamped.left}px`
      el.style.top=`${clamped.top}px`
      if(clamped.maxHeight!==undefined){el.style.maxHeight=`${clamped.maxHeight}px`;el.style.overflowY='auto'}
     }
-   }else if(rect.width>0&&rect.height>0&&(rect.right>vw-MENU_VIEWPORT_PAD||rect.bottom>vh-MENU_VIEWPORT_PAD||rect.left<MENU_VIEWPORT_PAD||rect.top<MENU_VIEWPORT_PAD)){
+   }else if(menuW>0&&menuH>0&&(rect.right/uiScale>vw-MENU_VIEWPORT_PAD||rect.bottom/uiScale>vh-MENU_VIEWPORT_PAD||rect.left/uiScale<MENU_VIEWPORT_PAD||rect.top/uiScale<MENU_VIEWPORT_PAD)){
     const triggerRect=entryMenuTrigger.current?.getBoundingClientRect()
     const clamped=clampFloatingMenuPosition({
-     anchorX:triggerRect?triggerRect.right-rect.width:rect.left,
-     anchorY:triggerRect?triggerRect.bottom+4:rect.top,
-     menuWidth:rect.width,menuHeight:rect.height,
+     anchorX:triggerRect?triggerRect.right/uiScale-menuW:rect.left/uiScale,
+     anchorY:triggerRect?triggerRect.bottom/uiScale+4:rect.top/uiScale,
+     menuWidth:menuW,menuHeight:menuH,
      viewportWidth:vw,viewportHeight:vh,pad:MENU_VIEWPORT_PAD,
-     flipAboveY:triggerRect?triggerRect.top-4:undefined,
+     flipAboveY:triggerRect?triggerRect.top/uiScale-4:undefined,
     })
     el.style.position='fixed'
     el.style.left=`${clamped.left}px`
@@ -561,7 +566,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
         onAuxClick={e=>{if(e.button!==1||disabled||entry.deleted)return;e.preventDefault();void run(()=>latest.current.open(entry.id))}}>{card}</button>}
     {!disabled&&<button type="button" className="local-home-entry-menu" aria-label={`${text.designEntryActions} · ${entry.name}`} aria-haspopup="menu" aria-expanded={menu?.id===entry.id}
       onClick={e=>{if(menu?.id===entry.id&&menu.anchor==='button')dismissEntryMenu(true);else openEntryMenu(entry.id,'button',0,0,e.currentTarget)}}><MoreVertical size={16}/></button>}
-    {menu?.id===entry.id&&<div ref={entryMenu} role="menu" className="local-home-entry-actions" data-anchor={menu.anchor} style={menu.anchor==='cursor'?{position:'fixed',left:menu.x,top:menu.y,right:'auto',bottom:'auto'}:undefined} aria-label={`${text.designEntryActions} · ${entry.name}`}
+    {menu?.id===entry.id&&<div ref={entryMenu} role="menu" className="local-home-entry-actions" data-anchor={menu.anchor} style={menu.anchor==='cursor'?(() => { const s = typeof getComputedStyle==='function'&&typeof document!=='undefined' ? parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--workspace-ui-scale')) : 1; const scale = Number.isFinite(s)&&s>0?s:1; return {position:'fixed',left:menu.x/scale,top:menu.y/scale,right:'auto',bottom:'auto'} })():undefined} aria-label={`${text.designEntryActions} · ${entry.name}`}
       onKeyDown={onMenuKeyDown} onBlur={e=>{
        if(e.relatedTarget instanceof Node&&e.relatedTarget!==entryMenuTrigger.current&&!e.currentTarget.contains(e.relatedTarget))dismissEntryMenu(false)
       }}>

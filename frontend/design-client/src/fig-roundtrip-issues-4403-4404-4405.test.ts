@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest'
 import { export_fig_relaxed_report_json, export_fig_report_json } from './generated/design-kernel/design_kernel'
+import { resolveFigOverlayPosition } from './fig-overlay-settings'
 import { importFig } from './import-fig'
 import { variableValue } from './design-system'
 import { blank, defaultTextStyle, node, paint, stroke, validateDocument, type DesignDocument, type Paint } from './model'
@@ -159,12 +160,17 @@ test('#4404 Rust WASM relaxed export downgrades imported features with notes', (
   validateDocument(doc)
   expect(() => export_fig_report_json(JSON.stringify(doc), undefined, undefined)).toThrow(/path text|repeat|whiteboard|overlay|prototype/)
   const [bytes, , , discarded] = export_fig_relaxed_report_json(JSON.stringify(doc), undefined, undefined) as [Uint8Array, string[], string[], string[]]
-  expect(discarded).toEqual(expect.arrayContaining(['discarded-text-path', 'discarded-repeat', 'discarded-whiteboard', 'discarded-overlay-settings']))
+  expect(discarded).toEqual(expect.arrayContaining(['discarded-text-path', 'discarded-repeat', 'discarded-whiteboard']))
+  expect(discarded).not.toContain('discarded-overlay-settings')
   const reopened = importFig(bytes)
   validateDocument(reopened.document)
   const byName = (name: string) => Object.values(reopened.document.nodes).find(n => n.name === name)!
   expect(byName('Path text').textPath).toBeUndefined()
   expect(byName('Repeated').repeat).toBeUndefined()
   expect(byName('Sticky').board).toBeUndefined()
-  expect(Object.values(reopened.document.prototype?.interactions || {}).flat()[0].actions[0].kind).toBe('overlay')
+  const overlayAction = Object.values(reopened.document.prototype?.interactions || {}).flat()[0].actions[0]
+  expect(overlayAction.kind).toBe('overlay')
+  const resolvedOverlay = resolveFigOverlayPosition(reopened.document, overlayAction.target!, overlayAction.overlayPosition)
+  expect(resolvedOverlay?.origin).toBe('center')
+  expect(resolvedOverlay?.closeOnOutsideClick).toBe(true)
 })
