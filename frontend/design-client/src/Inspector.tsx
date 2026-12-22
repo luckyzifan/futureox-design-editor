@@ -103,7 +103,7 @@ import {
   RotationAngleField,
   RotationOriginButton,
 } from './inspector-live-controls'
-import { memo, useEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { Plus, Minus, Trash2, ChevronUp, ChevronDown, Eye, EyeOff, Link2, Unlink2, Minimize2, RotateCw, Palette, Crosshair } from 'lucide-react'
 import type { Editor } from './engine'
 import { VectorBrushPanel } from './VectorBrushPanel'
@@ -224,53 +224,35 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     setGlassToOpen(null)
   }, [selectionKey, editor.sessionGeneration])
   const blendMenuLabel = tr('混合模式')
-  useEffect(() => {
-    let previewingMenuBlend = false
-    const clearBlendPreview = () => {
-      if (!previewingMenuBlend) return
-      previewingMenuBlend = false
-      editor.clearTransientPreview()
-    }
-    const onMouseOver = (event: MouseEvent) => {
-      const target = event.target as Element | null
-      const option = target?.closest<HTMLElement>('.menu-select-menu[role="listbox"] [role="option"][data-value]')
-      const menuEl = option?.closest<HTMLElement>('.menu-select-menu[role="listbox"]')
-      if (!option || !menuEl || menuEl.getAttribute('aria-label') !== blendMenuLabel) return
-      const value = option.dataset.value as NodeBlend | undefined
-      if (!value || !editor.state.selection.length) return
-      const validBlend = value === 'pass-through' || blends.includes(value as Blend)
-      if (!validBlend) return
-      previewingMenuBlend = true
-      editor.setTransientPreview(draft => {
-        for (const id of editor.state.selection) {
-          const nodeTarget = draft.nodes[id]
-          if (nodeTarget) nodeTarget.blend = value
-        }
-      })
-    }
-    const onMouseOut = (event: MouseEvent) => {
-      if (!previewingMenuBlend) return
-      const related = event.relatedTarget as Element | null
-      const relatedMenu = related?.closest<HTMLElement>('.menu-select-menu[role="listbox"]')
-      if (relatedMenu && relatedMenu.getAttribute('aria-label') === blendMenuLabel) return
-      clearBlendPreview()
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') clearBlendPreview()
-    }
-    const onPointerDown = () => { clearBlendPreview() }
-    document.addEventListener('mouseover', onMouseOver, true)
-    document.addEventListener('mouseout', onMouseOut, true)
-    document.addEventListener('keydown', onKeyDown, true)
-    document.addEventListener('pointerdown', onPointerDown, true)
-    return () => {
-      document.removeEventListener('mouseover', onMouseOver, true)
-      document.removeEventListener('mouseout', onMouseOut, true)
-      document.removeEventListener('keydown', onKeyDown, true)
-      document.removeEventListener('pointerdown', onPointerDown, true)
-      clearBlendPreview()
-    }
-  }, [editor, blendMenuLabel])
+  const previewingMenuBlend = useRef(false)
+  const clearBlendPreview = () => {
+    if (!previewingMenuBlend.current) return
+    previewingMenuBlend.current = false
+    editor.clearTransientPreview()
+  }
+  const onBlendMenuMouseOver = (event: React.MouseEvent<HTMLDivElement>) => {
+    const target = event.target as Element | null
+    const option = target?.closest<HTMLElement>('.menu-select-menu[role="listbox"] [role="option"][data-value]')
+    if (!option || event.currentTarget.getAttribute('aria-label') !== blendMenuLabel) return
+    const value = option.dataset.value as NodeBlend | undefined
+    if (!value || !editor.state.selection.length) return
+    const validBlend = value === 'pass-through' || blends.includes(value as Blend)
+    if (!validBlend) return
+    previewingMenuBlend.current = true
+    editor.setTransientPreview(draft => {
+      for (const id of editor.state.selection) {
+        const nodeTarget = draft.nodes[id]
+        if (nodeTarget) nodeTarget.blend = value
+      }
+    })
+  }
+  const onBlendMenuMouseOut = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (!previewingMenuBlend.current) return
+    const related = event.relatedTarget as Node | null
+    if (related instanceof Node && event.currentTarget.contains(related)) return
+    clearBlendPreview()
+  }
+  useEffect(() => () => clearBlendPreview(), [editor])
   const relaunchActions = useMemo(
     () => (n ? nodeRelaunchActions(s.doc, n.id) : pageRelaunchActions(s.doc, s.page)),
     [s.doc, n, s.page],
@@ -1398,6 +1380,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                       n.blend = value
                     })
                   }}
+                  onOpenChange={(open) => { if (!open) clearBlendPreview() }}
+                  onMenuMouseOver={onBlendMenuMouseOver}
+                  onMenuMouseOut={onBlendMenuMouseOut}
                 /></label>
             )
             const hasCorners = ['rectangle', 'frame', 'section'].includes(n.kind)

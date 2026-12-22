@@ -2,7 +2,7 @@ import { registerExports } from './register-exports.mjs'
 import { registerWorkspaceReads } from './workspace-reads.mjs'
 import { desktopText, detectSystemLocale, readInterfaceLocale, writeInterfaceLocale } from './native-locale.mjs'
 import { RecentDocumentsStore, recentMenuItemLabel } from './recent-documents.mjs'
-import { applyEditHistoryMenuLabels, buildViewMenu, editorMenuCommands, indexEditorMenuItems } from './application-menu.mjs'
+import { applyEditHistoryMenuLabels, applySketchMenuState, buildViewMenu, editorMenuCommands, indexEditorMenuItems } from './application-menu.mjs'
 import { buildApplicationMenuTemplate, linuxCommandMenu } from './app-menu-template.mjs'
 import { createDesktopPluginHost } from './ipc-plugin-handlers.mjs'
 import { runDesktopSmoke } from './smoke-runner.mjs'
@@ -133,6 +133,7 @@ let shortcutRecording = false
 let shortcutOverrides = {}
 let guidesLocked = false
 let rebuildApplicationMenu = () => {}
+let applicationMenu
 let editorMenuState
 let editorMenuItems = []
 let installedSketchPathAction = 'none'
@@ -161,6 +162,13 @@ function clearEditorMenuState() {
   shortcutRecording = false
   shortcutOverrides = {}
   refreshEditorMenu(false)
+}
+
+function refreshSketchViewMenu() {
+  return applySketchMenuState(applicationMenu, {
+    sketchView, sketchThumbnailChecked, sketchStackState, sketchSharedStyleState,
+    sketchLibrarySwap, sketchLibraryEdit, sketchFrameOrder, interfaceLocale,
+  })
 }
 const renderDiagnosticsEnabled = !app.isPackaged && ['1','detail'].includes(process.env.CORE_RENDER_DIAGNOSTICS)
 const terminalDiagnostics=createRenderDiagnostics({enabled:renderDiagnosticsEnabled,source:'host',session:Math.floor(Math.random()*1e12),sink:record=>console.log(PREFIX+JSON.stringify(record))})
@@ -1190,13 +1198,17 @@ register('set-sketch-view-options', value => {
     sketchStackState = nextStack
     sketchSharedStyleState = nextSharedStyle
     sketchView = nextView
-    if (interfaceMode === 'sketch' || value.pixelPreview !== undefined) rebuildApplicationMenu()
+    if ((interfaceMode === 'sketch' || value.pixelPreview !== undefined) && !refreshSketchViewMenu())
+      rebuildApplicationMenu()
   }
   return { status:'ok' }
 }, false)
 register('set-pixel-preview', value => {
   if (typeof value !== 'boolean') throw new TypeError('Unsupported pixel preview state')
-  if (value !== sketchView.pixelPreview) { sketchView = { ...sketchView, pixelPreview: value }; rebuildApplicationMenu() }
+  if (value !== sketchView.pixelPreview) {
+    sketchView = { ...sketchView, pixelPreview: value }
+    if (!refreshSketchViewMenu()) rebuildApplicationMenu()
+  }
   return { status: 'ok' }
 }, false)
 register('set-sketch-smart-layout-pause', value => {
@@ -3113,6 +3125,7 @@ async function buildWindow() {
     editorMenuItems = indexEditorMenuItems(menu)
     refreshEditorMenu(focused)
     const applied = Menu.setApplicationMenu(menu)
+    applicationMenu = menu
     if (process.platform === 'linux' && window && !window.isDestroyed()) {
       // Keep the application menu for its accelerators, but never let the
       // hidden native GTK menu bar return on Alt (#3399).

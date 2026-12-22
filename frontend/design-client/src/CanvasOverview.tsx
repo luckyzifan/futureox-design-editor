@@ -1,11 +1,11 @@
-import { useMemo, useRef } from 'react'
+import { memo, useMemo, useRef } from 'react'
 import type { Editor, View } from './engine'
 import { unionBounds, type SceneEntry } from './geometry'
 import type { Bounds } from './model'
 
 const SIZE = { width: 156, height: 112 }
 
-export function CanvasOverview({ editor, entries, view, size, contentBounds, label }: {
+export const CanvasOverview = memo(function CanvasOverview({ editor, entries, view, size, contentBounds, label }: {
   editor: Editor
   entries: readonly SceneEntry[]
   view: View
@@ -79,4 +79,4 @@ export function CanvasOverview({ editor, entries, view, size, contentBounds, lab
       : <rect {...map(content)} className="canvas-overview-layer" />}
     <rect {...viewport} className="canvas-overview-viewport" data-testid="canvas-overview-viewport" />
   </svg>
-}
+})

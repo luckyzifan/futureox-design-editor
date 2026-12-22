@@ -4,6 +4,7 @@ import { ActionContextMenu } from './ActionContextMenu'
 import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
 import type { Editor } from './engine'
 import type { DesignDocument } from './model'
+import { allParents } from './geometry'
 import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
 import { SketchLibraryActions } from './SketchLibraryActions'
 import { assetLink, editLibrary } from './sketch-library-links'
@@ -110,6 +111,7 @@ export function SketchAssetBrowser({
   }, [initialAssetId, items])
   const [menu, setMenu] = useState<{ x: number; y: number }>()
   const [removal, setRemoval] = useState<{ doc: DesignDocument; items: Asset[] }>()
+  const parents = useMemo(() => allParents(doc), [doc])
   const folders = useMemo(() => directories(items), [items])
   const parent = folders.includes(folder) ? folder : ''
   const sections = useMemo(() => {
@@ -147,7 +149,7 @@ export function SketchAssetBrowser({
       editLibrary(editor, link)
       return
     }
-    if (!editor || editor.authoredDocument !== doc || !editor.switchPage(assetPage(doc, item.id))) return
+    if (!editor || editor.authoredDocument !== doc || !editor.switchPage(assetPage(doc, item.id, parents))) return
     editor.select([item.id])
     returnToCanvas()
     editor.requestReveal([item.id])
@@ -544,7 +546,7 @@ export function SketchAssetBrowser({
                 }}
               >
                 <span className="asset-preview">
-                  <SketchAssetPreview doc={doc} item={item} category={category} icon={icon} />
+                  <SketchAssetPreview doc={doc} item={item} category={category} icon={icon} parents={parents} />
                 </span>
                 <span className="asset-name">{leaf(item.name)}</span>
                 <small>{c ? '#' + c.hex + ' — ' + c.percent + '%' : item.detail}</small>

@@ -1,12 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { allParents } from './geometry'
-import type { DesignDocument } from './model'
+import type { DesignDocument, DesignNode } from './model'
 import { styleSpecimen } from './sketch-shared-style'
 import { colorFields, type Asset } from './sketch-assets'
 import type { SketchComponentCategory } from './SketchComponentsView'
 
-export function assetPage(doc: DesignDocument, id: string) {
-  const parents = allParents(doc)
+export function assetPage(doc: DesignDocument, id: string, parents: ReadonlyMap<string, string> = allParents(doc)) {
   while (parents.has(id)) id = parents.get(id)!
   return id
 }
@@ -28,17 +27,130 @@ function objectId(value: unknown): string {
 }
 
 /** Semantic identity of everything the exported node thumbnail reads. An
- * unrelated document edit keeps the same node/ancestor references, so the
- * mounted preview and its object URL survive instead of re-exporting. */
-function nodePreviewKey(doc: DesignDocument, id: string): string {
+ * unrelated document edit keeps the same node/ancestor/style/variable
+ * references, so the mounted preview and its object URL survive instead of
+ * re-exporting. */
+export function assetPreviewKey(doc: DesignDocument, id: string, parents: ReadonlyMap<string, string> = allParents(doc)): string {
   const node = doc.nodes[id]
   if (!node) return `missing:${doc.id}:${id}`
-  const parents = allParents(doc)
   let key = `${doc.id}:${id}:${objectId(node)}`
   let depth = 0
   for (let parent = parents.get(id); parent && depth < 128; parent = parents.get(parent), depth++)
     key += `:${parent}:${objectId(doc.nodes[parent])}`
-  return `${key}:${objectId(doc.colorManagement)}:${objectId(doc.fonts)}:${objectId(doc.designSystem)}:${doc.rasterProfile ?? ''}`
+  const system = doc.designSystem
+  type ReferenceRecord = { styleRefs?: Record<string, string>; bindings?: Record<string, string>; variableModes?: Record<string, string> }
+  const styleIds = new Set<string>(), variableIds = new Set<string>(), collectionIds = new Set<string>()
+  const pageModes = new Set<object>()
+  const seen = new Set<string>()
+  const collectRecord = (record: ReferenceRecord | undefined) => {
+    if (!record) return
+    for (const styleId of Object.values(record.styleRefs ?? {})) styleIds.add(styleId)
+    for (const variableId of Object.values(record.bindings ?? {})) variableIds.add(variableId)
+    for (const collectionId of Object.keys(record.variableModes ?? {})) collectionIds.add(collectionId)
+  }
+  const visit = (current: DesignNode, descendants: boolean) => {
+    if (seen.has(current.id)) return
+    seen.add(current.id)
+    collectRecord(current)
+    if (current.instance) for (const override of Object.values(current.instance.overrides ?? {}))
+      collectRecord(override as ReferenceRecord | undefined)
+    if (descendants) for (const childId of current.children) {
+      const child = doc.nodes[childId]
+      if (child) visit(child, true)
+    }
+  }
+  visit(node, true)
+  for (let parent = parents.get(id), up = 0; parent && up < 128; parent = parents.get(parent), up++) {
+    const ancestor = doc.nodes[parent]
+    if (ancestor) { collectRecord(ancestor); continue }
+    const page = doc.pages.find(entry => entry.id === parent)
+    if (page?.variableModes) {
+      collectRecord(page)
+      pageModes.add(page.variableModes)
+    }
+    break
+  }
+  const styles: string[] = []
+  for (const styleId of [...styleIds].sort()) {
+    const style = system?.styles[styleId]
+    styles.push(`${styleId}:${style ? objectId(style) : ''}`)
+    if (style) for (const variableId of Object.values(style.bindings ?? {})) variableIds.add(variableId)
+  }
+  const variables: string[] = []
+  const collections: string[] = []
+  const seenVariables = new Set<string>(), seenCollections = new Set<string>()
+  const pendingVariables = [...variableIds], pendingCollections = [...collectionIds]
+  while (pendingVariables.length || pendingCollections.length) {
+    while (pendingVariables.length) {
+      const variableId = pendingVariables.pop()!
+      if (seenVariables.has(variableId)) continue
+      seenVariables.add(variableId)
+      const variable = system?.variables[variableId]
+      variables.push(`${variableId}:${variable ? objectId(variable) : ''}`)
+      if (!variable) continue
+      pendingCollections.push(variable.collection)
+      for (const value of Object.values(variable.values ?? {})) {
+        if (value && typeof value === 'object' && 'alias' in value) pendingVariables.push(String(value.alias))
+      }
+    }
+    while (pendingCollections.length) {
+      const collectionId = pendingCollections.pop()!
+      if (seenCollections.has(collectionId)) continue
+      seenCollections.add(collectionId)
+      const collection = system?.collections[collectionId]
+      collections.push(`${collectionId}:${collection ? objectId(collection) : ''}:${system?.activeModes?.[collectionId] ?? ''}`)
+      if (!collection) continue
+      if (collection.extendsCollectionId) pendingCollections.push(collection.extendsCollectionId)
+      for (const overrides of Object.values(collection.overrides ?? {})) {
+        for (const value of Object.values(overrides ?? {})) {
+          if (value && typeof value === 'object' && 'alias' in value) pendingVariables.push(String(value.alias))
+        }
+      }
+    }
+  }
+  variables.sort()
+  collections.sort()
+  const pageModesKey = [...pageModes].map(objectId).join(',')
+  return `${key}:${objectId(doc.colorManagement)}:${objectId(doc.fonts)}:${doc.rasterProfile ?? ''}:${system?.sketchContainers?.sketchDocumentColorSpace ?? ''}:${styles.join(',')}:${variables.join(',')}:${collections.join(',')}:${pageModesKey}`
+}
+
+export function stylePreviewKey(doc: DesignDocument, id: string): string {
+  const style = doc.designSystem?.styles[id]
+  const fidelity = (doc.designSystem?.sketchContainers?.sharedStyleFidelity as Record<string, unknown> | undefined)?.[id]
+  return `style:${id}:${objectId(style)}:${objectId(doc.fonts)}:${objectId(doc.colorManagement)}:${doc.rasterProfile ?? ''}:${objectId(fidelity)}`
+}
+
+export const ASSET_PREVIEW_CACHE_LIMIT = 64
+const previewCache = new Map<string, string>()
+
+export function cachedAssetPreview(key: string): string | undefined {
+  const url = previewCache.get(key)
+  if (url === undefined) return
+  previewCache.delete(key)
+  previewCache.set(key, url)
+  return url
+}
+
+export function rememberAssetPreview(key: string, blob: Blob): string | undefined {
+  const existing = cachedAssetPreview(key)
+  if (existing !== undefined) return existing
+  if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') return undefined
+  const url = URL.createObjectURL(blob)
+  previewCache.set(key, url)
+  while (previewCache.size > ASSET_PREVIEW_CACHE_LIMIT) {
+    const oldest = previewCache.keys().next().value
+    if (oldest === undefined) break
+    const stale = previewCache.get(oldest)
+    previewCache.delete(oldest)
+    if (stale && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(stale)
+  }
+  return url
+}
+
+export function clearAssetPreviewCache(): void {
+  for (const url of previewCache.values())
+    if (typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(url)
+  previewCache.clear()
 }
 
 const previewWatchers = new Map<Element, () => void>()
@@ -77,23 +189,29 @@ function observePreview(element: Element, onVisible: () => void): () => void {
   }
 }
 
-function NodePreview({ doc, id, fallback, previewKey }: { doc: DesignDocument; id: string; fallback: ReactNode; previewKey?: string }) {
+function NodePreview({ doc, id, fallback, previewKey, parents }: {
+  doc: DesignDocument; id: string; fallback: ReactNode; previewKey?: string; parents?: ReadonlyMap<string, string>
+}) {
   const host = useRef<HTMLSpanElement>(null)
-  const key = useMemo(() => previewKey ?? nodePreviewKey(doc, id), [doc, id, previewKey])
+  const parentMap = useMemo(() => parents ?? allParents(doc), [parents, doc])
+  const key = useMemo(() => previewKey ?? assetPreviewKey(doc, id, parentMap), [doc, id, previewKey, parentMap])
   const [preview, setPreview] = useState<{ key: string; src: string }>()
   useEffect(() => {
     if (!key || preview?.key === key || !host.current) return
     let alive = true
-    let createdUrl: string | undefined
     let reader: FileReader | undefined
     const abort = new AbortController()
+    const cached = cachedAssetPreview(key)
+    if (cached) { setPreview({ key, src: cached }); return }
     const render = () => {
       previews = previews
         .then(async () => {
           if (!alive || abort.signal.aborted) return
+          const cached = cachedAssetPreview(key)
+          if (cached) { setPreview({ key, src: cached }); return }
           try {
             const { exportImage, rasterExportBounds } = await import('./export')
-            const page = assetPage(doc, id)
+            const page = assetPage(doc, id, parentMap)
             const target = { kind: 'selection' as const, nodeIds: [id] }
             const bounds = rasterExportBounds(doc, page, target)
             const scale = Math.min(2, 480 / Math.max(1, bounds.width, bounds.height))
@@ -101,9 +219,8 @@ function NodePreview({ doc, id, fallback, previewKey }: { doc: DesignDocument; i
             if (!alive || abort.signal.aborted) return
             if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
               try {
-                createdUrl = URL.createObjectURL(result.blob)
-                setPreview({ key, src: createdUrl })
-                return
+                const src = rememberAssetPreview(key, result.blob)
+                if (src) { setPreview({ key, src }); return }
               } catch (error) { void error }
             }
             await new Promise<void>((resolve, reject) => {
@@ -129,7 +246,6 @@ function NodePreview({ doc, id, fallback, previewKey }: { doc: DesignDocument; i
       stop()
       abort.abort()
       reader?.abort()
-      if (createdUrl && typeof URL.revokeObjectURL === 'function') URL.revokeObjectURL(createdUrl)
     }
   }, [key])
   return (
@@ -140,11 +256,7 @@ function NodePreview({ doc, id, fallback, previewKey }: { doc: DesignDocument; i
 }
 
 function StylePreview({ doc, id, fallback }: { doc: DesignDocument; id: string; fallback: ReactNode }) {
-  const style = doc.designSystem?.styles[id]
-  const key = useMemo(
-    () => `style:${id}:${objectId(style)}:${objectId(doc.fonts)}:${objectId(doc.colorManagement)}:${objectId(doc.designSystem)}`,
-    [doc.designSystem, doc.fonts, doc.colorManagement, id, style],
-  )
+  const key = useMemo(() => stylePreviewKey(doc, id), [doc, id])
   const sample = useMemo(() => styleSpecimen(doc, id), [key])
   return <NodePreview {...sample} previewKey={key} fallback={fallback} />
 }
@@ -154,11 +266,13 @@ export function SketchAssetPreview({
   item,
   category,
   icon,
+  parents,
 }: {
   doc: DesignDocument
   item: Asset
   category: SketchComponentCategory
   icon: ReactNode
+  parents?: ReadonlyMap<string, string>
 }) {
   if (item.color) {
     const fields = colorFields(item.color, doc.colorManagement?.documentSpace)
@@ -169,6 +283,6 @@ export function SketchAssetPreview({
     return <span className="asset-color-chip" style={{ backgroundColor: color }} />
   }
   if (category === 'symbols' || category === 'frames' || category === 'graphics')
-    return <NodePreview id={item.id} doc={doc} fallback={icon} />
+    return <NodePreview id={item.id} doc={doc} fallback={icon} parents={parents} />
   return doc.designSystem?.styles[item.id] ? <StylePreview doc={doc} id={item.id} fallback={icon} /> : icon
 }

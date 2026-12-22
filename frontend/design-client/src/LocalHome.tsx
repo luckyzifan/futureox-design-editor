@@ -329,12 +329,21 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   // it only leaves the search input, and Home stays mounted.
   if(document.activeElement===search.current)search.current?.blur()
  }
- const pool=(section==='trash'&&(source.listDeletedPage ?? source.listDeleted ?? source.listTrash)?deletedEntries:entries).map(entry =>
-   entry.format || !homeMeta.formats[entry.id] ? entry : { ...entry, format: homeMeta.formats[entry.id] }
- )
- const ordered=visibleHomeEntries(pool,{section,folderId,query,format,sort,direction,organization,locale})
- const orderedIds=ordered.map(entry=>entry.id)
- const orderedIdsKey=orderedIds.join('\0')
+ const listDeleted = section === 'trash' && (source.listDeletedPage ?? source.listDeleted ?? source.listTrash)
+ const { ordered, orderedIds, orderedIdsKey, newest, previewKey } = useMemo(() => {
+  const pool=(listDeleted?deletedEntries:entries).map(entry =>
+    entry.format || !homeMeta.formats[entry.id] ? entry : { ...entry, format: homeMeta.formats[entry.id] }
+  )
+  const ordered=visibleHomeEntries(pool,{section,folderId,query,format,sort,direction,organization,locale})
+  const orderedIds=ordered.map(entry=>entry.id)
+  return {
+   ordered,
+   orderedIds,
+   orderedIdsKey: orderedIds.join('\0'),
+   newest: [...entries].filter(entry=>!entry.deleted).sort((a,b)=>b.updatedAt-a.updatedAt)[0],
+   previewKey: ordered.slice(0,PREVIEW_LIMIT).map(entry=>`${entry.id}:${entry.revision}`).join('|'),
+  }
+ }, [listDeleted, deletedEntries, entries, homeMeta.formats, section, folderId, query, format, sort, direction, organization, locale])
  const orderedIdSet=useMemo(()=>new Set(orderedIds),[orderedIdsKey])
  const visibleSelected=useMemo(()=>selected.filter(id=>orderedIdSet.has(id)),[selected,orderedIdSet])
  const visibleSelectedSet=useMemo(()=>new Set(visibleSelected),[visibleSelected])
@@ -348,7 +357,6 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   if(anchor.current&&!visibleSet.has(anchor.current))anchor.current=null
  },[orderedIdsKey])
  const currentHasMore=section==='trash'?deletedHasMore:hasMore
- const newest=[...entries].filter(entry=>!entry.deleted).sort((a,b)=>b.updatedAt-a.updatedAt)[0]
  const continueName=onContinue&&newest?newest.name:currentName
  const continueLabel = locale === 'en' ? `Continue editing · ${continueName}` : `继续编辑 · ${continueName}`
  const savedWhere = source.kind === 'web-local' ? text.savedInBrowser : text.savedOnComputer
@@ -360,8 +368,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   templates: text.homeTemplates, libraries: text.homeLibraries, trash: text.trash,
  }
  const sectionIcon = (id: HomeSection) => id==='drafts'?File:id==='starred'?Star:id==='projects'?Folder:id==='templates'?LayoutTemplate:id==='libraries'?Library:id==='trash'?Trash2:File
- const previewKey=ordered.slice(0,PREVIEW_LIMIT).map(entry=>`${entry.id}:${entry.revision}`).join('|')
- const entryKeySignature=entries.map(entry=>`${entry.id}:${entry.revision}`).join('|')
+ const entryKeySignature=useMemo(()=>entries.map(entry=>`${entry.id}:${entry.revision}`).join('|'),[entries])
  useEffect(()=>{
   // Retain preview URLs and settled markers only for entries still present in
   // the active listing; versioned revisions from long sessions cannot accumulate.
