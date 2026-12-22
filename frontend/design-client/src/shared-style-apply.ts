@@ -5,6 +5,11 @@ import type { DesignDocument, DesignNode } from './model'
 export type SharedStyleField = 'fills' | 'strokes' | 'textStyle' | 'effects' | 'layoutGrids'
 export type SharedStyleRecord = DesignSystem['styles'][string]
 
+/** Layout grids are authored only on frames, components and instances. */
+export function supportsLayoutGridStyle(node: DesignNode) {
+  return node.kind === 'frame' || !!node.component || !!node.instance
+}
+
 export function compatibleSharedStyle(field: SharedStyleField, style: SharedStyleRecord): boolean {
   if (field === 'fills') {
     return style.kind === 'paint' && (Array.isArray(style.value) && style.value.length > 0 || !style.strokes?.length)
@@ -113,7 +118,7 @@ export function applySharedStyleInDraft(
   const style = doc.designSystem?.styles[styleId]
   if (!target || !style || !compatibleSharedStyle(field, style)) return false
   if (field === 'textStyle' && target.kind !== 'text') return false
-  if (field === 'layoutGrids' && target.kind !== 'frame') return false
+  if (field === 'layoutGrids' && !supportsLayoutGridStyle(target)) return false
   const matches = (path: string) => sharedStyleTargetsField(field, style, path)
   let clearedBindings = false
   if (target.bindings) {
