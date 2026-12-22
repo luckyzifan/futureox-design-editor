@@ -3779,11 +3779,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     const releaseCapture = () => { if (host.current?.hasPointerCapture(e.pointerId)) host.current.releasePointerCapture(e.pointerId) }
     actionTrace.event(CanvasAction.grab, ActionSource.pointer, ActionOutcome.observed, ActionReason.none, { modifiers: modifierBits(e), lockedCount: actionTrace.enabled ? editor.state.selection.filter(id => editor.state.doc.nodes[id]?.locked).length : 0 })
     const capturedView = { ...displayViewRef.current }
-    const screen = screenPoint(e),
-      p = screenToWorld(capturedView, screen),
-      s = editor.state
-    if (!kind && !navigation && e.button === 0 && selectionFeedback.locked && (s.tool === 'select' || s.tool === 'multiselect' || s.tool === 'scale') &&
-        blocksLockedSelectionPointer(s.doc, s.selection, p, selectionChromeCorners, displayedHoverHit(p, true, true), editor.parentMap(s.doc))) { releaseCapture(); return }
+    const screen = screenPoint(e), p = screenToWorld(capturedView, screen), s = editor.state
+    if (!kind && !navigation && e.button === 0 && selectionFeedback.locked && (s.tool === 'select' || s.tool === 'multiselect' || s.tool === 'scale') && blocksLockedSelectionPointer(s.doc, s.selection, p, selectionChromeCorners, displayedHoverHit(p, true, true), editor.parentMap(s.doc))) { releaseCapture(); return }
     if (rotationShortcut.current) {
       if (!kind && e.button === 0 && !space.current && s.tool === 'select' && editor.topSelection().length > 0 &&
           !pointInContours(p, [selectionChromeCorners])) kind = 'rotate'
