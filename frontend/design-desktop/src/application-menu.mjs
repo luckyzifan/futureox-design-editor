@@ -256,12 +256,7 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
         { label: 'Comments', submenu: [
           { id: 'sketch-view-comments', label: 'Show Comments', type: 'checkbox', checked: sketchView.comments, ...(platform === 'darwin' ? { accelerator: 'Control+N' } : {}), registerAccelerator: false,
             click: item => { if (item) item.checked = sketchView.comments; sendCommand('sketch-show-comments') } },
-          // Chromium views menus right-align accelerators to one column, but the
-          // widest label+accelerator row keeps only its 8px inter-column gap.
-          // Reserve a little extra space on Linux so this shortcut separates
-          // from the label like Show Comments (#3333).
           { id: 'sketch-view-resolved', label: 'Include Resolved', type: 'checkbox', checked: sketchView.resolved, ...(platform === 'darwin' ? { accelerator: 'Control+Shift+N' } : {}), registerAccelerator: false,
-            ...(platform === 'linux' ? { shortcutGap: true } : {}),
             click: item => { if (item) item.checked = sketchView.resolved; sendCommand('sketch-include-resolved') } },
         ] },
         { label: 'Show/Hide Inspector', accelerator: crossPlatformAccelerator('Alt+Command+2', 'CmdOrCtrl+Alt+2', platform), registerAccelerator: false, click: () => sendCommand('toggle-right-inspector') },
