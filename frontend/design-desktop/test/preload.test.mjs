@@ -79,6 +79,7 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
       'setPixelPreview',
       'setSketchSmartLayoutPause',
       'setFigmaReviewVisibility',
+      'setFigmaViewOptions',
       'setFigmaKeyboardLayout',
       'setFigmaPropertyLabels',
       'setShortcutOverrides',
@@ -975,6 +976,22 @@ test('local design settings expose fixed method lists and dispatch through their
     await api[name].list()
     assert.deepEqual(calls.at(-1), ['design-desktop:' + route + '-list', undefined])
   }
+})
+
+test('layout and Figma view IPC channels stay narrow and forward complete state', async () => {
+  const { api, calls } = load()
+  assert.deepEqual(await api.setInterfaceMode('figma'), { status: 'ok' })
+  assert.deepEqual(calls.at(-1), ['design-desktop:set-interface-mode', 'figma'])
+  const state = {
+    sketchView: { commandBar: 'Mod+K', selection: true, highlight: true, guides: true, comments: true, resolved: false },
+    sketchPause: null,
+    figmaView: { pixelGrid: true, layoutGrids: false, rulers: true, outlines: false, pixelPreview: false },
+    figmaReview: { comments: true, annotations: true, maskOutlines: false, frameOutlines: false, showSlices: true },
+  }
+  await api.setInterfaceMode('sketch', state)
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))), ['design-desktop:set-interface-mode', { mode: 'sketch', ...state }])
+  await api.setFigmaViewOptions(state.figmaView)
+  assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))), ['design-desktop:set-figma-view-options', state.figmaView])
 })
 
 test('Figma review visibility has an isolated IPC channel and independent native checkboxes', async () => {  const { api, calls } = load()

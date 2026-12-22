@@ -79,7 +79,15 @@ export function nativeShortcutRoute(input, platform, interfaceMode = 'figma', fi
   const composing = input.isComposing || input.keyCode === 229 || key === 'dead' || key === 'process'
   if (composing) return { suppressMenu: true, consume: false }
   const mod = platform === 'darwin' ? input.meta && !input.control : input.control && !input.meta
-  if (!mod) return { suppressMenu: false, consume: false }
+  // Backspace/Delete are renderer-owned single-key commands. On Linux the
+  // hidden native Edit > Delete item can still race the canvas when the
+  // application menu is hidden, and a second dispatch lands after Sketch has
+  // already moved selection to the neighboring frame (#5199). Suppress menu
+  // shortcuts for these keys so the renderer handles them exactly once; text
+  // inputs still receive the browser's native editing default.
+  const rendererDelete = key === 'backspace' || key === 'delete' ||
+    input.code === 'Backspace' || input.code === 'Delete'
+  if (!mod) return { suppressMenu: rendererDelete && input.type !== 'keyUp', consume: false }
   // Electron does not expose AltGraph here. Let renderer getModifierState make
   // that distinction on Windows/Linux, without a native accelerator racing it.
   if (platform !== 'darwin' && input.alt) return { suppressMenu: true, consume: false }

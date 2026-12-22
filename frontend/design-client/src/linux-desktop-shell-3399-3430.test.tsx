@@ -362,6 +362,43 @@ test('#5155.3 Linux App menu arms Rounded Rectangle and Triangle from canvas and
   expect(setSketchViewOptions.mock.calls.at(-1)?.[0]).toMatchObject({ commandBar: 'Mod+/' })
 }, 120_000)
 
+test('#5258 Linux AppMenuBar closes an open dropdown on mode change and retries a stale host menu response', async () => {
+  const groupsFor = (mode: 'figma' | 'sketch') => buildAppMenuBarModel(mode).map(menu => menu.id !== 'file' ? [] : [
+    { command: 'open' as const, label: mode === 'sketch' ? '实时 Sketch 菜单' : '实时 Figma 菜单', group: '', disabled: false, shortcut: 'Ctrl+O' },
+  ])
+  let currentMode: 'figma' | 'sketch' = 'figma'
+  let staleOnce = false
+  const linuxMenuModel = vi.fn(async () => {
+    if (staleOnce) {
+      staleOnce = false
+      return { status: 'ok' as const, mode: 'figma' as const, locale: 'zh-CN' as const, groups: groupsFor('figma') }
+    }
+    return { status: 'ok' as const, mode: currentMode, locale: 'zh-CN' as const, groups: groupsFor(currentMode) }
+  })
+  const desktop = { linuxMenuModel } as unknown as DesktopBridge
+  await act(async () => {
+    root.render(<AppMenuBar uiMode="figma" locale="zh-CN" desktop={desktop} onCommand={() => {}} />)
+    for (let i = 0; i < 10; i++) await Promise.resolve()
+  })
+  const trigger = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('.app-menu-trigger')]
+    .find(button => button.textContent === label)!
+  await act(async () => trigger('文件').click())
+  expect(document.querySelector('.app-menu-dropdown')?.textContent).toContain('实时 Figma 菜单')
+  currentMode = 'sketch'
+  staleOnce = true
+  await act(async () => {
+    root.render(<AppMenuBar uiMode="sketch" locale="zh-CN" desktop={desktop} onCommand={() => {}} />)
+    for (let i = 0; i < 10; i++) await Promise.resolve()
+  })
+  expect(document.querySelector('.app-menu-dropdown')).toBeNull()
+  await settle(() => linuxMenuModel.mock.calls.length >= 3)
+  await act(async () => {
+    for (let i = 0; i < 10; i++) await Promise.resolve()
+  })
+  await act(async () => trigger('文件').click())
+  expect(document.querySelector('.app-menu-dropdown')?.textContent).toContain('实时 Sketch 菜单')
+})
+
 test('Linux menu displays the current host commands, disabled states and literal punctuation separately', async () => {
   const received: DesktopCommand[] = []
   const desktop = {

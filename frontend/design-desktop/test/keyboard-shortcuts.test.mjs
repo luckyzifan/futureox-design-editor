@@ -108,6 +108,30 @@ for (const platform of ['darwin', 'win32', 'linux']) {
   })
 }
 
+for (const platform of ['darwin', 'win32', 'linux']) {
+  test(`${platform}: plain Backspace and Delete suppress native menu shortcuts so Sketch deletes once`, () => {
+    for (const key of ['Backspace', 'Delete']) {
+      const down = input(key, { code: key })
+      assert.deepEqual(nativeShortcutRoute(down, platform, 'sketch'), { suppressMenu: true, consume: false })
+      assert.equal(nativeShortcutRoute({ ...down, isAutoRepeat: true }, platform, 'sketch').suppressMenu, true)
+      assert.deepEqual(nativeShortcutRoute({ ...down, type: 'keyUp' }, platform, 'sketch'), { suppressMenu: false, consume: false })
+      // Shift+Delete/Backspace is still a renderer-owned variant (Delete and Heal).
+      assert.equal(nativeShortcutRoute({ ...down, shift: true }, platform, 'figma').suppressMenu, true)
+
+      const commands = [], menus = []
+      let prevented = 0
+      const consumed = forwardNativeEditorShortcut({ preventDefault() { prevented++ } }, down, {
+        platform, interfaceMode: 'sketch', sendCommand: command => commands.push(command),
+        setIgnoreMenuShortcuts: value => menus.push(value),
+      })
+      assert.equal(consumed, false)
+      assert.equal(prevented, 0)
+      assert.deepEqual(commands, [])
+      assert.deepEqual(menus, [true])
+    }
+  })
+}
+
 test('Sketch Control+P is host-owned so Linux print cannot swallow Show Pixels on Zoom', () => {
   for (const platform of ['darwin', 'linux', 'win32']) {
     const control = platform === 'darwin' ? { control: true, meta: false } : { control: true, meta: false }

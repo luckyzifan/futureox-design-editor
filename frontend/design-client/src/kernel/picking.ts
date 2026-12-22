@@ -255,38 +255,42 @@ export function kernelSpatialDocument(doc: DesignDocument): DesignDocument {
             sameOwnFieldsExcept(transition.before, doc, 'nodes') && ids.size > 0) {
           let transformOnly = true
           let derivedGeometryOnly = true
+          let flatOnly = true
           for (const id of ids) {
             const old = transition.before.nodes[id], next = doc.nodes[id]
             if (!old || !next || !validNodeTransform(next.transform) || next.spatial !== undefined || next.repeat !== undefined) {
               transformOnly = false
               derivedGeometryOnly = false
+              flatOnly = false
               break
             }
+            if (old.spatial !== undefined || old.repeat !== undefined) flatOnly = false
             if (!sameOwnFieldsExcept(old, next, 'transform')) {
               transformOnly = false
               if (!Number.isFinite(next.width) || next.width <= 0 || next.width > 1e7 ||
                   !Number.isFinite(next.height) || next.height <= 0 || next.height > 1e7) {
                 derivedGeometryOnly = false
-                break
-              }
-              const oldKeys = Object.keys(old) as (keyof DesignNode)[]
-              const nextKeys = Object.keys(next) as (keyof DesignNode)[]
-              const allowedKeys = new Set<string>(['transform', 'derivedPath', 'vectorGeometry', 'width', 'height'])
-              for (const k of oldKeys) {
-                if (!allowedKeys.has(k) && (!Object.hasOwn(next, k) || !Object.is(old[k], next[k]))) {
-                  derivedGeometryOnly = false
-                  break
-                }
+                continue
               }
               if (derivedGeometryOnly) {
-                for (const k of nextKeys) {
-                  if (!allowedKeys.has(k) && (!Object.hasOwn(old, k) || !Object.is(old[k], next[k]))) {
+                const oldKeys = Object.keys(old) as (keyof DesignNode)[]
+                const nextKeys = Object.keys(next) as (keyof DesignNode)[]
+                const allowedKeys = new Set<string>(['transform', 'derivedPath', 'vectorGeometry', 'width', 'height'])
+                for (const k of oldKeys) {
+                  if (!allowedKeys.has(k) && (!Object.hasOwn(next, k) || !Object.is(old[k], next[k]))) {
                     derivedGeometryOnly = false
                     break
                   }
                 }
+                if (derivedGeometryOnly) {
+                  for (const k of nextKeys) {
+                    if (!allowedKeys.has(k) && (!Object.hasOwn(old, k) || !Object.is(old[k], next[k]))) {
+                      derivedGeometryOnly = false
+                      break
+                    }
+                  }
+                }
               }
-              if (!derivedGeometryOnly) break
             }
           }
           if (transformOnly) {
@@ -296,6 +300,19 @@ export function kernelSpatialDocument(doc: DesignDocument): DesignDocument {
               return doc
             }
           } else if (derivedGeometryOnly) {
+            let addedBytes = 0
+            for (const id of ids) addedBytes += JSON.stringify(doc.nodes[id]).length * 3 + 256
+            const remaining = baseBytes - addedBytes
+            if (remaining >= 0) {
+              spatialViews.set(doc, { view: doc, flatPoseBytes: remaining, hasRepeats: baseView?.hasRepeats })
+              return doc
+            }
+          } else if (flatOnly) {
+            // A flat document has no spatial projection to rebuild when only
+            // authored properties (such as export settings) change. Reuse the
+            // flat view and charge the changed records against the document
+            // byte budget instead of re-serializing and projecting the whole
+            // document on every inspector edit.
             let addedBytes = 0
             for (const id of ids) addedBytes += JSON.stringify(doc.nodes[id]).length * 3 + 256
             const remaining = baseBytes - addedBytes
