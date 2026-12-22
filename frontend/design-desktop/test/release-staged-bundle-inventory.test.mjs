@@ -279,6 +279,13 @@ test('all shipped Rust targets (Linux, macOS, Windows x64/arm64, WASM) have comp
     report.measurement.distributedRustCratesWithNoticeText,
     report.measurement.distributedRustCrates,
   )
+  for (const version of ['1.1.0', '2.1.3']) {
+    const crate = report.rust.crates.find(item => item.id === `rustc-hash@${version}`)
+    assert.ok(crate, `rustc-hash@${version} must be in the shipped Rust graph`)
+    assert.equal(crate.traceable, true, `rustc-hash@${version}: ${crate.gap}`)
+    assert.equal(crate.notices.length, 2)
+    assert.ok(crate.notices.every(notice => notice.path.includes(`/cargo/rustc-hash/${version}/`)))
+  }
   const brokenNotices = [...report.notices, ...(report.referenceNotices ?? [])].filter(item => !item.matchesInventory)
   assert.deepEqual(brokenNotices, [])
   assert.deepEqual(report.fonts.filter(font => !font.traceable), [])
