@@ -1,16 +1,60 @@
 import assert from 'node:assert/strict'
 import { certifiedPixels, exactFrame, importLocal } from './window.mjs'
+import { LAYER_TREE_SELECTOR, layerTreeIO, resolveVirtualLayer } from './virtual-layers.mjs'
 
 export const layer = (page, name) => page.locator('[data-layer-id]').filter({
   has: page.getByText(name, { exact: true }),
 }).first()
 
+function layerRowFor(page, row) {
+  // data-testid is set by Layers.tsx to layer-<node id>; Playwright matches it
+  // as an exact attribute value without interpolating document ids into CSS.
+  return page.getByTestId(`layer-${row.id}`)
+}
+
+async function waitForExpanded(page, id, expanded) {
+  await page.waitForFunction(({ selector, id, expanded }) => {
+    const tree = document.querySelector(selector)
+    if (!tree) return false
+    return [...tree.querySelectorAll('[role="treeitem"][data-layer-id]')].some(row =>
+      row.getAttribute('data-layer-id') === id && row.getAttribute('aria-expanded') === String(expanded))
+  }, { selector: LAYER_TREE_SELECTOR, id, expanded })
+}
+
+async function resolveLayerRow(page, name, options = {}, io = layerTreeIO(page)) {
+  const row = await resolveVirtualLayer(io, name, options)
+  const locator = layerRowFor(page, row)
+  await locator.waitFor({ state: 'visible' })
+  return { ...row, locator }
+}
+
+// Scroll the real virtual layer tree to a row, verifying its flattened-tree
+// hierarchy and keeping it mounted for the caller's click/assertions.
+export async function revealLayer(page, name, options = {}) {
+  return (await resolveLayerRow(page, name, options)).locator
+}
+
+// Expand each ancestor in order. The path must start at a root row (level 1);
+// each row's aria-level and parent/child subtree ordering are verified while
+// scrolling, and the final resolved ancestor is returned for leaf lookup.
 export async function expand(page, ...ancestors) {
-  for (const name of ancestors) {
-    const parent = layer(page, name)
-    await parent.waitFor()
-    if (await parent.getAttribute('aria-expanded') === 'false') await parent.locator('.disclosure').click()
+  const io = layerTreeIO(page)
+  let parent
+  for (const [index, name] of ancestors.entries()) {
+    const row = await resolveLayerRow(page, name, {
+      level: index + 1,
+      ...(parent ? { after: parent } : {}),
+    }, io)
+    if (row.expanded === 'false') {
+      await row.locator.locator('.disclosure').click()
+      await waitForExpanded(page, row.id, true)
+      row.expanded = 'true'
+    } else if (row.expanded !== 'true') {
+      throw Error('LAYER_ROW_NOT_EXPANDABLE')
+    }
+    parent = row
   }
+  return parent
 }
 
 export async function dismissImportNotice(page) {
@@ -226,15 +270,18 @@ export async function deep117(window, fixture, repeats, quickUndo = false) {
       await page.keyboard.press('Escape')
       await expect.poll(() => picked(page)).toBeUndefined()
       await page.getByRole('button', { name: '折叠全部图层', exact: true }).first().click()
-      await expect(layer(page, '117')).toHaveAttribute('aria-expanded', 'false')
+      const collapsed = await revealLayer(page, '117', { level: 1 })
+      await expect(collapsed).toHaveAttribute('aria-expanded', 'false')
     }
-    await expand(page, ...ancestors)
-    const leaf = layer(page, name)
+    const parent = await expand(page, ...ancestors)
+    const leaf = await revealLayer(page, name, { level: ancestors.length + 1, after: parent })
     await leaf.click()
     await expect(leaf).toHaveAttribute('aria-selected', 'true')
     await exactFrame(page)
     const expected = await picked(page)
-    assert.equal(expected?.name, name, 'FIXTURE_LAYER_UNAVAILABLE')
+    assert.ok(expected?.name === name && expected.width > 0 && expected.height > 0 &&
+      Array.isArray(expected.transform) && expected.transform.length === 6 &&
+      expected.transform.every(Number.isFinite), 'FIXTURE_LAYER_UNAVAILABLE')
     const reference = await certifiedPixels(canvas, page)
     const samples = []
     for (let i = 0; i < repeats; i++) {
@@ -272,13 +319,17 @@ export async function cold111(window, fixture, reverse) {
   await material.dblclick({ timeout: 40_000 })
   await expect(layer(page, '111-2')).toBeVisible({ timeout: 30_000 })
   await dismissImportNotice(page)
-  await expand(page, '111-2', '编组 14备份 6', '编组 13')
-  const leaf = page.locator('[data-layer-id]').filter({ has: page.getByText('椭圆形', { exact: true }) }).nth(1)
+  const parent = await expand(page, '111-2', '编组 14备份 6', '编组 13')
+  const leafOptions = { nth: 1, level: 4, after: parent }
+  let leaf = await revealLayer(page, '椭圆形', leafOptions)
   const canvas = page.getByTestId('canvas').first()
   await observeGestures(canvas)
   await leaf.click()
+  await expect(leaf).toHaveAttribute('aria-selected', 'true')
   const expected = await picked(page)
-  assert.ok(expected?.name === '椭圆形' && Math.abs(expected.width - 54.65625) < .02 && expected.height === 33, 'FIXTURE_LAYER_UNAVAILABLE')
+  assert.ok(expected?.name === '椭圆形' && Math.abs(expected.width - 54.65625) < .02 && expected.height === 33 &&
+    Array.isArray(expected.transform) && expected.transform.length === 6 &&
+    expected.transform.every(Number.isFinite), 'FIXTURE_LAYER_UNAVAILABLE')
   await canvas.focus()
   await page.keyboard.press('Shift+2')
   await zoomTo(page, 50)
@@ -289,7 +340,9 @@ export async function cold111(window, fixture, reverse) {
   const zoomMs = performance.now() - started
   const reference = await certifiedPixels(canvas, page, 2)
   window.note?.('zoom-200')
+  leaf = await revealLayer(page, '椭圆形', leafOptions)
   await leaf.click()
+  await expect(leaf).toHaveAttribute('aria-selected', 'true')
   const { committed, restored, sample } = await drag(window, canvas, {
     expected, percent: 200, hotspot: [.105, .6], delta: [-66, 62], reverse, immediate: true,
   })
