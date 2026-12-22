@@ -537,14 +537,20 @@ pub fn main_with_args(argv: impl Iterator<Item = String>) -> Result<(), String> 
                 linear = result.linear;
             } else if let Some(transform) = output_transform.as_ref() {
                 let pixels = engine.render_linear(&options)?;
-                rgba = pixels
-                    .iter()
-                    .flat_map(|p| {
-                        transform
-                            .apply(*p)
-                            .map(|v| (v.clamp(0., 1.) * 255.).round_ties_even() as u8)
-                    })
-                    .collect();
+                if settings.is_some_and(|value| !value.uses_encoded_p3()) {
+                    let mut bytes = vec![0_u8; pixels.len() * 4];
+                    futureox_design_kernel::encode_srgb_rgba8_pixels(&pixels, &mut bytes);
+                    rgba = bytes;
+                } else {
+                    rgba = pixels
+                        .iter()
+                        .flat_map(|p| {
+                            transform
+                                .apply(*p)
+                                .map(|v| (v.clamp(0., 1.) * 255.).round_ties_even() as u8)
+                        })
+                        .collect();
+                }
                 linear = Some(pixels.into_iter().flat_map(|p| p.0).collect());
             } else {
                 rgba = engine.render(&options)?;

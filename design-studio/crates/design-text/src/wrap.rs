@@ -1,5 +1,4 @@
 //! Deterministic greedy/pretty/balanced line breaking shared by text layout.
-use std::collections::BTreeSet;
 use std::ops::Range;
 
 pub fn greedy_wrap_ranges(
@@ -141,7 +140,7 @@ pub fn avoid_orphan(
     [list_indent, first_indent]: [f64; 2],
     overflow_unbroken: bool,
     measure: impl Fn(usize) -> (bool, f64),
-    breaks: &BTreeSet<usize>,
+    breaks: &[usize],
 ) {
     let Some(last) = lines.last() else { return };
     if lines.len() < 2 || break_tokens(&text[last.clone()], last.start).len() != 1 {
@@ -174,7 +173,7 @@ pub fn avoid_orphan(
         |i| measure(i + offset),
         |i| {
             let byte = tail.get(i).map_or(end, |entry| entry.0);
-            (byte <= prior_word || byte > final_word) && breaks.contains(&byte)
+            (byte <= prior_word || byte > final_word) && breaks.binary_search(&byte).is_ok()
         },
     );
     if candidate.len() == lines.len() - first_line
@@ -184,7 +183,7 @@ pub fn avoid_orphan(
         && candidate
             .iter()
             .skip(1)
-            .all(|line| breaks.contains(&line.start))
+            .all(|line| breaks.binary_search(&line.start).is_ok())
     {
         lines[first_line..].clone_from_slice(&candidate);
     }
@@ -201,7 +200,7 @@ mod tests {
         overflow_unbroken: bool,
     ) -> (Vec<Range<usize>>, Vec<Range<usize>>) {
         let entries: Vec<_> = text.grapheme_indices(true).map(|(i, _)| (i, 1.0)).collect();
-        let breaks: BTreeSet<_> = unicode_linebreak::linebreaks(text)
+        let breaks: Vec<usize> = unicode_linebreak::linebreaks(text)
             .map(|(i, _)| i)
             .collect();
         let measure = |i: usize| (text[entries[i].0..].starts_with(' '), 0.0);
@@ -212,7 +211,11 @@ mod tests {
             [0.; 2],
             overflow_unbroken,
             measure,
-            |i| breaks.contains(&entries.get(i).map_or(text.len(), |entry| entry.0)),
+            |i| {
+                breaks
+                    .binary_search(&entries.get(i).map_or(text.len(), |entry| entry.0))
+                    .is_ok()
+            },
         );
         let mut pretty = greedy.clone();
         avoid_orphan(

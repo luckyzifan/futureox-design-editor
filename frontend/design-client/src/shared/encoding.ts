@@ -19,8 +19,7 @@ export function digestToHex(digest: ArrayBuffer | Uint8Array): string {
   return hex
 }
 
-/** UTF-8 byte length using TextEncoder's USVString semantics without allocating a buffer. */
-export function utf8ByteLength(value: string): number {
+function utf8ByteLengthScalar(value: string): number {
   let bytes = 0
   for (let i = 0; i < value.length; i += 1) {
     const code = value.charCodeAt(i)
@@ -37,26 +36,47 @@ export function utf8ByteLength(value: string): number {
   return bytes
 }
 
+const UTF8_ENCODER = new TextEncoder()
+const UTF8_SCRATCH = new Uint8Array(16 * 1024)
+const UTF8_CHUNK_CODE_UNITS = 4096
+
+/** UTF-8 byte length using TextEncoder's USVString semantics without allocating a buffer. */
+export function utf8ByteLength(value: string): number {
+  if (value.length === 0) return 0
+  if (value.length <= 64) return utf8ByteLengthScalar(value)
+  let bytes = 0
+  let start = 0
+  while (start < value.length) {
+    let end = Math.min(start + UTF8_CHUNK_CODE_UNITS, value.length)
+    if (end < value.length && end > start) {
+      const code = value.charCodeAt(end - 1)
+      if (code >= 0xd800 && code <= 0xdbff) end -= 1
+    }
+    const result = UTF8_ENCODER.encodeInto(value.slice(start, end), UTF8_SCRATCH)
+    bytes += result.written
+    start += result.read
+    if (result.read === 0) return utf8ByteLengthScalar(value.slice(start))
+  }
+  return bytes
+}
+
+const CANONICAL_BASE64 = /^[A-Za-z0-9+/]+={0,2}$/
+
 /** Canonical padded standard base64 decoded length, or null when malformed/noncanonical. */
 export function canonicalBase64DecodedLength(value: string): number | null {
   const len = value.length
-  if (len < 4 || len % 4 !== 0) return null
+  if (len < 4 || len % 4 !== 0 || !CANONICAL_BASE64.test(value)) return null
   let padding = 0
   if (value.charCodeAt(len - 1) === 61) padding = value.charCodeAt(len - 2) === 61 ? 2 : 1
-  let last = 0
-  for (let i = 0; i < len - padding; i += 1) {
-    const code = value.charCodeAt(i)
-    let sextet: number
-    if (code >= 65 && code <= 90) sextet = code - 65
-    else if (code >= 97 && code <= 122) sextet = code - 71
-    else if (code >= 48 && code <= 57) sextet = code + 4
-    else if (code === 43) sextet = 62
-    else if (code === 47) sextet = 63
-    else return null
-    last = sextet
+  if (padding !== 0) {
+    const code = value.charCodeAt(len - padding - 1)
+    const last = code >= 65 && code <= 90 ? code - 65
+      : code >= 97 && code <= 122 ? code - 71
+      : code >= 48 && code <= 57 ? code + 4
+      : code === 43 ? 62 : 63
+    if (padding === 1 && (last & 3) !== 0) return null
+    if (padding === 2 && (last & 15) !== 0) return null
   }
-  if (padding === 1 && (last & 3) !== 0) return null
-  if (padding === 2 && (last & 15) !== 0) return null
   return (len / 4) * 3 - padding
 }
 
