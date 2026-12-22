@@ -3503,18 +3503,31 @@ export class Editor {
   }
   switchPage(page: string) {
     const action = beginEditorAction(this, CanvasAction.page, ActionSource.unknown, 214)
+    const en = interfacePreference.getSnapshot().locale === 'en'
+    const fail = (reason: 'missing' | 'changed' | 'retained') => {
+      action.result(reason === 'changed' ? ActionOutcome.cancelled : ActionOutcome.blocked,
+        reason === 'missing' ? ActionReason.noTarget : reason === 'changed' ? ActionReason.superseded : ActionReason.validation)
+      this.notify(en
+        ? reason === 'missing' ? 'The page does not exist or cannot be activated'
+          : reason === 'changed' ? 'The document changed before the page switch; try again'
+            : 'The page could not be switched; finish the current input or operation and try again'
+        : reason === 'missing' ? '页面不存在，无法切换'
+          : reason === 'changed' ? '文档在切换页面时已变化，无法切换，请重试'
+            : '无法切换页面；请完成当前输入或操作后重试')
+      return false
+    }
     try {
     const session = this.sessionGeneration, documentId = this.state.doc.id
     const ownsDocument = () => this.sessionGeneration === session && this.state.doc.id === documentId
-    if (!canActivatePage(this.state.doc, page)) { action.result(ActionOutcome.blocked, ActionReason.noTarget); return false }
+    if (!canActivatePage(this.state.doc, page)) return fail('missing')
     if (!commitPendingEdits(this) || !this.settleOwnedPropertyPreview('navigation')) { action.result(ActionOutcome.blocked, ActionReason.validation); return false }
     // Draft commit callbacks may replace the document. Revalidate before rollback.
-    if (!ownsDocument()) { action.result(ActionOutcome.cancelled, ActionReason.superseded); return false }
-    if (!canActivatePage(this.state.doc, page)) { action.result(ActionOutcome.blocked, ActionReason.noTarget); return false }
+    if (!ownsDocument()) return fail('changed')
+    if (!canActivatePage(this.state.doc, page)) return fail('missing')
     this.cancel()
     // Cancellation publishes synchronously; a subscriber can adopt a new session
     // or remove the target. Never carry the old navigation across that boundary.
-    if (!ownsDocument() || !canActivatePage(this.state.doc, page)) { action.result(ActionOutcome.cancelled, ActionReason.superseded); return false }
+    if (!ownsDocument() || !canActivatePage(this.state.doc, page)) return fail('changed')
     this.repeatedDuplicate = null
     if (page !== this.state.page) {
       const outgoing = savedCamera(this.temporaryZoom?.view ?? this.effectiveView()) ?? this.state.view
@@ -3540,7 +3553,12 @@ export class Editor {
     } else {
       this.set({ page, selection: this.selectionOnPage(this.state.doc, page, this.state.selection), editingVertex: null })
     }
-    return ownsDocument() && this.state.page === page
+    if (!ownsDocument()) return fail('changed')
+    // setState's navigation guard can retain an older page when a synchronous
+    // commit callback changed state mid-flight. Report it instead of returning
+    // a silent false that leaves the page-list row looking pending.
+    if (this.state.page !== page) return fail('retained')
+    return true
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }
   }
