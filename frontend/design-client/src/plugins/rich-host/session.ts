@@ -452,9 +452,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   function stagedView(resolveLayout = true): { document: DesignDocument; pageId: string; selection: string[] } {
     failIfReplaced()
     syncQueued()
-    if (!draft) {
-      return { document: editor.authoredDocument, pageId: editor.state.page, selection: editor.state.selection }
-    }
+    if (!draft) return { document: editor.authoredDocument, pageId: editor.state.page, selection: editor.state.selection }
     if (resolveLayout && draftLayout.needsLayout) resolveDraftLayout()
     return { document: draft.document, pageId: draft.pageId, selection: draft.selection }
   }
