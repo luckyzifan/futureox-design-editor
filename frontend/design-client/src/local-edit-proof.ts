@@ -110,7 +110,7 @@ export function hasInertSettledReferences(
       (field === 'effects' && style.kind === 'effect')
     if (!matches) return false
     if (changedFields) {
-      if (changedFields.has(field) || changedFields.has('sketchLayerStyleOverridden')) return false
+      if (changedFields.has(field) || changedFields.has('sketchLayerStyleOverridden') || changedFields.has('sketchTextStyleOverridden')) return false
       if (field === 'fills' && style.kind === 'paint' && (changedFields.has('strokes') || changedFields.has('effects'))) return false
     }
   }

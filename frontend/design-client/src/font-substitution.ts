@@ -1,7 +1,7 @@
 import type { Editor } from './engine'
 import { BUNDLED_NOTO_SANS_SC, suggestFontFace, type FontFaceInfo, type FontScript, type SuggestionKind } from './font-catalog'
 import { bundledCjkFaceById, bundledCjkFontId } from './bundled-cjk-fonts'
-import { applySharedTextStyleFont, detachTextStyle, fontTargets, withFontResource, type FontEditOptions, type FontEditResult } from './font-management'
+import { applySharedTextStyleFont, detachTextStyle, fontTargets, pruneNonEmbeddedFontReferences, sharedTextStyleFontSource, withFontResource, type FontEditOptions, type FontEditResult } from './font-management'
 import { preserveUnmatchedSourceRuns, resolveSourceFonts, sourceFonts, sourceNameResolved, type FontResource } from './font-matching'
 import { defaultTextStyle, type DesignDocument } from './model'
 import { commitPendingEdits } from './pending-edits'
@@ -9,7 +9,7 @@ import { commitPendingEdits } from './pending-edits'
 /** `resource` is present only for a bundled regional CJK face the caller has
  * already fetched and verified; it is added to the document before the
  * substitution is applied so `fontId` resolves on WASM and native alike. */
-export type FontDecision = { name: string; fontId: string; resource?: FontResource }
+export type FontDecision = { name: string; fontId: string; resource?: FontResource; weight?: number; italic?: boolean }
 export type DocumentFace = FontFaceInfo & { id: string }
 
 export function bundledFaceChoices(faces: readonly DocumentFace[]): DocumentFace[] {
@@ -27,14 +27,14 @@ const blocked = (message: string): FontEditResult => ({ status: 'blocked', chang
  * built-in face. Original names stay in fontSources; `resolved` is what
  * clears the missing-font warning when the substitute is still `default`. */
 export function applyFontSubstitutions(document: DesignDocument, decisions: readonly FontDecision[], options: FontEditOptions = {}) {
-  const byName = new Map<string, string>()
+  const byName = new Map<string, FontDecision>()
   for (const decision of decisions) {
     if (!decision.name || decision.name.length > 512 || decision.fontId.length > 128) continue
     if (byName.size >= 256) break
-    byName.set(decision.name, decision.fontId)
+    byName.set(decision.name, decision)
   }
-  for (const fontId of byName.values()) {
-    if (fontId !== 'default' && !Object.hasOwn(document.fonts || {}, fontId)) throw Error('字体资源不存在，请重新选择')
+  for (const decision of byName.values()) {
+    if (decision.fontId !== 'default' && !Object.hasOwn(document.fonts || {}, decision.fontId)) throw Error('字体资源不存在，请重新选择')
   }
   const targets = fontTargets(document, { kind: 'document' }, { detachSharedStyle: true })
   let changedNodes = 0
@@ -62,18 +62,38 @@ export function applyFontSubstitutions(document: DesignDocument, decisions: read
     if (target.runs) {
       for (const [index, name] of Object.entries(source.runs || {})) {
         const run = node.textRuns?.[Number(index)]
-        const fontId = typeof name === 'string' ? byName.get(name) : undefined
-        if (!run || !fontId || sourceNameResolved(source, name) || (run.fontId ?? base) !== 'default') continue
-        run.fontId = fontId
+        const decision = typeof name === 'string' ? byName.get(name) : undefined
+        if (!run || !decision || sourceNameResolved(source, name) || (run.fontId ?? base) !== 'default') continue
+        run.fontId = decision.fontId
+        delete run.variations
+        if (decision.weight !== undefined) run.weight = Math.max(1, Math.min(1000, decision.weight))
+        if (decision.italic !== undefined) {
+          if (decision.italic) run.italic = true
+          else delete run.italic
+        }
         resolved.push(name)
         changed++
       }
     }
     if (styleDecision && styleName && base === 'default' && !sourceNameResolved(source, styleName)) {
       if (target.runs) preserveUnmatchedSourceRuns(node, source)
-      if (node.textStyle) node.textStyle.fontId = styleDecision
-      else node.textStyle = { ...defaultTextStyle(), fontId: styleDecision }
-      if (linkedStyleId && !options.detachSharedStyle) applySharedTextStyleFont(document, linkedStyleId, styleDecision)
+      if (node.textStyle) {
+        node.textStyle.fontId = styleDecision.fontId
+        delete node.textStyle.variations
+        if (styleDecision.weight !== undefined) node.textStyle.weight = Math.max(1, Math.min(1000, styleDecision.weight))
+        if (styleDecision.italic !== undefined) {
+          if (styleDecision.italic) node.textStyle.italic = true
+          else delete node.textStyle.italic
+        }
+      } else {
+        node.textStyle = {
+          ...defaultTextStyle(),
+          fontId: styleDecision.fontId,
+          ...(styleDecision.weight !== undefined ? { weight: Math.max(1, Math.min(1000, styleDecision.weight)) } : {}),
+          ...(styleDecision.italic ? { italic: true } : {}),
+        }
+      }
+      if (linkedStyleId && !options.detachSharedStyle) applySharedTextStyleFont(document, linkedStyleId, styleDecision.fontId)
       resolved.push(styleName)
       changed++
     }
@@ -83,6 +103,39 @@ export function applyFontSubstitutions(document: DesignDocument, decisions: read
       changedNodes++; changedReferences += changed
     }
   }
+  for (const [styleId, style] of Object.entries(document.designSystem?.styles ?? {})) {
+    if (style.kind !== 'text' || !style.value || typeof style.value !== 'object' || Array.isArray(style.value)) continue
+    const value = style.value as { fontId?: unknown; weight?: number; italic?: boolean; variations?: unknown }
+    if ((typeof value.fontId === 'string' ? value.fontId : 'default') !== 'default') continue
+    const { name, source } = sharedTextStyleFontSource(document, styleId)
+    if (!name || sourceNameResolved(source, name)) continue
+    const decision = byName.get(name)
+    if (!decision) continue
+    value.fontId = decision.fontId
+    delete value.variations
+    if (decision.weight !== undefined) value.weight = Math.max(1, Math.min(1000, decision.weight))
+    if (decision.italic !== undefined) {
+      if (decision.italic) value.italic = true
+      else delete value.italic
+    }
+    if (decision.fontId !== 'default') applySharedTextStyleFont(document, styleId, decision.fontId)
+    const system = document.designSystem!
+    const fidelityValue = (system.sketchContainers?.sharedStyleFidelity as
+      Record<string, { model?: { value?: unknown } }> | undefined)?.[styleId]?.model?.value
+    if (fidelityValue && typeof fidelityValue === 'object' && !Array.isArray(fidelityValue))
+      delete (fidelityValue as Record<string, unknown>).variations
+    const records = system.fontSources ??= {}
+    const record = records[styleId] ??= {
+      ...(source.style ? { style: source.style } : {}),
+      ...(source.digest ? { digest: source.digest } : {}),
+    }
+    record.resolved = [...new Set([...(record.resolved ?? []), name])]
+    changedReferences++
+  }
+  pruneNonEmbeddedFontReferences(document, decisions.flatMap(decision => [
+    decision.name, decision.fontId, decision.resource?.postscript, decision.resource?.family,
+    document.fonts?.[decision.fontId]?.postscript, document.fonts?.[decision.fontId]?.family,
+  ]))
   return { ...targets, changedNodes, changedReferences, deferredInherited }
 }
 

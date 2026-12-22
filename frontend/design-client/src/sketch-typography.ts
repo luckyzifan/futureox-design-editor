@@ -141,7 +141,11 @@ export function editSketchTypography(node: DesignNode, doc: DesignDocument,
   }
 }
 
-type InlineOwner = { field: HTMLTextAreaElement; apply: (command: TypographyCommand) => boolean }
+type InlineOwner = {
+  field: HTMLTextAreaElement
+  apply: (command: TypographyCommand) => boolean
+  pasteRichText?: (parsed: import('./rich-text-paste').ParsedRichText) => boolean
+}
 const inlineOwners = new WeakMap<Editor, InlineOwner>()
 export function bindInlineTypography(editor: Editor, owner: InlineOwner) {
   inlineOwners.set(editor, owner)
@@ -150,6 +154,15 @@ export function bindInlineTypography(editor: Editor, owner: InlineOwner) {
 export function requestInlineTypography(editor: Editor, command: TypographyCommand, active: Element | null) {
   const owner = inlineOwners.get(editor)
   return owner?.field === active ? owner.apply(command) : undefined
+}
+export function requestInlineRichTextPaste(
+  editor: Editor,
+  active: Element | null,
+  parsed: import('./rich-text-paste').ParsedRichText,
+) {
+  const owner = inlineOwners.get(editor)
+  if (owner?.field !== active) return undefined
+  return owner.pasteRichText ? owner.pasteRichText(parsed) : false
 }
 
 type InspectorCommand = 'text-change-typeface' | 'text-list-options'

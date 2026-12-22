@@ -145,7 +145,7 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
     try {
       const decisions: FontDecision[] = []
       const loaded = new Map<string, FontResource>()
-      const localLoaded = new Map<string, { fontId: string; resource: FontResource }>()
+      const localLoaded = new Map<string, { fontId: string; resource: FontResource; weight?: number; italic?: boolean }>()
       let pendingBytes = 0
       const budgetMessage = { zh: '替换所需的字体超出文档容量。请分次或选择其他字体。', en: 'The replacement exceeds the document font capacity. Select fewer faces or use different fonts.' }
       for (const item of items) {
@@ -154,7 +154,7 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
         if (localFont) {
           const cached = localLoaded.get(localFont.id)
           if (cached) {
-            decisions.push({ name: item.name, fontId: cached.fontId, resource: cached.resource })
+            decisions.push({ name: item.name, fontId: cached.fontId, resource: cached.resource, weight: cached.weight, italic: cached.italic })
             continue
           }
           try {
@@ -184,9 +184,9 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
               loaded.set(resolved.fontId, resource)
               pendingBytes += bytes
             }
-            const entry = { fontId: resolved.fontId, resource }
+            const entry = { fontId: resolved.fontId, resource, weight: resolved.weight, italic: resolved.italic }
             localLoaded.set(localFont.id, entry)
-            decisions.push({ name: item.name, fontId: entry.fontId, resource: entry.resource })
+            decisions.push({ name: item.name, fontId: entry.fontId, resource: entry.resource, weight: entry.weight, italic: entry.italic })
           } catch (error) {
             if (stillCurrent()) setMessage(fontAccessStatus(error))
             return

@@ -353,7 +353,7 @@ function adjustTracking(node: DesignNode, delta: 1 | -1, range: 'all' | readonly
     return next === undefined ? undefined : { letterSpacing: next }
   })
 }
-function adjustLine(node: DesignNode, delta: 1 | -1, range: 'all' | readonly [number, number]) {
+function adjustLine(node: DesignNode, delta: 1 | -1, range: 'all' | readonly [number, number], mode: UiMode = 'figma') {
   if (range === 'all' || coversWholeText(node, range)) {
     let changed = false
     const style = node.textStyle
@@ -362,7 +362,7 @@ function adjustLine(node: DesignNode, delta: 1 | -1, range: 'all' | readonly [nu
       const next = stepLine(style?.lineHeight ?? 1.35, node.fontSize, delta)
       if (next !== undefined) {
         applyWholeTextStyle(node, { lineHeight: next,
-          ...(style?.lineHeightAuto ? { lineBoxBaseline: 'figma-pixel-leading' as const } : {}) })
+          ...(mode === 'figma' && style?.lineHeightAuto ? { lineBoxBaseline: 'figma-pixel-leading' as const } : {}) })
         changed = true
       }
     } else {
@@ -380,7 +380,7 @@ function adjustLine(node: DesignNode, delta: 1 | -1, range: 'all' | readonly [nu
     return changed
   }
   const [start, end] = range
-  if (start === end) return adjustLine(node, delta, caretSpan(node, start))
+  if (start === end) return adjustLine(node, delta, caretSpan(node, start), mode)
   return mapRange(node, start, end, piece => {
     const next = stepLine(piece.line, piece.fontSize, delta)
     return next === undefined ? undefined : { lineHeight: next }
@@ -395,7 +395,7 @@ export function adjustTextNode(node: DesignNode, command: FigmaTextCommand, rang
   if (command.endsWith('font-size')) return adjustSize(node, delta, range)
   if (command.endsWith('font-weight')) return adjustWeight(node, delta, range)
   if (command.includes('letter-spacing')) return adjustTracking(node, delta, range, mode)
-  return adjustLine(node, delta, range)
+  return adjustLine(node, delta, range, mode)
 }
 function committed(editor: Editor, version: number) {
   return editor.state.version !== version

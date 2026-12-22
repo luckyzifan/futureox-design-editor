@@ -398,6 +398,9 @@ pub struct Node {
     /// Sketch retains the layer style link while local appearance is edited.
     #[serde(default, skip_serializing_if = "crate::components::is_false")]
     pub sketch_layer_style_overridden: bool,
+    /// Sketch retains the text style link while local typography is edited.
+    #[serde(default, skip_serializing_if = "crate::components::is_false")]
+    pub sketch_text_style_overridden: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mask_type: Option<String>,
     /// Ordered sibling clipping in Sketch. Shape masks already imply a chain start.
@@ -3729,6 +3732,9 @@ impl Document {
             }
             if n.sketch_layer_style_overridden && self.schema_version < 26 {
                 return Err("Local Sketch layer style overrides require schema 26".into());
+            }
+            if n.sketch_text_style_overridden && self.schema_version < 26 {
+                return Err("Local Sketch text style overrides require schema 26".into());
             }
             if self.schema_version < 29
                 && n.sizing

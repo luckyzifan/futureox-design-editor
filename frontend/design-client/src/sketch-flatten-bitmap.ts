@@ -271,10 +271,23 @@ export function planTextOutlines(doc: DesignDocument, layers: readonly DesignNod
 /** Apply outline plans in place inside the caller's atomic change. */
 export function applyTextOutlines(draft: DesignDocument, plansById: ReadonlyMap<string, OutlinePlan[]>): void {
   const groups = new Map<string, DesignNode[]>()
+  const groupBounds = new Map<string, { minX: number; minY: number; width: number; height: number }>()
   for (const [id, plans] of plansById) {
     if (plans.length > 1) {
       const source = draft.nodes[id]
-      if (source) groups.set(id, outlineGroupChildren(source, plans))
+      if (!source) continue
+      const minX = Math.min(...plans.map(plan => plan.transform[4]))
+      const minY = Math.min(...plans.map(plan => plan.transform[5]))
+      const maxX = Math.max(...plans.map(plan => plan.transform[4] + plan.width))
+      const maxY = Math.max(...plans.map(plan => plan.transform[5] + plan.height))
+      const width = Math.max(0.01, maxX - minX), height = Math.max(0.01, maxY - minY)
+      const shifted = plans.map(plan => ({
+        ...plan,
+        transform: [plan.transform[0], plan.transform[1], plan.transform[2], plan.transform[3],
+          plan.transform[4] - minX, plan.transform[5] - minY] as Matrix,
+      }))
+      groups.set(id, outlineGroupChildren(source, shifted))
+      groupBounds.set(id, { minX, minY, width, height })
     }
   }
   for (const [id, plans] of plansById) {
@@ -289,6 +302,10 @@ export function applyTextOutlines(draft: DesignDocument, plansById: ReadonlyMap<
     target.kind = 'group'
     target.fills = []
     target.strokes = []
+    const box = groupBounds.get(id)!
+    target.width = box.width
+    target.height = box.height
+    target.transform = multiply(target.transform, [1, 0, 0, 1, box.minX, box.minY])
     delete target.styleRefs?.fills
     delete target.styleRefs?.strokes
     if (target.bindings) {
@@ -306,8 +323,7 @@ export async function sketchConvertToOutlines(editor: Editor): Promise<void> {
   const { doc } = editor.state
   const ids = editor.topSelection()
   const layers = ids.map(id => doc.nodes[id]).filter(Boolean)
-  if (layers.every(layer => layer.kind !== 'text') &&
-      layers.some(layer => layer.strokes.some(stroke => strokeHasInk(layer, stroke)))) {
+  if (layers.some(layer => layer.kind !== 'text' && layer.strokes.some(stroke => strokeHasInk(layer, stroke)))) {
     await editor.geometry('outline')
     return
   }

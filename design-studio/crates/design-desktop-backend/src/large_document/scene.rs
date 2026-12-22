@@ -810,7 +810,7 @@ fn promote_schema_version(doc: &mut Document) {
     if doc.schema_version < 23 && doc.nodes.values().any(|n| n.graphic) {
         doc.schema_version = 23;
     }
-    if doc.schema_version < 26 && doc.nodes.values().any(|n| n.sketch_layer_style_overridden) {
+    if doc.schema_version < 26 && doc.nodes.values().any(|n| n.sketch_layer_style_overridden || n.sketch_text_style_overridden) {
         doc.schema_version = 26;
     }
     if doc.schema_version < 27

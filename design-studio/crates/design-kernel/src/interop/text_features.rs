@@ -280,6 +280,15 @@ fn encode(style: &TextStyle, losses: &mut Vec<String>) -> Vec<Selector> {
     encode_features(&style.features, losses)
 }
 
+pub(super) fn parse_style_features(value: Option<&Value>) -> Option<Vec<String>> {
+    decode(&settings(Some(value?))?)
+}
+
+pub(super) fn style_settings(style: &TextStyle, losses: &mut Vec<String>) -> Option<Value> {
+    let selectors = encode(style, losses);
+    (!selectors.is_empty()).then(|| json!(selectors))
+}
+
 fn selectors_conflict(a: &Selector, b: &Selector) -> bool {
     a.kind == b.kind && (is_exclusive_kind(a.kind) || a.value / 2 == b.value / 2)
 }

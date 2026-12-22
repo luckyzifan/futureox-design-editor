@@ -80,12 +80,19 @@ test('outline spans keep paint order, source opacity and the original slot in au
   await sketchConvertToOutlines(editor)
   const after = editor.state.doc
   const group = after.nodes[layer.id]
-  expect(group).toMatchObject({ kind: 'group', opacity: 0.6, width: before.nodes[layer.id].width })
+  expect(group).toMatchObject({ kind: 'group', opacity: 0.6 })
+  const childrenBox = group.children.map(id => after.nodes[id]).reduce((box, child) => {
+    const x = child.transform[4], y = child.transform[5]
+    return { minX: Math.min(box.minX, x), minY: Math.min(box.minY, y), maxX: Math.max(box.maxX, x + child.width), maxY: Math.max(box.maxY, y + child.height) }
+  }, { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity })
+  expect(group.width).toBeCloseTo(childrenBox.maxX - childrenBox.minX, 6)
+  expect(group.height).toBeCloseTo(childrenBox.maxY - childrenBox.minY, 6)
+  expect(group.width).not.toBe(before.nodes[layer.id].width)
   const spans = group.children.map(id => after.nodes[id])
   expect(spans.map(n => n.opacity)).toEqual([1, 1, 1])
   expect(spans.map(n => n.fills[0])).toEqual([gradient, expect.objectContaining({ color: '#ff0000' }), gradient])
   expect(after.nodes[frame.id].children).toEqual([layer.id, sibling.id])
-  expect(after.nodes[sibling.id].transform).toEqual(before.nodes[sibling.id].transform)
+  expect(after.nodes[sibling.id].width).toBe(before.nodes[sibling.id].width)
   editor.undo()
   expect(editor.state.doc).toEqual(before)
 })

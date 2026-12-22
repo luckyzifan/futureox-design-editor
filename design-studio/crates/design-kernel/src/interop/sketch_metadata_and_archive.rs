@@ -1094,23 +1094,27 @@ pub(super) fn import_sketch_parts(
         })
         .collect();
     let mut shared_text_fonts = BTreeMap::new();
+    let mut shared_text_styles = BTreeMap::new();
     for &(_, object, _, remote_id) in style_inputs.iter().filter(|(kind, ..)| *kind == "text") {
-        let (Some(id), Some(attributes)) = (
+        let (Some(id), Some(style_object)) = (
             object.get("do_objectID").and_then(Value::as_str),
-            object
-                .get("value")
-                .or_else(|| object.get("style"))
-                .and_then(|style| {
-                    style.pointer(
-                        "/textStyle/encodedAttributes/MSAttributedStringFontAttribute/attributes",
-                    )
-                }),
+            object.get("value").or_else(|| object.get("style")),
         ) else {
             continue;
         };
-        shared_text_fonts.insert(id, attributes);
-        if let Some(remote) = remote_id.filter(|id| !id.is_empty()) {
-            shared_text_fonts.insert(remote, attributes);
+        if let Some(attributes) = style_object.pointer(
+            "/textStyle/encodedAttributes/MSAttributedStringFontAttribute/attributes",
+        ) {
+            shared_text_fonts.insert(id, attributes);
+            if let Some(remote) = remote_id.filter(|id| !id.is_empty()) {
+                shared_text_fonts.insert(remote, attributes);
+            }
+        }
+        if let Some(attributes) = style_object.pointer("/textStyle/encodedAttributes") {
+            shared_text_styles.insert(id, attributes);
+            if let Some(remote) = remote_id.filter(|id| !id.is_empty()) {
+                shared_text_styles.insert(remote, attributes);
+            }
         }
     }
     let mut importer = Importer {
@@ -1138,6 +1142,7 @@ pub(super) fn import_sketch_parts(
         files: &files,
         shared_paint_sources,
         shared_text_fonts,
+        shared_text_styles,
         futureox_archive: meta.get("app").and_then(Value::as_str)
             == Some("com.futureox.design-kernel"),
         native_archive: matches!(
@@ -1407,6 +1412,62 @@ pub(super) fn import_sketch_parts(
                                 para.get("alignment").and_then(Value::as_i64).unwrap_or(0)),
                             "wrap": false
                         });
+                        if crate::fig::style_italic(font_id_str)
+                            || style_object
+                                .pointer("/textStyle/italic")
+                                .and_then(Value::as_bool)
+                                == Some(true)
+                        {
+                            style["italic"] = json!(true);
+                        }
+                        if let Some(settings) = attrs.pointer(
+                            "/MSAttributedStringFontAttribute/attributes/featureSettings",
+                        ) {
+                            match text_features::parse_style_features(Some(settings)) {
+                                Some(features) if !features.is_empty() => {
+                                    style["features"] = json!(features);
+                                }
+                                Some(_) => {}
+                                None => style_lossy.push("shared-text-featureSettings-unreadable".into()),
+                            }
+                        }
+                        if let Some(lists) = para.get("textLists").and_then(Value::as_array)
+                            && !lists.is_empty()
+                        {
+                            let marker = lists
+                                .iter()
+                                .rev()
+                                .find_map(|entry| entry.get("markerFormat").and_then(Value::as_str))
+                                .unwrap_or("")
+                                .to_ascii_lowercase();
+                            let list = if marker.contains("decimal")
+                                || marker.contains("alpha")
+                                || marker.contains("roman")
+                                || marker.contains("cjk")
+                                || marker.contains("ideograph")
+                                || marker.contains("currency")
+                            {
+                                "ordered"
+                            } else {
+                                "bullet"
+                            };
+                            style["list"] = json!(list);
+                            let level = (lists.len().saturating_sub(1).min(4)) as u8;
+                            if level > 0 {
+                                style["listLevel"] = json!(level);
+                            }
+                        }
+                        for flag in ["includeColor", "includeAlignment"] {
+                            if object
+                                .get(flag)
+                                .or_else(|| style_object.get(flag))
+                                .or_else(|| style_object.pointer(&format!("/textStyle/{flag}")))
+                                .and_then(Value::as_bool)
+                                == Some(false)
+                            {
+                                style[flag] = json!(false);
+                            }
+                        }
                         if let Some(size) = font_size {
                             style["fontSize"] = json!(size);
                         }
@@ -2111,7 +2172,7 @@ pub(super) fn import_sketch_parts(
     if doc.nodes.values().any(|n| n.graphic) {
         version = version.max(23);
     }
-    if doc.nodes.values().any(|n| n.sketch_layer_style_overridden) {
+    if doc.nodes.values().any(|n| n.sketch_layer_style_overridden || n.sketch_text_style_overridden) {
         version = version.max(26);
     }
     if doc
