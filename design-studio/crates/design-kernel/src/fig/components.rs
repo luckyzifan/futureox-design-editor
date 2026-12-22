@@ -1625,6 +1625,7 @@ fn apply_text(
                         weight: None,
                         letter_spacing: None,
                         line_height: None,
+                        baseline_offset: None,
                     };
                     if let Ok(value) = serde_json::to_value(vec![run]) {
                         fields.insert("textRuns".into(), value);

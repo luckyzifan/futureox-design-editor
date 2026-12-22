@@ -563,6 +563,7 @@ pub struct VideoPlaybackSettings {
     pub poster_time: Option<f64>,
 }
 pub const GRADIENT_SPREAD_SCHEMA: u32 = 42;
+pub const TEXT_BASELINE_OFFSET_SCHEMA: u32 = 43;
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum GradientSpread {

@@ -143,6 +143,12 @@ pub(crate) fn validate_node_with_color(
         if let Some(p) = &run.paragraph {
             p.validate()?;
         }
+        if run
+            .baseline_offset
+            .is_some_and(|v| !v.is_finite() || v.abs() > 4096.)
+        {
+            return Err("Invalid text baseline offset".into());
+        }
         if run.start < end
             || run
                 .variations

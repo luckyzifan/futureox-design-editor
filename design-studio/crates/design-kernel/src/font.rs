@@ -1441,6 +1441,11 @@ fn cluster_tracking(runs: &[TextRun], cluster: usize, style: &TextStyle) -> f64 
         .and_then(|run| run.letter_spacing)
         .unwrap_or(style.letter_spacing)
 }
+fn cluster_baseline_offset(runs: &[TextRun], cluster: usize) -> f64 {
+    run_covering(runs, cluster)
+        .and_then(|run| run.baseline_offset)
+        .unwrap_or(0.)
+}
 fn sketch_font_line_box(style: &TextStyle) -> bool {
     // Sketch leaves an unspecified line box on the font's own metrics.
     // The editor default 1.35 stays in force once a line height is authored.
@@ -4246,7 +4251,7 @@ impl Fonts {
                     let mut pen = marker_x;
                     for mut glyph in std::mem::take(&mut list_glyphs[paragraph_index]) {
                         glyph.x += pen;
-                        glyph.y += baseline_y;
+                        glyph.y += baseline_y - cluster_baseline_offset(runs, glyph.cluster);
                         glyph.ink_offset.y += ink_y;
                         pen += glyph.advance;
                         list_marker_glyphs.push(glyph);
@@ -4392,7 +4397,7 @@ impl Fonts {
                         .min(boundaries.len() - 1)];
                     let hanging = is_hanging(glyph);
                     glyph.x += x;
-                    glyph.y += baseline_y;
+                    glyph.y += baseline_y - cluster_baseline_offset(runs, glyph.cluster);
                     glyph.ink_offset.y += ink_y;
                     x += glyph.advance;
                     if space_extra > 0. && !hanging && text[glyph.byte..].starts_with(' ') {
