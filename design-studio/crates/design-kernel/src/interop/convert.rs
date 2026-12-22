@@ -2731,7 +2731,7 @@ impl<'a> Importer<'a> {
                             }
                         }
                     }
-                    super::text_features::normalize_sketch_text_runs(&mut node, run_extras);
+                    text_features::normalize_sketch_text_runs(&mut node, run_extras);
                 }
                 // Equivalent unconstrained paragraphs need no new schema facet.
                 if node.text_runs.iter().all(|r| {
