@@ -298,10 +298,24 @@ export function sourceSubtreeEdits(
     return !(oldInGen && nextInGen)
   })
   const changedRoots = page && !equalValue(oldRoots, nextRoots)
-  if (!changedRoots && !authoredChanges.some(([id, node]) => !node || !before.nodes[id]))
+  if (before.prototype?.startNode !== after.prototype?.startNode ||
+      !equalValue(before.prototype?.flows, after.prototype?.flows))
+    throw Error('请在当前源对象内编辑图层，保留页面设置。')
+  const interactionsChanged = !equalValue(before.prototype?.interactions, after.prototype?.interactions)
+  if (!changedRoots && !authoredChanges.some(([id, node]) => !node || !before.nodes[id]) && !interactionsChanged)
     return undefined
-  const { nodes: omittedBefore, ...beforeHeader } = before
-  const { nodes: omittedAfter, ...afterHeader } = after
+  const { nodes: omittedBefore, ...beforeRawHeader } = before
+  const { nodes: omittedAfter, ...afterRawHeader } = after
+  const stripPrototypeInteractions = (header: Header): Header => {
+    if (!header.prototype) return header
+    const { interactions: _interactions, ...rest } = header.prototype
+    const next = { ...header }
+    if (Object.keys(rest).length) next.prototype = rest as DesignDocument['prototype']
+    else delete next.prototype
+    return next
+  }
+  const beforeHeader = stripPrototypeInteractions(beforeRawHeader)
+  const afterHeader = stripPrototypeInteractions(afterRawHeader)
   if (page) {
     beforeHeader.pages = beforeHeader.pages.map((entry, index) => index === 0 ? { ...entry, children: [] } : entry)
     afterHeader.pages = afterHeader.pages.map((entry, index) => index === 0 ? { ...entry, children: [] } : entry)
@@ -344,6 +358,16 @@ export function sourceSubtreeEdits(
     if (Object.keys(set).length || remove.length)
       nodePatches[id] = { set, ...(remove.length ? { remove } : {}) }
   }
+  if (interactionsChanged) {
+    const edited = new Set([...Object.keys(subtree), ...Object.keys(nodePatches), ...authoredChanges.map(([id]) => id)])
+    const beforeInteractions = before.prototype?.interactions ?? {}
+    const afterInteractions = after.prototype?.interactions ?? {}
+    for (const id of new Set([...Object.keys(beforeInteractions), ...Object.keys(afterInteractions)])) {
+      if (equalValue(beforeInteractions[id], afterInteractions[id])) continue
+      if (!edited.has(id) || (!before.nodes[id] && !after.nodes[id]))
+        throw Error('请在当前源对象内编辑图层，保留页面设置。')
+    }
+  }
   const copiedIds = Object.keys(copiedExportMetadata)
   const restoredIds = Object.keys(restoredNodeMetadata)
   stripHeaderNodeMetadata(beforeHeader, deletedIds)
@@ -357,5 +381,6 @@ export function sourceSubtreeEdits(
   return { subtree, ...(Object.keys(nodePatches).length ? { nodePatches } : {}),
     ...(copiedIds.length ? { copiedExportMetadata } : {}),
     ...(restoredIds.length ? { restoredNodeMetadata } : {}),
+    ...(interactionsChanged ? { prototypeInteractions: after.prototype?.interactions ?? {} } : {}),
     ...(page ? { pageRoots: nextRoots } : {}) }
 }

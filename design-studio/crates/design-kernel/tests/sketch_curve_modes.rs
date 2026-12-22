@@ -466,24 +466,96 @@ fn import_corner_radius_rides_bindings_with_lossy_note() {
     )
     .unwrap();
     assert_eq!(radii, vec![2.0, 0.0, 0.5]);
-    // Closed straight-corner shapePath vertex radii are now filleted into
-    // cubic curves with a lossless source-points receipt (#4655), so no lossy
-    // degradation note is emitted on closed polygons.
+    // Closed straight-corner shapePath vertex radii stay on their authored
+    // anchors as editable cornerSource geometry instead of baking into extra
+    // zero-radius points.
+    assert!(node.network.is_none(), "cornerSource owns the contour");
+    let geometry = node.vector_geometry.as_ref().expect("corner geometry");
     assert!(
-        node.bindings.contains_key("sketchSourceRoundedPath"),
-        "closed rounded shapePath should preserve source points receipt"
-    );
-    let net = node.network.as_ref().expect("filleted network");
-    assert!(
-        net.edges.iter().any(|e| e.c1.is_some() || e.c2.is_some()),
+        geometry.fill.iter().any(|curve| matches!(
+            curve,
+            futureox_design_kernel::vector_geometry::Curve::Cubic(_)
+        )),
         "closed rounded shapePath should produce curved corner fillets"
     );
+    let source = geometry.corner_source.as_ref().expect("corner source");
+    assert_eq!(source.network.vertices.len(), 3);
+    assert_eq!(source.radii, vec![2.0, 0.0, 0.5]);
     assert!(
         !node
             .bindings
             .get("sketchImportLossy")
             .is_some_and(|lossy| lossy.contains("corner-radius")),
         "modeled closed shapePath corners should not emit lossy note"
+    );
+}
+
+#[test]
+fn native_shapepath_round_trips_four_points_radii_and_mixed_modes() {
+    let points = json!([
+        {"_class":"curvePoint","point":"{0, 0}","curveFrom":"{0, 0}",
+         "curveTo":"{0, 0}","hasCurveFrom":false,"hasCurveTo":false,
+         "curveMode":1,"cornerRadius":16.0},
+        {"_class":"curvePoint","point":"{1, 0}","curveFrom":"{1, 0}",
+         "curveTo":"{1, 0}","hasCurveFrom":false,"hasCurveTo":false,
+         "curveMode":2,"cornerRadius":0.0},
+        {"_class":"curvePoint","point":"{1, 1}","curveFrom":"{1, 1}",
+         "curveTo":"{1, 1}","hasCurveFrom":false,"hasCurveTo":false,
+         "curveMode":3,"cornerRadius":4.0},
+        {"_class":"curvePoint","point":"{0, 1}","curveFrom":"{0, 1}",
+         "curveTo":"{0, 1}","hasCurveFrom":false,"hasCurveTo":false,
+         "curveMode":4,"cornerRadius":0.0}
+    ]);
+    let imported = import_sketch_report(&native_sketch(points)).unwrap().document;
+    let node = imported
+        .nodes
+        .values()
+        .find(|node| node.kind == "vector")
+        .unwrap();
+    let source = node
+        .vector_geometry
+        .as_ref()
+        .and_then(|geometry| geometry.corner_source.as_ref())
+        .expect("editable corner source");
+    assert_eq!(source.network.vertices.len(), 4);
+    assert_eq!(source.radii, vec![16.0, 0.0, 4.0, 0.0]);
+    let modes = source.network.curve_modes.as_ref().expect("source curveModes");
+    assert_eq!(modes.get("v0"), Some(&CurveMode::Straight));
+    assert_eq!(modes.get("v1"), Some(&CurveMode::Mirrored));
+    assert_eq!(modes.get("v2"), Some(&CurveMode::Asymmetric));
+    assert_eq!(modes.get("v3"), Some(&CurveMode::Independent));
+
+    let exported = exported_shape_points(&imported);
+    assert_eq!(exported.len(), 4);
+    let radii: Vec<f64> = exported
+        .iter()
+        .map(|point| point["cornerRadius"].as_f64().unwrap())
+        .collect();
+    assert_eq!(radii, vec![16.0, 0.0, 4.0, 0.0]);
+    let exported_modes: Vec<i64> = exported
+        .iter()
+        .map(|point| point["curveMode"].as_i64().unwrap())
+        .collect();
+    assert_eq!(exported_modes, vec![1, 2, 3, 4]);
+
+    let round_tripped = import_sketch_report(&export_sketch(&imported).unwrap())
+        .unwrap()
+        .document;
+    let node = round_tripped
+        .nodes
+        .values()
+        .find(|node| node.kind == "vector")
+        .unwrap();
+    let source = node
+        .vector_geometry
+        .as_ref()
+        .and_then(|geometry| geometry.corner_source.as_ref())
+        .expect("reimported editable corner source");
+    assert_eq!(source.network.vertices.len(), 4);
+    assert_eq!(source.radii, vec![16.0, 0.0, 4.0, 0.0]);
+    assert_eq!(
+        source.network.curve_modes.as_ref().and_then(|m| m.get("v3")),
+        Some(&CurveMode::Independent)
     );
 }
 

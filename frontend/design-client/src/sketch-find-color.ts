@@ -131,6 +131,14 @@ function validColorChoice(value:string, managed:boolean) {
   return /^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i.test(value) || validColor(value, managed)
 }
 
+function canonicalReplaceColor(color:string, space:string):string {
+  const match=/^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(color)
+  if(!match) return color
+  const alpha=parseInt(match[4],16)/255
+  if(alpha>=1) return `#${match[1]}${match[2]}${match[3]}`.toLowerCase()
+  return `color(${space} ${[match[1],match[2],match[3]].map(part=>parseInt(part,16)/255).join(' ')} / ${alpha})`
+}
+
 function slots(n:DesignNode, visit:(path:string, slot:Slot, bindable:boolean)=>void) {
   const paint = (p:Paint, path:string) => {
     if (p.kind==='solid') visit(path+'.color',p,true)
@@ -153,17 +161,18 @@ function slots(n:DesignNode, visit:(path:string, slot:Slot, bindable:boolean)=>v
 }
 
 export function colorPlan(doc:DesignDocument, options:FindColorOptions) {
-  const {find,replace,allOpacities,preserveOpacity}=options
+  const {find,allOpacities,preserveOpacity}=options
   const space=doc.colorManagement?.documentSpace ?? 'srgb'
   const system=doc.designSystem
   const changes:Change[]=[]
   let skipped=0
-  for(const item of [find,replace]) {
+  for(const item of [find,options.replace]) {
     if(!Number.isFinite(item.opacity) || item.opacity<0 || item.opacity>1 || !validColorChoice(item.color,!!doc.colorManagement))
       return {changes,skipped}
     if(item.variable && (!system || system.variables[item.variable]?.kind!=='color' ||
         variableValue(system,item.variable)!==item.color)) return {changes,skipped}
   }
+  const replace={...options.replace,color:canonicalReplaceColor(options.replace.color,space)}
   if(options.create!==undefined && (!options.create.trim()||options.create.length>120||replace.variable)) return {changes,skipped}
   const makeBinding=!!(replace.variable||options.create)
   const src=rgba(find.color,space), dst=rgba(replace.color,space)
@@ -239,7 +248,7 @@ export function replaceDocumentColors(editor:Editor, snapshot:DesignDocument, op
     byLayer.set(row.id,fields)
   }
   return editor.change('查找并替换颜色',draft=>{
-    const created=options.create && createSketchSwatch(draft,options.create,options.replace.color)
+    const created=options.create && createSketchSwatch(draft,options.create,canonicalReplaceColor(options.replace.color,draft.colorManagement?.documentSpace ?? 'srgb'))
     for(const [id,fields] of byLayer){
       const n=draft.nodes[id]
       if(!n) throw new Error('原始图层颜色已变化')

@@ -18,6 +18,7 @@ import {
   clearSketchExportFormats,
   defaultLayerExportSetting,
   nextLayerExportSetting,
+  readSketchExportAffixMode,
   readSketchExportSize,
   removeSketchExportFormatIndex,
   setSketchExportSize,
@@ -29,10 +30,10 @@ import {
   exportScalePresetId,
   isFigmaVectorExportFormat,
   layerExportFormatLabel,
+  layerExportFormatOptions,
   nextFigmaExportSuffix,
 } from './layer-export-choices'
 
-const MULTI_EXPORT_FORMATS: readonly ExportSetting['format'][] = ['png', 'jpeg', 'svg', 'pdf']
 const EXECUTABLE_FORMATS = new Set<string>(['png', 'svg', 'jpeg', 'jpg', 'webp', 'avif', 'pdf', 'pdf-vector', 'tiff', 'heic'])
 
 /** Multi-selection export section: shared preset rows with per-row format
@@ -238,7 +239,7 @@ export function MultiSelectionExportPanel({ editor, nodes, sketch, removeStacks 
             if (!sketch && item && isFigmaVectorExportFormat(item.format)) return
             const previous = readSketchExportSize(doc, node, 0)
             setSketchExportSize(doc, node, 0, preset)
-            if (item) item.suffix = nextFigmaExportSuffix(item.suffix, previous, preset)
+            if (item) item.suffix = nextFigmaExportSuffix(item.suffix, previous, preset, sketch ? readSketchExportAffixMode(doc, node, 0) : 'suffix')
           }, '修改图层导出设置')
         }}
       />
@@ -261,10 +262,11 @@ export function MultiSelectionExportPanel({ editor, nodes, sketch, removeStacks 
     {rows.length > 0 && <div className="multi-export-list" role="list" aria-label={en ? 'Export presets for selection' : '所选图层导出预设列表'}>
       {rows.map(row => {
         const value = row.formatMixed ? '' : (row.format ?? '')
+        const availableFormats = layerExportFormatOptions(!sketch, row.format ?? 'png')
         const formatOptions = [
           ...(row.formatMixed ? [{ value: '', label: tr('混合'), disabled: true }] : []),
-          ...MULTI_EXPORT_FORMATS.map(format => ({ value: format, label: layerExportFormatLabel(format, !sketch, tr) })),
-          ...(row.format && !MULTI_EXPORT_FORMATS.includes(row.format)
+          ...availableFormats.map(format => ({ value: format, label: layerExportFormatLabel(format, !sketch, tr) })),
+          ...(row.format && !availableFormats.includes(row.format)
             ? [{ value: row.format, label: layerExportFormatLabel(row.format, !sketch, tr) }] : []),
         ]
         return <div className="multi-export-row" role="listitem" key={row.index} data-testid={`multi-export-setting-${row.index}`}>
@@ -289,7 +291,7 @@ export function MultiSelectionExportPanel({ editor, nodes, sketch, removeStacks 
             options={formatOptions}
             onChange={next => {
               if (!next) return
-              const known = MULTI_EXPORT_FORMATS.find(format => format === next)
+              const known = availableFormats.find(format => format === next)
                 ?? (row.format && row.format === next ? row.format : undefined)
               applyFormat(row.index, (known ?? next) as ExportSetting['format'])
             }}

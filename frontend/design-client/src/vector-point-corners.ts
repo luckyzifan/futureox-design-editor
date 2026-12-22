@@ -176,11 +176,32 @@ export function cornerAnchorNetwork(source: VectorCornerSource): Network {
   }
 }
 
+/** A closed authored contour with cubic handles can still retain straight
+ * point corner radii; only its topology has to stay sequential for rebuilding. */
+function isClosedMixedContour(network: Network): boolean {
+  const count = network.vertices.length
+  if (count < 3 || count > 10000 || network.edges.length !== count) return false
+  const ids = new Set(network.vertices.map(vertex => vertex.id))
+  if (ids.size !== count || new Set(network.vertices.map(({ x, y }) => `${x},${y}`)).size !== count ||
+      network.vertices.some(({ x, y }) => !Number.isFinite(x) || !Number.isFinite(y) || Math.abs(x) > 1e7 || Math.abs(y) > 1e7)) return false
+  if (network.edges.some((edge, index) => edge.from !== network.vertices[index].id ||
+      edge.to !== network.vertices[(index + 1) % count].id)) return false
+  if (!network.filledFaces) return true
+  return network.filledFaces.length === 1 && network.filledFaces[0].length === count &&
+    new Set(network.filledFaces[0]).size === count &&
+    network.filledFaces[0].every(id => network.edges.some(edge => edge.id === id))
+}
+
 /** Keep the corner parameters when an anchor edit keeps the authored contour. */
 export function pointNetworkPatch(node: DesignNode, network: Network): Partial<DesignNode> {
   const common = { kind: 'vector', arc: undefined, cornerRadius: undefined } as const
   const prior = node.vectorGeometry?.cornerSource
-  if (!prior || !isClosedStraightContour(network)) return { ...common, network, vectorGeometry: undefined }
+  const preservesContour = !!prior && (
+    network.edges.some(edge => edge.c1 != null || edge.c2 != null)
+      ? isClosedMixedContour(network)
+      : isClosedStraightContour(network) || isClosedMixedContour(network)
+  )
+  if (!prior || !preservesContour) return { ...common, network, vectorGeometry: undefined }
 
   const [sx, sy] = prior.scale
   const authored = new Map(prior.network.vertices.map((vertex, index) => [vertex.id, {

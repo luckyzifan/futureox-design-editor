@@ -1,7 +1,7 @@
 import { userPages } from '../fig-document'
 import { CpuStage, measureCpuStage } from '../cpu-stage-diagnostics'
 import { isKernelErrorCode, KERNEL_ERROR_CODES } from './error-codes'
-import { documentPatch, documentPosePatch, documentTransition, documentTransitionNodeIds, equalValue, peekChangedNodes, rememberDocumentTransition } from '../document-patch'
+import { documentPatch, documentPosePatch, documentTransition, documentTransitionNodeIds, equalValue, peekChangedNodes, rememberDocumentBulkTransition, rememberDocumentTransition } from '../document-patch'
 import * as designKernel from '../generated/design-kernel/design_kernel'
 import {
   noise_fill_preset_json,
@@ -250,7 +250,7 @@ export function kernelSpatialDocument(doc: DesignDocument): DesignDocument {
     const baseBytes = baseView?.flatPoseBytes
     if (transition && baseBytes !== undefined && !transition.references) {
       const ids = documentTransitionNodeIds(transition.before, doc)
-      if (ids && ids.size <= 256 && (!baseView?.hasRepeats || (repeatDisjoint(transition.before, ids) && repeatDisjoint(doc, ids)))) {
+      if (ids && ids.size <= 262144 && (!baseView?.hasRepeats || (repeatDisjoint(transition.before, ids) && repeatDisjoint(doc, ids)))) {
         if (!transition.structural && transition.before.pages === doc.pages &&
             sameOwnFieldsExcept(transition.before, doc, 'nodes') && ids.size > 0) {
           let transformOnly = true
@@ -275,7 +275,7 @@ export function kernelSpatialDocument(doc: DesignDocument): DesignDocument {
               if (derivedGeometryOnly) {
                 const oldKeys = Object.keys(old) as (keyof DesignNode)[]
                 const nextKeys = Object.keys(next) as (keyof DesignNode)[]
-                const allowedKeys = new Set<string>(['transform', 'derivedPath', 'vectorGeometry', 'width', 'height'])
+                const allowedKeys = new Set<string>(['transform', 'derivedPath', 'vectorGeometry', 'width', 'height', 'constraints', 'sizing'])
                 for (const k of oldKeys) {
                   if (!allowedKeys.has(k) && (!Object.hasOwn(next, k) || !Object.is(old[k], next[k]))) {
                     derivedGeometryOnly = false
@@ -467,7 +467,7 @@ export function invalidateGeometry(n: DesignNode) {
 let layoutEngine: VectorEngine | undefined
 // Exact published root + engine identity; undo/branch/font switches take the
 // full path unless they still own the native receipt. Not document metadata.
-let componentBase: {document:DesignDocument;head?:DesignDocument;engine:VectorEngine;receipt:number}|undefined
+let componentBase: {document:DesignDocument;head?:DesignDocument;engine:VectorEngine;receipt:number;pageScope?:string}|undefined
 const RELEASED_LAYOUT_DOCUMENT = '{"schemaVersion":2,"rasterProfile":"analytic","id":"released-layout","name":"released","pages":[{"id":"released-page","name":"page","children":[],"background":"#ffffff"}],"nodes":{}}'
 export function residentComponentDocumentId() {
   return componentBase?.document.id
@@ -929,7 +929,7 @@ export function activateDocumentFonts(input: DesignDocument) {
   if (loadedFonts !== input.fonts) {
     if (!ready || !layoutEngine) throw new Error('字体内核尚未就绪')
     cancelComponentWarmup()
-    layoutEngine.load_document_fonts(JSON.stringify(input.fonts || {}))
+    layoutEngine.load_document_fonts(fontsWire(input.fonts))
     // The kernel stages font resources before replacing its environment;
     // failed loads keep both the old environment and this epoch intact.
     geometryEpoch = {}
@@ -972,7 +972,7 @@ export function warmPreparedComponents(input: DesignDocument, currentJson: () =>
       }
       if (Number.isSafeInteger(changes.receipt) && changes.receipt >= 1 &&
           !Object.keys(changes.nodes).length && !changes.removed.length) {
-        componentBase = { document: input, head: input, engine: targetEngine, receipt: changes.receipt }
+        componentBase = { document: input, head: input, engine: targetEngine, receipt: changes.receipt, pageScope: undefined }
       }
     } catch {
       // Ignore background warmup declines; synchronous kernelLayout remains authoritative.
@@ -1161,12 +1161,6 @@ function limitPage(document: DesignDocument, ids: readonly string[]) {
   pageLimitedEdits.set(document, ids)
   return document
 }
-function islandBlocked(doc: DesignDocument, n: DesignNode): boolean {
-  return !!(n.component || n.componentSet || n.instance || n.instanceOrigin || n.componentKey != null ||
-    n.booleanOperation || n.connector || n.repeat || n.textPath ||
-    (!doc.designSystem && (Object.keys(n.bindings || {}).length || Object.keys(n.styleRefs || {}).length ||
-      Object.keys(n.variableModes || {}).length)))
-}
 const SKETCH_ISLAND_RECEIPT_KEYS = [
   'sketchSmartLayout',
   'sketchLegacyConstraints',
@@ -1180,9 +1174,8 @@ function sketchNodeMetadataBindings(document: DesignDocument, id: string): Recor
     Record<string, { bindings?: Record<string, unknown> }> | undefined
   return metadata?.[id]?.bindings
 }
-/** The page island omits designSystem so it cannot replace the resident component
- * snapshot. Sketch layout and pin receipts live in that metadata, so copy them
- * onto a clone for this solve only. */
+/** Sketch layout and pin receipts live in document metadata, so copy them onto
+ * a clone for an island solve only. */
 function withSketchLayoutReceipts(document: DesignDocument, node: DesignNode): DesignNode {
   const source = sketchNodeMetadataBindings(document, node.id)
   if (!source) return node
@@ -1227,8 +1220,246 @@ function withoutInjectedSketchLayoutReceipts(original: DesignNode, resolved: Des
   const leftKeys = Object.keys(left)
   return leftKeys.length === Object.keys(right).length && leftKeys.every(key => left[key] === right[key]) ? original : next
 }
-/** Layout one changed root island. The subset omits designSystem so this call
- * cannot replace the resident component snapshot. Cold pages are not walked. */
+type FontResourceMap = NonNullable<DesignDocument['fonts']>
+type DesignSystemValue = NonNullable<DesignDocument['designSystem']>
+const fontWireCache = new WeakMap<object, string>()
+function fontsWire(fonts: FontResourceMap | undefined): string {
+  if (!fonts) return '{}'
+  if (immutableDocument(fonts)) {
+    const cached = fontWireCache.get(fonts)
+    if (cached !== undefined) return cached
+    const json = JSON.stringify(fonts)
+    fontWireCache.set(fonts, json)
+    return json
+  }
+  return JSON.stringify(fonts)
+}
+function restrictionOnly(n: DesignNode): boolean {
+  return !!(n.repeat || n.textPath)
+}
+function collectRasterRefs(value: unknown, refs: Set<string>, seen = new Set<object>()) {
+  if (!value || typeof value !== 'object') return
+  if (Array.isArray(value)) {
+    if (seen.has(value)) return
+    seen.add(value)
+    for (const item of value) collectRasterRefs(item, refs, seen)
+    return
+  }
+  if (seen.has(value)) return
+  seen.add(value)
+  const record = value as Record<string, unknown>
+  const image = record.image
+  if (typeof image === 'string' && image.startsWith('fd-raster:') && image.length <= 128) refs.add(image)
+  for (const key in record) {
+    if (!Object.hasOwn(record, key)) continue
+    const child = record[key]
+    if (child && typeof child === 'object') collectRasterRefs(child, refs, seen)
+  }
+}
+function collectStyleFontIds(value: unknown, out: Set<string>, seen = new Set<object>()) {
+  if (!value || typeof value !== 'object') return
+  if (Array.isArray(value)) {
+    if (seen.has(value)) return
+    seen.add(value)
+    for (const item of value) collectStyleFontIds(item, out, seen)
+    return
+  }
+  if (seen.has(value)) return
+  seen.add(value)
+  const record = value as Record<string, unknown>
+  if (typeof record.fontId === 'string' && record.fontId && record.fontId !== 'default') out.add(record.fontId)
+  if (Array.isArray(record.fallbacks)) {
+    for (const id of record.fallbacks) if (typeof id === 'string' && id && id !== 'default') out.add(id)
+  }
+  for (const key in record) {
+    if (!Object.hasOwn(record, key) || key === 'fontId' || key === 'fallbacks') continue
+    const child = record[key]
+    if (child && typeof child === 'object') collectStyleFontIds(child, out, seen)
+  }
+}
+function pickedRecord(source: unknown, keep: (id: string) => boolean): Record<string, unknown> | undefined {
+  if (!source || typeof source !== 'object' || Array.isArray(source)) return undefined
+  const out: Record<string, unknown> = {}
+  for (const [id, value] of Object.entries(source as Record<string, unknown>)) {
+    if (keep(id)) out[id] = value
+  }
+  return Object.keys(out).length ? out : undefined
+}
+function trimIslandResources(document: DesignDocument, nodes: DesignDocument['nodes']) {
+  const nodeIds = new Set(Object.keys(nodes))
+  const system = document.designSystem
+  const styleIds = new Set<string>()
+  for (const node of Object.values(nodes)) {
+    for (const id of Object.values(node.styleRefs ?? {})) if (typeof id === 'string' && id) styleIds.add(id)
+  }
+  const styles: DesignSystemValue['styles'] = {}
+  let hasStyles = false
+  if (system) {
+    for (const id of styleIds) {
+      const style = system.styles?.[id]
+      if (style) {
+        styles[id] = style
+        hasStyles = true
+      }
+    }
+  }
+  const rasterRefs = new Set<string>()
+  for (const node of Object.values(nodes)) collectRasterRefs(node, rasterRefs)
+  if (hasStyles) collectRasterRefs(styles, rasterRefs)
+  let rasterAssets: Record<string, string> | undefined
+  if (system?.rasterAssets && rasterRefs.size) {
+    const picked: Record<string, string> = {}
+    for (const ref of rasterRefs) {
+      const uri = system.rasterAssets[ref]
+      if (typeof uri === 'string') picked[ref] = uri
+    }
+    if (Object.keys(picked).length) rasterAssets = picked
+  }
+  const fontSources = system?.fontSources
+    ? pickedRecord(system.fontSources, id => nodeIds.has(id)) as DesignSystemValue['fontSources']
+    : undefined
+  let sketchContainers: Record<string, unknown> | undefined
+  if (system?.sketchContainers) {
+    const source = system.sketchContainers
+    const next: Record<string, unknown> = {}
+    const nodeMetadata = pickedRecord(source.nodeMetadata, id => nodeIds.has(id))
+    if (nodeMetadata) next.nodeMetadata = nodeMetadata
+    const textSourceLayouts = pickedRecord(source.textSourceLayouts, id => nodeIds.has(id))
+    if (textSourceLayouts) next.textSourceLayouts = textSourceLayouts
+    const sharedStyleFidelity = pickedRecord(source.sharedStyleFidelity, id => styleIds.has(id))
+    if (sharedStyleFidelity) next.sharedStyleFidelity = sharedStyleFidelity
+    if ('sketchDocumentColorSpace' in source) next.sketchDocumentColorSpace = source.sketchDocumentColorSpace
+    const figDocument = source.figDocument
+    if (figDocument && typeof figDocument === 'object' && !Array.isArray(figDocument)) {
+      const receipt = figDocument as Record<string, unknown>
+      next.figDocument = typeof receipt.source === 'string' ? { source: receipt.source } : {}
+    }
+    if (Object.keys(next).length) sketchContainers = next
+  }
+  const designSystem: DesignDocument['designSystem'] = system
+    ? {
+        collections: system.collections ?? {},
+        variables: system.variables ?? {},
+        activeModes: system.activeModes ?? {},
+        styles,
+        libraries: {},
+        ...(rasterAssets ? { rasterAssets } : {}),
+        ...(fontSources ? { fontSources } : {}),
+        ...(sketchContainers ? { sketchContainers } : {}),
+      }
+    : undefined
+  let fonts = document.fonts
+  if (fonts) {
+    const keys = Object.keys(fonts)
+    const used = new Set<string>()
+    for (const node of Object.values(nodes)) {
+      if (node.textStyle?.fontId && node.textStyle.fontId !== 'default') used.add(node.textStyle.fontId)
+      for (const id of node.textStyle?.fallbacks ?? []) if (id && id !== 'default') used.add(id)
+      for (const run of node.textRuns ?? []) if (run.fontId && run.fontId !== 'default') used.add(run.fontId)
+    }
+    if (hasStyles) for (const style of Object.values(styles)) collectStyleFontIds(style?.value, used)
+    if (keys.length > 0 && keys.some(id => !used.has(id))) {
+      const picked: FontResourceMap = {}
+      for (const id of keys) if (used.has(id)) picked[id] = fonts[id]!
+      fonts = Object.keys(picked).length ? picked : undefined
+    }
+  }
+  return { designSystem, fonts }
+}
+function layoutIslandDependencyClosure(
+  previous: DesignDocument,
+  document: DesignDocument,
+  roots: ReadonlySet<string>,
+  addSubtree: (root: string) => void,
+  queue: string[],
+) {
+  const addComponent = (value: unknown) => {
+    if (typeof value !== 'string' || !value) return
+    if (document.nodes[value]?.component) addSubtree(value)
+  }
+  const scanComponentRefs = (root: unknown) => {
+    if (!root || typeof root !== 'object') return
+    const seen = new Set<object>()
+    const stack: unknown[] = [root]
+    while (stack.length) {
+      const value = stack.pop()
+      if (typeof value === 'string') {
+        addComponent(value)
+        continue
+      }
+      if (!value || typeof value !== 'object' || seen.has(value)) continue
+      seen.add(value)
+      if (Array.isArray(value)) {
+        for (const item of value) stack.push(item)
+      } else {
+        for (const key in value) {
+          if (Object.hasOwn(value, key)) stack.push((value as Record<string, unknown>)[key])
+        }
+      }
+    }
+  }
+  const addEndpoint = (endpoint: unknown) => {
+    if (!endpoint || typeof endpoint !== 'object') return
+    const nodeId = (endpoint as { nodeId?: unknown }).nodeId
+    if (typeof nodeId === 'string') addSubtree(nodeId)
+  }
+  for (let cursor = 0; cursor < queue.length; cursor++) {
+    const id = queue[cursor]!
+    const n = document.nodes[id]
+    if (!n) continue
+    if (n.component) {
+      const parentId = snapshotParent(previous, id)
+      if (parentId && document.nodes[parentId]?.componentSet) addSubtree(parentId)
+    }
+    if (n.instance) {
+      addComponent(n.instance.componentId)
+      for (const roots of Object.values(n.instance.slotContents ?? {})) for (const child of roots) addSubtree(child)
+      scanComponentRefs(n.instance.overrides)
+      scanComponentRefs(n.instance.propertyValues)
+    }
+    if (n.instanceOrigin) {
+      addSubtree(n.instanceOrigin.owner)
+      addSubtree(n.instanceOrigin.source)
+    }
+    if (n.connector) {
+      addEndpoint(n.connector.from)
+      addEndpoint(n.connector.to)
+    }
+    for (const paint of [...n.fills, ...n.strokes.map(stroke => stroke.paint)]) {
+      if (paint.sourceNodeId) addSubtree(paint.sourceNodeId)
+    }
+    const properties = [
+      ...Object.values(n.component?.properties ?? {}),
+      ...Object.values(n.componentSetProperties ?? {}),
+    ]
+    for (const property of properties) {
+      scanComponentRefs(property.defaultValue)
+      scanComponentRefs(property.preferredValues)
+    }
+  }
+}
+function largeLayoutDocument(document: DesignDocument): boolean {
+  let nodeCount = 0
+  for (const _id in document.nodes) {
+    nodeCount++
+    if (nodeCount >= 512) return true
+  }
+  let resourceBytes = 0
+  for (const uri of Object.values(document.designSystem?.rasterAssets ?? {})) resourceBytes += uri.length
+  for (const font of Object.values(document.fonts ?? {})) resourceBytes += typeof font.data === 'string' ? font.data.length : 0
+  if (resourceBytes > 64 * 1024) return true
+  for (const table of [
+    document.designSystem?.sketchContainers?.nodeMetadata,
+    document.designSystem?.sketchContainers?.textSourceLayouts,
+    document.designSystem?.styles,
+  ]) {
+    if (table && Object.keys(table).length > 64) return true
+  }
+  return false
+}
+/** Layout one changed root island with its complete self-contained resource and
+ * component closure. Cold pages, unrelated assets/fonts and unrelated metadata
+ * are never serialized into the native layout call. */
 function layoutPageIsland(previous: DesignDocument, document: DesignDocument, scope: PageEditScope): DesignDocument | undefined {
   const page = document.pages.find(item => item.id === scope.pageId)
   if (!page) return
@@ -1245,49 +1476,118 @@ function layoutPageIsland(previous: DesignDocument, document: DesignDocument, sc
     roots.add(at)
   }
   const nodes: DesignDocument['nodes'] = {}
+  const included = new Set<string>()
+  const queue: string[] = []
   let injectedReceipts = false
   let needsDesignSystem = false
-  const collect = (id: string): boolean => {
-    const n = document.nodes[id]
-    if (!n || islandBlocked(document, n)) return false
-    if (Object.keys(n.bindings || {}).length || Object.keys(n.styleRefs || {}).length || Object.keys(n.variableModes || {}).length) {
-      needsDesignSystem = true
+  let needsComponents = false
+  let blocked = false
+  const large = largeLayoutDocument(document)
+  const smallIslandBlocked = (n: DesignNode) => !large && !!(
+    n.component || n.componentSet || n.instance || n.instanceOrigin || n.componentKey != null ||
+    n.booleanOperation || n.connector
+  )
+  const unresolvedBindings = (n: DesignNode) => !document.designSystem && !!(
+    Object.keys(n.bindings || {}).length || Object.keys(n.styleRefs || {}).length ||
+    Object.keys(n.variableModes || {}).length
+  )
+  const addSubtree = (root: string) => {
+    const stack = [root]
+    while (stack.length) {
+      const id = stack.pop()!
+      if (included.has(id)) continue
+      const n = document.nodes[id]
+      if (!n || restrictionOnly(n) || smallIslandBlocked(n) || unresolvedBindings(n)) {
+        blocked = true
+        continue
+      }
+      included.add(id)
+      if (Object.keys(n.bindings || {}).length || Object.keys(n.styleRefs || {}).length || Object.keys(n.variableModes || {}).length) {
+        needsDesignSystem = true
+      }
+      if (n.booleanOperation) needsComponents = true
+      const withReceipts = withSketchLayoutReceipts(document, n)
+      if (withReceipts !== n) injectedReceipts = true
+      nodes[id] = withReceipts
+      queue.push(id)
+      for (let i = n.children.length - 1; i >= 0; i--) stack.push(n.children[i]!)
     }
-    const withReceipts = withSketchLayoutReceipts(document, n)
-    if (withReceipts !== n) injectedReceipts = true
-    nodes[id] = withReceipts
-    return n.children.every(collect)
   }
-  if (!roots.size || ![...roots].every(collect)) return
+  for (const root of roots) addSubtree(root)
+  if (blocked || !included.size) return
+  layoutIslandDependencyClosure(previous, document, roots, addSubtree, queue)
+  if (blocked) return
+  const pageRoots = page.children.filter(id => roots.has(id))
+  const extraRoots: string[] = []
+  for (const id of included) {
+    if (roots.has(id)) continue
+    const parent = snapshotParent(previous, id)
+    if (parent && included.has(parent)) continue
+    extraRoots.push(id)
+  }
+  const pageChildren = [...pageRoots, ...extraRoots.filter(id => !pageRoots.includes(id))]
+  if (!pageChildren.length) return
+  const { designSystem, fonts } = trimIslandResources(document, nodes)
+  const containerCount = (value: unknown) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return 0
+    return Object.keys(value).length
+  }
+  const resourcesReduced =
+    Object.keys(document.designSystem?.rasterAssets ?? {}).length > Object.keys(designSystem?.rasterAssets ?? {}).length ||
+    Object.keys(document.fonts ?? {}).length > Object.keys(fonts ?? {}).length ||
+    containerCount(document.designSystem?.sketchContainers?.nodeMetadata) > containerCount(designSystem?.sketchContainers?.nodeMetadata) ||
+    containerCount(document.designSystem?.sketchContainers?.textSourceLayouts) > containerCount(designSystem?.sketchContainers?.textSourceLayouts) ||
+    Object.keys(document.designSystem?.styles ?? {}).length > Object.keys(designSystem?.styles ?? {}).length
   const smaller = document.pages.some(item => item.id !== scope.pageId && item.children.length > 0) ||
-    page.children.some(id => !roots.has(id))
+    page.children.some(id => !roots.has(id)) || included.size < Object.keys(document.nodes).length ||
+    (large && (!needsComponents || resourcesReduced))
   if (!smaller) return
   const subset: DesignDocument = {
     ...document,
     schemaVersion: (injectedReceipts || needsDesignSystem ? Math.max(needsDesignSystem ? 6 : 4, document.schemaVersion) : document.schemaVersion) as DesignDocument['schemaVersion'],
     nodes,
-    pages: document.pages.map(item => item.id === scope.pageId
-      ? { ...item, children: item.children.filter(id => roots.has(id)) }
-      : { ...item, children: [] }),
-    designSystem: needsDesignSystem ? document.designSystem : undefined,
+    pages: [{ ...page, children: pageChildren }],
+    designSystem,
+    fonts,
     prototype: undefined,
     animations: undefined,
+    reviews: undefined,
+    fdCompatibility: undefined,
   }
   const saved = componentBase
   try {
-    const resolved = kernelLayout(subset)
+    const resolved = kernelLayout(subset, undefined, false, false, undefined, !needsComponents)
     let merged = document.nodes
+    const changedIds: string[] = []
     for (const [id, n] of Object.entries(resolved.nodes)) {
       const original = document.nodes[id]
       const next = original ? withoutInjectedSketchLayoutReceipts(original, n) : n
-      if (merged[id] !== next) {
+      if (next !== original && (!original || !equalValue(original, next))) {
+        changedIds.push(id)
         if (merged === document.nodes) merged = { ...document.nodes }
         merged[id] = next
       }
     }
     const result = merged === document.nodes ? document : { ...document, nodes: merged }
+    if (result !== previous) {
+      const witness = new Set(scope.ids)
+      for (const id of changedIds) witness.add(id)
+      const ids = [...witness]
+      if (ids.length > 4096) rememberDocumentBulkTransition(previous, result, ids)
+      else if (ids.length) rememberDocumentTransition(previous, result, ids)
+    }
     return limitPage(result, Object.keys(nodes))
-  } finally { componentBase = saved }
+  } finally {
+    componentBase = saved
+    if (loadedFonts !== document.fonts) {
+      if (ready && layoutEngine) {
+        cancelComponentWarmup()
+        layoutEngine.load_document_fonts(fontsWire(document.fonts))
+        loadedFonts = document.fonts
+        geometryEpoch = {}
+      }
+    }
+  }
 }
 /** Verify the actual derived outline on a small, independent Boolean island.
  * The stateless resolver never replaces the live component receipt. Any changed
@@ -1317,7 +1617,7 @@ export function booleanPoseUnchanged(doc:DesignDocument,roots:ReadonlySet<string
   } catch { return false }
 }
 
-export function kernelLayout(input: DesignDocument, previous?: DesignDocument, residentDiff=false, pauseSmartLayout=false, activePage?: string): DesignDocument {
+export function kernelLayout(input: DesignDocument, previous?: DesignDocument, residentDiff=false, pauseSmartLayout=false, activePage?: string, layoutOnly=false): DesignDocument {
   const paused = pauseSmartLayout && Object.values(input.nodes).some(node => hasSketchSmartLayout(input, node))
   // Cached receipts and layout islands use the live policy. A paused solve is stateless.
   // Moving a plain child or editing its ancestor's radius can change the
@@ -1328,8 +1628,9 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
   const pageScope = input.designSystem?.rasterAssets && input.pages.length > 1
     ? input.pages.find(page => page.id === activePage)?.id ?? userPages(input)[0]?.id
     : undefined
-  if (paused || autoCorners || pageScope) previous = undefined
+  if (paused || autoCorners) previous = undefined
   if(import.meta.env.VITE_DESIGN_COMPONENT_POSE!=='0'&&previous&&ready&&layoutEngine&&componentBase?.engine===layoutEngine&&
+      componentBase.pageScope===pageScope&&
       (componentBase.document===previous||componentBase.head===previous||residentDiff&&componentBase.document.id===input.id)){
     const base=componentBase
     if(base?.engine===layoutEngine){
@@ -1345,7 +1646,7 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
             const result=parseDocumentJson(encoded) as {receipt:number;nodes:Record<string,unknown>;removed:string[];stats:{pose?:boolean}}
             if(!Number.isSafeInteger(result.receipt)||result.receipt<1||result.stats?.pose!==true||
                 Object.keys(result.nodes).length||result.removed.length)throw Error('无效的变换派生回执')
-            componentBase={document:input,head:input,engine:layoutEngine,receipt:result.receipt}
+            componentBase={document:input,head:input,engine:layoutEngine,receipt:result.receipt,pageScope}
             return input
           }
         }catch(error){if(!isKernelErrorCode(error, KERNEL_ERROR_CODES.DERIVED_STATE_STALE))throw error;componentBase=undefined}
@@ -1358,9 +1659,10 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
       activateDocumentFonts(input)
       const document = normalizeIds(input, scope.ids)
       retainPoseGeometry(previous, document, scope.ids)
+      if (document !== previous) rememberDocumentTransition(previous, document, [...scope.ids])
       return limitPage(document, scope.ids)
     }
-    if (scope?.layout && !plainTranslation(previous, input, scope.ids)) {
+    if (scope?.layout && (largeLayoutDocument(input) || !plainTranslation(previous, input, scope.ids))) {
       const island = layoutPageIsland(previous, normalizeIds(input, scope.ids), scope)
       if (island) return island
     }
@@ -1369,6 +1671,7 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
       activateDocumentFonts(input)
       const document = normalizeIds(input, plainFrameIds)
       retainPoseGeometry(previous, document, plainFrameIds)
+      if (document !== previous) rememberDocumentTransition(previous, document, [...plainFrameIds])
       if (componentBase && componentBase.engine === layoutEngine &&
           (componentBase.document === previous || componentBase.head === previous ||
             (residentDiff && componentBase.document.id === input.id))) {
@@ -1493,7 +1796,7 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
     )
       return document
   }
-  const components =
+  const components = !layoutOnly && (
     autoCorners || paused || !!document.designSystem ||
     !!document.prototype ||
     documentNodes.some(
@@ -1501,7 +1804,7 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
     ) ||
     documentNodes.some(
       (n) => n.component || n.componentSet || n.instance || n.instanceOrigin,
-    )
+    ))
   if (
     !components && !connectors &&
     !documentNodes.some((n) => n.graphic || n.layout || n.sizing || n.constraints ||
@@ -1594,7 +1897,7 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
         : layoutEngine!.resolve_components_full(json))
     }
     let encoded:string
-    if(previous&&componentBase&&componentBase.engine===layoutEngine&&
+    if(previous&&componentBase&&componentBase.engine===layoutEngine&&componentBase.pageScope===pageScope&&
         (componentBase.document===previous||componentBase.head===previous||residentDiff&&componentBase.document.id===document.id||
           residentLineage(componentBase,previous))){
       const base=componentBase
@@ -1611,7 +1914,7 @@ export function kernelLayout(input: DesignDocument, previous?: DesignDocument, r
     }
     if (!paused && (!Number.isSafeInteger(changes.receipt) || changes.receipt < 1)) throw Error('无效的组件派生回执')
     const bind = (result: DesignDocument) => {
-      componentBase = paused ? undefined : { document: result, head: result, engine: layoutEngine!, receipt: changes.receipt }
+      componentBase = paused ? undefined : { document: result, head: result, engine: layoutEngine!, receipt: changes.receipt, pageScope }
       return result
     }
     if (!Object.keys(changes.nodes).length && !changes.removed.length) {

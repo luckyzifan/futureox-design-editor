@@ -76,7 +76,7 @@ function showArrangementPreview(editor: Editor, patches: NonNullable<Editor['liv
 }
 
 export function previewAlignment(editor: Editor, axis: 'x' | 'y', mode: 'start' | 'center' | 'end' | 'distribute', toTopLevelFrame = false) {
-  if (!alignmentAvailability(editor)[mode === 'distribute' ? 'distribute' : 'align']) {
+  if (!toTopLevelFrame && !alignmentAvailability(editor)[mode === 'distribute' ? 'distribute' : 'align']) {
     editor.setLiveArrangement(null)
     return
   }
