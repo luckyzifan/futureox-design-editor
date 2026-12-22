@@ -2367,13 +2367,14 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         break
       case 'flip-horizontal':
       case 'flip-vertical': {
+        if (editor.state.selection.some(id => editor.state.doc.nodes[id]?.kind === 'section')) break
         const top = editor.topSelection()
         if (isMultiFrameSelection(editor.state.doc, top) && !lockedSelectionIds(editor).length) {
           multiFrameLocalTransform(editor, top, command)
           break
         }
         const box = editor.selectionBounds()
-        if (!box || editor.selectionSplitsLocked() || editor.state.selection.some(id => editor.state.doc.nodes[id]?.kind === 'section')) break
+        if (!box || editor.selectionSplitsLocked()) break
         const horizontal = command === 'flip-horizontal'
         editor.transformSelection(horizontal ? [-1, 0, 0, 1, 2 * box.x + box.width, 0] : [1, 0, 0, -1, 0, 2 * box.y + box.height], horizontal ? '水平翻转' : '垂直翻转')
         break
@@ -2381,6 +2382,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       case 'rotate-180':
       case 'rotate-90-left':
       case 'rotate-90-right': {
+        if (editor.state.selection.some(id => editor.state.doc.nodes[id]?.kind === 'section')) break
         const top = editor.topSelection()
         if (lockedSelectionIds(editor).length) break
         if (isMultiFrameSelection(editor.state.doc, top)) {
@@ -2388,7 +2390,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
           break
         }
         const box = editor.selectionBounds()
-        if (!box || lockedSelectionIds(editor).length || editor.state.selection.some(id => editor.state.doc.nodes[id]?.kind === 'section')) break
+        if (!box) break
         // A custom rotation origin owns every rotation of the current selection.
         const center = selectionPivotWorld(editor) ?? { x: box.x + box.width / 2, y: box.y + box.height / 2 }
         const matrix: DesignNode['transform'] = command === 'rotate-180'

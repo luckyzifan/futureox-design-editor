@@ -815,8 +815,9 @@ export function InlineColorDialog({ trigger, color, opacity, opacityMixed = fals
       }
       recentColorsStore.record(current.color)
       if (hasOpacitySupport) {
-        if (opacityMixed && current.opacity.trim() === '') onCommit(current.color)
-        else onCommit(current.color, Number(current.opacity) / 100)
+        const opaqueColor = withPickerOpacity(current.color, '100', documentSpace)
+        if (opacityMixed && current.opacity.trim() === '') onCommit(opaqueColor)
+        else onCommit(opaqueColor, Number(current.opacity) / 100)
       } else onCommit(withPickerOpacity(current.color, current.opacity, documentSpace))
       return true
     }}

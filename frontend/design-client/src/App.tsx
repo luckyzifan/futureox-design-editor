@@ -42,7 +42,7 @@ import { LocalHome, HomeCanvasGate } from './LocalHome'
 import { createSpecification, createSpecificationDocument, isSpecification, specificationText } from './specifications'
 import type { SpecificationSession } from './SpecificationDialog'
 import { localHomeSource, admitHomeDocumentCommand, type HomeEntry } from './local-home-source'
-import { localHomeMetaStore, type HomeDesignFormat } from './local-home-meta'
+import { localHomeMetaStore, openDroppedHomeFiles, type HomeDesignFormat } from './local-home-meta'
 import { offerLocalPngDrop } from './plugins/local-png-drop'
 import { interactivePath } from './selection-hierarchy'
 import { documentFromHomeTemplate } from './home-templates'
@@ -3563,12 +3563,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         onOpenLibrary={desktopSession?.supportsWorkspace ? id => libraryWorkspace.openLibrary(id) : undefined}
         onManageLibraries={() => { resumeEditor(); openLibraries() }}
         chooseLayout={!!desktop && uiMode === 'figma'}
-        onDropFiles={async files => {
-          const first = files[0]
-          if (!first) return false
-          await openDroppedDesign(first)
-          return 'pending'
-        }}
+        onDropFiles={files => openDroppedHomeFiles(files, openDroppedDesign, () => Boolean(largeDocumentRef.current))}
         onOpenFile={openLocalDesign} onSettings={() => {
           homeSettingsFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
           openSettings()

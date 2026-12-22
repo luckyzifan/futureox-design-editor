@@ -39,8 +39,11 @@ export function numericExpression(source: string, base: number, unit: NumericUni
       at += match[0].length; value = finite(Number(match[0]))
     }
     skip()
-    if (input[at] === '%') { at++; value *= (explicitRatio || productOperand ? 1 : unit === 'percent' ? 100 : base) / 100 }
-    else {
+    if (input[at] === '%') {
+      at++
+      skip()
+      value *= (explicitRatio || productOperand || input[at] === '*' ? 1 : unit === 'percent' ? 100 : base) / 100
+    } else {
       const suffix = input.slice(at).match(/^[a-z°º˚]+/i)?.[0]
       if (suffix) {
         const factor = factors[suffix.toLowerCase()]
