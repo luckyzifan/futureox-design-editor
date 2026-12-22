@@ -200,15 +200,14 @@ export function layoutGridRectangles(grid: LayoutGrid, frameId: string, doc: Des
   const axes = uniformGridAxes(grid, frame)
   if (!axes) return []
   const { cols, rows } = axes
-  if (cols.length * rows.length <= MAX_UNIFORM_GRID_CELLS) {
+  if (grid.gutter > 1e-6 && cols.length * rows.length <= MAX_UNIFORM_GRID_CELLS) {
     const cells: GridRect[] = []
     for (const row of rows) for (const col of cols)
       cells.push(rect(col.start, row.start, col.end - col.start, row.end - row.start))
     return cells
   }
-  // A dense square grid is rendered as column/row boundary lines instead of
-  // O(cols * rows) filled polygons. The returned collapsed rectangles keep
-  // the same translated world geometry as every other layout-grid band.
+  // A continuous square grid (gutter == 0) or dense grid is rendered as
+  // crisp column/row boundary lines rather than solid filled polygons.
   const lines: GridRect[] = []
   for (const x of uniqueBoundaries(cols)) lines.push(rect(x, 0, 0, frame.height))
   for (const y of uniqueBoundaries(rows)) lines.push(rect(0, y, frame.width, 0))

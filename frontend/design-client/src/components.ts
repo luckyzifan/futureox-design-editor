@@ -1339,8 +1339,7 @@ export function pushInstanceChanges(d: DesignDocument, id: string): boolean {
       } else {
         // Prototype reactions are owned by the document prototype store (or
         // an instance-local FIG shadow), never by a main-component node field.
-        if (!allowed.has(field) || field === 'variableModes' || field === 'bindings' ||
-            documentStoredOverrideFieldSet.has(field)) continue
+        if (!allowed.has(field) || documentStoredOverrideFieldSet.has(field)) continue
         addPatch(targetId, field, value)
       }
       delete remaining.overrides[key][field]
@@ -1469,6 +1468,11 @@ function findMatchingLayerInVariant(
   walk(variantId)
   const byName = descendants.filter(child => isCompatible(child) && child.name === preferredName)
   if (byName.length === 1) return byName[0].componentKey || byName[0].id
+  const stripped = preferredName.replace(/^(?:show|hide|has|is|toggle|显示|隐藏)\s*/i, '').trim().toLowerCase()
+  if (stripped) {
+    const byStem = descendants.filter(child => isCompatible(child) && child.name.trim().toLowerCase() === stripped)
+    if (byStem.length === 1) return byStem[0].componentKey || byStem[0].id
+  }
   if (kind === 'text') {
     const texts = descendants.filter(isCompatible)
     if (texts.length === 1) return texts[0].componentKey || texts[0].id
@@ -1561,6 +1565,40 @@ export function defineComponentSetProperty(
     defaultValue,
   }
   return propId
+}
+
+/** Bind a child layer inside a main component or variant to an existing component/set property. */
+export function bindLayerToComponentProperty(
+  d: DesignDocument,
+  targetId: string,
+  propId: string,
+): boolean {
+  const owner = definitionOwner(d, targetId)
+  if (!owner || targetId === owner || d.nodes[targetId]?.instanceOrigin) return false
+  stampKeys(d, owner)
+  const target = d.nodes[targetId]
+  const key = target?.componentKey
+  if (!target || !key) return false
+  const set = family(d, owner)
+  if (set?.componentSetProperties?.[propId]) {
+    const prop = set.componentSetProperties[propId]
+    if ((prop.kind === 'text' && target.kind !== 'text') || (prop.kind === 'instance-swap' && !target.instance)) return false
+    const vt = (prop.variantTargets ??= {})
+    const list = vt[owner] ?? []
+    if (!list.includes(key)) vt[owner] = [...list, key]
+    if (!prop.targetKey) prop.targetKey = key
+    delete prop.unbound
+    return true
+  }
+  const prop = d.nodes[owner]?.component?.properties?.[propId]
+  if (!prop) return false
+  if ((prop.kind === 'text' && target.kind !== 'text') || (prop.kind === 'instance-swap' && !target.instance)) return false
+  if (prop.targetKey !== key) {
+    const also = prop.alsoTargets ?? []
+    if (!also.includes(key)) prop.alsoTargets = [...also, key]
+  }
+  delete prop.unbound
+  return true
 }
 /** Pass the caller's topology when it is still current for `d`. A mutable
  * draft never enters the shared parent cache, so each omitted map is a full walk. */

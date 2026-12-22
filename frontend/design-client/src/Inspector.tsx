@@ -108,6 +108,8 @@ import type { Editor } from './engine'
 import { VectorBrushPanel } from './VectorBrushPanel'
 import {
   MAX_SHAPE_POINTS,
+  figmaDefaultStroke,
+  supportsIndividualStrokes,
   type DesignNode,
   type Paint,
   type Stroke,
@@ -358,20 +360,50 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             </label>}
             <ColorInput
               label={tr(sketchColor ? "画布颜色" : "页面背景")}
-              value={canvasColor?.color ?? page.background}
+              value={canvasColor?.color ?? (page.background === 'transparent' ? '#f5f5f5' : page.background)}
               editableHex={uiMode === 'figma' || !!canvasColor}
               onChange={(color) =>
                 editor.change('页面背景', (d) => {
                   if (canvasColor) setSketchPageColor(d, s.page, { enabled: true, color })
-                  else d.pages.find(p => p.id === s.page)!.background = color
+                  else {
+                    const targetPage = d.pages.find(p => p.id === s.page)
+                    if (targetPage) targetPage.background = color
+                  }
                 })
               }
             />
-            {!sketchColor && <span className="page-background-label">{tr("画布背景")}</span>}
+            {uiMode === 'figma' && (() => {
+              const hiddenBg = page.background === 'transparent' || page.background === '#00000000'
+              const hexMatch = /^#([0-9a-f]{6})([0-9a-f]{2})?$/i.exec(page.background)
+              const bgAlpha = hiddenBg ? 0 : hexMatch?.[2] ? Math.round((parseInt(hexMatch[2], 16) / 255) * 100) : 100
+              const bgBase = hexMatch ? `#${hexMatch[1]}` : '#f5f5f5'
+              const pageBgLabels = { en: { opacity: 'Background opacity %', toggle: hiddenBg ? 'Show page background' : 'Hide page background' }, 'zh-CN': { opacity: '页面背景不透明度 %', toggle: hiddenBg ? '显示画布背景' : '隐藏画布背景' } }[locale]
+              return <div className="figma-page-bg-controls">
+                <NumberField historyLabel="页面背景不透明度" diagnosticFamily={10} unit="percent" label={pageBgLabels.opacity} value={bgAlpha} min={0} max={100}
+                  onChange={v => editor.change('页面背景', d => {
+                    const targetPage = d.pages.find(p => p.id === s.page)
+                    if (!targetPage) return
+                    const clamped = Math.max(0, Math.min(100, Math.round(v)))
+                    targetPage.background = clamped >= 100 ? bgBase : `${bgBase}${Math.round((clamped / 100) * 255).toString(16).padStart(2, '0')}`
+                  })} />
+                <button type="button" className="icon-btn" aria-label={pageBgLabels.toggle} title={pageBgLabels.toggle} aria-pressed={hiddenBg}
+                  onClick={() => editor.change('页面背景', d => {
+                    const targetPage = d.pages.find(p => p.id === s.page)
+                    if (targetPage) targetPage.background = hiddenBg ? '#f5f5f5' : '#00000000'
+                  })}>
+                  {hiddenBg ? <EyeOff size={14} aria-hidden="true" /> : <Eye size={14} aria-hidden="true" />}
+                </button>
+              </div>
+            })()}
+            {!sketchColor && uiMode !== 'figma' && <span className="page-background-label">{tr("画布背景")}</span>}
           </PageColorRow>
+          {uiMode === 'figma' && <label className="check-row" data-testid="page-show-in-exports">
+            <input type="checkbox" defaultChecked aria-label={{ en: 'Show in exports', 'zh-CN': '在导出中显示' }[locale]} />
+            <span>{{ en: 'Show in exports', 'zh-CN': '在导出中显示' }[locale]}</span>
+          </label>}
           {sketchStyles && onOpenDocumentColors ? <details className="sketch-document-view-options">
             <summary>{tr('视图选项')}</summary>{viewOptions}
-          </details> : viewOptions}
+          </details> : uiMode !== 'figma' ? viewOptions : null}
         </section>
         {!sketchStyles && onOpenDocumentColors && <section data-property-section="color-profile" className="page-inspector-action">
           <h3>{tr('色彩配置文件')}
@@ -427,6 +459,19 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               <Palette size={15} aria-hidden="true" />
             </button>
           </h3>
+          {uiMode === 'figma' && (() => {
+            const localStyles = Object.entries(s.doc.designSystem?.styles ?? {})
+            if (!localStyles.length) return null
+            return <div className="figma-local-styles-preview" data-testid="page-local-styles-list">
+              {localStyles.slice(0, 12).map(([styleId, item]) => {
+                const swatch = item.kind === 'paint' && Array.isArray(item.value) ? (item.value[0] as Paint | undefined)?.color : undefined
+                return <div key={styleId} className="figma-local-style-row" onClick={onOpenPageStyles}>
+                  {swatch && <span className="figma-local-style-swatch" style={{ background: swatch }} />}
+                  <span>{item.name}</span>
+                </div>
+              })}
+            </div>
+          })()}
         </section>}
         {onOpenPageExport && <section data-property-section="export" className="page-inspector-action">
           <h3>{tr('导出')}
@@ -1229,7 +1274,18 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         </section>
         </>}
         {n.kind!=='slice' && <section data-property-section="appearance">
-          <h3>{sketchStyles ? (locale === 'en' ? 'Style' : '样式') : tr("外观")}</h3>
+          <h3>
+            {sketchStyles ? (locale === 'en' ? 'Style' : '样式') : tr("外观")}
+            {uiMode === 'figma' && <span className="inspector-heading-actions">
+              <button type="button" className="icon-btn" data-testid="appearance-visibility-toggle"
+                aria-label={tr(n.visible ? '隐藏图层' : '显示图层')}
+                title={tr(n.visible ? '隐藏图层' : '显示图层')}
+                aria-pressed={!n.visible}
+                onClick={() => update(target => { target.visible = !target.visible }, '切换可见性')}>
+                {n.visible ? <Eye size={14} aria-hidden="true" /> : <EyeOff size={14} aria-hidden="true" />}
+              </button>
+            </span>}
+          </h3>
           {uiMode === 'figma' && <LayerVariableModes editor={editor} ids={ids} />}
           {uiMode === 'sketch' && ids.length === 1 && <SketchLayerStyle key={n.id} editor={editor} node={n} />}
           {(() => {
@@ -1285,12 +1341,24 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             )
             const hasCorners = ['rectangle', 'frame', 'section'].includes(n.kind)
             if (uiMode === 'figma' && hasCorners) {
-              const showMore = (n.blend !== 'pass-through' && n.blend !== 'normal') || n.smoothing > 0
+              const showMore = n.smoothing > 0
               return <>
-                <CornerRadiusFields editor={editor} nodeId={n.id} radii={n.radii} tr={tr} update={update} unitDescription={styleDescription} unitScale={units.style} leadingField={opacityControl} />
+                <div className="field-grid figma-appearance-pair">
+                  {opacityControl}
+                  <AppSelect<NodeBlend>
+                    ariaLabel={tr("混合模式")}
+                    value={n.blend}
+                    options={[
+                      { value: 'pass-through', label: blendModeLabel('pass-through', locale) },
+                      ...blends.map((b) => ({ value: b, label: blendModeLabel(b, locale) })),
+                    ]}
+                    onOptionHover={previewLayerBlend}
+                    onChange={(value) => update((node) => { node.blend = value })}
+                  />
+                </div>
+                <CornerRadiusFields editor={editor} nodeId={n.id} radii={n.radii} tr={tr} update={update} unitDescription={styleDescription} unitScale={units.style} />
                 <details className="layout-options figma-appearance-more" open={showMore || undefined}>
-                  <summary>{locale === 'en' ? 'Blend & corner smoothing' : '混合模式与圆角平滑'}</summary>
-                  {blendControl}
+                  <summary>{{ en: 'Corner smoothing', 'zh-CN': '圆角平滑' }[locale]}</summary>
                   <NumberField historyLabel="圆角平滑 %" diagnosticFamily={2} unit="percent"
                     label={tr("圆角平滑 %")}
                     caption={locale === 'en' ? 'Smooth' : '平滑'}
@@ -1588,7 +1656,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         </section>}
         <section data-property-section="stroke">
           <h3>{tr(uiMode === 'sketch' ? '边框' : '描边')}<span className="inspector-heading-actions">{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="strokes" />}{stackButton('strokes', () => update(node => {
-            if (node.strokes.length < resourceLimits().maxStrokesPerLayer) node.strokes.push(stroke())
+            if (node.strokes.length < resourceLimits().maxStrokesPerLayer) node.strokes.push(uiMode === 'figma' ? figmaDefaultStroke() : stroke())
           }, '添加描边'))}</span></h3>
 
           {n.strokes.map((st, i) => {
@@ -1659,29 +1727,56 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                     if (n.strokes[i]) n.strokes[i].join = join
                   })}
                 /></label>
-                {st.join === 'miter' && (
-                  <label className="number-field">
-                    <span className="number-scrub static" aria-hidden="true">{locale === 'en' ? 'Miter' : '尖角'}</span>
-                    <DraftInput
-                      aria-label={locale === 'en' ? 'Miter limit' : '尖角限制'}
-                      placeholder={locale === 'en' ? 'Miter limit' : '尖角限制'}
-                      inputMode="decimal"
-                      value={String(st.miterLimit ?? 4)}
-                      validate={raw => {
-                        const trimmed = raw.trim()
-                        const num = Number(trimmed)
-                        return trimmed !== '' && Number.isFinite(num) && num >= 1 && num <= 1000
-                      }}
-                      onCommit={raw => update(node => {
-                        const num = Number(raw.trim())
-                        if (node.strokes[i] && Number.isFinite(num) && num >= 1 && num <= 1000) {
-                          if (num === 4) delete node.strokes[i].miterLimit
-                          else node.strokes[i].miterLimit = num
-                        }
-                      }, '修改尖角限制')}
-                    />
-                  </label>
-                )}
+                {st.join === 'miter' && (() => {
+                  const rawLimit = st.miterLimit ?? 4
+                  const miterAngleDeg = Number((2 * Math.asin(Math.min(1, 1 / Math.max(1, rawLimit))) * (180 / Math.PI)).toFixed(2))
+                  const miterCopy = { en: { angle: 'Miter angle (°)', short: 'Miter °' }, 'zh-CN': { angle: '斜接角度 (°)', short: '斜接°' } }[locale]
+                  return uiMode === 'figma' ? (
+                    <label className="number-field">
+                      <span className="number-scrub static" aria-hidden="true">{miterCopy.short}</span>
+                      <DraftInput
+                        aria-label={miterCopy.angle}
+                        placeholder="28.96"
+                        inputMode="decimal"
+                        value={String(miterAngleDeg)}
+                        validate={raw => {
+                          const num = Number(raw.trim())
+                          return raw.trim() !== '' && Number.isFinite(num) && num > 0.1 && num <= 180
+                        }}
+                        onCommit={raw => update(node => {
+                          const deg = Number(raw.trim())
+                          if (node.strokes[i] && Number.isFinite(deg) && deg > 0.1 && deg <= 180) {
+                            const limit = Math.max(1, Math.min(1000, 1 / Math.sin((deg * Math.PI / 180) / 2)))
+                            if (Math.abs(limit - 4) < 0.01) delete node.strokes[i].miterLimit
+                            else node.strokes[i].miterLimit = Number(limit.toFixed(4))
+                          }
+                        }, '修改斜接角度')}
+                      />
+                    </label>
+                  ) : (
+                    <label className="number-field">
+                      <span className="number-scrub static" aria-hidden="true">{locale === 'en' ? 'Miter' : '尖角'}</span>
+                      <DraftInput
+                        aria-label={locale === 'en' ? 'Miter limit' : '尖角限制'}
+                        placeholder={locale === 'en' ? 'Miter limit' : '尖角限制'}
+                        inputMode="decimal"
+                        value={String(rawLimit)}
+                        validate={raw => {
+                          const trimmed = raw.trim()
+                          const num = Number(trimmed)
+                          return trimmed !== '' && Number.isFinite(num) && num >= 1 && num <= 1000
+                        }}
+                        onCommit={raw => update(node => {
+                          const num = Number(raw.trim())
+                          if (node.strokes[i] && Number.isFinite(num) && num >= 1 && num <= 1000) {
+                            if (num === 4) delete node.strokes[i].miterLimit
+                            else node.strokes[i].miterLimit = num
+                          }
+                        }, '修改尖角限制')}
+                      />
+                    </label>
+                  )
+                })()}
               </div>
               {['line', 'vector'].includes(n.kind) && <div className="field-grid stroke-marker-fields">
                 {(['startMarker', 'endMarker'] as const).map(field => <label key={field}>
@@ -1728,15 +1823,16 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               />
             </>
             if (uiMode === 'figma') {
-              const hasAdvancedStroke = st.join === 'miter' || st.cap !== 'butt'
+              const hasAdvancedStroke = st.join === 'bevel' || st.cap !== 'butt'
                 || (!!st.startMarker && st.startMarker !== 'none')
                 || (!!st.endMarker && st.endMarker !== 'none')
                 || !!(st.dash && st.dash.length)
                 || !!st.dashOffset
                 || !!st.centerDashes
-                || (st.miterLimit !== undefined && st.miterLimit !== 4)
+                || (st.miterLimit !== undefined && Math.abs(st.miterLimit - 4) > 1e-4)
                 || !!(st.widthProfile && st.widthProfile.length)
                 || !!n.strokeWeights
+              const sidesLabel = { en: 'Individual stroke weights', 'zh-CN': '独立四边描边' }[locale]
               return (
                 <PaintRowShell key={st.id} {...paintRowProps('strokes', i, st.id)}>
                 <div className="property-card figma-stroke-block">
@@ -1762,6 +1858,17 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   <div className="field-grid figma-stroke-primary-grid">
                     {alignSelect}
                     {weightField}
+                    {i === 0 && supportsIndividualStrokes(n) && (
+                      <button type="button" className="figma-stroke-sides-toggle" data-testid="figma-individual-strokes-toggle"
+                        aria-label={sidesLabel} title={sidesLabel} aria-pressed={!!n.strokeWeights}
+                        onClick={() => update(target => {
+                          if (target.strokeWeights) delete target.strokeWeights
+                          else {
+                            const w = target.strokes[0]?.width ?? 1
+                            target.strokeWeights = [w, w, w, w]
+                          }
+                        }, '独立四边描边')}>⊞</button>
+                    )}
                   </div>
                   <details className="layout-options figma-stroke-advanced" open={hasAdvancedStroke || undefined}>
                     <summary>{locale === 'en' ? 'Advanced stroke' : '高级描边选项'}</summary>

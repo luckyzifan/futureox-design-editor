@@ -5913,8 +5913,9 @@ pub fn export_sketch_baked(doc: &Document) -> Result<(Vec<u8>, usize)> {
 
 pub fn export_sketch_baked_report(
     doc: &Document,
-    options: SketchExportOptions,
+    mut options: SketchExportOptions,
 ) -> Result<(Vec<u8>, usize, Vec<String>)> {
+    options.resolve_font_conflicts = true;
     let source = boolean_worksets::source_view(doc)?;
     let mut doc: Document = source.as_ref().clone();
     let mut baked = 0usize;
@@ -6600,7 +6601,7 @@ fn encode_sketch(
     } else {
         160
     };
-    let doc_lossy = collect_document_loss_notes(doc);
+    let mut doc_lossy = collect_document_loss_notes(doc);
     let mut images = ExportedImages {
         source_links,
         flow_homes: start_points::ids(doc),
@@ -7093,7 +7094,12 @@ fn encode_sketch(
     swatches::export(&mut document, doc)?;
     swatches::export_installed_styles(&mut document, doc)?;
     sync_foreign_paint_styles(&mut document, doc, &mut images)?;
-    crate::interop_resources::export_fonts(doc, &mut document)?;
+    crate::interop_resources::export_fonts_with_compat(
+        doc,
+        &mut document,
+        options.resolve_font_conflicts,
+        &mut doc_lossy,
+    )?;
     let (foreign_variants, covered) = foreign_sets::export(doc, &mut images)?;
     if !foreign_variants.is_empty() {
         document["foreignVariantSets"] = Value::Array(foreign_variants);

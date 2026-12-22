@@ -11,7 +11,7 @@ function sendIfEnabled(sendCommand, command) {
 }
 
 export const editorMenuCommands = Object.freeze([
-  'undo', 'redo', 'cut', 'copy', 'delete', 'group', 'ungroup', 'detach-instance', 'sketch-detach-all-contents',
+  'undo', 'redo', 'cut', 'copy', 'delete', 'rename', 'group', 'ungroup', 'detach-instance', 'sketch-detach-all-contents',
   'copy-as-png', 'copy-as-svg', 'copy-as-css', 'copy-as-html', 'copy-as-tailwind', 'copy-as-swiftui', 'copy-as-compose',
   'copy-properties', 'sketch-copy-css', 'split-vector',
 ])
@@ -95,19 +95,19 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
         click: captureGuiScreenshot,
       }, { type: 'separator' }] : []),
       ...(figmaMenu ? [
-        { label: 'Pixel Grid', accelerator: "Shift+'", registerAccelerator: false, click: () => sendCommand('toggle-pixel-grid') },
-        { label: 'Layout Grids', accelerator: 'Shift+G', registerAccelerator: false, click: () => sendCommand('toggle-layout-grids') },
-        { label: 'Rulers', accelerator: 'Shift+R', registerAccelerator: false, click: () => sendCommand('toggle-rulers') },
+        { label: 'Pixel Grid', type: 'checkbox', checked: !!sketchView?.pixelGrid, accelerator: "Shift+'", registerAccelerator: false, click: () => sendCommand('toggle-pixel-grid') },
+        { label: 'Layout Grids', type: 'checkbox', checked: sketchView?.layoutGrids !== false, accelerator: 'Shift+G', registerAccelerator: false, click: () => sendCommand('toggle-layout-grids') },
+        { label: 'Rulers', type: 'checkbox', checked: !!sketchView?.rulers, accelerator: 'Shift+R', registerAccelerator: false, click: () => sendCommand('toggle-rulers') },
         { label: 'Lock Guides', type: 'checkbox', checked: guidesLocked, click: item => { if (item) item.checked = guidesLocked; sendCommand('toggle-lock-guides') } },
         { label: 'Reset Ruler Origin', click: () => sendCommand('reset-ruler-origin') },
         { label: 'Show Comments', type: 'checkbox', checked: figmaReview.comments,
           click: item => { if (item) item.checked = figmaReview.comments; sendCommand('figma-show-comments') } },
         { label: 'Show Annotations', type: 'checkbox', checked: figmaReview.annotations,
           click: item => { if (item) item.checked = figmaReview.annotations; sendCommand('figma-show-annotations') } },
-        { label: 'Outlines', accelerator: platform === 'darwin' ? 'Shift+Command+O' : 'Shift+O', registerAccelerator: false, click: () => sendCommand('toggle-outlines') },
-        { label: 'Mask Outlines', click: () => sendCommand('toggle-mask-outlines') },
-        { label: 'Frame Outlines', click: () => sendCommand('toggle-frame-outlines') },
-        { label: 'Show Slices', click: () => sendCommand('toggle-show-slices') },
+        { label: 'Outlines', type: 'checkbox', checked: !!sketchView?.outlines, accelerator: platform === 'darwin' ? 'Shift+Command+O' : 'Shift+O', registerAccelerator: false, click: () => sendCommand('toggle-outlines') },
+        { label: 'Mask Outlines', type: 'checkbox', checked: !!figmaReview.maskOutlines, click: () => sendCommand('toggle-mask-outlines') },
+        { label: 'Frame Outlines', type: 'checkbox', checked: !!figmaReview.frameOutlines, click: () => sendCommand('toggle-frame-outlines') },
+        { label: 'Show Slices', type: 'checkbox', checked: figmaReview.showSlices !== false, click: () => sendCommand('toggle-show-slices') },
         { label: 'Accessibility Settings…', click: () => sendCommand('accessibility-settings') },
         { label: 'Additional labels', type: 'checkbox', checked: figmaPropertyLabels === true,
           click: item => { if (item) item.checked = figmaPropertyLabels === true; sendCommand('toggle-property-labels') } },

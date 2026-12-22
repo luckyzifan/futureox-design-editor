@@ -13,10 +13,15 @@ let frameTitleMeasure: OffscreenCanvasRenderingContext2D | null | undefined
 
 export function frameTitleShown(entry: SceneEntry, node: DesignNode, selected: ReadonlySet<string>, parent?: DesignNode, uiMode?: UiMode): boolean {
   if (node.kind !== 'frame' && node.kind !== 'section') return false
+  if (uiMode === 'figma') {
+    if (node.instance || node.instanceOrigin) return entry.depth === 0 && selected.has(entry.id)
+    if (entry.depth === 0 || parent?.kind === 'section' || node.component || node.componentSet) return true
+    return false
+  }
   if ((node.instance || node.instanceOrigin) && !selected.has(entry.id)) return false
-  if (uiMode === 'sketch' && parent?.kind === 'section') return true
+  if (parent?.kind === 'section') return true
   if (entry.depth === 0 || selected.has(entry.id)) return true
-  return !!parent && selected.has(parent.id) && (parent.kind === 'section' || parent.kind === 'frame' && uiMode !== 'figma')
+  return !!parent && selected.has(parent.id) && parent.kind === 'frame'
 }
 
 export function fitFrameTitle(text: string, width: number): string {

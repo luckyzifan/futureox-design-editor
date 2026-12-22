@@ -148,8 +148,7 @@ export function smoothJoinSelection(editor: Editor): boolean {
   try { source = editablePointNetwork(node, false) } catch { return false }
   const chosen = selectedVertices(editor)
   const network = structuredClone(source)
-  if (chosen.length === 2) {
-    if (!joinEndpoints(network, chosen[0], chosen[1])) return false
+  if (chosen.length === 2 && joinEndpoints(network, chosen[0], chosen[1])) {
     return editor.updatePointNetwork(node.id, network, [], '平滑连接')
   }
   const targets = smoothTargets(editor, network)

@@ -43,7 +43,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
   const pxPerUnit=rulerPxPerUnit(rulerUnit)
   const panel = useEditorPanelSlice(
     editor,
-    state => ({ doc: state.rulers ? state.doc : undefined, page: state.page, rulers: !!state.rulers, session: editor.sessionGeneration }),
+    state => ({ doc: state.rulers ? state.doc : undefined, page: state.page, rulers: !!state.rulers, selection: state.rulers ? state.selection : undefined, session: editor.sessionGeneration }),
   )
   const host=useRef<HTMLDivElement>(null),[selected,setSelected]=useState<GuideRef|null>(null)
   const [rulerMenu,setRulerMenu]=useState<{axis:'x'|'y';x:number;y:number;worldPoint:Point;page:string;session:number}|null>(null)
@@ -130,9 +130,23 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
       rulerPalette.current = { key: paletteKey, palette: { border, label, font: '9px ui-sans-serif, system-ui, sans-serif' } }
     }
     const palette = rulerPalette.current.palette
-    drawRulerCanvas(horizontalRulerCanvas.current, 'x', rulerTicks('x', view, size, rulerOrigin, pxPerUnit), size.width, palette)
-    drawRulerCanvas(verticalRulerCanvas.current, 'y', rulerTicks('y', view, size, rulerOrigin, pxPerUnit), size.height, palette)
-  }, [shown, view.x, view.y, view.zoom, size.width, size.height, rulerOrigin.x, rulerOrigin.y, pxPerUnit, uiMode, dark])
+    const selBounds = panel.selection?.length ? editor.selectionBounds() : null
+    const fmt = (worldPx: number, originPx: number) => String(Math.round((worldPx - originPx) / pxPerUnit))
+    const rangeX = selBounds && Number.isFinite(selBounds.width) && selBounds.width >= 0 ? {
+      start: selBounds.x * view.zoom + view.x,
+      end: (selBounds.x + selBounds.width) * view.zoom + view.x,
+      labelStart: fmt(selBounds.x, rulerOrigin.x),
+      labelEnd: fmt(selBounds.x + selBounds.width, rulerOrigin.x),
+    } : null
+    const rangeY = selBounds && Number.isFinite(selBounds.height) && selBounds.height >= 0 ? {
+      start: selBounds.y * view.zoom + view.y,
+      end: (selBounds.y + selBounds.height) * view.zoom + view.y,
+      labelStart: fmt(selBounds.y, rulerOrigin.y),
+      labelEnd: fmt(selBounds.y + selBounds.height, rulerOrigin.y),
+    } : null
+    drawRulerCanvas(horizontalRulerCanvas.current, 'x', rulerTicks('x', view, size, rulerOrigin, pxPerUnit), size.width, palette, rangeX)
+    drawRulerCanvas(verticalRulerCanvas.current, 'y', rulerTicks('y', view, size, rulerOrigin, pxPerUnit), size.height, palette, rangeY)
+  }, [shown, view.x, view.y, view.zoom, size.width, size.height, rulerOrigin.x, rulerOrigin.y, pxPerUnit, uiMode, dark, panel.selection, panel.doc])
   if(!shown)return null
   const screenPoint=(e:{clientX:number;clientY:number})=>{const b=host.current!.getBoundingClientRect();return {x:e.clientX-b.left,y:e.clientY-b.top}}
   const location=(e:{clientX:number;clientY:number},camera=view)=>screenToWorld(camera,screenPoint(e))

@@ -19,6 +19,7 @@ use std::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 mod fallback;
+mod list_decorations;
 pub(crate) use crate::text_model::validate_node_with_color;
 pub use crate::text_model::{
     FontResource, SKETCH_UI_DISPLAY_ID, SKETCH_UI_TEXT_ID, SketchSourceNames, TextCase,
@@ -2340,8 +2341,8 @@ impl Fonts {
             overflow_unbroken,
             underline_styles.as_ref(),
         )?;
-        if style.writing_mode == "horizontal" && node.text_path.is_none() {
-            let offset = (node.height - result.height).max(0.)
+        if style.writing_mode == "horizontal" && node.text_path.is_none() && node.height > 0. {
+            let offset = (node.height - result.height)
                 * match style.vertical_align.as_str() {
                     "center" => 0.5,
                     "bottom" => 1.,
@@ -3458,7 +3459,7 @@ impl Fonts {
                     LIST_BULLETS[level % LIST_BULLETS.len()].to_string()
                 } else {
                     ordinals[level] += 1;
-                    format!("{}.", ordinals[level])
+                    list_decorations::format_ordered_marker(level, ordinals[level])
                 };
                 prepared.push(Some((level, marker)));
             }
@@ -4434,15 +4435,14 @@ impl Fonts {
                     // Vertical block flow runs horizontally: paragraph gaps
                     // open between columns.
                     column_x += style.paragraph_spacing;
+                } else if list_item.is_some()
+                    && list_items
+                        .get(paragraph_index + 1)
+                        .is_some_and(Option::is_some)
+                {
+                    y += style.list_spacing.unwrap_or(style.paragraph_spacing);
                 } else {
                     y += style.paragraph_spacing;
-                    if list_item.is_some()
-                        && list_items
-                            .get(paragraph_index + 1)
-                            .is_some_and(Option::is_some)
-                    {
-                        y += style.list_spacing.unwrap_or(0.);
-                    }
                 }
             }
         }
@@ -4537,9 +4537,11 @@ impl Fonts {
             } else {
                 None
             };
-        for glyph in glyphs
+        let mut coalesced_bars: Vec<list_decorations::DecoBar> = Vec::new();
+        for (glyph, is_marker) in glyphs
             .iter_mut()
-            .chain(list_marker_glyphs.iter_mut())
+            .map(|g| (g, false))
+            .chain(list_marker_glyphs.iter_mut().map(|g| (g, true)))
             .filter(|_| !matches!(output, OutlineOutput::None | OutlineOutput::Measurement))
         {
             let run = run_covering(runs, glyph.cluster);
@@ -4683,9 +4685,12 @@ impl Fonts {
                     raster.transform = shear_matrix.concat(raster.transform);
                 }
             }
+            let coalesce_deco = text_path.is_none()
+                && glyph.path_transform.is_none()
+                && output != OutlineOutput::MotionSpans;
             for (underline, enabled) in [
-                (true, run.is_some_and(|r| r.underline)),
-                (false, run.is_some_and(|r| r.strikethrough)),
+                (true, !is_marker && run.is_some_and(|r| r.underline || r.link.is_some())),
+                (false, !is_marker && run.is_some_and(|r| r.strikethrough)),
             ] {
                 if !enabled {
                     continue;
@@ -4719,18 +4724,16 @@ impl Fonts {
                             == Some(9)
                     });
                 let mut push_bar = |bar_y: f64| {
-                    outline.commands.extend(
-                        Path::polygon(
-                            &[
-                                Point::new(x, bar_y),
-                                Point::new(x + glyph.advance, bar_y),
-                                Point::new(x + glyph.advance, bar_y + h),
-                                Point::new(x, bar_y + h),
-                            ],
-                            true,
-                        )
-                        .commands,
-                    );
+                    if coalesce_deco {
+                        list_decorations::push_coalesced_bar(
+                            &mut coalesced_bars,
+                            list_decorations::DecoBar { x0: x, x1: x + glyph.advance, y: bar_y, h, color: color.clone(), link: link.clone() },
+                        );
+                    } else {
+                        outline.commands.extend(
+                            list_decorations::bar_to_path(&list_decorations::DecoBar { x0: x, x1: x + glyph.advance, y: bar_y, h, color: None, link: None }).commands,
+                        );
+                    }
                 };
                 if is_double_underline {
                     let gap = (h * 1.4).max(1.0);
@@ -4858,6 +4861,7 @@ impl Fonts {
                 return Err("Text outline work budget exceeded".into());
             }
         }
+        list_decorations::flush_bars(coalesced_bars, output, &mut path, &mut spans);
         drop(outline_guard);
         Ok(TextLayout {
             spans: spans
@@ -4995,8 +4999,9 @@ fn is_default_emoji_presentation(c: char) -> bool {
 /// Script-specialized OS faces are tried first for their script; all remaining
 /// installed platform families still follow in host-declared order.
 fn cluster_platform_script_preference(cluster: &str) -> PlatformScriptPreference {
-    const EMOJI: &[&str] = &["segoeuiemoji", "notocoloremoji", "segoeuisymbol"];
+    const EMOJI: &[&str] = &["segoeuiemoji", "notocoloremoji", "applecoloremoji", "applesymbols", "segoeuisymbol"];
     const TEXT_SYMBOL: &[&str] = &[
+        "applesymbols",
         "segoeuisymbol",
         "segoeui",
         "tahoma",
@@ -5004,8 +5009,8 @@ fn cluster_platform_script_preference(cluster: &str) -> PlatformScriptPreference
         "segoeuiemoji",
         "notocoloremoji",
     ];
-    const INDIC: &[&str] = &["nirmalaui"];
-    const THAI: &[&str] = &["leelawadeeui", "tahoma"];
+    const INDIC: &[&str] = &["nirmalaui", "kohinoordevanagari"];
+    const THAI: &[&str] = &["leelawadeeui", "thonburi", "tahoma"];
     const LAO: &[&str] = &["leelawadeeui", "laoui"];
     const KHMER: &[&str] = &["leelawadeeui", "khmerui"];
     const MYANMAR: &[&str] = &["myanmartext"];
@@ -5013,9 +5018,9 @@ fn cluster_platform_script_preference(cluster: &str) -> PlatformScriptPreference
     const AFRICAN: &[&str] = &["ebrima"];
     const SYLLABICS_CHEROKEE: &[&str] = &["gadugi"];
     const HISTORIC: &[&str] = &["segoeuihistoric"];
-    const RTL_SEMITIC: &[&str] = &["segoeui", "tahoma", "dejavusans"];
-    const EUROPEAN: &[&str] = &["segoeui", "tahoma", "dejavusans"];
-    const HANGUL: &[&str] = &["malgungothic", "notosanscjkkr"];
+    const RTL_SEMITIC: &[&str] = &["geezapro", "sfarabic", "segoeui", "tahoma", "dejavusans", "arial"];
+    const EUROPEAN: &[&str] = &["segoeui", "tahoma", "dejavusans", "arial"];
+    const HANGUL: &[&str] = &["malgungothic", "notosanscjkkr", "applegothic"];
     const KANA: &[&str] = &["yugothicui", "yugothic", "notosanscjkjp"];
 
     if cluster.contains('\u{fe0e}') {

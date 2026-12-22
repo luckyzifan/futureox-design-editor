@@ -212,7 +212,12 @@ function buildReplacements(
     const chosenStyles = result.regions
       .filter((r) => selected.has(r.id))
       .map((r) => resolveRegionStyle(r))
-    const winner = chosenStyles.reduce((best, item) => (item.order >= best.order ? item : best))
+    const fillInterior = chosenStyles.filter(
+      (item) => item.stroke === undefined && current.nodes[item.node]?.fills.some((f) => f.visible && f.opacity > 0),
+    )
+    const anyInterior = fillInterior.length ? fillInterior : chosenStyles.filter((item) => item.stroke === undefined)
+    const pool = anyInterior.length ? anyInterior : chosenStyles
+    const winner = pool.reduce((best, item) => (item.order >= best.order ? item : best))
     styles.push(winner)
   }
 
@@ -279,7 +284,24 @@ function buildReplacements(
     ) {
       requiresSchema4 = true
     }
-    n.strokes = []
+    const isMergedOutput = mode === 'merge' && index === result.networks.length - 1
+    const sourceHasVisibleFill = source.fills.some((f) => f.visible && f.opacity > 0)
+    const sourceHasVisibleStroke = source.strokes.some((s) => s.visible && s.width > 0 && s.paint.visible)
+    if (style.stroke === undefined && sourceHasVisibleStroke && (!sourceHasVisibleFill || isMergedOutput)) {
+      n.strokes = source.strokes.map((st, strokeIdx) => ({
+        ...cloneValue(st),
+        paint: remapPaintToTarget(
+          st.paint,
+          source,
+          targetWorld,
+          n.width,
+          n.height,
+          imageSizes[`s:${style.node}:${strokeIdx}`],
+        ),
+      }))
+    } else {
+      n.strokes = []
+    }
     n.effects = []
     n.opacity = source.opacity
     n.blend = source.blend

@@ -72,6 +72,7 @@ import type { SourceWorkspace } from './LargeDocumentWorkspace'
 const LargeDocumentWorkspace = lazy(() => import('./LargeDocumentWorkspace').then(m => ({ default: m.LargeDocumentWorkspace })))
 import { SketchLibraryLocate } from './SketchLibraryLocate'
 import { sketchOpenBlock } from './sketch-library-locate'
+import { unmatchedEditableSourceFontRequests } from './font-management'
 import { exportFdInWorker, importSketchWithLibraries, preparedImportFormat } from './import-file-worker'
 import { SourcePageInspector } from './SourcePageInspector'
 import { nativeSketchCapabilities } from './native-sketch-capabilities'
@@ -238,6 +239,7 @@ import { createImportedCopy } from './import-identity'
 import { exportFigInWorker, exportFigRelaxedInWorker, exportSketchBakedInWorker, exportSketchImageAppearanceInWorker, exportSketchReportInWorker } from './import-file-worker'
 import { ImportOwner, importStep, type ImportRequest } from './import-ownership'
 import { AppDesignToolbar } from './AppDesignToolbar'
+import { FigmaMainMenuSections, figmaFileSectionLabel } from './FigmaMainMenuSections'
 import {
   figmaDrawExtraTools,
   figmaDrawPaintTools,
@@ -3508,7 +3510,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     { label: english ? 'Document' : '文档', items: [
       { label: english ? 'Styles' : '样式', icon: Palette, active: false, activate: () => setShowTools('styles') },
       { label: english ? 'Libraries' : '资源库', icon: LibraryBig, active: false, activate: openLibraries },
-      { label: english ? 'Motion' : '动效', icon: Clapperboard, active: false, activate: () => { setFigmaDrawMode(false); setShowAnimation(true) } },
+      { label: english ? 'Motion' : '动效', icon: Clapperboard, active: showAnimation, activate: () => { setFigmaDrawMode(false); setShowAnimation(v => !v) } },
       { label: english ? 'Plugins' : '插件', icon: Puzzle, active: false, disabled: !!source || !!largeDocument, activate: () => setPluginPanelView('plugins') },
     ] },
   ] : []
@@ -3536,7 +3538,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               onSelectBlurStop={selectBlurStop} onEditBlur={editBlur}
               onPreviewSketchStart={sketchDocumentInspector ? requestSketchPreview : undefined}
               onOpenDocumentColors={(sketchDocumentInspector || (uiMode === 'figma' && !sourceBrowsing && !s.selection.length)) ? handleOpenDocumentColors : undefined}
-              onOpenDocumentFonts={sketchDocumentInspector ? handleOpenDocumentFonts : undefined}
+              onOpenDocumentFonts={(sketchDocumentInspector || uiMode === 'figma') ? handleOpenDocumentFonts : undefined}
               onOpenPageVariables={uiMode === 'figma' && !sourceBrowsing ? openVariablesWorkspace : undefined}
               onOpenPageStyles={uiMode === 'figma' && !sourceBrowsing ? handleOpenPageStyles : undefined}
               onOpenPageExport={uiMode === 'figma' && !sourceBrowsing ? handleOpenPageExport : undefined}
@@ -3615,7 +3617,24 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   )
   const hideLeftChrome = figmaChromeHidden || !showLayers || uiMinimized
   const hideRightChrome = figmaChromeHidden || (!agentDockDocked && !selectionShowsInspector)
+  const missingFontCount = useMemo(() => {
+    if (showHome || source) return 0
+    const names = new Set<string>()
+    for (const req of unmatchedEditableSourceFontRequests(s.doc)) names.add(req.name)
+    return names.size
+  }, [showHome, source, s.doc])
   const workspaceStatus = <>
+    {missingFontCount > 0 && uiMode === 'figma' && (
+      <button
+        type="button"
+        className="header-missing-fonts-badge"
+        data-testid="header-missing-fonts-badge"
+        title={({ en: `${missingFontCount} missing font(s) — click to replace`, 'zh-CN': `${missingFontCount} 个缺失字体 — 点击替换` } as const)[locale]}
+        onClick={handleOpenDocumentFonts}
+      >
+        {({ en: `Missing fonts (${missingFontCount})`, 'zh-CN': `缺失字体 (${missingFontCount})` } as const)[locale]}
+      </button>
+    )}
     <span
       className={`save-status ${saveStatusDetail ? 'error' : ''}`}
       title={saveStatusTitle}
@@ -3984,179 +4003,75 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               <Search size={15} />{commandSearchLabels.title}
               <kbd>{shortcutLabels('open-command-search', shortcutContext)}</kbd>
             </button>
-            <button type="button" onClick={() => { setMenu(false); openSketchAgentsToggle() }}>
-              {locale === 'en' ? 'Show or Hide Agents' : '显示或隐藏代理'}
-              <kbd>{shortcutLabels('sketch-toggle-agents', shortcutContext)}</kbd>
-            </button>
-            <button type="button" onClick={() => { setMenu(false); openSketchAgentsSession() }}>
-              {locale === 'en' ? 'Start or Resume Session' : '开始或恢复会话'}
-              <kbd>{shortcutLabels('sketch-start-agent-session', shortcutContext)}</kbd>
-            </button>
-            <button
-              onClick={() => {
-                void createNewDocument(blankForLocale(interfacePreference.getSnapshot().locale))
-              }}
-            >
-              <Plus size={15} />
-              {panelText.newDesign}
-            </button>
-            {desktopSession ? <>
-              <button type="button" disabled={!ready || desktopStatus.busy} onClick={() => { fileImports.invalidate(); setMenu(false); setShowCatalog(true) }}>
-                <FolderOpen size={15} />{menuText.projectFolder}
+            {uiMode === 'sketch' && <>
+              <button type="button" onClick={() => { setMenu(false); openSketchAgentsToggle() }}>
+                {locale === 'en' ? 'Show or Hide Agents' : '显示或隐藏代理'}
+                <kbd>{shortcutLabels('sketch-toggle-agents', shortcutContext)}</kbd>
               </button>
-              <button type="button" disabled={!ready || desktopStatus.busy} onClick={() => { setMenu(false); void openLocalDesign().catch(error => editor.notify(error instanceof Error ? error.message : String(error))) }}>
-                <FolderOpen size={15} />{menuText.openLocalDesign} <kbd>{formatShortcutCombo(uiMode === 'sketch' && shortcutContext.platform === 'mac' && desktopSession?.supportsWorkspace ? 'Mod+Shift+O' : 'Mod+O', shortcutContext.platform)}</kbd>
+              <button type="button" onClick={() => { setMenu(false); openSketchAgentsSession() }}>
+                {locale === 'en' ? 'Start or Resume Session' : '开始或恢复会话'}
+                <kbd>{shortcutLabels('sketch-start-agent-session', shortcutContext)}</kbd>
               </button>
-              <button type="button" disabled={!ready || desktopStatus.busy} onClick={() => { fileImports.invalidate(); setMenu(false); void desktopSession.recover() }}>
-                {menuText.recover}
-              </button>
-            </> : <button onClick={() => void openLocalFiles()}>
-              <FolderOpen size={15} />{menuText.localFilesTrash}
-            </button>}
-            <div className="render-quality" role="group" aria-label={menuText.renderQuality}>
-              <span>{menuText.renderQualityShort}</span>
-              <button
-                aria-pressed={(s.doc.rasterProfile || 'analytic') === 'analytic'}
-                disabled={!!s.doc.colorManagement}
-                title={s.doc.colorManagement ? menuText.wideGamutTitle : undefined}
-                onClick={() =>
-                  editor.change('标准渲染质量', (d) => {
-                    d.rasterProfile = 'analytic'
-                  })
-                }
-              >
-                {menuText.standardQuality}
-              </button>
-              <button
-                aria-pressed={s.doc.rasterProfile === 'figma'}
-                onClick={() =>
-                  editor.change('精细渲染质量', (d) => {
-                    d.rasterProfile = 'figma'
-                  })
-                }
-              >
-                {menuText.fineQuality}
-              </button>
-              <button
-                aria-pressed={s.doc.rasterProfile === 'figmaSoftware'}
-                aria-label={menuText.figmaExportQuality}
-                title={menuText.figmaQualityTitle}
-                onClick={() =>
-                  editor.change('Figma 软件光栅渲染', (d) => {
-                    d.rasterProfile = 'figmaSoftware'
-                  })
-                }
-              >
-                {menuText.figmaExportQuality}
-              </button>
-            </div>
-            <button type="button"
-              disabled={!ready || switching || desktopStatus.busy || !!source?.busy || !!source?.locked}
-              onClick={() => { setMenu(false); saveCurrentDesign() }}>
-              {source ? menuText.saveChanges : menuText.saveDesign} <kbd>{formatShortcutCombo('Mod+S', shortcutContext.platform)}</kbd>
-            </button>
-            {desktopSession?.supportsWorkspace && !source && <button type="button"
-              disabled={!ready || switching || desktopStatus.busy} onClick={() => { setMenu(false); void desktopSession.duplicateDocument() }}>
-              {menuText.duplicateDocument} {uiMode === 'sketch' && <kbd>{formatShortcutCombo('Mod+Shift+S', shortcutContext.platform)}</kbd>}
-            </button>}
-            {desktopSession && desktopStatus.sourceName && !source && <button type="button"
-              disabled={!ready || switching || desktopStatus.busy} onClick={() => { setMenu(false); void desktopSession.revert() }}>
-              {menuText.revertToSaved}
-            </button>}
-            <button
-              disabled={!ready || desktopStatus.busy}
-              onClick={() => {
-                if(source){setMenu(false);void source.exportFile()}
-                else if (desktopSession) { setMenu(false); void desktopSession.save(true) }
-                else void switchDocument(
-                  { ...structuredClone(s.doc), id: uid(), name: duplicateName(s.doc.name, locale === 'en' ? 'en' : 'zh-CN') },
-                  undefined, false,
-                )
-              }}
-            >
-              <Plus size={15} />
-              {source ? menuText.exportFull : menuText.exportCopy}
-              {desktopSession?.supportsWorkspace && !source &&
-                <kbd>{formatShortcutCombo(uiMode === 'sketch' ? 'Mod+Alt+Shift+S' : 'Mod+Shift+S', shortcutContext.platform)}</kbd>}
-            </button>
-            <button
-              onClick={() => {
-                fileImports.invalidate()
-                importMode.current = 'open'
-                file.current?.click()
-                setMenu(false)
-              }}
-            >
-              <FolderOpen size={15} />
-              {menuText.importFormats}
-            </button>
-            <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => {
-              setMenu(false)
-              void dispatchEditorCommand(editor, 'place-image')
-            }}>
-              <ImagePlus size={15} />
-              {menuText.placeImage}
-              <kbd>{formatShortcutCombo('Mod+Shift+K', shortcutContext.platform)}</kbd>
-            </button>
-            {!source&&desktop?.largeDocument&&<button type="button" disabled={!ready||switching||desktopStatus.busy||editor.interactionActive} onClick={()=>{if(!commitPendingEdits(editor))return;setMenu(false);setLargeDocument({ openingToken: beginOpening('open') })}}>{menuText.openLarge}</button>}
-            {uiMode === 'sketch' && (['inspect', 'edit'] as const).map(mode => <button type="button" key={mode}
-              disabled={!ready || switching || desktopStatus.busy || s.busy || editor.interactionActive || !sketchCapabilities[mode]}
-              title={sketchCapabilities[mode] ? (mode === 'inspect' ? menuText.sketchInspectTitle : menuText.sketchEditTitle) : menuText.sketchUnavailable}
-              onClick={() => { if (!commitPendingEdits(editor)) return; fileImports.invalidate(); setMenu(false); setSketchMode(mode) }}>
-              {mode === 'inspect' ? menuText.inspectSketch : menuText.editSketch}
-            </button>)}
-            <button disabled={!ready || switching || desktopStatus.busy} onClick={() => {
-              fileImports.invalidate()
-              importMode.current = 'append'
-              file.current?.click()
-              setMenu(false)
-            }}><Plus size={15} />{menuText.appendCanvas}</button>
-            <hr />
-            <button
-              onClick={() => {
-                void switchDocument(demo())
-              }}
-            >
-              {menuText.openSample}
-            </button>
-            {uiMode === 'sketch' && <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => {
-              if (!commitPendingEdits(editor)) return
-              setMenu(false)
-              setShowSketchData(true)
-            }}>{menuText.sketchData}</button>}
-            <button type="button" disabled={!ready || exportAsset !== null}
-              title={menuText.exportFigTitle}
-              onClick={() => void generateFigExport()}>{menuText.exportFig}</button>
-            <button type="button" disabled={!ready || exportAsset !== null}
-              title={menuText.exportSketchTitle}
-              onClick={() => void generateSketchExport()}>{menuText.exportSketch}</button>
-            <button type="button" disabled={!s.selection.length} onClick={() => { openExportPanel('selection-presets'); setMenu(false) }}>
-              {menuText.exportSelectedLayers}
-            </button>
-            <button type="button" onClick={() => { void generateExport('visual-svg'); setMenu(false) }}>{menuText.exportVisualSvg}</button>
-            <button type="button" onClick={() => { openExportPanel('assets'); setMenu(false) }}>
-              {menuText.exportAllAssets}
-              <kbd>{formatShortcutCombo('Mod+Shift+E', shortcutContext.platform)}</kbd>
-            </button>
-            <button onClick={() => { openExportPanel(); setMenu(false) }}>{menuText.exportImages}</button>
-            <button type="button" onClick={() => { setShowFramesPdf(true); setMenu(false) }}>{menuText.exportFramesPdf}</button>
-            <button type="button" onClick={() => { setPrintDialogMode('page-setup'); setMenu(false) }}>{menuText.pageSetup}</button>
-            <button type="button" onClick={() => { setPrintDialogMode('print'); setMenu(false) }}>
-              {menuText.printDocument}
-              {uiMode !== 'sketch' && <kbd>{formatShortcutCombo('Mod+P', shortcutContext.platform)}</kbd>}
-            </button>
-            {(['svg', 'png'] as const).map((format) => (
-              <button
-                key={format}
-                onClick={() => {
-                  void generateExport(format)
-                  setMenu(false)
-                }}
-              >
-                {locale === 'en' ? 'Export' : '导出'} {format.toUpperCase()}
-                {format === 'png' ? ' @2x' : ''}
-              </button>
-            ))}
+            </>}
+            {(() => {
+              const fileActions = <>
+                <button onClick={() => { void createNewDocument(blankForLocale(interfacePreference.getSnapshot().locale)) }}>
+                  <Plus size={15} />{panelText.newDesign}
+                </button>
+                {desktopSession ? <>
+                  <button type="button" disabled={!ready || desktopStatus.busy} onClick={() => { fileImports.invalidate(); setMenu(false); setShowCatalog(true) }}>
+                    <FolderOpen size={15} />{menuText.projectFolder}
+                  </button>
+                  <button type="button" disabled={!ready || desktopStatus.busy} onClick={() => { setMenu(false); void openLocalDesign().catch(error => editor.notify(error instanceof Error ? error.message : String(error))) }}>
+                    <FolderOpen size={15} />{menuText.openLocalDesign} <kbd>{formatShortcutCombo(uiMode === 'sketch' && shortcutContext.platform === 'mac' && desktopSession?.supportsWorkspace ? 'Mod+Shift+O' : 'Mod+O', shortcutContext.platform)}</kbd>
+                  </button>
+                  <button type="button" disabled={!ready || desktopStatus.busy} onClick={() => { fileImports.invalidate(); setMenu(false); void desktopSession.recover() }}>{menuText.recover}</button>
+                </> : <button onClick={() => void openLocalFiles()}><FolderOpen size={15} />{menuText.localFilesTrash}</button>}
+                {uiMode === 'sketch' && <div className="render-quality" role="group" aria-label={menuText.renderQuality}>
+                  <span>{menuText.renderQualityShort}</span>
+                  <button aria-pressed={(s.doc.rasterProfile || 'analytic') === 'analytic'} disabled={!!s.doc.colorManagement} title={s.doc.colorManagement ? menuText.wideGamutTitle : undefined} onClick={() => editor.change('标准渲染质量', (d) => { d.rasterProfile = 'analytic' })}>{menuText.standardQuality}</button>
+                  <button aria-pressed={s.doc.rasterProfile === 'figma'} onClick={() => editor.change('精细渲染质量', (d) => { d.rasterProfile = 'figma' })}>{menuText.fineQuality}</button>
+                  <button aria-pressed={s.doc.rasterProfile === 'figmaSoftware'} aria-label={menuText.figmaExportQuality} title={menuText.figmaQualityTitle} onClick={() => editor.change('Figma 软件光栅渲染', (d) => { d.rasterProfile = 'figmaSoftware' })}>{menuText.figmaExportQuality}</button>
+                </div>}
+                <button type="button" disabled={!ready || switching || desktopStatus.busy || !!source?.busy || !!source?.locked} onClick={() => { setMenu(false); saveCurrentDesign() }}>
+                  {source ? menuText.saveChanges : menuText.saveDesign} <kbd>{formatShortcutCombo('Mod+S', shortcutContext.platform)}</kbd>
+                </button>
+                {desktopSession?.supportsWorkspace && !source && <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => { setMenu(false); void desktopSession.duplicateDocument() }}>
+                  {menuText.duplicateDocument} {uiMode === 'sketch' && <kbd>{formatShortcutCombo('Mod+Shift+S', shortcutContext.platform)}</kbd>}
+                </button>}
+                {desktopSession && desktopStatus.sourceName && !source && <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => { setMenu(false); void desktopSession.revert() }}>{menuText.revertToSaved}</button>}
+                <button disabled={!ready || desktopStatus.busy} onClick={() => {
+                  if (source) { setMenu(false); void source.exportFile() }
+                  else if (desktopSession) { setMenu(false); void desktopSession.save(true) }
+                  else void switchDocument({ ...structuredClone(s.doc), id: uid(), name: duplicateName(s.doc.name, locale === 'en' ? 'en' : 'zh-CN') }, undefined, false)
+                }}>
+                  <Plus size={15} />{source ? menuText.exportFull : menuText.exportCopy}
+                  {desktopSession?.supportsWorkspace && !source && <kbd>{formatShortcutCombo(uiMode === 'sketch' ? 'Mod+Alt+Shift+S' : 'Mod+Shift+S', shortcutContext.platform)}</kbd>}
+                </button>
+                <button onClick={() => { fileImports.invalidate(); importMode.current = 'open'; file.current?.click(); setMenu(false) }}><FolderOpen size={15} />{menuText.importFormats}</button>
+                <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => { setMenu(false); void dispatchEditorCommand(editor, 'place-image') }}><ImagePlus size={15} />{menuText.placeImage}<kbd>{formatShortcutCombo('Mod+Shift+K', shortcutContext.platform)}</kbd></button>
+                {!source && desktop?.largeDocument && <button type="button" disabled={!ready || switching || desktopStatus.busy || editor.interactionActive} onClick={() => { if (!commitPendingEdits(editor)) return; setMenu(false); setLargeDocument({ openingToken: beginOpening('open') }) }}>{menuText.openLarge}</button>}
+                {uiMode === 'sketch' && (['inspect', 'edit'] as const).map(mode => <button type="button" key={mode} disabled={!ready || switching || desktopStatus.busy || s.busy || editor.interactionActive || !sketchCapabilities[mode]} title={sketchCapabilities[mode] ? (mode === 'inspect' ? menuText.sketchInspectTitle : menuText.sketchEditTitle) : menuText.sketchUnavailable} onClick={() => { if (!commitPendingEdits(editor)) return; fileImports.invalidate(); setMenu(false); setSketchMode(mode) }}>{mode === 'inspect' ? menuText.inspectSketch : menuText.editSketch}</button>)}
+                <button disabled={!ready || switching || desktopStatus.busy} onClick={() => { fileImports.invalidate(); importMode.current = 'append'; file.current?.click(); setMenu(false) }}><Plus size={15} />{menuText.appendCanvas}</button>
+                <hr />
+                <button onClick={() => { void switchDocument(demo()) }}>{menuText.openSample}</button>
+                {uiMode === 'sketch' && <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => { if (!commitPendingEdits(editor)) return; setMenu(false); setShowSketchData(true) }}>{menuText.sketchData}</button>}
+                <button type="button" disabled={!ready || exportAsset !== null} title={menuText.exportFigTitle} onClick={() => void generateFigExport()}>{menuText.exportFig}</button>
+                <button type="button" disabled={!ready || exportAsset !== null} title={menuText.exportSketchTitle} onClick={() => void generateSketchExport()}>{menuText.exportSketch}</button>
+                <button type="button" disabled={!s.selection.length} onClick={() => { openExportPanel('selection-presets'); setMenu(false) }}>{menuText.exportSelectedLayers}</button>
+                <button type="button" onClick={() => { void generateExport('visual-svg'); setMenu(false) }}>{menuText.exportVisualSvg}</button>
+                <button type="button" onClick={() => { openExportPanel('assets'); setMenu(false) }}>{menuText.exportAllAssets}<kbd>{formatShortcutCombo('Mod+Shift+E', shortcutContext.platform)}</kbd></button>
+                <button onClick={() => { openExportPanel(); setMenu(false) }}>{menuText.exportImages}</button>
+                <button type="button" onClick={() => { setShowFramesPdf(true); setMenu(false) }}>{menuText.exportFramesPdf}</button>
+                <button type="button" onClick={() => { setPrintDialogMode('page-setup'); setMenu(false) }}>{menuText.pageSetup}</button>
+                <button type="button" onClick={() => { setPrintDialogMode('print'); setMenu(false) }}>{menuText.printDocument}{uiMode !== 'sketch' && <kbd>{formatShortcutCombo('Mod+P', shortcutContext.platform)}</kbd>}</button>
+                {(['svg', 'png'] as const).map((format) => <button key={format} onClick={() => { void generateExport(format); setMenu(false) }}>{locale === 'en' ? 'Export' : '导出'} {format.toUpperCase()}{format === 'png' ? ' @2x' : ''}</button>)}
+              </>
+              return uiMode === 'figma' ? <>
+                <details className="figma-menu-group" data-figma-menu-section="file" open><summary>{figmaFileSectionLabel(locale)}</summary><div className="figma-menu-group-items">{fileActions}</div></details>
+                <FigmaMainMenuSections editor={editor} locale={locale} shortcutContext={shortcutContext} close={() => setMenu(false)} openSettings={openSettings} />
+              </> : fileActions
+            })()}
       </WorkspaceFileMenu>}
       <input
         ref={file}

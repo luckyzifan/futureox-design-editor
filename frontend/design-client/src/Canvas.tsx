@@ -1,5 +1,6 @@
 import type { CanvasProps } from './canvas-props'
-import { prototypeCanvasInteractions, removePrototypeCanvasAction } from './prototype'
+import { prototypeCanvasInteractions, removePrototypeCanvasAction, normalizeSafePrototypeUrl } from './prototype'
+import { prepareCanvasWidthStrokePick } from './width-tool-hit'
 import { useLazyRef } from './use-lazy-ref'
 import { isLiveAnimationActive } from './live-animation-preview'
 import { isEffectivelyLocked } from './layer-lock'
@@ -1991,16 +1992,26 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const guidePair = !!(guideChrome.selected && guideChrome.hover && (guideChrome.selected.owner !== guideChrome.hover.owner || guideChrome.selected.id !== guideChrome.hover.id))
   const liveHover = pointerHover && !state.selection.includes(pointerHover) ? pointerHover : null
   const measurementParent = (() => {
-    if (!measureKeys.alt || state.selection.length !== 1) return undefined
+    if (!measureKeys.alt || !state.selection.length) return undefined
     const parents = editor.parentMap(state.doc)
-    for (let at = parents.get(state.selection[0]); at && state.doc.nodes[at]; at = parents.get(at)) {
+    const ancestorChain = (id: string) => {
+      const chain: string[] = []
+      for (let at = parents.get(id); at && state.doc.nodes[at]; at = parents.get(at)) chain.push(at)
+      return chain
+    }
+    const firstChain = ancestorChain(state.selection[0])
+    const common = state.selection.length === 1
+      ? firstChain
+      : firstChain.filter(anc => state.selection.every(id => ancestorChain(id).includes(anc)))
+    for (const at of common) {
       const node = state.doc.nodes[at]
-      if (node.kind === 'frame') return node
+      if (node && (node.kind === 'frame' || node.kind === 'section')) return node
     }
     return undefined
   })()
   if (!measureKeys.alt) altTargetRef.current = null
   else if (liveHover) altTargetRef.current = liveHover
+  else if (pointerHover && state.selection.includes(pointerHover)) altTargetRef.current = null
   else if (!pointerHover && altTargetRef.current) {
     // The gap itself remains measurable when the pointer crosses it.
     const lastTarget = getDisplayedScene()?.entry(altTargetRef.current)
@@ -2008,7 +2019,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       altTargetRef.current = null
   }
   const measureHover = measureKeys.alt
-    ? liveHover ?? altTargetRef.current ?? (measurementParent?.kind === 'frame' ? measurementParent.id : null)
+    ? liveHover ?? altTargetRef.current ?? (measurementParent ? measurementParent.id : null)
     : pointerHover
   const interaction = spacingInteraction({
     tool: state.tool, alt: measureKeys.alt, inspect: devInspect, dragging: !!drag.current, space: spaceHeld,
@@ -3216,6 +3227,24 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           return
         }
       }
+      if ((shortcut?.command === 'delete' || (!mod && !e.altKey && !e.shiftKey && (e.key === 'Delete' || e.key === 'Backspace'))) && (() => {
+        const gEdit = gradientCanvasEdit()
+        if (!gEdit || gEdit.session !== editor.sessionGeneration || gEdit.page !== editor.state.page || gEdit.selectedStop === undefined) return false
+        const target = editor.state.doc.nodes[gEdit.nodeId]
+        if (!target || target.locked) return false
+        const paint = target.fills.find(f => f.id === gEdit.paintId) ?? target.strokes.find(s => s.paint.id === gEdit.paintId)?.paint
+        if (!paint || !paint.stops || paint.stops.length <= 2 || gEdit.selectedStop >= paint.stops.length) return false
+        e.preventDefault()
+        const dropIndex = gEdit.selectedStop
+        editor.updateProperties([gEdit.nodeId], draftNode => {
+          const fp = draftNode.fills.find(f => f.id === gEdit.paintId) ?? draftNode.strokes.find(s => s.paint.id === gEdit.paintId)?.paint
+          if (fp?.stops && fp.stops.length > 2 && dropIndex < fp.stops.length) {
+            fp.stops = fp.stops.filter((_, idx) => idx !== dropIndex)
+          }
+        }, '删除渐变色标')
+        selectGradientCanvasStop(Math.max(0, dropIndex - 1))
+        return true
+      })()) return
       if (shortcut && !(shortcut.command === 'delete' && editor.state.tool === 'vector' && editor.state.editingVertex)) {
         if (shortcut.command.startsWith('set-tool-') && ownsTextEntry(textEntryOwner.current)) return
         if (shortcut.command === 'set-tool-zoom' && !e.repeat && editor.state.tool !== 'zoom' &&
@@ -3731,10 +3760,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     // displayed camera; selection uses the displayed snapshot and live IDs.
     // A different page/session is a separate loading boundary, never a target.
     if (!displayedSnapshot && !((nativeSource || openingSource) && editor.state.tool === 'zoom') && editor.state.tool !== 'hand' && !space.current && e.button !== 1 && !rightClickPan) return
-    const devReviewTool = ['annotate', 'comments', 'measure'].includes(editor.state.tool)
+    const devReviewTool = ['annotate', 'comments', 'measure', 'zoom'].includes(editor.state.tool)
     if (devInspect && !navigation && !devReviewTool) {
       if (!kind && displayedSnapshot && e.button === 0) {
-        const hit = displayedHoverHit(screenToWorld(displayViewRef.current, screenPoint(e)), true)
+        const directTitle = e.target instanceof Element ? frameTitleHit(editor.state.doc, editor.state.page, frameTitleTargetId(e.target)) : null
+        const hit = directTitle ?? displayedHoverHit(screenToWorld(displayViewRef.current, screenPoint(e)), true)
         const ids = editor.state.selection
         editor.select(e.shiftKey && hit ? (ids.includes(hit) ? ids.filter(id => id !== hit) : [...ids, hit]) : hit ? [hit] : [])
       }
@@ -3957,6 +3987,48 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       }
       beginDragTrace(drag.current, e)
       setCropRect(null)
+      return
+    }
+    if (e.button === 0 && !space.current && !kind && s.tool === 'width') {
+      const selectedTarget = s.selection.length === 1 ? s.doc.nodes[s.selection[0]] : null
+      const hitId = displayedHoverHit(p, true)
+      const hitTarget = hitId ? s.doc.nodes[hitId] : null
+      const candidate = selectedTarget && selectedTarget.strokes.some(st => st.visible && st.width > 0)
+        ? selectedTarget
+        : hitTarget
+      if (candidate) {
+        if (!s.selection.includes(candidate.id) || s.selection.length !== 1) editor.select([candidate.id])
+        const mat = worldMatrix(editor.state.doc, candidate.id)
+        const local = apply(inverse(mat), p)
+        const pick = prepareCanvasWidthStrokePick(candidate, local, s.widthStroke, 14 / Math.max(0.01, capturedView.zoom))
+        if (pick) {
+          if (pick.strokeIndex !== s.widthStroke) editor.set({ widthStroke: pick.strokeIndex })
+          const seededNode = structuredClone(candidate)
+          seededNode.strokes = pick.strokes
+          editor.begin('调整描边宽度')
+          editor.preview({ [candidate.id]: { strokes: pick.strokes } })
+          drag.current = {
+            pointerId: e.pointerId,
+            session: editor.sessionGeneration,
+            page: s.page,
+            kind: 'width',
+            start: p,
+            screen,
+            view: capturedView,
+            ids: [candidate.id],
+            matrices: { [candidate.id]: mat },
+            box: selectionBox,
+            node: seededNode,
+            originSelection: [candidate.id],
+            widthHandle: pick.handle,
+            widthSide: pick.side,
+            widthIndex: pick.strokeIndex,
+          }
+          beginDragTrace(drag.current, e)
+          return
+        }
+      }
+      if (host.current?.hasPointerCapture(e.pointerId)) host.current.releasePointerCapture(e.pointerId)
       return
     }
     let dragKind = kind === 'resize' && s.tool === 'scale' ? 'scale' as const : kind || 'move',
@@ -4898,7 +4970,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             Math.min(stops[index + 1]?.offset ?? 1, blurStopOffset(effect.gradientBlur, at)))
         } else if (d.parameter === 'zoomBlurCenter' && effect?.zoomBlur) {
           const [x, y] = effect.zoomBlur.center
-          effect.zoomBlur.center = [bound(x + dx / d.node.width, 1e6), bound(y + dy / d.node.height, 1e6)]
+          const nx = d.node.width > 1e-6 ? bound(x + dx / d.node.width, 1e6) : x
+          const ny = d.node.height > 1e-6 ? bound(y + dy / d.node.height, 1e6) : y
+          effect.zoomBlur.center = [Number.isFinite(nx) ? nx : 0.5, Number.isFinite(ny) ? ny : 0.5]
         } else return
         if (editor.preview({ [d.node.id]: { effects } })) {
           const live = editor.state.doc.nodes[d.node.id]?.effects[d.handle]
@@ -4987,7 +5061,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       )
       const point = st.widthProfile![h.index]
       point[d.widthSide] = value
-      if (e.shiftKey) point[d.widthSide === 'left' ? 'right' : 'left'] = value
+      if (!e.altKey) point[d.widthSide === 'left' ? 'right' : 'left'] = value
       const ps = st.widthProfile!
       // Both seam handles (index 0 and the last) edit the same authored point.
       if (profileTopology(d.node).closed) syncProfileSeamAt(ps, h.index)
@@ -5182,6 +5256,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       : contentFrame && d.sourceDocument && basePatches[contentFrame]
         ? sketchFrameContentPatches(d.sourceDocument, contentFrame, basePatches[contentFrame]) ?? basePatches
         : basePatches
+    const placement = d.kind==='move'&&!d.cropFrame?{ids:d.ids,point:d.movePlacementPoint ?? p,
+      force:!d.moveFromAnywhere&&deepSelectChord(e,shortcutPlatform()),preserveParent:space.current,
+      allowOversize:uiMode==='figma'}:undefined
+    const movePreview=placement?editor.canvasMovePreview(patches,placement,uiMode==='figma'):undefined
     if (d.kind === 'move' || d.kind === 'resize' || d.kind === 'scale' || d.kind === 'rotate') {
       // K scale previews through the matrix on the canvas, but panels read the
       // baked root transform and factor-scaled box that the release will commit.
@@ -5196,6 +5274,18 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             transform: [t[0], t[1], t[2], t[3], t[4] + k * (t[0] * local.x + t[2] * local.y),
               t[5] + k * (t[1] * local.x + t[3] * local.y)] }
         }
+      } else if (d.kind === 'move' && movePreview?.moveTarget && d.sourceDocument) {
+        const { target, moving } = movePreview.moveTarget
+        const targetWorld = d.sourceDocument.nodes[target] ? worldMatrix(d.sourceDocument, target, parents) : identity()
+        const invTarget = inverse(targetWorld)
+        live = { ...patches }
+        for (const id of moving) {
+          const patch = patches[id]
+          if (!patch?.transform) continue
+          const oldParent = parents.get(id)
+          const oldParentWorld = oldParent && d.sourceDocument.nodes[oldParent] ? worldMatrix(d.sourceDocument, oldParent, parents) : identity()
+          live[id] = { ...patch, transform: multiply(invTarget, multiply(oldParentWorld, patch.transform)) }
+        }
       }
       publishGeometry(editor, d, live, d.kind === 'scale' ? d.scaleFactor : undefined)
     }
@@ -5203,10 +5293,6 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       d.actionProposal = actionGeometry(editor.state.doc, d.ids, patches)
       actionTrace.sample(d.actionToken, { proposalChanged: compareActionGeometry(d.actionBefore, d.actionProposal) === 2 })
     }
-    const placement = d.kind==='move'&&!d.cropFrame?{ids:d.ids,point:d.movePlacementPoint ?? p,
-      force:!d.moveFromAnywhere&&deepSelectChord(e,shortcutPlatform()),preserveParent:space.current,
-      allowOversize:uiMode==='figma'}:undefined
-    const movePreview=placement?editor.canvasMovePreview(patches,placement,uiMode==='figma'):undefined
     const retainsParents = !placement || movePreview!.retainsParents
     const deferReparent = isOptInFlagEnabled(import.meta.env, 'VITE_DESIGN_DEFER_DRAG_REPARENT') &&
       d.kind === 'move' && !d.cropFrame && !d.duplicating && !duplicateMove &&
@@ -5928,12 +6014,18 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     state.tool === 'width' && state.selection.length === 1
       ? state.doc.nodes[state.selection[0]]
       : null
+  const safeWidthStroke = widthNode && widthNode.strokes[state.widthStroke] ? state.widthStroke : 0
+  useEffect(() => {
+    if (state.widthStroke !== 0 && (!widthNode || !widthNode.strokes[state.widthStroke])) {
+      editor.set({ widthStroke: 0 })
+    }
+  }, [state.selection, state.widthStroke, widthNode, editor])
   const widthHandles = useMemo(
     () =>
-      widthNode?.strokes[state.widthStroke]?.widthProfile?.length
-        ? kernelStrokeHandles(widthNode, state.widthStroke)
+      widthNode?.strokes[safeWidthStroke]?.widthProfile?.length
+        ? kernelStrokeHandles(widthNode, safeWidthStroke)
         : [],
-    [widthNode, state.widthStroke],
+    [widthNode, safeWidthStroke],
   )
   function replayDragModifiers(event: KeyboardEvent) {
     const active = drag.current
@@ -6311,9 +6403,13 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         }
         const hit = (candidates[0]?.locked ? candidates[0].id : displayedHit(point)) || candidates[0]?.id
         if (devInspect) {
-          if (hit) return
           host.current?.focus({ preventScroll: true })
-          setContextMenu({ x: e.clientX, y: e.clientY, worldPoint: point, candidates: [], origin: 'empty-canvas' })
+          if (hit) {
+            if (!editor.state.selection.includes(hit)) editor.select([hit])
+            setContextMenu({ x: e.clientX, y: e.clientY, worldPoint: point, candidates, origin: 'canvas' })
+          } else {
+            setContextMenu({ x: e.clientX, y: e.clientY, worldPoint: point, candidates: [], origin: 'empty-canvas' })
+          }
           return
         }
         if (multiSelectionContains(point, editor.state.selection, selectionCorners, selectionBox, !!sharedOutline)) {
@@ -6440,17 +6536,60 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         else if (followUp === 'edit-vector') editor.set({ tool: 'vector', editingVertex: null, editingVertices: [] })
       }}
     >
-      {uiMode === 'sketch' && state.tool === 'select' && selected.length === 1 && state.selection.length === 1 &&
+      {(uiMode === 'sketch' || uiMode === 'figma') && state.tool === 'select' && selected.length === 1 && state.selection.length === 1 &&
         !selected[0].locked && !state.busy && !editor.interactionActive && !hidePanChrome && !activeGesture &&
         !textEdit && !frameTitleEdit && (() => {
           const node = state.doc.nodes[selected[0].id]
+          if (!node) return null
+          if (node.kind === 'text' && node.textRuns?.some(r => r.link && normalizeSafePrototypeUrl(r.link))) {
+            const safeUrl = node.textRuns.map(r => r.link && normalizeSafePrototypeUrl(r.link)).find((u): u is string => !!u)
+            if (safeUrl) {
+              const anchor = worldToScreen(displayView, apply(selected[0].matrix, { x: 0, y: node.height }))
+              const pillLeft = Math.max(8, Math.min(anchor.x, Math.max(8, size.width - 220)))
+              const pillTop = Math.max(60, Math.min(anchor.y + 8, Math.max(60, size.height - 32)))
+              return <button type="button" className="canvas-text-link-pill" data-testid="canvas-text-link-pill"
+                title={safeUrl}
+                style={{ position: 'absolute', left: 0, top: 0, transform: `translate3d(${pillLeft}px, ${pillTop}px, 0)`, zIndex: 25 }}
+                onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
+                onClick={() => {
+                  const bridge = desktopBridge()
+                  if (bridge?.openExternalLink) {
+                    void bridge.openExternalLink({ url: safeUrl }).then(res => {
+                      if (res.status !== 'ok' && res.status !== 'cancelled') editor.notify(res.message)
+                    }).catch(err => editor.notify(String(err)))
+                  } else if (typeof window !== 'undefined' && typeof window.open === 'function') {
+                    window.open(safeUrl, '_blank', 'noopener,noreferrer')
+                  }
+                }}
+              >{({ en: 'Open link', 'zh-CN': '打开链接' } as const)[locale]}: {safeUrl}</button>
+            }
+          }
+          if (uiMode === 'figma') {
+            if (!node.componentSet) return null
+            const firstVariant = node.children.find(cid => !!state.doc.nodes[cid]?.component)
+            if (!firstVariant) return null
+            const corner = worldToScreen(displayView, apply(selected[0].matrix, { x: node.width / 2, y: node.height }))
+            const left = Math.max(8, Math.min(corner.x - 12, Math.max(8, size.width - 32)))
+            const top = Math.max(60, Math.min(corner.y + 8, Math.max(60, size.height - 32)))
+            const label = ({ en: 'Add variant', 'zh-CN': '添加变体' })[locale]
+            return <button type="button" aria-label={label} title={label} className="sketch-add-variant figma-add-variant"
+              data-testid="canvas-add-variant-btn" data-figma-add-variant={node.id}
+              style={{ left: 0, top: 0, transform: `translate3d(${left}px, ${top}px, 0)` }}
+              onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
+              onClick={() => { editor.addVariant(firstVariant); host.current?.focus({ preventScroll: true }) }}>
+              <svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
+                <circle cx="6.5" cy="6.5" r="5.5" />
+                <path d="M3.5 6.5h6M6.5 3.5v6" />
+              </svg>
+            </button>
+          }
           if (!node.component && !node.componentSet) return null
           const action = sketchComponentAction(state.doc, [node.id], editor.parentMap())
           if (!action.enabled || action.kind !== 'add') return null
           const corner = worldToScreen(displayView, apply(selected[0].matrix, { x: node.width, y: 0 }))
           const variantLeft = Math.max(8, Math.min(corner.x + 10, Math.max(8, size.width - 32)))
           const variantTop = Math.max(60, Math.min(corner.y, Math.max(60, size.height - 32)))
-          const label = locale === 'en' ? 'Add Variant' : '添加变体'
+          const label = ({ en: 'Add Variant', 'zh-CN': '添加变体' })[locale]
           const platform = shortcutPlatform()
           const addVariantShortcut = shortcutLabel('create-component', {
             profile: 'sketch-like',

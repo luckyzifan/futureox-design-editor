@@ -226,7 +226,7 @@ export function spacingDiagram(selection: Bounds, target: Bounds, zoom = 1, unit
       : horizontal
         ? [{ text: label, anchor: { x: along, y: (cross0 + cross1) / 2 }, offset: { x: 0, y: -14 } }]
         : [{ text: label, anchor: { x: (cross0 + cross1) / 2, y: along }, offset: { x: 14, y: 0 } }]
-    return { lines: [line], pills: next }
+    return { lines: [...outline, line], pills: next }
   }
   if (yOverlap && (selRight <= target.x + EPS || tgtRight <= selection.x + EPS)) {
     const left = selRight <= target.x + EPS ? selection : target

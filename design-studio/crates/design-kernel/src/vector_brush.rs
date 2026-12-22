@@ -832,8 +832,12 @@ pub fn apply_dynamic_stroke(
     } else {
         4.
     };
-    let step = (bw * 2.5 / (0.25 + dynamic.frequency)).clamp((bw * 1.6).max(4.0), 200.);
-    let amp = (dynamic.wiggle * bw * 0.5).min(step * 0.3);
+    let freq = dynamic.frequency.clamp(0., 100.);
+    let min_step = (bw * 0.45).max(1.25);
+    let max_step = (bw * 16.0).clamp(16.0, 200.0);
+    let step = (max_step * (min_step / max_step).powf((freq / 100.0).powf(0.65)))
+        .clamp(min_step, 200.0);
+    let amp = (dynamic.wiggle.clamp(0., 100.) / 100.0) * (bw * 2.5).max(2.0);
     let mut work = 0usize;
     let mut out = Vec::new();
     let base_seed = dynamic.seed.unwrap_or(0x9E37_79B9);

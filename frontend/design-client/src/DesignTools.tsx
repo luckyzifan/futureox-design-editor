@@ -14,6 +14,9 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useEditorPanelSlice } from './editor-selectors'
 import type { Editor } from './engine'
 import { hasExtendedPrototypeTriggers, uid, type DesignDocument } from './model'
+import { applySharedStyleInDraft } from './shared-style-apply'
+import { variableVisibleForBinding } from './variable-editing'
+import { interfacePreference } from './interface-preference'
 import { sharedStyleValue } from './shared-style-value'
 import {
   captureNodeStyleBindings,
@@ -206,14 +209,14 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                     disabled={!n || (kind === 'grid' && !(n.layoutGrids?.length || n.layoutGrid))}
                     onClick={() =>
                       change('保存共享样式', (s) => {
+                        const isSketch = interfacePreference.getSnapshot().uiMode === 'sketch'
                         const field = kind === 'paint' ? 'fills' : kind === 'effect' ? 'effects' : kind === 'grid' ? 'layoutGrids' : 'textStyle'
-                        const bindings = captureNodeStyleBindings(field, n, kind === 'paint' && (n.strokes.length > 0 || n.effects.length > 0))
+                        const includeLayerExtras = isSketch && kind === 'paint' && (n.strokes.length > 0 || n.effects.length > 0)
+                        const bindings = captureNodeStyleBindings(field, n, includeLayerExtras)
                         s.styles[uid()] = {
                           name: name || `${n.name} ${kind}`,
                           kind,
-                          // Paint styles archive the node's strokes/effects
-                          // too (full Sketch layer style, schema 12).
-                          ...(kind === 'paint' && (n.strokes.length || n.effects.length)
+                          ...(includeLayerExtras
                             ? {
                                 strokes: structuredClone(n.strokes),
                                 effects: structuredClone(n.effects),
@@ -240,24 +243,10 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                         className="dialog-btn"
                         disabled={!n}
                         onClick={() =>
-                          editor.update(
-                            selection,
-                            (n) => {
-                              n.styleRefs = {
-                                ...n.styleRefs,
-                                [s.kind === 'paint'
-                                  ? 'fills'
-                                  : s.kind === 'effect'
-                                    ? 'effects'
-                                    : s.kind === 'grid'
-                                      ? 'layoutGrids'
-                                      : 'textStyle']: id,
-                              }
-                              if (s.kind === 'paint') delete n.sketchLayerStyleOverridden
-                              if (s.kind === 'grid') delete n.layoutGrid
-                            },
-                            '应用共享样式',
-                          )
+                          editor.change('应用共享样式', draft => {
+                            const field = s.kind === 'paint' ? 'fills' : s.kind === 'effect' ? 'effects' : s.kind === 'grid' ? 'layoutGrids' : 'textStyle'
+                            for (const targetId of selection) applySharedStyleInDraft(draft, targetId, field, id)
+                          })
                         }
                       >
                         {tr('应用')}
@@ -268,13 +257,14 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                         disabled={!n}
                         onClick={() =>
                           change('更新共享样式', (sys) => {
+                            const isSketch = interfacePreference.getSnapshot().uiMode === 'sketch'
                             sys.styles[id].value = structuredClone(sharedStyleValue(s.kind, n))
-                            if (s.kind === 'paint') {
+                            if (s.kind === 'paint' && isSketch) {
                               sys.styles[id].strokes = structuredClone(n.strokes)
                               sys.styles[id].effects = structuredClone(n.effects)
                             }
                             const field = s.kind === 'paint' ? 'fills' : s.kind === 'effect' ? 'effects' : s.kind === 'grid' ? 'layoutGrids' : 'textStyle'
-                            const nextBindings = captureNodeStyleBindings(field, n, s.kind === 'paint' && (n.strokes.length > 0 || n.effects.length > 0))
+                            const nextBindings = captureNodeStyleBindings(field, n, isSketch && s.kind === 'paint' && (n.strokes.length > 0 || n.effects.length > 0))
                             if (nextBindings) sys.styles[id].bindings = nextBindings
                             else delete sys.styles[id].bindings
                           })
@@ -287,7 +277,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                           <summary>{locale === 'en' ? `Variables (${Object.keys(s.bindings ?? {}).length})` : `变量绑定（${Object.keys(s.bindings ?? {}).length}）`}</summary>
                           <div style={{ display: 'flex', flexDirection: 'column', gap: 4, paddingTop: 4 }}>
                             {styleBindableSlots(s).map(slot => {
-                              const matchingVars = Object.entries(system.variables).filter(([, v]) => v.kind === slot.kind)
+                              const matchingVars = Object.entries(system.variables).filter(([, v]) => variableVisibleForBinding(v, slot.path))
                               return (
                                 <label key={slot.path} className="labeled-select">
                                   <span>{locale === 'en' ? slot.labelEn : slot.labelZh}</span>

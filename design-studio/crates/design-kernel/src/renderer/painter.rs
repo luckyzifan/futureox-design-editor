@@ -2657,11 +2657,9 @@ impl Painter<'_> {
                 let resolved = self.resolve_effect_planes(&shadow_basis)?;
                 let inner = fx.kind == "inner-shadow";
                 let knock_out = n.knock_out_outer_shadow(fx);
-                let paint_alpha = if knock_out {
+                let paint_alpha = if knock_out || (!inner && fx.show_shadow_behind_node == Some(true) && n.has_visible_fill()) {
                     n.effective_shadow_paint_alpha(self.doc.color_management)
-                } else {
-                    1.
-                };
+                } else { 1. };
                 let geometric_knockout = knock_out
                     && !inner
                     && !silhouette_blurred
@@ -4320,11 +4318,9 @@ impl Painter<'_> {
                     }
                     let basis = shadow_basis.as_ref().unwrap_or(&layer);
                     let knock_out = n.knock_out_outer_shadow(fx);
-                    let paint_alpha = if knock_out {
+                    let paint_alpha = if knock_out || (fx.kind == "shadow" && fx.show_shadow_behind_node == Some(true) && n.has_visible_fill()) {
                         n.effective_shadow_paint_alpha(self.doc.color_management)
-                    } else {
-                        1.
-                    };
+                    } else { 1. };
                     let geometric_knockout = knock_out
                         && fx.kind == "shadow"
                         && !silhouette_blurred

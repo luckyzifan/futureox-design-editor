@@ -51,6 +51,12 @@ export function editableNetwork(source: DesignNode, sketch = false): Network {
         { id: edgeId(2), from: vertexId(2), to: vertexId(3), c1: { x: 0, y: ry - ky }, c2: { x: rx - kx, y: 0 } },
         { id: edgeId(3), from: vertexId(3), to: vertexId(0), c1: { x: rx + kx, y: 0 }, c2: { x: source.width, y: ry - ky } },
       ],
+      curveModes: {
+        [vertexId(0)]: 'mirrored',
+        [vertexId(1)]: 'mirrored',
+        [vertexId(2)]: 'mirrored',
+        [vertexId(3)]: 'mirrored',
+      },
       fillRule: 'evenodd',
     }
   }

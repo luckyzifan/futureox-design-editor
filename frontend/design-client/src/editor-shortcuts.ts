@@ -11,6 +11,7 @@ import { canResizeKeepingContents, isDimensionNudgeCommand } from './canvas-work
 import { resolveShortcut, shortcutContextForLayout, type ShortcutBinding, type ShortcutContext, type ShortcutKey } from './shortcut-profiles'
 import { applyFigmaTextShortcut, figmaTextCommandRepeats, isFigmaTextCommand } from './figma-text-shortcuts'
 import { applyWholeTextStyle, styleTextRange } from './text'
+import { applyCanvasBoldItalicToggle } from './font-style-toggle'
 import { commitPendingEdits } from './pending-edits'
 import { interfacePreference } from './interface-preference'
 import { requestSketchWorkspaceAction } from './sketch-workspace-actions'
@@ -85,30 +86,18 @@ export function applyCanvasTextFormatShortcut(editor: Editor, command: CanvasRic
   if (!ids.length) return false
   const { doc, version } = editor.state
   if (command === 'toggle-text-bold') {
-    const allBold = ids.every(id => {
-      const node = doc.nodes[id]
-      const baseWeight = node.textStyle?.weight ?? 400
-      if (!node.textRuns?.length) return baseWeight >= 600
-      let cursor = 0
-      for (const run of [...node.textRuns].sort((a, b) => a.start - b.start)) {
-        if (run.end <= cursor) continue
-        if (run.start > cursor && baseWeight < 600) return false
-        if ((run.weight ?? baseWeight) < 600) return false
-        cursor = Math.min(node.text.length, run.end)
-      }
-      return cursor >= node.text.length || baseWeight >= 600
-    })
-    const weight = allBold ? 400 : 700
-    editor.update(ids, node => { applyWholeTextStyle(node, { weight }) }, '切换加粗')
-    return editor.state.version !== version
+    return applyCanvasBoldItalicToggle(editor, ids, 'bold', '切换加粗')
+  }
+  if (command === 'toggle-text-italic') {
+    return applyCanvasBoldItalicToggle(editor, ids, 'italic', '切换斜体')
   }
   const nonEmptyIds = ids.filter(id => doc.nodes[id].text.length > 0)
   if (!nonEmptyIds.length) return false
-  const flag = command === 'toggle-text-italic' ? 'italic' : 'strikethrough'
+  const flag = 'strikethrough'
   const allActive = nonEmptyIds.every(id => fullRangeHasFlag(doc.nodes[id].text.length, doc.nodes[id].textRuns, flag))
   editor.update(nonEmptyIds, node => {
     if (node.text.length > 0) styleTextRange(node, 0, node.text.length, { [flag]: !allActive })
-  }, flag === 'italic' ? '切换斜体' : '切换删除线')
+  }, '切换删除线')
   return editor.state.version !== version
 }
 

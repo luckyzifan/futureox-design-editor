@@ -14,9 +14,9 @@ export const variableKinds: VariableKind[] = ['color', 'number', 'boolean', 'str
 // Only scopes with at least one executable binding path are offered. Effect
 // and font-family scopes exist in imported FIG files but have no editable
 // consumer yet, so exposing them would create permanently unusable variables.
-export const colorVariableScopes = ['ALL_FILLS', 'FRAME_FILL', 'SHAPE_FILL', 'TEXT_FILL', 'STROKE_COLOR'] as const
-export const numberVariableScopes = ['TEXT_CONTENT', 'CORNER_RADIUS', 'WIDTH_HEIGHT', 'GAP', 'STROKE_FLOAT', 'OPACITY', 'COLOR_OPACITY', 'FONT_WEIGHT', 'FONT_SIZE', 'LINE_HEIGHT', 'LETTER_SPACING', 'PARAGRAPH_SPACING', 'PARAGRAPH_INDENT'] as const
-export const stringVariableScopes = ['TEXT_CONTENT'] as const
+export const colorVariableScopes = ['ALL_FILLS', 'FRAME_FILL', 'SHAPE_FILL', 'TEXT_FILL', 'STROKE_COLOR', 'EFFECT_COLOR'] as const
+export const numberVariableScopes = ['TEXT_CONTENT', 'CORNER_RADIUS', 'WIDTH_HEIGHT', 'GAP', 'STROKE_FLOAT', 'EFFECT_FLOAT', 'OPACITY', 'COLOR_OPACITY', 'FONT_WEIGHT', 'FONT_SIZE', 'LINE_HEIGHT', 'LETTER_SPACING', 'PARAGRAPH_SPACING', 'PARAGRAPH_INDENT'] as const
+export const stringVariableScopes = ['TEXT_CONTENT', 'FONT_FAMILY', 'FONT_STYLE'] as const
 export function scopesForKind(kind: VariableKind): readonly string[] {
   if (kind === 'color') return colorVariableScopes
   if (kind === 'number') return numberVariableScopes
@@ -370,6 +370,100 @@ export function deleteVariableMode(doc: DesignDocument, id: string, mode: string
   if (!c.modes.includes(mode)) throw new Error('变量模式不存在')
   if (c.modes.length === 1) throw new Error('必须保留至少一个模式')
   unreferenced(modeReferences(doc, id, mode))
+  c.modes = c.modes.filter(m => m !== mode)
+  for (const v of Object.values(doc.designSystem!.variables)) if (v.collection === id) delete v.values[mode]
+  syncSketchSwatchTables(doc)
+}
+/** Figma-compatible force delete: unbinds references cleanly (materializing
+ * aliases/overrides) and deletes the variable in one atomic step. */
+export function forceDeleteVariable(doc: DesignDocument, id: string) {
+  const sys = doc.designSystem
+  if (!sys || !Object.hasOwn(sys.variables, id)) return
+  for (const [otherId, v] of Object.entries(sys.variables)) {
+    if (otherId === id) continue
+    for (const [mode, val] of Object.entries(v.values)) {
+      if (typeof val === 'object' && val.alias === id) {
+        try { v.values[mode] = variableValue(sys, id, { ...sys.activeModes, [v.collection]: mode }) } catch { delete v.values[mode] }
+      }
+    }
+  }
+  for (const col of Object.values(sys.collections)) {
+    if (!col.overrides) continue
+    delete col.overrides[id]
+    for (const modes of Object.values(col.overrides)) {
+      for (const [mode, val] of Object.entries(modes)) {
+        if (typeof val === 'object' && val !== null && val.alias === id) delete modes[mode]
+      }
+    }
+    if (!Object.keys(col.overrides).length) delete col.overrides
+  }
+  const stripBindings = (bindings?: Record<string, string>) => {
+    if (!bindings) return
+    for (const [path, target] of Object.entries(bindings)) {
+      if (target === id) delete bindings[path]
+    }
+  }
+  for (const node of Object.values(doc.nodes)) {
+    stripBindings(node.bindings)
+    if (node.bindings && !Object.keys(node.bindings).length) delete node.bindings
+    if (node.instance?.overrides) {
+      for (const fields of Object.values(node.instance.overrides)) {
+        stripBindings(fields.bindings as Record<string, string> | undefined)
+      }
+    }
+  }
+  for (const style of Object.values(sys.styles)) {
+    stripBindings(style.bindings)
+    if (style.bindings && !Object.keys(style.bindings).length) delete style.bindings
+  }
+  delete sys.variables[id]
+  syncSketchSwatchTables(doc)
+}
+export function forceDeleteVariableCollection(doc: DesignDocument, id: string) {
+  const sys = doc.designSystem
+  if (!sys || !Object.hasOwn(sys.collections, id)) return
+  const memberIds = Object.entries(sys.variables).filter(([, v]) => v.collection === id).map(([vid]) => vid)
+  for (const vid of memberIds) forceDeleteVariable(doc, vid)
+  for (const page of doc.pages) {
+    if (page.variableModes && Object.hasOwn(page.variableModes, id)) {
+      delete page.variableModes[id]
+      if (!Object.keys(page.variableModes).length) delete page.variableModes
+    }
+  }
+  for (const node of Object.values(doc.nodes)) {
+    if (node.variableModes && Object.hasOwn(node.variableModes, id)) {
+      delete node.variableModes[id]
+      if (!Object.keys(node.variableModes).length) delete node.variableModes
+    }
+    if (node.instance?.overrides) {
+      for (const fields of Object.values(node.instance.overrides)) {
+        const vm = fields.variableModes as Record<string, string> | undefined
+        if (vm && Object.hasOwn(vm, id)) delete vm[id]
+      }
+    }
+  }
+  delete sys.collections[id]
+  delete sys.activeModes[id]
+  syncSketchSwatchTables(doc)
+}
+export function forceDeleteVariableMode(doc: DesignDocument, id: string, mode: string) {
+  const c = collection(doc, id)
+  if (!c.modes.includes(mode) || c.modes.length <= 1) return
+  const fallback = c.modes.find(m => m !== mode) ?? c.modes[0]
+  if (c.defaultMode === mode) c.defaultMode = fallback
+  if (doc.designSystem && doc.designSystem.activeModes[id] === mode) doc.designSystem.activeModes[id] = fallback
+  for (const page of doc.pages) {
+    if (page.variableModes?.[id] === mode) delete page.variableModes[id]
+  }
+  for (const node of Object.values(doc.nodes)) {
+    if (node.variableModes?.[id] === mode) delete node.variableModes[id]
+    if (node.instance?.overrides) {
+      for (const fields of Object.values(node.instance.overrides)) {
+        const vm = fields.variableModes as Record<string, string> | undefined
+        if (vm?.[id] === mode) delete vm[id]
+      }
+    }
+  }
   c.modes = c.modes.filter(m => m !== mode)
   for (const v of Object.values(doc.designSystem!.variables)) if (v.collection === id) delete v.values[mode]
   syncSketchSwatchTables(doc)

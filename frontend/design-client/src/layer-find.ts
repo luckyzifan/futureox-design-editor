@@ -195,6 +195,22 @@ function owningPageId(doc: DesignDocument, id: string, parents: ReadonlyMap<stri
   return at && doc.pages.some(page => page.id === at) ? at : undefined
 }
 
+function ownerTextPropertyId(doc: DesignDocument, owner: DesignNode, key: string): string | undefined {
+  if (!owner.instance) return undefined
+  const compId = owner.instance.componentId
+  const ownerProps = doc.nodes[compId]?.component?.properties || {}
+  for (const [propId, prop] of Object.entries(ownerProps)) {
+    if (prop.kind === 'text' && (prop.targetKey === key || prop.alsoTargets?.includes(key))) return propId
+  }
+  const setNode = Object.values(doc.nodes).find(n => n.componentSet && n.children.includes(compId))
+  for (const [propId, prop] of Object.entries(setNode?.componentSetProperties || {})) {
+    if (prop.kind !== 'text') continue
+    const targets = prop.variantTargets?.[compId] ?? []
+    if (targets.includes(key) || prop.targetKey === key || prop.alsoTargets?.includes(key)) return propId
+  }
+  return undefined
+}
+
 function inheritedTextSource(doc: DesignDocument, node: DesignNode): string | undefined {
   const origin = node.instanceOrigin
   if (!origin) return undefined
@@ -202,12 +218,8 @@ function inheritedTextSource(doc: DesignDocument, node: DesignNode): string | un
   if (!owner?.instance) return undefined
   const key = origin.key
   if (Object.hasOwn(owner.instance.overrides[key] ?? {}, 'text')) return undefined
-  const ownerProps = doc.nodes[owner.instance.componentId]?.component?.properties || {}
-  for (const [propId, prop] of Object.entries(ownerProps)) {
-    if (prop.kind === 'text' && (prop.targetKey === key || prop.alsoTargets?.includes(key)) &&
-        Object.hasOwn(owner.instance.propertyValues, propId))
-      return undefined
-  }
+  const propId = ownerTextPropertyId(doc, owner, key)
+  if (propId && Object.hasOwn(owner.instance.propertyValues, propId)) return undefined
   const segments = key.split('/')
   let compId = owner.instance.componentId
   for (let i = 0; i < segments.length; i++) {
@@ -509,6 +521,15 @@ export function replaceLayerFindTextDetailed(
         replaceTextRange(node, start, end, replacement)
       }
       updateTextLayerTitle(node, node.text, previousText)
+      if (node.instanceOrigin) {
+        const owner = draft.nodes[node.instanceOrigin.owner]
+        if (owner?.instance) {
+          const propId = ownerTextPropertyId(draft, owner, node.instanceOrigin.key)
+          if (propId && Object.hasOwn(owner.instance.propertyValues, propId)) {
+            owner.instance.propertyValues = { ...owner.instance.propertyValues, [propId]: node.text }
+          }
+        }
+      }
     }
   })
   if (result?.status !== 'committed') {

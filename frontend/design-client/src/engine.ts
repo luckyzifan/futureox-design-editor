@@ -36,6 +36,8 @@ export { strokeHasInk } from './stroke-ink'
 import { applyTransformPlan } from './commands/apply-plan'
 import { canvasActions } from './canvas-action-diagnostics'
 import { validColor } from './color'
+import { copyReferencedRasterAssets } from './raster-assets'
+import { sanitizeDocumentColorsForUnmanaged } from './unmanaged-colors'
 import { clearWholeTextRunColor } from './text'
 import type { PaintColorTarget, SolidFillDraft, PropertyPreviewLease, PropertyPreviewResult, PropertyPreviewBoundary } from './property-preview'
 import { beginEditorAction } from './editor-action-route'
@@ -369,8 +371,8 @@ export class Editor {
   private mutationReasons=new Map<string,string>()
   private static readonly FIGMA_DEV_ALLOWED_LABELS = new Set([
     '标记待开发', '清除交付状态',
-    '添加标注', '回复标注', '解决标注', '重新打开标注', '删除标注',
-    '添加本地评论', '回复本地评论', '解决评论', '重新打开评论', '删除本地评论',
+    '添加标注', '回复标注', '解决标注', '重新打开标注', '删除标注', '更新标注分类', '更新锚定属性',
+    '添加本地评论', '编辑本地评论', '回复本地评论', '删除评论回复', '解决评论', '重新打开评论', '删除本地评论', '移动评论图钉',
   ])
   /** A navigation-only view may share camera/chrome without pretending that
    * its small UI document owns every cold source node. Reasons stack: a
@@ -2795,6 +2797,16 @@ export class Editor {
       .reverse()) {
       const n = d.nodes[e.id]
       if (((e.locked || liveLocked(e.id)) && !includeLocked) || n.kind === 'group' || !live(e.id) || (eligible&&!eligible(n))) continue
+      if (!deep && e.ancestors.some(ancId => {
+        const anc = d.nodes[ancId]
+        if (!anc?.booleanOperation) return false
+        const entered = this.state.selection.some(sid => {
+          if (sid === ancId) return false
+          for (let cur = parents.get(sid); cur; cur = parents.get(cur)) if (cur === ancId) return true
+          return false
+        })
+        return !entered
+      })) continue
       const renderedSelf = rendered.nodes[e.id] ?? n
       const shallowMaskGroup = !deep && !n.locked && !n.instanceOrigin && n.maskChain === undefined && d.nodes[parents.get(e.id) ?? '']?.kind === 'group'
       if (!shallowMaskGroup && renderedSelf.mask && renderedSelf.maskType !== 'shape' && renderedSelf.maskType !== 'outline' && (renderedSelf.opacity <= 0 || isEmptyLeafAlphaMask(renderedSelf))) continue
@@ -3216,9 +3228,13 @@ export class Editor {
     else
       before = flow.find((child) => {
         const c = this.state.doc.nodes[child]
-        return (
-          (axis ? cursor.y : cursor.x) < c.transform[axis + 4] + (axis ? c.height : c.width) / 2
-        )
+        const [a, b, cx, d, tx, ty] = c.transform
+        const x1 = tx + a * c.width, x2 = tx + cx * c.height, x3 = x1 + cx * c.height
+        const y1 = ty + b * c.width, y2 = ty + d * c.height, y3 = y1 + d * c.height
+        const mid = axis
+          ? (Math.min(ty, y1, y2, y3) + Math.max(ty, y1, y2, y3)) / 2
+          : (Math.min(tx, x1, x2, x3) + Math.max(tx, x1, x2, x3)) / 2
+        return (axis ? cursor.y : cursor.x) < mid
       })
     const children = p.children.filter((child) => child !== id)
     const at = before ? children.indexOf(before) + Number(!!reverse) : reverse ? 0 : children.length
@@ -3295,11 +3311,26 @@ export class Editor {
     const v = this.state.view,
       p = position || { x: (160 - v.x) / v.zoom, y: (140 - v.y) / v.zoom }
     this.change('插入组件实例', (d) => {
-      id = Components.insertInstance(d, componentId, this.state.page, p, parent ?? autoLayoutInsertionParent(d, this.state.page, p, position ? undefined : this.state.selection))
-      if (interfacePreference.getSnapshot().uiMode === 'sketch') {
-        const set = Components.family(d, componentId)
-        if (set) d.nodes[id].name = set.name
+      let targetParent = parent ?? autoLayoutInsertionParent(d, this.state.page, p, position ? undefined : this.state.selection)
+      if (!targetParent && position) {
+        const page = d.pages.find(pg => pg.id === this.state.page)
+        const findHost = (ids: readonly string[]): string | undefined => {
+          for (let i = ids.length - 1; i >= 0; i--) {
+            const child = d.nodes[ids[i]]
+            if (!child || !child.visible || child.locked || child.instance || child.component || child.componentSet) continue
+            if (child.kind !== 'frame' && child.kind !== 'section') continue
+            const box = bounds(boxPoints({ x: 0, y: 0, width: child.width, height: child.height }).map(pt => apply(worldMatrix(d, child.id), pt)))
+            if (p.x >= box.x && p.x <= box.x + box.width && p.y >= box.y && p.y <= box.y + box.height) {
+              return findHost(child.children) ?? child.id
+            }
+          }
+          return undefined
+        }
+        targetParent = page ? findHost(page.children) : undefined
       }
+      id = Components.insertInstance(d, componentId, this.state.page, p, targetParent)
+      const set = Components.family(d, componentId)
+      if (set) d.nodes[id].name = set.name
     })
     if (this.state.doc.nodes[id]?.instance) this.select([id])
     return id
@@ -3427,7 +3458,8 @@ export class Editor {
         const variants = d.nodes[id].component!.variants
         if (Object.hasOwn(variants, name)) throw new Error('变体属性已存在')
         const { uiMode, locale } = interfacePreference.getSnapshot()
-        variants[name] = uiMode === 'sketch' ? (locale === 'en' ? 'Value 1' : '值 1') : '默认'
+        const defaultVal = { en: uiMode === 'sketch' ? 'Value 1' : 'Default', 'zh-CN': uiMode === 'sketch' ? '值 1' : '默认' }[locale]
+        variants[name] = defaultVal
         if (uiMode === 'sketch') d.nodes[id].name = Object.values(variants).join('/')
       }
     })
@@ -4002,6 +4034,7 @@ export class Editor {
     const includedIds = new Set(Object.keys(content.nodes))
     const ids = new Map(Object.keys(content.nodes).map(id => [id, id]))
     const dependencies = Components.importClipboardDependencies(document, content.document, clipboardDependencyNodes(Object.values(content.nodes), semantics), ids)
+    copyReferencedRasterAssets(document, content.document, Object.values(content.nodes))
     for (const [id, original] of Object.entries(content.nodes)) {
       const n = cloneValue(original)
       Components.remapReferences(n, dependencies.nodeIds, content.document)
@@ -4345,6 +4378,7 @@ export class Editor {
       let created = ''
       this.change('粘贴组件实例', (d) => {
         const componentId = Components.importDefinitions(d, content.document, source.id)
+        copyReferencedRasterAssets(d, content.document, Object.values(content.nodes))
         created = Components.insertInstance(d, componentId, this.state.page, {
           x: source.transform[4] + delta.x,
           y: source.transform[5] + delta.y,
@@ -4362,6 +4396,7 @@ export class Editor {
             breakOpenPageMaskChain(d, page.children, placedNode)
           }
         }
+        if (!d.colorManagement) sanitizeDocumentColorsForUnmanaged(d, false)
       })
       if (this.state.doc.nodes[created]?.instance) this.select([created])
       if (!inPlace && !position) this.duplicateOffset += 10
@@ -4380,6 +4415,7 @@ export class Editor {
           clipboardDependencyNodes(Object.values(content.nodes), semantics),
           ids,
         )
+        copyReferencedRasterAssets(d, content.document, Object.values(content.nodes))
         for (const [id, source] of Object.entries(content.nodes)) {
           const n = cloneValue(source)
           Components.remapReferences(n, dependencies.nodeIds, content.document)
@@ -4420,6 +4456,7 @@ export class Editor {
           }
         }
         if (nestInSelection && interfacePreference.getSnapshot().uiMode === 'figma') numberFigmaSiblingCopies(d, content.roots, roots)
+        if (!d.colorManagement) sanitizeDocumentColorsForUnmanaged(d, false)
       },
       pastedSelection,
     )
@@ -4562,7 +4599,7 @@ export class Editor {
       if(translation.accepts(patches))tx.movePreview={source:base,document:base,published:base,key:plan.key,
         parents:current,epoch:pickingGeometryEpoch(),translation}
     }
-    return {patches,retainsParents}
+    return {patches,retainsParents,moveTarget:plan.moving.length?{target:plan.target,moving:plan.moving}:undefined}
   }
   private movePlacement(source:DesignDocument,move:CanvasMoveIntent,index?:CanvasDropIndex,pruneClippedRoots=false, projectionBase?:DesignDocument){
     const { ids, point, force, preserveParent, allowOversize } = move
@@ -4959,18 +4996,27 @@ export class Editor {
     if (!siblings) return
     const ordered = [...ids].sort((a, b) => siblings.indexOf(a) - siblings.indexOf(b))
     const mixed = ordered.length > 1 && ordered.some(id => !!doc.nodes[id].booleanOperation)
-    const shapeLeaves = (id: string, into: string[], seen: Set<string>) => {
+    const preserved: string[] = []
+    const preservedSet = new Set<string>()
+    const shapeLeaves = (id: string, into: string[], seen: Set<string>, insideContainer = false) => {
       if (seen.has(id)) return
       const n = doc.nodes[id]
-      if (!n || !n.visible || n.kind === 'slice' || n.instance || n.component) return
+      if (!n) return
+      if (!n.visible || n.locked || n.kind === 'slice' || n.instance || n.component || n.componentSet) {
+        if (insideContainer && !preservedSet.has(id)) {
+          preservedSet.add(id)
+          preserved.push(id)
+        }
+        return
+      }
       seen.add(id)
       if ((n.kind === 'group' || n.kind === 'frame' || n.kind === 'section') && n.children.length && !n.booleanOperation) {
         if ((n.kind === 'frame' || n.kind === 'section') && n.fills.some(fill => fill.visible && fill.opacity > 0)) into.push(id)
-        n.children.forEach(child => shapeLeaves(child, into, seen))
+        n.children.forEach(child => shapeLeaves(child, into, seen, true))
         return
       }
       if (n.booleanOperation && n.children.length) {
-        n.children.forEach(child => shapeLeaves(child, into, seen))
+        n.children.forEach(child => shapeLeaves(child, into, seen, true))
         return
       }
       into.push(id)
@@ -4980,8 +5026,10 @@ export class Editor {
     const only = ordered.length === 1 ? doc.nodes[ordered[0]] : undefined
     if (only?.booleanOperation && only.children.length) {
       operation = only.booleanOperation
-      only.children.forEach(child => shapeLeaves(child, sources, new Set()))
-    } else ordered.forEach(id => shapeLeaves(id, sources, new Set()))
+      only.children.forEach(child => shapeLeaves(child, sources, new Set(), true))
+    } else ordered.forEach(id => shapeLeaves(id, sources, new Set(), false))
+    const invParentWorld = doc.nodes[parent] ? inverse(worldMatrix(doc, parent, parents)) : identity()
+    const preservedTransforms = new Map(preserved.map(pid => [pid, multiply(invParentWorld, worldMatrix(doc, pid, parents))]))
     if (!sources.length || sources.length > resourceLimits().maxShapeBuilderSources) {
       this.notify(sources.length > resourceLimits().maxShapeBuilderSources ? `一次最多展平 ${resourceLimits().maxShapeBuilderSources} 个形状` : '没有可展平的形状')
       return
@@ -5003,12 +5051,18 @@ export class Editor {
         const position = siblings.indexOf(stack === 'front' ? named.id : ordered[0])
         this.change('展平', next => {
           const removeTree = (id: string) => {
+            if (preservedSet.has(id)) return
             for (const child of [...(next.nodes[id]?.children || [])]) removeTree(child)
             delete next.nodes[id]
           }
           const list = next.nodes[parent]?.children || next.pages.find(page => page.id === parent)!.children
           next.nodes[vector.id] = vector
-          list.splice(Math.max(position, 0), 0, vector.id)
+          for (const pid of preserved) {
+            const pnode = next.nodes[pid]
+            const t = preservedTransforms.get(pid)
+            if (pnode && t) pnode.transform = t
+          }
+          list.splice(Math.max(position, 0), 0, vector.id, ...preserved)
           for (const id of ordered) {
             const at = list.indexOf(id)
             if (at >= 0) list.splice(at, 1)
@@ -5065,6 +5119,7 @@ export class Editor {
       const position = siblings.indexOf(stack === 'front' ? named.id : ordered[0])
       this.change('展平', next => {
         const removeTree = (id: string) => {
+          if (preservedSet.has(id)) return
           for (const child of [...(next.nodes[id]?.children || [])]) removeTree(child)
           delete next.nodes[id]
         }
@@ -5072,7 +5127,12 @@ export class Editor {
         // Insert at the original sibling slot before removing the selected
         // layers, as with a selection wrapper.
         next.nodes[vector.id] = vector
-        list.splice(Math.max(position, 0), 0, vector.id)
+        for (const pid of preserved) {
+          const pnode = next.nodes[pid]
+          const t = preservedTransforms.get(pid)
+          if (pnode && t) pnode.transform = t
+        }
+        list.splice(Math.max(position, 0), 0, vector.id, ...preserved)
         for (const id of ordered) {
           const at = list.indexOf(id)
           if (at >= 0) list.splice(at, 1)

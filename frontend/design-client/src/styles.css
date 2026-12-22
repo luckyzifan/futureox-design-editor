@@ -414,7 +414,7 @@ p {
 }
 .app-shell {
   height: 100dvh;
-  min-width: 600px;
+  min-width: min(600px, calc(100vw / var(--workspace-ui-scale, 1)));
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -1087,9 +1087,55 @@ main {
 .stroke-advanced-fields > label,
 .stroke-marker-fields > label {
   display: flex;
-  align-items: center;
-  gap: 4px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 3px;
   min-width: 0;
+  white-space: nowrap;
+}
+.figma-stroke-primary-grid {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.figma-stroke-primary-grid > :first-child { flex: 1 1 0; min-width: 0; }
+.figma-stroke-primary-grid > :nth-child(2) { flex: 1 1 0; min-width: 0; }
+.figma-stroke-sides-toggle {
+  flex: 0 0 auto;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+}
+.figma-page-bg-controls {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.figma-local-styles-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+  font-size: 11px;
+}
+.figma-local-style-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+  border-radius: 4px;
+  color: var(--workspace-text);
+}
+.figma-local-style-swatch {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  border: 1px solid var(--workspace-border);
+  flex: none;
 }
 .stroke-marker-fields > label > .app-select { flex: 1 1 auto; min-width: 0; }
 .node-name {
@@ -5946,6 +5992,10 @@ html[data-reduced-motion="true"] :is(
   .local-window-popover, .app-select-menu) {
   scale: var(--workspace-ui-scale, 1);
   transform-origin: top left;
+}
+:root[data-interface-scale] body > .command-search-backdrop > .command-search-dialog,
+:root[data-interface-scale] body > .command-search-dialog {
+  zoom: var(--workspace-ui-scale, 1);
 }
 :root[data-interface-scale] .file-menu-layer > .file-menu {
   scale: var(--workspace-ui-scale, 1);

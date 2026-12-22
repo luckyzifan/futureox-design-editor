@@ -25,7 +25,7 @@ import { interfacePreference, useInterfacePreferences } from './interface-prefer
 import { matchesTypefaceShortcut, openTypefaceSelect } from './typeface-shortcut'
 import { resolveShortcut, shortcutPlatform } from './shortcut-profiles'
 import { getShortcutProfile, isShortcutProfileExplicit } from './shortcut-preference'
-import { commitFigmaTextCommand, commitListIndent, figmaTextCommandRepeats, isFigmaTextCommand, textSelectionIsList } from './figma-text-shortcuts'
+import { commitFigmaTextCommand, commitListIndent, exitListOnEmptyParagraph, figmaTextCommandRepeats, isFigmaTextCommand, levelAt, listKindAt, paragraphBase, paragraphSpans, setTextAlignment, textSelectionIsList } from './figma-text-shortcuts'
 import { bindInlineTypography, editSketchTypography, isSketchTypographyCommand, isTextAlignment, type TypographyCommand } from './sketch-typography'
 import { findTableCellContext, stepTableCellTextId } from './board-tools'
 import { growStickyNoteToText } from './sticky-note-sizing'
@@ -883,7 +883,7 @@ export function CanvasTextEditor({
   }
   useLayoutEffect(() => {
     const field = input.current
-    if (!field || interfacePreference.getSnapshot().uiMode !== 'sketch') return
+    if (!field) return
     return bindInlineTypography(editor, { field, apply: command => applyTypography(command, field) })
   })
   const point = (offset: number) => {
@@ -975,6 +975,10 @@ export function CanvasTextEditor({
     const backward = field?.selectionDirection === 'backward'
     const focus = backward ? liveStart : liveEnd
     const anchor = backward ? liveEnd : liveStart
+    const focusGlyph = layout.glyphs.find(g => g.cluster <= focus && focus < g.clusterEnd)
+      ?? layout.glyphs.find(g => g.clusterEnd === focus)
+    const isRtl = focusGlyph ? !!focusGlyph.rtl : draft.textStyle?.direction === 'rtl'
+    const visualStep = (key: string): -1 | 1 => (key === 'ArrowLeft' ? (isRtl ? 1 : -1) : (isRtl ? -1 : 1))
     // ⌘/Ctrl + arrows, ⌥ + arrows. macOS moved these chords to the hidden
     // 1px textarea before this handler, where the line geometry is wrong.
     const primary = shortcutPlatform() === 'mac' ? e.metaKey : e.ctrlKey
@@ -982,11 +986,12 @@ export function CanvasTextEditor({
       e.preventDefault()
       let next = focus
       if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        const line = lineAtOffset(layout.lines, focus)
         next = shortcutPlatform() === 'mac'
-          ? (e.key === 'ArrowLeft'
-            ? lineAtOffset(layout.lines, focus)?.start ?? 0
-            : lineAtOffset(layout.lines, focus)?.end ?? draft.text.length)
-          : adjacentWordBoundary(draft.text, focus, e.key === 'ArrowLeft' ? -1 : 1)
+          ? ((e.key === 'ArrowLeft') !== isRtl
+            ? line?.start ?? 0
+            : line?.end ?? draft.text.length)
+          : adjacentWordBoundary(draft.text, focus, visualStep(e.key))
       } else if (e.key === 'ArrowUp') next = 0
       else if (e.key === 'ArrowDown') next = draft.text.length
       else return
@@ -997,7 +1002,7 @@ export function CanvasTextEditor({
       e.preventDefault()
       let next = focus
       if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-        next = adjacentWordBoundary(draft.text, focus, e.key === 'ArrowLeft' ? -1 : 1)
+        next = adjacentWordBoundary(draft.text, focus, visualStep(e.key))
       } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
         const paragraph = paragraphRangeAt(draft.text, focus)
         next = e.key === 'ArrowUp' ? paragraph[0] : paragraph[1]
@@ -1009,8 +1014,8 @@ export function CanvasTextEditor({
     let next = focus
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
       if (!e.shiftKey && selection[0] !== selection[1])
-        next = e.key === 'ArrowLeft' ? selection[0] : selection[1]
-      else next = adjacentGraphemeBoundary(draft.text, focus, e.key === 'ArrowLeft' ? -1 : 1)
+        next = (e.key === 'ArrowLeft') !== isRtl ? selection[0] : selection[1]
+      else next = adjacentGraphemeBoundary(draft.text, focus, visualStep(e.key))
     } else {
       const i = lineIndexAtOffset(layout.lines, focus),
         line =
@@ -1105,11 +1110,19 @@ export function CanvasTextEditor({
     setLinkDraft(value)
   }
   const commitLink = (value: string, restoreFocus: boolean): boolean => {
-    if (!/^(https?:\/\/|mailto:)/.test(value)) {
+    const trimmed = value.trim()
+    if (trimmed === '') {
+      patchStyle({ link: undefined }, selection, undefined, false)
+      setLinkInputDraft(null)
+      setError('')
+      if (restoreFocus) select(...selection)
+      return true
+    }
+    if (!/^(https?:\/\/|mailto:)/.test(trimmed)) {
       setError('请输入 HTTP(S) 或邮件链接')
       return false
     }
-    patchStyle({ link: value }, selection, undefined, false)
+    patchStyle({ link: trimmed }, selection, undefined, false)
     setLinkInputDraft(null)
     setError('')
     if (restoreFocus) select(...selection)
@@ -1206,7 +1219,7 @@ export function CanvasTextEditor({
     preferredTop >= topClearance ? preferredTop : screenBelow.y + 8))
   const setAlign = (align: 'start' | 'center' | 'end') => {
     const n = structuredClone(latest.current)
-    n.textStyle = { ...defaultTextStyle(), ...n.textStyle, align }
+    setTextAlignment(n, align, selection[0] < selection[1] ? selection : 'all')
     latest.current = n
     setDraft(n)
     pendingEditsChanged(editor)
@@ -1291,10 +1304,16 @@ export function CanvasTextEditor({
         }}>
           <em>I</em>
         </button>
-        {([['start', '左对齐', '⫷'], ['center', '居中对齐', '≡'], ['end', '右对齐', '⫸']] as const).map(([align, label, glyph]) => (
-          <button key={align} type="button" title={tr(label)} aria-label={tr(label)} aria-pressed={alignMixed ? 'mixed' : runAlign === align}
-            onClick={() => setAlign(align)}>{glyph}</button>
-        ))}
+        {(() => {
+          const isRtl = draft.textStyle?.direction === 'rtl'
+          const alignButtons = isRtl
+            ? ([['end', '左对齐', '⫷'], ['center', '居中对齐', '≡'], ['start', '右对齐', '⫸']] as const)
+            : ([['start', '左对齐', '⫷'], ['center', '居中对齐', '≡'], ['end', '右对齐', '⫸']] as const)
+          return alignButtons.map(([align, label, glyph]) => (
+            <button key={label} type="button" title={tr(label)} aria-label={tr(label)} aria-pressed={alignMixed ? 'mixed' : runAlign === align}
+              onClick={() => setAlign(align)}>{glyph}</button>
+          ))
+        })()}
         <button
           type="button"
           onClick={() =>
@@ -1606,12 +1625,44 @@ export function CanvasTextEditor({
           const snapshot = interfacePreference.getSnapshot()
           if (e.key === 'Tab' && !e.metaKey && !e.ctrlKey && !e.altKey) {
             const range: [number, number] = [e.currentTarget.selectionStart, e.currentTarget.selectionEnd]
+            const pendingPara = range[0] === range[1] && typingStyle.current?.offset === range[0]
+              ? typingStyle.current.patch.paragraph
+              : undefined
+            const inList = pendingPara?.list !== undefined
+              ? pendingPara.list !== 'none'
+              : textSelectionIsList(latest.current, range)
             // Tab inside a list indents its paragraphs. It must never move
             // focus out of the editor and close the edit session.
-            if (textSelectionIsList(latest.current, range)) {
+            if (inList) {
               e.preventDefault()
               if (e.repeat || done.current || (isCurrent && !isCurrent())) return
-              if (flushDraft(e.currentTarget) && commitListIndent(editor, node.id, range, e.shiftKey ? -1 : 1)) adopt(range)
+              const dir: 1 | -1 = e.shiftKey ? -1 : 1
+              if (flushDraft(e.currentTarget) && commitListIndent(editor, node.id, range, dir)) {
+                adopt(range)
+                return
+              }
+              if (range[0] === range[1]) {
+                const currentNode = latest.current
+                const spans = paragraphSpans(currentNode.text)
+                const span = [...spans].reverse().find(s => s.start <= range[0] && range[0] <= s.end)
+                if (span && span.start === span.end) {
+                  const kind = (pendingPara?.list && pendingPara.list !== 'none' ? pendingPara.list : undefined)
+                    ?? listKindAt(currentNode, span.start)
+                  if (kind) {
+                    const prevLevel = pendingPara?.listLevel ?? levelAt(currentNode, span.start)
+                    const nextLevel = Math.max(0, Math.min(4, prevLevel + dir))
+                    const existingPending = typingStyle.current?.offset === range[0] ? typingStyle.current.patch : {}
+                    typingStyle.current = {
+                      offset: range[0],
+                      patch: {
+                        ...existingPending,
+                        paragraph: { ...paragraphBase(currentNode, pendingPara), list: kind, listLevel: nextLevel },
+                      },
+                    }
+                    pendingEditsChanged(editor)
+                  }
+                }
+              }
               return
             }
             if (findTableCellContext(editor.state.doc, node.id)) {
@@ -1673,6 +1724,42 @@ export function CanvasTextEditor({
               if (commitListIndent(editor, node.id, range, direction)) adopt(range)
             } else editor.reorder(direction > 0 ? 'forward' : 'backward')
             return
+          }
+          if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.nativeEvent.isComposing && !composing.current) {
+            const range: [number, number] = [e.currentTarget.selectionStart, e.currentTarget.selectionEnd]
+            if (range[0] === range[1] && !done.current && (!isCurrent || isCurrent())) {
+              const currentNode = latest.current
+              const pendingPara = typingStyle.current?.offset === range[0] ? typingStyle.current.patch.paragraph : undefined
+              const spans = paragraphSpans(currentNode.text)
+              const span = [...spans].reverse().find(s => s.start <= range[0] && range[0] <= s.end)
+              const activeKind = pendingPara?.list !== undefined
+                ? (pendingPara.list === 'none' ? undefined : pendingPara.list)
+                : (span ? listKindAt(currentNode, span.start) : undefined)
+              if (span && activeKind) {
+                if (span.start === span.end) {
+                  // Enter on an empty list line exits the list cleanly.
+                  e.preventDefault()
+                  const next = structuredClone(currentNode)
+                  exitListOnEmptyParagraph(next, range[0])
+                  latest.current = next
+                  setDraft(next)
+                  typingStyle.current = null
+                  pendingEditsChanged(editor)
+                  return
+                }
+                const curLevel = pendingPara?.listLevel ?? levelAt(currentNode, span.start)
+                if (curLevel > 0) {
+                  const existingPending = typingStyle.current?.offset === range[0] ? typingStyle.current.patch : {}
+                  typingStyle.current = {
+                    offset: range[0] + 1,
+                    patch: {
+                      ...existingPending,
+                      paragraph: { ...paragraphBase(currentNode, pendingPara), list: activeKind, listLevel: curLevel },
+                    },
+                  }
+                }
+              }
+            }
           }
           navigate(e)
           if (e.key === 'Escape') {

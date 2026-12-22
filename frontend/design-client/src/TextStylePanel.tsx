@@ -14,7 +14,7 @@ import { SystemFontPicker } from './SystemFontPicker'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import { AlignLeft, AlignCenter, AlignRight, AlignJustify } from 'lucide-react'
 import { FontManagementPanel } from './FontManagementPanel'
-import { applySelectionFont } from './font-management'
+import { applySelectionFont, unmatchedEditableSourceFontRequests } from './font-management'
 import { commitPendingEdits, pendingEditsChanged, registerPendingEdit } from './pending-edits'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useEditorPanelSlice } from './editor-selectors'
@@ -382,7 +382,7 @@ export function TextStylePanel({
       editor,
       ids,
       selection.fontId,
-      { detachSharedStyle: detachFontStyle, weight: selection.weight, italic: selection.italic },
+      { detachSharedStyle: uiMode === 'figma' ? true : detachFontStyle, weight: selection.weight, italic: selection.italic },
       selection.resource,
     )
     if (result.status === 'blocked' || result.status === 'rejected') editor.notify(result.message)
@@ -443,9 +443,10 @@ export function TextStylePanel({
   }
   const hint = (text: string) =>
     text ? <p role="alert" style={{ color: '#bf3d34', margin: 0 }}>{text}</p> : null
+  const hasMissingFonts = useMemo(() => unmatchedEditableSourceFontRequests(doc).length > 0, [doc])
   const fontToolsControls = <>
-      <SystemFontPicker editor={editor} ids={ids} detachSharedStyle={detachFontStyle} />
-      <details><summary>{tr("字体管理与批量替换")}</summary><FontManagementPanel editor={editor} ids={ids} includeNative={false} detachSharedStyle={detachFontStyle} onDetachSharedStyleChange={setDetachFontStyle} /></details>
+      <SystemFontPicker editor={editor} ids={ids} detachSharedStyle={uiMode === 'figma' ? true : detachFontStyle} />
+      <details open={hasMissingFonts || undefined}><summary>{tr("字体管理与批量替换")}</summary><FontManagementPanel editor={editor} ids={ids} includeNative={false} detachSharedStyle={uiMode === 'figma' ? true : detachFontStyle} onDetachSharedStyleChange={setDetachFontStyle} /></details>
       <button type="button" title={tr("导入 TTF / OTF / TTC 字体（可多选）")} onClick={() => { if (commitPendingEdits(editor)) { imports.invalidate(); void pickFontFiles() } }}>{tr("导入 TTF / OTF 字体")}</button>
       <input
         ref={file}
@@ -461,7 +462,9 @@ export function TextStylePanel({
         }}
       />
   </>
-  const fvarTable = parseEmbeddedFontVariations(doc.fonts?.[style.fontId])
+  const fvarTable = parseEmbeddedFontVariations(doc.fonts?.[style.fontId]) ?? (style.fontId === 'default'
+    ? { axes: [{ tag: 'wght', name: 'Weight', min: 100, default: 400, max: 900 }], instances: [] }
+    : null)
   // The weight field reads the effective value across the runs (#4729): a
   // uniform override shows that value, mixed runs fall back to the Mixed
   // presentation instead of the untouched layer weight.
@@ -654,14 +657,20 @@ export function TextStylePanel({
       </div>
       <div className="figma-type-align-row">
         <div className="sketch-text-alignment figma-text-alignment" role="group" aria-label={locale === 'en' ? 'Horizontal align' : '水平对齐'}>
-          {([
-            ['start', '起始', AlignLeft], ['center', '居中', AlignCenter],
-            ['end', '末尾', AlignRight], ['justify', '两端对齐', AlignJustify],
-          ] as const).map(([align, label, Icon]) => <button type="button" key={align}
-            aria-label={tr(label)} title={tr(label)} aria-pressed={style.align === align}
-            onClick={() => update({ align })}><Icon size={14} />
-            {showPropertyLabels && <span className="property-control-caption" aria-hidden="true">{tr(label)}</span>}
-          </button>)}
+          {(() => {
+            const rtl = style.direction === 'rtl'
+            const buttons = [
+              [rtl ? 'end' : 'start', '起始', AlignLeft],
+              ['center', '居中', AlignCenter],
+              [rtl ? 'start' : 'end', '末尾', AlignRight],
+              ['justify', '两端对齐', AlignJustify],
+            ] as const
+            return buttons.map(([align, label, Icon]) => <button type="button" key={label}
+              aria-label={tr(label)} title={tr(label)} aria-pressed={style.align === align}
+              onClick={() => update({ align })}><Icon size={14} />
+              {showPropertyLabels && <span className="property-control-caption" aria-hidden="true">{tr(label)}</span>}
+            </button>)
+          })()}
         </div>
         <MenuSelect label={tr('文本垂直对齐')} value={style.verticalAlign ?? 'top'}
           options={[
@@ -671,6 +680,30 @@ export function TextStylePanel({
           ]}
           onChange={verticalAlign => update({ verticalAlign: verticalAlign as TextStyle['verticalAlign'] })} />
       </div>
+      {uiMode === 'figma' && (() => {
+        const runs = node.textRuns ?? []
+        const hasUnderline = node.text.length > 0 && runs.length > 0 && runs.every(r => !!r.underline)
+        const hasStrike = node.text.length > 0 && runs.length > 0 && runs.every(r => !!r.strikethrough)
+        const decCopy = { en: { group: 'Decoration', none: 'None', underline: 'Underline', strike: 'Strikethrough' }, 'zh-CN': { group: '文本装饰', none: '无装饰', underline: '下划线', strike: '删除线' } }[locale]
+        const toggleDecoration = (kind: 'none' | 'underline' | 'strikethrough') => {
+          editor.updateProperties(ids, n => {
+            if (!n.text.length) return
+            const next = kind === 'none'
+              ? { underline: undefined, strikethrough: undefined }
+              : kind === 'underline'
+                ? { underline: hasUnderline ? undefined : true, strikethrough: undefined }
+                : { strikethrough: hasStrike ? undefined : true, underline: undefined }
+            n.textRuns = [{ start: 0, end: n.text.length, ...(n.textRuns?.[0] ?? {}), ...next }]
+          }, '修改文本装饰')
+        }
+        return (
+          <div className="figma-text-decorations" data-testid="text-decoration-controls" role="group" aria-label={decCopy.group} style={{ display: 'flex', gap: 4 }}>
+            <button type="button" aria-label={decCopy.none} title={decCopy.none} aria-pressed={!hasUnderline && !hasStrike} onClick={() => toggleDecoration('none')}>—</button>
+            <button type="button" aria-label={decCopy.underline} title={decCopy.underline} aria-pressed={hasUnderline} onClick={() => toggleDecoration('underline')} style={{ textDecoration: 'underline' }}>U</button>
+            <button type="button" aria-label={decCopy.strike} title={decCopy.strike} aria-pressed={hasStrike} onClick={() => toggleDecoration('strikethrough')} style={{ textDecoration: 'line-through' }}>S</button>
+          </div>
+        )
+      })()}
       {(() => {
         const secondaryTypeControls = <>
           {fontSizeField && weightField}

@@ -33,6 +33,7 @@ import { figPresetOmissionMessage } from './file-menu-messages'
 import { sketchExportBlockedLayers, sketchExportFailureNotice, sketchExportFailureText, sketchExportFallbackKind, sketchExportNoticeText } from './sketch-export-failure-text'
 import { kernelBudgetFailureText } from './canvas-status-label'
 import { figExportDiscardableRefusal, figExportFailureText } from './fig-export-failure-text'
+import { supportsAvifEncode } from './export'
 import { isSketchImageAppearanceRefusal, type SketchImageAppearancePrompt } from './SketchImageAppearanceDialog'
 import { ExportRefusalChoiceDialog, type ExportRefusalChoicePrompt } from './ExportRefusalChoiceDialog'
 import { desktopBridge } from './desktop'
@@ -1550,7 +1551,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                       { value: 'png', label: 'PNG' },
                       { value: 'jpeg', label: 'JPEG' },
                       { value: 'webp', label: tx('WebP（无损 / 有损）', 'WebP (lossless / lossy)') },
-                      { value: 'avif', label: 'AVIF' },
+                      ...((supportsAvifEncode() || format === 'avif') ? [{ value: 'avif' as const, label: 'AVIF' }] : []),
                       { value: 'svg', label: tx('SVG / SVGZ（矢量）', 'SVG / SVGZ (vector)') },
                       { value: 'pdf-vector', label: tx('PDF（矢量）', 'PDF (vector)'), disabled: vectorPdfBlocked },
                       { value: 'pdf', label: tx('PDF（精确位图）', 'PDF (exact bitmap)') },

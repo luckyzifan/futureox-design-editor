@@ -96,7 +96,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
       ]}
       onChange={next => { if (next) add(next as Effect['kind']) }}
     /> : <button type="button" aria-label={locale === 'en' ? `Add ${tr(fieldNames[field]).toLowerCase()} to selection` : `批量添加${fieldNames[field]}`} onClick={() => add()}>{tr("＋ 添加")}</button>}
-  </h3>{styleSlots(nodes, field).map(slot => {
+  </h3>{(() => { const slots = styleSlots(nodes, field); return slots.map(slot => {
     const slotIds = new Set(slot.ids), selected = nodes.filter(n => slotIds.has(n.id)), items = selected.map(n => n[field][slot.index])
     const title = `${fieldNames[field]} ${slot.index + 1}`, displayTitle = `${tr(fieldNames[field])} ${slot.index + 1}`, prefix = field === 'strokes' ? 'paint.' : ''
     const displayLabel = (label: string) => stylePropertyLabel(field, slot.index, label.slice(title.length), locale, uiMode)
@@ -232,7 +232,31 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
     const gradientSource = isEditableGradient(slot.kind) ? styleValue(items[0], `${prefix}stops`) : undefined
     const hideLabel = locale === 'en' ? `${visible ? 'Hide' : 'Show'} ${displayTitle}` : `${tr(visible ? '隐藏' : '显示')}${title}`
     const removeLabel = locale === 'en' ? `Remove ${displayTitle}` : `删除${title}`
-    return <div className="property-card" key={`${slot.index}:${slot.kind}`}>
+    return <div className="property-card" key={`${slot.index}:${slot.kind}`}
+      draggable={slots.length > 1}
+      onDragStart={event => {
+        event.dataTransfer.setData('application/x-forma-multi-style', `${field}:${slot.index}`)
+        event.dataTransfer.effectAllowed = 'move'
+      }}
+      onDragOver={event => {
+        if (event.dataTransfer.types.includes('application/x-forma-multi-style')) {
+          event.preventDefault()
+          event.dataTransfer.dropEffect = 'move'
+        }
+      }}
+      onDrop={event => {
+        const raw = event.dataTransfer.getData('application/x-forma-multi-style')
+        const [dragField, fromStr] = raw.split(':')
+        const from = Number(fromStr)
+        if (dragField !== field || !Number.isInteger(from) || from === slot.index) return
+        event.preventDefault()
+        editTargets(slot.ids, n => {
+          const list = n[field] as unknown[]
+          if (from < 0 || from >= list.length || slot.index < 0 || slot.index >= list.length) return
+          const [moved] = list.splice(from, 1)
+          list.splice(slot.index, 0, moved)
+        }, `拖拽调整${title}顺序`)
+      }}>
       <div className="property-title"><b>{displayTitle} · {tr(field === 'effects' ? effectNames[slot.kind as Effect['kind']] : paintNames[slot.kind])}</b><small>{locale === 'en' ? `${slot.ids.length}/${nodes.length} layers` : `${slot.ids.length}/${nodes.length} 层`}</small></div>
       {fillRow && <div className="selection-actions multi-fill-order">
         <button type="button" aria-label={locale === 'en' ? `Move up ${displayTitle}` : `上移${title}`} disabled={slot.index === 0} onClick={() => reorder(-1)}>↑</button>
@@ -377,7 +401,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
         {number('texture.noiseSize.0', `${title}纹理宽`, .001, 10000, true)}{number('texture.noiseSize.1', `${title}纹理高`, .001, 10000, true)}
       </>}
     </div>
-  })}
+  })})()}
   {field === 'effects' && nodes.some(n => n.spatial?.pose) && (() => {
     const withPose = nodes.filter(n => n.spatial?.pose)
     const keys = [

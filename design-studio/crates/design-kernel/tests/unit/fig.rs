@@ -2212,20 +2212,28 @@ mod conversion_tests {
             origin: "center".into(),
             x: None,
             y: None,
-            padding: 0.,
+            padding: 24.,
             background: true,
-            background_color: None,
-            background_opacity: None,
-            close_on_outside_click: None,
+            background_color: Some("#000000".into()),
+            background_opacity: Some(0.4),
+            close_on_outside_click: Some(true),
         });
-        assert!(
-            export_fig(&doc).is_err(),
-            "preset overlay placement is unrepresentable"
-        );
+        let centered_bytes = export_fig(&doc).expect("center overlay with scrim exports natively");
+        let centered_reopened = import_fig_native(&centered_bytes).unwrap();
+        let centered_pos = centered_reopened
+            .prototype
+            .as_ref()
+            .and_then(|p| p.interactions.get("fig-1-2"))
+            .and_then(|e| e.first())
+            .and_then(|e| e.actions.first())
+            .and_then(|a| a.overlay_position.as_ref())
+            .expect("center overlay position roundtrips");
+        assert_eq!(centered_pos.origin, "center");
+        assert_eq!(centered_pos.close_on_outside_click, Some(true));
         action_mut(&mut doc).overlay_position = Some(crate::prototype::OverlayPosition {
-            origin: "manual".into(),
-            x: Some(4.),
-            y: Some(8.),
+            origin: "top-left".into(),
+            x: None,
+            y: None,
             padding: 12.,
             background: true,
             background_color: None,
@@ -2234,7 +2242,7 @@ mod conversion_tests {
         });
         assert!(
             export_fig(&doc).is_err(),
-            "overlay mask/close-outside are unrepresentable"
+            "non-zero edge padding on non-center preset overlay is unrepresentable"
         );
         action_mut(&mut doc).overlay_position = Some(crate::prototype::OverlayPosition {
             origin: "manual".into(),
