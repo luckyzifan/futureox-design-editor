@@ -55,7 +55,7 @@ impl Document {
                         i.overrides.values().any(|o| {
                             o.get("layout")
                                 .is_some_and(|layout| layout.get("sketchWrapAlignment").is_some())
-                                || o.contains_key("sketchFade")
+                                || o.contains_key(crate::components::SKETCH_FADE_OVERRIDE_KEY)
                         })
                     })
             })
@@ -661,7 +661,7 @@ impl Document {
                         {
                             flags |= S38_CUT_CORNERS;
                         }
-                        if ov.contains_key("sketchFade") {
+                        if ov.contains_key(crate::components::SKETCH_FADE_OVERRIDE_KEY) {
                             flags |= S38_FADE_OR_GRAD;
                         }
                         if ov.contains_key("strokeWeights")
