@@ -157,7 +157,7 @@ export interface SourceFileBridge {
   open(request: { handle: string }): Promise<DesktopResult<DesktopFile>>
   reveal(request: { handle: string }): Promise<DesktopResult>
 }
-export type DesktopClipboard = { forma?: string; figma?: string; figmaMeta?: string; text?: string; svg?: string; image?: string; pngScale?: 2 }
+export type DesktopClipboard = { forma?: string; figma?: string; figmaMeta?: string; text?: string; html?: string; rtf?: string; svg?: string; image?: string; pngScale?: 2 }
 export type SketchSessionOwner = Readonly<{ kernel_id: 'sketch'; document_schema: 'sketch-native-v1'; document_id: string; session_epoch: number }>
 export type SketchSessionStatus = Readonly<{ owner: SketchSessionOwner; active: boolean; revision: number; savedRevision: number; saveUncertain: boolean; dirty: boolean; undoCount: number; redoCount: number; layers: { id: string; name: string; pageId: string; depth: number }[]; layersTruncated: boolean; layerOffset?: number; layerCount?: number; sourceBacked?: boolean; persistence: 'memory-only-unsaved' | 'native-file-saved' }>
 export type SketchNativeFrame = { x: number; y: number; width: number; height: number }

@@ -78,6 +78,17 @@ test('desktop review layer helper keeps flattened occurrence order and rejects b
   assert.equal(second.id, 'second')
   assert.ok(tree.scrollCalls.some(top => top > 0))
 
+  const branches = virtualLayerTree([
+    { id: 'a', label: 'Parent', level: 1 },
+    { id: 'b', label: 'Glass', level: 2 },
+    { id: 'p', label: 'Parent', level: 1 },
+    { id: 'q', label: 'Content', level: 2 },
+    { id: 'nested', label: 'Glass', level: 3 },
+    { id: 'correct', label: 'Glass', level: 2 },
+  ])
+  const parent = await resolveVirtualLayer(branches.io, 'Parent', { nth: 1, level: 1 })
+  assert.equal((await resolveVirtualLayer(branches.io, 'Glass', { after: parent })).id, 'correct')
+
   const flat = virtualLayerTree([
     { id: 'p', label: 'P', level: 1, expanded: 'true' },
     { id: 'c1', label: 'C1', level: 2, expanded: null },

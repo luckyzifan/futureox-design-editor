@@ -467,6 +467,7 @@ struct Importer<'a> {
     files: &'a BTreeMap<String, Vec<u8>>,
     shared_paint_sources: BTreeMap<&'a str, &'a Value>,
     shared_text_fonts: BTreeMap<&'a str, &'a Value>,
+    shared_text_styles: BTreeMap<&'a str, &'a Value>,
     futureox_archive: bool,
     native_archive: bool,
     ghent_symbols: bool,
@@ -1667,6 +1668,19 @@ impl<'a> Importer<'a> {
                         definition.get("fills") != Some(fills) && self.paints(definition, "fills", size) != node.fills
                     })
                 });
+                if let Some(definition) = self.shared_text_styles.get(shared) {
+                    node.sketch_text_style_overridden = if self.futureox_archive {
+                        layer.pointer("/userInfo/com.futureox.design-kernel/sketchTextStyleOverridden")
+                            .and_then(Value::as_bool) == Some(true)
+                    } else {
+                        style
+                            .pointer("/textStyle/encodedAttributes")
+                            .or_else(|| {
+                                layer.pointer("/attributedString/attributes/0/attributes")
+                            })
+                            .is_some_and(|local| sketch_text_attributed_override(local, definition))
+                    };
+                }
             }
         }
         // P0-4: adaptable colors / swatch references on this layer's style
@@ -2440,9 +2454,8 @@ impl<'a> Importer<'a> {
                         &mut import_lossy,
                         &mut self.opentype_receipt_bytes,
                     );
-                    let mut underline_styles = Map::new();
-                    let mut run_line_spacings = Map::new();
-                    for (run_idx, run) in runs.iter().enumerate() {
+                    let mut run_extras: Vec<(Option<i64>, Option<f64>)> = Vec::new();
+                    for run in runs.iter() {
                         let a = run.get("attributes").unwrap_or(&Value::Null);
                         let start =
                             run.get("location").and_then(Value::as_u64).unwrap_or(0) as usize;
@@ -2488,19 +2501,13 @@ impl<'a> Importer<'a> {
                         let underline_code =
                             a.get("underlineStyle").and_then(Value::as_i64).unwrap_or(0);
                         let underline = underline_code > 0;
-                        if underline_code > 1 {
-                            underline_styles.insert(run_idx.to_string(), json!(underline_code));
-                        }
-                        if let Some(para) = a
+                        let underline_extra = (underline_code > 1).then_some(underline_code);
+                        let run_line_spacing = a
                             .get("paragraphStyle")
                             .or_else(|| a.get("textStyleBasicParagraphStyle"))
-                            && let Some(ls) = para
-                                .get("lineSpacing")
-                                .and_then(Value::as_f64)
-                                .filter(|v| v.is_finite() && *v > 0. && *v <= 10_000.)
-                        {
-                            run_line_spacings.insert(run_idx.to_string(), json!(ls));
-                        }
+                            .and_then(|para| para.get("lineSpacing"))
+                            .and_then(Value::as_f64)
+                            .filter(|v| v.is_finite() && *v > 0. && *v <= 10_000.);
                         let strikethrough = a
                             .get("strikethroughStyle")
                             .and_then(Value::as_i64)
@@ -2521,7 +2528,7 @@ impl<'a> Importer<'a> {
                             .get("paragraphStyle")
                             .or_else(|| a.get("textStyleBasicParagraphStyle"))
                             .and_then(|p| {
-                                let value = crate::font::TextParagraph {
+                                let mut value = crate::font::TextParagraph {
                                     align: alignment_from_code(
                                         p.get("alignment").and_then(Value::as_i64).unwrap_or(0),
                                     )
@@ -2544,6 +2551,10 @@ impl<'a> Importer<'a> {
                                         .unwrap_or(0.),
                                     ..crate::font::TextParagraph::default()
                                 };
+                                if let Some((list, level)) = sketch_native_text_list(p) {
+                                    value.list = list;
+                                    value.list_level = level;
+                                }
                                 if value.validate().is_ok() {
                                     Some(value)
                                 } else {
@@ -2576,7 +2587,9 @@ impl<'a> Importer<'a> {
                                 .map(|weight| (weight as f32).clamp(1., 1000.)),
                             letter_spacing: run_spacing,
                             line_height: None,
+                            baseline_offset: None,
                         });
+                        run_extras.push((underline_extra, run_line_spacing));
                         // first run fills the defaults
                         if node.text_runs.len() == 1 {
                             if let Some(font) = node.text_runs[0].font_id.as_ref() {
@@ -2626,6 +2639,14 @@ impl<'a> Importer<'a> {
                                     && node.font_size >= 1.
                                 {
                                     style.line_height = (px / node.font_size).clamp(0.1, 10.);
+                                    let min = para.get("minimumLineHeight").and_then(Value::as_f64).unwrap_or(0.);
+                                    let max = para.get("maximumLineHeight").and_then(Value::as_f64).unwrap_or(0.);
+                                    let fixed = (min > 0. && (max == 0. || (max - min).abs() <= 1e-9))
+                                        || (min == 0. && max > 0.);
+                                    if fixed && (0.1..=40960.).contains(&px) {
+                                        style.line_height_pixels = Some(px);
+                                    }
+                                    style.line_height_auto = false;
                                 } else if let Some(mult) = line_mult {
                                     style.line_height = mult.clamp(0.1, 10.);
                                     style.line_height_auto = false;
@@ -2656,6 +2677,10 @@ impl<'a> Importer<'a> {
                                 // allowsDefaultTighteningForTruncation has no
                                 // kernel TextStyle slot; ride bindings and
                                 // report instead of silently dropping.
+                                if let Some((list, level)) = sketch_native_text_list(para) {
+                                    style.list = list;
+                                    style.list_level = level;
+                                }
                                 if sketch_bool(para.get("allowsDefaultTighteningForTruncation"))
                                     == Some(true)
                                 {
@@ -2707,58 +2732,7 @@ impl<'a> Importer<'a> {
                             }
                         }
                     }
-                    if !underline_styles.is_empty() {
-                        node.bindings.insert(
-                            "sketchUnderlineStyles".into(),
-                            Value::Object(underline_styles).to_string(),
-                        );
-                    }
-                    if !run_line_spacings.is_empty() {
-                        node.bindings.insert(
-                            "sketchParagraphLineSpacing".into(),
-                            Value::Object(run_line_spacings).to_string(),
-                        );
-                    }
-                    // Normalize imported Sketch attributedString runs onto valid,
-                    // non-overlapping UTF-16 grapheme boundaries so real-world Sketch
-                    // files with zero-length runs, trailing overflow, or mid-cluster
-                    // NSString ranges admit cleanly.
-                    if !node.text_runs.is_empty() {
-                        use unicode_segmentation::UnicodeSegmentation;
-                        let mut boundaries = vec![0usize];
-                        let mut utf16 = 0usize;
-                        for g in node.text.graphemes(true) {
-                            utf16 += g.encode_utf16().count();
-                            boundaries.push(utf16);
-                        }
-                        let snap_start = |pos: usize| -> usize {
-                            match boundaries.binary_search(&pos) {
-                                Ok(i) => boundaries[i],
-                                Err(i) => boundaries[i.saturating_sub(1)],
-                            }
-                        };
-                        let snap_end = |pos: usize| -> usize {
-                            match boundaries.binary_search(&pos) {
-                                Ok(i) => boundaries[i],
-                                Err(i) => boundaries[i.min(boundaries.len() - 1)],
-                            }
-                        };
-                        let mut normalized = Vec::with_capacity(node.text_runs.len());
-                        let mut prev_end = 0usize;
-                        let mut pending_runs = std::mem::take(&mut node.text_runs);
-                        pending_runs.sort_by_key(|run| run.start);
-                        for mut run in pending_runs {
-                            let s = snap_start(run.start.min(utf16)).max(prev_end);
-                            let e = snap_end(run.end.min(utf16));
-                            if s < e {
-                                run.start = s;
-                                run.end = e;
-                                prev_end = e;
-                                normalized.push(run);
-                            }
-                        }
-                        node.text_runs = normalized.into();
-                    }
+                    text_features::normalize_sketch_text_runs(&mut node, run_extras);
                 }
                 // Equivalent unconstrained paragraphs need no new schema facet.
                 if node.text_runs.iter().all(|r| {
@@ -2768,6 +2742,8 @@ impl<'a> Importer<'a> {
                             && p.align == style.align
                             && p.spacing == style.paragraph_spacing
                             && p.indent == style.paragraph_indent
+                            && p.list == style.list
+                            && p.list_level == style.list_level
                     })
                 }) {
                     for run in &mut node.text_runs {
@@ -2870,6 +2846,10 @@ impl<'a> Importer<'a> {
                             node.bindings
                                 .entry("sketchParagraphLineSpacing".into())
                                 .or_insert_with(|| json!({"default": ls}).to_string());
+                        }
+                        if let Some((list, level)) = sketch_native_text_list(para) {
+                            style.list = list;
+                            style.list_level = level;
                         }
                     }
                     if let Some(kerning) = encoded

@@ -107,11 +107,21 @@ export function createCanvasE2eDriver({ page, expect, canvas, recordInput, getDe
     await page.keyboard[held ? 'down' : 'up'](value)
   }
   const stored = (name = getDefaultName()) => page.evaluate(async docName => {
-    const list = await window.coreDesktop.workspace.list()
+    // Reading the test's working copy can race the real autosave lane.
+    // Only BUSY is retryable here. Writes never use this helper.
+    const read = async operation => {
+      const deadline = performance.now() + 2000
+      for (;;) {
+        const result = await operation()
+        if (result.status !== 'error' || result.code !== 'BUSY' || performance.now() >= deadline) return result
+        await new Promise(resolve => setTimeout(resolve, 50))
+      }
+    }
+    const list = await read(() => window.coreDesktop.workspace.list())
     if (list.status !== 'ok') throw Error(list.message || 'Workspace list failed')
     const entry = list.documents.find(document => document.name === docName)
     if (!entry) return null
-    const opened = await window.coreDesktop.workspace.open({ id: entry.id })
+    const opened = await read(() => window.coreDesktop.workspace.open({ id: entry.id }))
     if (opened.status !== 'ok') throw Error(opened.message || 'Workspace open failed')
     return { ...opened, document: JSON.parse(opened.documentJson) }
   }, name)

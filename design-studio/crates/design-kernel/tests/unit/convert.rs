@@ -1716,6 +1716,7 @@ fn multi_run_rich_text_round_trips() {
             weight: Some(600.),
             letter_spacing: None,
             line_height: None,
+            baseline_offset: None,
         },
         crate::font::TextRun {
             variations: None,
@@ -1734,6 +1735,7 @@ fn multi_run_rich_text_round_trips() {
             weight: None,
             letter_spacing: None,
             line_height: None,
+            baseline_offset: None,
         },
     ]
     .into();

@@ -280,6 +280,15 @@ fn encode(style: &TextStyle, losses: &mut Vec<String>) -> Vec<Selector> {
     encode_features(&style.features, losses)
 }
 
+pub(super) fn parse_style_features(value: Option<&Value>) -> Option<Vec<String>> {
+    decode(&settings(Some(value?))?)
+}
+
+pub(super) fn style_settings(style: &TextStyle, losses: &mut Vec<String>) -> Option<Value> {
+    let selectors = encode(style, losses);
+    (!selectors.is_empty()).then(|| json!(selectors))
+}
+
 fn selectors_conflict(a: &Selector, b: &Selector) -> bool {
     a.kind == b.kind && (is_exclusive_kind(a.kind) || a.value / 2 == b.value / 2)
 }
@@ -461,5 +470,79 @@ pub(super) fn restore_editable_text(
             .filter(|name| !name.is_empty() && name.len() <= 128)
     {
         style.font_id = name.to_owned();
+    }
+}
+
+/// Normalize imported Sketch attributedString runs onto valid, non-overlapping
+/// UTF-16 grapheme boundaries while keeping per-run native receipts aligned.
+pub(super) fn normalize_sketch_text_runs(
+    node: &mut Node,
+    run_extras: Vec<(Option<i64>, Option<f64>)>,
+) {
+    if node.text_runs.is_empty() {
+        return;
+    }
+    use unicode_segmentation::UnicodeSegmentation;
+    let mut boundaries = vec![0usize];
+    let mut utf16 = 0usize;
+    for g in node.text.graphemes(true) {
+        utf16 += g.encode_utf16().count();
+        boundaries.push(utf16);
+    }
+    let snap_start = |pos: usize| -> usize {
+        match boundaries.binary_search(&pos) {
+            Ok(i) => boundaries[i],
+            Err(i) => boundaries[i.saturating_sub(1)],
+        }
+    };
+    let snap_end = |pos: usize| -> usize {
+        match boundaries.binary_search(&pos) {
+            Ok(i) => boundaries[i],
+            Err(i) => boundaries[i.min(boundaries.len() - 1)],
+        }
+    };
+    let mut normalized = Vec::with_capacity(node.text_runs.len());
+    let mut normalized_extras: Vec<(Option<i64>, Option<f64>)> = Vec::new();
+    let mut prev_end = 0usize;
+    let pending_runs = std::mem::take(&mut node.text_runs);
+    let mut indexed: Vec<_> = pending_runs
+        .into_iter()
+        .enumerate()
+        .map(|(index, run)| (run, run_extras.get(index).copied().unwrap_or((None, None))))
+        .collect();
+    indexed.sort_by_key(|(run, _)| run.start);
+    for (mut run, extra) in indexed {
+        let s = snap_start(run.start.min(utf16)).max(prev_end);
+        let e = snap_end(run.end.min(utf16));
+        if s < e {
+            run.start = s;
+            run.end = e;
+            prev_end = e;
+            normalized.push(run);
+            normalized_extras.push(extra);
+        }
+    }
+    node.text_runs = normalized.into();
+    let mut underline_styles = serde_json::Map::new();
+    let mut run_line_spacings = serde_json::Map::new();
+    for (index, (underline, line_spacing)) in normalized_extras.into_iter().enumerate() {
+        if let Some(code) = underline {
+            underline_styles.insert(index.to_string(), json!(code));
+        }
+        if let Some(value) = line_spacing {
+            run_line_spacings.insert(index.to_string(), json!(value));
+        }
+    }
+    if !underline_styles.is_empty() {
+        node.bindings.insert(
+            "sketchUnderlineStyles".into(),
+            Value::Object(underline_styles).to_string(),
+        );
+    }
+    if !run_line_spacings.is_empty() {
+        node.bindings.insert(
+            "sketchParagraphLineSpacing".into(),
+            Value::Object(run_line_spacings).to_string(),
+        );
     }
 }

@@ -180,3 +180,16 @@ test('a thin selected bar stays the drag target inside its screen slop', () => {
   expect(selectedOwnedDragIntent(bar, 'sibling', 'rectangle', wide, { x: 20, y: 20 }, 1, plain)).toBeNull()
   expect(selectedOwnedDragIntent({ ...bar, kind: 'group' }, 'text', 'text', wide, { x: 20, y: 20 }, 1, plain)).toBeNull()
 })
+
+test('a shallow group hit inside a selected leaf is deferred until click release', () => {
+  const corners = boxPoints({ x: 0, y: 0, width: 18, height: 22 })
+  const leaf = node('vector', 0, 0, 18, 22)
+  const hit = (target: typeof leaf, options = plain, x = 9) =>
+    selectedOwnedDragIntent(target, 'other', 'group', corners, { x, y: 11 }, 35, options)
+  expect(hit(leaf)).toEqual({ selection: [leaf.id], clickSelection: ['other'] })
+  expect(hit(leaf, plain, 19)).toBeNull()
+  for (const key of ['deep', 'additive', 'readOnly']) expect(hit(leaf, { ...plain, [key]: true })).toBeNull()
+  expect(hit({ ...leaf, locked: true })).toBeNull()
+  expect(hit({ ...leaf, visible: false })).toBeNull()
+  for (const kind of ['frame', 'section', 'slice', 'group'] as const) expect(hit(node(kind))).toBeNull()
+})

@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest'
-import { backdropOverlap, exactBlendLattice, glassBackdropWindow, guardedPixelWindow, interactionEffectRegion, interactionHalo, localPoseDemand } from './effect-region'
-import type { GpuScene, Rect } from './types'
+import { effect, paint } from '../../model'
+import { clippedTextureField, backdropOverlap, exactBlendLattice, glassBackdropWindow, guardedPixelWindow, interactionEffectRegion, interactionHalo, localPoseDemand } from './effect-region'
+import type { GpuNode, GpuScene, Rect } from './types'
 test('exact regional blending rejects changes to the floating point sampling lattice', () => {
   const r={x:18000,y:-750,w:2000,h:1280}
   expect(exactBlendLattice([r,{x:18011,y:-740,w:91,h:20}])).toBe(true)
@@ -67,4 +68,27 @@ test('exact pose output includes fractional neighbours and declines upstream fil
   expect(localPoseDemand({...scene,interactionRetained:false})).toBeUndefined()
   const filtered={rect:physical,children:['child'],effects:[{visible:true,kind:'blur'}]} as GpuScene['nodes'][string]
   expect(localPoseDemand({...scene,nodes:{group:filtered}})).toBeUndefined()
+})
+
+test('only an isolated clipped texture can omit samples outside the compiled fill', () => {
+  const target = { x: 352, y: 394, w: 1174, h: 1032 }
+  const mask = { x: 300, y: 678, w: 1900, h: 416 }
+  const fx = effect('texture')
+  fx.texture = { noiseSize: [100, 100], clipToShape: true }
+  const node: GpuNode = {
+    id: 'leaf', rect: target, matrix: [1, 0, 0, 1, 0, 0], inverse: [1, 0, 0, 1, 0, 0],
+    size: [406, 96], fill: { rect: mask, first: 0, count: 3, rule: 'nonzero' },
+    fills: [], strokes: [], children: [], mask: false, clip: false, blend: 'normal', opacity: 1,
+    effects: [effect('background-blur'), fx],
+  }
+  expect(clippedTextureField(node, fx)).toEqual({ x: 352, y: 678, w: 1174, h: 416 })
+  const outside = { ...node.fill, rect: { ...mask, x: 2000 } }
+  expect(clippedTextureField({ ...node, fill: outside }, fx)).toEqual({ x: 352, y: 394, w: 1, h: 1 })
+  for (const unsafe of [
+    { children: ['child'] }, { passthrough: true }, { previewSource: node },
+    { strokes: [{ path: node.fill, paint: paint(), align: 'inside' as const }] }, { effects: [fx, effect('shadow')] },
+    { fill: { ...node.fill, rect: { ...mask, x: 2.5 } } },
+  ]) expect(clippedTextureField({ ...node, ...unsafe }, fx)).toBe(target)
+  expect(clippedTextureField(node, { ...fx, texture: undefined })).toBe(target)
+  expect(clippedTextureField(node, { ...fx, texture: { noiseSize: [100,100], clipToShape: false } })).toBe(target)
 })

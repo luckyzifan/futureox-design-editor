@@ -96,7 +96,7 @@ import { compiledFilterColumnSupport, FilterTileOrder, validTileFillPriorities }
 import { GPU_PRIORITY_BURST, RenderWorkQueue } from './render-work-queue'
 import { analyticDisplayDamage, disjointNativeRepair, paintDamageIntersects, viewportDamage, type AnalyticBackdropRead, type PaintDamage, type PaintRect } from './paint-damage'
 import { rigidSiblingRepair } from './rigid-sibling-repair'
-import { pageHasFilteredContent } from './canvas-effect-sampling'
+import { effectRepairBounds, pageHasFilteredContent, pageHasSketchBackdrop } from './canvas-effect-sampling'
 import {residentFrameSignature, sameResidentFrame} from './gpu/resident-frame'
 import { canCommitResidentFrame, matchesResidentFrame } from './gpu/retained-commit'
 import { pageTranslationCommit } from './gpu/page-translation-commit'
@@ -2573,7 +2573,7 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
         !executionPolicy.hdrCompositing&&backend==='webgpu'&&!request.png&&!request.readback&&!exportFormat&&
         !renderOptions.exportRegion&&!renderOptions.pixelPreview
       const gaussianReduction=Number(import.meta.env.VITE_DESIGN_GAUSSIAN_REDUCTION)
-      renderOptions.gpuSourceFilterFields=!!renderOptions.gpuGaussianRegions&&sourceFilterFields
+      renderOptions.gpuSourceFilterFields=!!renderOptions.gpuGaussianRegions && sourceFilterFields && !wholeViewportCommit
       renderOptions.gpuGaussianReduction=renderOptions.gpuGaussianRegions&&[2,4,8].includes(gaussianReduction)?gaussianReduction:0
       renderOptions.gpuNeutralPageGroup=import.meta.env.VITE_DESIGN_NEUTRAL_PAGE_GROUP==='1'&&!!renderOptions.gpuRoots&&
         renderOptions.rasterProfile==='figmaSubpixel'&&backend==='webgpu'&&!executionPolicy.hdrCompositing&&!request.png&&!request.readback&&
@@ -2723,7 +2723,7 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
       // whether the last displayed pose is exactly the patch being committed.
       let paintDamage: PaintDamage | undefined
       let priorRepairOwner: object | undefined
-      let canonicalOpticalDamage = false
+      let canonicalOpticalDamage = false, filteredEdit = false
       let inverseTileHistory: typeof canonicalTileHistory
 
       let bitmapViewportCommit = false
@@ -2965,6 +2965,7 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
           // Keep the original tile domains so that those filters see the
           // same bounds and rounding as a clean viewport of this revision.
           const edited = Object.values(patch.nodes)
+          filteredEdit = edited.some(node => node?.effects.some(fx => fx.visible))
           if (import.meta.env.VITE_DESIGN_CANONICAL_OPTICAL_DAMAGE !== '0' &&
             renderOptions.rasterProfile === 'analytic' && damage.translationOnly === true &&
             !damage.full && (damage.rects?.length ?? 0) > 2 && edited.length === 1 &&
@@ -3404,7 +3405,8 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 !request.png && !request.readback && !exportFormat && !request.sourceSnapshot && !renderOptions.animation &&
                 !renderOptions.grid && !renderOptions.checkerboard && !renderOptions.exportRegion && !renderOptions.pixelPreview &&
                 !canvasDisplayFilters && !previewDisplayFilters && !canvasMath && !canvasTentRadius &&
-                !canvasImageSource && !canvasMaterialSource && gpu?.driver.beginViewportRepair) {
+                !canvasImageSource && !canvasMaterialSource && gpu?.driver.beginViewportRepair &&
+                !(filteredEdit && renderOptions.rasterProfile === 'analytic' && laneState.synchronizedInteractionDocument && pageHasSketchBackdrop(laneState.synchronizedInteractionDocument, renderOptions.pageId))) {
               const {width,height,view}=renderOptions, frame=displayFrame, driver=gpu.driver
               const contract=pixelSourceContract(renderOptions), owner=kernel.contentIdentity
               const sameView=()=>displayFrame?.view.x===frame.view.x && displayFrame?.view.y===frame.view.y &&
@@ -3412,9 +3414,9 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 displayFrame?.height===frame.height && displayFrame?.dpr===frame.dpr
               const origin = { x: view.x - frame.view.x * frame.dpr, y: view.y - frame.view.y * frame.dpr }
               const windowCamera = { ...view, x: view.x - origin.x, y: view.y - origin.y }
-              // The indexed native certificate can describe old and new paint
-              // for 128 leaves. Keep the ordinary area and raster-owner checks.
-              const damageRegion = viewportDamage(repairDamage, windowCamera, width, height, rigidRepair ? 256 : undefined)
+              // Preserve the initial sampling domain without expanding ordinary text repairs.
+              const damageRegion = effectRepairBounds(viewportDamage(repairDamage, windowCamera, width, height, rigidRepair ? 256 : undefined),
+                width, height, !!wholeViewportCommit && !rigidRepair && sourceFilterFields)
               const aligned = Number.isSafeInteger(origin.x) && Number.isSafeInteger(origin.y)
               if (damageRegion && view.zoom===frame.view.zoom*frame.dpr && aligned &&
                   width===Math.ceil(frame.width*frame.dpr) && height===Math.ceil(frame.height*frame.dpr)) {

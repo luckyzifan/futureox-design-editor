@@ -5,6 +5,7 @@ import { splitFamilyAndStyle, normalizeFamilyKey } from './font-family-groups'
 import { bundledImportFonts, loadBundledTypeface, peekVerifiedBundledFont } from './bundled-import-fonts'
 import { sourceFonts, storeRemappedSourceFonts, type FontResource } from './font-matching'
 import { withFontResource } from './font-management'
+import { isEffectivelyLocked } from './layer-lock'
 
 interface ResolvedFaceInfo {
   familyKey: string
@@ -137,9 +138,10 @@ export function applyCanvasBoldItalicToggle(
 ): boolean {
   if (!ids.length) return false
   const { doc, version } = editor.state
+  const parents = editor.parentMap(doc)
   const editableIds = ids.filter(id => {
     const node = doc.nodes[id]
-    return !!node && node.kind === 'text' && !node.locked
+    return !!node && node.kind === 'text' && !isEffectivelyLocked(doc, id, parents)
   })
   if (!editableIds.length) return false
 
@@ -153,9 +155,10 @@ export function applyCanvasBoldItalicToggle(
 
   editor.change(label, draft => {
     if (kind === 'italic' && nextActive && draft.schemaVersion < 27) draft.schemaVersion = 27
+    const draftParents = editor.parentMap(draft)
     for (const id of editableIds) {
       const node = draft.nodes[id]
-      if (!node || node.kind !== 'text' || node.locked) continue
+      if (!node || node.kind !== 'text' || isEffectivelyLocked(draft, id, draftParents)) continue
       const currentItalic = isNodeItalic(draft, node)
       const currentWeight = node.textStyle?.weight ?? resolveFaceInfo(draft, node.textStyle?.fontId)?.weight ?? 400
       const targetWeight = kind === 'bold' ? (nextActive ? 700 : 400) : currentWeight

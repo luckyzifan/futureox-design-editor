@@ -162,9 +162,9 @@ export async function importLocal(window, source, filename, mode = 'Figma') {
   return { canvas, start }
 }
 
-export async function exactFrame(page, { zoom, timeoutMs = 25_000 } = {}) {
-  const { current, inPageMs } = await waitForNativeZoomFrame(page, { zoom, timeoutMs })
-  try { assertNativeZoomFrame(current, { zoom }) }
+export async function exactFrame(page, { zoom, afterRevision, timeoutMs = 25_000 } = {}) {
+  const { current, inPageMs } = await waitForNativeZoomFrame(page, { zoom, afterRevision, timeoutMs })
+  try { assertNativeZoomFrame(current, { zoom, afterRevision }) }
   catch {
     const rejected = current.status.some(text => /Error|超限|超过|失败/.test(text))
     throw Error(rejected ? 'NATIVE_RENDER_REJECTED' : 'NATIVE_FRAME_NOT_READY')

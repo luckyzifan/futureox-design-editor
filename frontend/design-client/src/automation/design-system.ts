@@ -234,7 +234,7 @@ function validateSample(d: DesignDocument, sample: DesignNode) {
   // Validate authored values with existing transport admission, without involving rendering.
   const n = { ...sample, children: [] }
   delete n.component; delete n.componentSet; delete n.instance; delete n.instanceOrigin
-  delete n.variableModes; delete n.bindings; delete n.styleRefs; delete n.sketchLayerStyleOverridden
+  delete n.variableModes; delete n.bindings; delete n.styleRefs; delete n.sketchLayerStyleOverridden; delete n.sketchTextStyleOverridden
   validateDocument({
     id: d.id, name: d.name, schemaVersion: Math.max(INDIVIDUAL_STROKE_SCHEMA, d.schemaVersion) as DesignDocument['schemaVersion'], fonts: d.fonts, colorManagement: d.colorManagement,
     rasterProfile: d.rasterProfile,
@@ -955,6 +955,7 @@ export const designSystemExtensions: AutomationExtension[] = [
       throw new Error('Style/property type mismatch')
     n.styleRefs = { ...n.styleRefs, [field]: id }
     if (field === 'fills') delete n.sketchLayerStyleOverridden
+    if (field === 'textStyle') delete n.sketchTextStyleOverridden
     if (field === 'layoutGrids') delete n.layoutGrid
     return { id: n.id, field, styleId: id }
   }),
@@ -965,6 +966,7 @@ export const designSystemExtensions: AutomationExtension[] = [
     if (field === 'strokes' && shared?.kind === 'paint') materializePaintStyleStrokes(n, shared)
     delete n.styleRefs?.[field]
     if (field === 'fills') delete n.sketchLayerStyleOverridden
+    if (field === 'textStyle') delete n.sketchTextStyleOverridden
     return { id: n.id, field }
   }),
 ]

@@ -80,7 +80,8 @@ function harness() {
     producedKey: { current: '' }, jpegQuality: 100, svgScale: '1', precision: '',
     pngDepth: 8, exportArtboards: false, separateArtboardsActive: false, chosenArtboards: null, uiMode: 'figma', locale: 'zh-CN',
     compression: 'none', textMode: 'outlines', embedFonts: false,
-    transparentBackground: false, jpegMatteColor: '#ffffff', webpLossless: true, webpQuality: 90,
+    transparentBackground: false, jpegMatteColor: '#ffffff', effectiveJpegMatteColor: normalizeMatteHex('#ffffff'),
+    webpLossless: true, webpQuality: 90,
     selectedSliceTransform: undefined, selectedSliceId: '', selectedSliceInfo: undefined,
     sliceGroupOnly: false, sliceUseBg: false, sliceBgColor: '#ffffff', normalizeMatteHex,
     get effectiveJpegMatteColor() {
@@ -148,7 +149,7 @@ for (const nextOrigin of ['menu', 'color']) {
     const old = nextOrigin === 'color' ? api.menu('png') : api.panel.output('srgb')
     await api.importReady(0)
     const next = nextOrigin === 'color' ? api.panel.output('display-p3') : api.menu('svg')
-    assert.equal(api.calls[0].args.at(-1)?.aborted, true)
+    assert.equal(api.calls[0].args[5]?.aborted, true)
     await api.importReady(1)
     api.resolve(1, 'new.svg'); await next
     api.resolve(0, 'old.png'); await old
@@ -188,7 +189,7 @@ test('replacing, editing and disposing previews revoke only the owned URL once',
 test('Color close cancels only its request and cannot abort a newer menu request', async () => {
   const api = harness(), old = api.panel.output('srgb'); await api.importReady(0)
   const next = api.menu('png'); api.panel.closePanel(); await api.importReady(1)
-  assert.equal(api.calls[1].args.at(-1).aborted, false)
+  assert.equal(api.calls[1].args[5].aborted, false)
   api.resolve(1, 'menu.png'); await next
   api.resolve(0, 'color.png'); await old
   assert.equal(api.owner.getSnapshot().name, 'menu.png')

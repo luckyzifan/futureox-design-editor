@@ -93,7 +93,7 @@ test('direct workspace navigation aborts owned work while preserving report-gene
 
 test('production imports capture ownership before read/hash/verify and wire cancellation', () => {
   const read = file => readFileSync(new URL(file, import.meta.url), 'utf8').replaceAll('\r\n', '\n')
-  const font = read('./TextStylePanel.tsx'), fontImport = read('./font-file-import.ts'), library = read('./DesignTools.tsx'), app = read('./App.tsx')
+  const font = read('./TextStylePanel.tsx'), fontImport = read('./font-file-import.ts'), library = read('./SketchLibrariesManager.tsx'), operations = read('./sketch-library-operations.ts'), app = read('./App.tsx')
   assert.match(font, /const request = imports\.begin\(editor\)/)
   assert.match(fontImport, /importStep\(request, \(\) => file\.arrayBuffer\(\)\)/)
   assert.match(fontImport, /importStep\(request, \(\) => crypto\.subtle\.digest/)
@@ -104,10 +104,11 @@ test('production imports capture ownership before read/hash/verify and wire canc
   assert.ok(parseCall >= 0 && fence > parseCall && mutation > fence, 'font import must fence its final helper mutation after parsing/digest')
   assert.doesNotMatch(fontHandler.slice(fence, mutation), /\bawait\b/, 'font mutation must follow its ownership fence synchronously')
   assert.match(fontImport, /applySelectionFont\(\s*editor,\s*ids,\s*primary\.id,\s*\{\s*matchSourceFonts:\s*true,\s*detachSharedStyle:\s*options\.detachSharedStyle/)
-  assert.match(library, /importStep\(request, \(\) => f\.text\(\)\)/)
-  assert.match(library, /importStep\(request, \(\) => verifyLibrary\(JSON\.parse\(source\)\)\)/)
-  assert.match(library, /request\.assertCurrent\(\)\s+const result\s*=\s*editor\.change\('安装组件库'/)
-  assert.match(library, /request\.isCurrent\(\) && editor\.state\.doc\.designSystem\?\.libraries\[p\.id\]\?\.digest===p\.digest\)\{\s*registerLibrarySource/)
+  assert.match(library, /const request = imports\.begin\(editor\)[\s\S]*importSketchLibraryFile\(editor, file, locale, request,/)
+  assert.match(operations, /importStep\(activeRequest, \(\) => file\.text\(\)\)/)
+  assert.match(operations, /importStep\(activeRequest, \(\) => verifyLibrary\(JSON\.parse\(source\)\)\)/)
+  assert.match(operations, /activeRequest\.assertCurrent\(\)\s+const result\s*=\s*editor\.change\('安装组件库'/)
+  assert.match(operations, /activeRequest\.isCurrent\(\) &&\s+editor\.authoredDocument\.designSystem\?\.libraries\[pkg\.id\]\?\.digest === pkg\.digest\) \{\s*registerLibrarySource/)
   for (const source of [font, library]) {
     assert.match(source, /return \(\) => imports\.dispose\(\)/)
     assert.match(source, /input\?\.addEventListener\('cancel', onCancel\)/)
@@ -305,14 +306,14 @@ test('a busy rejected direct switch does not retire the already accepted request
 })
 
 test('actual native cancel effects invalidate ownership and detach from replaced input refs', () => {
-  for (const name of ['App.tsx', 'TextStylePanel.tsx', 'DesignTools.tsx']) {
+  for (const name of ['App.tsx', 'TextStylePanel.tsx', 'SketchLibrariesManager.tsx']) {
     const source = readFileSync(new URL(name, import.meta.url), 'utf8')
-    const match = source.match(/  useEffect\(\(\) => \{\n    const input = file\.current\n    const onCancel = \(\) => (?:fileImports|imports)\.invalidate\(\)[\s\S]*?\n  \}\)/g)
+    const match = source.match(/  useEffect\(\(\) => \{\n    const input = (?:file|picker)\.current\n    const onCancel = \(\) => (?:\{ )?(?:fileImports|imports)\.invalidate\(\)[\s\S]*?\n  \}\)/g)
     assert.equal(match?.length, 1, `${name} native cancel effect changed`)
     const owner = new ImportOwner(), current = editor(), inputA = new EventTarget(), inputB = new EventTarget()
     const file = { current: inputA }
     let cleanup
-    const context = vm.createContext({ file, imports: owner, fileImports: owner, useEffect: setup => { cleanup = setup() } })
+    const context = vm.createContext({ file, picker: file, setBusy: () => {}, imports: owner, fileImports: owner, useEffect: setup => { cleanup = setup() } })
     vm.runInContext(match[0], context)
     const first = owner.begin(current)
     inputA.dispatchEvent(new Event('cancel'))

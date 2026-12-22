@@ -115,6 +115,7 @@ function keepReferences(n: DesignNode, allowed: string[]) {
   if (Object.keys(nextStyleRefs).length) n.styleRefs = nextStyleRefs
   else delete n.styleRefs
   if (!n.styleRefs?.fills) delete n.sketchLayerStyleOverridden
+  if (!n.styleRefs?.textStyle) delete n.sketchTextStyleOverridden
 }
 
 function sourceStyleIncludesCorners(doc: DesignDocument, n: DesignNode): boolean {
@@ -209,6 +210,7 @@ export function copyProperties(source: DesignDocument, id: string, kind: Propert
   carrier.bindings = cloneValue(original.bindings)
   carrier.styleRefs = cloneValue(original.styleRefs)
   if (original.sketchLayerStyleOverridden) carrier.sketchLayerStyleOverridden = true
+  if (original.sketchTextStyleOverridden) carrier.sketchTextStyleOverridden = true
   // Preserve the effective variable mode at the copy site, including ancestors.
   const parents = allParents(source)
   const chain: string[] = []
@@ -555,6 +557,12 @@ export function pasteProperties(
         n.sketchLayerStyleOverridden = true
         if (target.schemaVersion < 26) target.schemaVersion = 26
       } else delete n.sketchLayerStyleOverridden
+    }
+    if (keys.includes('textStyle')) {
+      if (source.sketchTextStyleOverridden) {
+        n.sketchTextStyleOverridden = true
+        if (target.schemaVersion < 26) target.schemaVersion = 26
+      } else delete n.sketchTextStyleOverridden
     }
     // Paste Style without Corners must keep the destination corners even when
     // the incoming linked paint style includes its own corners. Without the

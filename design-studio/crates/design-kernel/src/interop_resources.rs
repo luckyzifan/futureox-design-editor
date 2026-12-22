@@ -195,7 +195,18 @@ pub(crate) fn export_fonts_with_compat(
         {
             return Err(invalid("Invalid Sketch installed font declarations"));
         }
-        refs.extend(installed.iter().cloned());
+        // An installed declaration that now shares an embedded PostScript name
+        // would conflict with the embedded fontReference on native re-import.
+        let embedded: std::collections::BTreeSet<&str> =
+            names.keys().map(String::as_str).collect();
+        refs.extend(installed.iter().filter(|entry| {
+            !entry["postscriptNames"].as_array().is_some_and(|postscripts| {
+                postscripts.iter().any(|name| {
+                    name.as_str()
+                        .is_some_and(|name| embedded.contains(name))
+                })
+            })
+        }).cloned());
     }
     output["fontReferences"] = Value::Array(refs);
     if !identities.is_empty() {
@@ -420,6 +431,17 @@ pub(crate) fn import_fonts(
             ));
         }
     }
+    nonembedded.retain(|entry| {
+        !entry["postscriptNames"].as_array().is_some_and(|postscripts| {
+            postscripts.iter().any(|name| {
+                name.as_str().is_some_and(|name| {
+                    aliases
+                        .keys()
+                        .any(|embedded| embedded.eq_ignore_ascii_case(name))
+                })
+            })
+        })
+    });
     if !nonembedded.is_empty() {
         doc.design_system
             .get_or_insert_with(Default::default)
@@ -452,6 +474,8 @@ pub(crate) fn replace_shared_text_style(
         .and_then(Value::as_bool)
         .filter(|&v| v);
     let explicit_line_height_auto = value.get("lineHeightAuto").and_then(Value::as_bool);
+    let include_color = value.get("includeColor").and_then(Value::as_bool);
+    let include_alignment = value.get("includeAlignment").and_then(Value::as_bool);
     *value = crate::design_system::shared_text_style_value(&style)
         .map_err(|error| Error::MalformedJson(error.to_string()))?;
     if let Some(color) = color {
@@ -468,6 +492,12 @@ pub(crate) fn replace_shared_text_style(
     }
     if explicit_line_height_auto == Some(false) {
         value["lineHeightAuto"] = json!(false);
+    }
+    if include_color == Some(false) {
+        value["includeColor"] = json!(false);
+    }
+    if include_alignment == Some(false) {
+        value["includeAlignment"] = json!(false);
     }
     Ok(())
 }

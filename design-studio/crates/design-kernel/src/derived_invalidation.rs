@@ -74,6 +74,7 @@ fn same_non_paint_fields(old: &Node, next: &Node, check_paint_fields: bool) -> b
         variable_modes,
         style_refs,
         sketch_layer_style_overridden,
+        sketch_text_style_overridden,
         mask_type,
         mask_chain,
         id,
@@ -152,6 +153,7 @@ fn same_non_paint_fields(old: &Node, next: &Node, check_paint_fields: bool) -> b
         && *variable_modes == next.variable_modes
         && *style_refs == next.style_refs
         && *sketch_layer_style_overridden == next.sketch_layer_style_overridden
+        && *sketch_text_style_overridden == next.sketch_text_style_overridden
         && *mask_type == next.mask_type
         && *mask_chain == next.mask_chain
         && *id == next.id

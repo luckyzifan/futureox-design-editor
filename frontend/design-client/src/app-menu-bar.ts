@@ -384,6 +384,7 @@ const sketchMenus: AppMenu[] = [
       cmd('text-bold', '加粗', 'Bold', 'text-bold'),
       cmd('text-italic', '斜体', 'Italic', 'text-italic'),
       cmd('text-underline', '下划线', 'Underline', 'text-underline'),
+      cmd('text-strikethrough', '删除线', 'Strikethrough', 'text-strikethrough'),
       cmd('increase-font-size', '增大字号', 'Bigger', 'increase-font-size'),
       cmd('decrease-font-size', '减小字号', 'Smaller', 'decrease-font-size'),
       cmd('sketch-text-on-path', '路径文本', 'Text on Path', 'sketch-text-on-path'),
