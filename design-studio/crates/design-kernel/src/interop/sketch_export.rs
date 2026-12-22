@@ -5163,13 +5163,16 @@ pub(super) fn export_prepared_layer(
                 Some("shape" | "outline") => {
                     layer.insert("clippingMaskMode".into(), json!(0));
                 }
-                Some("alpha") => {
+                // An omitted maskType is the model's default alpha mask, not
+                // Sketch's default outline mask. Preserve its rendered behavior
+                // through an archive round-trip.
+                None | Some("alpha") => {
                     layer.insert("clippingMaskMode".into(), json!(1));
                 }
                 Some("luminance") => {
                     return Err(Error::SketchRefusal(SketchExportRefusal::LuminanceMask));
                 }
-                _ => {}
+                Some(_) => {}
             }
         }
         // Kernel-native payloads that Sketch cannot express travel through

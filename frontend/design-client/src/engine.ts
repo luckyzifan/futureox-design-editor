@@ -3609,9 +3609,11 @@ export class Editor {
           if (this.state.doc !== base || this.sessionGeneration !== session || this.state.version !== revision)
             throw new SelectionCommandError('superseded', 'Selection owner changed before boolean grouping')
           if (mask) {
-            draft.nodes[plan.wrap.ids[0]].mask = true
+            const maskNode = draft.nodes[plan.wrap.ids[0]]
+            maskNode.mask = true
+            if (maskNode.maskChain === 'break') delete maskNode.maskChain
             if (interfacePreference.getSnapshot().uiMode === 'sketch') {
-              draft.nodes[plan.wrap.ids[0]].maskType ??= 'shape'
+              maskNode.maskType ??= 'shape'
               if (draft.schemaVersion < 4) draft.schemaVersion = 4
             }
           }
@@ -3648,12 +3650,14 @@ export class Editor {
         if (this.state.doc !== base || this.sessionGeneration !== session || this.state.version !== revision)
           throw new SelectionCommandError('superseded', 'Selection owner changed before grouping')
         if (mask) {
-          draft.nodes[plan.ids[0]].mask = true
+          const maskNode = draft.nodes[plan.ids[0]]
+          maskNode.mask = true
+          if (maskNode.maskChain === 'break') delete maskNode.maskChain
           if (interfacePreference.getSnapshot().uiMode === 'sketch') {
-            draft.nodes[plan.ids[0]].maskType ??= 'shape'
+            maskNode.maskType ??= 'shape'
             if (draft.schemaVersion < 4) draft.schemaVersion = 4
           } else {
-            draft.nodes[plan.ids[0]].maskType ??= 'alpha'
+            maskNode.maskType ??= 'alpha'
             if (draft.schemaVersion < 4) draft.schemaVersion = 4
           }
         }

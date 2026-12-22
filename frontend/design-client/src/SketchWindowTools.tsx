@@ -195,8 +195,10 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
     selectedNodes.every(item => !!item.layout?.mode && item.layout.mode !== 'none')
   const closedAvailable: Partial<Record<EditorCommand, boolean>> = {
     'auto-layout': mutable && !allActiveLayouts,
-    'mask-selection': mutable && (selected.length >= 2 ||
-      (selectedNodes.length === 1 && !selectedNodes[0].instanceOrigin && (selectedNodes[0].visible || selectedNodes[0].mask))),
+    'mask-selection': mutable && selectedNodes.every(item =>
+      item.kind !== 'slice' && item.kind !== 'section' && !item.componentSet) &&
+      (selected.length >= 2 ||
+        (selectedNodes.length === 1 && !selectedNodes[0].instanceOrigin && (selectedNodes[0].visible || selectedNodes[0].mask))),
     'rotate-copies': canRotateCopies(editor),
     'create-component': mutable && componentAction.enabled && !selectedNodes.some(item =>
       item.kind === 'section' || !!item.instanceOrigin || !!definitionOwner(s.doc, item.id, parents)),
