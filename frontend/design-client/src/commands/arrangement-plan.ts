@@ -38,7 +38,7 @@ function pixelDistribution(order: readonly { r: Bounds; index: number }[], offse
 }
 /** Bounds are measured by the adapter against its exact snapshot/candidate.
  * The internal Core tag identifies that contract; it grants no authority and measures no geometry.
- * Offsets follow input order. Distribution keeps the original ordered endpoints and accepts signed gaps. */
+ * Offsets follow input order. Distribution preserves the original axis span when equal gaps can fit and accepts signed gaps. */
 export function planArrangement(profile: CommandProfile, rects: readonly Bounds[], axis: 'x' | 'y', mode: ArrangementMode,
   parent?: Bounds, reference?: Bounds, fitPixels = false): ArrangementPlan | null {
   if (!rects.length || (mode === 'distribute' ? rects.length < 3 : rects.length === 1 && !parent)) return null
@@ -52,16 +52,26 @@ export function planArrangement(profile: CommandProfile, rects: readonly Bounds[
     const maxEnd = Math.max(...order.map(({ r }) => r[axis] + r[size]))
     const span = maxEnd - first[axis]
     const lastOwnsEnd = Math.abs(last[axis] + last[size] - maxEnd) <= 1e-9
-    const gap = (span - order.reduce((sum, { r }) => sum + r[size], 0)) / (order.length - 1)
+    const trailingGap = (span - order.reduce((sum, { r }) => sum + r[size], 0)) / (order.length - 1)
+    // Every prefix ends at prefixSize + i * gap; the last layer's end is
+    // not necessarily the maximum when signed gaps contain a wide inner layer.
+    let prefix = first[size], lower = -Infinity, upper = Infinity
+    for (let i = 1; i < order.length; i++) {
+      lower = Math.max(lower, -prefix / i)
+      prefix += order[i].r[size]
+      upper = Math.min(upper, (span - prefix) / i)
+    }
+    const gap = lower <= upper ? upper : trailingGap
+    const pinLast = lastOwnsEnd && Math.abs(gap - trailingGap) <= 1e-9
     let cursor = first[axis]
     for (let at = 0; at < order.length; at++) {
       const { r, index } = order[at]
       // Pin endpoints when they own the span boundaries; if a wider inner layer
       // defines maxEnd, place the final layer at cursor instead of leaving it behind (#4944).
-      offsets[index] = point(at === 0 || (at === order.length - 1 && lastOwnsEnd) ? 0 : cursor - r[axis])
+      offsets[index] = point(at === 0 || (at === order.length - 1 && pinLast) ? 0 : cursor - r[axis])
       cursor += r[size] + gap
     }
-    const pixelOffsets = fitPixels ? pixelDistribution(order, offsets, axis, gap < 0) : undefined
+    const pixelOffsets = fitPixels && pinLast ? pixelDistribution(order, offsets, axis, gap < 0) : undefined
     if (pixelOffsets) return { profile, offsets, pixelOffsets }
   } else {
     const box = reference ?? (rects.length >= 2 ? unionBounds([...rects]) : parent!)
