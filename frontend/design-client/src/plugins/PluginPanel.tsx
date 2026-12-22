@@ -811,8 +811,8 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   ) {
     stop()
     const token = generation.current
-    const initialSelection = { documentId: editor.authoredDocument.id, generation: editor.sessionGeneration,
-      pageId: editor.state.page, oldIds: [...editor.state.selection] }
+    const initialSelection = { documentId: editor.authoredDocument?.id ?? editor.state?.doc?.id ?? '', generation: editor.sessionGeneration,
+      pageId: editor.state?.page ?? '', oldIds: [...(editor.state?.selection ?? [])] }
     setError('')
     setWarnings(notes)
     try { pluginLaunchContext(bundle.manifest, launch, command) }
@@ -1039,8 +1039,8 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
             if (message) setStatus(message)
             const associated = bundle.sketchSelectionFinished
             if (!sketchSelection && launch === 'default' && panelOpen.current &&
-                editor.authoredDocument.id === initialSelection.documentId &&
-                editor.sessionGeneration === initialSelection.generation && editor.state.page === initialSelection.pageId &&
+                (editor.authoredDocument?.id ?? editor.state?.doc?.id ?? '') === initialSelection.documentId &&
+                editor.sessionGeneration === initialSelection.generation && editor.state?.page === initialSelection.pageId &&
                 associated && (command !== undefined ? associated.includes(command) : associated.length === 1 && !bundle.manifest.commands.length)) {
               setSketchContinuation({ bundle, source, ...initialSelection })
             }
@@ -1566,7 +1566,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           ) : null}
           {sketchContinuation && <button type="button" disabled={running} onClick={() => {
             const { bundle, source, documentId, generation: session, pageId, oldIds } = sketchContinuation
-            if (editor.authoredDocument.id !== documentId || editor.sessionGeneration !== session || editor.state.page !== pageId) {
+            if ((editor.authoredDocument?.id ?? editor.state?.doc?.id ?? '') !== documentId || editor.sessionGeneration !== session || editor.state?.page !== pageId) {
               setSketchContinuation(null)
               return
             }
