@@ -11,7 +11,7 @@ import { interfacePreference } from './interface-preference'
 import { resetFigmaDevMode, setFigmaDevMode } from './figma-dev-mode'
 import CanvasContextMenu from './CanvasContextMenu'
 
-type ClipboardWindow = Window & { coreDesktop?: { version: 1; clipboard?: { write(value: { text?: string }): Promise<{ status: 'ok' }> } } }
+type ClipboardWindow = Omit<Window, 'coreDesktop'> & { coreDesktop?: { version: 1; clipboard?: { read(): Promise<{ status: 'ok'; value: Record<string, never> }>; write(value: { text?: string }): Promise<{ status: 'ok' }> } } }
 let root: Root | undefined
 let mount: HTMLDivElement | undefined
 const editors: Editor[] = []
