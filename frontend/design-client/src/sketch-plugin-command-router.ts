@@ -41,6 +41,11 @@ export function handleSketchPluginCommand(name: DesktopCommand, options: PluginL
     launchLastPlugin(options)
     return true
   }
+  if (name === 'figma-show-plugins-folder') {
+    if (options.uiMode !== 'figma') return true
+    void showSketchPluginsFolder(options.desktop)
+    return true
+  }
   if (name !== 'sketch-run-script' && name !== 'sketch-run-last-plugin' && name !== 'sketch-show-plugins-folder' &&
       name !== 'sketch-start-mcp-server' && name !== 'sketch-copy-layer-id') return false
   if (options.uiMode !== 'sketch') return true
