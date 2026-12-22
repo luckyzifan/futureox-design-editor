@@ -4,7 +4,7 @@ import { zipSync, strToU8 } from 'fflate'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import type { DesktopBridge } from '../desktop'
+import type { DesktopBridge, PluginUiDrop } from '../desktop'
 import type { Editor } from '../engine'
 import { interfacePreference } from '../interface-preference'
 import { blank } from '../model'
@@ -17,7 +17,7 @@ const editors: Editor[] = []
 
 beforeEach(async () => {
   dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://design.invalid/' })
-  for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'Element', 'Event', 'KeyboardEvent', 'MouseEvent', 'File']) {
+  for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'Element', 'Event', 'KeyboardEvent', 'MouseEvent', 'File', 'DOMParser']) {
     vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name as 'document'])
   }
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -320,6 +320,95 @@ test('UI messages posted while a plugin is still starting are buffered and deliv
       expect(document.querySelector('[role="status"]')?.textContent).toBe('QA early handled')
     }, { timeout: 20_000 })
   })
+})
+
+test('#4932 files-only UI drops are buffered and create SVG nodes while items remain supported', async () => {
+  interfacePreference.set({ locale: 'en' })
+  const grant = '00000000-0000-4000-8000-000000004932'
+  const manifest = JSON.stringify({
+    name: 'Official drop', id: 'local.official.drop', api: '1.0.0', main: 'code.js', ui: 'ui.html', editorType: ['figma'],
+  })
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><path d="M0 0h24v24z" fill="#3459d4"/></svg>'
+  let uiDrop: ((message: { pluginDrop: PluginUiDrop }) => void) | null = null
+  const desktop = {
+    plugins: {
+      list: async () => ({ status: 'ok' as const, plugins: [{ grant, manifestText: manifest }] }),
+      read: async () => ({
+        status: 'ok' as const,
+        files: {
+          'code.js': `
+            figma.showUI(__html__)
+            figma.on('drop', event => {
+              if (event.files.length === 1) {
+                const file = event.files[0]
+                if (event.items.length || file.type !== 'image/svg+xml') throw new Error('wrong files event')
+                file.getTextAsync().then(text => {
+                  const icon = figma.createNodeFromSvg(text)
+                  icon.name = 'PanelFile:' + file.name + ':' + event.dropMetadata.parentingStrategy
+                  icon.x = event.absoluteX
+                  icon.y = event.absoluteY
+                })
+                return false
+              }
+              if (event.items.length === 1) {
+                const rect = figma.createRectangle()
+                rect.name = 'PanelItem:' + event.items[0].data
+                return false
+              }
+            })
+          `,
+          'ui.html': '<!doctype html><p>Official drop UI</p>',
+        },
+      }),
+      openUi: async () => {
+        uiDrop?.({
+          pluginDrop: {
+            clientX: 40,
+            clientY: 56,
+            files: [{ name: 'content.svg', type: 'image/svg+xml', base64: btoa(svg) }],
+            dropMetadata: { parentingStrategy: 'page' },
+          },
+        })
+        return { status: 'ok' as const }
+      },
+      closeUi: async () => ({ status: 'ok' as const }),
+      postUi: async () => ({ status: 'ok' as const }),
+      onUiMessage: () => () => {},
+      onUiDrop: (callback: (message: { pluginDrop: PluginUiDrop }) => void) => {
+        uiDrop = callback
+        return () => { if (uiDrop === callback) uiDrop = null }
+      },
+      onUiClosed: () => () => {},
+      onLaunch: () => () => {},
+    },
+  } as unknown as DesktopBridge
+  await act(async () => {
+    root.render(<PluginPanel editor={editor} desktop={desktop} launch={{ grant, token: 1 }} onClose={() => {}} />)
+  })
+  await act(async () => {
+    await vi.waitFor(() => {
+      expect(Object.values(editor.state.doc.nodes).some(node => node.name === 'PanelFile:content.svg:page')).toBe(true)
+    }, { timeout: 20_000 })
+  })
+  const dropped = Object.values(editor.state.doc.nodes).find(node => node.name === 'PanelFile:content.svg:page')!
+  expect(dropped.transform[4]).toBe(40)
+  expect(dropped.transform[5]).toBe(56)
+
+  await act(async () => {
+    uiDrop?.({
+      pluginDrop: {
+        clientX: 0,
+        clientY: 0,
+        items: [{ type: 'text/plain', data: 'legacy' }],
+        files: [{ name: 'ignored.svg', type: 'image/svg+xml', base64: btoa(svg) }],
+        dropMetadata: { parentingStrategy: 'immediate' },
+      },
+    })
+    await vi.waitFor(() => {
+      expect(Object.values(editor.state.doc.nodes).some(node => node.name === 'PanelItem:legacy')).toBe(true)
+    }, { timeout: 20_000 })
+  })
+  expect(Object.values(editor.state.doc.nodes).some(node => node.name === 'PanelFile:ignored.svg:immediate')).toBe(false)
 })
 
 test('closing the plugin UI during async startup stops the run and releases listeners and storage', async () => {

@@ -17,7 +17,7 @@ import type { PluginCodegenUnit } from './session-jobs'
 import type { PluginDocumentChanges } from './document-changes'
 import type { PluginEditorEvent } from './ui-document'
 import type { SketchProcessRunner } from './sketch-process'
-import { bytesToBase64 } from '../../shared/encoding'
+import { bytesToBase64, canonicalBase64DecodedLength } from '../../shared/encoding'
 
 const CLOSED_PREFIX = '__futureox_plugin_closed__:'
 const PROMPT_SUSPEND_TOKEN = '__futureox_prompt_suspend__'
@@ -403,8 +403,6 @@ export class PluginController {
     return handled
   }
 
-  /** Deliver bounded UI `pluginDrop` items (e.g. `image/svg+xml`, `text/plain`)
-   * to an active Figma design plugin's `figma.on('drop')` listeners (#4189). */
   async dispatchItemDrop(
     items: ReadonlyArray<{ type: string; data: string }>,
     x: number,
@@ -412,20 +410,48 @@ export class PluginController {
     dropMetadata?: unknown,
     isCurrent: () => boolean = () => true,
   ): Promise<boolean> {
-    if (!Array.isArray(items) || items.length === 0 || items.length > 8 || !Number.isFinite(x) || !Number.isFinite(y)) {
-      return false
-    }
+    return this.dispatchUiDrop({ items }, x, y, dropMetadata, isCurrent)
+  }
+
+  /** Deliver bounded UI `pluginDrop` items or files to an active Figma design plugin. */
+  async dispatchUiDrop(
+    drop: {
+      items?: ReadonlyArray<{ type: string; data: string }>
+      files?: ReadonlyArray<{ name: string; type: string; base64: string }>
+    },
+    x: number,
+    y: number,
+    dropMetadata?: unknown,
+    isCurrent: () => boolean = () => true,
+  ): Promise<boolean> {
+    if (!drop || typeof drop !== 'object' || !Number.isFinite(x) || !Number.isFinite(y)) return false
+    const hasItems = Array.isArray(drop.items)
+    const hasFiles = !hasItems && Array.isArray(drop.files)
+    if (!hasItems && !hasFiles) return false
+    const entries: ReadonlyArray<{ name?: string; type: string; data?: string; base64?: string }> = hasItems ? drop.items! : drop.files!
+    if (entries.length === 0 || entries.length > 8) return false
     const allowedTypes = new Set(['image/svg+xml', 'text/plain'])
+    const maxBytes = hasFiles ? 512 * 1024 : PLUGIN_LIMITS.messageBytes
+    const maxBase64Chars = 4 * Math.ceil(maxBytes / 3)
     const safeItems: Array<{ type: string; data: string }> = []
+    const safeFiles: Array<{ name: string; type: string; base64: string }> = []
     let totalBytes = 0
     const encoder = new TextEncoder()
-    for (const item of items) {
-      if (!item || typeof item.type !== 'string' || typeof item.data !== 'string' || !allowedTypes.has(item.type)) {
-        return false
+    for (const entry of entries) {
+      if (!entry || typeof entry.type !== 'string' || !allowedTypes.has(entry.type)) return false
+      if (hasFiles) {
+        if (typeof entry.name !== 'string' || entry.name.length > 255 || typeof entry.base64 !== 'string' || entry.base64.length > maxBase64Chars) return false
+        const byteLength = entry.base64 === '' ? 0 : canonicalBase64DecodedLength(entry.base64)
+        if (byteLength === null) return false
+        totalBytes += byteLength
+        if (totalBytes > maxBytes) return false
+        safeFiles.push({ name: entry.name, type: entry.type, base64: entry.base64 })
+      } else {
+        if (typeof entry.data !== 'string') return false
+        totalBytes += encoder.encode(entry.data).byteLength
+        if (totalBytes > maxBytes) return false
+        safeItems.push({ type: entry.type, data: entry.data })
       }
-      totalBytes += encoder.encode(item.data).byteLength
-      if (totalBytes > PLUGIN_LIMITS.messageBytes) return false
-      safeItems.push({ type: item.type, data: item.data })
     }
     let metaJson = 'undefined'
     if (dropMetadata !== undefined) {
@@ -436,7 +462,7 @@ export class PluginController {
     let handled = false
     await this.dispatch(() => {
       if (!isCurrent() || !this.watches('drop')) return
-      return `globalThis.__deliverPluginItemDrop(${JSON.stringify(safeItems)}, ${JSON.stringify(x)}, ${JSON.stringify(y)}, ${metaJson})`
+      return `globalThis.__deliverPluginUiDrop(${JSON.stringify(safeItems)}, ${JSON.stringify(safeFiles)}, ${JSON.stringify(x)}, ${JSON.stringify(y)}, ${metaJson})`
     }, (context, result) => { handled = context.eq(result, context.true) })
     return handled
   }

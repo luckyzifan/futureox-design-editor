@@ -3,7 +3,7 @@ import { bindLocalPngDrop } from './local-png-drop'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { AppSelect } from '../AppSelect'
 import type { Editor } from '../engine'
-import { desktopBridge, type DesktopBridge, type NativePluginHostRequest, type PluginCatalogItem, type PluginCatalogSource, type PluginStorageOrigin } from '../desktop'
+import { desktopBridge, type DesktopBridge, type NativePluginHostRequest, type PluginCatalogItem, type PluginCatalogSource, type PluginStorageOrigin, type PluginUiDrop } from '../desktop'
 import { interfacePreference, useInterfacePreferences } from '../interface-preference'
 import { figmaDevMode, useFigmaDevMode } from '../figma-dev-mode'
 import { modalKeyDown } from '../modal-keyboard'
@@ -887,8 +887,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       const storageScope = source && 'sample' in source ? 'bundled:labeled-rectangles' : bundle.storageScope
       let activePlugin: PluginController | null = null
       let notified = false
-      type PendingUiDrop = { clientX: number; clientY: number; items: Array<{ type: string; data: string }>; dropMetadata?: unknown }
-      const earlyUiEvents: Array<{ kind: 'message'; pluginMessage: unknown } | { kind: 'drop'; pluginDrop: PendingUiDrop }> = []
+      const earlyUiEvents: Array<{ kind: 'message'; pluginMessage: unknown } | { kind: 'drop'; pluginDrop: PluginUiDrop }> = []
       const deliverMessage = (target: PluginController, pluginMessage: unknown) => {
         if (token !== generation.current || target.closed) return
         try {
@@ -896,11 +895,11 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           if (delivered) void delivered.catch(failed)
         } catch (failure) { failed(failure) }
       }
-      const deliverDrop = (target: PluginController, drop: PendingUiDrop) => {
+      const deliverDrop = (target: PluginController, drop: PluginUiDrop) => {
         if (token !== generation.current || target.closed || !target.watches('drop')) return
-        const { clientX, clientY, items, dropMetadata } = drop
-        void target.dispatchItemDrop(
-          items,
+        const { clientX, clientY, items, files, dropMetadata } = drop
+        void target.dispatchUiDrop(
+          { items, files },
           Number.isFinite(clientX) ? clientX : 0,
           Number.isFinite(clientY) ? clientY : 0,
           dropMetadata,

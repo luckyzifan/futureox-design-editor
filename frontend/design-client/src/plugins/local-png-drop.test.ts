@@ -1,6 +1,8 @@
-import { expect, it } from 'vitest'
+import { expect, it, vi } from 'vitest'
 import { Editor } from '../engine'
 import { blank } from '../model'
+import { bytesToBase64 } from '../shared/encoding'
+import { installDom } from '../test-dom'
 import { openPlugin, parsePluginManifest } from './rich-host'
 import { PLUGIN_LIMITS } from './rich-host/limits'
 import { bindLocalPngDrop, offerLocalPngDrop } from './local-png-drop'
@@ -93,4 +95,51 @@ it('#4189 delivers bounded pluginDrop SVG items and DropFile.getTextAsync for Ic
     expect(await plugin.dispatchPngDrop('a.png', png, 1, 2, () => true)).toBe(true)
     expect(plugin.notifications.some(m => m.startsWith('text:'))).toBe(true)
   } finally { plugin.close(); editor.dispose() }
+})
+
+it('#4932 delivers official files-only SVG drops with exact DropFile bytes and creates a node', async () => {
+  const dom = installDom(['DOMParser'])
+  const editor = new Editor(blank('Official Icon Drop'))
+  const plugin = await openPlugin(editor, { manifest, ui: null, main: `
+    figma.on('drop', event => {
+      const file = event.files[0]
+      if (event.items.length || event.files.length !== 1 || !file || file.name !== 'content.svg' || file.type !== 'image/svg+xml') {
+        throw new Error('wrong files-only event')
+      }
+      Promise.all([file.getBytesAsync(), file.getTextAsync()]).then(([bytes, text]) => {
+        if (bytes.length !== text.length || event.dropMetadata.parentingStrategy !== 'page') throw new Error('wrong file bytes')
+        const icon = figma.createNodeFromSvg(text)
+        icon.name = 'Official:' + file.name
+        icon.x = event.absoluteX
+        icon.y = event.absoluteY
+      })
+      return false
+    })
+  ` })
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><path d="M0 0h24v24z" fill="#3459d4"/></svg>'
+  const file = { name: 'content.svg', type: 'image/svg+xml', base64: bytesToBase64(new TextEncoder().encode(svg)) }
+  try {
+    expect(await plugin.dispatchUiDrop({ files: [file] }, 40, 56, { parentingStrategy: 'page' })).toBe(true)
+    await vi.waitFor(() => {
+      expect(Object.values(editor.state.doc.nodes).some(node => node.name === 'Official:content.svg')).toBe(true)
+    })
+    const dropped = Object.values(editor.state.doc.nodes).find(node => node.name === 'Official:content.svg')!
+    expect(dropped.transform[4]).toBe(40)
+    expect(dropped.transform[5]).toBe(56)
+
+    const beforeInvalid = editor.authoredDocument
+    expect(await plugin.dispatchUiDrop({ files: [{ ...file, type: 'text/html' }] }, 0, 0)).toBe(false)
+    expect(await plugin.dispatchUiDrop({ files: [{ ...file, base64: '***' }] }, 0, 0)).toBe(false)
+    expect(await plugin.dispatchUiDrop({ files: [{ ...file, name: 'x'.repeat(256) }] }, 0, 0)).toBe(false)
+    const largeText = bytesToBase64(new Uint8Array(300 * 1024))
+    expect(await plugin.dispatchUiDrop({ files: ['a.txt', 'b.txt'].map(name => ({ name, type: 'text/plain', base64: largeText })) }, 0, 0)).toBe(false)
+    expect(await plugin.dispatchUiDrop({ files: Array.from({ length: 9 }, () => file) }, 0, 0)).toBe(false)
+    expect(await plugin.dispatchUiDrop({ files: [] }, 0, 0)).toBe(false)
+    expect(editor.authoredDocument).toEqual(beforeInvalid)
+  } finally {
+    plugin.close()
+    editor.dispose()
+    vi.unstubAllGlobals()
+    dom.window.close()
+  }
 })

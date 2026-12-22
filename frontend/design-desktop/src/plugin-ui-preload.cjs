@@ -168,6 +168,37 @@ if (window.top === window && (pluginUiProtocol === 'data:' || pluginUiProtocol =
       const nativePostMessage = typeof selfWindow.Window === 'function' && selfWindow.Window.prototype && typeof selfWindow.Window.prototype.postMessage === 'function'
         ? selfWindow.Window.prototype.postMessage
         : selfWindow.postMessage
+      const readDropFile = async file => {
+        const bytes = new Uint8Array(await file.arrayBuffer())
+        let binary = ''
+        for (let index = 0; index < bytes.length; index += 32768) {
+          binary += String.fromCharCode(...bytes.subarray(index, index + 32768))
+        }
+        return { name: file.name, type: file.type, base64: btoa(binary) }
+      }
+      const forwardDrop = pluginDrop => {
+        const files = pluginDrop?.files
+        if (!Array.isArray(files) || !files.some(file => typeof file?.arrayBuffer === 'function')) {
+          sendDrop(pluginDrop)
+          return
+        }
+        if (files.length > 8) return
+        let totalBytes = 0
+        for (const file of files) {
+          if (typeof file?.arrayBuffer !== 'function') continue
+          if (!Number.isSafeInteger(file.size) || file.size < 0) return
+          totalBytes += file.size
+          if (totalBytes > 512 * 1024) return
+        }
+        void Promise.all(files.map(file => typeof file?.arrayBuffer === 'function' ? readDropFile(file) : file))
+          .then(serializedFiles => {
+            const forwarded = { clientX: pluginDrop.clientX, clientY: pluginDrop.clientY, files: serializedFiles }
+            if (Object.hasOwn(pluginDrop, 'items')) forwarded.items = pluginDrop.items
+            if (Object.hasOwn(pluginDrop, 'dropMetadata')) forwarded.dropMetadata = pluginDrop.dropMetadata
+            sendDrop(forwarded)
+          })
+          .catch(() => {})
+      }
       function wrappedPostMessage(message) {
         if (this === selfWindow && message && typeof message === 'object') {
           if (Object.hasOwn(message, 'pluginMessage')) {
@@ -175,7 +206,7 @@ if (window.top === window && (pluginUiProtocol === 'data:' || pluginUiProtocol =
             return
           }
           if (Object.hasOwn(message, 'pluginDrop')) {
-            sendDrop(message.pluginDrop)
+            forwardDrop(message.pluginDrop)
             return
           }
         }
