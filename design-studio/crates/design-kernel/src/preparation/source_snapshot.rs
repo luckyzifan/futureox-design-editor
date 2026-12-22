@@ -60,11 +60,15 @@ fn check(cancel: &AtomicBool) -> Result<(), String> {
     crate::render_cancellation::checkpoint()
 }
 impl Access {
-    pub(super) fn pick_engine<'a>(&'a self,owner:&'a crate::Engine)->Option<&'a crate::Engine>{
-        if self.complete {return Some(owner)}
-        #[cfg(feature="mapped-source-snapshot")]
-        {return self.lazy.pick_engine()}
-        #[cfg(not(feature="mapped-source-snapshot"))]
+    pub(super) fn pick_engine<'a>(&'a self, owner: &'a crate::Engine) -> Option<&'a crate::Engine> {
+        if self.complete {
+            return Some(owner);
+        }
+        #[cfg(feature = "mapped-source-snapshot")]
+        {
+            return self.lazy.pick_engine();
+        }
+        #[cfg(not(feature = "mapped-source-snapshot"))]
         None
     }
     pub(super) fn is_lazy(&self) -> bool {
@@ -311,7 +315,11 @@ fn small_header(document: &Document) -> Document {
     let design_system = document
         .design_system
         .as_ref()
-        .and_then(|system| system.sketch_containers.get(crate::sketch_keys::DOCUMENT_COLOR_SPACE))
+        .and_then(|system| {
+            system
+                .sketch_containers
+                .get(crate::sketch_keys::DOCUMENT_COLOR_SPACE)
+        })
         .map(|value| crate::design_system::DesignSystem {
             sketch_containers: std::collections::BTreeMap::from([(
                 crate::sketch_keys::DOCUMENT_COLOR_SPACE.into(),
@@ -385,7 +393,9 @@ pub(super) fn read(value: &serde_json::Value) -> Result<(Option<Document>, Acces
         reader.clear_payload_cache();
         (None, header, Some(Arc::new(Mutex::new(reader))))
     } else {
-        let (document, _) = reader.into_source_document(&cancel).map_err(|e| e.to_string())?;
+        let (document, _) = reader
+            .into_source_document(&cancel)
+            .map_err(|e| e.to_string())?;
         validate_complete(&document, &descriptor)?;
         let header = small_header(&document);
         (Some(document), header, None)

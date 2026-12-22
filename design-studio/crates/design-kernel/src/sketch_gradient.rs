@@ -152,7 +152,10 @@ pub fn retain_render_metadata(doc: &mut Document) -> Result<(), String> {
         if (node.backdrop_effect().is_some() || node.effects.iter().any(|effect| effect.visible))
             && crate::interop::sketch_binding(doc, node, crate::sketch_keys::SOURCE_BLUR).is_some()
         {
-            bindings.insert(crate::sketch_keys::SOURCE_BLUR.into(), serde_json::json!(""));
+            bindings.insert(
+                crate::sketch_keys::SOURCE_BLUR.into(),
+                serde_json::json!(""),
+            );
         }
         if node.kind == "text" || !node.text_runs.is_empty() || node.text_style.is_some() {
             for key in [
@@ -192,7 +195,9 @@ pub fn retain_render_metadata(doc: &mut Document) -> Result<(), String> {
         }
     }
     if let Some(system) = &mut doc.design_system {
-        let color_space = system.sketch_containers.remove(crate::sketch_keys::DOCUMENT_COLOR_SPACE);
+        let color_space = system
+            .sketch_containers
+            .remove(crate::sketch_keys::DOCUMENT_COLOR_SPACE);
         let text_layouts = system
             .sketch_containers
             .remove("textSourceLayouts")
@@ -209,12 +214,11 @@ pub fn retain_render_metadata(doc: &mut Document) -> Result<(), String> {
                 .insert("textSourceLayouts".into(), layouts);
         }
         if has_sketch_gradient {
-            system
-                .sketch_containers
-                .insert(crate::sketch_keys::DOCUMENT_COLOR_SPACE.into(), serde_json::json!(1));
-        } else if has_shadow_spread
-            && let Some(space) = color_space
-        {
+            system.sketch_containers.insert(
+                crate::sketch_keys::DOCUMENT_COLOR_SPACE.into(),
+                serde_json::json!(1),
+            );
+        } else if has_shadow_spread && let Some(space) = color_space {
             system
                 .sketch_containers
                 .insert(crate::sketch_keys::DOCUMENT_COLOR_SPACE.into(), space);

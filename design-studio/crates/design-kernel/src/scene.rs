@@ -2738,7 +2738,8 @@ impl Node {
                 false,
             ),
             "star" | "polygon" => {
-                let count = self.points.clamp(3, crate::capacity::shape_points_limit()) * if self.kind == "star" { 2 } else { 1 };
+                let count = self.points.clamp(3, crate::capacity::shape_points_limit())
+                    * if self.kind == "star" { 2 } else { 1 };
                 let ps = (0..count)
                     .map(|i| {
                         let a = i as f64 * std::f64::consts::TAU / count as f64
@@ -3083,7 +3084,11 @@ impl Document {
             && self
                 .design_system
                 .as_ref()
-                .and_then(|system| system.sketch_containers.get(crate::sketch_keys::DOCUMENT_COLOR_SPACE))
+                .and_then(|system| {
+                    system
+                        .sketch_containers
+                        .get(crate::sketch_keys::DOCUMENT_COLOR_SPACE)
+                })
                 .and_then(serde_json::Value::as_u64)
                 == Some(1)
     }

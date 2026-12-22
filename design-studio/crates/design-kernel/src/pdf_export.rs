@@ -1050,7 +1050,10 @@ fn visit_body(
                     fonts,
                     node,
                     paint,
-                    fade::PaintComposite { opacity: layer_opacity, blend: paint.effective_blend(node_blend) },
+                    fade::PaintComposite {
+                        opacity: layer_opacity,
+                        blend: paint.effective_blend(node_blend),
+                    },
                     fade::GradientClip::Fill(&fill, evenodd),
                 )?;
                 continue;
@@ -1094,7 +1097,10 @@ fn visit_body(
                 fonts,
                 node,
                 &s.paint,
-                fade::PaintComposite { opacity: layer_opacity, blend: s.paint.effective_blend(node_blend) },
+                fade::PaintComposite {
+                    opacity: layer_opacity,
+                    blend: s.paint.effective_blend(node_blend),
+                },
                 fade::GradientClip::Border(band, s.width),
             )?;
         } else if !stroke.commands.is_empty() && crate::individual_stroke::stroke_has_ink(node, s) {
@@ -1579,7 +1585,10 @@ fn write_stroke(
                 fonts,
                 node,
                 &s.paint,
-                fade::PaintComposite { opacity: layer_opacity, blend: s.paint.effective_blend(node_blend) },
+                fade::PaintComposite {
+                    opacity: layer_opacity,
+                    blend: s.paint.effective_blend(node_blend),
+                },
                 fade::GradientClip::Contours(outlines),
             );
         }

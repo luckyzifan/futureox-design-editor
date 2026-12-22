@@ -589,7 +589,10 @@ pub(crate) fn capture_rotated_local_scene(
         let mut sketch_containers =
             std::collections::BTreeMap::from([("nodeMetadata".into(), render_metadata.into())]);
         if has_sketch_gradient {
-            sketch_containers.insert(crate::sketch_keys::DOCUMENT_COLOR_SPACE.into(), serde_json::json!(1));
+            sketch_containers.insert(
+                crate::sketch_keys::DOCUMENT_COLOR_SPACE.into(),
+                serde_json::json!(1),
+            );
         }
         crate::design_system::DesignSystem {
             sketch_containers,

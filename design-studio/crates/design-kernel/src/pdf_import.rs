@@ -333,13 +333,15 @@ fn clamp_unit(v: f64) -> f64 {
 }
 
 mod calculator;
-use calculator::{eval_ps_type4_function};
+use calculator::eval_ps_type4_function;
 mod colors;
-use colors::{rgb_from_gray,rgb_from_cmyk,color_hex,solid_paint,data_uri};
+use colors::{color_hex, data_uri, rgb_from_cmyk, rgb_from_gray, solid_paint};
 mod font_encoding;
-use font_encoding::{bytes_to_u32,parse_tounicode_cmap,winansi_table,macroman_table,glyph_name_to_char};
+use font_encoding::{
+    bytes_to_u32, glyph_name_to_char, macroman_table, parse_tounicode_cmap, winansi_table,
+};
 mod paths;
-use paths::{format_dash,parse_dash_operands,clip_rect,rect_covers};
+use paths::{clip_rect, format_dash, parse_dash_operands, rect_covers};
 
 #[derive(Default)]
 struct Builder {
@@ -3763,7 +3765,9 @@ impl<'a, 'f> Runner<'a, 'f> {
     /// `Ok(None)` when the validated raw JPEG can pass through untouched.
     fn validate_dct_jpeg(data: &[u8], need_rgba: bool) -> Result<Option<image::RgbaImage>, String> {
         use image::ImageDecoder;
-        if data.len() > crate::capacity::pdf_import_dct_limit() || !data.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        if data.len() > crate::capacity::pdf_import_dct_limit()
+            || !data.starts_with(&[0xFF, 0xD8, 0xFF])
+        {
             return Err("Invalid DCTDecode JPEG payload".into());
         }
         if let Some(linear) = crate::image_color::decode_cmyk_icc_jpeg(

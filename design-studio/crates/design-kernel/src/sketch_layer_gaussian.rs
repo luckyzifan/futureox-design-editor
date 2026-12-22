@@ -569,11 +569,7 @@ impl SketchLayerGaussian {
     }
 
     pub fn parameter_rows(&self) -> usize {
-        if self.rotates() {
-            10
-        } else {
-            8
-        }
+        if self.rotates() { 10 } else { 8 }
     }
 
     pub fn parameters(&self, bitmap_size: Option<[u32; 2]>) -> Result<Vec<f32>, String> {

@@ -136,7 +136,11 @@ fn merge_property_values(entry: &mut BTreeMap<String, Value>, incoming: Value) {
     }
 }
 fn descendants(doc: &Document, root: &str) -> Result<Vec<String>, Error> {
-    let mut pending: Vec<&str> = doc.nodes[root].children.iter().map(String::as_str).collect();
+    let mut pending: Vec<&str> = doc.nodes[root]
+        .children
+        .iter()
+        .map(String::as_str)
+        .collect();
     let mut seen: HashSet<&str> = HashSet::with_capacity(pending.len() * 2);
     let mut out = Vec::with_capacity(pending.len());
     while let Some(id) = pending.pop() {
@@ -2399,24 +2403,28 @@ pub(super) fn import(
                     .get("id")
                     .map(guid_string)
                     .ok_or_else(|| Error::Malformed("component slot id missing".into()))?;
-                let slot_target = prop_refs
-                    .as_ref()
-                    .and_then(|refs| refs.get(&key))
-                    .and_then(|entries| {
-                        entries.iter().find_map(|&(target, field)| {
-                            if !matches!(field, Some("SLOT_CONTENT_ID" | "COMPONENT_PROP_SLOT") | None) {
-                                return None;
-                            }
-                            let node = doc.nodes.get(target)?;
-                            if !matches!(node.kind.as_str(), "frame" | "group" | "section")
-                                || node.instance.is_some()
-                                || target == id.as_str()
-                            {
-                                return None;
-                            }
-                            Some(target)
-                        })
-                    });
+                let slot_target =
+                    prop_refs
+                        .as_ref()
+                        .and_then(|refs| refs.get(&key))
+                        .and_then(|entries| {
+                            entries.iter().find_map(|&(target, field)| {
+                                if !matches!(
+                                    field,
+                                    Some("SLOT_CONTENT_ID" | "COMPONENT_PROP_SLOT") | None
+                                ) {
+                                    return None;
+                                }
+                                let node = doc.nodes.get(target)?;
+                                if !matches!(node.kind.as_str(), "frame" | "group" | "section")
+                                    || node.instance.is_some()
+                                    || target == id.as_str()
+                                {
+                                    return None;
+                                }
+                                Some(target)
+                            })
+                        });
                 let nested_with_existing_slot = |candidate: &str, existing: &BTreeSet<String>| {
                     let mut cur = parent_of_all.get(candidate).map(String::as_str);
                     let mut hops = 0usize;
@@ -2662,7 +2670,13 @@ pub(super) fn import(
             .into(),
         );
     }
-    import_component_set_properties_indexed(doc, records, &parent_of_all, &symbol_descendants, notes)?;
+    import_component_set_properties_indexed(
+        doc,
+        records,
+        &parent_of_all,
+        &symbol_descendants,
+        notes,
+    )?;
     let variables = variables_from(records);
     let targets = OverrideTargets::build(doc, records, &symbol_descendants);
     let mut unsupported = BTreeSet::new();
@@ -2819,75 +2833,76 @@ pub(super) fn import(
                 || ov.get("componentPropAssignments").is_some()
         });
         if may_swap {
-        for _pass in 0..8 {
-            let before_len = swapped_by_path.len();
-            for ov in &raw_overrides {
-                let mut orig = ov
-                    .get("guidPath")
-                    .and_then(|v| v.get("guids"))
-                    .and_then(Value::as_array)
-                    .map(|gs| gs.iter().map(guid_string).collect::<Vec<_>>().join("/"))
-                    .or_else(|| ov.get("overrideKey").map(guid_string))
-                    .unwrap_or_else(|| "$root".into());
-                if orig.is_empty() {
-                    orig = "$root".into();
-                }
-                let Some(resolved_path) =
-                    targets.resolve(doc, records, &component_id, &orig, &swapped_by_path)
-                else {
-                    continue;
-                };
-                for swap_key in ["overriddenSymbolID", "symbolID"] {
-                    if let Some(val) = ov.get(swap_key) {
-                        let swapped = guid_string(val);
-                        if doc
-                            .nodes
-                            .get(&swapped)
-                            .is_some_and(|n| n.component.is_some())
-                        {
-                            swapped_by_path.insert(resolved_path.clone(), swapped);
+            for _pass in 0..8 {
+                let before_len = swapped_by_path.len();
+                for ov in &raw_overrides {
+                    let mut orig = ov
+                        .get("guidPath")
+                        .and_then(|v| v.get("guids"))
+                        .and_then(Value::as_array)
+                        .map(|gs| gs.iter().map(guid_string).collect::<Vec<_>>().join("/"))
+                        .or_else(|| ov.get("overrideKey").map(guid_string))
+                        .unwrap_or_else(|| "$root".into());
+                    if orig.is_empty() {
+                        orig = "$root".into();
+                    }
+                    let Some(resolved_path) =
+                        targets.resolve(doc, records, &component_id, &orig, &swapped_by_path)
+                    else {
+                        continue;
+                    };
+                    for swap_key in ["overriddenSymbolID", "symbolID"] {
+                        if let Some(val) = ov.get(swap_key) {
+                            let swapped = guid_string(val);
+                            if doc
+                                .nodes
+                                .get(&swapped)
+                                .is_some_and(|n| n.component.is_some())
+                            {
+                                swapped_by_path.insert(resolved_path.clone(), swapped);
+                            }
                         }
                     }
-                }
-                if let Some(raw_assigns) = ov.get("componentPropAssignments") {
-                    let tid = target_id(&resolved_path, &component_id);
-                    if let Some(nested_props) = override_property_map(
-                        doc,
-                        records,
-                        &properties,
-                        &resolved_path,
-                        true,
-                        &tid,
-                        &swapped_by_path,
-                    ) {
-                        for assignment in raw_assigns.as_array().into_iter().flatten() {
-                            if let Some(k) = assignment.get("defID").map(guid_string)
-                                && let Some(prop) = nested_props.get(&k)
-                                && prop.kind == PropertyKind::InstanceSwap
-                                && let Some(val) = accepted_assignment(doc, &prop.kind, assignment)
-                                && let Some(swapped) = val.as_str()
-                            {
-                                for tk in
-                                    std::iter::once(&prop.target_key).chain(&prop.also_targets)
+                    if let Some(raw_assigns) = ov.get("componentPropAssignments") {
+                        let tid = target_id(&resolved_path, &component_id);
+                        if let Some(nested_props) = override_property_map(
+                            doc,
+                            records,
+                            &properties,
+                            &resolved_path,
+                            true,
+                            &tid,
+                            &swapped_by_path,
+                        ) {
+                            for assignment in raw_assigns.as_array().into_iter().flatten() {
+                                if let Some(k) = assignment.get("defID").map(guid_string)
+                                    && let Some(prop) = nested_props.get(&k)
+                                    && prop.kind == PropertyKind::InstanceSwap
+                                    && let Some(val) =
+                                        accepted_assignment(doc, &prop.kind, assignment)
+                                    && let Some(swapped) = val.as_str()
                                 {
-                                    if !tk.is_empty() {
-                                        let full = if resolved_path == "$root" {
-                                            tk.clone()
-                                        } else {
-                                            format!("{resolved_path}/{tk}")
-                                        };
-                                        swapped_by_path.insert(full, swapped.to_string());
+                                    for tk in
+                                        std::iter::once(&prop.target_key).chain(&prop.also_targets)
+                                    {
+                                        if !tk.is_empty() {
+                                            let full = if resolved_path == "$root" {
+                                                tk.clone()
+                                            } else {
+                                                format!("{resolved_path}/{tk}")
+                                            };
+                                            swapped_by_path.insert(full, swapped.to_string());
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
+                if swapped_by_path.len() == before_len {
+                    break;
+                }
             }
-            if swapped_by_path.len() == before_len {
-                break;
-            }
-        }
         }
 
         let mut overrides: Overrides = BTreeMap::new();
@@ -3201,8 +3216,12 @@ pub(super) fn import(
                             unsupported.insert("arcData".into());
                         }
                     }
-                    "prototypeInteractions" if value.is_array() => { fields.insert(key.clone(), value.clone()); }
-                    "prototypeInteractions" => { unsupported.insert(key.clone()); }
+                    "prototypeInteractions" if value.is_array() => {
+                        fields.insert(key.clone(), value.clone());
+                    }
+                    "prototypeInteractions" => {
+                        unsupported.insert(key.clone());
+                    }
                     "name" | "visible" | "locked" | "mask" => {
                         unsupported.insert(key.clone());
                     }
@@ -3666,7 +3685,10 @@ fn apply_uniform_scale_overrides(
                 changed = true;
             }
             if changed {
-                entry.insert("sizing".into(), crate::layout::override_sizing_value(Some(&s)).expect("validated sizing"));
+                entry.insert(
+                    "sizing".into(),
+                    crate::layout::override_sizing_value(Some(&s)).expect("validated sizing"),
+                );
             }
         }
         if !entry.contains_key("effects") && !tpl.effects.is_empty() {
