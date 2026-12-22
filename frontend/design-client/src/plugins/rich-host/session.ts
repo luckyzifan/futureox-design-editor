@@ -83,6 +83,7 @@ import { sketchSourceOverrideExtension } from './sketch-source-override-plugin'
 import { handleSketchOverrideHostOp, sketchInstanceOverrideExtension } from './sketch-instance-overrides'
 import { handleSketchMaskHostOp, sketchMaskExtension, sketchMaskWithShapeActionExtension } from './sketch-masking'
 import { handleSketchStyleValueHostOp } from './sketch-style-value'
+import { pluginStyleName } from './plugin-style-name'
 import { handleSketchFillHostOp } from './sketch-fills'
 import { handleSketchPathHostOp } from './sketch-path-compat'
 import { gridStyleView, handleGridStyleHostOp, legacyGridView } from './grid-style-host'
@@ -1108,7 +1109,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       return grid ? legacyGridView(grid, styleDescriptionGet(stored, id) || grid.description) : null
     }
     const description = styleDescriptionGet(stored, style.id)
-    if (style.kind === 'grid') return gridStyleView(style.id, style, description, figmaDocumentColorSpace(stagedView().document))
+    if (style.kind === 'grid') return gridStyleView(style.id, { ...style, name: pluginStyleName(style.name) }, description, figmaDocumentColorSpace(stagedView().document))
     const text = style.kind === 'text' ? { ...defaultTextStyle(), ...(style.value as TextStyle) } : null
     const family = text ? familyOf(text.fontId) : ''
     const paintList =
@@ -1123,7 +1124,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     return {
       id: style.id,
       type: style.kind === 'paint' ? 'PAINT' : style.kind === 'text' ? 'TEXT' : 'EFFECT',
-      name: style.name,
+      name: pluginStyleName(style.name),
       description,
       paints: paintList,
       effects: style.kind === 'effect' && Array.isArray(style.value) ? toFigmaEffects(style.value as Effect[], figmaDocumentColorSpace(stagedView().document)) : [],
@@ -1887,7 +1888,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         return found ? { ...found, isPreset: false } : null
       }
       if (op === 'annotationCategoryAdd') {
-        requireDesignWrite()
+        requireDesignWrite('Annotation categories are read-only in Inspect and Codegen. To add annotation categories, use a Design-mode plugin with edit access.')
         flushQueued()
         const input = body.category as { label?: unknown; color?: unknown } | undefined
         if (!input || typeof input !== 'object') throw new PluginApiError('invalid_value', 'annotation category must be an object')
