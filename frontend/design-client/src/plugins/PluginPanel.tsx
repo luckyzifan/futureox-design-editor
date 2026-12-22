@@ -15,9 +15,10 @@ import type { PluginStorageRequest } from './rich-host/client-storage'
 import { pluginDocumentChanges } from './rich-host/document-changes'
 import { PLUGIN_LIMITS } from './rich-host/limits'
 import {
-  assertPluginSource, missingPluginSource, parsePluginManifest as parseRichManifest, pluginBundleFromSources, pluginEditorType, pluginLaunchContext, pluginParametersForCommand, pluginUiPaths,
+  missingPluginSource, parsePluginManifest as parseRichManifest, pluginBundleFromSources, pluginEditorType, pluginLaunchContext, pluginParametersForCommand, pluginUiPaths,
   type PluginBundle, type PluginEditorType, type PluginLaunchMode,
 } from './rich-host/manifest'
+import { assertPluginUiDocument, chargePluginUiBudget, emptyPluginUiBudget } from './rich-host/ui-assets'
 import type { PluginFetch } from './rich-host/network'
 import { openPlugin, openPluginParameterDiscovery, type PluginController } from './rich-host/runtime'
 import { desktopSystemFontRead } from './rich-host/system-font-source'
@@ -375,6 +376,9 @@ function formatPluginError(message: string, locale: 'zh-CN' | 'en'): string {
     'Plugin source compilation cancelled': '已取消插件源码编译',
   }
   if (zh[message]) return zh[message]
+  if (/local UI assets?\b.*too (?:large|many)/i.test(message) || /has too many local UI assets/i.test(message)) {
+    return '插件界面本地脚本或样式资源超过大小限制。'
+  }
   if (/^Plugin UI is too large\b/i.test(message) || /exceeds the \d+ KiB plugin UI limit/i.test(message) || /Plugin UI exceeds \d+ UTF-8 bytes/i.test(message)) {
     return '插件界面文件超过 512 KiB 大小限制。'
   }
@@ -1357,7 +1361,6 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     const manifest = parseRichManifest(rawManifest, { desktopFolder: true })
     const paths = [manifest.main, ...pluginUiPaths(manifest)]
     const files = new Map<string, string>()
-    let remaining = PLUGIN_LIMITS.uiBytes
     for (let first = 0; first < paths.length; first += 2) {
       const requested = paths.slice(first, first + 2)
       const read = await plugins.read({ grant, paths: requested })
@@ -1366,9 +1369,15 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       for (const path of requested) {
         const content = read.files[path]
         if (typeof content !== 'string') throw missingPluginSource(manifest, path)
-        if (path !== manifest.main) remaining -= assertPluginSource(content, path, remaining)
         files.set(path, content)
       }
+    }
+    const uiBudget = emptyPluginUiBudget()
+    for (const path of pluginUiPaths(manifest)) {
+      const content = files.get(path)
+      if (typeof content !== 'string') throw missingPluginSource(manifest, path)
+      const stats = assertPluginUiDocument(content, path, /\.m?js$/i.test(path) ? 'script' : 'html')
+      chargePluginUiBudget(uiBudget, stats)
     }
     await runBundle(pluginBundleFromSources(manifest, files), [], { folderGrant: grant }, command, launch)
   }

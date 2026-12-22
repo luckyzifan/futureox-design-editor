@@ -2,11 +2,18 @@ import { invalidPluginManifestJson, PluginApiError } from './errors'
 import { imageContentId } from './images'
 import { PLUGIN_LIMITS } from './limits'
 import {
-  assertPluginSource, missingPluginSource, parsePluginManifest, pluginBundleFromSources, pluginEntryFlavor,
+  missingPluginSource, parsePluginManifest, pluginBundleFromSources, pluginEntryFlavor,
   pluginEntrySourcePaths, pluginSourceUnsupported, pluginUiPaths, pluginUiSourcePaths, type PluginBundle,
 } from './manifest'
 import { buildSketchPluginBundle, isSketchBundleSourceFile, isSketchPluginManifest } from './sketch-plugin'
-import { admitSketchBundleResource, sketchBundleResourceName } from './sketch-resources'
+import {
+  admitSketchBundleResource, assertSketchDebugSourceMapWithinBounds, consumeSketchDebugSourceMap,
+  sketchBundleResourceName, type SketchDebugSourceMapStats,
+} from './sketch-resources'
+import {
+  assertPluginUiDocument, chargePluginUiBudget, emptyPluginUiBudget,
+  findLocalPluginUiAssetReferences, inlinePluginUiAssets,
+} from './ui-assets'
 
 export type PluginFile = {
   name: string
@@ -52,12 +59,27 @@ export async function pluginBundleFromFiles(files: Iterable<PluginFile>, compile
   if (isSketchPluginManifest(rawManifest, manifestRelPath)) {
     const sketchFiles = new Map<string, string>()
     const sketchResources = new Map<string, Uint8Array>()
+    const debugMaps: SketchDebugSourceMapStats = { count: 0, bytes: 0 }
+    const seenResources = new Set<string>()
     let remaining = PLUGIN_LIMITS.mainBytes
     for (const file of list) {
       const full = relativePath(file)
       const resource = sketchBundleResourceName(manifestRelPath, full)
       if (resource) {
+        if (seenResources.has(resource)) {
+          throw new PluginApiError('invalid_plugin', 'Sketch plugin has duplicate bundled resource names')
+        }
+        seenResources.add(resource)
         if (!file.arrayBuffer) throw new PluginApiError('invalid_plugin', 'Sketch plugin resource cannot be read')
+        assertSketchDebugSourceMapWithinBounds(resource, file.size, debugMaps)
+        if (resource.toLowerCase().endsWith('.js.map')) {
+          const data = new Uint8Array(await file.arrayBuffer())
+          if (data.byteLength !== file.size) throw new PluginApiError('invalid_plugin', 'Sketch resource size changed during admission')
+          if (consumeSketchDebugSourceMap(resource, data, debugMaps)) continue
+          admitSketchBundleResource(sketchResources, resource, data.byteLength)
+          sketchResources.set(resource, data)
+          continue
+        }
         admitSketchBundleResource(sketchResources, resource, file.size)
         const data = new Uint8Array(await file.arrayBuffer())
         if (data.byteLength !== file.size) throw new PluginApiError('invalid_plugin', 'Sketch resource size changed during admission')
@@ -104,13 +126,49 @@ export async function pluginBundleFromFiles(files: Iterable<PluginFile>, compile
   let main = await read(entryPath, flavor === 'javascript' ? PLUGIN_LIMITS.mainBytes : PLUGIN_LIMITS.typeSourceBytes)
   if (flavor === 'typescript') main = await compile!(main)
   const sources = new Map([[manifest.main, main]])
-  let remaining = PLUGIN_LIMITS.uiBytes
+  const uiBudget = emptyPluginUiBudget()
+  const readUi = async (uiPath: string) => {
+    const full = `${root}${uiPath}`
+    const file = list.find(item => relativePath(item) === full)
+    if (!file) throw missingPluginSource(manifest, uiPath)
+    if (file.size > PLUGIN_LIMITS.uiDocumentBytes) {
+      throw new PluginApiError(
+        'plugin_too_large',
+        `${uiPath} is too large (${file.size} bytes; the local plugin UI document limit is ${PLUGIN_LIMITS.uiDocumentBytes} bytes)`,
+      )
+    }
+    const kind = /\.m?js$/i.test(uiPath) ? 'script' : 'html'
+    let html = (await file.text()).replace(/^\uFEFF/, '')
+    if (html.includes('\0')) throw new PluginApiError('invalid_plugin', `${uiPath} must be text`)
+    if (kind === 'html') {
+      const references = findLocalPluginUiAssetReferences(html, uiPath)
+      if (references.length) {
+        const contents = new Map<string, string>()
+        for (const reference of references) {
+          if (contents.has(reference.assetPath)) continue
+          const asset = list.find(item => relativePath(item) === `${root}${reference.assetPath}`)
+          if (!asset) throw new PluginApiError('missing_source', `Missing plugin UI asset ${reference.assetPath}`)
+          if (asset.size > PLUGIN_LIMITS.uiAssetBytes) {
+            throw new PluginApiError(
+              'plugin_too_large',
+              `${reference.assetPath} local UI asset is too large (${asset.size} bytes; the local plugin UI asset limit is ${PLUGIN_LIMITS.uiAssetBytes} bytes)`,
+            )
+          }
+          const assetText = (await asset.text()).replace(/^\uFEFF/, '')
+          if (assetText.includes('\0')) throw new PluginApiError('invalid_plugin', `${reference.assetPath} must be text`)
+          contents.set(reference.assetPath, assetText)
+        }
+        html = inlinePluginUiAssets(html, references, contents)
+      }
+    }
+    const stats = assertPluginUiDocument(html, uiPath, kind)
+    chargePluginUiBudget(uiBudget, stats)
+    return html
+  }
   for (const path of pluginUiPaths(manifest)) {
     const uiPath = pluginUiSourcePaths(path).find(has)
     if (!uiPath) throw missingPluginSource(manifest, path)
-    const source = await read(uiPath, remaining, 'ui')
-    remaining -= assertPluginSource(source, uiPath, remaining)
-    sources.set(path, source)
+    sources.set(path, await readUi(uiPath))
   }
   const built = pluginBundleFromSources(manifest, sources)
   const fp = imageContentId(new TextEncoder().encode(

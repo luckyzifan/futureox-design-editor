@@ -33,7 +33,7 @@ Manifest rules:
 - `documentAccess` is ignored. The open document is already local.
 - `networkAccess` may name domains. Main-script `fetch` uses those origins. Desktop UI `fetch` accepts public IPv4 CORS GET and HEAD for declared HTTPS origins and wildcard subdomains. Each window allows 32 requests, up to four at a time and 1 MiB per response. UI path patterns and development domains do not grant access. UI requests carry no credentials and redirects are refused.
 - `permissions` may be non-empty. They are not granted.
-- `main` and `ui` paths are relative to the plugin folder. A string `ui` supplies `__html__`. A named map such as `{ "import": "import.html", "export": "export.html" }` supplies `__uiFiles__`; a `main` entry also supplies `__html__`. A manifest can declare up to 16 pages with a combined UTF-8 limit of 512 KiB.
+- `main` and `ui` paths are relative to the plugin folder. A string `ui` supplies `__html__`. A named map such as `{ "import": "import.html", "export": "export.html" }` supplies `__uiFiles__`; a `main` entry also supplies `__html__`. A manifest can declare up to 16 pages with a combined 512 KiB HTML markup limit. A single self-contained UI document may additionally carry up to 16 inline script/style blocks (or relative local `.js`/`.mjs`/`.css` assets inlined at admission) totaling 2 MiB; traversal, absolute, and remote references are rejected or left for the sandbox network policy, and all limits fail closed.
 
 ## How a call reaches the document
 
@@ -43,7 +43,7 @@ Desktop content security policy still has no `unsafe-eval`. The plugin UI window
 
 Desktop `figma.clientStorage` persists across launches of the same profile. Its promises wait for the local SQLite sidecar. Installed folders use the authorized folder and manifest ID as their identity. Archives use the digest of the loaded archive, so changing the archive creates a new storage identity. The browser keeps its existing client storage adapter. Old browser-only blobs are preserved and stay outside the desktop database because their originating package identity was never recorded.
 
-Limits: main script 2 MiB, UI 512 KiB, plugin UI window load 10 seconds, guest heap 64 MiB, 8 seconds of guest execution without successful host progress (successful host calls and completed async host work extend the execution slice), a host-owned 30-minute per-turn ceiling, 20,000 host calls, and 10,000 nodes in one `findAll`. A codegen result carries at most 20 sections of 200,000 characters, and one request re-runs generate at most 8 times. Timers allow delays up to five seconds and share 64 pending slots. A turn can run up to 128 one-shot callbacks. Repeating timers have a 10 ms minimum period and allow up to 2,000 callbacks per plugin run. Stopping the plugin cancels pending timers.
+Limits: main script 2 MiB, UI HTML markup 512 KiB plus a bounded 16-file / 2 MiB local script-style asset budget, plugin UI window load 10 seconds, guest heap 64 MiB, 8 seconds of guest execution without successful host progress (successful host calls and completed async host work extend the execution slice), a host-owned 30-minute per-turn ceiling, 20,000 host calls, and 10,000 nodes in one `findAll`. A codegen result carries at most 20 sections of 200,000 characters, and one request re-runs generate at most 8 times. Timers allow delays up to five seconds and share 64 pending slots. A turn can run up to 128 one-shot callbacks. Repeating timers have a 10 ms minimum period and allow up to 2,000 callbacks per plugin run. Stopping the plugin cancels pending timers.
 
 ## What a real .zip or .figma plugin can do
 
@@ -111,7 +111,7 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `DocumentNode.documentColorProfile` | supported | Read-only LEGACY, SRGB, or DISPLAY_P3 profile derived from the local document color management configuration. Writes throw unsupported_api; managed spaces outside the Figma enum fail closed. |
 | `figma.notify` | supported | Shows the editor status line and the plugin log. No toast UI. |
 | `figma.closePlugin` | supported | Flushes pending edits, then stops the script. The message is returned to the host. |
-| `figma.showUI` | partial | Accepts __html__, a manifest page from __uiFiles__, or an HTML string up to 512 KiB. The desktop panel opens a sandboxed window and injects standard --figma-color-* theme tokens when themeColors is true. |
+| `figma.showUI` | partial | Accepts __html__, a manifest page from __uiFiles__, or an HTML string with 512 KiB HTML markup plus a bounded 16-file / 2 MiB local script-style asset budget. The desktop panel opens a sandboxed window and injects standard --figma-color-* theme tokens when themeColors is true. |
 | `figma.ui.show` | supported | Shows the plugin iframe after hide or showUI({ visible: false }). |
 | `figma.ui.hide` | supported | Hides the iframe. The plugin keeps running. |
 | `figma.ui.close` | partial | Hides the iframe. The plugin keeps running until closePlugin. show() can open it again. |

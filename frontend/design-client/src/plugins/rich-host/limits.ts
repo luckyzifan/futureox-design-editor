@@ -5,6 +5,10 @@ export const PLUGIN_LIMITS = {
   mainBytes: 2 * 1024 * 1024,
   typeSourceBytes: 256 * 1024,
   uiBytes: 512 * 1024,
+  /** Bounded local script/style asset budget for large self-contained UIs (#5136). */
+  uiAssetBytes: 2 * 1024 * 1024,
+  uiAssets: 16,
+  uiDocumentBytes: 512 * 1024 + 2 * 1024 * 1024,
   uiFiles: 16,
   manifestBytes: 64 * 1024,
   /** Max guest execution slice without successful host progress (#4847, #4851). */

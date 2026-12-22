@@ -1,5 +1,6 @@
 import { PluginApiError, textReviewUnavailable } from './errors'
 import { PLUGIN_LIMITS } from './limits'
+import { assertPluginUiDocument, chargePluginUiBudget, emptyPluginUiBudget } from './ui-assets'
 import { boolean } from './value-guards'
 
 export type PluginCommand = { name: string; command: string; parameters?: PluginParameter[] }
@@ -433,12 +434,15 @@ export function assertPluginBundle(bundle: PluginBundle) {
   if (entries.length !== Object.keys(files).length || entries.some(([name]) => !Object.hasOwn(files, name)))
     throw new PluginApiError('invalid_plugin', 'Plugin UI files must match the manifest')
   if (entries.length === 0) {
-    if (bundle.ui != null) assertPluginSource(bundle.ui, bundle.manifest.ui || 'ui.html', PLUGIN_LIMITS.uiBytes)
+    if (bundle.ui != null) {
+      const label = bundle.manifest.ui || 'ui.html'
+      assertPluginUiDocument(bundle.ui, label, /\.m?js$/i.test(label) ? 'script' : 'html')
+    }
     return
   }
   if (bundle.ui !== (Object.hasOwn(files, 'main') ? files.main : null))
     throw new PluginApiError('invalid_plugin', 'Default plugin UI must match the manifest')
-  let remaining = PLUGIN_LIMITS.uiBytes
+  const budget = emptyPluginUiBudget()
   const seenPaths = new Map<string, string>()
   for (const [name, path] of entries) {
     const seen = seenPaths.get(path)
@@ -447,8 +451,11 @@ export function assertPluginBundle(bundle: PluginBundle) {
         throw new PluginApiError('invalid_plugin', 'Plugin UI files sharing a path must match')
       continue
     }
-    remaining -= assertPluginSource(files[name], path, remaining)
-    seenPaths.set(path, files[name])
+    const content = files[name]
+    if (typeof content !== 'string') throw new PluginApiError('invalid_plugin', `${path} must be text`)
+    const stats = assertPluginUiDocument(content, path, /\.m?js$/i.test(path) ? 'script' : 'html')
+    chargePluginUiBudget(budget, stats)
+    seenPaths.set(path, content)
   }
 }
 

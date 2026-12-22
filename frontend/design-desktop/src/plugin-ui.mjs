@@ -3,7 +3,9 @@ import { mkdirSync } from 'node:fs'
 import { copyFile, lstat, rename, stat, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import { desktopText } from './native-locale.mjs'
-import { PLUGIN_UI_BYTES } from './plugin-package.mjs'
+import {
+  PLUGIN_UI_BYTES, PLUGIN_UI_ASSET_BYTES, analyzePluginUiDocument, pluginUiDocumentFailure,
+} from './plugin-ui-assets.mjs'
 import { createPluginUiNavigationPolicy, createPluginUiNetwork, hasWildcardAllowedDomain } from './plugin-ui-network.mjs'
 
 export const PLUGIN_MESSAGE_BYTES = 4 * 1024 * 1024
@@ -346,8 +348,15 @@ function linuxPluginChromeHead(title, dark) {
 
 export function wrapPluginUiDocument(html, { themeColors = false, theme = 'light', linuxChrome = false, title = 'Plugin' } = {}) {
   if (typeof html !== 'string') throw new TypeError('Plugin UI must be a string')
-  if (Buffer.byteLength(html, 'utf8') > PLUGIN_UI_BYTES) {
-    const error = new Error(`Plugin UI exceeds ${PLUGIN_UI_BYTES} UTF-8 bytes`)
+  const stats = analyzePluginUiDocument(html, 'html')
+  const failure = pluginUiDocumentFailure(stats)
+  if (failure) {
+    const message = failure === 'assets'
+      ? `Plugin UI local assets exceed ${PLUGIN_UI_ASSET_BYTES} UTF-8 bytes`
+      : failure === 'count'
+        ? 'Plugin UI has too many local assets'
+        : `Plugin UI exceeds ${PLUGIN_UI_BYTES} UTF-8 bytes`
+    const error = new Error(message)
     error.code = 'PLUGIN_UI_TOO_LARGE'
     throw error
   }

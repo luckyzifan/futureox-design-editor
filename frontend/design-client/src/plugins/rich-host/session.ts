@@ -54,6 +54,7 @@ import { decodePluginBase64, encodePluginBase64 } from './plugin-base64'
 import { matchSystemFont, parseFontStyle, styleName } from './system-font-style'
 import { figmaType, supportsBackgrounds } from './node-type'
 import { PLUGIN_LIMITS, resolvePluginHostLimits, type PluginHostLimitOverrides } from './limits'
+import { assertPluginUiDocument } from './ui-assets'
 import { pluginEditorType, type PluginLaunchMode } from './manifest'
 import { mixedTextProperties, type TextSegmentHelpers } from './text-segments'
 import { readNavigationReactions } from './prototype-reactions'
@@ -1677,9 +1678,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (op === 'showUI') {
         const html = typeof body.html === 'string' ? body.html : options.uiHtml
         if (!html) throw new PluginApiError('missing_ui', 'showUI needs HTML or a manifest ui file')
-        const uiBytes = new TextEncoder().encode(html).byteLength
-        if (uiBytes > PLUGIN_LIMITS.uiBytes)
-          throw new PluginApiError('plugin_too_large', `Plugin UI is too large (${uiBytes} bytes; the local plugin UI panel limit is ${PLUGIN_LIMITS.uiBytes} bytes)`)
+        assertPluginUiDocument(html, 'Plugin UI')
         const visible = body.visible === undefined ? true : boolean(body.visible, 'visible')
         const themeColors = body.themeColors === undefined ? false : boolean(body.themeColors, 'themeColors')
         publishUi({

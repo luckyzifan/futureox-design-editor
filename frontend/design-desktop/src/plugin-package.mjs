@@ -9,16 +9,31 @@ import {
   NATIVE_PLUGIN_EXECUTABLE_BYTES, isNativePluginManifestObject, nativePlatformKey, parseNativePluginManifestValue,
   resolveNativeFolderExecutable, runNativePlugin,
 } from './native-plugin-host.mjs'
+import {
+  PLUGIN_UI_BYTES, PLUGIN_UI_ASSET_BYTES, PLUGIN_UI_ASSETS, PLUGIN_UI_DOCUMENT_BYTES,
+  analyzePluginUiDocument, pluginUiDocumentFailure, findLocalPluginUiAssetReferences, inlinePluginUiAssets,
+} from './plugin-ui-assets.mjs'
+
+export {
+  PLUGIN_UI_BYTES, PLUGIN_UI_ASSET_BYTES, PLUGIN_UI_ASSETS, PLUGIN_UI_DOCUMENT_BYTES,
+}
 
 export const PLUGIN_MANIFEST_BYTES = 64 * 1024
 export const PLUGIN_FILE_BYTES = 1024 * 1024
-export const PLUGIN_UI_BYTES = 512 * 1024
 export const PLUGIN_ZIP_BYTES = 16 * 1024 * 1024
 export const PLUGIN_ZIP_UNCOMPRESSED_BYTES = 16 * 1024 * 1024
 export const PLUGIN_ZIP_ENTRIES = 4096
 export const PLUGIN_SKETCH_RESOURCES = 4096
 export const PLUGIN_SKETCH_RESOURCE_BYTES = 16 * 1024 * 1024
 export const PLUGIN_SKETCH_RESOURCE_FILE_BYTES = 8 * 1024 * 1024
+export const PLUGIN_SKETCH_RUNTIME_RESOURCE_BYTES = 2 * 1024 * 1024
+export const PLUGIN_SKETCH_RUNTIME_IMAGES = 32
+export const PLUGIN_SKETCH_DEBUG_SOURCE_MAPS = 32
+export const PLUGIN_SKETCH_DEBUG_SOURCE_MAP_FILE_BYTES = 2 * 1024 * 1024
+export const PLUGIN_SKETCH_DEBUG_SOURCE_MAP_TOTAL_BYTES = 4 * 1024 * 1024
+const SKETCH_DEBUG_SOURCE_MAP_LIMIT_MESSAGE =
+  `Sketch plugin debug source maps are limited to ${PLUGIN_SKETCH_DEBUG_SOURCE_MAPS} files, 2 MiB each and 4 MiB total; ` +
+  'Sketch plugin resources are limited to 32 images and 2 MiB total'
 export const LOCAL_PLUGIN_SCAN_LIMIT = 64
 export const LOCAL_PLUGIN_ENABLE_LIMIT = LOCAL_PLUGIN_SCAN_LIMIT
 export const LOCAL_PLUGIN_INSTALL_FILES = 4096
@@ -76,6 +91,53 @@ function resourceParts(name) {
   return normalized.split('/')
 }
 
+function isSketchDebugSourceMapName(name) {
+  return name.toLowerCase().endsWith('.js.map')
+}
+
+function assertSketchDebugSourceMapBounds(name, size, stats) {
+  if (!isSketchDebugSourceMapName(name)) return
+  if (
+    !Number.isSafeInteger(size) || size <= 0 ||
+    size > PLUGIN_SKETCH_DEBUG_SOURCE_MAP_FILE_BYTES ||
+    stats.count >= PLUGIN_SKETCH_DEBUG_SOURCE_MAPS ||
+    stats.bytes + size > PLUGIN_SKETCH_DEBUG_SOURCE_MAP_TOTAL_BYTES
+  ) {
+    throw new Error(SKETCH_DEBUG_SOURCE_MAP_LIMIT_MESSAGE)
+  }
+}
+
+function consumeSketchDebugSourceMap(name, bytes, stats) {
+  if (!isSketchDebugSourceMapName(name)) return false
+  assertSketchDebugSourceMapBounds(name, bytes.byteLength, stats)
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes).replace(/^\uFEFF/, '')
+    const parsed = JSON.parse(text)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false
+    if (parsed.version !== 3 || typeof parsed.mappings !== 'string' || !Array.isArray(parsed.sources)) return false
+  } catch {
+    return false
+  }
+  stats.count += 1
+  stats.bytes += bytes.byteLength
+  return true
+}
+
+const sketchImageResource = /\.(?:png|jpe?g|webp|pdf)$/i
+
+function admitSketchRuntimeResource(name, size, state) {
+  if (
+    !Number.isSafeInteger(size) || size <= 0 ||
+    size > PLUGIN_SKETCH_RUNTIME_RESOURCE_BYTES ||
+    state.bytes + size > PLUGIN_SKETCH_RUNTIME_RESOURCE_BYTES ||
+    (sketchImageResource.test(name) && state.images >= PLUGIN_SKETCH_RUNTIME_IMAGES)
+  ) {
+    throw new Error('Sketch plugin resources are limited to 32 images and 2 MiB total')
+  }
+  state.bytes += size
+  if (sketchImageResource.test(name)) state.images += 1
+}
+
 async function enumerateSketchFolderResources(root, manifestPath) {
   const resourceRoot = path.join(root, 'Contents', 'Resources')
   let rootStat
@@ -85,7 +147,10 @@ async function enumerateSketchFolderResources(root, manifestPath) {
   }
   if (!rootStat.isDirectory() || rootStat.isSymbolicLink() || await realpath(resourceRoot) !== resourceRoot) return []
   const found = []
+  const debugMaps = { count: 0, bytes: 0 }
+  const runtime = { bytes: 0, images: 0 }
   let totalBytes = 0
+  let resourceCount = 0
   async function walk(directory, prefix) {
     const entries = await readdir(directory, { withFileTypes: true })
     for (const entry of entries) {
@@ -102,9 +167,19 @@ async function enumerateSketchFolderResources(root, manifestPath) {
       if (!normalized) continue
       const stat = await lstat(full)
       if (stat.size > PLUGIN_SKETCH_RESOURCE_FILE_BYTES) throw new Error('Sketch plugin resource file is too large')
-      if (found.length >= PLUGIN_SKETCH_RESOURCES || totalBytes + stat.size > PLUGIN_SKETCH_RESOURCE_BYTES)
+      resourceCount += 1
+      if (resourceCount > PLUGIN_SKETCH_RESOURCES || totalBytes + stat.size > PLUGIN_SKETCH_RESOURCE_BYTES)
         throw new Error('Sketch plugin resources exceed the host limit')
       totalBytes += stat.size
+      if (isSketchDebugSourceMapName(normalized)) {
+        assertSketchDebugSourceMapBounds(normalized, stat.size, debugMaps)
+        const data = await readSketchResourceBytes(resourceRoot, normalized, PLUGIN_SKETCH_DEBUG_SOURCE_MAP_FILE_BYTES)
+        if (consumeSketchDebugSourceMap(normalized, data, debugMaps)) continue
+        admitSketchRuntimeResource(normalized, data.byteLength, runtime)
+        found.push(normalized)
+        continue
+      }
+      admitSketchRuntimeResource(normalized, stat.size, runtime)
       found.push(normalized)
     }
   }
@@ -460,10 +535,21 @@ export async function scanDeclaredPlugins(root, options = {}) {
           }
         }
         await probePluginEntry(folderReal, manifest.main)
-        let remaining = PLUGIN_UI_BYTES
+        let uiMarkupBytes = 0
+        let uiAssetBytes = 0
+        let uiAssetCount = 0
         for (const ui of uiFiles) {
-          remaining -= (await probePluginUiEntry(folderReal, ui)).stat.size
-          if (remaining < 0) throw Object.assign(new Error('Plugin UI is too large'), { code: 'PLUGIN_UI_TOO_LARGE' })
+          const probed = await probePluginUiEntry(folderReal, ui)
+          if (probed.stats) {
+            uiMarkupBytes += probed.stats.markupBytes
+            uiAssetBytes += probed.stats.assetBytes
+            uiAssetCount += probed.stats.assetCount
+          } else {
+            uiMarkupBytes += probed.stat.size
+          }
+          if (uiMarkupBytes > PLUGIN_UI_BYTES || uiAssetBytes > PLUGIN_UI_ASSET_BYTES || uiAssetCount > PLUGIN_UI_ASSETS) {
+            throw Object.assign(new Error('Plugin UI is too large'), { code: 'PLUGIN_UI_TOO_LARGE' })
+          }
         }
         seen.add(manifest.id)
         plugins.push({ id: manifest.id, name: manifest.name, manifestText, manifestPath, root: folderReal })
@@ -1018,18 +1104,34 @@ function packageFileLimit(relative, typeSource) {
   return typeSource ? PLUGIN_SOURCE_BYTES
     : relative === 'manifest.json' || relative === 'Contents/Sketch/manifest.json'
       ? PLUGIN_MANIFEST_BYTES
-      : relative.endsWith('.html') ? PLUGIN_UI_BYTES : PLUGIN_FILE_BYTES
+      : relative.endsWith('.html') ? PLUGIN_UI_DOCUMENT_BYTES : PLUGIN_FILE_BYTES
 }
 
 function packageSizeLimitError(relative, typeSource, limit) {
   if (typeSource) return Object.assign(new Error('Plugin source file exceeds the size limit'), { code: 'PLUGIN_SOURCE_LIMIT' })
   if (limit === PLUGIN_MANIFEST_BYTES) return Object.assign(new Error('Plugin manifest exceeds the 64 KiB size limit'), { code: 'PLUGIN_MANIFEST_TOO_LARGE' })
-  if (limit === PLUGIN_UI_BYTES || relative.endsWith('.html')) return Object.assign(new Error('Plugin UI exceeds the 512 KiB size limit'), { code: 'PLUGIN_UI_TOO_LARGE' })
+  if (limit === PLUGIN_UI_BYTES || limit === PLUGIN_UI_ASSET_BYTES || limit === PLUGIN_UI_DOCUMENT_BYTES || relative.endsWith('.html')) {
+    const message = limit === PLUGIN_UI_ASSET_BYTES
+      ? 'Plugin UI local assets exceed the 2 MiB size limit'
+      : limit === PLUGIN_UI_DOCUMENT_BYTES
+        ? 'Plugin UI exceeds the bounded local UI size limit'
+        : 'Plugin UI exceeds the 512 KiB size limit'
+    return Object.assign(new Error(message), { code: 'PLUGIN_UI_TOO_LARGE' })
+  }
   return Object.assign(new Error('Plugin file is too large'), { code: 'PLUGIN_FILE_TOO_LARGE' })
 }
 
+function pluginUiLimitError(reason, stats) {
+  const message = reason === 'count'
+    ? `Plugin UI has too many local assets (limit is ${PLUGIN_UI_ASSETS})`
+    : reason === 'assets'
+      ? `Plugin UI local assets exceed the 2 MiB size limit (${stats.assetBytes} bytes)`
+      : `Plugin UI exceeds the 512 KiB size limit (${stats.markupBytes ?? stats.totalBytes} bytes)`
+  return Object.assign(new Error(message), { code: 'PLUGIN_UI_TOO_LARGE' })
+}
+
 /** Metadata-only resolution of a declared file: canonical path, containment, lstat and size limit. */
-async function resolvePackageFile(rootReal, relative, typeSource, sketchScript) {
+async function resolvePackageFile(rootReal, relative, typeSource, sketchScript, limitOverride) {
   const candidate = path.resolve(rootReal, ...pluginRelativeParts(relative, typeSource, sketchScript))
   let fileReal
   try { fileReal = await realpath(candidate) }
@@ -1044,15 +1146,15 @@ async function resolvePackageFile(rootReal, relative, typeSource, sketchScript) 
   if (rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) throw new Error('Plugin file escapes its folder')
   const stat = await lstat(fileReal)
   if (!stat.isFile()) throw new Error('Plugin file is not a file')
-  const limit = packageFileLimit(relative, typeSource)
+  const limit = limitOverride ?? packageFileLimit(relative, typeSource)
   if (stat.size > limit) throw packageSizeLimitError(relative, typeSource, limit)
   return { fileReal, stat, limit }
 }
 
-async function probeFirstPluginFile(rootReal, paths, typeSource) {
+async function probeFirstPluginFile(rootReal, paths, typeSource, limitOverride) {
   let missing
   for (const candidate of paths) {
-    try { return await resolvePackageFile(rootReal, candidate, typeSource, false) }
+    try { return { ...(await resolvePackageFile(rootReal, candidate, typeSource, false, limitOverride)), relative: candidate } }
     catch (error) {
       if (error?.code !== 'PLUGIN_FILE_MISSING') throw error
       missing ??= error
@@ -1080,19 +1182,21 @@ async function probePluginEntry(rootReal, main) {
 }
 
 async function probePluginUiEntry(rootReal, ui) {
-  return probeFirstPluginFile(rootReal, pluginUiSourcePaths(ui), false)
+  const resolved = await probeFirstPluginFile(rootReal, pluginUiSourcePaths(ui), false, PLUGIN_UI_DOCUMENT_BYTES)
+  if (resolved.stat.size <= PLUGIN_UI_BYTES) return resolved
+  const kind = /\.m?js$/i.test(resolved.relative) ? 'script' : 'html'
+  const content = await readResolvedPackageFile(rootReal, resolved.relative, false, false, PLUGIN_UI_DOCUMENT_BYTES)
+  const stats = analyzePluginUiDocument(content, kind)
+  const failure = pluginUiDocumentFailure(stats)
+  if (failure) throw pluginUiLimitError(failure, stats)
+  return { ...resolved, stats }
 }
 
-async function readFirstPluginFile(rootReal, paths, typeSource) {
-  let missing
-  for (const candidate of paths) {
-    try { return await readResolvedPackageFile(rootReal, candidate, typeSource, false) }
-    catch (error) {
-      if (error?.code !== 'PLUGIN_FILE_MISSING') throw error
-      missing ??= error
-    }
-  }
-  throw missing
+function finalizePluginUiDocument(content, kind) {
+  const stats = analyzePluginUiDocument(content, kind)
+  const failure = pluginUiDocumentFailure(stats)
+  if (failure) throw pluginUiLimitError(failure, stats)
+  return content
 }
 
 async function readPluginEntry(rootReal, main, compile) {
@@ -1123,7 +1227,45 @@ async function readPluginEntry(rootReal, main, compile) {
 }
 
 async function readPluginUiEntry(rootReal, ui) {
-  return readFirstPluginFile(rootReal, pluginUiSourcePaths(ui), false)
+  const paths = pluginUiSourcePaths(ui)
+  let resolved
+  let missing
+  for (const candidate of paths) {
+    try {
+      resolved = { ...(await resolvePackageFile(rootReal, candidate, false, false, PLUGIN_UI_DOCUMENT_BYTES)), relative: candidate }
+      break
+    } catch (error) {
+      if (error?.code !== 'PLUGIN_FILE_MISSING') throw error
+      missing ??= error
+    }
+  }
+  if (!resolved) throw missing
+  const kind = /\.m?js$/i.test(resolved.relative) ? 'script' : 'html'
+  let content = await readResolvedPackageFile(rootReal, resolved.relative, false, false, PLUGIN_UI_DOCUMENT_BYTES)
+  if (kind === 'html') {
+    const references = findLocalPluginUiAssetReferences(content, resolved.relative)
+    if (references.length) {
+      const contents = new Map()
+      for (const reference of references) {
+        if (contents.has(reference.assetPath)) continue
+        let asset
+        try {
+          asset = await readResolvedPackageFile(rootReal, reference.assetPath, false, false, PLUGIN_UI_ASSET_BYTES)
+        } catch (error) {
+          if (error?.code === 'PLUGIN_FILE_MISSING') {
+            throw Object.assign(new Error(`Missing plugin UI asset ${reference.assetPath}`), { code: 'PLUGIN_FILE_MISSING' })
+          }
+          throw error
+        }
+        if (Buffer.byteLength(asset, 'utf8') > PLUGIN_UI_ASSET_BYTES) {
+          throw pluginUiLimitError('assets', { assetBytes: Buffer.byteLength(asset, 'utf8') })
+        }
+        contents.set(reference.assetPath, asset)
+      }
+      content = inlinePluginUiAssets(content, references, contents)
+    }
+  }
+  return finalizePluginUiDocument(content, kind)
 }
 
 export function readPluginFile(root, relative) {
@@ -1134,8 +1276,8 @@ async function readPackageFile(root, relative, typeSource, sketchScript) {
   return readResolvedPackageFile(await resolvePackageRoot(root), relative, typeSource, sketchScript)
 }
 
-async function readResolvedPackageFile(rootReal, relative, typeSource, sketchScript) {
-  const { fileReal, stat, limit } = await resolvePackageFile(rootReal, relative, typeSource, sketchScript)
+async function readResolvedPackageFile(rootReal, relative, typeSource, sketchScript, limitOverride) {
+  const { fileReal, stat, limit } = await resolvePackageFile(rootReal, relative, typeSource, sketchScript, limitOverride)
   const file = await open(fileReal, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
   try {
     const admitted = await file.stat()
@@ -1359,6 +1501,9 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
       const resourceFiles = parsed.sketch ? new Map() : undefined
       const nativeFiles = parsed.native ? new Map() : undefined
       let resourceBytes = 0
+      let outerResourceCount = 0
+      const debugMaps = { count: 0, bytes: 0 }
+      const runtimeResources = { bytes: 0, images: 0 }
       if (parsed.native) {
         const declaredPaths = new Set(Object.values(parsed.executables))
         for (const [fullPath, buf] of entries) {
@@ -1380,9 +1525,15 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
           if (resource) {
             if (resourceFiles.has(resource) || buf.length > PLUGIN_SKETCH_RESOURCE_FILE_BYTES)
               throw new Error('Invalid Sketch plugin resource')
-            if (sketchResources.length >= PLUGIN_SKETCH_RESOURCES || resourceBytes + buf.length > PLUGIN_SKETCH_RESOURCE_BYTES)
+            outerResourceCount += 1
+            if (outerResourceCount > PLUGIN_SKETCH_RESOURCES || resourceBytes + buf.length > PLUGIN_SKETCH_RESOURCE_BYTES)
               throw new Error('Sketch plugin resources exceed the host limit')
             resourceBytes += buf.length
+            if (isSketchDebugSourceMapName(resource)) {
+              assertSketchDebugSourceMapBounds(resource, buf.length, debugMaps)
+              if (consumeSketchDebugSourceMap(resource, buf, debugMaps)) continue
+            }
+            admitSketchRuntimeResource(resource, buf.length, runtimeResources)
             resourceFiles.set(resource, Buffer.from(buf))
             sketchResources.push(resource)
             continue
@@ -1509,9 +1660,11 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
           files[relative] = await readResolvedPackageFile(await resolvedRoot(), relative, false, true)
         } else {
           const folderReal = await resolvedRoot()
+          const isUi = relative === entry.parsed.ui ||
+            Object.values(entry.parsed.uiFiles ?? {}).includes(relative)
           files[relative] = relative === entry.parsed.main
             ? await readPluginEntry(folderReal, relative, true)
-            : relative.endsWith('.html')
+            : isUi
               ? await readPluginUiEntry(folderReal, relative)
               : await readResolvedPackageFile(folderReal, relative, false, false)
         }
@@ -1647,14 +1800,35 @@ async function readArchiveEntry(entry, relative) {
     }
     throw Object.assign(new Error(`Missing built plugin entry ${relative}. Build the plugin to generate the JavaScript named by main.`), { code: 'PLUGIN_FILE_MISSING' })
   }
-  if (relative.endsWith('.html')) {
+  const isUi = relative === entry.parsed.ui ||
+    Object.values(entry.parsed.uiFiles ?? {}).includes(relative)
+  if (isUi) {
     for (const candidate of pluginUiSourcePaths(relative)) {
       if (archiveFiles.has(candidate)) {
-        const content = archiveFiles.get(candidate)
-        if (Buffer.byteLength(content, 'utf8') > PLUGIN_UI_BYTES) {
-          throw packageSizeLimitError(candidate, false, PLUGIN_UI_BYTES)
+        const kind = /\.m?js$/i.test(candidate) ? 'script' : 'html'
+        let content = archiveFiles.get(candidate)
+        if (Buffer.byteLength(content, 'utf8') > PLUGIN_UI_DOCUMENT_BYTES) {
+          throw packageSizeLimitError(candidate, false, PLUGIN_UI_DOCUMENT_BYTES)
         }
-        return content
+        if (kind === 'html') {
+          const references = findLocalPluginUiAssetReferences(content, candidate)
+          if (references.length) {
+            const contents = new Map()
+            for (const reference of references) {
+              if (contents.has(reference.assetPath)) continue
+              const asset = archiveFiles.get(reference.assetPath)
+              if (asset === undefined) {
+                throw Object.assign(new Error(`Missing plugin UI asset ${reference.assetPath}`), { code: 'PLUGIN_FILE_MISSING' })
+              }
+              if (Buffer.byteLength(asset, 'utf8') > PLUGIN_UI_ASSET_BYTES) {
+                throw pluginUiLimitError('assets', { assetBytes: Buffer.byteLength(asset, 'utf8') })
+              }
+              contents.set(reference.assetPath, asset)
+            }
+            content = inlinePluginUiAssets(content, references, contents)
+          }
+        }
+        return finalizePluginUiDocument(content, kind)
       }
     }
     throw Object.assign(new Error(`Missing plugin file ${relative}`), { code: 'PLUGIN_FILE_MISSING' })

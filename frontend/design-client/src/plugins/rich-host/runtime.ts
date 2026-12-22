@@ -251,6 +251,9 @@ export class PluginController {
         const controller = new PluginController(session, runtime, context, bundle.manifest.codegenPreferences ?? [], hooks?.fetch, effectiveDomains, hooks?.systemFonts, hooks?.signal, hooks?.onError, hooks?.onPromptInput, parameterDiscovery)
         release = () => { session.abandonTurn(); controller.release() }
         const postMessagePayloadCap = Math.ceil(PLUGIN_LIMITS.messageBytes * 4 / 3) + 65536
+        // Host-admitted local UI documents get their own bounded asset budget;
+        // JSON escaping can expand the transport string up to 6x its bytes.
+        const showUiPayloadCap = Math.max(PLUGIN_LIMITS.payloadBytes, PLUGIN_LIMITS.uiDocumentBytes * 6 + 65536)
         const host = context.newFunction('__host', (opHandle, payloadHandle) => {
           try {
             const op = context.getString(opHandle)
@@ -258,7 +261,11 @@ export class PluginController {
               throw new PluginApiError('unsupported_api', 'Parameter suggestions can only read document context')
             if (hooks?.rejectOps?.has(op)) throw new PluginApiError('unsupported_api', `${op} is not supported by use_figma`)
             const payloadText = context.getString(payloadHandle)
-            const limit = op === 'postMessage' ? postMessagePayloadCap : BINARY_HOST_OPS.has(op) ? PLUGIN_LIMITS.binaryPayloadBytes : PLUGIN_LIMITS.payloadBytes
+            const limit = op === 'postMessage'
+              ? postMessagePayloadCap
+              : op === 'showUI'
+                ? showUiPayloadCap
+                : BINARY_HOST_OPS.has(op) ? PLUGIN_LIMITS.binaryPayloadBytes : PLUGIN_LIMITS.payloadBytes
             if (payloadText.length > limit) throw new PluginApiError('plugin_limit', 'Plugin payload is too large')
             const payload = JSON.parse(payloadText) as unknown
             if (parameterDiscovery && op === 'showUI') {
