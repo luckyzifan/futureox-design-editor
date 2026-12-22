@@ -228,6 +228,7 @@ function __createSketchRuntime(figma) {
   globalThis.COScript = { currentCOScript: function () { return { setShouldKeepAround: function () {}, shouldKeepAround: true } } }
   globalThis.AppController = { sharedInstance: function () { return {
     pluginManager: function () { return { plugins: function () { return { objectForKey: function () { return null } } } } },
+    librariesController: function () { return { userLibraries: function () { host('readSketchLegacyTextStyles', {}); return legacyList([]) } } },
   } } }
   globalThis.MSApplicationMetadata = { metadata: function () { return { appVersion: '101.0' } } }
   globalThis.NSOnState = 1
@@ -1664,6 +1665,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
         }
       },
       isVisible: function () { return node.visible !== false },
+      sharedStyleID: function () { return node.type === 'TEXT' ? host('readSketchTextSharedStyle', { id: node.id })?.id || null : null },
       stringValue: function () { return node.type === 'TEXT' ? node.characters : '' },
       insertLayer_atIndex: function (child, index) {
         if (!child || child.__transient) return
@@ -2000,6 +2002,11 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       documentData: function () {
         return {
           objectID: function () { return figma.root.id || 'local-document' },
+          layerTextStyles: function () { return { sharedStyles: function () { return legacyList(host('readSketchLegacyTextStyles', {}).map(function (style) {
+            // Legacy Cocoa NSString is object-valued; modern Sketch style names stay strings.
+            return Object.freeze({ objectID: function () { return style.id }, name: function () { return Object.freeze(new String(style.name)) } })
+          })) } } },
+          foreignTextStyles: function () { host('readSketchLegacyTextStyles', {}); return legacyList([]) },
           layerWithID: function (id) {
             const found = figma.getNodeById(String(id))
             return found ? wrapLayer(found) : undefined
