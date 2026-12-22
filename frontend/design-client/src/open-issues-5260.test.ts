@@ -1,5 +1,5 @@
 import { unzipSync } from 'fflate'
-import { afterEach, expect, test, vi } from 'vitest'
+import { afterEach, expect, test } from 'vitest'
 import { commandSearchEntries, type CommandSearchEntry } from './command-search'
 import { dispatchEditorCommand } from './editor-commands'
 import { Editor } from './engine'
@@ -18,6 +18,10 @@ import type { KernelOptions } from './kernel/client'
 import type { ShortcutContext } from './shortcut-profiles'
 
 const editors: Editor[] = []
+const originalWorker = Object.getOwnPropertyDescriptor(globalThis, 'Worker')
+function installRealWasmWorker() {
+  Object.defineProperty(globalThis, 'Worker', { value: RealWasmExportWorker, configurable: true, writable: true })
+}
 const sketchContext: ShortcutContext = { profile: 'sketch-like', platform: 'mac', desktop: true, uiMode: 'sketch' }
 
 class RealWasmExportWorker {
@@ -56,7 +60,8 @@ afterEach(() => {
   editors.splice(0).forEach(editor => editor.dispose())
   sketchDefaultStyle.clear()
   interfacePreference.reset()
-  vi.unstubAllGlobals()
+  if (originalWorker) Object.defineProperty(globalThis, 'Worker', originalWorker)
+  else delete (globalThis as { Worker?: unknown }).Worker
 })
 
 function editor(doc: DesignDocument) {
@@ -96,7 +101,7 @@ function closedCornerSource(): VectorCornerSource {
 }
 
 test('#5260 flatten rotated frame keeps its world transform, replaces the selection, and exports a native Sketch bitmap', async () => {
-  vi.stubGlobal('Worker', RealWasmExportWorker)
+  installRealWasmWorker()
   interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
   const doc = blank('Flatten rotated frame')
   const frame = node('frame', 0, 0, 240, 80)
@@ -149,7 +154,7 @@ test('#5260 flatten rotated frame keeps its world transform, replaces the select
 })
 
 test('#5260 flatten preserves rotated graphic and instance placement', async () => {
-  vi.stubGlobal('Worker', RealWasmExportWorker)
+  installRealWasmWorker()
   interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
   const angle = Math.PI / 6
   const linear: DesignNode['transform'] = [Math.cos(angle), Math.sin(angle), -Math.sin(angle), Math.cos(angle), 0, 0]
@@ -188,7 +193,7 @@ test('#5260 flatten preserves rotated graphic and instance placement', async () 
 })
 
 test('#5260 flatten preserves sibling mask chains and protected containers atomically', async () => {
-  vi.stubGlobal('Worker', RealWasmExportWorker)
+  installRealWasmWorker()
   interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
   const doc = blank('Flatten masks')
   doc.schemaVersion = 4
@@ -247,7 +252,7 @@ test('#5260 flatten preserves sibling mask chains and protected containers atomi
 })
 
 test('#5260 flatten does not stretch a shouldTrim layer raster', async () => {
-  vi.stubGlobal('Worker', RealWasmExportWorker)
+  installRealWasmWorker()
   interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
   const doc = blank('Flatten trim')
   const frame = node('frame', 0, 0, 80, 40)
