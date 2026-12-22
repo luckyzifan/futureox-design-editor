@@ -371,6 +371,91 @@ function variableModeRenames(before: DesignDocument, after: DesignDocument) {
   if (!equivalentJson({ ...a, collections, variables, activeModes }, b)) return
   return maps
 }
+/** Field-level writes explicitly applied to instances created inside one
+ * plugin draft turn. New instances are materialized by the kernel only at
+ * commit or on a read, so comparing them against their master would mistake
+ * authoring defaults/serialization normalization for overrides. Track the
+ * writes instead and record only fields whose final value differs from the
+ * template, matching separate-commit override capture. */
+export type NewInstanceOverrideWrites = Map<string, Map<string, Set<string>>>
+const instanceOverrideCollections = new Set([
+  'bindings', 'styleRefs', 'variableModes', 'textRuns', 'fills', 'strokes', 'effects', 'exportSettings', 'layoutGrids',
+])
+function absentInstanceField(value: unknown) {
+  return value === undefined || value === null ||
+    (Array.isArray(value) && value.length === 0) ||
+    (typeof value === 'object' && !Array.isArray(value) && Object.keys(value as object).length === 0)
+}
+function sameInstanceField(field: string, a: unknown, b: unknown) {
+  if (equalValue(a, b)) return true
+  return instanceOverrideCollections.has(field) && absentInstanceField(a) && absentInstanceField(b)
+}
+function overrideFieldDefault(field: string) {
+  if (['bindings', 'styleRefs', 'variableModes'].includes(field)) return {}
+  if (['textRuns', 'fills', 'strokes', 'effects', 'exportSettings', 'layoutGrids'].includes(field)) return []
+  return null
+}
+export function captureNewInstanceOverrides(
+  before: DesignDocument,
+  d: DesignDocument,
+  writes: NewInstanceOverrideWrites,
+) {
+  if (!writes.size) return
+  const materialized = new Map<string, DesignNode>()
+  for (const node of Object.values(d.nodes)) {
+    const origin = node.instanceOrigin
+    if (origin) materialized.set(`${origin.owner}\0${origin.key}`, node)
+  }
+  const parents = allParents(d)
+  const templates = new Map<string, Map<string, string>>()
+  for (const [ownerId, keys] of writes) {
+    const owner = d.nodes[ownerId]
+    if (!owner?.instance || owner.instanceOrigin || before.nodes[ownerId]) continue
+    const componentId = owner.instance.componentId
+    const template = d.nodes[componentId]
+    if (!template?.component) continue
+    let templateKeys = templates.get(componentId)
+    if (!templateKeys) { templateKeys = templateMap(d, componentId); templates.set(componentId, templateKeys) }
+    const props = effectiveComponentProperties(d, componentId, parents)
+    for (const [key, fields] of keys) {
+      const source = key === '$root' ? template : d.nodes[templateKeys.get(key) ?? '']
+      const target = key === '$root' ? owner : materialized.get(`${ownerId}\0${key}`)
+      if (!source || !target) continue
+      const changed: Record<string, unknown> = {}
+      const sourceFields = source as unknown as Record<string, unknown>
+      const targetFields = target as unknown as Record<string, unknown>
+      const clear: string[] = []
+      for (const field of fields) {
+        if (!(overrideFields as readonly string[]).includes(field) || field === 'prototypeInteractions') continue
+        if (key === '$root' && ['transform', 'visible', 'locked', 'constraints', 'variableModes'].includes(field)) continue
+        if (sameInstanceField(field, sourceFields[field], targetFields[field])) { clear.push(field); continue }
+        changed[field] = cloneValue(targetFields[field] ?? overrideFieldDefault(field))
+      }
+      if ('text' in changed && key !== '$root' && changed.text === source.text) delete changed.text
+      if (clear.length) {
+        const existing = owner.instance.overrides[key]
+        if (existing && clear.some(field => Object.hasOwn(existing, field))) {
+          const nextFields = { ...existing }
+          let removed = false
+          for (const field of clear) if (field in nextFields) { delete nextFields[field]; removed = true }
+          if (removed) editInstance(d, ownerId, instance => {
+            if (Object.keys(nextFields).length) instance.overrides[key] = nextFields
+            else delete instance.overrides[key]
+          })
+        }
+      }
+      for (const [propertyId, property] of Object.entries(props)) {
+        const field = property.kind === 'text' ? 'text' : property.kind === 'boolean' ? 'visible' : 'swapComponent'
+        if ((property.targetKey === key || property.alsoTargets?.includes(key)) && field in changed) {
+          const value = changed[field] as string | boolean
+          editInstance(d, ownerId, instance => { instance.propertyValues[propertyId] = value })
+          delete changed[field]
+        }
+      }
+      if (Object.keys(changed).length) setOverride(d, ownerId, key, changed)
+    }
+  }
+}
 export function captureOverrides(before: DesignDocument, d: DesignDocument, scope?: PropertyEditScope) {
   if (scope && scope.before !== before) throw Error('Stale component property scope')
   let hostByOrigin: Map<string, DesignNode> | undefined

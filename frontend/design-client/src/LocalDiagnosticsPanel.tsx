@@ -32,6 +32,10 @@ const codeZh: Readonly<Record<string, string>> = {
   OUT_OF_MEMORY: '内存不足',
   DEVICE_LOST: '图形设备丢失',
   OPERATION_FAILED: '操作失败',
+  PLUGIN_UI_LOAD_FAILED: '插件界面加载失败',
+  PLUGIN_UI_NAVIGATION_BLOCKED: '插件界面跳转被阻止',
+  PLUGIN_UI_LOAD_TIMEOUT: '插件界面加载超时',
+  PLUGIN_UI_TOO_LARGE: '插件界面文件过大',
 }
 
 /** Localized display for the bounded diagnostic row. Stored codes stay machine-readable. */

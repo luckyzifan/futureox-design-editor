@@ -107,6 +107,45 @@ export const SKETCH_RECTANGLE_SOURCE = `  function Rectangle(x, y, width, height
     return frame
   }
 
+  // Local pages have no authored frame geometry and modern Sketch pages are
+  // zero rects in page coordinates. Expose that read-only space for plugins
+  // such as Sketch Snap, while keeping frame writes fail-closed.
+  function rejectSketchPageFrameWrite() {
+    throw new Error('unsupported_api: Sketch Page.frame is read-only in Futureox Design')
+  }
+
+  function makePageFrameProxy(node) {
+    const cached = frameProxies.get(node)
+    if (cached) return cached
+    let frame
+    frame = new Proxy(new Rectangle(0, 0, 0, 0), {
+      get: function (_t, prop) {
+        if (prop === 'x' || prop === 'y' || prop === 'width' || prop === 'height') return 0
+        if (prop === 'changeBasis') return function (options) {
+          return Rectangle.prototype.changeBasis.call(frame, options)
+        }
+        if (prop === 'offset' || prop === 'scale') return rejectSketchPageFrameWrite
+        return undefined
+      },
+      set: function (_t, prop, value) {
+        if (prop === 'x' || prop === 'y' || prop === 'width' || prop === 'height') rejectSketchPageFrameWrite()
+        return true
+      },
+    })
+    frameProxies.set(node, frame)
+    return frame
+  }
+
+  function registerSketchPageCoordinateSpace(layer, pageNode) {
+    coordinatePageNodes.set(layer, pageNode)
+    Object.defineProperty(layer, 'frame', {
+      enumerable: true,
+      configurable: true,
+      get: function () { return makePageFrameProxy(pageNode) },
+      set: function () { rejectSketchPageFrameWrite() },
+    })
+  }
+
 `
 
 export const SKETCH_SCALE_SOURCE = `  function normalizeScaleOrigin(raw) {

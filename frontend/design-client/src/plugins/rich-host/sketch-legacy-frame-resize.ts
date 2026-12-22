@@ -32,7 +32,54 @@ function setLegacyLayerHeightRespectingProportions(node, height) {
   }
   node.resize(node.width, nextHeight)
 }
+// Pages keep a zero read-only frame in page coordinates; see modern Page.frame.
+function makeLegacyPageFrame() {
+  const rejectWrite = function () {
+    throw new Error('unsupported_api: Sketch Page.frame is read-only in Futureox Design')
+  }
+  const methods = {
+    setX: rejectWrite,
+    setY: rejectWrite,
+    setWidth: rejectWrite,
+    setHeight: rejectWrite,
+    minX: function () { return 0 },
+    midX: function () { return 0 },
+    maxX: function () { return 0 },
+    minY: function () { return 0 },
+    midY: function () { return 0 },
+    maxY: function () { return 0 },
+    setMinX: rejectWrite,
+    setMidX: rejectWrite,
+    setMaxX: rejectWrite,
+    setMinY: rejectWrite,
+    setMidY: rejectWrite,
+    setMaxY: rejectWrite,
+    origin: function () { return { x: 0, y: 0 } },
+    size: function () { return { width: 0, height: 0 } },
+    setRectByIgnoringProportions: rejectWrite,
+    shouldConstrainProportions: function () { return false },
+  }
+  return new Proxy({}, {
+    get: function (_t, prop) {
+      if (prop in methods) return methods[prop]
+      if (prop === 'constrainProportions') return false
+      if (prop === 'x' || prop === 'y' || prop === 'width' || prop === 'height') return function () { return 0 }
+      return undefined
+    },
+    set: function (_t, prop, value) {
+      if (prop === 'constrainProportions') {
+        if (value) rejectWrite()
+        return true
+      }
+      if (prop === 'x' || prop === 'y' || prop === 'width' || prop === 'height' ||
+          prop === 'minX' || prop === 'minY' || prop === 'maxX' || prop === 'maxY' ||
+          prop === 'midX' || prop === 'midY') rejectWrite()
+      return true
+    },
+  })
+}
 function makeLegacyLiveFrame(node) {
+  if (node.type === 'PAGE') return makeLegacyPageFrame()
   const setRect = function (rect) {
     if (!rect) return
     const x = typeof rect.x === 'function' ? rect.x() : Number(rect.x !== undefined ? rect.x : rect.origin && rect.origin.x || 0)

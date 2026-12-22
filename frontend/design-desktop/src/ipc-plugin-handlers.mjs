@@ -9,7 +9,7 @@ import { createPluginStorageHost } from './plugin-storage-host.mjs'
 import { compilePluginTypeScript } from './plugin-source.mjs'
 import { createPluginRuntimeNetwork } from './plugin-ui-network.mjs'
 import { createPluginUiHost } from './plugin-ui.mjs'
-import { record } from './security.mjs'
+import { record, resultError } from './security.mjs'
 import { SQLITE_OFFTHREAD_BYTES } from './workspace-sqlite-worker-host.mjs'
 import { createHostErrorReporter } from './host-error-log.mjs'
 
@@ -384,8 +384,13 @@ export function createDesktopPluginHost({
         parent: getWindow(),
         allowedDomains,
       })
-    } catch {
-      return { status: 'error', message: 'Plugin UI failed to load' }
+    } catch (error) {
+      const known = new Set([
+        'PLUGIN_UI_LOAD_FAILED', 'PLUGIN_UI_NAVIGATION_BLOCKED', 'PLUGIN_UI_LOAD_TIMEOUT', 'PLUGIN_UI_TOO_LARGE',
+      ])
+      const code = typeof error?.code === 'string' && known.has(error.code) ? error.code : 'PLUGIN_UI_LOAD_FAILED'
+      reportHostError('plugin-ui-load')
+      return resultError({ code }, getInterfaceLocale?.() === 'en' ? 'en' : 'zh-CN')
     }
     return { status: 'ok' }
   }, false)
