@@ -35,7 +35,7 @@ const sources: Record<OperationStatus['key'], string> = {
  detachTabWindowUnavailable: app, detachTabWindowSaveBlocked: app, detachTabWindowOpenFailed: app, detachTabWindowClosePending: app, detachTabWindowFailed: app,
  mergeWindowsUnavailable: app, mergeWindowsBusy: app, mergeWindowsCancelled: app, mergeWindowsFailed: app, mergeWindowsTabsIncomplete: app, mergeWindowsMerged: app,
  layersMovedToPage: commands,
- imageImportFailed: app, saveFailedCanvasRetained: app, kernelStartupFailed: app, recoveryFailedAutosavePaused: app, closeFailedDocumentRetained: app, workspaceSwitchFailedDocumentRetained: app,
+ imageImportFailed: app, designImportFailed: app, saveFailedCanvasRetained: app, kernelStartupFailed: app, recoveryFailedAutosavePaused: app, closeFailedDocumentRetained: app, workspaceSwitchFailedDocumentRetained: app,
  operationFailedCanvasRetained: readFileSync(new URL('./desktop-session.ts', import.meta.url), 'utf8'),
  finishOrCancelDrag: commands, propertiesCopied: commands, toolUnavailable: commands, unknownToolCommand: commands, sharedFontStyleNeedsLocalOverride: fonts,
  emptyClipboard: readFileSync(new URL('./engine.ts', import.meta.url), 'utf8'),

@@ -240,6 +240,7 @@ import { exportDocument, exportDocumentAsync, readDesignFile } from './persisten
 import { createImportedCopy } from './import-identity'
 
 import { ImportOwner, importStep, type ImportRequest } from './import-ownership'
+import { openAppImportDialog, type AppImportDialogMode } from './app-import-dialog'
 import { AppDesignToolbar } from './AppDesignToolbar'
 import { FigmaMainMenuSections, figmaFileSectionLabel } from './FigmaMainMenuSections'
 import {
@@ -708,6 +709,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }
   const [fileImports] = useState(() => new ImportOwner())
   const importMode = useRef<'open' | 'append'>('open')
+  const pickingImportDialog = useRef(false)
   async function importDesignFile(f: File, mode: 'open' | 'append' = 'open', options?: { openInNewTab?: boolean }): Promise<boolean> {
     if(source){
       if(mode==='open'){await source.openFile(f);return true}
@@ -2910,6 +2912,42 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     file.current?.click()
     return 'pending'
   }
+  async function triggerImportFile(mode: AppImportDialogMode): Promise<boolean | 'pending'> {
+    if (desktop?.openFileDialog && pickingImportDialog.current) return false
+    pickingImportDialog.current = true
+    try {
+      return await openAppImportDialog(mode, {
+        desktop,
+        desktopSession,
+        locale,
+        showHome,
+        canStart: () => ready && !switching && !desktopStatus.busy && !editor.interactionActive && commitPendingEdits(editor),
+        invalidateImports: () => fileImports.invalidate(),
+        openLocalDesign,
+        handleDelegatedNativeOpen,
+        importDesignFile: (picked, targetMode) => importDesignFile(picked, targetMode),
+        importImageFiles,
+        closeOrphanLargeResult,
+        openHiddenFileInput: targetMode => {
+          importMode.current = targetMode
+          file.current?.click()
+        },
+        notifyCanvasRequired: () => {
+          const message = '请先打开画布，再导入图片'
+          setHomeImportError(message)
+          editor.notify(message, { key: 'openCanvasBeforeImageImport' })
+        },
+      })
+    } catch (error) {
+      const raw = error instanceof Error ? error.message : String(error)
+      const zh = importFailureText(raw, 'zh-CN', !showHome) ?? raw
+      const en = importFailureText(raw, 'en', !showHome) ?? raw
+      editor.notify(zh, { key: 'designImportFailed', error: en })
+      return false
+    } finally {
+      pickingImportDialog.current = false
+    }
+  }
   const homeSource = showHome ? (() => {
     const fileSource = localHomeSource(desktopSession, {
       list: localList, listPage: localListPage,
@@ -3788,11 +3826,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                   <Plus size={15} />{source ? menuText.exportFull : menuText.exportCopy}
                   {desktopSession?.supportsWorkspace && !source && <kbd>{formatShortcutCombo(uiMode === 'sketch' ? 'Mod+Alt+Shift+S' : 'Mod+Shift+S', shortcutContext.platform)}</kbd>}
                 </button>
-                <button onClick={() => { fileImports.invalidate(); importMode.current = 'open'; file.current?.click(); setMenu(false) }}><FolderOpen size={15} />{menuText.importFormats}</button>
+                <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => { setMenu(false); void triggerImportFile('open') }}><FolderOpen size={15} />{menuText.importFormats}</button>
                 <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => { setMenu(false); void dispatchEditorCommand(editor, 'place-image') }}><ImagePlus size={15} />{menuText.placeImage}<kbd>{formatShortcutCombo('Mod+Shift+K', shortcutContext.platform)}</kbd></button>
                 {!source && desktop?.largeDocument && <button type="button" disabled={!ready || switching || desktopStatus.busy || editor.interactionActive} onClick={() => { if (!commitPendingEdits(editor)) return; setMenu(false); setLargeDocument({ openingToken: beginOpening('open') }) }}>{menuText.openLarge}</button>}
                 {uiMode === 'sketch' && (['inspect', 'edit'] as const).map(mode => <button type="button" key={mode} disabled={!ready || switching || desktopStatus.busy || s.busy || editor.interactionActive || !sketchCapabilities[mode]} title={sketchCapabilities[mode] ? (mode === 'inspect' ? menuText.sketchInspectTitle : menuText.sketchEditTitle) : menuText.sketchUnavailable} onClick={() => { if (!commitPendingEdits(editor)) return; fileImports.invalidate(); setMenu(false); setSketchMode(mode) }}>{mode === 'inspect' ? menuText.inspectSketch : menuText.editSketch}</button>)}
-                <button disabled={!ready || switching || desktopStatus.busy} onClick={() => { fileImports.invalidate(); importMode.current = 'append'; file.current?.click(); setMenu(false) }}><Plus size={15} />{menuText.appendCanvas}</button>
+                <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => { setMenu(false); void triggerImportFile('append') }}><Plus size={15} />{menuText.appendCanvas}</button>
                 <hr />
                 <button onClick={() => { void switchDocument(demo()) }}>{menuText.openSample}</button>
                 {uiMode === 'sketch' && <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => { if (!commitPendingEdits(editor)) return; setMenu(false); setShowSketchData(true) }}>{menuText.sketchData}</button>}
@@ -4144,10 +4182,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {!showHome && <><Suspense fallback={null}><ShortcutReference /></Suspense><Suspense fallback={null}><SketchRunScriptDialog editor={editor} /></Suspense></>}
       {showShapeBuilder && <ErrorBoundary variant="panel" label="形状生成器" onClose={() => setShowShapeBuilder(false)}><Suspense fallback={null}><ShapeBuilderDialog editor={editor} onClose={() => setShowShapeBuilder(false)} /></Suspense></ErrorBoundary>}
       {sketchMode && desktop && <NativeSketchDialog bridge={desktop} mode={sketchMode} suspended={!!desktopPrompt} onClose={() => setSketchMode(null)} returnFocus={fileMenuTrigger.current} onImportCompatibility={() => {
-        fileImports.invalidate()
-        importMode.current = 'open'
         setSketchMode(null)
-        window.setTimeout(() => file.current?.click(), 0)
+        window.setTimeout(() => { void triggerImportFile('open') }, 0)
       }} />}
       {showAnimation && <ErrorBoundary key={`animation:${editor.sessionGeneration}`} variant="panel" label="动画面板" onClose={() => { publishLiveAnimationSample(editor, null); setShowAnimation(false) }}><Suspense fallback={null}><AnimationPanel editor={editor} onPreviewSample={handleLiveAnimationSample} onClose={() => { publishLiveAnimationSample(editor, null); setShowAnimation(false) }} /></Suspense></ErrorBoundary>}
       {pluginPanelView === 'widgets' && <ErrorBoundary variant="panel" label="组件目录" onClose={() => setPluginPanelView(null)}>
