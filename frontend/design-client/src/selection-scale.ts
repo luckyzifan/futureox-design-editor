@@ -5,8 +5,8 @@ import { numericExpression } from './numeric-expression'
 import { clamp } from './shared/format-helpers'
 
 export function scaleInputFactor(value: string, dimension?: number): number {
-  const factor = dimension === undefined ? numericExpression(value.trim().replace(/x$/i, ''), 1)
-    : numericExpression(value, dimension) / dimension
+  const factor = dimension === undefined ? numericExpression(value.trim().replace(/x$/i, ''), 1, 'number', true)
+    : numericExpression(value, dimension, 'length', true) / dimension
   if (!Number.isFinite(factor) || factor < .01 || factor > 1e4) throw Error('缩放倍率应在 0.01 到 10000 之间')
   return factor
 }
@@ -89,10 +89,12 @@ function scaleNetwork(network: NonNullable<DesignNode['network']>, factor: numbe
 function scaleTile(tile: NonNullable<Paint['tile']>, factor: number): NonNullable<Paint['tile']> {
   const pair = (value: [number, number] | undefined) =>
     value ? value.map(entry => clamp(entry * factor, 0, 1e7)) as [number, number] : value
+  const defaultSized = tile.size[0] === 0 && tile.size[1] === 0
   return {
     ...tile,
     size: tile.size.map(entry => clamp(entry * factor, 0, 1e7)) as [number, number],
     offset: tile.offset.map(entry => clamp(entry * factor, -1e7, 1e7)) as [number, number],
+    ...(defaultSized ? { scale: clamp((tile.scale ?? 1) * factor, 1e-6, 1e6) } : {}),
     ...(tile.spacing ? { spacing: pair(tile.spacing) } : {}),
   }
 }
@@ -184,8 +186,9 @@ function bakedStyle(n: DesignNode, factor: number, parentScaled = false, frameAn
   }
   if (n.sizing) {
     const sizing = n.sizing
-    const minWidth = clamp(sizing.minWidth * factor, 0.01, 1e7)
-    const minHeight = clamp(sizing.minHeight * factor, 0.01, 1e7)
+    // 0.01 is the default "no minimum" sentinel; do not scale it into an authored floor (#4943).
+    const minWidth = sizing.minWidth <= 0.01 ? 0.01 : clamp(sizing.minWidth * factor, 0.01, 1e7)
+    const minHeight = sizing.minHeight <= 0.01 ? 0.01 : clamp(sizing.minHeight * factor, 0.01, 1e7)
     // 1e7 is the "no maximum" sentinel, not an authored dimension.
     const max = (value: number, floor: number) =>
       value >= 1e7 ? 1e7 : clamp(value * factor, floor, 1e7)
@@ -195,18 +198,17 @@ function bakedStyle(n: DesignNode, factor: number, parentScaled = false, frameAn
       maxWidth: max(sizing.maxWidth, minWidth),
       maxHeight: max(sizing.maxHeight, minHeight),
     }
-    // When scaling a layer whose parent did not scale, relative percentages
-    // must scale by `factor` so layout resolution keeps the baked size. Ratios
-    // above 100% exceed schema bounds, so switch that axis to fixed.
+    // When scaling a layer whose parent did not scale, relative ratios
+    // scale by `factor` up to the schema cap (100 = 10000%) (#4943).
     if (!parentScaled) {
       if (sizing.width === 'relative' && sizing.widthRatio !== undefined) {
         const nextRatio = sizing.widthRatio * factor
-        if (Number.isFinite(nextRatio) && nextRatio >= 0 && nextRatio <= 1) nextSizing.widthRatio = nextRatio
+        if (Number.isFinite(nextRatio) && nextRatio >= 0 && nextRatio <= 100) nextSizing.widthRatio = nextRatio
         else { nextSizing.width = 'fixed'; delete nextSizing.widthRatio }
       }
       if (sizing.height === 'relative' && sizing.heightRatio !== undefined) {
         const nextRatio = sizing.heightRatio * factor
-        if (Number.isFinite(nextRatio) && nextRatio >= 0 && nextRatio <= 1) nextSizing.heightRatio = nextRatio
+        if (Number.isFinite(nextRatio) && nextRatio >= 0 && nextRatio <= 100) nextSizing.heightRatio = nextRatio
         else { nextSizing.height = 'fixed'; delete nextSizing.heightRatio }
       }
     }
@@ -235,12 +237,14 @@ function bakedStyle(n: DesignNode, factor: number, parentScaled = false, frameAn
     x: clamp(effect.x * factor, -1e7, 1e7),
     y: clamp(effect.y * factor, -1e7, 1e7),
     spread: clamp(effect.spread * factor, -1e7, 1e7),
+    ...((effect.kind === 'glass' || effect.kind === 'texture') && !effect.glass && !effect.texture
+      ? { amount: clamp(effect.amount * factor, -1e7, 1e7) } : {}),
     ...(effect.zoomBlur ? { zoomBlur: { ...effect.zoomBlur, amount: clamp(effect.zoomBlur.amount * factor, 0, 1000) } } : {}),
     ...(effect.glass ? {
       glass: {
         ...effect.glass,
-        depth: clamp(effect.glass.depth * factor, 0, 1e7),
-        ...(effect.glass.bevelSize !== undefined ? { bevelSize: clamp(effect.glass.bevelSize * factor, 0, 1e7) } : {}),
+        depth: clamp(effect.glass.depth * factor, 0, 1000),
+        ...(effect.glass.bevelSize !== undefined ? { bevelSize: clamp(effect.glass.bevelSize * factor, 0.001, 1000) } : {}),
       },
     } : {}),
     ...(effect.noise ? {
@@ -250,19 +254,65 @@ function bakedStyle(n: DesignNode, factor: number, parentScaled = false, frameAn
       texture: { ...effect.texture, noiseSize: effect.texture.noiseSize.map(value => clamp(value * factor, 0.001, 10000)) as [number, number] },
     } : {}),
   }))
-  if (n.kind === 'text') {
-    patch.fontSize = n.fontSize * factor
-    if (n.textStyle) patch.textStyle = {
-      ...n.textStyle, letterSpacing: n.textStyle.letterSpacing * factor,
-      ...(n.textStyle.lineHeightPixels !== undefined ? { lineHeightPixels: n.textStyle.lineHeightPixels * factor } : {}),
-      ...(n.textStyle.paragraphSpacing !== undefined ? { paragraphSpacing: n.textStyle.paragraphSpacing * factor } : {}),
-      ...(n.textStyle.paragraphIndent !== undefined ? { paragraphIndent: n.textStyle.paragraphIndent * factor } : {}),
-      ...(n.textStyle.listSpacing !== undefined ? { listSpacing: n.textStyle.listSpacing * factor } : {}),
+  const scaleLayoutGrid = (grid: NonNullable<DesignNode['layoutGrid']>) => ({
+    ...grid,
+    gutter: clamp(grid.gutter * factor, 0, 1e7),
+    margin: clamp(grid.margin * factor, 0, 1e7),
+    ...(grid.sectionSize !== undefined ? { sectionSize: clamp(grid.sectionSize * factor, 0.01, 1e7) } : {}),
+  })
+  if (n.layoutGrid) patch.layoutGrid = scaleLayoutGrid(n.layoutGrid)
+  if (n.layoutGrids?.length) patch.layoutGrids = n.layoutGrids.map(scaleLayoutGrid)
+  if (n.repeat) {
+    patch.repeat = {
+      ...n.repeat,
+      translation: {
+        x: clamp(n.repeat.translation.x * factor, -1e7, 1e7),
+        y: clamp(n.repeat.translation.y * factor, -1e7, 1e7),
+      },
+      ...(n.repeat.pivot ? {
+        pivot: {
+          x: clamp(n.repeat.pivot.x * factor, -1e7, 1e7),
+          y: clamp(n.repeat.pivot.y * factor, -1e7, 1e7),
+        },
+      } : {}),
     }
-    if (n.textRuns?.length) patch.textRuns = n.textRuns.map(run => ({
-      ...run, ...(run.fontSize !== undefined ? { fontSize: run.fontSize * factor } : {}),
-      ...(run.letterSpacing !== undefined ? { letterSpacing: run.letterSpacing * factor } : {}),
+  }
+  if (n.guides?.length) {
+    patch.guides = n.guides.map(guide => ({
+      ...guide,
+      position: clamp(guide.position * factor, -1e7, 1e7),
     }))
+  }
+  if (n.kind === 'text') {
+    patch.fontSize = clamp(n.fontSize * factor, 1, 4096)
+    if (n.textStyle) patch.textStyle = {
+      ...n.textStyle,
+      letterSpacing: clamp(n.textStyle.letterSpacing * factor, -1000, 1000),
+      ...(n.textStyle.lineHeightPixels !== undefined ? { lineHeightPixels: clamp(n.textStyle.lineHeightPixels * factor, 0.1, 40960) } : {}),
+      ...(n.textStyle.paragraphSpacing !== undefined ? { paragraphSpacing: clamp(n.textStyle.paragraphSpacing * factor, 0, 10000) } : {}),
+      ...(n.textStyle.paragraphIndent !== undefined ? { paragraphIndent: clamp(n.textStyle.paragraphIndent * factor, -10000, 10000) } : {}),
+      ...(n.textStyle.listSpacing !== undefined ? { listSpacing: clamp(n.textStyle.listSpacing * factor, 0, 10000) } : {}),
+    }
+    if (n.textRuns?.length) patch.textRuns = n.textRuns.map(run => {
+      const p = run.paragraph
+      const scaledParagraph = p ? (() => {
+        const minimumLineHeight = clamp(p.minimumLineHeight * factor, 0, 10000)
+        const maximumLineHeight = p.maximumLineHeight === 0 ? 0 : clamp(p.maximumLineHeight * factor, minimumLineHeight, 10000)
+        return {
+          ...p,
+          minimumLineHeight,
+          maximumLineHeight,
+          spacing: clamp(p.spacing * factor, 0, 10000),
+          indent: clamp(p.indent * factor, -10000, 10000),
+        }
+      })() : undefined
+      return {
+        ...run,
+        ...(run.fontSize !== undefined ? { fontSize: clamp(run.fontSize * factor, 1, 4096) } : {}),
+        ...(run.letterSpacing !== undefined ? { letterSpacing: clamp(run.letterSpacing * factor, -1000, 1000) } : {}),
+        ...(scaledParagraph ? { paragraph: scaledParagraph } : {}),
+      }
+    })
   }
   return patch
 }

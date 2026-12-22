@@ -12,6 +12,9 @@ export function gridAxisSpans(tracks: number[]): GridAxisSpans {
   const [axis, spans] = JSON.parse(layout_grid_tracks_json(JSON.stringify(tracks)))
   return { axis, spans }
 }
+export function layoutGridProjectionJson(sourceJson: string, frameId: string): string {
+  return layout_grid_projection_json(sourceJson, frameId)
+}
 type GridTracks = { cols: GridAxisSpans['spans']; rows: GridAxisSpans['spans']; padding: number[] }
 type GridOverlay = GridTracks & { matrix: Matrix }
 const gridTracks = new WeakMap<DesignNode, { children: DesignNode[]; tracks: GridTracks }>()

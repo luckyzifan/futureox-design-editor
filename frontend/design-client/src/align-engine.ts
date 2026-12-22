@@ -106,18 +106,26 @@ export function tidyOffsets(rects: Bounds[]): Point[] | null {
   const gapX = columnCount > 1
     ? (bounds.width - columnWidths.reduce((sum, width) => sum + width, 0)) / (columnCount - 1)
     : 0
+  // When staggered rows put wide items in different columns, shared column
+  // widths exceed bounds.width and make gapX deeply negative (crushing rows
+  // into each other, #4947). Preserve non-overlapping per-row distribution then.
+  const staggeredPerRow = gapX < 0 && rows.every(row =>
+    row.items.reduce((sum, { r }) => sum + r.width, 0) <= bounds.width + EPS)
   let rowTop = bounds.y
   rows.forEach((row, rowIndex) => {
     const bandTop = rowIndex === 0 ? bounds.y : rowIndex === rows.length - 1
       ? bounds.y + bounds.height - rowHeights[rowIndex]
       : rowTop
     let left = bounds.x
+    const rowGapX = staggeredPerRow && row.items.length > 1
+      ? Math.max(0, (bounds.width - row.items.reduce((sum, { r }) => sum + r.width, 0)) / (row.items.length - 1))
+      : gapX
     row.items.forEach(({ r, index }, column) => {
       // A lone trailing item joins the first column instead of retaining an
       // authored offset that no other row shares.
       const top = bandTop + (rowHeights[rowIndex] - r.height) / 2
       deltas[index] = { x: left - r.x, y: top - r.y }
-      left += columnWidths[column] + gapX
+      left += (staggeredPerRow ? r.width : columnWidths[column]) + rowGapX
     })
     rowTop += rowHeights[rowIndex] + gapY
   })
@@ -379,8 +387,10 @@ export function arrangePatches(
   const selected = new Set(ids),
     parents = allParents(doc),
     entries = scene(doc, page)
-  const movable = entries.filter((e) => {
-    if (!selected.has(e.id) || e.locked || e.ancestors.some((id) => selected.has(id))) return false
+  const topSelected = entries.filter((e) => selected.has(e.id) && !e.ancestors.some((id) => selected.has(id)))
+  // Fail closed atomically when any selected target is locked (#4944).
+  if (topSelected.some((e) => e.locked)) return null
+  const movable = topSelected.filter((e) => {
     const n = doc.nodes[e.id],
       parent = doc.nodes[parents.get(e.id)!]
     if (n.instanceOrigin) return false

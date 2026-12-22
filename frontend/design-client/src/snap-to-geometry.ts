@@ -17,15 +17,21 @@ export type GeometrySnapOptions = {
 
 const KIND_RANK: Record<GeometrySnapKind, number> = { vertex: 0, corner: 1, center: 2 }
 
+function commandEndpoint(command: CurveCommand): [number, number] | null {
+  if (command === 'close') return null
+  if ('move' in command) return command.move.length >= 2 ? [command.move[0], command.move[1]] : null
+  if ('line' in command) return command.line.length >= 2 ? [command.line[0], command.line[1]] : null
+  // Only extract on-curve anchor endpoints from quad/cubic commands, never off-curve handles (#4944).
+  if ('quad' in command) return command.quad.length >= 4 ? [command.quad[2], command.quad[3]] : null
+  return command.cubic.length >= 6 ? [command.cubic[4], command.cubic[5]] : null
+}
+
 function commandPoints(commands: readonly CurveCommand[] | undefined): Point[] {
   if (!commands) return []
   const points: Point[] = []
   for (const command of commands) {
-    if (command === 'close') continue
-    const values = 'move' in command ? command.move
-      : 'line' in command ? command.line
-        : 'quad' in command ? command.quad : command.cubic
-    for (let at = 0; at + 1 < values.length; at += 2) points.push({ x: values[at], y: values[at + 1] })
+    const endpoint = commandEndpoint(command)
+    if (endpoint) points.push({ x: endpoint[0], y: endpoint[1] })
   }
   return points
 }
@@ -34,11 +40,7 @@ function commandPointCount(commands: readonly CurveCommand[] | undefined): numbe
   if (!commands) return 0
   let count = 0
   for (const command of commands) {
-    if (command === 'close') continue
-    const values = 'move' in command ? command.move
-      : 'line' in command ? command.line
-        : 'quad' in command ? command.quad : command.cubic
-    count += Math.floor(values.length / 2)
+    if (commandEndpoint(command)) count += 1
   }
   return count
 }
@@ -46,11 +48,8 @@ function commandPointCount(commands: readonly CurveCommand[] | undefined): numbe
 function forEachCommandPoint(commands: readonly CurveCommand[] | undefined, visit: (x: number, y: number) => void): void {
   if (!commands) return
   for (const command of commands) {
-    if (command === 'close') continue
-    const values = 'move' in command ? command.move
-      : 'line' in command ? command.line
-        : 'quad' in command ? command.quad : command.cubic
-    for (let at = 0; at + 1 < values.length; at += 2) visit(values[at], values[at + 1])
+    const endpoint = commandEndpoint(command)
+    if (endpoint) visit(endpoint[0], endpoint[1])
   }
 }
 
@@ -118,14 +117,19 @@ export function geometrySnapCandidates(
   const page = doc.pages.find(page => page.id === pageId)
   if (!page) return []
   const out: GeometryCandidate[] = []
-  const seen = new Set<string>()
+  const seen = new Map<string, number>()
   const push = (matrix: Matrix, point: Point, kind: GeometrySnapKind) => {
-    if (out.length >= limit || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return
+    if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return
     const mapped = apply(matrix, point)
     if (!Number.isFinite(mapped.x) || !Number.isFinite(mapped.y)) return
     const key = `${mapped.x.toFixed(6)},${mapped.y.toFixed(6)}`
-    if (seen.has(key)) return
-    seen.add(key)
+    const existingIndex = seen.get(key)
+    if (existingIndex !== undefined) {
+      if (KIND_RANK[kind] < KIND_RANK[out[existingIndex].kind]) out[existingIndex] = { point: mapped, kind }
+      return
+    }
+    if (out.length >= limit) return
+    seen.set(key, out.length)
     out.push({ point: mapped, kind })
   }
   const lookup = createMatrixLookup(doc, parents)
@@ -262,7 +266,7 @@ export function nearestGeometrySnap(options: GeometrySnapOptions): GeometrySnap 
   let potential = 0
   let best: GeometrySnap | null = null
   let bestDistance = radius
-  const seen = new Set<string>()
+  const seen = new Map<string, number>()
   const nearLimit = radius + SNAP_SKIP_MARGIN
   const push = (matrix: Matrix, px: number, py: number, kind: GeometrySnapKind) => {
     if (!Number.isFinite(px) || !Number.isFinite(py)) return
@@ -275,8 +279,9 @@ export function nearestGeometrySnap(options: GeometrySnapOptions): GeometrySnap 
     const distance = Math.hypot(dx, dy)
     if (distance > nearLimit) return
     const key = `${x.toFixed(6)},${y.toFixed(6)}`
-    if (seen.has(key)) return
-    seen.add(key)
+    const prevRank = seen.get(key)
+    if (prevRank !== undefined && KIND_RANK[kind] >= prevRank) return
+    seen.set(key, KIND_RANK[kind])
     if (distance > bestDistance + 1e-9) return
     if (distance < bestDistance - 1e-9 || !best ||
         (Math.abs(distance - bestDistance) <= 1e-9 && KIND_RANK[kind] < KIND_RANK[best.kind])) {

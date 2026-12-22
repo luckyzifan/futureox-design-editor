@@ -197,14 +197,27 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
     setHoveredEdgeId(null)
     setHoveredControl(null)
   }, [vectorNode?.id, state.tool])
+  const rebaseLarge = zoom > 0 && (Math.abs(displayView.x) > 1e5 || Math.abs(displayView.y) > 1e5)
+  const ox = rebaseLarge ? Math.floor(-displayView.x / zoom) : 0
+  const oy = rebaseLarge ? Math.floor(-displayView.y / zoom) : 0
+  const rebasedViewX = displayView.x + ox * zoom
+  const rebasedViewY = displayView.y + oy * zoom
+  const rebasedVectorMatrix: Matrix | null = vectorNode?.network
+    ? (() => {
+        const m = worldMatrix(state.doc, vectorNode.id)
+        return ox || oy ? [m[0], m[1], m[2], m[3], m[4] - ox, m[5] - oy] : m
+      })()
+    : null
   return (
     <g
       data-canvas-camera-pan={panMarker}
-      transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}
+      data-canvas-pan-ox={ox || undefined}
+      data-canvas-pan-oy={oy || undefined}
+      transform={`translate(${rebasedViewX} ${rebasedViewY}) scale(${zoom})`}
       visibility={exactOverlayMatches || !!ownedDrag ? 'visible' : 'hidden'}
     >
-      {!hidePanChrome && vectorNode?.network && (
-        <g transform={matrixString(worldMatrix(state.doc, vectorNode.id))}>
+      {!hidePanChrome && vectorNode?.network && rebasedVectorMatrix && (
+        <g transform={matrixString(rebasedVectorMatrix)}>
           {vectorNode.network.edges.map((edge) => {
             const edgePath = edgeD(vectorNode.network!, edge, false, true, vectorVertices)
             const edgeHovered = hoveredEdgeId === edge.id && !dragRef.current

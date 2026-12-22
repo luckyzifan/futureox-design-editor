@@ -507,9 +507,16 @@ function effectMargin(doc: DesignDocument, node: DesignNode, matrix: Matrix): nu
 }
 
 function strokeMargin(node: DesignNode, matrix: Matrix): number {
-  const stroke = node.strokes.filter(s => s.visible && s.paint.visible)
-    .reduce((width, s) => Math.max(width, individualStrokeWeights(node, s)?.reduce((max, w) => Math.max(max, w), 0) ?? s.width), 0)
-  return stroke * Math.hypot(matrix[0], matrix[1], matrix[2], matrix[3])
+  const scale = Math.max(Math.hypot(matrix[0], matrix[1]), Math.hypot(matrix[2], matrix[3]))
+  const margin = node.strokes
+    .filter(s => s.visible && s.paint.visible)
+    .reduce((best, s) => {
+      const factor = s.align === 'inside' ? 0 : s.align === 'outside' ? 1 : 0.5
+      if (factor === 0) return best
+      const width = individualStrokeWeights(node, s)?.reduce((max, w) => Math.max(max, w), 0) ?? s.width
+      return Math.max(best, width * factor)
+    }, 0)
+  return margin * scale
 }
 
 /** Selection/layer exports crop to the ink users can see: effects, outside

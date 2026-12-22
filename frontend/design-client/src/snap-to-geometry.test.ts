@@ -15,15 +15,15 @@ function legacyCommandPoints(commands: readonly CurveCommand[] | undefined): Poi
   const points: Point[] = []
   for (const command of commands) {
     if (command === 'close') continue
-    const values = 'move' in command ? command.move
-      : 'line' in command ? command.line
-        : 'quad' in command ? command.quad : command.cubic
-    for (let at = 0; at + 1 < values.length; at += 2) points.push({ x: values[at], y: values[at + 1] })
+    if ('move' in command && command.move.length >= 2) points.push({ x: command.move[0], y: command.move[1] })
+    else if ('line' in command && command.line.length >= 2) points.push({ x: command.line[0], y: command.line[1] })
+    else if ('quad' in command && command.quad.length >= 4) points.push({ x: command.quad[2], y: command.quad[3] })
+    else if ('cubic' in command && command.cubic.length >= 6) points.push({ x: command.cubic[4], y: command.cubic[5] })
   }
   return points
 }
 
-/** The original candidate traversal, retained as an independent reference. */
+/** Independent candidate traversal matching on-curve endpoints and vertex-first dedup (#4944). */
 function legacyCandidates(
   doc: DesignDocument,
   pageId: string,
@@ -34,14 +34,19 @@ function legacyCandidates(
   const page = doc.pages.find(page => page.id === pageId)
   if (!page) return []
   const out: { point: Point; kind: GeometrySnapKind }[] = []
-  const seen = new Set<string>()
+  const seen = new Map<string, number>()
   const push = (matrix: ReturnType<typeof worldMatrix>, point: Point, kind: GeometrySnapKind) => {
-    if (out.length >= limit || !Number.isFinite(point.x) || !Number.isFinite(point.y)) return
+    if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return
     const mapped = apply(matrix, point)
     if (!Number.isFinite(mapped.x) || !Number.isFinite(mapped.y)) return
     const key = `${mapped.x.toFixed(6)},${mapped.y.toFixed(6)}`
-    if (seen.has(key)) return
-    seen.add(key)
+    const existing = seen.get(key)
+    if (existing !== undefined) {
+      if (KIND_RANK[kind] < KIND_RANK[out[existing].kind]) out[existing] = { point: mapped, kind }
+      return
+    }
+    if (out.length >= limit) return
+    seen.set(key, out.length)
     out.push({ point: mapped, kind })
   }
   const stack = [...page.children]

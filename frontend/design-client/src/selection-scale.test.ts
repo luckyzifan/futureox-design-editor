@@ -510,13 +510,24 @@ test('#4685 scaling a relative child beyond 100% converts that axis to fixed and
   expect(scaled.height).toBeCloseTo(260, 8)
   expect(scaled.transform[4]).toBeCloseTo(-50, 8)
   expect(scaled.transform[5]).toBeCloseTo(-50, 8)
-  expect(scaled.sizing?.width).toBe('fixed')
-  expect(scaled.sizing?.height).toBe('fixed')
-  expect(scaled.sizing?.widthRatio).toBeUndefined()
-  expect(scaled.sizing?.heightRatio).toBeUndefined()
+  // Schema allows relative ratios up to 100 (10000%, #4943); preserve relative at 162.5%.
+  expect(scaled.sizing?.width).toBe('relative')
+  expect(scaled.sizing?.height).toBe('relative')
+  expect(scaled.sizing?.widthRatio).toBeCloseTo(260 / 160, 8)
+  expect(scaled.sizing?.heightRatio).toBeCloseTo(260 / 160, 8)
   expect(scaled.constraints).toMatchObject({ referenceWidth: 160, referenceHeight: 160 })
   expect(validateDocument(JSON.parse(JSON.stringify(editor.state.doc)))).toEqual(editor.state.doc)
 
+  // Scaling past the 100 (10000%) schema ceiling still converts to fixed cleanly (#4685).
+  expect(editor.scaleSelection(100, 4)).toBe(true)
+  const beyond = editor.state.doc.nodes[curve4.id]
+  expect(beyond.sizing?.width).toBe('fixed')
+  expect(beyond.sizing?.height).toBe('fixed')
+  expect(beyond.sizing?.widthRatio).toBeUndefined()
+  expect(beyond.sizing?.heightRatio).toBeUndefined()
+  expect(validateDocument(JSON.parse(JSON.stringify(editor.state.doc)))).toEqual(editor.state.doc)
+
+  editor.undo()
   editor.undo()
   expect(editor.state.doc).toEqual(before)
 })

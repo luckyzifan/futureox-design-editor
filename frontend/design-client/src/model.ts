@@ -598,6 +598,8 @@ export type Constraints = {
   vertical: ConstraintAnchor
   referenceWidth?: number | null
   referenceHeight?: number | null
+  unclampedWidth?: number | null
+  unclampedHeight?: number | null
   /** Figma group constraint edits are solved against the enclosing frame. */
   frameScoped?: boolean
 }
@@ -2031,7 +2033,9 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
       if (
         !constraintModes.includes(c.horizontal ?? 'start') || !constraintModes.includes(c.vertical ?? 'start') ||
         (c.referenceWidth != null && !finite(c.referenceWidth, 0.01)) ||
-        (c.referenceHeight != null && !finite(c.referenceHeight, 0.01))
+        (c.referenceHeight != null && !finite(c.referenceHeight, 0.01)) ||
+        (c.unclampedWidth != null && !finite(c.unclampedWidth, -1e7, 1e7)) ||
+        (c.unclampedHeight != null && !finite(c.unclampedHeight, -1e7, 1e7))
       )
         throw new Error('约束参数无效')
     }

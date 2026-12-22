@@ -8,7 +8,7 @@ import { apply, authoredContours, matrixString, type scene, worldMatrix } from '
 import { layoutGridRectangles } from './grid-overlay'
 import { crispOutlinePath, crispScreenOutlinePath } from './kernel/gpu/canvas-overlay'
 import type { StrokeHandle } from './kernel/picking'
-import type { DesignDocument, DesignNode, Point } from './model'
+import type { DesignDocument, DesignNode, Matrix, Point } from './model'
 import { COMPONENT_SET_PURPLE, MASK_OUTLINE_GREEN } from './page-frame-chrome'
 import { COMPONENT_PURPLE } from './selection-blue'
 import { componentChromeNode } from './component-chrome'
@@ -176,13 +176,22 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
       : []
     return authored
   }, [hoverEntry, hoverNode, viewport])
+  // Rebase large world coordinates in JS f64 before entering Skia f32 SVG
+  // <g transform> matrices so overlays at 500k+ coords @ 25600% stay aligned (#4948).
+  const rebaseLarge = zoom > 0 && (Math.abs(displayView.x) > 1e5 || Math.abs(displayView.y) > 1e5)
+  const ox = rebaseLarge ? Math.floor(-displayView.x / zoom) : 0
+  const oy = rebaseLarge ? Math.floor(-displayView.y / zoom) : 0
+  const rebasedViewX = displayView.x + ox * zoom
+  const rebasedViewY = displayView.y + oy * zoom
+  const rebasedMatrix = (m: Matrix): Matrix =>
+    ox || oy ? [m[0], m[1], m[2], m[3], m[4] - ox, m[5] - oy] : m
   const hoverAuthoredPath = useMemo(() => {
     if (!hoverEntry || !hoverAuthored.length) return undefined
     return hoverAuthored.map(ring => ring.map((point, index) => {
       const world = apply(hoverEntry.matrix, point)
-      return `${index ? 'L' : 'M'}${world.x} ${world.y}`
+      return `${index ? 'L' : 'M'}${world.x - ox} ${world.y - oy}`
     }).join(' ') + ' Z').join(' ')
-  }, [hoverEntry, hoverAuthored])
+  }, [hoverEntry, hoverAuthored, ox, oy])
   const authoredLayoutGrids = useMemo(() => {
     if (hidePanChrome || state.showAuthoredLayout === false) return null
     const sketchGrids = uiMode === 'sketch' ? sketchGridMap(state.doc) : undefined
@@ -208,10 +217,10 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
             return (
               <line
                 key={key}
-                x1={start.x}
-                y1={start.y}
-                x2={end.x}
-                y2={end.y}
+                x1={start.x - ox}
+                y1={start.y - oy}
+                x2={end.x - ox}
+                y2={end.y - oy}
                 stroke={grid.color}
                 strokeOpacity={grid.opacity}
                 strokeWidth={1}
@@ -224,7 +233,7 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
           return (
             <polygon
               key={key}
-              points={r.points.map((p) => `${p.x},${p.y}`).join(' ')}
+              points={r.points.map((p) => `${p.x - ox},${p.y - oy}`).join(' ')}
               fill={grid.color}
               fillOpacity={grid.opacity}
               pointerEvents="none"
@@ -234,7 +243,7 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
         })
       })
     })
-  }, [hidePanChrome, state.showAuthoredLayout, uiMode, state.doc, currentScene, viewport])
+  }, [hidePanChrome, state.showAuthoredLayout, uiMode, state.doc, currentScene, viewport, ox, oy])
   return (
     <>
       {uiMode === 'sketch' &&
@@ -276,7 +285,9 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
       )}
       <g
         data-canvas-camera-pan={panMarker}
-        transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}
+        data-canvas-pan-ox={ox || undefined}
+        data-canvas-pan-oy={oy || undefined}
+        transform={`translate(${rebasedViewX} ${rebasedViewY}) scale(${zoom})`}
         visibility={presentationScopeMatches ? 'visible' : 'hidden'}
       >
         {visibleSlices.map((e) => {
@@ -285,7 +296,7 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
           const slicePose = sliceEntry ?? e
           const sliceNode = chromeDocument.nodes[e.id] ?? state.doc.nodes[e.id]
           return (
-            <g key={e.id} pointerEvents="none" transform={matrixString(slicePose.matrix)}>
+            <g key={e.id} pointerEvents="none" transform={matrixString(rebasedMatrix(slicePose.matrix))}>
               <rect
                 x={0}
                 y={0}
@@ -308,7 +319,7 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
           const node = state.doc.nodes[entry.id]
           if (!node) return null
           return (
-            <g key={entry.id} pointerEvents="none" transform={matrixString(pose.matrix)}>
+            <g key={entry.id} pointerEvents="none" transform={matrixString(rebasedMatrix(pose.matrix))}>
               <rect
                 data-testid="component-set-outline"
                 data-node-id={entry.id}
@@ -328,7 +339,7 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
           const node = state.doc.nodes[entry.id]
           if (!node) return null
           return (
-            <g key={entry.id} pointerEvents="none" transform={matrixString(pose.matrix)}>
+            <g key={entry.id} pointerEvents="none" transform={matrixString(rebasedMatrix(pose.matrix))}>
               <rect
                 data-testid="mask-outline"
                 data-node-id={entry.id}
@@ -352,7 +363,7 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
               owner = variantOwner(state.doc, node.id, stateParentMap)
             if (uiMode !== 'sketch' || !node.component || !owner) return null
             return (
-              <g key={entry.id} transform={matrixString(chromeEntry.matrix) + ' scale(' + 1 / zoom + ')'}>
+              <g key={entry.id} transform={matrixString(rebasedMatrix(chromeEntry.matrix)) + ' scale(' + 1 / zoom + ')'}>
                 <foreignObject x={0} y={-21} width={Math.min(Math.max(80, node.width * zoom), Math.max(80, size.width + 256))} height={17} overflow="visible">
                   <SketchVariantPills
                     editor={editor}
@@ -370,7 +381,7 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
           const shown = gpuOverlay ? 0 : 1
           return (
             <g key={entry.id} data-frame-title-owner={entry.id}>
-              <g transform={matrixString(chromeEntry.matrix)}>
+              <g transform={matrixString(rebasedMatrix(chromeEntry.matrix))}>
                 {section && !section.fills.length && !section.strokes.length && !section.effects.length && (
                   <rect
                     data-section-outline={section.id}
@@ -427,15 +438,17 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
       </g>
       <g
         data-canvas-camera-pan={panMarker}
-        transform={`translate(${displayView.x} ${displayView.y}) scale(${zoom})`}
+        data-canvas-pan-ox={ox || undefined}
+        data-canvas-pan-oy={oy || undefined}
+        transform={`translate(${rebasedViewX} ${rebasedViewY}) scale(${zoom})`}
         visibility={exactOverlayMatches || ownedDrag?.kind === 'width' ? 'visible' : 'hidden'}
       >
-        {utilityOverlay}
+        {ox || oy ? <g transform={`translate(${-ox} ${-oy})`}>{utilityOverlay}</g> : utilityOverlay}
         {state.tool === 'eraser' && cursor && !utilityOverlay && (
           <circle
             data-testid="eraser-brush"
-            cx={cursor.x}
-            cy={cursor.y}
+            cx={cursor.x - ox}
+            cy={cursor.y - oy}
             r={ERASER_SCREEN_PX / zoom}
             fill="#0d99ff18"
             stroke={PEN_BLUE}
@@ -443,10 +456,10 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
             pointerEvents="none"
           />
         )}
-        {utilityPins}
+        {ox || oy ? <g transform={`translate(${-ox} ${-oy})`}>{utilityPins}</g> : utilityPins}
         {!hidePanChrome &&
           widthNode && (() => {
-            const m = worldMatrix(state.doc, widthNode.id, stateParentMap)
+            const m = rebasedMatrix(worldMatrix(state.doc, widthNode.id, stateParentMap))
             return widthHandles.map((h) => {
             const st = widthNode.strokes[state.widthStroke],
               p = st.widthProfile![h.index]
@@ -496,7 +509,7 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
           return solvedGridRectangles.map((r, i) => (
             <polygon
               key={`grid-cell-${i}`}
-              points={r.points.map((p) => `${p.x},${p.y}`).join(' ')}
+              points={r.points.map((p) => `${p.x - ox},${p.y - oy}`).join(' ')}
               fill="#0d99ff14"
               stroke="#0d99ff55"
               strokeWidth={1}
@@ -525,7 +538,7 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
             if (node.kind === 'text') {
               const a = apply(e.matrix, { x: 0, y: node.height }), b = apply(e.matrix, { x: node.width, y: node.height })
               return <path data-testid="canvas-hover-outline" data-chrome="hover" data-node-id={hover}
-                d={`M${a.x} ${a.y} L${b.x} ${b.y}`} stroke={color} strokeWidth={2 / zoom}
+                d={`M${a.x - ox} ${a.y - oy} L${b.x - ox} ${b.y - oy}`} stroke={color} strokeWidth={2 / zoom}
                 fill="none" pointerEvents="none" />
             }
             if (hoverAuthoredPath) {
@@ -549,7 +562,7 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
                   data-chrome="hover"
                   data-hover-container={hoverContainerKind}
                   data-node-id={hover}
-                  points={points.map(point => `${point.x},${point.y}`).join(' ')}
+                  points={points.map(point => `${point.x - ox},${point.y - oy}`).join(' ')}
                   fill="none"
                   stroke={color}
                   strokeWidth={HOVER_STROKE_PX}
@@ -559,7 +572,11 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
                 />
               )
             }
-            const d = crispOutlinePath(points, displayView, HOVER_STROKE_PX)
+            const d = crispOutlinePath(
+              ox || oy ? points.map(point => ({ x: point.x - ox, y: point.y - oy })) : points,
+              ox || oy ? { x: rebasedViewX, y: rebasedViewY, zoom } : displayView,
+              HOVER_STROKE_PX,
+            )
             if (!d) return null
             return (
               <path

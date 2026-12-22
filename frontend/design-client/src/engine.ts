@@ -3216,9 +3216,11 @@ export class Editor {
     else
       before = flow.find((child) => {
         const c = this.state.doc.nodes[child]
-        return (
-          (axis ? cursor.y : cursor.x) < c.transform[axis + 4] + (axis ? c.height : c.width) / 2
-        )
+        const m = c.transform
+        const center = axis
+          ? m[5] + (m[1] * c.width + m[3] * c.height) / 2
+          : m[4] + (m[0] * c.width + m[2] * c.height) / 2
+        return (axis ? cursor.y : cursor.x) < center
       })
     const children = p.children.filter((child) => child !== id)
     const at = before ? children.indexOf(before) + Number(!!reverse) : reverse ? 0 : children.length
@@ -3880,14 +3882,10 @@ export class Editor {
     this.change('调整图层顺序', (d) => {
       for (const parent of new Set(ids.map((id) => parents.get(id)!))) {
         const list = d.nodes[parent]?.children || d.pages.find((p) => p.id === parent)!.children
-        // Auto Layout first-on-top paints children[0] above the last item.
-        // Translate the visual command into that storage direction.
-        const layout = d.nodes[parent]?.layout
-        const reverse = !!layout && layout.mode !== 'grid' && stackOrder(layout) === 'first-on-top'
-        const actual = reverse
-          ? direction === 'front' ? 'back' : direction === 'back' ? 'front'
-            : direction === 'forward' ? 'backward' : 'forward'
-          : direction
+        // layout.rs always paints children[last] on top (first-on-top reverses
+        // flow placement rather than paint order), so visual front/back matches
+        // storage order directly (#4945).
+        const actual = direction
         const selected = list.filter((id) => ids.includes(id))
         if (actual === 'front' || actual === 'back') {
           const other = list.filter((id) => !ids.includes(id))
