@@ -1920,31 +1920,22 @@ pub(super) fn is_plain_style_font_descriptor(value: &Value) -> bool {
             .is_some_and(|size| size.is_finite() && size > 0.)
 }
 
-pub(super) fn native_style_font_descriptor(layer: &Value) -> Option<&Value> {
-    layer
-        .pointer("/style/textStyle/encodedAttributes/MSAttributedStringFontAttribute")
-        .filter(|descriptor| is_plain_style_font_descriptor(descriptor))
+fn plain_style_font_descriptor(style: Option<&Value>) -> Option<&Value> {
+    style?.pointer("/textStyle/encodedAttributes/MSAttributedStringFontAttribute").filter(|d| is_plain_style_font_descriptor(d))
 }
-
+pub(super) fn native_style_font_descriptor(layer: &Value) -> Option<&Value> {
+    plain_style_font_descriptor(layer.get("style"))
+}
 pub(super) fn native_text_projection(layer: &Value) -> Value {
-    let mut value = json!({"attributedString":layer.get("attributedString"),"verticalAlignment":layer.pointer("/style/textStyle/verticalAlignment"),"textBehaviour":layer.get("textBehaviour"),"lineSpacingBehaviour":layer.get("lineSpacingBehaviour")});
-    if let Some(descriptor) = native_style_font_descriptor(layer) {
-        value["styleFontDescriptor"] = descriptor.clone();
-    }
-    value
+    layer.as_object().map_or_else(
+        || json!({"attributedString":null,"verticalAlignment":null,"textBehaviour":null,"lineSpacingBehaviour":null}),
+        native_text_projection_map,
+    )
 }
 fn native_text_projection_map(layer: &serde_json::Map<String, Value>) -> Value {
-    let vertical = layer
-        .get("style")
-        .and_then(|style| style.pointer("/textStyle/verticalAlignment"));
-    let mut value = json!({"attributedString":layer.get("attributedString"),"verticalAlignment":vertical,"textBehaviour":layer.get("textBehaviour"),"lineSpacingBehaviour":layer.get("lineSpacingBehaviour")});
-    if let Some(descriptor) = layer
-        .get("style")
-        .and_then(|style| {
-            style.pointer("/textStyle/encodedAttributes/MSAttributedStringFontAttribute")
-        })
-        .filter(|descriptor| is_plain_style_font_descriptor(descriptor))
-    {
+    let style = layer.get("style");
+    let mut value = json!({"attributedString":layer.get("attributedString"),"verticalAlignment":style.and_then(|s| s.pointer("/textStyle/verticalAlignment")),"textBehaviour":layer.get("textBehaviour"),"lineSpacingBehaviour":layer.get("lineSpacingBehaviour")});
+    if let Some(descriptor) = plain_style_font_descriptor(style) {
         value["styleFontDescriptor"] = descriptor.clone();
     }
     value
