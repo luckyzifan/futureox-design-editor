@@ -182,11 +182,14 @@ test('#4392 close-all records every closed tab and Cmd+Shift+T restores the most
   await act(async () => { firstRow().dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 10, clientY: 10, button: 2 })) })
   await act(async () => { document.querySelector<HTMLButtonElement>('[data-menu-command="close-all-tabs"]')!.click() })
   await act(async () => { for (let i = 0; i < 10; i++) await Promise.resolve() })
-  expect(fake.calls.filter(call => call.startsWith('close:'))).toEqual([`close:${alpha}`, 'close:beta-id'])
-  expect(fake.getTabs().map(tab => tab.id)).toEqual(['gamma-id'])
-  await act(async () => keydown(window, { key: 'T', code: 'KeyT', metaKey: true, shiftKey: true }))
-  expect(fake.session.requestWorkspaceTab).toHaveBeenCalledWith('beta-id')
-  expect(fake.getTabs().map(tab => tab.id)).toEqual(['gamma-id', 'beta-id'])
+  expect(fake.calls.filter(call => call.startsWith('close:'))).toEqual([`close:${alpha}`, 'close:beta-id', 'close:gamma-id'])
+  // The fake session models the closed list, not the real session's blank fallback.
+  expect(fake.getTabs().map(tab => tab.id)).toEqual([])
+  for (const id of ['gamma-id', 'beta-id', alpha]) {
+    await act(async () => keydown(window, { key: 'T', code: 'KeyT', metaKey: true, shiftKey: true }))
+    expect(fake.session.requestWorkspaceTab).toHaveBeenLastCalledWith(id)
+  }
+  expect(fake.getTabs().map(tab => tab.id)).toEqual(['gamma-id', 'beta-id', alpha])
 })
 
 test('#4392 new design tab action uses session.newDocument instead of destructive replace', async () => {
