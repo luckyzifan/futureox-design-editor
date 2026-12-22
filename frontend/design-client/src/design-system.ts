@@ -953,13 +953,8 @@ export function effectiveVariableModesForNode(doc: DesignDocument, nodeId: strin
   }
   if (!chain.length) return modes
   chain.reverse()
-  let pageId: string | undefined
-  let atId: string | undefined = chain[0].id
-  while (atId) {
-    pageId = atId
-    atId = parents.get(atId)
-  }
-  const page = doc.pages.find(candidate => candidate.id === pageId)
+  const rootId = chain[0].id
+  const page = doc.pages.find(candidate => candidate.id === rootId || candidate.children.includes(rootId))
   if (page?.variableModes) Object.assign(modes, page.variableModes)
   for (const node of chain) {
     const replaces = node.instance && !node.instanceOrigin &&

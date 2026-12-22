@@ -49,7 +49,16 @@ function targets(document: DesignDocument, pageId: string, selected: readonly st
  * %N.. / $N.. descending number, %w/%h / $W/$H layer size, %p parent or page name. */
 const renameToken = /%(?:\*|n+|N+|[whpWRH])|\$(?:&|n+|N+|[WH])/g
 const regexReplaceToken = /\$(?:\$|&|`|'|\d{1,2}|n+|N+|[WH])|%(?:\*|n+|N+|[whpWRH])/g
-type TokenValues = { name: string; index: number; count: number; width: number; height: number; parent: string }
+type TokenValues = {
+  name: string
+  index: number
+  count: number
+  width: number
+  height: number
+  parent: string
+  numbering?: BatchRenameOptions['numbering']
+  onNumberToken?: () => void
+}
 function numberText(value: number) {
   if (!Number.isFinite(value)) return '0'
   return String(Math.round(value * 1e6) / 1e6)
@@ -68,6 +77,14 @@ function expandRenameToken(token: string, values: TokenValues, matchedText?: str
   if (token === '%R') return randomToken(values)
   if (token === '%p') return values.parent
   const marker = token.slice(1)
+  values.onNumberToken?.()
+  const numbering = values.numbering
+  if (numbering) {
+    const stepIndex = marker[0] === 'n' ? values.index : values.count - 1 - values.index
+    const value = numbering.start + stepIndex * numbering.step
+    if (!Number.isSafeInteger(value) || value < 0) throw new Error('编号超出有效整数范围')
+    return String(value).padStart(Math.max(marker.length, numbering.padding), '0')
+  }
   const value = marker[0] === 'n' ? values.index + 1 : values.count - values.index
   return String(value).padStart(marker.length, '0')
 }
@@ -87,7 +104,15 @@ function safeRegex(pattern: string) {
   let inClass = false
   for (let at = 0; at < pattern.length; at++) {
     const char = pattern[at]
-    if (char === '\\') { at++; continue }
+    if (char === '\\') {
+      if ((pattern[at + 1] === 'p' || pattern[at + 1] === 'P') && pattern[at + 2] === '{') {
+        at += 3
+        while (at < pattern.length && pattern[at] !== '}') at++
+      } else {
+        at++
+      }
+      continue
+    }
     if (inClass) { if (char === ']') inClass = false; continue }
     if (char === '[') { inClass = true; continue }
     if (char === '(') {
@@ -220,15 +245,18 @@ export function planBatchRename(document: DesignDocument, pageId: string, select
     const from = node.name
     // A group's authored width/height can lag its children after edits.
     const box = node.kind === 'group' ? selectionLocalBounds(document, id) : node
+    let usedNumberToken = false
     const rawValues: TokenValues = {
       name: from, index, count: ordered.length, width: box.width, height: box.height,
       parent: parentName(document, pageId, parents.get(id)),
+      numbering,
+      onNumberToken: () => { usedNumberToken = true },
     }
     const replaced = !find ? from : pattern ? replaceRegex(from, pattern, replace, rawValues) : replaceLiteral(from, find, replace, matchCase, rawValues)
     const values: TokenValues = replaced === from ? rawValues : { ...rawValues, name: replaced }
     const base = renameTo ? expandTokens(renameTo, values) : replaced
     let to = expandTokens(prefix, values) + base + expandTokens(suffix, values)
-    if (numbering) {
+    if (numbering && !usedNumberToken) {
       const value = numbering.start + index * numbering.step
       if (!Number.isSafeInteger(value) || value < 0) throw new Error('编号超出有效整数范围')
       const serial = String(value).padStart(numbering.padding, '0')

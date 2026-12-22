@@ -177,7 +177,7 @@ export function LayoutGuidePanel({ editor, frame, ids, compact = false }: {
   const settings = tr('布局辅助线设置')
   const formatter = getNumberFormat(locale === 'en' ? 'en' : 'zh-CN', { maximumFractionDigits: 2 })
   return <section className="layout-guide-section">
-    <h3 id="layout-grid-settings" tabIndex={-1}>{tr('布局辅助线')}<span className="inspector-heading-actions"><FigmaSharedStylePicker editor={editor} node={frame} field="layoutGrids" />{add}</span></h3>
+    <h3 id="layout-grid-settings" tabIndex={-1}>{tr('布局辅助线')}<span className="inspector-heading-actions"><FigmaSharedStylePicker editor={editor} node={frame} field="layoutGrids" showBadge={false} />{add}</span></h3>
     <FigmaLinkedStyleBadge editor={editor} node={frame} field="layoutGrids" />
     {grids.map((value, index) => {
       const Icon = value.axis === 'column' ? Columns3 : value.axis === 'row' ? Rows3 : Grid3X3

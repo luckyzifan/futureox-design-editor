@@ -281,7 +281,11 @@ impl<'a> FigExporter<'a> {
                         "EASING" => easing_variable_data(val.as_str(), &var.name)?,
                         _ => {
                             let value = val.as_f64().unwrap_or(0.);
-                            let value = if opacity_percent.contains(var_id) {
+                            let already_percent = var
+                                .values
+                                .values()
+                                .any(|v| v.as_f64().is_some_and(|n| n.is_finite() && n > 1.));
+                            let value = if opacity_percent.contains(var_id) && !already_percent {
                                 value * 100.
                             } else {
                                 value

@@ -1205,10 +1205,17 @@
 }
 
 /* Inspector quick actions, 4-dot shared style picker & 2-axis padding toggle */
+.editor-shell[data-ui-mode="figma"] .inspector h3,
+.editor-shell[data-ui-mode="figma"] .layout-guide-section > h3 {
+  white-space: nowrap;
+  gap: 6px;
+}
 .inspector-heading-actions {
   display: inline-flex;
   align-items: center;
   gap: 3px;
+  min-width: 0;
+  flex: 0 1 auto;
 }
 .editor-shell[data-ui-mode="figma"] .inspector [data-property-section="effects"] {
   position: relative;
@@ -1225,6 +1232,7 @@
   align-items: center;
   gap: 3px;
   min-width: 0;
+  max-width: 100%;
 }
 .figma-shared-style-pill {
   display: inline-flex;
@@ -1232,7 +1240,8 @@
   gap: 3px;
   /* The 112px cap left about 45px for the name and cut a nine-letter style
      name ("Rectangl…", #4721); the wider cap still yields to narrow rows. */
-  max-width: 150px;
+  min-width: 0;
+  max-width: 132px;
   padding: 1px 6px;
   border-radius: 999px;
   background: var(--workspace-selected);

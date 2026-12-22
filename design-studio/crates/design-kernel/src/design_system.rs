@@ -1780,6 +1780,37 @@ fn default_stroke_with_paint(paint: crate::scene::Paint) -> crate::scene::Stroke
     }
 }
 
+fn variable_uses_percent_opacity(s: &DesignSystem, id: &str, seen: &mut Vec<String>) -> bool {
+    if seen.len() >= 16 || seen.iter().any(|item| item == id) {
+        return false;
+    }
+    let Some(var) = s.variables.get(id) else {
+        return false;
+    };
+    seen.push(id.to_owned());
+    let uses_percent = var.values.values().any(|entry| {
+        if let Some(num) = entry.as_f64() {
+            num.is_finite() && num > 1.
+        } else if let Some(alias) = entry.get("alias").and_then(|v| v.as_str()) {
+            variable_uses_percent_opacity(s, alias, seen)
+        } else {
+            false
+        }
+    });
+    seen.pop();
+    uses_percent
+}
+
+fn resolve_opacity_binding_value(s: &DesignSystem, id: &str, value: f64) -> f64 {
+    let mut seen = Vec::new();
+    let scaled = if value > 1. || variable_uses_percent_opacity(s, id, &mut seen) {
+        value / 100.
+    } else {
+        value
+    };
+    scaled.clamp(0., 1.)
+}
+
 fn apply_typed_binding(
     s: &DesignSystem,
     n: &mut Node,
@@ -1821,7 +1852,7 @@ fn apply_typed_binding(
             if !value.is_finite() {
                 return Err("invalid number: expected finite opacity".into());
             }
-            n.opacity = value.clamp(0., 1.);
+            n.opacity = resolve_opacity_binding_value(s, id, value);
             return Ok(());
         }
         "visible" => {
@@ -1988,7 +2019,11 @@ fn apply_typed_binding(
                 return Ok(());
             }
             (Some("opacity"), None, None, None) => {
-                paint.opacity = parse_f64(val)?;
+                let value = parse_f64(val)?;
+                if !value.is_finite() {
+                    return Err("invalid number: expected finite opacity".into());
+                }
+                paint.opacity = resolve_opacity_binding_value(s, id, value);
                 return Ok(());
             }
             (Some("stops"), Some(stop_idx), Some("color"), None) => {
@@ -2031,7 +2066,11 @@ fn apply_typed_binding(
                 return Ok(());
             }
             (Some("paint"), Some("opacity"), None, None, None) => {
-                stroke.paint.opacity = parse_f64(val)?;
+                let value = parse_f64(val)?;
+                if !value.is_finite() {
+                    return Err("invalid number: expected finite opacity".into());
+                }
+                stroke.paint.opacity = resolve_opacity_binding_value(s, id, value);
                 return Ok(());
             }
             (Some("paint"), Some("stops"), Some(stop_idx), Some("color"), None) => {

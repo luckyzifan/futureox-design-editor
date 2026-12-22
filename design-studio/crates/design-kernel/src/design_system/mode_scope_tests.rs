@@ -1174,3 +1174,44 @@ fn sketch_layout_receipts_coexist_with_resolvable_variable_bindings() {
     assert_eq!(node.bindings["sketchStack"], "true");
     assert_eq!(node.bindings["sketchFixedUnpinnedAxes"], "[true,true]");
 }
+
+#[test]
+fn opacity_variable_bindings_scale_figma_percentages_while_preserving_unit_values() {
+    let mut doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 42, "id": "d", "name": "OpacityScale",
+        "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["pct", "subtle", "unit"]}],
+        "nodes": {
+            "pct": {
+                "id": "pct", "kind": "rectangle", "width": 50., "height": 50.,
+                "fills": [{"kind": "solid", "color": "#112233", "opacity": 1.}],
+                "bindings": {"opacity": "halfPct", "fills.0.opacity": "halfPct"}
+            },
+            "subtle": {
+                "id": "subtle", "kind": "rectangle", "width": 50., "height": 50.,
+                "variableModes": {"c": "Low"},
+                "bindings": {"opacity": "mixedPct"}
+            },
+            "unit": {
+                "id": "unit", "kind": "rectangle", "width": 50., "height": 50.,
+                "bindings": {"opacity": "halfUnit"}
+            }
+        },
+        "designSystem": {
+            "collections": {"c": {"name": "Theme", "modes": ["Default", "Low"], "defaultMode": "Default"}},
+            "activeModes": {"c": "Default"},
+            "variables": {
+                "halfPct": {"name": "Half", "collection": "c", "kind": "number", "values": {"Default": 50., "Low": 25.}},
+                "mixedPct": {"name": "Subtle", "collection": "c", "kind": "number", "values": {"Default": 50., "Low": 1.}},
+                "halfUnit": {"name": "Legacy", "collection": "c", "kind": "number", "values": {"Default": 0.5, "Low": 0.25}}
+            },
+            "styles": {}
+        }
+    }))
+    .unwrap();
+    validate(&doc).unwrap();
+    resolve(&mut doc).unwrap();
+    assert!((doc.nodes["pct"].opacity - 0.5).abs() < 1e-9);
+    assert!((doc.nodes["pct"].fills[0].opacity - 0.5).abs() < 1e-9);
+    assert!((doc.nodes["subtle"].opacity - 0.01).abs() < 1e-9);
+    assert!((doc.nodes["unit"].opacity - 0.5).abs() < 1e-9);
+}

@@ -185,7 +185,8 @@ export function PropertyVariableSlot({ editor, nodeId, path, additionalPaths, ki
     </div>
   )
   const displayValue = formatBoundPropertyValue(node, path)
-  return <div ref={slotRef} className="property-variable-slot" data-variable-path={path}>
+  return <div ref={slotRef} className="property-variable-slot" data-variable-path={path}
+    data-bound={bound ? 'true' : undefined} data-preserve-field={preserveField ? 'true' : undefined}>
     {(!bound || (preserveField && children != null)) && <div className="property-variable-field">{children}
       {!bound && <button ref={opener} type="button" aria-label={tr(applyLabel)} aria-expanded={open} onClick={() => setOpen(value => !value)}>{tr('应用变量')}</button>}
     </div>}

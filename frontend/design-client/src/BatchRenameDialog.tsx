@@ -5,6 +5,7 @@ import { AppSelect } from './AppSelect'
 import { applyBatchRename, planBatchRename, type BatchRenameOptions } from './batch-rename'
 import { batchRenameIsCurrent, batchRenameSnapshot, closeBatchRename, recordBatchRenameFormat, subscribeBatchRename, type BatchRenameSession } from './batch-rename-session'
 import { modalKeyDown } from './modal-keyboard'
+import { useInterfacePreferences } from './interface-preference'
 import { batchRenameHelp, batchRenameOverflow, batchRenameStatus, useProfessionalDialogText } from './professional-dialog-messages'
 import './batch-rename-dialog.css'
 
@@ -22,6 +23,7 @@ export function BatchRenameDialog({ editor }: { editor: Editor }) {
 }
 function RenamePreview({ editor, session }: { editor: Editor; session: BatchRenameSession }) {
   const { locale, tr } = useProfessionalDialogText()
+  const { uiMode } = useInterfacePreferences()
   const id = useId(), dialog = useRef<HTMLElement>(null), backdrop = useRef<HTMLDivElement>(null), first = useRef<HTMLInputElement>(null)
   const [renameTo, setRenameTo] = useState(''), [prefix, setPrefix] = useState(''), [suffix, setSuffix] = useState(''), [find, setFind] = useState(''), [replace, setReplace] = useState('')
   const [activeField, setActiveField] = useState<'renameTo' | 'prefix' | 'suffix' | 'find' | 'replace'>('renameTo')
@@ -83,14 +85,17 @@ function RenamePreview({ editor, session }: { editor: Editor; session: BatchRena
             <label>{tr('替换为')}<input value={replace} maxLength={200} onFocus={() => setActiveField('replace')} onChange={event => { setReplace(event.target.value); setFailure('') }} /></label>
           </div>
           <div className="batch-rename-tokens" role="toolbar" aria-label={tr('插入名称格式')}>
-            {([['%*', locale === 'en' ? 'Current name' : '当前名称'], ['%n', locale === 'en' ? 'Number ↑' : '升序编号 ↑'], ['%N', locale === 'en' ? 'Number ↓' : '降序编号 ↓'],
-              ['%w', locale === 'en' ? 'Width' : '宽度'], ['%h', locale === 'en' ? 'Height' : '高度'], ['%p', locale === 'en' ? 'Parent name' : '父级名称']] as const)
+            {(uiMode === 'sketch'
+              ? [['%*', locale === 'en' ? 'Current name' : '当前名称'], ['%n', locale === 'en' ? 'Number ↑' : '升序编号 ↑'], ['%N', locale === 'en' ? 'Number ↓' : '降序编号 ↓'],
+                 ['%w', locale === 'en' ? 'Width' : '宽度'], ['%h', locale === 'en' ? 'Height' : '高度'], ['%p', locale === 'en' ? 'Parent name' : '父级名称']] as const
+              : [['$&', locale === 'en' ? 'Current name' : '当前名称'], ['$n', locale === 'en' ? 'Number ↑' : '升序编号 ↑'], ['$N', locale === 'en' ? 'Number ↓' : '降序编号 ↓'],
+                 ['$W', locale === 'en' ? 'Width' : '宽度'], ['$H', locale === 'en' ? 'Height' : '高度']] as const)
               .map(([token, label]) => <button type="button" key={token} aria-label={`${label} ${token}`} title={label}
                 disabled={activeField === 'find'}
                 onClick={() => {
                   if (activeField === 'find') return
                   const append = (previous: string) => (previous + token).slice(0, 200)
-                  if (token === '%*' && (activeField === 'prefix' || activeField === 'suffix')) {
+                  if ((token === '%*' || token === '$&') && (activeField === 'prefix' || activeField === 'suffix')) {
                     setActiveField('renameTo')
                     setRenameTo(previous => previous.includes('%*') || previous.includes('$&') ? previous : append(previous))
                   } else if (activeField === 'prefix') setPrefix(append)

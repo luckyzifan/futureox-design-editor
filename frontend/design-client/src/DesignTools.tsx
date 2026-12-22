@@ -6,6 +6,8 @@ import { hasLogic } from './prototype-logic'
 import { normalizePrototypeKey, type PrototypeTrigger } from './prototype-triggers'
 import { validatePrototype } from './automation/interactions'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
+import { useInterfacePreferences } from './interface-preference'
+import { applySharedStyleInDraft, type SharedStyleField } from './shared-style-apply'
 import { ColorSwatchPicker } from './ColorInput'
 import { DeferredPanel } from './deferred-panel'
 import { loadPrototypePlayer, loadVariablesPanel } from './design-tools-loaders'
@@ -14,9 +16,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { useEditorPanelSlice } from './editor-selectors'
 import type { Editor } from './engine'
 import { hasExtendedPrototypeTriggers, uid, type DesignDocument } from './model'
-import { applySharedStyleInDraft } from './shared-style-apply'
 import { variableVisibleForBinding } from './variable-editing'
-import { interfacePreference } from './interface-preference'
 import { sharedStyleValue } from './shared-style-value'
 import {
   captureNodeStyleBindings,
@@ -68,8 +68,42 @@ function includeTargetNode(
   return current ? [...nodes, current] : nodes
 }
 
+function jsonClone<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T
+}
+
+function styleKindBadgeLabel(kind: string, locale: 'zh-CN' | 'en'): string {
+  if (locale === 'en') {
+    if (kind === 'paint') return 'Fill'
+    if (kind === 'text') return 'Text'
+    if (kind === 'effect') return 'Effect'
+    if (kind === 'grid') return 'Grid'
+    return kind
+  }
+  if (kind === 'paint') return '填充样式'
+  if (kind === 'text') return '文字样式'
+  if (kind === 'effect') return '效果样式'
+  if (kind === 'grid') return '网格样式'
+  return kind
+}
+
+function styleFieldForKind(kind: string): SharedStyleField {
+  return kind === 'paint' ? 'fills' : kind === 'effect' ? 'effects' : kind === 'grid' ? 'layoutGrids' : 'textStyle'
+}
+
+function clearRemovedStyleRefs(refs: Record<string, string>, styleId: string): string[] {
+  const removed: string[] = []
+  for (const [refField, refId] of Object.entries(refs)) {
+    if (refId !== styleId) continue
+    delete refs[refField]
+    removed.push(refField)
+  }
+  return removed
+}
+
 export function DesignTools({ editor, onClose, initialTab = 'variables', embedded = false, allowPrototype = true, onPresent }: { editor: Editor; onClose: () => void; initialTab?: DesignToolsTab; embedded?: boolean; allowPrototype?: boolean; onPresent?: (startNode?: string) => void }) {
   const { locale, tr } = useProfessionalDialogText()
+  const { uiMode } = useInterfacePreferences()
   const { doc, selection, page } = useEditorPanelSlice(
     editor,
     panel => ({ doc: panel.doc, selection: panel.selection, page: panel.page }),
@@ -101,6 +135,8 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
   }, [doc, page])
   const [requestedTab, setTab] = useState<DesignToolsTab>(initialTab),
     [name, setName] = useState(''),
+    [renamingStyleId, setRenamingStyleId] = useState<string | null>(null),
+    [renameStyleDraft, setRenameStyleDraft] = useState(''),
     [version, setVersion] = useState(1),
     [preview, setPreview] = useState<{ startNode?: string } | null>(null),
     [error, setError] = useState('')
@@ -268,21 +304,22 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                     disabled={!n || (kind === 'grid' && !(n.layoutGrids?.length || n.layoutGrid))}
                     onClick={() =>
                       change('保存共享样式', (s) => {
-                        const isSketch = interfacePreference.getSnapshot().uiMode === 'sketch'
-                        const field = kind === 'paint' ? 'fills' : kind === 'effect' ? 'effects' : kind === 'grid' ? 'layoutGrids' : 'textStyle'
-                        const includeLayerExtras = isSketch && kind === 'paint' && (n.strokes.length > 0 || n.effects.length > 0)
-                        const bindings = captureNodeStyleBindings(field, n, includeLayerExtras)
+                        const field = styleFieldForKind(kind)
+                        const archiveLayerStyle = uiMode === 'sketch' && kind === 'paint' && (n.strokes.length > 0 || n.effects.length > 0)
+                        const bindings = captureNodeStyleBindings(field, n, archiveLayerStyle)
                         s.styles[uid()] = {
                           name: name || `${n.name} ${kind}`,
                           kind,
-                          ...(includeLayerExtras
+                          // Only Sketch layer styles archive strokes/effects alongside fills.
+                          // Figma paint styles strictly own fills.
+                          ...(archiveLayerStyle
                             ? {
-                                strokes: structuredClone(n.strokes),
-                                effects: structuredClone(n.effects),
+                                strokes: jsonClone(n.strokes),
+                                effects: jsonClone(n.effects),
                               }
                             : {}),
                           ...(bindings ? { bindings } : {}),
-                          value: structuredClone(sharedStyleValue(kind, n)),
+                          value: jsonClone(sharedStyleValue(kind, n)),
                         }
                       })
                     }
@@ -293,17 +330,72 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
               </div>
               {Object.entries(system.styles).length > 0 && (
                 <div className="dialog-list">
-                  {Object.entries(system.styles).map(([id, s]) => (
-                    <div className="feature-row local-file-row" key={id} style={{ flexWrap: 'wrap' }}>
-                      <strong style={{ flex: 1, minWidth: 0 }}>{s.name}</strong>
-                      <span className="dialog-badge">{s.kind}</span>
+                  {Object.entries(system.styles).map(([id, s]) => {
+                    const isRenaming = renamingStyleId === id
+                    const commitStyleRename = () => {
+                      const trimmed = renameStyleDraft.trim()
+                      if (!trimmed || trimmed.length > 512) return
+                      change('重命名共享样式', sys => {
+                        if (sys.styles[id]) sys.styles[id].name = trimmed
+                      })
+                      setRenamingStyleId(null)
+                    }
+                    const removeStyle = () => {
+                      editor.change('删除共享样式', draft => {
+                        if (!draft.designSystem?.styles[id]) return
+                        delete draft.designSystem.styles[id]
+                        for (const candidate of Object.values(draft.nodes)) {
+                          if (candidate.styleRefs) {
+                            const removed = clearRemovedStyleRefs(candidate.styleRefs, id)
+                            if (removed.includes('fills')) delete candidate.sketchLayerStyleOverridden
+                            if (!Object.keys(candidate.styleRefs).length) delete candidate.styleRefs
+                          }
+                          const overrides = candidate.instance?.overrides
+                          if (!overrides) continue
+                          for (const [overrideKey, fields] of Object.entries(overrides)) {
+                            const refs = fields.styleRefs
+                            if (!refs || typeof refs !== 'object' || Array.isArray(refs)) continue
+                            clearRemovedStyleRefs(refs as Record<string, string>, id)
+                            if (!Object.keys(refs).length) delete fields.styleRefs
+                            if (!Object.keys(fields).length) delete overrides[overrideKey]
+                          }
+                        }
+                      })
+                      if (renamingStyleId === id) setRenamingStyleId(null)
+                    }
+                    return (
+                    <div className="feature-row local-file-row" key={id} data-style-id={id} style={{ flexWrap: 'wrap' }}>
+                      {isRenaming ? (
+                        <div style={{ display: 'flex', flex: 1, minWidth: 0, gap: 4, alignItems: 'center' }}>
+                          <input
+                            aria-label={locale === 'en' ? 'Rename style' : '重命名样式'}
+                            value={renameStyleDraft}
+                            maxLength={512}
+                            autoFocus
+                            onChange={e => setRenameStyleDraft(e.currentTarget.value)}
+                            onKeyDown={e => {
+                              if (e.key === 'Enter') { e.preventDefault(); commitStyleRename() }
+                              else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setRenamingStyleId(null) }
+                            }}
+                          />
+                          <button type="button" className="dialog-btn" onClick={commitStyleRename}>
+                            {locale === 'en' ? 'Save' : '保存'}
+                          </button>
+                          <button type="button" className="dialog-btn" onClick={() => setRenamingStyleId(null)}>
+                            {locale === 'en' ? 'Cancel' : '取消'}
+                          </button>
+                        </div>
+                      ) : (
+                        <strong style={{ flex: 1, minWidth: 0 }}>{s.name}</strong>
+                      )}
+                      <span className="dialog-badge" data-style-kind={s.kind}>{styleKindBadgeLabel(s.kind, locale)}</span>
                       <button
                         type="button"
                         className="dialog-btn"
                         disabled={!n}
                         onClick={() =>
                           editor.change('应用共享样式', draft => {
-                            const field = s.kind === 'paint' ? 'fills' : s.kind === 'effect' ? 'effects' : s.kind === 'grid' ? 'layoutGrids' : 'textStyle'
+                            const field = styleFieldForKind(s.kind)
                             for (const targetId of selection) applySharedStyleInDraft(draft, targetId, field, id)
                           })
                         }
@@ -316,20 +408,43 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                         disabled={!n}
                         onClick={() =>
                           change('更新共享样式', (sys) => {
-                            const isSketch = interfacePreference.getSnapshot().uiMode === 'sketch'
-                            sys.styles[id].value = structuredClone(sharedStyleValue(s.kind, n))
-                            if (s.kind === 'paint' && isSketch) {
-                              sys.styles[id].strokes = structuredClone(n.strokes)
-                              sys.styles[id].effects = structuredClone(n.effects)
+                            sys.styles[id].value = jsonClone(sharedStyleValue(s.kind, n))
+                            const archiveLayerStyle = uiMode === 'sketch' && s.kind === 'paint'
+                            if (s.kind === 'paint') {
+                              if (archiveLayerStyle && (n.strokes.length || n.effects.length)) {
+                                sys.styles[id].strokes = jsonClone(n.strokes)
+                                sys.styles[id].effects = jsonClone(n.effects)
+                              } else {
+                                delete sys.styles[id].strokes
+                                delete sys.styles[id].effects
+                              }
                             }
-                            const field = s.kind === 'paint' ? 'fills' : s.kind === 'effect' ? 'effects' : s.kind === 'grid' ? 'layoutGrids' : 'textStyle'
-                            const nextBindings = captureNodeStyleBindings(field, n, isSketch && s.kind === 'paint' && (n.strokes.length > 0 || n.effects.length > 0))
+                            const field = styleFieldForKind(s.kind)
+                            const nextBindings = captureNodeStyleBindings(field, n, archiveLayerStyle && (n.strokes.length > 0 || n.effects.length > 0))
                             if (nextBindings) sys.styles[id].bindings = nextBindings
                             else delete sys.styles[id].bindings
                           })
                         }
                       >
                         {tr('用选中图层更新')}
+                      </button>
+                      {!isRenaming && (
+                        <button
+                          type="button"
+                          className="dialog-btn"
+                          data-testid={`design-tools-style-rename-${id}`}
+                          onClick={() => { setRenamingStyleId(id); setRenameStyleDraft(s.name) }}
+                        >
+                          {locale === 'en' ? 'Rename' : '重命名'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="dialog-btn"
+                        data-testid={`design-tools-style-delete-${id}`}
+                        onClick={removeStyle}
+                      >
+                        {locale === 'en' ? 'Delete' : '删除'}
                       </button>
                       {Object.keys(system.variables).length > 0 && styleBindableSlots(s).length > 0 && (
                         <details style={{ width: '100%', marginTop: 4 }} data-testid={`design-tools-style-vars-${id}`}>
@@ -371,7 +486,8 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                         </details>
                       )}
                     </div>
-                  ))}
+                    )
+                  })}
                 </div>
               )}
             </section>

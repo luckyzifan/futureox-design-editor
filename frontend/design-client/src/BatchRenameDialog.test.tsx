@@ -9,6 +9,7 @@ import { blank, node } from './model'
 import { BatchRenameDialog } from './BatchRenameDialog'
 import { batchRenameSnapshot, closeBatchRename, lastBatchRenameFormat } from './batch-rename-session'
 import { dispatchEditorCommand } from './editor-commands'
+import { interfacePreference } from './interface-preference'
 let root: Root, mount: HTMLDivElement, canvas: HTMLDivElement, dom: any, editor: Editor, a: string, b: string
 beforeEach(async () => {
   dom = installDom(['window', 'document', 'navigator', 'HTMLElement', 'HTMLInputElement', 'Node', 'Event', 'KeyboardEvent'])
@@ -21,7 +22,7 @@ beforeEach(async () => {
   editor = new Editor(doc); editor.select([a, b])
 })
 afterEach(async () => {
-  await act(async () => root.unmount()); closeBatchRename(editor); editor.dispose(); vi.restoreAllMocks(); dom.window.close(); vi.unstubAllGlobals()
+  await act(async () => root.unmount()); closeBatchRename(editor); editor.dispose(); interfacePreference.reset(); vi.restoreAllMocks(); dom.window.close(); vi.unstubAllGlobals()
 })
 const dialog = () => document.querySelector<HTMLElement>('[role="dialog"]')!
 const button = (value: string) => [...document.querySelectorAll<HTMLButtonElement>('.batch-rename-dialog button')].find(item => item.textContent === value)!
@@ -98,6 +99,7 @@ test('unmount dismisses pending request and leaves no inert background', async (
   expect(batchRenameSnapshot(editor)).toBeNull(); expect(document.querySelector('[aria-modal="true"]')).toBeNull(); expect(canvas.hasAttribute('inert')).toBe(false)
 })
 test('Sketch tokens, case toggle and regex preview fail closed, then record the last format', async () => {
+  interfacePreference.set({ uiMode: 'sketch' })
   await open()
   const token = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('.batch-rename-tokens button')].find(item => item.textContent === label)!
   await act(async () => token('当前名称').click())
