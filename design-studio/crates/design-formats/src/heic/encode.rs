@@ -162,16 +162,20 @@ fn assemble(
             meta.len()
         ));
     }
-    let mut mdat_payload = Vec::with_capacity(color_extent + alpha_extent);
-    mdat_payload.extend_from_slice(&(color.slice.len() as u32).to_be_bytes());
-    mdat_payload.extend_from_slice(&color.slice);
-    mdat_payload.extend_from_slice(&(alpha.slice.len() as u32).to_be_bytes());
-    mdat_payload.extend_from_slice(&alpha.slice);
-    let mdat = iso_box(b"mdat", &mdat_payload);
-    let mut file = Vec::with_capacity(ftyp.len() + meta.len() + mdat.len());
+    let mdat_payload_len = color_extent + alpha_extent;
+    let mdat_size = 8u64
+        .checked_add(mdat_payload_len as u64)
+        .filter(|size| *size <= u32::MAX as u64)
+        .ok_or("HEIC file exceeds 4 GiB")?;
+    let mut file = Vec::with_capacity(ftyp.len() + meta.len() + mdat_size as usize);
     file.extend(ftyp);
     file.extend(meta);
-    file.extend(mdat);
+    file.extend_from_slice(&(mdat_size as u32).to_be_bytes());
+    file.extend_from_slice(b"mdat");
+    file.extend_from_slice(&(color.slice.len() as u32).to_be_bytes());
+    file.extend_from_slice(&color.slice);
+    file.extend_from_slice(&(alpha.slice.len() as u32).to_be_bytes());
+    file.extend_from_slice(&alpha.slice);
     if &file[4..12] != b"ftypheic" {
         return Err("HEIC file did not start with the heic brand".into());
     }

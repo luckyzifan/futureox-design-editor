@@ -574,6 +574,27 @@ mod tests {
     }
 
     #[test]
+    fn compensated_unorm255_fma_constants_match_division_for_every_byte() {
+        const R_HI: f32 = 1.0 / 255.0;
+        const R_LO: f32 = -2.319175824e-10;
+        // Mirrors unorm255_simd.hpp: blend zero lanes back to the input so
+        // IEEE signed zero survives the reciprocal multiply-add.
+        fn convert(x: f32) -> f32 {
+            let fast = x.mul_add(R_HI, x * R_LO);
+            if x == 0.0 { x } else { fast }
+        }
+        for byte in 0..=255u8 {
+            let x = f32::from(byte);
+            assert_eq!(
+                convert(x).to_bits(),
+                (x / 255.0_f32).to_bits(),
+                "byte {byte} differed from exact division"
+            );
+        }
+        assert_eq!(convert(-0.0).to_bits(), (-0.0_f32 / 255.0_f32).to_bits());
+    }
+
+    #[test]
     fn strided_rows_and_extend_f32_le_match_reference() {
         let floats = [1.0_f32, -0.0, 3.5, f32::INFINITY, -123.456];
         let mut fast = Vec::new();

@@ -258,10 +258,7 @@ impl VectorGeometry {
                     .into(),
             );
         }
-        for (curves, fill) in [
-            (&self.fill, true),
-            (self.stroke.as_ref().unwrap_or(&self.fill), false),
-        ] {
+        fn validate_curves(curves: &[Curve], fill: bool) -> Result<(), String> {
             let mut open = false;
             for curve in curves {
                 let coords: &[f64] = match curve {
@@ -287,15 +284,22 @@ impl VectorGeometry {
             if fill && open {
                 return Err("Fill contours must close explicitly".into());
             }
+            Ok(())
+        }
+        validate_curves(&self.fill, true)?;
+        if let Some(stroke) = &self.stroke {
+            validate_curves(stroke, false)?;
         }
         Ok(())
     }
     pub fn paths(&self) -> Result<(Path, Path), String> {
         self.validate()?;
-        Ok((
-            decode(&self.fill),
-            decode(self.stroke.as_ref().unwrap_or(&self.fill)),
-        ))
+        let fill = decode(&self.fill);
+        let stroke = match &self.stroke {
+            Some(stroke) => decode(stroke),
+            None => fill.clone(),
+        };
+        Ok((fill, stroke))
     }
     pub fn scale(&mut self, sx: f64, sy: f64) {
         if let Some(source) = &mut self.corner_source {

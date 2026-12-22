@@ -22,13 +22,15 @@ fn prefixPixel(x:u32,line:u32)->vec2<i32>{
 }
 fn prefixDecline(line:u32,reason:u32){prefixMetadata.lines[line]=vec4<u32>(0u,0u,0u,reason);atomicAdd(&prefixMetadata.declined,1u);}
 fn prefixCoefficient(distance:u32)->PrefixInt {
- let cw=rfLoad(0u);var value=PrefixInt(0u);
- for(var i=0u;i<cw&&i<4u;i=i+1u){value[i]=rfLoad(4u+cw*(1u+distance)+i);}
+ let dimensions:vec2<u32>=rfDimensions();let cw:u32=rfLoadAt(0u,dimensions);var value=PrefixInt(0u);
+ var at:vec2<i32>=rfPoint(4u+cw*(1u+distance),dimensions);
+ for(var i=0u;i<cw&&i<4u;i=i+1u){value[i]=rfLoadPoint(at);at=rfNextPoint(at,dimensions);}
  return value;
 }
 fn prefixDenominator()->PrefixInt {
- let cw=rfLoad(0u);var value=PrefixInt(0u);
- for(var i=0u;i<cw&&i<4u;i=i+1u){value[i]=rfLoad(4u+i);}
+ let dimensions:vec2<u32>=rfDimensions();let cw:u32=rfLoadAt(0u,dimensions);var value=PrefixInt(0u);
+ var at:vec2<i32>=rfPoint(4u,dimensions);
+ for(var i=0u;i<cw&&i<4u;i=i+1u){value[i]=rfLoadPoint(at);at=rfNextPoint(at,dimensions);}
  return value;
 }
 // One workgroup owns a row. Integer addition is associative under the

@@ -114,8 +114,9 @@ export class BoxPrefix {
     this.lastPasses=0
     const sourceView=source.createView(),kernelView=kernel.createView(),blankView=blank.createView(),targetView=target.createView()
     let groups:{buffer:GPUBuffer;compute:GPUBindGroup;render:GPUBindGroup}|undefined
+    const params=u.slice();params[240]=1;params[251]=0;params[253]=0;params[254]=9;params[255]=19
     for(let at=0;at<lines;at+=band){
-      const count=Math.min(band,lines-at),params=u.slice();params[200]=at;params[240]=1;params[251]=0;params[253]=0;params[254]=9;params[255]=19
+      const count=Math.min(band,lines-at);params[200]=at
       const {buffer,offset=0}=uniform(params)
       // Only the uniform slot moves between bands. An arena rollover gives
       // the new buffer its own bindings before encoding the next band.
