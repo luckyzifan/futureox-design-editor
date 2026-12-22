@@ -523,7 +523,7 @@ export function CanvasTextEditor({
             if (resource) doc.fonts = withFontResource(doc.fonts, id, resource)
           }
           if (edited.has('text')) {
-            updateTextLayerTitle(n, latest.current.text)
+            if (!n.connector) updateTextLayerTitle(n, latest.current.text)
             n.text = latest.current.text
           }
           if (edited.has('fontSize')) n.fontSize = latest.current.fontSize
@@ -942,8 +942,36 @@ export function CanvasTextEditor({
     return bindInlineTypography(editor, { field, apply: command => applyTypography(command, field) })
   })
   const geometry = useMemo(() => indexTextGeometry(layout, !!draft.textPath), [layout, draft.textPath])
+  const verticalText = draft.textStyle?.writingMode === 'vertical' && !draft.textPath
+  const verticalWrapped = verticalText && !!draft.textStyle?.wrap && draft.height > 0
+  const flowStart = (g: { y: number; size: number; pathTransform?: Matrix }) => g.pathTransform ? g.y : g.y - g.size
+  const flowEnd = (g: { y: number; size: number; advance: number; pathTransform?: Matrix }) =>
+    g.pathTransform ? g.y + g.advance : g.y - g.size + g.advance
+  const columnLeft = (line: TextLine) => {
+    if (!verticalWrapped || !layout) return 0
+    const index = layout.lines.indexOf(line)
+    let x = 0
+    for (let i = 0; i < index; i++) x += layout.lines[i].width
+    return x
+  }
   const point = (offset: number, lineHint?: TextLine, affinity: CaretAffinity = caretAffinity) => {
     const l = lineHint ?? geometry.line(offset, affinity)
+    if (verticalText) {
+      const columnX = l ? columnLeft(l) : 0
+      const glyphs = l ? geometry.glyphs(l) : []
+      const covering = glyphs.find(g => g.clusterEnd > offset)
+      const anchor = covering ?? glyphs.at(-1)
+      const boundary = covering ? flowStart(covering) : anchor ? flowEnd(anchor) : l?.y ?? 0
+      const columnWidth = l?.width || draft.fontSize * 1.35
+      return {
+        x: columnX + columnWidth / 2,
+        y: boundary,
+        flat: { x: columnX, y: boundary },
+        height: columnWidth,
+        pose: undefined,
+        vertical: true,
+      }
+    }
     const {covering, previous} = geometry.lookup(l, offset)
     let x: number
     let pose = covering?.pathTransform,
@@ -971,7 +999,7 @@ export function CanvasTextEditor({
     if (pose && poseY !== undefined)
       y = poseTop ?? (l ? l.baselineOffset !== undefined ? l.baselineOffset - l.height : l.y - poseY : -draft.fontSize * 0.8)
     const flat = { x, y }
-    return { ...(pose ? apply(pose, flat) : flat), flat, height: l?.height || draft.fontSize * 1.35, pose }
+    return { ...(pose ? apply(pose, flat) : flat), flat, height: l?.height || draft.fontSize * 1.35, pose, vertical: false }
   }
   const hitWithAffinity = (event: React.PointerEvent): { offset: number; affinity: CaretAffinity } => {
     const rect = root.current!.getBoundingClientRect()
@@ -981,6 +1009,33 @@ export function CanvasTextEditor({
     const p = ctm
       ? new DOMPoint(event.clientX, event.clientY).matrixTransform(ctm.inverse())
       : { x: event.clientX - rect.x, y: event.clientY - rect.y }
+    const allLines = layout?.lines ?? [], allGlyphs = layout?.glyphs ?? []
+    if (verticalText) {
+      if (!allLines.length) return { offset: 0, affinity: 'downstream' }
+      let bestLine = allLines[0], bestScore = Infinity, columnX = 0
+      for (const line of allLines) {
+        const left = columnX
+        if (verticalWrapped) columnX += line.width
+        const dx = Math.max(left - p.x, p.x - (left + line.width), 0)
+        const dy = Math.max(line.y - p.y, p.y - (line.y + line.height), 0)
+        const score = Math.max(dx, dy)
+        if (score < bestScore) { bestScore = score; bestLine = line }
+      }
+      const candidates = allGlyphs.filter(g => bestLine.start <= g.cluster && g.cluster < bestLine.end)
+      let best = bestLine.end, distance = Infinity
+      for (const g of candidates) {
+        const d = Math.abs(flowStart(g) - p.y)
+        if (d < distance) { distance = d; best = g.cluster }
+      }
+      const last = candidates.at(-1)
+      if (last) {
+        const d = Math.abs(flowEnd(last) - p.y)
+        if (d < distance) { distance = d; best = bestLine.end }
+      }
+      const lineIdx = allLines.indexOf(bestLine)
+      const affinity: CaretAffinity = best === bestLine.end && isSoftWrapBoundary(allLines, lineIdx) ? 'upstream' : 'downstream'
+      return { offset: best, affinity }
+    }
     const l = layout?.lines.reduce((best, l) =>
       Math.abs(l.y + l.height / 2 - p.y) < Math.abs(best.y + best.height / 2 - p.y) ? l : best,
     )
@@ -1094,6 +1149,14 @@ export function CanvasTextEditor({
     input.current?.selectionDirection === 'backward' ? selection[0] : selection[1],
   ),
     fill = draft.fills[0]?.color || '#222222'
+  const verticalSelection = layout && verticalText
+    ? layout.glyphs.filter(g => g.cluster < selection[1] && g.clusterEnd > selection[0]).map(g => {
+        const line = geometry.line(g.cluster)
+        const columnX = line ? columnLeft(line) : 0
+        const start = flowStart(g), end = flowEnd(g)
+        return { x: columnX, y: start, width: line?.width || g.advance, height: Math.max(0, end - start), pose: undefined }
+      })
+    : null
   // Auto-width text grows past its authored box while typing. The edit surface
   // must cover the laid-out glyphs so a click after the original width still
   // lands in the editor instead of closing it.
@@ -1102,12 +1165,16 @@ export function CanvasTextEditor({
   const displayMatrix = uprightTextMatrix(matrix, surfaceWidth, surfaceHeight)
   const screenScale = Math.max(1e-9, Math.hypot(displayMatrix[0], displayMatrix[1]), Math.hypot(displayMatrix[2], displayMatrix[3]))
   const caretWidth = 1 / Math.max(1e-9, Math.hypot(displayMatrix[0], displayMatrix[1]))
+  const caretThickness = 1 / Math.max(1e-9, Math.hypot(displayMatrix[2], displayMatrix[3]))
   const borderWidth = 1 / screenScale
   // The run covering the selection start feeds the toolbar defaults; runs
   // without an explicit fontId/weight inherit the node's text style.
   const activeRun = draft.textRuns?.find(
     (r) => r.start <= selection[0] && selection[0] < Math.max(r.end, r.start + 1),
   )
+  const linkedRunAtCaret = selection[0] === selection[1]
+    ? draft.textRuns?.find(run => !!run.link && run.start <= selection[0] && selection[0] < run.end)
+    : undefined
   const pendingAtCaret = selection[0] === selection[1] && typingStyle.current?.offset === selection[0]
     ? typingStyle.current.patch
     : undefined
@@ -1129,7 +1196,7 @@ export function CanvasTextEditor({
     runFontSize = (pendingAtCaret?.fontSize ?? activeRun?.fontSize ?? draft.fontSize) * styleUnitScale,
     rawRunColor = pendingAtCaret?.color ?? activeRun?.color ?? fill,
     runColorHex = /^#[0-9a-f]{6}$/i.test(rawRunColor) ? rawRunColor : '#222222',
-    runLink = pendingAtCaret?.link ?? activeRun?.link ?? '',
+    runLink = pendingAtCaret?.link ?? linkedRunAtCaret?.link ?? activeRun?.link ?? '',
     runAlign = draft.textStyle?.align ?? 'start'
   const hasRange = selection[0] < selection[1]
   const segments = hasRange ? selectionRunSegments(draft, selection[0], selection[1]) : []
@@ -1156,8 +1223,16 @@ export function CanvasTextEditor({
   }
   const commitLink = (value: string, restoreFocus: boolean): boolean => {
     const trimmed = value.trim()
+    const linkedRun = selection[0] === selection[1]
+      ? latest.current.textRuns?.find(run => !!run.link && run.start <= selection[0] && selection[0] < run.end)
+      : undefined
+    const target: [number, number] = linkedRun ? [linkedRun.start, linkedRun.end] : selection
+    const applyLink = (link: string | undefined) => {
+      if (linkedRun) style({ link }, target, undefined, false)
+      else patchStyle({ link }, target, undefined, false)
+    }
     if (trimmed === '') {
-      patchStyle({ link: undefined }, selection, undefined, false)
+      applyLink(undefined)
       setLinkInputDraft(null)
       setError('')
       if (restoreFocus) select(...selection)
@@ -1167,7 +1242,7 @@ export function CanvasTextEditor({
       setError('请输入 HTTP(S) 或邮件链接')
       return false
     }
-    patchStyle({ link: trimmed }, selection, undefined, false)
+    applyLink(trimmed)
     setLinkInputDraft(null)
     setError('')
     if (restoreFocus) select(...selection)
@@ -1484,7 +1559,16 @@ export function CanvasTextEditor({
             else setLinkDraft(null)
           }}
           onKeyDown={(e) => {
-            if (e.key !== 'Enter' || e.nativeEvent.isComposing) return
+            if (e.nativeEvent.isComposing) return
+            if (e.key === 'Escape') {
+              e.preventDefault()
+              e.stopPropagation()
+              setLinkInputDraft(null)
+              setError('')
+              select(...selection)
+              return
+            }
+            if (e.key !== 'Enter') return
             e.preventDefault()
             e.stopPropagation()
             commitLink(e.currentTarget.value, true)
@@ -1571,15 +1655,15 @@ export function CanvasTextEditor({
           strokeWidth={borderWidth}
           pointerEvents="none"
         />
-        {layout && selectionRects(layout.glyphs, selection, offset => {
+        {layout && (verticalSelection ?? selectionRects(layout.glyphs, selection, offset => {
           const line = geometry.line(offset, caretAffinity)
           return draft.textPath || !line ? point(offset) : { flat: { y: line.y }, height: line.height }
-        }).map(({ x, y, width, height, pose }, i) =>
+        })).map(({ x, y, width, height, pose }, i) =>
           <rect key={i} x={x} y={y} width={width} height={height} transform={pose ? matrixString(pose) : undefined} fill="#0d99ff" fillOpacity={.2} />
         )}
-        {selection[0] === selection[1] && (
-          <rect x={caret.flat.x} y={caret.flat.y} width={caretWidth} height={caret.height} transform={caret.pose?matrixString(caret.pose):undefined} fill="#7755dd" />
-        )}
+        {selection[0] === selection[1] && (caret.vertical
+          ? <rect x={caret.flat.x} y={caret.flat.y - caretThickness / 2} width={caret.height} height={caretThickness} transform={caret.pose?matrixString(caret.pose):undefined} fill="#7755dd" />
+          : <rect x={caret.flat.x} y={caret.flat.y} width={caretWidth} height={caret.height} transform={caret.pose?matrixString(caret.pose):undefined} fill="#7755dd" />)}
       </svg>
       <textarea
         ref={input}
@@ -1589,10 +1673,10 @@ export function CanvasTextEditor({
         spellCheck={false}
         style={{
           position: 'absolute',
-          left: caret.x,
-          top: caret.y,
-          width: 1,
-          height: caret.height,
+          left: caret.vertical ? caret.flat.x : caret.x,
+          top: caret.vertical ? caret.flat.y : caret.y,
+          width: caret.vertical ? caret.height : 1,
+          height: caret.vertical ? 1 : caret.height,
           opacity: 0,
           padding: 0,
           border: 0,
