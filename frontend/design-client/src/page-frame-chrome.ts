@@ -15,7 +15,7 @@ export function frameTitleShown(entry: SceneEntry, node: DesignNode, selected: R
   if (node.kind !== 'frame' && node.kind !== 'section') return false
   if (uiMode === 'figma') {
     if (node.instance || node.instanceOrigin) return entry.depth === 0 && selected.has(entry.id)
-    if (entry.depth === 0 || parent?.kind === 'section' || node.component || node.componentSet) return true
+    if (entry.depth === 0 || parent?.kind === 'section' || node.component || node.componentSet || selected.has(entry.id)) return true
     return false
   }
   if ((node.instance || node.instanceOrigin) && !selected.has(entry.id)) return false
