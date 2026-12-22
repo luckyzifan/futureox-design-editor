@@ -157,7 +157,7 @@ export function autoLayoutInsertionParent(
   const parents = allParents(doc)
   const eligible = (id: string | undefined): string | undefined => {
     const n = id ? doc.nodes[id] : undefined
-    if (!id || !n || !['frame', 'section', 'group'].includes(n.kind) || n.componentSet || n.instance || n.instanceOrigin) return
+    if (!id || !n || !['frame', 'section', 'group'].includes(n.kind) || n.component || n.componentSet || n.instance || n.instanceOrigin) return
     if (!n.layout || n.layout.mode === 'none') return
     const path = interactivePath(doc, page, id, false, parents)
     if (!path.length || path.some(at => doc.nodes[at]?.instance || doc.nodes[at]?.instanceOrigin)) return

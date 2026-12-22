@@ -68,7 +68,7 @@ fn orbit_doc() -> Document {
     master.component = Some(Box::new(Component {
         slots: BTreeMap::new(),
         variants: BTreeMap::new(),
-        properties: BTreeMap::new(),
+        properties: Default::default(),
         ..Default::default()
     }));
     master.style_refs.insert("fills".into(), "violet".into());

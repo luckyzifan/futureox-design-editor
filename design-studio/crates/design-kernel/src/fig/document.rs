@@ -667,7 +667,7 @@ pub(super) fn apply_component_sets(
             });
             cleaned.insert(prop_id, prop);
         }
-        doc.nodes.get_mut(&id).unwrap().component_set_properties = cleaned;
+        doc.nodes.get_mut(&id).unwrap().component_set_properties = cleaned.into();
     }
     Ok(())
 }
