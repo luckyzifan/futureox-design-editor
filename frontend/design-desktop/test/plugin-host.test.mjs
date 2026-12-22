@@ -473,6 +473,64 @@ test('desktop folders resolve unbuilt dist entries inside a bounded source set',
   }
 })
 
+test('desktop folders reject unbuilt JavaScript module sources before QuickJS parses them', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'futureox-plugin-js-source-'))
+  try {
+    await writePlugin(path.join(root, 'module-source'), {
+      name: 'Module source', id: 'unbuilt.js-module-source', api: '1.0.0', main: 'dist/code.js',
+    }, {
+      'src/code.js': "import { PLUGIN_HEIGHT } from '@/constants'; figma.showUI(__html__, { height: PLUGIN_HEIGHT })",
+    })
+    const found = await scanDeclaredPlugins(root)
+    assert.deepEqual(found.plugins.map(plugin => plugin.id), ['unbuilt.js-module-source'])
+    const host = createPluginDirectoryHost()
+    const [enabled] = host.enableDeclared(found.plugins)
+    await assert.rejects(() => host.read(enabled.grant, ['dist/code.js']), error =>
+      error.code === 'PLUGIN_SOURCE_UNSUPPORTED' && /built JavaScript bundle/.test(error.message))
+  } finally { await rm(root, { recursive: true, force: true }) }
+})
+
+test('#5307 desktop folders resolve Dominant Color-like build entries and UI html inside bounded sources', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'futureox-plugin-dominant-'))
+  try {
+    await writePlugin(path.join(root, 'dominant-like'), {
+      name: 'Dominant Color Toolkit 🎨', id: '744725347356614754', api: '1.0.0',
+      main: 'build/code.js', ui: 'build/ui.html',
+    }, {
+      'src/plugin.ts': "const label: string = 'Dominant Color'; figma.closePlugin(label)",
+      'src/ui.html': '<p>Dominant Color UI</p>',
+      'src/ui.ts': 'export function render() {}',
+      'src/other.ts': 'figma.closePlugin("undeclared")',
+      'lib/plugin.ts': 'figma.closePlugin("outside bounded source dirs")',
+    })
+    await writePlugin(path.join(root, 'missing-like'), {
+      name: 'Missing Dominant', id: 'dominant.missing', api: '1.0.0',
+      main: 'build/code.js', ui: 'build/ui.html',
+    }, {
+      'src/other.ts': 'figma.closePlugin("not the declared entry")',
+      'lib/plugin.ts': 'figma.closePlugin("not bounded")',
+      'src/ui.html': '<p>Missing entry UI</p>',
+    })
+    assert.throws(() => parseDeclaredPluginManifest(JSON.stringify({
+      name: 'Unsafe', id: 'dominant.unsafe', api: '1.0.0', main: '../outside.js', ui: 'build/ui.html',
+    })), /Invalid plugin file/)
+
+    const found = await scanDeclaredPlugins(root)
+    assert.deepEqual(found.plugins.map(plugin => plugin.id), ['744725347356614754'])
+    assert.equal(found.skipped, 1)
+    const host = createPluginDirectoryHost()
+    const [enabled] = host.enableDeclared(found.plugins)
+    const read = await host.read(enabled.grant, ['build/code.js', 'build/ui.html'])
+    assert.match(read.files['build/code.js'], /const label\s*= 'Dominant Color'/)
+    assert.doesNotMatch(read.files['build/code.js'], /: string/)
+    assert.equal(read.files['build/ui.html'], '<p>Dominant Color UI</p>')
+    await assert.rejects(() => host.read(enabled.grant, ['src/other.ts']), /not declared/)
+    await assert.rejects(() => host.read(enabled.grant, ['lib/plugin.ts']), /not declared/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 test('plugin catalog watcher closes self-renamed Windows extended-length paths and refreshes on removal', async () => {
   const folder = 'C:\\Users\\Demo\\AppData\\plugins\\late\\dist'
   assert.equal(isWatchedFolderSelfRename(folder, '\\\\?\\C:\\Users\\Demo\\AppData\\plugins\\late\\dist', 'win32'), true)

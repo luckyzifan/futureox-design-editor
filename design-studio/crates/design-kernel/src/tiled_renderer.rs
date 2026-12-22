@@ -992,6 +992,9 @@ impl TiledRenderer {
         }
         if !addresses.is_empty() {
             source.prepare(options)?;
+            // Preparing must not move the raster source under an already
+            // validated instruction: that would publish pixels from another
+            // revision under this instruction's identity.
             ensure_source_revision(source, instruction)?;
             let requests = self.tile_requests(
                 index,

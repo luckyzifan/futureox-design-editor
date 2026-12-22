@@ -1,6 +1,5 @@
 import { Inflate } from 'fflate'
 import { documentPatch } from './document-patch'
-import { serializeDocumentJson } from './document-compact-json'
 import { yieldToHost } from './kernel/host-yield'
 import type { DesignDocument } from './model'
 
@@ -340,6 +339,7 @@ export class ResidentDocumentEncoder {
   private text?: DocumentText
   private installJson?: string
   private tail: Promise<unknown> = Promise.resolve()
+  private pending = 0
   constructor(private send: (request: CodecDelta) => Promise<CodecReceipt>,
     prepared?: { document: DesignDocument; json: string }) {
     // The session supplies this only after its private adoption certificate and
@@ -349,6 +349,13 @@ export class ResidentDocumentEncoder {
       this.installJson = prepared.json
       this.text = { json: prepared.json }
     }
+  }
+  /** Resolve after all queued codec sends settle; used to order host reset. */
+  settled(): Promise<void> {
+    return this.tail.then(() => undefined, () => undefined)
+  }
+  hasPending(): boolean {
+    return this.pending > 0
   }
   /** Drop cached JSON after a delta save. The codec base and previous root stay. */
   releaseRetainedText() {
@@ -362,8 +369,9 @@ export class ResidentDocumentEncoder {
     return materializeDocumentJson(await this.encodeText(document))
   }
   encodeText(document: DesignDocument): Promise<DocumentText> {
+    this.pending++
     const work = this.tail.then(() => this.perform(document))
-    this.tail = work.catch(() => {})
+    this.tail = work.then(() => { this.pending-- }, () => { this.pending-- })
     return work
   }
   private async perform(document: DesignDocument): Promise<DocumentText> {
@@ -374,17 +382,15 @@ export class ResidentDocumentEncoder {
     const fieldOrder = Object.keys(document).filter(key => document[key as keyof DesignDocument] !== undefined)
     const nodeOrder = Object.keys(document.nodes)
     const request = (install: boolean): CodecDelta => {
-      const effectiveInstallJson = install
-        ? (installJson ?? (nodeOrder.length >= 2048 ? serializeDocumentJson(document) : undefined))
-        : undefined
-      const syntheticInstallJson = install && installJson === undefined && effectiveInstallJson !== undefined
+      const preparedInstall = install ? installJson : undefined
+      const delta = install && preparedInstall === undefined ? undefined : changed
       return {
         owner: this.owner, base: install ? 0 : this.sequence, sequence: this.sequence + 1, install,
-        ...(effectiveInstallJson !== undefined ? { installJson: effectiveInstallJson } : {}),
+        ...(preparedInstall !== undefined ? { installJson: preparedInstall } : {}),
         fieldOrder, nodeOrder,
-        fields: syntheticInstallJson ? [] : fieldOrder.filter(key => key !== 'nodes' && (install && effectiveInstallJson === undefined || Object.hasOwn(changed!.fields, key)))
+        fields: fieldOrder.filter(key => key !== 'nodes' && (delta ? Object.hasOwn(delta.fields, key) : true))
           .map(key => [key, document[key as keyof DesignDocument]]),
-        nodes: syntheticInstallJson ? [] : (install && effectiveInstallJson === undefined ? nodeOrder : Object.keys(changed!.nodes).filter(id => !!document.nodes[id]))
+        nodes: (delta ? Object.keys(delta.nodes).filter(id => !!document.nodes[id]) : nodeOrder)
           .map(id => [id, document.nodes[id]]),
       }
     }

@@ -303,7 +303,9 @@ export class PluginController {
         const postMessagePayloadCap = Math.ceil(PLUGIN_LIMITS.messageBytes * 4 / 3) + 65536
         const showUiPayloadCap = offlineCodegenUi
           ? Math.max(PLUGIN_LIMITS.payloadBytes, PLUGIN_LIMITS.codegenUiBytes * 2 + 65536)
-          : PLUGIN_LIMITS.payloadBytes
+          : bundle.sketchAdapter === true
+            ? Math.max(PLUGIN_LIMITS.payloadBytes, PLUGIN_LIMITS.sketchUiBytes * 2 + 65536)
+            : PLUGIN_LIMITS.payloadBytes
         const host = context.newFunction('__host', (opHandle, payloadHandle) => {
           try {
             const op = context.getString(opHandle)
@@ -432,6 +434,53 @@ export class PluginController {
   get flushes() { return this.session ? this.session.flushes : this.released?.flushes ?? 0 }
   get pluginId() { return this.pluginIdValue }
   get applying() { return this.session ? this.session.applying : this.released?.applying ?? false }
+  /** Dispatch a bounded local sketch://plugin/<plugin-id>/<command-id> UI URL to the declared HandleURL action. */
+  dispatchSketchUrl(rawUrl: string): Promise<void> | void {
+    if (typeof rawUrl !== 'string' || rawUrl.length > 16384 || /[\u0000-\u001f\u007f]/.test(rawUrl))
+      throw new PluginApiError('invalid_value', 'Sketch plugin URL is invalid')
+    let parsed: URL
+    try { parsed = new URL(rawUrl) } catch { throw new PluginApiError('invalid_value', 'Sketch plugin URL is invalid') }
+    if (parsed.protocol !== 'sketch:' || parsed.hostname !== 'plugin')
+      throw new PluginApiError('unsupported_api', 'Only sketch://plugin/... URLs are supported')
+    const pathParts = parsed.pathname.split('/').filter(Boolean)
+    if (pathParts.length < 2 || pathParts.length > 4 || pathParts.some(part => part.length > 160))
+      throw new PluginApiError('invalid_value', 'Sketch plugin URL path is invalid')
+    let pluginId: string
+    let commandId: string
+    try {
+      pluginId = decodeURIComponent(pathParts[0])
+      commandId = decodeURIComponent(pathParts[1])
+    } catch {
+      throw new PluginApiError('invalid_value', 'Sketch plugin URL path is invalid')
+    }
+    if (pluginId !== this.pluginIdValue)
+      throw new PluginApiError('unsupported_api', 'Sketch plugin URL targets a different plugin')
+    if (!/^[A-Za-z0-9._:-]{1,80}$/.test(commandId))
+      throw new PluginApiError('invalid_value', 'Sketch plugin URL command is invalid')
+    const rawQuery = parsed.search.startsWith('?') ? parsed.search.slice(1) : ''
+    if (rawQuery.length > 16384) throw new PluginApiError('plugin_limit', 'Sketch plugin URL query is too large')
+    const query: Record<string, string> = {}
+    if (rawQuery) {
+      const pairs = rawQuery.split('&')
+      if (pairs.length > 16) throw new PluginApiError('plugin_limit', 'Sketch plugin URL has too many query parameters')
+      for (const pair of pairs) {
+        const separator = pair.indexOf('=')
+        let key: string
+        try { key = decodeURIComponent(separator >= 0 ? pair.slice(0, separator) : pair) } catch {
+          throw new PluginApiError('invalid_value', 'Sketch plugin URL query key is invalid')
+        }
+        const value = separator >= 0 ? pair.slice(separator + 1) : ''
+        if (!/^[A-Za-z0-9._:-]{1,80}$/.test(key) || value.length > 16384)
+          throw new PluginApiError('invalid_value', 'Sketch plugin URL query is invalid')
+        if (Object.prototype.hasOwnProperty.call(query, key))
+          throw new PluginApiError('invalid_value', 'Sketch plugin URL query repeats a parameter')
+        query[key] = value
+      }
+    }
+    if (this.closed) throw new PluginApiError('plugin_closed', 'The plugin has finished')
+    return this.dispatch(`globalThis.__deliverSketchAction('HandleURL', ${JSON.stringify(commandId)}, ${JSON.stringify({ query })})`)
+  }
+
   /** Context this launch resolved to: default (design), inspect, or codegen. */
   get mode(): PluginLaunchMode { return this.modeValue }
   get editorType(): PluginEditorType { return pluginEditorType(this.modeValue) }

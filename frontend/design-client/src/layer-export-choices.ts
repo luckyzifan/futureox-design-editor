@@ -1,4 +1,4 @@
-import type { SketchExportSize } from './export-metadata'
+import { normalizePrefixSuffix, type ExportAffixMode, type SketchExportSize } from './export-metadata'
 import type { ExportSetting } from './model'
 import { supportsAvifEncode } from './export'
 
@@ -88,10 +88,23 @@ export function figmaMultiplierSuffix(value: number): string | undefined {
   return undefined
 }
 
-/** Keep a hand-written suffix. Replace only an empty suffix or the suffix of the previous preset. */
-export function nextFigmaExportSuffix(current: string, previous: SketchExportSize, next: SketchExportSize): string {
+/** Keep a hand-written suffix. Replace only an empty suffix or the suffix of the previous preset.
+ * Prefix naming synthesizes its own `2x_`/`512w_` token, so auto suffixes stay empty there. */
+export function nextFigmaExportSuffix(
+  current: string,
+  previous: SketchExportSize,
+  next: SketchExportSize,
+  mode: ExportAffixMode = 'suffix',
+): string {
   const previousAuto = previous.unit === 'x' ? figmaMultiplierSuffix(previous.value) : undefined
   const automatic = previousAuto !== undefined && current === previousAuto
+  if (mode === 'prefix') {
+    if (next.unit !== 'x') return automatic ? '' : current
+    const auto = figmaMultiplierSuffix(next.value)
+    if (auto === undefined) return current
+    if (current === '' || automatic) return ''
+    return current
+  }
   if (next.unit !== 'x') return automatic ? '' : current
   const auto = figmaMultiplierSuffix(next.value)
   if (auto === undefined) return current
@@ -107,10 +120,17 @@ export function layerExportNamingSetting<T extends Pick<ExportSetting, 'format' 
   size: SketchExportSize,
   figmaMode: boolean,
   encodedFormat: string = setting.format,
+  mode: ExportAffixMode = 'suffix',
 ): T {
   if (size.unit !== 'x') {
-    const suffix = setting.suffix || `@${size.value}${size.unit}`
+    const raw = setting.suffix
+    const suffix = mode === 'prefix'
+      ? (raw ? normalizePrefixSuffix(raw) : `${size.value}${size.unit}_`)
+      : (raw || `@${size.value}${size.unit}`)
     return { ...setting, scale: 1, suffix }
+  }
+  if (mode === 'prefix' && setting.suffix) {
+    return { ...setting, suffix: normalizePrefixSuffix(setting.suffix) }
   }
   if (figmaMode && (encodedFormat === 'svg' || encodedFormat === 'pdf-vector')) {
     return { ...setting, scale: 1 }

@@ -7341,8 +7341,10 @@ impl Engine {
         })
     }
 
+    /// Resolve layout/page assets before deriving instruction/revision.
     fn prepared_instruction_for(&mut self, options: &RenderOptions) -> Result<crate::render_instruction::RenderInstruction, String> {
-        if !options.view.zoom.is_finite() || options.view.zoom <= 0. {
+        let zoom = options.view.zoom;
+        if !zoom.is_finite() || zoom <= 0. {
             return Err("Invalid camera zoom for a render instruction".into());
         }
         self.prepare_frame(options)?;

@@ -59,14 +59,17 @@ export function rotateCopiesTarget(editor: Editor): SketchRotateCopiesTarget | n
   const { doc, page, selection, busy } = editor.state
   if (interfacePreference.getSnapshot().uiMode !== 'sketch' || busy || editor.interactionActive ||
       !selection.length || selection.length > MAX_ROTATE_COPIES) return null
+  if (selection.some(id => doc.nodes[id]?.kind === 'section')) return null
   try {
     const plan = prepareDuplication(doc, selection, { kind: 'world-offset', x: 0, y: 0 },
       { fresh: true, singleStep: true, mutable: false })
     const roots = plan.content.roots, parents = editor.parentMap()
+    // Sections are page containers, not rotate-copy operands.
+    if (!roots.length || roots.some(id => !doc.nodes[id] || doc.nodes[id].kind === 'section')) return null
     // Native layout owns the placement of flow children, so a rotated copy
     // would not keep its authored transform. Absolute children keep their
     // transform inside a layout container and containers themselves stay valid.
-    if (!roots.length || roots.some(id => !doc.nodes[id]?.sizing?.absolute && activeLayout(doc, parents.get(id) ?? ''))) return null
+    if (roots.some(id => !doc.nodes[id]?.sizing?.absolute && activeLayout(doc, parents.get(id) ?? ''))) return null
     // Rotating inside a non-uniformly scaled parent would author a shear the
     // Sketch exporter cannot represent. Fail closed instead of generating an
     // unexportable copy.

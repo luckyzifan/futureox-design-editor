@@ -361,6 +361,40 @@ function pageFrameIds(doc: DesignDocument, pageId: string): string[] {
   return ids
 }
 
+/** Strip authored frame fills that Sketch excludes from exports. Mirrors the
+ * native PNG rule: a frame owns its descendants' export flags, so nested
+ * frames are only checked when they themselves become export roots. */
+function omitExportFrameFills(doc: DesignDocument, pageId: string, target: ExportTarget): DesignDocument {
+  const ids: string[] = []
+  if (target.kind === 'selection') {
+    for (const id of target.nodeIds) {
+      const node = doc.nodes[id]
+      if (node?.kind === 'frame' && node.fills.length && !isSketchFrameFillIncludedInExport(doc, node)) ids.push(id)
+    }
+  } else {
+    const page = doc.pages.find(item => item.id === pageId)
+    if (!page) return doc
+    const seen = new Set<string>()
+    const stack = [...page.children]
+    while (stack.length) {
+      const id = stack.pop()!
+      if (seen.has(id)) continue
+      seen.add(id)
+      const node = doc.nodes[id]
+      if (!node) continue
+      if (node.kind === 'frame') {
+        if (node.fills.length && !isSketchFrameFillIncludedInExport(doc, node)) ids.push(id)
+      } else if (node.kind === 'section' || node.kind === 'group') {
+        stack.push(...node.children)
+      }
+    }
+  }
+  if (!ids.length) return doc
+  const nodes = { ...doc.nodes }
+  for (const id of ids) nodes[id] = { ...nodes[id], fills: [] }
+  return { ...doc, nodes }
+}
+
 function effectExportMargin(effect: DesignNode['effects'][number], node?: DesignNode): number {
   if (!effect.visible) return 0
   if (
@@ -1585,7 +1619,11 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       const groupNodeId = target.exportGroupContentsOnly && target.groupNodeId ? target.groupNodeId : undefined
       doc = sliceVectorSnapshot(doc, pageId, target.bounds, repeatedVisual, groupNodeId)
     }
-    const issues = pdfVectorIssues(doc, pageId, target)
+    doc = omitExportFrameFills(doc, pageId, target)
+    const issueTarget = target.kind === 'slice' && target.transform
+      ? { ...target, transform: undefined }
+      : target
+    const issues = pdfVectorIssues(doc, pageId, issueTarget)
     if (issues.includes('扩展 sRGB 预览'))
       throw new Error('矢量 PDF 无法保留扩展 sRGB 分量。请导出 Sketch 保留原始数值。')
     if (issues.includes('线性光广色域/HDR 合成'))

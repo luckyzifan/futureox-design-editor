@@ -4,7 +4,7 @@ import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { crc32 as nodeCrc32, inflateRawSync } from 'node:zlib'
 import { renameWithRetry } from './atomic-replace.mjs'
-import { compilePluginTypeScript, PLUGIN_SOURCE_BYTES } from './plugin-source.mjs'
+import { compilePluginTypeScript, PLUGIN_SOURCE_BYTES, validatePluginJavaScript } from './plugin-source.mjs'
 import {
   NATIVE_PLUGIN_EXECUTABLE_BYTES, isNativePluginManifestObject, nativePlatformKey, parseNativePluginManifestValue,
   resolveNativeFolderExecutable, runNativePlugin,
@@ -16,6 +16,7 @@ import {
 export const PLUGIN_MANIFEST_BYTES = 64 * 1024
 export const PLUGIN_FILE_BYTES = 1024 * 1024
 export const PLUGIN_UI_BYTES = 512 * 1024
+export const PLUGIN_SKETCH_UI_BYTES = 2 * 1024 * 1024
 export const PLUGIN_CODEGEN_UI_BYTES = 2 * 1024 * 1024
 export const PLUGIN_ZIP_BYTES = 16 * 1024 * 1024
 export const PLUGIN_ZIP_UNCOMPRESSED_BYTES = 16 * 1024 * 1024
@@ -254,6 +255,7 @@ function parseManifestCapabilities(value) {
 }
 
 export function declaredPluginUiLimitBytes(parsed) {
+  if (parsed?.sketch === true) return PLUGIN_SKETCH_UI_BYTES
   return parsed?.offlineCodegenUi === true ? PLUGIN_CODEGEN_UI_BYTES : PLUGIN_UI_BYTES
 }
 
@@ -1052,21 +1054,50 @@ function entryDir(relative) {
   const index = relative.lastIndexOf('/')
   return index < 0 ? '' : relative.slice(0, index + 1)
 }
+const SOURCE_DIRS = ['src/', 'plugin-src/', 'source/']
+const UI_SOURCE_DIRS = ['src/', 'ui-src/', 'plugin-src/', 'source/', 'ui/', 'src/ui/']
+const BUILD_OUTPUT_DIR = /^(?:dist|build|out)\//
+const GENERIC_ENTRY_STEMS = new Set(['code', 'main', 'bundle', 'index', 'app', 'plugin'])
+const ENTRY_STEM_ALIASES = ['plugin', 'main', 'code', 'index', 'app', 'entry']
+function logicalSourceFile(relative) {
+  const dir = entryDir(relative), base = relative.slice(relative.lastIndexOf('/') + 1)
+  return BUILD_OUTPUT_DIR.test(dir) ? `${dir.replace(BUILD_OUTPUT_DIR, '')}${base}` : base
+}
 /** Bounded source names for an unbuilt official sample. Nothing outside these is read. */
 export function pluginEntrySourcePaths(main) {
   if (entryFlavor(main) !== 'javascript') return [main]
   const stem = entryStem(main), dir = entryDir(main)
   const paths = [`${dir}${stem}.ts`, `${dir}${stem}.tsx`]
-  if (dir) paths.push(`${stem}.ts`, `${stem}.tsx`)
-  for (const source of ['src/', 'plugin-src/', 'source/'])
-    paths.push(`${source}${stem}.ts`, `${source}${stem}.tsx`, `${source}${stem}.js`)
+  if (dir) paths.push(`${stem}.ts`, `${stem}.tsx`, `${stem}.js`)
+  const logical = BUILD_OUTPUT_DIR.test(dir) ? `${dir.replace(BUILD_OUTPUT_DIR, '')}${stem}` : stem
+  const names = [logical]
+  if (GENERIC_ENTRY_STEMS.has(stem.toLowerCase())) {
+    const logicalDir = logical.slice(0, logical.lastIndexOf('/') + 1)
+    for (const alias of ENTRY_STEM_ALIASES) {
+      const name = `${logicalDir}${alias}`
+      if (!names.includes(name)) names.push(name)
+    }
+  }
+  if (logical !== stem && !names.includes(stem)) names.push(stem)
+  for (const source of SOURCE_DIRS) {
+    for (const name of names) {
+      paths.push(`${source}${name}.ts`, `${source}${name}.tsx`, `${source}${name}.js`)
+      paths.push(`${source}${name}/index.ts`, `${source}${name}/index.tsx`, `${source}${name}/index.js`)
+    }
+  }
   return [...new Set(paths)]
 }
 export function pluginUiSourcePaths(ui) {
   const base = ui.slice(ui.lastIndexOf('/') + 1)
+  const dir = entryDir(ui)
   const paths = [ui]
-  if (entryDir(ui)) paths.push(base)
-  for (const source of ['src/', 'ui-src/', 'plugin-src/', 'source/']) paths.push(`${source}${base}`)
+  if (dir) paths.push(base)
+  const logical = logicalSourceFile(ui)
+  const names = [logical]
+  if (logical !== base) names.push(base)
+  for (const source of UI_SOURCE_DIRS) {
+    for (const name of names) paths.push(`${source}${name}`)
+  }
   return [...new Set(paths)]
 }
 
@@ -1088,6 +1119,7 @@ function packageSizeLimitError(relative, typeSource, limit) {
   if (typeSource) return Object.assign(new Error('Plugin source file exceeds the size limit'), { code: 'PLUGIN_SOURCE_LIMIT' })
   if (limit === PLUGIN_MANIFEST_BYTES) return Object.assign(new Error('Plugin manifest exceeds the 64 KiB size limit'), { code: 'PLUGIN_MANIFEST_TOO_LARGE' })
   if (limit === PLUGIN_CODEGEN_UI_BYTES) return Object.assign(new Error('Offline codegen plugin UI exceeds the 2 MiB size limit'), { code: 'PLUGIN_UI_TOO_LARGE' })
+  if (limit === PLUGIN_SKETCH_UI_BYTES) return Object.assign(new Error('Sketch panel UI exceeds the 2 MiB size limit'), { code: 'PLUGIN_UI_TOO_LARGE' })
   if (limit === PLUGIN_UI_BYTES || relative.endsWith('.html')) return Object.assign(new Error('Plugin UI exceeds the 512 KiB size limit'), { code: 'PLUGIN_UI_TOO_LARGE' })
   return Object.assign(new Error('Plugin file is too large'), { code: 'PLUGIN_FILE_TOO_LARGE' })
 }
@@ -1180,7 +1212,8 @@ async function readPluginEntry(rootReal, main, compile) {
         if (!compile) return source
         throw Object.assign(new Error(`${candidate} uses TSX/JSX, which the bounded type stripper cannot load`), { code: 'PLUGIN_SOURCE_UNSUPPORTED' })
       }
-      return compile && entryFlavor(candidate) === 'typescript' ? compilePluginTypeScript(source) : source
+      if (!compile) return source
+      return entryFlavor(candidate) === 'typescript' ? compilePluginTypeScript(source) : validatePluginJavaScript(source)
     }
     throw error
   }
@@ -1709,14 +1742,14 @@ async function readArchiveEntry(entry, relative) {
       const content = archiveFiles.get(relative)
       const flavor = entryFlavor(relative)
       if (flavor === 'tsx') throw Object.assign(new Error(`${relative} uses TSX/JSX, which the bounded type stripper cannot load`), { code: 'PLUGIN_SOURCE_UNSUPPORTED' })
-      return flavor === 'typescript' ? compilePluginTypeScript(content) : content
+      return flavor === 'typescript' ? compilePluginTypeScript(content) : validatePluginJavaScript(content)
     }
     for (const candidate of pluginEntrySourcePaths(relative)) {
       if (!archiveFiles.has(candidate)) continue
       const content = archiveFiles.get(candidate)
       const flavor = entryFlavor(candidate)
       if (flavor === 'tsx') throw Object.assign(new Error(`${candidate} uses TSX/JSX, which the bounded type stripper cannot load`), { code: 'PLUGIN_SOURCE_UNSUPPORTED' })
-      return flavor === 'typescript' ? compilePluginTypeScript(content) : content
+      return flavor === 'typescript' ? compilePluginTypeScript(content) : validatePluginJavaScript(content)
     }
     throw Object.assign(new Error(`Missing built plugin entry ${relative}. Build the plugin to generate the JavaScript named by main.`), { code: 'PLUGIN_FILE_MISSING' })
   }

@@ -73,7 +73,7 @@ export function SketchFindColor({editor,doc,close}: {editor:Editor;doc:DesignDoc
       <div className="sketch-find-well">
         <ColorSwatchPicker
           label={caption + label('色板', ' swatch')}
-          value={displayColorHex(value) || '#000000'}
+          value={displayColorHex(value) || (/^#[0-9a-f]{6,8}$/i.test(value) || /^color\(/i.test(value.trim()) ? value : '#000000')}
           onChange={next => patch({ value: next, variable: '' })}
         />
         <input aria-label={caption+label('颜色',' color')} ref={search?input:undefined}

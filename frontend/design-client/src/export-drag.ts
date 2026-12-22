@@ -131,7 +131,7 @@ export async function buildLayerDragExportFiles(
       if (!iconPng && format === 'png') iconPng = bytes
       const ext = setting.format === 'jpeg' ? 'jpg' : setting.format === 'pdf-vector' ? 'pdf' : setting.format
       const affixMode = settingIndex >= 0 ? readSketchExportAffixMode(doc, layer, settingIndex) : 'suffix'
-      const naming = layerExportNamingSetting(setting, size, figmaMode, format)
+      const naming = layerExportNamingSetting(setting, size, figmaMode, format, affixMode)
       const stem = formatLayerExportStem(layer.name || 'layer', naming, affixMode)
       files.push({
         filename: uniqueFilename(stem, ext, usedNames),
