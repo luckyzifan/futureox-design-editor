@@ -407,7 +407,10 @@ export function CanvasPrototypeInteractionPopover({
     ...(!action.target ? [{ value: '', label: en ? 'None' : '无' }] : []),
     ...destinationIds.map(id => ({ value: id, label: document.nodes[id]?.name || id })),
   ]
-  const originOptions = OVERLAY_ORIGINS.map(item => ({ value: item.value, label: en ? item.en : item.zh }))
+  const originOptions = [
+    ...(action.kind === 'swap-overlay' ? [{ value: '' as const, label: en ? 'Inherit current overlay' : '继承当前浮层' }] : []),
+    ...OVERLAY_ORIGINS.map(item => ({ value: item.value, label: en ? item.en : item.zh })),
+  ]
   const transitionOptions = [
     { value: '', label: en ? 'Smart Animate' : '智能动画' },
     ...styles.map(style => ({ value: style, label: labels[style] })),
@@ -470,8 +473,8 @@ export function CanvasPrototypeInteractionPopover({
           onChange={nextKind => {
             updateInteraction(en ? 'Change prototype action' : '修改原型动作', (_, targetAction) => {
               targetAction.kind = nextKind
-              if (nextKind === 'overlay' || nextKind === 'swap-overlay') {
-                targetAction.overlayPosition ??= { origin: 'center', padding: 24, background: true }
+              if (nextKind === 'overlay') {
+                targetAction.overlayPosition ??= { origin: 'center', padding: 0, background: true }
               } else {
                 delete targetAction.overlayPosition
               }
@@ -540,18 +543,22 @@ export function CanvasPrototypeInteractionPopover({
         <span>{en ? 'Position' : '浮层位置'}</span>
         <AppSelect
           ariaLabel={en ? 'Overlay position' : '浮层位置'}
-          value={action.overlayPosition?.origin ?? 'center'}
+          value={action.overlayPosition?.origin ?? (action.kind === 'swap-overlay' ? '' : 'center')}
           minMenuWidth={160}
           options={originOptions}
           onChange={origin => {
             updateInteraction(en ? 'Change overlay position' : '修改浮层位置', (_, targetAction) => {
+              if (origin === '') {
+                delete targetAction.overlayPosition
+                return
+              }
               const previous = targetAction.overlayPosition
               targetAction.overlayPosition = {
                 ...previous,
                 origin,
                 x: origin === 'manual' ? (previous?.x ?? 0) : undefined,
                 y: origin === 'manual' ? (previous?.y ?? 0) : undefined,
-                padding: previous?.padding ?? 24,
+                padding: previous?.padding ?? 0,
                 background: previous?.background ?? true,
               }
             })

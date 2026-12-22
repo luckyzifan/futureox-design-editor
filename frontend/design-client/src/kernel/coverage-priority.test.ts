@@ -77,3 +77,14 @@ test('grid repair matches the unindexed scan for fractional phases and mixed den
   expect(indexed).toEqual(order)
   expect(actual).toEqual(expected)
 })
+
+test('visible refinement always precedes the offscreen rim, even without any history', () => {
+  const view = { x: 0, y: 0, width: 512, height: 512 }
+  const visible = planTiles(view, 1)[0]
+  const rim = { ...visible, key: 'rim', x: 511 }
+  for (const residents of [[], [visible]]) {
+    const priority = new Map()
+    expect(prioritizeUncoveredTiles([rim, visible], residents, view, priority)).toEqual([visible, rim])
+    expect(priority.get(rim)).toBe(2)
+  }
+})

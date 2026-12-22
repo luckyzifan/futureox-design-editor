@@ -224,7 +224,7 @@ pub(crate) fn next_glass_consumer<'a>(
             .backdrop_effect()
             .is_some_and(|e| e.evaluated_glass().is_some())
         || lower.effects.iter().filter(|e| e.visible).count() != 1
-        || crate::interop::sketch_binding(doc, lower, "sketchSourceBlur").is_some()
+        || crate::interop::sketch_binding(doc, lower, crate::sketch_keys::SOURCE_BLUR).is_some()
     {
         return None;
     }
@@ -237,7 +237,7 @@ pub(crate) fn next_glass_consumer<'a>(
         && upper
             .backdrop_effect()
             .is_some_and(|e| e.kind == "background-blur" || e.evaluated_glass().is_some())
-        && crate::interop::sketch_binding(doc, upper, "sketchSourceBlur").is_none()
+        && crate::interop::sketch_binding(doc, upper, crate::sketch_keys::SOURCE_BLUR).is_none()
         && upper.effects.iter().filter(|e| e.visible).count() == 1
         && GlassShape::from_node(lower).is_some()
         && GlassShape::from_node(upper).is_some())

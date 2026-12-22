@@ -12,12 +12,17 @@ pub struct SketchExportOptions {
     /// mesh rasterizer to 8..=2048. Defaults to 512 instead of the historical
     /// silently blurry 192 px bake (#4823).
     pub mesh_raster_size: u32,
+    /// When true (compatibility export), deterministically deduplicate
+    /// conflicting embedded fonts that share a Sketch PostScript name instead
+    /// of refusing the whole export (#4996). Strict export leaves this false.
+    pub resolve_font_conflicts: bool,
 }
 
 impl Default for SketchExportOptions {
     fn default() -> Self {
         Self {
             mesh_raster_size: 512,
+            resolve_font_conflicts: false,
         }
     }
 }

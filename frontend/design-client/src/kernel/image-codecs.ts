@@ -1,8 +1,9 @@
 import type { GpuNode, GpuPaint } from './gpu/types'
 import { mipLevelsFor } from './gpu/renderer-surface-math'
-import { VectorEngine, image_mip_level, source_jpeg_srgb8, srgb8_band_window } from '../generated/design-kernel/design_kernel'
+import { VectorEngine, image_mip_level, source_jpeg_srgb8, srgb8_band_window, wide_image_gaussian_pixels, wide_image_gaussian_source_window } from '../generated/design-kernel/design_kernel'
 
-export { source_jpeg_srgb8 as decodeSourceJpeg, srgb8_band_window as decodeSrgbBand }
+export { source_jpeg_srgb8 as decodeSourceJpeg, srgb8_band_window as decodeSrgbBand,
+  wide_image_gaussian_pixels as projectGaussianPixels, wide_image_gaussian_source_window as gaussianSourceWindow }
 
 /** Validate a bounded in-memory image with the same decoder used by the editor. */
 export function verifyKernelImage(dataUrl: string) {

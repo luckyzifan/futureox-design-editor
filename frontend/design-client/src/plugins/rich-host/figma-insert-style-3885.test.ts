@@ -125,6 +125,11 @@ it('generic native replacement preserves its following-run default (unchanged)',
   const {text}=fixture()
   replaceTextRange(text,3,3,inserted)
   expect(text.text).toBe('A😀🧩中B')
-  expect(storageStyle(text.textRuns?.find(run=>run.start===3&&run.end===5))).toEqual(right)
+  // Adjacent runs with identical style may coalesce. Check both UTF-16
+  // units of the inserted emoji and all original characters on either side.
+  for (let offset = 0; offset < text.text.length; offset++) {
+    const range = text.textRuns?.find(run => run.start <= offset && offset < run.end)
+    expect(storageStyle(range)).toEqual(offset < 3 ? left : right)
+  }
   console.log('FIGMA_3885 '+JSON.stringify({case:'generic-native-following',exactOriginalBehavior:true}))
 })

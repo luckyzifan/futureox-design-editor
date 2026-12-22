@@ -1059,6 +1059,57 @@ fn playable_action(
             background_opacity: None,
             close_on_outside_click: None,
         });
+    } else if kind == "overlay"
+        && let Some(target_id) = mapped.target.as_deref()
+        && let Some(target_rec) = ctx.records.get(target_id)
+    {
+        let fields = fig_overlay_frame_fields(target_rec);
+        if !fields.is_empty() {
+            let origin = match fields.get("overlayPositionType").and_then(Value::as_str) {
+                Some("TOP_LEFT") => "top-left",
+                Some("TOP_CENTER") => "top-center",
+                Some("TOP_RIGHT") => "top-right",
+                Some("BOTTOM_LEFT") => "bottom-left",
+                Some("BOTTOM_CENTER") => "bottom-center",
+                Some("BOTTOM_RIGHT") => "bottom-right",
+                _ => "center",
+            };
+            let close = fields
+                .get("overlayBackgroundInteraction")
+                .and_then(Value::as_str)
+                .map(|v| v == "CLOSE_ON_CLICK_OUTSIDE");
+            let mut background = true;
+            let mut background_color = None;
+            let mut background_opacity = None;
+            if let Some(app) = fields.get("overlayBackgroundAppearance") {
+                match app.get("backgroundType").and_then(Value::as_str) {
+                    Some("NONE") => background = false,
+                    Some("SOLID_COLOR") => {
+                        background = true;
+                        if let Some(c) = app.get("backgroundColor") {
+                            let ch = |k: &str| {
+                                (c.get(k).and_then(Value::as_f64).unwrap_or(0.).clamp(0., 1.)
+                                    * 255.)
+                                    .round() as u8
+                            };
+                            background_color = Some(format!("#{:02x}{:02x}{:02x}", ch("r"), ch("g"), ch("b")));
+                            background_opacity = c.get("a").and_then(Value::as_f64).map(|a| a.clamp(0., 1.));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            mapped.overlay_position = Some(OverlayPosition {
+                origin: origin.into(),
+                x: None,
+                y: None,
+                padding: 0.,
+                background,
+                background_color,
+                background_opacity,
+                close_on_outside_click: close,
+            });
+        }
     }
     Ok(mapped)
 }

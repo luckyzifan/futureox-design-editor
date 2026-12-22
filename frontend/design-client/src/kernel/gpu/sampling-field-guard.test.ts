@@ -189,3 +189,23 @@ test('runBoxAxis rebases shift-invariant box passes beyond 2^20 to (0,0) and res
   expect(seenInputRect).toEqual({ x: -8, y: 0, w: 80, h: 64 })
   expect(result.rect).toEqual(farOutput)
 })
+
+test('#5129 wide Gaussian accepts an exact level-zero projection but never substitutes it for a requested mip', async () => {
+  const { renderer } = rendererFixture(true)
+  renderer.scene.coherentSamples = false
+  renderer.imageMips = true
+  const paint = { kind: 'image', image: 'data:image/png;base64,AA==', color: '#ffffff', fit: 'cover' }
+  const output = { x: 0, y: 0, w: 32, h: 32 }
+  const node = { rect: output, wideImageGaussian: { output }, fills: [paint], matrix: [1, 0, 0, 1, 0, 0], size: [32, 32] }
+  renderer.baseDims = () => [256, 256]
+  const stop = new Error('base plane requested')
+  renderer.managedImageLoader = vi.fn(() => { throw stop })
+  await expect(renderer.projectedImageGaussian(node)).rejects.toThrow('Unsupported bounded image Gaussian renderer')
+  expect(renderer.managedImageLoader).not.toHaveBeenCalled()
+  const enlarged = { ...node, matrix: [32, 0, 0, 32, 0, 0] }
+  await expect(renderer.projectedImageGaussian(enlarged)).rejects.toBe(stop)
+  expect(renderer.managedImageLoader).toHaveBeenCalledWith(paint.image, false, 0)
+  renderer.scene.colorManagement = { documentSpace: 'srgb' }
+  await expect(renderer.projectedImageGaussian(enlarged)).rejects.toThrow('Unsupported bounded image Gaussian renderer')
+  expect(renderer.managedImageLoader).toHaveBeenCalledTimes(1)
+})

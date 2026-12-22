@@ -389,7 +389,7 @@ function __createSketchRuntime(figma) {
   function __makeClassToken(name, statics) {
     return Object.freeze(Object.assign({ __sketchClass: name, toString: function () { return name } }, statics || {}))
   }
-  for (const name of ['MSArtboardGroup', 'MSPage', 'MSSymbolInstance', 'MSSymbolMaster', 'MSTextLayer', 'MSSliceLayer', 'MSShapePathLayer', 'MSOverrideValue'])
+  for (const name of ['MSArtboardGroup', 'MSPage', 'MSSymbolInstance', 'MSSymbolMaster', 'MSTextLayer', 'MSSliceLayer', 'MSShapePathLayer', 'MSBitmapLayer', 'MSOverrideValue'])
     globalThis[name] = __makeClassToken(name)
   // CocoaScript NSString selectors used by package-resource paths.
   for (const [name, fn] of Object.entries({
@@ -859,6 +859,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
     if (node.type === 'INSTANCE') return 'SymbolInstance'
     if (node.type === 'GROUP' || node.type === 'SECTION') return 'Group'
     if (node.type === 'SLICE') return 'Slice'
+    if (node.type === 'RECTANGLE' && node.sketchSourceBitmap === true) return 'Image'
     if (node.type === 'FRAME') {
       if (node.sketchOrdinaryGroup === true) return 'Group'
       try { if (typeof node.getPluginData === 'function' && node.getPluginData('sketch:layerType') === 'Group') return 'Group' } catch (_e) {}
@@ -1174,6 +1175,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
     if (kind === 'SymbolInstance') return 'MSSymbolInstance'
     if (kind === 'Text') return 'MSTextLayer'
     if (kind === 'Slice') return 'MSSliceLayer'
+    if (kind === 'Image') return 'MSBitmapLayer'
     return 'MSShapeGroup'
   }
   function legacyClassToken(node) {
@@ -2850,10 +2852,20 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
   const __actionContext = (function () {
     const raw = typeof __pluginMeta === 'object' && __pluginMeta && __pluginMeta.actionContext && typeof __pluginMeta.actionContext === 'object'
       ? Object.assign({}, __pluginMeta.actionContext) : null
-    if (__selectionEvent) return {
-      document: __doc,
-      oldSelection: __selectionEvent.oldIds.map(id => __doc.getLayerWithID(id)).filter(Boolean),
-      newSelection: __doc.selectedLayers.layers,
+    if (__selectionEvent) {
+      // Native Sketch selection actions use objectID(), but keep the existing
+      // modern wrappers/ids so mixed legacy and DOM plugins remain compatible.
+      const actionLayer = function (layer) {
+        if (layer && typeof layer.objectID !== 'function') {
+          Object.defineProperty(layer, 'objectID', { value: function () { return layer.id } })
+        }
+        return layer
+      }
+      return {
+        document: __doc,
+        oldSelection: __selectionEvent.oldIds.map(id => __doc.getLayerWithID(id)).filter(Boolean).map(actionLayer),
+        newSelection: __doc.selectedLayers.layers.map(actionLayer),
+      }
     }
     if (!raw) return { document: __doc, oldSelection: [], newSelection: __doc.selectedLayers.layers }
     if (Array.isArray(raw.exports)) {

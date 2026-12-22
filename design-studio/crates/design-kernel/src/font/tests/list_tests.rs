@@ -208,7 +208,7 @@ fn a_nested_item_indents_further_and_numbers_its_own_level() {
         .collect();
     assert_eq!(
         markers.iter().map(|m| m.0).collect::<Vec<_>>(),
-        ["1.", "1.", "2.", "2."]
+        ["1.", "a.", "b.", "2."]
     );
     assert!(
         markers[1].1 > markers[0].1 + 20.,

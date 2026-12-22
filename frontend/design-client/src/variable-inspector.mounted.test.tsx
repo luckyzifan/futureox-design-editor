@@ -1,6 +1,5 @@
 // Real React events and Editor/WASM. No pixel or GPU claim.
-// @ts-expect-error jsdom runtime dependency
-import { JSDOM } from 'jsdom'
+import { installDom, installTestGlobals } from './test-dom'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -15,19 +14,15 @@ import { interfacePreference } from './interface-preference'
 import { decodeDocumentBinary, encodeDocumentBinary } from './kernel/binfmt'
 
 const bootstrap = await vi.hoisted(async () => {
-  // @ts-expect-error jsdom runtime dependency
-  const { JSDOM } = await import('jsdom')
-  const dom = new JSDOM('<!doctype html><html><body></body></html>')
-  for (const key of ['window', 'document', 'navigator']) vi.stubGlobal(key, key === 'window' ? dom.window : dom.window[key])
+  const { installDom } = await import('./test-dom')
+  const dom = installDom(['window', 'document', 'navigator'], '<!doctype html><html><body></body></html>', 'about:blank')
   return dom
 })
 bootstrap.window.close()
 let dom: any, root: Root, editor: Editor
 beforeEach(() => {
-  dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://design.invalid/' })
-  for (const key of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLInputElement', 'HTMLTextAreaElement', 'HTMLSelectElement', 'Node', 'Element', 'Event', 'MouseEvent', 'KeyboardEvent'])
-    vi.stubGlobal(key, key === 'window' ? dom.window : dom.window[key])
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  dom = installDom(['window', 'document', 'navigator', 'HTMLElement', 'HTMLInputElement', 'HTMLTextAreaElement', 'HTMLSelectElement', 'Node', 'Element', 'Event', 'MouseEvent', 'KeyboardEvent'], '<!doctype html><html><body></body></html>', 'https://design.invalid/')
+  installTestGlobals({ IS_REACT_ACT_ENVIRONMENT: true })
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} })
   interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN' })
   editor = new Editor(blank('Variables'))

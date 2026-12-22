@@ -58,7 +58,7 @@ export const TOOL_COMMANDS: ToolCommand[] = [
   { id: 'set-tool-shape-whiteboard-triangle-up', tool:'shape-whiteboard-triangle-up', label: '白板上三角', category: 'whiteboard' },
   { id: 'set-tool-shape-whiteboard-triangle-down', tool:'shape-whiteboard-triangle-down', label: '白板下三角', category: 'whiteboard' },
   { id: 'set-tool-shape-whiteboard-diamond', tool:'shape-whiteboard-diamond', label: '白板菱形', category: 'whiteboard' },
-  { id: 'set-tool-vector-lasso', tool: 'vector-lasso', label: '套索', category: 'vector' },
+  { id: 'set-tool-vector-lasso', tool: 'vector-lasso', label: '套索', category: 'vector', shortcut: 'Q' },
   { id: 'set-tool-offset-path', tool:'offset-path', label: '偏移路径', category: 'vector' },
   { id: 'set-tool-bend', tool: 'bend', label: '弯折', category: 'vector' },
   { id: 'set-tool-text-path', tool:'text-path', label: '路径文本', category: 'vector' },
