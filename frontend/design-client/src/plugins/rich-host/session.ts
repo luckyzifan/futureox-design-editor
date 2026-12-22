@@ -88,6 +88,7 @@ import {
 import { resolvePageInsert } from './figma-page-order'
 import { listSketchSourceOverrides, sketchSourceOverrideExtension, sketchSourceOverrideParams } from './sketch-source-override-plugin'
 import { handleSketchMaskHostOp, sketchMaskExtension, sketchMaskWithShapeActionExtension } from './sketch-masking'
+import { SKETCH_STYLE_VALUE_KEY, applySketchStyleValueAssignment, handleSketchStyleValueHostOp } from './sketch-style-value'
 import { SKETCH_FILL_ENABLED_KEY, applySketchFillEnabledAssignment, handleSketchFillHostOp } from './sketch-fills'
 import { handleSketchPathHostOp } from './sketch-path-compat'
 import { gridStyleView, handleGridStyleHostOp, legacyGridView } from './grid-style-host'
@@ -143,6 +144,7 @@ type Working = {
   radii: [number, number, number, number]
   strokes: Stroke[]
   fills: Paint[]
+  effects: Effect[]
   strokePrefs: StrokeStylePrefs
   layout: AutoLayout | null
   counterAxisLinked: boolean
@@ -961,7 +963,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       : null
     const defaultStrokes = kind === 'line' || kind === 'vector' ? [stroke()] : []
     return {
-      kind, mask: false, transform: [1, 0, 0, 1, 0, 0], width, height, radii: [0, 0, 0, 0], strokes: defaultStrokes, fills: [],
+      kind, mask: false, transform: [1, 0, 0, 1, 0, 0], width, height, radii: [0, 0, 0, 0], strokes: defaultStrokes, fills: [], effects: [],
       strokePrefs: id ? { ...(committedStrokePrefs.get(id) ?? {}) } : {},
       layout: null, counterAxisLinked: false, sizing: autoTextSizing, constraints: null, textStyle: kind === 'text' ? defaultTextStyle() : null,
       fontSize: 28, text: '', italic: false, textDecoration: 'NONE',
@@ -993,6 +995,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       radii: [...node.radii] as Working['radii'],
       strokes: structuredClone(node.strokes),
       fills: node.fills,
+      effects: node.effects,
       strokePrefs,
       layout: node.layout ? structuredClone(node.layout) : null,
       counterAxisLinked: counterAxisSpacingLinked(pluginStoreDirty ? pluginStore : readPluginData(currentDoc()), id),
@@ -1048,6 +1051,9 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       patch.fills = working.fills
     } else if (key === SKETCH_FILL_ENABLED_KEY) {
       applySketchFillEnabledAssignment(working, value, patch)
+    } else if (key === SKETCH_STYLE_VALUE_KEY) {
+      if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+      applySketchStyleValueAssignment(working, value, patch)
     }
     else if (key === 'strokes') {
       if (!Array.isArray(value) || value.length > 16) throw new PluginApiError('invalid_value', 'strokes must be an array of at most 16 strokes')
@@ -1120,8 +1126,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       const index = { topLeftRadius: 0, topRightRadius: 1, bottomRightRadius: 2, bottomLeftRadius: 3 }[key]
       working.radii[index] = finite(value, key, 0, 1e7)
       patch.radii = [...working.radii]
-    } else if (key === 'effects') patch.effects = mapEffects(value, figmaDocumentColorSpace(currentDoc()))
-    else if (key === 'characters') {
+    } else if (key === 'effects') {
+      working.effects = mapEffects(value, figmaDocumentColorSpace(currentDoc()))
+      patch.effects = working.effects
+    } else if (key === 'characters') {
       if (working.kind !== 'text') throw new PluginApiError('invalid_kind', 'characters is only available on text')
       working.text = shortText(value, 'characters', 100_000)
       working.textRuns = undefined
@@ -3203,6 +3211,12 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         write: (id, key, value) => write(id, key, value),
       })
       if (sketchFill.handled) return sketchFill.value
+      if (op === 'setSketchStyleValue') {
+        return handleSketchStyleValueHostOp(body, {
+          sketchCompatibility: options.sketchCompatibility === true,
+          write: (id, key, value) => write(id, key, value),
+        })
+      }
       if (op === 'listSketchSourceOverrides' || op === 'writeSketchSourceOverrideEditable') {
         if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
         if (op === 'listSketchSourceOverrides') {
