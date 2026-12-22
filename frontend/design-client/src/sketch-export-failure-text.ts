@@ -302,11 +302,12 @@ export function sketchExportBlockedLayers(
   return labels
 }
 
-/** Fallback the refusal dialog can offer: explicit vector baking for geometry,
- * or rasterized PNG export for unsupported features that have no editable
+/** Fallback the refusal dialog can offer: explicit font deduplication for
+ * duplicate embedded PostScript names, vector baking for geometry, or
+ * rasterized PNG export for unsupported features that have no editable
  * Sketch carrier. */
-export function sketchExportFallbackKind(error: unknown): 'bake' | 'rasterize-png' | undefined {
-  if (sketchFontConflict(error)) return undefined
+export function sketchExportFallbackKind(error: unknown): 'resolve-fonts' | 'bake' | 'rasterize-png' | undefined {
+  if (sketchFontConflict(error)) return 'resolve-fonts'
   const text = errorText(error)
   // Worker/timeout/validation failures are not refusal classes; they keep the
   // persistent toast path instead of opening an export-decision dialog.
@@ -387,6 +388,11 @@ const NOTICES: readonly { match: RegExp; zh: (m: RegExpExecArray) => string; en:
     match: /^(?:Sketch:\s*)?document-variable-modes-projected$/,
     zh: () => '多模式变量绑定仅按当前模式投影到 Sketch 色板，其他模式不会在 Sketch 中保留。',
     en: () => 'Multi-mode variable bindings were projected to the active mode in Sketch swatches; other modes are not preserved in Sketch.',
+  },
+  {
+    match: /^(?:Sketch:\s*)?duplicate-embedded-font-dropped:(.+)$/,
+    zh: m => `已自动合并共用 PostScript 名称「${m[1]}」的重复内嵌字体以完成兼容导出；源文档未修改，请保留 .fd 文件。`,
+    en: m => `Deduplicated conflicting embedded fonts sharing PostScript name “${m[1]}” for compatibility export; the source document is unchanged, so keep the .fd file.`,
   },
 ]
 

@@ -1037,6 +1037,32 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         setRefusalChoice(null)
         setStatus(tx(`已将当前页面栅格化并导出为 ${saved.displayName}；可编辑源文档保持不变。`,
           `Rasterized the current page to ${saved.displayName}; the editable source document is unchanged.`))
+      } else if (prompt.fallback === 'resolve-fonts') {
+        const hasMesh = sketchExportMeshPresent(prompt.document)
+        let meshRasterSize = DEFAULT_SKETCH_MESH_RASTER_SIZE
+        let report = await workers.exportSketchReportInWorker(prompt.document, controller.signal, { meshRasterSize, resolveFontConflicts: true })
+        if (!current()) return
+        if (report.notices.length || hasMesh) {
+          const choice = await sketchReview.approve(report.notices, controller.signal, { hasMesh })
+          if (!current()) return
+          if (!choice.approved) { setStatus(tx('已取消导出', 'Export cancelled')); return }
+          if (hasMesh && choice.meshRasterSize !== meshRasterSize) {
+            meshRasterSize = choice.meshRasterSize
+            report = await workers.exportSketchReportInWorker(prompt.document, controller.signal, { meshRasterSize, resolveFontConflicts: true })
+            if (!current()) return
+          }
+        }
+        const { bytes, notices } = report
+        const saved = await saveSingleExport(filename(prompt.label) + '.sketch',
+          new Blob([new Uint8Array(bytes).buffer], { type: 'application/zip' }),
+          { title: tx('导出选区为 Sketch', 'Export selection as Sketch') })
+        if (controller.signal.aborted || request.current !== controller) return
+        if (saved.status === 'cancelled') { setStatus(tx('已取消导出', 'Export cancelled')); return }
+        if (saved.status !== 'ok') throw new Error(saved.message)
+        setRevealToken(saved.revealToken ?? null)
+        setRefusalChoice(null)
+        const base = tx(`已导出 ${saved.displayName}。`, `Exported ${saved.displayName}. `)
+        setStatus(notices.length ? base + notices.map(notice => sketchExportNoticeText(notice, locale)).join(' ') : tx(`已导出 ${saved.displayName}`, `Exported ${saved.displayName}`))
       } else {
         const hasMesh = sketchExportMeshPresent(prompt.document)
         let meshRasterSize = DEFAULT_SKETCH_MESH_RASTER_SIZE
@@ -1067,6 +1093,25 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       }
     } catch (error) {
       if (!current()) return
+      if (prompt.kind === 'sketch' && prompt.fallback === 'resolve-fonts') {
+        if (isSketchImageAppearanceRefusal(error) && onSketchImageAppearanceRefusal) {
+          setRefusalChoice(null)
+          setStatus(tx('Sketch 无法无损保留图片调整，请选择处理方式。', 'Sketch cannot keep the image adjustments losslessly. Choose how to continue.'))
+          onSketchImageAppearanceRefusal({ document: prompt.document, session: prompt.session, version: prompt.version })
+          return
+        }
+        const nextFallback = sketchExportFallbackKind(error)
+        if (nextFallback && nextFallback !== 'resolve-fonts') {
+          setRefusalChoice({
+            ...prompt,
+            fallback: nextFallback,
+            reason: sketchExportFailureText(error, locale, id => prompt.document.nodes[id]?.name) ?? sketchExportFailureNotice(error, locale),
+            blockedLayers: sketchExportBlockedLayers(error, prompt.document, locale),
+          })
+          setStatus(tx('导出已被拒绝，请选择处理方式。', 'The export was refused. Choose how to continue.'))
+          return
+        }
+      }
       setStatus((prompt.kind === 'fig'
         ? figExportFailureText(error, locale)
         : sketchExportFailureText(error, locale, id => prompt.document.nodes[id]?.name) ?? sketchExportFailureNotice(error, locale)) ?? (error instanceof Error ? error.message : String(error)))

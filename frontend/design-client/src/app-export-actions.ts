@@ -132,6 +132,7 @@ export function createExportActions({
               reason: localized ?? sketchExportFailureNotice(error, locale),
               blockedLayers: sketchExportBlockedLayers(error, request.document, locale),
             })
+            if (fallback === 'resolve-fonts') void notifySketchExportFailure(error, false)
             return
           }
           notifySketchExportFailure(error)
@@ -302,6 +303,31 @@ export function createExportActions({
         desktopPet.event('export')
         setExportRefusalChoice(null)
         notifySketchReady(sketchRasterizedPngText(saved.displayName || 'PNG', locale))
+      } else if (prompt.fallback === 'resolve-fonts') {
+        const hasMesh = sketchExportMeshPresent(prompt.document)
+        let meshRasterSize = DEFAULT_SKETCH_MESH_RASTER_SIZE
+        let report = await exportSketchReportInWorker(prompt.document, request.signal, { meshRasterSize, resolveFontConflicts: true })
+        if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
+        if (report.notices.length || hasMesh) {
+          const choice = await sketchReview.approve(report.notices, request.signal, { hasMesh })
+          if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
+          if (!choice.approved) { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
+          if (hasMesh && choice.meshRasterSize !== meshRasterSize) {
+            meshRasterSize = choice.meshRasterSize
+            report = await exportSketchReportInWorker(prompt.document, request.signal, { meshRasterSize, resolveFontConflicts: true })
+            if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
+          }
+        }
+        const { bytes, notices } = report
+        const saved = await saveSingleExportBytes(`${prompt.label || 'design'}.sketch`, bytes, { locale })
+        if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
+        if (saved.status === 'cancelled') { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
+        if (saved.status !== 'ok') { trace.result(ActionOutcome.rejected, ActionReason.validation); desktopPet.event('error'); editor.notify(saved.message); return }
+        trace.result(ActionOutcome.observed)
+        desktopPet.event('export')
+        setExportRefusalChoice(null)
+        const noticesText = notices.length ? ' ' + notices.map(notice => sketchExportNoticeText(notice, locale)).join(' ') : ''
+        notifySketchReady(sketchExportReadyBaseText(notices.length ? 'notices' : 'plain', locale) + noticesText)
       } else {
         const hasMesh = sketchExportMeshPresent(prompt.document)
         let meshRasterSize = DEFAULT_SKETCH_MESH_RASTER_SIZE
@@ -331,6 +357,26 @@ export function createExportActions({
     } catch (error) {
       trace.result(ActionOutcome.rejected, ActionReason.validation)
       if (!request || request.isCurrent()) {
+        if (prompt.kind === 'sketch' && prompt.fallback === 'resolve-fonts') {
+          if (isSketchImageAppearanceRefusal(error)) {
+            desktopPet.event('error')
+            setExportRefusalChoice(null)
+            setSketchImageAppearance({ document: prompt.document, session: prompt.session, version: prompt.version })
+            return
+          }
+          const nextFallback = sketchExportFallbackKind(error)
+          if (nextFallback && nextFallback !== 'resolve-fonts') {
+            desktopPet.event('error')
+            const localized = sketchExportFailureText(error, locale, id => prompt.document.nodes[id]?.name)
+            setExportRefusalChoice({
+              ...prompt,
+              fallback: nextFallback,
+              reason: localized ?? sketchExportFailureNotice(error, locale),
+              blockedLayers: sketchExportBlockedLayers(error, prompt.document, locale),
+            })
+            return
+          }
+        }
         if (prompt.kind === 'fig') notifyFigExportFailure(error)
         else await notifySketchExportFailure(error)
       } else notifyDiscardedExport(request.signal.aborted)

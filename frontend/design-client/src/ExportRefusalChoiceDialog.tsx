@@ -11,7 +11,7 @@ import type { DesignDocument } from './model'
  * default export keeps refusing in every case. */
 export type ExportRefusalChoicePrompt = Readonly<{
   kind: 'fig' | 'sketch'
-  fallback?: 'bake' | 'discard' | 'rasterize-png'
+  fallback?: 'bake' | 'discard' | 'rasterize-png' | 'resolve-fonts'
   document: DesignDocument
   pageId?: string
   label: string
@@ -43,18 +43,24 @@ export function ExportRefusalChoiceDialog({ prompt, busy, onCancel, onConfirm }:
     ? (en
       ? 'Review all changes before saving the compatibility copy. Your editable document stays unchanged.'
       : '保存兼容副本前，请核对下一步列出的所有差异。可编辑源文档保持不变。')
-    : fallback === 'rasterize-png'
+    : fallback === 'resolve-fonts'
       ? (en
-        ? 'Sketch cannot keep these features editable. You can rasterize the current page to a PNG to preserve its appearance, or cancel and keep the native .fd document. Your source document stays unchanged.'
-        : 'Sketch 无法保留这些可编辑特性。可以栅格化当前页面并导出 PNG 以保留外观，或取消并保留 .fd 原生文件。源文档保持不变。')
-      : (en
-        ? 'The copy can convert arcs and transformed layers to paths, fit separate strokes to fill outlines and hide outline mask styles. Appearance may change. Your source document stays unchanged.'
-        : '兼容副本可能把圆弧和变换后的图层转换为矢量，让独立描边改用填充轮廓，并隐藏轮廓蒙版自身的样式。外观可能改变，源文档保持不变。')
+        ? 'You can keep the primary embedded font for each conflicting PostScript name and continue exporting a Sketch compatibility copy, or cancel to unify fonts first. Your source document stays unchanged.'
+        : '可以自动保留每个重名 PostScript 字体的主内嵌版本并继续导出 Sketch 兼容副本，或取消并先手动统一文档字体。源文档保持不变。')
+      : fallback === 'rasterize-png'
+        ? (en
+          ? 'Sketch cannot keep these features editable. You can rasterize the current page to a PNG to preserve its appearance, or cancel and keep the native .fd document. Your source document stays unchanged.'
+          : 'Sketch 无法保留这些可编辑特性。可以栅格化当前页面并导出 PNG 以保留外观，或取消并保留 .fd 原生文件。源文档保持不变。')
+        : (en
+          ? 'The copy can convert arcs and transformed layers to paths, fit separate strokes to fill outlines and hide outline mask styles. Appearance may change. Your source document stays unchanged.'
+          : '兼容副本可能把圆弧和变换后的图层转换为矢量，让独立描边改用填充轮廓，并隐藏轮廓蒙版自身的样式。外观可能改变，源文档保持不变。')
   const confirmLabel = fallback === 'discard'
     ? (en ? 'Discard and continue exporting' : '丢弃后继续导出')
-    : fallback === 'rasterize-png'
-      ? (en ? 'Rasterize and export PNG' : '栅格化并导出 PNG')
-      : (en ? 'Bake to vectors and continue exporting' : '烘焙为矢量并继续导出')
+    : fallback === 'resolve-fonts'
+      ? (en ? 'Deduplicate fonts and continue exporting' : '合并重复字体并继续导出')
+      : fallback === 'rasterize-png'
+        ? (en ? 'Rasterize and export PNG' : '栅格化并导出 PNG')
+        : (en ? 'Bake to vectors and continue exporting' : '烘焙为矢量并继续导出')
   const layers = prompt.blockedLayers ?? []
   return createPortal(<div className="frame-preset-backdrop" onPointerDown={event => {
     event.stopPropagation()

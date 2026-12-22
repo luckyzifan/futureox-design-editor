@@ -41,6 +41,12 @@ impl SketchExportOptions {
             };
             options.mesh_raster_size = size as u32;
         }
+        if let Some(resolve) = value.get("resolveFontConflicts") {
+            let Some(resolve) = resolve.as_bool() else {
+                return Err("Invalid font conflict resolution option".into());
+            };
+            options.resolve_font_conflicts = resolve;
+        }
         Ok(options)
     }
 }
@@ -441,4 +447,27 @@ pub fn attach_shared_style_lossy(object: &mut Value, notes: &[String]) {
         .as_object_mut()
         .expect("kernel userInfo")
         .insert("lossy".into(), json!(notes));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SketchExportOptions;
+
+    #[test]
+    fn sketch_export_options_parses_resolve_font_conflicts() {
+        let default_opts = SketchExportOptions::from_json("{}").expect("empty options");
+        assert!(!default_opts.resolve_font_conflicts);
+        assert_eq!(default_opts.mesh_raster_size, 512);
+
+        let enabled = SketchExportOptions::from_json(r#"{"meshRasterSize":256,"resolveFontConflicts":true}"#)
+            .expect("resolveFontConflicts true");
+        assert!(enabled.resolve_font_conflicts);
+        assert_eq!(enabled.mesh_raster_size, 256);
+
+        let disabled = SketchExportOptions::from_json(r#"{"resolveFontConflicts":false}"#)
+            .expect("resolveFontConflicts false");
+        assert!(!disabled.resolve_font_conflicts);
+
+        assert!(SketchExportOptions::from_json(r#"{"resolveFontConflicts":"yes"}"#).is_err());
+    }
 }

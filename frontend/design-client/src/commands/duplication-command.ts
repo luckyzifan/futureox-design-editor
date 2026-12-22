@@ -22,6 +22,10 @@ export type DuplicationIntent = { kind: 'default' } | { kind: 'world-offset'; x:
  * Ordinary objects, nested frames, groups, mixed selections, and Sketch layout
  * keep the +10,+10 step. */
 export const FIGMA_TOP_LEVEL_FRAME_DUPLICATE_GAP = 40
+/** Native Sketch 2026.4.2 places a duplicated top-level single Graphic
+ * container 50px to the right on the same Y baseline and increments its
+ * trailing sequence number (#5163). */
+export const SKETCH_TOP_LEVEL_GRAPHIC_DUPLICATE_GAP = 50
 export function duplicationCanvas(uiMode: string | undefined): 'figma' | 'ordinary' {
   return uiMode === 'sketch' ? 'ordinary' : 'figma'
 }
@@ -34,6 +38,38 @@ export function sketchCopyName(name: string, suffix: string) {
   const number = match?.[2] ? Number(match[2]) : 0
   const next = match ? (Number.isSafeInteger(number) && number > 0 ? number + 1 : 2) : 1
   return (next === 1 ? `${stem}${suffix}` : `${stem}${suffix} ${next}`).slice(0, 200)
+}
+/** Native Sketch top-level single Graphic copy names advance a trailing
+ * integer (`图形 3` → `图形 4` → `图形 5`) without colliding with existing
+ * sibling names; unnumbered names keep the localized Sketch copy suffix. */
+export function sketchGraphicCopyName(name: string, suffix: string, siblingNames: Iterable<string>) {
+  const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const suffixPattern = new RegExp(`${escape(suffix)}(?: \\d+)?$`)
+  if (!suffixPattern.test(name)) {
+    const numbered = /^(.+) ([1-9]\d*)$/.exec(name)
+    if (numbered) {
+      const stem = numbered[1]
+      let max = Number(numbered[2])
+      if (Number.isSafeInteger(max)) {
+        const siblingPattern = new RegExp(`^${escape(stem)} ([1-9]\\d*)$`)
+        for (const sibling of siblingNames) {
+          const hit = siblingPattern.exec(sibling)
+          if (!hit) continue
+          const value = Number(hit[1])
+          if (Number.isSafeInteger(value) && value > max) max = value
+        }
+        if (Number.isSafeInteger(max + 1)) return `${stem} ${max + 1}`.slice(0, 200)
+      }
+    }
+  }
+  return sketchCopyName(name, suffix)
+}
+/** A page-root single Graphic container (`graphic: true`) in Sketch (#5163). */
+export function sketchTopLevelGraphic(doc: DesignDocument, id: string, index: { parents: ParentMap; pageId: string }) {
+  const node = doc.nodes[id]
+  if (!node || !node.graphic) return false
+  if (node.instance || node.component || node.componentSet || node.instanceOrigin) return false
+  return index.parents.get(id) === index.pageId
 }
 /** An ordinary non-container, non-component layer. */
 function isOrdinaryLayer(node: DesignNode | undefined): boolean {
@@ -63,6 +99,8 @@ export interface DuplicationPlan {
   /** Sketch keeps a nested ordinary layer on its source coordinates and names
    * the copy with the native suffix. */
   sketchCopies: boolean
+  /** Single top-level Sketch Graphic uses +50 horizontal gap and numbered naming (#5163). */
+  sketchGraphicCopy: boolean
   copySuffix: string
   renameCopies: boolean
 }
@@ -169,8 +207,13 @@ export function prepareDuplication(doc: DesignDocument, selected: readonly strin
     && index.ids.every(id => topLevelOrdinary(doc, id, index))
   const figmaDefault = state.canvas === 'figma' && intent.kind === 'default'
   const sketchCopies = state.canvas === 'ordinary' && intent.kind === 'default'
+  const sketchGraphicCopy = sketchCopies && index.ids.length === 1 && sketchTopLevelGraphic(doc, index.ids[0], index)
   const copySuffix = state.copySuffix ?? '备份'
-  const frameShift = rightDuplicate ? figmaDuplicateShift(doc, index) : null
+  const frameShift = rightDuplicate
+    ? figmaDuplicateShift(doc, index)
+    : sketchGraphicCopy && !repeat
+      ? sketchGraphicDuplicateShift(doc, index.ids[0], index.parents)
+      : null
   const transforms = new Map<string, Matrix>()
   const sizeRatios = new Map<string, { sx: number; sy: number }>()
   for (const id of index.ids) {
@@ -195,7 +238,12 @@ export function prepareDuplication(doc: DesignDocument, selected: readonly strin
   }
   return { content: copyForDuplication(doc, index.ids, state.mutable, index.parents), transforms,
     ...(sizeRatios.size ? { sizeRatios } : {}), pageId: index.pageId,
-    figmaDefault, sketchCopies, copySuffix, renameCopies: state.renameCopies !== false }
+    figmaDefault, sketchCopies, sketchGraphicCopy, copySuffix, renameCopies: state.renameCopies !== false }
+}
+function sketchGraphicDuplicateShift(doc: DesignDocument, id: string, parents: ParentMap) {
+  const n = doc.nodes[id], matrix = worldMatrix(doc, id, parents)
+  const box = bounds(boxPoints({ x: 0, y: 0, width: n.width, height: n.height }).map(point => apply(matrix, point)))
+  return box.width + SKETCH_TOP_LEVEL_GRAPHIC_DUPLICATE_GAP
 }
 function figmaDuplicateShift(doc: DesignDocument, index: { ids: string[]; parents: ParentMap; pageId: string }) {
   const box = unionBounds(index.ids.map(id => {
@@ -329,10 +377,22 @@ export function applyDuplication(doc: DesignDocument, plan: DuplicationPlan, beh
     })
   }
   if (plan.figmaDefault) accommodateFigmaDuplicateSections(doc, created, allParents(plan.content.document))
-  if (plan.sketchCopies) created.roots.forEach((id, index) => {
-    const copy = doc.nodes[id], source = doc.nodes[created.sourceRoots[index]]
-    if (copy && source && plan.renameCopies) copy.name = sketchCopyName(source.name, plan.copySuffix)
-  })
+  if (plan.sketchCopies) {
+    const page = plan.sketchGraphicCopy ? doc.pages.find(item => item.id === plan.pageId) : undefined
+    created.roots.forEach((id, index) => {
+      const copy = doc.nodes[id], source = doc.nodes[created.sourceRoots[index]]
+      if (!copy || !source || !plan.renameCopies) return
+      if (plan.sketchGraphicCopy && page) {
+        const siblingNames = page.children
+          .filter(childId => childId !== id)
+          .map(childId => doc.nodes[childId]?.name)
+          .filter((value): value is string => typeof value === 'string')
+        copy.name = sketchGraphicCopyName(source.name, plan.copySuffix, siblingNames)
+      } else {
+        copy.name = sketchCopyName(source.name, plan.copySuffix)
+      }
+    })
+  }
   return created
 }
 /** Continue a repeat across root resize/scale/mirror and ancestor Section

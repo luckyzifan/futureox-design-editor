@@ -14,7 +14,7 @@ import { nodeFromKernel } from './document-patch'
 import { prepareSketchLayers } from './sketch-import-ids'
 type FileJob = { name: string; format: PreparedImportFormat | 'sketch-library'; prepareRuntime?: DocumentPreparationRuntime } & ({ bytes: ArrayBuffer } | { file: File })
   | { document: DesignDocument; format: 'sketch-export' }
-  | { document: DesignDocument; format: 'sketch-export-report'; meshRasterSize?: number }
+  | { document: DesignDocument; format: 'sketch-export-report'; meshRasterSize?: number; resolveFontConflicts?: boolean }
   | { document: DesignDocument; format: 'sketch-export-baked'; meshRasterSize?: number }
   | { document: DesignDocument; format: 'sketch-export-image-appearance' }
   | { document: DesignDocument; format: 'fig-export'; pageId?: string; cancellation?: SharedArrayBuffer }
@@ -24,6 +24,8 @@ type FileJob = { name: string; format: PreparedImportFormat | 'sketch-library'; 
   | { name: string; format: 'sketch-with-libraries'; project: ArrayBuffer | File; libraries: Array<ArrayBuffer | File> }
 
 const SKETCH_LIBRARY_COUNT_MESSAGE = '打开前请附上 1 到 8 个本地 .sketch 库'
+// Matches Rust fig::export::archive::page_thumbnail's 100,000-node ceiling (#5143).
+const FIG_PREVIEW_MAX_NODES = 100_000
 
 function ownedArrayBuffer(view: Uint8Array): ArrayBuffer {
   return view.byteOffset === 0 && view.byteLength === view.buffer.byteLength && view.buffer instanceof ArrayBuffer
@@ -97,7 +99,11 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
       }
       const source = serializeDocumentJson(event.data.document)
       const meshRasterSize = event.data.meshRasterSize
-      const options = JSON.stringify(meshRasterSize === undefined ? {} : { meshRasterSize })
+      const resolveFontConflicts = event.data.resolveFontConflicts
+      const options = JSON.stringify({
+        ...(meshRasterSize === undefined ? {} : { meshRasterSize }),
+        ...(resolveFontConflicts ? { resolveFontConflicts: true } : {}),
+      })
       const [archive, notices] = typeof kernel.export_sketch_report_options_json === 'function'
         ? kernel.export_sketch_report_options_json(source, options)
         : kernel.export_sketch_report_json(source)
@@ -157,7 +163,7 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
       const source = serializeDocumentJson(doc)
       const limit = 32 * 1024 * 1024
       let font: Uint8Array | undefined
-      if (source.length <= limit && Object.keys(doc.nodes).length <= 1024 &&
+      if (source.length <= limit && Object.keys(doc.nodes).length <= FIG_PREVIEW_MAX_NODES &&
           (!doc.colorManagement || doc.colorManagement.documentSpace === 'srgb')) {
         // A thumbnail may use the same local fallback as the editor.
         // No preview resource is required for the actual FIG document.
@@ -183,7 +189,7 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
       const source = serializeDocumentJson(doc)
       const limit = 32 * 1024 * 1024
       let font: Uint8Array | undefined
-      if (source.length <= limit && Object.keys(doc.nodes).length <= 1024 &&
+      if (source.length <= limit && Object.keys(doc.nodes).length <= FIG_PREVIEW_MAX_NODES &&
           (!doc.colorManagement || doc.colorManagement.documentSpace === 'srgb')) {
         font = Object.values(doc.nodes).some(n => n.kind === 'text')
           ? await readKernelAsset('/fonts/NotoSansSC.ttf', limit, AbortSignal.timeout(5000)).catch(() => undefined)

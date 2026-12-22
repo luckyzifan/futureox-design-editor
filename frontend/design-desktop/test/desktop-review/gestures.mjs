@@ -5,12 +5,143 @@ export const layer = (page, name) => page.locator('[data-layer-id]').filter({
   has: page.getByText(name, { exact: true }),
 }).first()
 
-export async function expand(page, ...ancestors) {
-  for (const name of ancestors) {
-    const parent = layer(page, name)
-    await parent.waitFor()
-    if (await parent.getAttribute('aria-expanded') === 'false') await parent.locator('.disclosure').click()
+async function settleTreeScroll(tree) {
+  await tree.evaluate(() => new Promise(resolve => {
+    const frame = typeof requestAnimationFrame === 'function'
+      ? requestAnimationFrame
+      : (cb => setTimeout(cb, 0))
+    frame(() => frame(resolve))
+  }))
+}
+
+async function readMountedTreeRows(tree) {
+  return tree.evaluate(element => {
+    const treeRect = element.getBoundingClientRect()
+    const rows = []
+    for (const row of element.querySelectorAll('[role="treeitem"][data-layer-id]')) {
+      const id = row.getAttribute('data-layer-id')
+      if (!id) continue
+      const label = row.getAttribute('aria-label') ?? row.querySelector('.layer-name')?.textContent?.trim() ?? ''
+      const level = Number(row.getAttribute('aria-level') ?? '0')
+      const expanded = row.getAttribute('aria-expanded')
+      const transform = row.style.transform || getComputedStyle(row).transform || ''
+      const match3d = /translate3d\(\s*[^,]+,\s*([+-]?\d+(?:\.\d+)?)px/.exec(transform)
+      const match2d = /translateY\(\s*([+-]?\d+(?:\.\d+)?)px/.exec(transform)
+      const y = match3d
+        ? Number(match3d[1])
+        : match2d
+          ? Number(match2d[1])
+          : row.getBoundingClientRect().top - treeRect.top + element.scrollTop
+      rows.push({ id, label, level, expanded, y })
+    }
+    rows.sort((a, b) => a.y - b.y)
+    return {
+      scrollTop: element.scrollTop,
+      scrollHeight: element.scrollHeight,
+      clientHeight: element.clientHeight,
+      rows,
+    }
+  })
+}
+
+/** Scroll the real virtualized layer tree until a row matching `name` at
+ * `expectedLevel` inside the active branch (`afterTop`) mounts in DOM (#5165).
+ * Enforces strict subtree boundaries so namesake layers in other branches never match. */
+export async function scrollToLayerInTree(page, name, options = {}) {
+  const { level = null, afterTop = -1, nth = 0, timeoutMs = 25_000 } = options
+  const tree = page.getByRole('tree').first()
+  await tree.waitFor({ state: 'visible', timeout: timeoutMs })
+  const deadline = Date.now() + timeoutMs
+  let lastError = null
+
+  while (Date.now() < deadline) {
+    const startScroll = afterTop >= 0 ? Math.max(0, Math.floor(afterTop)) : 0
+    await tree.evaluate((element, top) => {
+      element.scrollTop = top
+      element.dispatchEvent(new Event('scroll'))
+    }, startScroll)
+    await settleTreeScroll(tree)
+
+    const matchedIds = new Set()
+    let leftSubtree = false
+
+    while (Date.now() < deadline) {
+      const snapshot = await readMountedTreeRows(tree)
+      for (const row of snapshot.rows) {
+        if (afterTop >= 0 && row.y <= afterTop + 0.5) continue
+        if (afterTop >= 0 && level !== null && row.level > 0 && row.level < level) {
+          leftSubtree = true
+          break
+        }
+        const levelMatches = level === null || row.level === level
+        if (levelMatches && row.label === name && !matchedIds.has(row.id)) {
+          matchedIds.add(row.id)
+          if (matchedIds.size - 1 === nth) {
+            await tree.evaluate((element, targetY) => {
+              const view = element.clientHeight || 300
+              const next = Math.max(0, Math.min(Math.max(0, element.scrollHeight - view), targetY - Math.floor(view / 3)))
+              element.scrollTop = next
+              element.dispatchEvent(new Event('scroll'))
+            }, row.y)
+            await settleTreeScroll(tree)
+            const locator = page.locator(`[data-layer-id="${row.id.replace(/["\\]/g, '\\$&')}"]`).first()
+            await locator.waitFor({ state: 'visible', timeout: Math.max(1000, deadline - Date.now()) })
+            return { ...row, locator }
+          }
+        }
+      }
+      if (leftSubtree) break
+
+      const maxScroll = Math.max(0, snapshot.scrollHeight - snapshot.clientHeight)
+      if (snapshot.scrollTop >= maxScroll - 1) break
+      const step = Math.max(80, Math.floor((snapshot.clientHeight || 240) * 0.65))
+      const nextScroll = Math.min(maxScroll, snapshot.scrollTop + step)
+      if (nextScroll <= snapshot.scrollTop) break
+      await tree.evaluate((element, top) => {
+        element.scrollTop = top
+        element.dispatchEvent(new Event('scroll'))
+      }, nextScroll)
+      await settleTreeScroll(tree)
+    }
+
+    lastError = `LAYER_TREE_ROW_NOT_FOUND:${name}:level=${level ?? 'any'}:nth=${nth}`
+    await page.waitForTimeout(50)
   }
+
+  throw new Error(lastError ?? `LAYER_TREE_ROW_NOT_FOUND:${name}`)
+}
+
+export async function expand(page, ...ancestors) {
+  let branch = null
+  for (let index = 0; index < ancestors.length; index++) {
+    const name = ancestors[index]
+    const expectedLevel = branch ? branch.level + 1 : 1
+    const found = await scrollToLayerInTree(page, name, {
+      level: expectedLevel,
+      afterTop: branch ? branch.y : -1,
+    })
+    if (await found.locator.getAttribute('aria-expanded') === 'false') {
+      await found.locator.locator('.disclosure').click()
+      await found.locator.waitFor({ state: 'visible' })
+      const deadline = Date.now() + 10_000
+      while (Date.now() < deadline && await found.locator.getAttribute('aria-expanded') !== 'true') {
+        await page.waitForTimeout(16)
+      }
+      assert.equal(await found.locator.getAttribute('aria-expanded'), 'true', `LAYER_EXPAND_FAILED:${name}`)
+    }
+    branch = { id: found.id, level: found.level, y: found.y }
+  }
+  return branch
+}
+
+export async function findLayer(page, name, branch = null, nth = 0, timeoutMs = 25_000) {
+  const found = await scrollToLayerInTree(page, name, {
+    level: branch ? branch.level + 1 : null,
+    afterTop: branch ? branch.y : -1,
+    nth,
+    timeoutMs,
+  })
+  return found.locator
 }
 
 export async function dismissImportNotice(page) {
@@ -228,8 +359,8 @@ export async function deep117(window, fixture, repeats, quickUndo = false) {
       await page.getByRole('button', { name: '折叠全部图层', exact: true }).first().click()
       await expect(layer(page, '117')).toHaveAttribute('aria-expanded', 'false')
     }
-    await expand(page, ...ancestors)
-    const leaf = layer(page, name)
+    const branch = await expand(page, ...ancestors)
+    const leaf = await findLayer(page, name, branch)
     await leaf.click()
     await expect(leaf).toHaveAttribute('aria-selected', 'true')
     await exactFrame(page)
@@ -272,8 +403,8 @@ export async function cold111(window, fixture, reverse) {
   await material.dblclick({ timeout: 40_000 })
   await expect(layer(page, '111-2')).toBeVisible({ timeout: 30_000 })
   await dismissImportNotice(page)
-  await expand(page, '111-2', '编组 14备份 6', '编组 13')
-  const leaf = page.locator('[data-layer-id]').filter({ has: page.getByText('椭圆形', { exact: true }) }).nth(1)
+  const branch = await expand(page, '111-2', '编组 14备份 6', '编组 13')
+  const leaf = await findLayer(page, '椭圆形', branch, 1)
   const canvas = page.getByTestId('canvas').first()
   await observeGestures(canvas)
   await leaf.click()

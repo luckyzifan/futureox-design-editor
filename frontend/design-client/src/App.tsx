@@ -2831,9 +2831,18 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }
   async function handleDelegatedNativeOpen(
     payload: Exclude<DesktopOpenDialogResult, { kind: 'fd' }>,
-    { throwOnError = false }: { throwOnError?: boolean } = {},
+    { throwOnError = false, mode = 'open' }: { throwOnError?: boolean; mode?: 'open' | 'append' } = {},
   ): Promise<boolean> {
     if (payload.kind === 'large') {
+      if (mode === 'append') {
+        closeOrphanLargeResult(payload.large)
+        const message = locale === 'en'
+          ? 'Large documents cannot be appended to the current canvas'
+          : '大文档暂不支持追加到当前画布'
+        if (throwOnError) throw new Error(message)
+        editor.notify(message)
+        return false
+      }
       if (desktop?.largeDocument && !largeDocumentRef.current && !source) {
         setLargeDocument({ initialResult: payload.large, openingToken: beginOpening('import') })
         return true
@@ -2862,7 +2871,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       await importImageFiles([picked])
       return true
     }
-    return importDesignFile(picked, 'open')
+    return importDesignFile(picked, mode)
   }
   async function openPendingDesign(): Promise<boolean> {
     const imported = await desktop?.openPendingImport?.()
@@ -2907,6 +2916,33 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       return opened
     }
     importMode.current = 'open'
+    file.current?.click()
+    return 'pending'
+  }
+  async function importLocalDesign(mode: 'open' | 'append'): Promise<boolean | 'pending'> {
+    if (!ready || switching || desktopStatus.busy || editor.interactionActive || !commitPendingEdits(editor)) return false
+    if (desktopSession && desktop?.openFileDialog) {
+      if (mode === 'open') {
+        const opened = await openLocalDesign()
+        if (opened === true) resumeEditor()
+        return opened
+      }
+      fileImports.invalidate()
+      const result = await desktop.openFileDialog()
+      if (result.status === 'cancelled') return false
+      if (result.status !== 'ok') {
+        const message = importFailureText(result.message, locale, !showHome) ?? result.message
+        throw new Error(message)
+      }
+      if (result.kind === 'fd') {
+        const picked = new File([new TextEncoder().encode(result.documentJson)], result.displayName)
+        void desktop.releaseDocument?.({ handle: result.handle, forget: true })
+        return importDesignFile(picked, 'append')
+      }
+      return handleDelegatedNativeOpen(result, { throwOnError: true, mode: 'append' })
+    }
+    fileImports.invalidate()
+    importMode.current = mode
     file.current?.click()
     return 'pending'
   }
@@ -3788,11 +3824,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                   <Plus size={15} />{source ? menuText.exportFull : menuText.exportCopy}
                   {desktopSession?.supportsWorkspace && !source && <kbd>{formatShortcutCombo(uiMode === 'sketch' ? 'Mod+Alt+Shift+S' : 'Mod+Shift+S', shortcutContext.platform)}</kbd>}
                 </button>
-                <button onClick={() => { fileImports.invalidate(); importMode.current = 'open'; file.current?.click(); setMenu(false) }}><FolderOpen size={15} />{menuText.importFormats}</button>
+                <button type="button" disabled={!ready || desktopStatus.busy} onClick={() => { setMenu(false); void importLocalDesign('open').catch(error => editor.notify(error instanceof Error ? error.message : String(error))) }}><FolderOpen size={15} />{menuText.importFormats}</button>
                 <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => { setMenu(false); void dispatchEditorCommand(editor, 'place-image') }}><ImagePlus size={15} />{menuText.placeImage}<kbd>{formatShortcutCombo('Mod+Shift+K', shortcutContext.platform)}</kbd></button>
                 {!source && desktop?.largeDocument && <button type="button" disabled={!ready || switching || desktopStatus.busy || editor.interactionActive} onClick={() => { if (!commitPendingEdits(editor)) return; setMenu(false); setLargeDocument({ openingToken: beginOpening('open') }) }}>{menuText.openLarge}</button>}
                 {uiMode === 'sketch' && (['inspect', 'edit'] as const).map(mode => <button type="button" key={mode} disabled={!ready || switching || desktopStatus.busy || s.busy || editor.interactionActive || !sketchCapabilities[mode]} title={sketchCapabilities[mode] ? (mode === 'inspect' ? menuText.sketchInspectTitle : menuText.sketchEditTitle) : menuText.sketchUnavailable} onClick={() => { if (!commitPendingEdits(editor)) return; fileImports.invalidate(); setMenu(false); setSketchMode(mode) }}>{mode === 'inspect' ? menuText.inspectSketch : menuText.editSketch}</button>)}
-                <button disabled={!ready || switching || desktopStatus.busy} onClick={() => { fileImports.invalidate(); importMode.current = 'append'; file.current?.click(); setMenu(false) }}><Plus size={15} />{menuText.appendCanvas}</button>
+                <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => { setMenu(false); void importLocalDesign('append').catch(error => editor.notify(error instanceof Error ? error.message : String(error))) }}><Plus size={15} />{menuText.appendCanvas}</button>
                 <hr />
                 <button onClick={() => { void switchDocument(demo()) }}>{menuText.openSample}</button>
                 {uiMode === 'sketch' && <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => { if (!commitPendingEdits(editor)) return; setMenu(false); setShowSketchData(true) }}>{menuText.sketchData}</button>}
@@ -4144,10 +4180,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {!showHome && <><Suspense fallback={null}><ShortcutReference /></Suspense><Suspense fallback={null}><SketchRunScriptDialog editor={editor} /></Suspense></>}
       {showShapeBuilder && <ErrorBoundary variant="panel" label="形状生成器" onClose={() => setShowShapeBuilder(false)}><Suspense fallback={null}><ShapeBuilderDialog editor={editor} onClose={() => setShowShapeBuilder(false)} /></Suspense></ErrorBoundary>}
       {sketchMode && desktop && <NativeSketchDialog bridge={desktop} mode={sketchMode} suspended={!!desktopPrompt} onClose={() => setSketchMode(null)} returnFocus={fileMenuTrigger.current} onImportCompatibility={() => {
-        fileImports.invalidate()
-        importMode.current = 'open'
         setSketchMode(null)
-        window.setTimeout(() => file.current?.click(), 0)
+        window.setTimeout(() => { void importLocalDesign('open').catch(error => editor.notify(error instanceof Error ? error.message : String(error))) }, 0)
       }} />}
       {showAnimation && <ErrorBoundary key={`animation:${editor.sessionGeneration}`} variant="panel" label="动画面板" onClose={() => { publishLiveAnimationSample(editor, null); setShowAnimation(false) }}><Suspense fallback={null}><AnimationPanel editor={editor} onPreviewSample={handleLiveAnimationSample} onClose={() => { publishLiveAnimationSample(editor, null); setShowAnimation(false) }} /></Suspense></ErrorBoundary>}
       {pluginPanelView === 'widgets' && <ErrorBoundary variant="panel" label="组件目录" onClose={() => setPluginPanelView(null)}>

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { dismissImportNotice, expand, layer, zoomTo } from './gestures.mjs'
+import { dismissImportNotice, expand, findLayer, layer, zoomTo } from './gestures.mjs'
 import { certifiedPixels, exactFrame, importLocal, samplePixels } from './window.mjs'
 
 function sampleDuration(out, label, kind, start) {
@@ -95,8 +95,8 @@ export async function imagePressure(window, fixture, pressure) {
   window.note?.('source-board-entered')
   await expect(layer(page, 'S7 Dual Plus')).toBeVisible({ timeout: 30_000 })
   await dismissImportNotice(page)
-  await expand(page, 'S7 Dual Plus', '云存储-中文', '编组 24')
-  await layer(page, '形状结合').click()
+  const branch = await expand(page, 'S7 Dual Plus', '云存储-中文', '编组 24')
+  await (await findLayer(page, '形状结合', branch)).click()
   await canvas.focus()
   await page.keyboard.press('Shift+2')
   const out = { frames: {}, metrics: {} }
