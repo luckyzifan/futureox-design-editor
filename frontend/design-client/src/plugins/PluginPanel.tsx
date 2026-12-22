@@ -64,6 +64,7 @@ const copy = {
     codegenEmpty: '选中一个图层后生成代码。',
     commands: '选择要运行的命令',
     parameters: '填写插件参数',
+    parameterSuggestionsUnavailable: '无法获取建议。请重新打开插件后再试。',
     runWithParams: '使用参数运行',
     inputPrompt: '插件输入',
     confirm: '确定',
@@ -159,6 +160,7 @@ const copy = {
     codegenEmpty: 'Select a layer to generate code.',
     commands: 'Choose a command',
     parameters: 'Plugin parameters',
+    parameterSuggestionsUnavailable: 'Suggestions are unavailable. Reopen the plugin and try again.',
     runWithParams: 'Run with parameters',
     inputPrompt: 'Plugin input',
     confirm: 'Confirm',
@@ -398,14 +400,19 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     const sequence = ++discoverySequence.current
     const handle = discovery.current
     if (!handle) return
+    const isCurrent = () => sequence === discoverySequence.current && handle === discovery.current
     try {
       const context = await handle
-      if (!context || sequence !== discoverySequence.current || handle !== discovery.current) return
+      if (!isCurrent()) return
+      if (!context) {
+        setParamChoices({ key, items: [], error: text.parameterSuggestionsUnavailable })
+        return
+      }
       const found = await context.suggest(key, query, values)
-      if (sequence !== discoverySequence.current || handle !== discovery.current) return
+      if (!isCurrent()) return
       setParamChoices({ key, items: found.suggestions, error: found.error?.slice(0, 512) ?? null })
     } catch {
-      if (sequence === discoverySequence.current) setParamChoices(null)
+      if (isCurrent()) setParamChoices({ key, items: [], error: text.parameterSuggestionsUnavailable })
     }
   }
 
