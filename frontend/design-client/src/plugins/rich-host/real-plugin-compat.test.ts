@@ -228,12 +228,23 @@ describe('real Figma and Sketch plugin compatibility', () => {
     run.close()
   })
 
-  it('keeps SelectionChanged-only bundles out of the command runner', async () => {
+  it('keeps SelectionChanged-only bundles out of the command runner until explicitly started', async () => {
     const source = 'sketch/selection-changed/plugin.sketchplugin'
     for (const load of [() => pluginBundleFromFiles(pluginFiles(source)), () => pluginBundleFromZip(fixtureZip(source))]) {
-      await expect(Promise.resolve().then(load)).rejects.toMatchObject({
+      const bundle = await Promise.resolve().then(load)
+      expect(bundle.manifest.commands).toEqual([])
+      expect(bundle.sketchSelectionFinished).toEqual([])
+      expect(bundle.sketchSelectionOnly).toBe(true)
+      const current = editor()
+      const before = encodeDocumentBinary(current.authoredDocument)
+      await expect(openPlugin(current, bundle)).rejects.toMatchObject({
         code: 'unsupported_api', message: expect.stringContaining('SelectionChanged'),
       })
+      await expect(openPlugin(current, bundle, { command: 'SelectionChanged.finish' })).rejects.toMatchObject({
+        code: 'unsupported_api', message: expect.stringContaining('SelectionChanged'),
+      })
+      expect(encodeDocumentBinary(current.authoredDocument)).toEqual(before)
+      expect(current.canUndo).toBe(false)
     }
   })
 

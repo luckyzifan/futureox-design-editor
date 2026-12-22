@@ -188,8 +188,10 @@ export class PluginController {
       selection.pageId !== editor.state.page || selection.oldIds.length > 80 ||
       editor.state.selection.length > 80
     )) throw new PluginApiError('unsupported_api', 'No local Sketch selection action is available in this document session')
+    if (!selection && bundle.sketchSelectionOnly)
+      throw new PluginApiError('unsupported_api', 'This Sketch plugin only declares a SelectionChanged.finish action; start it explicitly as a local selection listener')
     if (!selection && bundle.sketchSelectionFinished && hooks?.command === 'SelectionChanged.finish')
-      throw new PluginApiError('unsupported_api', 'A Sketch selection action is not a menu command')
+      throw new PluginApiError('unsupported_api', 'Sketch SelectionChanged.finish requires an explicit local selection action start; it is not a menu command')
     const launch = pluginLaunchContext(bundle.manifest, hooks?.mode ?? 'default', hooks?.command)
     hooks?.signal?.throwIfAborted()
     const expectedSelection = selection ? [...editor.state.selection] : null

@@ -64,6 +64,8 @@ export type PluginBundle = {
   sketchAdapter?: true
   /** One supported, declared local action; never a menu command. */
   sketchSelectionFinished?: readonly string[]
+  /** True for a local selection action-only plugin with no menu commands. */
+  sketchSelectionOnly?: true
   /** Bytes admitted by the selected Sketch plugin package loader. */
   sketchResources?: ReadonlyMap<string, Uint8Array>
   /** Read-only in-memory Contents/Sketch bundle files (manifest + audited scripts/JSON) (#5053). */

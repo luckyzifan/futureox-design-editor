@@ -33,7 +33,7 @@ describe('Sketch selection action-only declarations', () => {
   const actions = { 'SelectionChanged.finish': 'onSelectionChanged' }
   const actionOnly = { identifier: 'watch', name: 'Watch', script: 'watch.js', handlers: { actions } }
 
-  it.each(['SelectionChanged', 'SelectionChanged.begin', 'SelectionChanged.finish'])(
+  it.each(['SelectionChanged', 'SelectionChanged.begin'])(
     'does not promote %s to a runnable command',
     key => {
       expect(() => parseSketchManifest({ commands: [{
@@ -41,6 +41,12 @@ describe('Sketch selection action-only declarations', () => {
       }] })).toThrow(expect.objectContaining({ code: 'unsupported_api', message: expect.stringContaining('SelectionChanged') }))
     },
   )
+
+  it('admits an action-only SelectionChanged.finish listener without creating a menu command', () => {
+    const parsed = parseSketchManifest({ commands: [actionOnly] })
+    expect(parsed.commands).toEqual([])
+    expect(parsed.selectionFinished).toMatchObject({ script: 'watch.js', handler: 'onSelectionChanged' })
+  })
 
   it('keeps mixed packages runnable through their explicit commands', () => {
     const explicit = { ...actionOnly, identifier: 'manual', handler: 'runOriginal' }
