@@ -52,6 +52,7 @@ export const OPENTYPE_GROUPS: readonly OpenTypeGroup[] = [
     items: [
       { tag: 'smcp', zh: '小型大写', en: 'Small caps', sample: 'Abc' },
       { tag: 'c2sc', zh: '大写转小型', en: 'All small caps', sample: 'ABC' },
+      { tag: 'case', zh: '大写敏感标点', en: 'Case-sensitive forms', sample: '(A)' },
       { tag: 'sups', zh: '上标', en: 'Superscript', sample: 'x²', exclusiveGroup: 'verticalPos' },
       { tag: 'subs', zh: '下标', en: 'Subscript', sample: 'H₂', exclusiveGroup: 'verticalPos' },
     ],

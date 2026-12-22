@@ -102,7 +102,7 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
   }, [editor, doc, page, selection, entries, uiMode])
   const activeModel = active.current && active.current.session === session && active.current.page === page
     ? active.current.model : undefined
-  const model = activeModel || selectionModel
+  const model = selectionModel || activeModel
   const tidyOffer = useMemo(
     () => !model && selection.length >= 3 && panel.tool === 'select' && canTidySelection(editor),
     [model, selection, panel.tool, editor, doc, page],
@@ -152,9 +152,11 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
     if(a.axis){
       const gaps=a.axis==='x'?a.model.gapsX:a.model.gapsY
       const base=gaps?.[a.gapIndex ?? -1] ?? (a.axis==='x'?a.model.gapX:a.model.gapY)
-      let gap=base+p[a.axis]-a.start[a.axis]
+      const perGap = a.gapIndex !== undefined && a.model.allowUnevenLine === true
+      const scaleFactor = perGap ? 1 : (a.gapIndex ?? 0) + 1
+      let gap=base+(p[a.axis]-a.start[a.axis])/scaleFactor
       if(!e.ctrlKey)gap=Math.round(gap/(e.shiftKey?10:1))*(e.shiftKey?10:1)
-      gap=Math.max(-1e6,Math.min(1e6,gap))
+      gap=Math.max(uiMode === 'figma' ? 0 : -1e6,Math.min(1e6,gap))
       editor.preview(smartSpacing(a.doc,a.model,a.axis,gap,a.gapIndex));setLabel({point:p,text:String(Number(gap.toFixed(3)))})
     }else{
       const nearest=a.model.ids.reduce((best,id)=>{const b=a.model.boxes[id],c=a.model.boxes[best];return Math.hypot(p.x-b.x-b.width/2,p.y-b.y-b.height/2)<Math.hypot(p.x-c.x-c.width/2,p.y-c.y-c.height/2)?id:best},a.model.ids[0])

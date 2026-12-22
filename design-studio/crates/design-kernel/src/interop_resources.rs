@@ -55,7 +55,47 @@ fn valid_installed_reference(reference: &Value) -> bool {
             })
 }
 
+fn count_font_references(doc: &Document) -> BTreeMap<&str, usize> {
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for node in doc.nodes.values() {
+        if let Some(style) = node.text_style.as_deref()
+            && !style.font_id.is_empty()
+        {
+            *counts.entry(style.font_id.as_str()).or_insert(0) += 1;
+        }
+        for run in &node.text_runs {
+            if let Some(fid) = run.font_id.as_deref().filter(|s| !s.is_empty()) {
+                *counts.entry(fid).or_insert(0) += 1;
+            }
+        }
+    }
+    if let Some(system) = &doc.design_system {
+        for style in system.styles.values() {
+            if let Some(fid) = style
+                .value
+                .get("fontId")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+            {
+                *counts.entry(fid).or_insert(0) += 1;
+            }
+        }
+    }
+    counts
+}
+
+#[cfg(test)]
 pub(crate) fn export_fonts(doc: &Document, output: &mut Value) -> Result<(), Error> {
+    let mut ignored = Vec::new();
+    export_fonts_with_compat(doc, output, false, &mut ignored)
+}
+
+pub(crate) fn export_fonts_with_compat(
+    doc: &Document,
+    output: &mut Value,
+    resolve_conflicts: bool,
+    lossy: &mut Vec<String>,
+) -> Result<(), Error> {
     let font_limit = crate::capacity::document_font_count_limit();
     if doc.fonts.len() > font_limit {
         return Err(invalid(format!("Sketch export exceeds {font_limit} font resources")));
@@ -64,7 +104,18 @@ pub(crate) fn export_fonts(doc: &Document, output: &mut Value) -> Result<(), Err
     let mut identities = Vec::new();
     let mut names = BTreeMap::new();
     let mut total = 0usize;
-    for (id, font) in &doc.fonts {
+    let mut entries: Vec<_> = doc.fonts.iter().collect();
+    if resolve_conflicts && entries.len() > 1 {
+        let counts = count_font_references(doc);
+        entries.sort_by(|(id_a, font_a), (id_b, font_b)| {
+            let ca = counts.get(id_a.as_str()).copied().unwrap_or(0);
+            let cb = counts.get(id_b.as_str()).copied().unwrap_or(0);
+            cb.cmp(&ca)
+                .then_with(|| font_b.data.len().cmp(&font_a.data.len()))
+                .then_with(|| id_a.cmp(id_b))
+        });
+    }
+    for (id, font) in entries {
         let bytes = decode(&font.data)?;
         total += bytes.len();
         let total_limit = crate::capacity::document_font_total_bytes_limit();
@@ -83,8 +134,12 @@ pub(crate) fn export_fonts(doc: &Document, output: &mut Value) -> Result<(), Err
         let hash = crate::native_accel::sha1_digest(&bytes);
         let hex = futureox_design_foundation::hex::encode_lower(&hash);
         let mut duplicate_ref = false;
-        if let Some(previous) = names.insert(name.clone(), (hex.clone(), font.index)) {
-            if previous != (hex.clone(), font.index) {
+        if let Some(previous) = names.get(&name) {
+            if *previous != (hex.clone(), font.index) {
+                if resolve_conflicts {
+                    lossy.push(format!("duplicate-embedded-font-dropped:{name}"));
+                    continue;
+                }
                 return Err(Error::SketchRefusal(
                     crate::interop::SketchExportRefusal::FontConflict {
                         name,
@@ -92,6 +147,8 @@ pub(crate) fn export_fonts(doc: &Document, output: &mut Value) -> Result<(), Err
                 ));
             }
             duplicate_ref = true;
+        } else {
+            names.insert(name.clone(), (hex.clone(), font.index));
         }
         // A collection must carry all its data; no subsetting or license-table removal.
         // Check every face because all of them are transmitted in the collection.

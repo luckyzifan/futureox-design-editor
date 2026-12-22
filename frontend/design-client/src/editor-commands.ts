@@ -1,4 +1,5 @@
 import { requestSettingsSection } from './settings-section'
+import { applyCanvasBoldItalicToggle } from './font-style-toggle'
 import { requestTextLinkDialog } from './TextLinkDialog'
 import { editableNetwork } from './editable-network'
 import { deleteSketchSelection, detachSketchSymbols } from './sketch-detach'
@@ -514,7 +515,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
   try {
   const active = typeof document === 'undefined' ? null : document.activeElement
   const editable = editableOwnsKeyboard(active)
-  if (editable && interfacePreference.getSnapshot().uiMode === 'sketch' && !modalOwnsKeyboard(active) && isTypographyCommand(command)) {
+  if (editable && !modalOwnsKeyboard(active) && isTypographyCommand(command)) {
     const applied = requestInlineTypography(editor, command, active)
     if (applied !== undefined) {
       action.result(applied ? ActionOutcome.observed : ActionOutcome.blocked, ActionReason.editingText)
@@ -853,7 +854,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       return
     }
     if (command === 'sketch-set-thumbnail') {
-      if (interfacePreference.getSnapshot().uiMode === 'sketch') toggleSketchThumbnail(editor)
+      toggleSketchThumbnail(editor)
       return
     }
     if (isAlignmentCommand(command) || isSketchFrameAlignment(command)) {
@@ -1230,6 +1231,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
           const doc = blank(pasteImgLocale === 'en' ? 'Pasted image' : '粘贴的图片'), n = node('rectangle', 0, 0, Math.max(1, pixelWidth / scaleX), Math.max(1, pixelHeight / scaleY))
           if (editor.state.doc.colorManagement) {
             doc.colorManagement = { ...editor.state.doc.colorManagement }
+            doc.schemaVersion = Math.max(doc.schemaVersion, editor.state.doc.schemaVersion, 12) as DesignDocument['schemaVersion']
             delete doc.rasterProfile
           }
           n.fills = [{ ...paint(), kind:'image', image:content.image, fit:'cover' }]
@@ -1407,10 +1409,22 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       case 'redo': editor.redo(); break
       case 'delete': deleteSketchSelection(editor); break
       case 'duplicate': editor.duplicate(); break
-      case 'go-to-main-component':
-        if (interfacePreference.getSnapshot().uiMode === 'figma' && editor.state.selection.length === 1)
-          editor.goToMain()
+      case 'go-to-main-component': {
+        if (editor.state.selection.length !== 1) break
+        const id = editor.state.selection[0]
+        const source = componentSourceId(before, id, editor.parentMap())
+        if (!source) break
+        if (interfacePreference.getSnapshot().uiMode === 'sketch') {
+          const host = typeof document === 'undefined' ? null : document.querySelector('[data-testid=canvas]')
+          if (!visitSketchSource(editor, source, id) &&
+              !jumpToNode(editor, source, { width: host?.clientWidth || 800, height: host?.clientHeight || 600 })) {
+            editor.goToMain(id)
+          }
+        } else {
+          editor.goToMain(id)
+        }
         break
+      }
       case 'suggest-auto-layout':
         if (interfacePreference.getSnapshot().uiMode === 'figma') requestLayoutSuggestion(editor)
         break
@@ -1491,6 +1505,10 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
             sizing[axis] = 'hug'
             if (axis === 'width') delete sizing.widthRatio
             else delete sizing.heightRatio
+          }
+          if (sizing.width === 'hug') {
+            sizing.height = 'hug'
+            delete sizing.heightRatio
           }
           editor.updateProperties(ids, node => {
             node.sizing = sizing
@@ -1595,7 +1613,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         closeSelectionPath(editor)
         break
       case 'open-path':
-        if (interfacePreference.getSnapshot().uiMode === 'sketch') openSelectionPath(editor)
+        openSelectionPath(editor)
         break
       case 'join-paths':
         if (interfacePreference.getSnapshot().uiMode === 'figma' && editor.state.tool === 'vector')
@@ -1700,14 +1718,18 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       case 'text-bold': {
         const textIds = editor.state.selection.filter(id => editor.state.doc.nodes[id]?.kind === 'text')
         if (!textIds.length) break
-        const allBold = textIds.every(id => (editor.state.doc.nodes[id].textStyle?.weight ?? 400) >= 600)
-        editor.updateProperties(textIds, n => applyWholeTextStyle(n, { weight: allBold ? 400 : 700 }), '切换文字加粗')
+        applyCanvasBoldItalicToggle(editor, textIds, 'bold', '切换文字加粗')
         break
       }
-      case 'text-italic':
+      case 'text-italic': {
+        const textIds = editor.state.selection.filter(id => editor.state.doc.nodes[id]?.kind === 'text')
+        if (!textIds.length) break
+        applyCanvasBoldItalicToggle(editor, textIds, 'italic', '切换文字斜体')
+        break
+      }
       case 'text-underline':
       case 'text-strikethrough': {
-        const mark = command === 'text-italic' ? 'italic' : command === 'text-underline' ? 'underline' : 'strikethrough'
+        const mark = command === 'text-underline' ? 'underline' : 'strikethrough'
         const textIds = editor.state.selection.filter(id => {
           const n = editor.state.doc.nodes[id]
           return n?.kind === 'text' && n.text.length > 0
@@ -1725,8 +1747,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         })
         editor.change('修改文字样式', draft => {
           if (!allMarked) {
-            const minSchema = mark === 'italic' ? 27 : 4
-            if (draft.schemaVersion < minSchema) draft.schemaVersion = minSchema
+            if (draft.schemaVersion < 4) draft.schemaVersion = 4
           }
           for (const id of textIds) {
             const n = draft.nodes[id]
@@ -1752,7 +1773,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         break
       }
       case 'reverse-order':
-        if (interfacePreference.getSnapshot().uiMode === 'sketch') reverseSelectionPath(editor)
+        reverseSelectionPath(editor)
         break
       case 'auto-layout': editor.autoLayout(); break
       case 'remove-auto-layout': editor.autoLayout('none'); break
@@ -1861,15 +1882,12 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         const target = targetId ? before.nodes[targetId] : undefined
         if (!target || target.instanceOrigin || (!target.visible && !target.mask)) break
         {
-          // Figma wraps a single layer in a Mask group and keeps that layer
-          // selected as the mask child. Toggling it back removes the wrapper
-          // in the same undo step. Applying the flag directly on a top-level
-          // frame left the layer tree different from desktop Figma (#2435).
           const parentId = parents.get(target.id)
           const holder = parentId ? before.nodes[parentId] : undefined
-          const maskGroup = holder?.kind === 'group' && holder.children.length === 1 &&
-            holder.children[0] === target.id && (holder.name === '蒙版组' || holder.name === 'Mask group')
-          if (target.mask && parentId && maskGroup) {
+          const isNamedMaskGroup = holder?.kind === 'group' &&
+            (holder.name === '蒙版组' || holder.name === 'Mask group')
+          const hasOtherMaskChild = isNamedMaskGroup && holder.children.some(cid => cid !== target.id && before.nodes[cid]?.mask)
+          if (target.mask && parentId && isNamedMaskGroup && !hasOtherMaskChild) {
             const plan = prepareSelectionUnwrap(before, [parentId], { fresh: true })
             editor.change('移除蒙版', draft => {
               applySelectionUnwrap(draft, plan)
@@ -1888,6 +1906,19 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
               delete node.maskType
               if (node.maskChain === 'start') delete node.maskChain
             }, '移除蒙版')
+            break
+          }
+          // Inside a container (frame/group/section) with siblings above this layer,
+          // Figma toggles mask in place so the bottom layer masks upper siblings immediately.
+          // At page root (or with no siblings above), wrap in a Mask group (#2435).
+          const holderIdx = holder ? holder.children.indexOf(target.id) : -1
+          if (holder && holderIdx >= 0 && holderIdx < holder.children.length - 1) {
+            editor.updateProperties([target.id], (child, draft) => {
+              child.mask = true
+              child.maskType ??= 'alpha'
+              child.maskChain = 'start'
+              if (draft.schemaVersion < 4) draft.schemaVersion = 4
+            }, '用作蒙版')
             break
           }
           const plan = prepareSelectionWrap(before, [target.id], { fresh: true })

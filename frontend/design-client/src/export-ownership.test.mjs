@@ -12,6 +12,7 @@ import { ExportOwner, commitExportEdits } from './export-ownership.ts'
 import { registerPendingEdit, hasPendingEdits } from './pending-edits.ts'
 import { beginEditorAction } from './editor-action-route.ts'
 import { CanvasAction, ActionSource, ActionOutcome, ActionReason } from './canvas-action-diagnostics.ts'
+import { normalizeMatteHex } from './export-transcode.ts'
 import { desktopPet } from './desktop-pet.ts'
 
 function deferred() {
@@ -43,7 +44,7 @@ function callbacks(source, names, result) {
   assert.match(block, /await import\(['"]\.\/export['"]\)/)
   return stripTypeScriptTypes(`${block.replaceAll(/await import\(['"]\.\/export['"]\)/g, 'await loadExportModule()')}\n;(${result})`)
 }
-const appScript = callbacks(app, ['generateExport'], 'generateExport')
+const appScript = callbacks(read('./app-export-actions.ts'), ['generateExport'], 'generateExport')
 const colorScript = callbacks(color, ['closePanel', 'output'], '{ output, closePanel }')
 const batchScript = callbacks(batch, ['exportRequestKey', 'generate'], 'generate')
 
@@ -80,6 +81,8 @@ function harness() {
     pngDepth: 8, exportArtboards: false, separateArtboardsActive: false, chosenArtboards: null, uiMode: 'figma', locale: 'zh-CN',
     compression: 'none', textMode: 'outlines', embedFonts: false,
     transparentBackground: false, jpegMatteColor: '#ffffff', webpLossless: true, webpQuality: 90,
+    selectedSliceTransform: undefined, selectedSliceId: '', selectedSliceInfo: undefined,
+    sliceGroupOnly: false, sliceUseBg: false, sliceBgColor: '#ffffff', normalizeMatteHex,
     needsCustomJpegTranscode: () => false, needsLossyWebpTranscode: () => false,
     selectionExportTarget: (_doc, selection) => ({ kind: 'selection', nodeIds: [...selection] }),
     reportDesktopProgress() {}, setRevealToken() {},
@@ -222,7 +225,9 @@ test('production wiring shares the owner and synchronously handles preview/panel
   assert.match(app, /on(?:Click|Close)=\{\(\) => exports\.close\(\)\}/)
   assert.doesNotMatch(app + color, /setExportAsset|URL\.createObjectURL/)
   assert.match(color, /useLayoutEffect\(\(\) =>[\s\S]*exports\.cancel\(exportRequest\.current\)[\s\S]*exportRequest\.current = null/)
-  assert.match(color, /modalKeyDown\(e,\s*closePanel\)|if \(e\.key === 'Escape'\) closePanel\(\)/)
+  // Escape dismisses the pending color-space choice first. With no
+  // pending choice it must still synchronously close the owning panel.
+  assert.match(color, /onKeyDown=\{\(e\) => modalKeyDown\(e, \(\) => \{\s*if \(tab === 'color' && pendingSpace\) \{\s*setPendingSpace\(null\)\s*spaceSelect\.current\?\.focus\([^\n]+\)\s*return\s*\}\s*closePanel\(\)\s*\}\)\}/)
   assert.match(color, /onClick=\{closePanel\}/)
 })
 

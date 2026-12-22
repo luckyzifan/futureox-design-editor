@@ -1,7 +1,6 @@
 // P01-P08/P10: mounted production panels + real Editor/WASM. Draft, not run.
 // Physical Electron/Figma UI, OS dialogs and screen pixels are not certified.
-// @ts-expect-error jsdom runtime dependency
-import { JSDOM } from 'jsdom'
+import { installDom, installTestGlobals } from './test-dom'
 import { act, useSyncExternalStore } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -15,20 +14,17 @@ import { blank, node, paint, stroke, effect, type DesignDocument, type DesignNod
 import { emptySystem } from './design-system'
 
 const bootstrap = await vi.hoisted(async () => {
-  // @ts-expect-error jsdom runtime dependency
-  const { JSDOM } = await import('jsdom')
-  const d = new JSDOM('<!doctype html><html><body></body></html>')
-  for (const k of ['window', 'document', 'navigator']) vi.stubGlobal(k, k === 'window' ? d.window : d.window[k])
+  const { installDom } = await import('./test-dom')
+  const d = installDom(['window', 'document', 'navigator'], '<!doctype html><html><body></body></html>', 'about:blank')
   return d
 })
 bootstrap.window.close()
 let dom: any, root: Root, mount: HTMLDivElement, editor: Editor
 let errors: string[]
 beforeEach(() => {
-  dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://design.invalid/' })
-  for (const k of ['window','document','navigator','HTMLElement','HTMLInputElement','HTMLSelectElement','HTMLButtonElement','Node','Element','Event','MouseEvent','KeyboardEvent','CompositionEvent','localStorage']) vi.stubGlobal(k,k==='window'?dom.window:dom.window[k])
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT',true)
-  vi.stubGlobal('PointerEvent',dom.window.MouseEvent)
+  dom = installDom(['window','document','navigator','HTMLElement','HTMLInputElement','HTMLSelectElement','HTMLButtonElement','Node','Element','Event','MouseEvent','KeyboardEvent','CompositionEvent','localStorage'], '<!doctype html><html><body></body></html>', 'https://design.invalid/')
+  installTestGlobals({ IS_REACT_ACT_ENVIRONMENT: true })
+  installTestGlobals({ PointerEvent: dom.window.MouseEvent })
   vi.stubGlobal('ResizeObserver',class {observe(){} disconnect(){}})
   vi.stubGlobal('requestAnimationFrame',()=>1); vi.stubGlobal('cancelAnimationFrame',()=>{})
   interfacePreference.reset(); errors=[]

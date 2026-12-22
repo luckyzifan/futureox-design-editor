@@ -4,7 +4,13 @@ import { interfacePreference, useInterfacePreferences } from './interface-prefer
 import type { Editor } from './engine'
 import { translateProfessional, useProfessionalDialogText } from './professional-dialog-messages'
 import { uid, type AnnotationCategory, type DesignNode, type LocalReview, type Point, type ReviewCategory } from './model'
-import { DEFAULT_ANNOTATION_CATEGORIES, PINNABLE_ANNOTATION_PROPERTIES } from './annotation-constants'
+import {
+  DEFAULT_ANNOTATION_CATEGORIES,
+  PINNABLE_ANNOTATION_PROPERTIES,
+  annotationCategoryLabel,
+  formatReviewCategoryLabel,
+  resolveAnnotationCategory,
+} from './annotation-constants'
 
 const REVIEW_CATEGORIES: readonly { id: ReviewCategory; zh: string; en: string }[] = [
   { id: 'general', zh: '通用', en: 'General' },
@@ -20,12 +26,12 @@ const PINNABLE_PROPERTIES: readonly { id: string; zh: string; en: string }[] = [
   { id: 'cornerRadius', zh: '圆角', en: 'Corner radius' },
   { id: 'fontSize', zh: '字号', en: 'Font size' },
   { id: 'fills', zh: '填充', en: 'Fill' },
+  { id: 'strokes', zh: '描边', en: 'Stroke' },
   { id: 'opacity', zh: '不透明度', en: 'Opacity' },
+  { id: 'gap', zh: '间距', en: 'Gap' },
 ]
 const PINNED_PROPERTY_LABELS: Readonly<Record<string, { zh: string; en: string }>> = {
   ...Object.fromEntries(PINNABLE_PROPERTIES.map(prop => [prop.id, { zh: prop.zh, en: prop.en }])),
-  strokes: { zh: '描边', en: 'Stroke' },
-  gap: { zh: '间距', en: 'Gap' },
 }
 function pinnedPropertyLabel(prop: string, en: boolean) {
   const label = PINNED_PROPERTY_LABELS[prop]
@@ -45,7 +51,17 @@ export function formatPinnedPropertyValue(node: DesignNode, prop: string): strin
       const solid = node.fills.find((f) => f.visible && f.kind === 'solid')
       return solid?.color ?? (node.fills[0]?.kind ?? 'none')
     }
+    case 'strokes': {
+      const stroke = node.strokes.find((st) => st.visible && st.paint.visible)
+      if (!stroke) return 'none'
+      const widthText = `${Math.round(stroke.width * 100) / 100}px`
+      return stroke.paint.kind === 'solid' && stroke.paint.color ? `${widthText} ${stroke.paint.color}` : widthText
+    }
     case 'opacity': return `${Math.round(node.opacity * 100)}%`
+    case 'gap':
+      return node.layout && node.layout.mode !== 'none'
+        ? `${Math.round(node.layout.gap * 100) / 100}px`
+        : undefined
     default: return undefined
   }
 }
@@ -92,6 +108,7 @@ function saveLocalReview(
       const targetPageId = draft.pageId && doc.pages.some(p => p.id === draft.pageId) ? draft.pageId : state.page
       const nodeId = draft.nodeId && doc.nodes[draft.nodeId] ? draft.nodeId : undefined
       const position = nodeId ? apply(inverse(worldMatrix(doc, nodeId)), draft.position) : draft.position
+      const savedProps = (options?.pinnedProperties ?? options?.properties)?.slice(0, 16)
       ;(doc.reviews ??= []).push({
         id,
         pageId: targetPageId,
@@ -101,8 +118,7 @@ function saveLocalReview(
         resolved: false,
         messages: [message],
         ...(draft.kind === 'annotation' && options?.category ? { category: options.category } : {}),
-        ...(draft.kind === 'annotation' && options?.properties?.length ? { properties: options.properties.slice(0, 64) } : {}),
-        ...(draft.kind === 'annotation' && options?.pinnedProperties?.length ? { pinnedProperties: options.pinnedProperties.slice(0, 16) } : {}),
+        ...(draft.kind === 'annotation' && savedProps?.length ? { properties: [...savedProps], pinnedProperties: [...savedProps] } : {}),
       })
     })
     if (result.status === 'rejected') return false
@@ -160,8 +176,8 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
     if (r.resolved && !showResolved) return false
     if (sketch && r.kind !== 'comment' && r.resolved) return false
     if (statusFilter === 'resolved') return r.resolved
-    if (!r.resolved) return true
-    return statusFilter === 'all' || showResolved
+    if (statusFilter === 'open') return !r.resolved
+    return !r.resolved || showResolved
   }
   const selectedReview = s.doc.reviews?.find((r) => r.id === s.commentSelection)
   const current = selectedReview && reviewVisible(selectedReview) ? selectedReview : undefined
@@ -429,7 +445,7 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
           >
             <span>
               {tr(r.kind === 'annotation' ? '标注' : '评论')}
-              {r.category ? ` · ${typeof r.category === 'string' ? r.category : r.category.label}` : ''}
+              {r.category ? ` · ${formatReviewCategoryLabel(r.category, en, s.doc.designSystem?.annotationCategories)}` : ''}
               {r.resolved ? tr('· 已解决') : ''}
               {pageLabel ? ` · ${pageLabel}` : ''}
             </span>
@@ -443,15 +459,22 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
       })}
       {current && (
         <section aria-label={tr(current.kind === 'annotation' ? '标注内容' : '评论内容')}>
-          {current.category && typeof current.category !== 'string' && (
-            <div className="annotation-category-badge" data-testid="annotation-category-badge" style={{ borderColor: current.category.color }}>
-              <i style={{ background: current.category.color }} aria-hidden="true" />
-              {current.category.label}
-            </div>
-          )}
+          {(() => {
+            const customCategories = s.doc.designSystem?.annotationCategories
+            const resolvedCategory = resolveAnnotationCategory(current.category, customCategories)
+            return resolvedCategory ? (
+              <div className="annotation-category-badge" data-testid="annotation-category-badge" style={{ borderColor: resolvedCategory.color }}>
+                <i style={{ background: resolvedCategory.color }} aria-hidden="true" />
+                {annotationCategoryLabel(resolvedCategory, en)}
+              </div>
+            ) : null
+          })()}
           {current.kind === 'annotation' && (() => {
+            const customCategories = s.doc.designSystem?.annotationCategories ?? []
             const currentCatId = typeof current.category === 'string' ? current.category : (current.category?.id ?? 'general')
             const activePinned = current.pinnedProperties ?? current.properties ?? []
+            const ownerNode = current.nodeId ? s.doc.nodes[current.nodeId] : undefined
+            const extraCustom = customCategories.filter((cat) => !REVIEW_CATEGORIES.some((builtIn) => builtIn.id === cat.id))
             return (
               <div className="annotation-meta" data-testid="annotation-meta">
                 <label>
@@ -465,18 +488,21 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
                       editor.change('更新标注分类', (d) => {
                         const target = d.reviews?.find((r) => r.id === current.id)
                         if (target) {
-                          const foundObj = DEFAULT_ANNOTATION_CATEGORIES.find((c) => c.id === nextCat)
-                          target.category = typeof target.category === 'object' && target.category !== null && foundObj ? foundObj : nextCat
+                          const foundObj = resolveAnnotationCategory(nextCat, d.designSystem?.annotationCategories)
+                          target.category = foundObj ? { ...foundObj } : nextCat
                         }
                       })
                     }}
                   >
                     {REVIEW_CATEGORIES.map((c) => (
-                      <option key={c.id} value={c.id}>{tr(c.zh)}</option>
+                      <option key={c.id} value={c.id}>{en ? c.en : c.zh}</option>
+                    ))}
+                    {extraCustom.map((cat) => (
+                      <option key={cat.id} value={cat.id}>{annotationCategoryLabel(cat, en)}</option>
                     ))}
                   </select>
                 </label>
-                {current.nodeId && s.doc.nodes[current.nodeId] && (
+                {ownerNode && (
                   <div className="annotation-pinned-properties" data-testid="annotation-pinned-properties">
                     <div className="annotation-pin-toggles">
                       {PINNABLE_PROPERTIES.map((prop) => {
@@ -494,13 +520,14 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
                                   const next = new Set(target.pinnedProperties ?? target.properties ?? [])
                                   if (e.target.checked) next.add(prop.id)
                                   else next.delete(prop.id)
-                                  // An empty array records "none pinned"; undefined
-                                  // would fall back to the original review.properties.
-                                  target.pinnedProperties = [...next]
+                                  const list = [...next]
+                                  // Keep properties and pinnedProperties synchronized across Design and Dev modes.
+                                  target.pinnedProperties = list
+                                  target.properties = [...list]
                                 })
                               }}
                             />
-                            {tr(prop.zh)}
+                            {pinnedPropertyLabel(prop.id, en)}
                           </label>
                         )
                       })}
@@ -508,7 +535,7 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
                     {activePinned.length > 0 && (
                       <div className="annotation-pin-chips" data-testid="annotation-pin-chips">
                         {activePinned.map((prop) => {
-                          const value = formatPinnedPropertyValue(s.doc.nodes[current.nodeId!]!, prop)
+                          const value = formatPinnedPropertyValue(ownerNode, prop)
                           const label = pinnedPropertyLabel(prop, en)
                           return (
                             <span key={prop} className="annotation-pin-chip annotation-property-chip" data-testid={`annotation-chip-${prop}`}>
@@ -684,8 +711,22 @@ export function CommentDraftComposer({ editor, draft, view, viewport }: {
   const dirty = useRef(''),
     submitting = useRef(false),
     composing = useRef(false),
-    input = useRef<HTMLTextAreaElement>(null)
+    input = useRef<HTMLTextAreaElement>(null),
+    offViewportRef = useRef(false)
+  const screen = worldToScreen(view, draft.position)
+  const offViewport = viewport.width <= 0 || viewport.height <= 0 ||
+    screen.x < -32 || screen.x > viewport.width + 32 || screen.y < -32 || screen.y > viewport.height + 32
+  offViewportRef.current = offViewport
   dirty.current = text
+  const discardDraft = (exitTool = false) => {
+    dirty.current = ''
+    composing.current = false
+    setText('')
+    editor.set(exitTool
+      ? { tool: 'select', commentDraft: undefined, commentSelection: undefined }
+      : { commentDraft: undefined })
+    pendingEditsChanged(editor)
+  }
   useEffect(() => { setText(''); setCategoryId(''); setPinnedProps([]) }, [draft, editor.sessionGeneration])
   useEffect(
     () =>
@@ -693,6 +734,12 @@ export function CommentDraftComposer({ editor, draft, view, viewport }: {
         dirty: () => !!dirty.current || composing.current,
         commit: () => {
           if (submitting.current && !composing.current) return true
+          if (offViewportRef.current) {
+            // An off-viewport draft has no anchored popover on screen; release it
+            // cleanly on page switch / close instead of soft-locking the editor.
+            discardDraft(false)
+            return true
+          }
           input.current?.focus()
           editor.notify(translateProfessional('请先保存或取消评论草稿', interfacePreference.getSnapshot().locale))
           return false
@@ -700,15 +747,18 @@ export function CommentDraftComposer({ editor, draft, view, viewport }: {
       }),
     [editor],
   )
-  if (viewport.width <= 0 || viewport.height <= 0) return null
-  const screen = worldToScreen(view, draft.position)
-  const offViewport = screen.x < -32 || screen.x > viewport.width + 32 || screen.y < -32 || screen.y > viewport.height + 32
-  if (offViewport) return null
-  const minTop = uiMode === 'sketch' ? 60 : 8
-  const bottomMargin = uiMode === 'figma' ? 76 : 12
-  const left = Math.max(8, Math.min(screen.x + 18, Math.max(8, viewport.width - COMMENT_POPOVER_WIDTH - 8)))
-  const top = Math.max(minTop, Math.min(screen.y - 12, Math.max(minTop, viewport.height - COMMENT_POPOVER_HEIGHT - bottomMargin)))
-  const popoverStyle: CSSProperties = { left: 0, top: 0, transform: `translate3d(${left}px, ${top}px, 0)` }
+  useEffect(() => {
+    if (!offViewport || typeof window === 'undefined') return
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return
+      event.preventDefault()
+      event.stopPropagation()
+      event.stopImmediatePropagation?.()
+      if (!event.repeat) discardDraft(true)
+    }
+    window.addEventListener('keydown', onEscape, true)
+    return () => window.removeEventListener('keydown', onEscape, true)
+  }, [offViewport, editor])
   function submit() {
     if (!text.trim() || text.length > 10000 || composing.current) return
     submitting.current = true
@@ -717,11 +767,43 @@ export function CommentDraftComposer({ editor, draft, view, viewport }: {
     if (!ready || !saveLocalReview(editor, text, draft.kind === 'annotation' ? {
       category: categories.find((c) => c.id === categoryId),
       properties: pinnedProps,
+      pinnedProperties: pinnedProps,
     } : undefined)) return
     dirty.current = ''
     setText('')
     pendingEditsChanged(editor)
   }
+  if (viewport.width <= 0 || viewport.height <= 0) return null
+  if (offViewport) {
+    if (!text && !composing.current) return null
+    const bottomMargin = uiMode === 'figma' ? 84 : 16
+    return (
+      <div
+        className="comment-popover comment-offscreen-bar"
+        data-testid="comment-draft-offscreen-bar"
+        role="region"
+        aria-label={tr(draft.kind === 'annotation' ? '未保存的标注草稿在当前视口外' : '未保存的评论草稿在当前视口外')}
+        style={{ position: 'absolute', left: '50%', bottom: bottomMargin, transform: 'translateX(-50%)', zIndex: 40 }}
+        onPointerDownCapture={(event) => event.stopPropagation()}
+        onWheel={(event) => event.stopPropagation()}
+      >
+        <span>{tr(draft.kind === 'annotation' ? '未保存的标注草稿在当前视口外' : '未保存的评论草稿在当前视口外')}</span>
+        <div className="comment-actions">
+          <button type="button" disabled={!text.trim()} onClick={submit}>
+            {tr(draft.kind === 'annotation' ? '保存标注' : '保存评论')}
+          </button>
+          <button type="button" data-testid="comment-draft-offscreen-cancel" onClick={() => discardDraft(false)}>
+            {tr('取消')}
+          </button>
+        </div>
+      </div>
+    )
+  }
+  const minTop = uiMode === 'sketch' ? 60 : 8
+  const bottomMargin = uiMode === 'figma' ? 76 : 12
+  const left = Math.max(8, Math.min(screen.x + 18, Math.max(8, viewport.width - COMMENT_POPOVER_WIDTH - 8)))
+  const top = Math.max(minTop, Math.min(screen.y - 12, Math.max(minTop, viewport.height - COMMENT_POPOVER_HEIGHT - bottomMargin)))
+  const popoverStyle: CSSProperties = { left: 0, top: 0, transform: `translate3d(${left}px, ${top}px, 0)` }
   return (
     <>
       <svg
@@ -776,7 +858,7 @@ export function CommentDraftComposer({ editor, draft, view, viewport }: {
           <div className="annotation-draft-options annotation-draft-meta" data-testid="annotation-draft-meta">
             <select data-testid="annotation-draft-category" aria-label={tr('标注分类')} value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>
               <option value="">{tr('无分类')}</option>
-              {categories.map((cat) => <option key={cat.id} value={cat.id}>{cat.label}</option>)}
+              {categories.map((cat) => <option key={cat.id} value={cat.id}>{annotationCategoryLabel(cat, en)}</option>)}
             </select>
             {draft.nodeId && (
               <div className="annotation-pin-selector" role="group" aria-label={tr('钉选属性')}>
@@ -845,13 +927,25 @@ export function CommentThreadPopover({ editor, review, view, viewport }: {
   const { tr } = useProfessionalDialogText()
   const { uiMode } = useInterfacePreferences()
   const [text, setText] = useState('')
-  const dirty = useRef(''), submitting = useRef(false), composing = useRef(false)
+  const dirty = useRef(''), submitting = useRef(false), composing = useRef(false), offViewportRef = useRef(false)
   const input = useRef<HTMLTextAreaElement>(null)
+  const worldPos = reviewPoint(editor, review)
+  const screen = worldToScreen(view, worldPos)
+  const offViewport = viewport.width <= 0 || viewport.height <= 0 ||
+    screen.x < -32 || screen.x > viewport.width + 32 || screen.y < -32 || screen.y > viewport.height + 32
+  offViewportRef.current = offViewport
   dirty.current = text
+  const close = () => {
+    dirty.current = ''
+    composing.current = false
+    setText('')
+    editor.set({ commentSelection: undefined })
+    pendingEditsChanged(editor)
+  }
   useEffect(() => setText(''), [review.id, editor.sessionGeneration])
   useEffect(() => {
     const closeOnOutside = (event: PointerEvent) => {
-      if ((event.target as Element | null)?.closest?.('[data-testid="comment-thread-popover"]')) return
+      if ((event.target as Element | null)?.closest?.('[data-testid="comment-thread-popover"],[data-testid="comment-thread-offscreen-bar"]')) return
       if (!dirty.current) editor.set({ commentSelection: undefined })
     }
     window.addEventListener('pointerdown', closeOnOutside, true)
@@ -863,6 +957,10 @@ export function CommentThreadPopover({ editor, review, view, viewport }: {
         dirty: () => !!dirty.current || composing.current,
         commit: () => {
           if (submitting.current && !composing.current) return true
+          if (offViewportRef.current) {
+            close()
+            return true
+          }
           input.current?.focus()
           editor.notify(translateProfessional('请先保存或取消评论草稿', interfacePreference.getSnapshot().locale))
           return false
@@ -870,16 +968,18 @@ export function CommentThreadPopover({ editor, review, view, viewport }: {
       }),
     [editor],
   )
-  if (viewport.width <= 0 || viewport.height <= 0) return null
-  const worldPos = reviewPoint(editor, review)
-  const screen = worldToScreen(view, worldPos)
-  if (screen.x < -32 || screen.x > viewport.width + 32 || screen.y < -32 || screen.y > viewport.height + 32) return null
-  const width = 264, height = 260
-  const rulers = !!editor.state.rulers
-  const minTop = (uiMode === 'sketch' ? 52 : 8) + (rulers ? 20 : 0)
-  const bottomMargin = uiMode === 'figma' ? 76 : 16
-  const left = Math.max(8, Math.min(screen.x + 18, Math.max(8, viewport.width - width - 8)))
-  const top = Math.max(minTop, Math.min(screen.y - 12, Math.max(minTop, viewport.height - height - bottomMargin)))
+  useEffect(() => {
+    if (!offViewport || typeof window === 'undefined') return
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return
+      event.preventDefault()
+      event.stopPropagation()
+      event.stopImmediatePropagation?.()
+      if (!event.repeat) close()
+    }
+    window.addEventListener('keydown', onEscape, true)
+    return () => window.removeEventListener('keydown', onEscape, true)
+  }, [offViewport, editor])
   const submit = () => {
     if (!text.trim() || text.length > 10000 || composing.current) return
     submitting.current = true
@@ -890,12 +990,34 @@ export function CommentThreadPopover({ editor, review, view, viewport }: {
     setText('')
     pendingEditsChanged(editor)
   }
-  const close = () => {
-    dirty.current = ''
-    setText('')
-    editor.set({ commentSelection: undefined })
-    pendingEditsChanged(editor)
+  if (viewport.width <= 0 || viewport.height <= 0) return null
+  if (offViewport) {
+    if (!text && !composing.current) return null
+    const bottomMargin = uiMode === 'figma' ? 84 : 16
+    return (
+      <div
+        className="comment-popover comment-offscreen-bar"
+        data-testid="comment-thread-offscreen-bar"
+        role="region"
+        aria-label={tr('未保存的回复草稿在当前视口外')}
+        style={{ position: 'absolute', left: '50%', bottom: bottomMargin, transform: 'translateX(-50%)', zIndex: 40 }}
+        onPointerDownCapture={(event) => event.stopPropagation()}
+        onWheel={(event) => event.stopPropagation()}
+      >
+        <span>{tr('未保存的回复草稿在当前视口外')}</span>
+        <div className="comment-actions">
+          <button type="button" disabled={!text.trim()} onClick={submit}>{tr('保存回复')}</button>
+          <button type="button" onClick={close}>{tr('取消')}</button>
+        </div>
+      </div>
+    )
   }
+  const width = 264, height = 260
+  const rulers = !!editor.state.rulers
+  const minTop = (uiMode === 'sketch' ? 52 : 8) + (rulers ? 20 : 0)
+  const bottomMargin = uiMode === 'figma' ? 76 : 16
+  const left = Math.max(8, Math.min(screen.x + 18, Math.max(8, viewport.width - width - 8)))
+  const top = Math.max(minTop, Math.min(screen.y - 12, Math.max(minTop, viewport.height - height - bottomMargin)))
   return (
     <section
       className="comment-popover comment-thread-popover"

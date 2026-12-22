@@ -33,6 +33,7 @@ import { figPresetOmissionMessage } from './file-menu-messages'
 import { sketchExportBlockedLayers, sketchExportFailureNotice, sketchExportFailureText, sketchExportFallbackKind, sketchExportNoticeText } from './sketch-export-failure-text'
 import { kernelBudgetFailureText } from './canvas-status-label'
 import { figExportDiscardableRefusal, figExportFailureText } from './fig-export-failure-text'
+import { supportsAvifEncode } from './export'
 import { isSketchImageAppearanceRefusal, type SketchImageAppearancePrompt } from './SketchImageAppearanceDialog'
 import { ExportRefusalChoiceDialog, type ExportRefusalChoicePrompt } from './ExportRefusalChoiceDialog'
 import { desktopBridge } from './desktop'
@@ -1327,7 +1328,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                   name="export-target"
                   disabled={format==='sketch' || format==='fig'}
                   checked={kind === 'assets'}
-                  onChange={() => { setKind('assets'); release(); setAssets([]); setStatus('') }}
+                  onChange={() => { setKind('assets'); setHtmlPreviewOpen(false); release(); setAssets([]); setStatus('') }}
                 />
                 {selectionPresets ? tx('选区预设', 'Selection presets') : tx('全部图层预设', 'All layer presets')}
               </label>
@@ -1506,7 +1507,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
 
           {kind === 'assets' && <Suspense fallback={<p role="status">{tx('正在读取导出预设…', 'Loading export presets…')}</p>}><AllAssetsExport editor={editor} selectionOnly={selectionPresets} onClose={onClose} /></Suspense>}
 
-          <div className="dialog-card" data-testid="export-panel-presets-card">
+          {kind !== 'assets' && <div className="dialog-card" data-testid="export-panel-presets-card">
             <div className="dialog-row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
               <div className="dialog-field" style={{ flex: 1 }}>
                 <span>{tx('快速应用导出预设', 'Apply export preset')}</span>
@@ -1541,7 +1542,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                 <ExportPresetsManager compact onApply={applyPresetInDialog} />
               </div>
             )}
-          </div>
+          </div>}
 
           {kind !== 'assets' && (
             <div className="dialog-card">
@@ -1557,7 +1558,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                       { value: 'png', label: 'PNG' },
                       { value: 'jpeg', label: 'JPEG' },
                       { value: 'webp', label: tx('WebP（无损 / 有损）', 'WebP (lossless / lossy)') },
-                      { value: 'avif', label: 'AVIF' },
+                      ...((supportsAvifEncode() || format === 'avif') ? [{ value: 'avif' as const, label: 'AVIF' }] : []),
                       { value: 'svg', label: tx('SVG / SVGZ（矢量）', 'SVG / SVGZ (vector)') },
                       { value: 'pdf-vector', label: tx('PDF（矢量）', 'PDF (vector)'), disabled: vectorPdfBlocked },
                       { value: 'pdf', label: tx('PDF（精确位图）', 'PDF (exact bitmap)') },
@@ -1891,7 +1892,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
             </div>
           </fieldset>}
 
-          <fieldset className="dialog-card" disabled={busy}>
+          {kind !== 'assets' && <fieldset className="dialog-card" disabled={busy}>
             <legend>{tx('HTML / CSS / Tailwind 代码转化 (Flex / Grid)', 'HTML / CSS / Tailwind Handoff (Flex / Grid)')}</legend>
             <div className="dialog-row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
               <button
@@ -1991,7 +1992,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                 height={htmlPreview.height}
               />
             )}
-          </fieldset>
+          </fieldset>}
 
           {kind !== 'assets' && !!assets.length && <div className="export-assets-grid export-assets">
             {assets.map((asset) => (
@@ -2053,6 +2054,12 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
             </div>
           </details>}
         </div>
+
+        {kind === 'assets' && status && <footer className="dialog-footer">
+          <p className="dialog-status-note" role="status" aria-live="polite" style={{ flex: 1 }}>
+            {status}
+          </p>
+        </footer>}
 
         {kind !== 'assets' && <footer className="dialog-footer">
           <p className="dialog-status-note" role="status" aria-live="polite" style={{ flex: 1 }}>

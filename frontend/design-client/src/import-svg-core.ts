@@ -260,7 +260,7 @@ function hasValidEmbeddedRasterHeader(mime: 'png' | 'jpeg' | 'webp' | 'gif', b64
 }
 
 function futureoxBuiltinMarker(markerEl: Element): StrokeMarker | null {
-  const match = /^fx-marker-(arrow|triangle|circle|diamond|square|bar)$/.exec(markerEl.getAttribute('id') || '')
+  const match = /^fx-marker-(arrow|triangle|reversed-triangle|circle|diamond|square|bar)$/.exec(markerEl.getAttribute('id') || '')
   return match ? (match[1] as StrokeMarker) : null
 }
 
@@ -526,8 +526,10 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
   const colorWithAlpha = svgColorWithAlphaParser()
   const gradient = svgGradientParser(xml, colorWithAlpha, svgTransform, classStyles, rootFontSize)
   const ref = (value: string) => {
-    const m = value.match(/^url\(#([^\s)]+)\)$/)
-    const e = m && xml.getElementById(m[1])
+    const m = value.trim().match(/^url\(\s*(?:'([^']+)'|"([^"]+)"|([^\s)]+))\s*\)$/)
+    const raw = m && (m[1] || m[2] || m[3])
+    const id = raw && raw.startsWith('#') ? raw.slice(1) : null
+    const e = id ? xml.getElementById(id) : null
     if (!e) throw new Error(`缺少 SVG 引用 ${value}`)
     return e
   }
@@ -683,13 +685,16 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       alphaResult,
     })
     const effects: Effect[] = []
-    let cur: ShadowDraft | null = null
+    let cur: (ShadowDraft & { morphOp?: 'dilate' | 'erode'; morphRadius?: number; blend?: Effect['blend'] }) | null = null
     let sawShadow = false
     const flushShadow = () => {
       if (!cur || !cur.hasShadowOp) {
         cur = null
         return
       }
+      const spread = cur.morphOp
+        ? (cur.inner ? (cur.morphOp === 'erode' ? cur.morphRadius ?? 0 : -(cur.morphRadius ?? 0)) : (cur.morphOp === 'dilate' ? cur.morphRadius ?? 0 : -(cur.morphRadius ?? 0)))
+        : cur.spread
       effects.push({
         id: uid(),
         kind: cur.inner ? 'inner-shadow' : 'shadow',
@@ -697,10 +702,11 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
         x: cur.dx,
         y: cur.dy,
         radius: cur.radius,
-        spread: cur.spread,
+        spread,
         color: cur.color,
         opacity: cur.opacity,
         amount: 0,
+        ...(cur.blend && cur.blend !== 'normal' ? { blend: cur.blend } : {}),
       })
       sawShadow = true
       cur = null
@@ -747,6 +753,8 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
           throw unsupportedFilterError()
         }
         cur ??= newDraft()
+        cur.morphOp = op
+        cur.morphRadius = rx
         cur.spread = op === 'dilate' ? rx : -rx
         cur.hasShadowOp = true
       } else if (pTag === 'feOffset') {
@@ -762,10 +770,17 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
         const radius = parseStdDev(p)
         if (radius === null) throw unsupportedFilterError()
         const input = p.getAttribute('in') || ''
+        const blurRes = p.getAttribute('result') || ''
+        const rest = primitives.slice(i + 1)
+        const consumedByShadow = blurRes !== '' && rest.some(next =>
+          ['feOffset', 'feComposite'].includes(next.localName) &&
+          (next.getAttribute('in') === blurRes || next.getAttribute('in2') === blurRes))
+        const followedByFreshShadow = rest[0]?.localName === 'feColorMatrix' || rest[0]?.localName === 'feDropShadow'
         const isStandaloneBlur =
           !cur &&
           input !== 'SourceAlpha' &&
-          !primitives.slice(i + 1).some(next => ['feOffset', 'feFlood', 'feColorMatrix', 'feComposite', 'feMerge', 'feMorphology'].includes(next.localName))
+          (!rest.some(next => ['feOffset', 'feFlood', 'feColorMatrix', 'feComposite', 'feMerge', 'feMorphology'].includes(next.localName)) ||
+            (!consumedByShadow && (input === 'SourceGraphic' || followedByFreshShadow)))
         if (isStandaloneBlur) {
           effects.push({ id: uid(), kind: 'blur', visible: true, x: 0, y: 0, radius, spread: 0, color: '#000000', opacity: 1, amount: 0 })
         } else {
@@ -819,7 +834,14 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
         flushShadow()
       } else if (pTag === 'feBlend') {
         const mode = (p.getAttribute('mode') || 'normal').trim()
-        if (mode !== 'normal') throw unsupportedFilterError()
+        const validModes = new Set(['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'color-dodge', 'color-burn', 'hard-light', 'soft-light', 'difference', 'exclusion', 'hue', 'saturation', 'color', 'luminosity'])
+        if (mode !== 'normal') {
+          if (cur?.inner && cur.hasShadowOp && validModes.has(mode)) {
+            cur.blend = mode as Effect['blend']
+          } else {
+            throw unsupportedFilterError()
+          }
+        }
         if (cur?.hasShadowOp) flushShadow()
       }
     }
@@ -960,7 +982,8 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       mask.name = 'SVG mask'
       mask.fills = []
       mask.mask = true
-      const defPres = svgPresentation(definition, style, classStyles)
+      const defBaseStyle = isClip ? style : inheritedAncestorPresentation(definition).style
+      const defPres = svgPresentation(definition, defBaseStyle, classStyles)
       const rawMaskType = (
         defPres.inline['mask-type'] ||
         defPres.fromStylesheet['mask-type'] ||
@@ -1039,6 +1062,24 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       } finally {
         viewport = prevViewport
         viewportDiagonal = prevViewportDiag
+      }
+      if (isClip) {
+        const normalizeClipNodes = (ids: string[]) => {
+          for (const cid of ids) {
+            const item = doc.nodes[cid]
+            if (!item) continue
+            item.opacity = 1
+            item.visible = true
+            if (item.kind === 'group') {
+              normalizeClipNodes(item.children)
+            } else {
+              item.fills = [{ ...paint(), color: '#ffffff', opacity: 1 }]
+              item.strokes = []
+              if (item.children.length) normalizeClipNodes(item.children)
+            }
+          }
+        }
+        normalizeClipNodes(mask.children)
       }
       if (!isClip && rawMaskType !== 'luminance' && rawMaskType !== 'alpha') {
         const isPureOpaqueWhite = (color: string | undefined): boolean => {
@@ -1640,7 +1681,9 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
             }
             symbolViewportSize = { width: useW, height: useH }
           }
-          const childMatrix = vbMatrix ? multiply(symTransform, vbMatrix) : symTransform
+          const symOverflow = (ownDeclaredProperty(symPres, target, 'overflow') || '').trim().toLowerCase()
+          const hasViewportClip = !!(symbolViewportSize && symOverflow !== 'visible')
+          const childMatrix = hasViewportClip ? (vbMatrix ?? identity()) : (vbMatrix ? multiply(symTransform, vbMatrix) : symTransform)
           const isIdentity =
             childMatrix[0] === 1 &&
             childMatrix[1] === 0 &&
@@ -1652,14 +1695,14 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
           const symFilterEffects = symFilterVal && !isSvgNone(symFilterVal) ? resolveSvgFilterEffects(symFilterVal) : []
           const symBlend = resolveBlend(symPres.mixBlendMode)
           const symContainer = symPres.opacity < 1 || symPres.display === 'none' || symFilterEffects.length > 0 || symBlend !== 'normal'
-          const symOverflow = (ownDeclaredProperty(symPres, target, 'overflow') || '').trim().toLowerCase()
           let contentParent = g.children
-          if (symbolViewportSize && symOverflow !== 'visible') {
+          if (hasViewportClip && symbolViewportSize) {
             const viewportFrame = node('frame', 0, 0, symbolViewportSize.width, symbolViewportSize.height)
             viewportFrame.name = `${target.getAttribute('id') || target.localName} / viewport`
             viewportFrame.fills = []
             viewportFrame.strokes = []
             viewportFrame.clip = true
+            viewportFrame.transform = symTransform
             doc.nodes[viewportFrame.id] = viewportFrame
             g.children.push(viewportFrame.id)
             contentParent = viewportFrame.children
@@ -2657,11 +2700,16 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
     const m = svgViewportTransform(vb, frame.width, frame.height, root.getAttribute('preserveAspectRatio'))
     for (const id of frame.children) doc.nodes[id].transform = multiply(m, doc.nodes[id].transform)
   }
+  const hasListText = Object.values(doc.nodes).some(item =>
+    Boolean(item.textStyle?.list) ||
+    item.textRuns?.some(r => r.paragraph?.list && r.paragraph.list !== 'none'))
   const hasItalicRun = Object.values(doc.nodes).some(item => item.textRuns?.some(r => r.italic))
   const hasVectorGeometry = Object.values(doc.nodes).some(item => item.vectorGeometry !== undefined)
   const hasTextPath = Object.values(doc.nodes).some(item => item.textPath !== undefined)
-  doc.schemaVersion = hasItalicRun
-    ? 27
+  doc.schemaVersion = hasListText
+    ? 33
+    : hasItalicRun
+      ? 27
     : hasSchema21Features(doc)
       ? 21
       : hasSchema20Features(doc)

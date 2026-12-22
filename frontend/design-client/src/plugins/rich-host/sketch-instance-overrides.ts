@@ -1,0 +1,329 @@
+import type { AutomationExtension } from '../../automation'
+import { applySketchTextOverride, effectiveComponentProperties, instanceDescendantSource } from '../../components'
+import { allParents } from '../../geometry'
+import type { DesignDocument, DesignNode } from '../../model'
+import { readSketchNodeBinding } from '../../sketch-node-bindings'
+import { sketchSourceDisabledFields, sketchSourceOverrideInventory } from '../../sketch-source-overrides'
+import { PluginApiError } from './errors'
+import { listSketchSourceOverrides, sketchSourceOverrideParams } from './sketch-source-override-plugin'
+import { shortText } from './value-guards'
+
+const MAX_INSTANCE_OVERRIDES = 1024
+const MAX_OVERRIDE_TEXT_LENGTH = 100_000
+
+export type SketchInstanceOverrideRow = {
+  id: string
+  path: string
+  property: 'stringValue' | 'symbolID' | 'image'
+  value: string
+  editable: boolean
+  isDefault: boolean
+  affectedLayerId: string
+  affectedLayerName: string
+  childNodeId: string
+}
+
+/** Resolve the outermost SymbolInstance owning a materialized instance descendant. */
+export function resolveOutermostInstanceOwner(document: DesignDocument, nodeId: string): DesignNode | undefined {
+  let cursor = document.nodes[nodeId]
+  if (!cursor?.instanceOrigin) return undefined
+  let guard = 0
+  let owner: DesignNode | undefined
+  while (cursor?.instanceOrigin && guard++ < 32) {
+    const next = document.nodes[cursor.instanceOrigin.owner]
+    if (!next?.instance) return owner
+    owner = next
+    cursor = next
+  }
+  return owner
+}
+
+function sourceAllowsOverrides(document: DesignDocument, source: DesignNode): boolean {
+  const raw = readSketchNodeBinding(document, source, 'sketchLayerFlags')
+  if (raw === undefined) return true
+  try {
+    const parsed = JSON.parse(raw) as { allowsOverrides?: unknown }
+    return parsed?.allowsOverrides !== false
+  } catch {
+    return true
+  }
+}
+
+function resolveInventoryEntryForSource(
+  document: DesignDocument,
+  source: DesignNode,
+  sourceNodeId: string,
+  field: 'stringValue' | 'symbolID' | 'image',
+  keyPath: string,
+): { id: string; path: string; editable: boolean } {
+  const allows = sourceAllowsOverrides(document, source)
+  const disabled = sketchSourceDisabledFields(document, source, sourceNodeId)
+  const inventory = sketchSourceOverrideInventory(document, source)
+  if (inventory) {
+    const byKey = inventory.rows.find(row => row.field === field && (row.targetKey === keyPath || row.targetKey === sourceNodeId))
+    if (byKey) {
+      return {
+        id: inventory.entries[byKey.at].overrideName,
+        path: byKey.targetKey,
+        editable: allows && byKey.enabled && !disabled.has(field),
+      }
+    }
+    const suffix = `/${sourceNodeId}`
+    const byLeaf = inventory.rows.find(row => row.field === field && row.targetKey.endsWith(suffix))
+    if (byLeaf) {
+      return {
+        id: inventory.entries[byLeaf.at].overrideName,
+        path: byLeaf.targetKey,
+        editable: allows && byLeaf.enabled && !disabled.has(field),
+      }
+    }
+  }
+  const path = keyPath || sourceNodeId
+  return {
+    id: `${path}_${field}`,
+    path,
+    editable: allows && !disabled.has(field),
+  }
+}
+
+/** Enumerate live editable/non-editable overrides on one SymbolInstance from the real local document model. */
+export function listSketchInstanceOverrides(document: DesignDocument, instanceId: string): SketchInstanceOverrideRow[] {
+  const instanceNode = document.nodes[instanceId]
+  if (!instanceNode?.instance) {
+    throw new PluginApiError('invalid_kind', 'Sketch instance overrides require a SymbolInstance')
+  }
+  const source = document.nodes[instanceNode.instance.componentId]
+  if (!source?.component) return []
+  const props = effectiveComponentProperties(document, source.id)
+  const rows: SketchInstanceOverrideRow[] = []
+  const seenIds = new Set<string>()
+
+  const visit = (nodeId: string, depth: number) => {
+    if (depth > 24 || rows.length >= MAX_INSTANCE_OVERRIDES) return
+    const child = document.nodes[nodeId]
+    if (!child) return
+    const origin = child.instanceOrigin
+    if (origin && origin.owner === instanceNode.id) {
+      const sourceChild = instanceDescendantSource(document, child.id)
+      const sourceId = sourceChild?.id ?? origin.source
+      const keyPath = origin.key || sourceId
+      const pushRow = (field: 'stringValue' | 'symbolID' | 'image', value: string, isDefault: boolean) => {
+        if (rows.length >= MAX_INSTANCE_OVERRIDES) return
+        const resolved = resolveInventoryEntryForSource(document, source, sourceId, field, keyPath)
+        if (seenIds.has(resolved.id)) return
+        seenIds.add(resolved.id)
+        rows.push({
+          id: resolved.id,
+          path: resolved.path,
+          property: field,
+          value,
+          editable: resolved.editable,
+          isDefault,
+          affectedLayerId: sourceChild?.id ?? child.id,
+          affectedLayerName: sourceChild?.name ?? child.name,
+          childNodeId: child.id,
+        })
+      }
+      if (child.kind === 'text') {
+        const currentText = child.text ?? ''
+        const sourceText = sourceChild?.text ?? ''
+        const explicitOverride = Object.prototype.hasOwnProperty.call(instanceNode.instance?.overrides[origin.key] ?? {}, 'text')
+        const propOverride = Object.entries(props).some(([propId, prop]) =>
+          prop.kind === 'text' &&
+          (prop.targetKey === origin.key || prop.alsoTargets?.includes(origin.key)) &&
+          Object.prototype.hasOwnProperty.call(instanceNode.instance?.propertyValues ?? {}, propId),
+        )
+        const isDefault = !explicitOverride && !propOverride && currentText === sourceText
+        pushRow('stringValue', currentText, isDefault)
+      } else if (child.instance) {
+        const currentSymbol = child.instance.componentId
+        const sourceSymbol = sourceChild?.instance?.componentId ?? currentSymbol
+        pushRow('symbolID', currentSymbol, currentSymbol === sourceSymbol)
+      } else if (child.fills.some(fill => fill.kind === 'image')) {
+        const imageFill = child.fills.find(fill => fill.kind === 'image')
+        const value = imageFill && 'image' in imageFill && typeof imageFill.image === 'string' ? imageFill.image : ''
+        const explicitOverride = Object.prototype.hasOwnProperty.call(instanceNode.instance?.overrides[origin.key] ?? {}, 'fills')
+        pushRow('image', value, !explicitOverride)
+      }
+    }
+    for (const nestedId of child.children) visit(nestedId, depth + 1)
+  }
+
+  for (const childId of instanceNode.children) visit(childId, 0)
+  return rows
+}
+
+/**
+ * Read-only Sketch `documentData().selectedOverrides()` backed by the real local
+ * document and selection model. Returns `"<instanceId>#<overrideId>"` strings for
+ * selected editable instance overrides, or an empty array when plain layers /
+ * whole instances / empty selection are active.
+ */
+export function readSketchSelectedOverrides(document: DesignDocument, selection: readonly string[]): string[] {
+  const out: string[] = []
+  const seen = new Set<string>()
+  const cache = new Map<string, SketchInstanceOverrideRow[]>()
+  for (const selId of selection) {
+    if (out.length >= MAX_INSTANCE_OVERRIDES) break
+    const node = document.nodes[selId]
+    if (!node?.instanceOrigin) continue
+    const owner = resolveOutermostInstanceOwner(document, selId)
+    if (!owner?.instance) continue
+    let rows = cache.get(owner.id)
+    if (!rows) {
+      rows = listSketchInstanceOverrides(document, owner.id)
+      cache.set(owner.id, rows)
+    }
+    for (const row of rows) {
+      if (row.childNodeId !== selId || !row.editable) continue
+      const entry = `${owner.id}#${row.id}`
+      if (seen.has(entry)) continue
+      seen.add(entry)
+      out.push(entry)
+    }
+  }
+  return out
+}
+
+/**
+ * Resolve Sketch `selectedLayers` ids for a page. Plain layers and whole symbol
+ * instances stay verbatim; materialized instance override descendants map to
+ * their owning top-level SymbolInstance (deduplicated), matching Sketch's
+ * invariant where `selectedLayers` holds the instance and `selectedOverrides()`
+ * holds `<instanceId>#<overrideId>`.
+ */
+export function readSketchSelectedLayerIds(
+  document: DesignDocument,
+  activePageId: string,
+  requestedPageId: string,
+  selection: readonly string[],
+): string[] {
+  if (requestedPageId !== activePageId) return []
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const selId of selection) {
+    const node = document.nodes[selId]
+    if (!node) continue
+    const resolvedId = node.instanceOrigin ? (resolveOutermostInstanceOwner(document, selId)?.id ?? selId) : selId
+    if (seen.has(resolvedId)) continue
+    seen.add(resolvedId)
+    out.push(resolvedId)
+  }
+  return out
+}
+
+export function sketchInstanceOverrideParams(body: Record<string, unknown>) {
+  const id = shortText(body.id, 'SymbolInstance id', 80)
+  const overrideId = shortText(body.overrideId, 'Sketch override id', 4096)
+  if (typeof body.value !== 'string' || body.value.length > MAX_OVERRIDE_TEXT_LENGTH) {
+    throw new PluginApiError('invalid_value', 'Sketch override value must be a bounded string')
+  }
+  return { id, overrideId, value: body.value }
+}
+
+function validateSketchInstanceOverrideWrite(
+  document: DesignDocument,
+  params: { id: string; overrideId: string; value: string },
+): { row: SketchInstanceOverrideRow; targetChild: DesignNode } {
+  const parents = allParents(document)
+  for (let cursor: string | undefined = params.id; cursor; cursor = parents.get(cursor)) {
+    if (document.nodes[cursor]?.locked) {
+      throw new PluginApiError('locked', 'SymbolInstance or parent is locked')
+    }
+  }
+  const rows = listSketchInstanceOverrides(document, params.id)
+  const row = rows.find(item => item.id === params.overrideId)
+  if (!row) throw new PluginApiError('not_found', 'Sketch override does not exist on this SymbolInstance')
+  if (row.property !== 'stringValue') {
+    throw new PluginApiError('unsupported_api', `Sketch override property "${row.property}" is read-only in this host`)
+  }
+  if (!row.editable) {
+    throw new PluginApiError('unsupported_api', 'This text override is disabled')
+  }
+  const targetChild = document.nodes[row.childNodeId]
+  if (!targetChild || targetChild.kind !== 'text') {
+    throw new PluginApiError('not_found', 'Sketch text override target layer is missing')
+  }
+  return { row, targetChild }
+}
+
+export const sketchInstanceOverrideExtension: AutomationExtension = {
+  name: 'plugin.sketch.setInstanceOverride',
+  description: 'Update one editable text override on a local Sketch SymbolInstance.',
+  mutates: true,
+  inputSchema: {
+    type: 'object',
+    properties: {
+      id: { type: 'string', minLength: 1, maxLength: 80 },
+      overrideId: { type: 'string', minLength: 1, maxLength: 4096 },
+      value: { type: 'string', maxLength: MAX_OVERRIDE_TEXT_LENGTH },
+    },
+    required: ['id', 'overrideId', 'value'],
+    additionalProperties: false,
+  },
+  execute(document, body) {
+    const params = sketchInstanceOverrideParams(body)
+    const { row, targetChild } = validateSketchInstanceOverrideWrite(document, params)
+    applySketchTextOverride(document, row.childNodeId, params.value, { explicitBlank: params.value === '' })
+    targetChild.text = params.value
+    return null
+  },
+}
+
+export function handleSketchOverrideHostOp(
+  op: string,
+  body: Record<string, unknown>,
+  deps: {
+    sketchCompatibility: boolean
+    stagedView: () => { document: DesignDocument; pageId: string; selection: string[] }
+    requireDesignWrite: () => void
+    queueSourceOverride: (params: ReturnType<typeof sketchSourceOverrideParams>) => void
+    queueInstanceOverride: (params: ReturnType<typeof sketchInstanceOverrideParams>) => void
+  },
+): { handled: boolean; value?: unknown } {
+  if (
+    op !== 'listSketchSourceOverrides' &&
+    op !== 'writeSketchSourceOverrideEditable' &&
+    op !== 'listSketchInstanceOverrides' &&
+    op !== 'writeSketchInstanceOverride' &&
+    op !== 'readSketchSelectedOverrides' &&
+    op !== 'readSketchSelectedLayerIds'
+  ) {
+    return { handled: false }
+  }
+  if (!deps.sketchCompatibility) {
+    throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+  }
+  const view = deps.stagedView()
+  if (op === 'readSketchSelectedOverrides') {
+    return { handled: true, value: readSketchSelectedOverrides(view.document, view.selection) }
+  }
+  if (op === 'readSketchSelectedLayerIds') {
+    const requestedPageId = typeof body.pageId === 'string' && body.pageId ? body.pageId : view.pageId
+    return { handled: true, value: readSketchSelectedLayerIds(view.document, view.pageId, requestedPageId, view.selection) }
+  }
+  if (op === 'listSketchSourceOverrides') {
+    return { handled: true, value: listSketchSourceOverrides(view.document, shortText(body.id, 'Symbol Source id', 80)) }
+  }
+  if (op === 'listSketchInstanceOverrides') {
+    const rows = listSketchInstanceOverrides(view.document, shortText(body.id, 'SymbolInstance id', 80))
+    return {
+      handled: true,
+      value: rows.map(({ id, path, property, value, editable, isDefault, affectedLayerId, affectedLayerName }) => ({
+        id, path, property, value, editable, isDefault, affectedLayerId, affectedLayerName,
+      })),
+    }
+  }
+  deps.requireDesignWrite()
+  if (op === 'writeSketchSourceOverrideEditable') {
+    const params = sketchSourceOverrideParams(body)
+    const current = listSketchSourceOverrides(view.document, params.id).find(row => row.id === params.overrideId)
+    if (current?.editable === params.editable) return { handled: true, value: null }
+    deps.queueSourceOverride(params)
+    return { handled: true, value: null }
+  }
+  const params = sketchInstanceOverrideParams(body)
+  validateSketchInstanceOverrideWrite(view.document, params)
+  deps.queueInstanceOverride(params)
+  return { handled: true, value: null }
+}

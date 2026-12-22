@@ -187,8 +187,8 @@ async function renderThumbnail(doc: DesignDocument, task: AllAssetTask, signal: 
   const settings = node.exportSettings
   const settingIndex = settings && settings.length ? 0 : -1
   const row = settingIndex >= 0 ? readLayerExportOptions(doc, node, settingIndex) : undefined
-  const target = settingIndex >= 0 && row && (!row.contentsOnly || row.useAbsoluteBounds)
-    ? layerExportTarget(doc, task.pageId, node, settingIndex)
+  const target = settingIndex >= 0 && row && (node.kind === 'slice' || !row.contentsOnly || row.useAbsoluteBounds)
+    ? layerExportTarget(doc, task.pageId, node, settingIndex, task.figmaMode === true)
     : layerPresetTarget(doc, node, settings?.[settingIndex] ?? task, task.figmaMode === true)
   const bounds = rasterExportBounds(doc, task.pageId, target, 'png')
   const scale = Math.max(0.05, Math.min(2, MAX_THUMBNAIL_EDGE / Math.max(1, bounds.width, bounds.height)))

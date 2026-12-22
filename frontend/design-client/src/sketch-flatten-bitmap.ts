@@ -217,15 +217,21 @@ function textOutlinePlans(layer: DesignNode): OutlinePlan[] {
   const spans = layout.spans.filter(span => span.path.trim())
   if (!spans.length) return []
   if (spans.length > 1 && spans.some(span => span.color != null)) {
-    // Match the kernel's rich-text span order and coordinate space. The source
-    // group owns compositing and the parent sees a single layout item.
-    return spans.map(span => ({
-      network: pathNetwork(span.path),
-      width: layer.width,
-      height: layer.height,
-      transform: [1, 0, 0, 1, 0, 0],
-      fillColor: span.color ?? undefined,
-    }))
+    // Match the kernel's rich-text span order and coordinate space. Rebase each
+    // span to a tight local bounding box so every color vector gets accurate bounds.
+    const plans: OutlinePlan[] = []
+    for (const span of spans) {
+      const rebased = rebaseNetwork(pathNetwork(span.path))
+      if (!rebased) continue
+      plans.push({
+        network: rebased.network,
+        width: rebased.width,
+        height: rebased.height,
+        transform: [1, 0, 0, 1, rebased.offset.x, rebased.offset.y],
+        fillColor: span.color ?? undefined,
+      })
+    }
+    return plans
   }
   const rebased = rebaseNetwork(pathNetwork(spans.map(span => span.path).join(' ')))
   return rebased ? [{

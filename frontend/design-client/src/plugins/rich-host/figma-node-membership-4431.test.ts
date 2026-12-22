@@ -83,7 +83,10 @@ function isValidForSelection(node) {
 }
 function isValidForBackground(tree) {
   var flat = flatten(tree, 0)
-  var background = flat.filter(function (node) { return node.isSelected === false })
+  // A page has canvas paint but no geometric bounds. Use it only after
+  // checking visible overlapping layers, in front-to-back order.
+  var background = flat.filter(function (node) { return node !== tree && node.isSelected === false }).reverse()
+  background.push(tree)
   var actual = background.find(function (node) {
     return node.visible === true && node.opacity > 0 && node.fills.length > 0 &&
       node.fills.some(function (fill) {
@@ -158,8 +161,9 @@ function folderFiles(entries: Record<string, Uint8Array>): PluginFile[] {
   }))
 }
 
-function polychromScene(backgroundVisible = true) {
+function polychromScene(backgroundVisible = true, pagePaint = '#f5f5f5') {
   const document = blank('Polychrom membership')
+  document.pages[0].background = pagePaint
   const background = node('rectangle', 0, 0, 100, 100)
   background.name = 'Background'
   background.fills = [paint('#ffffff')]
@@ -175,8 +179,8 @@ function polychromScene(backgroundVisible = true) {
   return { editor, background, foreground }
 }
 
-async function runPolychrom(bundle: Awaited<ReturnType<typeof pluginBundleFromZip>>, backgroundVisible = true) {
-  const { editor, background, foreground } = polychromScene(backgroundVisible)
+async function runPolychrom(bundle: Awaited<ReturnType<typeof pluginBundleFromZip>>, backgroundVisible = true, pagePaint?: string) {
+  const { editor, background, foreground } = polychromScene(backgroundVisible, pagePaint)
   const before = editor.authoredDocument
   try {
     const posted: unknown[] = []
@@ -184,6 +188,7 @@ async function runPolychrom(bundle: Awaited<ReturnType<typeof pluginBundleFromZi
     plugin.close()
     return {
       report: posted[0],
+      pageId: before.pages[0].id,
       unchanged: editor.authoredDocument === before,
       canUndo: editor.canUndo,
       backgroundId: background.id,
@@ -209,6 +214,7 @@ it('reports visible and absoluteBoundingBox membership with original values for 
       name: item.name,
       visible: item.visible,
       blendMode: kind === 'rectangle' ? 'MULTIPLY' : 'NORMAL',
+      hasBackgrounds: kind === 'group' || kind === 'frame',
       mixinVisible: kind !== 'slice' && kind !== 'section',
       box: { x: 10 + index * 7, y: 20 + index * 3, width: 35 + index, height: 25 + index },
     }
@@ -234,7 +240,8 @@ it('reports visible and absoluteBoundingBox membership with original values for 
             name: n.name,
             blendModeIn: 'blendMode' in n,
             blendMode: n.blendMode,
-            unsupported: ['backgrounds', 'layerBlur', 'notARealProperty'].map(function (key) { return key in n }),
+            hasBackgrounds: 'backgrounds' in n,
+            unsupported: ['layerBlur', 'notARealProperty'].map(function (key) { return key in n }),
           }
         })
         figma.ui.postMessage({
@@ -274,7 +281,8 @@ it('reports visible and absoluteBoundingBox membership with original values for 
       name: item.name,
       blendModeIn: item.mixinVisible,
       blendMode: item.blendMode,
-      unsupported: [false, false, false],
+      hasBackgrounds: item.hasBackgrounds,
+      unsupported: [false, false],
     })))
     expect(editor.authoredDocument === before).toBe(true)
     expect(editor.canUndo).toBe(false)
@@ -331,9 +339,20 @@ it.each(['zip', 'folder'] as const)('keeps the Polychrom-like single-selection b
   expect(outcome.canUndo).toBe(false)
 })
 
-it('still reports invalidBackground when the only covering background is hidden', async () => {
+it('uses page paint as fallback without claiming a page bounding box', async () => {
+  const outcome = await runPolychrom(await pluginBundleFromZip(zipSync(polychromEntries())), false)
+  expect(outcome.report).toMatchObject({
+    invalidBackground: false,
+    pairs: [{ selectedId: outcome.foregroundId, backgroundId: outcome.pageId }],
+  })
+  expect(outcome.report).not.toHaveProperty('pairs.0.backgroundBox')
+  expect(outcome.unchanged).toBe(true)
+  expect(outcome.canUndo).toBe(false)
+})
+
+it('reports invalidBackground on a transparent page when the only covering layer is hidden', async () => {
   const bundle = await pluginBundleFromZip(zipSync(polychromEntries()))
-  const outcome = await runPolychrom(bundle, false)
+  const outcome = await runPolychrom(bundle, false, '#00000000')
   expect(outcome.report).toEqual({
     invalidBackground: true,
     membership: { visible: true, absoluteBoundingBox: true, backgrounds: false, unknown: false },

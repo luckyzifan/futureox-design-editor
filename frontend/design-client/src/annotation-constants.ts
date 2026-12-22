@@ -1,4 +1,4 @@
-import type { AnnotationCategory } from './model'
+import type { AnnotationCategory, ReviewCategory } from './model'
 
 export const DEFAULT_ANNOTATION_CATEGORIES: readonly AnnotationCategory[] = [
   { id: 'development', label: 'Development', color: '#0d99ff' },
@@ -21,10 +21,19 @@ export const PINNABLE_ANNOTATION_PROPERTIES = [
 // zh-CN labels match ReviewsPanel's annotation dropdown so both surfaces name
 // the same default categories and pinned properties consistently (#3548).
 const DEFAULT_ANNOTATION_CATEGORY_LABELS_ZH: Readonly<Record<string, string>> = {
+  general: '通用',
   development: '开发',
   interaction: '交互',
   accessibility: '无障碍',
   content: '文案',
+}
+
+const DEFAULT_ANNOTATION_CATEGORY_LABELS_EN: Readonly<Record<string, string>> = {
+  general: 'General',
+  development: 'Development',
+  interaction: 'Interaction',
+  accessibility: 'Accessibility',
+  content: 'Content',
 }
 
 const PINNABLE_ANNOTATION_PROPERTY_LABELS_ZH: Readonly<Record<string, string>> = {
@@ -38,6 +47,17 @@ const PINNABLE_ANNOTATION_PROPERTY_LABELS_ZH: Readonly<Record<string, string>> =
   gap: '间距',
 }
 
+/** Resolve a stored string or structured category into its structured definition when available. */
+export function resolveAnnotationCategory(
+  category: AnnotationCategory | ReviewCategory | undefined,
+  customCategories?: readonly AnnotationCategory[],
+): AnnotationCategory | undefined {
+  if (!category) return undefined
+  if (typeof category !== 'string') return category
+  return customCategories?.find(item => item.id === category)
+    ?? DEFAULT_ANNOTATION_CATEGORIES.find(item => item.id === category)
+}
+
 /** Localized label for a category option or badge. Custom categories keep
  * their user-authored label; only the built-in defaults are translated. */
 export function annotationCategoryLabel(category: AnnotationCategory, en: boolean): string {
@@ -45,6 +65,20 @@ export function annotationCategoryLabel(category: AnnotationCategory, en: boolea
   const builtIn = DEFAULT_ANNOTATION_CATEGORIES.find(item => item.id === category.id)
   if (!builtIn || category.label !== builtIn.label) return category.label
   return DEFAULT_ANNOTATION_CATEGORY_LABELS_ZH[category.id] ?? category.label
+}
+
+/** Localized label for either a structured category object or a ReviewCategory string. */
+export function formatReviewCategoryLabel(
+  category: AnnotationCategory | ReviewCategory,
+  en: boolean,
+  customCategories?: readonly AnnotationCategory[],
+): string {
+  const resolved = resolveAnnotationCategory(category, customCategories)
+  if (resolved) return annotationCategoryLabel(resolved, en)
+  if (typeof category === 'string') {
+    return (en ? DEFAULT_ANNOTATION_CATEGORY_LABELS_EN[category] : DEFAULT_ANNOTATION_CATEGORY_LABELS_ZH[category]) ?? category
+  }
+  return category.label
 }
 
 /** Localized label for a pinned-property checkbox; English keeps the existing

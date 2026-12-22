@@ -273,6 +273,10 @@ function applyTransientFontToSelection(
   for (const id of selection) {
     const target = draft.nodes[id]
     if (!target || target.kind !== 'text') continue
+    if (target.styleRefs?.textStyle) {
+      delete target.styleRefs.textStyle
+      if (!Object.keys(target.styleRefs).length) delete target.styleRefs
+    }
     if (!target.textStyle) target.textStyle = defaultTextStyle()
     applyWholeTextStyle(target, { fontId, weight, italic })
   }
@@ -910,6 +914,7 @@ export function FigmaFontPicker({
             placeholder={tr('搜索字体、拼音别名或字重…')}
             value={query}
             onChange={(e) => {
+              clearFontPreview()
               setQuery(e.currentTarget.value)
               setHighlightIndex(0)
               setScrollTop(0)
@@ -1373,36 +1378,10 @@ export function FigmaFontStyleSelect({
   }
   const label = variant === 'toolbar' ? tr('选中文字字重样式') : tr('字体样式')
   const testId = variant === 'toolbar' ? 'rich-text-font-style-select' : 'figma-font-style-select'
-  // Native select popups are OS-drawn on Linux and cannot be clamped or
-  // scrolled inside the window; that platform gets the in-app listbox.
-  if (typeof navigator !== 'undefined' && /Linux/.test(navigator.platform))
-    return <LinuxFontStyleMenu label={label} styles={styles} selectedKey={selectedKey} mixed={mixed}
-      disabled={disabled || styles.length === 0} testId={testId} variant={variant}
-      onOptionHover={previewStyleKey}
-      onChoose={(key) => void chooseStyle(key)} />
-  return (
-    <select
-      aria-label={label}
-      data-testid={testId}
-      className={`figma-font-style-select figma-font-style-select-${variant}`}
-      disabled={disabled || styles.length === 0}
-      value={mixed ? '' : selectedKey}
-      onMouseLeave={() => clearStylePreview()}
-      onBlur={() => clearStylePreview()}
-      onChange={(e) => void chooseStyle(e.currentTarget.value)}
-    >
-      {mixed && <option value="" disabled>{tr('混合')}</option>}
-      {styles.map((styleOption) => (
-        <option
-          key={styleOption.key}
-          value={styleOption.key}
-          onMouseEnter={() => previewStyleKey(styleOption.key)}
-        >
-          {styleOption.label}
-        </option>
-      ))}
-    </select>
-  )
+  return <LinuxFontStyleMenu label={label} styles={styles} selectedKey={selectedKey} mixed={mixed}
+    disabled={disabled || styles.length === 0} testId={testId} variant={variant}
+    onOptionHover={previewStyleKey}
+    onChoose={(key) => void chooseStyle(key)} />
 }
 
 export type { FontUploadFile }

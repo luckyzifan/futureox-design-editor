@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, Link2, Pencil, RefreshCw, Trash2, Unlink2, X } from 'lucide-react'
 import type { Editor } from './engine'
+import { variableVisibleForBinding } from './variable-editing'
 import {
   captureNodeStyleBindings,
   emptySystem,
@@ -115,7 +116,7 @@ function captureStyleRecord(field: SharedStyleField, current: DesignNode, name: 
 export function detachSharedStyleField(editor: Editor, nodeId: string, field: SharedStyleField) {
   editor.change('解除共享样式', draft => {
     const target = draft.nodes[nodeId]
-    if (target) detachSharedStyleFieldInDraft(target, field)
+    if (target) detachSharedStyleFieldInDraft(target, field, draft)
   })
 }
 
@@ -183,6 +184,8 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
   const linkedId = firstLinked && targets.every(target => target.styleRefs?.[field] === firstLinked)
     ? firstLinked : undefined
   const linkedStyle = linkedId ? styles[linkedId] : undefined
+  const anyLinked = targets.some(target => !!target.styleRefs?.[field])
+  const mixedLinked = !linkedStyle && anyLinked
   const [zhTitle, enTitle] = fieldLabels[field]
   const label = en ? enTitle : zhTitle
 
@@ -290,7 +293,7 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
     editor.change('解除共享样式', draft => {
       for (const id of targets.map(target => target.id)) {
         const target = draft.nodes[id]
-        if (target) detachSharedStyleFieldInDraft(target, field)
+        if (target) detachSharedStyleFieldInDraft(target, field, draft)
       }
     })
     setOpen(false)
@@ -327,23 +330,24 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
   const deleteStyle = (styleId: string) => {
     editor.change('删除共享样式', draft => {
       if (!draft.designSystem?.styles[styleId]) return
-      delete draft.designSystem.styles[styleId]
+      const fields: SharedStyleField[] = ['fills', 'strokes', 'textStyle', 'effects', 'layoutGrids']
       for (const candidate of Object.values(draft.nodes)) {
         if (candidate.styleRefs) {
-          const removed = clearStyleRefs(candidate.styleRefs, styleId)
-          if (removed.includes('fills')) delete candidate.sketchLayerStyleOverridden
-          if (!Object.keys(candidate.styleRefs).length) delete candidate.styleRefs
+          for (const f of fields) {
+            if (candidate.styleRefs[f] === styleId) detachSharedStyleFieldInDraft(candidate, f, draft)
+          }
         }
         const overrides = candidate.instance?.overrides
         if (!overrides) continue
-        for (const [overrideKey, fields] of Object.entries(overrides)) {
-          const refs = fields.styleRefs
+        for (const [overrideKey, overrideFields] of Object.entries(overrides)) {
+          const refs = overrideFields.styleRefs
           if (!refs || typeof refs !== 'object' || Array.isArray(refs)) continue
           clearStyleRefs(refs as Record<string, string>, styleId)
-          if (!Object.keys(refs).length) delete fields.styleRefs
-          if (!Object.keys(fields).length) delete overrides[overrideKey]
+          if (!Object.keys(refs).length) delete overrideFields.styleRefs
+          if (!Object.keys(overrideFields).length) delete overrides[overrideKey]
         }
       }
+      delete draft.designSystem.styles[styleId]
     })
     if (renamingId === styleId) setRenamingId(null)
   }
@@ -386,8 +390,25 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
   if (!node) return null
   return (
     <span ref={controlRef} className="figma-shared-style-control">
-      {(inlineBadge || linkedStyle) && node && targets.length === 1 &&
-        <FigmaLinkedStyleBadge editor={editor} node={node} field={field} onOpen={() => setOpen(value => !value)} />}
+      {(inlineBadge || linkedStyle) && node && linkedStyle &&
+        (targets.length === 1
+          ? <FigmaLinkedStyleBadge editor={editor} node={node} field={field} onOpen={() => setOpen(value => !value)} />
+          : <div className="figma-shared-style-pill" data-testid={`linked-style-${field}`} title={linkedStyle.name}>
+              <FourDotIcon />
+              <span className="figma-shared-style-name" role="button" tabIndex={0} onClick={() => setOpen(value => !value)}>{linkedStyle.name}</span>
+              <button type="button" aria-label={en ? `Detach ${enTitle.toLowerCase()}` : `解除${zhTitle}`} title={en ? 'Detach style' : '解除样式'} onClick={detachStyle}>
+                <Unlink2 size={11} aria-hidden="true" />
+              </button>
+            </div>)}
+      {mixedLinked && (
+        <div className="figma-shared-style-pill figma-shared-style-mixed" data-testid={`linked-style-mixed-${field}`}>
+          <FourDotIcon />
+          <span>{en ? 'Mixed' : '混合'}</span>
+          <button type="button" aria-label={en ? `Detach ${enTitle.toLowerCase()}` : `解除${zhTitle}`} title={en ? 'Detach style' : '解除样式'} onClick={detachStyle}>
+            <Unlink2 size={11} aria-hidden="true" />
+          </button>
+        </div>
+      )}
       <button
         ref={triggerRef}
         type="button"
@@ -421,12 +442,25 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
           />
           <div className="figma-shared-style-list" role="listbox" aria-label={label}
             onMouseLeave={() => previewStyle(null)}>
-            {compatible.map(([id, style]) => {
+            {(() => {
+              const grouped = new Map<string, [string, StyleRecord][]>()
+              for (const entry of compatible) {
+                const slash = entry[1].name.lastIndexOf('/')
+                const folder = slash > 0 ? entry[1].name.slice(0, slash).trim() : ''
+                const bucket = grouped.get(folder) ?? []
+                bucket.push(entry)
+                grouped.set(folder, bucket)
+              }
+              return [...grouped.entries()].map(([folder, entries]) => (
+                <div key={folder || '__root__'} className="figma-shared-style-folder" data-style-folder={folder || undefined}>
+                  {folder && <div className="figma-shared-style-folder-header" style={{ fontSize: 10, fontWeight: 600, opacity: 0.7, padding: '4px 6px 2px' }}>{folder}</div>}
+                  {entries.map(([id, style]) => {
               const swatch = styleSwatchColor(field, style, doc)
               const isRenaming = renamingId === id
               const slots = styleBindableSlots(style)
               const hasBoundVars = !!style.bindings && Object.keys(style.bindings).length > 0
               const editingVars = editingVarsId === id
+              const shortLabel = folder ? style.name.slice(style.name.lastIndexOf('/') + 1).trim() : style.name
               return (
                 <div key={id} className="figma-shared-style-row" data-style-id={id}>
                   {isRenaming ? (
@@ -468,10 +502,25 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
                         onClick={() => applyStyle(id)}
                       >
                         {swatch ? <span className="figma-shared-style-swatch" style={{ background: swatch }} aria-hidden="true" /> : <FourDotIcon />}
-                        <span>{style.name}</span>
+                        <span title={style.name}>{shortLabel}</span>
                         {hasBoundVars && <Link2 size={10} className="figma-shared-style-var-indicator" aria-hidden="true" />}
                       </button>
                       <div className="figma-shared-style-row-actions">
+                        {style.kind === 'paint' && Array.isArray(style.value) && style.value[0]?.kind === 'solid' && (
+                          <input type="color" className="figma-shared-style-color-edit"
+                            aria-label={en ? `Edit ${style.name} color` : `编辑 ${style.name} 颜色`}
+                            value={/^#[0-9a-f]{6}$/i.test(style.value[0].color) ? style.value[0].color : '#000000'}
+                            style={{ width: 16, height: 16, padding: 0, border: 0, background: 'transparent', cursor: 'pointer' }}
+                            onChange={event => {
+                              const nextColor = event.currentTarget.value
+                              editor.change('编辑共享颜色样式', draft => {
+                                const targetStyle = draft.designSystem?.styles[id]
+                                if (targetStyle?.kind === 'paint' && Array.isArray(targetStyle.value) && targetStyle.value[0]) {
+                                  targetStyle.value[0].color = nextColor
+                                }
+                              })
+                            }} />
+                        )}
                         {slots.length > 0 && Object.keys(variables).length > 0 && (
                           <button
                             type="button"
@@ -516,7 +565,7 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
                       {editingVars && slots.length > 0 && (
                         <div className="figma-shared-style-variables" data-testid={`shared-style-var-editor-${id}`}>
                           {slots.map(slot => {
-                            const matchingVars = Object.entries(variables).filter(([, v]) => v.kind === slot.kind)
+                            const matchingVars = Object.entries(variables).filter(([, v]) => variableVisibleForBinding(v, slot.path))
                             const bound = style.bindings?.[slot.path] ?? ''
                             return (
                               <label key={slot.path} className="labeled-select">
@@ -545,12 +594,15 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
                   )}
                 </div>
               )
-            })}
+                  })}
+                </div>
+              ))
+            })()}
             {!compatible.length && (
               <span className="muted">{en ? 'No matching shared styles' : '暂无匹配的共享样式'}</span>
             )}
           </div>
-          {linkedStyle && (
+          {anyLinked && (
             <button type="button" className="text-button" onClick={detachStyle}>
               {en ? 'Detach style' : '解除共享样式'}
             </button>

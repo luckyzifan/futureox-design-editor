@@ -205,6 +205,9 @@ export function createPluginStorageHost({
       reconciles = next.then(() => undefined, () => undefined)
       return next
     },
+    isScopeActive(scope) {
+      return typeof scope === 'string' && active?.scope === scope
+    },
     end(token) { if (active?.token === token) active = undefined },
     clear() { active = undefined },
   }

@@ -6,7 +6,8 @@ import { afterEach, describe, expect, test, vi } from 'vitest'
 import { blank, node, paint, validateDocument } from './model'
 import { Editor } from './engine'
 import { createClip } from './animation'
-import { initialPrototype, prototypeEvent } from './prototype'
+import { initialPrototype, prototypeEvent, type PrototypeTransitionStyle } from './prototype'
+import { overlayMotionFrames } from './prototype-overlay-motion'
 import {
   computeDragScrubProgress,
   isPrototypeTrigger,
@@ -86,8 +87,8 @@ afterEach(() => {
 describe('Deliverable 4: Figma Prototyping Parity', () => {
   test('drag scrubbing math resolves axis, clamps progress [0,1], and commits on progress > 0.35 or velocity', () => {
     expect(resolveDragScrubAxis('slide-left')).toEqual({ axis: 'x', sign: 1 })
-    expect(resolveDragScrubAxis('push-right')).toEqual({ axis: 'x', sign: -1 })
-    expect(resolveDragScrubAxis('move-in-top')).toEqual({ axis: 'y', sign: 1 })
+    expect(resolveDragScrubAxis('push-right')).toEqual({ axis: 'x', sign: 1 })
+    expect(resolveDragScrubAxis('move-in-top')).toEqual({ axis: 'y', sign: -1 })
     expect(resolveDragScrubAxis('slide-bottom')).toEqual({ axis: 'y', sign: -1 })
 
     expect(computeDragScrubProgress(50, 0, 200, 'x', 1)).toBeCloseTo(0.25, 5)
@@ -100,7 +101,24 @@ describe('Deliverable 4: Figma Prototyping Parity', () => {
     expect(shouldCommitDragScrub(0.02, 1.0)).toBe(false) // Negligible movement doesn't misfire
   })
 
-  test('PrototypePlayer continuously scrubs drag transitions in real time and commits (>0.35) or reverts (<=0.35)', async () => {
+  test.each(['slide', 'slide-out', 'move-in', 'move-out', 'push'])('directional drag is consistent with overlay motion (%s)', (prefix) => {
+    for (const direction of ['left', 'right', 'top', 'bottom']) {
+      const style = (prefix + '-' + direction) as PrototypeTransitionStyle
+      const first = overlayMotionFrames({ style, offsets: { left: -120, right: 120, top: -80, bottom: 80 }, samples: 2 })[0]
+      const [, x, y] = first.transform!.match(/translate\((-?\d+)px, (-?\d+)px\)/)!
+      const dx = -Number(x), dy = -Number(y)
+      const { axis, sign } = resolveDragScrubAxis(style)
+      const distance = Math.abs(axis === 'x' ? dx : dy)
+      expect(computeDragScrubProgress(dx / 2, dy / 2, distance, axis, sign)).toBe(0.5)
+      expect(computeDragScrubProgress(-dx / 2, -dy / 2, distance, axis, sign)).toBe(0)
+    }
+  })
+
+  test.each([
+    ['slide-left', 1, 0],
+    ['push-right', 1, 0],
+    ['move-in-top', 0, -1],
+  ] as const)('PrototypePlayer scrubs %s and commits (>0.35) or reverts (<=0.35)', async (style, sx, sy) => {
     const { dom, host, root } = mountDom()
     const doc = blank('Drag Scrub')
     doc.schemaVersion = 38
@@ -120,7 +138,7 @@ describe('Deliverable 4: Figma Prototyping Parity', () => {
         [card.id]: [
           {
             trigger: 'drag',
-            actions: [{ kind: 'navigate', target: f2.id, transitionStyle: 'slide-left', durationMs: 300 }],
+            actions: [{ kind: 'navigate', target: f2.id, transitionStyle: style, durationMs: 300 }],
           },
         ],
       },
@@ -137,11 +155,11 @@ describe('Deliverable 4: Figma Prototyping Parity', () => {
 
       // Slow small drag (< 35%, low velocity) enters live scrub and reverts on window pointerup
       await act(async () => {
-        hotspot().dispatchEvent(new dom.window.MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 10, clientY: 50 }))
+        hotspot().dispatchEvent(new dom.window.MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 200 + sx * 0, clientY: 300 + sy * 0 }))
       })
       fakeNow += 300
       await act(async () => {
-        hotspot().dispatchEvent(new dom.window.MouseEvent('pointermove', { bubbles: true, clientX: 60, clientY: 50 }))
+        hotspot().dispatchEvent(new dom.window.MouseEvent('pointermove', { bubbles: true, clientX: 200 + sx * 50, clientY: 300 + sy * 50 }))
       })
       expect(player().getAttribute('data-drag-scrubbing')).toBe('true')
       const midProgress = Number(player().getAttribute('data-drag-scrub-progress'))
@@ -151,7 +169,7 @@ describe('Deliverable 4: Figma Prototyping Parity', () => {
       // Continuous pointermove on window updates scrub progress even after source hotspot unmounts
       fakeNow += 300
       await act(async () => {
-        dom.window.dispatchEvent(new dom.window.MouseEvent('pointermove', { bubbles: true, clientX: 68, clientY: 50 }))
+        dom.window.dispatchEvent(new dom.window.MouseEvent('pointermove', { bubbles: true, clientX: 200 + sx * 58, clientY: 300 + sy * 58 }))
       })
       const secondProgress = Number(player().getAttribute('data-drag-scrub-progress'))
       expect(secondProgress).toBeGreaterThan(midProgress)
@@ -159,7 +177,7 @@ describe('Deliverable 4: Figma Prototyping Parity', () => {
 
       fakeNow += 120
       await act(async () => {
-        dom.window.dispatchEvent(new dom.window.MouseEvent('pointerup', { bubbles: true, clientX: 68, clientY: 50 }))
+        dom.window.dispatchEvent(new dom.window.MouseEvent('pointerup', { bubbles: true, clientX: 200 + sx * 58, clientY: 300 + sy * 58 }))
       })
       // Still on Screen A after low-progress release
       expect(host.textContent).toContain('Screen A')
@@ -167,20 +185,20 @@ describe('Deliverable 4: Figma Prototyping Parity', () => {
       // Drag past 35% threshold commits to Screen B
       fakeNow += 100
       await act(async () => {
-        hotspot().dispatchEvent(new dom.window.MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 10, clientY: 50 }))
+        hotspot().dispatchEvent(new dom.window.MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 200 + sx * 0, clientY: 300 + sy * 0 }))
       })
       fakeNow += 200
       await act(async () => {
-        hotspot().dispatchEvent(new dom.window.MouseEvent('pointermove', { bubbles: true, clientX: 50, clientY: 50 }))
+        hotspot().dispatchEvent(new dom.window.MouseEvent('pointermove', { bubbles: true, clientX: 200 + sx * 40, clientY: 300 + sy * 40 }))
       })
       fakeNow += 400
       await act(async () => {
-        dom.window.dispatchEvent(new dom.window.MouseEvent('pointermove', { bubbles: true, clientX: 240, clientY: 50 }))
+        dom.window.dispatchEvent(new dom.window.MouseEvent('pointermove', { bubbles: true, clientX: 200 + sx * 230, clientY: 300 + sy * 230 }))
       })
       expect(Number(player().getAttribute('data-drag-scrub-progress'))).toBeGreaterThan(0.35)
       fakeNow += 20
       await act(async () => {
-        dom.window.dispatchEvent(new dom.window.MouseEvent('pointerup', { bubbles: true, clientX: 240, clientY: 50 }))
+        dom.window.dispatchEvent(new dom.window.MouseEvent('pointerup', { bubbles: true, clientX: 200 + sx * 230, clientY: 300 + sy * 230 }))
       })
       expect(host.textContent).toContain('Screen B')
     } finally {

@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { acceptExactCpuFallback, acceptStrictHostCpu, assertNativeZoomFrame, describeAcceptedZoomFrame, exactFrameTimeoutMs, observeNativeZoomFrameInDom, waitForNativeZoomFrame, zoomReplayTargets } from '../scripts/lib/high-zoom-contract.mjs'
+import { acceptExactCpuFallback, acceptStrictHostCpu, assertNativeZoomFrame, describeAcceptedZoomFrame, exactFrameTimeoutMs, observeNativeZoomFrameInDom, summarizeMotionTrace, waitForNativeZoomFrame, wheelZoomStepDelta, zoomReplayTargets } from '../scripts/lib/high-zoom-contract.mjs'
+import { ensureEditorLayout, selectNodeExportFormat } from '../scripts/lib/export-panel-controls.mjs'
 const ready = () => ({ dpr: 2, status: ['Ready'], tiles: [{ detailReady: 'true', previewActive: 'false', renderer: 'webgpu', samplingScale: '4', requestedCameraZoom: '2', revision: '7', requestedRevision: '7' }], presentation: [{ presentationReady: 'true', presentationBackend: 'gpu', previewActive: 'false', displayedDocument: 'owned-doc', requestedDocument: 'owned-doc', displayedEpoch: '3', requestedEpoch: '3', cameraX: '0', requestedCameraX: '0', cameraY: '-3', requestedCameraY: '-3', cameraZoom: '2', requestedCameraZoom: '2', pixelRatio: '2' }], compositor: [{ missingTextureCount: '0' }] })
 test('matching ready native-density frame is accepted, but is not a pixel oracle', () => {
   const current = ready(); assert.equal(assertNativeZoomFrame(current, { zoom: 2, afterRevision: 6 }), current)
@@ -303,4 +304,128 @@ test('IddDriver / missing-adapter exact CPU fallback and explicit strict-CPU opt
   const page = { evaluate: async (fn, opts) => fn(opts, fakeDomEnv(strict)) }
   const waited = await waitForNativeZoomFrame(page, { zoom: 1, afterRevision: 6, acceptStrictCpu: true })
   assertNativeZoomFrame(waited.current, { zoom: 1, afterRevision: 6, acceptStrictCpu: true })
+})
+
+test('#5049 wheel zoom sequence reaches 32x without overshoot, motion tolerance stays isolated from strict 3200% checks, and rAF trace rejects negative intervals', async () => {
+  const initial = 0.45733610822060355
+  const delta = wheelZoomStepDelta(initial, 32, 60)
+  let zoom = initial
+  for (let i = 0; i < 60; i++) {
+    zoom = Math.max(0.01, Math.min(256, zoom * Math.exp(-delta * 0.003)))
+  }
+  assert.ok(Math.abs(zoom - 32) < 1e-12, `60 wheel steps drifted to ${zoom}`)
+
+  const near32 = ready()
+  const settledZoom = '31.999999999999996'
+  near32.presentation[0].cameraZoom = settledZoom
+  near32.presentation[0].requestedCameraZoom = settledZoom
+  near32.tiles[0].requestedCameraZoom = settledZoom
+  near32.tiles[0].samplingScale = String(Number(settledZoom) * 2)
+  // Default strict check rejects float drift (preserving exact 3200% spinbutton contract).
+  assert.throws(() => assertNativeZoomFrame(near32, { zoom: 32 }))
+  // Wheel-motion convergence check accepts continuous float convergence when settled and full-density.
+  assert.equal(assertNativeZoomFrame(near32, { zoom: 32, zoomTolerance: 0.05 }), near32)
+  const env = fakeDomEnv(near32)
+  const resolved = await observeNativeZoomFrameInDom({ zoom: 32, zoomTolerance: 0.05, timeoutMs: 0 }, env)
+  assertNativeZoomFrame(resolved.current, { zoom: 32, zoomTolerance: 0.05 })
+
+  // Overshot 32.096x (old extra -1 bug) is still rejected even under 0.05 tolerance.
+  const overshot = structuredClone(near32)
+  overshot.presentation[0].cameraZoom = '32.09614141981435'
+  overshot.presentation[0].requestedCameraZoom = '32.09614141981435'
+  overshot.tiles[0].requestedCameraZoom = '32.09614141981435'
+  overshot.tiles[0].samplingScale = String(32.09614141981435 * 2)
+  assert.throws(() => assertNativeZoomFrame(overshot, { zoom: 32, zoomTolerance: 0.05 }))
+
+  // Unsettled cameraZoom !== requestedCameraZoom is still rejected under tolerance.
+  const unsettled = structuredClone(near32)
+  unsettled.presentation[0].cameraZoom = '31.99'
+  assert.throws(() => assertNativeZoomFrame(unsettled, { zoom: 32, zoomTolerance: 0.05 }))
+
+  // Consecutive rAF deltas starting from 2nd callback stay non-negative even when first vsync < performance.now().
+  const rafTimestamps = [94.835, 111.5, 128.167, 144.834]
+  let previous = null
+  const trace = []
+  for (const now of rafTimestamps) {
+    if (previous !== null) trace.push({ milliseconds: now - previous, zoom: 32, cameraLag: 0 })
+    previous = now
+  }
+  const summary = summarizeMotionTrace(trace)
+  assert.equal(summary.frames, 3)
+  assert.ok(summary.p50 > 16 && summary.p50 < 17)
+  assert.equal(summary.over33ms, 0)
+  assert.throws(() => summarizeMotionTrace([{ milliseconds: -5.165, zoom: 0.5, cameraLag: 0 }]), /non-negative/)
+})
+
+test('#5048 selectNodeExportFormat and ensureEditorLayout drive custom listbox triggers without calling selectOption', async () => {
+  const clicks = []
+  let currentValue = 'jpeg'
+  const mockControl = {
+    async waitFor() {},
+    async evaluate(fn) {
+      return fn({
+        tagName: 'BUTTON',
+        getAttribute: name => (name === 'aria-haspopup' ? 'listbox' : name === 'data-value' ? currentValue : null),
+      })
+    },
+    async click() { clicks.push('trigger') },
+    async selectOption() { throw new Error('Element is not a <select> element') },
+  }
+  const mockOption = {
+    async waitFor() {},
+    async click() { clicks.push('option:png'); currentValue = 'png' },
+  }
+  const mockListbox = {
+    async waitFor() {},
+    locator(selector) {
+      assert.equal(selector, '[role="option"][data-value="png"]')
+      return mockOption
+    },
+  }
+  const mockPanel = {
+    getByLabel(label) {
+      assert.equal(label, '导出格式 1')
+      return mockControl
+    },
+  }
+  let activeMode = 'figma'
+  const mockPage = {
+    getByRole(role, opts) {
+      assert.equal(role, 'listbox')
+      assert.equal(opts.name, '导出格式 1')
+      return mockListbox
+    },
+    locator(selector) {
+      if (selector === '.ui-mode-switch') {
+        return {
+          getByRole(_role, opts) {
+            return {
+              async isVisible() { return true },
+              async click() { activeMode = opts.name.toLowerCase(); clicks.push(`layout:${activeMode}`) },
+            }
+          },
+        }
+      }
+      return { selector }
+    },
+  }
+  const mockExpect = target => ({
+    async toHaveAttribute(attr, expected) {
+      assert.equal(attr, 'data-value')
+      assert.equal(currentValue, expected)
+    },
+    async toBeVisible() {
+      assert.equal(target.selector, `.editor-shell[data-ui-mode="${activeMode}"]`)
+    },
+  })
+
+  await ensureEditorLayout(mockPage, mockExpect, 'sketch')
+  assert.equal(activeMode, 'sketch')
+  await selectNodeExportFormat(mockPage, mockPanel, mockExpect, 'png')
+  assert.deepEqual(clicks, ['layout:sketch', 'trigger', 'option:png'])
+
+  // Already-selected PNG value does not needlessly reopen the listbox.
+  clicks.length = 0
+  await selectNodeExportFormat(mockPage, mockPanel, mockExpect, 'png')
+  assert.deepEqual(clicks, [])
 })

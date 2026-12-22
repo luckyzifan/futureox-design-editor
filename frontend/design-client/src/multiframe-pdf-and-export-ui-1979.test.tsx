@@ -16,6 +16,7 @@ import { interfacePreference } from './interface-preference'
 import { kernelTranscodeExportPngWithQuality } from './kernel/picking'
 import { blank, node, paint } from './model'
 import * as persistence from './persistence'
+import * as exportApi from './export'
 
 let dom: JSDOM, root: Root, mount: HTMLElement, editor: Editor
 
@@ -90,7 +91,8 @@ test('collectExportablePdfFrames orders frames by reading order and exports a si
     pageId: editor.state.page,
     order: 'layer-order',
   })
-  expect(layered.map(frame => frame.name)).toEqual(['Slide 2', 'Slide 1', 'Slide 3'])
+  // Layers panel displays page children top-to-bottom (reverse paint order): [section(Slide 3), f2(Slide 1), f1(Slide 2)].
+  expect(layered.map(frame => frame.name)).toEqual(['Slide 3', 'Slide 1', 'Slide 2'])
 
   const exported = await exportFramesToPdfBook(editor.state.doc, {
     frameIds: reading.map(frame => frame.id),
@@ -116,6 +118,7 @@ test('collectExportablePdfFrames orders frames by reading order and exports a si
 })
 
 test('ExportPanel separates image/vector vs design archive groups, hides Figma MCP debug option, and exposes JPEG quality (#1979)', async () => {
+  vi.spyOn(exportApi, 'supportsAvifEncode').mockReturnValue(true)
   let openedFramesPdf = 0
   await act(async () => {
     root.render(

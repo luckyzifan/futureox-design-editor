@@ -2,6 +2,7 @@ import { useState } from 'react'
 import {
   EXPORT_PRESET_FORMATS,
   exportPresetsPreference,
+  formatExportPresetError,
   MAX_EXPORT_PRESETS,
   MAX_ITEMS_PER_PRESET,
   useExportPresets,
@@ -77,8 +78,7 @@ export function ExportPresetsManager({
         if (raw === undefined) return item
         const trimmed = raw.trim()
         const value = trimmed === '' ? NaN : Number(trimmed)
-        if (!Number.isFinite(value) || value < 0.001 || value > 128) return item
-        return { ...item, scale: Number(value.toFixed(4)) }
+        return { ...item, scale: value }
       })
       if (creating) {
         exportPresetsPreference.createPreset(draftName, items)
@@ -90,7 +90,7 @@ export function ExportPresetsManager({
         setStatus(tx('已更新导出预设', 'Export preset updated.'))
       }
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : String(error))
+      setStatus(formatExportPresetError(error, locale))
     }
   }
 

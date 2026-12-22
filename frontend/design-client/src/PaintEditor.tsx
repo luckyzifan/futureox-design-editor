@@ -7,7 +7,7 @@ import { DraftInput } from './DraftInput'
 import { ColorInput } from './ColorInput'
 import { GradientPaintDialog, LoosePaintColor, SolidFillColorInput, gradientKindText, gradientPreview, isEditableGradient, paintSummaryLabel } from './ColorPickerPopover'
 import { AngleDial } from './AngleDial'
-import { beginGradientCanvasEdit, gradientCanvasEdit, selectGradientCanvasMeshPoint, selectGradientCanvasStop, subscribeGradientCanvasEdit } from './gradient-canvas-edit'
+import { beginGradientCanvasEdit, endGradientCanvasEdit, gradientCanvasEdit, selectGradientCanvasMeshPoint, selectGradientCanvasStop, subscribeGradientCanvasEdit } from './gradient-canvas-edit'
 import { MeshGradientEditor } from './MeshGradientEditor'
 import { defaultMeshGradient } from './mesh-gradient'
 import { LOCAL_VIDEO_ACCEPT, localVideoObjectUrl, readLocalVideoFill } from './local-video-fill'
@@ -23,6 +23,7 @@ import {
   IMAGE_FILL_MODES,
   imageCropSnapshot,
   imageFillMode,
+  isPureRotatedImageTransform,
   replaceImageFill,
   requestImageCrop,
   subscribeImageCrop,
@@ -78,6 +79,8 @@ export const PAINT_BLENDS: Blend[] = [
   'luminosity',
   'linear-burn',
   'linear-dodge',
+  'plus-darker',
+  'plus-lighter',
 ]
 
 function VideoFillPreview({ video, image }: { video: string; image: string | undefined }) {
@@ -469,7 +472,7 @@ export function PaintEditor({
             }, { pageId: page, selection })
           })
         } : undefined}
-        onChange={onChange} onKind={changeKind} onVideo={chooseVideo} onClose={() => setGradientPicker(null)} />}
+        onChange={onChange} onKind={changeKind} onVideo={chooseVideo} onClose={() => { endGradientCanvasEdit(); setGradientPicker(null) }} />}
       {p.kind !== 'solid' && (
         <details>
           <summary>{tr("填充变换 / 图片裁切")}</summary>
@@ -616,11 +619,27 @@ export function PaintEditor({
           ))}
           <button
             className="text-button"
-            onClick={() =>
-              onChange(applyGradientStops(p, [...p.stops, { offset: 0.5, color: '#ffffff' }].sort(
-                (a, b) => a.offset - b.offset,
-              ), !figma))
-            }
+            onClick={() => {
+              const ordered = [...p.stops].sort((a, b) => a.offset - b.offset)
+              const offset = 0.5
+              const hi = ordered.findIndex(s => s.offset >= offset)
+              const right = hi >= 0 ? ordered[hi] : ordered[ordered.length - 1]
+              const left = hi > 0 ? ordered[hi - 1] : ordered[0]
+              const parseHex = (hex: string) => {
+                const m = /^#([0-9a-f]{6})$/i.exec(hex.trim())
+                return m ? [parseInt(m[1].slice(0, 2), 16), parseInt(m[1].slice(2, 4), 16), parseInt(m[1].slice(4, 6), 16)] : null
+              }
+              let color = left?.color ?? '#808080'
+              const a = left ? parseHex(left.color) : null
+              const b = right ? parseHex(right.color) : null
+              if (a && b && right && left) {
+                const span = right.offset - left.offset
+                const t = span > 1e-6 ? Math.max(0, Math.min(1, (offset - left.offset) / span)) : 0.5
+                const ch = (i: number) => Math.round(a[i] + (b[i] - a[i]) * t).toString(16).padStart(2, '0')
+                color = `#${ch(0)}${ch(1)}${ch(2)}`
+              }
+              onChange(applyGradientStops(p, [...p.stops, { offset, color }].sort((x, y) => x.offset - y.offset), !figma))
+            }}
           >{tr("＋ 添加色标")}</button>
         </>
       )}
@@ -791,7 +810,7 @@ export function PaintEditor({
           <AppSelect<'cover' | 'contain' | 'stretch'>
             ariaLabel={tr("图片适应方式")}
             value={p.fit === 'contain' || p.fit === 'stretch' ? p.fit : 'cover'}
-            disabled={!!p.transform || (!!p.tile && p.tile.mode !== 'none')}
+            disabled={(!!p.transform && !isPureRotatedImageTransform(p.transform)) || (!!p.tile && p.tile.mode !== 'none')}
             options={[
               { value: 'cover', label: tr("填充") },
               { value: 'contain', label: tr("适应") },
@@ -819,7 +838,7 @@ export function PaintEditor({
                     // single-placement path (and pre-14 schemas valid).
                     onChange({
                       ...p,
-                      tile: mode === 'none' ? undefined : { ...defaultPatternTile(), mode },
+                      tile: mode === 'none' ? undefined : { ...defaultPatternTile(), ...p.tile, mode },
                     })
                   }}
                 >

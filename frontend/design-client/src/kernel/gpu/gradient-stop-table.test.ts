@@ -1,5 +1,6 @@
 import {test,expect} from 'vitest'
 import {GpuRenderer} from './renderer'
+import {MAX_GRADIENT_STOPS} from '../../model'
 import type {Driver,GpuPaint,GpuNode,Texture} from './types'
 
 test('large gradients preserve every stop and HDR/alpha in bounded parameter textures',()=>{
@@ -13,12 +14,20 @@ test('large gradients preserve every stop and HDR/alpha in bounded parameter tex
   expect(r.gradientStopTable(p).texture).toBe(surface.texture)
   r.scene.colors['#123456']=[1,2,3,.5]
   expect(r.gradientStopTable(p).texture).not.toBe(surface.texture)
-  expect(()=>r.gradientStopTable({...p,stops:Array(65).fill(p.stops[0])})).toThrow()
+  const stops=Array.from({length:MAX_GRADIENT_STOPS},(_,i)=>({offset:i/(MAX_GRADIENT_STOPS-1),color:'#123456'}))
+  const full=r.gradientStopTable({...p,stops:[...stops].reverse()})
+  const uploaded=uploads.at(-1)!
+  expect([full.rect.w,full.rect.h,uploaded.width,uploaded.height]).toEqual([MAX_GRADIENT_STOPS,2,MAX_GRADIENT_STOPS,2])
+  for(let i=0;i<stops.length;i++){expect([...uploaded.values.slice(i*4,i*4+4)]).toEqual([Math.fround(stops[i].offset),1,2,3]);expect(uploaded.values[stops.length*4+i*4]).toBe(.5)}
+  const count=uploads.length
+  expect(()=>r.gradientStopTable({...p,stops:[...stops,stops[0]]})).toThrow(`渐变色标超过 ${MAX_GRADIENT_STOPS} 个`)
+  expect(uploads).toHaveLength(count)
 })
 test('large-stop uniforms preserve the transform slots and use the texture path',()=>{
  const r=new GpuRenderer({name:'webgpu',managed:true,scratchBytes:0} as Driver) as any;r.scene={}
  const p={kind:'radial',color:'#123456',opacity:1,angle:0,fit:'cover',stops:Array.from({length:36},(_,i)=>({offset:i/35,color:'#123456'}))} as GpuPaint
  const n={rect:{x:0,y:0,w:10,h:10},matrix:[1,0,0,1,0,0],inverse:[1,0,0,1,0,0],size:[10,10]} as unknown as GpuNode
  const uniforms=new Float32Array(256);r.configurePaint(uniforms,n,p)
+ expect(()=>r.configurePaint(new Float32Array(256),n,{...p,stops:Array(MAX_GRADIENT_STOPS+1).fill(p.stops[0])})).toThrow(`渐变色标超过 ${MAX_GRADIENT_STOPS} 个`)
  expect(uniforms[35]).toBe(36);expect(uniforms[184]).toBe(0);expect([...uniforms.slice(52,180)]).toEqual(Array(128).fill(0))
 })

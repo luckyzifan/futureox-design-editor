@@ -64,3 +64,26 @@ export function gradientCanvasEditing(
 ) {
   return !!edit && edit.nodeId === nodeId && edit.paintId === paintId && edit.session === session && edit.page === page
 }
+
+/** Delete the currently selected on-canvas gradient stop when >= 3 stops remain. */
+export function tryDeleteActiveGradientStop(editor: {
+  sessionGeneration: number
+  state: { page: string; doc: { nodes: Record<string, { locked?: boolean; fills: { id: string; stops?: unknown[] }[]; strokes: { paint: { id: string; stops?: unknown[] } }[] }> } }
+  updateProperties: (ids: string[], mutate: (n: any) => void, label?: string) => void
+}): boolean {
+  const gEdit = gradientCanvasEdit()
+  if (!gEdit || gEdit.session !== editor.sessionGeneration || gEdit.page !== editor.state.page || gEdit.selectedStop === undefined) return false
+  const target = editor.state.doc.nodes[gEdit.nodeId]
+  if (!target || target.locked) return false
+  const paint = target.fills.find(f => f.id === gEdit.paintId) ?? target.strokes.find(s => s.paint.id === gEdit.paintId)?.paint
+  if (!paint || !paint.stops || paint.stops.length <= 2 || gEdit.selectedStop >= paint.stops.length) return false
+  const dropIndex = gEdit.selectedStop
+  editor.updateProperties([gEdit.nodeId], draftNode => {
+    const fp = draftNode.fills.find((f: { id: string }) => f.id === gEdit.paintId) ?? draftNode.strokes.find((s: { paint: { id: string } }) => s.paint.id === gEdit.paintId)?.paint
+    if (fp?.stops && fp.stops.length > 2 && dropIndex < fp.stops.length) {
+      fp.stops = fp.stops.filter((_: unknown, idx: number) => idx !== dropIndex)
+    }
+  }, '删除渐变色标')
+  selectGradientCanvasStop(Math.max(0, dropIndex - 1))
+  return true
+}

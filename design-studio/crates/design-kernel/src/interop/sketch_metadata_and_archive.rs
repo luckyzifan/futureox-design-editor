@@ -1558,7 +1558,7 @@ pub(super) fn import_sketch_parts(
     // the shared-style fidelity map joins them under a fixed key.
     let mut sketch_containers: BTreeMap<String, Value> = BTreeMap::new();
     if sketch_encoded_srgb {
-        sketch_containers.insert("sketchDocumentColorSpace".into(), json!(1));
+        sketch_containers.insert(crate::sketch_keys::DOCUMENT_COLOR_SPACE.into(), json!(1));
     }
     if let Some(ids) = document.pointer("/userInfo/com.futureox.design-kernel/sharedStyleIds") {
         sketch_containers.insert("sharedStyleIds".into(), ids.clone());

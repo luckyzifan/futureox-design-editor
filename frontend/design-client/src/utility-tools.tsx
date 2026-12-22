@@ -6,7 +6,8 @@ import { reviewPoint } from './ReviewsPanel'
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import type { Editor, Tool } from './engine'
 import { type Point, type Matrix, type DesignNode, type DesignDocument, type ConnectorEndpoint, paint, node, stroke, uid } from './model'
-import { apply, inverse, multiply, worldMatrix, allParents, scene } from './geometry'
+import { apply, authoredContours, inverse, multiply, worldMatrix, allParents, scene } from './geometry'
+import { booleanContours, type BooleanOp } from './vector'
 import { applyEditableNetwork, editableNetwork, materializeEditableNetwork } from './editable-network'
 import { interactivePath } from './selection-hierarchy'
 import {
@@ -330,8 +331,59 @@ export function useUtilityTools(
       if (tool === 'text-path') {
         const selectedId = editor.state.selection.length === 1 ? editor.state.selection[0] : undefined
         const selectedNode = selectedId ? editor.state.doc.nodes[selectedId] : undefined
-        const clickedId = hit(p, true)
+        const rawClickedId = hit(p, true)
+        const resolveBooleanAncestor = (id: string | null): string | null => {
+          if (!id) return null
+          const pMap = allParents(editor.state.doc)
+          let cur: string | undefined = id
+          let outerBool: string | undefined
+          while (cur) {
+            const candidate = editor.state.doc.nodes[cur]
+            if (candidate?.booleanOperation) outerBool = cur
+            cur = pMap.get(cur)
+          }
+          return outerBool ?? id
+        }
+        const clickedId = resolveBooleanAncestor(rawClickedId)
         const clickedNode = clickedId ? editor.state.doc.nodes[clickedId] : undefined
+        const resolvePathNetworkForNode = (sourceNode: DesignNode) => {
+          if (sourceNode.booleanOperation && sourceNode.children.length > 0) {
+            const op = sourceNode.booleanOperation.replace(/^compound-/, '') as BooleanOp
+            if (['union', 'subtract', 'intersect', 'exclude'].includes(op)) {
+              const pMap = allParents(editor.state.doc)
+              const invSource = inverse(worldMatrix(editor.state.doc, sourceNode.id, pMap))
+              const childInputs: Point[][][] = []
+              for (const childId of sourceNode.children) {
+                const child = editor.state.doc.nodes[childId]
+                if (!child || !child.visible) continue
+                const rel = multiply(invSource, worldMatrix(editor.state.doc, childId, pMap))
+                const contours = authoredContours(child).map(loop => loop.map(pt => apply(rel, pt)))
+                if (contours.length) childInputs.push(contours)
+              }
+              if (childInputs.length) {
+                try {
+                  const merged = booleanContours(childInputs, op)
+                  if (merged.length) {
+                    const vertices: { id: string; x: number; y: number }[] = []
+                    const edges: { id: string; from: string; to: string }[] = []
+                    for (const loop of merged) {
+                      if (loop.length < 3) continue
+                      const vs = loop.map(pt => ({ id: uid(), x: pt.x, y: pt.y }))
+                      vertices.push(...vs)
+                      for (let i = 0; i < vs.length; i++) {
+                        edges.push({ id: uid(), from: vs[i].id, to: vs[(i + 1) % vs.length].id })
+                      }
+                    }
+                    if (edges.length) return { vertices, edges, fillRule: 'nonzero' as const }
+                  }
+                } catch {
+                  // Fall back to editableNetwork below if contour discretization hits limit.
+                }
+              }
+            }
+          }
+          return editableNetwork(sourceNode)
+        }
         const isPathCandidate = (candidate: DesignNode | undefined): candidate is DesignNode =>
           !!candidate && !['text', 'frame', 'section', 'group', 'slice'].includes(candidate.kind)
         // #3141: If an existing text layer is selected and the user clicks a vector/shape path,
@@ -345,7 +397,7 @@ export function useUtilityTools(
                 worldMatrix(editor.state.doc, clickedNode.id, parents),
               )
             : worldMatrix(editor.state.doc, clickedNode.id, parents)
-          const network = editableNetwork(clickedNode)
+          const network = resolvePathNetworkForNode(clickedNode)
           editor.change(
             '附加路径文本',
             (draft) => {
@@ -397,7 +449,7 @@ export function useUtilityTools(
         if (figmaMode && source.effects.length) {
           text.effects = structuredClone(source.effects)
         }
-        text.textPath = { network: editableNetwork(source), offset: 0, normal: 0, reverse: false }
+        text.textPath = { network: resolvePathNetworkForNode(source), offset: 0, normal: 0, reverse: false }
         editor.change(
           '创建路径文本',
           (doc) => {
@@ -765,6 +817,7 @@ export function useUtilityTools(
               tabIndex={0}
               style={{ cursor: pinDrag?.id === r.id ? 'grabbing' : 'grab' }}
               onPointerDown={(e) => {
+                if (e.button !== 0 || editor.state.tool === 'hand') return
                 e.stopPropagation()
                 if (!commitPendingEdits(editor)) return
                 const startX = e.clientX
@@ -825,7 +878,8 @@ export function useUtilityTools(
             >
               <circle
                 r={12}
-                fill={r.kind === 'annotation' ? '#c46fe6' : uiMode === 'sketch' ? r.resolved ? '#717179' : '#595bff' : '#0d99ff'}
+                fill={r.kind === 'annotation' ? (r.resolved ? '#9b8ca8' : '#c46fe6') : uiMode === 'sketch' ? (r.resolved ? '#717179' : '#595bff') : (r.resolved ? '#8e8e93' : '#0d99ff')}
+                fillOpacity={r.resolved ? 0.78 : 1}
                 stroke="white"
                 strokeWidth={2}
               />
