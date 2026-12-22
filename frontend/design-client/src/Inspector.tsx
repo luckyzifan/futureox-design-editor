@@ -135,6 +135,7 @@ const effects: Record<Effect['kind'], string> = {
   'gaussian-blur': '高斯模糊', 'motion-blur': '运动模糊', 'zoom-blur':'缩放模糊',
 }
 const effectKinds = Object.keys(effects) as Effect['kind'][]
+const figmaEffectKinds: Effect['kind'][] = ['shadow', 'inner-shadow', 'blur', 'background-blur', 'glass', 'noise', 'texture']
 const sketchEffectKinds = effectKinds.filter(kind => kind !== 'blur' && kind !== 'zoom-blur')
 const vectorPointKinds = ['vector','rectangle','line','ellipse','star','polygon']
 const stackNames = { fills: '填充', strokes: '描边', effects: '效果' } as const
@@ -891,7 +892,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     else if (nativeBlurSettings(kind)) setBlurToOpen(added.id)
   }
   const effectAddItems = [
-    ...(uiMode === 'sketch' ? sketchEffectKinds : effectKinds).map(kind => ({
+    ...(uiMode === 'sketch' ? sketchEffectKinds : figmaEffectKinds).map(kind => ({
       value: kind,
       label: tr(uiMode === 'sketch' && kind === 'motion-blur' ? '运动和缩放模糊' :
         uiMode === 'sketch' && kind === 'gaussian-blur' ? effects.blur : effects[kind]),

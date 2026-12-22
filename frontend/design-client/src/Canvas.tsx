@@ -2705,7 +2705,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           space.current = true
           setSpaceHeld(true)
           e.preventDefault()
-        } else if ((e.target === host.current || e.target === window) && e.key === 'Escape' && !drag.current) {
+        } else if ((e.target === host.current || e.target === window) && e.key === 'Escape' && !drag.current && !shortcutReferenceOpen() && !layerFindSnapshot()) {
           if (!e.repeat) editor.select([])
           e.preventDefault()
         }

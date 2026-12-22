@@ -31,6 +31,8 @@ import {
 } from './StrokeProfilePanel'
 
 const effectNames: Record<Effect['kind'], string> = { shadow: '投影', 'inner-shadow': '内阴影', blur: '图层模糊', 'background-blur': '背景模糊', glass: '玻璃', noise: '噪声', texture: '纹理', 'color-controls': '颜色调整', 'gaussian-blur': '高斯模糊', 'motion-blur': '运动模糊', 'zoom-blur':'缩放模糊' }
+const figmaMultiEffectKinds: readonly Effect['kind'][] = ['shadow', 'inner-shadow', 'blur', 'background-blur', 'glass', 'noise', 'texture']
+const sketchMultiEffectKinds: readonly Effect['kind'][] = ['shadow', 'inner-shadow', 'background-blur', 'glass', 'noise', 'texture', 'color-controls', 'gaussian-blur', 'motion-blur']
 const strokeMarkerOptions = [
   ['none', '无'],
   ['arrow', '线条箭头'],
@@ -76,9 +78,12 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
       if (field === 'fills') { n.fills.push(paint()); clearWholeTextRunColor(n) }
       else if (field === 'strokes') n.strokes.push(stroke())
       else {
-        const added = kind === 'glass' && sketch ? createGlassEffect('sketch') : effect(kind)
-        if (added.glass && sketch) {
-          prepareGlassFill(n, 'sketch')
+        const mode = sketch ? 'sketch' : 'figma'
+        const added = kind === 'glass' ? createGlassEffect(mode) : effect(kind)
+        if (!sketch && kind === 'shadow') added.showShadowBehindNode = false
+        if (sketch && kind === 'background-blur') added.sketchBackdrop = true
+        if (added.glass) {
+          prepareGlassFill(n, mode)
           if (document.schemaVersion < 5) document.schemaVersion = 5
         }
         n.effects.push(added)
@@ -98,12 +103,13 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
       }}>−</button> : field === 'effects' ? <AppSelect
       ariaLabel={tr("添加效果")}
       value=""
+      placeholder={tr("＋ 添加")}
       triggerTestId="multi-effect-add"
       menuTestId="multi-effect-add-menu"
-      options={[
-        { value: '', label: tr("＋ 添加") },
-        ...Object.entries(effectNames).map(([kind, label]) => ({ value: kind, label: tr(label) })),
-      ]}
+      options={(sketch ? sketchMultiEffectKinds : figmaMultiEffectKinds).map(kind => ({
+        value: kind,
+        label: tr(sketch && kind === 'motion-blur' ? '运动和缩放模糊' : sketch && kind === 'gaussian-blur' ? effectNames.blur : effectNames[kind]),
+      }))}
       onChange={next => { if (next) add(next as Effect['kind']) }}
     /> : <button type="button" aria-label={locale === 'en' ? `Add ${tr(fieldNames[field]).toLowerCase()} to selection` : `批量添加${fieldNames[field]}`} onClick={() => add()}>{tr("＋ 添加")}</button>}
   </h3>{(() => { const slots = styleSlots(nodes, field); return slots.map(slot => {
@@ -130,7 +136,17 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
         const changed = setStyleValue(item, path, nextVal)
         if (changed && field === 'effects' && path === 'amount' && typeof nextVal === 'number') {
           const current = item as Effect
-          if (current.kind === 'noise' && current.noise) current.noise.density = Math.max(0, Math.min(1, nextVal))
+          if (current.kind === 'noise') {
+            const density = Math.max(0, Math.min(1, nextVal > 1 ? nextVal / 100 : nextVal))
+            current.amount = density
+            current.noise = {
+              mode: current.noise?.mode ?? 'monotone',
+              noiseSize: current.noise?.noiseSize ? [...current.noise.noiseSize] : [4, 4],
+              seed: current.noise?.seed ?? 1,
+              ...(current.noise?.secondaryColor !== undefined ? { secondaryColor: current.noise.secondaryColor } : {}),
+              density,
+            }
+          }
         }
         if (changed && field === 'fills') clearWholeTextRunColor(n)
         if (changed && field === 'strokes' && path === 'width' && slot.index === 0 && typeof nextVal === 'number')
@@ -171,7 +187,17 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
               const changed = setStyleValue(item, path, nextVal)
               if (changed && field === 'effects' && path === 'amount' && typeof nextVal === 'number') {
                 const current = item as Effect
-                if (current.kind === 'noise' && current.noise) current.noise.density = Math.max(0, Math.min(1, nextVal))
+                if (current.kind === 'noise') {
+                  const density = Math.max(0, Math.min(1, nextVal > 1 ? nextVal / 100 : nextVal))
+                  current.amount = density
+                  current.noise = {
+                    mode: current.noise?.mode ?? 'monotone',
+                    noiseSize: current.noise?.noiseSize ? [...current.noise.noiseSize] : [4, 4],
+                    seed: current.noise?.seed ?? 1,
+                    ...(current.noise?.secondaryColor !== undefined ? { secondaryColor: current.noise.secondaryColor } : {}),
+                    density,
+                  }
+                }
               }
               if (changed && field === 'fills') clearWholeTextRunColor(n)
               if (changed && field === 'strokes' && path === 'width' && slot.index === 0)
@@ -431,11 +457,12 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
       </>}
       {field === 'effects' && <>
         {slot.kind === 'glass' && number('radius', `${title}磨砂`, 0, 1000, true)}
-        {slot.kind !== 'zoom-blur' && slot.kind !== 'glass' && number('radius', `${title}模糊`, 0, 1000, true)}
+        {!['zoom-blur', 'glass', 'noise', 'color-controls'].includes(slot.kind) && number('radius', `${title}模糊`, 0, 1000, true)}
         {slot.kind === 'motion-blur' && number('motionAngle', `${title}角度`, -360, 360)}
         {['shadow', 'inner-shadow'].includes(slot.kind) && <>{color('color', `${title}阴影颜色`)}{number('x', `${title}偏移 X`, -1000, 1000, true)}{number('y', `${title}偏移 Y`, -1000, 1000, true)}{number('spread', `${title}扩展`, -1000, 1000, true)}</>}
-        {slot.kind !== 'zoom-blur' && slot.kind !== 'glass' && number('opacity', `${title}${['shadow', 'inner-shadow'].includes(slot.kind) ? '不透明度 %' : '强度 %'}`, 0, 100, false, true)}
-        {['texture', 'noise'].includes(slot.kind) && number('amount', `${title}幅度`, 0, 1000)}
+        {!['zoom-blur', 'glass', 'color-controls'].includes(slot.kind) && number('opacity', `${title}${['shadow', 'inner-shadow'].includes(slot.kind) ? '不透明度 %' : '强度 %'}`, 0, 100, false, true)}
+        {slot.kind === 'texture' && number('amount', `${title}幅度`, 0, 1000)}
+        {slot.kind === 'noise' && number('amount', `${title}幅度`, 0, 100, false, true)}
         {number('zoomBlur.amount', `${title}缩放模糊强度`, 0, 1000)}
         {number('zoomBlur.center.0', `${title}焦点 X %`, -1e8, 1e8, false, true)}
         {number('zoomBlur.center.1', `${title}焦点 Y %`, -1e8, 1e8, false, true)}

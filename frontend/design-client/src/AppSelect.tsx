@@ -69,6 +69,7 @@ export function AppSelect<T extends string>({
   triggerTestId,
   menuTestId,
   minMenuWidth = 160,
+  placeholder,
   onOptionHover,
 }: {
   id?: string
@@ -85,6 +86,7 @@ export function AppSelect<T extends string>({
   triggerTestId?: string
   menuTestId?: string
   minMenuWidth?: number
+  placeholder?: ReactNode
 }) {
   const menuId = useId()
   const trigger = useRef<HTMLButtonElement>(null)
@@ -294,7 +296,7 @@ export function AppSelect<T extends string>({
           onClick={() => { if (open) close(true); else show() }}
           onKeyDown={onTriggerKeyDown}
         >
-          <span className="app-select-label">{selected?.triggerLabel ?? selected?.label ?? ''}</span>
+          <span className="app-select-label">{selected?.triggerLabel ?? selected?.label ?? placeholder ?? ''}</span>
           <span className="app-select-chevron" aria-hidden="true">▾</span>
         </button>
       </div>

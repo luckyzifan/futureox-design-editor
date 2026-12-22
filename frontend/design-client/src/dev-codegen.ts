@@ -625,7 +625,7 @@ function renderTailwindNode(
       : formatCssColor(border.paint.color, border.paint.opacity)
     const weights = node.strokeWeights ?? border.sideWeights
     if (border.align === 'outside' && !(weights && weights.some(w => w > 0))) {
-      classes.push(`outline-[${fmt(border.width)}]`, `outline-[${strokeColor}]`, 'outline-offset-0')
+      classes.push(border.dash?.trim() ? 'outline-dashed' : 'outline', `outline-[${fmt(border.width)}]`, `outline-[${strokeColor}]`, 'outline-offset-0')
     } else {
       if (weights && weights.some(w => w > 0)) {
         const [bt, br, bb, bl] = weights
@@ -638,8 +638,8 @@ function renderTailwindNode(
       }
       classes.push(`border-[${strokeColor}]`)
       if (border.align === 'center') comments.push('{/* Stroke align: center (CSS border is inside-aligned) */}')
+      if (border.dash?.trim()) classes.push('border-dashed')
     }
-    if (border.dash?.trim()) classes.push(border.align === 'outside' ? 'outline-dashed' : 'border-dashed')
     if (strokes.length > 1) {
       comments.push(`{/* Additional strokes: ${strokes.slice(1).map(s => `${fmt(s.width)} ${formatCssColor(s.paint.color, s.paint.opacity)}`).join('; ')} */}`)
     }
