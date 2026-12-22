@@ -670,6 +670,7 @@ it.each([
   expect(first).toEqual(before.nodes[first.id])
   expect(last).toEqual({...before.nodes[last.id],transform:[...before.nodes[last.id].transform.slice(0,4),lastX,before.nodes[last.id].transform[5]]})
   expect(Math.max(...ids.map(id=>after.nodes[id].transform[4]+after.nodes[id].width))).toBe(Math.max(...intervals.map(([x,w])=>x+w)))
+  expect(Math.min(...ids.map(id=>after.nodes[id].transform[4]))).toBe(Math.min(...intervals.map(([x])=>x)))
   expect(moved.transform[4]).toBe(middle)
   expect(middle - (first.transform[4] + first.width)).toBe(gap)
   expect(last.transform[4] - (middle + moved.width)).toBe(gap)

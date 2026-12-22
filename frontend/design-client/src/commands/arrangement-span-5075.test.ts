@@ -21,3 +21,18 @@ for(const axis of ['x','y'] as const)for(const [i,{boxes,want}] of fixtures.entr
  expect(Math.min(...positions)).toBeCloseTo(Math.min(...bounds.map(r=>r[axis])),8)
  expect(Math.max(...positions.map((v,j)=>v+bounds[j][size]))).toBeCloseTo(Math.max(...bounds.map(r=>r[axis]+r[size])),8)
 })
+it('documented infeasible equal-gap span fallback keeps the trailing gap and span-end anchor',()=>{
+ // Sorted starts are [0,0,50] with widths [1,100,40]: span=100, maxEnd=100.
+ // Starts>=0 require gap>=-1 while every end<=100 requires gap<=-20.5.
+ // No equal gap satisfies both boundaries; legacy trailingGap=-20.5 anchors
+ // the last ordered layer's end at 100 and lets the middle overflow left.
+ const bounds:Bounds[]=[{x:0,y:7,width:1,height:13},{x:0,y:7,width:100,height:13},{x:50,y:7,width:40,height:13}]
+ const plan=planArrangement(CORE_SELECTION_PROFILE,bounds,'x','distribute')!
+ const positions=bounds.map((r,i)=>r.x+plan.offsets[i].x)
+ expect(positions[0]).toBe(0)
+ expect(positions).toEqual([0,-19.5,60])
+ expect(positions[2]+bounds[2].width).toBe(100)
+ const gaps=positions.slice(1).map((v,i)=>v-positions[i]-bounds[i].width)
+ expect(gaps[0]).toBeCloseTo(-20.5,8)
+ expect(gaps[1]).toBeCloseTo(-20.5,8)
+})

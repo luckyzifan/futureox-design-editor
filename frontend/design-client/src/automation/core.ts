@@ -573,7 +573,7 @@ coreExtensions.push(
   }),
   operation('node.align', 'Align shared exact selection geometry in world coordinates, or one node in parent-local coordinates. Auto-layout flow children and unproven derived batch geometry reject.', schema({ ids: idsSchema, axis: { enum: ['x', 'y'] }, mode: { enum: ['start', 'center', 'end'] } }, ['ids', 'axis', 'mode']), true,
     (doc, p, ctx) => alignNodes(doc, ids(p.ids), p.axis as 'x' | 'y', p.mode as 'start' | 'center' | 'end', ctx)),
-  operation('node.distribute', 'Equalize signed world-space edge gaps, including overlapping or contained intervals. Preserve the original axis span when equal gaps can fit; the first stays fixed and the last may move when an inner layer defines the end. Two nodes stay in place. Unproven derived batch geometry rejects.', schema({ ids: idsSchema, axis: { enum: ['x', 'y'] } }, ['ids', 'axis']), true,
+  operation('node.distribute', 'Equalize signed world-space edge gaps, including overlapping or contained intervals. Preserve both original selection axis span boundaries when equal gaps are feasible: the first ordered layer stays fixed, and the last stays fixed only when it owns the maximum trailing edge. Infeasible equal-gap selections fall back to the trailing gap. Two nodes stay in place. Unproven derived batch geometry rejects.', schema({ ids: idsSchema, axis: { enum: ['x', 'y'] } }, ['ids', 'axis']), true,
     (doc, p, ctx) => alignNodes(doc, ids(p.ids), p.axis as 'x' | 'y', 'distribute', ctx)),
 )
 function alignNodes(doc: DesignDocument, selected: string[], axis: 'x' | 'y', mode: 'start' | 'center' | 'end' | 'distribute', ctx: AutomationContext) {
