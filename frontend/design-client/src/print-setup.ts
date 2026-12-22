@@ -198,6 +198,16 @@ export type RenderedPrintSheet = {
   dataUrl: string
   width: number
   height: number
+  /** Rasterization scale factor used when rendering `width`/`height` pixels (defaults to 1 = logical CSS px). */
+  scale?: number
+}
+
+function logicalSheetDimensions(sheet: RenderedPrintSheet): { width: number; height: number } {
+  const rasterScale = typeof sheet.scale === 'number' && Number.isFinite(sheet.scale) && sheet.scale > 0 ? sheet.scale : 1
+  return {
+    width: sheet.width / rasterScale,
+    height: sheet.height / rasterScale,
+  }
 }
 
 /** Build a static, script-free HTML document framing exact rendered artboard/page
@@ -221,10 +231,11 @@ export function buildPrintableHtmlDocument(
     .map((sheet, index) => {
       const safeTitle = escapeHtml(sheet.title)
       const isLast = index === sheets.length - 1
+      const logical = logicalSheetDimensions(sheet)
       const imgStyle =
         setup.scaleMode === 'fit'
           ? 'max-width:100%;max-height:100%;width:auto;height:auto;object-fit:contain;'
-          : `max-width:none;width:${(pxToMm(sheet.width) * residualCssScale).toFixed(2)}mm;height:${(pxToMm(sheet.height) * residualCssScale).toFixed(2)}mm;`
+          : `max-width:none;width:${(pxToMm(logical.width) * residualCssScale).toFixed(2)}mm;height:${(pxToMm(logical.height) * residualCssScale).toFixed(2)}mm;`
       return `<section class="sheet${isLast ? ' last' : ''}">${
         setup.showFrameTitles ? `<header class="sheet-title">${safeTitle}</header>` : ''
       }<div class="sheet-stage"><img src="${sheet.dataUrl}" alt="${safeTitle}" style="${imgStyle}" /></div></section>`
@@ -322,7 +333,12 @@ export function runWebPrintFallback(
     img.src = sheet.dataUrl
     img.alt = sheet.title
     img.className = setup.scaleMode === 'fit' ? 'print-sheet-img-fit' : 'print-sheet-img-scaled'
-    if (setup.scaleMode === 'custom') {
+    if (setup.scaleMode === 'actual') {
+      const logical = logicalSheetDimensions(sheet)
+      const pxToMm = (px: number) => Number(((Math.max(1, px) / 96) * 25.4).toFixed(2))
+      img.style.width = `${pxToMm(logical.width).toFixed(2)}mm`
+      img.style.height = `${pxToMm(logical.height).toFixed(2)}mm`
+    } else if (setup.scaleMode === 'custom') {
       img.style.width = `${setup.scalePercent}%`
     }
     section.appendChild(img)

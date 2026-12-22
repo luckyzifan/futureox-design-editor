@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import type { InterfaceLocale } from './interface-preference'
 import {
   clearSketchExportFormatFields,
   setSketchExportAffixMode,
@@ -85,31 +86,96 @@ export const DEFAULT_EXPORT_PRESETS: readonly ExportPreset[] = Object.freeze([
 
 type PreferenceStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>
 
+export type ExportPresetErrorCode =
+  | 'invalid-name'
+  | 'invalid-item'
+  | 'invalid-scale'
+  | 'invalid-suffix'
+  | 'invalid-format'
+  | 'max-presets'
+  | 'max-items'
+  | 'storage-limit'
+  | 'not-found'
+  | 'import-size'
+  | 'import-empty'
+  | 'import-invalid'
+
+type CodedPresetError = Error & { code?: ExportPresetErrorCode }
+
+function presetError(
+  ErrorCtor: typeof TypeError | typeof RangeError | typeof Error,
+  code: ExportPresetErrorCode,
+  message: string,
+): CodedPresetError {
+  const err = new ErrorCtor(message) as CodedPresetError
+  err.code = code
+  return err
+}
+
+const EXPORT_PRESET_ERROR_MESSAGES: Readonly<Record<InterfaceLocale, Readonly<Record<ExportPresetErrorCode, string>>>> = {
+  'zh-CN': {
+    'invalid-name': '预设名称须为 1–64 个可见字符',
+    'invalid-item': '导出规则格式无效',
+    'invalid-scale': '导出倍率须在 0.001–128 之间',
+    'invalid-suffix': '导出后缀包含不允许的字符或长度超限',
+    'invalid-format': '不支持的导出预设格式',
+    'max-presets': `最多保存 ${MAX_EXPORT_PRESETS} 个导出预设`,
+    'max-items': `每个预设需包含 1–${MAX_ITEMS_PER_PRESET} 条导出规则`,
+    'storage-limit': '导出预设超出存储大小限制',
+    'not-found': '未找到该导出预设',
+    'import-size': '导入的预设 JSON 超出大小限制',
+    'import-empty': '预设 JSON 必须为非空数组',
+    'import-invalid': '未找到有效的导出预设条目',
+  },
+  en: {
+    'invalid-name': 'Preset name must be 1–64 printable characters',
+    'invalid-item': 'Export preset item is invalid',
+    'invalid-scale': 'Preset scale must be between 0.001 and 128',
+    'invalid-suffix': 'Preset suffix contains invalid characters or is too long',
+    'invalid-format': 'Unsupported export preset format',
+    'max-presets': `At most ${MAX_EXPORT_PRESETS} export presets are allowed`,
+    'max-items': `Each preset must contain 1–${MAX_ITEMS_PER_PRESET} export items`,
+    'storage-limit': 'Export presets exceed storage size limit',
+    'not-found': 'Export preset not found',
+    'import-size': 'Imported preset JSON exceeds storage size limit',
+    'import-empty': 'Preset JSON must be a non-empty array',
+    'import-invalid': 'No valid export presets found',
+  },
+}
+
+export function formatExportPresetError(error: unknown, locale: InterfaceLocale): string {
+  const code = error && typeof error === 'object' ? (error as CodedPresetError).code : undefined
+  if (code && Object.prototype.hasOwnProperty.call(EXPORT_PRESET_ERROR_MESSAGES[locale], code)) {
+    return EXPORT_PRESET_ERROR_MESSAGES[locale][code]
+  }
+  return error instanceof Error ? error.message : String(error)
+}
+
 export function normalizePresetName(raw: unknown): string {
-  if (typeof raw !== 'string') throw new TypeError('Preset name must be a string')
+  if (typeof raw !== 'string') throw presetError(TypeError, 'invalid-name', 'Preset name must be a string')
   const trimmed = raw.trim()
   if (!trimmed || trimmed.length > 64 || /[\x00-\x1f\x7f]/.test(trimmed)) {
-    throw new TypeError('Preset name must be 1–64 printable characters')
+    throw presetError(TypeError, 'invalid-name', 'Preset name must be 1–64 printable characters')
   }
   return trimmed
 }
 
 export function normalizePresetItem(raw: unknown): ExportPresetItem {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new TypeError('Preset item must be an object')
+    throw presetError(TypeError, 'invalid-item', 'Preset item must be an object')
   }
   const obj = raw as Record<string, unknown>
   const scale = Number(obj.scale)
   if (!Number.isFinite(scale) || scale < 0.001 || scale > 128) {
-    throw new TypeError('Preset scale must be between 0.001 and 128')
+    throw presetError(TypeError, 'invalid-scale', 'Preset scale must be between 0.001 and 128')
   }
   const suffix = obj.suffix === undefined ? '' : String(obj.suffix)
   if (suffix.length > 40 || exportSuffixHasForbiddenCharacters(suffix)) {
-    throw new TypeError('Preset suffix is invalid')
+    throw presetError(TypeError, 'invalid-suffix', 'Preset suffix is invalid')
   }
   const rawFormat = obj.format === 'jpg' ? 'jpeg' : obj.format
   if (typeof rawFormat !== 'string' || !EXPORT_PRESET_FORMATS.includes(rawFormat as ExportPresetFormat)) {
-    throw new TypeError('Unsupported export preset format')
+    throw presetError(TypeError, 'invalid-format', 'Unsupported export preset format')
   }
   const mode: ExportAffixMode = obj.mode === 'prefix' ? 'prefix' : 'suffix'
   return {
@@ -122,6 +188,7 @@ export function normalizePresetItem(raw: unknown): ExportPresetItem {
 
 export function normalizePresetList(raw: unknown): ExportPreset[] {
   if (!Array.isArray(raw)) return cloneDefaultPresets()
+  if (raw.length === 0) return []
   const out: ExportPreset[] = []
   const seen = new Set<string>()
   for (const entry of raw) {
@@ -210,11 +277,11 @@ export function createExportPresetsStore(storage: () => PreferenceStorage | unde
 
   const commit = (next: readonly ExportPreset[]): boolean => {
     if (next.length > MAX_EXPORT_PRESETS) {
-      throw new RangeError(`At most ${MAX_EXPORT_PRESETS} export presets are allowed`)
+      throw presetError(RangeError, 'max-presets', `At most ${MAX_EXPORT_PRESETS} export presets are allowed`)
     }
     const serialized = JSON.stringify(next)
     if (serialized.length > MAX_EXPORT_PRESETS_BYTES) {
-      throw new RangeError('Export presets exceed storage size limit')
+      throw presetError(RangeError, 'storage-limit', 'Export presets exceed storage size limit')
     }
     snapshot = freezePresets(next)
     let persisted = false
@@ -253,11 +320,11 @@ export function createExportPresetsStore(storage: () => PreferenceStorage | unde
     createPreset(name: string, items: readonly ExportPresetItem[]): ExportPreset {
       const current = getSnapshot()
       if (current.length >= MAX_EXPORT_PRESETS) {
-        throw new RangeError(`最多保存 ${MAX_EXPORT_PRESETS} 个导出预设`)
+        throw presetError(RangeError, 'max-presets', `最多保存 ${MAX_EXPORT_PRESETS} 个导出预设`)
       }
       const cleanName = normalizePresetName(name)
       if (!Array.isArray(items) || items.length === 0 || items.length > MAX_ITEMS_PER_PRESET) {
-        throw new RangeError(`每个预设需包含 1–${MAX_ITEMS_PER_PRESET} 条导出规则`)
+        throw presetError(RangeError, 'max-items', `每个预设需包含 1–${MAX_ITEMS_PER_PRESET} 条导出规则`)
       }
       const cleanItems = items.map(normalizePresetItem)
       const preset: ExportPreset = { id: uid(), name: cleanName, items: cleanItems }
@@ -267,14 +334,14 @@ export function createExportPresetsStore(storage: () => PreferenceStorage | unde
     updatePreset(id: string, patch: { name?: string; items?: readonly ExportPresetItem[] }): ExportPreset {
       const current = getSnapshot()
       const index = current.findIndex(item => item.id === id)
-      if (index < 0) throw new Error('未找到该导出预设')
+      if (index < 0) throw presetError(Error, 'not-found', '未找到该导出预设')
       const prev = current[index]
       const cleanName = patch.name !== undefined ? normalizePresetName(patch.name) : prev.name
       const cleanItems =
         patch.items !== undefined
           ? (() => {
               if (!Array.isArray(patch.items) || patch.items.length === 0 || patch.items.length > MAX_ITEMS_PER_PRESET) {
-                throw new RangeError(`每个预设需包含 1–${MAX_ITEMS_PER_PRESET} 条导出规则`)
+                throw presetError(RangeError, 'max-items', `每个预设需包含 1–${MAX_ITEMS_PER_PRESET} 条导出规则`)
               }
               return patch.items.map(normalizePresetItem)
             })()
@@ -314,11 +381,11 @@ export function createExportPresetsStore(storage: () => PreferenceStorage | unde
     },
     importJson(raw: string): { imported: number; total: number } {
       if (typeof raw !== 'string' || raw.length > MAX_EXPORT_PRESETS_BYTES) {
-        throw new RangeError('导入的预设 JSON 超出大小限制')
+        throw presetError(RangeError, 'import-size', '导入的预设 JSON 超出大小限制')
       }
       const parsed = JSON.parse(raw) as unknown
       if (!Array.isArray(parsed) || parsed.length === 0) {
-        throw new TypeError('预设 JSON 必须为非空数组')
+        throw presetError(TypeError, 'import-empty', '预设 JSON 必须为非空数组')
       }
       const current = [...getSnapshot()]
       const existingIds = new Set(current.map(p => p.id))
@@ -338,7 +405,7 @@ export function createExportPresetsStore(storage: () => PreferenceStorage | unde
         current.push({ id, name, items })
         imported += 1
       }
-      if (!imported) throw new TypeError('未找到有效的导出预设条目')
+      if (!imported) throw presetError(TypeError, 'import-invalid', '未找到有效的导出预设条目')
       commit(current)
       return { imported, total: current.length }
     },

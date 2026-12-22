@@ -1403,10 +1403,22 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       case 'redo': editor.redo(); break
       case 'delete': deleteSketchSelection(editor); break
       case 'duplicate': editor.duplicate(); break
-      case 'go-to-main-component':
-        if (interfacePreference.getSnapshot().uiMode === 'figma' && editor.state.selection.length === 1)
-          editor.goToMain()
+      case 'go-to-main-component': {
+        if (editor.state.selection.length !== 1) break
+        const id = editor.state.selection[0]
+        const source = componentSourceId(before, id, editor.parentMap())
+        if (!source) break
+        if (interfacePreference.getSnapshot().uiMode === 'sketch') {
+          const host = typeof document === 'undefined' ? null : document.querySelector('[data-testid=canvas]')
+          if (!visitSketchSource(editor, source, id) &&
+              !jumpToNode(editor, source, { width: host?.clientWidth || 800, height: host?.clientHeight || 600 })) {
+            editor.goToMain(id)
+          }
+        } else {
+          editor.goToMain(id)
+        }
         break
+      }
       case 'suggest-auto-layout':
         if (interfacePreference.getSnapshot().uiMode === 'figma') requestLayoutSuggestion(editor)
         break

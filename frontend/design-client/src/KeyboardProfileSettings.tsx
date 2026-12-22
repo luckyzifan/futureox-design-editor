@@ -5,7 +5,7 @@ import { AppSelect } from './AppSelect'
 import { desktopBridge } from './desktop'
 import { formatShortcutCombo, recordSketchCommandBar, shortcutBindings, shortcutLabel, shortcutPlatform, toolShortcutLabel, type ShortcutAction } from './shortcut-profiles'
 import { shortcutPreference, useShortcutProfile, useShortcutProfileMode, type ShortcutProfileMode } from './shortcut-preference'
-import { applyShortcutOverride, recordShortcutCombo, resetShortcutOverride, shortcutConflictCommand } from './shortcut-customization'
+import { applyShortcutOverride, recordShortcutCombo, reservedShortcutLabel, resetShortcutOverride, shortcutConflictCommand } from './shortcut-customization'
 import { shortcutReferenceTitle } from './ShortcutReference'
 import { localizedToolCommands } from './tool-registry'
 
@@ -113,7 +113,10 @@ export function KeyboardProfileSettings() {
   const visibleRows = useMemo(() => rows.filter(row => !normalizedQuery ||
     row.label.toLowerCase().includes(normalizedQuery) || row.command.includes(normalizedQuery) ||
     row.keys.some(key => key.toLowerCase().includes(normalizedQuery))), [rows, normalizedQuery])
-  const labelFor = (command: string) => rows.find(row => row.command === command)?.label ?? command
+  const labelFor = (command: string) =>
+    rows.find(row => row.command === command)?.label
+    ?? reservedShortcutLabel(command, locale)
+    ?? shortcutReferenceTitle(command as ShortcutAction, locale, tools, uiMode)
   const beginEdit = (command: string, trigger?: HTMLElement | null) => {
     editReturn.current = trigger ?? null
     setEditing(command)

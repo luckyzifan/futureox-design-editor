@@ -777,6 +777,19 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
       return phrase(locale, '请选择未设为组件的画板', 'Select frames that are not components')
     return undefined
   }
+  if (command === 'go-to-main-component') {
+    if (nodes.length !== 1) return phrase(locale, '请选择一个组件实例', 'Select one component instance')
+    return componentSourceId(doc, nodes[0].id, editor.parentMap())
+      ? undefined
+      : phrase(locale, '请选择关联到主组件的实例', 'Select an instance linked to a main component')
+  }
+  if (command === 'detach-text-on-path') {
+    const owned = mutable()
+    if (owned) return owned
+    return nodes.some(node => node.kind === 'text' && !!node.textPath && !node.locked)
+      ? undefined
+      : phrase(locale, '请选择已附加到路径的文本图层', 'Select a text layer attached to a path')
+  }
   if (command === 'detach-instance' || command === 'sketch-detach-all-contents') {
     if ((context.uiMode ?? interfacePreference.getSnapshot().uiMode) === 'sketch')
       return canDetachSketchSymbols(editor) ? undefined : phrase(locale, '请选择本地组件或实例', 'Select a local component or instance')
@@ -1442,42 +1455,56 @@ export function filterCommandSearch(entries: readonly CommandSearchEntry[], quer
   return ranked.map(item => item.entry)
 }
 
-/** Executes one admitted row. Disabled rows and failed pending drafts do not publish a search step. */
+/** Executes one admitted row. Disabled rows, failed pending drafts, and no-op preconditions do not record recents. */
 export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry, context: ShortcutContext, swapTarget?: string): Promise<void> {
   if (entry.disabled) return
-  recordCommandSearchUse(entry.id)
+  const record = () => recordCommandSearchUse(entry.id)
   const action = entry.action
-  if (action.kind==='find-color') {requestFindColor(editor);return}
-  if (action.kind === 'run-plugin') { requestOpenPlugins(action.grant); return }
-  if (action.kind === 'open-plugins') { requestOpenPlugins(action.grant); return }
-  if (action.kind === 'sketch-action') { requestSketchWorkspaceAction(editor, action.action); return }
+  if (action.kind==='find-color') {requestFindColor(editor);record();return}
+  if (action.kind === 'run-plugin') { requestOpenPlugins(action.grant); record(); return }
+  if (action.kind === 'open-plugins') { requestOpenPlugins(action.grant); record(); return }
+  if (action.kind === 'sketch-action') { requestSketchWorkspaceAction(editor, action.action); record(); return }
   if (action.kind === 'toggle-sketch-prototyping') {
     interfacePreference.set({ sketchPrototyping: !interfacePreference.getSnapshot().sketchPrototyping })
+    record()
     return
   }
   if (action.kind === 'go-to-page') {
     const pageId = action.pageId
-    if (editor.state.doc.pages.some(p => p.id === pageId)) editor.switchPage(pageId)
+    if (editor.state.doc.pages.some(p => p.id === pageId)) {
+      editor.switchPage(pageId)
+      record()
+    }
     return
   }
   if (action.kind === 'open-panel') {
     requestOpenPanel(action.panel)
+    record()
     return
   }
   if (action.kind === 'combine-variants') {
-    if (commitPendingEdits(editor)) editor.combineVariants()
+    if (commitPendingEdits(editor)) {
+      const before = editor.state.version
+      editor.combineVariants()
+      if (editor.state.version !== before) record()
+    }
     return
   }
   if (action.kind === 'reset-instance') {
     const targetId = editor.state.selection[0]
-    if (targetId && commitPendingEdits(editor)) editor.resetInstance(targetId)
+    if (targetId && commitPendingEdits(editor)) {
+      const before = editor.state.version
+      editor.resetInstance(targetId)
+      if (editor.state.version !== before) record()
+    }
     return
   }
-  if (action.kind === 'agent-open') { requestOpenDesignAssistant(editor); return }
-  if (action.kind === 'selection-ai') { requestSelectionAi(editor, action.action); return }
+  if (action.kind === 'agent-open') { requestOpenDesignAssistant(editor); record(); return }
+  if (action.kind === 'selection-ai') { requestSelectionAi(editor, action.action); record(); return }
   if (action.kind === 'image-ai') {
     try {
       const outcome = await runDesignImageAiMenu(editor, action.action)
+      record()
       if (!outcome.opened) editor.notify(`已添加 ${outcome.count} 个 AI 图片图层，可继续编辑或撤销`)
     } catch (failure) {
       editor.notify(failure instanceof Error ? failure.message : '图片 AI 操作失败')
@@ -1491,6 +1518,7 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
     const uiMode = context.uiMode ?? interfacePreference.getSnapshot().uiMode
     const kind = action.effectKind
     if (uiMode !== 'sketch' && (kind === 'motion-blur' || kind === 'fade')) return
+    const before = editor.state.version
     if (kind === 'clear') {
       editor.update(ids, (node, draft) => {
         node.effects = []
@@ -1541,6 +1569,7 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
         node.effects.push(added)
       }, '添加效果')
     }
+    if (editor.state.version !== before) record()
     return
   }
   if (action.kind === 'paint') {
@@ -1548,6 +1577,7 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
     const ids = editor.state.selection.filter(id => editor.state.doc.nodes[id])
     if (!ids.length || lockedSelectionIds(editor).length || ids.some(id => editor.state.doc.nodes[id]?.kind === 'slice')) return
     const { target, op } = action
+    const before = editor.state.version
     if (target === 'fill') {
       editor.update(ids, node => {
         if (node.kind === 'slice') return
@@ -1561,6 +1591,7 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
         else if (node.strokes.length < resourceLimits().maxStrokesPerLayer) node.strokes.push(stroke('#000000', 1))
       }, op === 'clear' ? '清除描边' : '添加描边')
     }
+    if (editor.state.version !== before) record()
     return
   }
   if (entry.action.kind === 'insert-component') {
@@ -1568,10 +1599,12 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
     if (editor.sessionGeneration !== session || editor.state.page !== page || !editor.state.doc.nodes[id]?.component ||
         editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
     if (editor.sessionGeneration !== session || editor.state.page !== page || !editor.state.doc.nodes[id]?.component) return
+    const before = editor.state.version
     if (swapTarget) {
       if (interfacePreference.getSnapshot().uiMode === 'figma' && quickInsertSwapTarget(editor) === swapTarget)
         editor.swapInstance(swapTarget,id)
     } else editor.insertComponent(id)
+    if (editor.state.version !== before) record()
     return
   }
   if (entry.action.kind === 'apply-style') {
@@ -1584,6 +1617,7 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
       return node && node.kind !== 'slice'
     })
     if (!ids.length) return
+    const before = editor.state.version
     editor.change('应用共享样式', draft => {
       for (const id of ids) {
         const target = draft.nodes[id]
@@ -1604,6 +1638,7 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
         }
       }
     })
+    if (editor.state.version !== before) record()
     return
   }
   if (entry.action.kind === 'bind-variable') {
@@ -1622,6 +1657,7 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
       return path ? [{ id, path }] : []
     })
     if (!bindings.length) return
+    const before = editor.state.version
     editor.change('绑定变量', draft => {
       for (const { id, path } of bindings) {
         const target = draft.nodes[id]
@@ -1629,27 +1665,38 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
         target.bindings = { ...target.bindings, [path]: action.variableId }
       }
     })
+    if (editor.state.version !== before) record()
     return
   }
   if (entry.action.kind === 'place-template') {
+    const before = editor.state.version
     placeSketchTemplate(editor, entry.action.templateId)
+    if (editor.state.version !== before) record()
     return
   }
   if (entry.action.kind === 'command') {
-    const { uiMode } = interfacePreference.getSnapshot()
+    const command = entry.action.command
+    const { uiMode, locale } = interfacePreference.getSnapshot()
     const layout = shortcutContextForLayout({ ...context, uiMode })
-    if (!supportsCatalogCommand(entry.action.command, uiMode, layout.profile, layout.figmaDraw === true)) return
+    if (!supportsCatalogCommand(command, uiMode, layout.profile, layout.figmaDraw === true)) return
+    const menuItem = canvasMenuItems(editor, layout).find(item => item.command === command)
+    if (availability(editor, entry.action, layout, locale, menuItem?.disabled).disabled) return
     // Shell chrome commands are owned by the mounted App, not the document.
-    if (isChromeCommand(entry.action.command)) { runChromeCommand(entry.action.command); return }
-    await dispatchEditorCommand(editor, entry.action.command, { shortcutProfile: layout.profile, actionSource: ActionSource.menu })
+    if (isChromeCommand(command)) { runChromeCommand(command); record(); return }
+    await dispatchEditorCommand(editor, command, { shortcutProfile: layout.profile, actionSource: ActionSource.menu })
+    record()
     return
   }
   if (entry.action.kind === 'align') {
     alignSelection(editor, entry.action.axis, entry.action.mode)
+    record()
     return
   }
   if (!commitPendingEdits(editor)) return
-  if (action.kind === 'geometry') await editor.geometry(action.operation)
+  if (action.kind === 'geometry') {
+    await editor.geometry(action.operation)
+    record()
+  }
 }
 
 export function quickInsertSwapTarget(editor: Editor) {
