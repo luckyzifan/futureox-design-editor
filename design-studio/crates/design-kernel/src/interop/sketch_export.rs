@@ -1,10 +1,10 @@
-use super::*;
 use super::sketch_export_bake::baked_subtree;
 use super::sketch_export_compat::{
-    MESH_RASTER_NOTE_PREFIX, NOISE_NOTE, TEXTURE_NOTE, VARIABLE_WIDTH_NOTE, VIDEO_POSTER_NOTE,
-    SketchExportOptions, SketchExportRefusal, attach_shared_style_lossy,
-    collect_document_loss_notes, note_document_lossy,
+    MESH_RASTER_NOTE_PREFIX, NOISE_NOTE, SketchExportOptions, SketchExportRefusal, TEXTURE_NOTE,
+    VARIABLE_WIDTH_NOTE, VIDEO_POSTER_NOTE, attach_shared_style_lossy, collect_document_loss_notes,
+    note_document_lossy,
 };
+use super::*;
 use std::collections::HashMap;
 /// Handles bound by the native source session to existing archive members.
 /// The source layer codec can preserve a link without opening its pixels.
@@ -205,9 +205,11 @@ pub(super) fn hex_to_rgba(value: &str, alpha: f64, settings: ColorSettings) -> R
         let channel = |start| {
             u8::from_str_radix(&value[start..start + 2], 16)
                 .map(|v| f64::from(v) / 255.)
-                .map_err(|_| Error::SketchRefusal(SketchExportRefusal::InvalidColor {
+                .map_err(|_| {
+                    Error::SketchRefusal(SketchExportRefusal::InvalidColor {
                         value: value.to_string(),
-                    }))
+                    })
+                })
         };
         return Ok(
             json!({"_class":"color", "red":channel(1)?, "green":channel(3)?,
@@ -215,9 +217,11 @@ pub(super) fn hex_to_rgba(value: &str, alpha: f64, settings: ColorSettings) -> R
         );
     }
     let (source, rgb, intrinsic_alpha) = crate::color::parse(value, settings.document_space)
-        .map_err(|_| Error::SketchRefusal(SketchExportRefusal::InvalidColor {
-            value: value.to_string(),
-        }))?;
+        .map_err(|_| {
+            Error::SketchRefusal(SketchExportRefusal::InvalidColor {
+                value: value.to_string(),
+            })
+        })?;
     if matches!(source, ColorSpace::Pq | ColorSpace::Hlg) {
         return Err(Error::SketchRefusal(SketchExportRefusal::HdrColor {
             value: value.to_string(),
@@ -545,7 +549,9 @@ pub(super) fn export_source_paint(
         .spread_method
         .is_some_and(|spread| spread != crate::scene::GradientSpread::Pad)
     {
-        return Err(Error::SketchRefusal(SketchExportRefusal::GradientSpreadMethod));
+        return Err(Error::SketchRefusal(
+            SketchExportRefusal::GradientSpreadMethod,
+        ));
     }
     Ok(match paint.kind.as_str() {
         "solid" if !paint.color.is_empty() => Some(json!({
@@ -683,7 +689,9 @@ pub(super) fn export_source_paint(
             }
             if paint.transform.is_some_and(|t| t != Transform::default()) || paint.adjust.is_some()
             {
-                return Err(Error::SketchRefusal(SketchExportRefusal::ImageTransformAdjust));
+                return Err(Error::SketchRefusal(
+                    SketchExportRefusal::ImageTransformAdjust,
+                ));
             }
             let Some(uri) = paint.image.as_deref() else {
                 return Ok(None);
@@ -692,8 +700,9 @@ pub(super) fn export_source_paint(
                 return Ok(None);
             };
             let pattern_scale = if paint.tile.as_ref().is_some_and(|t| t.is_active()) {
-                sketch_pattern_scale(paint, extent)
-                    .ok_or(Error::SketchRefusal(SketchExportRefusal::PatternTileSpacing))?
+                sketch_pattern_scale(paint, extent).ok_or(Error::SketchRefusal(
+                    SketchExportRefusal::PatternTileSpacing,
+                ))?
             } else {
                 1.
             };
@@ -870,7 +879,10 @@ pub(super) fn export_style_parts(
             },
         ));
     }
-    if strokes.iter().any(|stroke| !stroke.width_profile.is_empty()) {
+    if strokes
+        .iter()
+        .any(|stroke| !stroke.width_profile.is_empty())
+    {
         note_lossy(lossy, VARIABLE_WIDTH_NOTE);
     }
     let mut borders: Vec<Value> = strokes
@@ -2208,11 +2220,11 @@ pub(super) fn sketch_placement(node: &Node) -> Option<([f64; 4], f64, [bool; 2])
 }
 
 pub(super) fn required_sketch_placement(node: &Node) -> Result<([f64; 4], f64, [bool; 2])> {
-    sketch_placement(node).ok_or_else(|| Error::SketchRefusal(
-        SketchExportRefusal::ScaledShearedPlacement {
+    sketch_placement(node).ok_or_else(|| {
+        Error::SketchRefusal(SketchExportRefusal::ScaledShearedPlacement {
             layer: node.id.clone(),
-        },
-    ))
+        })
+    })
 }
 
 fn sketch_parent_transform(doc: &Document, id: &str) -> Transform {
@@ -2702,7 +2714,7 @@ pub(super) fn export_prepared_layer(
         let t = n.transform.0;
         if let Some(source) = n
             .bindings
-            .get("sketchSourceTransform")
+            .get(crate::sketch_keys::SOURCE_TRANSFORM)
             .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
             && let Some(source_matrix) = source
                 .get("matrix")
@@ -2994,7 +3006,7 @@ pub(super) fn export_prepared_layer(
         }
         let source_gradients = n
             .bindings
-            .get("sketchSourceGradients")
+            .get(crate::sketch_keys::SOURCE_GRADIENTS)
             .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
         let bitmap_paint = (class == "bitmap")
             .then(|| n.fills.iter().position(|p| p.kind == "image"))
@@ -3222,7 +3234,7 @@ pub(super) fn export_prepared_layer(
         }
         if let Some(sources) = n
             .bindings
-            .get("sketchSourceStrokeGradients")
+            .get(crate::sketch_keys::SOURCE_STROKE_GRADIENTS)
             .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
         {
             for (index, stroke) in n.strokes.iter().enumerate() {
@@ -3246,7 +3258,7 @@ pub(super) fn export_prepared_layer(
         let mut keep_legacy_group_blur = false;
         if let Some(source) = n
             .bindings
-            .get("sketchSourceBlur")
+            .get(crate::sketch_keys::SOURCE_BLUR)
             .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
         {
             if source
@@ -3474,7 +3486,7 @@ pub(super) fn export_prepared_layer(
                 sketch_corner_list(n.radii)
             } else {
                 n.bindings
-                    .get("sketchPointCornerRadii")
+                    .get(crate::sketch_keys::POINT_CORNER_RADII)
                     .and_then(|s| serde_json::from_str::<Vec<f64>>(s).ok())
                     .filter(|v| !v.is_empty())
                     .unwrap_or_else(|| vec![0.])
@@ -4145,7 +4157,7 @@ pub(super) fn export_prepared_layer(
                 // and are restored verbatim here.
                 let corner_radii: Vec<f64> = n
                     .bindings
-                    .get("sketchPointCornerRadii")
+                    .get(crate::sketch_keys::POINT_CORNER_RADII)
                     .and_then(|s| serde_json::from_str(s).ok())
                     .unwrap_or_default();
                 // Curve points are frame-normalized "{x, y}" strings. Local
@@ -4999,7 +5011,7 @@ pub(super) fn export_prepared_layer(
         if let Some(contours) = contour_split.as_ref() {
             let corner_radii: Vec<f64> = n
                 .bindings
-                .get("sketchPointCornerRadii")
+                .get(crate::sketch_keys::POINT_CORNER_RADII)
                 .and_then(|raw| serde_json::from_str(raw).ok())
                 .unwrap_or_default();
             let mut emitted = Vec::with_capacity(contours.len());
@@ -5019,7 +5031,7 @@ pub(super) fn export_prepared_layer(
                         .collect();
                     if radii.iter().any(|radius| *radius != 0.) {
                         part.bindings.insert(
-                            "sketchPointCornerRadii".into(),
+                            crate::sketch_keys::POINT_CORNER_RADII.into(),
                             serde_json::to_string(&radii).unwrap_or_default(),
                         );
                     }
@@ -6072,10 +6084,12 @@ pub(super) fn sync_foreign_paint_styles(
             Transform::default(),
         )?;
         if !lossy.is_empty() {
-            return Err(Error::SketchRefusal(SketchExportRefusal::ForeignStyleLoss {
-                style: local_id,
-                losses: lossy.join(","),
-            }));
+            return Err(Error::SketchRefusal(
+                SketchExportRefusal::ForeignStyleLoss {
+                    style: local_id,
+                    losses: lossy.join(","),
+                },
+            ));
         }
         let Some(value) = entry.pointer_mut("/localSharedStyle/value") else {
             continue;
@@ -6134,10 +6148,7 @@ pub fn export_sketch(doc: &Document) -> Result<Vec<u8>> {
     encode_sketch(doc, None, None, SketchExportOptions::default())
 }
 
-pub fn export_sketch_with_options(
-    doc: &Document,
-    options: SketchExportOptions,
-) -> Result<Vec<u8>> {
+pub fn export_sketch_with_options(doc: &Document, options: SketchExportOptions) -> Result<Vec<u8>> {
     encode_sketch(doc, None, None, options)
 }
 
@@ -6201,7 +6212,12 @@ pub fn export_sketch_report_with_options(
 /// owning archive transaction supplies the referenced bitmap members.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn export_sketch_source_layers(doc: &Document, links: &SketchImageLinks) -> Result<Vec<Value>> {
-    let bytes = encode_sketch(doc, Some(links.clone()), None, SketchExportOptions::default())?;
+    let bytes = encode_sketch(
+        doc,
+        Some(links.clone()),
+        None,
+        SketchExportOptions::default(),
+    )?;
     let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
         .map_err(|error| Error::NotAZip(error.to_string()))?;
     let header: Value = serde_json::from_reader(
@@ -6381,22 +6397,28 @@ fn prototype_variables_payload(doc: &Document) -> Result<Option<Value>> {
             continue;
         }
         if resolved.len() > 4096 {
-            return Err(Error::SketchRefusal(SketchExportRefusal::PrototypeVariablesLimit));
+            return Err(Error::SketchRefusal(
+                SketchExportRefusal::PrototypeVariablesLimit,
+            ));
         }
         let Some(variable) = system.variables.get(&id) else {
-            return Err(Error::SketchRefusal(SketchExportRefusal::PrototypeVariableMissing {
-                variable: id.clone(),
-            }));
+            return Err(Error::SketchRefusal(
+                SketchExportRefusal::PrototypeVariableMissing {
+                    variable: id.clone(),
+                },
+            ));
         };
         for value in variable.values.values() {
             let Some(alias) = value.get("alias").and_then(Value::as_str) else {
                 continue;
             };
             if natively_carried_variable(doc, alias) {
-                return Err(Error::SketchRefusal(SketchExportRefusal::PrototypeVariableSwatchAlias {
-                    variable: id.clone(),
-                    alias: alias.to_string(),
-                }));
+                return Err(Error::SketchRefusal(
+                    SketchExportRefusal::PrototypeVariableSwatchAlias {
+                        variable: id.clone(),
+                        alias: alias.to_string(),
+                    },
+                ));
             }
             queue.push(alias.to_string());
         }
@@ -6489,9 +6511,11 @@ fn encode_sketch(
         return Err(Error::SketchRefusal(SketchExportRefusal::LuminanceMask));
     }
     if let Some(node) = doc.nodes.values().find(|n| n.repeat.is_some()) {
-        return Err(Error::SketchRefusal(SketchExportRefusal::RepeatedTransforms {
-            layer: node.id.clone(),
-        }));
+        return Err(Error::SketchRefusal(
+            SketchExportRefusal::RepeatedTransforms {
+                layer: node.id.clone(),
+            },
+        ));
     }
     // A Sketch archive has no connector layer and no endpoint-binding record,
     // so writing one would drop every editable connector and its bindings on
@@ -6595,13 +6619,10 @@ fn encode_sketch(
                 .values()
                 .any(|style| style.effects.iter().any(|e| e.glass.is_some()))
         });
-    let has_multiple_blurs = doc.nodes.values().any(|n| {
-        n.effects
-            .iter()
-            .filter(|e| is_sketch_blur(e))
-            .count()
-            > 1
-    });
+    let has_multiple_blurs = doc
+        .nodes
+        .values()
+        .any(|n| n.effects.iter().filter(|e| is_sketch_blur(e)).count() > 1);
     let archive_version = if ghent {
         197
     } else if has_glass || has_multiple_blurs {
@@ -6696,7 +6717,11 @@ fn encode_sketch(
     let sketch_srgb_tag = doc
         .design_system
         .as_ref()
-        .and_then(|system| system.sketch_containers.get("sketchDocumentColorSpace"))
+        .and_then(|system| {
+            system
+                .sketch_containers
+                .get(crate::sketch_keys::DOCUMENT_COLOR_SPACE)
+        })
         .and_then(Value::as_i64)
         == Some(1);
     let color_space = match doc.color_management.as_ref().map(|c| c.document_space) {
@@ -7085,7 +7110,7 @@ fn encode_sketch(
                     | "rulerData"
                     | "figDocument"
                     | "figRetainedStyles"
-                    | "sketchDocumentColorSpace"
+                    | crate::sketch_keys::DOCUMENT_COLOR_SPACE
                     | "sketchStyleAliases"
                     | "sketchCheckedLibraries"
                     | "sketchPageMetadata"

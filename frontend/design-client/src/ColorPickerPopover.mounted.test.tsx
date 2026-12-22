@@ -1,6 +1,5 @@
 // Real React events and real Editor/WASM. No pixel/rendering claim is made here.
-// @ts-expect-error jsdom runtime dependency
-import { JSDOM } from 'jsdom'
+import { installDom, installTestGlobals } from './test-dom'
 import { act, useSyncExternalStore } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -25,18 +24,15 @@ import { recentColorsStore } from './recent-colors'
 import { decodeDocumentBinary, encodeDocumentBinary } from './kernel/binfmt'
 import * as videoFill from './local-video-fill'
 const bootstrap = await vi.hoisted(async () => {
-  // @ts-expect-error jsdom runtime dependency
-  const { JSDOM } = await import('jsdom')
-  const d = new JSDOM('<!doctype html><html><body></body></html>')
-  for (const key of ['window', 'document', 'navigator']) vi.stubGlobal(key, key === 'window' ? d.window : d.window[key])
+  const { installDom } = await import('./test-dom')
+  const d = installDom(['window', 'document', 'navigator'], '<!doctype html><html><body></body></html>', 'about:blank')
   return d
 })
 bootstrap.window.close()
 let dom: any, root: Root, mount: HTMLDivElement, editor: Editor, id: string
 beforeEach(() => {
-  dom = new JSDOM('<!doctype html><html><body><button id="outside">Outside</button></body></html>', { url: 'https://design.invalid/' })
-  for (const key of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLInputElement', 'Node', 'Element', 'Event', 'MouseEvent', 'KeyboardEvent', 'CompositionEvent']) vi.stubGlobal(key, key === 'window' ? dom.window : dom.window[key])
-  vi.stubGlobal('PointerEvent', dom.window.MouseEvent); vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  dom = installDom(['window', 'document', 'navigator', 'HTMLElement', 'HTMLInputElement', 'Node', 'Element', 'Event', 'MouseEvent', 'KeyboardEvent', 'CompositionEvent'], '<!doctype html><html><body><button id="outside">Outside</button></body></html>', 'https://design.invalid/')
+  installTestGlobals({ PointerEvent: dom.window.MouseEvent }); installTestGlobals({ IS_REACT_ACT_ENVIRONMENT: true })
   const doc = blank(), n = node('rectangle', 0, 0, 80, 60); id = n.id; n.fills[0].color = '#123456'; n.fills[0].opacity = .6; n.opacity = .75
   doc.nodes[id] = n; doc.pages[0].children = [id]; editor = new Editor(doc); editor.select([id])
   mount = document.createElement('div'); document.body.append(mount); root = createRoot(mount)
