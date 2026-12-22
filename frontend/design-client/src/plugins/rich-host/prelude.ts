@@ -141,6 +141,7 @@ function pageProxy(id) {
     set documentColorProfile(value) { rejectDocumentColorProfileWrite() },
     get children() { return pageRecord(id).childIds.map(wrap) },
     get backgrounds() { return host('readPageBackgrounds', { id: id }) },
+    set backgrounds(_paints) { throw new Error('unsupported_api: PageNode.backgrounds is read-only') },
     // Local pages already reside in the document; validate the page without switching it.
     loadAsync: async function () { pageRecord(id) },
     get selection() {

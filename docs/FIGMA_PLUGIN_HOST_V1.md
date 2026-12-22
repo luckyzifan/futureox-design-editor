@@ -150,7 +150,7 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `SceneNode.layoutGrow` | supported | 1 sets FILL and 0 sets FIXED along the parent container’s primary auto-layout axis (horizontal -> width, vertical -> height). |
 | `SceneNode.blendMode` | partial | Mapped to the editor blend list, including PASS_THROUGH. Unlisted modes throw. |
 | `SceneNode.fills` | partial | SOLID, GRADIENT_LINEAR, GRADIENT_RADIAL, GRADIENT_ANGULAR, GRADIENT_DIAMOND, and IMAGE. Any other paint throws on write and is returned as type UNSUPPORTED on read, so assigning the array back does not replace it with a solid. Gradient handles are an angle plus stops, not gradientTransform fidelity. |
-| `GroupNode.backgrounds` | supported | Deprecated read/write alias of the node fills on group, frame, component, component set, and instance. Reads return [] when unfilled and the matching paints when filled; other node types do not expose the property. |
+| `GroupNode.backgrounds` | supported | Deprecated read/write alias of the node fills on group, frame, component, component set, and instance. Reads return [] when unfilled and the matching paints when filled. Pages expose a separate read-only canvas background. |
 | `SceneNode.strokes` | partial | Same paint types as fills. A gradient or image stroke is not reported as SOLID. One strokeWeight is written onto every stroke. Unsupported paints throw on write and stay on the node. |
 | `SceneNode.strokeWeight` | partial | Creates one black stroke when the node has none. |
 | `SceneNode.strokeAlign` | partial | CENTER, INSIDE, or OUTSIDE. |
@@ -204,6 +204,7 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `ComponentNode.remote` | supported | Always false for local ComponentNode and ComponentSetNode; this host has no published team library components (#4724). Other nodes expose no `remote` property. |
 | `InstanceNode.getMainComponentAsync` | supported | Resolves the local main ComponentNode of an instance; returns null for a detached or unresolved instance. No team library. |
 | `InstanceNode.detachInstance` | partial | Detaches a resolved outer instance. A brand-new instance is committed before detach. |
+| `PageNode.backgrounds` | partial | Reads a snapshot of the page canvas paint in the document color space. Assigning paints raises an unsupported_api error. |
 | `PageNode.name` | supported | Renames a page. |
 | `PageNode.insertChild` | supported | Current-list index for page-level children; preserves world position when reparenting. |
 | `DocumentNode.insertChild` | supported | Current-list index for pages. Moves a page without changing the current page, page content, node ids, or geometry; only out-of-range indexes throw. |
