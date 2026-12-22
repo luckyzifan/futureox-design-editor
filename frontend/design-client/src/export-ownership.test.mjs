@@ -83,8 +83,14 @@ function harness() {
     transparentBackground: false, jpegMatteColor: '#ffffff', webpLossless: true, webpQuality: 90,
     selectedSliceTransform: undefined, selectedSliceId: '', selectedSliceInfo: undefined,
     sliceGroupOnly: false, sliceUseBg: false, sliceBgColor: '#ffffff', normalizeMatteHex,
+    get effectiveJpegMatteColor() {
+      return this.format === 'jpeg' && this.kind === 'slice' && this.sliceUseBg
+        ? normalizeMatteHex(this.sliceBgColor)
+        : normalizeMatteHex(this.jpegMatteColor)
+    },
     needsCustomJpegTranscode: () => false, needsLossyWebpTranscode: () => false,
     selectionExportTarget: (_doc, selection) => ({ kind: 'selection', nodeIds: [...selection] }),
+    sliceRegionTarget: (_doc, bounds, opts) => ({ kind: 'region', ...bounds, ...opts }),
     reportDesktopProgress() {}, setRevealToken() {},
     tx: zh => zh,
     padding: '40', region: { x: '0', y: '0', width: '10', height: '10' }, scales: [1],
@@ -246,6 +252,7 @@ for (const origin of ['menu', 'color', 'batch']) {
       if (origin === 'batch') {
         const produced = JSON.parse(api.context.producedKey.current)
         assert.equal(produced.version, api.editor.state.version)
+        assert.equal(produced.jpegMatteColor, api.context.effectiveJpegMatteColor)
       }
       assert.equal(hasPendingEdits(api.editor), false)
       api.editor.state.doc.nodes.n.text = 'later caller mutation'
@@ -352,4 +359,32 @@ test('reentrant replacement during URL creation rejects the old result without c
   assert.equal(owner.getSnapshot().name, 'new.png')
   owner.dispose(); api.owner.dispose()
   assert.deepEqual(revoked, ['blob:reentrant-0', 'blob:reentrant-1'])
+})
+
+test('batch: effective JPEG matte color tracks slice background while isolating snapshot', async () => {
+  const api = harness()
+  api.context.format = 'jpeg'
+  api.context.kind = 'slice'
+  api.context.jpegMatteColor = '#ffffff'
+  api.context.sliceUseBg = true
+  api.context.sliceBgColor = '#123456'
+  api.context.selectedSliceId = 's1'
+  api.context.selectedSliceInfo = { id: 's1', bounds: { x: 0, y: 0, width: 10, height: 10 } }
+  let dirty = true
+  const unregister = registerPendingEdit(api.editor, { dirty: () => dirty, commit() {
+    api.change(editor => { editor.state.doc.nodes.n.text = 'committed slice draft'; editor.state.version++ })
+    dirty = false; return true
+  } })
+  try {
+    const pending = api.generate()
+    await api.importReady()
+    assert.equal(api.calls[0].args[0].nodes.n.text, 'committed slice draft')
+    const produced = JSON.parse(api.context.producedKey.current)
+    assert.equal(produced.jpegMatteColor, '#123456')
+    assert.equal(produced.version, api.editor.state.version)
+    api.editor.state.doc.nodes.n.text = 'mutated after snapshot'
+    assert.equal(api.calls[0].args[0].nodes.n.text, 'committed slice draft')
+    api.resolve(0, 'result.jpg')
+    await pending
+  } finally { unregister(); api.owner.dispose() }
 })
