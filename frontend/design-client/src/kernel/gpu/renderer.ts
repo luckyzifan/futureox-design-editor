@@ -3367,7 +3367,7 @@ export class GpuRenderer {
   /** Large stop lists use a bounded exact parameter texture. Source B is unused
    * by gradient paint; small lists retain their original uniform encoding. */
   private gradientStopTable(p: GpuPaint): Surface {
-    if (!this.driver.uploadParameters || p.stops.length > MAX_GRADIENT_STOPS) throw Error('无效的渐变色标表')
+    if (!this.driver.uploadParameters || p.stops.length > MAX_GRADIENT_STOPS) throw Error(p.stops.length > MAX_GRADIENT_STOPS ? `渐变色标超过 ${MAX_GRADIENT_STOPS} 个` : '无效的渐变色标表')
     const stops = [...p.stops].sort((a, b) => a.offset - b.offset)
     const values = new Float32Array(stops.length * 8)
     stops.forEach((s, i) => {
@@ -3414,7 +3414,7 @@ export class GpuRenderer {
       !this.driver.managed && this.scene.coherentSamples && this.sampleIndex !== undefined ? 1 : 0
     if (solidByte) u.set(solidRgba8(this.color(p.color), p.opacity), 192)
     const stops = [...p.stops].sort((a, b) => a.offset - b.offset)
-    if (stops.length > MAX_GRADIENT_STOPS) throw new Error('渐变色标超过 64 个')
+    if (stops.length > MAX_GRADIENT_STOPS) throw new Error(`渐变色标超过 ${MAX_GRADIENT_STOPS} 个`)
     u.set(
       [
         p.opacity,
