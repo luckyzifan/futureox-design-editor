@@ -47,7 +47,7 @@ export type Command =
   | { type: 'reorderPage'; id: string; index: number }
   | { type: 'styleCreate'; id: string; kind: 'paint' | 'text' | 'effect' | 'grid'; name: string; value: unknown; strokes?: Stroke[] }
   | { type: 'styleUpdate'; id: string; name?: string; value?: unknown; strokes?: Stroke[] }
-  | { type: 'styleApply'; nodeId: string; field: 'fills' | 'strokes' | 'textStyle' | 'effects' | 'layoutGrids'; styleId: string | null }
+  | { type: 'styleApply'; nodeId: string; field: 'fills' | 'strokes' | 'textStyle' | 'effects' | 'layoutGrids'; styleId: string | null; materializeStrokes?: Stroke[] }
   | { type: 'styleDelete'; id: string }
   | { type: 'collectionCreate'; id: string; name: string; modes: string[] }
   | { type: 'collectionAddMode'; id: string; mode: string }
@@ -96,6 +96,7 @@ export function documentNeedsDerivedLayout(doc: DesignDocument): boolean {
     if (node.sizing && (node.sizing.width === 'hug' || node.sizing.height === 'hug' ||
       node.sizing.width === 'fill' || node.sizing.height === 'fill')) return true
     if (node.bindings && Object.keys(node.bindings).length) return true
+    if (node.styleRefs && Object.keys(node.styleRefs).length) return true
   }
   return false
 }
@@ -116,7 +117,8 @@ export function operationsMayNeedLayout(operations: readonly { method: string; p
         Object.hasOwn(patch, 'bindings')))) return true
     }
     if (operation.method === 'variable.bind' || operation.method === 'variable.unbind' ||
-        operation.method === 'style.apply' || operation.method === 'style.unapply') return true
+        operation.method === 'style.apply' || operation.method === 'style.unapply' ||
+        operation.method === 'style.update') return true
     if (operation.method.startsWith('layout.') ||
         (operation.method.startsWith('component.') && operation.method !== 'component.instantiate') ||
         operation.method === 'plugin.figma.clone' || operation.method === 'node.group' || operation.method === 'node.ungroup') return true
@@ -874,6 +876,9 @@ export function createCommandCompiler({
         if (command.strokes !== undefined) params.strokes = command.strokes
         ops.push({ method: 'style.update', params })
       } else if (command.type === 'styleApply') {
+        if (!command.styleId && command.materializeStrokes) {
+          ops.push({ method: 'node.update', params: { ids: [command.nodeId], patch: { strokes: command.materializeStrokes } } })
+        }
         ops.push(command.styleId
           ? { method: 'style.apply', params: { nodeId: command.nodeId, field: command.field, styleId: command.styleId } }
           : { method: 'style.unapply', params: { nodeId: command.nodeId, field: command.field } })

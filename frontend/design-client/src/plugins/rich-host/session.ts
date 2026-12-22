@@ -631,10 +631,15 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       const style = styleRecord(styleId)
       if (!style || style.kind !== 'paint') throw new PluginApiError('invalid_value', 'fillStyleId must reference a paint style')
     }
-    if (key === 'strokeStyleId' && styleId) {
-      const style = styleRecord(styleId)
-      if (!style || style.kind !== 'paint') throw new PluginApiError('invalid_value', 'strokeStyleId must reference a paint style')
-      // A Figma paint-only style replaces stroke paint in the kernel, not local geometry.
+    let materializeStrokes: Stroke[] | undefined
+    if (key === 'strokeStyleId') {
+      if (styleId) {
+        const style = styleRecord(styleId)
+        if (!style || style.kind !== 'paint') throw new PluginApiError('invalid_value', 'strokeStyleId must reference a paint style')
+      } else {
+        const resolved = stagedView().document.nodes[id]
+        if (resolved?.styleRefs?.strokes) materializeStrokes = structuredClone(resolved.strokes)
+      }
     }
     if (key === 'textStyleId' && styleId) {
       const style = styleRecord(styleId)
@@ -644,7 +649,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (metaSize !== undefined) write(id, 'fontSize', metaSize)
     }
     ensureRoom()
-    commands.push({ type: 'styleApply', nodeId: id, field, styleId })
+    commands.push({ type: 'styleApply', nodeId: id, field, styleId, ...(materializeStrokes ? { materializeStrokes } : {}) })
     markCommandsDirty()
   }
   function families() {
@@ -1173,11 +1178,20 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     }
     if (current.kind === 'paint' && body.paints !== undefined) {
       const mapped = mapFills(body.paints, images, figmaDocumentColorSpace(stagedView().document))
-      const isStrokeStyle = Array.isArray(current.strokes) && current.strokes.length > 0
-      writeStyle(id, {
-        value: mapped,
-        ...(isStrokeStyle ? { strokes: mapped.map(item => ({ ...blankStroke(current.strokes?.[0]?.width ?? 1), paint: item })) } : {}),
-      })
+      const existing = Array.isArray(current.strokes) && current.strokes.length > 0 ? current.strokes : null
+      let strokes: Stroke[] | undefined
+      if (existing) {
+        // Full Sketch/Sketch-style stroke styles own their geometry; recoloring
+        // a palette updates paints per stroke without collapsing widths/align/dash.
+        strokes = mapped.length
+          ? existing.map((st, index) => ({ ...structuredClone(st), paint: structuredClone(mapped[Math.min(index, mapped.length - 1)]) }))
+          : []
+        const base = existing[existing.length - 1]
+        for (let index = existing.length; index < mapped.length; index++) {
+          strokes.push({ ...(base ? structuredClone(base) : blankStroke(1)), id: uid(), paint: structuredClone(mapped[index]) })
+        }
+      }
+      writeStyle(id, { value: mapped, ...(strokes ? { strokes } : {}) })
     }
     if (current.kind === 'effect' && body.effects !== undefined) writeStyle(id, { value: mapEffects(body.effects, figmaDocumentColorSpace(stagedView().document)) })
     if (current.kind === 'text') {
