@@ -319,10 +319,26 @@ export function deleteAndHealVertex(network: Network, vertexId: string): Network
     if (a !== c && a !== vertexId && c !== vertexId) {
       const c1 = handleAt(first, a) || handleAt(second, a)
       const c2 = handleAt(first, c) || handleAt(second, c)
-      const id = uid()
-      next.edges.push({ id, from: a, to: c, ...(c1 ? { c1: { ...c1 } } : {}), ...(c2 ? { c2: { ...c2 } } : {}) })
-      replaced.set(first.id, id)
-      replaced.set(second.id, id)
+      const samePoint = (p?: Point, q?: Point) =>
+        (!p && !q) || (!!p && !!q && Math.abs(p.x - q.x) <= 1e-6 && Math.abs(p.y - q.y) <= 1e-6)
+      const coincidentExisting = next.edges.some(edge => {
+        if (edge.from === a && edge.to === c) {
+          return samePoint(edge.c1, c1) && samePoint(edge.c2, c2)
+        }
+        if (edge.from === c && edge.to === a) {
+          return samePoint(edge.c1, c2) && samePoint(edge.c2, c1)
+        }
+        return false
+      })
+      if (coincidentExisting) {
+        replaced.set(first.id, null)
+        replaced.set(second.id, null)
+      } else {
+        const id = uid()
+        next.edges.push({ id, from: a, to: c, ...(c1 ? { c1: { ...c1 } } : {}), ...(c2 ? { c2: { ...c2 } } : {}) })
+        replaced.set(first.id, id)
+        replaced.set(second.id, id)
+      }
     } else {
       replaced.set(first.id, null)
       replaced.set(second.id, null)

@@ -36,7 +36,7 @@ export const AppStatusFooter = memo(function AppStatusFooter({
   // transition for the same text.
   useEffect(() => {
     if (!s.message || s.busy || s.messagePresentation?.status || s.messagePresentation?.status.key === 'layersMovedToPage') return
-    if (/失败|错误|无法|不能|请先|请结束|请一次|当前输入已保留|尚未完成|导出已取消/.test(s.message)) return
+    if (/失败|错误|无法|不能|请先|请结束|请一次|当前输入已保留|尚未完成|导出已取消/.test(canvasStatusLabel(s.message))) return
     const timer = window.setTimeout(() => editor.set({ message: '就绪', messagePresentation: undefined }), 4200)
     return () => window.clearTimeout(timer)
   }, [editor, s.message, s.messageSerial, s.busy, s.messagePresentation])

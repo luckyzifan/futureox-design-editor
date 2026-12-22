@@ -213,6 +213,8 @@ export function PaintEditor({
   useEffect(() => { setStopAtState(index => Math.min(index, Math.max(0, stopsLength - 1))) }, [stopsLength])
   const hex = paintReadout(p.color)
   const [gradientPicker, setGradientPicker] = useState<null | { focusOpacity: boolean }>(null)
+  const [meshPopoverSignal, setMeshPopoverSignal] = useState(0)
+  useEffect(() => { setMeshPopoverSignal(0) }, [p.id, nodeId])
   const gradientTrigger = useRef<HTMLButtonElement>(null)
   const gradientOpacityTrigger = useRef<HTMLButtonElement>(null)
   const { kind, angle, stops, transform } = p
@@ -225,9 +227,17 @@ export function PaintEditor({
     if (typeof patch?.opacity === 'number') base.opacity = patch.opacity
     if (next === 'none') onChange({ ...base, visible: false })
     else onChange({ ...preparePaintForKind(base, next), visible: true })
-    const keepOpen = patch?.keepOpen && isEditableGradient(next)
-    if (keepOpen && nodeId && editor) beginGradientCanvasEdit(editor, nodeId, base.id)
-    setGradientPicker(keepOpen ? { focusOpacity: false } : null)
+    const keepGradientOpen = !!patch?.keepOpen && isEditableGradient(next)
+    const activeNodeId = nodeId ?? (editor?.state.selection.length === 1 ? editor.state.selection[0] : undefined)
+    if ((keepGradientOpen || next === 'mesh') && activeNodeId && editor) {
+      beginGradientCanvasEdit(editor, activeNodeId, base.id)
+    } else if ((next === 'none' || next === 'solid' || next === 'image' || next === 'pattern') && gradientCanvasEdit()?.paintId === base.id) {
+      endGradientCanvasEdit()
+    }
+    if (next === 'mesh' && patch?.keepOpen && base.kind !== 'mesh') {
+      setMeshPopoverSignal(value => value + 1)
+    }
+    setGradientPicker(keepGradientOpen ? { focusOpacity: false } : null)
   }
   const figma = interfacePreference.getSnapshot().uiMode === 'figma'
   const chooseVideo = channel === 'fill'
@@ -286,6 +296,10 @@ export function PaintEditor({
               onChange({ ...kernelNoiseFillPreset(), id: p.id, visible: p.visible })
             } else {
               onChange(preparePaintForKind(p, kind as Paint['kind']))
+              if (kind === 'mesh' && editor) {
+                const activeNodeId = nodeId ?? (editor.state.selection.length === 1 ? editor.state.selection[0] : undefined)
+                if (activeNodeId) beginGradientCanvasEdit(editor, activeNodeId, p.id)
+              }
             }
           }}
         /></label>
@@ -400,7 +414,7 @@ export function PaintEditor({
               ))}
             </div>
           ) : undefined
-          const popoverImageControls = p.kind === 'image' ? (
+          const popoverImageControls = p.kind === 'image' ? (closePopover: () => void) => (
             <div className="popover-image-controls" data-testid="popover-image-controls" style={{ gridColumn: '1 / -1', display: 'grid', gap: 6 }}>
               <button type="button" className="wide-button" title={GIF_FIRST_FRAME_RULE} onClick={() => file.current?.click()}>
                 <ImagePlus size={14} />{p.image ? tr('替换图片') : tr('选择图片')}
@@ -424,8 +438,9 @@ export function PaintEditor({
                     className="wide-button"
                     onClick={() => {
                       const id = editor.state.selection.length === 1 ? editor.state.selection[0] : undefined
+                      closePopover()
                       if (id && !requestBitmapEdit(editor, id, p.id)) {
-                        editor.notify(tr('请选择可编辑的位图图层'))
+                        editor.notify(tr('请选择可编辑的位图图层'), { key: 'bitmapEditLayerRequired' })
                       }
                     }}
                   >
@@ -448,6 +463,7 @@ export function PaintEditor({
             onVideo={chooseVideo} isVideo={!!p.video}
             imageControls={popoverImageControls}
             leading={meshLeading}
+            openSignal={p.kind === 'mesh' ? meshPopoverSignal : 0}
             onChange={patch => {
               if (p.kind === 'mesh' && mesh) {
                 const points = mesh.points.map((pt, idx) => idx === selectedMeshIdx ? { ...pt, color: patch.color } : pt)

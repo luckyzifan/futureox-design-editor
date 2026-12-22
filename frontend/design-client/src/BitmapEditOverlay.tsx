@@ -52,6 +52,8 @@ export function BitmapEditOverlay({
   const [tolerance, setTolerance] = useState(32)
   const [contiguous, setContiguous] = useState(true)
   const [fillColor, setFillColor] = useState('#3b82f6')
+  const [fillPickerCloseSignal, setFillPickerCloseSignal] = useState(0)
+  const fillPickerOpenRef = useRef(false)
   const [mask, setMask] = useState<Uint8Array | null>(null)
   const [dragRect, setDragRect] = useState<PixelRect | null>(null)
   const dragRectRef = useRef<PixelRect | null>(null)
@@ -145,13 +147,22 @@ export function BitmapEditOverlay({
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      const field = (event.target as Element | null)?.closest?.('input,select,textarea')
-      if (event.key === 'Escape') {
-        if (field) return
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return
+      const target = event.target as Element | null
+      const colorPopoverOpen = fillPickerOpenRef.current || !!document.querySelector('.property-color-popover')
+      if (colorPopoverOpen) {
+        if (target?.closest?.('.property-color-popover')) return
         event.preventDefault()
         event.stopPropagation()
-        dismiss()
+        fillPickerOpenRef.current = false
+        setFillPickerCloseSignal(value => value + 1)
+        return
       }
+      const field = target?.closest?.('input,select,textarea')
+      if (field) return
+      event.preventDefault()
+      event.stopPropagation()
+      dismiss()
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
@@ -287,8 +298,18 @@ export function BitmapEditOverlay({
       aria-label={tx('位图编辑模式', 'Bitmap Edit Mode')}
       tabIndex={-1}
       onKeyDown={event => {
-        const field = (event.target as Element | null)?.closest?.('input,select,textarea')
-        modalKeyDown(event, () => { if (!field) dismiss() })
+        const target = event.target as Element | null
+        const field = target?.closest?.('input,select,textarea')
+        modalKeyDown(event, () => {
+          if (fillPickerOpenRef.current || document.querySelector('.property-color-popover')) {
+            if (!target?.closest?.('.property-color-popover')) {
+              fillPickerOpenRef.current = false
+              setFillPickerCloseSignal(value => value + 1)
+            }
+            return
+          }
+          if (!field) dismiss()
+        })
       }}
       onPointerDown={e => e.stopPropagation()}
       onDoubleClick={e => e.stopPropagation()}
@@ -344,6 +365,8 @@ export function BitmapEditOverlay({
             label={tx('填充选区颜色', 'Fill selection color')}
             value={fillColor}
             onChange={setFillColor}
+            closeSignal={fillPickerCloseSignal}
+            onOpenChange={open => { fillPickerOpenRef.current = open }}
           />
           <button type="button" disabled={!selectionBox} onClick={handleFill}>
             {tx('填充选区', 'Fill Selection')}

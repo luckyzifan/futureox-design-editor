@@ -23,6 +23,7 @@ import { shapeParameters, type Drag, type GradientStopKeyboardTarget } from './c
 import type { Editor, EditorState } from './engine'
 import { apply, inverse, matrixString, regularShapeCountHandlePoint } from './geometry'
 import { gradientCanvasEditing, selectGradientCanvasMeshPoint, selectGradientCanvasStop, type gradientCanvasEdit } from './gradient-canvas-edit'
+import { meshPointToLocal } from './mesh-gradient'
 import type { DesignDocument, DesignNode, Matrix, Point } from './model'
 import {
   ellipseArcClosed,
@@ -488,7 +489,8 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
               : null
           if (gradient?.paint.kind === 'mesh' && gradient.paint.mesh) {
             const mesh = gradient.paint.mesh
-            const meshPoint = (index: number) => worldPoint({ x: mesh.points[index].x * n.width, y: mesh.points[index].y * n.height })
+            const meshPoint = (index: number) =>
+              worldPoint(meshPointToLocal(mesh.points[index], n.width, n.height, gradient.paint.transform))
             const meshLines: React.ReactNode[] = []
             for (let row = 0; row < mesh.rows; row++)
               for (let column = 0; column < mesh.columns; column++) {
