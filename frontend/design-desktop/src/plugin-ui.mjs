@@ -465,14 +465,15 @@ export function createPluginUiHost({
     return null
   }
 
-  function notifyNetworkBlocked(owner) {
+  function notifyNetworkBlocked(owner, wildcard = false) {
     if (!owner || owner.isDestroyed() || navigatedAway.has(owner) || networkNoticeSent.has(owner)) return
     networkNoticeSent.add(owner)
     const rawLocale = getLocale?.()
     const locale = Object.hasOwn(desktopText, rawLocale) ? rawLocale : 'zh-CN'
-    send('design-desktop:plugin-ui-notice', { kind: 'network-blocked' })
+    const kind = wildcard ? 'network-wildcard-unsupported' : 'network-blocked'
+    send('design-desktop:plugin-ui-notice', { kind })
     try {
-      owner.webContents?.send?.('design-desktop:plugin-ui-notice', { kind: 'network-blocked', locale })
+      owner.webContents?.send?.('design-desktop:plugin-ui-notice', { kind, locale })
     } catch {}
   }
 
@@ -722,7 +723,7 @@ export function createPluginUiHost({
       } catch (error) {
         const message = (error instanceof Error ? error.message : 'Plugin UI request failed').slice(0, 180)
         if (error?.code === 'PLUGIN_NETWORK_DENIED' || /allowed|denied|permission|not allowed/i.test(message)) {
-          notifyNetworkBlocked(owner)
+          notifyNetworkBlocked(owner, Boolean(error?.wildcardDomain))
         }
         return { ok: false, error: message }
       }

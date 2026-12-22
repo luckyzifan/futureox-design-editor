@@ -41,7 +41,11 @@ export function handleSketchPluginCommand(name: DesktopCommand, options: PluginL
     launchLastPlugin(options)
     return true
   }
-  if (name !== 'sketch-run-script' && name !== 'sketch-run-last-plugin' && name !== 'sketch-show-plugins-folder' &&
+  if (name === 'sketch-show-plugins-folder') {
+    void showSketchPluginsFolder(options.desktop)
+    return true
+  }
+  if (name !== 'sketch-run-script' && name !== 'sketch-run-last-plugin' &&
       name !== 'sketch-start-mcp-server' && name !== 'sketch-copy-layer-id') return false
   if (options.uiMode !== 'sketch') return true
   if (name === 'sketch-run-script') {
@@ -49,8 +53,6 @@ export function handleSketchPluginCommand(name: DesktopCommand, options: PluginL
     requestSketchRunScript()
   } else if (name === 'sketch-run-last-plugin') {
     launchLastPlugin(options)
-  } else if (name === 'sketch-show-plugins-folder') {
-    void showSketchPluginsFolder(options.desktop)
   } else if (name === 'sketch-start-mcp-server') {
     requestSketchWorkspaceAction(options.editor, 'start-mcp-server')
   } else if (name === 'sketch-copy-layer-id') {

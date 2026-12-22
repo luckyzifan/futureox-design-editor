@@ -228,6 +228,7 @@ const englishMessages = {
   PLUGIN_MANIFEST_TOO_LARGE: 'The plugin manifest exceeds the 64 KiB size limit.',
   PLUGIN_FILE_MISSING: 'A file declared by the plugin manifest is missing. Build the plugin before loading it.',
   PLUGIN_NETWORK_DENIED: 'The plugin request is outside its network permissions.',
+  PLUGIN_NETWORK_WILDCARD_DENIED: 'This plugin declares wildcard allowedDomains ("*"), which is not supported by this host network policy.',
   PLUGIN_GRANT: 'The plugin is no longer authorized.',
   NATIVE_PLUGIN_FAILED: 'The native plugin failed.',
   NATIVE_POLICY_DENIED: 'The host policy has not authorized this native plugin.',
@@ -258,6 +259,7 @@ const englishMessages = {
   PLUGIN_INSTALL_INVALID: 'The selected folder is not a valid plugin. No plugin was installed and existing plugins were kept.',
   PLUGIN_INSTALL_LIMIT: 'The local plugin limit has been reached. Remove a plugin before loading another.',
   PLUGIN_INSTALL_FAILED: 'Could not install the local plugin. Existing plugins were kept.',
+  PLUGIN_REMOVE_FAILED: 'Could not remove the local plugin. Existing plugins were kept.',
 }
 
 const HOST_PATH_OR_OS_ERROR_RE = /(?:^|[\s"'(:=])(?:\/[^\s"'`<>|:,;)]+\/[^\s"'`<>|:,;)]*|[A-Za-z]:[\\/][^\s"'`<>|:,;)]*|\\\\[^\\\s"'`<>|]+\\[^\s"'`<>|:,;)]*|file:\/\/[^\s"'`<>|]+)|\(os error \d+\)|\b(?:ENOENT|EACCES|EPERM|EROFS|ENOSPC|EIO|EISDIR|ENOTDIR|ELOOP)\b|permission denied|no such file or directory/i
@@ -331,6 +333,7 @@ const zhMessages = {
   PLUGIN_MANIFEST_TOO_LARGE: '插件清单文件超过 64 KiB 大小限制。',
   PLUGIN_FILE_MISSING: '插件清单声明的文件缺失，请先构建插件后再加载。',
   PLUGIN_NETWORK_DENIED: '插件请求超出其声明的网络权限范围。',
+  PLUGIN_NETWORK_WILDCARD_DENIED: '插件声明了通配域名 allowedDomains: ["*"]，本机沙箱不支持通配网络权限，请求已被拒绝。',
   PLUGIN_GRANT: '插件授权已失效。',
   NATIVE_PLUGIN_FAILED: '原生插件执行失败。',
   NATIVE_POLICY_DENIED: '本机宿主策略未授权此原生插件。',
@@ -361,11 +364,13 @@ const zhMessages = {
   PLUGIN_INSTALL_INVALID: '所选文件夹不是有效的插件，未安装插件，已有插件保持不变。',
   PLUGIN_INSTALL_LIMIT: '已达到本机插件数量上限，请先移除插件后再加载。',
   PLUGIN_INSTALL_FAILED: '安装本机插件失败，已有插件保持不变。',
+  PLUGIN_REMOVE_FAILED: '移除本机插件失败，已有插件保持不变。',
 }
 
 export function resultError(error, locale = 'zh-CN') {
   const code = typeof error?.code === 'string' ? error.code : 'INVALID_REQUEST'
-  const localized = locale === 'en' ? englishMessages[code] : zhMessages[code]
+  const effectiveCode = code === 'PLUGIN_NETWORK_DENIED' && error?.wildcardDomain ? 'PLUGIN_NETWORK_WILDCARD_DENIED' : code
+  const localized = locale === 'en' ? englishMessages[effectiveCode] : zhMessages[effectiveCode]
   const unknownOutcomeMessage = locale === 'en'
     ? 'The backend stopped before confirming this change. It may have been applied. Verify the file or session state before trying again.'
     : '后端在确认本次更改前已停止，更改可能已生效。请先核对文件或会话状态后再试。'

@@ -347,6 +347,7 @@ contextBridge.exposeInMainWorld(
       pickArchive: () => invoke('plugins-pick-archive'),
       list: () => invoke('plugins-list'),
       showFolder: () => invoke('plugins-show-folder'),
+      remove: value => invoke('plugins-remove', value),
       read: value => invoke('plugins-read', value),
       readResources: value => invoke('plugins-read-resources', value),
       execSync: value => ipcRenderer.sendSync('design-desktop:plugins-exec', value),
@@ -381,7 +382,7 @@ contextBridge.exposeInMainWorld(
       onUiNotice: callback => subscribe('design-desktop:plugin-ui-notice', callback,
         value => !!value && typeof value === 'object' && !Array.isArray(value) &&
           typeof value.kind === 'string' &&
-          ['network-blocked', 'message-rejected', 'download-saved', 'download-cancelled', 'download-rejected', 'dismiss-host'].includes(value.kind) &&
+          ['network-blocked', 'network-wildcard-unsupported', 'message-rejected', 'download-saved', 'download-cancelled', 'download-rejected', 'dismiss-host'].includes(value.kind) &&
           (value.filename === undefined || (typeof value.filename === 'string' && value.filename.length <= 200))),
       onLaunch: callback => subscribe('design-desktop:plugin-launch', callback,
         value => !!value && typeof value === 'object' && !Array.isArray(value) && typeof value.grant === 'string' &&

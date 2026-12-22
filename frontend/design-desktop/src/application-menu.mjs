@@ -814,6 +814,7 @@ export function buildTrailingMenus({ platform, figmaMenu, sketchMenu, viewMenu, 
     submenu: [
       { label: 'Open plugin host…', click: () => sendCommand('plugins') },
       { label: 'Run Last Plugin', accelerator: crossPlatformAccelerator('Alt+Command+P', 'Alt+Ctrl+P', platform), registerAccelerator: false, click: () => sendCommand('figma-run-last-plugin') },
+      { label: 'Show Plugins Folder', click: () => sendCommand('sketch-show-plugins-folder') },
       ...localPluginItems,
     ],
   }

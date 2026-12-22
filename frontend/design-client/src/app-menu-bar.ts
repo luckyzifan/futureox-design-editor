@@ -600,6 +600,7 @@ const trailingMenus = (sketch = false): AppMenu[] => [
     ] : [
       cmd('plugins', '打开插件宿主…', 'Open plugin host…', 'plugins'),
       cmd('figma-run-last-plugin', '运行上一个插件', 'Run Last Plugin', 'figma-run-last-plugin'),
+      cmd('sketch-show-plugins-folder', '显示插件文件夹', 'Show Plugins Folder', 'sketch-show-plugins-folder'),
     ],
   },
   ...(!sketch ? [{

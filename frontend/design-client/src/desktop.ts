@@ -61,6 +61,8 @@ export interface PluginBridge {
   list(): Promise<DesktopResult<{ plugins: DeclaredPlugin[] }>>
   /** Opens the host-owned local plugins folder in the platform file manager. */
   showFolder?(): Promise<DesktopResult>
+  /** Removes one installed local plugin folder by its host-issued grant (#5018). */
+  remove?(request: { grant: string }): Promise<DesktopResult<{ removed?: boolean }>>
   catalog?(request: { source: PluginCatalogSource }): Promise<DesktopResult<{ source: PluginCatalogSource; items: PluginCatalogItem[]; truncated: boolean; fetchedAt: number }>>
   installCatalog?(request: { source: PluginCatalogSource; id: string }): Promise<DesktopResult<{ source: PluginCatalogSource; id: string; pluginId: string; name: string }>>
   read(request: { grant: string; paths: string[] }): Promise<DesktopResult<{ files: Record<string, string> }>>
@@ -85,7 +87,7 @@ export interface PluginBridge {
   onUiMessage(callback: (message: { pluginMessage: unknown }) => void): () => void
   onUiDrop?(callback: (message: { pluginDrop: PluginUiDrop }) => void): () => void
   onUiClosed(callback: () => void): () => void
-  onUiNotice?(callback: (notice: { kind: 'network-blocked' | 'message-rejected' | 'download-saved' | 'download-cancelled' | 'download-rejected' | 'dismiss-host'; filename?: string }) => void): () => void
+  onUiNotice?(callback: (notice: { kind: 'network-blocked' | 'network-wildcard-unsupported' | 'message-rejected' | 'download-saved' | 'download-cancelled' | 'download-rejected' | 'dismiss-host'; filename?: string }) => void): () => void
   onLaunch(callback: (message: { grant: string }) => void): () => void
   /** Catalog rescans rotate grants; refresh cached plugin lists. */
   onChanged?(callback: () => void): () => void

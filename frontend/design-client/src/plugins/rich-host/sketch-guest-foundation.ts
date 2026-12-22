@@ -133,17 +133,35 @@ function __sketchSplitProcessCommand(command) {
   return tokens
 }
 
-function __installSketchNativeTask(host) {
+function __installSketchNativeTask(host, packageFiles) {
   const encodings = {
     NSASCIIStringEncoding: 1,
     NSUTF8StringEncoding: 4,
     NSISOLatin1StringEncoding: 5,
     NSUTF16LittleEndianStringEncoding: 0x19000100,
+    NSJSONReadingMutableContainers: 1,
+    NSJSONReadingMutableLeaves: 2,
+    NSJSONReadingAllowFragments: 4,
+    NSJSONWritingPrettyPrinted: 1,
   }
   Object.assign(globalThis, encodings)
   function textOf(value) {
     if (value && typeof value === 'object' && typeof value.__sketchText === 'string') return value.__sketchText
+    if (value && typeof value === 'object' && typeof value.path === 'function') return String(value.path() == null ? '' : value.path())
     return String(value == null ? '' : value)
+  }
+  function normalizePackagePath(value) {
+    const raw = textOf(value).trim()
+    if (!raw || raw.length > 512 || raw.includes('\\') || raw.includes(':') || raw.startsWith('/') || /[\u0000-\u001f\u007f]/.test(raw)) return null
+    const stripped = raw.replace(/^\.\//, '')
+    const parts = stripped.split('/')
+    if (!parts.length || parts.some(function (part) { return !part || part === '.' || part === '..' })) return null
+    return parts.join('/')
+  }
+  function readPackageFile(value) {
+    const key = normalizePackagePath(value)
+    if (!key || !packageFiles || !Object.prototype.hasOwnProperty.call(packageFiles, key)) return null
+    return packageFiles[key]
   }
   function expandTilde(value) {
     const text = textOf(value)
@@ -153,7 +171,13 @@ function __installSketchNativeTask(host) {
   }
   function makeData(value) {
     const text = String(value == null ? '' : value)
-    return { __sketchText: text, length: function () { return text.length }, toString: function () { return text } }
+    return {
+      __sketchText: text,
+      length: function () { return text.length },
+      bytes: function () { return text },
+      UTF8String: function () { return text },
+      toString: function () { return text },
+    }
   }
   globalThis.NSString = {
     stringWithString: function (value) { return textOf(value) },
@@ -181,6 +205,23 @@ function __installSketchNativeTask(host) {
       initWithBytes_length: function () { return makeData('') },
     } },
     data: makeData,
+    dataWithContentsOfFile: function (filePath) {
+      const text = readPackageFile(filePath)
+      return text === null ? null : makeData(text)
+    },
+    dataWithContentsOfFile_options_error: function (filePath) {
+      const text = readPackageFile(filePath)
+      return text === null ? null : makeData(text)
+    },
+  }
+  globalThis.NSJSONSerialization = {
+    JSONObjectWithData_options_error: function (data) {
+      if (!data || typeof data !== 'object' || typeof data.__sketchText !== 'string') return null
+      try { return JSON.parse(data.__sketchText) } catch (_e) { return null }
+    },
+    dataWithJSONObject_options_error: function (value) {
+      try { return makeData(JSON.stringify(value)) } catch (_e) { return null }
+    },
   }
   globalThis.NSMutableData = { data: function () { return makeData('') }, alloc: function () { return { init: function () { return makeData('') } } } }
   globalThis.NSPipe = { pipe: function () {
@@ -327,6 +368,7 @@ function __installSketchNativeTask(host) {
   } } }
   globalThis.NSFileManager = { defaultManager: function () { return {
     fileExistsAtPath: function (value) {
+      if (readPackageFile(value) !== null) return true
       try { host('sketchResourceRead', { name: String(value) }); return true } catch (_error) { return false }
     },
     contentsOfDirectoryAtPath_error: function () { return [] },

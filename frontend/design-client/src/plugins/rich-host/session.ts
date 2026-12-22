@@ -129,7 +129,7 @@ type Command =
   | { type: 'reorderPage'; id: string; index: number }
   | { type: 'styleCreate'; id: string; kind: 'paint' | 'text' | 'effect' | 'grid'; name: string; value: unknown; strokes?: Stroke[] }
   | { type: 'styleUpdate'; id: string; name?: string; value?: unknown; strokes?: Stroke[] }
-  | { type: 'styleApply'; nodeId: string; field: 'fills' | 'strokes' | 'textStyle' | 'effects' | 'layoutGrids'; styleId: string | null }
+  | { type: 'styleApply'; nodeId: string; field: 'fills' | 'strokes' | 'textStyle' | 'effects' | 'layoutGrids'; styleId: string | null; materializeStrokes?: Stroke[] }
   | { type: 'styleDelete'; id: string }
   | { type: 'collectionCreate'; id: string; name: string; modes: string[] }
   | { type: 'collectionAddMode'; id: string; mode: string }
@@ -409,6 +409,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (node.sizing && (node.sizing.width === 'hug' || node.sizing.height === 'hug' ||
         node.sizing.width === 'fill' || node.sizing.height === 'fill')) return true
       if (node.bindings && Object.keys(node.bindings).length) return true
+      if (node.styleRefs && Object.keys(node.styleRefs).length) return true
     }
     return false
   }
@@ -429,7 +430,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           Object.hasOwn(patch, 'bindings')))) return true
       }
       if (operation.method === 'variable.bind' || operation.method === 'variable.unbind' ||
-          operation.method === 'style.apply' || operation.method === 'style.unapply') return true
+          operation.method === 'style.apply' || operation.method === 'style.unapply' ||
+          operation.method === 'style.update') return true
       if (operation.method.startsWith('layout.') ||
           (operation.method.startsWith('component.') && operation.method !== 'component.instantiate') ||
           operation.method === 'plugin.figma.clone' || operation.method === 'node.group' || operation.method === 'node.ungroup') return true
@@ -738,15 +740,14 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       const style = styleRecord(styleId)
       if (!style || style.kind !== 'paint') throw new PluginApiError('invalid_value', 'fillStyleId must reference a paint style')
     }
-    if (key === 'strokeStyleId' && styleId) {
-      const style = styleRecord(styleId)
-      if (!style || style.kind !== 'paint') throw new PluginApiError('invalid_value', 'strokeStyleId must reference a paint style')
-      if ((!Array.isArray(style.strokes) || !style.strokes.length) && Array.isArray(style.value) && style.value.length) {
-        const existingNode = currentDoc().nodes[id]
-        const width = existingNode?.strokes?.[0]?.width ?? 1
-        writeStyle(styleId, {
-          strokes: (style.value as Paint[]).map(item => ({ ...blankStroke(width), paint: structuredClone(item) })),
-        })
+    let materializeStrokes: Stroke[] | undefined
+    if (key === 'strokeStyleId') {
+      if (styleId) {
+        const style = styleRecord(styleId)
+        if (!style || style.kind !== 'paint') throw new PluginApiError('invalid_value', 'strokeStyleId must reference a paint style')
+      } else {
+        const resolved = stagedView().document.nodes[id]
+        if (resolved?.styleRefs?.strokes) materializeStrokes = structuredClone(resolved.strokes)
       }
     }
     if (key === 'textStyleId' && styleId) {
@@ -757,7 +758,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (metaSize !== undefined) write(id, 'fontSize', metaSize)
     }
     ensureRoom()
-    commands.push({ type: 'styleApply', nodeId: id, field, styleId })
+    commands.push({ type: 'styleApply', nodeId: id, field, styleId, ...(materializeStrokes ? { materializeStrokes } : {}) })
     markCommandsDirty()
   }
   function families() {
@@ -1614,6 +1615,9 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         if (command.strokes !== undefined) params.strokes = command.strokes
         ops.push({ method: 'style.update', params })
       } else if (command.type === 'styleApply') {
+        if (!command.styleId && command.materializeStrokes) {
+          ops.push({ method: 'node.update', params: { ids: [command.nodeId], patch: { strokes: command.materializeStrokes } } })
+        }
         ops.push(command.styleId
           ? { method: 'style.apply', params: { nodeId: command.nodeId, field: command.field, styleId: command.styleId } }
           : { method: 'style.unapply', params: { nodeId: command.nodeId, field: command.field } })
@@ -2065,12 +2069,17 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     }
     if (current.kind === 'paint' && body.paints !== undefined) {
       const mapped = mapFills(body.paints, images, figmaDocumentColorSpace(stagedView().document))
-      const isStrokeStyle =
-        (Array.isArray(current.strokes) && current.strokes.length > 0) ||
-        Object.values(currentDoc().nodes).some(n => n.styleRefs?.strokes === id)
+      const existingStrokes = Array.isArray(current.strokes) && current.strokes.length > 0 ? current.strokes : null
       writeStyle(id, {
         value: mapped,
-        ...(isStrokeStyle ? { strokes: mapped.map(item => ({ ...blankStroke(current.strokes?.[0]?.width ?? 1), paint: item })) } : {}),
+        ...(existingStrokes ? {
+          strokes: mapped.map((item, index) => {
+            const prev = existingStrokes[index]
+            return prev
+              ? { ...structuredClone(prev), paint: item }
+              : { ...blankStroke(existingStrokes[0]?.width ?? 1), paint: item }
+          }),
+        } : {}),
       })
     }
     if (current.kind === 'effect' && body.effects !== undefined) writeStyle(id, { value: mapEffects(body.effects, figmaDocumentColorSpace(stagedView().document)) })

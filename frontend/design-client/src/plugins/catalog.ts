@@ -19,6 +19,8 @@ export type DeclaredPlugin = {
 }
 
 const grantPattern = /^[0-9a-f-]{36}$/
+/** Matches desktop LOCAL_PLUGIN_ENABLE_LIMIT so installed local plugins beyond 32 are not silently dropped (#5043). */
+export const ACCEPTED_DECLARED_PLUGIN_LIMIT = 64
 
 /** Editor types this host can enable. */
 export const PLUGIN_HOST_EDITOR_TYPES: readonly PluginEditorType[] = ['figma', 'figjam', 'dev', 'slides', 'buzz']
@@ -34,7 +36,7 @@ export function acceptedDeclaredPlugins(
   const plugins: DeclaredPlugin[] = []
   const seen = new Set<string>()
   for (const item of value) {
-    if (plugins.length >= 32) break
+    if (plugins.length >= ACCEPTED_DECLARED_PLUGIN_LIMIT) break
     if (!item || typeof item !== 'object') continue
     const record = item as Record<string, unknown>
     const grant = record.grant

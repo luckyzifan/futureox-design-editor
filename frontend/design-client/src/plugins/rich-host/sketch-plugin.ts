@@ -161,8 +161,8 @@ export function parseSketchManifest(raw: unknown): {
 }
 
 const SKETCH_RUNTIME_SHIM = String.raw`${SKETCH_GUEST_FOUNDATION}
-function __createSketchRuntime(figma) {
-  __installSketchNativeTask(host)
+function __createSketchRuntime(figma, packageFiles) {
+  __installSketchNativeTask(host, packageFiles)
   if (typeof Intl === 'undefined') {
     const prototype = Date.prototype
     const getTime = prototype.getTime
@@ -1944,6 +1944,38 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
   }
 
   function makeDocument() {
+    function makeDocumentData() {
+      return {
+        objectID: function () { return figma.root.id || 'local-document' },
+        layerTextStyles: function () { return { sharedStyles: function () { return legacyList(host('readSketchLegacyTextStyles', {}).map(function (style) {
+          // Legacy Cocoa NSString is object-valued; modern Sketch style names stay strings.
+          return Object.freeze({ objectID: function () { return style.id }, name: function () { return Object.freeze(new String(style.name)) } })
+        })) } } },
+        foreignTextStyles: function () { host('readSketchLegacyTextStyles', {}); return legacyList([]) },
+        selectedOverrides: function () {
+          const selected = figma.currentPage.selection || []
+          const overrides = []
+          for (let i = 0; i < selected.length; i++) {
+            const node = selected[i]
+            if (!node) continue
+            let ancestor = node.parent
+            let ownerInstance = null
+            while (ancestor && ancestor.type !== 'PAGE' && ancestor.type !== 'DOCUMENT') {
+              if (ancestor.type === 'INSTANCE') { ownerInstance = ancestor; break }
+              ancestor = ancestor.parent
+            }
+            if (ownerInstance) {
+              overrides.push(__cocoaBridge.makeNSString(ownerInstance.id + '#' + node.id))
+            }
+          }
+          return legacyList(overrides)
+        },
+        layerWithID: function (id) {
+          const found = figma.getNodeById(String(id))
+          return found ? wrapLayer(found) : undefined
+        },
+      }
+    }
     return {
       _figmaNode: figma.root,
       get id() { return figma.root.id || 'local-document' },
@@ -1957,6 +1989,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
         return {
           reloadInspector: function () {},
           canvasView: makeCanvasView,
+          documentData: makeDocumentData,
           pages: function () { return legacyList((figma.root.children || []).map(legacyLayer)) },
           actionsController: function () {
             return {
@@ -1999,20 +2032,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
         const found = figma.getNodeById(String(id))
         return found ? wrapLayer(found) : undefined
       },
-      documentData: function () {
-        return {
-          objectID: function () { return figma.root.id || 'local-document' },
-          layerTextStyles: function () { return { sharedStyles: function () { return legacyList(host('readSketchLegacyTextStyles', {}).map(function (style) {
-            // Legacy Cocoa NSString is object-valued; modern Sketch style names stay strings.
-            return Object.freeze({ objectID: function () { return style.id }, name: function () { return Object.freeze(new String(style.name)) } })
-          })) } } },
-          foreignTextStyles: function () { host('readSketchLegacyTextStyles', {}); return legacyList([]) },
-          layerWithID: function (id) {
-            const found = figma.getNodeById(String(id))
-            return found ? wrapLayer(found) : undefined
-          },
-        }
-      },
+      documentData: makeDocumentData,
       getLayersNamed: function (name) {
         const targetName = String(name)
         const out = []
@@ -2657,6 +2677,14 @@ export function buildSketchPluginBundle(
   }
 
   const moduleEntries: string[] = []
+  const packageFiles: Record<string, string> = {}
+  let packageFileBytes = 0
+  const serializedManifest = JSON.stringify(manifestRaw)
+  const manifestBytes = encoder.encode(serializedManifest).byteLength
+  if (manifestBytes <= 64 * 1024) {
+    packageFiles['Contents/Sketch/manifest.json'] = serializedManifest
+    packageFileBytes += manifestBytes
+  }
   for (const [relPath, source] of scriptFiles) {
     const isJson = /\.json$/i.test(relPath)
     if (isJson) {
@@ -2667,6 +2695,11 @@ export function buildSketchPluginBundle(
         // settings). Do not abort the whole plugin; JSON modules that the
         // plugin actually imports are still validated when parsed.
         continue
+      }
+      const entryBytes = encoder.encode(source).byteLength
+      if (packageFileBytes + entryBytes <= 512 * 1024) {
+        packageFiles[`Contents/Sketch/${relPath}`] = source
+        packageFileBytes += entryBytes
       }
       moduleEntries.push(`${JSON.stringify(relPath)}: function(module) { module.exports = ${source}; }`)
     } else {
@@ -2703,7 +2736,8 @@ ${SKETCH_COCOA_BRIDGE_SHIM}
 ${SKETCH_RUNTIME_SHIM}
 ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
 (async function() {
-  const __rt = __createSketchRuntime(figma)
+  const __sketchPackageFiles = Object.freeze(${JSON.stringify(packageFiles)})
+  const __rt = __createSketchRuntime(figma, __sketchPackageFiles)
   await __rt.hydrateSettings()
   const __childProcess = __createSketchChildProcess(host)
   const __fs = __createSketchFs(host)
@@ -2848,7 +2882,7 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
       version: function () { return __sketchMeta.version },
       urlForResourceNamed: function (name) { return __sketchResourceUrl(name) },
     },
-    scriptPath: 'Contents/Sketch/' + __selected.script,
+    scriptPath: __rt.makeNSString('Contents/Sketch/' + __selected.script),
     api: function() { return __rt.sketch },
   }
   globalThis.context = __context

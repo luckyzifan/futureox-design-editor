@@ -790,6 +790,50 @@ export async function installLocalPluginFolder(sourcePath, { profileRoot } = {})
   }
 }
 
+const PLUGIN_REMOVE_FAILED_MESSAGE = 'Could not remove the local plugin. Existing plugins were kept.'
+
+/**
+ * Remove one installed plugin folder strictly inside the profile plugins
+ * directory (#5018). Rejects symlinks, nested paths, hidden entries, and any
+ * path outside `<profileRoot>/plugins`.
+ */
+export async function removeLocalPluginFolder(targetRoot, { profileRoot } = {}) {
+  const fail = () => Object.assign(new Error(PLUGIN_REMOVE_FAILED_MESSAGE), { code: 'PLUGIN_REMOVE_FAILED' })
+  if (typeof targetRoot !== 'string' || !targetRoot.trim() || typeof profileRoot !== 'string' || !profileRoot.trim()) {
+    throw fail()
+  }
+  const pluginsDir = path.join(path.resolve(profileRoot), 'plugins')
+  let pluginsDirReal
+  try {
+    const dirStat = await lstat(pluginsDir)
+    if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) throw fail()
+    pluginsDirReal = await realpath(pluginsDir)
+  } catch (error) {
+    if (error?.code === 'PLUGIN_REMOVE_FAILED') throw error
+    throw fail()
+  }
+  let targetReal
+  try {
+    const targetStat = await lstat(targetRoot)
+    if (!targetStat.isDirectory() || targetStat.isSymbolicLink()) throw fail()
+    targetReal = await realpath(targetRoot)
+  } catch (error) {
+    if (error?.code === 'PLUGIN_REMOVE_FAILED') throw error
+    throw fail()
+  }
+  const rel = path.relative(pluginsDirReal, targetReal)
+  if (!rel || rel === '.' || rel === '..' || rel.includes('/') || rel.includes('\\') ||
+      path.isAbsolute(rel) || !pluginFolderName(rel) || path.join(pluginsDirReal, rel) !== targetReal) {
+    throw fail()
+  }
+  try {
+    await rm(targetReal, { recursive: true, force: false })
+  } catch {
+    throw fail()
+  }
+  return { removed: true, folderName: rel }
+}
+
 async function watchSourceParent(folder, relative, folders, typeSource = false) {
   if (folders.size >= LOCAL_PLUGIN_WATCH_LIMIT) return
   let parent = path.dirname(path.resolve(folder, ...pluginRelativeParts(relative, typeSource)))
@@ -1514,6 +1558,14 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
         policyPath: nativePolicyPath, input,
         services: { storagePath: nativeStoragePath, ...services },
       })
+    },
+    /** Host-owned path lookup for an active declared plugin grant (#5018). Never exposed to renderer. */
+    declaredRootForGrant(id) {
+      const entry = grants.get(id)
+      if (!entry || entry.kind !== 'folder') return null
+      const active = declared.get(entry.parsed.id)
+      if (!active || active.grant !== id || active.root !== entry.root) return null
+      return entry.root
     },
     /** Host-owned network allowlist derived strictly from the admitted manifest. */
     allowedDomains(id) {

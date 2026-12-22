@@ -4,7 +4,7 @@ import path from 'node:path'
 import { mkdir } from 'node:fs/promises'
 import { desktopText } from './native-locale.mjs'
 import { createPluginCatalog } from './plugin-catalog.mjs'
-import { PLUGIN_ZIP_BYTES, createPluginCatalogWatcher, createPluginDirectoryHost, installLocalPluginFolder, scanDeclaredPlugins } from './plugin-package.mjs'
+import { PLUGIN_ZIP_BYTES, createPluginCatalogWatcher, createPluginDirectoryHost, installLocalPluginFolder, removeLocalPluginFolder, scanDeclaredPlugins } from './plugin-package.mjs'
 import { createPluginStorageHost } from './plugin-storage-host.mjs'
 import { compilePluginTypeScript } from './plugin-source.mjs'
 import { createPluginRuntimeNetwork } from './plugin-ui-network.mjs'
@@ -241,6 +241,23 @@ export function createDesktopPluginHost({
       throw new Error('Opening the local plugins folder is unavailable')
     }
     return { status: 'ok' }
+  }, false)
+  register('plugins-remove', async value => {
+    const { grant } = record(value, ['grant'])
+    if (typeof grant !== 'string' || !/^[0-9a-f-]{36}$/.test(grant)) {
+      throw Object.assign(new Error('Plugin is no longer authorized'), { code: 'PLUGIN_GRANT' })
+    }
+    const removal = folderInstallQueue.then(async () => {
+      const root = pluginDirectoryHost().declaredRootForGrant(grant)
+      if (!root) {
+        throw Object.assign(new Error('Plugin is no longer authorized'), { code: 'PLUGIN_GRANT' })
+      }
+      await removeLocalPluginFolder(root, { profileRoot: getProfileRoot() })
+      await loadDeclaredPlugins()
+    })
+    folderInstallQueue = removal.then(() => undefined, () => undefined)
+    await removal
+    return { status: 'ok', removed: true }
   }, false)
   register('plugins-catalog', async value => {
     const { source } = record(value, ['source'])

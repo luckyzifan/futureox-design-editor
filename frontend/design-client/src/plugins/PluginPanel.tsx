@@ -44,6 +44,7 @@ const copy = {
     desktopUi: '插件界面在单独的沙箱窗口中打开。',
     webUi: '插件主程序已运行。插件界面窗口只在桌面版提供。',
     uiNetworkBlocked: '本机离线沙箱策略已阻止插件界面访问外部网络资源。',
+    uiNetworkWildcardUnsupported: '该插件声明了通配网络权限 allowedDomains: ["*"]，本机沙箱不支持通配域名，已拒绝该请求。',
     uiMessageRejected: '插件界面发送了宿主无法处理的消息，操作未完成。',
     downloadRejected: '插件导出下载未通过安全校验或已失败，未保存文件。',
     downloadCancelled: '已取消保存插件导出文件。',
@@ -59,6 +60,11 @@ const copy = {
     path: '示例文件夹：frontend/design-client/plugins/labeled-rectangles',
     enabled: '本机插件',
     run: '运行',
+    remove: '移除',
+    removing: '移除中…',
+    removed: (name: string) => `已移除插件：${name}`,
+    removeFailed: '移除本机插件失败，已有插件保持不变。',
+    showFolder: '显示插件文件夹',
     generate: '生成代码',
     codegen: '生成的代码',
     codegenUnitLabel: '代码生成单位',
@@ -142,6 +148,7 @@ const copy = {
     desktopUi: 'The plugin interface opens in its own sandboxed window.',
     webUi: 'The plugin main script ran. The plugin UI window is available in the desktop app.',
     uiNetworkBlocked: 'Local sandbox policy blocked the plugin UI from accessing external network resources.',
+    uiNetworkWildcardUnsupported: 'This plugin declares wildcard networkAccess.allowedDomains (["*"]), which is not supported by this host sandbox; the request was blocked.',
     uiMessageRejected: 'The plugin UI sent a message the host could not process. The action did not complete.',
     downloadRejected: 'The plugin export download was rejected or failed; no file was saved.',
     downloadCancelled: 'Plugin export save was cancelled.',
@@ -157,6 +164,11 @@ const copy = {
     path: 'Sample folder: frontend/design-client/plugins/labeled-rectangles',
     enabled: 'Local plugins',
     run: 'Run',
+    remove: 'Remove',
+    removing: 'Removing…',
+    removed: (name: string) => `Removed plugin: ${name}`,
+    removeFailed: 'Could not remove the local plugin. Existing plugins were kept.',
+    showFolder: 'Show Plugins Folder',
     generate: 'Generate code',
     codegen: 'Generated code',
     codegenUnitLabel: 'Code generation units',
@@ -538,6 +550,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   const [codegen, setCodegen] = useState<PluginCodegenOutput[]>([])
   const [enabled, setEnabled] = useState<DeclaredPlugin[] | null>(null)
   const [rescan, setRescan] = useState(0)
+  const [removingGrant, setRemovingGrant] = useState<string | null>(null)
   const [activeTab, setActiveTab] = useState<'installed' | 'discover'>('installed')
   const [catalogSource, setCatalogSource] = useState<PluginCatalogSource>(() => uiMode === 'sketch' ? 'sketch' : 'figma')
   const [catalogState, setCatalogState] = useState<Partial<Record<PluginCatalogSource, CatalogLoadState>>>({})
@@ -703,6 +716,10 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       }
       if (notice.kind === 'network-blocked') {
         setWarnings(prev => prev.includes(text.uiNetworkBlocked) ? prev : [...prev, text.uiNetworkBlocked])
+        return
+      }
+      if (notice.kind === 'network-wildcard-unsupported') {
+        setWarnings(prev => prev.includes(text.uiNetworkWildcardUnsupported) ? prev : [...prev, text.uiNetworkWildcardUnsupported])
         return
       }
       if (notice.kind === 'dismiss-host') {
@@ -920,7 +937,10 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     const initialSelection = { documentId: editor.authoredDocument?.id ?? editor.state?.doc?.id ?? '', generation: editor.sessionGeneration,
       pageId: editor.state?.page ?? '', oldIds: [...(editor.state?.selection ?? [])] }
     setError('')
-    setWarnings(notes)
+    const wildcardNote = bundle.manifest.networkDomains.some(domain => domain.trim() === '*')
+      ? [text.uiNetworkWildcardUnsupported]
+      : []
+    setWarnings(wildcardNote.length && !notes.includes(wildcardNote[0]) ? [...notes, ...wildcardNote] : notes)
     try { pluginLaunchContext(bundle.manifest, launch, command) }
     catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); return }
     // A manifest menu is a choice. Loading the file must not run commands[0].
@@ -1306,6 +1326,43 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       }
     }
     await runBundle(pluginBundleFromSources(manifest, files), [], { folderGrant: grant }, command, launch)
+  }
+
+  async function removeListed(plugin: DeclaredPlugin) {
+    const remove = desktop?.plugins?.remove
+    if (!remove || running || removingGrant !== null) return
+    setRemovingGrant(plugin.grant)
+    setError('')
+    try {
+      const result = await remove({ grant: plugin.grant })
+      if (result.status === 'ok') {
+        const nextStored = Object.fromEntries(
+          Object.entries(installedCatalogRef.current).filter(([, pluginId]) => pluginId !== plugin.id),
+        )
+        installedCatalogRef.current = nextStored
+        writeInstalledCatalogMap(nextStored)
+        setInstalledKeys(new Set(Object.keys(nextStored)))
+        setStatus(text.removed(plugin.name))
+        setRescan(value => value + 1)
+      } else if (result.status !== 'cancelled') {
+        setError(result.message || text.removeFailed)
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : text.removeFailed)
+    } finally {
+      setRemovingGrant(current => current === plugin.grant ? null : current)
+    }
+  }
+
+  async function openPluginsFolder() {
+    const showFolder = desktop?.plugins?.showFolder
+    if (!showFolder) return
+    try {
+      const result = await showFolder()
+      if (result.status === 'error' || result.status === 'conflict') setError(result.message)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    }
   }
 
   async function runListed(plugin: DeclaredPlugin, launch: PluginLaunchMode = mode, command?: string) {
@@ -1787,10 +1844,21 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
                   <li key={plugin.grant}>
                     <span>{plugin.name}</span>
                     <div style={{ display: 'flex', gap: 6 }}>
-                      <button type="button" disabled={running} onClick={() => void runListed(plugin)}>{text.run}</button>
+                      <button type="button" disabled={running || removingGrant !== null} onClick={() => void runListed(plugin)}>{text.run}</button>
                       {mode !== 'default' && plugin.capabilities.includes('codegen')
-                        ? <button type="button" disabled={running} onClick={() => void runListed(plugin, 'codegen')}>{text.generate}</button>
+                        ? <button type="button" disabled={running || removingGrant !== null} onClick={() => void runListed(plugin, 'codegen')}>{text.generate}</button>
                         : null}
+                      {desktop?.plugins?.remove ? (
+                        <button
+                          type="button"
+                          data-testid={`plugin-remove-${plugin.id}`}
+                          aria-label={`${text.remove} ${plugin.name}`}
+                          disabled={running || removingGrant !== null}
+                          onClick={() => void removeListed(plugin)}
+                        >
+                          {removingGrant === plugin.grant ? text.removing : text.remove}
+                        </button>
+                      ) : null}
                     </div>
                   </li>
                 ))}
@@ -1866,6 +1934,11 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           <div className="dialog-footer-start">
             {desktop?.plugins ? <button type="button" disabled={running} onClick={() => void loadFolder()}>{text.load}</button> : null}
             <button type="button" disabled={running} onClick={() => void pickDesktopArchive()}>{text.archive}</button>
+            {desktop?.plugins?.showFolder ? (
+              <button type="button" data-testid="plugin-show-folder" disabled={running} onClick={() => void openPluginsFolder()}>
+                {text.showFolder}
+              </button>
+            ) : null}
             <input ref={archive} hidden type="file" accept=".zip,.figma,.sketchplugin,application/zip" data-testid="plugin-archive" onChange={event => {
               const file = event.target.files?.[0]
               event.target.value = ''
