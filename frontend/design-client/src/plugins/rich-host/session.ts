@@ -86,6 +86,7 @@ import { handleSketchStyleValueHostOp } from './sketch-style-value'
 import { pluginStyleName } from './plugin-style-name'
 import { handleSketchFillHostOp } from './sketch-fills'
 import { handleSketchPathHostOp } from './sketch-path-compat'
+import { readNodeSummaryBatch } from './node-summary-batch'
 import { runSketchCreateSymbolFromLayers, sketchSymbolCreateExtension } from './sketch-symbol-creator'
 import { gridStyleView, handleGridStyleHostOp, legacyGridView } from './grid-style-host'
 import { figmaMaskType } from './figma-masks'
@@ -1657,6 +1658,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           base64Bytes: hostLimits.base64Bytes,
           base64Chars: hostLimits.base64Chars,
           findNodes: hostLimits.findNodes,
+          nodeReadBatch: PLUGIN_LIMITS.nodeReadBatch,
         },
       }
       if (op === 'listen') {
@@ -1980,6 +1982,12 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         return [{ type: 'SOLID', color: { r, g, b }, opacity: a, visible: true, blendMode: 'NORMAL' }]
       }
       if (op === 'readDocument') { return documentView() }
+      if (op === 'readNodeSummaries') {
+        if (!Array.isArray(body.ids) || !body.ids.length || body.ids.length > PLUGIN_LIMITS.nodeReadBatch)
+          throw new PluginApiError('invalid_value', `readNodeSummaries expects 1-${PLUGIN_LIMITS.nodeReadBatch} node ids`)
+        const ids = body.ids.map(value => shortText(value, 'id', 80))
+        return { nodes: readNodeSummaryBatch(stagedView().document, ids, PLUGIN_LIMITS.nodeReadBatch) }
+      }
       if (op === 'readNode') {
         const id = shortText(body.id, 'id', 80)
         const doc = documentView()

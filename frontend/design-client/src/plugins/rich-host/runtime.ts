@@ -126,7 +126,7 @@ const BINARY_HOST_OPS = new Set(['imageCreate', 'base64Encode', 'base64Decode'])
 // local-listener operations are available in this phase (never visible UI or
 // document writes, #4933).
 const PARAMETER_DISCOVERY_OPS = new Set([
-  'meta', 'listen', 'log', 'logClear', 'readDocument', 'readNode', 'children',
+  'meta', 'listen', 'log', 'logClear', 'readDocument', 'readNode', 'readNodeSummaries', 'children',
   'viewportRead', 'styleList', 'styleRead', 'collectionList', 'collectionRead',
   'variableList', 'variableRead', 'showUI', 'uiHide', 'uiClose', 'postMessage',
   'timerSchedule', 'timerCancel', 'networkFetch',

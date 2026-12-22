@@ -1263,14 +1263,16 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
             ...(grant ? { grant } : {}),
           }).then(opened => {
             if (token !== generation.current) return
-            if (opened.status === 'error') setError(opened.message)
-            else {
-              if (opened.status === 'ok' && opened.warning === 'PLUGIN_NETWORK_WILDCARD_UNSUPPORTED') {
-                setWarnings(prev => prev.includes(text.uiNetworkWildcardUnsupported) ? prev : [...prev, text.uiNetworkWildcardUnsupported])
-              }
-              if (visible && !notified) setStatus(text.desktopUi)
+            if (opened.status === 'cancelled') { stop(); return }
+            if (opened.status !== 'ok') {
+              failed(new PluginApiError('plugin_failed', opened.message))
+              return
             }
-          })
+            if (opened.warning === 'PLUGIN_NETWORK_WILDCARD_UNSUPPORTED') {
+              setWarnings(prev => prev.includes(text.uiNetworkWildcardUnsupported) ? prev : [...prev, text.uiNetworkWildcardUnsupported])
+            }
+            if (visible && !notified) setStatus(text.desktopUi)
+          }).catch(failed)
         },
         onPostMessage: message => {
           if (token === generation.current) void desktop?.plugins?.postUi({ pluginMessage: message })
