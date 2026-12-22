@@ -837,7 +837,8 @@ pub fn apply_dynamic_stroke(
     let max_step = (bw * 16.0).clamp(16.0, 200.0);
     let step = (max_step * (min_step / max_step).powf((freq / 100.0).powf(0.65)))
         .clamp(min_step, 200.0);
-    let amp = (dynamic.wiggle.clamp(0., 100.) / 100.0) * (bw * 2.5).max(2.0);
+    let max_amp = ((bw * 2.5).max(2.0)).min(step * 0.45);
+    let amp = (dynamic.wiggle.clamp(0., 100.) / 100.0) * max_amp;
     let mut work = 0usize;
     let mut out = Vec::new();
     let base_seed = dynamic.seed.unwrap_or(0x9E37_79B9);
@@ -898,7 +899,7 @@ pub fn apply_dynamic_stroke(
                 out.push(Command::Close);
             }
         } else {
-            let tau = dynamic.smoothen / 6.;
+            let smooth = dynamic.smoothen.clamp(0., 1.);
             let seg_count = if track.closed {
                 pts.len()
             } else {
@@ -907,8 +908,13 @@ pub fn apply_dynamic_stroke(
             let get = |idx: isize| -> Point {
                 if track.closed {
                     pts[idx.rem_euclid(pts.len() as isize) as usize]
+                } else if idx < 0 {
+                    pts[0] * 2. - pts[1]
+                } else if idx >= pts.len() as isize {
+                    let last = pts.len() - 1;
+                    pts[last] * 2. - pts[last - 1]
                 } else {
-                    pts[idx.clamp(0, pts.len() as isize - 1) as usize]
+                    pts[idx as usize]
                 }
             };
             for i in 0..seg_count {
@@ -916,8 +922,12 @@ pub fn apply_dynamic_stroke(
                 let p1 = get(i as isize);
                 let p2 = get(i as isize + 1);
                 let p3 = get(i as isize + 2);
-                let c1 = p1 + (p2 - p0) * tau;
-                let c2 = p2 - (p3 - p1) * tau;
+                let lin_c1 = p1 + (p2 - p1) * (1. / 3.);
+                let lin_c2 = p2 - (p2 - p1) * (1. / 3.);
+                let cat_c1 = p1 + (p2 - p0) * (1. / 6.);
+                let cat_c2 = p2 - (p3 - p1) * (1. / 6.);
+                let c1 = lin_c1.lerp(cat_c1, smooth);
+                let c2 = lin_c2.lerp(cat_c2, smooth);
                 out.push(Command::Cubic(c1, c2, p2));
             }
             if track.closed {
