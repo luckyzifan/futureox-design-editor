@@ -741,13 +741,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     if (key === 'strokeStyleId' && styleId) {
       const style = styleRecord(styleId)
       if (!style || style.kind !== 'paint') throw new PluginApiError('invalid_value', 'strokeStyleId must reference a paint style')
-      if ((!Array.isArray(style.strokes) || !style.strokes.length) && Array.isArray(style.value) && style.value.length) {
-        const existingNode = currentDoc().nodes[id]
-        const width = existingNode?.strokes?.[0]?.width ?? 1
-        writeStyle(styleId, {
-          strokes: (style.value as Paint[]).map(item => ({ ...blankStroke(width), paint: structuredClone(item) })),
-        })
-      }
+      // A Figma paint-only style replaces stroke paint in the kernel, not local geometry.
     }
     if (key === 'textStyleId' && styleId) {
       const style = styleRecord(styleId)
@@ -2065,9 +2059,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     }
     if (current.kind === 'paint' && body.paints !== undefined) {
       const mapped = mapFills(body.paints, images, figmaDocumentColorSpace(stagedView().document))
-      const isStrokeStyle =
-        (Array.isArray(current.strokes) && current.strokes.length > 0) ||
-        Object.values(currentDoc().nodes).some(n => n.styleRefs?.strokes === id)
+      const isStrokeStyle = Array.isArray(current.strokes) && current.strokes.length > 0
       writeStyle(id, {
         value: mapped,
         ...(isStrokeStyle ? { strokes: mapped.map(item => ({ ...blankStroke(current.strokes?.[0]?.width ?? 1), paint: item })) } : {}),
