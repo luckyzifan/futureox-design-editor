@@ -122,6 +122,10 @@ try {
   const { settle, key, mouse, click, modifier, stored, saveCount, selection, point, center, draw } = createCanvasE2eDriver({
     page, expect, canvas, recordInput, getDefaultName: () => authoredName,
   })
+  const home = page.locator('.local-home')
+  await home.getByRole('button', { name: 'Figma', exact: true }).click()
+  await page.getByTestId('home-new-design').click()
+  await expect(canvas).toBeVisible()
   await settle()
   await canvas.focus();await key('n');await expect(canvas).toHaveClass(/canvas-pencil/);await key('v');await expect(canvas).toHaveClass(/canvas-select/)
   checked('packaged tool shortcuts dispatch through the initialized Rust shortcut table')

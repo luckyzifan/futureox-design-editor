@@ -138,6 +138,10 @@ try {
   const { settle, key, mouse, click, modifier, stored, saveCount, selection, point, center, draw } = createCanvasE2eDriver({
     page, expect, canvas, recordInput, getDefaultName: () => activeName,
   })
+  const home = page.locator('.local-home')
+  await home.getByRole('button', { name: 'Figma', exact: true }).click()
+  await page.getByTestId('home-new-design').click()
+  await expect(canvas).toBeVisible()
   await settle()
   await click('document name',title);await key('Meta+A');await page.keyboard.type(authoredName);await key('Enter');await canvas.focus();await key('Meta+A');await key('Backspace');await saveCount(0)
   const savedWhen=async check=>{await expect.poll(async()=>check((await stored())?.document),{timeout:20000}).toBe(true);await settle();return (await stored()).document}

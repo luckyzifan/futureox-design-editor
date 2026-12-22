@@ -1,4 +1,5 @@
-import { useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { ImportOwner } from './import-ownership'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import type { Editor } from './engine'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import { editLibrary, librarySource } from './sketch-library-links'
@@ -41,6 +42,17 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
   const doc = useSyncExternalStore(editor.subscribe, () => editor.authoredDocument, () => editor.authoredDocument)
   const records = useSyncExternalStore(subscribeSketchLibraryRegistry, sketchLibraryRecords, () => EMPTY_RECORDS)
   const picker = useRef<HTMLInputElement>(null)
+  const [imports] = useState(() => new ImportOwner())
+  useEffect(() => {
+    imports.activate()
+    return () => imports.dispose()
+  }, [imports, editor])
+  useEffect(() => {
+    const input = picker.current
+    const onCancel = () => { imports.invalidate(); setBusy(false) }
+    input?.addEventListener('cancel', onCancel)
+    return () => input?.removeEventListener('cancel', onCancel)
+  })
   const [target, setTarget] = useState<string | 'new'>('new')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -75,6 +87,7 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
   }, [installed, records])
 
   const chooseFile = (id: string | 'new') => {
+    imports.invalidate()
     setTarget(id)
     setError('')
     setErrorSource(null)
@@ -82,25 +95,29 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
   }
 
   const importFile = async (file: File) => {
+    const request = imports.begin(editor)
     setBusy(true)
     setError('')
     setErrorSource(null)
     setNotice('')
     try {
       const existing = target !== 'new' ? entries.find(entry => entry.id.toLowerCase() === target.toLowerCase()) : undefined
-      if (existing?.record?.digest) clearSketchLibraryWorkingId(existing.id, existing.record.digest)
-      const result = await importSketchLibraryFile(editor, file, locale, undefined, {
+      const result = await importSketchLibraryFile(editor, file, locale, request, {
         expectedId: target === 'new' ? undefined : target,
       })
+      if (!request.isCurrent()) return
+      if (existing?.record?.digest) clearSketchLibraryWorkingId(existing.id, existing.record.digest)
       if (target === 'new') setNotice(tr('组件库已导入'))
       else if (result.updated) setNotice(tr('组件库已更新'))
       else setNotice(tr('组件库已是最新版本'))
     } catch (reason) {
+      if (!request.isCurrent()) return
       const message = reason instanceof Error ? reason.message : String(reason)
       setError(tr(message) || message)
       setErrorSource('import')
     } finally {
-      setBusy(false)
+      request.finish()
+      if (request.isLatest()) setBusy(false)
     }
   }
 
