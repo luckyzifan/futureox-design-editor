@@ -7,6 +7,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import type { DesktopBridge } from './desktop'
+import { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
 import * as localStore from './local-store'
 import * as startupPreview from './startup-preview'
@@ -30,7 +31,7 @@ const bootstrap = await vi.hoisted(async () => {
 })
 bootstrap.window.close()
 
-let dom: any, root: Root, mount: HTMLDivElement, errors: unknown[][]
+let dom: any, root: Root, mount: HTMLDivElement, errors: unknown[][], editor: Editor | undefined
 beforeEach(() => {
   dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://design.invalid/' })
   for (const name of [
@@ -59,6 +60,9 @@ beforeEach(() => {
   vi.spyOn(localStore.SaveCoordinator.prototype, 'save').mockResolvedValue()
   vi.spyOn(localStore, 'localSelect').mockResolvedValue()
   vi.spyOn(startupPreview, 'readStartupPreview').mockResolvedValue(undefined)
+  const setEditor = Editor.prototype.set
+  editor = undefined
+  vi.spyOn(Editor.prototype, 'set').mockImplementation(function (this: Editor, patch) { editor ??= this; return setEditor.call(this, patch) })
   errors = []
   vi.spyOn(console, 'error').mockImplementation((...args) => errors.push(args))
   interfacePreference.reset()
@@ -71,6 +75,8 @@ beforeEach(() => {
 })
 afterEach(async () => {
   await act(async () => root.unmount())
+  editor?.dispose()
+  editor = undefined
   interfacePreference.reset()
   shortcutPreference.set('figma-like')
   dom.window.close()
@@ -225,4 +231,79 @@ test('#3695 negative control: an actual modal dialog blocks both File menu expor
   expect(saveDocument).not.toHaveBeenCalled()
   expect(document.querySelector('[role="dialog"][aria-label="导出图像"]')).toBeNull()
   modal.remove()
+})
+
+test('#5295 Linux Figma export dialog Escape, body-target Escape, close button, and backdrop never leak canvas selection', async () => {
+  const host = bridge()
+  await renderApp(host)
+  let node = ''
+  await act(async () => {
+    node = editor!.add('rectangle', { x: 10, y: 20, width: 120, height: 80 })
+    editor!.select([node])
+  })
+  const selection = [...editor!.state.selection]
+  const trigger = buttonsIn(document.querySelector<HTMLElement>('[data-testid="app-menu-bar"]')!)
+    .find(button => button.textContent === '文件')!
+  const dialog = () => document.querySelector<HTMLElement>('[role="dialog"][aria-label="导出图像"]')
+  const closeButton = () => document.querySelector<HTMLButtonElement>('button[aria-label="关闭切图"]')
+  const waitReady = () => settle(() => !!closeButton() && !dialog()?.textContent?.includes('正在加载面板'))
+
+  await activate('文件', '导出图像 / 资产…')
+  await waitReady()
+  expect(closeButton()).toBeTruthy()
+  expect(document.activeElement).toBe(closeButton())
+  expect(document.querySelector('main.editor-workspace')?.hasAttribute('inert')).toBe(true)
+  await act(async () => {
+    document.activeElement!.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }))
+  })
+  await flush()
+  expect(dialog()).toBeNull()
+  expect(document.activeElement).toBe(trigger)
+  expect(editor!.state.selection).toEqual(selection)
+
+  // Reopen and verify the window-level Escape fallback when the event target is body.
+  await activate('文件', '导出图像 / 资产…')
+  await waitReady()
+  const bodyEscape = new dom.window.KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true })
+  await act(async () => { document.body.dispatchEvent(bodyEscape) })
+  await flush()
+  expect(bodyEscape.defaultPrevented).toBe(true)
+  expect(dialog()).toBeNull()
+  expect(document.activeElement).toBe(trigger)
+
+  // Close button still works.
+  await activate('文件', '导出图像 / 资产…')
+  await waitReady()
+  await act(async () => closeButton()!.click())
+  await flush()
+  expect(dialog()).toBeNull()
+  expect(document.activeElement).toBe(trigger)
+
+  // Clicking the dialog surface neither closes it nor selects canvas layers.
+  await activate('文件', '导出图像 / 资产…')
+  await waitReady()
+  const panel = dialog()!
+  await act(async () => {
+    panel.querySelector('header strong')!.dispatchEvent(new dom.window.MouseEvent('pointerdown', { bubbles: true, cancelable: true }))
+    panel.querySelector('header strong')!.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }))
+  })
+  await flush()
+  expect(dialog()).toBe(panel)
+  expect(editor!.state.selection).toEqual(selection)
+
+  // Backdrop dismissal consumes the pointer gesture instead of selecting the canvas behind it.
+  const backdrop = document.querySelector<HTMLElement>('.feature-backdrop')!
+  const backdropPress = new dom.window.MouseEvent('pointerdown', { bubbles: true, cancelable: true })
+  await act(async () => { backdrop.dispatchEvent(backdropPress) })
+  await flush()
+  expect(backdropPress.defaultPrevented).toBe(true)
+  expect(dialog()).toBeNull()
+  expect(editor!.state.selection).toEqual(selection)
+  await act(async () => {
+    const canvas = document.querySelector<HTMLElement>('[data-testid="canvas"]')!
+    canvas.dispatchEvent(new dom.window.MouseEvent('pointerup', { bubbles: true, cancelable: true }))
+    canvas.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }))
+  })
+  expect(editor!.state.selection).toEqual(selection)
+  expect(document.activeElement).toBe(trigger)
 })

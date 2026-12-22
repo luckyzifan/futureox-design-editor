@@ -138,3 +138,84 @@ test('a failed panel module load surfaces an alert with retry that recovers', as
   expect(shell().querySelector('[role="alert"]')).toBeNull()
   expect(shell().querySelector('[aria-label="导出图像格式"]')).not.toBeNull()
 })
+
+async function openExportFromFileMenu() {
+  const opener = document.querySelector<HTMLButtonElement>('[aria-label="文件菜单"]')!
+  expect(opener).toBeTruthy()
+  await act(async () => opener.focus())
+  await act(async () => opener.click())
+  const target = [...document.querySelectorAll<HTMLButtonElement>('.file-menu button')].find(b => b.textContent?.includes('导出图像'))!
+  expect(target).toBeTruthy()
+  await act(async () => target.focus())
+  await act(async () => target.click())
+  await act(async () => { for (let i = 0; i < 20; i++) await Promise.resolve() })
+  return opener
+}
+
+test('#5295 export loading placeholder owns focus and Escape with a body target, and a late module load cannot reopen it', async () => {
+  applyInterfaceLayout('figma')
+  await render()
+  const opener = await openExportFromFileMenu()
+  expect(shell()).not.toBeNull()
+  const placeholderClose = shell().querySelector<HTMLButtonElement>('button[aria-label="关闭切图"]')!
+  expect(placeholderClose).toBeTruthy()
+  expect(document.activeElement).toBe(placeholderClose)
+  expect(document.querySelector('main.editor-workspace')?.hasAttribute('inert')).toBe(true)
+  const bodyEscape = new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true })
+  await act(async () => document.body.dispatchEvent(bodyEscape))
+  expect(bodyEscape.defaultPrevented).toBe(true)
+  expect(shell()).toBeNull()
+  expect(document.activeElement).toBe(opener)
+  const before = editor!.state.selection
+  await act(async () => {
+    loadControl.pending.resolve(await vi.importActual<ExportPanelModule>('./ExportPanel'))
+    await vi.dynamicImportSettled()
+  })
+  expect(document.querySelector('[role="dialog"][aria-label="导出图像"]')).toBeNull()
+  expect(editor!.state.selection).toEqual(before)
+})
+
+test('#5295 placeholder close/backdrop dismissal and loading-to-real panel handoff restore the original opener', async () => {
+  applyInterfaceLayout('figma')
+  await render()
+  const opener = await openExportFromFileMenu()
+  expect(shell()).not.toBeNull()
+  await act(async () => shell().querySelector<HTMLButtonElement>('button[aria-label="关闭切图"]')!.click())
+  expect(shell()).toBeNull()
+  expect(document.activeElement).toBe(opener)
+
+  await openExportFromFileMenu()
+  expect(shell()).not.toBeNull()
+  const backdrop = document.querySelector<HTMLElement>('.feature-backdrop')!
+  const press = new MouseEvent('pointerdown', { bubbles: true, cancelable: true })
+  await act(async () => backdrop.dispatchEvent(press))
+  expect(press.defaultPrevented).toBe(true)
+  expect(shell()).toBeNull()
+  expect(document.activeElement).toBe(opener)
+
+  // Open again and let the module arrive while the placeholder is mounted.
+  loadControl.pending = deferred<ExportPanelModule>()
+  vi.doMock('./ExportPanel', () => loadControl.pending.promise)
+  await openExportFromFileMenu()
+  expect(shell()).not.toBeNull()
+  expect(document.activeElement).toBe(shell().querySelector('button[aria-label="关闭切图"]'))
+  await act(async () => {
+    loadControl.pending.resolve(await vi.importActual<ExportPanelModule>('./ExportPanel'))
+    await vi.dynamicImportSettled()
+  })
+  const close = document.querySelector<HTMLButtonElement>('button[aria-label="关闭切图"]')!
+  expect(shell().contains(close)).toBe(true)
+  expect(document.activeElement).toBe(close)
+  expect(document.querySelector('main.editor-workspace')?.hasAttribute('inert')).toBe(true)
+
+  // Clicking the real dialog panel must not close it or select canvas.
+  const panel = shell()
+  const selection = editor!.state.selection
+  await act(async () => panel.querySelector('header strong')!.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, cancelable: true })))
+  expect(shell()).toBe(panel)
+  expect(editor!.state.selection).toEqual(selection)
+
+  await act(async () => close.click())
+  expect(shell()).toBeNull()
+  expect(document.activeElement).toBe(opener)
+})
