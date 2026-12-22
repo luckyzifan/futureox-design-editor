@@ -6,7 +6,7 @@ import type { Editor } from '../engine'
 import { desktopBridge, type DesktopBridge, type NativePluginHostRequest, type PluginCatalogItem, type PluginCatalogSource, type PluginStorageOrigin, type PluginUiDrop } from '../desktop'
 import { interfacePreference, useInterfacePreferences } from '../interface-preference'
 import { figmaDevMode, useFigmaDevMode } from '../figma-dev-mode'
-import { modalKeyDown } from '../modal-keyboard'
+import { modalKeyDown, modalOwnsKeyboard } from '../modal-keyboard'
 import { acceptedDeclaredPluginsForHost, type DeclaredPlugin } from './catalog'
 import { PLUGIN_API_COVERAGE, pluginApiNotes } from './rich-host/coverage'
 import { PluginApiError } from './rich-host/errors'
@@ -39,6 +39,7 @@ const copy = {
     load: '加载插件文件夹…',
     archive: '加载插件压缩包…',
     stop: '停止插件',
+    finished: (name: string) => `插件已结束：${name}`,
     applySketchSelection: '对新选区运行插件动作',
     chooseSketchSelection: '请先在当前页面选择目标图层。',
     startSelectionListener: '启用监听',
@@ -156,6 +157,7 @@ const copy = {
     load: 'Load plugin folder…',
     archive: 'Load plugin archive…',
     stop: 'Stop plugin',
+    finished: (name: string) => `Plugin finished: ${name}`,
     applySketchSelection: 'Run plugin action on the new selection',
     chooseSketchSelection: 'Select the target layers on the current page first.',
     startSelectionListener: 'Start listening',
@@ -583,6 +585,10 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   } | null>(null)
   const [confirmRemove, setConfirmRemove] = useState<DeclaredPlugin | null>(null)
   const [removingGrant, setRemovingGrant] = useState<string | null>(null)
+  const promptStateRef = useRef(promptState)
+  promptStateRef.current = promptState
+  const confirmRemoveRef = useRef(confirmRemove)
+  confirmRemoveRef.current = confirmRemove
   const promptResolveRef = useRef<((result: PluginPromptResult) => void) | null>(null)
   const cancelPrompt = () => {
     if (!promptState) return
@@ -591,6 +597,8 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     setPromptState(null)
     resolve({ cancelled: true })
   }
+  const cancelPromptRef = useRef(cancelPrompt)
+  cancelPromptRef.current = cancelPrompt
   const closePanel = () => {
     if (promptState) cancelPrompt()
     setConfirmRemove(null)
@@ -637,6 +645,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   const runAbort = useRef<AbortController | null>(null)
   const endStorage = useRef<(() => void) | null>(null)
   const backdrop = useRef<HTMLDivElement>(null)
+  const panelSection = useRef<HTMLElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
   // The manager floats beside the canvas: it must not inert the page while a
   // plugin watches selection, document changes or codegen.
@@ -688,6 +697,27 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       document.removeEventListener('focusout', retainAfterBlur)
     }
   }, [open])
+  // The plugin manager floats beside the canvas. If focus falls back to BODY
+  // (for example after a focused Run button disables, a plugin ends without UI,
+  // or its UI window closes), Escape still has to close the manager or cancel
+  // its nested prompt instead of being swallowed outside the panel section.
+  useEffect(() => {
+    if (!open) return
+    const onWindowEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+      const target = event.target
+      if (target instanceof Node && panelSection.current?.contains(target)) return
+      if (modalOwnsKeyboard(target)) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (event.repeat) return
+      if (promptStateRef.current) { cancelPromptRef.current(); return }
+      if (confirmRemoveRef.current) { setConfirmRemove(null); return }
+      closePanelRef.current()
+    }
+    window.addEventListener('keydown', onWindowEscape)
+    return () => window.removeEventListener('keydown', onWindowEscape)
+  }, [open])
   const archive = useRef<HTMLInputElement>(null)
   const launchSeen = useRef<number | null>(null)
   const runListedRef = useRef<(plugin: DeclaredPlugin, launch?: PluginLaunchMode, command?: string) => Promise<void>>(async () => {})
@@ -713,6 +743,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     // Capture and clear every ref before invoking cleanup so a failure in
     // QuickJS teardown or storage/drop cleanup can never leave the plugin
     // running, the UI window open, or load buttons disabled (#4651, #4652).
+    const hadUi = uiOpen.current || uiState.current !== null
     const promptResolve = promptResolveRef.current
     promptResolveRef.current = null
     const abortController = runAbort.current
@@ -743,7 +774,9 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     try { activeSelection?.stop('user') } catch (error) { void error }
     try { releaseListeners?.() } catch {}
     try { releaseDiscovery?.() } catch (error) { void error }
-    closeUiQuietly()
+    // No-UI plugins (for example layout-kit) never created a sandbox window;
+    // do not send a spurious closeUi request through the desktop host.
+    if (hadUi) closeUiQuietly()
     setPending(null)
     setCodegen([])
     setRunning(false)
@@ -1114,6 +1147,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       if (token !== generation.current) return
       setError(failure instanceof Error ? failure.message : String(failure))
       stop()
+      setStatus('')
     }
     try {
       const manifest = bundle.manifest
@@ -1142,6 +1176,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       const storageScope = source && 'sample' in source ? 'bundled:labeled-rectangles' : bundle.storageScope
       let activePlugin: PluginController | null = null
       let notified = false
+      let uiPresented = false
       const earlyUiEvents: Array<{ kind: 'message'; pluginMessage: unknown } | { kind: 'drop'; pluginDrop: PluginUiDrop }> = []
       const deliverMessage = (target: PluginController, pluginMessage: unknown) => {
         if (token !== generation.current || target.closed) return
@@ -1238,6 +1273,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           }
           // Keep collapsed panels running without showing a clamped native window.
           const visible = ui.visible && ui.height > 0
+          if (visible) uiPresented = true
           uiState.current = { html: ui.html, width: ui.width, height: ui.height, visible }
           if (!desktop?.plugins) { if (!notified) setStatus(text.webUi); return }
           if (uiOpen.current && previous && previous.html === ui.html) {
@@ -1263,7 +1299,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
             ...(grant ? { grant } : {}),
           }).then(opened => {
             if (token !== generation.current) return
-            if (opened.status === 'cancelled') { stop(); return }
+            if (opened.status === 'cancelled') { stop(true); return }
             if (opened.status !== 'ok') {
               failed(new PluginApiError('plugin_failed', opened.message))
               return
@@ -1285,6 +1321,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
             if (token !== generation.current) return
             stop()
             if (message) setStatus(message)
+            else if (!notified && !uiPresented) setStatus(text.finished(manifest.name))
             const associated = bundle.sketchSelectionFinished
             if (!sketchSelection && launch === 'default' && panelOpen.current &&
                 (editor.authoredDocument?.id ?? editor.state?.doc?.id ?? '') === initialSelection.documentId &&
@@ -1391,7 +1428,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       if (reply.status === 'cancelled') return
       if (reply.status !== 'ok') { setError(reply.message); return }
       const message = reply.messages.length ? reply.messages[reply.messages.length - 1].text : ''
-      setStatus(message || manifest.name)
+      setStatus(message || text.finished(manifest.name))
     } catch (cause) {
       if (token === generation.current) setError(cause instanceof Error ? cause.message : String(cause))
     } finally {
@@ -1810,7 +1847,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   if (!open) return null
   return (
     <div ref={backdrop} className="plugin-panel-backdrop">
-      <section className="plugin-panel" role="dialog" aria-modal="false" aria-labelledby="plugin-panel-title" tabIndex={-1} onKeyDown={event => {
+      <section ref={panelSection} className="plugin-panel" role="dialog" aria-modal="false" aria-labelledby="plugin-panel-title" tabIndex={-1} onKeyDown={event => {
         if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
           if (promptState) {
             event.preventDefault()
