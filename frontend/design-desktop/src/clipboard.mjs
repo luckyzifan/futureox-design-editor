@@ -81,6 +81,8 @@ export async function writeDesignClipboard(clipboard, ClipboardItem, nativeImage
   if (entries.reduce((n, v) => n + Buffer.byteLength(v), 0) > maxBytes) throw fail()
   const types = {}
   if (value.text !== undefined) types['text/plain'] = value.text
+  if (value.html !== undefined) types['text/html'] = value.html
+  if (value.rtf !== undefined) types['text/rtf'] = value.rtf
   if (value.forma) types[FORMA] = value.forma
   if (value.svg) { types['image/svg+xml'] = value.svg; types['text/html'] = value.svg }
   if (value.image) {
@@ -117,6 +119,8 @@ export async function readDesignClipboard(clipboard,maxBytes) {
     // never rendered as HTML UI.
     let inlineSvg
     let htmlPng
+    let plainHtml
+    let rtf
     if(item.types.includes('text/html')){
       const html=await text('text/html')
       const graph=/data-forma-nodes=["']([A-Za-z0-9+/=]+)["']/.exec(html)?.[1]
@@ -125,7 +129,9 @@ export async function readDesignClipboard(clipboard,maxBytes) {
       if(figma)return figma
       inlineSvg=extractInlineSvg(html)
       htmlPng=/data-forma-png=["']([A-Za-z0-9+/=]+)["']/.exec(html)?.[1]
+      plainHtml=html
     }
+    if(item.types.includes('text/rtf'))rtf=await text('text/rtf')
     if(item.types.includes('image/svg+xml'))return{svg:await text('image/svg+xml')}
     if(inlineSvg)return{svg:inlineSvg}
     for(const mime of RASTER_MIMES){
@@ -136,6 +142,13 @@ export async function readDesignClipboard(clipboard,maxBytes) {
       }
     }
     if(htmlPng)return{image:'data:image/png;base64,'+htmlPng}
+    if(plainHtml!==undefined||rtf!==undefined){
+      return {
+        ...(plainHtml!==undefined?{html:plainHtml}:{}),
+        ...(rtf!==undefined?{rtf}:{}),
+        ...(item.types.includes('text/plain')?{text:await text('text/plain')}:{}),
+      }
+    }
     if(item.types.includes('text/plain'))return{text:await text('text/plain')}
   }
   return {}

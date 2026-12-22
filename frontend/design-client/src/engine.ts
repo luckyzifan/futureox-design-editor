@@ -46,7 +46,7 @@ import { beginEditorAction } from './editor-action-route'
 import { CanvasAction, ActionSource, ActionOutcome, ActionReason, closeCanvasActions } from './canvas-action-diagnostics'
 import { gestureCategory, patchCategory, type OperationCategory } from './canvas-operation-diagnostics'
 import { createCanvasOperationDiagnostics } from './canvas-operation-terminal'
-import { GRADIENT_SPREAD_SCHEMA, hasSchema15Features, hasSchema38Features, hasSchema41Features, hasSchema42Features, INDIVIDUAL_STROKE_SCHEMA, VERTEX_CORNER_SMOOTHING_SCHEMA } from './schema-features'
+import { GRADIENT_SPREAD_SCHEMA, hasSchema15Features, hasSchema38Features, hasSchema41Features, hasSchema42Features, hasSchema43Features, INDIVIDUAL_STROKE_SCHEMA, TEXT_BASELINE_OFFSET_SCHEMA, VERTEX_CORNER_SMOOTHING_SCHEMA } from './schema-features'
 import { bakeRepeatsInDocument, expandRepeats, repeatAfterLocalTransform, repeatSourceId, transformRepeatPivot } from './repeat-transforms'
 import * as ComponentSlots from './component-slots'
 import { previewLayoutSuggestion, applyLayoutSuggestion, type LayoutSuggestionPreview } from './layout-suggestions'
@@ -84,6 +84,7 @@ import { commitPendingEdits } from './pending-edits'
 import { cloneValue, produceDraft } from './draft'
 import { rebasePausedSmartLayouts } from './sketch-smart-layout-baseline'
 import { keepSketchLayerStyleEdit } from './sketch-layer-style'
+import { keepSketchTextStyleEdit } from './sketch-text-style'
 import { validStroke, validProfiles } from './stroke-profile'
 import { isMotionVariable, MOTION_VARIABLE_SCHEMA, remapDesignDependencies } from './design-system'
 import { pruneAnimations, promoteLayoutSpacingSchema } from './animation'
@@ -1315,7 +1316,9 @@ export class Editor {
       // Finalize only the authored mutation before inspecting topology. This
       // keeps the check on plain structurally shared records and prevents any
       // component/connector/layout walk from observing an invalid tree.
-      const authored = produceDocumentDraft(before.doc, draft => { fn(draft as DesignDocument) })
+      let authored = produceDocumentDraft(before.doc, draft => { fn(draft as DesignDocument) })
+      if (before.doc.schemaVersion < TEXT_BASELINE_OFFSET_SCHEMA && hasSchema43Features(authored))
+        authored = produceDocumentDraft(authored, draft => { draft.schemaVersion = TEXT_BASELINE_OFFSET_SCHEMA })
       const local = proveLocalEdit(before.doc, authored)
       const flowInvalid = !local && invalidatedFlowStarts(before.doc, authored).length > 0
       const appendedScope = !local && !flowInvalid && selection?.length === 1
@@ -1386,7 +1389,7 @@ export class Editor {
         if(draft.schemaVersion < 23 && featureNodesOf(authored).some(n => n.graphic)) draft.schemaVersion = 23
         if(draft.schemaVersion < 24 && (featureNodesOf(authored).some(n => n.spatial) || hasAnimatedSpatialPose(draft))) draft.schemaVersion = 24
         if(draft.schemaVersion < 25 && featureNodesOf(authored).some(n => n.spatial?.preserve3d)) draft.schemaVersion = 25
-        if(draft.schemaVersion < 26 && featureNodesOf(authored).some(n => n.sketchLayerStyleOverridden)) draft.schemaVersion = 26
+        if(draft.schemaVersion < 26 && featureNodesOf(authored).some(n => n.sketchLayerStyleOverridden || n.sketchTextStyleOverridden)) draft.schemaVersion = 26
         if(draft.schemaVersion < 27 && hasSchema27Features(featureDocOf(authored), featureNodesOf(authored))) draft.schemaVersion = 27
         if (draft.schemaVersion < 28 && featureNodesOf(authored).some(n => n.network?.curveModes || n.vectorGeometry?.cornerSource?.network.curveModes)) draft.schemaVersion = 28
         if (draft.schemaVersion < 29 && featureNodesOf(authored).some(n =>
@@ -1404,6 +1407,7 @@ export class Editor {
         // the full node table for each version adds work to every stroke.
         if (draft.schemaVersion < VERTEX_CORNER_SMOOTHING_SCHEMA && hasSchema41Features(featureDocOf(authored), featureNodesOf(authored))) draft.schemaVersion = VERTEX_CORNER_SMOOTHING_SCHEMA
         if (draft.schemaVersion < GRADIENT_SPREAD_SCHEMA && hasSchema42Features(featureDocOf(authored), featureNodesOf(authored))) draft.schemaVersion = GRADIENT_SPREAD_SCHEMA
+        if (draft.schemaVersion < TEXT_BASELINE_OFFSET_SCHEMA && hasSchema43Features(featureDocOf(authored), featureNodesOf(authored))) draft.schemaVersion = TEXT_BASELINE_OFFSET_SCHEMA
         if (draft.schemaVersion < PROTOTYPE_FLOW_SCHEMA && draft.prototype?.flows !== undefined)
           draft.schemaVersion = PROTOTYPE_FLOW_SCHEMA
         if (draft.schemaVersion < PROTOTYPE_FIXED_SCHEMA && featureNodesOf(authored).some(n => n.fixedToViewport !== undefined))
@@ -1750,8 +1754,10 @@ export class Editor {
             if (target.kind === 'solid-fill') clearWholeTextRunColor(n)
           }
           if (draft.opacity !== undefined) p.opacity = draft.opacity
-          if (interfacePreference.getSnapshot().uiMode === 'sketch')
+          if (interfacePreference.getSnapshot().uiMode === 'sketch') {
             keepSketchLayerStyleEdit(document,n,owner.history.doc.nodes[n.id])
+            keepSketchTextStyleEdit(document,n,owner.history.doc.nodes[n.id])
+          }
         }
       })
       if (this.propertyPreview !== owner || !this.isPropertyPreviewCurrent(lease)) return 'stale'
@@ -2045,6 +2051,7 @@ export class Editor {
         if(candidate.schemaVersion < 10 && hasLocalTools(featureDocOf()))candidate.schemaVersion=Math.max(10,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 11 && hasRulerGuides(featureDocOf()))candidate.schemaVersion=Math.max(11,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 12 && hasSchema12FrameProperties(featureDocOf()))candidate.schemaVersion=Math.max(12,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 13 && hasImageAdjusts(featureDocOf()))candidate.schemaVersion=Math.max(13,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 14 && hasPatternTiles(featureDocOf()))candidate.schemaVersion=Math.max(14,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 15 && hasSchema15Features(featureDocOf()))candidate.schemaVersion=15;if(candidate.schemaVersion < 16 && featureNodesOf().some(n=>n.vectorGeometry||n.booleanOperation==='compoundEvenodd'||n.booleanOperation==='compoundNonzero'))candidate.schemaVersion=16;if(candidate.schemaVersion < 17 && hasSchema17Features(featureDocOf()))candidate.schemaVersion=17;if(candidate.schemaVersion < 18 && hasSchema18Features(featureDocOf()))candidate.schemaVersion=18;if(candidate.schemaVersion < 20 && hasSchema20Features(featureDocOf()))candidate.schemaVersion=20;if(candidate.schemaVersion < 21 && hasSchema21Features(featureDocOf()))candidate.schemaVersion=21;if(candidate.schemaVersion < 27 && hasSchema27Features(featureDocOf()))candidate.schemaVersion=27;if(candidate.schemaVersion < 19 && hasSchema19Features(featureDocOf()))candidate.schemaVersion=19
         if (candidate.schemaVersion < 22 && hasSchema22Features(featureDocOf())) candidate.schemaVersion = 22
         if (candidate.schemaVersion < 8 && (hasStrokeMarkers(featureDocOf()) || hasLayerExports(featureDocOf()))) candidate.schemaVersion = Math.max(8,candidate.schemaVersion) as 8 | 9 | 10
+        if (candidate.schemaVersion < TEXT_BASELINE_OFFSET_SCHEMA && hasSchema43Features(featureDocOf(), featureNodesOf())) candidate.schemaVersion = TEXT_BASELINE_OFFSET_SCHEMA
         return move ? this.movePreviewDocument(candidate, move, true) : candidate
       })
       const layoutStarted = performance.now()
@@ -2843,6 +2850,8 @@ export class Editor {
             }
             if (drawBrush) reconcileDrawBrush(n, drawBrush)
             if (sketchProperties) keepSketchLayerStyleEdit(d, n, this.state.doc.nodes[id])
+            if (interfacePreference.getSnapshot().uiMode === 'sketch')
+              keepSketchTextStyleEdit(d, n, this.state.doc.nodes[id])
             if (!n.strokes.every(validStroke) || !validProfiles(n))
               throw new Error('描边参数无效，请检查宽度控制点、虚线或闭合接缝')
           }
@@ -3145,6 +3154,7 @@ export class Editor {
       if(candidate.schemaVersion < 10 && hasLocalTools(candidate))candidate.schemaVersion=Math.max(10,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 11 && hasRulerGuides(candidate as DesignDocument))candidate.schemaVersion=Math.max(11,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 12 && hasSchema12FrameProperties(candidate as DesignDocument))candidate.schemaVersion=Math.max(12,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 13 && hasImageAdjusts(candidate as DesignDocument))candidate.schemaVersion=Math.max(13,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 14 && hasPatternTiles(candidate as DesignDocument))candidate.schemaVersion=Math.max(14,candidate.schemaVersion) as DesignDocument['schemaVersion'];if(candidate.schemaVersion < 15 && hasSchema15Features(candidate))candidate.schemaVersion=15;if(candidate.schemaVersion < 16 && Object.values(candidate.nodes).some(n=>n.vectorGeometry||n.booleanOperation==='compoundEvenodd'||n.booleanOperation==='compoundNonzero'))candidate.schemaVersion=16;if(candidate.schemaVersion < 17 && hasSchema17Features(candidate))candidate.schemaVersion=17;if(candidate.schemaVersion < 18 && hasSchema18Features(candidate))candidate.schemaVersion=18;if(candidate.schemaVersion < 20 && hasSchema20Features(candidate))candidate.schemaVersion=20;if(candidate.schemaVersion < 21 && hasSchema21Features(candidate))candidate.schemaVersion=21;if(candidate.schemaVersion < 27 && hasSchema27Features(candidate))candidate.schemaVersion=27;if(candidate.schemaVersion < 19 && hasSchema19Features(candidate))candidate.schemaVersion=19
       if (candidate.schemaVersion < 22 && hasSchema22Features(candidate)) candidate.schemaVersion = 22
       if (candidate.schemaVersion < 8 && (hasStrokeMarkers(candidate) || hasLayerExports(candidate))) candidate.schemaVersion = Math.max(8,candidate.schemaVersion) as 8 | 9 | 10
+      if (candidate.schemaVersion < TEXT_BASELINE_OFFSET_SCHEMA && hasSchema43Features(candidate)) candidate.schemaVersion = TEXT_BASELINE_OFFSET_SCHEMA
       this.set({ doc: kernelLayout(candidate) })
     } catch (error) {
       this.notify(String(error))
@@ -4496,7 +4506,7 @@ export class Editor {
     index??=tx?(tx.dropIndex??=createCanvasDropIndex(tx.previewBase||tx.doc,this.state.page)):createCanvasDropIndex(source,this.state.page)
     const parents=index.parents
     const retained=tx&&!preserveParent?this.retainContainedMoveParents(source, ids, point, force, allowOversize, projectionBase, index):null
-    const frame=tx&&!preserveParent&&!retained?canvasDropFrame(source, this.state.page, ids, point, force, index, { pruneClippedRoots, allowOversize }):undefined,target=frame||this.state.page
+    const frame=tx&&!preserveParent&&!retained?canvasDropFrame(source, this.state.page, ids, point, force, index, { pruneClippedRoots, allowOversize, retainMembership: true }):undefined,target=frame||this.state.page
     let moving=tx&&!preserveParent&&!retained?ids.filter(id=>!canvasMoveKeepsContainer(source,id,force,parents)&&(frame?containingFrame(source,id,parents)!==frame:!!containingFrame(source,id,parents))&&parents.get(id)!==target):[]
     const animated=new Set(source.animations?.flatMap(c=>c.tracks.map(t=>t.nodeId))||[])
     if(moving.some(id=>{for(let at:string|undefined=id;at&&source.nodes[at];at=parents.get(at))if(animated.has(at)||source.nodes[at].instanceOrigin||(at!==id&&source.nodes[at].instance))return true;return false}))moving=[]
@@ -4646,7 +4656,7 @@ export class Editor {
       receipt.point.x===point.x&&receipt.point.y===point.y&&receipt.ids.length===roots.length&&
       receipt.ids.every((id,i)=>id===roots[i])
     const frame = previewed ? undefined : canvasDropFrame(doc, this.state.page, roots, point, force,
-      releaseDropIndex(transaction.dropIndex, doc, this.state.page), { allowOversize })
+      releaseDropIndex(transaction.dropIndex, doc, this.state.page), { allowOversize, retainMembership: true })
     const target = frame || this.state.page
     const relocating = previewed || preserveParent || retained ? [] : roots.filter(id => {
       const currentFrame = containingFrame(doc,id,parents)

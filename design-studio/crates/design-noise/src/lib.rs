@@ -537,12 +537,32 @@ impl CachedLatticeGradient {
 }
 
 const LATTICE_CACHE_SLOTS: usize = 8192;
-type LatticeCachePlane = [CachedLatticeGradient; LATTICE_CACHE_SLOTS];
+// Adjacent device samples usually remain in one lattice cell for many
+// pixels. Keep its four exact gradients and their quality contributions as
+// one entry per channel/octave. Publish only a complete, successful cell.
+#[derive(Clone, Copy)]
+struct Cell {
+    base: [u32; 2],
+    gradients: [[f32; 2]; 4],
+    quality: Quality,
+}
+
+#[derive(Clone, Copy)]
+struct LatticeCachePlane {
+    entries: [CachedLatticeGradient; LATTICE_CACHE_SLOTS],
+    cell: Option<Cell>,
+}
+impl LatticeCachePlane {
+    const EMPTY: Self = Self {
+        entries: [CachedLatticeGradient::EMPTY; LATTICE_CACHE_SLOTS],
+        cell: None,
+    };
+}
 type LatticeCacheTable = [[LatticeCachePlane; 3]; 2];
 
 thread_local! {
     static LATTICE_GRADIENT_CACHE: std::cell::RefCell<LatticeCacheTable> = const {
-        std::cell::RefCell::new([[[CachedLatticeGradient::EMPTY; LATTICE_CACHE_SLOTS]; 3]; 2])
+        std::cell::RefCell::new([[LatticeCachePlane::EMPTY; 3]; 2])
     };
 }
 
@@ -559,7 +579,7 @@ fn cached_gradient_impl(
     let hash = (x_bits.wrapping_mul(0x9e37_79b1) ^ y_bits.wrapping_mul(0x85eb_ca77).rotate_left(13))
         as usize;
     let slot_index = (hash ^ (hash >> 16)) & (LATTICE_CACHE_SLOTS - 1);
-    let entry = plane[slot_index];
+    let entry = plane.entries[slot_index];
     if entry.valid && entry.x_bits == x_bits && entry.y_bits == y_bits {
         quality.sine_grid_samples += u32::from(entry.grid_samples);
         quality.sine_residual_samples += u32::from(entry.residual_samples);
@@ -577,7 +597,7 @@ fn cached_gradient_impl(
         && delta.sine_interpolated_samples == 0
         && delta.normalizations == 1
     {
-        plane[slot_index] = CachedLatticeGradient {
+        plane.entries[slot_index] = CachedLatticeGradient {
             x_bits,
             y_bits,
             grad,
@@ -601,20 +621,44 @@ fn perlin(
     let y = point[1] - base[1];
     let ease_x = x * x * (3.0 - 2.0 * x);
     let ease_y = y * y * (3.0 - 2.0 * y);
-    let mut values = [0.0_f32; 4];
-    for (i, corner) in [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]]
-        .iter()
-        .enumerate()
-    {
-        let g = cached_gradient_impl(
-            plane,
-            [base[0] + corner[0], base[1] + corner[1]],
-            channel,
-            octave,
-            quality,
-        )?;
-        values[i] = dot([x - corner[0], y - corner[1]], g);
-    }
+    let key = base.map(f32::to_bits);
+    let cell = match plane.cell {
+        Some(cell) if cell.base == key => cell,
+        _ => {
+            let mut delta = Quality::default();
+            let mut gradients = [[0.0; 2]; 4];
+            for (g, [dx, dy]) in gradients
+                .iter_mut()
+                .zip([[0., 0.], [1., 0.], [0., 1.], [1., 1.]])
+            {
+                *g = cached_gradient_impl(
+                    plane,
+                    [base[0] + dx, base[1] + dy],
+                    channel,
+                    octave,
+                    &mut delta,
+                )?;
+            }
+            let cell = Cell {
+                base: key,
+                gradients,
+                quality: delta,
+            };
+            plane.cell = Some(cell);
+            cell
+        }
+    };
+    quality.sine_grid_samples += cell.quality.sine_grid_samples;
+    quality.sine_residual_samples += cell.quality.sine_residual_samples;
+    quality.sine_interpolated_samples += cell.quality.sine_interpolated_samples;
+    quality.normalizations += cell.quality.normalizations;
+    let [a, b, c, d] = cell.gradients;
+    let values = [
+        dot([x, y], a),
+        dot([x - 1., y], b),
+        dot([x, y - 1.], c),
+        dot([x - 1., y - 1.], d),
+    ];
     let upper = (values[1] - values[0]).mul_add(ease_x, values[0]);
     let lower = (values[3] - values[2]).mul_add(ease_x, values[2]);
     checked(

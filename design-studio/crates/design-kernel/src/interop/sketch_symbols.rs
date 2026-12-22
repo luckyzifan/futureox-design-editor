@@ -191,6 +191,7 @@ pub(super) fn layer_style_parts(
         files: &files,
         shared_paint_sources: BTreeMap::new(),
         shared_text_fonts: BTreeMap::new(),
+        shared_text_styles: BTreeMap::new(),
         futureox_archive: false,
         native_archive: false,
         ghent_symbols: false,

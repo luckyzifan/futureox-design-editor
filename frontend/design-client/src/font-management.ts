@@ -2,6 +2,7 @@ import { isBundledCjkTypeface, isBundledTypeface } from './bundled-import-fonts'
 import { bundledCjkFaceById, documentFontBudgetAllows } from './bundled-cjk-fonts'
 import type { Editor } from './engine'
 import { defaultTextStyle, type DesignDocument, type DesignNode } from './model'
+import { interfacePreference } from './interface-preference'
 import { commitPendingEdits } from './pending-edits'
 import { resourceLimits } from './resource-budget'
 import { explicitWeightSlots, hasExplicitRunWeight, lookupMatchedFont, namedInstanceWeight, preserveUnmatchedSourceRuns, resolveSourceFonts, sourceFonts, sourceNameResolved, type FontResource, type SourceFontRequest } from './font-matching'
@@ -40,6 +41,8 @@ export type FontEditOptions = {
   weight?: number
   /** Resolved face style. Absent leaves explicit run italics untouched. */
   italic?: boolean
+  /** Sketch keeps the text style link while the local font becomes an override. */
+  allowSharedOverride?: boolean
   extraResources?: ReadonlyArray<{ id: string; resource: FontResource }>
   extraSourceMatches?: Map<string, { id: string; resource: FontResource }>
 }
@@ -63,12 +66,14 @@ export function fontTargets(doc: DesignDocument, scope: FontScope, options: Font
     }
   }
   const ids = scope.kind === 'document' ? Object.keys(doc.nodes) : [...new Set(scope.ids)]
+  const allowSharedOverride = options.allowSharedOverride ??
+    (interfacePreference.getSnapshot().uiMode === 'sketch' && !options.detachSharedStyle)
   for (const id of ids) {
     result.visitedNodes++
     const n = doc.nodes[id]
     if (n?.kind !== 'text') continue
     if (blocked.has(id)) { result.skippedLocked++; continue }
-    if (n.styleRefs?.textStyle && !options.detachSharedStyle) { result.skippedLinked++; continue }
+    if (n.styleRefs?.textStyle && !options.detachSharedStyle && !(allowSharedOverride && scope.kind === 'selection')) { result.skippedLinked++; continue }
     // Document replacement changes authored master fields and existing overrides.
     // Never turn an inherited instance copy into an accidental local override.
     if (scope.kind === 'document' && (n.instanceOrigin || n.instance)) {
@@ -96,6 +101,14 @@ function scanUnmatchedEditableSourceFonts(doc: DesignDocument, visit: (name: str
       if (run && typeof name === 'string' && (run.fontId ?? base) === 'default' && !sourceNameResolved(source, name))
         visit(name, digest)
     }
+  }
+  for (const [id, style] of Object.entries(doc.designSystem?.styles ?? {})) {
+    if (style.kind !== 'text' || !style.value || typeof style.value !== 'object' || Array.isArray(style.value)) continue
+    const value = style.value as { fontId?: unknown }
+    if ((typeof value.fontId === 'string' ? value.fontId : 'default') !== 'default') continue
+    const { name, source } = sharedTextStyleFontSource(doc, id)
+    if (name && !sourceNameResolved(source, name))
+      visit(name, source.digest)
   }
 }
 export function unmatchedEditableSourceFontRequests(doc: DesignDocument): SourceFontRequest[] {
@@ -153,6 +166,35 @@ export function detachTextStyle(node: DesignNode) {
   delete node.styleRefs.textStyle
   if (!Object.keys(node.styleRefs).length) delete node.styleRefs
 }
+export function sharedTextStyleFontSource(doc: DesignDocument, styleId: string) {
+  const system = doc.designSystem
+  const direct = system?.fontSources?.[styleId]
+  const stored = (system?.sketchContainers?.sharedStyleFidelity as
+    Record<string, { model?: { value?: { fontId?: unknown } } }> | undefined)?.[styleId]?.model?.value?.fontId
+  const name = typeof direct?.style === 'string' ? direct.style
+    : typeof stored === 'string' && stored !== 'default' ? stored : undefined
+  const source = direct?.style ? direct : name ? { ...(direct ?? {}), style: name } : direct ?? {}
+  return { name, source }
+}
+
+export function pruneNonEmbeddedFontReferences(doc: DesignDocument, names: readonly (string | undefined)[]) {
+  const containers = doc.designSystem?.sketchContainers
+  const entries = containers?.nonEmbeddedFontReferences
+  if (!Array.isArray(entries) || !names.length) return
+  const gone = new Set(names.filter((name): name is string => typeof name === 'string' && name.length > 0)
+    .map(name => name.toLowerCase()))
+  if (!gone.size) return
+  const next = entries.filter(entry => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return true
+    const record = entry as { fontFamilyName?: unknown; postscriptNames?: unknown }
+    if (typeof record.fontFamilyName === 'string' && gone.has(record.fontFamilyName.toLowerCase())) return false
+    return !(Array.isArray(record.postscriptNames) && record.postscriptNames.some(name =>
+      typeof name === 'string' && gone.has(name.toLowerCase())))
+  })
+  if (next.length === entries.length) return
+  if (next.length) containers!.nonEmbeddedFontReferences = next
+  else delete containers!.nonEmbeddedFontReferences
+}
 /** Keep a linked shared text style in sync with a confirmed replacement or
  * source-font match. resolve_node derives the effective layer fontId from the
  * shared definition, so updating only the node snapshot would be overwritten. */
@@ -161,8 +203,11 @@ export function applySharedTextStyleFont(doc: DesignDocument, styleId: string, f
   if (!style || style.kind !== 'text' || !style.value || typeof style.value !== 'object' || Array.isArray(style.value)) return false
   const value = style.value as Record<string, unknown>
   const current = typeof value.fontId === 'string' ? value.fontId : 'default'
-  const changed = current !== fontId
-  if (changed) value.fontId = fontId
+  let changed = current !== fontId
+  if (changed) {
+    value.fontId = fontId
+    delete value.variations
+  }
   const fidelity = doc.designSystem?.sketchContainers?.sharedStyleFidelity as
     | Record<string, { model?: { value?: unknown } }>
     | undefined
@@ -171,7 +216,8 @@ export function applySharedTextStyleFont(doc: DesignDocument, styleId: string, f
     const record = modelValue as Record<string, unknown>
     if (record.fontId !== fontId) {
       record.fontId = fontId
-      return true
+      delete record.variations
+      changed = true
     }
   }
   return changed
@@ -279,6 +325,11 @@ export function applySelectionFont(editor: Editor, ids: readonly string[], fontI
       if (!resolvedSource && !weightChanged && !italicChanged && previousFontId === fontId && !n.textRuns?.some(run => run.fontId !== undefined) && !(options.detachSharedStyle && n.styleRefs?.textStyle)) continue
       changedNodes++; changedReferences++
       if (options.detachSharedStyle) detachTextStyle(n)
+      else if (n.styleRefs?.textStyle &&
+        (options.allowSharedOverride ?? interfacePreference.getSnapshot().uiMode === 'sketch')) {
+        n.sketchTextStyleOverridden = true
+        if (doc.schemaVersion < 26) doc.schemaVersion = 26
+      }
       if (n.textStyle) {
         n.textStyle.fontId = fontId
         if (previousFontId !== fontId) delete n.textStyle.variations
@@ -299,6 +350,15 @@ export function applySelectionFont(editor: Editor, ids: readonly string[], fontI
       }
     }
     pruneReplacedBundledFonts(doc, replacedBundled, fontId)
+    {
+      const embeddedNames: (string | undefined)[] = [resource?.postscript, resource?.family, fontId]
+      for (const item of options.extraResources ?? []) embeddedNames.push(item.resource.postscript, item.resource.family, item.id)
+      for (const id of [fontId, ...(options.extraResources ?? []).map(item => item.id)]) {
+        const font = doc.fonts?.[id]
+        if (font) embeddedNames.push(font.postscript, font.family)
+      }
+      pruneNonEmbeddedFontReferences(doc, embeddedNames)
+    }
     if (resource && bundledCjk) {
       // Test the final referenced resources after replacing the previous face.
       const otherFonts = { ...doc.fonts }
@@ -347,9 +407,34 @@ export function replaceFontReferences(editor: Editor, scope: FontScope, from: st
       }
       if (changed) {
         if (options.detachSharedStyle) detachTextStyle(n)
+        else if (n.styleRefs?.textStyle &&
+          (options.allowSharedOverride ?? interfacePreference.getSnapshot().uiMode === 'sketch')) {
+          n.sketchTextStyleOverridden = true
+          if (doc.schemaVersion < 26) doc.schemaVersion = 26
+        }
         changedNodes++; changedReferences += changed
       }
     }
+    if (scope.kind === 'document') {
+      for (const [styleId, style] of Object.entries(doc.designSystem?.styles ?? {})) {
+        if (style.kind !== 'text' || !style.value || typeof style.value !== 'object' || Array.isArray(style.value)) continue
+        const value = style.value as { fontId?: string; fallbacks?: string[]; variations?: unknown }
+        let changed = false
+        if (value.fontId === from) {
+          value.fontId = to
+          delete value.variations
+          applySharedTextStyleFont(doc, styleId, to)
+          changed = true
+        }
+        if (options.includeFallbacks && Array.isArray(value.fallbacks) && value.fallbacks.includes(from)) {
+          value.fallbacks = value.fallbacks.map(id => id === from ? to : id)
+          changed = true
+        }
+        if (changed) changedReferences++
+      }
+    }
+    pruneNonEmbeddedFontReferences(doc, [from, to, doc.fonts?.[from]?.postscript, doc.fonts?.[from]?.family,
+      doc.fonts?.[to]?.postscript, doc.fonts?.[to]?.family])
   }, undefined, targets.targets.map(target => target.id))
   const skipped = targets.skippedLocked + targets.skippedLinked
   return { ...targets, status: change?.status === 'rejected' ? 'rejected' : change?.status === 'committed' ? 'committed' : 'unchanged', changedNodes, changedReferences, visitedRuns,
@@ -402,6 +487,24 @@ export function matchSourceFontsInDocument(doc: DesignDocument, matches: Map<str
       if (n.styleRefs?.textStyle) applySharedTextStyleFont(doc, n.styleRefs.textStyle, match.id)
     }
   }
+  for (const [styleId, style] of Object.entries(doc.designSystem?.styles ?? {})) {
+    if (style.kind !== 'text' || !style.value || typeof style.value !== 'object' || Array.isArray(style.value)) continue
+    const value = style.value as { fontId?: unknown; weight?: number; variations?: unknown }
+    if ((typeof value.fontId === 'string' ? value.fontId : 'default') !== 'default') continue
+    const { name, source } = sharedTextStyleFontSource(doc, styleId)
+    if (!name) continue
+    const match = lookupMatchedFont(matches, name, source.digest)
+    if (!match) continue
+    install(match)
+    applySharedTextStyleFont(doc, styleId, match.id)
+    const weight = namedInstanceWeight(match.resource, name)
+    if (weight !== undefined && (value.weight ?? 400) === 400) value.weight = weight
+    changed++
+  }
+  pruneNonEmbeddedFontReferences(doc, [
+    ...[...matches.keys()].map(key => key.split('\0')[0]),
+    ...[...matches.values()].flatMap(match => [match.id, match.resource.postscript, match.resource.family]),
+  ])
   return { ...targets, changed, deferredInherited }
 }
 

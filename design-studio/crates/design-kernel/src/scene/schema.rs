@@ -3,7 +3,7 @@
 use super::FULL_DOCUMENT_VALIDATIONS;
 use super::{
     BTreeMap, Document, DocumentNodes, Effect, GRADIENT_SPREAD_SCHEMA, HashSet, Node, Paint,
-    validate_guides,
+    TEXT_BASELINE_OFFSET_SCHEMA, validate_guides,
 };
 
 impl Document {
@@ -62,6 +62,23 @@ impl Document {
             || crate::gradient_color::requires_schema38(self)
             || crate::mesh_gradient::requires_schema38(self)
             || crate::vector_brush::requires_schema38(self)
+    }
+    pub fn requires_schema43(&self) -> bool {
+        self.nodes.values().any(|node| {
+            node.text_runs.iter().any(|run| run.baseline_offset.is_some())
+                || node.instance.as_ref().is_some_and(|instance| {
+                    instance.overrides.values().any(|fields| {
+                        fields
+                            .get("textRuns")
+                            .and_then(serde_json::Value::as_array)
+                            .is_some_and(|runs| {
+                                runs.iter().any(|run| {
+                                    run.get("baselineOffset").is_some_and(|v| !v.is_null())
+                                })
+                            })
+                    })
+                })
+        })
     }
     pub fn requires_schema42(&self) -> bool {
         let present = |paint: &Paint| paint.spread_method.is_some();
@@ -505,11 +522,11 @@ impl Document {
     }
     fn validate_schema_gates_head(&self) -> Result<(), String> {
         let v = self.schema_version;
-        if v >= GRADIENT_SPREAD_SCHEMA {
+        if v >= TEXT_BASELINE_OFFSET_SCHEMA {
             return Ok(());
         }
         // Single fused scan across all nodes instead of up to 16 separate
-        // whole-document passes when `schema_version < 42`. Bit flags preserve
+        // whole-document passes when `schema_version < 43`. Bit flags preserve
         // the exact error message and precedence order of each gate.
         const S38_SHARED_CORNERS: u32 = 1 << 0;
         const S38_RANGE_AXES: u32 = 1 << 1;
@@ -526,9 +543,11 @@ impl Document {
         const S19_ZOOM_BLUR: u32 = 1 << 12;
         const S18_SPATIAL_BLUR: u32 = 1 << 13;
         const S17_COLOR_CTRL: u32 = 1 << 14;
+        const S43_BASELINE_OFFSET: u32 = 1 << 15;
 
         let check38 = v < 38;
         let check42 = v < GRADIENT_SPREAD_SCHEMA;
+        let check43 = v < TEXT_BASELINE_OFFSET_SCHEMA;
         let check27 = v < 27;
         let check21 = v < 21;
         let check33 = v < 33;
@@ -591,6 +610,9 @@ impl Document {
                     }
                     if check21 && (r.letter_spacing.is_some() || r.line_height.is_some()) {
                         flags |= S21_RUN_SPACING;
+                    }
+                    if check43 && r.baseline_offset.is_some() {
+                        flags |= S43_BASELINE_OFFSET;
                     }
                     if let Some(p) = &r.paragraph {
                         if check20 {
@@ -734,6 +756,9 @@ impl Document {
                                     || r.get("lineHeight").is_some_and(|v| !v.is_null()))
                             {
                                 flags |= S21_RUN_SPACING;
+                            }
+                            if check43 && r.get("baselineOffset").is_some_and(|v| !v.is_null()) {
+                                flags |= S43_BASELINE_OFFSET;
                             }
                             if let Some(p) = r.get("paragraph").filter(|v| !v.is_null()) {
                                 if check20 {
@@ -998,6 +1023,9 @@ impl Document {
         if flags & S42_SPREAD != 0 {
             return Err("Gradient spread methods require document schema 42".into());
         }
+        if flags & S43_BASELINE_OFFSET != 0 {
+            return Err("Text baseline offsets require document schema 43".into());
+        }
         if flags & S27_ITALIC != 0 {
             return Err("Italic text runs require schema 27".into());
         }
@@ -1130,7 +1158,7 @@ impl Document {
         {
             return Err("Ruler guide limit exceeded".into());
         }
-        if self.schema_version > GRADIENT_SPREAD_SCHEMA {
+        if self.schema_version > TEXT_BASELINE_OFFSET_SCHEMA {
             return Err("Document schema version is newer than this application supports".into());
         }
         if self.schema_version < 1

@@ -6,6 +6,7 @@ import { interfacePreference } from './interface-preference'
 import { commitPendingEdits } from './pending-edits'
 import { interactivePath } from './selection-hierarchy'
 import { applySketchLayerStyle } from './sketch-layer-style'
+import { applySketchTextStyle } from './sketch-text-style'
 import { setSketchNodeBinding } from './sketch-node-bindings'
 import { sketchComponentEntries } from './sketch-variants'
 
@@ -126,7 +127,9 @@ export function replaceSketchSelection(editor:Editor,target:ReplaceSelection,sou
       if(target.kind==='component') {
         replaceComponent(doc,target.page,n,source,parents.get(id))
       } else if(target.kind==='text') {
-        n.styleRefs = { ...n.styleRefs, textStyle: source }
+        const style=doc.designSystem!.styles[source]
+        if (style?.kind === 'text') applySketchTextStyle(doc, n, source, style)
+        else n.styleRefs = { ...n.styleRefs, textStyle: source }
       } else {
         const style=doc.designSystem!.styles[source]
         // Replacing a style also removes effects and borders absent from

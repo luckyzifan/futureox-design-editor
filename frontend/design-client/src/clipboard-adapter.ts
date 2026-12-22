@@ -8,6 +8,7 @@ export const CLIPBOARD_TEXT_PREFIX = 'FORMA-NODES-V1\n'
 export const CLIPBOARD_FORMA_TYPE = 'web application/x-forma-nodes-v1'
 const nativePngType = 'web application/x-forma-png-v1'
 const priority = [CLIPBOARD_FORMA_TYPE, 'application/x-forma-nodes-v1', nativePngType, 'text/html', 'image/svg+xml', 'image/png', 'image/jpeg', 'image/webp', 'text/plain'] as const
+const richTextPriority = [CLIPBOARD_FORMA_TYPE, 'application/x-forma-nodes-v1', nativePngType, 'text/html', 'text/rtf', 'image/svg+xml', 'image/png', 'image/jpeg', 'image/webp', 'text/plain'] as const
 const figmaBufferRe = /(?:<!--|&lt;!--)\(figma\)([A-Za-z0-9+/=\s]+?)(?:\(\/figma\))?(?:-->|--&gt;)/
 const figmaMetaRe = /(?:<!--|&lt;!--)\(figmeta\)([A-Za-z0-9+/=\s]+?)(?:\(\/figmeta\))?(?:-->|--&gt;)/
 const base64Re = /^[A-Za-z0-9+/]+={0,2}$/
@@ -81,6 +82,19 @@ export function assertClipboardSize(value: string) {
   if (utf8ByteLength(value) > MAX_CLIPBOARD_BYTES) throw new Error(`剪贴板内容超过 ${Math.round(MAX_CLIPBOARD_BYTES / 1024 / 1024)} MiB`)
 }
 function unsupported(error: unknown) { return error instanceof Error && error.name === 'NotSupportedError' }
+async function blobText(blob: Blob): Promise<string> {
+  if (typeof blob.text === 'function') return blob.text()
+  if (typeof blob.arrayBuffer === 'function') return new TextDecoder().decode(await blob.arrayBuffer())
+  if (typeof FileReader !== 'undefined') {
+    return await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(typeof reader.result === 'string' ? reader.result : new TextDecoder().decode(reader.result as ArrayBuffer))
+      reader.onerror = () => reject(reader.error ?? new Error('Blob decode failed'))
+      reader.readAsText(blob)
+    })
+  }
+  return ''
+}
 async function imageDataUrl(blob: Blob, mime: string) {
   if (blob.size > MAX_CLIPBOARD_IMAGE_BYTES) throw new Error(`剪贴板图像超过 ${Math.round(MAX_CLIPBOARD_IMAGE_BYTES / 1024 / 1024)} MiB`)
   return bytesToDataUrl(await readBlobBytes(blob), mime)
@@ -89,7 +103,7 @@ async function imageDataUrl(blob: Blob, mime: string) {
 /** Read a single lossless representation. Never downgrade denied/invalid rich
  * content to text or an old in-memory copy. The document admission boundary
  * remains importClipboard/importSvg/image.decode in dispatchEditorCommand. */
-export async function readEditorClipboard(): Promise<DesktopClipboard | null> {
+export async function readEditorClipboard(options: { richText?: boolean } = {}): Promise<DesktopClipboard | null> {
   const native = desktopBridge()?.clipboard
   if (native) {
     const result = await native.read()
@@ -104,7 +118,11 @@ export async function readEditorClipboard(): Promise<DesktopClipboard | null> {
     if (items.length > 16) throw new Error('剪贴板项目过多')
     let htmlSvg: string | undefined
     let htmlPng: string | undefined
-    for (const mime of priority) {
+    let plainHtml: string | undefined
+    let rtf: string | undefined
+    let plainText: string | undefined
+    const order = options.richText ? richTextPriority : priority
+    for (const mime of order) {
       if ((mime === 'image/png' || mime === 'image/jpeg' || mime === 'image/webp' || mime === 'text/plain') && htmlSvg) {
         return { svg: htmlSvg }
       }
@@ -115,7 +133,8 @@ export async function readEditorClipboard(): Promise<DesktopClipboard | null> {
       if (blob.size > MAX_CLIPBOARD_BYTES) throw new Error(`剪贴板内容超过 ${Math.round(MAX_CLIPBOARD_BYTES / 1024 / 1024)} MiB`)
       // A MIME declaration must agree with the Blob; custom web types carry
       // their underlying type, so the exact custom type need not match.
-      if (!mime.startsWith('web ') && blob.type && blob.type !== mime) throw new Error('剪贴板 MIME 类型不一致')
+      if (!mime.startsWith('web ') && blob.type && blob.type !== mime &&
+          !(mime === 'text/rtf' && blob.type === 'application/rtf')) throw new Error('剪贴板 MIME 类型不一致')
       if (mime === nativePngType) {
         if (blob.type && !['image/png', 'application/x-forma-png-v1', nativePngType].includes(blob.type)) throw new Error('剪贴板 MIME 类型不一致')
         return { image: await imageDataUrl(blob, 'image/png'), pngScale: 2 }
@@ -123,20 +142,34 @@ export async function readEditorClipboard(): Promise<DesktopClipboard | null> {
       if (mime === 'image/png' || mime === 'image/jpeg' || mime === 'image/webp') {
         return { image: await imageDataUrl(blob, mime) }
       }
-      const text = await blob.text(); assertClipboardSize(text)
+      const text = await blobText(blob); assertClipboardSize(text)
       if (mime === 'text/html') {
         const extracted = extractHtmlClipboard(text)
-        if (!extracted) continue
+        if (!extracted) {
+          if (options.richText) plainHtml = text
+          continue
+        }
         if ('htmlSvg' in extracted) { htmlSvg = extracted.htmlSvg; continue }
         if ('htmlPng' in extracted) { htmlPng = extracted.htmlPng; continue }
         return extracted
       }
+      if (mime === 'text/rtf') { rtf = text; continue }
       if (mime === 'image/svg+xml') return { svg: text }
-      if (mime === 'text/plain') return { text }
+      if (mime === 'text/plain') {
+        if (options.richText && (plainHtml !== undefined || rtf !== undefined)) { plainText = text; continue }
+        return { text }
+      }
       return { forma: text }
     }
     if (htmlSvg) return { svg: htmlSvg }
     if (htmlPng) return { image: `data:image/png;base64,${htmlPng}` }
+    if (options.richText && (plainHtml !== undefined || rtf !== undefined || plainText !== undefined)) {
+      return {
+        ...(plainHtml !== undefined ? { html: plainHtml } : {}),
+        ...(rtf !== undefined ? { rtf } : {}),
+        ...(plainText !== undefined ? { text: plainText } : {}),
+      }
+    }
     // An available clipboard with no supported types must not revive a prior
     // internal copy. This differs deliberately from an unavailable API (null).
     if (items.length) throw new Error('剪贴板没有支持的图层、SVG、图片或文字格式')

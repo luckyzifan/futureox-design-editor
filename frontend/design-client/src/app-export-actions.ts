@@ -9,6 +9,7 @@ import { sketchExportBlockedLayers, sketchExportFailureNotice, sketchExportFailu
 import { sketchBakedReadyText, sketchDedupedFontsReadyText, sketchExportPathsReadyText, sketchExportReadyBaseText, sketchImageAppearanceReadyText, sketchNoPageRasterizeError, sketchRasterizedPngText } from './sketch-compat-messages'
 import { DEFAULT_SKETCH_MESH_RASTER_SIZE, sketchExportMeshPresent, useSketchExportReview } from './SketchExportReview'
 import { figExportDiscardableRefusal, figExportFailureNotice, figExportFailureText } from './fig-export-failure-text'
+import { selectionExportTarget } from './export-metadata'
 import { Editor } from './engine'
 import { saveSingleExportBytes } from './export-delivery'
 import { exportFigInWorker, exportFigRelaxedInWorker, exportSketchBakedInWorker, exportSketchImageAppearanceInWorker, exportSketchReportInWorker } from './import-file-worker'
@@ -20,6 +21,7 @@ import type { InterfaceLocale } from './interface-preference'
 
 type ExportContext = {
   editor: Editor
+  uiMode: 'figma' | 'sketch'
   locale: InterfaceLocale
   exports: ExportOwner
   setMenu(open: boolean): void
@@ -35,7 +37,7 @@ type ExportContext = {
 }
 
 export function createExportActions({
-  editor, locale, exports, setSketchImageAppearance, setExportRefusalChoice, exportRefusalChoiceBusy, setExportRefusalChoiceBusy,
+  editor, uiMode, locale, exports, setSketchImageAppearance, setExportRefusalChoice, exportRefusalChoiceBusy, setExportRefusalChoiceBusy,
   figReview, sketchReview, sketchImageAppearanceBusy, setSketchImageAppearanceBusy, setMenu, currentLibrary,
 }: ExportContext) {
   async function generateExport(format: 'svg' | 'png' | 'visual-svg') {
@@ -49,9 +51,12 @@ export function createExportActions({
       editor.notify('正在生成导出预览…', { key: 'exportPreviewGenerating' })
       const module = await import('./export')
       if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
+      const target = request.selection.length
+        ? selectionExportTarget(request.document, request.selection, uiMode === 'figma')
+        : undefined
       const result = format === 'visual-svg'
         ? await module.exportVisualSvg(request.document, request.page)
-        : await module.exportImage(request.document, request.page, format, format === 'svg' ? 1 : 2, undefined, request.signal)
+        : await module.exportImage(request.document, request.page, format, format === 'svg' ? 1 : 2, undefined, request.signal, target)
       if (exports.publish(request, result)) { trace.result(ActionOutcome.observed); editor.notify('导出文件已生成', { key: 'exportFileReady' }) } else trace.result(ActionOutcome.cancelled, ActionReason.superseded)
     } catch (error) { trace.result(ActionOutcome.rejected, ActionReason.validation);
       if (!request || request.isCurrent()) { desktopPet.event('error'); editor.notify(String(error)) }

@@ -136,3 +136,12 @@ test('#4678 readDesignClipboard prefers structured Figma/Forma text/html over fa
   { svg: fallbackSvg },
  )
 })
+
+test('#5261 desktop clipboard carries plain HTML and RTF rich text without dropping them', async () => {
+ const html = '<b>Bold</b>', rtf = '{\\rtf1\\b Bold}'
+ let written
+ await writeDesignClipboard({ write: async value => { written = value } }, ClipboardItem, null, { html, rtf, text: 'Bold' }, 64 * 1024)
+ assert.deepEqual(written[0].types, ['text/plain', 'text/html', 'text/rtf'])
+ const back = await readDesignClipboard({ read: async () => [new ClipboardItem({ 'text/html': html, 'text/rtf': rtf, 'text/plain': 'Bold' })] }, 64 * 1024)
+ assert.deepEqual(back, { html, rtf, text: 'Bold' })
+})

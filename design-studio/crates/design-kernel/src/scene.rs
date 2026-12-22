@@ -399,6 +399,9 @@ pub struct Node {
     /// Sketch retains the layer style link while local appearance is edited.
     #[serde(default, skip_serializing_if = "crate::components::is_false")]
     pub sketch_layer_style_overridden: bool,
+    /// Sketch retains the text style link while local typography is edited.
+    #[serde(default, skip_serializing_if = "crate::components::is_false")]
+    pub sketch_text_style_overridden: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mask_type: Option<String>,
     /// Ordered sibling clipping in Sketch. Shape masks already imply a chain start.
@@ -564,6 +567,7 @@ pub struct VideoPlaybackSettings {
     pub poster_time: Option<f64>,
 }
 pub const GRADIENT_SPREAD_SCHEMA: u32 = 42;
+pub const TEXT_BASELINE_OFFSET_SCHEMA: u32 = 43;
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum GradientSpread {
@@ -3730,6 +3734,9 @@ impl Document {
             }
             if n.sketch_layer_style_overridden && self.schema_version < 26 {
                 return Err("Local Sketch layer style overrides require schema 26".into());
+            }
+            if n.sketch_text_style_overridden && self.schema_version < 26 {
+                return Err("Local Sketch text style overrides require schema 26".into());
             }
             if self.schema_version < 29
                 && n.sizing

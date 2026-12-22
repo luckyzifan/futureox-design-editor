@@ -2547,3 +2547,103 @@ fn checkerboard_phase_is_screen_anchored_under_integer_tile_pans_3531() {
         }
     }
 }
+
+fn shared_raster_export_doc() -> String {
+    json!({
+        "schemaVersion": 15,
+        "id": "shared-raster-export",
+        "name": "shared raster export",
+        "pages": [
+            {"id": "cover", "name": "Cover", "children": ["cover-note"], "background": "#ffffff"},
+            {"id": "typography", "name": "Typography", "children": ["type-note"], "background": "#eeeeee"}
+        ],
+        "designSystem": {
+            "rasterAssets": {
+                "fd-raster:00000000-0000-4000-8000-000000000001": "data:image/png;base64,iVBORw0KGgo="
+            }
+        },
+        "nodes": {
+            "cover-note": {
+                "id": "cover-note", "kind": "rectangle", "width": 32, "height": 32,
+                "transform": [1, 0, 0, 1, 4, 4],
+                "fills": [{"kind": "solid", "color": "#ff0000"}]
+            },
+            "type-note": {
+                "id": "type-note", "kind": "rectangle", "width": 32, "height": 32,
+                "transform": [1, 0, 0, 1, 8, 8],
+                "fills": [{"kind": "solid", "color": "#0000ff"}]
+            }
+        }
+    })
+    .to_string()
+}
+
+#[test]
+fn shared_raster_page_switch_renders_each_page_without_stale_revision() {
+    let document = shared_raster_export_doc();
+    let mut assembled = Engine::new();
+    assembled.load_document(&document).unwrap();
+    let mut updated = Engine::new();
+    updated.load_document(&document).unwrap();
+    for page in ["cover", "typography", "cover", "typography"] {
+        let mut options = frame(View { x: 0., y: 0., zoom: 1. }, 64, 64);
+        options.page_id = page.into();
+        let mut reference = Engine::new();
+        reference.load_document(&document).unwrap();
+        let expected = reference.render_unretained(&options).unwrap();
+        let direct = assembled.render_tiled_frame(&options, None).unwrap();
+        assert_eq!(direct.rgba, expected, "assembled {page}");
+        let visible = assembled.tiled_visible_tiles(&options).unwrap();
+        assert!(!visible.tiles.is_empty(), "visible tiles {page}");
+        assert!(visible.tiles.iter().all(|tile| tile.content_revision == assembled.content_revision()));
+        let payload = updated.update_tiled_frame(&options, None).unwrap();
+        assert_eq!(assemble_rgba(&payload, &options), expected, "updated {page}");
+    }
+}
+
+struct PrepareMovesRevision {
+    inner: CountingSource,
+    revision: u64,
+}
+
+impl TileRasterizer for PrepareMovesRevision {
+    fn rasterize_tile(
+        &mut self,
+        request: &futureox_design_kernel::tiled_renderer::TileRequest,
+    ) -> Result<Vec<u8>, String> {
+        self.inner.rasterize_tile(request)
+    }
+}
+
+impl TileRasterSource for PrepareMovesRevision {
+    fn content_revision(&self) -> u64 {
+        self.revision
+    }
+
+    fn prepare(&mut self, options: &RenderOptions) -> Result<(), String> {
+        self.inner.prepare(options)?;
+        self.revision += 1;
+        Ok(())
+    }
+
+    fn spawn_worker(&self) -> Option<Box<dyn TileRasterizer + Send>> {
+        self.inner.spawn_worker()
+    }
+}
+
+#[test]
+fn prepare_changing_source_revision_fails_before_rasterizing() {
+    let mut engine = Engine::new();
+    engine.load_document(&doc()).unwrap();
+    let revision = engine.content_revision();
+    let mut source = PrepareMovesRevision { inner: CountingSource::new(engine), revision };
+    let mut renderer = TiledRenderer::default();
+    let options = frame(View { x: 0., y: 0., zoom: 1. }, 512, 512);
+    let instruction = instruction(&source.inner.engine, [0., 0., 512., 512.], 1.);
+    let error = renderer
+        .update_with_instruction(&mut source, &options, &instruction, None)
+        .expect_err("prepare moved source revision");
+    assert!(error.contains("Raster source revision"), "{error}");
+    assert_eq!(source.inner.rasterized(), 0);
+    assert_eq!(renderer.resident_tile_count(), 0);
+}

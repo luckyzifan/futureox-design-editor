@@ -2029,3 +2029,231 @@ mod tests {
         assert!((g.light_angle - (-60.0)).abs() < 1e-9);
     }
 }
+
+/// Native Sketch list markers live on paragraphStyle.textLists (outermost to
+/// innermost NSTextList dictionaries). Bullet uses the Apple disc marker and
+/// ordered lists the decimal marker at every authored indent level.
+pub(super) fn apply_native_text_lists(
+    para: &mut Map<String, Value>,
+    style_list: &str,
+    style_level: Option<u8>,
+    paragraph: Option<&crate::font::TextParagraph>,
+) {
+    let (kind, level) = match paragraph {
+        Some(p) if p.list == "none" => return,
+        Some(p) if !p.list.is_empty() => (p.list.as_str(), p.list_level.or(style_level)),
+        _ => (style_list, style_level),
+    };
+    if !matches!(kind, "bullet" | "ordered") {
+        return;
+    }
+    let marker = if kind == "ordered" { "{decimal}." } else { "{disc}" };
+    let depth = usize::from(level.unwrap_or(0).min(4)) + 1;
+    let lists: Vec<Value> = (0..depth)
+        .map(|_| json!({"_class": "textList", "markerFormat": marker, "listOptions": 0}))
+        .collect();
+    para.insert("textLists".into(), Value::Array(lists));
+}
+
+pub(super) fn native_paragraph_style(
+    style: &crate::font::TextStyle,
+    font_size: f64,
+) -> Map<String, Value> {
+    let mut para = Map::new();
+    para.insert("_class".into(), json!("paragraphStyle"));
+    para.insert("alignment".into(), json!(super::sketch_export::paragraph_alignment(&style.align)));
+    if !style.line_height_auto {
+        let px = style.line_height_at(font_size);
+        para.insert("minimumLineHeight".into(), json!(px));
+        para.insert("maximumLineHeight".into(), json!(px));
+    }
+    if style.paragraph_spacing != 0. {
+        para.insert("paragraphSpacing".into(), json!(style.paragraph_spacing));
+    }
+    if style.paragraph_indent != 0. {
+        para.insert("firstLineHeadIndent".into(), json!(style.paragraph_indent));
+    }
+    apply_native_text_lists(&mut para, &style.list, style.list_level, None);
+    para
+}
+
+/// Shared text styles carry typography, optional color, native OpenType
+/// selectors, lists, and the two Sketch include flags.
+pub(super) fn export_sketch_shared_text_style(
+    doc: &Document,
+    style_id: &str,
+    shared: &crate::design_system::SharedStyle,
+    system: &crate::design_system::DesignSystem,
+    images: &mut super::sketch_export::ExportedImages,
+) -> Result<Value> {
+    use super::sketch_export::{
+        hex_to_rgba, sketch_font_descriptor, sketch_id, sketch_shared_style_id,
+    };
+    let style: Option<crate::font::TextStyle> = serde_json::from_value(shared.value.clone()).ok();
+    let font_size = shared
+        .value
+        .get("fontSize")
+        .and_then(Value::as_f64)
+        .filter(|size| (1. ..=4096.).contains(size))
+        .unwrap_or(16.);
+    let original_face = system
+        .sketch_containers
+        .get("sharedStyleFidelity")
+        .and_then(|styles| styles.get(style_id))
+        .and_then(|f| f.pointer("/model/value/fontId"))
+        .and_then(Value::as_str)
+        .filter(|name| {
+            *name != "default"
+                && !name.is_empty()
+                && name.len() <= 128
+                && !name.chars().any(char::is_control)
+        });
+    let mut style_lossy = Vec::new();
+    let mut encoded = style.as_ref().map(|s| {
+        let mut descriptor = sketch_font_descriptor(
+            doc,
+            &mut images.font_weight_axes,
+            &s.font_id,
+            font_size,
+            s.weight,
+            original_face,
+        );
+        if let Some(settings) = super::text_features::style_settings(s, &mut style_lossy) {
+            descriptor["attributes"]["featureSettings"] = settings;
+        }
+        let embedded_static = doc.fonts.contains_key(&s.font_id)
+            && !images
+                .font_weight_axes
+                .get(&s.font_id)
+                .copied()
+                .unwrap_or(false);
+        if !embedded_static && s.weight != 400. {
+            descriptor["attributes"]["variation"]["2003265652"] =
+                json!(s.weight.to_string().parse::<f64>().unwrap_or(f64::from(s.weight)));
+        }
+        for axis in &s.variations {
+            if let Ok(bytes) = axis.tag.as_bytes().try_into() {
+                descriptor["attributes"]["variation"][u32::from_be_bytes(bytes).to_string()] =
+                    json!(axis.value);
+            }
+        }
+        let mut para = native_paragraph_style(s, font_size);
+        para.insert(
+            "allowsDefaultTighteningForTruncation".into(),
+            json!(0),
+        );
+        json!({
+            "_class": "textStyle",
+            "verticalAlignment": match s.vertical_align.as_str() { "center" => 1, "bottom" => 2, _ => 0 },
+            "encodedAttributes": {
+                "MSAttributedStringFontAttribute": descriptor,
+                "kerning": s.letter_spacing,
+                "paragraphStyle": para,
+                "allowsDefaultTighteningForTruncation": 0
+            }
+        })
+    });
+    if let (Some(text), Some(color)) = (
+        encoded.as_mut(),
+        shared.value.get("color").and_then(Value::as_str),
+    ) {
+        text["encodedAttributes"]["MSAttributedStringColorAttribute"] =
+            hex_to_rgba(color, 1., images.color_settings.unwrap_or_default())?;
+    }
+    if let Some(text) = encoded.as_mut() {
+        if shared.value.get("underline").and_then(Value::as_bool) == Some(true) {
+            text["encodedAttributes"]["underlineStyle"] = json!(1);
+        }
+        if shared.value.get("strikethrough").and_then(Value::as_bool) == Some(true) {
+            text["encodedAttributes"]["strikethroughStyle"] = json!(1);
+        }
+        match style.as_ref().map(|s| s.text_case) {
+            Some(crate::font::TextCase::Upper) => {
+                text["encodedAttributes"]["MSAttributedStringTextTransformAttribute"] = json!(1);
+            }
+            Some(crate::font::TextCase::Lower) => {
+                text["encodedAttributes"]["MSAttributedStringTextTransformAttribute"] = json!(2);
+            }
+            _ => {}
+        }
+        if shared.value.get("italic").and_then(Value::as_bool) == Some(true) {
+            text["italic"] = json!(true);
+        }
+        for flag in ["includeColor", "includeAlignment"] {
+            if shared.value.get(flag).and_then(Value::as_bool) == Some(false) {
+                text[flag] = json!(false);
+            }
+        }
+    }
+    let text_style_value = encoded.unwrap_or(Value::Null);
+    let mut object = json!({
+        "_class": "sharedStyle",
+        "do_objectID": sketch_shared_style_id(style_id),
+        "name": shared.name,
+        "value": {
+            "_class": "style",
+            "do_objectID": sketch_id(&format!("{style_id}-value")),
+            "textStyle": text_style_value
+        }
+    });
+    for flag in ["includeColor", "includeAlignment"] {
+        if shared.value.get(flag).and_then(Value::as_bool) == Some(false) {
+            object[flag] = json!(false);
+            object["value"][flag] = json!(false);
+        }
+    }
+    super::sketch_export_compat::attach_shared_style_lossy(&mut object, &style_lossy);
+    Ok(object)
+}
+
+pub(super) fn sketch_native_text_list(paragraph: &Value) -> Option<(String, Option<u8>)> {
+    let lists = paragraph.get("textLists")?.as_array()?;
+    if lists.is_empty() {
+        return None;
+    }
+    let marker = lists
+        .iter()
+        .rev()
+        .find_map(|entry| entry.get("markerFormat").and_then(Value::as_str))
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let kind = if marker.contains("decimal")
+        || marker.contains("alpha")
+        || marker.contains("roman")
+        || marker.contains("cjk")
+        || marker.contains("ideograph")
+        || marker.contains("currency")
+    {
+        "ordered"
+    } else {
+        "bullet"
+    };
+    let level = (lists.len().saturating_sub(1).min(4)) as u8;
+    Some((kind.into(), (level > 0).then_some(level)))
+}
+
+pub(super) fn sketch_text_attributed_override(local: &Value, shared: &Value) -> bool {
+    let fields = |attrs: &Value| {
+        let para = attrs.get("paragraphStyle");
+        json!({
+            "font": attrs.get("MSAttributedStringFontAttribute"),
+            "kerning": attrs.get("kerning"),
+            "underline": attrs.get("underlineStyle"),
+            "strike": attrs.get("strikethroughStyle"),
+            "case": attrs.get("MSAttributedStringTextTransformAttribute"),
+            "vertical": attrs.get("textStyleVerticalAlignmentKey"),
+            "color": attrs.get("MSAttributedStringColorAttribute"),
+            "paragraph": para.map(|p| json!({
+                "align": p.get("alignment"),
+                "min": p.get("minimumLineHeight"),
+                "max": p.get("maximumLineHeight"),
+                "spacing": p.get("paragraphSpacing"),
+                "indent": p.get("firstLineHeadIndent"),
+                "lineSpacing": p.get("lineSpacing"),
+                "multiple": p.get("lineHeightMultiple"),
+                "lists": p.get("textLists"),
+            })),
+        })
+    };
+    fields(local) != fields(shared)
+}
