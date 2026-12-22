@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createCanvasE2eDriver, installNativeInputObserver, verifyPackagedHostSecurity } from './lib/canvas-e2e-driver.mjs'
+import { verifyUnselectedColorSampling } from './lib/color-sample-readout.mjs'
 import { sha256File as hash } from './lib/hash-file.mjs'
 import { requirePlatform } from './lib/runner-platform.mjs'
 import { buildInputs } from './build-inputs.mjs'
@@ -214,18 +215,18 @@ try {
   checked('property eyedropper writes only the requested color through real canvas input')
   await canvas.focus();await key('Meta+z');await savedWhen(d=>d?.nodes[rectangle.id]?.fills[0].color===rectangle.fills[0].color)
   const beforeCancel=(await stored()).revision;await key('i');await key('Escape');await expect(canvas).toHaveClass(/canvas-select/);assert.equal((await stored()).revision,beforeCancel);checked('Escape cancels the canvas picker without creating a revision')
-  await key('Escape');await selection();const noSelection=(await stored()).document
+  await key('Escape');await selection();const samplingBefore=await stored(),noSelection=samplingBefore.document
   const oldClipboard=await page.evaluate(()=>window.coreDesktop.clipboard.read())
   try{
-    await key('i');await mouse('move',samplePoint);await expect(page.getByTestId('color-sample-label')).toContainText('#F5F5F5')
-    await key('Tab');await expect(page.getByTestId('color-sample-label')).toContainText('rgb(245, 245, 245)')
-    await mouse('click',samplePoint);await expect(canvas).toHaveClass(/canvas-select/)
-    await expect.poll(()=>page.evaluate(async()=>(await window.coreDesktop.clipboard.read()).text)).toBe('rgb(245, 245, 245)')
-    assert.deepEqual((await stored()).document,noSelection)
-    await key('i');await mouse('move',samplePoint);await key('Tab');await expect(page.getByTestId('color-sample-label')).toContainText('hsl(0, 0%, 96%)')
-    await key('Tab');await expect(page.getByTestId('color-sample-label')).toContainText('hsb(0, 0%, 96%)')
-    await key('Tab');await expect(page.getByTestId('color-sample-label')).toContainText('#F5F5F5');await key('Escape')
-    checked('unselected eyedropper copies the sampled value to the real clipboard; Tab cycles HEX/RGB/HSL/HSB without document edits')
+    const readouts=await verifyUnselectedColorSampling({
+      page,expect,key,mouse,canvas,samplePoint,hex:'#f5f5f5',
+      assertDocumentUnchanged:async ({model,phase})=>{
+        const state=await stored()
+        assert.deepEqual(state.document,noSelection,`${model} ${phase} must not edit the document`)
+        assert.equal(state.revision,samplingBefore.revision,`${model} ${phase} must not create a document revision`)
+      },
+    })
+    checked('unselected eyedropper copies the sampled value to the real clipboard; Tab cycles HEX/RGB/HSL/HSB without document edits',{readouts})
   }finally{
     if(oldClipboard.status==='ok')await page.evaluate(value=>window.coreDesktop.clipboard.write(value),Object.fromEntries(Object.entries(oldClipboard).filter(([key])=>['text','svg','image','forma'].includes(key))))
   }
