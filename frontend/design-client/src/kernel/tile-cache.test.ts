@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { budgetTileLimit, displayTileBudget, MAX_DISPLAY_TILE_BYTES, devicePixelPhase, planTiles, tileLevel, TileCache, tilesCoverBounds } from './tile-cache'
+import { budgetTileLimit, displayTileBudget, MAX_DISPLAY_TILE_BYTES, devicePixelPhase, planTiles, sortTilesByDistance, tileLevel, TileCache, tilesCoverBounds } from './tile-cache'
 import { planTilesAligned } from './tile-plan-aligned'
 
 test('panning shares world tiles, including negative coordinates and gutters', () => {
@@ -68,4 +68,22 @@ test('fractional device camera phases get distinct exact samples and integer pan
     expect(Number.isInteger(screenX)).toBe(true)
     expect(-tile.x + tile.phaseX! + screenX).toBe(camera.x * dpr)
   }
+})
+
+test('distance ordering computes once per tile and preserves original ties', () => {
+  const tiles = [
+    { id: 'far', distance: 10 },
+    { id: 'near-a', distance: 1 },
+    { id: 'near-b', distance: 1 },
+    { id: 'middle', distance: 5 },
+  ]
+  const calls: string[] = []
+  const sorted = sortTilesByDistance(tiles, tile => {
+    calls.push(tile.id)
+    return tile.distance
+  })
+  expect(calls).toEqual(tiles.map(tile => tile.id))
+  expect(sorted.map(tile => tile.id)).toEqual(['near-a', 'near-b', 'middle', 'far'])
+  expect(sortTilesByDistance(tiles, () => 1)).toEqual(tiles)
+  expect(sorted).not.toBe(tiles)
 })

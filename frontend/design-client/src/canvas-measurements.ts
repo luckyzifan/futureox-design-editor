@@ -277,31 +277,9 @@ function finiteBox(selection: Bounds) {
     && selection.width >= -EPS && selection.height >= -EPS
 }
 
-/** Exits of the line through the box center, as signed distances along a unit normal. */
-function centerExits(selection: Bounds, nx: number, ny: number): { neg: number; pos: number } | null {
-  const cx = selection.x + selection.width / 2
-  const cy = selection.y + selection.height / 2
-  let tMin = -Infinity
-  let tMax = Infinity
-  const slab = (origin: number, min: number, max: number, component: number) => {
-    if (Math.abs(component) <= EPS) return origin >= min - EPS && origin <= max + EPS
-    let near = (min - origin) / component
-    let far = (max - origin) / component
-    if (near > far) { const swap = near; near = far; far = swap }
-    tMin = Math.max(tMin, near)
-    tMax = Math.min(tMax, far)
-    return tMax + EPS >= tMin
-  }
-  if (!slab(cx, selection.x, selection.x + selection.width, nx)) return null
-  if (!slab(cy, selection.y, selection.y + selection.height, ny)) return null
-  if (!(tMin <= EPS && tMax >= -EPS)) return null
-  return { neg: tMin, pos: tMax }
-}
-
 /** Perpendicular gap from the selection bounds to a guide that is tilted in page space.
- * The line runs through the bounds center, which is the same cross-axis an
- * axis-aligned guide uses. One segment when the guide is outside; both sides
- * when it crosses. A zero-length side is omitted. */
+ * Uses the exact box support-function half-extent along the guide normal so
+ * corner-touching guides measure 0 px and interior cuts split cleanly (#4944). */
 function measureRotatedGuide(selection: Bounds, from: Point, to: Point): Measurement[] {
   if (!finiteBox(selection)) return []
   const dx = to.x - from.x, dy = to.y - from.y
@@ -310,12 +288,10 @@ function measureRotatedGuide(selection: Bounds, from: Point, to: Point): Measure
   const nx = -dy / len, ny = dx / len
   const cx = selection.x + selection.width / 2
   const cy = selection.y + selection.height / 2
-  const exits = centerExits(selection, nx, ny)
-  if (!exits) return []
+  const halfExtent = Math.abs(nx) * (selection.width / 2) + Math.abs(ny) * (selection.height / 2)
+  const neg = -halfExtent, pos = halfExtent
   const tGuide = from.x * nx + from.y * ny - (cx * nx + cy * ny)
-  const at = (t: number): Point => ({ x: cx + nx * t, y: cy + ny * t })
-  const side = (t0: number, t1: number): Measurement | null => {
-    const start = at(t0), end = at(t1)
+  const makeSegment = (start: Point, end: Point): Measurement | null => {
     const spanX = end.x - start.x, spanY = end.y - start.y
     const distance = Math.hypot(spanX, spanY)
     if (distance <= EPS) return null
@@ -324,10 +300,20 @@ function measureRotatedGuide(selection: Bounds, from: Point, to: Point): Measure
       axis: Math.abs(spanX) >= Math.abs(spanY) ? 'horizontal' : 'vertical',
     }
   }
-  if (tGuide >= exits.neg - EPS && tGuide <= exits.pos + EPS) {
-    return [side(exits.neg, tGuide), side(tGuide, exits.pos)].filter((item): item is Measurement => item !== null)
+  const supportPoint = (sign: 1 | -1): Point => ({
+    x: cx + (Math.abs(nx) <= EPS ? 0 : sign * nx > 0 ? selection.width / 2 : -selection.width / 2),
+    y: cy + (Math.abs(ny) <= EPS ? 0 : sign * ny > 0 ? selection.height / 2 : -selection.height / 2),
+  })
+  if (tGuide >= neg - EPS && tGuide <= pos + EPS) {
+    const at = (t: number): Point => ({ x: cx + nx * t, y: cy + ny * t })
+    return [makeSegment(at(neg), at(tGuide)), makeSegment(at(tGuide), at(pos))]
+      .filter((item): item is Measurement => item !== null)
   }
-  const line = tGuide > exits.pos ? side(exits.pos, tGuide) : side(tGuide, exits.neg)
+  const sign: 1 | -1 = tGuide > pos ? 1 : -1
+  const anchor = supportPoint(sign)
+  const delta = tGuide - (sign > 0 ? pos : neg)
+  const end = { x: anchor.x + nx * delta, y: anchor.y + ny * delta }
+  const line = sign > 0 ? makeSegment(anchor, end) : makeSegment(end, anchor)
   return line ? [line] : []
 }
 

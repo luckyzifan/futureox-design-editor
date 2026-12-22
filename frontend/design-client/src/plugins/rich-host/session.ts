@@ -49,6 +49,7 @@ import {
   toFigmaEffects, toFigmaFills, type PluginImage,
 } from './figma-paints'
 import { PluginApiError, PluginClosed, PluginPromptSuspend, textReviewUnavailable } from './errors'
+import { readPluginSelfLockedIds, syncPluginSelfLockedIds } from './plugin-self-locked'
 import { createSketchHostSupport } from './sketch-host'
 import { handleSketchSessionVariable } from './sketch-session-variables'
 import type { SketchProcessRunner } from './sketch-process'
@@ -211,6 +212,7 @@ export type PluginSessionOptions = {
   runSketchCommand?: SketchProcessRunner
   /** Optional serializable Sketch action context for an action-launched command. */
   sketchActionContext?: Record<string, unknown>
+  sketchSelection?: { oldIds: readonly string[] }
 }
 type PendingFontImport = NonNullable<ReturnType<typeof planSystemFont>['pending']>
 const KINDS = new Set<Kind>(['slice', 'frame', 'section', 'group', 'rectangle', 'ellipse', 'polygon', 'star', 'line', 'vector', 'text'])
@@ -254,20 +256,17 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     undoGroupTail = receipt
     if (!continuingCompletedTurn) turnRollbackTail = receipt
   }
-  // Host-owned tracking of nodes that THIS Figma plugin session itself locked
-  // (e.g. live canvas preview clones in Easing Gradients, #4628). Pre-existing
-  // user-locked nodes are never admitted here and still fail with locked_node.
-  const selfLockedIds = new Set<string>()
+  const pluginName = options.name
+  const pluginId = options.pluginId
+  const storageScope = options.storageScope ?? pluginId
+  // Host-owned tracking of nodes that THIS plugin identity itself locked
+  // (e.g. Figma Easing Gradients #4628, Sketch Toggle Greyscale #4928).
+  // Pre-existing user-locked nodes and other plugins' locked nodes are never
+  // admitted here and still fail closed with locked_node.
+  const selfLockedIds = readPluginSelfLockedIds(editor, storageScope)
   const turnSelfLockedAdds = new Set<string>()
   const syncSelfLockedIds = (commitAdds: boolean) => {
-    if (commitAdds) {
-      for (const id of turnSelfLockedAdds) selfLockedIds.add(id)
-    }
-    turnSelfLockedAdds.clear()
-    for (const id of [...selfLockedIds]) {
-      const target = editor.authoredDocument.nodes[id]
-      if (!target || !target.locked) selfLockedIds.delete(id)
-    }
+    syncPluginSelfLockedIds(editor, storageScope, selfLockedIds, turnSelfLockedAdds, commitAdds)
   }
   const api = createEditorDesignAutomation(editor, undefined, [
     pluginDataExtension, figmaPluginGroupExtension, figmaPluginCloneExtension, figmaPluginExportSettingsExtension,
@@ -275,18 +274,13 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   ], {
     amendLast: amendLastForMutation,
     onMutationCommitted: noteMutationCommitted,
-    ...(options.sketchCompatibility ? {} : {
-      allowLockedIds: () => {
-        if (!turnSelfLockedAdds.size) return selfLockedIds
-        const combined = new Set(selfLockedIds)
-        for (const id of turnSelfLockedAdds) combined.add(id)
-        return combined
-      },
-    }),
+    allowLockedIds: () => {
+      if (!turnSelfLockedAdds.size) return selfLockedIds
+      const combined = new Set(selfLockedIds)
+      for (const id of turnSelfLockedAdds) combined.add(id)
+      return combined
+    },
   })
-  const pluginName = options.name
-  const pluginId = options.pluginId
-  const storageScope = options.storageScope ?? pluginId
   const mode = options.mode ?? 'default'
   const codegenLanguage = options.codegenLanguages?.[0] ?? 'plaintext'
   const codegenUnit = mode === 'codegen' ? options.codegenPreferences?.find((pref): pref is Extract<PluginCodegenPreference, { itemType: 'unit' }> =>
@@ -592,9 +586,9 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     imageUrls.set(dataUrlForImage(mime, base64), hash)
     return hash
   }
-  function requireDesignWrite() {
+  function requireDesignWrite(message = 'Dev inspection and codegen plugins cannot edit the design') {
     if (mode === 'inspect' || mode === 'codegen')
-      throw new PluginApiError('permission_denied', 'Dev inspection and codegen plugins cannot edit the design')
+      throw new PluginApiError('permission_denied', message)
   }
   function execute(method: string, params: Record<string, unknown>, mutate: boolean) {
     failIfReplaced()
@@ -687,7 +681,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     const bindings = key === 'fills' && Array.isArray(value)
       ? fillBindingWrites(value, currentDoc().nodes[id]?.bindings) : undefined
     workingPreview.set(id, candidate)
-    if (!options.sketchCompatibility && key === 'locked' && value === true) {
+    if (key === 'locked' && value === true) {
       const authored = currentDoc().nodes[id]
       if (!authored || !authored.locked || selfLockedIds.has(id)) {
         turnSelfLockedAdds.add(id)
@@ -2413,7 +2407,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       suspendedPrompt = null
       return request
     },
-    limits: hostLimits,
+    limits: hostLimits, beginParameterSuggestion() { calls = 0 },
     base64EncodeBytes(bytes: Uint8Array): string {
       assertCallable()
       if (bytes.byteLength > hostLimits.base64Bytes) throw new PluginApiError('plugin_limit', 'base64Encode input is too large')
@@ -2514,6 +2508,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         currentUser: LOCAL_USER, permissions, parameters, locale: options.locale ?? 'en-US',
         ...(options.sketchCompatibility ? { sketchCompatibility: true } : {}),
         ...(options.sketchActionContext ? { actionContext: options.sketchActionContext } : {}),
+        ...(options.sketchSelection ? { sketchSelection: options.sketchSelection } : {}),
         limits: {
           imageBytes: hostLimits.imageBytes,
           exportBase64Chars: hostLimits.exportBase64Chars,
@@ -2739,7 +2734,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           })
       }
       if (op === 'annotationsWrite') {
-        requireDesignWrite()
+        requireDesignWrite('Node annotations are read-only in Inspect and Codegen. To add annotations, use a Design-mode plugin with edit access.')
         flushQueued()
         const id = shortText(body.id, 'id', 80)
         assertDataTarget('node', id)

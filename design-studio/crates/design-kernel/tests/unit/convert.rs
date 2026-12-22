@@ -2400,9 +2400,7 @@ fn constraints_round_trip_with_center_reported() {
     child.constraints = Some(crate::layout::Constraints {
         horizontal: crate::layout::Anchor::End,
         vertical: crate::layout::Anchor::Stretch,
-        reference_width: None,
-        reference_height: None,
-        frame_scoped: None,
+        ..Default::default()
     });
     doc.pages[0].children.push("n3".into());
     doc.nodes.insert("n3".into(), child);
@@ -2417,9 +2415,7 @@ fn constraints_round_trip_with_center_reported() {
     child.constraints = Some(crate::layout::Constraints {
         horizontal: crate::layout::Anchor::Center,
         vertical: crate::layout::Anchor::Scale,
-        reference_width: None,
-        reference_height: None,
-        frame_scoped: None,
+        ..Default::default()
     });
     doc.pages[0].children.push("n3".into());
     doc.nodes.insert("n3".into(), child);

@@ -27,7 +27,7 @@ export function resizeGestureAxes(handle: number, proportional: boolean, world?:
 }
 export type SelectionMetric = 'x' | 'y' | 'width' | 'height' | 'rotation' | 'opacity'
 export function selectionMetric(node: DesignNode, field: SelectionMetric, doc?: DesignDocument, resolvedUnits?: PropertyUnits): number {
-  if (field === 'rotation') return figmaRotationDegrees(node.transform)
+  if (field === 'rotation') return figmaRotationDegrees(node.transform, node.id)
   if (field === 'opacity') return node.opacity * 100
   const units = resolvedUnits ?? (doc ? propertyUnits(doc, node.id) : { parentX: 1, parentY: 1, width: 1, height: 1 })
   if (field === 'x' || field === 'y') return (doc ? selectionParentBounds(doc, node.id, node.transform) : parentBounds(node))[field] * (field === 'x' ? units.parentX : units.parentY)
@@ -221,26 +221,12 @@ export function resizedNode(source: DesignNode, transform: Matrix, editedAxes?: 
   // Authored-axis projection. A non-uniform scale in a differently oriented
   // selection basis must not become a permanent shear, so the magnitude moves
   // into width/height and the axis direction stays.
-  let sx = (transform[0] * sourceLinear[0] + transform[1] * sourceLinear[1]) / xAxis
-  let sy = (transform[2] * sourceLinear[2] + transform[3] * sourceLinear[3]) / yAxis
   const detSource = sourceLinear[0] * sourceLinear[3] - sourceLinear[1] * sourceLinear[2]
   const detTransform = transform[0] * transform[3] - transform[1] * transform[2]
   const flipped = detSource * detTransform < 0
-  // At exactly 45° a mirrored candidate projects onto the authored axis with a
-  // cosine of ~0, collapsing the layer to 2e-14 px. Length ratios plus the
-  // determinant sign recover the intended mirror without inventing a shear.
   const sourceXLength = Math.sqrt(xAxis), sourceYLength = Math.sqrt(yAxis)
-  const sxLength = Math.hypot(transform[0], transform[1]), syLength = Math.hypot(transform[2], transform[3])
-  const degenerateX = Math.abs(sx) <= 1e-6 * sxLength / sourceXLength
-  const degenerateY = Math.abs(sy) <= 1e-6 * syLength / sourceYLength
-  const magnitudeX = sxLength / sourceXLength, magnitudeY = syLength / sourceYLength
-  if (degenerateX && degenerateY) { sx = magnitudeX; sy = (flipped ? -1 : 1) * magnitudeY }
-  else if (degenerateX) sx = (flipped ? -Math.sign(sy) : Math.sign(sy)) * magnitudeX
-  else if (degenerateY) sy = (flipped ? -Math.sign(sx) : Math.sign(sx)) * magnitudeY
-  if (![sx, sy].every(v => Number.isFinite(v) && v !== 0)) throw new Error('图层缩放矩阵无效')
-  // Property fields supply the authored axis, including exact-size writes.
-  // Canvas supplies handle/proportion intent explicitly as well. Legacy callers
-  // without an authored axis retain dual-axis semantics.
+  let scaleX: number, scaleY: number
+  let normalizedTransform: Matrix
   const axes = editedAxes ?? ['width', 'height'] as const
   const sizing = { ...defaultSizing(), ...source.sizing }
   for (const axis of axes) {
@@ -257,24 +243,73 @@ export function resizedNode(source: DesignNode, transform: Matrix, editedAxes?: 
   const unchangedSizing = !!source.sizing &&
     Object.keys(sizing).length === Object.keys(source.sizing).length &&
     (Object.keys(sizing) as (keyof typeof sizing)[]).every(k => Object.is(sizing[k], source.sizing![k]))
-  let mirrorX = sx < 0 ? -1 : 1, mirrorY = sy < 0 ? -1 : 1
-  const scaleX = Math.abs(sx), scaleY = Math.abs(sy)
-  let translateX = transform[4], translateY = transform[5]
-  // Pulling a text or frame handle across the opposite edge moves the origin in
-  // Figma/Sketch; it never mirrors glyphs or inverts the child coordinate space.
-  if ((source.kind === 'text' || source.kind === 'frame') && (mirrorX < 0 || mirrorY < 0)) {
-    const corners = (matrix: Matrix) => boxPoints({ x: 0, y: 0, width: source.width * scaleX, height: source.height * scaleY }).map(point => apply(matrix, point))
-    const signed = bounds(corners([sourceLinear[0] * mirrorX, sourceLinear[1] * mirrorX, sourceLinear[2] * mirrorY, sourceLinear[3] * mirrorY, translateX, translateY]))
-    const positive = bounds(corners([sourceLinear[0], sourceLinear[1], sourceLinear[2], sourceLinear[3], translateX, translateY]))
-    translateX += signed.x - positive.x
-    translateY += signed.y - positive.y
-    mirrorX = 1; mirrorY = 1
+  if (flipped) {
+    // 2x2 orthogonal polar decomposition of the reflected linear transform:
+    // preserves local width/height continuously across all angles (including
+    // 44° and 45°) without shear or cosine-projection collapse (#4944).
+    const signDet = detTransform < 0 ? -1 : 1
+    const qa = transform[0] + signDet * transform[3]
+    const qb = transform[1] - signDet * transform[2]
+    const qNorm = Math.hypot(qa, qb)
+    let u0: number, u1: number, v0: number, v1: number
+    if (qNorm > 1e-12) {
+      u0 = qa / qNorm; u1 = qb / qNorm
+      v0 = -signDet * u1; v1 = signDet * u0
+    } else {
+      const lx = Math.hypot(transform[0], transform[1])
+      if (!(lx > 1e-12)) throw new Error('图层缩放矩阵无效')
+      u0 = transform[0] / lx; u1 = transform[1] / lx
+      v0 = -signDet * u1; v1 = signDet * u0
+    }
+    const rawSx = (transform[0] * u0 + transform[1] * u1) / sourceXLength
+    const rawSy = (transform[2] * v0 + transform[3] * v1) / sourceYLength
+    scaleX = Math.abs(rawSx) > 1e-12 ? Math.abs(rawSx) : Math.hypot(transform[0], transform[1]) / sourceXLength
+    scaleY = Math.abs(rawSy) > 1e-12 ? Math.abs(rawSy) : Math.hypot(transform[2], transform[3]) / sourceYLength
+    if (![scaleX, scaleY].every(v => Number.isFinite(v) && v > 0)) throw new Error('图层缩放矩阵无效')
+    const sxSign = rawSx < 0 ? -1 : 1, sySign = rawSy < 0 ? -1 : 1
+    let bx0 = u0 * sxSign * sourceXLength, bx1 = u1 * sxSign * sourceXLength
+    let by0 = v0 * sySign * sourceYLength, by1 = v1 * sySign * sourceYLength
+    let translateX = transform[4], translateY = transform[5]
+    if (source.kind === 'text' || source.kind === 'frame') {
+      const corners = (matrix: Matrix) => boxPoints({ x: 0, y: 0, width: source.width * scaleX, height: source.height * scaleY }).map(point => apply(matrix, point))
+      const signed = bounds(corners([bx0, bx1, by0, by1, translateX, translateY]))
+      // Flip back to source orientation so text/frame never mirrors its glyphs or child coordinate space.
+      bx0 = -bx0; bx1 = -bx1
+      const positive = bounds(corners([bx0, bx1, by0, by1, translateX, translateY]))
+      translateX += signed.x - positive.x
+      translateY += signed.y - positive.y
+    }
+    normalizedTransform = [bx0, bx1, by0, by1, translateX, translateY]
+  } else {
+    let sx = (transform[0] * sourceLinear[0] + transform[1] * sourceLinear[1]) / xAxis
+    let sy = (transform[2] * sourceLinear[2] + transform[3] * sourceLinear[3]) / yAxis
+    const sxLength = Math.hypot(transform[0], transform[1]), syLength = Math.hypot(transform[2], transform[3])
+    const degenerateX = Math.abs(sx) <= 1e-6 * sxLength / sourceXLength
+    const degenerateY = Math.abs(sy) <= 1e-6 * syLength / sourceYLength
+    const magnitudeX = sxLength / sourceXLength, magnitudeY = syLength / sourceYLength
+    if (degenerateX && degenerateY) { sx = magnitudeX; sy = magnitudeY }
+    else if (degenerateX) sx = Math.sign(sy) * magnitudeX
+    else if (degenerateY) sy = Math.sign(sx) * magnitudeY
+    if (![sx, sy].every(v => Number.isFinite(v) && v !== 0)) throw new Error('图层缩放矩阵无效')
+    let mirrorX = sx < 0 ? -1 : 1, mirrorY = sy < 0 ? -1 : 1
+    scaleX = Math.abs(sx); scaleY = Math.abs(sy)
+    let translateX = transform[4], translateY = transform[5]
+    // Pulling a text or frame handle across the opposite edge moves the origin in
+    // Figma/Sketch; it never mirrors glyphs or inverts the child coordinate space.
+    if ((source.kind === 'text' || source.kind === 'frame') && (mirrorX < 0 || mirrorY < 0)) {
+      const corners = (matrix: Matrix) => boxPoints({ x: 0, y: 0, width: source.width * scaleX, height: source.height * scaleY }).map(point => apply(matrix, point))
+      const signed = bounds(corners([sourceLinear[0] * mirrorX, sourceLinear[1] * mirrorX, sourceLinear[2] * mirrorY, sourceLinear[3] * mirrorY, translateX, translateY]))
+      const positive = bounds(corners([sourceLinear[0], sourceLinear[1], sourceLinear[2], sourceLinear[3], translateX, translateY]))
+      translateX += signed.x - positive.x
+      translateY += signed.y - positive.y
+      mirrorX = 1; mirrorY = 1
+    }
+    normalizedTransform = [
+      sourceLinear[0] * mirrorX, sourceLinear[1] * mirrorX,
+      sourceLinear[2] * mirrorY, sourceLinear[3] * mirrorY,
+      translateX, translateY,
+    ]
   }
-  const normalizedTransform: Matrix = [
-    sourceLinear[0] * mirrorX, sourceLinear[1] * mirrorX,
-    sourceLinear[2] * mirrorY, sourceLinear[3] * mirrorY,
-    translateX, translateY,
-  ]
   const point = (p: { x: number; y: number }) => ({ x: p.x * scaleX, y: p.y * scaleY })
   return {
     transform: normalizedTransform,

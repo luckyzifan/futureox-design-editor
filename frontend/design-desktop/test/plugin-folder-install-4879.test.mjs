@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { createDesktopPluginHost } from '../src/ipc-plugin-handlers.mjs'
+import { PLUGIN_UI_BYTES } from '../src/plugin-package.mjs'
 import { resultError } from '../src/security.mjs'
 
 async function writePluginFolder(root, manifest, files = {}) {
@@ -344,3 +345,87 @@ test('#4879 folder install supports manifests without an id and keeps localized 
     assert.match(chinese.message, /插件/)
   }
 })
+
+test('#4926 folder installs beyond 32 plugins remain launchable and keep package validation and size limits', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'futureox-folder-install-4926-'))
+  const state = createHost(root, null)
+  try {
+    for (let index = 0; index < 32; index++) {
+      await writePluginFolder(path.join(root, 'plugins', `existing-${String(index).padStart(2, '0')}`), {
+        name: `Existing ${index}`, id: `local.existing.4926.${index}`, api: '1.0.0', main: 'code.js', editorType: ['figma'],
+      }, { 'code.js': `figma.closePlugin(${index})` })
+    }
+    await writePluginFolder(path.join(root, 'plugins', 'existing-32-oversized'), {
+      name: 'Oversized Installed', id: 'local.oversized.4926', api: '1.0.0', main: 'code.js', ui: 'ui.html', editorType: ['figma'],
+    }, { 'code.js': 'figma.closePlugin()', 'ui.html': Buffer.alloc(PLUGIN_UI_BYTES + 1, 120) })
+
+    const empty = path.join(root, 'sources', 'empty')
+    await mkdir(empty, { recursive: true })
+    const oversized = path.join(root, 'sources', 'oversized')
+    await writePluginFolder(oversized, {
+      name: 'Oversized Source', id: 'local.oversized.source.4926', api: '1.0.0', main: 'code.js', ui: 'ui.html', editorType: ['figma'],
+    }, { 'code.js': 'figma.closePlugin()', 'ui.html': Buffer.alloc(PLUGIN_UI_BYTES + 1, 120) })
+    for (const source of [empty, oversized]) {
+      state.current.selection = source
+      await assert.rejects(() => state.handlers.get('plugins-pick')(), error => error.code === 'PLUGIN_INSTALL_INVALID')
+      assert.equal((await readdir(path.join(root, 'plugins'))).length, 33)
+    }
+
+    const first = path.join(root, 'sources', 'component-kit')
+    const second = path.join(root, 'sources', 'nester')
+    await writePluginFolder(first, {
+      name: 'Component Kit', id: 'local.component-kit.4926', api: '1.0.0', main: 'code.js', editorType: ['figma'],
+    }, { 'code.js': 'figma.closePlugin("component-kit")' })
+    await writePluginFolder(second, {
+      name: 'Nester', id: 'local.nester.4926', api: '1.0.0', main: 'code.js', editorType: ['figma'],
+    }, { 'code.js': 'figma.closePlugin("nester")' })
+    state.current.selection = first
+    assert.equal((await state.handlers.get('plugins-pick')()).status, 'ok')
+    state.current.selection = second
+    assert.equal((await state.handlers.get('plugins-pick')()).status, 'ok')
+
+    const listed = await state.handlers.get('plugins-list')(undefined)
+    assert.equal(listed.status, 'ok')
+    assert.equal(listed.plugins.length, 34)
+    assert.equal(listed.plugins.some(plugin => plugin.id === 'local.oversized.4926'), false)
+    assert.ok(listed.plugins.some(plugin => plugin.id === 'local.component-kit.4926'))
+    assert.ok(listed.plugins.some(plugin => plugin.id === 'local.nester.4926'))
+    await waitForDeclaredPluginScopes(root, 34)
+
+    for (const plugin of listed.plugins) {
+      const sentBefore = state.sent.length
+      state.host.launchDeclaredPlugin(plugin.grant)
+      assert.deepEqual(state.sent.slice(sentBefore), [
+        ['design-desktop:command', 'plugins'],
+        ['design-desktop:plugin-launch', { grant: plugin.grant }],
+      ])
+      const read = await state.handlers.get('plugins-read')({ grant: plugin.grant, paths: ['code.js'] })
+      assert.equal(read.status, 'ok')
+      assert.match(read.files['code.js'], /figma\.closePlugin/)
+      const opened = await state.handlers.get('plugins-storage-begin')({ source: { folderGrant: plugin.grant } })
+      assert.equal(opened.status, 'ok')
+      assert.deepEqual(await state.handlers.get('plugins-storage-call')({ token: opened.token, operation: { kind: 'keys' } }), {
+        status: 'ok', value: [],
+      })
+      assert.deepEqual(await state.handlers.get('plugins-storage-end')({ token: opened.token }), { status: 'ok' })
+    }
+    assert.equal((await readdir(path.join(root, 'plugins'))).length, 35)
+    assert.deepEqual(leftoverEntries(await readdir(root)), [])
+  } finally {
+    await disposeHost(state)
+    await removeRoot(root)
+  }
+})
+
+async function waitForDeclaredPluginScopes(root, expected) {
+  const registryPath = path.join(root, 'plugin-storage-scopes.json')
+  const deadline = Date.now() + 2000
+  while (Date.now() < deadline) {
+    try {
+      const registry = JSON.parse(await readFile(registryPath, 'utf8'))
+      if (registry.declared?.length === expected) return
+    } catch {}
+    await new Promise(resolve => setTimeout(resolve, 10))
+  }
+  assert.fail(`plugin storage registry did not reconcile ${expected} declared scopes`)
+}

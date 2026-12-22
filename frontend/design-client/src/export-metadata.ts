@@ -588,9 +588,34 @@ export function rotatedFrameViewport(frame: DesignNode, matrix: Matrix): { bound
   const sx = Math.hypot(matrix[0], matrix[1])
   const sy = Math.hypot(matrix[2], matrix[3])
   if (!sx || !sy || !Number.isFinite(sx) || !Number.isFinite(sy)) throw new Error('画框变换不可逆')
+  let topM = 0, rightM = 0, bottomM = 0, leftM = 0
+  for (const s of frame.strokes) {
+    if (!s.visible || !s.paint.visible) continue
+    const factor = s.align === 'inside' ? 0 : s.align === 'outside' ? 1 : 0.5
+    if (factor === 0) continue
+    const sides = s.sideWeights ?? frame.strokeWeights
+    if (sides) {
+      topM = Math.max(topM, sides[0] * factor * sy)
+      rightM = Math.max(rightM, sides[1] * factor * sx)
+      bottomM = Math.max(bottomM, sides[2] * factor * sy)
+      leftM = Math.max(leftM, sides[3] * factor * sx)
+    } else if (s.width > 0) {
+      topM = Math.max(topM, s.width * factor * sy)
+      rightM = Math.max(rightM, s.width * factor * sx)
+      bottomM = Math.max(bottomM, s.width * factor * sy)
+      leftM = Math.max(leftM, s.width * factor * sx)
+    }
+  }
+  const ux = matrix[0] / sx, uy = matrix[1] / sx
+  const vx = matrix[2] / sy, vy = matrix[3] / sy
   return {
-    bounds: { x: 0, y: 0, width: stablePixelEdge(frame.width * sx), height: stablePixelEdge(frame.height * sy) },
-    transform: [matrix[0] / sx, matrix[1] / sx, matrix[2] / sy, matrix[3] / sy, matrix[4], matrix[5]],
+    bounds: {
+      x: 0,
+      y: 0,
+      width: stablePixelEdge(frame.width * sx + leftM + rightM),
+      height: stablePixelEdge(frame.height * sy + topM + bottomM),
+    },
+    transform: [ux, uy, vx, vy, matrix[4] - ux * leftM - vx * topM, matrix[5] - uy * leftM - vy * topM],
   }
 }
 
@@ -639,6 +664,7 @@ export function selectionViewport(
 export function orderedSketchMask(n: DesignNode) {
   return n.mask && (
     n.maskType === 'shape' ||
+    (n.maskType === 'outline' && !n.children.length && !n.sketchFade?.enabled) ||
     ((n.maskType === 'alpha' || n.maskType === 'luminance' || (n.maskType === 'outline' && !n.children.length)) && !!n.maskChain)
   )
 }

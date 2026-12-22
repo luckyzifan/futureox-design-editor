@@ -182,9 +182,20 @@ fn seed_parameters(scene: &GpuScene, color: [f32; 3], checker: [f32; 3], u: &mut
             scene.colors.get(&scene.background).map_or(1., |c| c[3])
         },
     ]);
+    // Reduce large world pan offsets modulo the dot-grid spacing in f64 before
+    // uploading f32 uniforms so high-zoom dot grids stay aligned with CPU (#4948).
+    let (grid_vx, grid_vy) = if scene.grid && !scene.transparent && scene.view.zoom > 0.13 {
+        let spacing = 32. * scene.view.zoom;
+        (
+            scene.view.x.rem_euclid(spacing) as f32,
+            scene.view.y.rem_euclid(spacing) as f32,
+        )
+    } else {
+        (scene.view.x as f32, scene.view.y as f32)
+    };
     u[44..48].copy_from_slice(&[
-        scene.view.x as f32,
-        scene.view.y as f32,
+        grid_vx,
+        grid_vy,
         scene.view.zoom as f32,
         f32::from(scene.grid && !scene.transparent),
     ]);

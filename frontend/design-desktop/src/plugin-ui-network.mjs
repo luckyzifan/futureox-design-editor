@@ -14,6 +14,13 @@ for (const [address, prefix] of [
   ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.88.99.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15],
   ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 3],
 ]) restrictedV4.addSubnet(address, prefix, 'ipv4')
+// Transparent TUN/egress proxies (e.g. Clash/mihomo/sing-box/cloud-box fake-IP
+// DNS) synthesize IPv4 answers in RFC 2544 (198.18.0.0/15) for allowlisted
+// public HTTPS hostnames. Keep 198.18.0.0/15 in restrictedV4 so isRestrictedIp
+// remains accurate, and admit it ONLY after allowlist + public-hostname checks
+// alongside strict TLS 1.2+ certificate verification against the SNI hostname (#4938).
+const transparentProxyFakeIpV4 = new BlockList()
+transparentProxyFakeIpV4.addSubnet('198.18.0.0', 15, 'ipv4')
 // Keep IPv6 rules in a separate BlockList: Node's BlockList maps IPv4 lookups
 // into ::ffff:0:0/96 if IPv6 rules live in the same list.
 const restrictedV6 = new BlockList()
@@ -63,6 +70,15 @@ export function isRestrictedIp(address) {
   if (family === 4) return restrictedV4.check(address, 'ipv4')
   if (family === 6) return restrictedV6.check(address, 'ipv6')
   return true
+}
+
+export function isTransparentProxyFakeIp(address) {
+  return isIP(address) === 4 && transparentProxyFakeIpV4.check(address, 'ipv4')
+}
+
+function isAllowedResolvedAddress(address, family) {
+  if (isIP(address) !== family) return false
+  return !isRestrictedIp(address) || (family === 4 && isTransparentProxyFakeIp(address))
 }
 
 function denial() {
@@ -353,7 +369,7 @@ export function createPluginUiNetwork(domains, { lookup = systemLookup, request 
       try {
         const signal = AbortSignal.any([owner.signal, AbortSignal.timeout(5000)])
         const addresses = await untilAbort(lookup(checked.url.hostname, { family: 4, all: true }), signal)
-        if (!addresses.length || addresses.some(({ address, family }) => family !== 4 || isIP(address) !== 4 || isRestrictedIp(address))) throw denial()
+        if (!addresses.length || addresses.some(({ address, family }) => family !== 4 || !isAllowedResolvedAddress(address, 4))) throw denial()
         signal.throwIfAborted()
         const result = await fetchPublicHttps(checked, addresses[0].address, 4, signal, request, { requireCors: true, allowRedirect: false })
         return { status: result.status, headers: result.headers, url: result.url, base64: result.base64 }
@@ -386,7 +402,7 @@ export function createPluginRuntimeNetwork({
         let current = initial
         for (let hop = 0; hop <= maxRedirects; hop++) {
           const addresses = await untilAbort(lookup(current.url.hostname, { all: true }), signal)
-          if (!addresses.length || addresses.some(({ address, family }) => (family !== 4 && family !== 6) || isIP(address) !== family || isRestrictedIp(address))) {
+          if (!addresses.length || addresses.some(({ address, family }) => (family !== 4 && family !== 6) || !isAllowedResolvedAddress(address, family))) {
             throw denial()
           }
           const picked = addresses.find(a => a.family === 4) ?? addresses[0]

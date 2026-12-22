@@ -16,7 +16,7 @@ const SKETCH_URL = 'https://raw.githubusercontent.com/sketchplugins/plugin-direc
 const FIGMA_URL = 'https://raw.githubusercontent.com/figma/community-resources/main/plugins/README.md'
 const PUBLIC_ADDRESS = '93.184.216.34'
 const CATALOG_ERROR_CODES = [
-  'PLUGIN_CATALOG_NETWORK', 'PLUGIN_CATALOG_INVALID', 'PLUGIN_CATALOG_UNAVAILABLE',
+  'PLUGIN_CATALOG_NETWORK', 'PLUGIN_CATALOG_NETWORK_DENIED', 'PLUGIN_CATALOG_INVALID', 'PLUGIN_CATALOG_UNAVAILABLE',
   'PLUGIN_CATALOG_DOWNLOAD', 'PLUGIN_CATALOG_ARCHIVE', 'PLUGIN_CATALOG_MANIFEST',
   'PLUGIN_CATALOG_UNUSABLE', 'PLUGIN_CATALOG_CONFLICT', 'PLUGIN_CATALOG_LIMIT',
 ]
@@ -595,7 +595,7 @@ test('catalog install rejects invalid archives, oversize downloads and missing e
   })
 })
 
-test('catalog install rejects tar archives, conflicts and the local enabled limit', async () => {
+test('#4926 catalog install rejects tar archives and conflicts and allows more than 32 local plugins', async () => {
   const tarEntries = [
     { identifier: 'com.example.tar', appcast: 'https://updates.example.test/tar.json', version: '1.0.0', title: 'Tar Plugin', description: 'Tar download', author: 'A' },
   ]
@@ -636,11 +636,16 @@ test('catalog install rejects tar archives, conflicts and the local enabled limi
     const catalog = createPluginCatalog({ profileRoot: root, network })
     const listed = await catalog.list({ source: 'figma' })
     const item = listed.items.find(entry => entry.title === 'Limit Plugin')
-    await assert.rejects(() => catalog.install({ source: 'figma', id: item.id }), error => error.code === 'PLUGIN_CATALOG_LIMIT')
+    const installed = await catalog.install({ source: 'figma', id: item.id })
+    assert.equal(installed.pluginId, 'catalog.figma.limit')
     const hash16 = item.id.slice('figma:'.length)
-    await assert.rejects(() => lstat(path.join(root, 'plugins', `catalog-figma-${hash16}`)))
+    const target = path.join(root, 'plugins', `catalog-figma-${hash16}`)
+    assert.equal(await readFile(path.join(target, 'code.js'), 'utf8'), 'figma.closePlugin()')
+    const scanned = await scanDeclaredPlugins(path.join(root, 'plugins'))
+    assert.equal(scanned.plugins.length, 33)
+    assert.ok(scanned.plugins.some(plugin => plugin.id === installed.pluginId))
     assert.equal((await readdir(root)).some(name => name.startsWith('.plugin-catalog-')), false)
-    assert.equal((await readdir(path.join(root, 'plugins'))).length, 32)
+    assert.equal((await readdir(path.join(root, 'plugins'))).length, 33)
 
     const tarRoot = await mkdtemp(path.join(tmpdir(), 'futureox-plugin-tar-'))
     try {
@@ -932,4 +937,38 @@ test('catalog error codes are localized in both interface languages without chan
     assert.notEqual(english.message, chinese.message)
   }
   assert.equal(resultError({ code: 'PLUGIN_NETWORK_DENIED' }, 'en').message, 'The plugin request is outside its network permissions.')
+})
+
+test('#4938 catalog loads under transparent-proxy 198.18.0.0/15 DNS and surfaces PLUGIN_CATALOG_NETWORK_DENIED distinctly when blocked by policy', async () => {
+  await withTempRoot(async root => {
+    const proxyCatalog = createPluginCatalog({
+      profileRoot: root,
+      lookup: async () => [{ address: '198.18.128.5', family: 4 }],
+      request(_address, _options, callback) {
+        return Object.assign(new EventEmitter(), {
+          end: () => callback(Object.assign(Readable.from([Buffer.from(figmaMarkdown({ title: 'Proxy Catalog' }), 'utf8')]), {
+            statusCode: 200,
+            headers: { 'content-type': 'text/markdown' },
+          })),
+        })
+      },
+    })
+    const listed = await proxyCatalog.list({ source: 'figma' })
+    assert.equal(listed.items.length, 1)
+    assert.equal(listed.items[0].title, 'Proxy Catalog')
+
+    const deniedCatalog = createPluginCatalog({
+      profileRoot: root,
+      lookup: async () => [{ address: '127.0.0.1', family: 4 }],
+      request() { throw new Error('must not connect to loopback') },
+    })
+    await assert.rejects(
+      () => deniedCatalog.list({ source: 'figma' }),
+      error => error.code === 'PLUGIN_CATALOG_NETWORK_DENIED',
+    )
+    const zhDenied = resultError({ code: 'PLUGIN_CATALOG_NETWORK_DENIED' }, 'zh-CN')
+    const zhNet = resultError({ code: 'PLUGIN_CATALOG_NETWORK' }, 'zh-CN')
+    assert.notEqual(zhDenied.message, zhNet.message)
+    assert.match(zhDenied.message, /安全策略|受限网段/)
+  })
 })

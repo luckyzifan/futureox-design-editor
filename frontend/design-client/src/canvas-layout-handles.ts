@@ -1,6 +1,7 @@
 import {defaultSizing,LAYOUT_GAP_LIMIT,type AutoLayout,type Bounds,type DesignDocument,type DesignNode,type GridTrack,type Point,type Sizing} from './model'
 import {apply,boxPoints,bounds,inverse,worldMatrix} from './geometry'
 import {sketchReservesSpace} from './sketch-container-sizing'
+import {layoutGridProjectionJson} from './grid-overlay'
 export type LayoutBand={x:number;y:number;width:number;height:number}
 export type LayoutHandle={key:string;point:Point;axis:'x'|'y';padding?:number;property?:'gap'|'lineGap';sign:number;value:number;band:LayoutBand}
 export type GridCellRect={col:number;row:number;x:number;y:number;width:number;height:number;occupied:boolean}
@@ -44,14 +45,11 @@ function resolveTrackSizes(tracks:readonly GridTrack[]|undefined,count:number,in
       const v=clampTrackSize(t,Math.max(0,t.value))
       sizes[i]=v
       nonFlexSum+=v
-    }else if(t.mode==='hug'){
-      // Treat hug tracks as sharing flexible space only if unbounded, honoring min/max bounds.
-      flexIndices.push(i)
     }else{
       flexIndices.push(i)
     }
   }
-  let remaining=Math.max(0,avail-nonFlexSum)
+  let remaining=avail-nonFlexSum
   let active=[...flexIndices]
   while(active.length>0){
     const weightSum=active.reduce((sum,i)=>{
@@ -60,22 +58,44 @@ function resolveTrackSizes(tracks:readonly GridTrack[]|undefined,count:number,in
     },0)
     if(weightSum<=0)break
     const unit=Math.max(0,remaining)/weightSum
-    let frozenAny=false
-    const nextActive:number[]=[]
+    let violation=0
+    let anyViolated=false
     for(const i of active){
       const t=list[i]
       const w=t.mode==='flex'?Math.max(0.01,t.value):1
       const candidate=unit*w
       const clamped=clampTrackSize(t,candidate)
       if(Math.abs(clamped-candidate)>1e-9){
+        violation+=clamped-candidate
+        anyViolated=true
+      }
+    }
+    if(!anyViolated){
+      for(const i of active){
+        const t=list[i]
+        const w=t.mode==='flex'?Math.max(0.01,t.value):1
+        sizes[i]=clampTrackSize(t,unit*w)
+      }
+      break
+    }
+    const freezeMin=violation>0
+    const nextActive:number[]=[]
+    let froze=false
+    for(const i of active){
+      const t=list[i]
+      const w=t.mode==='flex'?Math.max(0.01,t.value):1
+      const candidate=unit*w
+      const clamped=clampTrackSize(t,candidate)
+      const shouldFreeze=freezeMin?(clamped>candidate+1e-9):(clamped<candidate-1e-9)
+      if(shouldFreeze){
         sizes[i]=clamped
-        remaining=Math.max(0,remaining-clamped)
-        frozenAny=true
+        remaining-=clamped
+        froze=true
       }else{
         nextActive.push(i)
       }
     }
-    if(!frozenAny){
+    if(!froze){
       for(const i of active){
         const t=list[i]
         const w=t.mode==='flex'?Math.max(0.01,t.value):1
@@ -121,34 +141,46 @@ export function computeGridOccupancy(
     }
     return true
   }
-  // Explicit placements first (matching Rust layout.rs).
+  // Exact 3-pass CSS Grid placement matching Rust grid_solver.rs (#4946).
+  // Pass 1: definite row + column placement.
   for(const child of ordered){
     const s=child.sizing
-    if(s?.columnStart===undefined&&s?.rowStart===undefined)continue
+    if(s?.columnStart===undefined||s?.rowStart===undefined)continue
+    const span=Math.max(1,Math.min(cols,s.columnSpan??1))
+    const rowSpan=Math.max(1,s.rowSpan??1)
+    const c=Math.max(0,Math.min(cols-span,s.columnStart-1))
+    const r=Math.max(0,s.rowStart-1)
+    mark(r,c,rowSpan,span)
+  }
+  // Pass 2: definite row only — never drop when target row is full; spill to next free row.
+  for(const child of ordered){
+    const s=child.sizing
+    if(s?.columnStart!==undefined||s?.rowStart===undefined)continue
+    const span=Math.max(1,Math.min(cols,s.columnSpan??1))
+    const rowSpan=Math.max(1,s.rowSpan??1)
+    let r=Math.max(0,s.rowStart-1)
+    let placed=false
+    for(let guard=0;guard<256&&!placed;guard++){
+      for(let c=0;c+span<=cols;c++){
+        if(isFree(r,c,rowSpan,span)){mark(r,c,rowSpan,span);placed=true;break}
+      }
+      if(!placed)r++
+    }
+  }
+  // Pass 3: definite column only and auto-placed items in document order.
+  let cursor=0
+  for(const child of ordered){
+    const s=child.sizing
+    if(s?.rowStart!==undefined)continue
     const span=Math.max(1,Math.min(cols,s?.columnSpan??1))
     const rowSpan=Math.max(1,s?.rowSpan??1)
-    if(s?.columnStart!==undefined&&s?.rowStart!==undefined){
-      const c=Math.max(0,Math.min(cols-span,s.columnStart-1))
-      const r=Math.max(0,s.rowStart-1)
-      mark(r,c,rowSpan,span)
-    }else if(s?.columnStart!==undefined){
+    if(s?.columnStart!==undefined){
       const c=Math.max(0,Math.min(cols-span,s.columnStart-1))
       let r=0
       while(!isFree(r,c,rowSpan,span)&&r<256)r++
       mark(r,c,rowSpan,span)
-    }else if(s?.rowStart!==undefined){
-      const r=Math.max(0,s.rowStart-1)
-      let c=0
-      while(c+span<=cols&&!isFree(r,c,rowSpan,span))c++
-      if(c+span<=cols)mark(r,c,rowSpan,span)
+      continue
     }
-  }
-  let cursor=0
-  for(const child of ordered){
-    const s=child.sizing
-    if(s?.columnStart!==undefined||s?.rowStart!==undefined)continue
-    const span=Math.max(1,Math.min(cols,s?.columnSpan??1))
-    const rowSpan=Math.max(1,s?.rowSpan??1)
     let guard=0
     while(guard++<4096){
       const r=Math.floor(cursor/cols),c=cursor%cols
@@ -164,21 +196,55 @@ export function computeGridOccupancy(
   ensureRows(rows)
   return {occupied,rows,cols}
 }
+function kernelGridTracks(doc:DesignDocument,id:string,excludeChildId?:string):{colPositions:number[];colSizes:number[];rowPositions:number[];rowSizes:number[]}|null{
+  const n=doc.nodes[id],l=n?.layout
+  if(!n||!l||l.mode!=='grid'||!n.children.length)return null
+  const childIds=excludeChildId?n.children.filter(cid=>cid!==excludeChildId):n.children
+  if(!childIds.length)return null
+  try{
+    const box=(node:DesignNode)=>({
+      id:node.id,kind:node.kind,visible:node.visible,width:node.width,height:node.height,
+      transform:node.transform,sizing:node.sizing,
+      ...(node.layout&&{layout:node.layout}),
+      ...(node.textStyle&&{textStyle:node.textStyle,text:node.textStyle.direction==='auto'?node.text.slice(0,256):''}),
+    })
+    const nodes=Object.fromEntries(childIds.flatMap(cid=>{const c=doc.nodes[cid];return c?[[cid,box(c)]]:[]}))
+    const source={...nodes,[id]:{...box(n),layout:l,children:childIds}}
+    const plan=JSON.parse(layoutGridProjectionJson(JSON.stringify(source),id)) as {cols:{start:number;end:number}[];rows:{start:number;end:number}[];padding:number[]}
+    if(!plan?.cols?.length||!plan?.rows?.length)return null
+    const padLeft=plan.padding?.[3]??l.padding[3],padTop=plan.padding?.[0]??l.padding[0]
+    return {
+      colPositions:plan.cols.map(c=>padLeft+c.start),
+      colSizes:plan.cols.map(c=>Math.max(1,c.end-c.start)),
+      rowPositions:plan.rows.map(r=>padTop+r.start),
+      rowSizes:plan.rows.map(r=>Math.max(1,r.end-r.start)),
+    }
+  }catch{return null}
+}
 export function gridLayoutOverlay(doc:DesignDocument,id:string,options?:{excludeChildId?:string}):GridOverlay|null{
   const n=doc.nodes[id],l=n?.layout
   if(!n||!l||l.mode!=='grid')return null
   const [padTop,padRight,padBottom,padLeft]=l.padding
-  const {occupied,rows,cols}=computeGridOccupancy(doc,id,options?.excludeChildId)
+  const {occupied,rows:occRows,cols:occCols}=computeGridOccupancy(doc,id,options?.excludeChildId)
   const innerWidth=Math.max(1,n.width-padLeft-padRight)
   const innerHeight=Math.max(1,n.height-padTop-padBottom)
-  const colSizes=resolveTrackSizes(l.gridColumns,cols,innerWidth,l.gap)
-  const rowSizes=resolveTrackSizes(l.gridRows,rows,innerHeight,l.lineGap)
-  const colPositions:number[]=[]
-  let cx=padLeft
-  for(let i=0;i<cols;i++){colPositions.push(cx);cx+=colSizes[i]+l.gap}
-  const rowPositions:number[]=[]
-  let ry=padTop
-  for(let j=0;j<rows;j++){rowPositions.push(ry);ry+=rowSizes[j]+l.lineGap}
+  const solved=kernelGridTracks(doc,id,options?.excludeChildId)
+  let cols=occCols,rows=occRows
+  let colSizes:number[],rowSizes:number[],colPositions:number[],rowPositions:number[]
+  if(solved&&solved.colSizes.length===occCols&&solved.rowSizes.length>=occRows){
+    rows=solved.rowSizes.length
+    colSizes=solved.colSizes;colPositions=solved.colPositions
+    rowSizes=solved.rowSizes;rowPositions=solved.rowPositions
+  }else{
+    colSizes=resolveTrackSizes(l.gridColumns,cols,innerWidth,l.gap)
+    rowSizes=resolveTrackSizes(l.gridRows,rows,innerHeight,l.lineGap)
+    colPositions=[]
+    let cx=padLeft
+    for(let i=0;i<cols;i++){colPositions.push(cx);cx+=colSizes[i]+l.gap}
+    rowPositions=[]
+    let ry=padTop
+    for(let j=0;j<rows;j++){rowPositions.push(ry);ry+=rowSizes[j]+l.lineGap}
+  }
   const cells:GridCellRect[]=[]
   for(let r=0;r<rows;r++){
     for(let c=0;c<cols;c++){
@@ -270,21 +336,24 @@ export function resizeGridTrack(
   if(index<0||index>=count)return {...layout}
   const explicitTracks=axis==='col'?layout.gridColumns:layout.gridRows
   const next={...layout}
+  const implicitIsFlex=axis==='col'||layout.fillRows===true
   const current:GridTrack[]=Array.from({length:count},(_,i)=>{
     const source=explicitTracks?.[i]
-    return source?{...source}:{mode:'fixed',value:Math.max(16,Math.round(trackSizes[i]??100))}
+    if(source)return {...source}
+    if(options?.preserveFr!==false&&implicitIsFlex)return {mode:'flex',value:1}
+    return {mode:'fixed',value:Math.max(16,Math.round(trackSizes[i]??100))}
   })
   const minTrackPx=(t:GridTrack)=>Math.max(16,t.min??16)
   const maxTrackPx=(t:GridTrack)=>t.max??1e5
   const step=options?.stepPx&&options.stepPx>0?options.stepPx:1
   const snap=(v:number)=>Math.round(v/step)*step
   const hasAdjacent=index+1<count
-  const t0=explicitTracks?.[index]
-  const t1=hasAdjacent?explicitTracks?.[index+1]:undefined
+  const t0=current[index]
+  const t1=hasAdjacent?current[index+1]:undefined
   const s0=trackSizes[index]??100
   const s1=hasAdjacent?(trackSizes[index+1]??100):0
 
-  if(options?.preserveFr!==false&&hasAdjacent&&t0?.mode==='flex'&&t1?.mode==='flex'){
+  if(options?.preserveFr!==false&&hasAdjacent&&t0.mode==='flex'&&t1?.mode==='flex'){
     const totalPx=Math.max(32,s0+s1)
     const min0=minTrackPx(t0),min1=minTrackPx(t1)
     const max0=Math.min(maxTrackPx(t0),totalPx-min1)
@@ -324,9 +393,10 @@ export function mutateGridTrackCount(layout:AutoLayout,axis:'col'|'row',delta:1|
     }
   }else{
     const rows=Math.max(1,Math.min(64,currentRows+delta))
-    const base:GridTrack[]=layout.gridRows?.length?[...layout.gridRows]:Array.from({length:currentRows},()=>({mode:'flex' as const,value:1}))
+    const defaultRow=():GridTrack=>layout.fillRows?{mode:'flex',value:1}:{mode:'hug'}
+    const base:GridTrack[]=layout.gridRows?.length?[...layout.gridRows]:Array.from({length:currentRows},defaultRow)
     const copy:GridTrack[]=base.slice(0,rows)
-    while(copy.length<rows)copy.push({mode:'flex',value:1})
+    while(copy.length<rows)copy.push(defaultRow())
     next.gridRows=copy
   }
   return next

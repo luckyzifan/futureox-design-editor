@@ -106,7 +106,8 @@ test('expanded host error vocabulary and preparation error sanitizer reject host
     'native-render-shm-cleanup', 'native-render-transport', 'native-render-binary',
     'preparation-fatal', 'automation-error-dialog', 'plugin-storage-registry',
     'plugin-storage-evict', 'recent-documents-read', 'recent-documents-persist',
-    'skills-scan', 'peer-merge-commit',
+    'skills-scan', 'peer-merge-commit', 'memory-cache-clear', 'memory-sampler-close',
+    'memory-large-document-trim', 'memory-large-document-dispose', 'memory-sketch-dispose',
   ]
   for (const op of expanded) report(op)
   assert.equal(f.calls.length, expanded.length)

@@ -178,4 +178,3 @@ export function layoutFigmaOverlayOffset(
     : (viewport.height / zoom - box.height) / 2
   return { x, y }
 }
-

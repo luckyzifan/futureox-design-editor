@@ -17,7 +17,7 @@ import type { PluginCodegenUnit } from './session-jobs'
 import type { PluginDocumentChanges } from './document-changes'
 import type { PluginEditorEvent } from './ui-document'
 import type { SketchProcessRunner } from './sketch-process'
-import { bytesToBase64 } from '../../shared/encoding'
+import { bytesToBase64, canonicalBase64DecodedLength } from '../../shared/encoding'
 
 const CLOSED_PREFIX = '__futureox_plugin_closed__:'
 const PROMPT_SUSPEND_TOKEN = '__futureox_prompt_suspend__'
@@ -116,15 +116,20 @@ export type PluginHooks = {
   runSketchCommand?: SketchProcessRunner
   /** Optional serializable Sketch action context for an action-launched command. */
   sketchActionContext?: Record<string, unknown>
+  /** Explicit host dispatch in one local editor session, separate from menu commands. */
+  sketchSelection?: { documentId: string; generation: number; pageId: string; oldIds: readonly string[] }
 }
 
 const BINARY_HOST_OPS = new Set(['imageCreate', 'base64Encode', 'base64Decode'])
 // Parameter input executes before the user elects to run the plugin. Only
-// these observation and local-listener operations are available in this phase.
+// these observation, hidden-UI message, timer, allowlisted fetch, and
+// local-listener operations are available in this phase (never visible UI or
+// document writes, #4933).
 const PARAMETER_DISCOVERY_OPS = new Set([
   'meta', 'listen', 'log', 'logClear', 'readDocument', 'readNode', 'children',
   'viewportRead', 'styleList', 'styleRead', 'collectionList', 'collectionRead',
-  'variableList', 'variableRead',
+  'variableList', 'variableRead', 'showUI', 'uiHide', 'uiClose', 'postMessage',
+  'timerSchedule', 'timerCancel', 'networkFetch',
 ])
 
 
@@ -147,6 +152,7 @@ export class PluginController {
   private cancelTimerWait: (() => void) | null = null
   private intervalWakeup: ReturnType<typeof setTimeout> | null = null
   private intervalTurnPending = false
+  private readonly uiMessageWaiters = new Set<() => void>()
   private readonly stopOnAbort = () => { queueMicrotask(() => this.close()) }
   private systemFaces: Promise<readonly import('./session').PluginSystemFontFace[] | null> | null = null
   private constructor(
@@ -160,6 +166,7 @@ export class PluginController {
     private readonly signal: AbortSignal | undefined,
     private readonly onError: PluginHooks['onError'],
     private readonly onPromptInput: PluginHooks['onPromptInput'],
+    private readonly parameterDiscovery: boolean,
   ) {
     this.runtime = runtime
     this.context = context
@@ -173,12 +180,28 @@ export class PluginController {
 
   static async open(bundle: PluginBundle, editor: Parameters<typeof createPluginSession>[0], hooks?: PluginHooks, parameterDiscovery = false) {
     assertPluginBundle(bundle)
+    const selection = hooks?.sketchSelection
+    if (selection && (
+      parameterDiscovery || !bundle.sketchAdapter || !bundle.sketchSelectionFinished ||
+      hooks?.command !== undefined || hooks?.sketchActionContext ||
+      selection.documentId !== editor.authoredDocument.id || selection.generation !== editor.sessionGeneration ||
+      selection.pageId !== editor.state.page || selection.oldIds.length > 80 ||
+      editor.state.selection.length > 80
+    )) throw new PluginApiError('unsupported_api', 'No local Sketch selection action is available in this document session')
+    if (!selection && bundle.sketchSelectionFinished && hooks?.command === 'SelectionChanged.finish')
+      throw new PluginApiError('unsupported_api', 'A Sketch selection action is not a menu command')
     const launch = pluginLaunchContext(bundle.manifest, hooks?.mode ?? 'default', hooks?.command)
     hooks?.signal?.throwIfAborted()
+    const expectedSelection = selection ? [...editor.state.selection] : null
     const quick = await quickJs()
     const resolvedPrompts: PluginPromptOutcome[] = []
     for (;;) {
       hooks?.signal?.throwIfAborted()
+      if (selection && expectedSelection && (editor.authoredDocument.id !== selection.documentId ||
+          editor.sessionGeneration !== selection.generation || editor.state.page !== selection.pageId ||
+          expectedSelection.length !== editor.state.selection.length ||
+          expectedSelection.some((id, index) => id !== editor.state.selection[index])))
+        throw new PluginApiError('editor_mode_changed', 'The local Sketch selection changed before the action started')
       if (hooks?.isModeCurrent && !hooks.isModeCurrent())
         throw new PluginApiError('editor_mode_changed', 'The editor mode changed before the plugin started')
       const runtime = quick.newRuntime()
@@ -221,9 +244,10 @@ export class PluginController {
           resolvedPrompts,
           runSketchCommand: hooks?.runSketchCommand,
           sketchActionContext: hooks?.sketchActionContext,
+          sketchSelection: selection ? { oldIds: [...selection.oldIds] } : undefined,
           hooks,
         })
-        const controller = new PluginController(session, runtime, context, bundle.manifest.codegenPreferences ?? [], hooks?.fetch, effectiveDomains, hooks?.systemFonts, hooks?.signal, hooks?.onError, hooks?.onPromptInput)
+        const controller = new PluginController(session, runtime, context, bundle.manifest.codegenPreferences ?? [], hooks?.fetch, effectiveDomains, hooks?.systemFonts, hooks?.signal, hooks?.onError, hooks?.onPromptInput, parameterDiscovery)
         release = () => { session.abandonTurn(); controller.release() }
         const postMessagePayloadCap = Math.ceil(PLUGIN_LIMITS.messageBytes * 4 / 3) + 65536
         const host = context.newFunction('__host', (opHandle, payloadHandle) => {
@@ -236,6 +260,11 @@ export class PluginController {
             const limit = op === 'postMessage' ? postMessagePayloadCap : BINARY_HOST_OPS.has(op) ? PLUGIN_LIMITS.binaryPayloadBytes : PLUGIN_LIMITS.payloadBytes
             if (payloadText.length > limit) throw new PluginApiError('plugin_limit', 'Plugin payload is too large')
             const payload = JSON.parse(payloadText) as unknown
+            if (parameterDiscovery && op === 'showUI') {
+              const showPayload = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload as Record<string, unknown> : null
+              if (showPayload?.visible !== false)
+                throw new PluginApiError('unsupported_api', 'Parameter suggestions can only open a hidden UI')
+            }
             const result = session.call(op, payload)
             // Successful host work is bounded by host-owned limits and is not
             // guest CPU; extend the execution slice for cooperative plugins.
@@ -403,8 +432,6 @@ export class PluginController {
     return handled
   }
 
-  /** Deliver bounded UI `pluginDrop` items (e.g. `image/svg+xml`, `text/plain`)
-   * to an active Figma design plugin's `figma.on('drop')` listeners (#4189). */
   async dispatchItemDrop(
     items: ReadonlyArray<{ type: string; data: string }>,
     x: number,
@@ -412,20 +439,48 @@ export class PluginController {
     dropMetadata?: unknown,
     isCurrent: () => boolean = () => true,
   ): Promise<boolean> {
-    if (!Array.isArray(items) || items.length === 0 || items.length > 8 || !Number.isFinite(x) || !Number.isFinite(y)) {
-      return false
-    }
+    return this.dispatchUiDrop({ items }, x, y, dropMetadata, isCurrent)
+  }
+
+  /** Deliver bounded UI `pluginDrop` items or files to an active Figma design plugin. */
+  async dispatchUiDrop(
+    drop: {
+      items?: ReadonlyArray<{ type: string; data: string }>
+      files?: ReadonlyArray<{ name: string; type: string; base64: string }>
+    },
+    x: number,
+    y: number,
+    dropMetadata?: unknown,
+    isCurrent: () => boolean = () => true,
+  ): Promise<boolean> {
+    if (!drop || typeof drop !== 'object' || !Number.isFinite(x) || !Number.isFinite(y)) return false
+    const hasItems = Array.isArray(drop.items)
+    const hasFiles = !hasItems && Array.isArray(drop.files)
+    if (!hasItems && !hasFiles) return false
+    const entries: ReadonlyArray<{ name?: string; type: string; data?: string; base64?: string }> = hasItems ? drop.items! : drop.files!
+    if (entries.length === 0 || entries.length > 8) return false
     const allowedTypes = new Set(['image/svg+xml', 'text/plain'])
+    const maxBytes = hasFiles ? 512 * 1024 : PLUGIN_LIMITS.messageBytes
+    const maxBase64Chars = 4 * Math.ceil(maxBytes / 3)
     const safeItems: Array<{ type: string; data: string }> = []
+    const safeFiles: Array<{ name: string; type: string; base64: string }> = []
     let totalBytes = 0
     const encoder = new TextEncoder()
-    for (const item of items) {
-      if (!item || typeof item.type !== 'string' || typeof item.data !== 'string' || !allowedTypes.has(item.type)) {
-        return false
+    for (const entry of entries) {
+      if (!entry || typeof entry.type !== 'string' || !allowedTypes.has(entry.type)) return false
+      if (hasFiles) {
+        if (typeof entry.name !== 'string' || entry.name.length > 255 || typeof entry.base64 !== 'string' || entry.base64.length > maxBase64Chars) return false
+        const byteLength = entry.base64 === '' ? 0 : canonicalBase64DecodedLength(entry.base64)
+        if (byteLength === null) return false
+        totalBytes += byteLength
+        if (totalBytes > maxBytes) return false
+        safeFiles.push({ name: entry.name, type: entry.type, base64: entry.base64 })
+      } else {
+        if (typeof entry.data !== 'string') return false
+        totalBytes += encoder.encode(entry.data).byteLength
+        if (totalBytes > maxBytes) return false
+        safeItems.push({ type: entry.type, data: entry.data })
       }
-      totalBytes += encoder.encode(item.data).byteLength
-      if (totalBytes > PLUGIN_LIMITS.messageBytes) return false
-      safeItems.push({ type: item.type, data: item.data })
     }
     let metaJson = 'undefined'
     if (dropMetadata !== undefined) {
@@ -436,7 +491,7 @@ export class PluginController {
     let handled = false
     await this.dispatch(() => {
       if (!isCurrent() || !this.watches('drop')) return
-      return `globalThis.__deliverPluginItemDrop(${JSON.stringify(safeItems)}, ${JSON.stringify(x)}, ${JSON.stringify(y)}, ${metaJson})`
+      return `globalThis.__deliverPluginUiDrop(${JSON.stringify(safeItems)}, ${JSON.stringify(safeFiles)}, ${JSON.stringify(x)}, ${JSON.stringify(y)}, ${metaJson})`
     }, (context, result) => { handled = context.eq(result, context.true) })
     return handled
   }
@@ -468,6 +523,7 @@ export class PluginController {
   ): Promise<{ suggestions: Array<{ name: string; data: unknown }>; error: string | null; loadingMessage: string | null }> {
     const empty = { suggestions: [], error: null, loadingMessage: null }
     if (!this.context || this.session.closed) return empty
+    this.session.beginParameterSuggestion()
     const text = await this.evaluateStringResult(
       `globalThis.__deliverPluginParameterInput(${JSON.stringify(key)}, ${JSON.stringify(query)}, JSON.parse(${JSON.stringify(JSON.stringify(parameters))}))`,
       'plugin-parameters.js',
@@ -507,7 +563,36 @@ export class PluginController {
     const json = JSON.stringify(packed)
     const limit = Math.ceil(PLUGIN_LIMITS.messageBytes * 4 / 3) + 65536
     if (json.length > limit) throw new PluginApiError('message_too_large', 'Plugin UI message is too large')
-    return this.dispatch(`globalThis.__deliverPluginMessage(JSON.parse(${JSON.stringify(json)}))`)
+    const pending = this.dispatch(`globalThis.__deliverPluginMessage(JSON.parse(${JSON.stringify(json)}))`)
+    if (pending) return pending.finally(() => this.notifyUiWaiters())
+    this.notifyUiWaiters()
+    return pending
+  }
+
+  private notifyUiWaiters() {
+    if (!this.uiMessageWaiters.size) return
+    const waiters = [...this.uiMessageWaiters]
+    this.uiMessageWaiters.clear()
+    for (const wake of waiters) wake()
+  }
+
+  private waitForUiMessage(deadline: number): Promise<void> {
+    const remaining = Math.max(0, Math.ceil(deadline - performance.now()))
+    if (remaining <= 0) return Promise.resolve()
+    return new Promise<void>(resolve => {
+      let done = false
+      const wake = () => {
+        if (done) return
+        done = true
+        clearTimeout(timer)
+        this.uiMessageWaiters.delete(wake)
+        this.signal?.removeEventListener('abort', wake)
+        resolve()
+      }
+      const timer = setTimeout(wake, remaining)
+      this.uiMessageWaiters.add(wake)
+      this.signal?.addEventListener('abort', wake, { once: true })
+    })
   }
 
   close() {
@@ -543,7 +628,7 @@ export class PluginController {
   private finishTurn() {
     if (!this.context) return
     this.session.flush()
-    if (!this.session.closed && !this.session.uiShown && !this.session.listening && !this.session.nextInterval())
+    if (!this.parameterDiscovery && !this.session.closed && !this.session.uiShown && !this.session.listening && !this.session.nextInterval())
       this.session.complete()
     if (this.session.closed) this.release()
     else this.scheduleInterval()
@@ -667,8 +752,23 @@ export class PluginController {
       const immediate = this.readGuestStringResult(result)
       if (immediate !== null) return immediate
       if (!this.context || this.session.closed) return null
-      if (this.session.hasNetwork() || this.session.hasFontJobs() || this.session.hasFontCatalogJobs() || this.session.hasExportJobs() || this.session.hasPromptJobs() || this.session.hasTimers() || this.session.hasStorageJobs()) {
-        await this.finishAsync(() => !this.promisePending(result))
+      const hasPendingHostJobs = () =>
+        this.session.hasNetwork() || this.session.hasFontJobs() || this.session.hasFontCatalogJobs() ||
+        this.session.hasExportJobs() || this.session.hasPromptJobs() || this.session.hasTimers() || this.session.hasStorageJobs()
+      const uiWaitDeadline = Math.min(this.turnDeadline, performance.now() + 8000)
+      for (;;) {
+        if (hasPendingHostJobs()) {
+          await this.finishAsync(() => !this.promisePending(result))
+        }
+        if (!this.context || this.session.closed) return null
+        this.drain()
+        this.observeIntervalResults()
+        const settled = this.readGuestStringResult(result)
+        if (settled !== null) return settled
+        if (!this.session.uiShown || this.signal?.aborted || performance.now() >= uiWaitDeadline) break
+        await this.waitForUiMessage(uiWaitDeadline)
+        if (!this.context || this.session.closed) return null
+        this.refreshCpuBudget()
       }
       if (!this.context || this.session.closed) return null
       this.drain()
@@ -957,6 +1057,7 @@ export class PluginController {
     const runtime = this.runtime
     this.context = null
     this.runtime = null
+    this.notifyUiWaiters()
     try { this.session.abandonTurn() } catch {}
     this.signal?.removeEventListener('abort', this.stopOnAbort)
     try { this.exportAbort.abort() } catch {}
@@ -1137,11 +1238,13 @@ export async function openPlugin(editor: Parameters<typeof createPluginSession>[
 }
 
 /** Load parameter handlers without starting the command or granting guest
- * writes, network, UI, storage, or file operations. Callers own the lifetime. */
+ * writes, visible UI, storage, or file operations. Hidden UI (`visible: false`)
+ * and allowlisted fetches are permitted so plugins such as Capital can supply
+ * parameter suggestions (#4933). Callers own the lifetime. */
 export async function openPluginParameterDiscovery(
   editor: Parameters<typeof createPluginSession>[0],
   bundle: PluginBundle,
-  hooks?: Pick<PluginHooks, 'command' | 'mode' | 'signal' | 'isModeCurrent'>,
+  hooks?: Pick<PluginHooks, 'command' | 'mode' | 'signal' | 'isModeCurrent' | 'onUi' | 'onPostMessage' | 'fetch' | 'onError'>,
 ) {
   const controller = await PluginController.open(bundle, editor, hooks, true)
   return {
@@ -1153,6 +1256,7 @@ export async function openPluginParameterDiscovery(
         item.name.length <= 512 && isPluginParameterValue(item.data))
       return { ...result, suggestions }
     },
+    deliver: (message: unknown) => controller.deliver(message),
     close: () => controller.close(),
   }
 }

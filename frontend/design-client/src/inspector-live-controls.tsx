@@ -184,7 +184,7 @@ export function RotationAngleField({
       ? live.textById[activeNodeId] : undefined
   })
   const selectionPivot = useSyncExternalStore(editor.subscribeSelectionPivot, () => editor.selectionPivot)
-  const angle = liveText !== undefined ? Number(liveText) : panelRotationDegrees(node.transform, uiMode)
+  const angle = liveText !== undefined ? Number(liveText) : panelRotationDegrees(node.transform, uiMode, node.id)
   const anglePivot = selectionPivot?.visible ? selectionPivotWorld(editor) : null
   return <NumberField historyLabel="旋转 °" diagnosticFamily={2} unit="angle" label={label}
     caption="∠" formatValue={formatAngleDegrees} value={angle}

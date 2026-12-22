@@ -154,6 +154,7 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
   const target = () => editor ? fieldTarget(editor) : ''
   const renderedSession = editor?.sessionGeneration, renderedTarget = target()
   const draftRevision = useRef(0), committingValue = useRef<number | null>(null)
+  const initialDisplay = useRef('')
   const draftTarget = useRef(renderedTarget)
   const ownsDraft = () => !editor || (editor.sessionGeneration === session.current && target() === draftTarget.current)
   const startDraft = () => {
@@ -162,6 +163,7 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
     session.current = renderedSession
     draftTarget.current = renderedTarget
     original.current = committingValue.current ?? value
+    initialDisplay.current = displayText ?? shown(original.current)
     draft.current = String(original.current)
   }
   const changed = () => { if (editor) pendingEditsChanged(editor) }
@@ -191,7 +193,20 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
       return false
     }
     diagnostic.valid(true)
-    const changedValue = commitEqualValue || v !== original.current || !!resolved?.unitChanged
+    // Backspacing back to the exact initial rounded display string (e.g.
+    // "100.13" for underlying 100.125) must not overwrite subpixel precision.
+    const revertedToInitialDisplay = !commitEqualValue && !resolved?.unitChanged &&
+      draft.current.trim() === initialDisplay.current.trim()
+    const changedValue = !revertedToInitialDisplay && (commitEqualValue || v !== original.current || !!resolved?.unitChanged)
+    if (revertedToInitialDisplay) {
+      dirty.current = false
+      draft.current = String(original.current)
+      if (input.current) input.current.value = initialDisplay.current
+      setValidity('')
+      changed()
+      diagnostic.finish(false, true)
+      return true
+    }
     const compare = dimensionExpectation(editor, family, v)
     const revision = draftRevision.current, previousOriginal = original.current
     const previousDraft = draft.current, ownerSession = session.current, ownerTarget = draftTarget.current

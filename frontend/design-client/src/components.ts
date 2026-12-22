@@ -280,9 +280,19 @@ export function applySketchTextOverride(
       const smartRaw = readSketchNodeBinding(d, master, 'sketchSmartLayout')
       if (typeof smartRaw === 'string') {
         try {
-          const parsed = JSON.parse(smartRaw) as { axis?: number }
-          if (parsed.axis === 0) d.nodes[origin.owner].width = master.width
-          else if (parsed.axis === 1) d.nodes[origin.owner].height = master.height
+          const parsed = JSON.parse(smartRaw) as { axis?: number; anchor?: number }
+          const instNode = d.nodes[origin.owner]
+          if (parsed.axis === 0) {
+            const delta = instNode.width - master.width
+            instNode.width = master.width
+            if (parsed.anchor === 1) instNode.transform[4] += delta / 2
+            else if (parsed.anchor === 2) instNode.transform[4] += delta
+          } else if (parsed.axis === 1) {
+            const delta = instNode.height - master.height
+            instNode.height = master.height
+            if (parsed.anchor === 1) instNode.transform[5] += delta / 2
+            else if (parsed.anchor === 2) instNode.transform[5] += delta
+          }
         } catch { /* ignore malformed metadata */ }
       }
     }
@@ -1243,9 +1253,19 @@ export function resetInstance(d: DesignDocument, id: string) {
       const smartRaw = readSketchNodeBinding(d, master, 'sketchSmartLayout')
       if (typeof smartRaw === 'string') {
         try {
-          const parsed = JSON.parse(smartRaw) as { axis?: number }
-          if (parsed.axis === 0) d.nodes[owner].width = master.width
-          else if (parsed.axis === 1) d.nodes[owner].height = master.height
+          const parsed = JSON.parse(smartRaw) as { axis?: number; anchor?: number }
+          const instNode = d.nodes[owner]
+          if (parsed.axis === 0) {
+            const delta = instNode.width - master.width
+            instNode.width = master.width
+            if (parsed.anchor === 1) instNode.transform[4] += delta / 2
+            else if (parsed.anchor === 2) instNode.transform[4] += delta
+          } else if (parsed.axis === 1) {
+            const delta = instNode.height - master.height
+            instNode.height = master.height
+            if (parsed.anchor === 1) instNode.transform[5] += delta / 2
+            else if (parsed.anchor === 2) instNode.transform[5] += delta
+          }
         } catch { /* ignore malformed metadata */ }
       }
     }

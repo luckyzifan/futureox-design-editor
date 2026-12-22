@@ -1002,14 +1002,29 @@ pub(super) fn parse_fig_grid_tracks(record: &Value) -> Result<Option<ParsedFigGr
                 let max_t = str_of(max_s, "type")?;
                 let min_v = min_s.get("value").and_then(Value::as_f64).unwrap_or(0.);
                 let max_v = max_s.get("value").and_then(Value::as_f64).unwrap_or(0.);
+                let futureox_flex = sz_entry
+                    .get("trackSize")
+                    .and_then(|t| t.get("futureoxFlexWeight"))
+                    .and_then(Value::as_f64)
+                    .filter(|v| v.is_finite() && (0.01..=1e5).contains(v));
                 let track = match (min_t, max_t) {
                     ("HUG", "HUG") => GridTrack::Hug,
+                    ("FIXED", "FIXED") if futureox_flex.is_some() => GridTrack::MinMax {
+                        base: crate::layout::GridTrackBase::Flex(futureox_flex.unwrap()),
+                        min: Some(min_v),
+                        max: Some(max_v),
+                    },
                     ("FIXED", "FIXED") if (min_v - max_v).abs() <= 1e-4 => {
                         GridTrack::Fixed { value: max_v }
                     }
                     ("FLEX", "FLEX") if (min_v - max_v).abs() <= 1e-4 => {
                         GridTrack::Flex { value: max_v }
                     }
+                    ("FLEX", "FIXED") => GridTrack::MinMax {
+                        base: crate::layout::GridTrackBase::Flex(min_v),
+                        min: None,
+                        max: Some(max_v),
+                    },
                     ("HUG", "FLEX") => GridTrack::Flex { value: max_v },
                     ("FIXED", "FLEX") if min_v == 0. => GridTrack::Flex { value: max_v },
                     ("FIXED", "FLEX") => GridTrack::MinMax {
@@ -1068,7 +1083,7 @@ pub(super) fn parse_fig_grid_tracks(record: &Value) -> Result<Option<ParsedFigGr
         } else {
             col_tracks
         },
-        grid_rows: if rows_uniform_flex || rows_uniform_hug {
+        grid_rows: if (rows_uniform_flex && row_tracks.len() <= 1) || rows_uniform_hug {
             Vec::new()
         } else {
             row_tracks

@@ -573,7 +573,7 @@ const memoryCleaner = createElectronMemoryCleaner({
   disposeLargeDocuments: () => largeDocuments.dispose(),
   disposeSketchSessions: () => sketchSessions.dispose(),
   notifyRenderer: () => sendCommand('reclaim-memory'),
-  powerMonitor,
+  powerMonitor, reportError: hostErrors,
 })
 let dirty = true
 let permitClose = false

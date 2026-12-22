@@ -44,7 +44,7 @@ import { referenceOverlayCamera } from './kernel/reference-zoom-frame'
 import { canvasOverlayCommands, canvasGpuOverlayOwnsUi } from './canvas-overlay-commands'
 import { devUnitPreference, useDevUnit } from './ruler-units'
 import { anchorPlacementBox, diagramFromLines, guidePositionReadout, guideSpacingAvailable, measureAnchors, measureGuideSpacing, measurementHoverTarget, readoutAtPoint, spacingInteraction, SPACING_RED, textMeasurementBounds, type Measurement, type SpacingPill } from './canvas-measurements'
-import { localMeasurementSpace } from './canvas-measurement-space'
+import { clippedEntryBounds, localMeasurementSpace } from './canvas-measurement-space'
 import { canvasText } from './canvas-interface-messages'
 import { sketchSectionCoversViewport } from './sketch-sections'
 import { sketchRevealTopMargin, sketchStatusOffset } from './sketch-layout-metrics'
@@ -481,8 +481,18 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const panSettleArmedAt = useRef(0)
   const applyStagePan = (dx: number, dy: number) => {
     appliedPan.current = { dx, dy }
-    for (const group of stage.current?.querySelectorAll<SVGGElement>('[data-canvas-camera-pan]') ?? [])
-      group.setAttribute('transform', pannedGroupTransform(group.dataset.canvasCameraPan === 'screen' ? 'screen' : 'world', renderedDisplay.current, dx, dy))
+    for (const group of stage.current?.querySelectorAll<SVGGElement>('[data-canvas-camera-pan]') ?? []) {
+      const ox = Number(group.dataset.canvasPanOx || 0)
+      const oy = Number(group.dataset.canvasPanOy || 0)
+      const camera = ox || oy
+        ? {
+            x: renderedDisplay.current.x + ox * renderedDisplay.current.zoom,
+            y: renderedDisplay.current.y + oy * renderedDisplay.current.zoom,
+            zoom: renderedDisplay.current.zoom,
+          }
+        : renderedDisplay.current
+      group.setAttribute('transform', pannedGroupTransform(group.dataset.canvasCameraPan === 'screen' ? 'screen' : 'world', camera, dx, dy))
+    }
   }
   const syncCamera = () => {
     panPublications.current++
@@ -2039,32 +2049,24 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     ? measurementDocument?.nodes[measurementEntry.id] : undefined
   const measurementFonts = measurementDocument?.fonts
   const selectionMeasurementBounds = useMemo(() => {
-    if (!(uiMode === 'sketch' && measureKeys.text && state.selection.length === 1)) return selectionBox
+    const sceneRef = getDisplayedScene()
+    const base = selectionBox && state.selection.length === 1
+      ? clippedEntryBounds(measurementDocument, sceneRef?.entry(state.selection[0]), id => sceneRef?.entry(id)) ?? selectionBox
+      : selectionBox
+    if (!base || !(uiMode === 'sketch' && measureKeys.text && state.selection.length === 1)) return base
     const node = state.doc.nodes[state.selection[0]]
-    if (!node || node.kind !== 'text' || !geometryReady) return selectionBox
+    if (!node || node.kind !== 'text' || !geometryReady) return base
     const metrics = kernelTextVerticalMeasurement(node, state.doc.fonts)
-    return metrics ? textMeasurementBounds(selectionBox, node.width, worldMatrix(state.doc, node.id), metrics) : selectionBox
-  }, [uiMode, measureKeys.text, state.selection, state.doc, selectionBox, geometryReady])
+    return metrics ? textMeasurementBounds(base, node.width, worldMatrix(state.doc, node.id), metrics) : base
+  }, [uiMode, measureKeys.text, state.selection, state.doc, selectionBox, measurementDocument, geometryReady])
   const measurementEpoch = pickingGeometryEpoch()
   const measurementBounds = useMemo(() => {
-    if (!measurementEntry) return null
-    // Redlines use the visible clipped silhouette, not the overflowing box a
-    // child would have outside its clipping frame.
-    let box = measurementEntry.bounds
-    for (const ancestor of measurementEntry.ancestors) {
-      const clip = measurementDocument?.nodes[ancestor]
-      if (!clip?.clip) continue
-      const entryClip = getDisplayedScene()?.entry(ancestor)?.bounds
-      if (!entryClip) continue
-      const x = Math.max(box.x, entryClip.x), y = Math.max(box.y, entryClip.y)
-      const right = Math.min(box.x + box.width, entryClip.x + entryClip.width)
-      const bottom = Math.min(box.y + box.height, entryClip.y + entryClip.height)
-      if (right <= x || bottom <= y) return null
-      box = { x, y, width: right - x, height: bottom - y }
-    }
+    const sceneRef = getDisplayedScene()
+    const box = clippedEntryBounds(measurementDocument, measurementEntry, id => sceneRef?.entry(id))
+    if (!box) return null
     if (measurementText?.kind !== 'text' || !geometryReady) return box
     const metrics = kernelTextVerticalMeasurement(measurementText, measurementFonts)
-    return metrics ? textMeasurementBounds(box, measurementText.width, measurementEntry.matrix, metrics) : box
+    return metrics ? textMeasurementBounds(box, measurementText.width, measurementEntry!.matrix, metrics) : box
   }, [measurementEntry, measurementText, measurementFonts, measurementDocument, measurementEpoch, geometryReady])
   /** Rotated frames measure in their own axes. The world AABB path stays for
    * page roots and unrelated layers where it is already exact. */
@@ -5169,10 +5171,13 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       transform = traced ? resizeWithTrace(d, ...traced) : visual.matrix
       if (d.kind === 'scale' && traced) {
         const det = transform[0] * transform[3] - transform[1] * transform[2]
-        const factor = Math.sqrt(Math.abs(det))
-        if (det > 0 && factor >= .01 && factor <= 1e4) {
+        const rawFactor = Math.sqrt(Math.abs(det))
+        if (Number.isFinite(rawFactor) && rawFactor > 0) {
+          const factor = Math.max(.01, Math.min(1e4, rawFactor))
+          const anchorWorld = apply(traced[0], resizeAnchorPoint(traced[1], traced[4], traced[6]))
           d.scaleFactor = factor
-          d.scaleAnchorWorld = apply(traced[0], resizeAnchorPoint(traced[1], traced[4], traced[6]))
+          d.scaleAnchorWorld = anchorWorld
+          if (det < 0) transform = around(anchorWorld, [factor, 0, 0, factor, 0, 0])
         } else { d.scaleFactor = undefined; d.scaleAnchorWorld = undefined }
       }
       if (d.kind === 'resize' || d.kind === 'scale') moveGuides = visual.guides
@@ -5309,22 +5314,15 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   moveCallback.current = move
   endCallback.current = end
   const edgeAutoScroll = useRef(createCanvasEdgeAutoScroll(() => {
-    const active = drag.current
-    if (!active || !EDGE_SCROLL_DRAG_KINDS.has(active.kind) || !active.lastScreen || !active.lastInput) return false
-    const delta = edgeAutoScrollDelta(active.lastScreen, sizeRef.current)
-    if (!delta) return false
-    const nextView = panCameraByDelta(displayViewRef.current, delta)
+    const active = drag.current, delta = active && EDGE_SCROLL_DRAG_KINDS.has(active.kind) && active.lastScreen && active.lastInput ? edgeAutoScrollDelta(active.lastScreen, sizeRef.current) : null
+    if (!active || !delta || !active.lastInput) return false
+    const nextView = panCameraByDelta(displayViewRef.current, delta), i = active.lastInput
     active.view = nextView; displayViewRef.current = nextView; scheduleView(nextView)
-    const i = active.lastInput
-    moveCallback.current({ pointerId: i.pointerId, clientX: i.clientX, clientY: i.clientY, button: i.button, buttons: i.buttons, pointerType: i.pointerType, shiftKey: i.shiftKey, altKey: i.altKey, ctrlKey: i.ctrlKey, metaKey: i.metaKey } as React.PointerEvent)
-    return true
+    moveCallback.current({ pointerId: i.pointerId, clientX: i.clientX, clientY: i.clientY, button: i.button, buttons: i.buttons, pointerType: i.pointerType, shiftKey: i.shiftKey, altKey: i.altKey, ctrlKey: i.ctrlKey, metaKey: i.metaKey } as React.PointerEvent); return true
   }))
   useEffect(() => () => edgeAutoScroll.current.stop(), [])
   function cancelCapturedDrag(draft: Drag, reason: ActionReasonCode) {
-    clearMouseCaptureRecovery()
-    edgeAutoScroll.current.stop()
-    desktopPet.stopNavigation()
-    cancelQueuedMove()
+    clearMouseCaptureRecovery(); edgeAutoScroll.current.stop(); desktopPet.stopNavigation(); cancelQueuedMove()
     if (draft.kind === 'pivot' && draft.originalPivot) setOrigin(draft.originalPivot)
     flushView()
     editor.cancel()

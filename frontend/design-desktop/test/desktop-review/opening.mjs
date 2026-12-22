@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
-import { exactFrame, importLocal } from './window.mjs'
+import { exactFrame, importLocal, certifiedPixels } from './window.mjs'
 
 export async function openingTransition(window, fixture, entry = 'fig') {
   const { page, expect } = window
@@ -73,7 +73,7 @@ async function openLargeFromMenu({ page, app, staged }, fixture) {
   return start
 }
 
-export async function workspaceOpening(window, mode) {
+export async function workspaceOpening(window, mode, repeats = 1) {
   const { page, expect } = window
   const home = page.locator('.local-home')
   await home.getByRole('button', { name: mode, exact: true }).click()
@@ -116,6 +116,7 @@ export async function workspaceOpening(window, mode) {
       await page.getByRole('menuitem', { name: /^(本机首页|Local home)$/ }).click()
     }
   }
+  const frames = new Map()
   const activate = async (action, name, cold) => {
     await observe()
     await action()
@@ -127,6 +128,10 @@ export async function workspaceOpening(window, mode) {
     const trace = await page.evaluate(() => window.workspaceOpeningTrace)
     assert.deepEqual(trace.phases, cold ? ['reading', 'canvas', 'ready'] : [], 'WORKSPACE_OPENING_PHASES_DIFFER')
     assert.equal(trace.legacyBanner, false, 'WORKSPACE_OPENING_LEGACY_BANNER')
+    const pixels = await certifiedPixels(page.getByTestId('canvas').first(), page)
+    const previous = frames.get(name)
+    if (previous) expect(pixels).toEqual(previous)
+    else frames.set(name, pixels)
   }
   const recent = name => home.locator('.local-home-file').filter({ hasText: name })
   const tab = name => page.getByRole('tab', { name, exact: true })
@@ -142,5 +147,12 @@ export async function workspaceOpening(window, mode) {
   }, names[1], false)
   await enterHome()
   await activate(() => recent(names[0]).click(), names[0], false)
-  return { observations: { firstOpens: 2, revisits: 3 } }
+  for (let index = 0; index < repeats; index++) {
+    const name = names[(index + 1) % names.length]
+    const reclaim = page.evaluate(() => window.coreDesktop.reclaimMemory())
+    await activate(() => tab(name).click(), name, false)
+    const result = await reclaim
+    expect(result.status).toBe('ok')
+  }
+  return { observations: { firstOpens: 2, revisits: 3 + repeats, memoryReclaims: repeats } }
 }

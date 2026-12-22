@@ -29,6 +29,7 @@ export function createElectronMemoryCleaner({
   powerMonitor = undefined,
   idleDelayMs = 2000,
   runGc = () => { if (typeof globalThis.gc === 'function') globalThis.gc() },
+  reportError = () => {},
 } = {}) {
   let disposed = false
   let pendingTimer
@@ -36,17 +37,26 @@ export function createElectronMemoryCleaner({
   let lastReclaimAt = 0
   const stats = { runs: 0, lastReason: null }
 
-  const safeRun = async (fn) => {
-    try { await fn() } catch { /* Best-effort cleanup must never crash host lifecycle */ }
+  const safeRun = async (operation, fn) => {
+    try { await fn() } catch {
+      try { reportError(operation) } catch { /* Diagnostics never block the remaining cleanup. */ }
+    }
   }
 
   function runReclaim(reason, { destructive = false } = {}) {
     if (disposed && !destructive) return Promise.resolve({ status: 'skipped', reason })
-    if (inFlight && !destructive) return inFlight
+    if (inFlight) {
+      if (!destructive) return inFlight
+      const pending = inFlight
+      return (async () => {
+        await pending.then(() => undefined, () => undefined)
+        return runReclaim(reason, { destructive })
+      })()
+    }
     const task = (async () => {
       const targetSession = getSession()
       await Promise.allSettled([
-        safeRun(async () => {
+        safeRun('memory-cache-clear', async () => {
           if (targetSession && typeof targetSession.clearCache === 'function') {
             await targetSession.clearCache()
           }
@@ -54,9 +64,9 @@ export function createElectronMemoryCleaner({
         // Never clearCodeCaches here: the design-app scheme registers codeCache
         // for hashed immutable JS, and wiping it on minimize/hide (or even on
         // window close/shutdown) would tax every later warm start.
-        safeRun(closeSourceBitmapSampler),
-        safeRun(destructive ? disposeLargeDocuments : trimLargeDocuments),
-        ...(destructive ? [safeRun(disposeSketchSessions)] : []),
+        safeRun('memory-sampler-close', closeSourceBitmapSampler),
+        safeRun(destructive ? 'memory-large-document-dispose' : 'memory-large-document-trim', destructive ? disposeLargeDocuments : trimLargeDocuments),
+        ...(destructive ? [safeRun('memory-sketch-dispose', disposeSketchSessions)] : []),
       ])
       if (!destructive) {
         const win = getWindow()

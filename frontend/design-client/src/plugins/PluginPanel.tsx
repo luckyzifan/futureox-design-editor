@@ -3,7 +3,7 @@ import { bindLocalPngDrop } from './local-png-drop'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { AppSelect } from '../AppSelect'
 import type { Editor } from '../engine'
-import { desktopBridge, type DesktopBridge, type NativePluginHostRequest, type PluginCatalogItem, type PluginCatalogSource, type PluginStorageOrigin } from '../desktop'
+import { desktopBridge, type DesktopBridge, type NativePluginHostRequest, type PluginCatalogItem, type PluginCatalogSource, type PluginStorageOrigin, type PluginUiDrop } from '../desktop'
 import { interfacePreference, useInterfacePreferences } from '../interface-preference'
 import { figmaDevMode, useFigmaDevMode } from '../figma-dev-mode'
 import { modalKeyDown } from '../modal-keyboard'
@@ -38,6 +38,8 @@ const copy = {
     load: '加载插件文件夹…',
     archive: '加载插件压缩包…',
     stop: '停止插件',
+    applySketchSelection: '对新选区运行插件动作',
+    chooseSketchSelection: '请先在当前页面选择目标图层。',
     intro: '示例会在当前页面创建三个带标签的矩形。桌面版会扫描本机 plugins 文件夹。也可以手动加载含 manifest.json 的文件夹（会安装到本机 plugins 文件夹）或 .zip / .figma 压缩包。',
     desktopUi: '插件界面在单独的沙箱窗口中打开。',
     webUi: '插件主程序已运行。插件界面窗口只在桌面版提供。',
@@ -110,6 +112,7 @@ const copy = {
       invalidSource: '不支持的插件目录来源',
       unavailable: '此版本不支持插件目录',
       network: '无法连接插件目录，请检查网络后重试',
+      networkDenied: '插件目录请求被本机网络安全策略拦截（目标域名解析到了受限网段或不在允许范围内）',
       fetchFailed: '加载插件目录失败，请重试',
       timeout: '插件目录请求超时',
       cancelled: '已取消插件目录请求',
@@ -133,6 +136,8 @@ const copy = {
     load: 'Load plugin folder…',
     archive: 'Load plugin archive…',
     stop: 'Stop plugin',
+    applySketchSelection: 'Run plugin action on the new selection',
+    chooseSketchSelection: 'Select the target layers on the current page first.',
     intro: 'The sample creates three labeled rectangles on the current page. The desktop app scans its local plugins folder. You can also load a folder with manifest.json (it is installed into the local plugins folder) or a .zip / .figma archive.',
     desktopUi: 'The plugin interface opens in its own sandboxed window.',
     webUi: 'The plugin main script ran. The plugin UI window is available in the desktop app.',
@@ -205,6 +210,7 @@ const copy = {
       invalidSource: 'Unsupported plugin catalog source',
       unavailable: 'The plugin catalog is unavailable in this version',
       network: 'Could not reach the plugin catalog. Check your connection and try again.',
+      networkDenied: 'The plugin catalog request was blocked by host network policy (restricted IP or disallowed address).',
       fetchFailed: 'Could not load the plugin catalog. Try again.',
       timeout: 'The plugin catalog request timed out',
       cancelled: 'The plugin catalog request was cancelled',
@@ -231,6 +237,7 @@ const CATALOG_ERROR_COPY: Record<string, CatalogErrorKey> = {
   PLUGIN_CATALOG_UNAVAILABLE: 'unavailable',
   PLUGIN_CATALOG_NETWORK: 'network',
   PLUGIN_CATALOG_NETWORK_ERROR: 'network',
+  PLUGIN_CATALOG_NETWORK_DENIED: 'networkDenied',
   PLUGIN_CATALOG_FETCH_FAILED: 'fetchFailed',
   PLUGIN_CATALOG_TIMEOUT: 'timeout',
   PLUGIN_CATALOG_CANCELLED: 'cancelled',
@@ -363,6 +370,12 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   }
   const [status, setStatus] = useState('')
   const [error, setError] = useState('')
+  const [sketchContinuation, setSketchContinuation] = useState<{
+    bundle: PluginBundle; source?: PluginStorageOrigin; documentId: string; generation: number; pageId: string; oldIds: string[]
+  } | null>(null)
+  const panelOpen = useRef(open)
+  panelOpen.current = open
+  useEffect(() => { if (!open) setSketchContinuation(null) }, [open])
   const [warnings, setWarnings] = useState<string[]>([])
   const [running, setRunning] = useState(false)
   const [pending, setPending] = useState<{
@@ -376,23 +389,114 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   const [paramLabels, setParamLabels] = useState<Record<string, string>>({})
   const [paramChoices, setParamChoices] = useState<{key: string; items: Array<{name: string; data: PluginParameterValue}>; error: string | null} | null>(null)
   const discovery = useRef<Promise<Awaited<ReturnType<typeof openPluginParameterDiscovery>> | null> | null>(null)
+  const discoveryCleanup = useRef<(() => void) | null>(null)
   const discoverySequence = useRef(0)
   const parameterDialog = pending?.step === 'parameters' ? pending : null
+
+  const makeDesktopFetch = (grant?: string): PluginFetch | undefined => desktop?.plugins?.fetch
+    ? async (input, init) => {
+        const fetched = await desktop.plugins!.fetch!({
+          ...(grant ? { grant } : {}),
+          url: input,
+          method: init.method,
+          headers: init.headers,
+          body: init.body ?? null,
+        })
+        if (fetched.status !== 'ok') {
+          const message = fetched.status === 'cancelled' ? 'Plugin fetch cancelled' : fetched.message
+          throw new PluginApiError('network_denied', message)
+        }
+        const binary = atob(fetched.response.base64)
+        const bytes = new Uint8Array(binary.length)
+        for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index)
+        return {
+          status: fetched.response.status,
+          headers: fetched.response.headers,
+          url: fetched.response.url,
+          body: bytes,
+        }
+      }
+    : undefined
 
   useEffect(() => {
     if (!open || !parameterDialog || parameterDialog.bundle.sketchAdapter) return
     const abort = new AbortController()
+    const grant = parameterDialog.source && 'folderGrant' in parameterDialog.source ? parameterDialog.source.folderGrant : undefined
+    let activeDiscovery: Awaited<ReturnType<typeof openPluginParameterDiscovery>> | null = null
+    let discoveryUiOpen = false
+    const earlyMessages: unknown[] = []
+    let cleaned = false
+    const offMessage = desktop?.plugins?.onUiMessage?.(message => {
+      if (cleaned || abort.signal.aborted) return
+      if (!activeDiscovery) {
+        if (earlyMessages.length < PLUGIN_LIMITS.pendingTurns) earlyMessages.push(message.pluginMessage)
+        return
+      }
+      try {
+        const delivered = activeDiscovery.deliver(message.pluginMessage)
+        if (delivered) void delivered.catch(error => { void error })
+      } catch (error) { void error }
+    })
+    const cleanup = () => {
+      if (cleaned) return
+      cleaned = true
+      if (discoveryCleanup.current === cleanup) discoveryCleanup.current = null
+      offMessage?.()
+      if (discoveryUiOpen) {
+        discoveryUiOpen = false
+        closeUiQuietly()
+      }
+    }
+    discoveryCleanup.current = cleanup
     const handle = openPluginParameterDiscovery(editor, parameterDialog.bundle, {
-      command: parameterDialog.command, mode: parameterDialog.launch, signal: abort.signal,
+      command: parameterDialog.command,
+      mode: parameterDialog.launch,
+      signal: abort.signal,
+      fetch: makeDesktopFetch(grant),
+      onUi: ui => {
+        if (cleaned || abort.signal.aborted || !desktop?.plugins) return
+        if (ui.closed) {
+          if (discoveryUiOpen) {
+            discoveryUiOpen = false
+            closeUiQuietly()
+          }
+          return
+        }
+        if (ui.visible !== false) return
+        discoveryUiOpen = true
+        void desktop.plugins.openUi({
+          html: ui.html,
+          width: ui.width,
+          height: ui.height,
+          title: ui.title,
+          visible: false,
+          ...(ui.themeColors ? { themeColors: true } : {}),
+          ...(grant ? { grant } : {}),
+        }).catch(error => { void error })
+      },
+      onPostMessage: message => {
+        if (!cleaned && !abort.signal.aborted) void desktop?.plugins?.postUi?.({ pluginMessage: message })
+      },
+    }).then(context => {
+      if (cleaned || abort.signal.aborted) { context.close(); return null }
+      activeDiscovery = context
+      for (const msg of earlyMessages.splice(0)) {
+        try {
+          const delivered = context.deliver(msg)
+          if (delivered) void delivered.catch(error => { void error })
+        } catch (error) { void error }
+      }
+      return context
     }).catch(() => null)
     discovery.current = handle
     return () => {
       ++discoverySequence.current
       discovery.current = null
       abort.abort()
+      cleanup()
       void handle.then(context => context?.close())
     }
-  }, [editor, open, parameterDialog])
+  }, [desktop, editor, open, parameterDialog])
 
   async function lookupParam(key: string, query: string, values: Record<string, PluginParameterValue>) {
     const sequence = ++discoverySequence.current
@@ -404,8 +508,11 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       const found = await context.suggest(key, query, values)
       if (sequence !== discoverySequence.current || handle !== discovery.current) return
       setParamChoices({ key, items: found.suggestions, error: found.error?.slice(0, 512) ?? null })
-    } catch {
-      if (sequence === discoverySequence.current) setParamChoices(null)
+    } catch (cause) {
+      if (sequence === discoverySequence.current) {
+        const message = cause instanceof Error ? cause.message : String(cause)
+        setParamChoices({ key, items: [], error: message.slice(0, 512) })
+      }
     }
   }
 
@@ -537,6 +644,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   }
 
   function stop(clearStatus = false) {
+    setSketchContinuation(null)
     generation.current += 1
     // Capture and clear every ref before invoking cleanup so a failure in
     // QuickJS teardown or storage/drop cleanup can never leave the plugin
@@ -553,6 +661,8 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     controller.current = null
     const releaseListeners = unlisten.current
     unlisten.current = null
+    const releaseDiscovery = discoveryCleanup.current
+    discoveryCleanup.current = null
     uiOpen.current = false
     uiState.current = null
     if (promptResolve) {
@@ -564,6 +674,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     try { releaseDrop?.() } catch {}
     try { activeController?.close() } catch {}
     try { releaseListeners?.() } catch {}
+    try { releaseDiscovery?.() } catch (error) { void error }
     closeUiQuietly()
     setPending(null)
     setCodegen([])
@@ -646,8 +757,10 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
         setStatus('')
         setWarnings([])
         setPending(null)
+        setSketchContinuation(null)
         return
       }
+      if (next.pageId !== previous.pageId) setSketchContinuation(null)
       if (!active || active.closed) return
       const events = pluginEditorEvents(previous, next, active.applying)
       const failed = (failure: unknown) => {
@@ -800,9 +913,12 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     command?: string,
     launch: PluginLaunchMode = mode,
     parameters?: Record<string, PluginParameterValue>,
+    sketchSelection?: NonNullable<Parameters<typeof openPlugin>[2]>['sketchSelection'],
   ) {
     stop()
     const token = generation.current
+    const initialSelection = { documentId: editor.authoredDocument?.id ?? editor.state?.doc?.id ?? '', generation: editor.sessionGeneration,
+      pageId: editor.state?.page ?? '', oldIds: [...(editor.state?.selection ?? [])] }
     setError('')
     setWarnings(notes)
     try { pluginLaunchContext(bundle.manifest, launch, command) }
@@ -810,7 +926,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     // A manifest menu is a choice. Loading the file must not run commands[0].
     // Dev Mode codegen launches the plugin's codegen handler directly rather than
     // presenting standard interactive menu commands.
-    if (command === undefined && launch !== 'codegen' && bundle.manifest.commands.length > 0) {
+    if (!sketchSelection && command === undefined && launch !== 'codegen' && bundle.manifest.commands.length > 0) {
       setPending({ bundle, source, launch, step: 'commands' })
       setStatus('')
       setRunning(false)
@@ -863,35 +979,11 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
         }
       }
       const execSketchCommand = desktop?.plugins?.execSync
-      const desktopFetch: PluginFetch | undefined = desktop?.plugins?.fetch
-        ? async (input, init) => {
-            const fetched = await desktop.plugins!.fetch!({
-              ...(grant ? { grant } : {}),
-              url: input,
-              method: init.method,
-              headers: init.headers,
-              body: init.body ?? null,
-            })
-            if (fetched.status !== 'ok') {
-              const message = fetched.status === 'cancelled' ? 'Plugin fetch cancelled' : fetched.message
-              throw new PluginApiError('network_denied', message)
-            }
-            const binary = atob(fetched.response.base64)
-            const bytes = new Uint8Array(binary.length)
-            for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index)
-            return {
-              status: fetched.response.status,
-              headers: fetched.response.headers,
-              url: fetched.response.url,
-              body: bytes,
-            }
-          }
-        : undefined
+      const desktopFetch = makeDesktopFetch(grant)
       const storageScope = source && 'sample' in source ? 'bundled:labeled-rectangles' : bundle.storageScope
       let activePlugin: PluginController | null = null
       let notified = false
-      type PendingUiDrop = { clientX: number; clientY: number; items: Array<{ type: string; data: string }>; dropMetadata?: unknown }
-      const earlyUiEvents: Array<{ kind: 'message'; pluginMessage: unknown } | { kind: 'drop'; pluginDrop: PendingUiDrop }> = []
+      const earlyUiEvents: Array<{ kind: 'message'; pluginMessage: unknown } | { kind: 'drop'; pluginDrop: PluginUiDrop }> = []
       const deliverMessage = (target: PluginController, pluginMessage: unknown) => {
         if (token !== generation.current || target.closed) return
         try {
@@ -899,11 +991,11 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           if (delivered) void delivered.catch(failed)
         } catch (failure) { failed(failure) }
       }
-      const deliverDrop = (target: PluginController, drop: PendingUiDrop) => {
+      const deliverDrop = (target: PluginController, drop: PluginUiDrop) => {
         if (token !== generation.current || target.closed || !target.watches('drop')) return
-        const { clientX, clientY, items, dropMetadata } = drop
-        void target.dispatchItemDrop(
-          items,
+        const { clientX, clientY, items, files, dropMetadata } = drop
+        void target.dispatchUiDrop(
+          { items, files },
           Number.isFinite(clientX) ? clientX : 0,
           Number.isFinite(clientY) ? clientY : 0,
           dropMetadata,
@@ -945,6 +1037,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       setStatus(manifest.name)
       const next = await openPlugin(editor, bundle, {
         command,
+        sketchSelection,
         locale: typeof navigator === 'undefined' ? undefined : navigator.language,
         parameters,
         mode: launch,
@@ -1026,6 +1119,13 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
             if (token !== generation.current) return
             stop()
             if (message) setStatus(message)
+            const associated = bundle.sketchSelectionFinished
+            if (!sketchSelection && launch === 'default' && panelOpen.current &&
+                (editor.authoredDocument?.id ?? editor.state?.doc?.id ?? '') === initialSelection.documentId &&
+                editor.sessionGeneration === initialSelection.generation && editor.state?.page === initialSelection.pageId &&
+                associated && (command !== undefined ? associated.includes(command) : associated.length === 1 && !bundle.manifest.commands.length)) {
+              setSketchContinuation({ bundle, source, ...initialSelection })
+            }
           }, 0)
         },
       })
@@ -1546,6 +1646,19 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
               <p role="status">{status}</p>
             </div>
           ) : null}
+          {sketchContinuation && <button type="button" disabled={running} onClick={() => {
+            const { bundle, source, documentId, generation: session, pageId, oldIds } = sketchContinuation
+            if ((editor.authoredDocument?.id ?? editor.state?.doc?.id ?? '') !== documentId || editor.sessionGeneration !== session || editor.state?.page !== pageId) {
+              setSketchContinuation(null)
+              return
+            }
+            const current = editor.state.selection
+            if (!current.length || (current.length === oldIds.length && current.every((id, i) => id === oldIds[i]))) {
+              setError(text.chooseSketchSelection)
+              return
+            }
+            void runBundle(bundle, warnings, source, undefined, 'default', undefined, { documentId, generation: session, pageId, oldIds })
+          }}>{text.applySketchSelection}</button>}
           {pending?.step === 'commands' && <div className="dialog-card plugin-command-list">
             <div className="dialog-row" style={{ marginBottom: 6 }}>
               <h3>{text.commands}</h3>

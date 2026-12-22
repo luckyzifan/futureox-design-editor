@@ -15,12 +15,18 @@ const rotated = (matrix: Matrix) => Math.abs(matrix[1]) > SKEW_EPS || Math.abs(m
 
 function ownerOf(doc: DesignDocument, parents: ReadonlyMap<string, string>, selectionId: string, targetId: string) {
   if (selectionId === targetId) return null
-  for (let at = parents.get(selectionId); at; at = parents.get(at))
-    if (at === targetId) return targetId
-  for (let at = parents.get(targetId); at; at = parents.get(at))
-    if (at === selectionId) return selectionId
-  const selectionParent = parents.get(selectionId)
-  return selectionParent && selectionParent === parents.get(targetId) ? selectionParent : null
+  // Lowest common ancestor (LCA) inside the node tree so siblings in nested
+  // groups inside a rotated frame still measure in the frame's local space (#4947).
+  const ancestors = new Set<string>()
+  for (let at: string | undefined = selectionId; at; at = parents.get(at)) {
+    ancestors.add(at)
+    if (!doc.nodes[at]) break
+  }
+  for (let at: string | undefined = targetId; at; at = parents.get(at)) {
+    if (ancestors.has(at)) return doc.nodes[at] ? at : null
+    if (!doc.nodes[at]) break
+  }
+  return null
 }
 
 function boxInOwner(doc: DesignDocument, parents: ReadonlyMap<string, string>, ownerId: string, id: string): Bounds | null {
@@ -49,6 +55,26 @@ function boxInOwner(doc: DesignDocument, parents: ReadonlyMap<string, string>, o
  * world-axis-aligned bounding box inflates distances by up to 100%+ at 45°.
  * This returns null whenever world AABB measurement is already exact: page
  * roots, unrelated layers, or an unrotated shared owner. */
+export function clippedEntryBounds(
+  doc: DesignDocument | undefined,
+  entry: { bounds: Bounds; ancestors: readonly string[] } | undefined,
+  lookup: (id: string) => { bounds: Bounds } | undefined,
+): Bounds | null {
+  if (!entry) return null
+  let box = entry.bounds
+  for (const ancestor of entry.ancestors) {
+    if (!doc?.nodes[ancestor]?.clip) continue
+    const clip = lookup(ancestor)?.bounds
+    if (!clip) continue
+    const x = Math.max(box.x, clip.x), y = Math.max(box.y, clip.y)
+    const right = Math.min(box.x + box.width, clip.x + clip.width)
+    const bottom = Math.min(box.y + box.height, clip.y + clip.height)
+    if (right <= x || bottom <= y) return null
+    box = { x, y, width: right - x, height: bottom - y }
+  }
+  return box
+}
+
 export function localMeasurementSpace(
   doc: DesignDocument,
   parents: ReadonlyMap<string, string>,

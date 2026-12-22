@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { Readable } from 'node:stream'
 import test from 'node:test'
-import { createPluginRuntimeNetwork, createPluginUiNetwork, isPublicSuffixHost, isRestrictedIp } from '../src/plugin-ui-network.mjs'
+import { createPluginRuntimeNetwork, createPluginUiNetwork, isPublicSuffixHost, isRestrictedIp, isTransparentProxyFakeIp } from '../src/plugin-ui-network.mjs'
 import { createPluginUiHost } from '../src/plugin-ui.mjs'
 
 const url = 'https://cdn.example.test/icon'
@@ -210,4 +210,63 @@ test('#2677 createPluginRuntimeNetwork blocks 307/308 POST redirect SSRF, IPv6 p
   assert.equal(calls[1].headers.authorization, undefined)
   assert.equal(calls[1].headers['x-trace'], '1')
   assert.equal(calls[1].method, 'POST')
+})
+
+test('#4938 transparent proxy fake-IP (198.18.0.0/15) is admitted for allowlisted public HTTPS hosts with strict TLS while private/mixed/IP-literal targets remain blocked', async () => {
+  assert.equal(isRestrictedIp('198.18.128.5'), true)
+  assert.equal(isTransparentProxyFakeIp('198.18.128.5'), true)
+  assert.equal(isTransparentProxyFakeIp('198.19.255.254'), true)
+  assert.equal(isTransparentProxyFakeIp('127.0.0.1'), false)
+  assert.equal(isTransparentProxyFakeIp('198.20.0.1'), false)
+
+  let tlsChecked = false
+  const runtimeNet = createPluginRuntimeNetwork({
+    lookup: async host => {
+      if (host === 'raw.githubusercontent.com') return [{ address: '198.18.128.5', family: 4 }]
+      if (host === 'mixed.example.test') return [{ address: '198.18.128.5', family: 4 }, { address: '127.0.0.1', family: 4 }]
+      return [{ address: '10.0.0.1', family: 4 }]
+    },
+    request(address, options, callback) {
+      assert.equal(options.servername, 'raw.githubusercontent.com')
+      assert.equal(options.rejectUnauthorized, true)
+      tlsChecked = true
+      return Object.assign(new EventEmitter(), {
+        end: () => callback(incoming({ headers: { 'content-type': 'text/plain' }, bytes: Buffer.from('catalog-ok') })),
+      })
+    },
+  })
+  const fetched = await runtimeNet.fetch(
+    { url: 'https://raw.githubusercontent.com/figma/community-resources/main/plugins/README.md', method: 'GET' },
+    ['https://raw.githubusercontent.com'],
+  )
+  assert.equal(fetched.status, 200)
+  assert.equal(Buffer.from(fetched.base64, 'base64').toString('utf8'), 'catalog-ok')
+  assert.equal(tlsChecked, true)
+
+  // Mixed fake-IP + loopback MUST still fail closed
+  await assert.rejects(() => runtimeNet.fetch(
+    { url: 'https://mixed.example.test/data', method: 'GET' },
+    ['https://mixed.example.test'],
+  ), error => error.code === 'PLUGIN_NETWORK_DENIED')
+
+  // Direct IP literal MUST still fail closed even in 198.18.0.0/15
+  await assert.rejects(() => runtimeNet.fetch(
+    { url: 'https://198.18.128.5/data', method: 'GET' },
+    ['https://198.18.128.5'],
+  ), error => error.code === 'PLUGIN_NETWORK_DENIED')
+
+  // UI network broker also allows transparent proxy fake-IP for allowlisted public HTTPS hosts (Capital #4933)
+  const uiNet = createPluginUiNetwork(['https://api.sampleapis.com'], {
+    lookup: async () => [{ address: '198.18.128.12', family: 4 }],
+    request(_address, options, callback) {
+      assert.equal(options.servername, 'api.sampleapis.com')
+      assert.equal(options.rejectUnauthorized, true)
+      return Object.assign(new EventEmitter(), {
+        end: () => callback(incoming({ headers: { 'access-control-allow-origin': '*', 'content-type': 'application/json' }, bytes: Buffer.from('[{"name":"France"}]') })),
+      })
+    },
+  })
+  const uiRes = await uiNet.fetch({ url: 'https://api.sampleapis.com/countries/countries', method: 'GET', accept: 'application/json' })
+  assert.equal(uiRes.status, 200)
+  assert.equal(Buffer.from(uiRes.base64, 'base64').toString('utf8'), '[{"name":"France"}]')
 })

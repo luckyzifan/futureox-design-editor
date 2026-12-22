@@ -8,7 +8,36 @@ import { formatAngleDegrees, normalizeDegrees } from './selection-handles'
  * closest to zero is the one the design panel stores. */
 export type ReflectionState = { rotation: number; flipH: boolean; flipV: boolean }
 
-export function decomposeLayerMatrix(matrix: Matrix): ReflectionState {
+// Bounded UI preference cache remembering which flip axis a reflected node
+// owns across rotations past ±90°, preventing repeated commits from folding
+// flipH into flipV and flipping the layer 180° (#4943, #4949).
+const MAX_FLIP_AXIS_CACHE = 1024
+const rememberedFlipAxis = new Map<string, 'h' | 'v'>()
+
+export function rememberNodeFlipAxis(nodeId: string, axis: 'h' | 'v' | null): void {
+  if (!axis) {
+    rememberedFlipAxis.delete(nodeId)
+    return
+  }
+  rememberedFlipAxis.delete(nodeId)
+  rememberedFlipAxis.set(nodeId, axis)
+  if (rememberedFlipAxis.size > MAX_FLIP_AXIS_CACHE) {
+    const oldest = rememberedFlipAxis.keys().next().value
+    if (oldest !== undefined) rememberedFlipAxis.delete(oldest)
+  }
+}
+
+export function preferredNodeFlipAxis(nodeId: string | undefined, matrix: Matrix): 'h' | 'v' | undefined {
+  if (!nodeId) return undefined
+  const det = matrix[0] * matrix[3] - matrix[1] * matrix[2]
+  if (!(det < 0)) {
+    rememberedFlipAxis.delete(nodeId)
+    return undefined
+  }
+  return rememberedFlipAxis.get(nodeId)
+}
+
+export function decomposeLayerMatrix(matrix: Matrix, preferredFlip?: 'h' | 'v'): ReflectionState {
   const xLength = Math.hypot(matrix[0], matrix[1])
   if (!(xLength > 1e-12)) return { rotation: 0, flipH: false, flipV: false }
   const angle = (Math.atan2(matrix[1], matrix[0]) * 180) / Math.PI
@@ -16,15 +45,15 @@ export function decomposeLayerMatrix(matrix: Matrix): ReflectionState {
   if (!(det < 0)) return { rotation: normalizeDegrees(angle), flipH: false, flipV: false }
   const flipHRotation = normalizeDegrees(angle + 180)
   const flipVRotation = normalizeDegrees(angle)
-  const horizontal = Math.abs(flipHRotation) <= Math.abs(flipVRotation)
+  const horizontal = preferredFlip ? preferredFlip === 'h' : Math.abs(flipHRotation) <= Math.abs(flipVRotation)
   return { rotation: horizontal ? flipHRotation : flipVRotation, flipH: horizontal, flipV: !horizontal }
 }
 
 /** Clockwise-positive pure layer rotation in [-180, 180], decoupled from mirror
  * state: flipping a layer keeps its authored angle. Internal geometry helpers
  * (`rotateNode`, `selectionMetric`, `snapLocalClockwise`) use this convention. */
-export function figmaRotationDegrees(matrix: Matrix) {
-  return decomposeLayerMatrix(matrix).rotation
+export function figmaRotationDegrees(matrix: Matrix, nodeId?: string) {
+  return decomposeLayerMatrix(matrix, preferredNodeFlipAxis(nodeId, matrix)).rotation
 }
 
 /** Convert an internal clockwise-positive angle into the active layout's panel
@@ -36,8 +65,8 @@ export function panelRotationFromClockwise(clockwiseDegrees: number, uiMode: UiM
 }
 
 /** Layer angle in the active layout's panel sign convention. */
-export function panelRotationDegrees(matrix: Matrix, uiMode: UiMode): number {
-  return panelRotationFromClockwise(decomposeLayerMatrix(matrix).rotation, uiMode)
+export function panelRotationDegrees(matrix: Matrix, uiMode: UiMode, nodeId?: string): number {
+  return panelRotationFromClockwise(decomposeLayerMatrix(matrix, preferredNodeFlipAxis(nodeId, matrix)).rotation, uiMode)
 }
 
 /** Convert a panel-entered angle back into the clockwise-positive degrees

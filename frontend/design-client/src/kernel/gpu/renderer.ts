@@ -8435,8 +8435,13 @@ export class GpuRenderer {
             [...this.color(scene.background), scene.transparent ? 0 : this.alpha(scene.background)],
             48,
           )
+          const gridSpacing = 32 * scene.view.zoom
+          const gridViewX = gridSpacing > 0 && Number.isFinite(gridSpacing)
+            ? ((scene.view.x % gridSpacing) + gridSpacing) % gridSpacing : scene.view.x
+          const gridViewY = gridSpacing > 0 && Number.isFinite(gridSpacing)
+            ? ((scene.view.y % gridSpacing) + gridSpacing) % gridSpacing : scene.view.y
           u.set(
-            [scene.view.x, scene.view.y, scene.view.zoom, scene.grid && !scene.transparent ? 1 : 0],
+            [gridViewX, gridViewY, scene.view.zoom, scene.grid && !scene.transparent ? 1 : 0],
             44,
           )
         }, 15, undefined, false, undefined, uniformBackground)

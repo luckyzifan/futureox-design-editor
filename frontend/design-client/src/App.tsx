@@ -62,6 +62,7 @@ const ShapeBuilderDialog = lazy(() => import('./ShapeBuilderDialog').then(m => (
 import { recordLocalError, reportAutomationBootstrapFailure, reportStartupPreviewReadError } from './local-diagnostics'
 import { keyboardNudgeActive, keyboardNudgeOwnsKey } from './keyboard-nudge-gesture'
 import { BatchRenameDialog } from './BatchRenameDialog'
+import { TextLinkDialog } from './TextLinkDialog'
 import { batchRenameFormatRevision, lastBatchRenameFormat, subscribeBatchRenameFormat } from './batch-rename-session'
 import { commandSearchCopy } from './command-search-copy'
 import { closeCommandSearch, commandSearchSnapshot, requestCommandSearch, subscribeCommandSearch } from './command-search-session'
@@ -833,7 +834,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
    * the worker/kernel error is not a known refusal token. */
   async function notifySketchExportFailure(error: unknown, notifyPet = true) {
     if (notifyPet) desktopPet.event('error')
-    const { sketchExportFailureNotice } = await import('./sketch-export-failure-text')
     editor.notify(sketchExportFailureNotice(error, 'zh-CN'), {
       key: 'sketchExportFailed', error: sketchExportFailureNotice(error, 'en'),
     })
@@ -4508,6 +4508,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {uiMode === 'sketch' && <SketchDistributionDialog editor={editor} />}
       {uiMode === 'sketch' && <SketchImageDialogs editor={editor} />}
       <Suspense fallback={null}><CommandSearch editor={editor} /></Suspense>
+      <TextLinkDialog editor={editor} />
       {!showHome && <><Suspense fallback={null}><ShortcutReference /></Suspense><Suspense fallback={null}><SketchRunScriptDialog editor={editor} /></Suspense></>}
       {showShapeBuilder && <ErrorBoundary variant="panel" label="形状生成器" onClose={() => setShowShapeBuilder(false)}><Suspense fallback={null}><ShapeBuilderDialog editor={editor} onClose={() => setShowShapeBuilder(false)} /></Suspense></ErrorBoundary>}
       {sketchMode && desktop && <NativeSketchDialog bridge={desktop} mode={sketchMode} suspended={!!desktopPrompt} onClose={() => setSketchMode(null)} returnFocus={fileMenuTrigger.current} onImportCompatibility={() => {

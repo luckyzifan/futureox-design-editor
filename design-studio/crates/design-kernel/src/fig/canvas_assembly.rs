@@ -824,7 +824,7 @@ pub fn document_from_canvas_generated(
                 vertical: crate::layout::Anchor::Stretch,
                 reference_width: Some(parent.width),
                 reference_height: Some(parent.height),
-                frame_scoped: None,
+                ..Default::default()
             }
             .into(),
         );

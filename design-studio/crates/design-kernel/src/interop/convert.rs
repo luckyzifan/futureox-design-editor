@@ -3584,9 +3584,7 @@ impl<'a> Importer<'a> {
             node.constraints = Some(crate::layout::Constraints {
                 horizontal: constraint_anchor(x),
                 vertical: constraint_anchor(y),
-                reference_width: None,
-                reference_height: None,
-                frame_scoped: None,
+                ..Default::default()
             });
             node.bindings.insert(
                 "sketchLegacyConstraints".into(),

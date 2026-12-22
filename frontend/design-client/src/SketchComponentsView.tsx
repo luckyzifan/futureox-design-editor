@@ -24,7 +24,6 @@ import { lookupDocumentEditor, rememberDocumentEditor } from './sketch-document-
 import { applyAssetTextStyle, type Typography } from './sketch-shared-style'
 import { applySketchLayerStyle } from './sketch-layer-style'
 import { clearWholeTextRunColor } from './text'
-import { copyDesignHtml } from './html-handoff'
 import { importSketchLibraryFile } from './sketch-library-operations'
 import { translateProfessional } from './professional-dialog-messages'
 

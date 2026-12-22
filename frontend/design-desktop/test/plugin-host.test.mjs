@@ -120,6 +120,46 @@ test('plugin ui window is sandboxed and only its messages reach the editor', asy
   assert.equal(sent.some(entry => entry[0] === 'design-desktop:plugin-ui-message'), false)
   listener({ sender: window.webContents, senderFrame: window.webContents.mainFrame }, { pluginMessage: { type: 'create', count: 2 } })
   assert.deepEqual(sent.at(-1), ['design-desktop:plugin-ui-message', { pluginMessage: { type: 'create', count: 2 } }])
+
+  const dropListener = listeners.get('design-desktop:plugin-ui-drop')
+  const trustedDropEvent = { sender: window.webContents, senderFrame: window.webContents.mainFrame }
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><path d="M0 0h24v24z"/></svg>'
+  const fileDrop = {
+    clientX: 17,
+    clientY: 29,
+    files: [{ name: 'content.svg', type: 'image/svg+xml', base64: Buffer.from(svg).toString('base64') }],
+    dropMetadata: { parentingStrategy: 'page' },
+  }
+  dropListener({ sender: { id: 'other' }, senderFrame: window.webContents.mainFrame }, { pluginDrop: fileDrop })
+  dropListener({ sender: window.webContents, senderFrame: {} }, { pluginDrop: fileDrop })
+  assert.equal(sent.some(entry => entry[0] === 'design-desktop:plugin-ui-drop'), false)
+  dropListener(trustedDropEvent, { pluginDrop: fileDrop })
+  assert.deepEqual(sent.at(-1), ['design-desktop:plugin-ui-drop', { pluginDrop: fileDrop }])
+
+  const itemsDrop = { items: [{ type: 'image/svg+xml', data: svg }], dropMetadata: { parentingStrategy: 'immediate' } }
+  dropListener(trustedDropEvent, { pluginDrop: itemsDrop })
+  assert.deepEqual(sent.at(-1), ['design-desktop:plugin-ui-drop', {
+    pluginDrop: { clientX: 0, clientY: 0, ...itemsDrop },
+  }])
+  dropListener(trustedDropEvent, { pluginDrop: { ...itemsDrop, files: fileDrop.files } })
+  assert.deepEqual(sent.at(-1), ['design-desktop:plugin-ui-drop', {
+    pluginDrop: { clientX: 0, clientY: 0, ...itemsDrop },
+  }])
+  const forwardedDrops = sent.length
+  for (const pluginDrop of [
+    {},
+    { files: [] },
+    { files: [{ name: 'bad.svg', type: 'text/html', base64: 'PHN2Zz4=' }] },
+    { files: [{ name: 'bad.svg', type: 'image/svg+xml', base64: '***' }] },
+    { files: [{ name: 'x'.repeat(256), type: 'image/svg+xml', base64: 'PHN2Zz4=' }] },
+    { files: [{ name: 'large.svg', type: 'image/svg+xml', base64: Buffer.alloc(512 * 1024 + 1).toString('base64') }] },
+    { files: ['a.txt', 'b.txt'].map(name => ({ name, type: 'text/plain', base64: Buffer.alloc(300 * 1024).toString('base64') })) },
+    { files: Array.from({ length: 9 }, () => ({ name: 'a.svg', type: 'image/svg+xml', base64: 'YQ==' })) },
+    { items: [{ type: 'text/html', data: '<script/>' }] },
+  ]) {
+    dropListener(trustedDropEvent, { pluginDrop })
+  }
+  assert.equal(sent.length, forwardedDrops)
   host.post({ type: 'created' })
   assert.deepEqual(sent.at(-1), ['design-desktop:plugin-ui-deliver', { pluginMessage: { type: 'created' } }])
   host.resize(1000, 9000)
@@ -1049,6 +1089,7 @@ test('#4699 #4702 plugin-ui-preload intercepts outgoing pluginMessage/pluginDrop
           Uint8Array,
           TypeError,
           atob: globalThis.atob,
+          btoa: globalThis.btoa,
         }))
       },
     },
@@ -1106,4 +1147,39 @@ test('#4699 #4702 plugin-ui-preload intercepts outgoing pluginMessage/pluginDrop
   fakeWindow.postMessage({ type: 'internal-scheduler-tick' }, '*')
   assert.deepEqual(structuredClone(deliveredToGuest[1]), { type: 'internal-scheduler-tick' })
   assert.equal(ipcSent.length, 3)
+
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><path d="M0 0h24v24z"/></svg>'
+  const file = new File([svg], 'content.svg', { type: 'image/svg+xml' })
+  fakeWindow.parent.postMessage({
+    pluginDrop: { clientX: 31, clientY: 47, files: [file], dropMetadata: { parentingStrategy: 'immediate' } },
+  }, '*')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(structuredClone(ipcSent.at(-1)), [
+    'design-desktop:plugin-ui-drop',
+    {
+      pluginDrop: {
+        clientX: 31,
+        clientY: 47,
+        files: [{ name: 'content.svg', type: 'image/svg+xml', base64: Buffer.from(svg).toString('base64') }],
+        dropMetadata: { parentingStrategy: 'immediate' },
+      },
+    },
+  ])
+  assert.equal(ipcSent.length, 4)
+  assert.equal(deliveredToGuest.length, 2)
+
+  let oversizedRead = false
+  fakeWindow.parent.postMessage({
+    pluginDrop: {
+      files: [{
+        name: 'large.svg',
+        type: 'image/svg+xml',
+        size: 512 * 1024 + 1,
+        arrayBuffer: async () => { oversizedRead = true; return new ArrayBuffer(0) },
+      }],
+    },
+  }, '*')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(oversizedRead, false)
+  assert.equal(ipcSent.length, 4)
 })

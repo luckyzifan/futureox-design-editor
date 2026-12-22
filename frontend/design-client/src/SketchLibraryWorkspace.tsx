@@ -11,6 +11,7 @@ import { interfacePreference, useInterfacePreferences } from './interface-prefer
 import { uid, type DesignDocument } from './model'
 import { commitPendingEdits } from './pending-edits'
 import { resourceLimits } from './resource-budget'
+import { sketchExportFailureText } from './sketch-export-failure-text'
 import { bindLibraryActions, librarySource, registerLibrarySource, type LinkedAsset } from './sketch-library-links'
 import type { SketchComponentCategory as Category } from './SketchComponentsView'
 import {
@@ -112,7 +113,6 @@ export function useSketchLibraryWorkspace({ editor, session, imports, open, read
       await run(request)
     } catch (cause) {
       if (request.isLatest()) {
-        const { sketchExportFailureText } = await import('./sketch-export-failure-text')
         editor.notify(sketchExportFailureText(cause, locale) ?? String(cause))
       }
     } finally {

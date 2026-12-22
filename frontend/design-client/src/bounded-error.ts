@@ -42,7 +42,7 @@ export function boundedErrorSummary(error: unknown, fallback = DEFAULT_FALLBACK,
 
 export type BoundedFailureReporterOptions = {
   label: string
-  record?: (error: unknown) => void
+  record?: (error: unknown) => unknown
   sink?: (line: string) => void
   windowMs?: number
   now?: () => number
@@ -74,8 +74,10 @@ export function createBoundedFailureReporter({
     const count = suppressed
     suppressed = 0
     lastAt = time
-    try { record?.(error) } catch (failure) { void failure }
+    let requestId: unknown
+    try { requestId = record?.(error) } catch (failure) { void failure }
     const suffix = count ? ` (+${count})` : ''
-    try { sink(`${label}: ${boundedErrorSummary(error, DEFAULT_FALLBACK, maxLength)}${suffix}`) } catch (failure) { void failure }
+    const correlation = typeof requestId === 'string' && /^diag-[a-f0-9]{16}-[0-9]{1,12}$/.test(requestId) ? ` [${requestId}]` : ''
+    try { sink(`${label}: ${boundedErrorSummary(error, DEFAULT_FALLBACK, maxLength)}${suffix}${correlation}`) } catch (failure) { void failure }
   }
 }
