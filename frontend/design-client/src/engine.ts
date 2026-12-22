@@ -73,7 +73,7 @@ import { inferred_hierarchy_json, inferred_layout_json } from './generated/desig
 import { ResidentGeometryWorker } from './kernel/geometry-worker-client'
 import { prepareSelectionScaleBake } from './selection-scale'
 import { autoLayoutInsertionParent, canvasDropFrame, canvasMoveKeepsContainer, containingFrame, createCanvasDropIndex, releaseDropIndex, type CanvasDropIndex } from './canvas-drop'
-import { duplicateGraph, numberFigmaSiblingCopies, type GraphCopy } from './duplicate-graph'
+import { duplicateGraph, liftGeneratedCopyRoots, numberFigmaSiblingCopies, type GraphCopy } from './duplicate-graph'
 import { readSketchNodeBinding, setSketchNodeBinding, sketchInheritedCopyBindings } from './sketch-node-bindings'
 import { appendDocument } from './append-document'
 import { commitPendingEdits } from './pending-edits'
@@ -3918,49 +3918,7 @@ export class Editor {
     roots.forEach((id) => {
       nodes[id].transform = worldMatrix(source, id)
     })
-    for (const root of roots) {
-      const original = nodes[root],
-        origin = original.instanceOrigin
-      if (!origin) continue
-      if (original.instance) {
-        // A generated nested root includes template/override modes. On lifting
-        // it to an authored root retain only its source placement selections;
-        // the instance specification and lifted overrides supply the defaults.
-        original.variableModes = cloneValue(source.nodes[origin.source]?.variableModes)
-        if (!original.variableModes) delete original.variableModes
-        const outer = source.nodes[origin.owner].instance!
-        for (const [k, v] of Object.entries(outer.overrides))
-          if (k === origin.key || k.startsWith(origin.key + '/'))
-            original.instance.overrides[
-              k === origin.key ? '$root' : k.slice(origin.key.length + 1)
-            ] = {
-              ...original.instance.overrides[
-                k === origin.key ? '$root' : k.slice(origin.key.length + 1)
-              ],
-              ...cloneValue(v),
-            }
-        delete original.instanceOrigin
-        for (const n of Object.values(nodes))
-          if (
-            n.instanceOrigin?.owner === origin.owner &&
-            n.instanceOrigin.key.startsWith(origin.key + '/')
-          )
-            n.instanceOrigin = {
-              ...n.instanceOrigin,
-              owner: root,
-              key: n.instanceOrigin.key.slice(origin.key.length + 1),
-            }
-      } else {
-        const clear = (id: string) => {
-          const n = nodes[id]
-          delete n.instanceOrigin
-          delete n.instance
-          delete n.componentKey
-          n.children.forEach(clear)
-        }
-        clear(root)
-      }
-    }
+    liftGeneratedCopyRoots(nodes, roots, source)
     return { nodes, roots, document: source }
   }
   copy() {
