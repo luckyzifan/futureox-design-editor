@@ -3,7 +3,7 @@ import { localizedToolCommands, unavailableReason } from './tool-registry'
 /** Ephemeral UI metadata only. Never serialize into a document or history label. */
 export type OperationStatus =
   | { key: 'confirmChanged' | 'librarySaved' | 'revisionRestoredWithChanges' | 'revisionRestoredCanvasKept' | 'localCopySavedWithChanges' | 'readChanged' | 'openHandleUnavailable' | 'copyRecovered' | 'closePendingCalculation' | 'closeChanged' | 'fileOperationBusy' | 'saveDuringDrag' | 'diskFileChanged' | 'noDiskVersion' | 'restoreDuringDrag' | 'diskRestored' | 'switchDuringDrag' }
-  | { key: 'exportPreviewGenerating' | 'exportFileReady' | 'sketchExportGenerating' | 'sketchExportReadyCompatibility' | 'sketchExportReadyStaticGrid' | 'openBlockedActiveOperation' | 'imageImportBlockedActiveOperation' | 'singleDesignFileRequired' | 'designImportComplete' | 'finishOrCancelDrag' | 'propertiesCopied' | 'sharedFontStyleNeedsLocalOverride' | 'instanceDetachHint' | 'importInputTooLarge' | 'importInputInvalid' | 'openCanvasBeforeImageImport' | 'figExportGenerating' | 'exportCancelled' | 'exportDiscarded' | 'exportBusy' | 'exportBlocked' | 'exportStaleRefusal' | 'devModeReadOnly' | 'devModeCannotImportImages' | 'saveBlockedObserver' | 'detachTabWindowUnavailable' | 'detachTabWindowSaveBlocked' | 'detachTabWindowClosePending' | 'mergeWindowsUnavailable' | 'mergeWindowsBusy' | 'mergeWindowsCancelled' | 'mergeWindowsTabsIncomplete' }
+  | { key: 'exportPreviewGenerating' | 'exportFileReady' | 'sketchExportGenerating' | 'sketchExportReadyCompatibility' | 'sketchExportReadyStaticGrid' | 'openBlockedActiveOperation' | 'imageImportBlockedActiveOperation' | 'singleDesignFileRequired' | 'designImportComplete' | 'finishOrCancelDrag' | 'propertiesCopied' | 'sharedFontStyleNeedsLocalOverride' | 'instanceDetachHint' | 'importInputTooLarge' | 'importInputInvalid' | 'openCanvasBeforeImageImport' | 'figExportGenerating' | 'exportCancelled' | 'exportDiscarded' | 'exportBusy' | 'exportBlocked' | 'exportStaleRefusal' | 'devModeReadOnly' | 'devModeCannotImportImages' | 'saveBlockedObserver' | 'detachTabWindowUnavailable' | 'detachTabWindowSaveBlocked' | 'detachTabWindowClosePending' | 'mergeWindowsUnavailable' | 'mergeWindowsBusy' | 'mergeWindowsCancelled' | 'mergeWindowsTabsIncomplete' | 'textPathRequiresContinuousPath' | 'bitmapEditLayerRequired' }
   | { key: 'importedGroupsAppended'; count: number }
   | { key: 'mergeWindowsMerged'; count: number }
   | { key: 'layersMovedToPage'; pageName: string; layerName?: string; count: number }
@@ -105,6 +105,8 @@ export function operationStatusText(raw: string, presentation: MessagePresentati
     case 'devModeReadOnly': return 'Dev Mode is view-only; documents cannot be modified.'
     case 'devModeCannotImportImages': return 'Dev Mode is view-only; images cannot be imported.'
     case 'saveBlockedObserver': return 'Another window is editing this design. The current document is read-only; reload or take over editing before saving.'
+    case 'textPathRequiresContinuousPath': return 'Text on path requires one continuous path without branches or multiple contours.'
+    case 'bitmapEditLayerRequired': return 'Select an editable bitmap layer.'
     default: return raw
   }
 }

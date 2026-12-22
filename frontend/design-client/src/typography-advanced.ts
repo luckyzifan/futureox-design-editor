@@ -149,6 +149,15 @@ export type TextPathPolyline = {
   points: Point[]
   distances: number[]
   totalLength: number
+  closed?: boolean
+}
+
+export function isSingleContinuousTextPath(network: Network): boolean {
+  if (!network || network.vertices.length > 10000 || network.edges.length === 0 || network.edges.length > 10000) {
+    return false
+  }
+  const poly = buildTextPathPolyline(network, false)
+  return poly.points.length >= 2 && poly.totalLength > 1e-6
 }
 
 export function buildTextPathPolyline(
@@ -159,7 +168,8 @@ export function buildTextPathPolyline(
   const verts = vertexIndex(network)
   const walks = strokeWalks(network)
   const points: Point[] = []
-  if (walks.length !== 1) return { points, distances: [], totalLength: 0 }
+  if (walks.length !== 1) return { points, distances: [], totalLength: 0, closed: false }
+  const closed = walks[0].closed
   const chain = walks[0].edges
   // The kernel orients the stroke so the first authored edge runs forward.
   if (chain.find(step => step.edge === network.edges[0])?.reverse) {
@@ -169,7 +179,7 @@ export function buildTextPathPolyline(
   for (const { edge, reverse: reversed } of chain) {
     const start = verts.get(reversed ? edge.to : edge.from)
     const end = verts.get(reversed ? edge.from : edge.to)
-    if (!start || !end) return { points: [], distances: [], totalLength: 0 }
+    if (!start || !end) return { points: [], distances: [], totalLength: 0, closed: false }
     if (!points.length) points.push(start)
     if (!edge.c1 && !edge.c2) {
       if (start.x !== end.x || start.y !== end.y) points.push(end)
@@ -186,7 +196,7 @@ export function buildTextPathPolyline(
     total += Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y)
     distances.push(total)
   }
-  return { points, distances, totalLength: total }
+  return { points, distances, totalLength: total, closed }
 }
 
 export type TextPathSample = {
@@ -207,7 +217,17 @@ export function sampleTextPathAtDistance(
   poly = buildTextPathPolyline(network, reverse),
 ): TextPathSample | null {
   if (poly.points.length < 2 || poly.totalLength <= 1e-6) return null
-  const clamped = Math.max(0, Math.min(poly.totalLength, Number.isFinite(offset) ? offset : 0))
+  const rawOffset = Number.isFinite(offset) ? offset : 0
+  const isClosed =
+    poly.closed ??
+    (poly.points.length >= 3 &&
+      Math.hypot(
+        poly.points[0].x - poly.points[poly.points.length - 1].x,
+        poly.points[0].y - poly.points[poly.points.length - 1].y,
+      ) <= 1e-6)
+  const clamped = isClosed
+    ? ((rawOffset % poly.totalLength) + poly.totalLength) % poly.totalLength
+    : Math.max(0, Math.min(poly.totalLength, rawOffset))
   let idx = 0
   while (idx < poly.distances.length - 2 && poly.distances[idx + 1] < clamped) idx++
   const d0 = poly.distances[idx]

@@ -3099,7 +3099,7 @@ footer button {
 .ruler-origin::before{left:5px;right:5px;top:9px;height:1px}
 .ruler-origin::after{top:5px;bottom:5px;left:9px;width:1px}
 .ruler-origin[data-origin-custom="true"]::before,.ruler-origin[data-origin-custom="true"]::after{background:#0d99ff}
-.bitmap-edit-overlay{position:absolute;inset:0;z-index:45;display:flex;flex-direction:column;background:rgba(16,18,24,0.82);backdrop-filter:blur(4px);color:#f3f4f6}
+.bitmap-edit-overlay{position:absolute;inset:0;z-index:1700;display:flex;flex-direction:column;background:rgba(16,18,24,0.82);backdrop-filter:blur(4px);color:#f3f4f6}
 .bitmap-edit-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:10px 14px;background:var(--workspace-panel,#1f232c);color:var(--workspace-text,#1f2329);border-bottom:1px solid var(--workspace-border,#e2e4ea);font-size:12px}
 .bitmap-edit-title{font-size:12px;margin-right:4px}
 .bitmap-edit-group{display:inline-flex;align-items:center;gap:6px}

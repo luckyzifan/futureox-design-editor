@@ -163,7 +163,7 @@ import { addAdjacentFigmaFrame, hoveredAdjacentFrame } from './figma-adjacent-fr
 import { insertKeyboardPlacedNode, keyboardPlacementPoint, keyboardPlacedNode, keyboardPlacesTool } from './keyboard-placement'
 import { sketchRadiiAfterDrag, cornerRadiiAfterDrag, glassLightAngle, gradientAngleFromLocal, gradientCenterPoint, gradientCrossRadiusFromLocal, gradientEllipseTransform, gradientOffsetAtLocal, gradientSupportsCrossAxis, maxCornerRadius as maxRectCornerRadius, rectangleCornerTarget, setGradientAngle, sketchGradientStopOffset, type CornerIndex } from './canvas-material-handles'
 import { endGradientCanvasEdit, gradientCanvasEdit, selectGradientCanvasStop, subscribeGradientCanvasEdit, tryDeleteActiveGradientStop } from './gradient-canvas-edit'
-import { clampMeshCoordinate } from './mesh-gradient'
+import { localToMeshPoint } from './mesh-gradient'
 import { beginArcDrag, cornerRadiusAfterDrag, dragEllipseArc, ellipseArcClosed, ellipseArcInnerRadius, ellipseHandleHit, shapeParameterCaption, starInnerRadiusAfterDrag } from './shape-control-handles'
 import { CanvasCreationGhostSvg } from './CanvasCreationGhostSvg'
 import { createDragSlot, previewVectorVertexDrag, vectorEdgeBendParameter, vectorEdgeBendPatch } from './vector-edit-gestures'
@@ -172,7 +172,7 @@ import { ArrangementPreview } from './ArrangementPreview'
 import { enclosedSketchFrameLayers } from './sketch-frame-creation'
 import { isAlignmentCommand } from './alignment-availability'
 import { editablePointNetwork } from './editable-network'
-import { selectAllVectorAnchors } from './figma-vector-edit'
+import { selectAllVectorAnchors, vectorEditChrome } from './figma-vector-edit'
 import { pointNetworkPatch } from './vector-point-corners'
 import { PEN_HIT_PX, constrainToAngles, penAffordance, penHandleMove, penHitsNetwork, penPointerDown, recordPenStep, redoPenDraft, translatePenAnchor, undoPenDraft, changeCurveModes, pruneCurveModes, SKETCH_CURVE_MODES } from './pen-geometry'
 
@@ -2990,7 +2990,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           editor.set({ frameCrop: null })
           return
         }
-        if (mode === 'sketch' && editor.state.tool === 'vector' && !drag.current &&
+        if (editor.state.tool === 'vector' && !drag.current &&
             (editor.state.editingVertex || editor.state.editingVertices?.length) &&
             !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
           editor.set({ editingVertex: null, editingVertices: [] })
@@ -3043,12 +3043,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           editor.selectParent()
           return
         }
-        if (editor.state.tool === 'vector') {
-          editor.set({ tool: 'select', editingVertex: null, editingVertices: [] })
-          return
-        }
         if (penRef.current) {
           finishPen()
+          return
+        }
+        if (editor.state.tool === 'vector' || vectorEditChrome(editor.state.tool, editor.state.vectorEditLatched ?? false).active || ['bend', 'cut', 'paint-bucket'].includes(editor.state.tool)) {
+          editor.set({ tool: 'select', editingVertex: null, editingVertices: [] })
           return
         }
         // Figma layout: an armed frame, shape, or text tool places one
@@ -4966,8 +4966,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           }
         }
         if (fill?.mesh && d.parameter === 'meshPoint' && d.handle !== undefined && fill.mesh.points[d.handle] && d.node.width > 0 && d.node.height > 0) {
-          fill.mesh.points[d.handle].x = clampMeshCoordinate(local.x / d.node.width)
-          fill.mesh.points[d.handle].y = clampMeshCoordinate(local.y / d.node.height)
+          const nextPt = localToMeshPoint(local, d.node.width, d.node.height, fill.transform)
+          fill.mesh.points[d.handle].x = nextPt.x
+          fill.mesh.points[d.handle].y = nextPt.y
         }
         editor.preview({ [d.node.id]: isStroke ? { strokes } : { fills } }); return
       }
@@ -5803,16 +5804,18 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     }
   }
   const vectorNode = useMemo(() => {
-    const n = state.tool === 'vector' && state.selection.length === 1 ? state.doc.nodes[state.selection[0]] : null
+    const show = state.tool === 'vector' || (state.tool === 'pen' && !!state.vectorEditLatched && !pen)
+    const n = show && state.selection.length === 1 ? state.doc.nodes[state.selection[0]] : null
     try{return n && editor.topSelection().includes(n.id) && !['frame', 'section', 'group', 'text'].includes(n.kind) ? { ...n, network: editablePointNetwork(n,uiMode === 'sketch') } : null}catch{return null}
-  }, [state.tool, state.selection, state.doc, uiMode])
+  }, [state.tool, state.vectorEditLatched, pen, state.selection, state.doc, uiMode])
   const vectorVertices = useMemo(() => vectorNode?.network ? vertexIndex(vectorNode.network) : undefined, [vectorNode?.network])
   const vectorDegrees = useMemo(() => vectorNode?.network ? vectorVertexDegrees(vectorNode.network) : undefined, [vectorNode?.network])
   const vectorBarNode = useMemo(() => {
-    if (!['vector', 'bend', 'cut', 'paint-bucket'].includes(state.tool) || state.selection.length !== 1) return null
+    const active = ['vector', 'bend', 'cut', 'paint-bucket'].includes(state.tool) || (state.tool === 'pen' && !!state.vectorEditLatched)
+    if (!active || state.selection.length !== 1) return null
     const candidate = state.doc.nodes[state.selection[0]]
     return isVectorEditableNode(candidate) ? candidate : null
-  }, [state.tool, state.selection, state.doc])
+  }, [state.tool, state.vectorEditLatched, state.selection, state.doc])
   const hoverProbe = useRef<VectorHoverProbe>({
     zoom: 1,
     worldFromClient: () => null,

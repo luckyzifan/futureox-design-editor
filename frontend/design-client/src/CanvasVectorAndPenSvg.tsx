@@ -217,7 +217,7 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
       visibility={exactOverlayMatches || !!ownedDrag ? 'visible' : 'hidden'}
     >
       {!hidePanChrome && vectorNode?.network && rebasedVectorMatrix && (
-        <g transform={matrixString(rebasedVectorMatrix)}>
+        <g transform={matrixString(rebasedVectorMatrix)} pointerEvents={state.tool === 'pen' ? 'none' : undefined}>
           {vectorNode.network.edges.map((edge) => {
             const edgePath = edgeD(vectorNode.network!, edge, false, true, vectorVertices)
             const edgeHovered = hoveredEdgeId === edge.id && !dragRef.current

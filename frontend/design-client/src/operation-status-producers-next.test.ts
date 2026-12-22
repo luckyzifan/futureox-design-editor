@@ -51,6 +51,8 @@ const sources: Record<OperationStatus['key'], string> = {
  sketchLibraryImportFailed: libraryOperations, sketchLibraryUninstallFailed: libraryOperations,
  sizingSetToFixed: readFileSync(new URL('./layout-sizing.ts', import.meta.url), 'utf8'),
  pdfFramesExported: readFileSync(new URL('./ExportFramesPdfDialog.tsx', import.meta.url), 'utf8'),
+ textPathRequiresContinuousPath: readFileSync(new URL('./utility-tools.tsx', import.meta.url), 'utf8'),
+ bitmapEditLayerRequired: readFileSync(new URL('./PaintEditor.tsx', import.meta.url), 'utf8'),
 }
 test.each(Object.keys(sources) as OperationStatus['key'][])('explicit producer %s localizes only tagged display; raw diagnostic/history APIs remain raw', key => {
  expect(sources[key]).toContain(`'${key}'`)

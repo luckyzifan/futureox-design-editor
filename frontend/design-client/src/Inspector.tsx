@@ -222,6 +222,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     setSpatialOpen(null)
     setGlassToOpen(null)
   }, [selectionKey, editor.sessionGeneration])
+  useEffect(() => {
+    if (spatialOpen && !n?.spatial?.[spatialOpen]) setSpatialOpen(null)
+  }, [spatialOpen, n?.spatial])
   const blendMenuLabel = tr('混合模式')
   useEffect(() => {
     let previewingMenuBlend = false
