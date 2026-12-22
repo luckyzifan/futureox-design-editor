@@ -1,5 +1,5 @@
 import { desktopBridge } from './desktop'
-import { exportLeafName } from './export-names'
+import { collapseDuplicateExportExtension, exportLeafName } from './export-names'
 import { download } from './persistence'
 import { readBlobBytes } from './shared/encoding'
 
@@ -55,7 +55,7 @@ export async function saveSingleExport(
   options?: SaveExportOptions,
 ): Promise<SingleExportDelivery> {
   const locale = typeof options === 'string' ? options : (options?.locale ?? 'zh-CN')
-  const safeName = exportLeafName(defaultName) || defaultName
+  const safeName = collapseDuplicateExportExtension(exportLeafName(defaultName) || defaultName)
   const desktop = desktopBridge()
   if (desktop?.saveExportFile) {
     try {
@@ -100,7 +100,7 @@ export async function saveSingleExportBytes(
 ): Promise<SingleExportDelivery> {
   const locale = typeof options === 'string' ? options : (options?.locale ?? 'zh-CN')
   const mimeType = typeof options === 'object' ? (options?.mimeType ?? 'application/zip') : 'application/zip'
-  const safeName = exportLeafName(defaultName) || defaultName
+  const safeName = collapseDuplicateExportExtension(exportLeafName(defaultName) || defaultName)
   const desktop = desktopBridge()
   if (desktop?.saveExportFile) {
     try {
