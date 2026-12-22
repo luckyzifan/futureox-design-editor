@@ -1,3 +1,4 @@
+import { immutableDocument } from './immutable-document'
 import { documentPatch, equalValue } from './document-patch'
 import type { WorkspaceSaveDelta } from './desktop'
 import type { DesignDocument, DesignNode } from './model'
@@ -93,8 +94,29 @@ export function workspaceSaveDelta(before: DesignDocument, after: DesignDocument
   if (deletedNodes) delta.deletedNodes = deletedNodes
   if (!hasChange) return delta
 
+  // Any such string alone exceeds the JSON cap, even before escaping.
+  // Scalar-only edits to nodes with image paints must still stay small.
+  if (upsertedNodes) for (const node of Object.values(upsertedNodes)) {
+    if (node.text?.length > MAX_DELTA_JSON_CHARS ||
+        node.fills?.some(p => (p.image?.length ?? 0) > MAX_DELTA_JSON_CHARS) ||
+        node.strokes?.some(s => (s.paint.image?.length ?? 0) > MAX_DELTA_JSON_CHARS)) return
+  }
   const serialized = JSON.stringify(delta)
   return serialized.length <= MAX_DELTA_JSON_CHARS && utf8ByteLength(serialized) <= 256 * 1024
     ? delta
     : undefined
+}
+
+/** Single recovery turn only. Recheck both snapshots and the confirmed
+ * SQLite head after every await, including a rejected delta size probe. */
+export function recoveryDelta() {
+  let cached: { before: DesignDocument; after: DesignDocument; revision: number; generation: number; delta?: WorkspaceSaveDelta } | undefined
+  return (before: DesignDocument, after: DesignDocument, revision: number, generation: number) => {
+    if (!immutableDocument(before) || !immutableDocument(after)) return workspaceSaveDelta(before, after)
+    if (cached && cached.before === before && cached.after === after &&
+        cached.revision === revision && cached.generation === generation) return cached.delta
+    const delta = workspaceSaveDelta(before, after)
+    cached = { before, after, revision, generation, delta }
+    return delta
+  }
 }
