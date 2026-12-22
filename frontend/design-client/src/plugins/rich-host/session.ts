@@ -40,6 +40,7 @@ import {
 import { bytesFromDataUrl, dataUrlForImage, imageContentId, imageMime, imageSize } from './images'
 import { PLUGIN_FETCH_METHODS, matchNetworkAccess, pluginFetchHeaders, type PluginFetch } from './network'
 import { figmaColorToDocumentColor, hexToFigmaColor } from './colors'
+import { color_project_bounded_sdr } from '../../generated/design-kernel/design_kernel'
 import { figmaDocumentColorProfile, figmaDocumentColorSpace } from './document-color-profile'
 import { boolean, finite, record, shortText } from './value-guards'
 import {
@@ -2652,7 +2653,18 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         const { document } = stagedView()
         const page = document.pages.find(candidate => candidate.id === id)
         if (!page) throw new PluginApiError('not_found', 'Page does not exist')
-        const { r, g, b, a = 1 } = hexToFigmaColor(page.background, figmaDocumentColorSpace(document))
+        const target = figmaDocumentColorSpace(document)
+        const settings = document.colorManagement
+        const background = page.background.trim()
+        if (!settings || !/^color\(\s*rec2020\s/.test(background)) {
+          const { r, g, b, a = 1 } = hexToFigmaColor(page.background, target)
+          return [{ type: 'SOLID', color: { r, g, b }, opacity: a, visible: true, blendMode: 'NORMAL' }]
+        }
+        const [r, g, b, a] = color_project_bounded_sdr(
+          background,
+          JSON.stringify(settings),
+          target,
+        )
         return [{ type: 'SOLID', color: { r, g, b }, opacity: a, visible: true, blendMode: 'NORMAL' }]
       }
       if (op === 'readDocument') { return documentView() }
