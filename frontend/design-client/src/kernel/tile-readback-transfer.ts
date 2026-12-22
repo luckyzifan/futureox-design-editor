@@ -11,3 +11,12 @@ export function transferableTileBuffer(
   if (!(buffer instanceof ArrayBuffer)) return new Uint8Array(buffer).slice().buffer
   return retained ? buffer.slice(0) : buffer
 }
+
+/** Transfer a just-produced byte tile without copying when it owns its whole
+ * non-shared ArrayBuffer. Subviews, pooled storage and SharedArrayBuffer keep
+ * the defensive exact copy so the sender never detaches or aliases its source. */
+export function ownedTileBuffer(bytes: Uint8Array): ArrayBuffer {
+  const buffer = bytes.buffer
+  if (buffer instanceof ArrayBuffer && bytes.byteOffset === 0 && bytes.byteLength === buffer.byteLength) return buffer
+  return new Uint8Array(bytes).buffer
+}

@@ -1,6 +1,6 @@
 import { viewportCamera, captureRegions } from './gpu/viewport-camera'
 import { serializeDocumentJson } from '../document-compact-json'
-import { transferableTileBuffer } from './tile-readback-transfer'
+import { ownedTileBuffer, transferableTileBuffer } from './tile-readback-transfer'
 import { rgba8ImageData } from './rgba8-image-data'
 import { desktopClippedViewportReuse, sameBoardViewport } from './clipped-board-drag'
 import { includesKernelErrorCode, isKernelErrorCode, isPreviewCancelledError, KERNEL_ERROR_CODES } from './error-codes'
@@ -4881,8 +4881,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
             let buffer: ArrayBuffer | undefined
             if (bitmap) transfer.push(bitmap)
             else {
-              const copy = bytes.slice()
-              buffer = copy.buffer
+              buffer = ownedTileBuffer(bytes)
               transfer.push(buffer)
             }
             self.postMessage({

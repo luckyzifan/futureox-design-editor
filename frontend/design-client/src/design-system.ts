@@ -6,6 +6,7 @@ import {
   type DesignNode,
   type TextStyle,
 } from './model'
+import { utf8ByteLength } from './shared/encoding'
 import { cloneValue } from './draft'
 import { resourceLimits } from './resource-budget'
 import { defaultColorSettings } from './color'
@@ -328,7 +329,7 @@ const UNSAFE_COLLECTION_NAMES = new Set(['__proto__', 'constructor', 'prototype'
 
 function validCollectionName(value: string): boolean {
   const trimmed = value.trim()
-  return !!trimmed && new TextEncoder().encode(trimmed).length <= 512 &&
+  return !!trimmed && utf8ByteLength(trimmed) <= 512 &&
     !UNSAFE_COLLECTION_NAMES.has(trimmed) && !/[\u0000-\u001f\u007f]/.test(trimmed)
 }
 

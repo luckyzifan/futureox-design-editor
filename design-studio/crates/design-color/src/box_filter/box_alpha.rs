@@ -55,14 +55,35 @@ fn filter_unit_alpha_line(
     kernel: &crate::rational_filter::RationalKernel,
     taps: &mut [f32],
     skip: Option<(i32, i32)>,
+    write: impl FnMut(usize, f32),
+) -> Result<(), String> {
+    let exact_line = exact_unit_line(source_line, 2 * r + 2);
+    filter_unit_alpha_line_with_exact(source_line, r, kernel, taps, skip, exact_line, write)
+}
+
+fn filter_unit_alpha_line_with_exact(
+    source_line: &[f32],
+    r: i32,
+    kernel: &crate::rational_filter::RationalKernel,
+    taps: &mut [f32],
+    skip: Option<(i32, i32)>,
+    exact_line: bool,
     mut write: impl FnMut(usize, f32),
 ) -> Result<(), String> {
     let len = source_line.len() as i32;
     let denominator = f64::from(2 * r + 1);
     let window = denominator;
-    let exact_line = exact_unit_line(source_line, 2 * r + 2);
-    if exact_line && skip.is_none() && r > 0 {
-        filter_exact_unit_alpha_line(source_line, r as usize, write);
+    if exact_line && r > 0 {
+        filter_exact_unit_alpha_line(source_line, r as usize, |at, value| {
+            if let Some((x0, x1)) = skip
+                && (at as i32) >= x0
+                && (at as i32) < x1
+            {
+                write(at, 1.);
+            } else {
+                write(at, value);
+            }
+        });
         return Ok(());
     }
     let mut sum = 0_f64;
@@ -426,7 +447,10 @@ pub(super) fn box_pass_unit_alpha(
 
 #[cfg(test)]
 mod tests {
-    use super::{exact_unit_line, filter_exact_unit_alpha_line, filter_unit_alpha_line};
+    use super::{
+        exact_unit_line, filter_exact_unit_alpha_line, filter_unit_alpha_line,
+        filter_unit_alpha_line_with_exact,
+    };
 
     #[test]
     fn exact_unit_alpha_fast_path_matches_certified_reference_bit_for_bit() {
@@ -438,17 +462,17 @@ mod tests {
             let mut fast = vec![0_f32; len];
             filter_exact_unit_alpha_line(&line, radius as usize, |at, v| fast[at] = v);
 
-            // Force general reference path by passing a dummy empty-skip range outside the line.
             let kernel =
                 crate::rational_filter::RationalKernel::uniform_box(radius as u32).unwrap();
             let mut taps = vec![0_f32; (2 * radius + 1) as usize];
             let mut reference = vec![0_f32; len];
-            filter_unit_alpha_line(
+            filter_unit_alpha_line_with_exact(
                 &line,
                 radius,
                 &kernel,
                 &mut taps,
-                Some((-1, -1)),
+                None,
+                false,
                 |at, v| reference[at] = v,
             )
             .unwrap();
@@ -460,6 +484,52 @@ mod tests {
                     fast[i],
                     reference[i]
                 );
+            }
+            let len_i32 = len as i32;
+            let skips = [(0, 1), (1, 4), (4, len_i32 - 1), (len_i32 - 3, len_i32)]
+                .into_iter()
+                .filter(|(x0, x1)| *x0 >= 0 && *x0 < *x1 && *x1 <= len_i32);
+            for (x0, x1) in skips {
+                let mut got = vec![0_f32; len];
+                let mut want = vec![0_f32; len];
+                let mut direct = vec![0_f32; len];
+                filter_unit_alpha_line(
+                    &line,
+                    radius,
+                    &kernel,
+                    &mut taps,
+                    Some((x0, x1)),
+                    |at, v| got[at] = v,
+                )
+                .unwrap();
+                filter_unit_alpha_line_with_exact(
+                    &line,
+                    radius,
+                    &kernel,
+                    &mut taps,
+                    Some((x0, x1)),
+                    false,
+                    |at, v| want[at] = v,
+                )
+                .unwrap();
+                filter_exact_unit_alpha_line(&line, radius as usize, |at, v| direct[at] = v);
+                for i in 0..len {
+                    let expected = if (i as i32) >= x0 && (i as i32) < x1 {
+                        1_f32
+                    } else {
+                        direct[i]
+                    };
+                    assert_eq!(
+                        got[i].to_bits(),
+                        expected.to_bits(),
+                        "skip fast len={len} radius={radius} skip=({x0},{x1}) idx={i}"
+                    );
+                    assert_eq!(
+                        got[i].to_bits(),
+                        want[i].to_bits(),
+                        "skip ref len={len} radius={radius} skip=({x0},{x1}) idx={i}"
+                    );
+                }
             }
         }
     }

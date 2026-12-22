@@ -864,7 +864,6 @@ fn json_projection(
         }
     }
     let document: Document = serde_json::from_value(value).map_err(issue)?;
-    document.validate().map_err(issue)?;
     Ok((document, Vec::new()))
 }
 pub(super) fn project(s: &mut Session, request: Request, cancel: &AtomicBool) -> Result<Value> {

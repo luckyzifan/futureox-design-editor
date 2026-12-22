@@ -1,4 +1,5 @@
 import { materializeGroupContent, applyInferredFrame, applyInferredHierarchyToFrame, autoLayoutWrapperName, type InferredHierarchyNode } from './inferred-frame-layout'
+import { utf8ByteLength } from './shared/encoding'
 import { freehandRecipe } from './freehand-placement'; import { resourceLimits } from './resource-budget'
 import { serializeDocumentJson } from './document-compact-json'
 import { pointNetworkPatch } from './vector-point-corners'
@@ -3926,7 +3927,7 @@ export class Editor {
       this.clipboard.document.id === this.state.doc.id
   }
   importClipboard(source: string) {
-    if (new TextEncoder().encode(source).byteLength > resourceLimits().maxClipboardPacketBytes) throw new Error(`剪贴板超过 ${Math.round(resourceLimits().maxClipboardPacketBytes / 1024 / 1024)} MiB`)
+    if (utf8ByteLength(source) > resourceLimits().maxClipboardPacketBytes) throw new Error(`剪贴板超过 ${Math.round(resourceLimits().maxClipboardPacketBytes / 1024 / 1024)} MiB`)
     const value = JSON.parse(source)
     if (value?.format !== 'forma-nodes' || value.version !== 1 || !Array.isArray(value.roots) ||
         !value.roots.length || value.roots.some((id: unknown) => typeof id !== 'string')) throw new Error('不支持的图层剪贴板')

@@ -279,7 +279,8 @@ function validateRawSubtree(value, validate, ancestors) {
         validateRawSubtree(value[i], validate, ancestors)
       }
     } else {
-      for (const key of Object.keys(value)) {
+      for (const key in value) {
+        if (!Object.hasOwn(value, key)) continue
         validate(value, key)
         validateRawSubtree(value[key], validate, ancestors)
       }
@@ -331,7 +332,8 @@ function projectValue(value, mode, options, ancestors) {
       return out
     }
     const out = {}
-    for (const key of Object.keys(value)) {
+    for (const key in value) {
+      if (!Object.hasOwn(value, key)) continue
       const projected = projectChild(value, key, mode, options, ancestors)
       if (projected !== undefined) defineProjectedKey(out, key, projected)
     }

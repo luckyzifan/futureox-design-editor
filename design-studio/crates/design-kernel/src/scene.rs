@@ -1941,7 +1941,11 @@ impl Node {
             && (self.vector_brush.is_none()
                 || self.brush_width_profile() == other.brush_width_profile())
             && self.network == other.network
-            && self.vector_geometry == other.vector_geometry
+            && match (&self.vector_geometry, &other.vector_geometry) {
+                (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b) || a == b,
+                (None, None) => true,
+                _ => false,
+            }
             && self.derived_path == other.derived_path
             && self.motion_sample == other.motion_sample
             && self.derived_text_paint == other.derived_text_paint

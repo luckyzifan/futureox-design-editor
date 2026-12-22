@@ -43,6 +43,7 @@ import {tilesCoverBounds, type RasterTile} from './tile-cache'
 import {createRenderDiagnostics,PREFIX} from '../../../design-desktop/src/render-terminal-diagnostics.mjs'
 import {CameraReprojection,atomicPresentationContext,consumePresentationBitmap,subscribeCoalescedPan,type PanFollowOwner} from './camera-reprojection'
 import {base64ToBytes} from '../shared/encoding'
+import {rgba8ImageData} from './rgba8-image-data'
 
 export type NativeSourceStatus={phase:'loading'|'refining'|'ready'|'limited'|'error';done:number;total:number;error?:string;sharp?:boolean;view?:CanvasCamera}
 type Props={navigationInputOwner?:object;hover?:import('../source-hover-detail').SourceHoverHub;overviewBoxes?:readonly OverviewMaterial[];contentFrames?:readonly {x:number;y:number;width:number;height:number}[];hidden?:boolean;parked?:boolean;panGestureActive?:boolean;underlay?:import('../source-opening-preview').SourceThumbnailCoverage;clipPath?:string;source?:SourceCanvasSnapshot;warm?:boolean;wheelView?:CanvasCamera;view:CanvasCamera;width:number;height:number;suppressStatusBadge?:boolean;
@@ -390,7 +391,7 @@ export function NativeSourceSurface(props:Props){
           if(tile.bitmap)cpuContext.drawImage(tile.bitmap,0,0,sw,sh,dx,dy,dw,dh)
           else if(tile.bytes?.length===Math.ceil(sw)*Math.ceil(sh)*4){
             const iw=Math.ceil(sw), ih=Math.ceil(sh)
-            const pixels=new ImageData(new Uint8ClampedArray(tile.bytes),iw,ih)
+            const pixels=rgba8ImageData(tile.bytes,iw,ih)
             if (divisor===1 && Math.abs(dw-iw)<0.5 && Math.abs(dh-ih)<0.5) {
               const origin=cpuTileBlitOrigin(dx,dy)
               cpuContext.putImageData(pixels,origin.x,origin.y)

@@ -1,7 +1,7 @@
 import { expect, test } from 'vitest'
 import {
-  anyOutOfUnitRange, finiteUnitAlpha, finiteUnitRgb, isAreaSampleHeader, isGradientKind,
-  isRadialGradientKind, isSourceFilterFactor, rgb, sceneRgb,
+  anyOutOfUnitRange, exactKeyString, finiteUnitAlpha, finiteUnitRgb, isAreaSampleHeader, isGradientKind,
+  isRadialGradientKind, isSourceFilterFactor, materialFieldKey, rgb, sceneRgb,
 } from './renderer-surface-math'
 import { selectionHas } from './scene-index'
 
@@ -66,4 +66,23 @@ test('selectionHas preserves membership for small and cached large selections', 
   expect(selectionHas(large, 'n39')).toBe(true)
   expect(selectionHas(large, 'n40')).toBe(false)
   expect(selectionHas(large, 'n0')).toBe(true)
+})
+
+test('exactKeyString preserves the -0 replacer output byte for byte', () => {
+  const reference = (value: unknown) => JSON.stringify(value, (_key, item) => Object.is(item, -0) ? '-0' : item)
+  const sparse = new Array(4); sparse[0] = -0; sparse[2] = undefined; sparse[3] = NaN
+  const samples: unknown[] = [
+    [], [0, -0, 1], [undefined, () => 1, Symbol('x'), null, NaN, Infinity, -Infinity],
+    { a: -0, b: [0, -0], c: undefined, d: () => 1, e: Symbol('y'), f: null },
+    new Uint8Array([0, 1, 2]), new Float64Array([-0, 1]), sparse,
+    { nested: { deep: [{ z: -0, a: 'x' }, { b: true }] } },
+    { toJSON() { return { value: -0, nested: [0] } } },
+    [new Date(0), { when: new Date(0) }],
+  ]
+  for (const sample of samples) {
+    expect(exactKeyString(sample)).toBe(reference(sample))
+  }
+  expect(materialFieldKey([0, -0, [1, -0]])).toBe(reference([0, -0, [1, -0]]))
+  const cyclic: any = { a: -0 }; cyclic.self = cyclic
+  expect(() => exactKeyString(cyclic)).toThrow(TypeError)
 })

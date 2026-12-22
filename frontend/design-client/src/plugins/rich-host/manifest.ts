@@ -1,4 +1,5 @@
 import { PluginApiError, textReviewUnavailable } from './errors'
+import { utf8ByteLength } from '../../shared/encoding'
 import { PLUGIN_LIMITS } from './limits'
 import { boolean } from './value-guards'
 
@@ -447,7 +448,7 @@ export function pluginUiLimitBytes(
 
 export function assertPluginSource(source: string, label: string, maxBytes: number) {
   if (typeof source !== 'string') throw new PluginApiError('invalid_plugin', `${label} must be text`)
-  const bytes = new TextEncoder().encode(source).byteLength
+  const bytes = utf8ByteLength(source)
   if (bytes > maxBytes) throw new PluginApiError('plugin_too_large', `${label} is ${bytes} bytes; the limit is ${maxBytes}`)
   return bytes
 }

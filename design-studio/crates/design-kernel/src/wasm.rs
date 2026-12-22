@@ -1557,6 +1557,11 @@ pub fn color_encode_rgba8(values: &[f32], settings: &str) -> Result<Vec<u8>, JsV
         serde_json::from_str(settings).map_err(|e| JsValue::from_str(&format!("{e}")))?;
     settings.validate().map_err(|e| JsValue::from_str(&e))?;
     validate_linear_pixels(values)?;
+    if !settings.uses_encoded_p3() {
+        let mut out = vec![0_u8; values.len()];
+        super::encode_srgb_rgba8_f32(values, &mut out);
+        return Ok(out);
+    }
     let transform = settings.prepare_output(Default::default());
     let mut out = Vec::with_capacity(values.len());
     for p in values.chunks_exact(4) {
