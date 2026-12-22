@@ -77,6 +77,9 @@ mod wave_1218_pattern;
 #[path = "fig_wire_compatibility.rs"]
 mod fig_wire_compatibility;
 
+#[path = "fig_117_sketch_fidelity_5140.rs"]
+mod fig_117_sketch_fidelity_5140;
+
 #[path = "fig_auto_line_height_2475.rs"]
 mod fig_auto_line_height_2475;
 

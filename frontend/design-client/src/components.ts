@@ -5,6 +5,8 @@ import { readSketchNodeBinding } from './sketch-node-bindings'
 import { tileSketchSection, SKETCH_SECTION_PADDING } from './sketch-sections'
 import { isSlotHost } from './component-slots'
 import { peekChangedNodes, equalValue } from './document-patch'
+import { isEffectivelyLocked } from './layer-lock'
+import { localizedRuntimeError } from './runtime-error-i18n'
 import {
   node,
   uid,
@@ -182,6 +184,9 @@ export function effectiveComponentProperties(
   const targets = templateMap(d, componentId)
   for (const [propId, setProp] of Object.entries(setProps)) {
     const resolved: ComponentProperty = cloneValue(setProp)
+    if (setProp.variantValues && Object.hasOwn(setProp.variantValues, componentId)) {
+      resolved.defaultValue = setProp.variantValues[componentId]
+    }
     const variantKeys = setProp.variantTargets?.[componentId]
     if (variantKeys && variantKeys.length) {
       resolved.targetKey = variantKeys[0]
@@ -579,6 +584,17 @@ export function captureOverrides(before: DesignDocument, d: DesignDocument, scop
     if (Object.keys(changed).length) {
       const compId = d.nodes[owner].instance!.componentId
       const props = effectiveComponentProperties(d, compId, afterParents)
+      if ('bindings' in changed) {
+        const source = key === '$root' ? d.nodes[compId] : instanceDescendantSource(d, old.id)
+        if (source && sameInstanceField('bindings', source.bindings, next.bindings)) {
+          delete changed.bindings
+          editInstance(d, owner, i => {
+            if (!i.overrides[key] || !Object.hasOwn(i.overrides[key], 'bindings')) return
+            delete i.overrides[key].bindings
+            if (!Object.keys(i.overrides[key]).length) delete i.overrides[key]
+          })
+        }
+      }
       // If an edited text override matches the main component's source text,
       // prune the redundant diff instead of recording a stale override (#3160).
       if ('text' in changed && old.instanceOrigin) {
@@ -653,7 +669,9 @@ export function captureOverrides(before: DesignDocument, d: DesignDocument, scop
             p.kind === 'text' ? b.text : p.kind === 'boolean' ? b.visible : b.instance?.componentId
         if (value !== undefined && !same(old, value)) {
           const nextSetProps = cloneValue(d.nodes[owningSet.id].componentSetProperties!)
-          nextSetProps[id].defaultValue = value
+          if (nextSetProps[id].variantValues && Object.hasOwn(nextSetProps[id].variantValues!, root.id))
+            nextSetProps[id].variantValues![root.id] = value
+          else nextSetProps[id].defaultValue = value
           d.nodes[owningSet.id] = { ...d.nodes[owningSet.id], componentSetProperties: nextSetProps }
         }
       }
@@ -1263,6 +1281,26 @@ export function resetInstance(d: DesignDocument, id: string) {
       d.nodes[child.id] = { ...child, instance: { ...child.instance, propertyValues: {}, overrides: {} } }
     }
   }
+  const restoreBindings = (nodeId: string, sourceId: string | undefined) => {
+    const current = d.nodes[nodeId]
+    if (!current) return
+    const source = sourceId ? d.nodes[sourceId] : undefined
+    if (source?.bindings && Object.keys(source.bindings).length) {
+      d.nodes[nodeId] = { ...current, bindings: cloneValue(source.bindings) }
+    } else if (current.bindings !== undefined) {
+      const next = { ...current }
+      delete next.bindings
+      d.nodes[nodeId] = next
+    }
+  }
+  const restoreScopeBindings = (key?: string) => {
+    for (const child of Object.values(d.nodes)) {
+      const origin = child.instanceOrigin
+      if (!origin || origin.owner !== owner) continue
+      if (key !== undefined && origin.key !== key && !origin.key.startsWith(key + '/')) continue
+      restoreBindings(child.id, instanceDescendantSource(d, child.id)?.id)
+    }
+  }
   if (id === owner) {
     const ownerInst = d.nodes[owner]?.instance
     const master = ownerInst ? d.nodes[ownerInst.componentId] : undefined
@@ -1271,6 +1309,8 @@ export function resetInstance(d: DesignDocument, id: string) {
       i.propertyValues = {}
     })
     resetNested()
+    restoreBindings(owner, master?.id)
+    restoreScopeBindings()
     delete d.nodes[owner].variableModes
     if (master) {
       const smartRaw = readSketchNodeBinding(d, master, 'sketchSmartLayout')
@@ -1338,6 +1378,7 @@ export function resetInstance(d: DesignDocument, id: string) {
           delete i.propertyValues[key]
     })
     resetNested(prefix)
+    restoreScopeBindings(prefix)
   }
 }
 
@@ -1348,6 +1389,12 @@ export function instanceHasChanges(d: DesignDocument, id: string): boolean {
   if (!n?.instance) return false
   if (Object.keys(n.instance.overrides || {}).length || Object.keys(n.instance.propertyValues || {}).length)
     return true
+  if (!n.instanceOrigin) {
+    const master = d.nodes[n.instance.componentId]
+    const active = (bindings: DesignNode['bindings']) =>
+      bindings && Object.keys(bindings).length ? bindings : undefined
+    if (!same(active(n.bindings), active(master?.bindings))) return true
+  }
   const origin = n.instanceOrigin
   if (!origin) return false
   const ownerNode = d.nodes[origin.owner]
@@ -1365,8 +1412,17 @@ export function instanceHasChanges(d: DesignDocument, id: string): boolean {
 }
 
 const SKIPPED_NESTED_ROOT_PUSH_FIELDS = new Set([
-  'transform', 'visible', 'locked', 'constraints', 'variableModes', 'swapComponent', 'propertyValues',
+  'transform', 'visible', 'locked', 'constraints', 'variableModes', 'swapComponent', 'propertyValues', 'name',
 ])
+
+function applyNodePatch(d: DesignDocument, targetId: string, patch: Record<string, unknown>) {
+  const next = { ...d.nodes[targetId] } as Record<string, unknown>
+  for (const [field, value] of Object.entries(patch)) {
+    if (value === null || value === undefined) delete next[field]
+    else next[field] = value
+  }
+  d.nodes[targetId] = next as unknown as DesignNode
+}
 
 /** Promote overrides scoped to one nested instance into its own main component,
  * leaving sibling/outer overrides and the outer main component untouched. */
@@ -1378,6 +1434,7 @@ function pushNestedInstanceChanges(d: DesignDocument, selected: DesignNode): boo
   const outerInstance = outerNode?.instance
   const main = d.nodes[nested.componentId]
   if (!outerInstance || !main?.component) return false
+  if (isEffectivelyLocked(d, main.id)) throw localizedRuntimeError('主组件已锁定，无法推送更改')
   const prefix = origin.key
   const prefixSlash = prefix + '/'
   const targets = templateMap(d, main.id)
@@ -1431,8 +1488,10 @@ function pushNestedInstanceChanges(d: DesignDocument, selected: DesignNode): boo
       if (owningSet?.componentSetProperties?.[propId]) {
         const next = setProps ??= cloneValue(owningSet.componentSetProperties)
         next[propId].defaultValue = value
+        delete next[propId].variantValues
       } else if (component.properties[propId]) {
         component.properties[propId].defaultValue = value
+        delete component.properties[propId].variantValues
         properties = true
       }
       for (const key of keys) promotedFields.set(`${key}:${field}`, value)
@@ -1483,7 +1542,7 @@ function pushNestedInstanceChanges(d: DesignDocument, selected: DesignNode): boo
       else if ('textRuns' in patch) delete patch.textRuns
       else patch.textRuns = undefined
     }
-    d.nodes[targetId] = { ...d.nodes[targetId], ...patch }
+    applyNodePatch(d, targetId, patch)
   }
   for (const [targetId, replacement] of swaps) {
     if (d.nodes[targetId].instance?.componentId !== replacement) swapInstance(d, targetId, replacement)
@@ -1505,6 +1564,7 @@ export function pushInstanceChanges(d: DesignDocument, id: string): boolean {
   if (!ownerId || !instance) return false
   const main = d.nodes[instance.componentId]
   if (!main?.component) return false
+  if (isEffectivelyLocked(d, main.id)) throw localizedRuntimeError('主组件已锁定，无法推送更改')
   const targets = templateMap(d, main.id)
   const allowed = new Set<string>(overrideFields)
   const patches = new Map<string, Record<string, unknown>>()
@@ -1550,8 +1610,10 @@ export function pushInstanceChanges(d: DesignDocument, id: string): boolean {
     if (owningSet?.componentSetProperties?.[propId]) {
       const next = setProps ??= cloneValue(owningSet.componentSetProperties!)
       next[propId].defaultValue = value
+      delete next[propId].variantValues
     } else if (component.properties[propId]) {
       component.properties[propId].defaultValue = value
+      delete component.properties[propId].variantValues
       properties = true
     }
     for (const key of keys) promotedFields.set(`${key}:${field}`, value)
@@ -1561,6 +1623,8 @@ export function pushInstanceChanges(d: DesignDocument, id: string): boolean {
     const targetId = targets.get(key)
     if (!targetId || !d.nodes[targetId]) continue
     for (const [field, value] of Object.entries(values)) {
+      // An instance layer name is local; never rename the main component root.
+      if (field === 'name' && targetId === main.id) continue
       const fieldKey = `${key}:${field}`
       // FIG may store a property and its identical explicit override.
       if (promotedFields.has(fieldKey)) {
@@ -1596,7 +1660,7 @@ export function pushInstanceChanges(d: DesignDocument, id: string): boolean {
       else if ('textRuns' in patch) delete patch.textRuns
       else patch.textRuns = undefined
     }
-    d.nodes[targetId] = { ...d.nodes[targetId], ...patch }
+    applyNodePatch(d, targetId, patch)
   }
   for (const [targetId, replacement] of swaps) {
     if (d.nodes[targetId].instance?.componentId !== replacement) swapInstance(d, targetId, replacement)
@@ -1744,12 +1808,21 @@ export function defineProperty(
       const matched = findMatchingLayerInVariant(d, memberId, kind, n.componentKey!, n.name)
       if (matched) variantTargets[memberId] = [matched]
     }
+    const variantValues: Record<string, string | boolean> = {}
+    if (kind === 'text') {
+      for (const memberId of Object.keys(variantTargets)) {
+        const targetKey = variantTargets[memberId][0]
+        const targetNode = d.nodes[templateMap(d, memberId).get(targetKey) || targetKey]
+        if (targetNode?.kind === 'text') variantValues[memberId] = targetNode.text
+      }
+    }
     const propId = uid()
     setProps[propId] = {
       name: trimmedName,
       kind,
       targetKey: n.componentKey!,
       variantTargets,
+      ...(Object.keys(variantValues).length ? { variantValues } : {}),
       defaultValue: value,
     }
     return propId
@@ -1787,18 +1860,26 @@ export function defineComponentSetProperty(
   if (Object.values(setProps).some(p => p.name === trimmedName)) throw new Error('属性名称已存在')
   const members = variantMembers(d, set)
   const variantTargets: Record<string, string[]> = {}
+  const variantValues: Record<string, string | boolean> = {}
   for (const memberId of members) {
     const matched = findMatchingLayerInVariant(d, memberId, kind, '', trimmedName)
-    if (matched) variantTargets[memberId] = [matched]
+    if (!matched) continue
+    variantTargets[memberId] = [matched]
+    if (kind === 'text') {
+      const targetNode = d.nodes[templateMap(d, memberId).get(matched) || matched]
+      if (targetNode?.kind === 'text') variantValues[memberId] = targetNode.text
+    }
   }
   const firstTarget = Object.values(variantTargets)[0]?.[0] ?? ''
+  const firstText = Object.values(variantValues).find((v): v is string => typeof v === 'string')
   const propId = uid()
   setProps[propId] = {
     name: trimmedName,
     kind,
     targetKey: firstTarget,
     ...(Object.keys(variantTargets).length ? { variantTargets } : { unbound: true }),
-    defaultValue,
+    ...(Object.keys(variantValues).length ? { variantValues } : {}),
+    defaultValue: kind === 'text' && firstText !== undefined ? firstText : defaultValue,
   }
   return propId
 }
@@ -2029,6 +2110,13 @@ export function remapReferences(
         }
         p.variantTargets = remappedTargets
       }
+      if (p.variantValues) {
+        const remappedValues: Record<string, string | boolean> = {}
+        for (const [vid, value] of Object.entries(p.variantValues)) {
+          remappedValues[mapped(vid)] = value
+        }
+        p.variantValues = remappedValues
+      }
     }
   }
 }
@@ -2177,6 +2265,9 @@ export function addVariant(d: DesignDocument, id: string, page: string, locale?:
       if (matching.length) {
         prop.variantTargets = { ...prop.variantTargets, [copyNode]: matching }
       }
+      if (prop.variantValues && Object.hasOwn(prop.variantValues, id)) {
+        prop.variantValues = { ...prop.variantValues, [copyNode]: prop.variantValues[id] }
+      }
     }
   }
   if (sketch) {
@@ -2196,8 +2287,24 @@ export function addVariant(d: DesignDocument, id: string, page: string, locale?:
     index++
   n.component!.variants[axis] = `${copy.variantPrefix}${index}`
   n.name = `${d.nodes[id].name} / ${copy.variantPrefix}${index}`
-  n.transform[4] += n.width + 32
+  const siblings = variantMembers(d, set).filter(memberId => d.nodes[memberId]?.component)
+  const maxRight = siblings.length
+    ? Math.max(...siblings.map(memberId => d.nodes[memberId].transform[4] + d.nodes[memberId].width))
+    : n.transform[4] + n.width
+  const maxBottom = siblings.length
+    ? Math.max(...siblings.map(memberId => d.nodes[memberId].transform[5] + d.nodes[memberId].height))
+    : n.transform[5] + n.height
+  const vertical = set.layout?.mode === 'vertical'
+  if (vertical) {
+    n.transform[4] = d.nodes[id].transform[4]
+    n.transform[5] = maxBottom + 32
+  } else {
+    n.transform[4] = maxRight + 32
+    n.transform[5] = d.nodes[id].transform[5]
+  }
   set.width = Math.max(set.width, n.transform[4] + n.width + 24)
+  if (vertical) set.height = Math.max(set.height, n.transform[5] + n.height + 24)
+  else set.height = Math.max(set.height, maxBottom + 24)
   set.children.push(copyNode)
   return copyNode
 }
@@ -2233,6 +2340,8 @@ export function adoptDuplicatedVariant(d: DesignDocument, setId: string, sourceI
       const matching = srcKeys.filter(key => targets.has(key))
       if (!matching.length) continue
       prop.variantTargets = { ...prop.variantTargets, [copyId]: matching }
+      if (prop.variantValues && Object.hasOwn(prop.variantValues, sourceId))
+        prop.variantValues = { ...prop.variantValues, [copyId]: prop.variantValues[sourceId] }
       changed = true
     }
     if (changed) d.nodes[setId] = { ...set, componentSetProperties: setProps }

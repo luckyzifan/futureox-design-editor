@@ -1668,7 +1668,7 @@ function opacityDraft(opacity: number) {
 }
 
 /** Live gradient editor. Kind changes among linear/radial/angular/diamond keep this dialog mounted. */
-export function GradientPaintDialog({ trigger, paint: source, focusOpacity = false, nodeSize, blend, onBlend, onCreateStyle, onBindVariable, onChange, onKind, onVideo, onClose, channel = 'fill' }: {
+export function GradientPaintDialog({ trigger, paint: source, focusOpacity = false, nodeSize, blend, onBlend, onCreateStyle, onBindVariable, onBindVariableAt, onChange, onKind, onVideo, onClose, channel = 'fill' }: {
   trigger: RefObject<HTMLElement | null>
   paint: Paint
   focusOpacity?: boolean
@@ -1678,6 +1678,7 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
   onBlend?: (blend: Blend) => void
   onCreateStyle?: (name: string) => void
   onBindVariable?: (variableId: string) => void
+  onBindVariableAt?: (variableId: string, stopIndex: number) => void
   onChange: (paint: Paint) => void
   onKind: (kind: KindChoice, patch?: KindPatch) => void
   onVideo?: () => void
@@ -1932,7 +1933,7 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
       })
     }) : undefined}
     onCreateStyle={onCreateStyle}
-    onBindVariable={onBindVariable}
+    onBindVariable={onBindVariableAt ? (variableId) => onBindVariableAt(variableId, selected) : onBindVariable}
     onGestureStart={() => {
       if (!editor || editor.interactionActive) return
       editor.begin('调整渐变')

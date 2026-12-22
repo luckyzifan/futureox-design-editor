@@ -341,7 +341,11 @@ impl GlassFieldProgram {
         sample: Option<usize>,
     ) -> Result<Option<Self>, String> {
         let geometry = Geometry::new(basis, shape, matrix, &glass, sample)?;
-        if rect.checked_intersect(basis) != Some(rect)
+        // Straight-edge axis folding assumes edge-orthogonal normals; Sketch
+        // Liquid Glass bends rays radially toward the layer center along
+        // straight edges too (#5149).
+        if geometry.sketch
+            || rect.checked_intersect(basis) != Some(rect)
             || rect.empty()
             || matrix.0[1] != 0.
             || matrix.0[2] != 0.

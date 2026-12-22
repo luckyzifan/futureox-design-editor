@@ -93,6 +93,20 @@ function equalObject(a: object, b: object): boolean {
   }
   return true
 }
+function samePropertyOrder(a: unknown, b: unknown): boolean {
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return true
+  const left = Object.keys(a), right = Object.keys(b)
+  return left.length === right.length && left.every((key, index) => key === right[index])
+}
+/** Property-map order is authored UI state even though equalValue treats plain
+ * object key order as insignificant for general JSON equivalence. */
+function equalNodeValue(a: unknown, b: unknown): boolean {
+  if (!equalValue(a, b)) return false
+  if (!a || !b || typeof a !== 'object' || typeof b !== 'object') return true
+  const left = a as DesignNode, right = b as DesignNode
+  return samePropertyOrder(left.componentSetProperties, right.componentSetProperties) &&
+    samePropertyOrder(left.component?.properties, right.component?.properties)
+}
 /** Reuse unchanged immutable records instead of retaining 80 complete clones. */
 export function shareDocument(before: DesignDocument, candidate: DesignDocument): DesignDocument {
   if (before === candidate) return before
@@ -105,7 +119,7 @@ export function shareDocument(before: DesignDocument, candidate: DesignDocument)
       for (const id of witnessed) {
         const a=projectedNode(before,id), b=projectedNode(candidate,id)
         if (a===b) continue
-        if (equalValue(a,b)) restore=true
+        if (equalNodeValue(a,b)) restore=true
         else changed=true
       }
       if (!changed) return before
@@ -117,7 +131,7 @@ export function shareDocument(before: DesignDocument, candidate: DesignDocument)
     // A complete producer/applied-patch witness proves that all other records
     // are unchanged. Never accept caller selection/draft IDs as that proof.
     for (const id of witnessed) {
-      const same = equalValue(before.nodes[id], candidate.nodes[id])
+      const same = equalNodeValue(before.nodes[id], candidate.nodes[id])
       if (same && candidate.nodes[id] !== before.nodes[id]) {
         if (nodes === candidate.nodes) nodes = { ...nodes }
         if (before.nodes[id]) nodes[id] = before.nodes[id]
@@ -128,7 +142,7 @@ export function shareDocument(before: DesignDocument, candidate: DesignDocument)
   } else {
     changed = documentNodeCount(before.nodes) !== documentNodeCount(candidate.nodes)
     for (const [id, n] of Object.entries(candidate.nodes)) {
-      const same = equalValue(before.nodes[id], n)
+      const same = equalNodeValue(before.nodes[id], n)
       if(same&&n!==before.nodes[id]){
         if(nodes===candidate.nodes)nodes={...nodes}
         nodes[id]=before.nodes[id]

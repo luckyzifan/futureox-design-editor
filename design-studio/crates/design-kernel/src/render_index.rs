@@ -203,9 +203,13 @@ impl RenderIndex {
                             && old.mask_chain == next.mask_chain
                             && old.effects.iter().any(|e| e.visible && e.kind == "noise")
                                 == next.effects.iter().any(|e| e.visible && e.kind == "noise")
-                            && old.backdrop_effect().map(|e| e.kind.as_str())
-                                == next.backdrop_effect().map(|e| e.kind.as_str())
+                            && old.backdrop_effect().map(|e| (e.kind.as_str(), e.sketch_backdrop, e.sketch_ramp().is_some()))
+                                == next.backdrop_effect().map(|e| (e.kind.as_str(), e.sketch_backdrop, e.sketch_ramp().is_some()))
                             && old.passes_backdrop() == next.passes_backdrop()
+                            && (old.blend == "normal") == (next.blend == "normal")
+                            && old.effects.iter().any(|e| e.visible)
+                                == next.effects.iter().any(|e| e.visible)
+                            && old.tint_paint().is_none() == next.tint_paint().is_none()
                             && old
                                 .instance
                                 .as_ref()

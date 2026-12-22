@@ -1,4 +1,5 @@
 import { interfacePreference, type UiMode } from './interface-preference'
+import { layoutSwitchOwnsFocus, requestLayoutSwitchFocus } from './layout-focus'
 import { shortcutPreference } from './shortcut-preference'
 import { shortcutProfileForUiMode, type ShortcutProfile } from './shortcut-profiles'
 import { resetInterfaceModeSessions } from './ui-mode-sessions'
@@ -30,10 +31,16 @@ export const FIGMA_LAYOUT_COMBO = 'Mod+Alt+Shift+F'
 export const SKETCH_LAYOUT_COMBO = 'Mod+Alt+Shift+S'
 
 export function applyInterfaceLayout(mode: UiMode) {
-  if (interfacePreference.getSnapshot().uiMode !== mode) resetInterfaceModeSessions()
+  if (interfacePreference.getSnapshot().uiMode !== mode) {
+    resetInterfaceModeSessions()
+    if (typeof document !== 'undefined' && layoutSwitchOwnsFocus(document.activeElement))
+      requestLayoutSwitchFocus(mode)
+  }
+  if (shortcutPreference.getMode() !== 'follow-layout') return interfacePreference.set({ uiMode: mode })
+  // Persist the follow-layout profile before the single interface notification:
+  // subscribers read both stores during that render without a second update.
+  const keyboardSaved = shortcutPreference.syncFollowLayout(shortcutProfileForUiMode(mode))
   const layoutSaved = interfacePreference.set({ uiMode: mode })
-  if (shortcutPreference.getMode() !== 'follow-layout') return layoutSaved
-  const keyboardSaved = shortcutPreference.set(shortcutProfileForUiMode(mode))
   return layoutSaved && keyboardSaved
 }
 

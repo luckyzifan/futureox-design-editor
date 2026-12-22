@@ -57,6 +57,47 @@ pub(super) fn archive_fig(files: FigFiles, thumbnail: Option<&[u8]>) -> Result<V
     if !files.retained_line_box_baselines.is_empty() {
         meta["futureox_text_line_box_baselines"] = json!(files.retained_line_box_baselines);
     }
+    if !files.retention.text_weights.is_empty() {
+        meta["futureox_text_weights"] = json!(files.retention.text_weights);
+    }
+    if !files.retention.text_paragraph_fixed.is_empty() {
+        let paragraphs: serde_json::Map<String, serde_json::Value> = files
+            .retention
+            .text_paragraph_fixed
+            .into_iter()
+            .map(|(key, (minimum, maximum, run_line_height))| {
+                let value = match run_line_height {
+                    Some(height) => json!([minimum, maximum, height]),
+                    None => json!([minimum, maximum]),
+                };
+                (key, value)
+            })
+            .collect();
+        meta["futureox_text_paragraph_fixed"] = serde_json::Value::Object(paragraphs);
+    }
+    if !files.retention.effect_flags.is_empty() {
+        meta["futureox_effect_flags"] = json!(files.retention.effect_flags);
+    }
+    if !files.retention.network_handles.is_empty() {
+        let handles: std::collections::BTreeMap<
+            String,
+            std::collections::BTreeMap<String, u8>,
+        > = files
+            .retention
+            .network_handles
+            .into_iter()
+            .map(|(key, edges)| {
+                (
+                    key,
+                    edges
+                        .into_iter()
+                        .map(|(index, bits)| (index.to_string(), bits))
+                        .collect(),
+                )
+            })
+            .collect();
+        meta["futureox_network_handles"] = json!(handles);
+    }
     let meta_bytes = serde_json::to_vec(&meta).map_err(|e| Error::Io(e.to_string()))?;
 
     let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));

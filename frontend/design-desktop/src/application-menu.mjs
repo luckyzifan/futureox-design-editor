@@ -173,8 +173,45 @@ function sketchAlignments(platform = 'darwin') {
   ]
 }
 
-export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMenu, sketchMenu, sketchView, figmaPropertyLabels, figmaReview = { comments: true, annotations: true }, guidesLocked = false, appearance = 'system', pixelPreview, sendCommand }) {
-  const showPixels = pixelPreview ?? sketchView?.pixelPreview ?? false
+export function applyFigmaMenuState(menu, state = {}) {
+  if (!menu) return false
+  const items = new Map()
+  const visit = list => {
+    for (const item of list ?? []) {
+      if (item.id) items.set(item.id, item)
+      if (item.submenu) visit(item.submenu.items ?? item.submenu)
+    }
+  }
+  visit(menu.items ?? menu)
+  if (!items.size) return false
+  const view = state.figmaView ?? {}
+  const review = { comments: true, annotations: true, maskOutlines: false, frameOutlines: false, showSlices: true, ...state.figmaReview }
+  const checked = {
+    'figma-view-pixel-grid': !!view.pixelGrid,
+    'figma-view-layout-grids': !!view.layoutGrids,
+    'figma-view-rulers': !!view.rulers,
+    'figma-view-outlines': !!view.outlines,
+    'figma-view-pixel-preview': !!view.pixelPreview,
+    'figma-review-comments': !!review.comments,
+    'figma-review-annotations': !!review.annotations,
+    'figma-review-mask-outlines': !!review.maskOutlines,
+    'figma-review-frame-outlines': !!review.frameOutlines,
+    'figma-review-show-slices': review.showSlices !== false,
+  }
+  let matched = 0
+  for (const [id, value] of Object.entries(checked)) {
+    const item = items.get(id)
+    if (!item) continue
+    matched++
+    if (item.checked !== value) item.checked = value
+  }
+  return matched > 0
+}
+
+export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMenu, sketchMenu, sketchView, figmaView, figmaPropertyLabels, figmaReview = { comments: true, annotations: true }, guidesLocked = false, appearance = 'system', pixelPreview, sendCommand }) {
+  const review = { comments: true, annotations: true, maskOutlines: false, frameOutlines: false, showSlices: true, ...figmaReview }
+  const figmaState = figmaView ?? {}
+  const showPixels = pixelPreview ?? (figmaMenu && figmaView ? !!figmaState.pixelPreview : sketchView?.pixelPreview ?? false)
   // The Assets View tabs own their contextual keyboard shortcuts.
   const assetViewItems = sketchMenu ? [
     { label: 'Components', click: () => sendCommand('sketch-assets-symbols') },
@@ -195,26 +232,26 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
         click: captureGuiScreenshot,
       }, { type: 'separator' }] : []),
       ...(figmaMenu ? [
-        { label: 'Pixel Grid', type: 'checkbox', checked: !!sketchView?.pixelGrid, accelerator: "Shift+'", registerAccelerator: false, click: () => sendCommand('toggle-pixel-grid') },
-        { label: 'Layout Grids', type: 'checkbox', checked: sketchView?.layoutGrids !== false, accelerator: 'Shift+G', registerAccelerator: false, click: () => sendCommand('toggle-layout-grids') },
-        { id: 'sketch-view-rulers', label: 'Rulers', type: 'checkbox', checked: !!sketchView?.rulers, accelerator: 'Shift+R', registerAccelerator: false, click: () => sendCommand('toggle-rulers') },
+        { id: 'figma-view-pixel-grid', label: 'Pixel Grid', type: 'checkbox', checked: !!figmaState.pixelGrid, accelerator: "Shift+'", registerAccelerator: false, click: item => { if (item) item.checked = !!figmaState.pixelGrid; sendCommand('toggle-pixel-grid') } },
+        { id: 'figma-view-layout-grids', label: 'Layout Grids', type: 'checkbox', checked: !!figmaState.layoutGrids, accelerator: 'Shift+G', registerAccelerator: false, click: item => { if (item) item.checked = !!figmaState.layoutGrids; sendCommand('toggle-layout-grids') } },
+        { id: 'figma-view-rulers', label: 'Rulers', type: 'checkbox', checked: !!figmaState.rulers, accelerator: 'Shift+R', registerAccelerator: false, click: item => { if (item) item.checked = !!figmaState.rulers; sendCommand('toggle-rulers') } },
         { label: 'Lock Guides', type: 'checkbox', checked: guidesLocked, click: item => { if (item) item.checked = guidesLocked; sendCommand('toggle-lock-guides') } },
         { label: 'Reset Ruler Origin', click: () => sendCommand('reset-ruler-origin') },
-        { label: 'Show Comments', type: 'checkbox', checked: figmaReview.comments,
-          click: item => { if (item) item.checked = figmaReview.comments; sendCommand('figma-show-comments') } },
-        { label: 'Show Annotations', type: 'checkbox', checked: figmaReview.annotations,
-          click: item => { if (item) item.checked = figmaReview.annotations; sendCommand('figma-show-annotations') } },
-        { label: 'Outlines', type: 'checkbox', checked: !!sketchView?.outlines, accelerator: platform === 'darwin' ? 'Shift+Command+O' : 'Shift+O', registerAccelerator: false, click: () => sendCommand('toggle-outlines') },
-        { label: 'Mask Outlines', type: 'checkbox', checked: !!figmaReview.maskOutlines, click: () => sendCommand('toggle-mask-outlines') },
-        { label: 'Frame Outlines', type: 'checkbox', checked: !!figmaReview.frameOutlines, click: () => sendCommand('toggle-frame-outlines') },
-        { label: 'Show Slices', type: 'checkbox', checked: figmaReview.showSlices !== false, click: () => sendCommand('toggle-show-slices') },
+        { id: 'figma-review-comments', label: 'Show Comments', type: 'checkbox', checked: review.comments,
+          click: item => { if (item) item.checked = review.comments; sendCommand('figma-show-comments') } },
+        { id: 'figma-review-annotations', label: 'Show Annotations', type: 'checkbox', checked: review.annotations,
+          click: item => { if (item) item.checked = review.annotations; sendCommand('figma-show-annotations') } },
+        { id: 'figma-view-outlines', label: 'Outlines', type: 'checkbox', checked: !!figmaState.outlines, accelerator: platform === 'darwin' ? 'Shift+Command+O' : 'Shift+O', registerAccelerator: false, click: item => { if (item) item.checked = !!figmaState.outlines; sendCommand('toggle-outlines') } },
+        { id: 'figma-review-mask-outlines', label: 'Mask Outlines', type: 'checkbox', checked: !!review.maskOutlines, click: item => { if (item) item.checked = !!review.maskOutlines; sendCommand('toggle-mask-outlines') } },
+        { id: 'figma-review-frame-outlines', label: 'Frame Outlines', type: 'checkbox', checked: !!review.frameOutlines, click: item => { if (item) item.checked = !!review.frameOutlines; sendCommand('toggle-frame-outlines') } },
+        { id: 'figma-review-show-slices', label: 'Show Slices', type: 'checkbox', checked: review.showSlices !== false, click: item => { if (item) item.checked = review.showSlices !== false; sendCommand('toggle-show-slices') } },
         { label: 'Accessibility Settings…', click: () => sendCommand('accessibility-settings') },
         { label: 'Additional labels', type: 'checkbox', checked: figmaPropertyLabels === true,
           click: item => { if (item) item.checked = figmaPropertyLabels === true; sendCommand('toggle-property-labels') } },
-        { label: 'Show/Hide Sidebar', accelerator: crossPlatformAccelerator('Alt+Command+1', 'CmdOrCtrl+Alt+1', platform), registerAccelerator: false, click: () => sendCommand('toggle-left-sidebar') },
-        { label: 'Show/Hide Inspector', accelerator: crossPlatformAccelerator('Alt+Command+2', 'CmdOrCtrl+Alt+2', platform), registerAccelerator: false, click: () => sendCommand('toggle-right-inspector') },
+        { label: 'Show/Hide Sidebar', click: () => sendCommand('toggle-left-sidebar') },
+        { label: 'Show/Hide Inspector', click: () => sendCommand('toggle-right-inspector') },
         { label: 'Show Minimap', click: () => sendCommand('toggle-overview') },
-        { id: 'sketch-view-pixel-preview', label: 'Show Pixels on Zoom', type: 'checkbox', checked: showPixels, click: item => { if (item) item.checked = showPixels; sendCommand('toggle-pixel-preview') } },
+        { id: 'figma-view-pixel-preview', label: 'Show Pixels on Zoom', type: 'checkbox', checked: showPixels, click: item => { if (item) item.checked = showPixels; sendCommand('toggle-pixel-preview') } },
         { label: 'Show/Hide UI', accelerator: 'CmdOrCtrl+\\', registerAccelerator: false, click: () => sendCommand('toggle-ui') },
         { label: 'Minimize UI', accelerator: 'Shift+\\', registerAccelerator: false, click: () => sendCommand('minimize-ui') },
         { label: 'Switch to Dev Mode', accelerator: 'Shift+D', registerAccelerator: false, click: () => sendCommand('toggle-dev-mode') },

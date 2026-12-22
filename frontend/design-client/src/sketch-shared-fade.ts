@@ -42,10 +42,72 @@ export function validSketchFade(value: unknown): value is SketchFade {
     finiteInRange(stop.alpha, 0, 1))
 }
 
+function parseSketchPoint(value: unknown): [number, number] | undefined {
+  if (Array.isArray(value) && value.length === 2) {
+    return value.every(item => finiteInRange(item, -1000, 1000)) ? value as [number, number] : undefined
+  }
+  if (typeof value === 'string') {
+    const match = /^\{\s*([^,]+)\s*,\s*([^}]+)\s*\}$/.exec(value.trim())
+    const x = match ? Number(match[1]) : NaN
+    const y = match ? Number(match[2]) : NaN
+    return finiteInRange(x, -1000, 1000) && finiteInRange(y, -1000, 1000) ? [x, y] : undefined
+  }
+  return undefined
+}
+
+function legacyNativeFade(raw: unknown): SketchFade | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const record = raw as { isProgressive?: unknown; gradient?: unknown }
+  const gradient = record.gradient
+  if (!gradient || typeof gradient !== 'object' || Array.isArray(gradient)) return undefined
+  const g = gradient as Record<string, unknown>
+  const from = parseSketchPoint(g.from)
+  const to = parseSketchPoint(g.to)
+  const type = g.gradientType
+  if (!from || !to || (type !== 0 && type !== 1)) return undefined
+  if (!Array.isArray(g.stops)) return undefined
+  const stops = g.stops.flatMap(stop => {
+    if (!stop || typeof stop !== 'object' || Array.isArray(stop)) return []
+    const item = stop as { position?: unknown; color?: unknown }
+    const color = item.color
+    const alpha = color && typeof color === 'object' && !Array.isArray(color)
+      ? (color as { alpha?: unknown }).alpha : undefined
+    if (!finiteInRange(item.position, 0, 1) || !finiteInRange(alpha, 0, 1)) return []
+    return [{ position: item.position, alpha }]
+  })
+  if (stops.length !== g.stops.length) return undefined
+  const ellipse = typeof g.elipseLength === 'number' && Number.isFinite(g.elipseLength)
+    ? g.elipseLength : 0
+  const fade: SketchFade = {
+    enabled: record.isProgressive === true || record.isProgressive === 1,
+    radial: type === 1,
+    from,
+    to,
+    ellipse,
+    stops,
+  }
+  return validSketchFade(fade) ? fade : undefined
+}
+
 export function readSharedStyleFade(doc: DesignDocument, styleId: string): SketchFade | undefined {
-  const table = doc.designSystem?.sketchContainers?.sharedStyleFades as Record<string, unknown> | undefined
+  const containers = doc.designSystem?.sketchContainers
+  const table = containers?.sharedStyleFades as Record<string, unknown> | undefined
   const raw = table?.[styleId]
-  return validSketchFade(raw) ? raw : undefined
+  if (validSketchFade(raw)) return raw
+  const fidelity = containers?.sharedStyleFidelity as
+    Record<string, { sketchSourceFade?: unknown; sketchFade?: unknown }> | undefined
+  const style = fidelity?.[styleId]
+  return legacyNativeFade(style?.sketchSourceFade) ?? legacyNativeFade(style?.sketchFade)
+}
+
+function clearLegacyFidelityFade(containers: Record<string, unknown> | undefined, styleId: string) {
+  const fidelity = containers?.sharedStyleFidelity as Record<string, Record<string, unknown>> | undefined
+  const entry = fidelity?.[styleId]
+  if (!entry) return
+  delete entry.sketchSourceFade
+  delete entry.sketchFade
+  if (!Object.keys(entry).length) delete fidelity![styleId]
+  if (!Object.keys(fidelity!).length) delete containers!.sharedStyleFidelity
 }
 
 export function writeSharedStyleFade(doc: DesignDocument, styleId: string, fade: SketchFade | undefined): void {
@@ -56,6 +118,7 @@ export function writeSharedStyleFade(doc: DesignDocument, styleId: string, fade:
   if (!validSketchFade(fade)) return
   const system = (doc.designSystem ??= emptySystem())
   const containers = (system.sketchContainers ??= {})
+  clearLegacyFidelityFade(containers, styleId)
   const table = (containers.sharedStyleFades ??= {}) as Record<string, SketchFade>
   table[styleId] = cloneValue(fade)
   if (doc.schemaVersion < 38) doc.schemaVersion = 38
@@ -68,10 +131,13 @@ export function cloneSharedStyleFade(doc: DesignDocument, fromId: string, toId: 
 
 export function deleteSharedStyleFade(doc: DesignDocument, styleId: string): void {
   const containers = doc.designSystem?.sketchContainers
-  const table = containers?.sharedStyleFades as Record<string, unknown> | undefined
-  if (!table || !Object.hasOwn(table, styleId)) return
-  delete table[styleId]
-  if (!Object.keys(table).length) delete containers!.sharedStyleFades
+  if (!containers) return
+  const table = containers.sharedStyleFades as Record<string, unknown> | undefined
+  if (table && Object.hasOwn(table, styleId)) {
+    delete table[styleId]
+    if (!Object.keys(table).length) delete containers.sharedStyleFades
+  }
+  clearLegacyFidelityFade(containers, styleId)
 }
 
 export function applySharedFade(node: DesignNode, fade: SketchFade | undefined, doc?: DesignDocument): void {

@@ -1191,7 +1191,7 @@ fn write_text_operators(
     // and must not become embedded commercial fonts. Check the caller's resolved
     // layout first so text styled with a resolved host system font falls back to
     // outlines using that real face instead of silently substituting Noto Sans SC.
-    if fonts.local_source_fonts_enabled() {
+    if fonts.local_source_fonts_enabled() || fonts.has_builtin_emoji_fallback() {
         let resolved = fonts.node_layout(node, crate::font::node_wrap_limit(node))?;
         if resolved
             .glyphs

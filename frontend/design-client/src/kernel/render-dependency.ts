@@ -32,6 +32,7 @@ export function evaluatedGlass(effect: Effect): Effect['glass'] {
 }
 
 export function backdropRadius(effect: Effect) {
+  if (effect.sketchBackdrop && effect.kind === 'glass') return effect.radius
   if (evaluatedGlass(effect)) return Math.max(1, effect.radius)
   return effect.radius * Math.max(1, effect.gradientBlur?.startCount ?? 1, effect.gradientBlur?.endCount ?? 1)
 }

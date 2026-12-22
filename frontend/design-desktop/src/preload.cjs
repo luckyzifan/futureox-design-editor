@@ -432,7 +432,7 @@ contextBridge.exposeInMainWorld(
     initialInterfaceLocale: locale === 'en' || locale === 'zh-CN' ? locale : undefined,
     setInterfaceLocale: locale => invoke('set-interface-locale', locale),
     setWindowTitle: title => invoke('set-window-title', title),
-    setInterfaceMode: mode => invoke('set-interface-mode', mode),
+    setInterfaceMode: (mode, layout) => invoke('set-interface-mode', layout === undefined ? mode : { mode, ...layout }),
     ...(process.platform === 'linux' ? {
       linuxMenuModel: () => invoke('linux-menu-model'),
       linuxMenuPopup: index => invoke('linux-menu-popup', index),
@@ -443,6 +443,7 @@ contextBridge.exposeInMainWorld(
     setPixelPreview: active => invoke('set-pixel-preview', active),
     setSketchSmartLayoutPause: value => invoke('set-sketch-smart-layout-pause', value),
     setFigmaReviewVisibility: value => invoke('set-figma-review-visibility', value),
+    setFigmaViewOptions: value => invoke('set-figma-view-options', value),
     setFigmaKeyboardLayout: layout => invoke('set-figma-keyboard-layout', layout),
     setFigmaPropertyLabels: visible => invoke('set-figma-property-labels', visible),
     setShortcutRecording: recording => invoke('set-shortcut-recording', recording),

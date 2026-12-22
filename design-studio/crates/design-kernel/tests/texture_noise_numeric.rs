@@ -471,6 +471,27 @@ fn continuous_displacement_preserves_the_native_operation_graph() {
 }
 
 #[test]
+fn wide_field_cache_keeps_frozen_displacement_bits_under_pressure() {
+    // Populate each lattice plane beyond the original 1024-slot working set,
+    // then confirm the frozen oracle vectors remain bit-exact.
+    for y in 0..24 {
+        for x in 0..512 {
+            let _ = texture_noise::displacement(
+                [x as f32 * 0.6875 + 0.5, y as f32 * 0.8125 + 0.5],
+                [7.0, 11.0],
+                3.5,
+            )
+            .unwrap();
+        }
+    }
+    for (input, expected) in DISPLACEMENT_VECTORS {
+        let [x, y, sx, sy, radius] = input.map(f32::from_bits);
+        let result = texture_noise::displacement([x, y], [sx, sy], radius).unwrap();
+        assert_eq!(result.offset.map(f32::to_bits), expected, "input {input:?}");
+    }
+}
+
+#[test]
 fn authored_and_reciprocal_displacement_entries_are_identical() {
     for (input, expected) in DISPLACEMENT_VECTORS {
         let [x, y, sx, sy, radius] = input.map(f32::from_bits);

@@ -376,9 +376,10 @@ fn authored_document_exports_to_native_fig_and_roundtrips_cleanly() {
                 unbound: false,
                 preferred_values: Vec::new(),
                 variant_targets: Default::default(),
+                variant_values: BTreeMap::new(),
                 default_value: json!("Submit"),
             },
-        )]),
+        )]).into(),
         ..Default::default()
     }));
     let mut comp_label = sample_node("comp-label-node", "text");
