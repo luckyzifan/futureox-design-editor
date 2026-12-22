@@ -1,5 +1,5 @@
 import { raster_tile_addresses_json } from '../generated/design-kernel/design_kernel'
-import { TILE_SIDE, type RasterTile } from './tile-cache'
+import { sortTilesByDistance, TILE_SIDE, type RasterTile } from './tile-cache'
 import { MAX_TILE_PREFETCH_RINGS, tileViewportDistance, type TileSchedulePolicy } from './tile-scheduler'
 import type { Rect } from './gpu/types'
 
@@ -12,7 +12,7 @@ export function planTilesAligned(bounds: {x:number;y:number;width:number;height:
   const addresses=JSON.parse(raster_tile_addresses_json(new Float64Array([bounds.x,bounds.y,bounds.width,bounds.height]),zoom,limit,new Float64Array([phase.x,phase.y]))) as [number,number][]
   const cx=(bounds.x+bounds.width/2)*zoom,cy=(bounds.y+bounds.height/2)*zoom
   const half=TILE_SIDE/2
-  return addresses.map(([x,y])=>({key:`${zoom}:${phase.x}:${phase.y}:${x}:${y}`,x:x*TILE_SIDE-1,y:y*TILE_SIDE-1,width:TILE_SIDE+2,height:TILE_SIDE+2,gutter:1,zoom,phaseX:phase.x,phaseY:phase.y})).sort((a,b)=>Math.hypot(a.x+half-cx,a.y+half-cy)-Math.hypot(b.x+half-cx,b.y+half-cy))
+  return sortTilesByDistance(addresses.map(([x,y])=>({key:`${zoom}:${phase.x}:${phase.y}:${x}:${y}`,x:x*TILE_SIDE-1,y:y*TILE_SIDE-1,width:TILE_SIDE+2,height:TILE_SIDE+2,gutter:1,zoom,phaseX:phase.x,phaseY:phase.y})), tile=>Math.hypot(tile.x+half-cx,tile.y+half-cy))
 }
 
 /** Keep the native pixel lattice and filtering gutter when a cold tile
