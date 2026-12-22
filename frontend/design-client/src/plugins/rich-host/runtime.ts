@@ -73,6 +73,34 @@ function guestBinaryError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error))
 }
 
+function waitForPromptAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return promise
+  if (signal.aborted) return Promise.reject(new PluginApiError('plugin_closed', 'The plugin was stopped'))
+  return new Promise<T>((resolve, reject) => {
+    let settled = false
+    const abort = () => {
+      if (settled) return
+      settled = true
+      reject(new PluginApiError('plugin_closed', 'The plugin was stopped'))
+    }
+    signal.addEventListener('abort', abort, { once: true })
+    promise.then(
+      value => {
+        if (settled) return
+        settled = true
+        signal.removeEventListener('abort', abort)
+        resolve(value)
+      },
+      error => {
+        if (settled) return
+        settled = true
+        signal.removeEventListener('abort', abort)
+        reject(error)
+      },
+    )
+  })
+}
+
 export type PluginHooks = {
   onNotify?: (message: string) => void
   onUi?: (ui: PluginUiState) => void
@@ -379,7 +407,7 @@ export class PluginController {
         if (!hooks?.onPromptInput) {
           outcome = { ok: false, code: 'ui_input_unavailable', message: 'Interactive input prompt is not available in this host' }
         } else {
-          const response = await hooks.onPromptInput(suspendedPrompt)
+          const response = await waitForPromptAbort(Promise.resolve(hooks.onPromptInput(suspendedPrompt)), hooks?.signal)
           outcome = response.cancelled
             ? { ok: false, code: 'user_cancelled', message: 'User cancelled input prompt' }
             : { ok: true, value: response.value, ...(response.values ? { values: response.values } : {}) }
@@ -942,7 +970,7 @@ export class PluginController {
           if (!this.onPromptInput) {
             payload = { ok: false, code: 'ui_input_unavailable', message: 'Interactive input prompt is not available in this host' }
           } else {
-            const response = await this.onPromptInput(promptJob.request)
+            const response = await waitForPromptAbort(Promise.resolve(this.onPromptInput(promptJob.request)), this.signal)
             if (response.cancelled) payload = { ok: false, code: 'user_cancelled', message: 'User cancelled input prompt' }
             else payload = { ok: true, value: response.value, ...(response.values ? { values: response.values } : {}) }
           }
