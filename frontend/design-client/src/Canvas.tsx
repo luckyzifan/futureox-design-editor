@@ -1448,7 +1448,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const [layerMenuPreview, setLayerMenuPreview] = useState<string | null>(null)
   const hoverSuppressed = uiMode === 'sketch' && !sketchHighlights
   const hoverOverride = contextMenu ? layerMenuPreview : undefined
-  useEffect(() => setContextMenu(null), [state.page, editor.sessionGeneration])
+  const previousCanvasUiMode = useRef(uiMode)
+  useLayoutEffect(() => { const changed = previousCanvasUiMode.current !== uiMode; previousCanvasUiMode.current = uiMode; setContextMenu(null); setLayerMenuPreview(null); if (changed && (editor.state.commentDraft || editor.state.commentSelection)) editor.set({ commentDraft: undefined, commentSelection: undefined }) }, [editor, uiMode, state.page, editor.sessionGeneration])
   const [pen, setPen] = useState<Pen | null>(null)
   const sketchInteraction = uiMode === 'sketch' && (sketchPrototype || state.sketchWire || state.tool === 'hotspot' ||
     state.selection.length === 1 && isSketchHotspot(state.doc, state.doc.nodes[state.selection[0]]))
@@ -2191,7 +2192,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const sketchMoveHideChrome = uiMode === 'sketch' && liveTransformKind === 'move'
   const sketchRotateHideHandles = uiMode === 'sketch' && liveTransformKind === 'rotate'
   const quadState = useSyncExternalStore(subscribeQuadTransform, quadTransformSnapshot, quadTransformSnapshot)
-  const quadTransformOpen = !!quadState && quadState.session === editor.sessionGeneration &&
+  const quadTransformOpen = uiMode === 'sketch' && !!quadState && quadState.session === editor.sessionGeneration &&
     quadState.document === state.doc.id && quadState.page === state.page
   const showSelectionChrome = !quadTransformOpen && !hideSelection && !sketchMoveHideChrome && (uiMode !== 'figma' || !editingBlur)
   const canRotateSelection = !state.selection.some(id => state.doc.nodes[id]?.kind === 'section')
@@ -2685,7 +2686,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         return
       }
       if (shortcutTargetOwnsKeyboard(e.target)) { nudge.finish(); return }
-      if (e.code === 'KeyD' && e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && !e.repeat) {
+      if (interfacePreference.getSnapshot().uiMode === 'figma' && e.code === 'KeyD' && e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey && !e.repeat) {
         if (drag.current || pencil.current || penRef.current || editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) return
         e.preventDefault()
         if (!figmaDevMode()) cancelComponentPlacement(editor)
@@ -6610,9 +6611,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           />
         </Suspense>
       )}
-      {state.commentDraft && (!state.commentDraft.pageId || state.commentDraft.pageId === state.page) && <CommentDraftComposer editor={editor} draft={state.commentDraft} view={displayView} viewport={size} />}
+      {state.commentDraft && !(uiMode === 'sketch' && state.commentDraft.kind === 'annotation') && (!state.commentDraft.pageId || state.commentDraft.pageId === state.page) && <CommentDraftComposer editor={editor} draft={state.commentDraft} view={displayView} viewport={size} />}
       {!state.commentDraft && !inspectorVisible && state.commentSelection && (() => {
-        const selectedReview = state.doc.reviews?.find(r => r.id === state.commentSelection && r.pageId === state.page)
+        const selectedReview = state.doc.reviews?.find(r => r.id === state.commentSelection && r.pageId === state.page && (uiMode !== 'sketch' || r.kind === 'comment'))
         return selectedReview ? <CommentThreadPopover editor={editor} review={selectedReview} view={displayView} viewport={size} /> : null
       })()}
       {state.tool==='eyedropper' && colorPick && <div className="canvas-color-loupe" role="status" data-testid="color-sample-loupe"

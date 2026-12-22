@@ -165,6 +165,12 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
   candidates = [], layerPickerOnly = false, vectorTarget, onLayerPreview, onClose, onEditText, onToggleUi, interfaceVisible = true,
   onCollapseLayers, onExpandAllLayers, onCollapseOtherLayers }: CanvasContextMenuProps) {
   const { locale, uiMode } = useInterfacePreferences(), text = canvasText[locale]
+  const previousUiMode = useRef(uiMode)
+  useEffect(() => {
+    if (previousUiMode.current === uiMode) return
+    previousUiMode.current = uiMode
+    onClose()
+  }, [onClose, uiMode])
   const state = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
   const root = useRef<HTMLDivElement>(null), submenu = useRef<HTMLDivElement>(null), close = useRef(onClose)
   const previousFocus = useRef(document.activeElement), restoreFocus = useRef(false)

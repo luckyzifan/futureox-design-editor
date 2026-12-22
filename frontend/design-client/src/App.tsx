@@ -66,7 +66,7 @@ import { keyboardNudgeActive, keyboardNudgeOwnsKey } from './keyboard-nudge-gest
 import { BatchRenameDialog } from './BatchRenameDialog'
 import { TextLinkDialog } from './TextLinkDialog'
 import { commandSearchCopy } from './command-search-copy'
-import { closeCommandSearch, commandSearchSnapshot, requestCommandSearch, subscribeCommandSearch } from './command-search-session'
+import { commandSearchSnapshot, requestCommandSearch, subscribeCommandSearch } from './command-search-session'
 import { NativeSketchDialog } from './NativeSketchDialog'
 import { SketchGridSettingsDialog } from './SketchGridSettingsDialog'
 import type { SourceWorkspace } from './LargeDocumentWorkspace'
@@ -114,8 +114,8 @@ import { resetSketchTextStyle, subscribeOpenAssetInView } from './sketch-text-st
 import { matchesTypefaceShortcut } from './typeface-shortcut'
 import { AppStatusFooter, ExportAssetPreviewModal } from './app-status-chrome'
 export { ExportAssetPreviewModal } from './app-status-chrome'
-import { activateTool, cancelToolActivation } from './tool-activation'
-import { sketchToolbarSupportsTool, vectorEditFallbackTool } from './interface-layout'
+import { activateTool } from './tool-activation'
+import { reconcileUiModeTool, resetUiModeRuntime } from './ui-mode-switch-cleanup'
 import { readStartupPreview, writeStartupPreview, type StartupPreview, type PreviewPixels } from './startup-preview'
 import {useLocalWindows,LocalWindowControl} from './LocalWindows'
 import { boardToolNames } from './board-tools'
@@ -242,9 +242,7 @@ import { openAppImportDialog, type AppImportDialogMode } from './app-import-dial
 import { AppDesignToolbar } from './AppDesignToolbar'
 import { FigmaMainMenuSections, figmaFileSectionLabel } from './FigmaMainMenuSections'
 import {
-  figmaDrawExtraTools,
   figmaDrawPaintTools,
-  figmaToolbarTools,
   loadAgentDock,
   loadCheckDesigns,
   loadExportPanel,
@@ -259,7 +257,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const previewCanvas = source?.canvas ?? workspaceCanvas
   const { locale, uiMode, figmaKeyboardLayout, figmaPropertyLabels, figmaComments, figmaAnnotations, figmaMaskOutlines, figmaFrameOutlines, figmaShowSlices, figmaEnhancedContrast, figmaScreenReader, shortcutOverrides } = useInterfacePreferences()
   useLayoutTransition(uiMode)
-  const figmaDev = useFigmaDevMode()
+  const figmaDevState = useFigmaDevMode()
+  const figmaDev = uiMode === 'figma' && figmaDevState
   const [devSyntax, setDevSyntax] = useState<DevSyntax>('css')
   const germanFigmaKeyboard = uiMode === 'figma' && figmaKeyboardLayout === 'de-qwertz'
   const { Layers: WorkspaceLayers, FileMenu: WorkspaceFileMenu } = workspaceLayoutHosts[uiMode]
@@ -280,7 +279,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const shortcutProfileMode = useShortcutProfileMode()
   const commandSearchOpen = useSyncExternalStore(subscribeCommandSearch, commandSearchSnapshot, () => 0) !== 0
   const shortcutRefOpen = useSyncExternalStore(subscribeShortcutReference, shortcutReferenceOpen, () => false)
-  const figmaDraw = useFigmaDrawMode()
+  const figmaDrawState = useFigmaDrawMode()
+  const figmaDraw = uiMode === 'figma' && figmaDrawState
   useEffect(() => () => setFigmaDrawMode(false), [])
   const shortcutContext = useMemo(() => ({ profile: shortcutProfile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode, figmaDraw: uiMode === 'figma' && figmaDraw, profileExplicit: shortcutProfileMode !== 'follow-layout' }), [shortcutProfile, shortcutProfileMode, uiMode, figmaDraw])
   const sourceBrowsing = !!source && !source.showLayers
@@ -371,7 +371,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [sketchPropertiesTab, setSketchPropertiesTab] = useState<'design' | 'prototype'>('design')
   const [showPrototype, setShowPrototype] = useState<{ kind: 'inline' | 'present' | 'presentation'; startNode?: string } | false>(false)
   const [sketchPreview, setSketchPreview] = useState<{ session: number; request: number; from?: string }>()
-  useEffect(() => { if (uiMode !== 'figma') setShowPrototype(false) }, [uiMode])
   const [showCommands, setShowCommands] = useState(false)
   const [showShapeBuilder, setShowShapeBuilder] = useState(false)
   const [showMove, setShowMove] = useState(false)
@@ -440,12 +439,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     return blankForLocale(prefs.locale, undefined, prefs.uiMode === 'sketch' ? prefs.sketchNewDocumentColorProfile : undefined)
   }, [])
   const [editor] = useState(() => source?.editor || new Editor(newBlankDocument()))
-  useEffect(() => {
-    if (uiMode !== 'sketch') {
-      setSketchInsertion(null)
-      if (editor.state.sketchFadeEdit) editor.set({ sketchFadeEdit: undefined })
-    }
-  }, [uiMode, editor])
   useLayoutEffect(() => {
     if (!showHome) return
     setSketchInsertion(null)
@@ -525,22 +518,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     editor.setMutationRestriction(figmaDev ? '开发模式只能查看，不能修改文档' : undefined, 'figma-dev')
     return () => { editor.setMutationRestriction(undefined, 'figma-dev') }
   }, [figmaDev, editor, largeDocument, source])
-  const previousToolLayout = useRef(uiMode)
-  useLayoutEffect(() => {
-    if (previousToolLayout.current === uiMode) return
-    previousToolLayout.current = uiMode
-    const { tool } = editor.state
-    const fallback = vectorEditFallbackTool(tool, uiMode)
-    if (fallback && editor.state.selection.length === 1 && isVectorEditableNode(editor.state.doc.nodes[editor.state.selection[0]])) {
-      editor.set({ tool: fallback, frameCrop: null })
-      return
-    }
-    const available = tool === 'shape-builder' || (uiMode === 'sketch' ? sketchToolbarSupportsTool(tool) :
-      figmaToolbarTools.has(tool) || figmaDraw && figmaDrawExtraTools.has(tool))
-    if (available) return
-    cancelToolActivation(editor)
-    editor.set({ tool: 'select', frameCrop: null, editingVertex: null, editingVertices: [] })
-  }, [editor, figmaDraw, uiMode])
   const editText = useRef<((id: string) => void) | null>(null)
   const toggleUi = useCallback(() => {
     if (hasPendingEdits(editor) || editor.interactionActive) return false
@@ -1297,17 +1274,23 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     outlines: !!s.outlines, doc: s.doc, selection: s.selection,
     figmaComments, figmaAnnotations, figmaMaskOutlines, figmaFrameOutlines, figmaShowSlices,
   })
-  const chromeMode = useRef(uiMode)
+  const uiModeSwitch = useRef(uiMode)
   useLayoutEffect(() => {
-    if (chromeMode.current === uiMode) return
-    chromeMode.current = uiMode
+    if (uiModeSwitch.current === uiMode) return
+    uiModeSwitch.current = uiMode
+    resetUiModeRuntime(editor)
+    reconcileUiModeTool(editor, uiMode)
     setMenu(false)
     setShowCommands(false); setShowMove(false); setShowShapes(false); setShowRegions(false)
     setShowDrawing(false); setShowUtility(false)
-    closeCommandSearch()
-    closeShortcutReference(false)
+    setShowToolPanel(false); setShowPresentationMenu(false); setPluginPanelView(null); setPluginLaunch(null)
+    setShowSketchData(false); setSketchSymbol(null); setSketchReplacement(null); setSelectionReplacement(undefined)
+    setSketchMode(null); setShowPrototype(false); setSketchInsertion(null)
+    setShowAnimation(false); publishLiveAnimationSample(editor, null); setShowShapeBuilder(false)
+    exitBlurEdit()
+    if (workspaceActions.current) workspaceActions.current.open = false
     editor.settleOwnedPropertyPreview('navigation')
-  }, [editor, uiMode])
+  }, [editor, uiMode, exitBlurEdit])
   useLayoutEffect(() => { setSketchComponents(false) }, [uiMode, s.doc.id])
   useEffect(() => { if (showHome) closeShortcutReference(false) }, [showHome])
   useEffect(() => () => closeShortcutReference(false), [])
@@ -1337,7 +1320,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       if (panel === 'variables') { setShowTools('variables') }
       else if (panel === 'history') { setHistoryCreateMilestone(false); setShowHistory(true) }
       else if (panel === 'export') { setShowExport(true) }
-      else if (panel === 'dev-mode') setFigmaDevMode(!figmaDevMode())
+      else if (panel === 'dev-mode') { if (uiMode === 'figma') setFigmaDevMode(!figmaDevMode()) }
       else if (panel === 'toggle-ui') {
         if (uiMode === 'figma') setUiHidden(v => !v)
         else setUiMinimized(v => !v)
@@ -2514,7 +2497,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         }
       }
       else if (name === 'toggle-dev-mode') {
-        if (!modalOwnsKeyboard(document.activeElement) && !shortcutTargetOwnsKeyboard(document.activeElement)) setFigmaDevMode(!figmaDevMode())
+        if (uiMode === 'figma' && !modalOwnsKeyboard(document.activeElement) && !shortcutTargetOwnsKeyboard(document.activeElement)) setFigmaDevMode(!figmaDevMode())
       }
       else if (name === 'sketch-focus-layers' || name === 'sketch-find-layer' || name === 'sketch-reveal-layer' || name === 'sketch-collapse-layers') {
         if (uiMode === 'sketch' && !shortcutTargetOwnsKeyboard(document.activeElement)) sketchLayersAction.current?.(name)
@@ -3979,12 +3962,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           </ErrorBoundary>)}
       {showWorkspaceLibrary && desktopSession && <WorkspaceLibrary session={desktopSession} onClose={() => setShowWorkspaceLibrary(false)} />}
       {showFramePresets && <FramePresetPanel editor={editor} intent={showFramePresets} onClose={() => setShowFramePresets(null)} />}
-      {selectionReplacement && <SketchSelectionReplacementDialog editor={editor} target={selectionReplacement}
+      {uiMode === 'sketch' && selectionReplacement && <SketchSelectionReplacementDialog editor={editor} target={selectionReplacement}
         onClose={() => setSelectionReplacement(undefined)} />}
-      {sketchReplacement && <SketchReplacementDialog editor={editor} target={sketchReplacement} onClose={() => setSketchReplacement(null)} />}
+      {uiMode === 'sketch' && sketchReplacement && <SketchReplacementDialog editor={editor} target={sketchReplacement} onClose={() => setSketchReplacement(null)} />}
       {uiMode === 'sketch' && !showHome && sketchInsertion && sketchInsertion.generation === editor.sessionGeneration && sketchInsertion.documentId === s.doc.id && <SketchInsertionDialog editor={editor} anchor={sketchInsertion} onClose={() => setSketchInsertion(null)} />}
-      {sketchSymbol && <SketchSymbolDialog editor={editor} target={sketchSymbol} onClose={() => setSketchSymbol(null)} />}
-      {!showHome && showSketchData && <Suspense fallback={null}><SketchDataDialog key={editor.sessionGeneration} editor={editor} onClose={() => setShowSketchData(false)} /></Suspense>}
+      {uiMode === 'sketch' && sketchSymbol && <SketchSymbolDialog editor={editor} target={sketchSymbol} onClose={() => setSketchSymbol(null)} />}
+      {uiMode === 'sketch' && !showHome && showSketchData && <Suspense fallback={null}><SketchDataDialog key={editor.sessionGeneration} editor={editor} onClose={() => setShowSketchData(false)} /></Suspense>}
       {showHistory && !source && (
         <ErrorBoundary variant="panel" label="文档历史" onClose={() => setShowHistory(false)}>
         <Suspense fallback={null}>
@@ -4175,14 +4158,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {uiMode === 'sketch' && <SketchImageDialogs editor={editor} />}
       <Suspense fallback={null}><CommandSearch editor={editor} /></Suspense>
       <TextLinkDialog editor={editor} />
-      {!showHome && <><Suspense fallback={null}><ShortcutReference /></Suspense><Suspense fallback={null}><SketchRunScriptDialog editor={editor} /></Suspense></>}
+      {!showHome && <><Suspense fallback={null}><ShortcutReference /></Suspense>{uiMode === 'sketch' && <Suspense fallback={null}><SketchRunScriptDialog editor={editor} /></Suspense>}</>}
       {showShapeBuilder && <ErrorBoundary variant="panel" label="形状生成器" onClose={() => setShowShapeBuilder(false)}><Suspense fallback={null}><ShapeBuilderDialog editor={editor} onClose={() => setShowShapeBuilder(false)} /></Suspense></ErrorBoundary>}
-      {sketchMode && desktop && <NativeSketchDialog bridge={desktop} mode={sketchMode} suspended={!!desktopPrompt} onClose={() => setSketchMode(null)} returnFocus={fileMenuTrigger.current} onImportCompatibility={() => {
+      {uiMode === 'sketch' && sketchMode && desktop && <NativeSketchDialog bridge={desktop} mode={sketchMode} suspended={!!desktopPrompt} onClose={() => setSketchMode(null)} returnFocus={fileMenuTrigger.current} onImportCompatibility={() => {
         setSketchMode(null)
         window.setTimeout(() => { void triggerImportFile('open') }, 0)
       }} />}
       {showAnimation && !showHome && !sketchComponentsVisible && !sourceBrowsing && <ErrorBoundary key={`animation:${editor.sessionGeneration}`} variant="panel" label="动画面板" onClose={() => { publishLiveAnimationSample(editor, null); setShowAnimation(false) }}><Suspense fallback={null}><AnimationPanel editor={editor} onPreviewSample={handleLiveAnimationSample} onClose={() => { publishLiveAnimationSample(editor, null); setShowAnimation(false) }} /></Suspense></ErrorBoundary>}
-      {pluginPanelView === 'widgets' && <ErrorBoundary variant="panel" label="组件目录" onClose={() => setPluginPanelView(null)}>
+      {uiMode === 'figma' && pluginPanelView === 'widgets' && <ErrorBoundary variant="panel" label="组件目录" onClose={() => setPluginPanelView(null)}>
         <Suspense fallback={null}>
           <WidgetCatalog desktop={desktop} onOpenPlugins={() => setPluginPanelView('plugins')} onRunWidget={grant => { setPluginLaunch(prev => ({ grant, token: (prev?.token ?? 0) + 1 })); setPluginPanelView('plugins') }} onClose={() => setPluginPanelView(null)} />
         </Suspense>

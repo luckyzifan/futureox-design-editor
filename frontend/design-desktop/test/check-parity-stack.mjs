@@ -106,7 +106,7 @@ await withGhentWindow(async ({client,file,scratch,expect,app,page,inspector,row,
   await shot('stack-inspector')
   await press('Meta+Alt+Shift+f')
   await expect(page.getByTestId('sketch-stack-controls')).toHaveCount(0)
-  await press('Meta+Alt+s')
+  await press('Meta+Alt+Shift+s')
   await expect(alignment).toHaveValue('space-around')
   const saved=path.join(scratch.root,'Export.sketch')
   await app.evaluate(({BrowserWindow},file)=>{

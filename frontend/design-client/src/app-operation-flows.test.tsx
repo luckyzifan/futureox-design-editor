@@ -2896,7 +2896,7 @@ test('layout round trip retains the layers, inspector, canvas, page and history'
   const inspectorHost = document.querySelector('[data-workspace-host="figma-inspector"]')
   const figmaTools = document.querySelector('.figma-workspace-tools')
   await act(async () => document.querySelector<HTMLButtonElement>('.menu-scrim')!.click())
-  await key('ß', { code: 'KeyS', altKey: true, metaKey: true })
+  await key('Í', { code: 'KeyS', altKey: true, metaKey: true, shiftKey: true })
   expect(document.querySelector('.figma-file-menu')).toBeNull()
   expect(document.querySelector('.workspace-rail')).toBeNull()
   expect(document.querySelector('[data-workspace-host="sketch-layers"]')).toBe(layersHost)

@@ -1,6 +1,8 @@
 import { useSyncExternalStore } from 'react'
 import { validColor } from './color'
 import { desktopBridge } from './desktop'
+import { setFigmaDevMode } from './figma-dev-mode'
+import { setFigmaDrawMode } from './figma-toolbelt'
 import { interfaceText } from './interface-messages'
 import { setRuntimeErrorLocale } from './runtime-error-i18n'
 
@@ -317,6 +319,7 @@ export function createInterfacePreference(
     set(patch: Partial<InterfacePreferences>) {
       const current = getSnapshot()
       const nextMode: UiMode = patch.uiMode === 'sketch' ? 'sketch' : patch.uiMode === 'figma' ? 'figma' : current.uiMode
+      const modeChanged = nextMode !== current.uiMode
       const leftWidths = { figma: current.leftWidths.figma, sketch: current.leftWidths.sketch }
       if (patch.leftWidths && typeof patch.leftWidths === 'object') {
         if (typeof patch.leftWidths.figma === 'number' && Number.isFinite(patch.leftWidths.figma)) leftWidths.figma = panelWidth(patch.leftWidths.figma, 'left')
@@ -338,6 +341,7 @@ export function createInterfacePreference(
       if (patch.locale === 'en' || patch.locale === 'zh-CN') savedLocale = true
       snapshot = sanitize({ ...current, ...patch, uiMode: nextMode, leftWidths, inspectorWidths, panelVisibility })
       setRuntimeErrorLocale(snapshot.locale)
+      if (modeChanged) { setFigmaDevMode(false); setFigmaDrawMode(false) }
       try { const target = storage(); target?.setItem(INTERFACE_PREFERENCE_KEY, JSON.stringify(snapshot)); persisted = !!target } catch { persisted = false }
       listeners.forEach(listener => listener()); return persisted
     },
