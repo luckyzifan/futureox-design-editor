@@ -2548,7 +2548,7 @@ fn checkerboard_phase_is_screen_anchored_under_integer_tile_pans_3531() {
     }
 }
 
-fn shared_raster_doc() -> String {
+fn shared_raster_export_doc() -> String {
     json!({
         "schemaVersion": 15,
         "id": "shared-raster-export",
@@ -2580,7 +2580,7 @@ fn shared_raster_doc() -> String {
 
 #[test]
 fn shared_raster_page_switch_renders_each_page_without_stale_revision() {
-    let document = shared_raster_doc();
+    let document = shared_raster_export_doc();
     let mut assembled = Engine::new();
     assembled.load_document(&document).unwrap();
     let mut updated = Engine::new();
