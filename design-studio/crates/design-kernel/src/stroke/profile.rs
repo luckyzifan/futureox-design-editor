@@ -515,6 +515,23 @@ struct Budget {
     dash: usize,
     synthesized_profile: bool,
 }
+/// Closed contours with zero enclosed area (e.g. 2-vertex closed paths or
+/// collinear polygons) cannot subtract an interior half-stroke; keep them at
+/// 1x width so outside strokes never render or outline at 2x width (#4951).
+fn contour_has_area(c: &Contour) -> bool {
+    if !c.closed || c.points.len() < 3 {
+        return false;
+    }
+    let n = c.points.len();
+    let mut area2 = 0.0_f64;
+    for i in 0..n {
+        let a = c.points[i];
+        let b = c.points[(i + 1) % n];
+        area2 += a.x * b.y - b.x * a.y;
+    }
+    area2.abs() > 1e-6
+}
+
 fn expand_geometry(
     cs: &[Contour],
     s: &Stroke,
@@ -524,11 +541,12 @@ fn expand_geometry(
     budget: &mut Budget,
     double_open: bool,
 ) -> Result<Vec<Contour>, String> {
-    let all_open = !double_open && cs.iter().all(|c| !c.closed);
-    let all_closed = double_open || cs.iter().all(|c| c.closed);
+    let double_contour = |c: &Contour| double_open || contour_has_area(c);
+    let all_single = cs.iter().all(|c| !double_contour(c));
+    let all_double = cs.iter().all(double_contour);
     if s.width_profile.is_empty() {
-        if s.align == "center" || all_open || all_closed {
-            let width = s.width * if s.align == "center" || all_open { 1. } else { 2. };
+        if s.align == "center" || all_single || all_double {
+            let width = s.width * if s.align == "center" || all_single { 1. } else { 2. };
             let mut dots = Vec::new();
             let dashed = if s.center_dashes {
                 super::dash_centered(
@@ -568,7 +586,7 @@ fn expand_geometry(
         }
         let mut out = Vec::new();
         for c in cs {
-            let width = s.width * if c.closed { 2. } else { 1. };
+            let width = s.width * if double_contour(c) { 2. } else { 1. };
             let mut dots = Vec::new();
             let dashed = if s.center_dashes {
                 super::dash_centered(
@@ -612,7 +630,7 @@ fn expand_geometry(
     }
     let mut out = Vec::new();
     for c in cs {
-        let width = s.width * if s.align == "center" || (!double_open && !c.closed) { 1. } else { 2. };
+        let width = s.width * if s.align == "center" || !double_contour(c) { 1. } else { 2. };
         if width == 0. {
             continue;
         }

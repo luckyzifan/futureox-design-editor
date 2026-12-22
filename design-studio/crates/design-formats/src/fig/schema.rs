@@ -57,6 +57,7 @@ struct ExportSchemaFeatures {
     frame_overlay: bool,
     target_aspect_ratio: bool,
     draw_features: bool,
+    grid_track_flex: bool,
 }
 
 fn cached_export_schema(features: ExportSchemaFeatures) -> Arc<(Vec<TypeDef>, Vec<u8>)> {
@@ -113,6 +114,7 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
         frame_overlay,
         target_aspect_ratio,
         draw_features,
+        grid_track_flex,
     } = features;
     let mut raw: Vec<(&str, u8, Vec<(&str, &str, bool)>)> = vec![
         (
@@ -2108,6 +2110,13 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
             .expect("NodeChange schema");
         fields.push(("futureoxStrokeCap", "string", false));
     }
+    if grid_track_flex {
+        let (_, _, fields) = raw
+            .iter_mut()
+            .find(|t| t.0 == "GridTrackSize")
+            .expect("GridTrackSize schema");
+        fields.push(("futureoxFlexWeight", "float", false));
+    }
     // Ordinals from the saved Figma Kiwi schema in the public prototyping.fig
     // fixture. Keep unrelated exports on their existing schema profile.
     if frame_overlay {
@@ -2378,6 +2387,7 @@ fn build_export_schema(features: ExportSchemaFeatures) -> Vec<TypeDef> {
                         ("NodeChange", "futureoxAutoLineHeight") => 708,
                         ("NodeChange", "futureoxCompoundEvenodd") => 709,
                         ("NodeChange", "futureoxStrokeCap") => 710,
+                        ("GridTrackSize", "futureoxFlexWeight") => 3,
                         ("TextLineData", "sourceDirectionality") => 9,
                         ("TextLineData", "directionality") => 12,
                         ("TextLineData", "directionalityIntent") => 13,
@@ -2674,6 +2684,21 @@ pub fn encode_snapshot(
         if n.get("futureoxStrokeCap").is_some() {
             features.futureox_stroke_cap = true;
         }
+        for key in ["gridColumnsSizing", "gridRowsSizing"] {
+            if n.get(key)
+                .and_then(|v| v.get("entries"))
+                .and_then(Value::as_array)
+                .is_some_and(|entries| {
+                    entries.iter().any(|e| {
+                        e.get("trackSize")
+                            .and_then(|t| t.get("futureoxFlexWeight"))
+                            .is_some()
+                    })
+                })
+            {
+                features.grid_track_flex = true;
+            }
+        }
         if n.get("type")
             .and_then(Value::as_str)
             .is_some_and(|t| matches!(t, "TEXT_PATH" | "BRUSH" | "TRANSFORM"))
@@ -2708,15 +2733,15 @@ mod schema_ordinals {
     };
     use std::collections::HashSet;
 
-    fn ordinal(type_name: &str, field: &str) -> u64 {
-        let types = build_export_schema(ExportSchemaFeatures {
+    fn all_features(spatial_3d: bool) -> ExportSchemaFeatures {
+        ExportSchemaFeatures {
             extended_text: true,
             text_typography: true,
             text_direction: true,
             open_type: true,
             export_bounds: true,
             internal_pages: true,
-            spatial_3d: false,
+            spatial_3d,
             progressive_blur: true,
             dynamic_stroke: true,
             variable_width: true,
@@ -2734,7 +2759,12 @@ mod schema_ordinals {
             frame_overlay: true,
             target_aspect_ratio: true,
             draw_features: true,
-        });
+            grid_track_flex: true,
+        }
+    }
+
+    fn ordinal(type_name: &str, field: &str) -> u64 {
+        let types = build_export_schema(all_features(false));
         types
             .iter()
             .find(|ty| ty.name == type_name)
@@ -2930,32 +2960,7 @@ mod schema_ordinals {
         assert_eq!(ordinal("Stroke", "isDeleted"), 14);
         assert_eq!(ordinal("Stroke", "dashOffset"), 20);
 
-        for ty in build_export_schema(ExportSchemaFeatures {
-            extended_text: true,
-            text_typography: true,
-            text_direction: true,
-            open_type: true,
-            export_bounds: true,
-            internal_pages: true,
-            spatial_3d: true,
-            progressive_blur: true,
-            dynamic_stroke: true,
-            variable_width: true,
-            slots: true,
-            borders_take_space: true,
-            annotations: true,
-            gradient_interpolation: true,
-            stroke_data: true,
-            dash_offset: true,
-            cut_corners: true,
-            handle_mirroring: true,
-            futureox_effect_kind: true,
-            futureox_stroke_cap: true,
-            sketch_semantics: true,
-            frame_overlay: true,
-            target_aspect_ratio: true,
-            draw_features: true,
-        }) {
+        for ty in build_export_schema(all_features(true)) {
             let mut seen_ordinals = HashSet::new();
             let mut seen_names = HashSet::new();
             for field in &ty.fields {
