@@ -1058,8 +1058,15 @@ export function pluginEntrySourcePaths(main) {
   const stem = entryStem(main), dir = entryDir(main)
   const paths = [`${dir}${stem}.ts`, `${dir}${stem}.tsx`]
   if (dir) paths.push(`${stem}.ts`, `${stem}.tsx`)
-  for (const source of ['src/', 'plugin-src/', 'source/'])
-    paths.push(`${source}${stem}.ts`, `${source}${stem}.tsx`, `${source}${stem}.js`)
+  const buildDir = /^(?:dist|build|out)\//.test(dir)
+  const logical = buildDir ? `${dir.replace(/^(?:dist|build|out)\//, '')}${stem}` : stem
+  const stems = [...new Set([stem, logical])]
+  for (const source of ['src/', 'plugin-src/', 'source/']) {
+    for (const name of stems) {
+      paths.push(`${source}${name}.ts`, `${source}${name}.tsx`, `${source}${name}.js`)
+      paths.push(`${source}${name}/index.ts`, `${source}${name}/index.tsx`, `${source}${name}/index.js`)
+    }
+  }
   return [...new Set(paths)]
 }
 export function pluginUiSourcePaths(ui) {
@@ -1067,6 +1074,7 @@ export function pluginUiSourcePaths(ui) {
   const paths = [ui]
   if (entryDir(ui)) paths.push(base)
   for (const source of ['src/', 'ui-src/', 'plugin-src/', 'source/']) paths.push(`${source}${base}`)
+  for (const source of ['ui/', 'src/ui/']) paths.push(`${source}${base}`)
   return [...new Set(paths)]
 }
 

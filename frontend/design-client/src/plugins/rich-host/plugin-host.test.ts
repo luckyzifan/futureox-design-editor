@@ -957,6 +957,50 @@ describe('Figma plugin host', () => {
     expect(compile).toHaveBeenCalledTimes(1)
   })
 
+  it('#5289 resolves nested index sources for a Polychrom-like Figma bundle', async () => {
+    const manifest = JSON.stringify({
+      name: 'Polychrom', id: '1281280685402026529', api: '1.0.0',
+      main: 'dist/api.js', ui: 'dist/index.html', editorType: ['figma'],
+      networkAccess: { allowedDomains: ['none'] },
+    })
+    const compile = vi.fn(async (source: string) => source.replace(/: string/g, ''))
+    const folderFiles = [
+      { name: 'manifest.json', size: manifest.length, text: async () => manifest },
+      { name: 'src/api/index.ts', size: 45, text: async () => "const label: string = 'Nested index main'; figma.closePlugin(label)" },
+      { name: 'src/ui/index.html', size: 26, text: async () => '<p>Nested UI from src/ui</p>' },
+      { name: 'src/api/unrelated.ts', size: 10, text: async () => 'secret()' },
+    ]
+    const loaded = await pluginBundleFromFiles(folderFiles, compile)
+    expect(loaded.main).toContain('Nested index main')
+    expect(loaded.ui).toBe('<p>Nested UI from src/ui</p>')
+    expect(compile).toHaveBeenCalledTimes(1)
+
+    const zipped = await pluginBundleFromZip(zipSync({
+      'figma-polychrom-HEAD/manifest.json': strToU8(manifest),
+      'figma-polychrom-HEAD/src/api/index.ts': strToU8("const label: string = 'Nested zip main'; figma.closePlugin(label)"),
+      'figma-polychrom-HEAD/src/ui/index.html': strToU8('<p>Nested UI from src/ui</p>'),
+      'figma-polychrom-HEAD/src/api/unrelated.ts': strToU8('secret()'),
+    }), compile)
+    expect(zipped.main).toContain('Nested zip main')
+    expect(zipped.ui).toBe('<p>Nested UI from src/ui</p>')
+
+    await expect(pluginBundleFromFiles([
+      { name: 'manifest.json', size: manifest.length, text: async () => manifest },
+      { name: 'src/other/index.ts', size: 26, text: async () => 'figma.closePlugin()' },
+      { name: 'src/ui/index.html', size: 26, text: async () => '<p>Nested UI from src/ui</p>' },
+    ], compile)).rejects.toThrow(/Missing built plugin entry dist\/api\.js/)
+    await expect(pluginBundleFromFiles([
+      { name: 'manifest.json', size: manifest.length, text: async () => manifest },
+      { name: 'src/api/index.ts', size: 26, text: async () => 'figma.closePlugin()' },
+    ], compile)).rejects.toThrow(/Missing plugin UI file dist\/index\.html/)
+    await expect(pluginBundleFromZip(zipSync({
+      'manifest.json': strToU8(manifest),
+      'src/api/index.ts': strToU8('figma.closePlugin()'),
+      'src/ui/index.html': strToU8('<p>Missing UI source is elsewhere</p>'),
+      '../src/ui/index.html': strToU8('<p>Unsafe path</p>'),
+    }), compile)).rejects.toThrow(/unsafe|invalid/i)
+  })
+
   it('accepts a TypeScript main and reports JSX as unsupported', async () => {
     expect(parsePluginManifest({ name: 'Typed main', id: 'typed.main', api: '1.0.0', main: 'src/code.ts' }).main).toBe('src/code.ts')
     expect(parsePluginManifest({ name: 'Typed entry', id: 'typed.entry', api: '1.0.0', main: 'src/code.tsx' }).main).toBe('src/code.tsx')

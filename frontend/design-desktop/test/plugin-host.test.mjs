@@ -445,13 +445,28 @@ test('desktop folders resolve unbuilt dist entries inside a bounded source set',
     await writePlugin(path.join(root, 'elsewhere'), { name: 'Elsewhere', id: 'unbuilt.elsewhere', api: '1.0.0', main: 'dist/code.js' }, {
       'nested/code.ts': 'figma.closePlugin("not a candidate")',
     })
+    await writePlugin(path.join(root, 'nested-index'), {
+      name: 'Nested index', id: 'unbuilt.nested-index', api: '1.0.0', main: 'dist/api.js', ui: 'dist/index.html',
+    }, {
+      'src/api/index.ts': "const label: string = 'From src/api/index.ts'; figma.closePlugin(label)",
+      'src/api/extra.ts': 'figma.closePlugin("not declared")',
+      'src/ui/index.html': '<p>Nested UI from src/ui</p>',
+    })
+    await writePlugin(path.join(root, 'nested-missing'), {
+      name: 'Nested missing', id: 'unbuilt.nested-missing', api: '1.0.0', main: 'dist/api.js', ui: 'dist/index.html',
+    }, {
+      'src/other/index.ts': 'figma.closePlugin("not a candidate")',
+      'src/ui/index.html': '<p>Nested UI from src/ui</p>',
+    })
 
     assert.equal(parseDeclaredPluginManifest(JSON.stringify({ name: 'TS', id: 'ts.main', api: '1.0.0', main: 'src/code.ts' })).main, 'src/code.ts')
     assert.equal(parseDeclaredPluginManifest(JSON.stringify({ name: 'TSX', id: 'tsx.main', api: '1.0.0', main: 'code.tsx' })).main, 'code.tsx')
 
     const found = await scanDeclaredPlugins(root)
-    assert.deepEqual(found.plugins.map(plugin => plugin.id), ['unbuilt.bundled', 'unbuilt.js-source', 'unbuilt.jsx', 'unbuilt.typed-main'])
-    assert.equal(found.skipped, 1)
+    assert.deepEqual(found.plugins.map(plugin => plugin.id), [
+      'unbuilt.bundled', 'unbuilt.js-source', 'unbuilt.jsx', 'unbuilt.nested-index', 'unbuilt.typed-main',
+    ])
+    assert.equal(found.skipped, 2)
     const host = createPluginDirectoryHost()
     const enabled = host.enableDeclared(found.plugins)
     const grant = id => enabled.find(plugin => plugin.id === id).grant
@@ -460,6 +475,11 @@ test('desktop folders resolve unbuilt dist entries inside a bounded source set',
     assert.match(bundled.files['dist/code.js'], /const label\s*= 'From plugin-src'/)
     assert.equal(bundled.files['dist/ui.html'], '<p>UI from source</p>')
     await assert.rejects(() => host.read(grant('unbuilt.bundled'), ['src/unrelated.ts']))
+
+    const nested = await host.read(grant('unbuilt.nested-index'), ['dist/api.js', 'dist/index.html'])
+    assert.match(nested.files['dist/api.js'], /figma\.closePlugin\(label\)/)
+    assert.equal(nested.files['dist/index.html'], '<p>Nested UI from src/ui</p>')
+    await assert.rejects(() => host.read(grant('unbuilt.nested-index'), ['src/api/extra.ts']))
 
     const typed = (await host.read(grant('unbuilt.typed-main'), ['src/code.ts'])).files['src/code.ts']
     assert.match(typed, /var Kind/)
