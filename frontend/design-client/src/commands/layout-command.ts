@@ -182,6 +182,8 @@ export function applyLayoutRemove(doc: DesignDocument, plan: LayoutRemovePlan) {
   for (const id of plan.changedIds) {
     const n = doc.nodes[id]
     const layout = n.layout!
+    const metadata = doc.designSystem?.sketchContainers?.nodeMetadata as Record<string, { bindings?: Record<string, string> }> | undefined
+    const sketchStack = layout.mode !== 'grid' && (n.bindings?.sketchStack ?? metadata?.[id]?.bindings?.sketchStack) === 'true'
     delete n.layout
     // Bound gap/padding values no longer address an existing layout object.
     // Drop them with the layout so validation and later resolution stay valid.
@@ -213,12 +215,22 @@ export function applyLayoutRemove(doc: DesignDocument, plan: LayoutRemovePlan) {
       const child = doc.nodes[childId]
       if (child.sizing) {
         const sizing = child.sizing
-        const stretched = child.visible && !sizing.absolute && (sizing.alignSelf ?? layout.align) === 'stretch'
+        const inFlow = child.visible && !sizing.absolute
+        const stretched = inFlow && (sizing.alignSelf ?? layout.align) === 'stretch'
         // Parent stretch may override a hug axis (including intrinsic text).
         // Freeze only the axis actually assigned by that parent, not all hug.
-        // Match native fit_axis: a near-zero axis coefficient skips resize.
-        const widthAssigned = stretched && Math.abs(child.transform[0]) > 1e-9 && (layout.mode === 'vertical' || layout.mode === 'grid')
-        const heightAssigned = stretched && Math.abs(child.transform[3]) > 1e-9 && (layout.mode === 'horizontal' || layout.mode === 'grid')
+        // Native fit_axis maps each container axis to its dominant local
+        // dimension, while a Sketch stack fits the local axis directly.
+        const [a, b, c, d] = child.transform.map(Math.abs)
+        const xSwapped = !sketchStack && c > a + 1e-9, ySwapped = !sketchStack && b > d + 1e-9
+        const xFit = (inFlow && sizing.width === 'fill' || stretched && sizing.width !== 'relative' && (layout.mode === 'vertical' || layout.mode === 'grid')) &&
+          (sketchStack || (xSwapped ? c : a) > 1e-9)
+        const yFit = (inFlow && sizing.height === 'fill' || stretched && sizing.height !== 'relative' && (layout.mode === 'horizontal' || layout.mode === 'grid')) &&
+          (sketchStack || (ySwapped ? b : d) > 1e-9)
+        // Native aspect-locked fitting may assign both local dimensions.
+        const paired = child.constrainProportions && (xFit && sizing.height !== 'fill' || yFit && sizing.width !== 'fill')
+        const widthAssigned = paired || xFit && !xSwapped || yFit && ySwapped
+        const heightAssigned = paired || xFit && xSwapped || yFit && !ySwapped
         const nextChildSizing: Sizing = { ...sizing,
           width: sizing.width === 'fill' || (widthAssigned && sizing.width === 'hug') ? 'fixed' : sizing.width,
           height: sizing.height === 'fill' || (heightAssigned && sizing.height === 'hug') ? 'fixed' : sizing.height }
