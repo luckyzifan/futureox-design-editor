@@ -126,7 +126,7 @@ import { WorkspaceTabs } from './WorkspaceTabs'
 import { PendingEditContext } from './pending-edit-context'
 import { isTextEditorKeepAliveTarget } from './TextEditor'
 import { cancelPendingOperations, commitPendingEdits, hasPendingEdits, pendingEditOwnsTarget, subscribePendingEdits } from './pending-edits'
-import { registerChromeCommands } from './chrome-commands'
+import { createSidebarChromeCommands, registerChromeCommands } from './chrome-commands'
 import { modalOwnsKeyboard } from './modal-keyboard'
 import type { DesignToolsTab } from './DesignTools'
 import { sketchPreviewStart } from './sketch-prototype-actions'
@@ -1432,52 +1432,24 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       '9': () => showRightPanel('prototype'),
       '0': () => showRightPanel('inspect'),
     }
-    const chromeReady = () => ready && !showHome && !switching && !desktopStatus.transitioning && !largeDocument && !source &&
-      !editor.interactionActive && !editor.state.busy && !modalOwnsKeyboard(document.activeElement) &&
-      !shortcutTargetOwnsKeyboard(document.activeElement)
-    const toggleSidebar = (side: 'left' | 'right') => {
-      if (!chromeReady() || (uiMode === 'sketch' && editor.propertyPreviewActive)) return false
-      if (uiMode === 'figma') {
-        if (uiHidden) setUiHidden(false)
-        togglePanel(side)
-        return true
-      }
-      if (!commitPendingEdits(editor)) return false
-      if (uiMinimized) {
-        setUiMinimized(false)
-        ;(side === 'left' ? setShowLayers : setShowInspector)(true)
-      } else togglePanel(side)
-      return true
-    }
-    const toggleBothSidebars = () => {
-      if (!chromeReady() || (uiMode === 'sketch' && editor.propertyPreviewActive)) return false
-      if (uiMode === 'figma' && uiHidden) setUiHidden(false)
-      if (uiMode === 'sketch' && !commitPendingEdits(editor)) return false
-      if (uiMode === 'sketch' && uiMinimized) {
-        setUiMinimized(false); setShowLayers(true); setShowInspector(true)
-      } else {
-        const show = !(showLayers && showInspector)
-        setShowLayers(show); setShowInspector(show)
-      }
-      return true
-    }
-    const showSketchTab = (tab: 'design' | 'prototype') => {
-      if (uiMode !== 'sketch' || !chromeReady() || editor.propertyPreviewActive || !commitPendingEdits(editor)) return false
-      if (tab === 'design' && editor.state.sketchWire) editor.set({ sketchWire: false })
-      if (tab === 'design' && editor.state.tool === 'hotspot') void activateTool(editor, 'select')
-      setSketchPropertiesTab(tab)
-      setShowInspector(true)
-      setUiMinimized(false)
-      return true
-    }
+    const sidebarCommands = createSidebarChromeCommands({
+      uiMode, uiHidden, uiMinimized, showLayers, showInspector,
+      ready: () => ready && !showHome && !switching && !desktopStatus.transitioning && !largeDocument && !source &&
+        !editor.interactionActive && !editor.state.busy && !modalOwnsKeyboard(document.activeElement) &&
+        !shortcutTargetOwnsKeyboard(document.activeElement),
+      propertyPreviewActive: () => editor.propertyPreviewActive,
+      commitPendingEdits: () => commitPendingEdits(editor),
+      setUiHidden, setUiMinimized, setShowLayers, setShowInspector, togglePanel,
+      onShowSketchTab: tab => {
+        if (tab === 'design' && editor.state.sketchWire) editor.set({ sketchWire: false })
+        if (tab === 'design' && editor.state.tool === 'hotspot') void activateTool(editor, 'select')
+        setSketchPropertiesTab(tab)
+      },
+    })
     registerChromeCommands({
       'toggle-ui': () => uiMode === 'figma' ? toggleFigmaChrome() : toggleUi(),
       'minimize-ui': () => toggleUi(),
-      'toggle-left-sidebar': () => toggleSidebar('left'),
-      'toggle-right-inspector': () => toggleSidebar('right'),
-      'toggle-both-sidebars': toggleBothSidebars,
-      'sketch-design-tab': () => showSketchTab('design'),
-      'sketch-prototype-tab': () => showSketchTab('prototype'),
+      ...sidebarCommands,
       'show-layers-panel': () => showLeftPanel('layers'),
       'show-assets-panel': () => showLeftPanel('assets'),
       'show-libraries-panel': () => showLibrariesPanel(),
