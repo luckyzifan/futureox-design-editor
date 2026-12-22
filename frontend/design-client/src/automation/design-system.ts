@@ -20,6 +20,7 @@ import { isPrototypeEasing } from '../prototype'
 import { allParents } from '../geometry'
 import { unmatchedSourceFonts } from '../font-matching'
 import { applyWholeTextStyle } from '../text'
+import { materializePaintStyleStrokes } from '../shared-style-apply'
 import { font_faces_json } from '../generated/design-kernel/design_kernel'
 import { AutomationError, type AutomationContext, type AutomationExtension } from './types'
 import { utf8ByteLength } from '../shared/encoding'
@@ -943,6 +944,9 @@ export const designSystemExtensions: AutomationExtension[] = [
   }),
   extension('style.unapply', 'Remove a shared style reference while retaining currently resolved node values.', { nodeId: str, field: styleFieldSchema }, ['nodeId', 'field'], true, (d, p) => {
     const n = requiredNode(d, p.nodeId), field = styleField(p.field)
+    const styleId = n.styleRefs?.[field]
+    const shared = styleId ? d.designSystem?.styles[styleId] : undefined
+    if (field === 'strokes' && shared?.kind === 'paint') materializePaintStyleStrokes(n, shared)
     delete n.styleRefs?.[field]
     if (field === 'fills') delete n.sketchLayerStyleOverridden
     return { id: n.id, field }
