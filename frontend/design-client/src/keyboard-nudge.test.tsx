@@ -182,6 +182,40 @@ test('Enter selects both children of a group and Shift+Enter selects the group',
   expect(editor.canUndo).toBe(false)
 })
 
+test('#5184 macOS Meta keyup commits a held resize nudge so Escape clears selection', async () => {
+  Object.defineProperty(navigator, 'platform', { configurable: true, value: 'MacIntel' })
+  interfacePreference.set({ uiMode: 'figma' })
+  const n = node('rectangle', 20, 40, 100, 80)
+  await render([n])
+  await act(async () => editor.select([n.id]))
+  await act(async () => {
+    key('ArrowRight', { metaKey: true, shiftKey: true })
+    key('Meta', { shiftKey: true }, 'keyup')
+  })
+  expect(editor.state.doc.nodes[n.id].width).toBe(110)
+  expect(editor.interactionActive).toBe(false)
+  expect(hasPendingEdits(editor)).toBe(false)
+  await act(async () => key('Escape'))
+  expect(editor.state.doc.nodes[n.id].width).toBe(110)
+  expect(editor.state.selection).toEqual([])
+})
+
+test('#5184 CSS Grid auto-layout children reorder by cell with arrow keys', async () => {
+  interfacePreference.set({ uiMode: 'figma' })
+  const grid = node('frame', 0, 0, 200, 100)
+  grid.layout = { ...defaultLayout(), mode: 'grid', columns: 2, gap: 0, lineGap: 0, padding: [0, 0, 0, 0] }
+  const cells = [0, 1, 2, 3].map(() => node('rectangle', 0, 0, 40, 40))
+  grid.children = cells.map(cell => cell.id)
+  await render([grid, ...cells], [grid.id])
+  await act(async () => editor.select([cells[0].id]))
+  await act(async () => { key('ArrowRight'); key('ArrowRight', {}, 'keyup') })
+  expect(editor.state.doc.nodes[grid.id].children).toEqual([cells[1].id, cells[0].id, cells[2].id, cells[3].id])
+  expect(editor.state.doc.nodes[cells[0].id].transform[4]).toBe(100)
+  expect(editor.state.doc.nodes[cells[1].id].transform[4]).toBe(0)
+  await act(async () => { key('ArrowDown'); key('ArrowDown', {}, 'keyup') })
+  expect(editor.state.doc.nodes[grid.id].children).toEqual([cells[1].id, cells[3].id, cells[2].id, cells[0].id])
+})
+
 test('Figma defaults nudge 1px and Shift+arrow 10px as one undo each', async () => {
   interfacePreference.set({ uiMode: 'figma' })
   const n = node('rectangle', 20, 40, 100, 80), before = await render([n])

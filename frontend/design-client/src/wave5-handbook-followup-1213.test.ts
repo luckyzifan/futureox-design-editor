@@ -114,6 +114,25 @@ test('#2723 a rotated frame measures its child in frame-local axes', () => {
   expect(measured.some(line => line.distance > 50)).toBe(true)
 })
 
+test('#5186 a rotated frame measures a multi-selection in frame-local axes', () => {
+  const doc = blank('rotated multi')
+  const angle = Math.PI / 4
+  const frame = node('frame', 0, 0, 400, 300)
+  frame.transform = [Math.cos(angle), Math.sin(angle), -Math.sin(angle), Math.cos(angle), 100, 100]
+  const first = node('rectangle', 40, 40, 40, 40)
+  const second = node('rectangle', 80, 80, 40, 40)
+  frame.children = [first.id, second.id]
+  for (const item of [frame, first, second]) doc.nodes[item.id] = item
+  doc.pages[0].children = [frame.id]
+  const space = localMeasurementSpace(doc, allParents(doc), [first.id, second.id], frame.id)!
+  expect(space.selection).toEqual({ x: 40, y: 40, width: 80, height: 80 })
+  expect(space.target).toEqual({ x: 0, y: 0, width: 400, height: 300 })
+  expect(measureBounds(space.selection, space.target).map(line => Math.round(line.distance * 1000) / 1000))
+    .toEqual([40, 280, 40, 180])
+  expect(localMeasurementSpace(doc, allParents(doc), first.id, frame.id)?.selection)
+    .toEqual({ x: 40, y: 40, width: 40, height: 40 })
+})
+
 test('#2724 Snap to Geometry finds authored vertices and corners within the radius', () => {
   const doc = blank('snap')
   const frame = node('frame', 100, 0, 100, 100)

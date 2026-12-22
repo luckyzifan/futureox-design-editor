@@ -3,7 +3,7 @@ import { displayedLayerChildren, stackOrder } from './layer-order'
 import { lockedSelectionIds } from './canvas-menu-model'
 import type { Editor } from './engine'
 import { safeAlignment, setAbsolutePositioning, setLayoutProperties } from './layout-properties'
-import type { AutoLayout, DesignNode, StackingOrder } from './model'
+import type { AutoLayout, DesignDocument, DesignNode, StackingOrder } from './model'
 
 const stackEdits = {
   'sketch-stack-horizontal': { mode: 'horizontal' },
@@ -58,6 +58,10 @@ export function isSketchStackCommand(command: string): command is SketchStackCom
 
 function isStack(node: DesignNode | undefined) {
   return node?.layout?.mode === 'horizontal' || node?.layout?.mode === 'vertical'
+}
+
+function isArrowLayout(node: DesignNode | undefined) {
+  return isStack(node) || node?.layout?.mode === 'grid'
 }
 
 export type SketchStackMenuState = {
@@ -184,6 +188,55 @@ export function editSketchStack(editor: Editor, command: SketchStackCommand) {
   }, '修改层叠布局')
 }
 
+function gridArrowChildren(
+  doc: DesignDocument,
+  parent: DesignNode,
+  selected: ReadonlySet<string>,
+  key: string,
+  edge: boolean,
+): string[] | null {
+  const layout = parent.layout
+  if (!layout || layout.mode !== 'grid') return null
+  const items = parent.children.filter(child => !doc.nodes[child].sizing?.absolute &&
+    (doc.nodes[child].visible || sketchReservesSpace(doc, doc.nodes[child])))
+  if (!items.some(child => selected.has(child))) return null
+  const reverses = layout.stackingOrder === 'first-on-top' ||
+    (layout.stackingOrder === undefined && layout.reverseFlow === true)
+  const order = reverses ? [...items].reverse() : [...items]
+  const towardEnd = key === 'ArrowRight' || key === 'ArrowDown'
+  if (edge) {
+    const moving = order.filter(child => selected.has(child))
+    const rest = order.filter(child => !selected.has(child))
+    order.splice(0, order.length, ...(towardEnd ? [...rest, ...moving] : [...moving, ...rest]))
+  } else {
+    const dx = key === 'ArrowRight' ? 1 : key === 'ArrowLeft' ? -1 : 0
+    const dy = key === 'ArrowDown' ? 1 : key === 'ArrowUp' ? -1 : 0
+    if (!dx && !dy) return null
+    const cols = Math.max(1, layout.columns)
+    const step = dx + dy * cols
+    const indices = order.flatMap((child, index) => selected.has(child) ? [index] : [])
+    const valid = (from: number, to: number) => to >= 0 && to < order.length &&
+      (!dx || Math.floor(from / cols) === Math.floor(to / cols))
+    if (indices.some(index => !valid(index, index + step))) return null
+    const visit = indices.map(index => index + step)
+    if (step > 0) {
+      for (let at = indices.length - 1; at >= 0; at--) {
+        const [from, to] = [indices[at], visit[at]]
+        ;[order[from], order[to]] = [order[to], order[from]]
+      }
+    } else {
+      for (let at = 0; at < indices.length; at++) {
+        const [from, to] = [indices[at], visit[at]]
+        ;[order[from], order[to]] = [order[to], order[from]]
+      }
+    }
+  }
+  const storage = reverses ? [...order].reverse() : order
+  const slots = new Set(items)
+  let cursor = 0
+  return parent.children.map(child => slots.has(child) ? storage[cursor++] : child)
+}
+
 /** Move through the layout in visual order, keeping independent and hidden
  * children in their storage slots. undefined delegates to ordinary movement.
  * Empty plans (including a cross-axis key) must not unpin a stack item. */
@@ -194,7 +247,7 @@ export function sketchStackArrowPlan(editor: Editor, key: string, edge: boolean)
   const stacks = new Set<string>()
   for (const id of selected) {
     const parent = parents.get(id)
-    if (!parent || !isStack(doc.nodes[parent]) || doc.nodes[id].sizing?.absolute) return
+    if (!parent || !isArrowLayout(doc.nodes[parent]) || doc.nodes[id].sizing?.absolute) return
     stacks.add(parent)
   }
   const plans = new Map<string, string[]>()
@@ -203,7 +256,13 @@ export function sketchStackArrowPlan(editor: Editor, key: string, edge: boolean)
   const towardEnd = key === 'ArrowRight' || key === 'ArrowDown'
   for (const id of stacks) {
     const parent = doc.nodes[id]
-    if (parent.instance || parent.instanceOrigin || horizontal !== (parent.layout!.mode === 'horizontal')) continue
+    if (parent.instance || parent.instanceOrigin) continue
+    if (parent.layout!.mode === 'grid') {
+      const children = gridArrowChildren(doc, parent, selected, key, edge)
+      if (children && !children.every((child, at) => child === parent.children[at])) plans.set(id, children)
+      continue
+    }
+    if (horizontal !== (parent.layout!.mode === 'horizontal')) continue
     const items = parent.children.filter(child => !doc.nodes[child].sizing?.absolute &&
       (doc.nodes[child].visible || sketchReservesSpace(doc, doc.nodes[child])))
     const slots = new Set(items)

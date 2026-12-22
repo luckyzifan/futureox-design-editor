@@ -2061,8 +2061,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   /** Rotated frames measure in their own axes. The world AABB path stays for
    * page roots and unrelated layers where it is already exact. */
   const measurementSpace = useMemo(() => {
-    if (!measurementTarget || measurementDocument !== state.doc || state.selection.length !== 1) return null
-    return localMeasurementSpace(state.doc, editor.parentMap(state.doc), state.selection[0], measurementTarget)
+    if (!measurementTarget || measurementDocument !== state.doc || !state.selection.length) return null
+    return localMeasurementSpace(state.doc, editor.parentMap(state.doc), state.selection, measurementTarget)
   }, [editor, state.doc, state.selection, measurementTarget, measurementDocument])
   // Transform handles and guide intercepts share the exact selection chrome
   // corners used by both the SVG outline and GPU overlay vertices (#2964).
