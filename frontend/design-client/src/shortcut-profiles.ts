@@ -176,7 +176,11 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
   // Design is the default Figma toolbelt. Draw is the documented exception that keeps B on the brush.
   const figmaDraw = layout.figmaDraw === true
   const keyboardLayout = context.keyboardLayout ?? (uiMode === 'figma' ? interfacePreference.getSnapshot().figmaKeyboardLayout : 'us-qwerty')
-  const symbols = figmaLayoutSymbols(keyboardLayout, platform)
+  const layoutSymbols = figmaLayoutSymbols(keyboardLayout, platform)
+  // Sketch's hold-to-preview owns Backquote. Keep Toggle UI available
+  // through the common chord when the UK Figma layout uses the same key.
+  const symbols = uiMode === 'sketch' && layoutSymbols.toggleUi.physicalCode === 'Backquote'
+    ? { ...layoutSymbols, toggleUi: US_LAYOUT_SYMBOLS.toggleUi } : layoutSymbols
   const preferences = interfacePreference.getSnapshot()
   const commandBar = profile === 'sketch-like' && platform === 'mac'
     ? preferences.sketchCommandBar : 'Mod+K'

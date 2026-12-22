@@ -472,8 +472,11 @@ impl Engine {
                 {
                     ids.push(node.id.clone());
                 }
-                for child in &node.children {
-                    stack.push(child.clone());
+                // A frame owns its descendants' appearance. Their independent
+                // export flags apply only when they become export roots. Follow
+                // structural groups (including projected mask/fade wrappers).
+                if matches!(node.kind.as_str(), "group" | "section") {
+                    stack.extend(node.children.iter().cloned());
                 }
             }
             ids.into_iter()

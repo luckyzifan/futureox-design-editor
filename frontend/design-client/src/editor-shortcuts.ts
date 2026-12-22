@@ -195,7 +195,7 @@ export async function dispatchEditorShortcut(editor: Editor, event: ShortcutKey 
   if (action === 'preview-actual-size') {
     if (!event.repeat && !editor.interactionActive && !editor.state.busy) {
       recordShortcutUse(binding)
-      beginSketchActualSizePreview(editor)
+      beginSketchActualSizePreview(editor, { code: event.code, key: event.key })
     }
     return true
   }
