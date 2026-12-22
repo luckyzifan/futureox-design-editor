@@ -139,6 +139,34 @@ pub(super) fn rotated_angular_stops(
     out
 }
 
+pub(super) fn export_gradient_stops(
+    paint: &Paint,
+    settings: super::ColorSettings,
+) -> super::Result<Vec<Value>> {
+    if paint.kind == "angular" {
+        rotated_angular_stops(paint, settings.document_space)
+            .into_iter()
+            .map(|(offset, color)| {
+                Ok(json!({
+                    "_class": "gradientStop", "position": offset,
+                    "color": super::sketch_export::hex_to_rgba(&color, 1.0, settings)?
+                }))
+            })
+            .collect()
+    } else {
+        paint
+            .stops
+            .iter()
+            .map(|s| {
+                Ok(json!({
+                    "_class": "gradientStop", "position": s.offset,
+                    "color": super::sketch_export::hex_to_rgba(&s.color, 1.0, settings)?
+                }))
+            })
+            .collect()
+    }
+}
+
 /// Apply a shared style's Sketch Fade from the canonical model table, with a
 /// legacy fidelity fallback for older documents that stored the raw native
 /// `{isProgressive, gradient}` payload.

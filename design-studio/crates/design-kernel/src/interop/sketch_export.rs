@@ -604,29 +604,10 @@ pub(super) fn export_source_paint(
             } else {
                 0.
             };
-            let settings = images.color_settings.unwrap_or_default();
-            let stops: Vec<Value> = if paint.kind == "angular" {
-                rotated_angular_stops(paint, settings.document_space)
-                    .into_iter()
-                    .map(|(offset, color)| -> Result<Value> {
-                        Ok(json!({
-                            "_class": "gradientStop", "position": offset,
-                            "color": hex_to_rgba(&color, 1.0, settings)?
-                        }))
-                    })
-                    .collect::<Result<Vec<_>>>()?
-            } else {
-                paint
-                    .stops
-                    .iter()
-                    .map(|s| -> Result<Value> {
-                        Ok(json!({
-                            "_class": "gradientStop", "position": s.offset,
-                            "color": hex_to_rgba(&s.color, 1.0, settings)?
-                        }))
-                    })
-                    .collect::<Result<Vec<_>>>()?
-            };
+            let stops = super::sketch_gradient_export::export_gradient_stops(
+                paint,
+                images.color_settings.unwrap_or_default(),
+            )?;
             let gradient_type = match paint.kind.as_str() {
                 "radial" => 1,
                 "angular" => 2,
