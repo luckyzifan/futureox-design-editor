@@ -4491,7 +4491,7 @@ export class Editor {
     index??=tx?(tx.dropIndex??=createCanvasDropIndex(tx.previewBase||tx.doc,this.state.page)):createCanvasDropIndex(source,this.state.page)
     const parents=index.parents
     const retained=tx&&!preserveParent?this.retainContainedMoveParents(source, ids, point, force, allowOversize, projectionBase, index):null
-    const frame=tx&&!preserveParent&&!retained?canvasDropFrame(source, this.state.page, ids, point, force, index, { pruneClippedRoots, allowOversize }):undefined,target=frame||this.state.page
+    const frame=tx&&!preserveParent&&!retained?canvasDropFrame(source, this.state.page, ids, point, force, index, { pruneClippedRoots, allowOversize, retainMembership: true }):undefined,target=frame||this.state.page
     let moving=tx&&!preserveParent&&!retained?ids.filter(id=>!canvasMoveKeepsContainer(source,id,force,parents)&&(frame?containingFrame(source,id,parents)!==frame:!!containingFrame(source,id,parents))&&parents.get(id)!==target):[]
     const animated=new Set(source.animations?.flatMap(c=>c.tracks.map(t=>t.nodeId))||[])
     if(moving.some(id=>{for(let at:string|undefined=id;at&&source.nodes[at];at=parents.get(at))if(animated.has(at)||source.nodes[at].instanceOrigin||(at!==id&&source.nodes[at].instance))return true;return false}))moving=[]
@@ -4641,7 +4641,7 @@ export class Editor {
       receipt.point.x===point.x&&receipt.point.y===point.y&&receipt.ids.length===roots.length&&
       receipt.ids.every((id,i)=>id===roots[i])
     const frame = previewed ? undefined : canvasDropFrame(doc, this.state.page, roots, point, force,
-      releaseDropIndex(transaction.dropIndex, doc, this.state.page), { allowOversize })
+      releaseDropIndex(transaction.dropIndex, doc, this.state.page), { allowOversize, retainMembership: true })
     const target = frame || this.state.page
     const relocating = previewed || preserveParent || retained ? [] : roots.filter(id => {
       const currentFrame = containingFrame(doc,id,parents)

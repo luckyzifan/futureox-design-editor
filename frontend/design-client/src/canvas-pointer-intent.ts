@@ -60,6 +60,8 @@ function screenDistanceToQuad(corners: readonly Point[], point: Point, zoom: num
 
 /** An already selected layer keeps the drag. Overlapping text, and any hit
  * within the slop of a thin bar, is only applied if the pointer never moves.
+ * A shallow pick over a selected leaf may resolve to an unrelated group
+ * through its transparent interior or above an image. Defer that click too.
  * Deep, additive and read-only presses keep the normal hit. Groups use the
  * hollow-group rule instead. */
 export function selectedOwnedDragIntent(
@@ -80,7 +82,8 @@ export function selectedOwnedDragIntent(
   const near = thin && screenDistanceToQuad(corners, point, zoom) <= slop
   if (!inside && !near) return null
   if (hit === null || hit === node.id) return { selection: [node.id], clickSelection: null }
-  if (hitKind === 'text' || thin) return { selection: [node.id], clickSelection: [hit] }
+  const groupOverLeaf = hitKind === 'group' && node.kind !== 'frame' && node.kind !== 'section' && node.kind !== 'slice'
+  if (hitKind === 'text' || groupOverLeaf || thin) return { selection: [node.id], clickSelection: [hit] }
   return null
 }
 

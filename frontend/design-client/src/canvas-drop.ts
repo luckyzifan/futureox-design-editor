@@ -73,7 +73,7 @@ function dropFrameGeometry(doc: DesignDocument, page: string, node: DesignNode, 
 /** Frame-local geometry handles rotation. The optional gesture index avoids a
  * full scene walk on every pointermove; it never caches camera-space pixels. */
 export function canvasDropFrame(doc: DesignDocument, page: string, roots: readonly string[], point: Point, force = false, index?: CanvasDropIndex,
-  { pruneClippedRoots = false, allowOversize = false, detachedRoot }: { pruneClippedRoots?: boolean; allowOversize?: boolean; detachedRoot?: DesignNode } = {}): string | undefined {
+  { pruneClippedRoots = false, allowOversize = false, detachedRoot, retainMembership = false }: { pruneClippedRoots?: boolean; allowOversize?: boolean; detachedRoot?: DesignNode; retainMembership?: boolean } = {}): string | undefined {
   const gesture = index?.document === doc.id && index.page === page ? index : undefined
   const indexed = gesture ?? createCanvasDropIndex(doc, page)
   const moving=new Set(roots),parents=indexed.parents
@@ -110,6 +110,10 @@ export function canvasDropFrame(doc: DesignDocument, page: string, roots: readon
     if(!kernelFillWorld(n,point,world,1))continue
     if(entry.ancestors.some(id=>doc.nodes[id].clip&&!kernelFillWorld(doc.nodes[id],point,worldMatrix(doc,id,parents),1)))continue
     if(!force&&!allowOversize&&roots.some(id=>{
+      // Size restricts admission into *another* frame. An existing child
+      // can be larger than its frame after rotation or because it is clipped.
+      // A drag still inside that frame must not eject the child to the page.
+      if (retainMembership && !detachedRoot && parents.get(id) === n.id) return false
       const child = rootNode(id), matrix = multiply(inv, child === detachedRoot ? child.transform : worldMatrix(doc, id, parents))
       const size=bounds(boxPoints({x:0,y:0,width:child.width,height:child.height}).map(p=>apply(matrix,p)))
       return size.width>n.width+1e-9||size.height>n.height+1e-9

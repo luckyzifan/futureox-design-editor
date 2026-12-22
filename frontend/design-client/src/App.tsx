@@ -3213,6 +3213,12 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const showDesignCheck = !!designCheck && checkAvailable && designCheck.session === editor.sessionGeneration &&
     designCheck.pageId === s.page
   useEffect(() => { if (designCheck && !showDesignCheck) closeDesignCheck() }, [designCheck, showDesignCheck, closeDesignCheck])
+  const missingFontCount = useMemo(() => {
+    if (showHome || source || largeDocument) return 0
+    const names = new Set<string>()
+    for (const req of unmatchedEditableSourceFontRequests(s.doc)) names.add(req.name)
+    return names.size
+  }, [showHome, source, largeDocument, s.doc])
   if (largeDocument && desktop?.largeDocument) return <><ErrorBoundary variant="panel" label="大文档工作区" onClose={() => { closeOrphanLargeResult(largeDocument.initialResult); setLargeDocument(null) }}><Suspense fallback={null}><LargeDocumentWorkspace bridge={desktop.largeDocument} parentEditor={editor} initialFile={largeDocument.file} initialResult={largeDocument.initialResult}
     onInitialOpening={largeOpeningToken !== undefined ? onLargeOpening : undefined}
     outerOpeningOverlayActive={documentOpeningSuppressesCanvasLoading(openingActivity)}
@@ -3445,12 +3451,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   )
   const hideLeftChrome = figmaChromeHidden || !showLayers || uiMinimized
   const hideRightChrome = figmaChromeHidden || (!agentDockDocked && !selectionShowsInspector)
-  const missingFontCount = useMemo(() => {
-    if (showHome || source) return 0
-    const names = new Set<string>()
-    for (const req of unmatchedEditableSourceFontRequests(s.doc)) names.add(req.name)
-    return names.size
-  }, [showHome, source, s.doc])
   const workspaceStatus = <>
     {missingFontCount > 0 && uiMode === 'figma' && (
       <button
