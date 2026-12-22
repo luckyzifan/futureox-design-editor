@@ -67,7 +67,7 @@ import { movingBackdropKey, staticBackdropKey } from './static-backdrop'
 import { DEFAULT_GPU_WORKING_BUDGET_BYTES, workingSetBudget, usesNativeNavigationWorkingBudget } from './working-set-budget'
 
 import { disjointNeutralGroup } from './neutral-group'
-import { localPoseDemand, backdropOverlap, exactBlendLattice, glassBackdropWindow, guardedPixelWindow, normalMergeRegion, interactionEffectRegion, interactionHalo } from './effect-region'
+import { clippedTextureField, localPoseDemand, backdropOverlap, exactBlendLattice, glassBackdropWindow, guardedPixelWindow, normalMergeRegion, interactionEffectRegion, interactionHalo } from './effect-region'
 import { straight_srgb8_table } from '../../generated/design-kernel/design_kernel'
 import { inverse } from '../../geometry'
 import { EncodeYield } from './encode-yield'
@@ -7518,8 +7518,9 @@ export class GpuRenderer {
     if (fx.kind !== 'texture' || (!this.driver.managed && !fx.texture)) return undefined
     const upload = this.driver.uploadParameters || this.driver.uploadLinear
     if (!upload) throw new Error('后端不支持精确纹理坐标字段')
-    return this.materialField(['texture', n.rect, n.matrix, n.size, fx.texture ? [fx.radius, fx.texture] : [fx.amount, fx.opacity]], n.rect, () => fx.texture
-      ? texture_material_field(JSON.stringify((n.previewSource || n).rect), new Float64Array((n.previewSource || n).matrix), JSON.stringify(fx), n.size[0] / 2, n.size[1] / 2)
+    const field = this.optimized && this.analyticPaintFusionEnabled() ? clippedTextureField(n, fx) : n.rect
+    return this.materialField(['texture', field, n.matrix, n.size, fx.texture ? [fx.radius, fx.texture] : [fx.amount, fx.opacity]], field, () => fx.texture
+      ? texture_material_field(JSON.stringify(n.previewSource?.rect ?? field), new Float64Array((n.previewSource || n).matrix), JSON.stringify(fx), n.size[0] / 2, n.size[1] / 2)
       : texture_sampling_grid(JSON.stringify((n.previewSource || n).rect), new Float64Array((n.previewSource || n).matrix), fx.amount * fx.opacity * 2), upload)
   }
   private morphology(input: Surface, r: number, dilate: boolean, boundedSolidMask = false) {

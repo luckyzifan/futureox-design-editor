@@ -1,4 +1,5 @@
-import { intersect, type GpuScene, type Rect } from './types'
+import type { Effect } from '../../model'
+import { intersect, type GpuNode, type GpuScene, type Rect } from './types'
 
 /** Integer pixel centres remain exactly representable through both global
  * subtraction and a cropped destination copy. Fractional/large coordinates
@@ -123,4 +124,19 @@ export function localPoseDemand(scene: GpuScene, analytic = false): Rect | undef
 export function guardedPixelWindow(w: Rect): Rect {
   const x = Math.floor(w.x)-2, y = Math.floor(w.y)-2
   return { x,y,w:Math.ceil(w.x+w.w)+2-x,h:Math.ceil(w.y+w.h)+2-y }
+}
+
+/** The material shader returns transparent black at zero input alpha for a
+ * clipped texture. On an isolated leaf the fill and masked backdrop can
+ * only contribute inside the compiled fill mask. Restrict only the offset
+ * lookup, never the source pixels used by the blur or by displaced samples. */
+export function clippedTextureField(node: GpuNode, effect: Effect): Rect {
+  const { rect, fill } = node
+  if (!effect.texture?.clipToShape || node.passthrough || node.previewSource ||
+      node.children.length || node.strokes.length || node.sourceFilterField ||
+      node.effects.some(f => f.visible && f !== effect && f.kind !== 'background-blur') ||
+      !exactBlendLattice([rect, fill.rect])) return rect
+  const region = intersect(rect, fill.rect)
+  // A transparent tile still needs a valid parameter texture binding.
+  return region.w && region.h ? region : { x: rect.x, y: rect.y, w: 1, h: 1 }
 }
