@@ -175,22 +175,27 @@ test('#4687 prototype preview window syncs sketchAppearance and validated backgr
     follow: true, floating: false, locale: 'zh-CN', snapshot: '{}' }
 
   await assert.rejects(host.open({ ...base, sketchAppearance: 'neon' }), /Unsupported Sketch appearance/)
+  await assert.rejects(host.open({ ...base, reducedMotion: 'yes' }), /reduced motion/)
 
   await host.open({ ...base, sketchAppearance: 'dark' })
   const sender = { sender: child.webContents, senderFrame: child.webContents.mainFrame }
   const read = handlers.get('design-prototype:read')
   assert.equal(seenOptions[0].backgroundColor, '#191919')
   assert.equal(read(sender, null).sketchAppearance, 'dark')
+  assert.equal(read(sender, null).reducedMotion, false)
 
   assert.throws(() => host.update({ ...base, sketchAppearance: 'midnight', snapshot: undefined }), /Unsupported Sketch appearance/)
+  assert.throws(() => host.update({ ...base, reducedMotion: 'yes', snapshot: undefined }), /reduced motion/)
 
-  host.update({ ...base, sketchAppearance: 'light', snapshot: undefined })
+  host.update({ ...base, sketchAppearance: 'light', reducedMotion: true, snapshot: undefined })
   assert.equal(read(sender, 1).sketchAppearance, 'light')
+  assert.equal(read(sender, 1).reducedMotion, true)
   assert.equal(child.backgroundColors.at(-1), '#eeeeef')
 
   nativeTheme.shouldUseDarkColors = true
-  host.update({ ...base, sketchAppearance: 'system', snapshot: undefined })
+  host.update({ ...base, sketchAppearance: 'system', reducedMotion: false, snapshot: undefined })
   assert.equal(read(sender, 1).sketchAppearance, 'system')
+  assert.equal(read(sender, 1).reducedMotion, false)
   assert.equal(child.backgroundColors.at(-1), '#191919')
 
   host.close()

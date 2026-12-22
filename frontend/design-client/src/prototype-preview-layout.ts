@@ -2,6 +2,7 @@ import { isSketchFrameFillIncludedInExport } from './export-metadata'
 import { allParents, scene } from './geometry'
 import type { DesignDocument, DesignNode } from './model'
 import type { DeviceFramePreset } from './prototype-device'
+import type { SketchFrameOrder } from './interface-preference'
 import { outerPrototypeFrame, prototypeFlowsOnPage } from './prototype-flows'
 import { sketchOverlay } from './sketch-overlay'
 
@@ -192,6 +193,7 @@ export function orderedPageFrames(
   doc: DesignDocument,
   pageId: string,
   excludeSketchOverlays = false,
+  frameOrder: SketchFrameOrder = 'ltr',
 ): SteppablePreviewFrame[] {
   const page = doc.pages.find(p => p.id === pageId)
   if (!page) return []
@@ -223,7 +225,7 @@ export function orderedPageFrames(
   items.sort((a, b) => {
     const rowBand = Math.max(40, Math.min(a.height, b.height) * 0.5)
     if (Math.abs(a.y - b.y) > rowBand) return a.y - b.y
-    if (Math.abs(a.x - b.x) > 1) return a.x - b.x
+    if (Math.abs(a.x - b.x) > 1) return frameOrder === 'rtl' ? b.x - a.x : a.x - b.x
     return a.order - b.order
   })
   return items.map(({ id, name }) => ({ id, name }))
@@ -237,8 +239,9 @@ export function orderedSteppablePreviewFrames(
   pageId: string,
   currentFrameId: string,
   sketch = false,
+  frameOrder: SketchFrameOrder = 'ltr',
 ): SteppablePreviewFrame[] {
-  const all = orderedPageFrames(doc, pageId, sketch)
+  const all = orderedPageFrames(doc, pageId, sketch, frameOrder)
   if (sketch || all.length <= 1) return all
 
   const allIds = new Set(all.map(item => item.id))

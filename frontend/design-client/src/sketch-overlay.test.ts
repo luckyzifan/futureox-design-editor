@@ -12,7 +12,10 @@ function fixture() {
   return { doc, home, overlay, action }
 }
 
-test.each([['hover', 'while-hovering'], ['mouse-down', 'while-pressing']] as const)(
+test.each([
+  ['hover', 'while-hovering'], ['while-hovering', 'while-hovering'],
+  ['mouse-down', 'while-pressing'], ['while-pressing', 'while-pressing'],
+] as const)(
   'a Sketch %s overlay lasts for the gesture', (start, end) => {
     const { doc, home, overlay, action } = fixture()
     doc.prototype = { interactions: { [home.id]: [{ trigger: start, actions: [action] }] } }
@@ -22,6 +25,15 @@ test.each([['hover', 'while-hovering'], ['mouse-down', 'while-pressing']] as con
     expect(shown.overlays).toEqual([overlay.id])
     const other = prototypeEvent(doc, initialPrototype(doc, home.id), home.id, start)
     expect(endPrototypeMaintainedTrigger(doc, other, home.id, end)).toBe(other)
+  })
+
+test.each(['while-hovering', 'while-pressing'] as const)(
+  'Sketch %s overlay actions close when the gesture ends', trigger => {
+    const { doc, home, overlay } = fixture()
+    doc.prototype = { interactions: { [home.id]: [{ trigger, actions: [{ kind: 'overlay', target: overlay.id }] }] } }
+    const shown = prototypeEvent(doc, initialPrototype(doc, home.id, undefined, true), home.id, trigger)
+    expect(shown.overlays).toEqual([overlay.id])
+    expect(endPrototypeMaintainedTrigger(doc, shown, home.id, trigger).overlays).toEqual([])
   })
 
 test('tap toggles the current Sketch overlay even with Close Existing Overlays enabled', () => {

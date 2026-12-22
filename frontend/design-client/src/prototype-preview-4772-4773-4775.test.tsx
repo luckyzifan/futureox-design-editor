@@ -6,7 +6,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { installDom, installTestGlobals } from './test-dom'
 import { interfacePreference } from './interface-preference'
-import { blank, node, paint, type DesignDocument } from './model'
+import { blank, node, paint, uid, type DesignDocument } from './model'
 import { PrototypePlayer } from './PrototypePlayer'
 import type { PrototypeWindowBridge, PrototypeWindowState } from './prototype-window-contract'
 
@@ -449,5 +449,157 @@ describe('#4775 standalone Sketch preview live edits and options chrome', () => 
     const moreButtonRule = css.match(/\.prototype-native \.prototype-window-more\[open\] > div > button\s*\{[^}]*\}/)?.[0] ?? ''
     expect(moreButtonRule).toContain('justify-content: flex-start')
     expect(moreButtonRule).toContain('height: 28px')
+  })
+})
+
+describe('#5152 Sketch preview replay, RTL stepping, deletion recovery and embedded hints', () => {
+  test('R replays the frame chosen from the Sketch frame picker', async () => {
+    const doc = blank('Picker replay')
+    doc.schemaVersion = 39
+    const first = node('frame', 0, 0, 320, 480); first.name = 'First'
+    const second = node('frame', 400, 0, 320, 480); second.name = 'Second'
+    doc.nodes = { [first.id]: first, [second.id]: second }
+    doc.pages[0].children = [first.id, second.id]
+    doc.prototype = { startNode: first.id, interactions: {} }
+    await act(async () => {
+      root!.render(<PrototypePlayer sketch document={doc} pageId={doc.pages[0].id} startNode={first.id} onClose={() => {}} />)
+    })
+    await flush()
+    const picker = () => mount!.querySelector<HTMLElement>('[data-testid="prototype-frame-picker"]')!
+    expect(picker().dataset.current).toBe(first.id)
+    await act(async () => {
+      mount!.querySelector<HTMLButtonElement>(`button[data-frame-id="${second.id}"]`)!.click()
+    })
+    expect(picker().dataset.current).toBe(second.id)
+    const player = mount!.querySelector<HTMLElement>('.prototype-player')!
+    await act(async () => {
+      player.dispatchEvent(new dom!.window.KeyboardEvent('keydown', { key: 'r', code: 'KeyR', bubbles: true, cancelable: true }))
+    })
+    expect(picker().dataset.current).toBe(second.id)
+  })
+
+  test('arrow keys follow the RTL Sketch frame order', async () => {
+    interfacePreference.set({ uiMode: 'sketch', sketchFrameOrder: 'rtl' })
+    const doc = blank('RTL stepping')
+    doc.schemaVersion = 39
+    const left = node('frame', 0, 0, 320, 480); left.name = 'Left'
+    const right = node('frame', 400, 0, 320, 480); right.name = 'Right'
+    doc.nodes = { [left.id]: left, [right.id]: right }
+    doc.pages[0].children = [left.id, right.id]
+    doc.prototype = { startNode: right.id, interactions: {} }
+    await act(async () => {
+      root!.render(<PrototypePlayer sketch document={doc} pageId={doc.pages[0].id} startNode={right.id} onClose={() => {}} />)
+    })
+    await flush()
+    const picker = () => mount!.querySelector<HTMLElement>('[data-testid="prototype-frame-picker"]')!
+    const player = mount!.querySelector<HTMLElement>('.prototype-player')!
+    expect(picker().dataset.current).toBe(right.id)
+    await act(async () => {
+      player.dispatchEvent(new dom!.window.KeyboardEvent('keydown', { key: 'ArrowRight', code: 'ArrowRight', bubbles: true, cancelable: true }))
+    })
+    expect(picker().dataset.current).toBe(left.id)
+    await act(async () => {
+      player.dispatchEvent(new dom!.window.KeyboardEvent('keydown', { key: 'ArrowLeft', code: 'ArrowLeft', bubbles: true, cancelable: true }))
+    })
+    expect(picker().dataset.current).toBe(right.id)
+  })
+
+  test('deleting the current Sketch frame restores another frame on the same page', async () => {
+    const doc = blank('Delete restore')
+    doc.schemaVersion = 39
+    const first = node('frame', 0, 0, 320, 480); first.name = 'First'
+    const second = node('frame', 400, 0, 320, 480); second.name = 'Second'
+    doc.nodes = { [first.id]: first, [second.id]: second }
+    doc.pages[0].children = [first.id, second.id]
+    doc.prototype = { startNode: first.id, interactions: {} }
+    await act(async () => {
+      root!.render(<PrototypePlayer sketch document={doc} pageId={doc.pages[0].id} startNode={first.id} onClose={() => {}} />)
+    })
+    await flush()
+    const next = structuredClone(doc)
+    delete next.nodes[first.id]
+    next.pages[0].children = [second.id]
+    next.prototype = { interactions: {} }
+    await act(async () => {
+      root!.render(<PrototypePlayer sketch document={next} pageId={next.pages[0].id} startNode={first.id} onClose={() => {}} />)
+    })
+    await flush()
+    expect(mount!.querySelector<HTMLElement>('[data-testid="prototype-frame-picker"]')!.dataset.current).toBe(second.id)
+  })
+
+  test('Sketch embedded preview flashes hotspot hints on empty stage clicks', async () => {
+    const doc = blank('Embedded hints')
+    doc.schemaVersion = 39
+    const home = node('frame', 0, 0, 320, 480); home.name = 'Home'
+    const button = node('rectangle', 20, 20, 80, 40)
+    home.children = [button.id]
+    doc.nodes = { [home.id]: home, [button.id]: button }
+    doc.pages[0].children = [home.id]
+    doc.prototype = { interactions: {} }
+    await act(async () => {
+      root!.render(<PrototypePlayer sketch document={doc} pageId={doc.pages[0].id} startNode={home.id} onClose={() => {}} />)
+    })
+    await flush()
+    const viewport = mount!.querySelector<HTMLElement>('[data-testid="prototype-viewport"]')!
+    expect(viewport.dataset.sketchHints).toBeUndefined()
+    await act(async () => { viewport.click() })
+    expect(viewport.dataset.sketchHints).toBe('true')
+    const css = readFileSync(new URL('./sketch-prototyping.css', import.meta.url), 'utf8')
+    expect(css).toContain('.prototype-sketch-backdrop [data-sketch-hints=true]')
+  })
+
+  test('R after deleting a page-2 start in PrototypeWindow stays on page 2', async () => {
+    const { Preview } = await import('./PrototypeWindow')
+    const doc = blank('Page two replay')
+    doc.schemaVersion = 39
+    const page1 = node('frame', 0, 0, 320, 480); page1.name = 'Page One Frame'
+    doc.nodes[page1.id] = page1
+    doc.pages[0].children = [page1.id]
+    const page2 = { id: uid(), name: 'Page 2', background: '#ffffff', children: [] as string[] }
+    doc.pages.push(page2)
+    const start = node('frame', 0, 0, 320, 480); start.name = 'Page Two Start'
+    const target = node('frame', 400, 0, 320, 480); target.name = 'Page Two Target'
+    const go = node('rectangle', 20, 20, 80, 40); go.name = 'Go target'
+    start.children = [go.id]
+    doc.nodes[start.id] = start; doc.nodes[target.id] = target; doc.nodes[go.id] = go
+    page2.children = [start.id, target.id]
+    doc.prototype = {
+      startNode: start.id,
+      interactions: { [go.id]: [{ trigger: 'click', actions: [{ kind: 'navigate', target: target.id }] }] },
+    }
+    let state: PrototypeWindowState = {
+      revision: 1, snapshot: JSON.stringify(doc), start: start.id, page: page2.id, selection: null,
+      locale: 'en', follow: false, floating: false, playbackRequest: 0, frameOrder: 'ltr', reducedMotion: false,
+    }
+    let listener: (() => void) | undefined
+    const host: PrototypeWindowBridge = {
+      async close() {},
+      async read(last) { return last === state.revision ? { ...state, snapshot: undefined } : { ...state } },
+      onChange(callback) { listener = callback; return () => { listener = undefined } },
+      follow: async () => {}, floating: async () => {}, flag: async () => {}, reveal: async () => {},
+    }
+    await act(async () => { root!.render(<Preview host={host} />) })
+    await flush(20)
+    await vi.waitFor(() => expect(mount!.querySelector('.prototype-player[data-sketch-preview]')).not.toBeNull())
+    await act(async () => {
+      mount!.querySelector<HTMLButtonElement>(`.prototype-hotspot[data-prototype-owner="${go.id}"]`)!.click()
+    })
+    await vi.waitFor(() => expect(document.title).toContain('Page Two Target'))
+    const withoutStart = structuredClone(doc)
+    delete withoutStart.nodes[start.id]
+    delete withoutStart.nodes[go.id]
+    withoutStart.pages[1].children = [target.id]
+    withoutStart.prototype = { flows: [{ id: 'main', name: 'Main', startNode: target.id }], interactions: {} }
+    state = { ...state, revision: 2, snapshot: JSON.stringify(withoutStart), start: target.id, page: page2.id }
+    await act(async () => {
+      listener?.()
+      await flush(20)
+    })
+    const player = mount!.querySelector<HTMLElement>('.prototype-player')!
+    await act(async () => {
+      player.dispatchEvent(new dom!.window.KeyboardEvent('keydown', { key: 'r', code: 'KeyR', bubbles: true, cancelable: true }))
+    })
+    expect(document.title).toContain('Page Two Target')
+    expect(document.title).not.toContain('Page One')
   })
 })

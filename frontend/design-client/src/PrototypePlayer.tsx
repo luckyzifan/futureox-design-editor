@@ -197,7 +197,7 @@ export function PrototypePlayer({
   onOpenExternalLink?: (link: { url: string; openInNewTab: boolean }) => void
 }) {
   const { locale, tr } = useProfessionalDialogText()
-  const { uiMode } = useInterfacePreferences()
+  const { uiMode, sketchFrameOrder } = useInterfacePreferences()
   const sketch = sketchProp ?? (uiMode === 'sketch')
   const [openingDocument] = useState(liveDocument)
   const openingStart = presentation ? presentationFrame(openingDocument, startPage, startNode) ?? startNode : startNode
@@ -314,15 +314,13 @@ export function PrototypePlayer({
     [videoAsset, setVideoAsset] = useState<{ url: string; name: string } | null>(null)
   const source = liveDocument.nodes[state.current] ? liveDocument : openingDocument
   useEffect(() => {
-    if (sketch || liveDocument.nodes[state.current]) return
-    const remaining = orderedPageFrames(liveDocument, startPage ?? liveDocument.pages[0]?.id ?? '')
+    if (liveDocument.nodes[state.current]) return
+    const remaining = orderedPageFrames(liveDocument, startPage ?? liveDocument.pages[0]?.id ?? '', sketch, sketch ? sketchFrameOrder : 'ltr')
     if (remaining.length) {
       setNestedOffsets({})
-      setState(initialPrototype(liveDocument, remaining[0].id, startPage, false))
-    } else {
-      onClose()
-    }
-  }, [sketch, liveDocument, state.current, startPage, onClose])
+      setState(initialPrototype(liveDocument, remaining[0].id, startPage, sketch))
+    } else onClose()
+  }, [sketch, sketchFrameOrder, liveDocument, state.current, startPage, onClose])
   useLayoutEffect(() => { nativePreview?.onCurrent(state.current) }, [state.current])
   const followFrameRef = useRef(onFollowFrame)
   followFrameRef.current = onFollowFrame
@@ -1438,8 +1436,8 @@ export function PrototypePlayer({
   const stickyIds = stickySplit?.ids ?? new Set<string>()
   const pageFlows = useMemo(() => sketch ? [] : prototypeFlowsOnPage(source, page.id), [sketch, source, page.id])
   const steppableFrames = useMemo(
-    () => orderedSteppablePreviewFrames(source, page.id, current, sketch),
-    [source, page.id, current, sketch],
+    () => orderedSteppablePreviewFrames(source, page.id, current, sketch, sketch ? sketchFrameOrder : 'ltr'),
+    [source, page.id, current, sketch, sketchFrameOrder],
   )
   const currentFrameIndex = steppableFrames.findIndex(item => item.id === current)
   const stageColor = PRESENTATION_BACKDROPS.find(item => item.id === stageBackdrop)?.color ?? ''
@@ -1548,7 +1546,7 @@ export function PrototypePlayer({
       onClose()
       return
     }
-    if (!keepFlow && pageFlows.some(flow => flow.startNode === fallbackId)) setFlowStart(fallbackId)
+    if (!keepFlow && (sketch || pageFlows.some(flow => flow.startNode === fallbackId))) setFlowStart(fallbackId)
     const next = presentation ? presentationFrame(liveDoc, startPage, fallbackId) ?? fallbackId : fallbackId
     cancelDragRevert()
     dragScrubRef.current = null
@@ -2117,7 +2115,7 @@ export function PrototypePlayer({
       )}
       <div
         data-testid="prototype-viewport"
-        data-sketch-hints={native && !hideHints && !!hint || undefined}
+        data-sketch-hints={sketch && !(native ? hideHints : !showHotspotHints) && !!hint || undefined}
         data-figma-hints={!sketch && showHotspotHints && !!hint ? 'true' : undefined}
         style={{ position: 'relative', borderRadius: device.id === 'none' ? frameRadiiCss : (scaledDevice.screenRadius || undefined), overflow: 'hidden' }}
         onClickCapture={sketch ? event => {
@@ -2129,8 +2127,8 @@ export function PrototypePlayer({
           event.stopPropagation()
           dispatch(current, 'click', { trigger: 'click', actions: [{ kind: 'close-overlay' }] })
         } : undefined}
-        onClick={native ? event => {
-          if (!hideHints && !(event.target as HTMLElement).closest('.prototype-hotspot')) setHint(n => n + 1)
+        onClick={sketch ? event => {
+          if (!(native ? hideHints : !showHotspotHints) && !(event.target as HTMLElement).closest('.prototype-hotspot')) setHint(n => n + 1)
         } : !sketch && showHotspotHints ? event => {
           if (!(event.target as HTMLElement).closest('.prototype-hotspot')) setHint(count => count + 1)
         } : undefined}

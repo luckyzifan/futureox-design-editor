@@ -1643,7 +1643,8 @@ export function prototypeEvent(
       const openSketchOverlay = () => {
         const options = next.sketch ? sketchFlowOverlay(doc, doc.nodes[id]) : undefined
         const toggle = trigger === 'click' && options?.toggle === true
-        const hold = trigger === 'hover' ? 'while-hovering' : trigger === 'mouse-down' ? 'while-pressing' : undefined
+        const hold = trigger === 'hover' || trigger === 'while-hovering' ? 'while-hovering'
+          : trigger === 'mouse-down' || trigger === 'while-pressing' ? 'while-pressing' : undefined
         const index = next.overlays.findIndex((target, i) =>
           target === a.target && next.overlayPositions?.[i]?.sketchSource === id)
         if (index !== -1 && toggle) {

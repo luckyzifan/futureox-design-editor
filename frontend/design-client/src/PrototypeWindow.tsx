@@ -76,6 +76,11 @@ export function Preview({ host }: { host: PrototypeWindowBridge }) {
   const current = useRef<string | undefined>(undefined)
   const [playback, setPlayback] = useState<Playback>()
   const [error, setError] = useState('')
+  useLayoutEffect(() => {
+    const root = document.documentElement
+    root.setAttribute('data-reduced-motion', String(playback?.reducedMotion === true))
+    return () => { root.removeAttribute('data-reduced-motion') }
+  }, [playback?.reducedMotion])
   useEffect(() => {
     let mounted = true, waiting = false, dirty = true
     let previous: Playback | undefined
@@ -94,6 +99,7 @@ export function Preview({ host }: { host: PrototypeWindowBridge }) {
               locale: value.locale,
               sketchFrameOrder: value.frameOrder ?? 'ltr',
               sketchAppearance: value.sketchAppearance ?? 'system',
+              reducedMotion: value.reducedMotion === true,
             })
             await ensureKernelLayoutEngine()
             if (!mounted) return
@@ -132,7 +138,7 @@ export function Preview({ host }: { host: PrototypeWindowBridge }) {
   if (error) return <p role="alert">{error}</p>
   if (!playback) return <progress aria-label="Loading" />
   return <>
-    <PrototypePlayer key={playback.generation} sketch document={playback.doc} startNode={playback.initial}
+    <PrototypePlayer key={playback.generation} sketch document={playback.doc} pageId={playback.page} startNode={playback.initial}
     nativePreview={{
       follow: playback.follow, floating: playback.floating,
       onCurrent: id => {

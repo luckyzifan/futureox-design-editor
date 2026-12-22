@@ -1,7 +1,7 @@
 import { parseDocumentJson } from './document-compact-json'
 import { expect, test } from 'vitest'
 import { Editor } from './engine'
-import { blank, node } from './model'
+import { blank, effect, node } from './model'
 import {
   canConvertToHotspot, canRemovePrototypeLinks, canSetPrototypeStart,
   convertSelectionToHotspot, removePrototypeLinks, setPrototypeStart, sketchPreviewFrames, sketchPreviewStart,
@@ -59,6 +59,94 @@ test('Convert to Hotspot Layer reuses the importer metadata and stays undoable',
     expect(editor.state.doc.nodes[button.id].fills.length).toBeGreaterThan(0)
     expect((editor.state.doc.designSystem?.sketchContainers?.nodeMetadata as Record<string, unknown> | undefined)?.[button.id])
       .toBeUndefined()
+  } finally { editor.dispose() }
+})
+
+test('Convert to Hotspot converts text and effects into a clean linked hotspot exported as MSImmutableHotspotLayer', async () => {
+  const { editor, frame, other, button } = fixture()
+  const { setSketchNavigation } = await import('./sketch-prototype-actions')
+  const { unzipSync } = await import('fflate')
+  const { export_sketch_json } = await import('./generated/design-kernel/design_kernel')
+  try {
+    editor.reparent(button.id, frame.id)
+    editor.change('Style text button', draft => {
+      const text = node('text', 20, 30, 80, 40)
+      text.id = button.id
+      text.name = 'Next'
+      text.text = 'Next'
+      text.effects = [effect('shadow')]
+      draft.nodes[button.id] = text
+    })
+    editor.change('Link', draft => {
+      setSketchNavigation(draft, [button.id], other.id)
+      const action = draft.prototype!.interactions![button.id][0].actions[0]
+      action.transitionStyle = 'slide-left'
+      action.durationMs = 300
+    })
+    const before = structuredClone(editor.state.doc.prototype!.interactions![button.id])
+    editor.select([button.id])
+    expect(convertSelectionToHotspot(editor)).toBe(true)
+    const hotspot = editor.state.doc.nodes[button.id]
+    expect(hotspot.kind).toBe('rectangle')
+    expect(hotspot.text).toBe('')
+    expect(hotspot.fills).toEqual([])
+    expect(hotspot.strokes).toEqual([])
+    expect(hotspot.effects).toEqual([])
+    expect(hotspot.children).toEqual([])
+    expect(editor.state.doc.prototype?.interactions?.[button.id]).toEqual(before)
+    const files = unzipSync(export_sketch_json(JSON.stringify(editor.authoredDocument)))
+    const pageName = Object.keys(files).find(name => name.startsWith('pages/'))!
+    const page = JSON.parse(new TextDecoder().decode(files[pageName]))
+    const visit = (layers: any[]): any => {
+      for (const layer of layers ?? []) {
+        if (layer._class === 'MSImmutableHotspotLayer') return layer
+        const nested = visit(layer.layers)
+        if (nested) return nested
+      }
+    }
+    const exported = visit(page.layers)
+    expect(exported).toBeDefined()
+    expect(exported._class).toBe('MSImmutableHotspotLayer')
+    expect(exported.flow?.destinationArtboardID).toBeTruthy()
+    expect(exported.flow?.animationType).toBe(1)
+    expect(exported.flow?.duration).toBe(0.3)
+  } finally { editor.dispose() }
+})
+
+test('Retargeting an overlay link to an ordinary or start frame never converts that frame', async () => {
+  const { editor, frame, other, button } = fixture()
+  const { ensureSketchOverlayTarget, setSketchNavigation } = await import('./sketch-prototype-actions')
+  const { setSketchOverlay, sketchOverlay } = await import('./sketch-overlay')
+  try {
+    editor.reparent(button.id, other.id)
+    const overlayFrame = node('frame', 720, 0, 320, 640)
+    editor.change('Overlay link', draft => {
+      draft.nodes[overlayFrame.id] = overlayFrame
+      draft.pages[0].children.push(overlayFrame.id)
+      setSketchOverlay(draft, overlayFrame.id, 0)
+      draft.prototype = {
+        startNode: frame.id,
+        interactions: {
+          [button.id]: [{ trigger: 'click', actions: [{ kind: 'overlay', target: overlayFrame.id, transitionStyle: 'none' }] }],
+        },
+      }
+    })
+    editor.change('Retarget to start', draft => setSketchNavigation(draft, [button.id], frame.id))
+    expect(editor.state.doc.prototype?.startNode).toBe(frame.id)
+    expect(sketchOverlay(editor.state.doc, editor.state.doc.nodes[frame.id])).toBeUndefined()
+    expect(editor.state.doc.prototype?.interactions?.[button.id][0].actions[0]).toMatchObject({ kind: 'navigate', target: frame.id })
+    editor.change('Retarget ordinary', draft => setSketchNavigation(draft, [button.id], other.id))
+    expect(sketchOverlay(editor.state.doc, editor.state.doc.nodes[other.id])).toBeUndefined()
+    expect(editor.state.doc.prototype?.interactions?.[button.id][0].actions[0]).toMatchObject({ kind: 'navigate', target: other.id })
+    editor.change('Explicit overlay on start', draft => {
+      const action = draft.prototype!.interactions![button.id][0].actions[0]
+      action.kind = 'overlay'
+      action.target = frame.id
+      delete action.transitionStyle
+      ensureSketchOverlayTarget(draft, action)
+    })
+    expect(sketchOverlay(editor.state.doc, editor.state.doc.nodes[frame.id])).toBeDefined()
+    expect(editor.state.doc.prototype?.startNode).toBeUndefined()
   } finally { editor.dispose() }
 })
 

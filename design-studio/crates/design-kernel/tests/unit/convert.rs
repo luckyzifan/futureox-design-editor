@@ -5065,3 +5065,130 @@ fn issue_3882_materials_sketch_roundtrip_preserves_tent_backdrop_blur_and_stripe
     let reopened_png = render(&reopened, &reopened_page.id);
     assert_eq!(source_png, reopened_png);
 }
+
+#[test]
+fn authored_hotspot_metadata_exports_native_hotspot_layer() {
+    let mut doc = sample_document();
+    let hotspot = doc.nodes.get_mut("n2").unwrap();
+    hotspot.kind = "rectangle".into();
+    hotspot.text.clear();
+    hotspot.fills.clear();
+    hotspot.strokes.clear();
+    hotspot.effects.clear();
+    hotspot.children.clear();
+    hotspot.radii = [0.; 4];
+    doc.design_system = Some(crate::design_system::DesignSystem {
+        sketch_containers: BTreeMap::from([(
+            "nodeMetadata".into(),
+            json!({"n2": {"bindings": {"sketchSourceHotspot": "true"}}}),
+        )]),
+        ..Default::default()
+    });
+    let files = read_zip(&export_sketch(&doc).unwrap()).unwrap();
+    let page: Value = serde_json::from_slice(
+        files
+            .iter()
+            .find(|(key, _)| key.starts_with("pages/"))
+            .unwrap()
+            .1,
+    )
+    .unwrap();
+    assert_eq!(page["layers"][1]["_class"], "MSImmutableHotspotLayer");
+    assert!(page["layers"][1]["flow"].is_null());
+}
+
+#[test]
+fn extended_hold_trigger_flows_export_natively_and_keep_hold_semantics() {
+    for (trigger, code) in [("while-hovering", 2), ("while-pressing", 4)] {
+        let mut doc = sample_document();
+        doc.prototype = Some(crate::prototype::Prototype {
+            start_node: Some("n1".into()),
+            flows: None,
+            interactions: [(
+                "n2".to_string(),
+                vec![crate::prototype::Interaction {
+                    trigger: trigger.into(),
+                    actions: vec![crate::prototype::Action {
+                        kind: "navigate".into(),
+                        target: Some("n1".into()),
+                        transition_style: Some("slide-left".into()),
+                        duration_ms: 250,
+                        ..Default::default()
+                    }],
+                    delay_ms: 0,
+                    condition: None,
+                    key: None,
+                    end_actions: None,
+                }],
+            )]
+            .into_iter()
+            .collect(),
+        });
+        let archive = export_sketch(&doc).unwrap();
+        let files = read_zip(&archive).unwrap();
+        let page: Value = serde_json::from_slice(
+            files
+                .iter()
+                .find(|(key, _)| key.starts_with("pages/"))
+                .unwrap()
+                .1,
+        )
+        .unwrap();
+        let flow = &page["layers"][1]["flow"];
+        assert_eq!(flow["_class"], "MSImmutableFlowConnection");
+        assert_eq!(flow["destinationArtboardID"], sketch_id("n1"));
+        assert_eq!(flow["interactionTrigger"], code);
+        assert_eq!(flow["animationType"], 1);
+        assert_eq!(flow["duration"], 0.25);
+        let back = import_sketch(&archive).unwrap();
+        let event = &back.prototype.as_ref().unwrap().interactions["n2"][0];
+        assert_eq!(event.trigger, trigger);
+        assert_eq!(event.actions[0].target.as_deref(), Some("n1"));
+        assert_eq!(event.actions[0].transition_style.as_deref(), Some("slide-left"));
+    }
+}
+
+#[test]
+fn back_smart_animate_exports_native_animation_type_five() {
+    let mut doc = sample_document();
+    doc.prototype = Some(crate::prototype::Prototype {
+        start_node: Some("n1".into()),
+        flows: None,
+        interactions: [(
+            "n2".to_string(),
+            vec![crate::prototype::Interaction {
+                trigger: "click".into(),
+                actions: vec![crate::prototype::Action {
+                    kind: "back".into(),
+                    transition_should_smart_animate: Some(true),
+                    duration_ms: 300,
+                    ..Default::default()
+                }],
+                delay_ms: 0,
+                condition: None,
+                key: None,
+                end_actions: None,
+            }],
+        )]
+        .into_iter()
+        .collect(),
+    });
+    let archive = export_sketch(&doc).unwrap();
+    let files = read_zip(&archive).unwrap();
+    let page: Value = serde_json::from_slice(
+        files
+            .iter()
+            .find(|(key, _)| key.starts_with("pages/"))
+            .unwrap()
+            .1,
+    )
+    .unwrap();
+    let flow = &page["layers"][1]["flow"];
+    assert_eq!(flow["destinationArtboardID"], "back");
+    assert_eq!(flow["animationType"], 5);
+    assert_eq!(flow["duration"], 0.3);
+    let back = import_sketch(&archive).unwrap();
+    let action = &back.prototype.as_ref().unwrap().interactions["n2"][0].actions[0];
+    assert_eq!(action.kind, "back");
+    assert_eq!(action.transition_should_smart_animate, Some(true));
+}

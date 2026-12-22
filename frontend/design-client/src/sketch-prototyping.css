@@ -302,7 +302,15 @@
 .prototype-native .prototype-player [data-testid="prototype-scroll"] .prototype-hotspot:not(:focus-visible) {
   opacity: 0;
 }
-.prototype-native .prototype-player [data-sketch-hints=true] [data-testid="prototype-scroll"] .prototype-hotspot:not(:disabled) {
+.prototype-native .prototype-player [data-sketch-hints=true] [data-testid="prototype-scroll"] .prototype-hotspot:not(:disabled),
+.prototype-sketch-backdrop [data-sketch-hints=true] .prototype-hotspot:not(:disabled),
+.prototype-player[data-sketch-preview] [data-sketch-hints=true] .prototype-hotspot:not(:disabled) {
+  opacity: .35; background: #4263eb; border: 1px solid #3843cf;
+}
+.prototype-sketch-backdrop .prototype-player [data-testid="prototype-scroll"] .prototype-hotspot:not(:focus-visible) {
+  opacity: 0;
+}
+.prototype-sketch-backdrop .prototype-player [data-sketch-hints=true] [data-testid="prototype-scroll"] .prototype-hotspot:not(:disabled) {
   opacity: .35;
 }
 .sketch-prototype-popup > header strong { margin-right: auto; }

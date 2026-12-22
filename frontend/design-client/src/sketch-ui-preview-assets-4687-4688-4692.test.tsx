@@ -98,7 +98,7 @@ beforeEach(() => {
   })
   mount = document.getElementById('root') as HTMLDivElement
   root = createRoot(mount)
-  interfacePreference.set({ locale: 'zh-CN', uiMode: 'sketch', sketchAppearance: 'light', sketchFrameOrder: 'ltr' })
+  interfacePreference.set({ locale: 'zh-CN', uiMode: 'sketch', sketchAppearance: 'light', sketchFrameOrder: 'ltr', reducedMotion: false })
 })
 
 afterEach(async () => {
@@ -109,7 +109,7 @@ afterEach(async () => {
   mount = null
   document.documentElement.removeAttribute('data-sketch-appearance')
   document.documentElement.removeAttribute('data-prototype-window')
-  interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma', sketchAppearance: 'system', sketchFrameOrder: 'ltr' })
+  interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma', sketchAppearance: 'system', sketchFrameOrder: 'ltr', reducedMotion: false })
   dom?.window.close()
   dom = null
   vi.restoreAllMocks()
@@ -203,13 +203,13 @@ describe('#4687 — Sketch Prototype Preview transparent fixed/sticky layers & D
     doc.pages[0].children = [frame.id]
     const editor = new Editor(doc)
 
-    interfacePreference.set({ locale: 'zh-CN', uiMode: 'sketch', sketchAppearance: 'dark' })
-    const openCalls: Array<{ sketchAppearance?: string }> = []
-    const updateCalls: Array<{ sketchAppearance?: string }> = []
+    interfacePreference.set({ locale: 'zh-CN', uiMode: 'sketch', sketchAppearance: 'dark', reducedMotion: true })
+    const openCalls: Array<{ sketchAppearance?: string; reducedMotion?: boolean }> = []
+    const updateCalls: Array<{ sketchAppearance?: string; reducedMotion?: boolean }> = []
     const ok = async () => ({ status: 'ok' } as const)
     const host = {
-      open: (value: { sketchAppearance?: string }) => { openCalls.push(value); return ok() },
-      update: (value: { sketchAppearance?: string }) => { updateCalls.push(value); return ok() },
+      open: (value: { sketchAppearance?: string; reducedMotion?: boolean }) => { openCalls.push(value); return ok() },
+      update: (value: { sketchAppearance?: string; reducedMotion?: boolean }) => { updateCalls.push(value); return ok() },
       close: ok,
       subscribe: () => () => {},
     }
@@ -219,20 +219,23 @@ describe('#4687 — Sketch Prototype Preview transparent fixed/sticky layers & D
       await Promise.resolve()
     })
     expect(openCalls[0]?.sketchAppearance).toBe('dark')
+    expect(openCalls[0]?.reducedMotion).toBe(true)
 
     await act(async () => {
-      interfacePreference.set({ sketchAppearance: 'light' })
+      interfacePreference.set({ sketchAppearance: 'light', reducedMotion: false })
       await Promise.resolve()
     })
     expect(updateCalls.at(-1)?.sketchAppearance).toBe('light')
+    expect(updateCalls.at(-1)?.reducedMotion).toBe(false)
 
     // Isolated PrototypeWindow starts with light preference, then reads dark appearance over IPC.
-    interfacePreference.set({ locale: 'zh-CN', uiMode: 'sketch', sketchAppearance: 'light' })
+    interfacePreference.set({ locale: 'zh-CN', uiMode: 'sketch', sketchAppearance: 'light', reducedMotion: false })
     let listener: (() => void) | undefined
     let currentState: PrototypeWindowState = {
       locale: 'zh-CN',
       frameOrder: 'ltr',
       sketchAppearance: 'dark',
+      reducedMotion: true,
       revision: 1,
       start: frame.id,
       page: doc.pages[0].id,
@@ -263,14 +266,18 @@ describe('#4687 — Sketch Prototype Preview transparent fixed/sticky layers & D
     })
     expect(document.documentElement.getAttribute('data-prototype-window')).toBe('true')
     expect(document.documentElement.getAttribute('data-sketch-appearance')).toBe('dark')
+    expect(document.documentElement.getAttribute('data-reduced-motion')).toBe('true')
+    expect(interfacePreference.getSnapshot().reducedMotion).toBe(true)
 
-    currentState = { ...currentState, sketchAppearance: 'light' }
+    currentState = { ...currentState, sketchAppearance: 'light', reducedMotion: false }
     await act(async () => {
       listener?.()
       await Promise.resolve()
       await Promise.resolve()
     })
     expect(document.documentElement.getAttribute('data-sketch-appearance')).toBeNull()
+    expect(document.documentElement.getAttribute('data-reduced-motion')).toBe('false')
+    expect(interfacePreference.getSnapshot().reducedMotion).toBe(false)
 
     const prototypingCss = readFileSync(new URL('./sketch-prototyping.css', import.meta.url), 'utf8')
     expect(prototypingCss).toContain(':root[data-sketch-appearance="dark"][data-prototype-window="true"]')

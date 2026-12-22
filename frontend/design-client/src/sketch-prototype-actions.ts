@@ -110,15 +110,28 @@ export function removePrototypeLinks(editor: Editor) {
 /** Only authored, editable layers can begin a Sketch wire. */
 export function sketchWireSources(editor: Editor) {
   const { doc, page, selection } = editor.state, parents = editor.parentMap()
-  if (!selection.every(id => interactivePath(doc, page, id, false, parents).length &&
+  if (!selection.every(id => !doc.nodes[id].locked && interactivePath(doc, page, id, false, parents).length &&
       !doc.nodes[id].instanceOrigin && !['section', 'slice'].includes(doc.nodes[id].kind))) return []
   return editor.topSelection()
 }
 
+/** Explicitly open a link as an overlay. Marking a frame as an overlay also
+ * clears any start-point role so a frame is never both a start and an overlay. */
 export function ensureSketchOverlayTarget(doc: DesignDocument, action: PrototypeAction | undefined) {
   if (action?.kind !== 'overlay' || !action.target) return
   const target = doc.nodes[action.target]
-  if (target?.kind === 'frame' && !sketchOverlay(doc, target)) setSketchOverlay(doc, target.id, 0)
+  if (target?.kind !== 'frame' || sketchOverlay(doc, target) || target.locked || target.instanceOrigin) return
+  const prototype = doc.prototype
+  if (prototype) {
+    if (prototype.startNode === target.id) delete prototype.startNode
+    const flows = prototype.flows
+    if (flows?.some(flow => flow.startNode === target.id)) {
+      const remaining = flows.filter(flow => flow.startNode !== target.id)
+      if (remaining.length) prototype.flows = remaining
+      else delete prototype.flows
+    }
+  }
+  setSketchOverlay(doc, target.id, 0)
 }
 
 export const sketchNavigationIndex = (event: Interaction | undefined) =>
@@ -182,13 +195,18 @@ export function setSketchNavigation(doc: DesignDocument, ids: readonly string[],
       events.push(event)
     }
     const index = sketchNavigationIndex(event)
-    if (event.actions[index]?.target !== (automatic ? id : target)) setSketchFlowOverlay(doc, doc.nodes[id])
+    const changedTarget = event.actions[index]?.target !== (automatic ? id : target)
+    if (changedTarget) setSketchFlowOverlay(doc, doc.nodes[id])
     if (!automatic && target === '') {
       if (index >= 0) event.actions.splice(index, 1)
       continue
     }
     const old = event.actions[index]
-    const kind = automatic ? 'navigate' : target === null ? 'back' : old?.kind === 'overlay' ? 'overlay' : 'navigate'
+    const targetIsOverlay = !!target && !!sketchOverlay(doc, doc.nodes[target])
+    // Retargeting an overlay link to an ordinary frame keeps that frame ordinary
+    // (and a start frame keeps its start role): the link becomes a screen link.
+    const kind = automatic ? 'navigate' : target === null ? 'back'
+      : old?.kind === 'overlay' && (!changedTarget || targetIsOverlay) ? 'overlay' : 'navigate'
     const next: PrototypeAction = old?.kind === kind ? { ...old } : { kind, transitionStyle: 'none' }
     if (automatic) {
       next.target = id
@@ -199,7 +217,6 @@ export function setSketchNavigation(doc: DesignDocument, ids: readonly string[],
     }
     if (index < 0) event.actions.push(next)
     else event.actions[index] = next
-    ensureSketchOverlayTarget(doc, next)
     if (!prototype.startNode && !prototype.flows?.length) {
       const frame = outerPrototypeFrame(doc, id)
       if (frame && !sketchOverlay(doc, doc.nodes[frame])) prototype.startNode = frame

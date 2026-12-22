@@ -227,3 +227,49 @@ test('floating inspector labels reuse the native prototype menu terms', async ()
   expect(labels('触发方式')).not.toContain('悬停时')
   expect(labels('触发方式')).not.toContain('按下时')
 })
+
+test('locked layers disable all prototype controls and ignore attempted edits', async () => {
+  await render()
+  await setSelect('链接到', frame.id)
+  await render()
+  await setSelect('动画类型', 'dissolve')
+  await render()
+  await act(async () => {
+    editor.updateProperties([rectangle.id], node => { node.locked = true })
+  })
+  await render()
+  for (const label of ['链接到', '打开方式', '触发方式', '动画类型', '缓动']) {
+    expect(document.querySelector<HTMLSelectElement>(`[aria-label="${label}"]`)?.disabled, label).toBe(true)
+  }
+  expect(document.querySelector<HTMLInputElement>('[aria-label="时长（毫秒）"]')?.disabled).toBe(true)
+  expect(document.querySelector<HTMLButtonElement>('[aria-label="移除交互"]')?.disabled).toBe(true)
+  const before = editor.state.version
+  const target = document.querySelector<HTMLSelectElement>('[aria-label="链接到"]')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(dom.window.HTMLSelectElement.prototype, 'value')!.set!.call(target, '__previous_frame__')
+    target.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+  })
+  expect(editor.state.version).toBe(before)
+  expect(editor.state.doc.prototype?.interactions[rectangle.id][0].actions[0]).toMatchObject({ kind: 'navigate', target: frame.id })
+})
+
+test('back actions expose spring physics controls after choosing Spring easing', async () => {
+  await render()
+  await setSelect('链接到', '__previous_frame__')
+  await render()
+  expect(editor.state.doc.prototype?.interactions[rectangle.id][0].actions[0]).toMatchObject({ kind: 'back' })
+  await setSelect('动画类型', 'smart')
+  await render()
+  await setSelect('缓动', 'spring')
+  await render()
+  expect(document.querySelector('[data-testid="sketch-spring-editor"]')).not.toBeNull()
+  for (const label of ['质量', '刚度', '阻尼']) expect(document.querySelector(`[aria-label="${label}"]`), label).not.toBeNull()
+  const stiffness = document.querySelector<HTMLInputElement>('[aria-label="刚度"]')!
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!.call(stiffness, '220')
+    stiffness.dispatchEvent(new dom.window.Event('input', { bubbles: true }))
+    stiffness.dispatchEvent(new dom.window.Event('change', { bubbles: true }))
+    stiffness.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  })
+  expect(editor.state.doc.prototype?.interactions[rectangle.id][0].actions[0].springParams?.stiffness).toBe(220)
+})
