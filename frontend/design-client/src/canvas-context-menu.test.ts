@@ -356,15 +356,19 @@ test('Paste here preserves nested animation world frames with independent x/y of
   const before = editor.state.doc, box = editor.selectionBounds()!, at = { x: -230, y: 460 }
   const delta = translate(at.x - box.x, at.y - box.y)
   editor.copy(); editor.paste(false, at)
-  const selectedId = editor.state.selection[0], pasted = editor.state.doc, imported = pasted.animations!.find((value) => value.id !== clip.id)!
-  const id = pasted.nodes[selectedId]?.kind === 'group' && pasted.nodes[selectedId].children.length === 1
-    ? pasted.nodes[selectedId].children[0] : selectedId
+  const wrapperId = editor.state.selection[0], pasted = editor.state.doc, imported = pasted.animations!.find((value) => value.id !== clip.id)!
+  const wrapper = pasted.nodes[wrapperId]
+  expect(wrapper.kind).toBe('group')
+  expect(allParents(pasted).get(wrapperId)).toBe(pasted.pages[0].id)
+  const animatedId = imported.tracks[0].nodeId
+  expect(wrapper.children).toEqual([animatedId])
+  expect(allParents(pasted).get(animatedId)).toBe(wrapperId)
   const kernel = new VectorEngine()
   try {
     for (const timeMs of [0, 173, 500, 1000]) {
       const source = parseDocumentJson(kernel.animation_document(JSON.stringify(before), JSON.stringify({ clipId: clip.id, timeMs })))
       const target = parseDocumentJson(kernel.animation_document(JSON.stringify(pasted), JSON.stringify({ clipId: imported.id, timeMs })))
-      const expected = multiply(delta, worldMatrix(source, fixture.a.id)), actual = worldMatrix(target, id)
+      const expected = multiply(delta, worldMatrix(source, fixture.a.id)), actual = worldMatrix(target, animatedId)
       actual.forEach((value, index) => expect(value).toBeCloseTo(expected[index], 10))
     }
   } finally { kernel.free() }
@@ -384,16 +388,19 @@ test('Paste here into a translated frame preserves animated world poses even wit
     editor.select([shape.id]); editor.copy()
     const before = editor.state.doc
     editor.paste(false, { x: 120, y: 100 })
-    const after = editor.state.doc, selected = editor.state.selection[0]
-    const wrapper = after.nodes[selected]?.kind === 'group' && after.nodes[selected].children.length === 1
-      ? selected : allParents(after).get(selected)!
-    const pasted = wrapper === selected ? after.nodes[wrapper].children[0] : selected
-    expect(after.nodes[frame.id].children).toContain(wrapper)
+    const after = editor.state.doc, wrapperId = editor.state.selection[0]
+    const wrapper = after.nodes[wrapperId]
+    expect(wrapper.kind).toBe('group')
+    expect(after.nodes[frame.id].children).toContain(wrapperId)
+    expect(allParents(after).get(wrapperId)).toBe(frame.id)
     const copiedClip = after.animations!.find(c => c.id !== clip.id)!
+    const animatedId = copiedClip.tracks[0].nodeId
+    expect(wrapper.children).toEqual([animatedId])
+    expect(allParents(after).get(animatedId)).toBe(wrapperId)
     for (const timeMs of [0, 173, 500, 1000]) {
       const source = parseDocumentJson(kernel.animation_document(JSON.stringify(before), JSON.stringify({ clipId: clip.id, timeMs })))
       const copy = parseDocumentJson(kernel.animation_document(JSON.stringify(after), JSON.stringify({ clipId: copiedClip.id, timeMs })))
-      expect(worldMatrix(copy, pasted)).toEqual(worldMatrix(source, shape.id))
+      expect(worldMatrix(copy, animatedId)).toEqual(worldMatrix(source, shape.id))
     }
     editor.undo()
     expect(animationHistoryShape(editor.state.doc)).toEqual(animationHistoryShape(before))

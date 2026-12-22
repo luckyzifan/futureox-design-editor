@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { electronAppDirectory, electronLaunchArgs, normalizeElectronAppPath } from './lib/electron-app-path.mjs'
 import { assertCurrentDesktopBuild } from './build-inputs.mjs'
-import { acceptExactCpuFallback, acceptStrictHostCpu, assertNativeZoomFrame, describeAcceptedZoomFrame, exactFrameTimeoutMs, waitForNativeZoomFrame, zoomReplayTargets } from './lib/high-zoom-contract.mjs'
+import { acceptExactCpuFallback, acceptStrictHostCpu, assertNativeZoomFrame, describeAcceptedZoomFrame, exactFrameTimeoutMs, summarizeMotionTrace, waitForNativeZoomFrame, wheelZoomStepDelta, zoomReplayTargets } from './lib/high-zoom-contract.mjs'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
 
 const desktop = electronAppDirectory(import.meta.url)
@@ -66,14 +66,14 @@ try {
     presentation: [...document.querySelectorAll('.kernel-presentation')].map(node => ({ ...node.dataset })),
     compositor: [...document.querySelectorAll('.kernel-compositor')].map(node => ({ ...node.dataset })),
   }))
-  const settle = async (label, zoom, afterRevision) => {
-    const { current, ms } = await waitForNativeZoomFrame(page, { zoom, afterRevision, timeoutMs: detailTimeoutMs, acceptCpuFallback, acceptStrictCpu })
+  const settle = async (label, zoom, afterRevision, { zoomTolerance = 0 } = {}) => {
+    const { current, ms } = await waitForNativeZoomFrame(page, { zoom, zoomTolerance, afterRevision, timeoutMs: detailTimeoutMs, acceptCpuFallback, acceptStrictCpu })
     const summary = describeAcceptedZoomFrame(current)
     const step = { label, milliseconds: ms, ...(summary ? { presentationBackend: summary.presentationBackend, fallbackPhase: summary.fallbackPhase, fallbackReason: summary.fallbackReason } : {}), state: current }
     report.steps.push(step)
     await page.screenshot({ path: path.join(output, `${label}.png`) })
     await save()
-    assertNativeZoomFrame(current, { zoom, afterRevision, acceptCpuFallback, acceptStrictCpu })
+    assertNativeZoomFrame(current, { zoom, zoomTolerance, afterRevision, acceptCpuFallback, acceptStrictCpu })
     console.log(JSON.stringify({ label, milliseconds: step.milliseconds, presentationBackend: summary?.presentationBackend, status: current.status }))
     return current
   }
@@ -93,12 +93,17 @@ try {
   if (process.argv.includes('--measure-motion')) {
     await page.evaluate(() => {
       window.__zoomTrace = []; window.__zoomRecording = true
-      let previous = performance.now()
+      // Compute consecutive rAF frame intervals starting from the 2nd callback
+      // so the first sample never compares a vsync timestamp against an earlier
+      // performance.now() call (#5049).
+      let previous = null
       const tick = now => {
         if (!window.__zoomRecording) return
-        const tile = document.querySelector('.kernel-tiles'), frame = document.querySelector('.kernel-presentation')
-        window.__zoomTrace.push({ milliseconds: now - previous, zoom: Number(tile?.dataset.requestedCameraZoom),
-          cameraLag: Math.abs(Number(frame?.dataset.requestedCameraX) - Number(frame?.dataset.visualCameraX)) })
+        if (previous !== null) {
+          const tile = document.querySelector('.kernel-tiles'), frame = document.querySelector('.kernel-presentation')
+          window.__zoomTrace.push({ milliseconds: now - previous, zoom: Number(tile?.dataset.requestedCameraZoom),
+            cameraLag: Math.abs(Number(frame?.dataset.requestedCameraX) - Number(frame?.dataset.visualCameraX)) })
+        }
         previous = now; requestAnimationFrame(tick)
       }
       requestAnimationFrame(tick)
@@ -108,20 +113,18 @@ try {
     await page.keyboard.down('Control')
     const snapshotInitial = await state()
     const initial = Number(snapshotInitial.presentation[0]?.requestedCameraZoom ?? snapshotInitial.tiles[0]?.requestedCameraZoom)
-    const delta = -Math.log(32 / initial) / .003 / 60
+    // Max zoom is 256×, not 32×; send exact wheel steps to 32× without an extra -1 overshoot (#5049).
+    const delta = wheelZoomStepDelta(initial, 32, 60)
     for (let i = 0; i < 60; i++) { await page.mouse.wheel(0, delta); await new Promise(resolve => setTimeout(resolve, 16)) }
-    // Cross the upper bound so a floating accumulation cannot stop one ulp
-    // below the exact 32x camera while the UI already rounds to "3200%".
-    await page.mouse.wheel(0, -1)
     await page.keyboard.up('Control')
     const trace = await page.evaluate(() => { window.__zoomRecording = false; return window.__zoomTrace })
-    const times = trace.map(frame => frame.milliseconds).sort((a, b) => a - b)
-    report.motion = { kind: 'main-thread-rAF-during-real-wheel-input', frames: times.length,
-      p50: times[Math.floor(times.length * .5)], p95: times[Math.floor(times.length * .95)],
-      max: times.at(-1), over33ms: times.filter(value => value > 33.5).length, trace }
+    const summary = summarizeMotionTrace(trace)
+    report.motion = { kind: 'main-thread-rAF-during-real-wheel-input', ...summary }
     console.log(JSON.stringify({ motion: { ...report.motion, trace: undefined } }))
     if (process.argv.includes('--motion-only')) { report.status = 'diagnostic-only'; await save(); }
-    else await settle('motion-settled-3200', 32)
+    // Verify wheel-motion convergence at its continuous float endpoint separately from
+    // the exact 3200% spinbutton frame check in the replay loop below (#5049).
+    else await settle('motion-settled-3200', 32, undefined, { zoomTolerance: 0.05 })
   }
   if (!cliArgs.includes('--motion-only')) {
     const renderedRevision = snapshot => {

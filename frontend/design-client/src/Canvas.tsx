@@ -182,7 +182,7 @@ import { clampRotationHintPosition, formatRotationHint, mountGestureFollow, isol
 import { groupDragDeviceOffset, groupDragFits, groupDragPreviewPlan, isGroupDragLayer, mountGroupDragPreview } from './group-drag-preview'
 import { isRotationCompositeLayer, mountRotationComposite, mountRotationSource, rotationCompositePlan, rotationSourceCandidateBox, rotationSourcePlan } from './rotation-source-preview'
 import { retainedBoardPlan } from './retained-board-preview'
-import { interactivePath, navigateSelection, selectionFamilyIds } from './selection-hierarchy'
+import { interactivePath, navigateSelection, selectionFamilyIds, sketchCanvasEscapeClearsSelection } from './selection-hierarchy'
 import { presentedPenVertex, remapPointerAnchor } from './canvas-published-input'
 
 import { hitPrototypeHead, hitPrototypeLink, jumpToNode, prototypeLinks } from './canvas-navigation'
@@ -3027,8 +3027,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         penRef.current = null
         pendingEditsChanged(editor)
         editor.set({ tool: 'select', editingVertex: null, editingVertices: [] })
-        if (!cancelOnly && !(shortcutContext.uiMode === 'sketch' &&
-            !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && editor.selectParent())) editor.clearSelection()
+        const selectParentOnEscape = shortcutContext.uiMode === 'sketch' &&
+          !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey &&
+          !sketchCanvasEscapeClearsSelection(editor.state.doc, editor.state.page, editor.state.selection, editor.parentMap())
+        if (!cancelOnly && !(selectParentOnEscape && editor.selectParent())) editor.clearSelection()
         editor.hoverLayer(null, 'canvas')
         // Restore last: select() publishes synchronously and may adopt a new
         // session or gesture. No old-owner cleanup may follow that notification.

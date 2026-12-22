@@ -90,7 +90,8 @@ test('collectExportablePdfFrames orders frames by reading order and exports a si
     pageId: editor.state.page,
     order: 'layer-order',
   })
-  expect(layered.map(frame => frame.name)).toEqual(['Slide 2', 'Slide 1', 'Slide 3'])
+  // Layers panel displays page children top-to-bottom (reverse paint order): [section(Slide 3), f2(Slide 1), f1(Slide 2)].
+  expect(layered.map(frame => frame.name)).toEqual(['Slide 3', 'Slide 1', 'Slide 2'])
 
   const exported = await exportFramesToPdfBook(editor.state.doc, {
     frameIds: reading.map(frame => frame.id),
