@@ -1717,9 +1717,11 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (op === 'showUI') {
         const html = typeof body.html === 'string' ? body.html : options.uiHtml
         if (!html) throw new PluginApiError('missing_ui', 'showUI needs HTML or a manifest ui file')
-        const maxUiBytes = mode === 'codegen' && options.offlineCodegenUi === true
-          ? PLUGIN_LIMITS.codegenUiBytes
-          : PLUGIN_LIMITS.uiBytes
+        const maxUiBytes = options.sketchCompatibility
+          ? PLUGIN_LIMITS.sketchUiBytes
+          : mode === 'codegen' && options.offlineCodegenUi === true
+            ? PLUGIN_LIMITS.codegenUiBytes
+            : PLUGIN_LIMITS.uiBytes
         const uiBytes = utf8ByteLength(html)
         if (uiBytes > maxUiBytes)
           throw new PluginApiError('plugin_too_large', `Plugin UI is too large (${uiBytes} bytes; the local plugin UI panel limit is ${maxUiBytes} bytes)`)

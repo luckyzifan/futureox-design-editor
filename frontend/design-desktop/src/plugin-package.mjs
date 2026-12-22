@@ -16,6 +16,7 @@ import {
 export const PLUGIN_MANIFEST_BYTES = 64 * 1024
 export const PLUGIN_FILE_BYTES = 1024 * 1024
 export const PLUGIN_UI_BYTES = 512 * 1024
+export const PLUGIN_SKETCH_UI_BYTES = 2 * 1024 * 1024
 export const PLUGIN_CODEGEN_UI_BYTES = 2 * 1024 * 1024
 export const PLUGIN_ZIP_BYTES = 16 * 1024 * 1024
 export const PLUGIN_ZIP_UNCOMPRESSED_BYTES = 16 * 1024 * 1024
@@ -254,6 +255,7 @@ function parseManifestCapabilities(value) {
 }
 
 export function declaredPluginUiLimitBytes(parsed) {
+  if (parsed?.sketch === true) return PLUGIN_SKETCH_UI_BYTES
   return parsed?.offlineCodegenUi === true ? PLUGIN_CODEGEN_UI_BYTES : PLUGIN_UI_BYTES
 }
 
@@ -1088,6 +1090,7 @@ function packageSizeLimitError(relative, typeSource, limit) {
   if (typeSource) return Object.assign(new Error('Plugin source file exceeds the size limit'), { code: 'PLUGIN_SOURCE_LIMIT' })
   if (limit === PLUGIN_MANIFEST_BYTES) return Object.assign(new Error('Plugin manifest exceeds the 64 KiB size limit'), { code: 'PLUGIN_MANIFEST_TOO_LARGE' })
   if (limit === PLUGIN_CODEGEN_UI_BYTES) return Object.assign(new Error('Offline codegen plugin UI exceeds the 2 MiB size limit'), { code: 'PLUGIN_UI_TOO_LARGE' })
+  if (limit === PLUGIN_SKETCH_UI_BYTES) return Object.assign(new Error('Sketch panel UI exceeds the 2 MiB size limit'), { code: 'PLUGIN_UI_TOO_LARGE' })
   if (limit === PLUGIN_UI_BYTES || relative.endsWith('.html')) return Object.assign(new Error('Plugin UI exceeds the 512 KiB size limit'), { code: 'PLUGIN_UI_TOO_LARGE' })
   return Object.assign(new Error('Plugin file is too large'), { code: 'PLUGIN_FILE_TOO_LARGE' })
 }

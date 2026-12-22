@@ -750,6 +750,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   const stopRef = useRef<() => void>(() => {})
   const lastMode = useRef(mode)
   const lastEditor = useRef(editor)
+  const lastOpen = useRef(open)
 
   function closeUiQuietly() {
     try {
@@ -860,6 +861,15 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     setWarnings([])
     stopRef.current()
   }, [editor])
+
+  useEffect(() => {
+    if (lastOpen.current === open) return
+    lastOpen.current = open
+    // Closing or reopening the manager drops stale diagnostics/status from an
+    // earlier run instead of leaving a previous NSPanel error on screen (#5305).
+    setError('')
+    setStatus('')
+  }, [open])
 
   useEffect(() => {
     if (typeof editor.subscribe !== 'function') return
@@ -1117,6 +1127,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     const initialSelection = { documentId: editor.authoredDocument?.id ?? editor.state?.doc?.id ?? '', generation: editor.sessionGeneration,
       pageId: editor.state?.page ?? '', oldIds: [...(editor.state?.selection ?? [])] }
     setError('')
+    setStatus('')
     const hasWildcardNetwork = bundle.manifest.networkDomains.some(domain => domain.trim() === '*')
     const initialWarnings = hasWildcardNetwork && !notes.includes(text.uiNetworkWildcardUnsupported)
       ? [...notes, text.uiNetworkWildcardUnsupported]
@@ -1247,7 +1258,16 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           deliverDrop(activePlugin, message.pluginDrop)
         })
         const offClosed = plugins.onUiClosed(() => { if (token === generation.current) stop(true) })
-        unlisten.current = () => { offMessage(); offDrop?.(); offClosed() }
+        const offSketchUrl = plugins.onUiSketchUrl?.(message => {
+          if (token !== generation.current || bundle.sketchAdapter !== true) return
+          const active = controller.current ?? activePlugin
+          if (!active || active.closed) return
+          try {
+            const pending = active.dispatchSketchUrl(message.url)
+            if (pending) void pending.catch(failed)
+          } catch (failure) { failed(failure) }
+        })
+        unlisten.current = () => { offMessage(); offDrop?.(); offClosed(); offSketchUrl?.() }
       }
       setStatus(manifest.name)
       const next = await openPlugin(editor, bundle, {
@@ -1550,6 +1570,9 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
 
   async function runListed(plugin: DeclaredPlugin, launch: PluginLaunchMode = mode, command?: string) {
     const request = generation.current
+    setError('')
+    setStatus('')
+    setWarnings([])
     try {
       if (plugin.native) {
         await runNativeGrant(plugin.grant, parseNativePluginManifest(JSON.parse(plugin.manifestText)), command)
