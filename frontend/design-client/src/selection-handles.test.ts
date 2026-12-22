@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest'
 import { apply, boxPoints, inverse, multiply, rotate, translate, pointInContours } from './geometry'
 import { formatAngleDegrees, lineSelectionBody, normalizeDegrees, selectionHandles, selectionRotation, smallSelectionInterior } from './selection-handles'
+import { overlayVertices } from './kernel/gpu/canvas-overlay'
 import { clockwiseDegrees, localClockwiseAfter, resizeInBasis, rotateNode, selectionLocalBounds, snapLocalClockwise } from './canvas-view'
 import type { Matrix } from './model'
 import {blank,node} from './model'
@@ -14,6 +15,35 @@ test('small text keeps a movable interior under overlapping fixed-size handles',
     for(const handle of selectionHandles(corners,zoom))expect(smallSelectionInterior(corners,zoom,handle.rotateAnchor)).toBe(false)
   }
   expect(smallSelectionInterior(boxPoints({x:0,y:0,width:64,height:20}),1,{x:32,y:1})).toBe(false)
+})
+
+test('small selection handles shrink to keep the selected content visible while normal handles stay 8px',()=>{
+  const large = boxPoints({x:0,y:0,width:120,height:80})
+  for (const handle of selectionHandles(large,1)) {
+    expect(handle.sizePx).toBe(8)
+    expect(handle.halfPx).toBe(4)
+    expect(handle.innerHalfPx).toBe(3)
+  }
+  // A 32px component icon at overview zoom (25%) is 8px on screen. Four
+  // fixed 8px Figma corner handles would cover its whole interior.
+  const small = boxPoints({x:200,y:200,width:32,height:32})
+  const zoom = 0.25
+  const handles = selectionHandles(small, zoom)
+  expect(handles).toHaveLength(4)
+  for (const handle of handles) {
+    expect(handle.sizePx).toBeGreaterThan(0)
+    expect(handle.sizePx).toBeLessThan(8)
+    expect(handle.sizePx).toBeLessThan(32 * zoom)
+    expect(handle.innerHalfPx).toBeGreaterThan(0)
+  }
+  // Center stays clear of every visible corner handle.
+  const center = {x:216,y:216}
+  for (const handle of handles) {
+    expect(pointInContours(center,[handle.resizePoints],'nonzero')).toBe(false)
+    expect(pointInContours(center,[handle.rotatePoints],'nonzero')).toBe(false)
+  }
+  // Tiny screen boxes hide handles rather than painting over the whole layer.
+  expect(selectionHandles(boxPoints({x:0,y:0,width:8,height:8}), 0.25)[0].sizePx).toBe(0)
 })
 
 test('four exterior rotate regions keep fixed screen size across zoom and transformed parents',()=>{
@@ -46,6 +76,30 @@ test('the rotation grab abuts the resize square: no corner dead zone outside the
       expect(pointInContours(sample(2),[h.rotatePoints],'nonzero')).toBe(false)
       expect(pointInContours(sample(2),[h.resizePoints],'nonzero')).toBe(true)
     }
+  }
+})
+
+test('GPU handles match the adaptive small-selection size in Figma and Sketch layouts',()=>{
+  const corners = boxPoints({x:200,y:200,width:32,height:32})
+  const view = {x:0,y:0,zoom:0.25}
+  const stride = 8
+  for (const uiMode of ['figma','sketch'] as const) {
+    const vertices = overlayVertices({pixelGrid:false,selection:{corners,handles:true,uiMode,accent:'component'}},view,200,200)
+    // 4 outline edges x 6 vertices = 24 vertices, then the first outer handle
+    // (6 quad vertices for Figma, 48 disc vertices for Sketch).
+    expect(vertices.length).toBeGreaterThan(24 * stride)
+    const firstHandleVertices = uiMode === 'sketch' ? 48 : 6
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity
+    for (let i = 24 * stride; i < (24 + firstHandleVertices) * stride; i += stride) {
+      minX = Math.min(minX, vertices[i]); maxX = Math.max(maxX, vertices[i])
+      minY = Math.min(minY, vertices[i + 1]); maxY = Math.max(maxY, vertices[i + 1])
+    }
+    const handleSpan = Math.max(maxX - minX, maxY - minY)
+    expect(handleSpan).toBeCloseTo(3.2, 4)
+    expect(handleSpan).toBeLessThan(8)
+    // The selection center remains clear of the corner handle.
+    expect(54).toBeGreaterThan(maxX)
+    expect(54).toBeGreaterThan(maxY)
   }
 })
 
