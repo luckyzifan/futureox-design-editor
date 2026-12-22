@@ -160,7 +160,6 @@ export function unmatchedEditableSourceFontUsage(doc: DesignDocument): readonly 
 }
 export function unmatchedEditableSourceFonts(doc: DesignDocument): string[] {
   return unmatchedEditableSourceFontUsage(doc).map(row => row.name)
->>>>>>> origin/main
 }
 export function detachTextStyle(node: DesignNode) {
   if (!node.styleRefs?.textStyle) return
