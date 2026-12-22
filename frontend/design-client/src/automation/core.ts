@@ -86,6 +86,9 @@ function trackNewInstanceOverrideWrites(
   } else if (method === 'plugin.figma.setExportSettings' || method === 'plugin.sketch.textSpacing') {
     targetIds = [params.id]
     fields = [method === 'plugin.figma.setExportSettings' ? 'exportSettings' : 'textStyle']
+  } else if (method === 'plugin.figma.setLayoutGrids') {
+    targetIds = [params.id]
+    fields = ['layoutGrids', 'styleRefs']
   }
   if (!fields.length) return
   for (const rawId of targetIds) {

@@ -36,6 +36,7 @@ function changedProperties(previous: DesignNode, next: DesignNode) {
   if (previous.styleRefs?.effects !== next.styleRefs?.effects) properties.push('effectStyleId')
   if (previous.styleRefs?.textStyle !== next.styleRefs?.textStyle) properties.push('textStyleId')
   if (previous.styleRefs?.layoutGrids !== next.styleRefs?.layoutGrids) properties.push('gridStyleId')
+  if (!equalValue(previous.layoutGrids ?? (previous.layoutGrid ? [previous.layoutGrid] : []), next.layoutGrids ?? (next.layoutGrid ? [next.layoutGrid] : []))) properties.push('layoutGrids')
   return properties
 }
 

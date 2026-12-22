@@ -390,6 +390,10 @@ function wrap(id) {
       if (key === 'horizontalPadding' || key === 'verticalPadding') {
         return Boolean(CLIPS_TYPES[read(id).type])
       }
+      if (key === 'layoutGrids' || key === 'gridStyleId') {
+        const kind = read(id).type
+        return kind === 'FRAME' || kind === 'COMPONENT' || kind === 'INSTANCE'
+      }
       if (key === 'children' || key === 'appendChild' || key === 'insertChild') {
         return Boolean(CONTAINER_TYPES[read(id).type])
       }
@@ -642,6 +646,10 @@ function wrap(id) {
         host('setExpanded', { id: target.id, expanded: value })
         return true
       }
+      if (prop === 'layoutGrids') {
+        host('setLayoutGrids', { id: target.id, layoutGrids: gridAutoCount(value, Infinity, 0) })
+        return true
+      }
       if (prop === 'backgrounds') {
         if (!BACKGROUND_TYPES[read(target.id).type]) throw new Error('unsupported_api: backgrounds is not available on this node')
         host('patch', { id: target.id, props: { fills: Array.isArray(value) ? marshalNodePaints(value) : value } })
@@ -667,9 +675,11 @@ function criteriaMatch(criteria, node) {
 function gridAutoCount(grids, from, to) {
   if (!Array.isArray(grids) || grids.length > 32) return grids
   return grids.map(function (grid) {
-    return grid && (grid.pattern === 'ROWS' || grid.pattern === 'COLUMNS') && grid.count === from
-      ? Object.assign({}, grid, { count: to })
-      : grid
+    if (!grid || typeof grid !== 'object' || Array.isArray(grid)) return grid
+    const copy = Object.assign({}, grid)
+    if (copy.color && typeof copy.color === 'object' && !Array.isArray(copy.color)) copy.color = Object.assign({}, copy.color)
+    if ((copy.pattern === 'ROWS' || copy.pattern === 'COLUMNS') && copy.count === from) copy.count = to
+    return copy
   })
 }
 function gridStyleProxy(id) {

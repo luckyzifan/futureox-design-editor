@@ -571,9 +571,7 @@ export function captureOverrides(before: DesignDocument, d: DesignDocument, scop
               partial[key] = (next.sizing as Record<string, unknown>)[key]
           if (Object.keys(partial).length) changed.sizing = partial
         } else
-          changed[field] = cloneValue(
-            next[field] ?? (['bindings', 'styleRefs', 'variableModes'].includes(field) ? {} : null),
-          )
+          changed[field] = cloneValue(next[field] ?? overrideFieldDefault(field))
       }
     }
     if (Object.keys(changed).length) {

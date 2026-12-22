@@ -72,10 +72,10 @@ import {
   styleDescriptionDelete, styleDescriptionGet, styleDescriptionSet,
   textStyleMetaDelete, textStyleMetaGet, textStyleMetaSet,
   counterAxisSpacingLinked, setCounterAxisSpacingLinked,
-  pluginDataExtension, type PluginDataScope, type PluginDataStore, type StoredFigmaLayoutGrid,
+  pluginDataExtension, type PluginDataScope, type PluginDataStore,
   recordVariableModeAlias, resolveVariableModeAlias,
 } from './plugin-data'
-import { documentLayoutGridsToFigma, figmaLayoutGridsToDocument } from './layout-grids'
+import { documentLayoutGridsToFigma, figmaLayoutGridsToDocument, figmaPluginLayoutGridsExtension, validateLayoutGrids } from './layout-grids'
 import { appendPluginMoveManyOps, appendPluginRemoveOps, figmaPluginGroupExtension, runFigmaPluginGroupOp } from './figma-plugin-group'
 import { appendInsertChildMove, createFigmaChildOrder, validateQueuedInsertChild } from './figma-insert-child'
 import { figmaPluginCloneExtension, runPluginCloneOp } from './figma-clone'
@@ -112,6 +112,7 @@ type Command =
   | { type: 'create'; id: string; kind: Kind; assignments: Assignment[]; sketchOrdinary?: true }
   | { type: 'update'; id: string; assignments: Assignment[] }
   | { type: 'exportSettings'; id: string; rows: ParsedFigmaExportRow[] }
+  | { type: 'layoutGrids'; id: string; grids: LayoutGrid[] }
   | { type: 'sketchTextSpacing'; id: string; mode: ReturnType<typeof requireSketchTextSpacing> }
   | { type: 'sketchSourceOverride'; params: ReturnType<typeof sketchSourceOverrideParams> }
   | { type: 'sketchMask'; params: Record<string, unknown> }
@@ -270,7 +271,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     syncPluginSelfLockedIds(editor, storageScope, selfLockedIds, turnSelfLockedAdds, commitAdds)
   }
   const api = createEditorDesignAutomation(editor, undefined, [
-    pluginDataExtension, figmaPluginGroupExtension, figmaPluginCloneExtension, figmaPluginExportSettingsExtension,
+    pluginDataExtension, figmaPluginGroupExtension, figmaPluginCloneExtension, figmaPluginExportSettingsExtension, figmaPluginLayoutGridsExtension,
     ...(options.sketchCompatibility ? [sketchOrdinaryGroupExtension, sketchTextSpacingExtension, sketchSourceOverrideExtension, sketchMaskExtension, sketchMaskWithShapeActionExtension] : []),
   ], {
     amendLast: amendLastForMutation,
@@ -432,7 +433,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           operation.method === 'style.apply' || operation.method === 'style.unapply') return true
       if (operation.method.startsWith('layout.') ||
           (operation.method.startsWith('component.') && operation.method !== 'component.instantiate') ||
-          operation.method === 'plugin.figma.clone' || operation.method === 'node.group' || operation.method === 'node.ungroup') return true
+          operation.method === 'plugin.figma.clone' || operation.method === 'plugin.figma.setLayoutGrids' || operation.method === 'node.group' || operation.method === 'node.ungroup') return true
     }
     return false
   }
@@ -1480,6 +1481,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         }
       } else if (command.type === 'exportSettings') {
         ops.push({ method: 'plugin.figma.setExportSettings', params: { id: command.id, rows: command.rows } })
+      } else if (command.type === 'layoutGrids') {
+        ops.push({ method: 'plugin.figma.setLayoutGrids', params: { id: command.id, grids: command.grids } })
       } else if (command.type === 'rescaleGeometry') {
         synthetic.set(command.id, cloneWorking(command.working))
         ops.push({ method: 'node.update', params: { ids: [command.id], patch: command.patch } })
@@ -1962,37 +1965,6 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       }
     }
     return 16
-  }
-  function validateLayoutGrids(value: unknown): StoredFigmaLayoutGrid[] {
-    if (!Array.isArray(value) || value.length > 32) throw new PluginApiError('invalid_value', 'layoutGrids must be an array of at most 32 layout grids')
-    return value.map(item => {
-      const grid = record(item, 'layoutGrid')
-      const pattern = String(grid.pattern || 'GRID')
-      if (pattern !== 'GRID' && pattern !== 'COLUMNS' && pattern !== 'ROWS')
-        throw new PluginApiError('invalid_value', `Unsupported layoutGrid pattern ${pattern}`)
-      const sectionSize = grid.sectionSize === undefined ? 10 : finite(grid.sectionSize, 'sectionSize', 0.01, 1e5)
-      const out: StoredFigmaLayoutGrid = { pattern, sectionSize }
-      if (grid.visible !== undefined) out.visible = boolean(grid.visible, 'visible')
-      if (grid.alignment !== undefined) {
-        const alignment = String(grid.alignment)
-        if (!['MIN', 'MAX', 'CENTER', 'STRETCH'].includes(alignment))
-          throw new PluginApiError('invalid_value', `Unsupported layoutGrid alignment ${alignment}`)
-        out.alignment = alignment as StoredFigmaLayoutGrid['alignment']
-      }
-      if (grid.gutterSize !== undefined) out.gutterSize = finite(grid.gutterSize, 'gutterSize', 0, 1e5)
-      if (grid.offset !== undefined) out.offset = finite(grid.offset, 'offset', 0, 1e5)
-      if (grid.count !== undefined) out.count = Math.round(finite(grid.count, 'count', 0, 64))
-      if (grid.color !== undefined) {
-        const c = record(grid.color, 'color')
-        out.color = {
-          r: finite(c.r, 'color.r', 0, 1),
-          g: finite(c.g, 'color.g', 0, 1),
-          b: finite(c.b, 'color.b', 0, 1),
-          a: c.a === undefined ? 0.1 : finite(c.a, 'color.a', 0, 1),
-        }
-      }
-      return out
-    })
   }
   function styleView(id: string) {
     const style = styleRecord(id)
@@ -3103,6 +3075,22 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         markCommandsDirty()
         return null
       }
+      if (op === 'setLayoutGrids') {
+        requireDesignWrite()
+        const id = shortText(body.id, 'id', 80)
+        workingForValidation(id)
+        const grids = figmaLayoutGridsToDocument(validateLayoutGrids(body.layoutGrids), figmaDocumentColorSpace(currentDoc()))
+        ensureRoom()
+        const command: Command = { type: 'layoutGrids', id, grids }
+        try { previewDraftOps(compile([...commands, command], currentPageId())) }
+        catch (error) { if (error instanceof AutomationError) throw new PluginApiError(error.code, error.message); throw error }
+        if (nodeGridStyleGet(pluginStoreDirty ? pluginStore : readPluginData(currentDoc()), id)) {
+          loadPluginStore(); nodeGridStyleSet(pluginStore, id, null); pluginStoreDirty = true
+        }
+        commands.push(command)
+        markCommandsDirty()
+        return null
+      }
       if (op === 'setExpanded') {
         const id = shortText(body.id, 'id', 80)
         const expanded = boolean(body.expanded, 'expanded')
@@ -3542,7 +3530,11 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (op === 'reorderPage') { ensureRoom(); const id = shortText(body.id, 'id', 80); const plan = resolvePageInsert(currentDoc(), commands, id, body.index); if (plan.index !== plan.current) commands.push({ type: 'reorderPage', id, index: plan.index }); markCommandsDirty(); return null }
       if (op === 'clone' || op === 'group' || op === 'ungroup' || op === 'component' || op === 'componentFromNode' || op === 'combineVariants' || op === 'instance' || op === 'detach' || op === 'boolean') {
         syncQueued()
-        if (op === 'clone') return runPluginCloneOp(shortText(body.id, 'id', 80), options.sketchCompatibility === true, batch, resultId)
+        if (op === 'clone') {
+          const cloneId = shortText(body.id, 'id', 80)
+          if (draft && (draftNeedsLayout || draft.document.nodes[cloneId]?.instance || draft.document.nodes[cloneId]?.instanceOrigin)) resolveDraftLayout(true)
+          return runPluginCloneOp(cloneId, options.sketchCompatibility === true, batch, resultId)
+        }
         if (op === 'group') return runFigmaPluginGroupOp(body, {
           doc: () => ensureDraft().document, ids,
           batch, resultId,
