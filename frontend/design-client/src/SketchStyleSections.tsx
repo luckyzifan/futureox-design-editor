@@ -140,9 +140,14 @@ export function SketchStyleSections({
     setOpenSections(current => ({ ...current, [key]: !current[key] }))
 
   // Sketch 2026.4.2 exposes Container Tints on frames/graphics as well as
-  // plain groups and symbol instances.
-  const supportsTints = ((n.kind === 'group' && !n.booleanOperation) || !!n.instance || n.kind === 'frame') && !n.spatial?.preserve3d
-  const tintEntries = n.instance ? n.fills.filter(entry => entry.id === 'sketch-instance-tint') : n.fills
+  // plain groups and symbol instances. Only plain groups store tints across all
+  // fills; frames and instances isolate container tints on `sketch-instance-tint`
+  // so frame background fills/gradients are never hijacked (#5150).
+  const isPlainGroupTintHost = (node: DesignNode) =>
+    node.kind === 'group' && !node.booleanOperation && !node.instance
+  const plainGroupTint = isPlainGroupTintHost(n)
+  const supportsTints = (plainGroupTint || !!n.instance || n.kind === 'frame') && !n.spatial?.preserve3d
+  const tintEntries = plainGroupTint ? n.fills : n.fills.filter(entry => entry.id === 'sketch-instance-tint')
   const indexedEffects = n.effects.map((fx, index) => ({ fx, index }))
   const shadows = indexedEffects.filter(({ fx }) => fx.kind === 'shadow')
   const innerShadows = indexedEffects.filter(({ fx }) => fx.kind === 'inner-shadow')
@@ -359,16 +364,35 @@ export function SketchStyleSections({
     else if (nativeBlurSettings(kind)) setBlurToOpen(added.id)
   }
 
+  const colorControlSpace = (document: DesignDocument): 'srgb' | 'display-p3' =>
+    document.colorManagement?.documentSpace === 'display-p3' ? 'display-p3' : 'srgb'
+
+  const insertColorControls = (target: DesignNode, document: DesignDocument): Effect => {
+    const fx = effect('color-controls')
+    fx.colorControls = {
+      ...defaultColorControls(),
+      space: colorControlSpace(document),
+    }
+    const firstShadow = target.effects.findIndex(item => item.kind === 'shadow')
+    if (firstShadow >= 0) target.effects.splice(firstShadow, 0, fx)
+    else target.effects.push(fx)
+    return fx
+  }
+
   const updateColorControl = (key: keyof ColorControls, value: number, historyLabel: string) => {
     update((target, document) => {
       let fx = target.effects.find(item => item.kind === 'color-controls')
       if (!fx) {
         if (target.effects.length >= resourceLimits().maxEffectsPerLayer) return
-        fx = effect('color-controls')
-        target.effects.push(fx)
+        fx = insertColorControls(target, document)
       }
       fx.visible = true
-      fx.colorControls = { ...(fx.colorControls ?? defaultColorControls()), [key]: value }
+      fx.colorControls = {
+        ...defaultColorControls(),
+        ...fx.colorControls,
+        space: fx.colorControls?.space ?? colorControlSpace(document),
+        [key]: value,
+      }
       if (document.schemaVersion < 17) document.schemaVersion = 17
     }, historyLabel)
   }
@@ -393,14 +417,15 @@ export function SketchStyleSections({
                 type="button"
                 aria-label={removeStacks ? (en ? 'Remove all tints' : '移除全部色调') : (en ? 'Add tint' : '添加色调')}
                 title={removeStacks ? (en ? 'Remove all tints' : '移除全部色调') : (en ? 'Add tint' : '添加色调')}
-                disabled={removeStacks ? !tintEntries.length : (n.instance ? tintEntries.length >= 1 : n.fills.length >= resourceLimits().maxFillsPerLayer)}
+                disabled={removeStacks ? !tintEntries.length : (!plainGroupTint ? tintEntries.length >= 1 : n.fills.length >= resourceLimits().maxFillsPerLayer)}
                 onClick={() => update(target => {
                   if (removeStacks) {
-                    target.fills = target.instance
+                    target.fills = !isPlainGroupTintHost(target)
                       ? target.fills.filter(entry => entry.id !== 'sketch-instance-tint')
                       : []
-                  } else if (target.instance) {
-                    if (!target.fills.some(entry => entry.id === 'sketch-instance-tint')) {
+                  } else if (!isPlainGroupTintHost(target)) {
+                    if (!target.fills.some(entry => entry.id === 'sketch-instance-tint') &&
+                        target.fills.length < resourceLimits().maxFillsPerLayer) {
                       target.fills.push({ ...paint('#007aff'), id: 'sketch-instance-tint' })
                     }
                   } else if (target.fills.length < resourceLimits().maxFillsPerLayer) {
@@ -512,7 +537,12 @@ export function SketchStyleSections({
               disabled={removeStacks ? !shadows.length : n.effects.length >= resourceLimits().maxEffectsPerLayer}
               onClick={() => update(target => {
                 if (removeStacks) filterEffectRows(target, item => item.kind !== 'shadow')
-                else if (target.effects.length < resourceLimits().maxEffectsPerLayer) target.effects.push(effect('shadow'))
+                else if (target.effects.length < resourceLimits().maxEffectsPerLayer) {
+                  const added = effect('shadow')
+                  added.shadowKnockout = true
+                  added.sketchShadowOffset = true
+                  target.effects.push(added)
+                }
               }, removeStacks ? '移除全部阴影' : '添加阴影')}
             >
               {removeStacks ? <Minus size={15} /> : <Plus size={15} />}
@@ -1038,8 +1068,14 @@ export function SketchStyleSections({
                   const existing = target.effects.find(item => item.kind === 'color-controls')
                   if (existing) {
                     existing.visible = checked
+                    if (existing.colorControls && !existing.colorControls.space) {
+                      existing.colorControls = {
+                        ...existing.colorControls,
+                        space: colorControlSpace(document),
+                      }
+                    }
                   } else if (checked && target.effects.length < resourceLimits().maxEffectsPerLayer) {
-                    target.effects.push(effect('color-controls'))
+                    insertColorControls(target, document)
                     if (document.schemaVersion < 17) document.schemaVersion = 17
                   }
                 }, '切换色彩调整')

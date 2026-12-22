@@ -205,12 +205,16 @@ export function gradientGeometry(
   const sin = Math.sin(radians)
 
   if (kind === 'radial') {
-    const center = mapGradient({ x: 0.5, y: 0.5 })
+    const centerUv = apply(matrix, { x: 0.5, y: 0.5 })
+    const center = toLocal(centerUv)
     const { primary } = crossBasis(safeWidth, safeHeight, finiteAngle)
     const mappedPrimary = linearVector(inverseMatrix, primary)
     const length = Math.hypot(mappedPrimary.x, mappedPrimary.y)
     const reach = length > 1e-12 ? 0.5 / length : 0.5
-    const end = toLocal(apply(matrix, { x: 0.5 + primary.x * reach, y: 0.5 + primary.y * reach }))
+    // `reach` is already measured in UV space along `primary`; adding it to
+    // `centerUv` without multiplying by `matrix` a second time keeps the handle
+    // radius exact at s (not s^2) (#5150).
+    const end = toLocal({ x: centerUv.x + primary.x * reach, y: centerUv.y + primary.y * reach })
     return {
       center, start: center, end,
       pointAt: (offset: number) => lerpPoint(center, end, clampOffset(offset)),

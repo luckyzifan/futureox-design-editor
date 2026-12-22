@@ -898,13 +898,22 @@ impl<'a> Importer<'a> {
             .get("dashPattern")
             .and_then(Value::as_array)
             .map(|parts| {
-                parts
+                // Preserve 0-length dash segments (e.g. `[0, 8]` round-cap dotted
+                // lines and `[0, 6, 12, 6]` dot-dash) as long as at least one
+                // entry is strictly positive (#5150).
+                let nums: Vec<f64> = parts
                     .iter()
                     .filter_map(Value::as_f64)
-                    .filter(|v| *v > 0.)
-                    .map(|v| format!("{v}"))
-                    .collect::<Vec<_>>()
-                    .join(",")
+                    .filter(|v| v.is_finite() && *v >= 0.)
+                    .collect();
+                if nums.iter().any(|v| *v > 0.) {
+                    nums.into_iter()
+                        .map(|v| format!("{v}"))
+                        .collect::<Vec<_>>()
+                        .join(",")
+                } else {
+                    String::new()
+                }
             })
             .unwrap_or_default();
         let cap = match options.get("lineCapStyle").and_then(Value::as_i64) {
@@ -985,6 +994,55 @@ impl<'a> Importer<'a> {
         skip_legacy_group_blur: bool,
     ) -> Vec<Effect> {
         let mut out = Vec::new();
+        // Official Sketch applies Color Adjust to layer content BEFORE drop
+        // shadows, so an outer shadow keeps its authored color instead of being
+        // desaturated by saturation=0 (#5150).
+        if let Some(controls) = style
+            .get("colorControls")
+            .filter(|c| allow_color_controls && bool_at(c, "isEnabled"))
+        {
+            let controls = crate::color_controls::ColorControls {
+                space: Some(self.color_space),
+                brightness: f64_at(controls, "brightness"),
+                contrast: controls
+                    .get("contrast")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(1.),
+                saturation: controls
+                    .get("saturation")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(1.),
+                hue: f64_at(controls, "hue"),
+            };
+            if controls.validate() {
+                out.push(Effect {
+                    id: String::new(),
+                    kind: "color-controls".into(),
+                    visible: true,
+                    radius: 0.,
+                    x: 0.,
+                    y: 0.,
+                    spread: 0.,
+                    color: "#000000".into(),
+                    opacity: 1.,
+                    blend: "normal".into(),
+                    amount: 0.,
+                    glass: None,
+                    texture: None,
+                    noise: None,
+                    gradient_blur: None,
+                    inactive_gradient_blur: None,
+                    show_shadow_behind_node: None,
+                    shadow_knockout: false,
+                    sketch_shadow_offset: false,
+                    sketch_backdrop: false,
+                    color_controls: Some(controls),
+                    zoom_blur: None,
+                    motion_angle: 0.,
+                    motion_zoom_origin: None,
+                });
+            }
+        }
         let mut push_shadow = |parts: Vec<&Value>, inner: bool| {
             let ordered: Vec<&Value> = if inner {
                 parts
@@ -1179,52 +1237,6 @@ impl<'a> Importer<'a> {
                         },
                     });
                 }
-            }
-        }
-        if let Some(controls) = style
-            .get("colorControls")
-            .filter(|c| allow_color_controls && bool_at(c, "isEnabled"))
-        {
-            let controls = crate::color_controls::ColorControls {
-                space: Some(self.color_space),
-                brightness: f64_at(controls, "brightness"),
-                contrast: controls
-                    .get("contrast")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(1.),
-                saturation: controls
-                    .get("saturation")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(1.),
-                hue: f64_at(controls, "hue"),
-            };
-            if controls.validate() {
-                out.push(Effect {
-                    id: String::new(),
-                    kind: "color-controls".into(),
-                    visible: true,
-                    radius: 0.,
-                    x: 0.,
-                    y: 0.,
-                    spread: 0.,
-                    color: "#000000".into(),
-                    opacity: 1.,
-                    blend: "normal".into(),
-                    amount: 0.,
-                    glass: None,
-                    texture: None,
-                    noise: None,
-                    gradient_blur: None,
-                    inactive_gradient_blur: None,
-                    show_shadow_behind_node: None,
-                    shadow_knockout: false,
-                    sketch_shadow_offset: false,
-                    sketch_backdrop: false,
-                    color_controls: Some(controls),
-                    zoom_blur: None,
-                    motion_angle: 0.,
-                    motion_zoom_origin: None,
-                });
             }
         }
         out

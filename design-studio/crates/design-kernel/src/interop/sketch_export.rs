@@ -582,12 +582,22 @@ pub(super) fn export_source_paint(
             } else if let Some(matrix) = paint.transform {
                 sketch_linear_gradient_endpoints(matrix, size).map_err(Error::Unsupported)?
             } else {
+                // Build the equivalent UV linear-gradient transform and project
+                // through `sketch_linear_gradient_endpoints` so iso-color lines
+                // remain pixel-orthogonal on non-square layers (#5150).
                 let (sin, cos) = paint.angle.to_radians().sin_cos();
                 let length = cos.abs() + sin.abs();
-                (
-                    [0.5 - cos * length * 0.5, 0.5 - sin * length * 0.5],
-                    [0.5 + cos * length * 0.5, 0.5 + sin * length * 0.5],
-                )
+                let dx_uv = cos * length;
+                let dy_uv = sin * length;
+                let matrix = Transform([
+                    dx_uv,
+                    dy_uv,
+                    -dy_uv,
+                    dx_uv,
+                    0.5 - 0.5 * (dx_uv - dy_uv),
+                    0.5 - 0.5 * (dy_uv + dx_uv),
+                ]);
+                sketch_linear_gradient_endpoints(matrix, size).map_err(Error::Unsupported)?
             };
             let from = format!("{{{}, {}}}", from[0], from[1]);
             let to = format!("{{{}, {}}}", to[0], to[1]);
@@ -608,16 +618,124 @@ pub(super) fn export_source_paint(
             } else {
                 0.
             };
-            let stops: Vec<Value> = paint
-                .stops
-                .iter()
-                .map(|s| -> Result<Value> {
-                    Ok(json!({
-                        "_class": "gradientStop", "position": s.offset,
-                        "color": hex_to_rgba(&s.color, 1.0, images.color_settings.unwrap_or_default())?
-                    }))
-                })
-                .collect::<Result<Vec<_>>>()?;
+            let color_settings = images.color_settings.unwrap_or_default();
+            let stops: Vec<Value> = if paint.kind == "angular" && !paint.stops.is_empty() {
+                // Sketch ignores `from`/`to` on angular gradients (gradientType: 2)
+                // and sweeps clockwise strictly by stop position. Shift stop
+                // positions cyclically by the authored rotation angle so rotated
+                // angular gradients round-trip without snapping back to 0° (#5150).
+                let transform_turns = paint
+                    .transform
+                    .map(|m| {
+                        let vx = m.0[0] * size[0];
+                        let vy = m.0[1] * size[1];
+                        if vx * vx + vy * vy > 1e-12 {
+                            vy.atan2(vx) / std::f64::consts::TAU
+                        } else {
+                            0.
+                        }
+                    })
+                    .unwrap_or(0.);
+                let rotation = (paint.angle / 360. + transform_turns).rem_euclid(1.);
+                if rotation > 1e-9 && rotation < 1. - 1e-9 {
+                    let mut parsed = Vec::with_capacity(paint.stops.len());
+                    for s in &paint.stops {
+                        let rgba = hex_to_rgba(&s.color, 1.0, color_settings)?;
+                        parsed.push((s.offset.clamp(0., 1.), rgba));
+                    }
+                    parsed.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    let seam_t = (1. - rotation).rem_euclid(1.);
+                    let sample_rgba = |t: f64| -> Value {
+                        if t <= parsed[0].0 {
+                            return parsed[0].1.clone();
+                        }
+                        if t >= parsed[parsed.len() - 1].0 {
+                            return parsed[parsed.len() - 1].1.clone();
+                        }
+                        for pair in parsed.windows(2) {
+                            let (t0, c0) = &pair[0];
+                            let (t1, c1) = &pair[1];
+                            if t >= *t0 && t <= *t1 {
+                                let span = t1 - t0;
+                                let u = if span > 1e-12 { (t - t0) / span } else { 0. };
+                                let mix = |k: &str| {
+                                    let v0 = c0.get(k).and_then(Value::as_f64).unwrap_or(0.);
+                                    let v1 = c1.get(k).and_then(Value::as_f64).unwrap_or(0.);
+                                    v0 + (v1 - v0) * u
+                                };
+                                return json!({
+                                    "_class": "color",
+                                    "red": mix("red"),
+                                    "green": mix("green"),
+                                    "blue": mix("blue"),
+                                    "alpha": mix("alpha"),
+                                });
+                            }
+                        }
+                        parsed[0].1.clone()
+                    };
+                    let seam_color = sample_rgba(seam_t);
+                    let mut shifted: Vec<(f64, u8, Value)> = Vec::with_capacity(parsed.len() + 2);
+                    for (offset, rgba) in &parsed {
+                        if (*offset - seam_t).abs() <= 1e-9 {
+                            shifted.push((0., 0, rgba.clone()));
+                        } else if *offset > seam_t {
+                            // Segment (seam_t, 1.0] maps to (0.0, rotation]; place
+                            // `offset == 1.0` (order=0) before `offset == 0.0` (order=1)
+                            // at `rotation` to preserve sharp seams.
+                            shifted.push(((*offset + rotation - 1.).clamp(0., 1.), 0, rgba.clone()));
+                        } else {
+                            shifted.push(((*offset + rotation).clamp(0., 1.), 1, rgba.clone()));
+                        }
+                    }
+                    shifted.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+                    // Deduplicate coincident stops at the seam if they have identical color.
+                    let mut deduped: Vec<(f64, Value)> = Vec::with_capacity(shifted.len() + 2);
+                    for (pos, _, rgba) in shifted {
+                        if let Some((prev_pos, prev_rgba)) = deduped.last()
+                            && (pos - prev_pos).abs() <= 1e-9
+                            && *prev_rgba == rgba
+                        {
+                            continue;
+                        }
+                        deduped.push((pos, rgba));
+                    }
+                    if deduped.first().is_none_or(|(p, _)| *p > 1e-9) {
+                        deduped.insert(0, (0., seam_color.clone()));
+                    }
+                    if deduped.last().is_none_or(|(p, _)| *p < 1. - 1e-9) {
+                        deduped.push((1., seam_color));
+                    }
+                    deduped
+                        .into_iter()
+                        .map(|(pos, rgba)| {
+                            json!({"_class": "gradientStop", "position": pos, "color": rgba})
+                        })
+                        .collect()
+                } else {
+                    paint
+                        .stops
+                        .iter()
+                        .map(|s| -> Result<Value> {
+                            Ok(json!({
+                                "_class": "gradientStop", "position": s.offset,
+                                "color": hex_to_rgba(&s.color, 1.0, color_settings)?
+                            }))
+                        })
+                        .collect::<Result<Vec<_>>>()?
+                }
+            } else {
+                paint
+                    .stops
+                    .iter()
+                    .map(|s| -> Result<Value> {
+                        Ok(json!({
+                            "_class": "gradientStop", "position": s.offset,
+                            "color": hex_to_rgba(&s.color, 1.0, color_settings)?
+                        }))
+                    })
+                    .collect::<Result<Vec<_>>>()?
+            };
             let gradient_type = match paint.kind.as_str() {
                 "radial" => 1,
                 "angular" => 2,
@@ -5493,18 +5611,18 @@ pub(super) fn adaptable_apply_shared_style(object: &mut Value, fidelity: &Value)
     };
     if let Some(colors) = fidelity.get("colors").and_then(Value::as_object) {
         for (slot, raw) in colors {
-            if let Some(target) = adaptable_slot_in_style(style, slot) {
+            adaptable_for_each_slot_in_style(style, slot, |target| {
                 *target = raw.clone();
-            }
+            });
         }
     }
     if let Some(swatches) = fidelity.get("swatchID").and_then(Value::as_object) {
         for (slot, id) in swatches {
-            if let Some(target) = adaptable_slot_in_style(style, slot)
-                && let Some(color) = target.as_object_mut()
-            {
-                color.insert("swatchID".into(), id.clone());
-            }
+            adaptable_for_each_slot_in_style(style, slot, |target| {
+                if let Some(color) = target.as_object_mut() {
+                    color.insert("swatchID".into(), id.clone());
+                }
+            });
         }
     }
     if let Some(updatable) = fidelity.get("updatableColors") {
@@ -6904,8 +7022,18 @@ fn encode_sketch(
                     .unwrap()
                     .remove("firstLineHeadIndent");
             }
-            value["startMarkerType"] = json!(0);
-            value["endMarkerType"] = json!(0);
+            let archived_start_marker = value
+                .get("borderOptions")
+                .and_then(|options| options.get("startMarkerType"))
+                .cloned()
+                .unwrap_or(json!(0));
+            let archived_end_marker = value
+                .get("borderOptions")
+                .and_then(|options| options.get("endMarkerType"))
+                .cloned()
+                .unwrap_or(json!(0));
+            value["startMarkerType"] = archived_start_marker;
+            value["endMarkerType"] = archived_end_marker;
             let archived_miter = value
                 .get("borderOptions")
                 .and_then(|options| options.get("miterLimit"))
@@ -6935,6 +7063,20 @@ fn encode_sketch(
                 value["colorControls"] = json!({"_class":"colorControls", "isEnabled":false,
                     "brightness":0, "contrast":1, "hue":0, "saturation":1});
             }
+            let authored_fade = system
+                .sketch_containers
+                .get("sharedStyleFades")
+                .and_then(|f| f.get(style_id))
+                .and_then(|raw| serde_json::from_value::<crate::sketch_fade::Fade>(raw.clone()).ok())
+                .filter(|fade| fade.valid());
+            if let Some(fade) = authored_fade.as_ref() {
+                let context = &mut object["value"]["contextSettings"];
+                if !context.is_object() {
+                    *context =
+                        json!({"_class":"graphicsContextSettings","blendMode":0,"opacity":1.});
+                }
+                fade.write(context);
+            }
             if let Some(fidelity) = system
                 .sketch_containers
                 .get("sharedStyleFidelity")
@@ -6943,7 +7085,9 @@ fn encode_sketch(
                 if let Some(description) = fidelity["userDescription"].as_str() {
                     object["userDescription"] = json!(description);
                 }
-                if let Some(fade) = fidelity.get(SKETCH_FADE) {
+                if authored_fade.is_none()
+                    && let Some(fade) = fidelity.get(SKETCH_FADE)
+                {
                     let context = &mut object["value"]["contextSettings"];
                     if !context.is_object() {
                         *context =

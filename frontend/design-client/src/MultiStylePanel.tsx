@@ -82,6 +82,10 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
         const mode = sketch ? 'sketch' : 'figma'
         const added = kind === 'glass' ? createGlassEffect(mode) : effect(kind)
         if (!sketch && kind === 'shadow') added.showShadowBehindNode = false
+        if (sketch && kind === 'shadow') {
+          added.shadowKnockout = true
+          added.sketchShadowOffset = true
+        }
         if (sketch && kind === 'background-blur') added.sketchBackdrop = true
         if (added.glass) {
           prepareGlassFill(n, mode)
@@ -290,8 +294,8 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
         editTargets(slot.ids, n => {
           const list = n[field] as unknown[]
           if (from < 0 || from >= list.length || slot.index < 0 || slot.index >= list.length) return
-          const [moved] = list.splice(from, 1)
-          list.splice(slot.index, 0, moved)
+          if (field === 'effects') moveEffectRow(n, from, slot.index)
+          else movePaintRow(n, field, from, slot.index)
         }, `拖拽调整${title}顺序`)
       }}>
       <div className="property-title"><b>{displayTitle} · {tr(field === 'effects' ? effectNames[slot.kind as Effect['kind']] : paintNames[slot.kind])}</b><small>{locale === 'en' ? `${slot.ids.length}/${nodes.length} layers` : `${slot.ids.length}/${nodes.length} 层`}</small></div>

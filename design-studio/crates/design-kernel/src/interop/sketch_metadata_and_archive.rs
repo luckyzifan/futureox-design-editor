@@ -1314,6 +1314,7 @@ pub(super) fn import_sketch_parts(
     // P1-6: shared style containers → design system styles
     let mut styles = BTreeMap::new();
     let mut style_fidelity: BTreeMap<String, Value> = BTreeMap::new();
+    let mut style_fades: Map<String, Value> = Map::new();
     let mut style_aliases: Map<String, Value> = Map::new();
     for (kind, object, foreign, remote_id) in style_inputs {
         let Some(style_id) = object.get("do_objectID").and_then(Value::as_str) else {
@@ -1492,6 +1493,13 @@ pub(super) fn import_sketch_parts(
         if let Some(fade) = sketch_fade(&style_object) {
             entry.insert(SKETCH_FADE.into(), fade);
         }
+        if kind == "paint"
+            && let Some(context) = style_object.get("contextSettings")
+            && let Some(parsed_fade) = crate::sketch_fade::Fade::read(context)
+            && let Ok(encoded) = serde_json::to_value(parsed_fade.as_ref())
+        {
+            style_fades.insert(style_id.to_string(), encoded);
+        }
         for (key, raw) in fidelity {
             if key == "updatableColors" || key == "importLossy" {
                 entry.insert(key, serde_json::from_str(&raw).unwrap_or(Value::Null));
@@ -1620,6 +1628,9 @@ pub(super) fn import_sketch_parts(
             "sharedStyleFidelity".into(),
             serde_json::to_value(&style_fidelity).unwrap_or(Value::Null),
         );
+    }
+    if !style_fades.is_empty() {
+        sketch_containers.insert("sharedStyleFades".into(), Value::Object(style_fades));
     }
     // P1-13: foreign symbols — the embedded symbolMaster copy becomes a
     // local master node (instances reference its symbolID as usual).

@@ -523,17 +523,18 @@ pub(super) fn adaptable_collect_color(out: &mut Vec<(String, String)>, slot: &st
     }
 }
 
+fn is_inline_inner_shadow(part: &Value) -> bool {
+    part.get("isInnerShadow").and_then(Value::as_bool) == Some(true)
+        || part.get("isInnerShadow").and_then(Value::as_u64) == Some(1)
+        || part.get("_class").and_then(Value::as_str) == Some("innerShadow")
+}
+
 /// Walk the color slots of an archived style dict (fills/borders/shadows
-/// plus gradient stops). Slot grammar: `fill.N[.stop.M]` / `border.N` /
-/// `shadow.N` / `innerShadow.N`; the exporter splices originals back at the
-/// same slots.
+/// plus gradient stops). Slot grammar: `fill.N[.stop.M]` / `border.N[.stop.M]` /
+/// `shadow.N` / `innerShadow.N`; partitions Sketch 2026 inline inner shadows
+/// inside `style.shadows[]` so indices align with `convert.rs` (#5150).
 pub(super) fn adaptable_collect_style(style: &Value, out: &mut Vec<(String, String)>) {
-    for (array, prefix) in [
-        ("fills", "fill"),
-        ("borders", "border"),
-        ("shadows", "shadow"),
-        ("innerShadows", "innerShadow"),
-    ] {
+    for (array, prefix) in [("fills", "fill"), ("borders", "border")] {
         let Some(parts) = style.get(array).and_then(Value::as_array) else {
             continue;
         };
@@ -554,6 +555,111 @@ pub(super) fn adaptable_collect_style(style: &Value, out: &mut Vec<(String, Stri
             }
         }
     }
+    let mut outer_idx = 0usize;
+    let mut inline_inner_idx = 0usize;
+    if let Some(parts) = style.get("shadows").and_then(Value::as_array) {
+        for part in parts {
+            if is_inline_inner_shadow(part) {
+                if let Some(color) = part.get("color") {
+                    adaptable_collect_color(out, &format!("innerShadow.{inline_inner_idx}"), color);
+                }
+                inline_inner_idx += 1;
+            } else {
+                if let Some(color) = part.get("color") {
+                    adaptable_collect_color(out, &format!("shadow.{outer_idx}"), color);
+                }
+                outer_idx += 1;
+            }
+        }
+    }
+    if inline_inner_idx == 0
+        && let Some(parts) = style.get("innerShadows").and_then(Value::as_array)
+    {
+        for (i, part) in parts.iter().enumerate() {
+            if let Some(color) = part.get("color") {
+                adaptable_collect_color(out, &format!("innerShadow.{i}"), color);
+            }
+        }
+    }
+}
+
+/// Apply `f` to every color dict addressed by `slot` inside an exported style
+/// dict. For `innerShadow.N`, updates both `innerShadows[N]` and any dual-written
+/// inline copy in `shadows[]` (`isInnerShadow: true`) (#5150).
+pub(super) fn adaptable_for_each_slot_in_style(
+    style: &mut Value,
+    slot: &str,
+    mut f: impl FnMut(&mut Value),
+) {
+    let mut parts = slot.split('.');
+    let Some(kind) = parts.next() else { return };
+    let Some(index) = parts.next().and_then(|s| s.parse::<usize>().ok()) else {
+        return;
+    };
+    match kind {
+        "shadow" if parts.next().is_none() => {
+            if let Some(color) = style
+                .get_mut("shadows")
+                .and_then(Value::as_array_mut)
+                .and_then(|arr| {
+                    arr.iter_mut()
+                        .filter(|p| !is_inline_inner_shadow(p))
+                        .nth(index)
+                })
+                .and_then(|p| p.get_mut("color"))
+            {
+                f(color);
+            }
+        }
+        "innerShadow" if parts.next().is_none() => {
+            if let Some(color) = style
+                .get_mut("innerShadows")
+                .and_then(Value::as_array_mut)
+                .and_then(|arr| arr.get_mut(index))
+                .and_then(|p| p.get_mut("color"))
+            {
+                f(color);
+            }
+            if let Some(color) = style
+                .get_mut("shadows")
+                .and_then(Value::as_array_mut)
+                .and_then(|arr| {
+                    arr.iter_mut()
+                        .filter(|p| is_inline_inner_shadow(p))
+                        .nth(index)
+                })
+                .and_then(|p| p.get_mut("color"))
+            {
+                f(color);
+            }
+        }
+        _ => {
+            if let Some(target) = adaptable_slot_in_style(style, slot) {
+                f(target);
+            }
+        }
+    }
+}
+
+/// Apply `f` to every color dict addressed by `slot` inside an exported layer dict.
+pub(super) fn adaptable_for_each_slot_in_layer(
+    layer: &mut Map<String, Value>,
+    slot: &str,
+    mut f: impl FnMut(&mut Value),
+) {
+    match slot.split('.').next() {
+        Some("background" | "run") => {
+            if let Some(target) = adaptable_slot_in_layer(layer, slot) {
+                f(target);
+            }
+        }
+        Some(_) => {
+            if let Some(style) = layer.get_mut("style") {
+                adaptable_for_each_slot_in_style(style, slot, f);
+            }
+        }
+        None => {}
+    }
 }
 
 /// Locate the color dict addressed by a slot inside an exported style dict.
@@ -562,14 +668,23 @@ pub(super) fn adaptable_slot_in_style<'a>(
     slot: &str,
 ) -> Option<&'a mut Value> {
     let mut parts = slot.split('.');
-    let array = match parts.next()? {
+    let kind = parts.next()?;
+    let index: usize = parts.next()?.parse().ok()?;
+    if kind == "shadow" && parts.next().is_none() {
+        return style
+            .get_mut("shadows")?
+            .as_array_mut()?
+            .iter_mut()
+            .filter(|p| !is_inline_inner_shadow(p))
+            .nth(index)?
+            .get_mut("color");
+    }
+    let array = match kind {
         "fill" => "fills",
         "border" => "borders",
-        "shadow" => "shadows",
         "innerShadow" => "innerShadows",
         _ => return None,
     };
-    let index: usize = parts.next()?.parse().ok()?;
     let part = style.get_mut(array)?.get_mut(index)?;
     match parts.next() {
         None => part.get_mut("color"),
@@ -613,9 +728,31 @@ pub(super) fn adaptable_model(node: &Node, slot: &str) -> Option<Value> {
         return Some(json!(node.fills.first()?));
     }
     let i: usize = parts.next()?.parse().ok()?;
+    let sub = parts.next();
+    let stop_idx = if sub == Some("stop") {
+        Some(parts.next()?.parse::<usize>().ok()?)
+    } else if sub.is_some() {
+        return None;
+    } else {
+        None
+    };
     Some(match kind {
-        "fill" => json!(node.fills.get(i)?),
-        "border" => json!(node.strokes.get(i)?),
+        "fill" => {
+            let paint = node.fills.get(i)?;
+            if let Some(j) = stop_idx {
+                json!(paint.stops.get(j)?)
+            } else {
+                json!(paint)
+            }
+        }
+        "border" => {
+            let stroke = node.strokes.get(i)?;
+            if let Some(j) = stop_idx {
+                json!(stroke.paint.stops.get(j)?)
+            } else {
+                json!(stroke)
+            }
+        }
         "shadow" => json!(
             node.effects
                 .iter()
@@ -643,7 +780,9 @@ pub(super) fn adaptable_capture(node: &mut Node) {
         .bindings
         .keys()
         .filter_map(|key| {
-            let slot = key.strip_prefix("sketchAdaptableColor.")?;
+            let slot = key
+                .strip_prefix("sketchAdaptableColor.")
+                .or_else(|| key.strip_prefix("sketchSwatchID."))?;
             Some((
                 format!("sketchColorModel.{slot}"),
                 adaptable_model(node, slot)?.to_string(),
@@ -651,6 +790,26 @@ pub(super) fn adaptable_capture(node: &mut Node) {
         })
         .collect();
     node.bindings.extend(entries);
+}
+
+fn slot_live_binding_path(slot: &str) -> Option<String> {
+    let mut parts = slot.split('.');
+    let kind = parts.next()?;
+    let i: usize = parts.next()?.parse().ok()?;
+    match (kind, parts.next(), parts.next()) {
+        ("fill", None, None) => Some(format!("fills.{i}.color")),
+        ("fill", Some("stop"), Some(j)) => {
+            let j: usize = j.parse().ok()?;
+            Some(format!("fills.{i}.stops.{j}.color"))
+        }
+        ("border", None, None) => Some(format!("strokes.{i}.paint.color")),
+        ("border", Some("stop"), Some(j)) => {
+            let j: usize = j.parse().ok()?;
+            Some(format!("strokes.{i}.paint.stops.{j}.color"))
+        }
+        ("run", None, None) => Some(format!("textRuns.{i}.color")),
+        _ => None,
+    }
 }
 
 pub(super) fn adaptable_unchanged(node: &Node, slot: &str) -> bool {
@@ -688,29 +847,38 @@ pub(super) fn adaptable_apply_layer(layer: &mut Map<String, Value>, node: &Node)
                             .and_then(|i| i.parse::<usize>().ok())
                             .and_then(|i| node.fills.get(i))
                             .filter(|paint| paint.kind == "solid");
-                        if let Some(target) = adaptable_slot_in_layer(layer, slot) {
-                            // A legacy FD can store opacity separately on a
-                            // retained adaptable fill. Apply that factor to
-                            // both appearances before restoring the payload.
-                            let mut value = value;
-                            if let Some(paint) = fill.filter(|p| p.opacity != 1.)
-                                && let Ok((_, _, intrinsic)) =
-                                    crate::color::parse(&paint.color, ColorSpace::Srgb)
-                                && (intrinsic - color_alpha(&value)).abs() <= 1e-7
-                            {
-                                scale_adaptable_alpha(&mut value, paint.opacity);
-                            }
-                            *target = value;
+                        // A legacy FD can store opacity separately on a
+                        // retained adaptable fill. Apply that factor to
+                        // both appearances before restoring the payload.
+                        let mut value = value;
+                        if let Some(paint) = fill.filter(|p| p.opacity != 1.)
+                            && let Ok((_, _, intrinsic)) =
+                                crate::color::parse(&paint.color, ColorSpace::Srgb)
+                            && (intrinsic - color_alpha(&value)).abs() <= 1e-7
+                        {
+                            scale_adaptable_alpha(&mut value, paint.opacity);
                         }
+                        adaptable_for_each_slot_in_layer(layer, slot, |target| {
+                            *target = value.clone();
+                        });
                     }
                 }
             }
         } else if let Some(slot) = key.strip_prefix("sketchSwatchID.") {
-            if let Some(target) = adaptable_slot_in_layer(layer, slot)
-                && let Some(object) = target.as_object_mut()
-            {
-                object.insert("swatchID".into(), json!(raw));
+            // Skip stale raw swatchID receipts when the slot has a live variable
+            // binding or when its captured color/stop model has changed (#5150).
+            if slot_live_binding_path(slot).is_some_and(|p| bindings.contains_key(&p)) {
+                continue;
             }
+            let model_key = format!("sketchColorModel.{slot}");
+            if bindings.contains_key(&model_key) && !adaptable_unchanged(node, slot) {
+                continue;
+            }
+            adaptable_for_each_slot_in_layer(layer, slot, |target| {
+                if let Some(object) = target.as_object_mut() {
+                    object.insert("swatchID".into(), json!(raw));
+                }
+            });
         }
     }
 }

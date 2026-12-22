@@ -1671,7 +1671,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               clearWholeTextRunColor(node)
             }
           }, '添加填充'))}</span></h3>
-          {n.fills.map((p, i) => (
+          {n.fills.map((p, i) => (p.id === 'sketch-instance-tint' && uiMode === 'sketch' ? null : (
             <PaintRowShell key={p.id} {...paintRowProps('fills', i, p.id)}>
             <StylePropertyRow sketch={sketchStyles} figmaFlat={uiMode === 'figma'} label={`${tr('填充')}${i + 1}`}
               drag={sketchStyles && !sketchPropertyLock && n.fills.length > 1 ? reorderSketchStyle(n, 'fills', p.id) : undefined}
@@ -1697,7 +1697,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               />
             </StylePropertyRow>
             </PaintRowShell>
-          ))}
+          )))}
           {!n.fills.length && uiMode !== 'figma' && <p className="muted">{tr("无填充")}</p>}
           {hasClosedVectorPath(n) && (
             <label className="labeled-select" data-testid="vector-fill-rule">

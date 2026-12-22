@@ -474,21 +474,76 @@ export function PaintEditor({
             }} />
         })()}
       </div>
-      {gradientKind && gradientPicker && <GradientPaintDialog trigger={gradientPicker.focusOpacity ? gradientOpacityTrigger : gradientTrigger} paint={p} focusOpacity={gradientPicker.focusOpacity}
-        nodeSize={nodeSize} channel={channel}
-        blend={p.blend} onBlend={blend => onChange({ ...p, blend })}
-        onCreateStyle={editor ? name => {
-          const { page, selection } = editor.state
-          const snapshot = JSON.parse(JSON.stringify(latestPaint.current)) as Paint
-          editor.change('新建本地颜色样式', document => {
-            executeDesignSystemOperation(document, 'style.create', {
-              name,
-              kind: 'paint',
-              value: [snapshot],
-            }, { pageId: page, selection })
+      {gradientKind && gradientPicker && (() => {
+        const paintIndex = ownerNode
+          ? (channel === 'stroke'
+            ? ownerNode.strokes.findIndex(st => st.paint.id === p.id)
+            : ownerNode.fills.findIndex(fill => fill.id === p.id))
+          : -1
+        const stopBindingPath = (stopIndex: number) =>
+          paintIndex >= 0
+            ? (channel === 'stroke'
+              ? `strokes.${paintIndex}.paint.stops.${stopIndex}.color`
+              : `fills.${paintIndex}.stops.${stopIndex}.color`)
+            : undefined
+        const boundStopVariables: Record<number, string> = {}
+        if (ownerNode?.bindings && paintIndex >= 0) {
+          p.stops.forEach((_, idx) => {
+            const path = stopBindingPath(idx)
+            const varId = path ? ownerNode.bindings?.[path] : undefined
+            if (varId) boundStopVariables[idx] = varId
           })
-        } : undefined}
-        onChange={onChange} onKind={changeKind} onVideo={chooseVideo} onClose={() => { endGradientCanvasEdit(); setGradientPicker(null) }} />}
+        }
+        return (
+          <GradientPaintDialog trigger={gradientPicker.focusOpacity ? gradientOpacityTrigger : gradientTrigger} paint={p} focusOpacity={gradientPicker.focusOpacity}
+            nodeSize={nodeSize} channel={channel}
+            blend={p.blend} onBlend={blend => onChange({ ...p, blend })}
+            boundStopVariables={boundStopVariables}
+            onBindVariable={editor && ownerNode && paintIndex >= 0 ? (variableId, stopIndex) => {
+              const path = stopBindingPath(stopIndex)
+              if (!path) return
+              editor.updateProperties([ownerNode.id], (target, document) => {
+                const variable = document.designSystem?.variables[variableId]
+                if (!variable || variable.kind !== 'color') return
+                const col = document.designSystem?.collections[variable.collection]
+                const mode = document.designSystem?.activeModes[variable.collection] ?? col?.defaultMode
+                const resolved = mode ? variable.values[mode] : Object.values(variable.values)[0]
+                if (typeof resolved === 'string') {
+                  const targetPaint = channel === 'stroke' ? target.strokes[paintIndex]?.paint : target.fills[paintIndex]
+                  if (targetPaint?.stops[stopIndex]) {
+                    targetPaint.stops[stopIndex].color = resolved
+                    if (stopIndex === 0) targetPaint.color = resolved
+                  }
+                }
+                target.bindings = { ...target.bindings, [path]: variableId }
+                if (document.schemaVersion < 4) document.schemaVersion = 4
+              }, '绑定渐变色标颜色变量')
+            } : undefined}
+            onDetachVariable={editor && ownerNode && paintIndex >= 0 ? (stopIndex) => {
+              const path = stopBindingPath(stopIndex)
+              if (!path) return
+              editor.updateProperties([ownerNode.id], target => {
+                if (!target.bindings || !Object.hasOwn(target.bindings, path)) return
+                const next = { ...target.bindings }
+                delete next[path]
+                if (Object.keys(next).length) target.bindings = next
+                else delete target.bindings
+              }, '解绑渐变色标颜色变量')
+            } : undefined}
+            onCreateStyle={editor ? name => {
+              const { page, selection } = editor.state
+              const snapshot = JSON.parse(JSON.stringify(latestPaint.current)) as Paint
+              editor.change('新建本地颜色样式', document => {
+                executeDesignSystemOperation(document, 'style.create', {
+                  name,
+                  kind: 'paint',
+                  value: [snapshot],
+                }, { pageId: page, selection })
+              })
+            } : undefined}
+            onChange={onChange} onKind={changeKind} onVideo={chooseVideo} onClose={() => { endGradientCanvasEdit(); setGradientPicker(null) }} />
+        )
+      })()}
       {p.kind !== 'solid' && (
         <details>
           <summary>{tr("填充变换 / 图片裁切")}</summary>
