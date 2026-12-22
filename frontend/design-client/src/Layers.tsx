@@ -8,6 +8,7 @@ import { sketchLayerFindOwnsChord } from './interface-layout'
 import { flushSync } from 'react-dom'
 import { getShortcutProfile } from './shortcut-preference'
 import { SketchIcon, sketchLayerGlyph } from './SketchIcon'
+import { isSketchHotspot } from './sketch-hotspot'
 import { layerExpanded, LayerRowsCache, loweredLayerName, relatedLayerRows, visibleLayerBranch } from './layer-tree'
 import { layerFlowOrder } from './layer-order'
 import { maskCropBySibling } from './mask-crop'
@@ -216,7 +217,7 @@ function matchesSketchLayerFilter(doc: DesignDocument, node: DesignNode, filter:
     case 'symbol':
       return !!node.component || !!node.instance || !!node.componentSet || dormantVariantSet(doc,node)
     case 'prototyping':
-      return !!doc.prototype?.interactions?.[node.id]?.length || node.bindings?.sketchSourceHotspot === 'true' || !!node.fixedToViewport
+      return !!doc.prototype?.interactions?.[node.id]?.length || isSketchHotspot(doc, node) || !!node.fixedToViewport
     case 'exportable':
       return node.kind === 'slice' || (node.exportSettings?.length ?? 0) > 0
   }
