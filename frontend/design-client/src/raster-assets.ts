@@ -5,6 +5,10 @@ import type { DesignSystem } from './design-system'
 export const RASTER_REF = 'fd-raster:'
 const validRef = /^fd-raster:[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i
 
+export function isRasterReference(value: string): boolean {
+  return validRef.test(value)
+}
+
 export function rasterUri(doc: Pick<DesignDocument, 'designSystem'>, value: string): string {
   if (!value.startsWith(RASTER_REF)) return value
   const table = doc.designSystem?.rasterAssets

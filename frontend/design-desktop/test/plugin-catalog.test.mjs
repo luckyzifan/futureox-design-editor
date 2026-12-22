@@ -455,6 +455,155 @@ test('catalog installs a Figma archive flattened from its GitHub prefix folder',
   })
 })
 
+test('#5289 catalog installs a Polychrom-like Figma archive from nested source entries', async () => {
+  await withTempRoot(async (root) => {
+    const manifest = {
+      name: 'Polychrom', id: '1281280685402026529', api: '1.0.0',
+      main: 'dist/api.js', ui: 'dist/index.html', editorType: ['figma'],
+      networkAccess: { allowedDomains: ['none'] },
+    }
+    const archiveUrl = 'https://github.com/evilmartians/figma-polychrom/archive/HEAD.zip'
+    const network = makeNetwork(input => {
+      if (input.url === FIGMA_URL) {
+        return Buffer.from(figmaMarkdown({
+          title: 'Polychrom', repo: 'evilmartians/figma-polychrom',
+          license: '[MIT](https://github.com/evilmartians/figma-polychrom/blob/main/LICENSE)',
+        }))
+      }
+      if (input.url === archiveUrl) {
+        return buildZip({
+          'figma-polychrom-ec69d27/manifest.json': JSON.stringify(manifest),
+          'figma-polychrom-ec69d27/package.json': '{"name":"polychrom-apca-contrast-checker-figma-plugin","private":false}',
+          'figma-polychrom-ec69d27/README.md': 'ignored readme',
+          'figma-polychrom-ec69d27/src/api/index.ts': "import { render } from './services/render.ts'\nfigma.showUI(__html__)\nrender()",
+          'figma-polychrom-ec69d27/src/api/services/render.ts': 'export function render() {}',
+          'figma-polychrom-ec69d27/src/ui/index.html': '<div id="root"></div><script type="module" src="./index.tsx"></script>',
+          'figma-polychrom-ec69d27/src/ui/index.tsx': 'export function App() { return null }',
+          'figma-polychrom-ec69d27/src/ui/assets/font.woff2': Buffer.from([0, 1, 2, 3]),
+        })
+      }
+      throw new Error(`Unexpected URL ${input.url}`)
+    })
+    const catalog = createPluginCatalog({ profileRoot: root, network })
+    const item = (await catalog.list({ source: 'figma' })).items[0]
+    const result = await catalog.install({ source: 'figma', id: item.id })
+    assert.deepEqual(result, { source: 'figma', id: item.id, pluginId: manifest.id, name: 'Polychrom' })
+    const target = path.join(root, 'plugins', `catalog-figma-${item.id.slice('figma:'.length)}`)
+    assert.equal(JSON.parse(await readFile(path.join(target, 'manifest.json'), 'utf8')).main, 'dist/api.js')
+    assert.match(await readFile(path.join(target, 'src', 'api', 'index.ts'), 'utf8'), /figma\.showUI/)
+    assert.match(await readFile(path.join(target, 'src', 'ui', 'index.html'), 'utf8'), /id="root"/)
+    await assert.rejects(() => lstat(path.join(target, 'README.md')))
+    await assert.rejects(() => lstat(path.join(target, 'src', 'ui', 'assets', 'font.woff2')))
+    assert.deepEqual((await readdir(root)).filter(name => name.startsWith('.plugin-catalog-')), [])
+    const scanned = await scanDeclaredPlugins(path.join(root, 'plugins'))
+    assert.deepEqual(scanned.plugins.map(plugin => plugin.id), [manifest.id])
+  })
+})
+
+test('#5307 catalog installs a Dominant Color-like Figma archive with build output manifest paths', async () => {
+  await withTempRoot(async (root) => {
+    const manifest = {
+      api: '1.0.0', name: 'Dominant Color Toolkit 🎨', main: 'build/code.js', ui: 'build/ui.html',
+      id: '744725347356614754', editorType: ['figma'],
+    }
+    const archiveUrl = 'https://github.com/brianlovin/figma-dominant-color-toolkit/archive/HEAD.zip'
+    const prefix = 'figma-dominant-color-toolkit-e00073c/'
+    const network = makeNetwork(input => {
+      if (input.url === FIGMA_URL) {
+        return Buffer.from(figmaMarkdown({
+          title: 'Dominant Color',
+          repo: 'brianlovin/figma-dominant-color-toolkit',
+          license: '[MIT](https://github.com/brianlovin/figma-dominant-color-toolkit/blob/main/LICENSE)',
+        }))
+      }
+      if (input.url === archiveUrl) {
+        return buildZip({
+          [`${prefix}manifest.json`]: JSON.stringify(manifest),
+          [`${prefix}package.json`]: '{"name":"figma-dominant-color-toolkit"}',
+          [`${prefix}README.md`]: 'ignored readme',
+          [`${prefix}webpack.config.js`]: 'module.exports = {}',
+          [`${prefix}assets/cover.png`]: Buffer.from([0, 1, 2, 3]),
+          [`${prefix}src/plugin.ts`]: "const label: string = 'Dominant Color'; figma.closePlugin(label)",
+          [`${prefix}src/ui.html`]: '<div id="root"></div>',
+          [`${prefix}src/ui.ts`]: 'export function render() {}',
+          [`${prefix}src/colors.ts`]: 'export const colors = []',
+          [`${prefix}src/canvas.ts`]: 'export const canvas = null',
+          [`${prefix}src/utils.ts`]: 'export const utils = null',
+        })
+      }
+      throw new Error(`Unexpected URL ${input.url}`)
+    })
+    const catalog = createPluginCatalog({ profileRoot: root, network })
+    const item = (await catalog.list({ source: 'figma' })).items[0]
+    assert.equal(item.title, 'Dominant Color')
+    const result = await catalog.install({ source: 'figma', id: item.id })
+    assert.deepEqual(result, { source: 'figma', id: item.id, pluginId: manifest.id, name: manifest.name })
+    const target = path.join(root, 'plugins', `catalog-figma-${item.id.slice('figma:'.length)}`)
+    assert.equal(JSON.parse(await readFile(path.join(target, 'manifest.json'), 'utf8')).main, 'build/code.js')
+    assert.match(await readFile(path.join(target, 'src', 'plugin.ts'), 'utf8'), /Dominant Color/)
+    assert.equal(await readFile(path.join(target, 'src', 'ui.html'), 'utf8'), '<div id="root"></div>')
+    assert.match(await readFile(path.join(target, 'src', 'colors.ts'), 'utf8'), /colors/)
+    await assert.rejects(() => lstat(path.join(target, 'README.md')))
+    await assert.rejects(() => lstat(path.join(target, 'assets', 'cover.png')))
+    assert.deepEqual((await readdir(root)).filter(name => name.startsWith('.plugin-catalog-')), [])
+    const scanned = await scanDeclaredPlugins(path.join(root, 'plugins'))
+    assert.deepEqual(scanned.plugins.map(plugin => plugin.id), [manifest.id])
+    assert.equal(scanned.plugins[0].name, manifest.name)
+  })
+})
+
+test('#5307 catalog rejects Dominant Color-like archives with genuinely missing or unsafe entries without writing files', async () => {
+  await withTempRoot(async (root) => {
+    const archiveUrl = 'https://github.com/brianlovin/figma-dominant-color-toolkit/archive/HEAD.zip'
+    let entries = {}
+    const network = makeNetwork(input => {
+      if (input.url === FIGMA_URL) {
+        return Buffer.from(figmaMarkdown({ title: 'Dominant Color', repo: 'brianlovin/figma-dominant-color-toolkit' }))
+      }
+      if (input.url === archiveUrl) return buildZip(entries)
+      throw new Error(`Unexpected URL ${input.url}`)
+    })
+    const catalog = createPluginCatalog({ profileRoot: root, network })
+    const item = (await catalog.list({ source: 'figma' })).items[0]
+    const prefix = 'figma-dominant-color-toolkit-HEAD/'
+    const manifest = {
+      name: 'Dominant Color Toolkit 🎨', id: '744725347356614754', api: '1.0.0',
+      main: 'build/code.js', ui: 'build/ui.html', editorType: ['figma'],
+    }
+    const expectUnusable = async () => {
+      await assert.rejects(() => catalog.install({ source: 'figma', id: item.id }), error => error.code === 'PLUGIN_CATALOG_UNUSABLE')
+      await assert.rejects(() => lstat(path.join(root, 'plugins')))
+      assert.deepEqual((await readdir(root)).filter(name => name.startsWith('.plugin-catalog-')), [])
+    }
+
+    entries = {
+      [`${prefix}manifest.json`]: JSON.stringify(manifest),
+      [`${prefix}src/ui.html`]: '<div id="root"></div>',
+      [`${prefix}src/unrelated.ts`]: 'figma.closePlugin()',
+      [`${prefix}lib/plugin.ts`]: 'figma.closePlugin()',
+      [`${prefix}other/code.ts`]: 'figma.closePlugin()',
+    }
+    await expectUnusable()
+
+    entries = {
+      [`${prefix}manifest.json`]: JSON.stringify(manifest),
+      [`${prefix}src/plugin.ts`]: 'figma.closePlugin()',
+      [`${prefix}src/ui.ts`]: 'export function render() {}',
+      [`${prefix}src/index.html`]: '<div id="unrelated"></div>',
+    }
+    await expectUnusable()
+
+    entries = {
+      [`${prefix}manifest.json`]: JSON.stringify({ ...manifest, main: '../outside.js' }),
+      [`${prefix}src/plugin.ts`]: 'figma.closePlugin()',
+      [`${prefix}src/ui.html`]: '<div id="root"></div>',
+    }
+    await assert.rejects(() => catalog.install({ source: 'figma', id: item.id }), error => error.code === 'PLUGIN_CATALOG_MANIFEST')
+    await assert.rejects(() => lstat(path.join(root, 'plugins')))
+    assert.deepEqual((await readdir(root)).filter(name => name.startsWith('.plugin-catalog-')), [])
+  })
+})
+
 test('catalog installs Sketch archives from JSON/XML appcasts and GitHub fallbacks', async () => {
   await withTempRoot(async (root) => {
     const entries = [

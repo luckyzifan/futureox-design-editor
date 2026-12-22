@@ -379,6 +379,10 @@ contextBridge.exposeInMainWorld(
           (Array.isArray(value.pluginDrop.items) || Array.isArray(value.pluginDrop.files))),
       onUiClosed: callback => subscribe('design-desktop:plugin-ui-closed', callback,
         value => !!value && value.closed === true),
+      onUiSketchUrl: callback => subscribe('design-desktop:plugin-ui-sketch-url', callback,
+        value => !!value && typeof value === 'object' && !Array.isArray(value) &&
+          typeof value.url === 'string' && value.url.length <= 16384 && value.url.startsWith('sketch://plugin/') &&
+          !/[\u0000-\u001f\u007f]/.test(value.url)),
       onUiNotice: callback => subscribe('design-desktop:plugin-ui-notice', callback,
         value => !!value && typeof value === 'object' && !Array.isArray(value) &&
           typeof value.kind === 'string' &&

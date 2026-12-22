@@ -59,7 +59,9 @@ test('Set as Default Style applies the captured fills, strokes, and radii to a n
   expect(sketchDefaultStyle.getSnapshot()?.fills[0]).toMatchObject({ kind: 'solid', color: '#3366ff' })
   const seed = createShapeSeed('ellipse')
   expect(seed.fills[0]).toMatchObject({ kind: 'solid', color: '#3366ff' })
-  expect(seed.radii).toEqual([6, 6, 6, 6])
+  expect(seed.radii).toEqual([0, 0, 0, 0])
+  const rectangle = createShapeSeed('rectangle')
+  expect(rectangle.radii).toEqual([6, 6, 6, 6])
 })
 
 test('Move Fills to Tints converts one instance background fill into the supported tint paint', async () => {

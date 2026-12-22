@@ -3920,3 +3920,85 @@ fn stage_subtree_promotes_schema_version_and_rejects_materialized_instance_origi
             >= 38
     );
 }
+
+#[test]
+fn stage_subtree_persists_duplicated_prototype_interactions() {
+    const GROUP: &str = "10000000-0000-4000-8000-000000000070";
+    const COPY: &str = "10000000-0000-4000-8000-000000000071";
+    let mut page: Value = serde_json::from_str(SOURCE_PAGE).unwrap();
+    page["layers"][1] = json!({
+        "_class": "artboard", "do_objectID": OTHER, "name": "destination",
+        "frame": {"x": 240, "y": 0, "width": 320, "height": 480}, "layers": []
+    });
+    let interactions = json!([
+        {"trigger":"click","actions":[{"kind":"navigate","target":OTHER,
+            "transitionStyle":"none","transitionPreserveScroll":true}]},
+        {"trigger":"while-hovering","actions":[{"kind":"set-visibility","target":RECT,"value":"hide"}]}
+    ]);
+    let mut child = page["layers"][0].take();
+    child["userInfo"] = json!({
+        "com.futureox.design-kernel": {"prototypeInteractions": interactions}
+    });
+    let other = page["layers"][1].take();
+    page["layers"][0] = json!({
+        "_class": "group", "do_objectID": GROUP, "name": "prototype group",
+        "frame": {"x": 0, "y": 0, "width": 400, "height": 480},
+        "layers": [child, other]
+    });
+    page["layers"].as_array_mut().unwrap().truncate(1);
+    let (fixture, status) = Fixture::new(&page.to_string());
+    let key = fixture.key(GROUP);
+    fixture
+        .call(&status, "large.scene", json!({"key": key}))
+        .unwrap();
+    let duplicate = json!({
+        "id": COPY, "kind": "rectangle", "name": "copied prototype layer",
+        "width": 100, "height": 80, "transform": [1, 0, 0, 1, 120, 0],
+        "fills": [{"id": "f1", "kind": "solid", "color": "#00cc00", "opacity": 1.0, "visible": true}]
+    });
+    let before = fixture.snapshot();
+    let rejected = fixture.call(&status, "large.sceneCommit", json!({
+        "key": key, "requestId": "unrelated-prototype-edit",
+        "json": json!({
+            "subtree": { COPY: duplicate },
+            "nodePatches": { GROUP: { "set": { "children": [RECT, OTHER, COPY] } } },
+            "prototypeInteractions": { OTHER: interactions }
+        }).to_string()
+    }));
+    assert!(rejected.is_err());
+    assert_eq!(fixture.snapshot(), before);
+    let committed = fixture.call(&status, "large.sceneCommit", json!({
+        "key": key, "requestId": "duplicate-prototype-interactions",
+        "json": json!({
+            "subtree": { COPY: duplicate },
+            "nodePatches": { GROUP: { "set": { "children": [RECT, OTHER, COPY] } } },
+            "prototypeInteractions": { RECT: interactions, COPY: interactions }
+        }).to_string()
+    })).unwrap();
+    assert_eq!(committed["revision"], 1);
+    let members = fixture.export_members(&committed, "duplicated-prototype.sketch");
+    let exported: Value = serde_json::from_slice(&members[&format!("pages/{PAGE}.json")]).unwrap();
+    let layers = exported["layers"][0]["layers"].as_array().unwrap();
+    let copy = layers
+        .iter()
+        .find(|layer| layer["do_objectID"].as_str() == Some(COPY.to_ascii_uppercase().as_str()))
+        .expect("duplicated layer exported");
+    assert_eq!(copy["flow"]["destinationArtboardID"], OTHER);
+    let reopened = futureox_design_kernel::interop::import_sketch_report(
+        &fs::read(fixture.root.join("duplicated-prototype.sketch")).unwrap(),
+    )
+    .unwrap()
+    .document;
+    let events = reopened
+        .prototype
+        .as_ref()
+        .unwrap()
+        .interactions
+        .get(COPY)
+        .unwrap();
+    assert!(events.iter().flat_map(|event| &event.actions).any(|action| {
+        action.kind == "navigate"
+            && action.target.as_deref() == Some(OTHER)
+            && action.transition_preserve_scroll == Some(true)
+    }));
+}

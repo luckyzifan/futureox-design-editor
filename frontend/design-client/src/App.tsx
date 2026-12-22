@@ -73,7 +73,7 @@ import type { SourceWorkspace } from './LargeDocumentWorkspace'
 const LargeDocumentWorkspace = lazy(() => import('./LargeDocumentWorkspace').then(m => ({ default: m.LargeDocumentWorkspace })))
 import { SketchLibraryLocate } from './SketchLibraryLocate'
 import { sketchOpenBlock } from './sketch-library-locate'
-import { unmatchedEditableSourceFontRequests } from './font-management'
+import { unmatchedEditableSourceFontUsage } from './font-management'
 import { exportFdInWorker, importSketchWithLibraries, preparedImportFormat } from './import-file-worker'
 import { SourcePageInspector } from './SourcePageInspector'
 import { nativeSketchCapabilities } from './native-sketch-capabilities'
@@ -138,6 +138,7 @@ import { SketchDesktopPreview } from './SketchDesktopPreview'
 import { loadPrototypePlayer } from './design-tools-loaders'
 import { WorkspaceLibrary } from './WorkspaceLibrary'
 import { DeferredPanel } from './deferred-panel'
+import { ExportDialogFallback } from './export-dialog-fallback'
 import { BackgroundLocalSave } from './background-local-save'
 import { BufferedAutosave } from './buffered-autosave'
 const DocumentHistoryDialog = lazy(() => import('./DocumentHistoryDialog').then(m => ({ default: m.DocumentHistoryDialog })))
@@ -617,17 +618,17 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     else setShowExport(true)
   }, [source])
   const handleOpenDocumentColors = useCallback(() => {
-    if (commitPendingEdits(editor)) {
+    if (!source && commitPendingEdits(editor)) {
       setColorPanelTab('color')
       setShowColor(true)
     }
-  }, [editor])
+  }, [editor, source])
   const handleOpenDocumentFonts = useCallback(() => {
-    if (commitPendingEdits(editor)) {
+    if (!source && commitPendingEdits(editor)) {
       setColorPanelTab('fonts')
       setShowColor(true)
     }
-  }, [editor])
+  }, [editor, source])
   const handleOpenPageStyles = useCallback(() => {
     setShowTools('styles')
   }, [])
@@ -640,10 +641,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     setPluginPanelView('plugins')
   }, [])
   useEffect(() => bindExportSelectedRequest(editor, scope => openExportPanel(scope)), [editor, openExportPanel])
-  useEffect(() => bindPrintDialogRequest(editor, mode => {
-    setMenu(false)
-    setPrintDialogMode(mode)
-  }), [editor])
+  useEffect(() => bindPrintDialogRequest(editor, mode => { if (source && !source.editingCanvas) return; setMenu(false); setPrintDialogMode(mode) }), [editor, source])
   const { generateExport, generateSketchExport, generateFigExport, generateSketchImageAppearanceExport, generateRefusalChoiceExport } = createExportActions({
     editor, locale, exports, setSketchImageAppearance, setExportRefusalChoice, exportRefusalChoiceBusy, setExportRefusalChoiceBusy,
     figReview, sketchReview, sketchImageAppearanceBusy, setSketchImageAppearanceBusy,
@@ -2314,6 +2312,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         void mergeAllWindows()
         return
       }
+      if (name === 'export-sketch' && source) { if (source.busy || source.locked) editor.notify('无法导出：请先结束当前操作或等待当前任务完成后再试', { key: 'exportBlocked' }); else { setMenu(false); void source.exportFile() } return }
       if (largeDocument || source || menu) {
         if (name === 'export-png' || name === 'export-fig' || name === 'export-sketch')
           editor.notify('无法导出：请先结束当前操作或等待当前任务完成后再试', { key: 'exportBlocked' })
@@ -3145,9 +3144,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   useEffect(() => { if (designCheck && !showDesignCheck) closeDesignCheck() }, [designCheck, showDesignCheck, closeDesignCheck])
   const missingFontCount = useMemo(() => {
     if (showHome || source) return 0
-    const names = new Set<string>()
-    for (const req of unmatchedEditableSourceFontRequests(s.doc)) names.add(req.name)
-    return names.size
+    return unmatchedEditableSourceFontUsage(s.doc).length
   }, [showHome, source, s.doc])
   if (largeDocument && desktop?.largeDocument) return <><ErrorBoundary variant="panel" label="大文档工作区" onClose={() => { closeOrphanLargeResult(largeDocument.initialResult); setLargeDocument(null) }}><Suspense fallback={null}><LargeDocumentWorkspace bridge={desktop.largeDocument} parentEditor={editor} initialFile={largeDocument.file} initialResult={largeDocument.initialResult}
     onInitialOpening={largeOpeningToken !== undefined ? onLargeOpening : undefined}
@@ -3301,8 +3298,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         <Suspense fallback={null}><Inspector editor={editor} allowSpatial={!source} allowSourceCanvasColor={!!source?.exportSelectedSketch} blurEffectIndex={blurEffectIndex} blurStopIndex={blurStopIndex}
               onSelectBlurStop={selectBlurStop} onEditBlur={editBlur}
               onPreviewSketchStart={sketchDocumentInspector ? requestSketchPreview : undefined}
-              onOpenDocumentColors={(sketchDocumentInspector || (uiMode === 'figma' && !sourceBrowsing && !s.selection.length)) ? handleOpenDocumentColors : undefined}
-              onOpenDocumentFonts={(sketchDocumentInspector || uiMode === 'figma') ? handleOpenDocumentFonts : undefined}
+              onOpenDocumentColors={!source && (sketchDocumentInspector || (uiMode === 'figma' && !sourceBrowsing && !s.selection.length)) ? handleOpenDocumentColors : undefined}
+              onOpenDocumentFonts={!source && (sketchDocumentInspector || uiMode === 'figma') ? handleOpenDocumentFonts : undefined}
               onOpenPageVariables={uiMode === 'figma' && !sourceBrowsing ? openVariablesWorkspace : undefined}
               onOpenPageStyles={uiMode === 'figma' && !sourceBrowsing ? handleOpenPageStyles : undefined}
               onOpenPageExport={uiMode === 'figma' && !sourceBrowsing ? handleOpenPageExport : undefined}
@@ -3689,7 +3686,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             {uiCollapseButton}
             {workspaceStatus}
           </>}
-          <button type="button" role="menuitem" aria-pressed={showColor} onClick={() => { setColorPanelTab('color'); setShowColor((v) => !v) }}>
+          <button type="button" role="menuitem" aria-pressed={showColor} disabled={!!source} onClick={() => { if (source) return; setColorPanelTab('color'); setShowColor((v) => !v) }}>
             {menuText.colorHdr}
           </button>
           <button
@@ -3784,7 +3781,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                   </button>
                   <button type="button" disabled={!ready || desktopStatus.busy} onClick={() => { fileImports.invalidate(); setMenu(false); void desktopSession.recover() }}>{menuText.recover}</button>
                 </> : <button onClick={() => void openLocalFiles()}><FolderOpen size={15} />{menuText.localFilesTrash}</button>}
-                {uiMode === 'sketch' && <div className="render-quality" role="group" aria-label={menuText.renderQuality}>
+                {uiMode === 'sketch' && !source && <div className="render-quality" role="group" aria-label={menuText.renderQuality}>
                   <span>{menuText.renderQualityShort}</span>
                   <button aria-pressed={(s.doc.rasterProfile || 'analytic') === 'analytic'} disabled={!!s.doc.colorManagement} title={s.doc.colorManagement ? menuText.wideGamutTitle : undefined} onClick={() => editor.change('标准渲染质量', (d) => { d.rasterProfile = 'analytic' })}>{menuText.standardQuality}</button>
                   <button aria-pressed={s.doc.rasterProfile === 'figma'} onClick={() => editor.change('精细渲染质量', (d) => { d.rasterProfile = 'figma' })}>{menuText.fineQuality}</button>
@@ -3814,14 +3811,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                 <button onClick={() => { void switchDocument(demo()) }}>{menuText.openSample}</button>
                 {uiMode === 'sketch' && <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => { if (!commitPendingEdits(editor)) return; setMenu(false); setShowSketchData(true) }}>{menuText.sketchData}</button>}
                 <button type="button" disabled={!ready || exportAsset !== null} title={menuText.exportFigTitle} onClick={() => void generateFigExport()}>{menuText.exportFig}</button>
-                <button type="button" disabled={!ready || exportAsset !== null} title={menuText.exportSketchTitle} onClick={() => void generateSketchExport()}>{menuText.exportSketch}</button>
+                <button type="button" disabled={!ready || exportAsset !== null || !!source?.busy || !!source?.locked} title={menuText.exportSketchTitle} onClick={() => { if (source) { setMenu(false); void source.exportFile(); return } void generateSketchExport() }}>{menuText.exportSketch}</button>
                 <button type="button" disabled={!s.selection.length} onClick={() => { openExportPanel('selection-presets'); setMenu(false) }}>{menuText.exportSelectedLayers}</button>
                 <button type="button" onClick={() => { void generateExport('visual-svg'); setMenu(false) }}>{menuText.exportVisualSvg}</button>
                 <button type="button" onClick={() => { openExportPanel('assets'); setMenu(false) }}>{menuText.exportAllAssets}<kbd>{formatShortcutCombo('Mod+Shift+E', shortcutContext.platform)}</kbd></button>
                 <button onClick={() => { openExportPanel(); setMenu(false) }}>{menuText.exportImages}</button>
-                <button type="button" onClick={() => { setShowFramesPdf(true); setMenu(false) }}>{menuText.exportFramesPdf}</button>
-                <button type="button" onClick={() => { setPrintDialogMode('page-setup'); setMenu(false) }}>{menuText.pageSetup}</button>
-                <button type="button" onClick={() => { setPrintDialogMode('print'); setMenu(false) }}>{menuText.printDocument}{uiMode !== 'sketch' && <kbd>{formatShortcutCombo('Mod+P', shortcutContext.platform)}</kbd>}</button>
+                <button type="button" disabled={!!source && !source.editingCanvas} onClick={() => { if (source && !source.editingCanvas) return; setShowFramesPdf(true); setMenu(false) }}>{menuText.exportFramesPdf}</button>
+                <button type="button" disabled={!!source && !source.editingCanvas} onClick={() => { if (source && !source.editingCanvas) return; setPrintDialogMode('page-setup'); setMenu(false) }}>{menuText.pageSetup}</button>
+                <button type="button" disabled={!!source && !source.editingCanvas} onClick={() => { if (source && !source.editingCanvas) return; setPrintDialogMode('print'); setMenu(false) }}>{menuText.printDocument}{uiMode !== 'sketch' && <kbd>{formatShortcutCombo('Mod+P', shortcutContext.platform)}</kbd>}</button>
                 {(['svg', 'png'] as const).map((format) => <button key={format} onClick={() => { void generateExport(format); setMenu(false) }}>{locale === 'en' ? 'Export' : '导出'} {format.toUpperCase()}{format === 'png' ? ' @2x' : ''}</button>)}
               </>
               return uiMode === 'figma' ? <>
@@ -3915,8 +3912,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       )}
       {showExport && <DeferredPanel key={`export:${editor.sessionGeneration}`} load={loadExportPanel} locale={locale} component="export-panel"
         panelProps={{ editor, exportSelectedSketch: source?.exportSelectedSketch, initialTarget: exportEntry === 'merged' ? undefined : exportEntry, onOpenFramesPdf: () => setShowFramesPdf(true), onSketchImageAppearanceRefusal: setSketchImageAppearance, onClose: () => { setShowExport(false); setExportEntry('merged') } }}
-        fallback={<div className="feature-backdrop"><section className="design-tools export-panel" role="dialog" aria-modal="true" aria-label={locale === 'en' ? 'Export' : '导出图像'}><p className="dialog-status-note" role="status">{locale === 'en' ? 'Loading panel…' : '正在加载面板…'}</p></section></div>}
-        renderFailure={failure => <div className="feature-backdrop"><section className="design-tools export-panel" role="dialog" aria-modal="true" aria-label={locale === 'en' ? 'Export' : '导出图像'}>{failure}</section></div>} />}
+        fallback={<ExportDialogFallback locale={locale} onClose={() => { setShowExport(false); setExportEntry('merged') }} />}
+        renderFailure={failure => <ExportDialogFallback locale={locale} onClose={() => { setShowExport(false); setExportEntry('merged') }} failure={failure} />} />}
       {showFramesPdf && <Suspense fallback={null}><ExportFramesPdfDialog key={`frames-pdf:${editor.sessionGeneration}`} editor={editor} onClose={() => setShowFramesPdf(false)} /></Suspense>}
       {pendingTiffImports.length > 0 && (
         <TiffPagePickerDialog

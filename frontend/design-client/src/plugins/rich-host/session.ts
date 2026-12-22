@@ -363,7 +363,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       })
       if (staged.schemaVersion < 38 && hasSchema38Features(staged))
         staged = { ...staged, schemaVersion: 38 as const }
-      const resolved = kernelLayout(staged)
+      const resolved = kernelLayout(staged, laidOutDraft ?? draft.base)
       laidOutDraft = resolved
       draft = { ...draft, document: resolved }
     } catch {
@@ -449,13 +449,13 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       throw error
     } finally { syncingDraft = false }
   }
-  function stagedView(): { document: DesignDocument; pageId: string; selection: string[] } {
+  function stagedView(derived = true): { document: DesignDocument; pageId: string; selection: string[] } {
     failIfReplaced()
     syncQueued()
     if (!draft) {
       return { document: editor.authoredDocument, pageId: editor.state.page, selection: editor.state.selection }
     }
-    if (draftNeedsLayout) resolveDraftLayout()
+    if (derived && draftNeedsLayout) resolveDraftLayout()
     return { document: draft.document, pageId: draft.pageId, selection: draft.selection }
   }
   const findParentInDoc = createSnapshotParentFinder()
@@ -1363,7 +1363,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     }
   }
   function documentView() {
-    const { document: doc, pageId, selection } = stagedView()
+    const { document: doc, pageId, selection } = stagedView(false)
     return { id: doc.id, name: doc.name, currentPageId: pageId, selection, documentColorProfile: figmaDocumentColorProfile(doc),
       pages: doc.pages.map(page => ({ id: page.id, name: page.name, childIds: page.children })) }
   }
@@ -1717,9 +1717,11 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (op === 'showUI') {
         const html = typeof body.html === 'string' ? body.html : options.uiHtml
         if (!html) throw new PluginApiError('missing_ui', 'showUI needs HTML or a manifest ui file')
-        const maxUiBytes = mode === 'codegen' && options.offlineCodegenUi === true
-          ? PLUGIN_LIMITS.codegenUiBytes
-          : PLUGIN_LIMITS.uiBytes
+        const maxUiBytes = options.sketchCompatibility
+          ? PLUGIN_LIMITS.sketchUiBytes
+          : mode === 'codegen' && options.offlineCodegenUi === true
+            ? PLUGIN_LIMITS.codegenUiBytes
+            : PLUGIN_LIMITS.uiBytes
         const uiBytes = utf8ByteLength(html)
         if (uiBytes > maxUiBytes)
           throw new PluginApiError('plugin_too_large', `Plugin UI is too large (${uiBytes} bytes; the local plugin UI panel limit is ${maxUiBytes} bytes)`)
@@ -1987,7 +1989,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         if (!Array.isArray(body.ids) || !body.ids.length || body.ids.length > PLUGIN_LIMITS.nodeReadBatch)
           throw new PluginApiError('invalid_value', `readNodeSummaries expects 1-${PLUGIN_LIMITS.nodeReadBatch} node ids`)
         const ids = body.ids.map(value => shortText(value, 'id', 80))
-        return { nodes: readNodeSummaryBatch(stagedView().document, ids, PLUGIN_LIMITS.nodeReadBatch) }
+        return { nodes: readNodeSummaryBatch(stagedView(false).document, ids, PLUGIN_LIMITS.nodeReadBatch) }
       }
       if (op === 'readNode') {
         const id = shortText(body.id, 'id', 80)
@@ -2044,7 +2046,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       }
       if (op === 'children') {
         const id = shortText(body.id, 'id', 80)
-        const { document } = stagedView()
+        const { document } = stagedView(false)
         const page = document.pages.find(item => item.id === id)
         if (page) return { ids: page.children }
         const node = document.nodes[id]

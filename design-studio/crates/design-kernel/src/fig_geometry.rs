@@ -1112,6 +1112,165 @@ pub fn round_network(
     Ok(false)
 }
 
+/// Build render curves for a closed contour that mixes straight filleted
+/// corners with authored cubic edges/handles. Rounded corners are only applied
+/// where both incident edges are straight; other segments retain their exact
+/// handles. This lets per-point corner radii and point-mode edits coexist.
+fn mixed_corner_geometry(
+    network: &Network,
+    vertex_radii: &[f64],
+    vertex_smoothings: &[f64],
+) -> Result<Option<VectorGeometry>, String> {
+    let n = network.vertices.len();
+    if n < 3
+        || network.edges.len() != n
+        || vertex_radii.len() != n
+        || vertex_smoothings.len() != n
+        || vertex_radii
+            .iter()
+            .any(|r| !r.is_finite() || !(0. ..=1e7).contains(r))
+    {
+        return Ok(None);
+    }
+    if vertex_smoothings
+        .iter()
+        .any(|s| !s.is_finite() || !(0. ..=1.).contains(s))
+    {
+        return Err("Invalid polygon corner smoothing".into());
+    }
+    if let Some(faces) = &network.filled_faces {
+        if faces.len() != 1
+            || faces[0].len() != n
+            || faces[0]
+                .iter()
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+                != n
+        {
+            return Ok(None);
+        }
+    }
+    for (i, edge) in network.edges.iter().enumerate() {
+        let next = (i + 1) % n;
+        if edge.from != network.vertices[i].id || edge.to != network.vertices[next].id {
+            return Ok(None);
+        }
+        for handle in [edge.c1, edge.c2].into_iter().flatten() {
+            if !handle.x.is_finite() || !handle.y.is_finite() {
+                return Ok(None);
+            }
+        }
+    }
+    let mut segments: Vec<(Point, Option<Point>, Option<Point>)> = Vec::with_capacity(n * 2);
+    for i in 0..n {
+        let prev = (i + n - 1) % n;
+        let next = (i + 1) % n;
+        let at = network.vertices[i].point();
+        let outgoing = &network.edges[i];
+        let before = network.vertices[prev].point();
+        let after = network.vertices[next].point();
+        let prev_edge = &network.edges[prev];
+        let straight_prev = prev_edge.c1.is_none() && prev_edge.c2.is_none();
+        let straight_next = outgoing.c1.is_none() && outgoing.c2.is_none();
+        let radius = vertex_radii[i];
+        let smoothing = vertex_smoothings[i].clamp(0., 1.);
+        let straight_segment = || {
+            let (c1, c2) =
+                match crate::vector_geometry::edge_cubic_controls(at, after, outgoing.c1, outgoing.c2)
+                {
+                    Some((c1, c2)) => (Some(c1), Some(c2)),
+                    None => (None, None),
+                };
+            (at, c1, c2)
+        };
+        if radius <= 1e-6 || !straight_prev || !straight_next {
+            segments.push(straight_segment());
+            continue;
+        }
+        let l1 = (before.x - at.x).hypot(before.y - at.y);
+        let l2 = (after.x - at.x).hypot(after.y - at.y);
+        if l1 <= 1e-9 || l2 <= 1e-9 {
+            segments.push(straight_segment());
+            continue;
+        }
+        let u = Point::new((before.x - at.x) / l1, (before.y - at.y) / l1);
+        let v = Point::new((after.x - at.x) / l2, (after.y - at.y) / l2);
+        let cross = u.x * v.y - u.y * v.x;
+        let half = (u.x * v.x + u.y * v.y).clamp(-1., 1.).acos() / 2.;
+        let bisector = (u.x + v.x).hypot(u.y + v.y);
+        if !half.is_finite() || half.sin() < 1e-12 || bisector < 1e-12 || cross.abs() < 1e-12 {
+            segments.push(straight_segment());
+            continue;
+        }
+        let spread = 1. + smoothing;
+        let distance = (radius * spread / half.tan()).min(l1 / 2.).min(l2 / 2.);
+        if !distance.is_finite() || distance <= 1e-9 {
+            segments.push(straight_segment());
+            continue;
+        }
+        let effective = distance * half.tan() / spread;
+        let entry = Point::new(at.x + u.x * distance, at.y + u.y * distance);
+        let exit = Point::new(at.x + v.x * distance, at.y + v.y * distance);
+        let reach = effective * spread / half.sin();
+        let center = Point::new(
+            at.x + (u.x + v.x) / bisector * reach,
+            at.y + (u.y + v.y) / bisector * reach,
+        );
+        let sweep = -(std::f64::consts::PI - 2. * half).copysign(cross);
+        let k = (4. / 3.) * (sweep.abs() / 4.).tan() * effective * spread;
+        let sign = sweep.signum();
+        let unit_tangent = |point: Point| {
+            let dx = point.x - center.x;
+            let dy = point.y - center.y;
+            let tx = -dy * sign;
+            let ty = dx * sign;
+            let len = tx.hypot(ty).max(1e-12);
+            Point::new(tx / len * k, ty / len * k)
+        };
+        let tin = unit_tangent(entry);
+        let tout = unit_tangent(exit);
+        let c1 = Point::new(entry.x + tin.x, entry.y + tin.y);
+        let c2 = Point::new(exit.x - tout.x, exit.y - tout.y);
+        segments.push((entry, Some(c1), Some(c2)));
+        segments.push((exit, None, None));
+    }
+    let total = segments.len();
+    if total < 3 {
+        return Ok(None);
+    }
+    let mut cleaned: Vec<(Point, Option<Point>, Option<Point>)> = Vec::with_capacity(total);
+    for i in 0..total {
+        let (point, c1, c2) = segments[i];
+        let next_point = segments[(i + 1) % total].0;
+        if c1.is_none()
+            && c2.is_none()
+            && (next_point.x - point.x).hypot(next_point.y - point.y) < 1e-9
+        {
+            continue;
+        }
+        cleaned.push((point, c1, c2));
+    }
+    if cleaned.len() < 3 {
+        return Ok(None);
+    }
+    let mut path = Path::default();
+    path.commands.push(Command::Move(cleaned[0].0));
+    let count = cleaned.len();
+    for (i, (_, c1, c2)) in cleaned.iter().enumerate() {
+        let next = cleaned[(i + 1) % count].0;
+        match (c1, c2) {
+            (Some(c1), Some(c2)) => path.commands.push(Command::Cubic(*c1, *c2, next)),
+            _ => path.commands.push(Command::Line(next)),
+        }
+    }
+    path.commands.push(Command::Close);
+    Ok(Some(VectorGeometry::from_paths(
+        &path,
+        &path,
+        &network.fill_rule,
+    )?))
+}
+
 pub(crate) fn corner_geometry(
     network: &Network,
     vertex_radii: &[f64],
@@ -1121,15 +1280,18 @@ pub(crate) fn corner_geometry(
         || network.vertices.len() != network.edges.len()
         || vertex_radii.len() != network.vertices.len()
         || vertex_smoothings.len() != network.vertices.len()
-        || network
-            .edges
-            .iter()
-            .any(|edge| edge.c1.is_some() || edge.c2.is_some())
     {
         return Ok(None);
     }
     if vertex_smoothings.iter().any(|s| !s.is_finite() || !(0. ..=1.).contains(s)) {
         return Err("Invalid polygon corner smoothing".into());
+    }
+    if network
+        .edges
+        .iter()
+        .any(|edge| edge.c1.is_some() || edge.c2.is_some())
+    {
+        return mixed_corner_geometry(network, vertex_radii, vertex_smoothings);
     }
     let mut corners = std::collections::HashMap::new();
     for ((vertex, r), s) in network.vertices.iter().zip(vertex_radii).zip(vertex_smoothings) {

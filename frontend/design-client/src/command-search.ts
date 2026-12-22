@@ -844,7 +844,27 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   }
   if (command === 'sketch-container-section') return mutable() ??
     phrase(locale, '请选择页面或分区中的画框、图形或编组', 'Select a frame, graphic or group on the page or in a section')
-  if (command === 'mask-selection') return mutable() ?? (editor.topSelection().length < 2 ? phrase(locale, '蒙版编组至少需要选择两个图层', 'Mask grouping requires at least two nodes') : undefined)
+  if (command === 'mask-selection') {
+    const owned = mutable()
+    if (owned) return owned
+    const top = editor.topSelection()
+    if (top.some(id => {
+      const node = doc.nodes[id]
+      return !node || node.kind === 'slice' || node.kind === 'section' || !!node.componentSet
+    })) return phrase(locale, '切片、分区和组件集不能用作蒙版', 'Slices, sections and component sets cannot be masks')
+    const mode = context.uiMode ?? interfacePreference.getSnapshot().uiMode
+    if (editor.state.selection.length > 1 && top.length < 2)
+      return phrase(locale, '请在同一容器内选择两个图层', 'Select two layers in the same container')
+    if (mode === 'sketch') {
+      if (top.length === 1) {
+        const target = doc.nodes[top[0]]
+        if (!target || target.instanceOrigin || (!target.visible && !target.mask))
+          return phrase(locale, '请选择可见图层', 'Select a visible layer')
+      }
+      return undefined
+    }
+    return top.length < 2 ? phrase(locale, '蒙版编组至少需要选择两个图层', 'Mask grouping requires at least two nodes') : undefined
+  }
   if (command === 'ignore-underlying-mask') return mutable() ??
     phrase(locale, '请选择可忽略底层蒙版的普通图层', 'Select a non-mask layer outside instance content')
   if (command === 'ungroup') {

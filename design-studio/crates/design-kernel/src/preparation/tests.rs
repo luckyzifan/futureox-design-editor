@@ -1721,3 +1721,79 @@ fn non_pristine_interaction_lane_keeps_embedded_fonts_and_configures_each_lane()
     assert_eq!(interaction.metadata["fontPayload"]["faces"], 1);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn shared_raster_page_switch_renders_current_page_without_stale_revision() {
+    let doc = json!({
+        "schemaVersion": 15, "id": "shared-raster-pages", "name": "shared raster pages",
+        "pages": [
+            {"id": "cover", "name": "Cover", "children": ["cover-root"], "background": "#ffffff"},
+            {"id": "typography", "name": "Typography", "children": ["type-root"], "background": "#eeeeee"}
+        ],
+        "designSystem": {"rasterAssets": {"fd-raster:00000000-0000-4000-8000-000000000001": "data:image/png;base64,iVBORw0KGgo="}},
+        "nodes": {
+            "cover-root": {"id":"cover-root","kind":"rectangle","width":32,"height":32,
+                "transform":[1,0,0,1,4,4],"fills":[{"kind":"solid","color":"#ff0000"}]},
+            "type-root": {"id":"type-root","kind":"rectangle","width":32,"height":32,
+                "transform":[1,0,0,1,8,8],"fills":[{"kind":"solid","color":"#0000ff"}]}
+        }
+    });
+    let mut session = Preparation {
+        lanes: [Lane::default(), Lane::default()],
+        owner: session_owner(),
+        sequence: 0,
+        operation: 0,
+    };
+    session
+        .request("canvas", "load_document", &[json!(doc.to_string())])
+        .unwrap();
+    let pixel = |bytes: &[u8], x: usize, y: usize| -> [u8; 4] {
+        let offset = (y * 64 + x) * 4;
+        bytes[offset..offset + 4].try_into().unwrap()
+    };
+    let expected = |page: &str| -> [u8; 4] {
+        if page == "cover" {
+            [255, 0, 0, 255]
+        } else {
+            [0, 0, 255, 255]
+        }
+    };
+    let mut first = std::collections::BTreeMap::new();
+    for profile in ["analytic", "figmaSubpixel", "figma"] {
+        for page in ["cover", "typography", "cover", "typography"] {
+            let opts = json!({"pageId":page,"width":64,"height":64,
+                "view":{"x":0,"y":0,"zoom":1},"rasterProfile":profile});
+            let reply = session
+                .request(
+                    "canvas",
+                    "render_cpu_frame",
+                    &[json!(opts.to_string()), Value::Null],
+                )
+                .unwrap_or_else(|error| panic!("profile {profile} page {page}: {error}"));
+            assert_eq!(reply.bytes.len(), 64 * 64 * 4);
+            assert_eq!(
+                pixel(&reply.bytes, 20, 20),
+                expected(page),
+                "profile {profile} page {page} draws its own layer"
+            );
+            assert_eq!(
+                pixel(&reply.bytes, 0, 0),
+                if page == "cover" {
+                    [255, 255, 255, 255]
+                } else {
+                    [238, 238, 238, 255]
+                },
+                "profile {profile} page {page} draws its own background"
+            );
+            let key = (profile, page);
+            if let Some(previous) = first.get(&key) {
+                assert_eq!(
+                    &reply.bytes, previous,
+                    "profile {profile} page {page} stays stable on revisit"
+                );
+            } else {
+                first.insert(key, reply.bytes);
+            }
+        }
+    }
+}

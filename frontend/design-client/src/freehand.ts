@@ -1,3 +1,4 @@
+import { validColor } from './color'
 import * as kernelModule from './generated/design-kernel/design_kernel'
 import { applyDrawBrushStyle, isDrawBrushStyle, type DrawBrushStyle } from './draw-brush-style'
 import type { BrushDirection, BrushTiltSample } from './vector-brush'
@@ -54,6 +55,32 @@ export const defaultBrush = (): PencilSettings => ({
 })
 export const defaultMarker = ():PencilSettings=>({width:24,color:'#f6c944',smoothing:.8,pressure:false})
 export const defaultTape = ():PencilSettings=>({width:32,color:'#9d8bd9',smoothing:.8,pressure:false})
+
+const FREEHAND_HEX6 = /^#[0-9a-f]{6}$/i
+const FREEHAND_HEX8 = /^#([0-9a-f]{6})([0-9a-f]{2})$/i
+
+/** Pencil/brush colors accept opaque sRGB hex, `#rrggbbaa` alpha hex, and
+ * authored CSS `color(srgb|display-p3 …)` values. Documents store canonical
+ * colors, so alpha hex folds into a canonical `color(srgb … / a)` string. */
+export function normalizeFreehandColor(color: string): string | null {
+  if (typeof color !== 'string') return null
+  const trimmed = color.trim()
+  if (FREEHAND_HEX6.test(trimmed)) return trimmed
+  const alphaHex = FREEHAND_HEX8.exec(trimmed)
+  if (alphaHex) {
+    const channel = (offset: number) => {
+      const value = Number.parseInt(alphaHex[1].slice(offset, offset + 2), 16) / 255
+      return String(Number(value.toFixed(8)))
+    }
+    const alpha = Number(parseInt(alphaHex[2], 16) / 255).toFixed(8).replace(/0+$/, '').replace(/\.$/, '')
+    return `color(srgb ${channel(0)} ${channel(2)} ${channel(4)} / ${alpha})`
+  }
+  return validColor(trimmed, true) ? trimmed : null
+}
+
+export function isFreehandColor(color: string): boolean {
+  return normalizeFreehandColor(color) !== null
+}
 export type FittedStroke = {
   network: Network
   widthProfile: WidthPoint[]
@@ -166,8 +193,9 @@ export function freehandNode(
   // still hold 0.25 or 250 into the kernel's supported stroke range instead of
   // rejecting every subsequent stroke with no visible feedback.
   const width = Number.isFinite(settings.width) ? Math.max(0.5, Math.min(200, settings.width)) : 1
+  const color = normalizeFreehandColor(settings.color)
   if (
-    !/^#[0-9a-f]{6}$/i.test(settings.color) ||
+    !color ||
     !Number.isFinite(settings.smoothing) || settings.smoothing <= 0 ||
     !Number.isFinite(zoom) || zoom <= 0 ||
     (tool === 'pencil' && cap !== undefined && cap !== 'butt' && cap !== 'round' && cap !== 'square')
@@ -195,17 +223,17 @@ export function freehandNode(
       n.opacity = fitted.dotPressure === 0 ? 0 : Math.max(0, Math.min(1, settings.opacity ?? 1))
       n.strokes = [
         {
-          ...stroke(settings.color, size),
+          ...stroke(color, size),
           ...(pressure ? { widthProfile: [{ position: 0, left: 1, right: 1 }, { position: 1, left: 1, right: 1 }] } : {}),
         },
       ]
-      applyDrawBrushStyle(n, { ...settings, width: size })
+      applyDrawBrushStyle(n, { ...settings, color, width: size })
       return n
     }
     const n = node('ellipse', fitted.origin.x - size / 2, fitted.origin.y - size / 2, size, size)
     n.id = id
     n.name = locale === 'en' ? (tool === 'brush' ? 'Brush dot' : 'Pencil dot') : tool === 'brush' ? '画笔点' : '铅笔点'
-    n.fills = [paint(settings.color)]
+    n.fills = [paint(color)]
     if(tool==='marker')n.opacity=.4
     if(tool==='washi-tape')n.effects=[{...effect('noise'),opacity:.12,amount:.45}]
     n.strokes = []
@@ -228,16 +256,16 @@ export function freehandNode(
     Math.hypot(first.x - lastVertex.x, first.y - lastVertex.y) <= Math.max(width * 1.5, 4 / zoom)
   if (closesLoop) {
     fitted.network.edges.push({ id: uid(), from: lastVertex!.id, to: first!.id })
-    if (tool === 'marker' || tool === 'washi-tape') n.fills = [paint(settings.color)]
+    if (tool === 'marker' || tool === 'washi-tape') n.fills = [paint(color)]
   }
   const widthProfile = closesLoop && pressure ? closedWidthProfile(fitted.widthProfile) : fitted.widthProfile
   n.opacity = Math.max(0, Math.min(1, settings.opacity ?? 1))
   if(tool==='marker'){n.name=locale === 'en' ? 'Marker path' : '马克笔路径';n.opacity=.4}
   if(tool==='washi-tape'){n.name=locale === 'en' ? 'Washi tape' : '和纸胶带';n.effects=[{...effect('noise'),opacity:.12,amount:.45}]}
   const ends = pencilEnds(tool, settings, uiMode)
-  n.strokes = [{ ...stroke(settings.color, width), ...(ends ?? {}), ...(pressure ? { widthProfile } : {}) }]
+  n.strokes = [{ ...stroke(color, width), ...(ends ?? {}), ...(pressure ? { widthProfile } : {}) }]
   if (tool === 'brush' && uiMode !== 'sketch') {
-    applyDrawBrushStyle(n, settings)
+    applyDrawBrushStyle(n, { ...settings, color })
     if (n.vectorBrush && samples.some(s => Boolean(s.tiltX) || Boolean(s.tiltY))) {
       const tiltSamples = buildBrushTiltSamples(samples)
       if (tiltSamples.length >= 2) {

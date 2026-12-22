@@ -5,7 +5,7 @@ use futureox_design_kernel::render_telemetry::RenderingTelemetry;
 use futureox_design_kernel::tile_stack::{TILE_SIZE, exact_bucket_scale};
 use futureox_design_kernel::tiled_renderer::{
     PresentDecision, RenderFeatureFlags, TileRasterSource, TileRasterizer, TiledRenderer,
-    UpdateStatus,
+    UpdateStatus, assemble_rgba,
 };
 use futureox_design_kernel::{Engine, RenderOptions, View};
 use serde_json::json;
@@ -1014,6 +1014,149 @@ fn stale_source_revision_is_rejected() {
         error.contains("revision"),
         "error names the mismatch: {error}"
     );
+}
+
+struct PrepareBumpsRevision {
+    inner: CountingSource,
+    revision: u64,
+}
+
+impl TileRasterizer for PrepareBumpsRevision {
+    fn rasterize_tile(
+        &mut self,
+        request: &futureox_design_kernel::tiled_renderer::TileRequest,
+    ) -> Result<Vec<u8>, String> {
+        self.inner.rasterize_tile(request)
+    }
+}
+
+impl TileRasterSource for PrepareBumpsRevision {
+    fn content_revision(&self) -> u64 {
+        self.revision
+    }
+
+    fn prepare(&mut self, options: &RenderOptions) -> Result<(), String> {
+        self.inner.prepare(options)?;
+        self.revision += 1;
+        Ok(())
+    }
+
+    fn spawn_worker(&self) -> Option<Box<dyn TileRasterizer + Send>> {
+        self.inner.spawn_worker()
+    }
+}
+
+#[test]
+fn source_revision_change_during_prepare_is_rejected_before_rasterising() {
+    let mut engine = Engine::new();
+    engine.load_document(&doc()).expect("document");
+    let revision = engine.content_revision();
+    let mut source = PrepareBumpsRevision {
+        inner: CountingSource::new(engine),
+        revision,
+    };
+    let mut renderer = TiledRenderer::default();
+    let options = frame(
+        View {
+            x: 0.,
+            y: 0.,
+            zoom: 1.,
+        },
+        512,
+        512,
+    );
+    let instruction = instruction(&source.inner.engine, [0., 0., 512., 512.], 1.);
+    let error = renderer
+        .update_with_instruction(&mut source, &options, &instruction, None)
+        .expect_err("prepare moved the source revision");
+    assert!(
+        error.contains("Raster source revision"),
+        "error names the mismatch: {error}"
+    );
+    assert_eq!(
+        source.inner.rasterized(),
+        0,
+        "a stale source revision must fail before any tile is rasterised"
+    );
+    assert_eq!(renderer.resident_tile_count(), 0);
+}
+
+fn shared_raster_doc() -> String {
+    json!({
+        "schemaVersion": 15, "id": "shared-raster-pages", "name": "shared raster pages",
+        "pages": [
+            {"id": "cover", "name": "Cover", "children": ["cover-root"], "background": "#ffffff"},
+            {"id": "typography", "name": "Typography", "children": ["type-root"], "background": "#eeeeee"}
+        ],
+        "designSystem": {"rasterAssets": {"fd-raster:00000000-0000-4000-8000-000000000001": "data:image/png;base64,iVBORw0KGgo="}},
+        "nodes": {
+            "cover-root": {"id":"cover-root","kind":"rectangle","width":32,"height":32,
+                "transform":[1,0,0,1,4,4],"fills":[{"kind":"solid","color":"#ff0000"}]},
+            "type-root": {"id":"type-root","kind":"rectangle","width":32,"height":32,
+                "transform":[1,0,0,1,8,8],"fills":[{"kind":"solid","color":"#0000ff"}]}
+        }
+    })
+    .to_string()
+}
+
+#[test]
+fn shared_raster_page_switch_resolves_before_deriving_instruction() {
+    let document = shared_raster_doc();
+    let mut engine = Engine::new();
+    engine.load_document(&document).expect("document");
+    let mut update_engine = Engine::new();
+    update_engine.load_document(&document).expect("document");
+    for page in ["cover", "typography", "cover", "typography"] {
+        let mut options = frame(
+            View {
+                x: 0.,
+                y: 0.,
+                zoom: 1.,
+            },
+            64,
+            64,
+        );
+        options.page_id = page.into();
+        let mut reference = Engine::new();
+        reference
+            .load_document(&document)
+            .expect("reference document");
+        let expected = reference
+            .render_unretained(&options)
+            .expect("reference frame");
+
+        let assembled = engine
+            .render_tiled_frame(&options, None)
+            .unwrap_or_else(|error| panic!("page {page}: {error}"));
+        assert_eq!(assembled.rgba, expected, "page {page} pixels");
+        let visible = engine
+            .tiled_visible_tiles(&options)
+            .unwrap_or_else(|error| panic!("page {page}: {error}"));
+        assert!(!visible.tiles.is_empty(), "page {page} has resident tiles");
+        assert!(
+            visible
+                .tiles
+                .iter()
+                .all(|tile| tile.content_revision == engine.content_revision()),
+            "page {page} reports the resolved raster revision"
+        );
+
+        let updated = update_engine
+            .update_tiled_frame(&options, None)
+            .unwrap_or_else(|error| panic!("updated page {page}: {error}"));
+        assert_eq!(
+            assemble_rgba(&updated, &options),
+            expected,
+            "updated page {page} pixels"
+        );
+        assert!(
+            updated
+                .tiles
+                .iter()
+                .all(|tile| tile.content_revision == update_engine.content_revision()),
+            "updated page {page} reports the resolved raster revision"
+        );
+    }
 }
 
 #[test]

@@ -12,6 +12,7 @@ import { canChangeSketchContainer } from './sketch-sections'
 import { Settings as DocumentSettings, Frame as FrameGlyph, Maximize, LockKeyhole, UnlockKeyhole, RectangleHorizontal, Variable } from 'lucide-react'
 import { SketchLayerStyle } from './SketchLayerStyle'
 import { SketchOffsetPathPanel } from './SketchOffsetPathPanel'
+import { isOffsetPathSupportedNode } from './offset-path-support'
 import { SketchStyleSections } from './SketchStyleSections'
 import { SketchFadeSection, canUseSketchFade, defaultSketchFade } from './SketchFadeSection'
 import { EffectsAddMenu } from './EffectsAddMenu'
@@ -882,7 +883,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const canRepeat = !n.mask && n.kind !== 'slice'
   const extraLayerControls = <>
     <VectorBrushPanel editor={editor} node={n} />
-    {n.pathOffset !== undefined && s.tool !== 'offset-path' &&
+    {n.pathOffset !== undefined && isOffsetPathSupportedNode(n) && s.tool !== 'offset-path' &&
       <SketchOffsetPathPanel key={`offset-${n.id}`} editor={editor} node={n} />}
     <BoardPanel editor={editor} node={n} onEditSpecification={onEditSpecification} />
     {(canRepeat || !!n.repeat) && <details className="figma-extra-layer-controls" open={!!n.repeat || undefined}>
@@ -1098,7 +1099,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       {sketchStyles && !sketchPoints && <div className="sketch-inspector-alignment"><AlignmentControls editor={editor} compact /></div>}
       <div className="inspector-scroll" onContextMenu={handleInspectorRowContextMenu}>
         <fieldset className="sketch-locked-fieldset" disabled={sketchLocked}>
-        {n.kind !== 'slice' && s.tool === 'offset-path' &&
+        {isOffsetPathSupportedNode(n) && s.tool === 'offset-path' &&
           <SketchOffsetPathPanel key={`offset-${n.id}`} editor={editor} node={n} activeTool />}
         {activeComponent && <ComponentPanel editor={editor} node={n} ids={ids} />}
         {insideBooleanParent && (

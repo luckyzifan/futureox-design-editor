@@ -87,6 +87,7 @@ export interface PluginBridge {
   onUiMessage(callback: (message: { pluginMessage: unknown }) => void): () => void
   onUiDrop?(callback: (message: { pluginDrop: PluginUiDrop }) => void): () => void
   onUiClosed(callback: () => void): () => void
+  onUiSketchUrl?(callback: (message: { url: string }) => void): () => void
   onUiNotice?(callback: (notice: { kind: 'network-blocked' | 'network-wildcard-unsupported' | 'message-rejected' | 'download-saved' | 'download-cancelled' | 'download-rejected' | 'dismiss-host'; filename?: string }) => void): () => void
   onLaunch(callback: (message: { grant: string }) => void): () => void
   /** Catalog rescans rotate grants; refresh cached plugin lists. */
