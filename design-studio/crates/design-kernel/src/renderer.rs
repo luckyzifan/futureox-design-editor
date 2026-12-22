@@ -7341,12 +7341,23 @@ impl Engine {
         })
     }
 
+    /// Resolve layout/page assets before deriving instruction/revision.
+    fn prepared_instruction_for(&mut self, options: &RenderOptions) -> Result<crate::render_instruction::RenderInstruction, String> {
+        let zoom = options.view.zoom;
+        if !zoom.is_finite() || zoom <= 0. {
+            return Err("Invalid camera zoom for a render instruction".into());
+        }
+        self.prepare_frame(options)?;
+        self.resolve_layout_for_page(&options.page_id)?;
+        self.render_instruction_for(options)
+    }
+
     pub fn update_tiled_frame(
         &mut self,
         options: &RenderOptions,
         damage: Option<&[crate::render_instruction::WorldRect]>,
     ) -> Result<crate::tiled_renderer::TiledFrame, String> {
-        let instruction = self.render_instruction_for(options)?;
+        let instruction = self.prepared_instruction_for(options)?;
         if options.pixel_preview.is_some() {
             return Err("Pixel preview presents a resampled frame".into());
         }
@@ -7381,7 +7392,7 @@ impl Engine {
         &mut self,
         options: &RenderOptions,
     ) -> Result<crate::tiled_renderer::TiledFrame, String> {
-        let instruction = self.render_instruction_for(options)?;
+        let instruction = self.prepared_instruction_for(options)?;
         // Ensure the level exists even before any update ran.
         self.tiled_renderer_mut()
             .tile_level_with_scale(instruction.level_scale)?;
@@ -7485,7 +7496,7 @@ impl Engine {
         use crate::tiled_renderer::{AssembledFrame, UpdateStatus, level_index_for_scale};
         // Core update only — no payload byte concatenation, the composition
         // reads residency surfaces directly.
-        let instruction = self.render_instruction_for(options)?;
+        let instruction = self.prepared_instruction_for(options)?;
         if options.pixel_preview.is_some() {
             return Err("Pixel preview presents a resampled frame".into());
         }

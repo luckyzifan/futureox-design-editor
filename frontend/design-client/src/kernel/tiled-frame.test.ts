@@ -94,3 +94,53 @@ test('settled off-bucket and fractional camera frames match the direct render', 
     engine.free()
   }
 })
+
+test('switching pages in a shared-raster document resolves the current page revision', () => {
+  const document = {
+    schemaVersion: 15,
+    id: 'shared-raster-pages',
+    name: 'shared raster pages',
+    pages: [
+      { id: 'cover', name: 'Cover', children: ['cover-root'], background: '#ffffff' },
+      { id: 'typography', name: 'Typography', children: ['type-root'], background: '#eeeeee' },
+    ],
+    designSystem: {
+      rasterAssets: { 'fd-raster:00000000-0000-4000-8000-000000000001': 'data:image/png;base64,iVBORw0KGgo=' },
+    },
+    nodes: {
+      'cover-root': {
+        id: 'cover-root', kind: 'rectangle', width: 32, height: 32,
+        transform: [1, 0, 0, 1, 4, 4],
+        fills: [{ kind: 'solid', color: '#ff0000' }],
+      },
+      'type-root': {
+        id: 'type-root', kind: 'rectangle', width: 32, height: 32,
+        transform: [1, 0, 0, 1, 8, 8],
+        fills: [{ kind: 'solid', color: '#0000ff' }],
+      },
+    },
+  }
+  const engine = new VectorEngine()
+  try {
+    engine.load_document(JSON.stringify(document))
+    for (const page of ['cover', 'typography', 'cover', 'typography']) {
+      const raw = JSON.stringify({
+        pageId: page,
+        width: 64,
+        height: 64,
+        view: { x: 0, y: 0, zoom: 1 },
+        transparent: false,
+        rasterProfile: 'analytic',
+      })
+      const tiled = engine.assemble_tiled_rgba(raw, 'null')
+      const direct = engine.render_rgba(raw)
+      expect(Buffer.compare(tiled, direct)).toBe(0)
+      const offset = (20 * 64 + 20) * 4
+      expect(Array.from(tiled.slice(offset, offset + 4))).toEqual(
+        page === 'cover' ? [255, 0, 0, 255] : [0, 0, 255, 255],
+      )
+    }
+  } finally {
+    engine.free()
+  }
+})
