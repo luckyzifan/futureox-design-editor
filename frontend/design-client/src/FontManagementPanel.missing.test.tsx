@@ -1,6 +1,5 @@
 // Real React DOM + Editor/WASM with bundled DejaVuSans.ttf; CPU only.
-// @ts-expect-error jsdom is a test-only runtime dependency.
-import { JSDOM } from 'jsdom'
+import { installDom, installTestGlobals } from './test-dom'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { readFileSync } from 'node:fs'
@@ -14,10 +13,8 @@ import { unmatchedSourceFonts } from './font-matching'
 import { font_faces_json } from './generated/design-kernel/design_kernel'
 
 const bootstrap = await vi.hoisted(async () => {
-  // @ts-expect-error jsdom is a test-only runtime dependency.
-  const { JSDOM } = await import('jsdom')
-  const dom = new JSDOM('<!doctype html><html><body></body></html>')
-  for (const name of ['window', 'document', 'navigator']) vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name])
+  const { installDom } = await import('./test-dom')
+  const dom = installDom(['window', 'document', 'navigator'], '<!doctype html><html><body></body></html>', 'about:blank')
   return dom
 })
 bootstrap.window.close()
@@ -29,11 +26,8 @@ let dom: any, root: Root, mount: HTMLDivElement
 const editors: Editor[] = []
 
 beforeEach(() => {
-  dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://font-test.invalid/' })
-  for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLButtonElement', 'HTMLInputElement', 'HTMLSelectElement', 'Node', 'Event', 'KeyboardEvent', 'CompositionEvent', 'localStorage']) {
-    vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name])
-  }
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  dom = installDom(['window', 'document', 'navigator', 'HTMLElement', 'HTMLButtonElement', 'HTMLInputElement', 'HTMLSelectElement', 'Node', 'Event', 'KeyboardEvent', 'CompositionEvent', 'localStorage'], '<!doctype html><html><body></body></html>', 'https://font-test.invalid/')
+  installTestGlobals({ IS_REACT_ACT_ENVIRONMENT: true })
   mount = document.createElement('div')
   document.body.append(mount)
   root = createRoot(mount)

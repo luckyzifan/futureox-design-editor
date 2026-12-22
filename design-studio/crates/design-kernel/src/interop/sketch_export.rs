@@ -2701,7 +2701,7 @@ pub(super) fn export_prepared_layer(
         let t = n.transform.0;
         if let Some(source) = n
             .bindings
-            .get("sketchSourceTransform")
+            .get(crate::sketch_keys::SOURCE_TRANSFORM)
             .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
             && let Some(source_matrix) = source
                 .get("matrix")
@@ -2993,7 +2993,7 @@ pub(super) fn export_prepared_layer(
         }
         let source_gradients = n
             .bindings
-            .get("sketchSourceGradients")
+            .get(crate::sketch_keys::SOURCE_GRADIENTS)
             .and_then(|raw| serde_json::from_str::<Value>(raw).ok());
         let bitmap_paint = (class == "bitmap")
             .then(|| n.fills.iter().position(|p| p.kind == "image"))
@@ -3245,7 +3245,7 @@ pub(super) fn export_prepared_layer(
         let mut keep_legacy_group_blur = false;
         if let Some(source) = n
             .bindings
-            .get("sketchSourceBlur")
+            .get(crate::sketch_keys::SOURCE_BLUR)
             .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
         {
             if source
@@ -6694,7 +6694,7 @@ fn encode_sketch(
     let sketch_srgb_tag = doc
         .design_system
         .as_ref()
-        .and_then(|system| system.sketch_containers.get("sketchDocumentColorSpace"))
+        .and_then(|system| system.sketch_containers.get(crate::sketch_keys::DOCUMENT_COLOR_SPACE))
         .and_then(Value::as_i64)
         == Some(1);
     let color_space = match doc.color_management.as_ref().map(|c| c.document_space) {
@@ -7083,7 +7083,7 @@ fn encode_sketch(
                     | "rulerData"
                     | "figDocument"
                     | "figRetainedStyles"
-                    | "sketchDocumentColorSpace"
+                    | crate::sketch_keys::DOCUMENT_COLOR_SPACE
                     | "sketchStyleAliases"
                     | "sketchCheckedLibraries"
                     | "sketchPageMetadata"

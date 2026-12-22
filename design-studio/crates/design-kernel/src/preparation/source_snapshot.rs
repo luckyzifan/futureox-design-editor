@@ -311,10 +311,10 @@ fn small_header(document: &Document) -> Document {
     let design_system = document
         .design_system
         .as_ref()
-        .and_then(|system| system.sketch_containers.get("sketchDocumentColorSpace"))
+        .and_then(|system| system.sketch_containers.get(crate::sketch_keys::DOCUMENT_COLOR_SPACE))
         .map(|value| crate::design_system::DesignSystem {
             sketch_containers: std::collections::BTreeMap::from([(
-                "sketchDocumentColorSpace".into(),
+                crate::sketch_keys::DOCUMENT_COLOR_SPACE.into(),
                 value.clone(),
             )]),
             ..Default::default()

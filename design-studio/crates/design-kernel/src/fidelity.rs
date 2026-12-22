@@ -11,7 +11,7 @@ pub(crate) fn sketch_gaussian_identity(
 ) -> bool {
     effect.kind == "gaussian-blur" && effect.gradient_blur.is_none() && effect.radius < 0.5
         && doc.color_management.is_none()
-        && crate::interop::sketch_binding(doc, node, "sketchSourceBlur").is_some()
+        && crate::interop::sketch_binding(doc, node, crate::sketch_keys::SOURCE_BLUR).is_some()
 }
 
 /// Layer-blur activation measured in actual Figma browser PNG exports at

@@ -67,11 +67,11 @@ impl<'de> Deserialize<'de> for RenderBindings {
                         | "sketchSourceFonts"
                         | crate::text_model::SOURCE_WEIGHT_AXES_BINDING
                         | "sketchLineSpacingBehaviour"
-                        | "sketchSourceGradients" => {
+                        | crate::sketch_keys::SOURCE_GRADIENTS => {
                             let val: serde_json::Value = map.next_value()?;
                             kept.insert(key.into_owned(), val);
                         }
-                        "sketchSourceBlur" | "sketchSourceStyleFontDescriptor" => {
+                        crate::sketch_keys::SOURCE_BLUR | "sketchSourceStyleFontDescriptor" => {
                             let _: IgnoredAny = map.next_value()?;
                             kept.insert(key.into_owned(), serde_json::Value::String(String::new()));
                         }
@@ -154,7 +154,7 @@ fn deserialize_render_sketch_containers<'de, D: Deserializer<'de>>(
             let mut containers = BTreeMap::new();
             while let Some(key) = map.next_key::<Cow<'de, str>>()? {
                 match key.as_ref() {
-                    "sketchDocumentColorSpace" => {
+                    crate::sketch_keys::DOCUMENT_COLOR_SPACE => {
                         let value: serde_json::Value = map.next_value()?;
                         containers.insert(key.into_owned(), value);
                     }

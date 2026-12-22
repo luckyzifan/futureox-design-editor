@@ -1656,11 +1656,11 @@ impl Engine {
             }
             if (node.backdrop_effect().is_some()
                 || node.effects.iter().any(|effect| effect.visible))
-                && crate::interop::sketch_binding(source, node, "sketchSourceBlur").is_some()
+                && crate::interop::sketch_binding(source, node, crate::sketch_keys::SOURCE_BLUR).is_some()
             {
                 // The painter checks presence only. The raw archive payload
                 // belongs to the complete document's exporter.
-                bindings.insert("sketchSourceBlur".into(), serde_json::json!(""));
+                bindings.insert(crate::sketch_keys::SOURCE_BLUR.into(), serde_json::json!(""));
             }
             if let Some(raw) =
                 crate::interop::sketch_binding(source, node, "sketchLineSpacingBehaviour")
@@ -1682,7 +1682,7 @@ impl Engine {
                 && let Some(binding) = crate::sketch_gradient::render_paint_binding(source, node)
             {
                 has_sketch_gradient = true;
-                bindings.insert("sketchSourceGradients".into(), binding);
+                bindings.insert(crate::sketch_keys::SOURCE_GRADIENTS.into(), binding);
             }
             if !bindings.is_empty() {
                 render_metadata.insert(node.id.clone(), serde_json::json!({"bindings":bindings}));
@@ -1692,7 +1692,7 @@ impl Engine {
             let mut sketch_containers =
                 std::collections::BTreeMap::from([("nodeMetadata".into(), render_metadata.into())]);
             if has_sketch_gradient {
-                sketch_containers.insert("sketchDocumentColorSpace".into(), serde_json::json!(1));
+                sketch_containers.insert(crate::sketch_keys::DOCUMENT_COLOR_SPACE.into(), serde_json::json!(1));
             }
             crate::design_system::DesignSystem {
                 sketch_containers,
@@ -2561,8 +2561,8 @@ impl Engine {
                 let node = source.nodes.get(id)?;
                 if Self::has_active_variable_bindings(&node.bindings)
                     || (id == edited_id
-                        && (node.bindings.contains_key("sketchSourceGradients")
-                            || node.bindings.contains_key("sketchSourceBlur")))
+                        && (node.bindings.contains_key(crate::sketch_keys::SOURCE_GRADIENTS)
+                            || node.bindings.contains_key(crate::sketch_keys::SOURCE_BLUR)))
                     || !node.style_refs.is_empty()
                     || !node.variable_modes.is_empty()
                     || node.component.is_some()
@@ -3488,7 +3488,7 @@ impl Engine {
                                 | "sketchFixedUnpinnedAxes"
                                 | "sketchStack"
                                 | "sketchModernLayout"
-                                | "sketchSourceTransform"
+                                | crate::sketch_keys::SOURCE_TRANSFORM
                         )
                     })
                     || !next.style_refs.is_empty()

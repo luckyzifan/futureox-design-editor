@@ -579,7 +579,7 @@ pub(crate) fn capture_rotated_local_scene(
             && let Some(binding) = crate::sketch_gradient::render_paint_binding(doc, source_node)
         {
             has_sketch_gradient = true;
-            bindings.insert("sketchSourceGradients".into(), binding);
+            bindings.insert(crate::sketch_keys::SOURCE_GRADIENTS.into(), binding);
         }
         if !bindings.is_empty() {
             render_metadata.insert(id.clone(), serde_json::json!({ "bindings": bindings }));
@@ -589,7 +589,7 @@ pub(crate) fn capture_rotated_local_scene(
         let mut sketch_containers =
             std::collections::BTreeMap::from([("nodeMetadata".into(), render_metadata.into())]);
         if has_sketch_gradient {
-            sketch_containers.insert("sketchDocumentColorSpace".into(), serde_json::json!(1));
+            sketch_containers.insert(crate::sketch_keys::DOCUMENT_COLOR_SPACE.into(), serde_json::json!(1));
         }
         crate::design_system::DesignSystem {
             sketch_containers,

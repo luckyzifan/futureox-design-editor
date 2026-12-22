@@ -1,3 +1,4 @@
+import { createExportActions } from './app-export-actions'
 import { serializeDocumentJson } from './document-compact-json'
 import { webPath } from './web-path'
 import { pageDivider } from './fig-document'
@@ -14,7 +15,7 @@ import { localizeEditHistoryLabel, translateProfessional } from './professional-
 import { FramePresetPanel } from './FramePresetPanel'
 import { SketchInsertionDialog, type SketchInsertionAnchor } from './SketchInsertionDialog'
 import { SketchDetachDialog } from './SketchDetachDialog'
-import { SketchImageAppearanceDialog, isSketchImageAppearanceRefusal, type SketchImageAppearancePrompt } from './SketchImageAppearanceDialog'
+import { SketchImageAppearanceDialog, type SketchImageAppearancePrompt } from './SketchImageAppearanceDialog'
 import { ExportRefusalChoiceDialog, type ExportRefusalChoicePrompt } from './ExportRefusalChoiceDialog'
 import { SketchSymbolDialog, type SketchSymbolTarget } from './SketchSymbolDialog'
 import { SketchMakeGridDialog } from './SketchMakeGridDialog'
@@ -147,11 +148,10 @@ import { dispatchEditorCommand, resolveDesktopEditorCommand, type EditorCommand 
 import { localizedToolLabel } from './tool-registry'
 import { canvasText } from './canvas-interface-messages'
 import { useFigExportReview } from './FigExportReview'
-import { figPresetOmissionMessage, fileMenuText } from './file-menu-messages'
-import { sketchExportBlockedLayers, sketchExportFailureNotice, sketchExportFailureText, sketchExportFallbackKind, sketchExportNoticeText } from './sketch-export-failure-text'
-import { bilingual, sketchBakedReadyText, sketchExportPathsReadyText, sketchExportReadyBaseText, sketchImageAppearanceReadyText, sketchNoPageRasterizeError, sketchRasterizedPngText } from './sketch-compat-messages'
-import { DEFAULT_SKETCH_MESH_RASTER_SIZE, sketchExportMeshPresent, useSketchExportReview } from './SketchExportReview'
-import { figExportDiscardableRefusal, figExportFailureNotice, figExportFailureText } from './fig-export-failure-text'
+import { fileMenuText } from './file-menu-messages'
+
+import { useSketchExportReview } from './SketchExportReview'
+
 import { canvasMenuItems } from './canvas-menu-model'
 import { ActivityBanner, EmptyCanvas } from './ActivityBanner'
 import { DocumentOpening, documentOpeningSuppressesCanvasLoading, openingMatches, useDocumentOpening, type DocumentOpeningStage } from './document-opening'
@@ -234,9 +234,9 @@ import { reportDesktopProgress } from './desktop-progress'
 import { guidesLockedPreference } from './guides-preferences'
 import { refreshSketchData } from './sketch-data'
 import { exportDocument, exportDocumentAsync, readDesignFile } from './persistence'
-import { saveSingleExportBytes } from './export-delivery'
+
 import { createImportedCopy } from './import-identity'
-import { exportFigInWorker, exportFigRelaxedInWorker, exportSketchBakedInWorker, exportSketchImageAppearanceInWorker, exportSketchReportInWorker } from './import-file-worker'
+
 import { ImportOwner, importStep, type ImportRequest } from './import-ownership'
 import { AppDesignToolbar } from './AppDesignToolbar'
 import {
@@ -251,7 +251,7 @@ import {
   utilityToolItems,
 } from './app-tool-catalog'
 import { useSketchWorkspaceActions } from './useSketchWorkspaceActions'
-import { ExportOwner, commitExportEdits, type ExportRequest } from './export-ownership'
+import { ExportOwner } from './export-ownership'
 export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWorkspace}={}) {
   const workspaceCanvas = useRef<HTMLDivElement>(null)
   const previewCanvas = source?.canvas ?? workspaceCanvas
@@ -646,10 +646,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [sketchImageAppearanceBusy, setSketchImageAppearanceBusy] = useState(false)
   const exportAsset = useSyncExternalStore(exports.subscribe, exports.getSnapshot)
   useEffect(() => {
-    void desktop?.setGuidesLocked?.(guidesLockedPreference.getSnapshot()).catch(() => {})
+    void desktop?.setGuidesLocked?.(guidesLockedPreference.getSnapshot()).catch(error => { recordLocalError('desktop', error) })
   }, [desktop])
   useEffect(() => {
-    if (showHome) void desktop?.clearRepresentedFile?.().catch(() => {})
+    if (showHome) void desktop?.clearRepresentedFile?.().catch(error => { recordLocalError('desktop', error) })
   }, [desktop, showHome])
   useLayoutEffect(() => {
     exports.activate(editor)
@@ -688,308 +688,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     setMenu(false)
     setPrintDialogMode(mode)
   }), [editor])
-  async function generateExport(format: 'svg' | 'png' | 'visual-svg') {
-    const trace = beginEditorAction(editor, CanvasAction.export, ActionSource.menu, 310)
-    try {
-    let request: ExportRequest | null = null
-    try {
-      if (!commitExportEdits(editor)) { trace.result(ActionOutcome.blocked, ActionReason.validation); return }
-      request = exports.begin(editor, `menu:${format}`)
-      if (!request) { trace.result(ActionOutcome.blocked, ActionReason.busy); editor.notify('已有导出任务正在进行，请等待完成后再导出', { key: 'exportBusy' }); return }
-      editor.notify('正在生成导出预览…', { key: 'exportPreviewGenerating' })
-      const module = await import('./export')
-      if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
-      const result = format === 'visual-svg'
-        ? await module.exportVisualSvg(request.document, request.page)
-        : await module.exportImage(request.document, request.page, format, format === 'svg' ? 1 : 2, undefined, request.signal)
-      if (exports.publish(request, result)) { trace.result(ActionOutcome.observed); editor.notify('导出文件已生成', { key: 'exportFileReady' }) } else trace.result(ActionOutcome.cancelled, ActionReason.superseded)
-    } catch (error) { trace.result(ActionOutcome.rejected, ActionReason.validation);
-      if (!request || request.isCurrent()) { desktopPet.event('error'); editor.notify(String(error)) }
-    } finally { if (request) exports.finish(request) }
-    } finally { trace.finish() }
-  }
-  async function generateSketchExport() {
-    const trace = beginEditorAction(editor, CanvasAction.export, ActionSource.menu, 311)
-    try {
-    if (!commitExportEdits(editor)) { trace.result(ActionOutcome.blocked, ActionReason.validation); return }
-    const request = exports.begin(editor, 'menu:sketch')
-    if (!request) { trace.result(ActionOutcome.blocked, ActionReason.busy); editor.notify('已有导出任务正在进行，请等待完成后再导出', { key: 'exportBusy' }); return }
-    setMenu(false)
-    const library = libraryWorkspace.library
-    const sketchDocument = library ? {...request.document,id:library.id} : request.document
-    try {
-      editor.notify('正在生成 Sketch 兼容文件…', { key: 'sketchExportGenerating' })
-      const hasMesh = sketchExportMeshPresent(sketchDocument)
-      let meshRasterSize = DEFAULT_SKETCH_MESH_RASTER_SIZE
-      let report = await exportSketchReportInWorker(sketchDocument, request.signal, { meshRasterSize })
-      if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
-      if (report.notices.length || hasMesh) {
-        const choice = await sketchReview.approve(report.notices, request.signal, { hasMesh })
-        if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
-        if (!choice.approved) { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
-        if (hasMesh && choice.meshRasterSize !== meshRasterSize) {
-          meshRasterSize = choice.meshRasterSize
-          report = await exportSketchReportInWorker(sketchDocument, request.signal, { meshRasterSize })
-          if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
-        }
-      }
-      const { bytes, notices } = report
-      const saved = await saveSingleExportBytes(`${request.document.name}.sketch`, bytes, { locale })
-      if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
-      if (saved.status === 'cancelled') { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
-      if (saved.status !== 'ok') { trace.result(ActionOutcome.rejected, ActionReason.validation); desktopPet.event('error'); editor.notify(saved.message); return }
-      trace.result(ActionOutcome.observed)
-      desktopPet.event('export')
-      const nodes=Object.values(request.document.nodes)
-      const grid=nodes.some(node=>node.layout?.mode==='grid')
-      const paths=nodes.some(node=>node.instance && Object.values(node.instance.overrides)
-        .some(fields=>fields.network || fields.vectorGeometry))
-      const noticesText = notices.length ? ' ' + notices.map(notice => sketchExportNoticeText(notice, locale)).join(' ') : ''
-      if (paths) {
-        notifySketchReady(sketchExportPathsReadyText(grid, locale) + noticesText)
-      } else if (grid) {
-        const message = sketchExportReadyBaseText('grid', locale) + noticesText
-        if (notices.length) notifySketchReady(message)
-        else editor.notify(message, { key: 'sketchExportReadyStaticGrid' })
-      } else if (notices.length) {
-        notifySketchReady(sketchExportReadyBaseText('notices', locale) + noticesText)
-      } else {
-        editor.notify(sketchExportReadyBaseText('plain', locale), { key: 'sketchExportReadyCompatibility' })
-      }
-    } catch (error) {
-      trace.result(ActionOutcome.rejected, ActionReason.validation)
-      if (request.isCurrent()) {
-        if (isSketchImageAppearanceRefusal(error)) {
-          desktopPet.event('error')
-          setSketchImageAppearance({
-            document: sketchDocument,
-            session: editor.sessionGeneration,
-            version: editor.state.version,
-          })
-        } else {
-          const localized = sketchExportFailureText(error, locale, id => request.document.nodes[id]?.name)
-          const fallback = sketchExportFallbackKind(error)
-          if (fallback) {
-            desktopPet.event('error')
-            setExportRefusalChoice({
-              kind: 'sketch',
-              fallback,
-              document: sketchDocument,
-              pageId: request.document.pages.some(page => page.id === editor.state.page) ? editor.state.page : request.document.pages[0]?.id,
-              label: request.document.name,
-              session: editor.sessionGeneration,
-              version: editor.state.version,
-              reason: localized ?? sketchExportFailureNotice(error, locale),
-              blockedLayers: sketchExportBlockedLayers(error, request.document, locale),
-            })
-            return
-          }
-          notifySketchExportFailure(error)
-        }
-      } else notifyDiscardedExport(request.signal.aborted)
-    }
-    finally { exports.finish(request) }
-    } finally { trace.finish() }
-  }
-  async function generateSketchImageAppearanceExport(prompt: SketchImageAppearancePrompt) {
-    if (prompt.completed) return
-    if (sketchImageAppearanceBusy) { editor.notify('已有导出任务正在进行，请等待完成后再导出', { key: 'exportBusy' }); return }
-    if (editor.sessionGeneration !== prompt.session || editor.state.version !== prompt.version) {
-      setSketchImageAppearance(null)
-      editor.notify('文档在导出拒绝后已修改，请检查当前图层并重新导出。', { key: 'exportStaleRefusal' })
-      return
-    }
-    const trace = beginEditorAction(editor, CanvasAction.export, ActionSource.menu, 3646)
-    let request: ExportRequest | null = null
-    setSketchImageAppearanceBusy(true)
-    try {
-      request = exports.begin(editor, 'menu:sketch-image-appearance')
-      if (!request) { trace.result(ActionOutcome.blocked, ActionReason.busy); editor.notify('已有导出任务正在进行，请等待完成后再导出', { key: 'exportBusy' }); return }
-      const {bytes, affectedLayers} = await exportSketchImageAppearanceInWorker(prompt.document, request.signal)
-      if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
-      const saved = await saveSingleExportBytes(`${prompt.document.name}.sketch`, bytes, { locale })
-      if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
-      if (saved.status === 'cancelled') { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
-      if (saved.status !== 'ok') { trace.result(ActionOutcome.rejected, ActionReason.validation); desktopPet.event('error'); editor.notify(saved.message); return }
-      setSketchImageAppearance(current => current === prompt ? {...current, completed: affectedLayers} : current)
-      notifySketchReady(sketchImageAppearanceReadyText(affectedLayers.length, locale))
-      desktopPet.event('export')
-      trace.result(ActionOutcome.observed)
-    } catch (error) {
-      trace.result(ActionOutcome.rejected, ActionReason.validation)
-      if (request?.isCurrent()) await notifySketchExportFailure(error)
-      else if (request) notifyDiscardedExport(request.signal.aborted)
-    } finally {
-      if (request) exports.finish(request)
-      setSketchImageAppearanceBusy(false)
-      trace.finish()
-    }
-  }
-  /** Successful Sketch flows carry their full localized sentence (including
-   * per-layer notices) so the English status presentation never drops details. */
-  function notifySketchReady(message: string) {
-    editor.notify(message, { key: 'sketchExportReadyNotices', error: message })
-  }
-  /** A failed Sketch export must remain visible until the user acts, even when
-   * the worker/kernel error is not a known refusal token. */
-  async function notifySketchExportFailure(error: unknown, notifyPet = true) {
-    if (notifyPet) desktopPet.event('error')
-    editor.notify(sketchExportFailureNotice(error, 'zh-CN'), {
-      key: 'sketchExportFailed', error: sketchExportFailureNotice(error, 'en'),
-    })
-  }
-  /** A failed native `.fig` export must remain visible until the user acts. */
-  function notifyFigExportFailure(error: unknown, notifyPet = true) {
-    if (notifyPet) desktopPet.event('error')
-    editor.notify(figExportFailureNotice(error, 'zh-CN'), {
-      key: 'figExportFailed', error: figExportFailureNotice(error, 'en'),
-    })
-  }
-  function notifyExportBusy() {
-    editor.notify('已有导出任务正在进行，请等待完成后再导出', { key: 'exportBusy' })
-  }
-  /** A finished or failed export whose request is no longer current must never
-   * end silently: the progress note disappears and no file is written. */
-  function notifyDiscardedExport(aborted: boolean) {
-    editor.notify(
-      aborted ? '导出已取消' : '导出期间文档或选区发生变化，本次结果已丢弃，未写出任何文件。请重新导出。',
-      aborted ? { key: 'exportCancelled' } : { key: 'exportDiscarded' },
-    )
-  }
-  async function generateFigExport() {
-    const trace = beginEditorAction(editor, CanvasAction.export, ActionSource.menu, 315)
-    let request: ExportRequest | null = null
-    try {
-      if (!commitExportEdits(editor)) { trace.result(ActionOutcome.blocked, ActionReason.validation); return }
-      request = exports.begin(editor, 'menu:fig')
-      if (!request) { trace.result(ActionOutcome.blocked, ActionReason.busy); notifyExportBusy(); return }
-      setMenu(false)
-      editor.notify('正在生成原生 .fig 文件…', { key: 'figExportGenerating' })
-      const { bytes, omittedPresetFormats, fidelityNotes } = await exportFigInWorker(request.document, request.signal)
-      if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
-      if (fidelityNotes?.length) {
-        const approved = await figReview.approve(fidelityNotes, request.signal)
-        if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
-        if (!approved) { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
-      }
-      const saved = await saveSingleExportBytes(`${request.document.name || 'design'}.fig`, bytes, { locale })
-      if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
-      if (saved.status === 'cancelled') { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
-      if (saved.status !== 'ok') { trace.result(ActionOutcome.rejected, ActionReason.validation); desktopPet.event('error'); editor.notify(saved.message); return }
-      trace.result(ActionOutcome.observed)
-      desktopPet.event('export')
-      editor.notify(omittedPresetFormats.length
-        ? figPresetOmissionMessage(omittedPresetFormats, locale)
-        : locale === 'en' ? 'Native .fig archive exported.' : '原生 .fig 文件已生成')
-    } catch (error) {
-      trace.result(ActionOutcome.rejected, ActionReason.validation)
-      if (!request || request.isCurrent()) {
-        desktopPet.event('error')
-        const localized = figExportFailureText(error, locale)
-        if (figExportDiscardableRefusal(error)) {
-          const document = request?.document ?? editor.state.doc
-          setExportRefusalChoice({
-            kind: 'fig',
-            document,
-            label: document.name || 'design',
-            session: editor.sessionGeneration,
-            version: editor.state.version,
-            reason: localized ?? figExportFailureNotice(error, locale),
-          })
-        }
-        notifyFigExportFailure(error, false)
-      }
-      else notifyDiscardedExport(request.signal.aborted)
-    }
-    finally {
-      if (request) exports.finish(request)
-      trace.finish()
-    }
-  }
-  async function generateRefusalChoiceExport(prompt: ExportRefusalChoicePrompt) {
-    if (exportRefusalChoiceBusy) { notifyExportBusy(); return }
-    if (editor.sessionGeneration !== prompt.session || editor.state.version !== prompt.version) {
-      setExportRefusalChoice(null)
-      editor.notify('文档在导出拒绝后已修改，请检查当前图层并重新导出。', { key: 'exportStaleRefusal' })
-      return
-    }
-    const trace = beginEditorAction(editor, CanvasAction.export, ActionSource.menu, 3646)
-    let request: ExportRequest | null = null
-    setExportRefusalChoiceBusy(true)
-    try {
-      request = exports.begin(editor, 'menu:export-refusal-choice')
-      if (!request) { trace.result(ActionOutcome.blocked, ActionReason.busy); notifyExportBusy(); return }
-      if (prompt.kind === 'fig') {
-        const { bytes, discardedFeatures, fidelityNotes, omittedPresetFormats } = await exportFigRelaxedInWorker(prompt.document, request.signal, prompt.pageId)
-        if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
-        // The strict encoder reports its first refusal. Review the entire
-        // compatibility copy before writing, including any additional losses.
-        setExportRefusalChoice(null)
-        const approved = await figReview.approve([...discardedFeatures, ...(fidelityNotes ?? [])], request.signal)
-        if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
-        if (!approved) { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
-        const saved = await saveSingleExportBytes(`${prompt.label || 'design'}.fig`, bytes, { locale })
-        if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
-        if (saved.status === 'cancelled') { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
-        if (saved.status !== 'ok') { trace.result(ActionOutcome.rejected, ActionReason.validation); desktopPet.event('error'); editor.notify(saved.message); return }
-        trace.result(ActionOutcome.observed)
-        desktopPet.event('export')
-        const summary = locale === 'en' ? 'Compatibility .fig copy exported.' : '已导出兼容 .fig 副本。'
-        editor.notify(omittedPresetFormats.length ? figPresetOmissionMessage(omittedPresetFormats, locale) : summary)
-      } else if (prompt.fallback === 'rasterize-png') {
-        const pageId = prompt.pageId && prompt.document.pages.some(page => page.id === prompt.pageId)
-          ? prompt.pageId : prompt.document.pages[0]?.id
-        if (!pageId) throw new Error(sketchNoPageRasterizeError(locale))
-        const { exportImage } = await import('./export')
-        const asset = await exportImage(prompt.document, pageId, 'png', 1, undefined, request.signal)
-        if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
-        const png = new Uint8Array(await asset.blob.arrayBuffer())
-        const saved = await saveSingleExportBytes(`${prompt.label || 'design'}.png`, png, { locale, mimeType: 'image/png' })
-        if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
-        if (saved.status === 'cancelled') { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
-        if (saved.status !== 'ok') { trace.result(ActionOutcome.rejected, ActionReason.validation); desktopPet.event('error'); editor.notify(saved.message); return }
-        trace.result(ActionOutcome.observed)
-        desktopPet.event('export')
-        setExportRefusalChoice(null)
-        notifySketchReady(sketchRasterizedPngText(saved.displayName || 'PNG', locale))
-      } else {
-        const hasMesh = sketchExportMeshPresent(prompt.document)
-        let meshRasterSize = DEFAULT_SKETCH_MESH_RASTER_SIZE
-        let report = await exportSketchBakedInWorker(prompt.document, request.signal, { meshRasterSize })
-        if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
-        if (report.notices.length || hasMesh) {
-          const choice = await sketchReview.approve(report.notices, request.signal, { hasMesh })
-          if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
-          if (!choice.approved) { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
-          if (hasMesh && choice.meshRasterSize !== meshRasterSize) {
-            meshRasterSize = choice.meshRasterSize
-            report = await exportSketchBakedInWorker(prompt.document, request.signal, { meshRasterSize })
-            if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
-          }
-        }
-        const { bytes, baked, notices } = report
-        const saved = await saveSingleExportBytes(`${prompt.label || 'design'}.sketch`, bytes, { locale })
-        if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
-        if (saved.status === 'cancelled') { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
-        if (saved.status !== 'ok') { trace.result(ActionOutcome.rejected, ActionReason.validation); desktopPet.event('error'); editor.notify(saved.message); return }
-        trace.result(ActionOutcome.observed)
-        desktopPet.event('export')
-        setExportRefusalChoice(null)
-        const noticesText = notices.length ? ' ' + notices.map(notice => sketchExportNoticeText(notice, locale)).join(' ') : ''
-        notifySketchReady(sketchBakedReadyText(baked, locale) + noticesText)
-      }
-    } catch (error) {
-      trace.result(ActionOutcome.rejected, ActionReason.validation)
-      if (!request || request.isCurrent()) {
-        if (prompt.kind === 'fig') notifyFigExportFailure(error)
-        else await notifySketchExportFailure(error)
-      } else notifyDiscardedExport(request.signal.aborted)
-    } finally {
-      if (request) exports.finish(request)
-      setExportRefusalChoiceBusy(false)
-      trace.finish()
-    }
-  }
+  const { generateExport, generateSketchExport, generateFigExport, generateSketchImageAppearanceExport, generateRefusalChoiceExport } = createExportActions({
+    editor, locale, exports, setSketchImageAppearance, setExportRefusalChoice, exportRefusalChoiceBusy, setExportRefusalChoiceBusy,
+    figReview, sketchReview, sketchImageAppearanceBusy, setSketchImageAppearanceBusy,
+    setMenu: open => setMenu(open), currentLibrary: () => libraryWorkspace.library,
+  })
   function handleRefreshSketchData() {
     if (!commitPendingEdits(editor)) return
     try {
@@ -2968,7 +2671,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       flushSync(() => setShowSettings(false))
       // Pause the host's 20s unresponsive-renderer watchdog while the user
       // reads the save-confirmation dialog or waits for a large save to finish.
-      void desktop.acknowledgeClose?.({ requestId, state: 'awaiting-user' }).catch(() => {})
+      void desktop.acknowledgeClose?.({ requestId, state: 'awaiting-user' }).catch(error => { recordLocalError('desktop', error) })
       void (ready && desktopSession ? desktopSession.requestClose() : Promise.resolve(false))
         .then(async (approved) => {
           const allow = approved && !!desktopSession?.closeReady
@@ -3105,7 +2808,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }
   function closeOrphanLargeResult(result: DesktopResult<LargeDocumentStatus> | undefined) {
     if (desktop?.largeDocument && result?.status === 'ok') {
-      void desktop.largeDocument.close({ owner: result.owner, expectedRevision: result.revision }).catch(() => {})
+      void desktop.largeDocument.close({ owner: result.owner, expectedRevision: result.revision }).catch(error => { recordLocalError('desktop', error) })
     }
   }
   async function handleDelegatedNativeOpen(
@@ -3413,7 +3116,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     renderWorkbench={workspace=><App sourceWorkspace={workspace}/>}
     onExit={file=>{onLargeOpening('failed');setLargeDocument(null);if(file)queueMicrotask(()=>void importDesignFile(file))}}
     onPrepareWindowClose={async requestId=>{
-      void desktop.acknowledgeClose?.({ requestId, state: 'awaiting-user' }).catch(() => {})
+      void desktop.acknowledgeClose?.({ requestId, state: 'awaiting-user' }).catch(error => { recordLocalError('desktop', error) })
       const approved=!!desktopSession&&await desktopSession.requestClose()
       const allow=approved&&!!desktopSession?.closeReady
       if(!allow){

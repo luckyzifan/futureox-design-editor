@@ -1363,7 +1363,7 @@ pub(super) fn inactive_retained_noise(node: &Node, part: &Value, borders: bool) 
             .get(if borders {
                 "sketchSourceStrokeGradients"
             } else {
-                "sketchSourceGradients"
+                crate::sketch_keys::SOURCE_GRADIENTS
             })
             .and_then(|s| serde_json::from_str::<Value>(s).ok())
             .and_then(|v| v.as_object().cloned())

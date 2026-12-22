@@ -1402,7 +1402,7 @@ impl<'a> Importer<'a> {
         if rotation != 0. || flip.iter().any(|v| *v) {
             node.transform = layer_transform([x, y, node.width, node.height], rotation, flip);
             node.bindings.insert(
-                "sketchSourceTransform".into(),
+                crate::sketch_keys::SOURCE_TRANSFORM.into(),
                 json!({
                     "frame": [x,y,node.width,node.height], "rotation":rotation,
                     "flip":flip, "matrix":node.transform.0,
@@ -1483,7 +1483,7 @@ impl<'a> Importer<'a> {
                 .collect();
             if !source_gradients.is_empty() {
                 node.bindings.insert(
-                    "sketchSourceGradients".into(),
+                    crate::sketch_keys::SOURCE_GRADIENTS.into(),
                     json!(source_gradients).to_string(),
                 );
             }
@@ -1575,7 +1575,7 @@ impl<'a> Importer<'a> {
                 .any(|b| sketch_blur_enabled(b) || f64_at(b, "radius") > 0. || b["type"] == 4)
             {
                 node.bindings.insert(
-                    "sketchSourceBlur".into(),
+                    crate::sketch_keys::SOURCE_BLUR.into(),
                     json!({
                         "blur":source_blurs.first(), "blurs":style.get("blurs"),
                         "effects":blur_projection(&node.effects),
@@ -3032,7 +3032,7 @@ impl<'a> Importer<'a> {
                     // Sketch composites style.fills (tints / gradient overlays)
                     // ON TOP OF the bitmap pixels, so the bitmap sits at index 0.
                     node.fills.insert(0, p);
-                    if let Some(raw_gradients) = node.bindings.get("sketchSourceGradients")
+                    if let Some(raw_gradients) = node.bindings.get(crate::sketch_keys::SOURCE_GRADIENTS)
                         && let Ok(Value::Object(map)) = serde_json::from_str::<Value>(raw_gradients)
                     {
                         let mut shifted = Map::new();
@@ -3041,7 +3041,7 @@ impl<'a> Importer<'a> {
                             shifted.insert(key, v);
                         }
                         node.bindings.insert(
-                            "sketchSourceGradients".into(),
+                            crate::sketch_keys::SOURCE_GRADIENTS.into(),
                             Value::Object(shifted).to_string(),
                         );
                     }
@@ -3065,7 +3065,7 @@ impl<'a> Importer<'a> {
                 }
                 if self.legacy_transparent_artboards {
                     node.fills.clear();
-                    node.bindings.remove("sketchSourceGradients");
+                    node.bindings.remove(crate::sketch_keys::SOURCE_GRADIENTS);
                 }
                 if bool_at(layer, "hasBackgroundColor")
                     && let Some(background) = layer.get("backgroundColor")
@@ -3275,7 +3275,7 @@ impl<'a> Importer<'a> {
                 // rendering only hasBackgroundColor + backgroundColor.
                 if class == "artboard" && self.legacy_transparent_artboards {
                     node.fills.clear();
-                    node.bindings.remove("sketchSourceGradients");
+                    node.bindings.remove(crate::sketch_keys::SOURCE_GRADIENTS);
                 }
                 if bool_at(layer, "hasBackgroundColor")
                     && let Some(bg) = layer.get("backgroundColor")

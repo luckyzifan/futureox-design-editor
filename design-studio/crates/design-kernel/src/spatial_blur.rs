@@ -174,7 +174,7 @@ fn sketch_effect<'a>(doc: &Document, node: &'a Node, matrix: Transform) -> Optio
     }
     let mut visible = node.effects.iter().filter(|effect| effect.visible);
     let effect = visible.next().filter(|effect| effect.kind == "motion-blur")?;
-    (visible.next().is_none() && crate::interop::sketch_binding(doc, node, "sketchSourceBlur").is_some())
+    (visible.next().is_none() && crate::interop::sketch_binding(doc, node, crate::sketch_keys::SOURCE_BLUR).is_some())
         .then_some(effect)
 }
 

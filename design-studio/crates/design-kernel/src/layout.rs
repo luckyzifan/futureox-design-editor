@@ -1992,7 +1992,7 @@ fn authored_sketch_frame(doc: &Document, node: &Node) -> Option<([f64; 4], f64, 
     let value: serde_json::Value = serde_json::from_str(crate::interop::sketch_binding(
         doc,
         node,
-        "sketchSourceTransform",
+        crate::sketch_keys::SOURCE_TRANSFORM,
     )?)
     .ok()?;
     let frame = value.get("frame")?.as_array()?;
@@ -2172,12 +2172,12 @@ fn constrain_transparent_group_members(
                 resize(n, nw, nh);
                 n.transform.0[4] = (nx - next_ox) - (c_m * n.height).min(0.);
                 n.transform.0[5] = (ny - next_oy) - (b * n.width).min(0.);
-                if n.bindings.contains_key("sketchSourceTransform")
+                if n.bindings.contains_key(crate::sketch_keys::SOURCE_TRANSFORM)
                     && let Some((frame, rotation, flip)) =
                         crate::sketch::geometry::frame_placement(n.transform, n.width, n.height)
                 {
                     n.bindings.insert(
-                        "sketchSourceTransform".into(),
+                        crate::sketch_keys::SOURCE_TRANSFORM.into(),
                         serde_json::json!({
                             "frame": frame,
                             "rotation": rotation,
@@ -2220,9 +2220,9 @@ fn constrain_transparent_group_members(
                     rotation,
                     flip,
                 );
-                if n.bindings.contains_key("sketchSourceTransform") {
+                if n.bindings.contains_key(crate::sketch_keys::SOURCE_TRANSFORM) {
                     n.bindings.insert(
-                        "sketchSourceTransform".into(),
+                        crate::sketch_keys::SOURCE_TRANSFORM.into(),
                         serde_json::json!({
                             "frame": [local_x, local_y, n.width, n.height],
                             "rotation": rotation,
@@ -2500,7 +2500,7 @@ fn constrain(
                         resize(n, nw, nh);
                         n.transform.0[4] = nx - (c_m * n.height).min(0.);
                         n.transform.0[5] = ny - (b * n.width).min(0.);
-                        if n.bindings.contains_key("sketchSourceTransform")
+                        if n.bindings.contains_key(crate::sketch_keys::SOURCE_TRANSFORM)
                             && let Some((frame, rotation, flip)) =
                                 crate::sketch::geometry::frame_placement(
                                     n.transform,
@@ -2509,7 +2509,7 @@ fn constrain(
                                 )
                         {
                             n.bindings.insert(
-                                "sketchSourceTransform".into(),
+                                crate::sketch_keys::SOURCE_TRANSFORM.into(),
                                 serde_json::json!({
                                     "frame": frame,
                                     "rotation": rotation,
@@ -2606,9 +2606,9 @@ fn constrain(
                             rotation,
                             flip,
                         );
-                        if n.bindings.contains_key("sketchSourceTransform") {
+                        if n.bindings.contains_key(crate::sketch_keys::SOURCE_TRANSFORM) {
                             n.bindings.insert(
-                                "sketchSourceTransform".into(),
+                                crate::sketch_keys::SOURCE_TRANSFORM.into(),
                                 serde_json::json!({
                                     "frame": [x, y, n.width, n.height],
                                     "rotation": rotation,
