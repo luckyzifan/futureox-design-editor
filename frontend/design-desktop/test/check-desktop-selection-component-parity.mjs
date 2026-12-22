@@ -76,7 +76,7 @@ await withGhentWindow(async ({ page, app, expect, row, tree, canvas, press }) =>
   await press('Meta+z')
   await expect.poll(selection).toEqual(instance)
 
-  await press('Meta+Alt+s')
+  await press('Meta+Alt+Shift+s')
   await expect(page.locator('.editor-shell')).toHaveAttribute('data-ui-mode','sketch')
   await press('Control+Alt+Meta+k')
   assert.deepEqual(await selection(),instance)

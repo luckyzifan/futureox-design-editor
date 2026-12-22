@@ -35,7 +35,9 @@ function sourceForHost(source: string): string {
 
 export function SketchRunScriptDialog({ editor }: { editor: Editor }) {
   const open = useSyncExternalStore(subscribeSketchRunScript, sketchRunScriptOpen, () => false)
-  if (!open) return null
+  const { uiMode } = useInterfacePreferences()
+  useEffect(() => { if (uiMode !== 'sketch' && open) closeSketchRunScript() }, [open, uiMode])
+  if (uiMode !== 'sketch' || !open) return null
   return <RunScriptDialog editor={editor} />
 }
 
