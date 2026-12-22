@@ -330,6 +330,7 @@ fn sanitize_local_capture_node(node: &mut crate::scene::Node) {
     node.variable_modes.clear();
     node.style_refs.clear();
     node.sketch_layer_style_overridden = false;
+    node.sketch_text_style_overridden = false;
     node.export_settings.clear();
     node.guides.clear();
     node.layout_grid = None;

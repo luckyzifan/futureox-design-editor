@@ -584,6 +584,58 @@ describe('Sketch plugin compatibility & masking API regressions (#4347, #4343, #
     }
   })
 
+  it('#5214 reports the unsupported native NSOpenPanel file chooser for RecursiveExport-style brackets without mutating state', async () => {
+    const recursiveExportScript = `${Array(9).fill('// RecursiveExport fixture context').join('\n')}
+      var onRun = function(context) {
+        var sketch = require('sketch')
+        const UI = require("sketch/ui");
+        var exportDir = "";
+        function browseForDirectory() {
+          var title = 'Select a directory for export');
+          var openDialog = [NSOpenPanel openPanel];
+          [openDialog setCanChooseFiles:false];
+          [openDialog setCanChooseDirectories:true];
+          [openDialog setAllowsMultipleSelection:false];
+          [openDialog setCanCreateDirectories:true];
+          [openDialog setTitle:title];
+          if( [openDialog runModal] == NSOKButton ) {
+            var url = [[openDialog URLs] firstObject];
+            exportDir = url.absoluteString();
+          }
+        }
+        UI.message("Please select some layers to recurse and export");
+      }
+    `
+    const entries = makeSketchEntries(
+      {
+        name: 'RecursiveExport',
+        identifier: 'com.example.sketch.6a1d451c-3dd8-470e-8768-c1e784d9e0e1',
+        version: 1.0,
+        commands: [{ script: 'script.js', name: 'RecursiveExport', handlers: { run: 'onRun' }, identifier: 'run' }],
+      },
+      { 'script.js': recursiveExportScript },
+    )
+    expect(detectCocoaScriptObjCSyntax('[NSOpenPanel openPanel]')).toMatchObject({
+      line: 1, snippet: '[NSOpenPanel openPanel]', receiver: 'NSOpenPanel', selector: 'openPanel',
+    })
+    for (const bundle of [pluginBundleFromZip(zipSync(entries)), await pluginBundleFromFiles(makeFolderFiles(entries))]) {
+      const doc = blank('RecursiveExport')
+      const shape = node('rectangle', 0, 0, 40, 40)
+      doc.nodes[shape.id] = shape
+      doc.pages[0].children.push(shape.id)
+      const ed = makeEditor(doc)
+      ed.select([shape.id])
+      const beforeFd = encodeDocumentBinary(ed.authoredDocument)
+      await expect(openPlugin(ed, bundle, { command: 'run' })).rejects.toMatchObject({
+        code: 'unsupported_api',
+        message: expect.stringMatching(/script\.js.*line 16.*NSOpenPanel.*not supported/i),
+      })
+      expect(encodeDocumentBinary(ed.authoredDocument)).toEqual(beforeFd)
+      expect(ed.state.selection).toEqual([shape.id])
+      expect(ed.canUndo).toBe(false)
+    }
+  })
+
   it('#4309 surfaces an explicit unsupported_api diagnostic for CocoaScript Objective-C bracket selector syntax on both commands', async () => {
     const entries = makeSketchEntries(
       {

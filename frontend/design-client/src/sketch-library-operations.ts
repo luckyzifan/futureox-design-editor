@@ -173,12 +173,14 @@ export async function importSketchLibraryFile(
   try {
     const prepared = await readAndPrepareLibrary(editor, file, locale, activeRequest, options)
     const pkg = prepared.package
+    activeRequest.assertCurrent()
     const result = editor.change('安装组件库', draft => {
       installLibrary(draft, pkg, prepared.sourceFormat === 'fig' || prepared.sourceFormat === 'fd')
     })
     if (result.status === 'rejected') {
       throw new Error(editor.state.message || libraryMessage(locale, '无法安装组件库', 'The library could not be installed'))
     }
+    activeRequest.assertCurrent()
     if (file.name.toLowerCase().endsWith('.sketch')) {
       const installed = editor.authoredDocument.designSystem?.libraries[pkg.id]
       if (!installed || installed.digest !== pkg.digest) {
@@ -194,7 +196,8 @@ export async function importSketchLibraryFile(
       package: pkg,
       enabled: true,
     })
-    if (file.name.toLowerCase().endsWith('.sketch')) {
+    if (file.name.toLowerCase().endsWith('.sketch') && activeRequest.isCurrent() &&
+        editor.authoredDocument.designSystem?.libraries[pkg.id]?.digest === pkg.digest) {
       registerLibrarySource(editor, pkg.id, file, undefined, pkg)
     }
     return { package: pkg, warnings: prepared.warnings, updated: prepared.updated }

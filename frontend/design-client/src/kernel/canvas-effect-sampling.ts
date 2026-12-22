@@ -1,4 +1,4 @@
-import type { DesignDocument } from '../model'
+import type { DesignDocument, DesignNode } from '../model'
 
 const filteredEffects = new Set(['blur', 'background-blur', 'shadow', 'inner-shadow', 'glass'])
 
@@ -53,4 +53,21 @@ export function pageHasSketchBackdrop(
     for (const child of node.children) pending.push(child)
   }
   return false
+}
+
+/** Whole-view commits avoid changing the shadow crop during undo. They also
+ * keep a selected texture from building the same overlapping displacement
+ * fields once per neighbour. Sketch backdrops require the tile lattice. */
+export function needsEffectViewport(
+  filtered: boolean, sketchBackdrop: boolean, leaf: DesignNode | undefined, history: boolean,
+): boolean {
+  return !sketchBackdrop && (history && filtered ||
+    !!leaf?.effects.some(fx => fx.visible && fx.kind === 'texture' && fx.texture?.clipToShape))
+}
+
+export function effectRepairBounds<T extends { x: number; y: number; w: number; h: number }>(
+  damage: T | undefined | null, width: number, height: number, canonical: boolean,
+) {
+  return damage && canonical && width * height <= 4_194_304
+    ? { x: 0, y: 0, w: width, h: height } : damage
 }

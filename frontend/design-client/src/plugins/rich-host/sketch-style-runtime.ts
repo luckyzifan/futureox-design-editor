@@ -187,6 +187,7 @@ export const SKETCH_STYLE_SOURCE = `
           const fills = node.fills
           return Array.isArray(fills) && fills[0] ? rgbaToSketchHex(fills[0].color, fills[0].opacity) : '#000000ff'
         }
+        if (prop === 'immutableModelObject') return function () { return __makeLocalSketchModelObject(node, 'style') }
         return undefined
       },
       set: function (_t, prop, value) {

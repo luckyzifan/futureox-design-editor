@@ -646,6 +646,21 @@ export function figmaSliceIncludesPageBackground(
   return figmaMode || figReceipt(doc)?.source === 'figma'
 }
 
+/** Resolve a user selection to one exact export target. A lone slice keeps its
+ * authored crop/background semantics; every other selection isolates its roots. */
+export function selectionExportTarget(
+  doc: DesignDocument, selection: readonly string[], figmaMode = false,
+): ExportTarget {
+  if (selection.length === 1 && doc.nodes[selection[0]]?.kind === 'slice') {
+    const slice = sliceExportTarget(doc, selection[0])
+    if (slice.kind === 'slice' && figmaSliceIncludesPageBackground(doc, doc.nodes[selection[0]], figmaMode)) {
+      return { ...slice, includePageBackground: true }
+    }
+    return slice
+  }
+  return { kind: 'selection', nodeIds: [...selection] }
+}
+
 export function layerPresetTarget(
   doc: DesignDocument, node: DesignNode, setting: Pick<ExportSetting, 'includeBoundingBox'>, figmaMode = false,
 ): ExportTarget {

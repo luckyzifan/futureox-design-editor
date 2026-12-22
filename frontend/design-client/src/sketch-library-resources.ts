@@ -114,13 +114,17 @@ export function inheritSketchTypography(n: DesignNode, from:unknown, to:unknown)
   const before=from as Typography, after=to as Typography
   const includeColor = after.includeColor !== false
   const includeAlignment = after.includeAlignment !== false
+  const forcedColor = before.includeColor === false && includeColor
+  const colorIncluded = includeColor && (forcedColor || before.color !== after.color)
+  const forcedAlignment = before.includeAlignment === false && includeAlignment
+  const alignmentIncluded = includeAlignment && (forcedAlignment || before.align !== after.align)
   if (before.fontSize !== after.fontSize)
     inheritLibraryTextSize(n, { fontSize: before.fontSize ?? 16 }, after)
-  if (includeColor && before.color !== after.color && after.color && !n.styleRefs?.fills && !n.bindings?.['fills.0.color']) {
+  if (colorIncluded && after.color && !n.styleRefs?.fills && !n.bindings?.['fills.0.color']) {
     const base = n.fills[0], previous = before.color ?? base?.color
-    if (base?.kind === 'solid' && base.color === previous) base.color = after.color
+    if (base?.kind === 'solid' && (forcedColor || base.color === previous)) base.color = after.color
     if (!base) n.fills.push(paint(after.color))
-    for (const run of n.textRuns ?? []) if (run.color && run.color === previous) run.color = after.color
+    for (const run of n.textRuns ?? []) if (run.color && (forcedColor || run.color === previous)) run.color = after.color
   }
   const previousHeight = before.lineHeightAuto ? 0 :
     before.lineHeightPixels ?? (before.lineHeight ?? 1.35) * (before.fontSize ?? 16)
@@ -132,6 +136,14 @@ export function inheritSketchTypography(n: DesignNode, from:unknown, to:unknown)
     }
     if (before.weight !== after.weight && after.weight !== undefined && n.textStyle.weight === (before.weight ?? 400)) {
       n.textStyle.weight = after.weight
+    }
+    if (before.italic !== after.italic && after.italic !== undefined && (n.textStyle.italic ?? false) === (before.italic ?? false)) {
+      if (after.italic) n.textStyle.italic = true
+      else delete n.textStyle.italic
+    }
+    if (before.textCase !== after.textCase && after.textCase !== undefined && (n.textStyle.textCase ?? 'original') === (before.textCase ?? 'original')) {
+      if (after.textCase === 'original') delete n.textStyle.textCase
+      else n.textStyle.textCase = after.textCase
     }
     if (before.letterSpacing !== after.letterSpacing && after.letterSpacing !== undefined && n.textStyle.letterSpacing === (before.letterSpacing ?? 0)) {
       n.textStyle.letterSpacing = after.letterSpacing
@@ -149,21 +161,43 @@ export function inheritSketchTypography(n: DesignNode, from:unknown, to:unknown)
     if (before.paragraphIndent !== after.paragraphIndent && after.paragraphIndent !== undefined) {
       n.textStyle.paragraphIndent = after.paragraphIndent
     }
-    if (includeAlignment && before.align !== after.align && after.align && n.textStyle.align === (before.align ?? 'start')) {
+    if (alignmentIncluded && after.align && (forcedAlignment || n.textStyle.align === (before.align ?? 'start'))) {
       n.textStyle.align = after.align
+    }
+    if (includeAlignment && before.verticalAlign !== after.verticalAlign && after.verticalAlign &&
+        (n.textStyle.verticalAlign ?? 'top') === (before.verticalAlign ?? 'top')) {
+      n.textStyle.verticalAlign = after.verticalAlign
     }
   }
   for (const run of n.textRuns ?? []) {
     if (before.weight !== after.weight && run.weight === before.weight) run.weight = after.weight
+    if (before.italic !== after.italic && after.italic !== undefined && (run.italic ?? before.italic ?? false) === (before.italic ?? false)) {
+      if (after.italic) run.italic = true
+      else delete run.italic
+    }
+    if (before.textCase !== after.textCase && after.textCase !== undefined && (run.textCase ?? before.textCase ?? 'original') === (before.textCase ?? 'original')) {
+      if (after.textCase === 'original') delete run.textCase
+      else run.textCase = after.textCase
+    }
     if (before.letterSpacing !== after.letterSpacing && run.letterSpacing === before.letterSpacing)
       run.letterSpacing = after.letterSpacing
     const p = run.paragraph
     if (!p) continue
-    if (includeAlignment && p.align === before.align && after.align) p.align = after.align
+    if (alignmentIncluded && after.align && (forcedAlignment || p.align === before.align)) p.align = after.align
     if (p.indent === before.paragraphIndent && after.paragraphIndent !== undefined) p.indent = after.paragraphIndent
     if (p.spacing === before.paragraphSpacing && after.paragraphSpacing !== undefined) p.spacing = after.paragraphSpacing
     if (lineHeightChanged && p.minimumLineHeight === p.maximumLineHeight && Math.abs(p.minimumLineHeight - previousHeight) < 1e-8)
       p.minimumLineHeight = p.maximumLineHeight = after.lineHeightPixels ?? 0
+  }
+  for (const field of ['underline', 'strikethrough'] as const) {
+    if (before[field] === after[field]) continue
+    const next = after[field] === true
+    if (next && n.text.length > 0 && !(n.textRuns?.length)) {
+      n.textRuns = [{ start: 0, end: n.text.length, [field]: true }]
+    } else for (const run of n.textRuns ?? []) {
+      if (next) run[field] = true
+      else delete run[field]
+    }
   }
 }
 

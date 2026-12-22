@@ -624,6 +624,7 @@ export function buildSketchMenus({
       { label: 'Bold', accelerator: crossPlatformAccelerator('Command+B', 'CmdOrCtrl+B', platform), registerAccelerator: false, click: () => sendCommand('text-bold') },
       { label: 'Italic', accelerator: crossPlatformAccelerator('Command+I', 'CmdOrCtrl+I', platform), registerAccelerator: false, click: () => sendCommand('text-italic') },
       { label: 'Underline', accelerator: crossPlatformAccelerator('Command+U', 'CmdOrCtrl+U', platform), registerAccelerator: false, click: () => sendCommand('text-underline') },
+      { label: 'Strikethrough', accelerator: crossPlatformAccelerator('Shift+Command+X', 'CmdOrCtrl+Shift+X', platform), registerAccelerator: false, click: () => sendCommand('text-strikethrough') },
       { label: 'Bigger', accelerator: crossPlatformAccelerator('Alt+Command+=', 'CmdOrCtrl+Alt+=', platform), registerAccelerator: false, click: () => sendCommand('increase-font-size') },
       { label: 'Smaller', accelerator: crossPlatformAccelerator('Alt+Command+-', 'CmdOrCtrl+Alt+-', platform), registerAccelerator: false, click: () => sendCommand('decrease-font-size') },
       { label: 'Text on Path', click: () => sendCommand('sketch-text-on-path') },

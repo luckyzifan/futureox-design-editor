@@ -14,6 +14,8 @@ import { SKETCH_COCOA_BRIDGE_SHIM } from './sketch-cocoa-bridge'
 import { SKETCH_COCOA_DIALOG_SHIM } from './sketch-cocoa-dialog'
 import { SKETCH_COCOA_PANEL_SHIM } from './sketch-cocoa-panel'
 import { SKETCH_PATH_SHIM } from './sketch-path-shim'
+import { SKETCH_MODEL_ARCHIVE_SHIM } from './sketch-model-archive'
+import { SKETCH_TEXT_BASELINE_SHIM } from './sketch-text-baseline'
 import { SKETCH_LEGACY_FRAME_RESIZE_SOURCE } from './sketch-legacy-frame-resize'
 import { buildSketchBundleFileMap, SKETCH_BUNDLE_DATA_SHIM } from './sketch-bundle-files'
 import { SKETCH_LEGACY_TOP_LEVEL_HELPER } from './sketch-legacy-entry'
@@ -260,7 +262,7 @@ function __createSketchRuntime(figma, onApiActivity, meta) {
     } },
   }
   function __unsupportedOpenPanel() {
-    throw new Error('unsupported_api: Cocoa NSOpenPanel local file chooser is not supported in this isolated Sketch plugin host')
+    throw new Error('unsupported_api: Cocoa NSOpenPanel local file chooser is not supported in this isolated Sketch plugin host; use the document Export panel or a restricted local JavaScript adaptation')
   }
   globalThis.NSOpenPanel = Object.freeze({
     openPanel: __unsupportedOpenPanel,
@@ -756,6 +758,9 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       set hasClippingMask(value) { host('writeSketchMask', { id: node.id, masksSiblings: Boolean(value) }) },
       setHasClippingMask: function (value) { host('writeSketchMask', { id: node.id, masksSiblings: Boolean(value) }) },
       isClippingMask: function () { return host('readSketchMask', { id: node.id }).masksSiblings },
+      styleAttributes: function () { return __sketchTextStyleAttributes(node) },
+      addAttribute_value_forRange: function (name, value, range) { __sketchAddAttributeForRange(node, name, value, range) },
+      immutableModelObject: function () { return __makeLocalSketchModelObject(node, 'layer') },
       parentPage: function () {
         let cur = node
         let guard = 0
@@ -848,6 +853,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
         return info ? Object.freeze(info) : undefined
       },
       get sketchObject() { return makeLayerSketchObject(node) },
+      immutableModelObject: function () { return __makeLocalSketchModelObject(node, 'layer') },
       get parent() { return node.parent ? wrapLayer(node.parent) : null },
       set parent(p) {
         const target = unwrapParent(p)
@@ -1248,7 +1254,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
     })
   }
   function makeLegacyStyle(node) {
-    const style = { fills: function () { return makeLegacyPaintList(node, 'fills') }, borders: function () { return makeLegacyPaintList(node, 'strokes') } }
+    const style = { fills: function () { return makeLegacyPaintList(node, 'fills') }, borders: function () { return makeLegacyPaintList(node, 'strokes') }, immutableModelObject: function () { return __makeLocalSketchModelObject(node, 'style') } }
     Object.defineProperty(style, '__sketchStyleNode', { value: node && typeof node.id === 'string' ? node.id : undefined, enumerable: false })
     return style
   }
@@ -1428,6 +1434,8 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
     if (legacyLayerCache.has(node.id)) return legacyLayerCache.get(node.id)
     const obj = {
       _figmaNode: node,
+      get sketchObject() { return makeLayerSketchObject(node) },
+      immutableModelObject: function () { return __makeLocalSketchModelObject(node, 'layer') },
       setName: function (value) { node.name = String(value); return obj },
       id: function () { return node.id },
       objectID: function () { return node.id },
@@ -2001,7 +2009,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
     if (st === 'Oval') n = figma.createEllipse()
     else if (st === 'Triangle' || st === 'Polygon') {
       n = figma.createPolygon()
-      if (opts && typeof opts.pointCount === 'number') n.pointCount = opts.pointCount
+      if (opts && typeof opts.pointCount === 'number') n.pointCount = opts.pointCount; else if (st === 'Polygon') n.pointCount = 5
     } else if (st === 'Star') {
       n = figma.createStar()
       if (opts && typeof opts.pointCount === 'number') n.pointCount = opts.pointCount
@@ -2189,6 +2197,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
   }
 
   const Settings = {
+    version: { sketch: '101.0', api: '1.0.0' },
     setLayerSettingForKey: function (layer, key, value) { __touchApi(); const raw = layer && layer._figmaNode ? layer._figmaNode : layer; if (raw && typeof raw.setPluginData === 'function') raw.setPluginData('sketch:' + String(key), value === undefined ? '' : JSON.stringify(value)) },
     layerSettingForKey: function (layer, key) { __touchApi(); const raw = layer && layer._figmaNode ? layer._figmaNode : layer; if (!raw || typeof raw.getPluginData !== 'function') return undefined; const stored = raw.getPluginData('sketch:' + String(key)); if (!stored) return undefined; try { return JSON.parse(stored) } catch (_e) { return stored } },
     setDocumentSettingForKey: function (_doc, key, value) { __touchApi(); figma.root.setPluginData('sketchDoc:' + String(key), value === undefined ? '' : JSON.stringify(value)) },
@@ -2239,7 +2248,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
     __touchApi()
     const options = opts == null ? {} : opts
     if (typeof options !== 'object' || Array.isArray(options)) throw new Error('invalid_value: sketch.export options must be an object')
-    if (options.output !== false) throw new Error('unsupported_api: sketch.export requires output: false; file export is unavailable')
+    if (options.output !== false) throw new Error('unsupported_api: sketch.export requires output: false; direct file export is unavailable in this isolated host, use the document Export panel or output: false for in-memory bytes')
     const list = Array.isArray(layers) ? layers : [layers]
     function single(value, fallback, field) {
       if (value === undefined) return fallback
@@ -2400,7 +2409,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
     meta: meta,
   })
 
-${SKETCH_PATH_SHIM}
+${SKETCH_MODEL_ARCHIVE_SHIM}${SKETCH_TEXT_BASELINE_SHIM}${SKETCH_PATH_SHIM}
   return {
     sketch: sketch,
     dom: dom,
@@ -2431,6 +2440,24 @@ ${SKETCH_PATH_SHIM}
   }
 }
 `
+
+const NATIVE_COCOA_SELECTOR_CLASSES = new Set([
+  'NSOpenPanel', 'NSSavePanel', 'NSPanel', 'NSWindow', 'WKWebView', 'WKWebViewConfiguration',
+  'WKUserContentController', 'NSPopUpButton', 'NSMenuItem', 'NSSlider', 'NSTextView', 'NSURL',
+  'NSURLRequest', 'NSURLSession', 'NSURLConnection', 'NSWorkspace', 'NSApplication', 'NSFileHandle',
+  'NSPasteboard',
+])
+
+function cocoaScriptCompatibilityReason(relPath: string, objc: NonNullable<ReturnType<typeof detectCocoaScriptObjCSyntax>>) {
+  const base = `unsupported_api: Original Sketch CocoaScript package is not compatible with this isolated JavaScript host: script "${relPath}" uses CocoaScript Objective-C selector syntax (${objc.snippet} at line ${objc.line})`
+  if (!objc.receiver || !NATIVE_COCOA_SELECTOR_CLASSES.has(objc.receiver)) return base
+  const detail = objc.receiver === 'NSOpenPanel'
+    ? 'Cocoa NSOpenPanel local file chooser is not supported in this isolated Sketch plugin host'
+    : objc.receiver === 'NSSavePanel'
+      ? 'Cocoa NSSavePanel local save panel is not supported in this isolated Sketch plugin host'
+      : `Native macOS Cocoa class ${objc.receiver} is not supported in this isolated Sketch plugin host`
+  return `${base}; ${detail}. Use the document Export panel or a restricted local JavaScript adaptation instead.`
+}
 
 export function buildSketchPluginBundle(
   manifestRaw: unknown,
@@ -2485,7 +2512,7 @@ export function buildSketchPluginBundle(
     } else {
       const objc = detectCocoaScriptObjCSyntax(source)
       if (objc) {
-        const reason = `unsupported_api: Original Sketch CocoaScript package is not compatible with this isolated JavaScript host: script "${relPath}" uses CocoaScript Objective-C selector syntax (${objc.snippet} at line ${objc.line})`
+        const reason = cocoaScriptCompatibilityReason(relPath, objc)
         moduleEntries.push(
           `${JSON.stringify(relPath)}: function() { throw new Error(${JSON.stringify(reason)}); }`,
         )

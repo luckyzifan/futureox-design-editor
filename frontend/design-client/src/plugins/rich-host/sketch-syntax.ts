@@ -178,7 +178,14 @@ function scanReceiverEnd(tokens: Token[], index: number): number {
   return -1
 }
 
-export function detectCocoaScriptObjCSyntax(source: string): { line: number; snippet: string } | null {
+export type CocoaScriptObjCSyntax = {
+  line: number
+  snippet: string
+  selector: string
+  receiver?: string
+}
+
+export function detectCocoaScriptObjCSyntax(source: string): CocoaScriptObjCSyntax | null {
   const tokens = tokenizeJs(source)
   for (let i = 0; i < tokens.length; i++) {
     const tok = tokens[i]
@@ -194,7 +201,15 @@ export function detectCocoaScriptObjCSyntax(source: string): { line: number; sni
     const next = tokens[afterReceiver + 1]
     if (next && next.kind === 'punct' && (next.value === ']' || next.value === ':')) {
       const endPos = Math.min(source.length, next.start + 1)
-      return { line: tok.line, snippet: source.slice(tok.start, endPos).replace(/\s+/g, ' ').slice(0, 80) }
+      const firstReceiver = tokens[i + 1]
+      const receiver = firstReceiver?.kind === 'ident' && !UNARY_OR_DECLARATION_PREFIX.has(firstReceiver.value)
+        ? firstReceiver.value : undefined
+      return {
+        line: tok.line,
+        snippet: source.slice(tok.start, endPos).replace(/\s+/g, ' ').slice(0, 80),
+        selector: selector.value,
+        ...(receiver ? { receiver } : {}),
+      }
     }
   }
   return null

@@ -145,3 +145,23 @@ test('release commits the flushed placement without a second hit test against th
  expect(e.state.doc.nodes[a.id].children).toEqual([]);expect(e.state.doc.nodes[b.id].children).toEqual([])
  e.undo();expect(e.state.doc).toEqual(before)
 })
+
+test('rotating a full-bleed child does not expel it on the next drag inside its frame', () => {
+  const { e, a, b, n } = fixture()
+  const c = Math.cos(.22), s = Math.sin(.22)
+  e.update([n.id], { width: 200, height: 200, transform: [c, s, -s, c, 24, -20] })
+  const doc = e.state.doc, page = e.state.page
+  for (const index of [undefined, createCanvasDropIndex(doc, page)]) {
+    expect(canvasDropFrame(doc, page, [n.id], { x: 105, y: 100 }, false, index, { retainMembership: true })).toBe(a.id)
+    expect(canvasDropFrame(doc, page, [n.id], { x: 240, y: 100 }, false, index, { retainMembership: true })).toBeUndefined()
+    expect(canvasDropFrame(doc, page, [n.id], { x: 430, y: 100 }, false, index, { retainMembership: true })).toBeUndefined()
+    expect(canvasDropFrame(doc, page, [n.id], { x: 430, y: 100 }, true, index, { retainMembership: true })).toBe(b.id)
+  }
+  e.begin('Move rotated child')
+  e.preview({ [n.id]: { transform: [c, s, -s, c, 29, -20] } })
+  e.finishCanvasMove({ x: 105, y: 100 })
+  e.commit()
+  expect(allParents(e.state.doc).get(n.id)).toBe(a.id)
+  e.undo()
+  expect(e.state.doc.nodes[n.id].transform).toEqual(doc.nodes[n.id].transform)
+})

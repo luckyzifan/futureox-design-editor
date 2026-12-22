@@ -8,10 +8,13 @@ import { applySharedFade, readSharedStyleFade } from './sketch-shared-fade'
 import { bumpStyleEffectsSchema, type LayerStyle } from './sketch-layer-style'
 import { inheritSketchTypography } from './sketch-library-resources'
 import { setSketchNodeBinding } from './sketch-node-bindings'
+import { styleTextRange } from './text'
 
 export type Typography = Partial<TextStyle> & {
   fontSize?: number
   color?: string
+  underline?: boolean
+  strikethrough?: boolean
   includeColor?: boolean
   includeAlignment?: boolean
 }
@@ -31,6 +34,8 @@ export function applyAssetTextStyle(doc: DesignDocument, n: DesignNode, id: stri
   const {
     color,
     fontSize,
+    underline,
+    strikethrough,
     includeColor,
     includeAlignment,
     wrap: _wrap,
@@ -48,10 +53,13 @@ export function applyAssetTextStyle(doc: DesignDocument, n: DesignNode, id: stri
   if (!applyAlignment) {
     delete typography.align
     delete typography.verticalAlign
-  } else if ((typography.verticalAlign === undefined || typography.verticalAlign === 'top') && existing?.verticalAlign) {
-    typography.verticalAlign = existing.verticalAlign
   }
-  const merged: TextStyle = { ...defaultTextStyle(), ...existing, ...typography }
+  const base = { ...existing }
+  if (applyAlignment) {
+    delete base.verticalAlign
+    if (typography.align !== undefined) delete base.align
+  }
+  const merged: TextStyle = { ...defaultTextStyle(), ...base, ...typography }
   if (shared.lineHeightPixels === undefined) delete merged.lineHeightPixels
   n.textStyle = merged
   if (fontSize && Number.isFinite(fontSize) && fontSize >= 1 && fontSize <= 4096) n.fontSize = fontSize
@@ -59,6 +67,26 @@ export function applyAssetTextStyle(doc: DesignDocument, n: DesignNode, id: stri
     n.fills = [paint(color)]
     for (const r of n.textRuns ?? []) delete r.color
   }
+  for (const run of n.textRuns ?? []) {
+    delete run.fontId
+    delete run.fontSize
+    delete run.weight
+    delete run.italic
+    delete run.letterSpacing
+    delete run.textCase
+    delete run.lineHeight
+    delete run.features
+    delete run.variations
+    delete run.underline
+    delete run.strikethrough
+  }
+  const decoration: Partial<{ underline: boolean; strikethrough: boolean }> = {}
+  if (underline === true) decoration.underline = true
+  if (strikethrough === true) decoration.strikethrough = true
+  if (Object.keys(decoration).length && n.text.length > 0) {
+    styleTextRange(n, 0, n.text.length, decoration, undefined)
+  }
+  delete n.sketchTextStyleOverridden
   const name = sourceFace(doc, id)
   if (name && n.textStyle.fontId === 'default' && !n.textRuns?.length)
     setSketchNodeBinding(doc, n, 'sketchSourceFonts', JSON.stringify({ style: name }))
@@ -92,7 +120,7 @@ export function editAssetStyles(
     for (const n of Object.values(draft.nodes)) {
       if (!n.styleRefs || n.instanceOrigin) continue
       const ref = n.styleRefs
-      if (kind === 'text' && selected.has(ref.textStyle))
+      if (kind === 'text' && selected.has(ref.textStyle) && !n.sketchTextStyleOverridden)
         inheritSketchTypography(n, system.styles[ref.textStyle].value as Typography, styles[ref.textStyle].value as Typography)
       if (kind === 'paint' && selected.has(ref.fills) && !n.sketchLayerStyleOverridden) {
         const style = styles[ref.fills]

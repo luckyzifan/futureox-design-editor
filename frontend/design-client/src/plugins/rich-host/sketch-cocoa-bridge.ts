@@ -403,6 +403,13 @@ function __installSketchCocoaBridge(options) {
     return makeClassToken(className, {
       alloc: fail,
       new: fail,
+      sharedApplication: fail,
+      sharedWorkspace: fail,
+      defaultManager: fail,
+      sharedSession: fail,
+      fileURLWithPath: fail,
+      URLWithString: fail,
+      requestWithURL: fail,
     })
   }
 
@@ -552,6 +559,9 @@ function __installSketchCocoaBridge(options) {
   }
   for (const name of ['NSPopUpButton', 'NSMenuItem', 'NSSlider', 'NSTextView']) {
     globalThis[name] = __makeUnsupportedCocoaClass(name, 'AppKit dialog control')
+  }
+  for (const name of ['NSURL', 'NSURLRequest', 'NSURLSession', 'NSURLConnection', 'NSWorkspace', 'NSApplication', 'NSFileHandle']) {
+    globalThis[name] = __makeUnsupportedCocoaClass(name, 'native Cocoa/telemetry class')
   }
 
   return {

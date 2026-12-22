@@ -115,7 +115,10 @@ test('document replacement honors ancestor locks, linked styles, and explicit fa
   const e = editor(doc), before = e.state.doc
   const result = replaceFontReferences(e, { kind: 'document' }, 'latin', 'cjk')
   expect(result.skippedLocked).toBe(1); expect(result.skippedLinked).toBe(1)
-  expect(e.state.doc.nodes[ids[0]]).toEqual(before.nodes[ids[0]]); expect(e.state.doc.nodes[ids[1]]).toEqual(before.nodes[ids[1]])
+  expect(e.state.doc.nodes[ids[0]]).toEqual(before.nodes[ids[0]])
+  expect(e.state.doc.nodes[ids[1]].styleRefs?.textStyle).toBe('body')
+  expect(e.state.doc.nodes[ids[1]].textStyle?.fontId).toBe('cjk')
+  expect(e.state.doc.designSystem?.styles.body.value).toMatchObject({ fontId: 'cjk' })
   e.undo()
   const withFallback = replaceFontReferences(e, { kind: 'selection', ids: [ids[1], ids[2]] }, 'cjk', 'default', { includeFallbacks: true, detachSharedStyle: true })
   expect(withFallback.status).toBe('committed')

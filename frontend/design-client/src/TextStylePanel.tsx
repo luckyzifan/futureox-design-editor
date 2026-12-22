@@ -269,7 +269,7 @@ export function TextStylePanel({
     editor.updateProperties(ids, n => {
       const styleEdit = uiMode === 'figma' ? beginSharedStyleEdit(n) : undefined
       if (mode === 'auto') {
-        applyWholeTextStyle(n, { lineHeightAuto: true, lineBoxBaseline: 'figma-font-metrics' })
+        applyWholeTextStyle(n, { lineHeightAuto: true, ...(uiMode === 'figma' ? { lineBoxBaseline: 'figma-font-metrics' as const } : {}) })
       } else {
         const previous = n.textStyle ?? defaultTextStyle()
         const pixels = previous.lineHeightPixels ?? previous.lineHeight * n.fontSize
@@ -278,7 +278,7 @@ export function TextStylePanel({
           : value === undefined ? pixels / n.fontSize : value / 100
         applyWholeTextStyle(n, {
           lineHeight: Math.max(.1, Math.min(10, multiplier)), lineHeightPixels,
-          lineHeightAuto: false, lineBoxBaseline: 'figma-pixel-leading',
+          lineHeightAuto: false, ...(uiMode === 'figma' ? { lineBoxBaseline: 'figma-pixel-leading' as const } : {}),
         })
       }
       if (styleEdit) detachEditedTextStyle(n, styleEdit, false)
@@ -714,7 +714,7 @@ export function TextStylePanel({
           ]}
           onChange={verticalAlign => update({ verticalAlign: verticalAlign as TextStyle['verticalAlign'] })} />
       </div>
-      {uiMode === 'figma' && (() => {
+      {(() => {
         const runs = node.textRuns ?? []
         const hasUnderline = node.text.length > 0 && runs.length > 0 && wholeTextRunValues(node, r => !!r?.underline).every(Boolean)
         const hasStrike = node.text.length > 0 && runs.length > 0 && wholeTextRunValues(node, r => !!r?.strikethrough).every(Boolean)

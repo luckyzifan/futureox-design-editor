@@ -3,6 +3,9 @@ import type { DesignDocument, DesignNode } from './model'
 export const INDIVIDUAL_STROKE_SCHEMA = 38 as const
 export const VERTEX_CORNER_SMOOTHING_SCHEMA = 41 as const
 export const GRADIENT_SPREAD_SCHEMA = 42 as const
+export const TEXT_BASELINE_OFFSET_SCHEMA = 43 as const
+/** Bound for authored text-run baseline offsets in design pixels. */
+export const TEXT_BASELINE_OFFSET_LIMIT = 4096 as const
 
 export function supportsIndividualStrokes(n: Pick<DesignNode, 'kind' | 'network'> | undefined): boolean {
   return !!n && (n.kind === 'rectangle' || n.kind === 'frame' || n.kind === 'section') && !n.network
@@ -48,7 +51,25 @@ export function previewSchemaVersion(
   if (version < INDIVIDUAL_STROKE_SCHEMA && hasSchema38Features(probe)) version = INDIVIDUAL_STROKE_SCHEMA
   if (version < VERTEX_CORNER_SMOOTHING_SCHEMA && hasSchema41Features(probe)) version = VERTEX_CORNER_SMOOTHING_SCHEMA
   if (version < GRADIENT_SPREAD_SCHEMA && hasSchema42Features(probe)) version = GRADIENT_SPREAD_SCHEMA
+  if (version < TEXT_BASELINE_OFFSET_SCHEMA && hasSchema43Features(probe)) version = TEXT_BASELINE_OFFSET_SCHEMA
   return version as DesignDocument['schemaVersion']
+}
+
+/** Attributed-text baseline offset runs (schema 43). */
+export function hasSchema43Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
+  const runsHaveBaseline = (runs: unknown) =>
+    Array.isArray(runs) && runs.some(run =>
+      !!run && typeof run === 'object' && (run as { baselineOffset?: unknown }).baselineOffset !== undefined)
+  for (const n of nodes) {
+    if (!n) continue
+    if (runsHaveBaseline(n.textRuns)) return true
+    if (n.instance?.overrides) {
+      for (const ov of Object.values(n.instance.overrides)) {
+        if (ov && typeof ov === 'object' && runsHaveBaseline((ov as { textRuns?: unknown }).textRuns)) return true
+      }
+    }
+  }
+  return false
 }
 
 const paintRequires42 = (p: unknown) =>

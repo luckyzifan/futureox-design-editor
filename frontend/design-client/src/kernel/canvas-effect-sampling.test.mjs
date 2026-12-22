@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { pageHasFilteredContent } from './canvas-effect-sampling.ts'
+import { effectRepairBounds, needsEffectViewport, pageHasFilteredContent } from './canvas-effect-sampling.ts'
 
 const node = (id, patch = {}) => ({ id, visible: true, children: [], effects: [], ...patch })
 const effect = (kind = 'shadow', visible = true) => ({ kind, visible })
@@ -76,4 +76,22 @@ test('hidden instances and style references do not affect visible page content',
     node('instance', { visible: false, instance: { componentId: 'master' } }),
     node('styled', { visible: false, styleRefs: { effects: 'shared' } })])
   assert.equal(pageHasFilteredContent(doc, 'current'), false)
+})
+
+test('filtered history and clipped textures keep the canonical sampling domain', () => {
+  const clip = { ...effect('texture'), texture: { clipToShape: true } }
+  const leaf = node('leaf', { effects: [effect('background-blur'), clip] })
+  assert.equal(needsEffectViewport(true, false, undefined, true), true)
+  assert.equal(needsEffectViewport(true, false, undefined, false), false)
+  assert.equal(needsEffectViewport(true, false, leaf, false), true)
+  assert.equal(needsEffectViewport(true, true, leaf, true), false)
+  assert.equal(needsEffectViewport(false, false, node('plain'), true), false)
+  for (const fx of [{ ...clip, visible: false }, { ...clip, texture: { clipToShape: false } }]) {
+    assert.equal(needsEffectViewport(true, false, node('leaf', { effects: [fx] }), false), false)
+  }
+  const damage = { x: 72, y: 408, w: 400, h: 912 }
+  assert.deepEqual(effectRepairBounds(damage, 1918, 1804, true), { x: 0, y: 0, w: 1918, h: 1804 })
+  assert.equal(effectRepairBounds(damage, 1918, 1804, false), damage)
+  assert.equal(effectRepairBounds(damage, 4096, 2048, true), damage)
+  assert.equal(effectRepairBounds(undefined, 1918, 1804, true), undefined)
 })

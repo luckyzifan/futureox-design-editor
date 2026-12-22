@@ -34,6 +34,7 @@ import { ActionContextMenu } from './ActionContextMenu'
 import { dispatchEditorCommand } from './editor-commands'
 import { applyWholeTextStyle, baselineTextStylePatch, updateTextLayerTitle } from './text'
 import { clearLiveTextGeometry, setLiveTextGeometry } from './live-text-geometry'
+import { richTextRunPatch, type ParsedRichText } from './rich-text-paste'
 
 const INSPECTOR_EDIT_TARGETS = '.properties-workspace, .properties-content, .inspector, .inspector-scroll, .text-style-panel, [data-property-section]'
 const TEXT_EDITOR_POPOVER_TARGETS = '.property-color-popover, .figma-font-popover, .figma-shared-style-popover'
@@ -939,7 +940,7 @@ export function CanvasTextEditor({
   useLayoutEffect(() => {
     const field = input.current
     if (!field) return
-    return bindInlineTypography(editor, { field, apply: command => applyTypography(command, field) })
+    return bindInlineTypography(editor, { field, apply: command => applyTypography(command, field), pasteRichText })
   })
   const geometry = useMemo(() => indexTextGeometry(layout, !!draft.textPath), [layout, draft.textPath])
   const verticalText = draft.textStyle?.writingMode === 'vertical' && !draft.textPath
@@ -1282,6 +1283,42 @@ export function CanvasTextEditor({
     pendingEditsChanged(editor)
     setError('')
     select(caretOffset, caretOffset)
+  }
+  const pasteRichText = (parsed: ParsedRichText) => {
+    const field = input.current
+    if (!field || composing.current || done.current || pendingFont.current || (isCurrent && !isCurrent())) return false
+    const range: [number, number] = beforeInputRange.current ?? [field.selectionStart, field.selectionEnd]
+    const [start, end] = range
+    const current = latest.current
+    const safeStart = Math.max(0, Math.min(current.text.length, start))
+    const safeEnd = Math.max(safeStart, Math.min(current.text.length, end))
+    const n = structuredClone(current)
+    const source = editedSource.current ?? originalSource
+    let fonts = replaceTextRange(n, safeStart, safeEnd, parsed.text, source)
+    if (parsed.text.length > 0) {
+      fonts = styleTextRange(n, safeStart, safeStart + parsed.text.length, {
+        fontId: undefined, fontSize: undefined, weight: undefined, italic: undefined,
+        underline: undefined, strikethrough: undefined, color: undefined, link: undefined,
+      }, fonts ?? source) ?? fonts
+      for (const run of parsed.runs) {
+        const runStart = safeStart + run.start, runEnd = safeStart + run.end
+        if (runStart >= runEnd) continue
+        try {
+          fonts = styleTextRange(n, runStart, runEnd, richTextRunPatch(run), fonts ?? source) ?? fonts
+        } catch {
+          // A clipboard run boundary that falls inside a grapheme is skipped.
+        }
+      }
+    }
+    if (fonts) editedSource.current = fonts
+    latest.current = n
+    const caretOffset = safeStart + parsed.text.length
+    pendingSelection.current = [caretOffset, caretOffset]
+    setDraft(n)
+    pendingEditsChanged(editor)
+    setError('')
+    select(caretOffset, caretOffset)
+    return true
   }
   const applyTextCase = (textCase: 'original' | 'upper' | 'lower' | 'title', range: [number, number]) => {
     const field = input.current
