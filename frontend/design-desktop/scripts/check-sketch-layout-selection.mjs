@@ -113,6 +113,8 @@ try {
   await page.keyboard.press('Tab')
   await expectSelection(middle)
   await page.keyboard.press('Escape')
+  await expectSelection()
+  await tree.locator('[data-layer-id="' + group + '"]').click()
   await expectSelection(group)
   await page.keyboard.press('Enter')
   await page.keyboard.press('Shift+Tab')

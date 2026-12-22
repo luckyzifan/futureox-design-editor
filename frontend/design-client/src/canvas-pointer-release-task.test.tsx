@@ -238,10 +238,13 @@ function expectReleaseCeiling(attribution: ReleaseCounters) {
 
 test('plain page-level move release: task attribution', async () => {
   const scene = await renderScene(40); currentScene = scene
-  await beginMove({ x: 1560, y: 440 })
-  for (let i = 1; i <= 8; i++) { await act(async () => pointer('pointermove', 1560 + i * 6, 440 + i * 3)); await flushFrames() }
+  // Keep mover (world x=1500..1620) squarely inside the 1000px viewport so
+  // plain move release attribution never mixes in edge auto-scroll (#5055).
+  await act(async () => editor.set({ view: { x: -1000, y: 0, zoom: 1 } }))
+  await beginMove({ x: 560, y: 440 })
+  for (let i = 1; i <= 8; i++) { await act(async () => pointer('pointermove', 560 + i * 6, 440 + i * 3)); await flushFrames() }
   const notificationsBeforeRelease = scene.notificationsTotal()
-  const attribution = await attributeRelease(() => pointer('pointerup', 1616, 464))
+  const attribution = await attributeRelease(() => pointer('pointerup', 616, 464))
   expect(editor.interactionActive).toBe(false)
   expect(editor.state.doc).not.toBe(scene.authoredBase)
   expect(editor.state.doc.nodes[scene.mover.id].transform).toEqual([1, 0, 0, 1, 1556, 424])
@@ -252,10 +255,11 @@ test('plain page-level move release: task attribution', async () => {
 
 test('release with changed modifiers (receipt mismatch): task attribution', async () => {
   const scene = await renderScene(40); currentScene = scene
-  await beginMove({ x: 1560, y: 440 })
-  for (let i = 1; i <= 8; i++) { await act(async () => pointer('pointermove', 1560 + i * 6, 440 + i * 3)); await flushFrames() }
+  await act(async () => editor.set({ view: { x: -1000, y: 0, zoom: 1 } }))
+  await beginMove({ x: 560, y: 440 })
+  for (let i = 1; i <= 8; i++) { await act(async () => pointer('pointermove', 560 + i * 6, 440 + i * 3)); await flushFrames() }
   const notificationsBeforeRelease = scene.notificationsTotal()
-  const attribution = await attributeRelease(() => pointer('pointerup', 1616, 464, { metaKey: true }))
+  const attribution = await attributeRelease(() => pointer('pointerup', 616, 464, { metaKey: true }))
   expect(editor.interactionActive).toBe(false)
   expect(editor.state.doc).not.toBe(scene.authoredBase)
   report('modifier-move', { ...attribution, listeners: scene.listenerTotal(), notificationsDuringDrag: notificationsBeforeRelease })
@@ -286,13 +290,14 @@ test('move into a frame release: task attribution', async () => {
  * release task is allowed to produce. */
 test('alt-drag duplication release: task attribution', async () => {
   const scene = await renderScene(40); currentScene = scene
-  await beginMove({ x: 1560, y: 440 })
-  for (let i = 1; i <= 4; i++) { await act(async () => pointer('pointermove', 1560 + i * 6, 440 + i * 3)); await flushFrames() }
+  await act(async () => editor.set({ view: { x: -1000, y: 0, zoom: 1 } }))
+  await beginMove({ x: 560, y: 440 })
+  for (let i = 1; i <= 4; i++) { await act(async () => pointer('pointermove', 560 + i * 6, 440 + i * 3)); await flushFrames() }
   // Hold Option mid-gesture: the duplication restart publishes the copy set.
-  await act(async () => pointer('pointermove', 1600, 470, { altKey: true })); await flushFrames()
-  await act(async () => pointer('pointermove', 1606, 473, { altKey: true })); await flushFrames()
+  await act(async () => pointer('pointermove', 600, 470, { altKey: true })); await flushFrames()
+  await act(async () => pointer('pointermove', 606, 473, { altKey: true })); await flushFrames()
   const notificationsBeforeRelease = scene.notificationsTotal()
-  const attribution = await attributeRelease(() => pointer('pointerup', 1612, 476, { altKey: true }))
+  const attribution = await attributeRelease(() => pointer('pointerup', 612, 476, { altKey: true }))
   expect(editor.interactionActive).toBe(false)
   // The committed gesture keeps originals and adds one duplicated root.
   const pageChildren = editor.state.doc.pages[0].children
@@ -304,5 +309,19 @@ test('alt-drag duplication release: task attribution', async () => {
   expect(attribution.notifications).toBe(2)
   report('duplication-move', { ...attribution, listeners: scene.listenerTotal(), notificationsDuringDrag: notificationsBeforeRelease })
   expectReleaseCeiling(attribution)
+  await expectUndoRestores(scene.authoredBase)
+})
+
+test('edge auto-scroll drag release: composes camera pan with final world coordinates (#5055)', async () => {
+  const scene = await renderScene(40); currentScene = scene
+  await act(async () => editor.set({ view: { x: -1000, y: 0, zoom: 1 } }))
+  await beginMove({ x: 560, y: 440 })
+  for (let i = 1; i <= 6; i++) { await act(async () => pointer('pointermove', 990 + i * 4, 440)); await flushFrames() }
+  await act(async () => pointer('pointerup', 1014, 440))
+  expect(editor.interactionActive).toBe(false)
+  const worldX = editor.state.doc.nodes[scene.mover.id].transform[4]
+  const screenX = worldX + editor.state.view.x
+  expect(editor.state.view.x).toBeLessThan(-1000)
+  expect(screenX).toBeGreaterThan(900)
   await expectUndoRestores(scene.authoredBase)
 })

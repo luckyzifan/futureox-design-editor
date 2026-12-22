@@ -777,6 +777,17 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
       return phrase(locale, '请选择未设为组件的画板', 'Select frames that are not components')
     return undefined
   }
+  if (command === 'go-to-main-component') {
+    if (nodes.length !== 1 || !nodes[0].instance) return phrase(locale, '请选择一个组件实例', 'Select one component instance')
+    const mainId = nodes[0].instance.componentId
+    return mainId && doc.nodes[mainId] ? undefined : phrase(locale, '找不到对应的主组件', 'Main component was not found')
+  }
+  if (command === 'detach-text-on-path') {
+    if (!nodes.length) return none
+    if (nodes.some(node => node.kind === 'text' && !!node.textPath && !node.locked)) return undefined
+    if (nodes.some(node => node.kind === 'text' && !!node.textPath && node.locked)) return locked
+    return phrase(locale, '请选择已附着路径的文本图层', 'Select a text layer attached to a path')
+  }
   if (command === 'detach-instance' || command === 'sketch-detach-all-contents') {
     if ((context.uiMode ?? interfacePreference.getSnapshot().uiMode) === 'sketch')
       return canDetachSketchSymbols(editor) ? undefined : phrase(locale, '请选择本地组件或实例', 'Select a local component or instance')

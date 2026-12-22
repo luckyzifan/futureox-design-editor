@@ -498,7 +498,10 @@ try {
   }, fdPath)
   await expect(page.locator('.local-home')).toHaveCount(0, { timeout: 30000 })
   const figmaModeBtn = page.locator('.ui-mode-switch').getByRole('button', { name: 'Figma', exact: true })
-  if (await figmaModeBtn.isVisible().catch(() => false)) await figmaModeBtn.click()
+  if (await figmaModeBtn.isVisible().catch(() => false)) {
+    await figmaModeBtn.click()
+    await expect(page.locator('.editor-shell')).toHaveAttribute('data-ui-mode', 'figma', { timeout: 15000 })
+  }
   const notice = page.getByRole('button', { name: '关闭导入提示', exact: true })
   if (await notice.isVisible()) await notice.click()
   await expect(page.locator('.save-status-label')).toHaveText(/^(已自动保存到工作副本|已保存到磁盘文件|已保存)$/, { timeout: 45000 })
@@ -569,7 +572,15 @@ try {
     const remove = panel.getByRole('button', { name: /^删除导出设置/ })
     while (await remove.count()) await remove.first().click()
     await panel.getByRole('button', { name: '添加图层导出设置', exact: true }).click()
-    await panel.getByLabel('导出格式 1', { exact: true }).selectOption('png')
+    const formatControl = panel.getByLabel('导出格式 1', { exact: true })
+    if ((await formatControl.evaluate(el => el.tagName.toLowerCase())) === 'select') {
+      await formatControl.selectOption('png')
+    } else if ((await formatControl.getAttribute('data-value')) !== 'png') {
+      await formatControl.click()
+      await page.getByRole('listbox', { name: '导出格式 1', exact: true })
+        .getByRole('option', { name: /^PNG$/i }).first().click()
+      await expect(formatControl).toHaveAttribute('data-value', 'png')
+    }
     const scaleField = panel.getByRole('spinbutton', { name: '导出倍率 1', exact: true })
     const exportBtn = panel.getByRole('button', { name: `导出 ${target.frameName}`, exact: true })
 

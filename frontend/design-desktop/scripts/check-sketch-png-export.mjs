@@ -49,6 +49,11 @@ try {
     return { electron: process.versions.electron, size: window.getContentSize() }
   })
   await page.locator('.app-shell[data-editor-ready="true"]').waitFor({ timeout: 45000 })
+  const sketchModeBtn = page.locator('.ui-mode-switch').getByRole('button', { name: 'Sketch', exact: true })
+  if (await sketchModeBtn.isVisible().catch(() => false)) {
+    await sketchModeBtn.click()
+    await expect(page.locator('.editor-shell')).toHaveAttribute('data-ui-mode', 'sketch', { timeout: 15000 })
+  }
   await page.locator('input[type=file][accept*=".fd"]').setInputFiles(fixture)
   await page.getByTestId('layer-ED0CF14B-2E8E-4BE7-97C8-0C061012FEE3').click({ timeout: 60000 })
   const notice = page.getByRole('button', { name: '关闭导入提示', exact: true })
@@ -58,7 +63,15 @@ try {
   const remove = panel.getByRole('button', { name: /^删除导出设置/ })
   while (await remove.count()) await remove.first().click()
   await panel.getByRole('button', { name: '添加图层导出设置', exact: true }).click()
-  await panel.getByLabel('导出格式 1', { exact: true }).selectOption('png')
+  const formatControl = panel.getByLabel('导出格式 1', { exact: true })
+  if ((await formatControl.evaluate(el => el.tagName.toLowerCase())) === 'select') {
+    await formatControl.selectOption('png')
+  } else if ((await formatControl.getAttribute('data-value')) !== 'png') {
+    await formatControl.click()
+    await page.getByRole('listbox', { name: '导出格式 1', exact: true })
+      .getByRole('option', { name: /^PNG$/i }).first().click()
+    await expect(formatControl).toHaveAttribute('data-value', 'png')
+  }
   const field = panel.getByRole('spinbutton', { name: '导出倍率 1', exact: true })
   const generate = panel.getByRole('button', { name: '预览并导出此图层', exact: true })
   for (scale of [1, 2]) {

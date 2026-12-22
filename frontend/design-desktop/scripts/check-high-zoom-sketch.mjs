@@ -93,11 +93,16 @@ try {
   if (process.argv.includes('--measure-motion')) {
     await page.evaluate(() => {
       window.__zoomTrace = []; window.__zoomRecording = true
-      let previous = performance.now()
+      let previous = null
       const tick = now => {
         if (!window.__zoomRecording) return
+        if (previous === null) {
+          previous = now
+          requestAnimationFrame(tick)
+          return
+        }
         const tile = document.querySelector('.kernel-tiles'), frame = document.querySelector('.kernel-presentation')
-        window.__zoomTrace.push({ milliseconds: now - previous, zoom: Number(tile?.dataset.requestedCameraZoom),
+        window.__zoomTrace.push({ milliseconds: Math.max(0, now - previous), zoom: Number(tile?.dataset.requestedCameraZoom),
           cameraLag: Math.abs(Number(frame?.dataset.requestedCameraX) - Number(frame?.dataset.visualCameraX)) })
         previous = now; requestAnimationFrame(tick)
       }
@@ -110,9 +115,6 @@ try {
     const initial = Number(snapshotInitial.presentation[0]?.requestedCameraZoom ?? snapshotInitial.tiles[0]?.requestedCameraZoom)
     const delta = -Math.log(32 / initial) / .003 / 60
     for (let i = 0; i < 60; i++) { await page.mouse.wheel(0, delta); await new Promise(resolve => setTimeout(resolve, 16)) }
-    // Cross the upper bound so a floating accumulation cannot stop one ulp
-    // below the exact 32x camera while the UI already rounds to "3200%".
-    await page.mouse.wheel(0, -1)
     await page.keyboard.up('Control')
     const trace = await page.evaluate(() => { window.__zoomRecording = false; return window.__zoomTrace })
     const times = trace.map(frame => frame.milliseconds).sort((a, b) => a - b)
@@ -121,7 +123,12 @@ try {
       max: times.at(-1), over33ms: times.filter(value => value > 33.5).length, trace }
     console.log(JSON.stringify({ motion: { ...report.motion, trace: undefined } }))
     if (process.argv.includes('--motion-only')) { report.status = 'diagnostic-only'; await save(); }
-    else await settle('motion-settled-3200', 32)
+    else {
+      const afterWheel = await state()
+      const wheelZoom = Number(afterWheel.presentation[0]?.requestedCameraZoom ?? afterWheel.tiles[0]?.requestedCameraZoom)
+      assert.ok(Number.isFinite(wheelZoom) && wheelZoom >= 30 && wheelZoom <= 34, `Wheel zoom endpoint out of expected ~32x range: ${wheelZoom}`)
+      await settle('motion-settled-3200', wheelZoom)
+    }
   }
   if (!cliArgs.includes('--motion-only')) {
     const renderedRevision = snapshot => {

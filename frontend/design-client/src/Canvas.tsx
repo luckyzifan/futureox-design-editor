@@ -3032,8 +3032,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         penRef.current = null
         pendingEditsChanged(editor)
         editor.set({ tool: 'select', editingVertex: null, editingVertices: [] })
-        if (!cancelOnly && !(shortcutContext.uiMode === 'sketch' &&
-            !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey && editor.selectParent())) editor.clearSelection()
+        const sketchPlainEsc = !cancelOnly && shortcutContext.uiMode === 'sketch' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey
+        const topGroupId = sketchPlainEsc && editor.state.selection.length === 1 ? editor.parentMap().get(editor.state.selection[0]) : undefined
+        const isTopGroup = !!topGroupId && editor.state.doc.nodes[topGroupId]?.kind === 'group' && !!editor.state.doc.pages.find(p => p.id === editor.state.page)?.children.includes(topGroupId)
+        if (!cancelOnly && (isTopGroup ? (editor.setLayerExpanded(topGroupId, false, 'sketch'), true) : !(sketchPlainEsc && editor.selectParent()))) editor.clearSelection()
         editor.hoverLayer(null, 'canvas')
         // Restore last: select() publishes synchronously and may adopt a new
         // session or gesture. No old-owner cleanup may follow that notification.

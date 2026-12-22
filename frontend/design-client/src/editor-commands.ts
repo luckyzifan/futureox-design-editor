@@ -1404,7 +1404,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       case 'delete': deleteSketchSelection(editor); break
       case 'duplicate': editor.duplicate(); break
       case 'go-to-main-component':
-        if (interfacePreference.getSnapshot().uiMode === 'figma' && editor.state.selection.length === 1)
+        if (editor.state.selection.length === 1)
           editor.goToMain()
         break
       case 'suggest-auto-layout':

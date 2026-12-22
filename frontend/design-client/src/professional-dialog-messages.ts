@@ -168,6 +168,8 @@ const english: Readonly<Record<string, string>> = Object.freeze({
   "文档色彩空间": "Document color space",
   "点击": "On click",
   "拖动": "On drag",
+  "混合": "Mixed",
+  "删除动作": "Delete action",
   "关闭标注": "Close annotations",
   "点击画布放置标注，或选择已有标注。": "Click the canvas to place an annotation, or select an existing one.",
   "标注内容": "Annotation content",
