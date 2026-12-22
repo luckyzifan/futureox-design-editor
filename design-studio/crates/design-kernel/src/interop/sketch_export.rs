@@ -582,12 +582,8 @@ pub(super) fn export_source_paint(
             } else if let Some(matrix) = paint.transform {
                 sketch_linear_gradient_endpoints(matrix, size).map_err(Error::Unsupported)?
             } else {
-                let (sin, cos) = paint.angle.to_radians().sin_cos();
-                let length = cos.abs() + sin.abs();
-                (
-                    [0.5 - cos * length * 0.5, 0.5 - sin * length * 0.5],
-                    [0.5 + cos * length * 0.5, 0.5 + sin * length * 0.5],
-                )
+                crate::interop::sketch_linear_angle_endpoints(paint.angle, size)
+                    .map_err(Error::Unsupported)?
             };
             let from = format!("{{{}, {}}}", from[0], from[1]);
             let to = format!("{{{}, {}}}", to[0], to[1]);
@@ -608,16 +604,29 @@ pub(super) fn export_source_paint(
             } else {
                 0.
             };
-            let stops: Vec<Value> = paint
-                .stops
-                .iter()
-                .map(|s| -> Result<Value> {
-                    Ok(json!({
-                        "_class": "gradientStop", "position": s.offset,
-                        "color": hex_to_rgba(&s.color, 1.0, images.color_settings.unwrap_or_default())?
-                    }))
-                })
-                .collect::<Result<Vec<_>>>()?;
+            let settings = images.color_settings.unwrap_or_default();
+            let stops: Vec<Value> = if paint.kind == "angular" {
+                rotated_angular_stops(paint, settings.document_space)
+                    .into_iter()
+                    .map(|(offset, color)| -> Result<Value> {
+                        Ok(json!({
+                            "_class": "gradientStop", "position": offset,
+                            "color": hex_to_rgba(&color, 1.0, settings)?
+                        }))
+                    })
+                    .collect::<Result<Vec<_>>>()?
+            } else {
+                paint
+                    .stops
+                    .iter()
+                    .map(|s| -> Result<Value> {
+                        Ok(json!({
+                            "_class": "gradientStop", "position": s.offset,
+                            "color": hex_to_rgba(&s.color, 1.0, settings)?
+                        }))
+                    })
+                    .collect::<Result<Vec<_>>>()?
+            };
             let gradient_type = match paint.kind.as_str() {
                 "radial" => 1,
                 "angular" => 2,
@@ -5501,18 +5510,18 @@ pub(super) fn adaptable_apply_shared_style(object: &mut Value, fidelity: &Value)
     };
     if let Some(colors) = fidelity.get("colors").and_then(Value::as_object) {
         for (slot, raw) in colors {
-            if let Some(target) = adaptable_slot_in_style(style, slot) {
+            adaptable_apply_style_slot(style, slot, |target| {
                 *target = raw.clone();
-            }
+            });
         }
     }
     if let Some(swatches) = fidelity.get("swatchID").and_then(Value::as_object) {
         for (slot, id) in swatches {
-            if let Some(target) = adaptable_slot_in_style(style, slot)
-                && let Some(color) = target.as_object_mut()
-            {
-                color.insert("swatchID".into(), id.clone());
-            }
+            adaptable_apply_style_slot(style, slot, |target| {
+                if let Some(color) = target.as_object_mut() {
+                    color.insert("swatchID".into(), id.clone());
+                }
+            });
         }
     }
     if let Some(updatable) = fidelity.get("updatableColors") {
@@ -6912,8 +6921,18 @@ fn encode_sketch(
                     .unwrap()
                     .remove("firstLineHeadIndent");
             }
-            value["startMarkerType"] = json!(0);
-            value["endMarkerType"] = json!(0);
+            let archived_start_marker = value
+                .get("borderOptions")
+                .and_then(|options| options.get("startMarkerType"))
+                .cloned()
+                .unwrap_or(json!(0));
+            let archived_end_marker = value
+                .get("borderOptions")
+                .and_then(|options| options.get("endMarkerType"))
+                .cloned()
+                .unwrap_or(json!(0));
+            value["startMarkerType"] = archived_start_marker;
+            value["endMarkerType"] = archived_end_marker;
             let archived_miter = value
                 .get("borderOptions")
                 .and_then(|options| options.get("miterLimit"))
@@ -6943,6 +6962,7 @@ fn encode_sketch(
                 value["colorControls"] = json!({"_class":"colorControls", "isEnabled":false,
                     "brightness":0, "contrast":1, "hue":0, "saturation":1});
             }
+            apply_shared_style_fade(&mut object, system, style_id);
             if let Some(fidelity) = system
                 .sketch_containers
                 .get("sharedStyleFidelity")
@@ -6950,14 +6970,6 @@ fn encode_sketch(
             {
                 if let Some(description) = fidelity["userDescription"].as_str() {
                     object["userDescription"] = json!(description);
-                }
-                if let Some(fade) = fidelity.get(SKETCH_FADE) {
-                    let context = &mut object["value"]["contextSettings"];
-                    if !context.is_object() {
-                        *context =
-                            json!({"_class":"graphicsContextSettings","blendMode":0,"opacity":1.});
-                    }
-                    restore_fade(context, fade);
                 }
                 if fidelity
                     .get("model")
@@ -7106,6 +7118,7 @@ fn encode_sketch(
             if matches!(
                 key.as_str(),
                 "sharedStyleFidelity"
+                    | "sharedStyleFades"
                     | "sharedStyleIds"
                     | swatches::IDS
                     | swatches::STYLES

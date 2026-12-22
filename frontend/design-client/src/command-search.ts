@@ -1604,6 +1604,10 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
         if (uiMode === 'sketch' && !canAddSketchEffect(resolvedKind, node.effects)) return
         const added = resolvedKind === 'glass' ? createGlassEffect(uiMode) : effect(resolvedKind)
         if (uiMode === 'sketch' && resolvedKind === 'background-blur') added.sketchBackdrop = true
+        if (uiMode === 'sketch' && resolvedKind === 'shadow') {
+          added.shadowKnockout = true
+          added.sketchShadowOffset = true
+        }
         if (resolvedKind === 'blur' || resolvedKind === 'gaussian-blur' || resolvedKind === 'background-blur' || resolvedKind === 'motion-blur') {
           added.radius = uiMode === 'figma' ? 4 : 10
         }

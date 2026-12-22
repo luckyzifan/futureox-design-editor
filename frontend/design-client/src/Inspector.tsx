@@ -925,6 +925,10 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     const added = kind === 'glass' ? createGlassEffect(uiMode) : effect(kind)
     if (uiMode === 'figma' && kind === 'shadow') added.showShadowBehindNode = false
     if (uiMode === 'sketch' && kind === 'background-blur') added.sketchBackdrop = true
+    if (uiMode === 'sketch' && kind === 'shadow') {
+      added.shadowKnockout = true
+      added.sketchShadowOffset = true
+    }
     if (nativeBlurSettings(kind) && kind !== 'zoom-blur') added.radius = uiMode === 'figma' ? 4 : 10
     update(target => {
       if (target.effects.length >= resourceLimits().maxEffectsPerLayer || uiMode === 'sketch' && !canAddSketchEffect(kind, target.effects)) return
@@ -1687,10 +1691,11 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 onChange={(p) =>
                   update((n, document) => {
                     if (n.fills[i]) {
+                      const previousStops = n.fills[i].stops
                       if (p.video && document.schemaVersion < 34) document.schemaVersion = 34
                       n.fills[i] = { ...p, id: n.fills[i].id }
                       clearWholeTextRunColor(n)
-                      reconcilePaintRowBindings(n, 'fills', i)
+                      reconcilePaintRowBindings(n, 'fills', i, previousStops, document)
                     }
                   }, '修改填充')
                 }
@@ -1887,10 +1892,11 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                       value={st.paint}
                       target={st.paint.kind === 'solid' ? { kind: 'solid-stroke', nodeId: n.id, strokeId: st.id, strokeIndex: i } : undefined}
                       onChange={(p) =>
-                        update((n) => {
+                        update((n, document) => {
                           if (n.strokes[i]) {
+                            const previousStops = n.strokes[i].paint.stops
                             n.strokes[i].paint = p
-                            reconcilePaintRowBindings(n, 'strokes', i)
+                            reconcilePaintRowBindings(n, 'strokes', i, previousStops, document)
                           }
                         })
                       }
@@ -1935,10 +1941,11 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   value={st.paint}
                   target={st.paint.kind === 'solid' ? { kind: 'solid-stroke', nodeId: n.id, strokeId: st.id, strokeIndex: i } : undefined}
                   onChange={(p) =>
-                    update((n) => {
+                    update((n, document) => {
                       if (n.strokes[i]) {
+                        const previousStops = n.strokes[i].paint.stops
                         n.strokes[i].paint = p
-                        reconcilePaintRowBindings(n, 'strokes', i)
+                        reconcilePaintRowBindings(n, 'strokes', i, previousStops, document)
                       }
                     })
                   }

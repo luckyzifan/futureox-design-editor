@@ -140,9 +140,14 @@ export function SketchStyleSections({
     setOpenSections(current => ({ ...current, [key]: !current[key] }))
 
   // Sketch 2026.4.2 exposes Container Tints on frames/graphics as well as
-  // plain groups and symbol instances.
-  const supportsTints = ((n.kind === 'group' && !n.booleanOperation) || !!n.instance || n.kind === 'frame') && !n.spatial?.preserve3d
-  const tintEntries = n.instance ? n.fills.filter(entry => entry.id === 'sketch-instance-tint') : n.fills
+  // plain groups and symbol instances. Only plain groups treat regular fills
+  // as tints; frames and instances carry tints in an explicit
+  // `sketch-instance-tint` paint so their gradient fills stay backgrounds.
+  const plainGroupTintHost = n.kind === 'group' && !n.booleanOperation && !n.instance
+  const supportsTints = (plainGroupTintHost || !!n.instance || n.kind === 'frame') && !n.spatial?.preserve3d
+  const tintEntries = plainGroupTintHost
+    ? n.fills.filter(entry => entry.kind === 'solid')
+    : n.fills.filter(entry => entry.id === 'sketch-instance-tint')
   const indexedEffects = n.effects.map((fx, index) => ({ fx, index }))
   const shadows = indexedEffects.filter(({ fx }) => fx.kind === 'shadow')
   const innerShadows = indexedEffects.filter(({ fx }) => fx.kind === 'inner-shadow')
@@ -361,14 +366,19 @@ export function SketchStyleSections({
 
   const updateColorControl = (key: keyof ColorControls, value: number, historyLabel: string) => {
     update((target, document) => {
+      const space: ColorControls['space'] = document.colorManagement?.documentSpace === 'display-p3' ? 'display-p3' : 'srgb'
       let fx = target.effects.find(item => item.kind === 'color-controls')
       if (!fx) {
         if (target.effects.length >= resourceLimits().maxEffectsPerLayer) return
         fx = effect('color-controls')
-        target.effects.push(fx)
+        // Color Adjust applies to content before shadows; keep it first.
+        target.effects.unshift(fx)
+      } else {
+        const index = target.effects.indexOf(fx)
+        if (index > 0) target.effects.unshift(target.effects.splice(index, 1)[0])
       }
       fx.visible = true
-      fx.colorControls = { ...(fx.colorControls ?? defaultColorControls()), [key]: value }
+      fx.colorControls = { ...(fx.colorControls ?? defaultColorControls()), space, [key]: value }
       if (document.schemaVersion < 17) document.schemaVersion = 17
     }, historyLabel)
   }
@@ -393,14 +403,21 @@ export function SketchStyleSections({
                 type="button"
                 aria-label={removeStacks ? (en ? 'Remove all tints' : '移除全部色调') : (en ? 'Add tint' : '添加色调')}
                 title={removeStacks ? (en ? 'Remove all tints' : '移除全部色调') : (en ? 'Add tint' : '添加色调')}
-                disabled={removeStacks ? !tintEntries.length : (n.instance ? tintEntries.length >= 1 : n.fills.length >= resourceLimits().maxFillsPerLayer)}
+                disabled={removeStacks
+                  ? !tintEntries.length
+                  : plainGroupTintHost
+                    ? n.fills.length >= resourceLimits().maxFillsPerLayer
+                    : tintEntries.length >= 1 || n.fills.length >= resourceLimits().maxFillsPerLayer}
                 onClick={() => update(target => {
+                  const plainGroup = target.kind === 'group' && !target.booleanOperation && !target.instance
+                  const tintHost = plainGroup || target.kind === 'frame' || !!target.instance
                   if (removeStacks) {
-                    target.fills = target.instance
-                      ? target.fills.filter(entry => entry.id !== 'sketch-instance-tint')
-                      : []
-                  } else if (target.instance) {
-                    if (!target.fills.some(entry => entry.id === 'sketch-instance-tint')) {
+                    target.fills = plainGroup
+                      ? []
+                      : target.fills.filter(entry => entry.id !== 'sketch-instance-tint')
+                  } else if (tintHost && !plainGroup) {
+                    if (target.fills.length < resourceLimits().maxFillsPerLayer &&
+                        !target.fills.some(entry => entry.id === 'sketch-instance-tint')) {
                       target.fills.push({ ...paint('#007aff'), id: 'sketch-instance-tint' })
                     }
                   } else if (target.fills.length < resourceLimits().maxFillsPerLayer) {
@@ -458,7 +475,6 @@ export function SketchStyleSections({
                     onChange={color => update(target => {
                       const item = target.fills.find(entry => entry.id === tint.id)
                       if (item) {
-                        item.kind = 'solid'
                         item.color = color
                         reconcilePaintRowBindings(target, 'fills', target.fills.indexOf(item))
                       }
@@ -512,7 +528,9 @@ export function SketchStyleSections({
               disabled={removeStacks ? !shadows.length : n.effects.length >= resourceLimits().maxEffectsPerLayer}
               onClick={() => update(target => {
                 if (removeStacks) filterEffectRows(target, item => item.kind !== 'shadow')
-                else if (target.effects.length < resourceLimits().maxEffectsPerLayer) target.effects.push(effect('shadow'))
+                else if (target.effects.length < resourceLimits().maxEffectsPerLayer) {
+                  target.effects.push({ ...effect('shadow'), shadowKnockout: true, sketchShadowOffset: true })
+                }
               }, removeStacks ? '移除全部阴影' : '添加阴影')}
             >
               {removeStacks ? <Minus size={15} /> : <Plus size={15} />}
@@ -1038,8 +1056,21 @@ export function SketchStyleSections({
                   const existing = target.effects.find(item => item.kind === 'color-controls')
                   if (existing) {
                     existing.visible = checked
+                    existing.colorControls = {
+                      ...(existing.colorControls ?? defaultColorControls()),
+                      space: document.colorManagement?.documentSpace === 'display-p3' ? 'display-p3' : 'srgb',
+                    }
+                    if (checked) {
+                      const index = target.effects.indexOf(existing)
+                      if (index > 0) target.effects.unshift(target.effects.splice(index, 1)[0])
+                    }
                   } else if (checked && target.effects.length < resourceLimits().maxEffectsPerLayer) {
-                    target.effects.push(effect('color-controls'))
+                    const added = effect('color-controls')
+                    added.colorControls = {
+                      ...(added.colorControls ?? defaultColorControls()),
+                      space: document.colorManagement?.documentSpace === 'display-p3' ? 'display-p3' : 'srgb',
+                    }
+                    target.effects.unshift(added)
                     if (document.schemaVersion < 17) document.schemaVersion = 17
                   }
                 }, '切换色彩调整')
@@ -1058,6 +1089,7 @@ export function SketchStyleSections({
                   if (!existing) return
                   existing.colorControls = {
                     ...(existing.colorControls ?? defaultColorControls()),
+                    space: document.colorManagement?.documentSpace === 'display-p3' ? 'display-p3' : 'srgb',
                     hue: 0,
                     saturation: 1,
                     brightness: 0,

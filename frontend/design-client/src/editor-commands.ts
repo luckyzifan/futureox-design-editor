@@ -2173,11 +2173,11 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
           // Sketch container frames/graphics. Plain groups render fills[0] as
           // tint, so Add Fill must not paint a gray tint overlay over children.
           const isPlainGroup = target.kind === 'group' && !target.booleanOperation && !target.instance
-          const isTintContainer = target.kind === 'frame'
+          const isTintContainer = target.kind === 'frame' || !!target.instance
           if (command === 'style-add-tint' && !(target.instance || isPlainGroup || isTintContainer)) return
           if (command === 'style-add-fill' && isPlainGroup) return
           if (target.fills.length >= 16) return
-          if (command === 'style-add-tint' && target.instance) {
+          if (command === 'style-add-tint' && isTintContainer) {
             if (!target.fills.some(entry => entry.id === 'sketch-instance-tint'))
               target.fills.push({ ...paint('#007aff'), id: 'sketch-instance-tint' })
           } else target.fills.push(paint(command === 'style-add-tint' ? '#007aff' : '#d9d9d9'))
@@ -2192,8 +2192,14 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         const kind = command === 'style-add-shadow' ? 'shadow' : 'inner-shadow'
         editor.update(ids, target => {
           if (target.effects.length >= 16) return
-          if (interfacePreference.getSnapshot().uiMode === 'sketch' && !canAddSketchEffect(kind, target.effects)) return
-          target.effects.push(effect(kind))
+          const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
+          if (sketch && !canAddSketchEffect(kind, target.effects)) return
+          const added = effect(kind)
+          if (sketch && kind === 'shadow') {
+            added.shadowKnockout = true
+            added.sketchShadowOffset = true
+          }
+          target.effects.push(added)
         }, '添加效果')
         break
       }
@@ -2213,10 +2219,11 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
             if (copy) unsupported = true
             return
           }
-          if (!target.instance) return
+          if (!(target.instance || target.kind === 'frame')) return
           const existingTint = target.fills.find(entry => entry.id === 'sketch-instance-tint')
           if (copy && existingTint) { unsupported = true; return }
-          const source = target.fills.find(entry => entry.id !== 'sketch-instance-tint' && entry.visible && entry.kind === 'solid' && entry.opacity > 0)
+          const source = target.fills.find(entry =>
+            entry.id !== 'sketch-instance-tint' && entry.visible && entry.kind === 'solid' && entry.opacity > 0)
           if (!source) {
             if (!existingTint) unsupported = true
             return

@@ -187,6 +187,9 @@ pub fn import_any(bytes: &[u8]) -> Result<Document> {
     ))
 }
 
+#[path = "sketch_gradient_export.rs"]
+mod sketch_gradient_export;
+use sketch_gradient_export::*;
 #[path = "sketch_styles.rs"]
 mod sketch_styles;
 use sketch_styles::*;
@@ -901,7 +904,7 @@ impl<'a> Importer<'a> {
                 parts
                     .iter()
                     .filter_map(Value::as_f64)
-                    .filter(|v| *v > 0.)
+                    .filter(|v| v.is_finite() && *v >= 0.)
                     .map(|v| format!("{v}"))
                     .collect::<Vec<_>>()
                     .join(",")
@@ -985,6 +988,55 @@ impl<'a> Importer<'a> {
         skip_legacy_group_blur: bool,
     ) -> Vec<Effect> {
         let mut out = Vec::new();
+        // Sketch's Color Adjust runs on layer content before shadows/blur, so
+        // keep it first in the effect stack; effects after it (notably colored
+        // outer shadows) must not be desaturated by the content adjustment.
+        if let Some(controls) = style
+            .get("colorControls")
+            .filter(|c| allow_color_controls && bool_at(c, "isEnabled"))
+        {
+            let controls = crate::color_controls::ColorControls {
+                space: Some(self.color_space),
+                brightness: f64_at(controls, "brightness"),
+                contrast: controls
+                    .get("contrast")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(1.),
+                saturation: controls
+                    .get("saturation")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(1.),
+                hue: f64_at(controls, "hue"),
+            };
+            if controls.validate() {
+                out.push(Effect {
+                    id: String::new(),
+                    kind: "color-controls".into(),
+                    visible: true,
+                    radius: 0.,
+                    x: 0.,
+                    y: 0.,
+                    spread: 0.,
+                    color: "#000000".into(),
+                    opacity: 1.,
+                    blend: "normal".into(),
+                    amount: 0.,
+                    glass: None,
+                    texture: None,
+                    noise: None,
+                    gradient_blur: None,
+                    inactive_gradient_blur: None,
+                    show_shadow_behind_node: None,
+                    shadow_knockout: false,
+                    sketch_shadow_offset: false,
+                    sketch_backdrop: false,
+                    color_controls: Some(controls),
+                    zoom_blur: None,
+                    motion_angle: 0.,
+                    motion_zoom_origin: None,
+                });
+            }
+        }
         let mut push_shadow = |parts: Vec<&Value>, inner: bool| {
             let ordered: Vec<&Value> = if inner {
                 parts
@@ -1179,52 +1231,6 @@ impl<'a> Importer<'a> {
                         },
                     });
                 }
-            }
-        }
-        if let Some(controls) = style
-            .get("colorControls")
-            .filter(|c| allow_color_controls && bool_at(c, "isEnabled"))
-        {
-            let controls = crate::color_controls::ColorControls {
-                space: Some(self.color_space),
-                brightness: f64_at(controls, "brightness"),
-                contrast: controls
-                    .get("contrast")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(1.),
-                saturation: controls
-                    .get("saturation")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(1.),
-                hue: f64_at(controls, "hue"),
-            };
-            if controls.validate() {
-                out.push(Effect {
-                    id: String::new(),
-                    kind: "color-controls".into(),
-                    visible: true,
-                    radius: 0.,
-                    x: 0.,
-                    y: 0.,
-                    spread: 0.,
-                    color: "#000000".into(),
-                    opacity: 1.,
-                    blend: "normal".into(),
-                    amount: 0.,
-                    glass: None,
-                    texture: None,
-                    noise: None,
-                    gradient_blur: None,
-                    inactive_gradient_blur: None,
-                    show_shadow_behind_node: None,
-                    shadow_knockout: false,
-                    sketch_shadow_offset: false,
-                    sketch_backdrop: false,
-                    color_controls: Some(controls),
-                    zoom_blur: None,
-                    motion_angle: 0.,
-                    motion_zoom_origin: None,
-                });
             }
         }
         out

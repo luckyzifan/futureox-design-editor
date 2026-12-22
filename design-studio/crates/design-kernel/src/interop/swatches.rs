@@ -197,6 +197,50 @@ fn collection_key_for(key: &str) -> String {
         .unwrap_or_else(|| "SketchColors".into())
 }
 
+enum PaintSlot {
+    Solid {
+        stroke: bool,
+        index: usize,
+    },
+    Stop {
+        stroke: bool,
+        index: usize,
+        stop: usize,
+    },
+}
+
+fn paint_slot(slot: &str) -> Option<PaintSlot> {
+    let (stroke, rest) = if let Some(rest) = slot.strip_prefix("fill.") {
+        (false, rest)
+    } else if let Some(rest) = slot.strip_prefix("border.") {
+        (true, rest)
+    } else {
+        return None;
+    };
+    let mut parts = rest.split('.');
+    let index = parts.next()?.parse::<usize>().ok()?;
+    match parts.next() {
+        None => Some(PaintSlot::Solid { stroke, index }),
+        Some("stop") => {
+            let stop = parts.next()?.parse::<usize>().ok()?;
+            parts.next().is_none().then_some(PaintSlot::Stop {
+                stroke,
+                index,
+                stop,
+            })
+        }
+        _ => None,
+    }
+}
+
+fn paint_in_node(node: &Node, stroke: bool, index: usize) -> Option<&Paint> {
+    if stroke {
+        node.strokes.get(index).map(|stroke| &stroke.paint)
+    } else {
+        node.fills.get(index)
+    }
+}
+
 fn remove_adaptable_lossy_note(bindings: &mut Map<String, Value>) {
     let still_adaptable = bindings.keys().any(|k| {
         k.starts_with("sketchAdaptableColor.")
@@ -389,14 +433,41 @@ pub(super) fn admit(doc: &mut Document) {
                     node.fills[0].color = swatch.to_owned();
                     node.bindings.insert("fills.0.color".into(), key.clone());
                 }
+            } else if let Some(PaintSlot::Stop {
+                stroke,
+                index,
+                stop,
+            }) = paint_slot(&slot)
+            {
+                let Some(paint) = paint_in_node(node, stroke, index) else {
+                    continue;
+                };
+                let Some(current) = paint.stops.get(stop) else {
+                    continue;
+                };
+                if crate::color::parse(&current.color, space).is_err()
+                    || crate::color::parse(swatch, space).is_err()
+                {
+                    continue;
+                }
+                let target = if stroke {
+                    &mut node.strokes[index].paint
+                } else {
+                    &mut node.fills[index]
+                };
+                target.stops[stop].color = swatch.to_owned();
+                node.bindings.insert(path, key.clone());
             } else {
                 // Solid fills move their native alpha to paint.opacity on import.
                 // Once linked, the variable supplies its own intrinsic alpha.
                 // Keep only the independent factor so it isn't applied twice.
-                let paint = if let Some(i) = slot.strip_prefix("fill.") {
-                    &mut node.fills[i.parse::<usize>().unwrap()]
+                let Some(PaintSlot::Solid { stroke, index }) = paint_slot(&slot) else {
+                    continue;
+                };
+                let paint = if stroke {
+                    &mut node.strokes[index].paint
                 } else {
-                    &mut node.strokes[slot[7..].parse::<usize>().unwrap()].paint
+                    &mut node.fills[index]
                 };
                 let (Ok((_, _, source)), Ok((_, _, target))) = (
                     crate::color::parse(&paint.color, space),
@@ -420,9 +491,9 @@ pub(super) fn admit(doc: &mut Document) {
             // If detached later, the stale receipt must not resurrect the link.
             bindings.remove(&receipt);
             if is_adaptive_var && bindings.remove(&adaptable_key).is_some() {
-                bindings.remove(&format!("sketchColorModel.{slot}"));
                 resolved_any_adaptable = true;
             }
+            bindings.remove(&format!("sketchColorModel.{slot}"));
         }
         if resolved_any_adaptable {
             remove_adaptable_lossy_note(bindings);
@@ -461,20 +532,53 @@ pub fn set_sketch_appearance(doc: &mut Document, mode: Option<&str>) -> std::res
     crate::design_system::resolve(doc)
 }
 
+fn gradient_kind(kind: &str) -> bool {
+    matches!(kind, "linear" | "radial" | "angular" | "diamond")
+}
+
+fn paint_slots(
+    slots: &mut Vec<(String, String)>,
+    slot_prefix: &str,
+    path_prefix: &str,
+    paint: &Paint,
+) {
+    if paint.kind == "solid" {
+        slots.push((slot_prefix.to_owned(), format!("{path_prefix}.color")));
+    } else if gradient_kind(&paint.kind) {
+        for (stop, _) in paint
+            .stops
+            .iter()
+            .enumerate()
+            .take(crate::capacity::gradient_stops_limit())
+        {
+            slots.push((
+                format!("{slot_prefix}.stop.{stop}"),
+                format!("{path_prefix}.stops.{stop}.color"),
+            ));
+        }
+    }
+}
+
 fn slots(node: &Node) -> Vec<(String, String)> {
     let mut slots = Vec::new();
     if node.sketch_layer_style_overridden || !node.style_refs.contains_key("fills") {
         for (i, paint) in node.fills.iter().enumerate().take(16) {
-            if paint.kind == "solid" {
-                slots.push((format!("fill.{i}"), format!("fills.{i}.color")));
-            }
+            paint_slots(
+                &mut slots,
+                &format!("fill.{i}"),
+                &format!("fills.{i}"),
+                paint,
+            );
         }
     }
     if !node.style_refs.contains_key("strokes") {
         for (i, stroke) in node.strokes.iter().enumerate().take(16) {
-            if stroke.paint.kind == "solid" {
-                slots.push((format!("border.{i}"), format!("strokes.{i}.paint.color")));
-            }
+            paint_slots(
+                &mut slots,
+                &format!("border.{i}"),
+                &format!("strokes.{i}.paint"),
+                &stroke.paint,
+            );
         }
     }
     if node.kind == "text" {
@@ -566,41 +670,52 @@ pub(super) fn link_layer(doc: &Document, node: &Node, layer: &mut Map<String, Va
         let Some(wire) = ids.get(key).and_then(uuid) else {
             continue;
         };
-        let Some(target) = adaptable_slot_in_layer(layer, &slot) else {
-            continue;
-        };
-        if let Some(variable) = system.variables.get(key)
-            && let Ok(Some((light, dark))) = resolve_adaptive_pair(system, key, variable)
-            && light != dark
+        let adaptive = system
+            .variables
+            .get(key)
+            .map(|variable| resolve_adaptive_pair(system, key, variable))
+            .transpose()
+            .ok()
+            .flatten()
+            .flatten()
+            .filter(|(light, dark)| light != dark);
+        let opacity_scale = if let Some(i) = slot
+            .strip_prefix("fill.")
+            .filter(|rest| !rest.contains('.'))
         {
-            let opacity_scale = if let Some(i) = slot.strip_prefix("fill.") {
-                i.parse::<usize>()
-                    .ok()
-                    .and_then(|idx| node.fills.get(idx))
-                    .map_or(1., |p| p.opacity.clamp(0., 1.))
-            } else if let Some(i) = slot.strip_prefix("border.") {
-                i.parse::<usize>()
-                    .ok()
-                    .and_then(|idx| node.strokes.get(idx))
-                    .map_or(1., |s| s.paint.opacity.clamp(0., 1.))
-            } else {
-                1.
-            };
-            if let Ok(adaptable) = build_adaptable_color_json(
-                Some(target),
-                &light,
-                &dark,
-                opacity_scale,
-                Some(wire),
-                settings,
-            ) {
+            i.parse::<usize>()
+                .ok()
+                .and_then(|idx| node.fills.get(idx))
+                .map_or(1., |p| p.opacity.clamp(0., 1.))
+        } else if let Some(i) = slot
+            .strip_prefix("border.")
+            .filter(|rest| !rest.contains('.'))
+        {
+            i.parse::<usize>()
+                .ok()
+                .and_then(|idx| node.strokes.get(idx))
+                .map_or(1., |s| s.paint.opacity.clamp(0., 1.))
+        } else {
+            1.
+        };
+        adaptable_apply_layer_slot(layer, &slot, |target| {
+            if let Some((light, dark)) = adaptive.as_ref()
+                && let Ok(adaptable) = build_adaptable_color_json(
+                    Some(target),
+                    light,
+                    dark,
+                    opacity_scale,
+                    Some(wire),
+                    settings,
+                )
+            {
                 *target = adaptable;
-                continue;
+                return;
             }
-        }
-        if let Some(object) = target.as_object_mut() {
-            object.insert("swatchID".into(), json!(wire));
-        }
+            if let Some(object) = target.as_object_mut() {
+                object.insert("swatchID".into(), json!(wire));
+            }
+        });
     }
 }
 

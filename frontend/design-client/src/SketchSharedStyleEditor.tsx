@@ -24,6 +24,10 @@ function makeSharedEffect(kind: EditableEffectKind, id?: string, visible = true)
   created.visible = visible
   if (kind === 'gaussian-blur' || kind === 'motion-blur' || kind === 'background-blur') created.radius = 10
   if (kind === 'background-blur') created.sketchBackdrop = true
+  if (kind === 'shadow') {
+    created.shadowKnockout = true
+    created.sketchShadowOffset = true
+  }
   if (kind === 'motion-blur') created.motionAngle = 0
   if (kind === 'zoom-blur') {
     created.radius = 0
@@ -277,7 +281,7 @@ export function SketchSharedStyleEditor({ doc, id, editor, en, disabled }: {
       </section>
     </>}
     {stack(t('效果', 'Effect'), s => s.kind === 'effect' ? s.value as Effect[] : s.effects ?? [],
-      () => effect('shadow'), (item, set) => {
+      () => makeSharedEffect('shadow'), (item, set) => {
         const kinds: Record<EditableEffectKind, string> = {
           shadow: t('阴影', 'Shadow'),
           'inner-shadow': t('内阴影', 'Inner shadow'),
