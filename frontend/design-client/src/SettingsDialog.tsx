@@ -5,7 +5,7 @@ import { shortcutPlatform } from './shortcut-profiles'
 import { canvasActions, CanvasAction, ActionSource, ActionOutcome } from './canvas-action-diagnostics'
 import { desktopPet } from './desktop-pet'
 import { InterfaceSettings } from './AdaptivePanels'
-import { interfacePreference, useInterfacePreferences, validSketchGuideColor, type InterfacePreferences, type SketchAppearance } from './interface-preference'
+import { interfacePreference, useInterfacePreferences, validSketchGuideColor, type InterfacePreferences, type SketchAppearance, type SketchNewDocumentColorProfile } from './interface-preference'
 import { LocalDiagnosticsPanel } from './LocalDiagnosticsPanel'
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useEditorPanelSlice } from './editor-selectors'
@@ -28,8 +28,60 @@ import { SketchLibrariesManager } from './SketchLibrariesManager'
 import { ColorInput } from './ColorInput'
 import { AppSelect } from './AppSelect'
 import { requestSettingsSection, subscribeSettingsSection, type SettingsSection } from './settings-section'
-import { listSketchDatasets } from './sketch-data'
+import {
+  isSketchDatasetEnabled,
+  listSketchDatasets,
+  mountLocalDataFile,
+  mountLocalImageFiles,
+  registerGlobalSketchDataset,
+  removeGlobalSketchDataset,
+  removeSketchDataset,
+  resetSketchDataDisabled,
+  setSketchDatasetEnabled,
+  sketchDataRegistrySnapshot,
+  subscribeSketchDataRegistry,
+} from './sketch-data'
+import { resetSketchGridDefaults } from './sketch-canvas-grids'
+import { guidesLockedPreference } from './guides-preferences'
+import { resetSketchPreviewPreferences } from './SketchDesktopPreview'
+import { desktopBridge } from './desktop'
+import { hostHdrDisplay } from './kernel/host-display-policy'
+import {
+  EXPERIMENTAL_OPT_IN_FLAGS,
+  RUST_KERNEL_OPT_IN_FLAGS,
+  isOptInFlagEnabled,
+} from './kernel/render-flag-policy'
 import './settings-dialog.css'
+
+const LOCAL_LAB_STORAGE_KEYS = ['forma.render.hdr', 'forma.render.mips', 'forma.render.atlas'] as const
+type LocalLabStorageKey = (typeof LOCAL_LAB_STORAGE_KEYS)[number]
+function readLocalLabFlag(key: LocalLabStorageKey): boolean {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(key) === '1'
+  } catch {
+    return false
+  }
+}
+function writeLocalLabFlag(key: LocalLabStorageKey, enabled: boolean): boolean {
+  try {
+    if (typeof localStorage === 'undefined') return false
+    if (enabled) localStorage.setItem(key, '1')
+    else localStorage.removeItem(key)
+    return true
+  } catch {
+    return false
+  }
+}
+function resetLocalLabFlags(): boolean {
+  let saved = true
+  try {
+    if (typeof localStorage === 'undefined') return false
+    for (const key of LOCAL_LAB_STORAGE_KEYS) localStorage.removeItem(key)
+  } catch {
+    saved = false
+  }
+  return saved
+}
 
 export { requestSettingsSection, subscribeSettingsSection, type SettingsSection }
 const commonSections: { id: SettingsSection; label: InterfaceMessageKey }[] = [
@@ -58,13 +110,15 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
   const platform = shortcutPlatform()
   const { uiMode, locale, sketchAppearance, sketchFrameOrder, marqueeContainMode, figmaScreenReader, figmaSimplifyActionsFocus, figmaEnhancedContrast, figmaIgnoreTextShortcuts,
     figmaKeepToolSelected, figmaRightClickDragToPan,
-    sketchAnimateZoom, sketchZoomSelection, sketchZoomBack, sketchInvertScroll, sketchGuideColor } = useInterfacePreferences()
+    sketchAnimateZoom, sketchZoomSelection, sketchZoomBack, sketchInvertScroll, sketchGuideColor,
+    sketchMeasureColor, sketchPrototypeColor, sketchNewDocumentColorProfile } = useInterfacePreferences()
   const sections: typeof commonSections = uiMode === 'sketch'
     ? [
         ...commonSections.slice(0, 2),
         { id: 'layers', label: 'layersTab' },
         { id: 'libraries', label: 'librariesTab' },
         { id: 'data', label: 'dataTab' },
+        { id: 'labs', label: 'labsTab' },
         ...commonSections.slice(2),
       ]
     : [...commonSections]
@@ -85,6 +139,26 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
   const interfacePersistence = useSyncExternalStore(interfacePreference.subscribe, interfacePreference.getPersistenceSnapshot)
   const sketchPersistence = useSyncExternalStore(sketchLayerPreference.subscribe, sketchLayerPreference.getPersistenceSnapshot)
   const nudgePersistence = useSyncExternalStore(nudgePreference.subscribe, nudgePreference.getPersistenceSnapshot)
+  useSyncExternalStore(subscribeSketchDataRegistry, sketchDataRegistrySnapshot, sketchDataRegistrySnapshot)
+  const dataFileInput = useRef<HTMLInputElement>(null)
+  const dataImagesInput = useRef<HTMLInputElement>(null)
+  const dataDirInput = useRef<HTMLInputElement>(null)
+  const [dataStatus, setDataStatus] = useState('')
+  const [dataError, setDataError] = useState('')
+  const [labsQuery, setLabsQuery] = useState('')
+  const [labToggles, setLabToggles] = useState<Record<LocalLabStorageKey, boolean>>(() => ({
+    'forma.render.hdr': readLocalLabFlag('forma.render.hdr'),
+    'forma.render.mips': readLocalLabFlag('forma.render.mips'),
+    'forma.render.atlas': readLocalLabFlag('forma.render.atlas'),
+  }))
+  const [labStatus, setLabStatus] = useState('')
+  useEffect(() => {
+    const dirEl = dataDirInput.current
+    if (dirEl) {
+      dirEl.setAttribute('webkitdirectory', '')
+      dirEl.setAttribute('directory', '')
+    }
+  }, [uiMode])
   const id = useId(), dialog = useRef<HTMLElement>(null), backdrop = useRef<HTMLDivElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null), close = useRef(onClose), closing = useRef(false)
   const restoreTarget = useRef(returnFocus), [tab, setSection] = useState<SettingsSection>(initialSection ?? 'input')
@@ -187,6 +261,13 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
       ? interfaceResetSaved
       : interfacePreference.set({ uiMode: activeUiMode, locale: activeLocale }) && interfaceResetSaved
     const sketchLayerSaved = sketchLayerPreference.reset()
+    const sketchGridSaved = resetSketchGridDefaults()
+    const guidesLockedSaved = guidesLockedPreference.reset()
+    const previewSaved = resetSketchPreviewPreferences()
+    const dataResetSaved = resetSketchDataDisabled()
+    const labResetSaved = resetLocalLabFlags()
+    setLabToggles({ 'forma.render.hdr': false, 'forma.render.mips': false, 'forma.render.atlas': false })
+    setLabStatus('')
     const canvasSaved = settingsPreference.reset()
     const keyboardSaved = shortcutPreference.reset()
     const nudgeSaved = nudgePreference.reset()
@@ -195,7 +276,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
     const presetsSaved = exportPresetsPreference.reset()
     const wheelSaved = setWheel(false)
     setKeyboardReset(value => value + 1)
-    setMessage(memorySaved && petSaved && interfaceSaved && sketchLayerSaved && canvasSaved && keyboardSaved && nudgeSaved && presetsSaved && wheelSaved ? 'defaultsRestored' : 'defaultsTemporary')
+    setMessage(memorySaved && petSaved && interfaceSaved && sketchLayerSaved && sketchGridSaved && guidesLockedSaved && previewSaved && dataResetSaved && labResetSaved && canvasSaved && keyboardSaved && nudgeSaved && presetsSaved && wheelSaved ? 'defaultsRestored' : 'defaultsTemporary')
   }
 
   return createPortal(<div ref={backdrop} className="settings-backdrop"
@@ -531,24 +612,311 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                   onChange={value => {
                     if (!validSketchGuideColor(value)) return
                     setMessage('')
-                    interfacePreference.set({ sketchGuideColor: value.toLowerCase() })
+                    interfacePreference.set({ sketchGuideColor: value.trim().toLowerCase() })
+                  }} />
+              </div>
+              <div className="settings-select-row" data-testid="sketch-measure-color">
+                <span id={`${id}-measure-color-label`}>{text.sketchMeasureColor}</span>
+                <ColorInput value={sketchMeasureColor} label={text.sketchMeasureColor} editableHex
+                  onChange={value => {
+                    if (!validSketchGuideColor(value)) return
+                    setMessage('')
+                    interfacePreference.set({ sketchMeasureColor: value.trim().toLowerCase() })
+                  }} />
+              </div>
+              <div className="settings-select-row" data-testid="sketch-prototype-color">
+                <span id={`${id}-prototype-color-label`}>{text.sketchPrototypeColor}</span>
+                <ColorInput value={sketchPrototypeColor} label={text.sketchPrototypeColor} editableHex
+                  onChange={value => {
+                    if (!validSketchGuideColor(value)) return
+                    setMessage('')
+                    interfacePreference.set({ sketchPrototypeColor: value.trim().toLowerCase() })
                   }} />
               </div>
               <p id={`${id}-guide-color-help`} className="settings-help">{text.sketchGuideColorHelp}</p>
+              <div className="settings-select-row" data-testid="sketch-new-doc-color-profile-row">
+                <label htmlFor={`${id}-new-doc-color-profile`}>{text.sketchNewDocumentColorProfile}</label>
+                <AppSelect<SketchNewDocumentColorProfile>
+                  id={`${id}-new-doc-color-profile`}
+                  value={sketchNewDocumentColorProfile}
+                  ariaLabel={text.sketchNewDocumentColorProfile}
+                  triggerTestId="sketch-new-doc-color-profile"
+                  menuTestId="sketch-new-doc-color-profile-menu"
+                  options={[
+                    { value: 'unmanaged', label: locale === 'en' ? 'Unmanaged (sRGB)' : '未托管（默认 sRGB）' },
+                    { value: 'srgb', label: 'sRGB IEC61966-2.1' },
+                    { value: 'display-p3', label: 'Display P3' },
+                  ]}
+                  onChange={next => {
+                    setMessage('')
+                    interfacePreference.set({ sketchNewDocumentColorProfile: next })
+                  }}
+                />
+              </div>
+              <p className="settings-help">{text.sketchNewDocumentColorProfileHelp}</p>
             </div>}
           </section>
           {uiMode === 'sketch' && <section role="tabpanel" id={`${id}-panel-data`} aria-labelledby={`${id}-tab-data`} hidden={section !== 'data'} data-testid="sketch-data-settings-panel">
             <div className="settings-card">
               <h3>{text.dataTab}</h3>
               <p className="settings-help">{text.dataSettingsHelp}</p>
+              <div className="settings-btn-row" data-testid="sketch-data-settings-actions">
+                <input
+                  ref={dataFileInput}
+                  type="file"
+                  data-testid="sketch-data-settings-file-input"
+                  accept=".json,.txt,application/json,text/plain"
+                  multiple
+                  hidden
+                  onChange={async event => {
+                    const files = event.currentTarget.files ? Array.from(event.currentTarget.files) : []
+                    event.currentTarget.value = ''
+                    if (!files.length) return
+                    setDataError('')
+                    setDataStatus('')
+                    try {
+                      let savedAll = true
+                      for (const file of files) {
+                        const dataset = await mountLocalDataFile(file)
+                        const res = registerGlobalSketchDataset(dataset)
+                        if (!res.saved) savedAll = false
+                      }
+                      setDataStatus(savedAll
+                        ? (locale === 'en' ? 'Added global data source(s).' : '已添加全局数据源，将在所有文档中可用。')
+                        : (locale === 'en' ? 'Added for this session (storage quota exceeded).' : '已在本次会话添加（超出本地存储配额）。'))
+                    } catch (err) {
+                      setDataError(err instanceof Error ? err.message : String(err))
+                    }
+                  }}
+                />
+                <input
+                  ref={dataImagesInput}
+                  type="file"
+                  data-testid="sketch-data-settings-images-input"
+                  accept="image/png,image/jpeg,image/webp"
+                  multiple
+                  hidden
+                  onChange={async event => {
+                    const files = event.currentTarget.files ? Array.from(event.currentTarget.files) : []
+                    event.currentTarget.value = ''
+                    if (!files.length) return
+                    setDataError('')
+                    setDataStatus('')
+                    try {
+                      const dataset = await mountLocalImageFiles(locale === 'en' ? 'Local Images' : '本地图片组', files)
+                      const res = registerGlobalSketchDataset(dataset)
+                      setDataStatus(res.saved
+                        ? (locale === 'en' ? `Added ${dataset.items.length} local image(s).` : `已添加 ${dataset.items.length} 张全局本地图片。`)
+                        : (locale === 'en' ? 'Added for this session (images exceed localStorage cap).' : '已在本次会话添加（图片超出本地存储配额）。'))
+                    } catch (err) {
+                      setDataError(err instanceof Error ? err.message : String(err))
+                    }
+                  }}
+                />
+                <input
+                  ref={dataDirInput}
+                  type="file"
+                  data-testid="sketch-data-settings-dir-input"
+                  accept="image/png,image/jpeg,image/webp"
+                  multiple
+                  hidden
+                  onChange={async event => {
+                    const files = event.currentTarget.files ? Array.from(event.currentTarget.files) : []
+                    event.currentTarget.value = ''
+                    if (!files.length) return
+                    setDataError('')
+                    setDataStatus('')
+                    try {
+                      const rel = (files[0] as File & { webkitRelativePath?: string }).webkitRelativePath
+                      const folder = rel && rel.includes('/') ? rel.split('/')[0] : (locale === 'en' ? 'Image Folder' : '本地图片目录')
+                      const dataset = await mountLocalImageFiles(folder, files)
+                      const res = registerGlobalSketchDataset(dataset)
+                      setDataStatus(res.saved
+                        ? (locale === 'en' ? `Added image folder "${dataset.name}".` : `已添加图片目录「${dataset.name}」。`)
+                        : (locale === 'en' ? 'Added for this session (images exceed localStorage cap).' : '已在本次会话添加（图片超出本地存储配额）。'))
+                    } catch (err) {
+                      setDataError(err instanceof Error ? err.message : String(err))
+                    }
+                  }}
+                />
+                <button type="button" className="primary" data-testid="sketch-data-add-text" onClick={() => dataFileInput.current?.click()}>
+                  {locale === 'en' ? 'Add TXT / JSON…' : '添加 TXT / JSON…'}
+                </button>
+                <button type="button" data-testid="sketch-data-add-images" onClick={() => dataImagesInput.current?.click()}>
+                  {locale === 'en' ? 'Add Images…' : '添加图片…'}
+                </button>
+                <button type="button" data-testid="sketch-data-add-folder" onClick={() => dataDirInput.current?.click()}>
+                  {locale === 'en' ? 'Add Image Folder…' : '添加图片目录…'}
+                </button>
+              </div>
+              {dataError && <p role="alert" className="settings-help">{dataError}</p>}
+              {dataStatus && !dataError && <p role="status" className="settings-help">{dataStatus}</p>}
               <ul className="sketch-data-settings-list">
-                {listSketchDatasets(state.doc, locale).map(dataset => <li key={dataset.id} data-dataset-id={dataset.id}>
-                  <strong>{dataset.name}</strong>{' · '}
-                  {sketchDatasetCountLabel(dataset.kind, dataset.kind === 'json' ? (dataset.records?.length ?? 0) : dataset.items.length, locale)}
-                  {` · ${sketchDatasetOriginLabel(dataset.builtin, locale)}`}
-                </li>)}
+                {listSketchDatasets(state.doc, locale, { includeDisabled: true }).map(dataset => {
+                  const enabled = isSketchDatasetEnabled(dataset.id)
+                  return <li key={dataset.id} data-dataset-id={dataset.id} className="sketch-data-settings-row">
+                    <label className="settings-toggle">
+                      <input
+                        type="checkbox"
+                        checked={enabled}
+                        aria-label={`${locale === 'en' ? 'Enable' : '启用'} ${dataset.name}`}
+                        onChange={event => {
+                          setDataError('')
+                          const saved = setSketchDatasetEnabled(dataset.id, event.currentTarget.checked)
+                          if (!saved) setMessage('defaultsTemporary')
+                        }}
+                      />
+                      <span>
+                        <strong>{dataset.name}</strong>{' · '}
+                        {sketchDatasetCountLabel(dataset.kind, dataset.kind === 'json' ? (dataset.records?.length ?? 0) : dataset.items.length, locale)}
+                        {` · ${sketchDatasetOriginLabel(dataset.builtin, locale)}`}
+                      </span>
+                    </label>
+                    {!dataset.builtin && (
+                      <button
+                        type="button"
+                        data-testid={`sketch-data-remove-${dataset.id}`}
+                        aria-label={`${locale === 'en' ? 'Remove' : '移除'} ${dataset.name}`}
+                        onClick={() => {
+                          setDataError('')
+                          removeGlobalSketchDataset(dataset.id)
+                          removeSketchDataset(editor, dataset.id)
+                          setDataStatus(locale === 'en' ? `Removed "${dataset.name}".` : `已移除「${dataset.name}」。`)
+                        }}
+                      >
+                        {locale === 'en' ? 'Remove' : '移除'}
+                      </button>
+                    )}
+                  </li>
+                })}
               </ul>
             </div>
+          </section>}
+          {uiMode === 'sketch' && <section role="tabpanel" id={`${id}-panel-labs`} aria-labelledby={`${id}-tab-labs`} hidden={section !== 'labs'} data-testid="sketch-labs-settings-panel">
+            {(() => {
+              const env = import.meta.env as Record<string, unknown>
+              const hostRenderPolicy = desktopBridge()?.renderPolicy
+              const hostHdr = hostHdrDisplay(hostRenderPolicy)
+              const buildHdr = isOptInFlagEnabled(env, 'VITE_DESIGN_HDR')
+              const buildMips = env.VITE_DESIGN_MIPS === '1' || env.VITE_DESIGN_MIPS === '0'
+              const buildAtlas = env.VITE_DESIGN_IMAGE_ATLAS === '1' || env.VITE_DESIGN_IMAGE_ATLAS === '0'
+              const localLabItems: {
+                key: LocalLabStorageKey
+                testId: string
+                title: string
+                help: string
+                locked: boolean
+                effective: boolean
+                sourceNote: string
+              }[] = [
+                {
+                  key: 'forma.render.hdr',
+                  testId: 'sketch-lab-hdr',
+                  title: locale === 'en' ? 'HDR / float display compositing' : 'HDR / 浮点显示合成',
+                  help: locale === 'en'
+                    ? 'Opt into float display output on next reload. Exact PNG/export/readback output is unchanged.'
+                    : '在下一次重载时尝试启用浮点显示输出；不影响 PNG/精确导出与回读结果。',
+                  locked: hostHdr !== undefined || buildHdr,
+                  effective: hostHdr !== undefined ? hostHdr : (buildHdr || labToggles['forma.render.hdr']),
+                  sourceNote: hostHdr !== undefined
+                    ? (locale === 'en' ? 'Locked by desktop host launch policy' : '由桌面宿主启动策略锁定')
+                    : buildHdr
+                      ? (locale === 'en' ? 'Locked by build environment (VITE_DESIGN_HDR=1)' : '由构建环境变量锁定（VITE_DESIGN_HDR=1）')
+                      : '',
+                },
+                {
+                  key: 'forma.render.mips',
+                  testId: 'sketch-lab-mips',
+                  title: locale === 'en' ? 'Deterministic image mip-chain sampling' : '确定性图像 Mipmap 采样',
+                  help: locale === 'en'
+                    ? 'Enable deterministic kernel mip-chain sampling for minified images on next reload.'
+                    : '在下一次重载时为缩小图像启用内核确定性 Mipmap 采样。',
+                  locked: buildMips,
+                  effective: buildMips ? env.VITE_DESIGN_MIPS === '1' : labToggles['forma.render.mips'],
+                  sourceNote: buildMips
+                    ? (locale === 'en' ? 'Locked by build environment (VITE_DESIGN_MIPS)' : '由构建环境变量锁定（VITE_DESIGN_MIPS）')
+                    : '',
+                },
+                {
+                  key: 'forma.render.atlas',
+                  testId: 'sketch-lab-atlas',
+                  title: locale === 'en' ? 'Grid-sampled image atlas packing' : '网格采样图像图集打包',
+                  help: locale === 'en'
+                    ? 'Enable byte-exact texture atlas residency for grid-sampled images on next reload.'
+                    : '在下一次重载时对网格采样图像启用字节精确纹理图集常驻。',
+                  locked: buildAtlas,
+                  effective: buildAtlas ? env.VITE_DESIGN_IMAGE_ATLAS === '1' : labToggles['forma.render.atlas'],
+                  sourceNote: buildAtlas
+                    ? (locale === 'en' ? 'Locked by build environment (VITE_DESIGN_IMAGE_ATLAS)' : '由构建环境变量锁定（VITE_DESIGN_IMAGE_ATLAS）')
+                    : '',
+                },
+              ]
+              const term = labsQuery.trim().toLowerCase()
+              const optInFlags = EXPERIMENTAL_OPT_IN_FLAGS.filter(flag => !term || flag.toLowerCase().includes(term))
+              const rustFlags = RUST_KERNEL_OPT_IN_FLAGS.filter(flag => !term || flag.toLowerCase().includes(term))
+              return <>
+                <div className="settings-card">
+                  <h3>{locale === 'en' ? 'Sketch Labs (Opt-in Beta Features)' : 'Sketch 实验室（可选 Beta 渲染功能）'}</h3>
+                  <p className="settings-help">{locale === 'en'
+                    ? 'Experimental display options default to Off to preserve exact rendering. Local toggles apply on next reload; desktop host launch policy always takes precedence.'
+                    : '实验性显示选项默认关闭以保证渲染精确性。本地开关在下一次重载后生效；桌面宿主启动策略始终具有最高优先级。'}</p>
+                  {localLabItems.map(item => (
+                    <div className="settings-control" key={item.key}>
+                      <label className="settings-toggle">
+                        <input
+                          type="checkbox"
+                          data-testid={item.testId}
+                          checked={item.effective}
+                          disabled={item.locked}
+                          onChange={event => {
+                            const next = event.currentTarget.checked
+                            const saved = writeLocalLabFlag(item.key, next)
+                            setLabToggles(prev => ({ ...prev, [item.key]: next }))
+                            setLabStatus(saved
+                              ? (locale === 'en' ? 'Saved. Reload the window for render policy changes to take effect.' : '已保存，重新加载窗口后生效。')
+                              : (locale === 'en' ? 'Storage unavailable; this opt-in toggle could not be saved.' : '存储不可用，无法持久化该实验室开关。'))
+                          }}
+                        />
+                        <span>{item.title}</span>
+                      </label>
+                      <p className="settings-help">{item.help}{item.sourceNote ? ` (${item.sourceNote})` : ''}</p>
+                    </div>
+                  ))}
+                  {labStatus && <p role="status" className="settings-help">{labStatus}</p>}
+                </div>
+                <div className="settings-card">
+                  <h3>{locale === 'en' ? `Host Opt-in Render Flags (${EXPERIMENTAL_OPT_IN_FLAGS.length + RUST_KERNEL_OPT_IN_FLAGS.length})` : `宿主环境可选渲染开关（共 ${EXPERIMENTAL_OPT_IN_FLAGS.length + RUST_KERNEL_OPT_IN_FLAGS.length} 项）`}</h3>
+                  <p className="settings-help">{locale === 'en'
+                    ? 'Read-only view of host-owned experimental opt-in flags (default Off unless explicitly enabled by trusted host environment).'
+                    : '只读展示宿主环境拥有的实验性可选渲染开关（仅在受信任宿主环境中显式开启时生效，默认全部关闭）。'}</p>
+                  <input
+                    type="search"
+                    className="sketch-labs-filter"
+                    data-testid="sketch-labs-flag-search"
+                    aria-label={locale === 'en' ? 'Filter experimental flags' : '筛选实验性渲染开关'}
+                    placeholder={locale === 'en' ? 'Filter flag name…' : '筛选开关名称…'}
+                    value={labsQuery}
+                    onChange={event => setLabsQuery(event.currentTarget.value)}
+                  />
+                  <ul className="sketch-labs-flag-list" data-testid="sketch-labs-flag-list">
+                    {optInFlags.map(flag => {
+                      const active = isOptInFlagEnabled(env, flag)
+                      return <li key={flag} data-flag={flag} data-enabled={active ? 'true' : 'false'}>
+                        <code>{flag}</code>
+                        <span className="dialog-badge">{active ? (locale === 'en' ? 'Enabled (host env)' : '已启用（宿主环境）') : (locale === 'en' ? 'Off (default)' : '默认关闭')}</span>
+                      </li>
+                    })}
+                    {rustFlags.map(flag => {
+                      const active = env[flag] === '1'
+                      return <li key={flag} data-flag={flag} data-enabled={active ? 'true' : 'false'}>
+                        <code>{flag}</code>
+                        <span className="dialog-badge">{active ? (locale === 'en' ? 'Enabled (host env)' : '已启用（宿主环境）') : (locale === 'en' ? 'Off (default)' : '默认关闭')}</span>
+                      </li>
+                    })}
+                  </ul>
+                </div>
+              </>
+            })()}
           </section>}
           <section role="tabpanel" id={`${id}-panel-exports`} aria-labelledby={`${id}-tab-exports`} hidden={section !== 'exports'}>
             <div className="settings-card">

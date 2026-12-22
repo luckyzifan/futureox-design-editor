@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from 'react'
-import { canvasGridSettings } from './canvas-grid-preference'
+import { canvasGridSettings, resetCanvasGridSettings } from './canvas-grid-preference'
 import { opaqueHexColor } from './color-field'
 import { emptySystem } from './design-system'
 import type { Editor } from './engine'
@@ -90,6 +90,17 @@ export function setSketchGridDefault<K extends SketchGridKind>(kind: K, value: S
   localStorage.setItem(storageKey, JSON.stringify(next))
   currentDefaults = next
   for (const listener of listeners) listener()
+}
+export function resetSketchGridDefaults(): boolean {
+  const baseSaved = resetCanvasGridSettings()
+  currentDefaults = { ...initialSketchGrids, square: canvasGridSettings() }
+  let persisted = baseSaved
+  try {
+    if (typeof localStorage !== 'undefined') localStorage.removeItem(storageKey)
+    else persisted = false
+  } catch { persisted = false }
+  for (const listener of listeners) listener()
+  return persisted
 }
 
 export function sketchGridMap(doc: DesignDocument): SketchGridMap | undefined {

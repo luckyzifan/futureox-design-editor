@@ -235,7 +235,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   // other cause lays out for the real view. `state.view` is then this view.
   const view = cameraFreeFlag ? editor.state.view : (shell.state as EditorState).view
   const state = cameraFreeFlag ? { ...shell.state, view } as EditorState : shell.state
-  const { locale, uiMode, interfaceScale, sketchOutlines, sketchHighlights, sketchGuides, sketchFrameOrder, figmaMaskOutlines } = useInterfacePreferences()
+  const { locale, uiMode, interfaceScale, sketchOutlines, sketchHighlights, sketchGuides, sketchFrameOrder, sketchMeasureColor, figmaMaskOutlines } = useInterfacePreferences()
   const shortcutProfile = useShortcutProfile(), shortcutProfileMode = useShortcutProfileMode()
   const outlineExitKey = shortcutLabel('toggle-outlines', { profile: shortcutProfile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode, profileExplicit: shortcutProfileMode !== 'follow-layout' })
   const { paper } = useSketchAppearance()
@@ -6999,7 +6999,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
                   if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
                   void dispatchEditorCommand(editor, 'unlock-selection')
                 }} />}
-              <MeasurementGuides measurements={measurements} labels={measurementLabels} zoom={zoom} hidden={!!gpuOverlay} crisp={overlay.commands.crispMeasurements} color={uiMode === 'sketch' ? SKETCH_MEASURE_RED : SPACING_RED} />
+              <MeasurementGuides measurements={measurements} labels={measurementLabels} zoom={zoom} hidden={!!gpuOverlay} crisp={overlay.commands.crispMeasurements} color={uiMode === 'sketch' ? sketchMeasureColor : SPACING_RED} />
               {zoom <= 16 && showTransformHandles && drawnHandles.map(h => <line key={`edge-${h.index}`} data-testid={`resize-edge-${h.index}`}
                 x1={h.point.x} y1={h.point.y} x2={h.next.x} y2={h.next.y}
                 stroke="transparent" strokeWidth={8/zoom} pointerEvents="stroke" style={{cursor:h.edgeCursor}}
@@ -7094,7 +7094,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             </g>
           )}
           {!selectionChromeOn && <MeasurementGuides measurements={measurements} labels={measurementLabels} zoom={zoom}
-            hidden={!!gpuOverlay} crisp={overlay.commands.crispMeasurements} color={uiMode === 'sketch' ? SKETCH_MEASURE_RED : SPACING_RED} />}
+            hidden={!!gpuOverlay} crisp={overlay.commands.crispMeasurements} color={uiMode === 'sketch' ? sketchMeasureColor : SPACING_RED} />}
         </g>
         <CanvasHighZoomSelectionChrome
           zoom={zoom}

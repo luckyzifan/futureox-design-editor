@@ -165,3 +165,55 @@
 .settings-dialog .app-select-menu > button.app-select-option:focus-visible {
   outline: none;
 }
+.sketch-data-settings-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.sketch-data-settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--workspace-border);
+}
+.sketch-data-settings-row:last-child {
+  border-bottom: 0;
+}
+.sketch-labs-filter {
+  min-height: 30px;
+  padding: 4px 10px;
+  border: 1px solid var(--workspace-border);
+  border-radius: 6px;
+  background: var(--workspace-field);
+  color: var(--workspace-text);
+  font: inherit;
+}
+.sketch-labs-flag-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 220px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.sketch-labs-flag-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 5px;
+  background: var(--workspace-field);
+  font-size: 11px;
+}
+.sketch-labs-flag-list code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  overflow-wrap: anywhere;
+}

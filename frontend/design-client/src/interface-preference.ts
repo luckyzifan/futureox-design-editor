@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import { validColor } from './color'
 import { desktopBridge } from './desktop'
 import { interfaceText } from './interface-messages'
 import { setRuntimeErrorLocale } from './runtime-error-i18n'
@@ -133,11 +134,35 @@ function readLetterSpacingUnits(value: unknown): LetterSpacingUnits {
 }
 /** Sketch's Colors > Guides default, also the historical ruler-guide ink. */
 export const DEFAULT_SKETCH_GUIDE_COLOR = '#f24822'
-const GUIDE_COLOR = /^#[0-9a-f]{6}$/i
+export const DEFAULT_SKETCH_MEASURE_COLOR = '#ed6996'
+export const DEFAULT_SKETCH_PROTOTYPE_COLOR = '#ff8a00'
+export type SketchNewDocumentColorProfile = 'unmanaged' | 'srgb' | 'display-p3'
+export const DEFAULT_SKETCH_NEW_DOCUMENT_COLOR_PROFILE: SketchNewDocumentColorProfile = 'unmanaged'
+const GUIDE_HEX_COLOR = /^#[0-9a-f]{6}(?:[0-9a-f]{2})?$/i
+const GUIDE_RGBA_COLOR = /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*(0|1|0?\.\d+))?\s*\)$/i
 export function validSketchGuideColor(value: unknown): value is string {
-  return typeof value === 'string' && GUIDE_COLOR.test(value)
+  if (typeof value !== 'string') return false
+  const trimmed = value.trim()
+  if (!trimmed || trimmed.length > 256) return false
+  if (GUIDE_HEX_COLOR.test(trimmed)) return true
+  if (validColor(trimmed, true)) return true
+  const rgba = GUIDE_RGBA_COLOR.exec(trimmed)
+  if (!rgba) return false
+  const channels = [Number(rgba[1]), Number(rgba[2]), Number(rgba[3])]
+  if (channels.some(c => !Number.isInteger(c) || c < 0 || c > 255)) return false
+  if (rgba[4] !== undefined) {
+    const alpha = Number(rgba[4])
+    if (!Number.isFinite(alpha) || alpha < 0 || alpha > 1) return false
+  }
+  return true
 }
-const guideColorValue = (value: unknown): string => validSketchGuideColor(value) ? value.toLowerCase() : DEFAULT_SKETCH_GUIDE_COLOR
+const normalizeSketchColor = (value: unknown, fallback: string): string =>
+  validSketchGuideColor(value) ? value.trim().toLowerCase() : fallback
+const guideColorValue = (value: unknown): string => normalizeSketchColor(value, DEFAULT_SKETCH_GUIDE_COLOR)
+const measureColorValue = (value: unknown): string => normalizeSketchColor(value, DEFAULT_SKETCH_MEASURE_COLOR)
+const prototypeColorValue = (value: unknown): string => normalizeSketchColor(value, DEFAULT_SKETCH_PROTOTYPE_COLOR)
+const newDocumentColorProfileValue = (value: unknown): SketchNewDocumentColorProfile =>
+  value === 'srgb' || value === 'display-p3' ? value : 'unmanaged'
 const appearanceValue = (value: unknown): SketchAppearance => value === 'light' || value === 'dark' ? value : 'system'
 export const INTERFACE_SCALE_MIN = 0.75
 export const INTERFACE_SCALE_MAX = 1.5
@@ -157,9 +182,10 @@ export type InterfacePreferences = Readonly<{ sketchAppearance: SketchAppearance
   sketchSelectionColorsAutoCollapse: boolean; sketchSelectionColorsExpanded: boolean | null; sketchSelectionColorsCombineOpacity: boolean;
   sketchComments: boolean; sketchResolved: boolean; sketchPrototyping: boolean; sketchPreserveInstanceSize: boolean; sketchCommandBar: string; sketchOutlines: boolean; sketchHighlights: boolean; sketchGuides: boolean; leftWidth: number; leftWidths: LayersWidths; rightWidth: number; inspectorWidths: InspectorWidths; panelVisibility: PanelVisibilityByMode; leftOpen: boolean; rightOpen: boolean; reducedMotion: boolean; rememberViewport: boolean; locale: InterfaceLocale; uiMode: UiMode; figmaKeyboardLayout: FigmaKeyboardLayout; figmaPropertyLabels: boolean;
   sketchAnimateZoom: boolean; sketchZoomSelection: boolean; sketchZoomBack: boolean; sketchInvertScroll: boolean; sketchGuideColor: string;
+  sketchMeasureColor: string; sketchPrototypeColor: string; sketchNewDocumentColorProfile: SketchNewDocumentColorProfile;
   letterSpacingUnits: LetterSpacingUnits; shortcutOverrides: ShortcutOverrides }>
 export const INTERFACE_PREFERENCE_KEY = 'forma.interface-preferences.v1'
-export const DEFAULT_INTERFACE_PREFERENCES: InterfacePreferences = Object.freeze({ sketchAppearance: 'system', sketchCanvas: 'system', interfaceScale: 1, sketchPreserveInstanceSize: true, sketchFrameOrder: 'ltr', sketchHideInsertWindow: true, marqueeContainMode: 'intersect', sketchCommandBar: DEFAULT_SKETCH_COMMAND_BAR, sketchOutlines: true, sketchHighlights: true, sketchGuides: true, figmaComments: true, figmaAnnotations: true, figmaResolved: false, figmaMaskOutlines: false, figmaScreenReader: false, figmaSimplifyActionsFocus: false, figmaEnhancedContrast: false, figmaIgnoreTextShortcuts: false, figmaKeepToolSelected: false, figmaRightClickDragToPan: false, figmaShowSlices: true, figmaFrameOutlines: false, sketchSelectionColorsAutoCollapse: true, sketchSelectionColorsExpanded: null, sketchSelectionColorsCombineOpacity: false, sketchComments: true, sketchResolved: false, sketchPrototyping: false, leftWidth: FIGMA_LAYERS_WIDTH, leftWidths: DEFAULT_LAYERS_WIDTHS, rightWidth: FIGMA_INSPECTOR_WIDTH, inspectorWidths: OFFICIAL_INSPECTOR_WIDTHS, panelVisibility: defaultVisibility, leftOpen: true, rightOpen: true, reducedMotion: false, rememberViewport: false, locale: 'zh-CN', uiMode: 'figma', figmaKeyboardLayout: 'us-qwerty', figmaPropertyLabels: false, sketchAnimateZoom: false, sketchZoomSelection: false, sketchZoomBack: false, sketchInvertScroll: false, sketchGuideColor: DEFAULT_SKETCH_GUIDE_COLOR, letterSpacingUnits: DEFAULT_LETTER_SPACING_UNITS, shortcutOverrides: Object.freeze({}) })
+export const DEFAULT_INTERFACE_PREFERENCES: InterfacePreferences = Object.freeze({ sketchAppearance: 'system', sketchCanvas: 'system', interfaceScale: 1, sketchPreserveInstanceSize: true, sketchFrameOrder: 'ltr', sketchHideInsertWindow: true, marqueeContainMode: 'intersect', sketchCommandBar: DEFAULT_SKETCH_COMMAND_BAR, sketchOutlines: true, sketchHighlights: true, sketchGuides: true, figmaComments: true, figmaAnnotations: true, figmaResolved: false, figmaMaskOutlines: false, figmaScreenReader: false, figmaSimplifyActionsFocus: false, figmaEnhancedContrast: false, figmaIgnoreTextShortcuts: false, figmaKeepToolSelected: false, figmaRightClickDragToPan: false, figmaShowSlices: true, figmaFrameOutlines: false, sketchSelectionColorsAutoCollapse: true, sketchSelectionColorsExpanded: null, sketchSelectionColorsCombineOpacity: false, sketchComments: true, sketchResolved: false, sketchPrototyping: false, leftWidth: FIGMA_LAYERS_WIDTH, leftWidths: DEFAULT_LAYERS_WIDTHS, rightWidth: FIGMA_INSPECTOR_WIDTH, inspectorWidths: OFFICIAL_INSPECTOR_WIDTHS, panelVisibility: defaultVisibility, leftOpen: true, rightOpen: true, reducedMotion: false, rememberViewport: false, locale: 'zh-CN', uiMode: 'figma', figmaKeyboardLayout: 'us-qwerty', figmaPropertyLabels: false, sketchAnimateZoom: false, sketchZoomSelection: false, sketchZoomBack: false, sketchInvertScroll: false, sketchGuideColor: DEFAULT_SKETCH_GUIDE_COLOR, sketchMeasureColor: DEFAULT_SKETCH_MEASURE_COLOR, sketchPrototypeColor: DEFAULT_SKETCH_PROTOTYPE_COLOR, sketchNewDocumentColorProfile: DEFAULT_SKETCH_NEW_DOCUMENT_COLOR_PROFILE, letterSpacingUnits: DEFAULT_LETTER_SPACING_UNITS, shortcutOverrides: Object.freeze({}) })
 export function panelWidth(value: number, side: 'left' | 'right') { return Math.round(Math.min(RIGHT_PANEL_MAX, Math.max(side === 'left' ? 208 : RIGHT_PANEL_MIN, value))) }
 function finiteLeft(value: unknown, fallback: number) {
   return typeof value === 'number' && Number.isFinite(value) ? panelWidth(value, 'left') : fallback
@@ -243,6 +269,9 @@ export function createInterfacePreference(
       sketchZoomBack: value.sketchZoomBack === true,
       sketchInvertScroll: value.sketchInvertScroll === true,
       sketchGuideColor: guideColorValue(value.sketchGuideColor),
+      sketchMeasureColor: measureColorValue(value.sketchMeasureColor),
+      sketchPrototypeColor: prototypeColorValue(value.sketchPrototypeColor),
+      sketchNewDocumentColorProfile: newDocumentColorProfileValue(value.sketchNewDocumentColorProfile),
       letterSpacingUnits: readLetterSpacingUnits(value.letterSpacingUnits),
       shortcutOverrides: readShortcutOverrides(value.shortcutOverrides),
     })

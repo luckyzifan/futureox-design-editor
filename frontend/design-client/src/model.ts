@@ -17,7 +17,7 @@ import { validateVectorBrush } from './vector-brush'
 import { validStroke, validProfiles } from './stroke-profile'
 import { validateMotionTracks } from './motion-tracks'
 import type { AnimationClip } from './animation'
-import { validColor, validColorSettings, type ColorSettings } from './color'
+import { defaultColorSettings, validColor, validColorSettings, type ColorSettings } from './color'
 import { isEmbeddedRasterUri } from './embedded-raster'
 import { rasterUri, validateRasterAssets } from './raster-assets'
 import { validate_sketch_srgb_png } from './generated/design-kernel/design_kernel'
@@ -1091,10 +1091,20 @@ export function blank(name = '未命名设计'): DesignDocument {
     nodes: {},
   }
 }
-export function blankForLocale(locale: 'zh-CN' | 'en', name?: string): DesignDocument {
-  if (locale !== 'en') return blank(name)
-  const document = blank(name ?? 'Untitled')
-  document.pages[0].name = 'Page 1'
+export function blankForLocale(
+  locale: 'zh-CN' | 'en',
+  name?: string,
+  colorProfile?: 'unmanaged' | 'srgb' | 'display-p3',
+): DesignDocument {
+  const document = locale === 'en' ? blank(name ?? 'Untitled') : blank(name)
+  if (locale === 'en') document.pages[0].name = 'Page 1'
+  if (colorProfile === 'srgb' || colorProfile === 'display-p3') {
+    document.colorManagement = {
+      ...defaultColorSettings(),
+      documentSpace: colorProfile,
+      ...(colorProfile === 'display-p3' ? { compositingSpace: 'display-p3' as const } : {}),
+    }
+  }
   return document
 }
 export function demo(): DesignDocument {

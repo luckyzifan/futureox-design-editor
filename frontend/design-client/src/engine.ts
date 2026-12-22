@@ -2429,6 +2429,8 @@ export class Editor {
       page: tabPage ?? visiblePage(saved?.pageId) ?? (preserveView ? visiblePage(previous.page) : undefined)
         ?? visiblePage(archivedPage) ?? visiblePages[0]?.id ?? doc.pages[0].id,
       selection:preserveView?previous.selection.filter(id=>!!doc.nodes[id]):tabSelection,
+      editingVertex: null,
+      editingVertices: [],
       alignmentReference: undefined,
       frameCrop: null,
       outlines: false,

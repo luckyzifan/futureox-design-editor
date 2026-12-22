@@ -435,13 +435,29 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }, [uiHidden])
   const showInspector = adaptivePanels.rightOpen
   const setShowInspector = adaptivePanels.setRightOpen
-  const [editor] = useState(() => source?.editor || new Editor(blankForLocale(interfacePreference.getSnapshot().locale)))
+  const newBlankDocument = useCallback(() => {
+    const prefs = interfacePreference.getSnapshot()
+    return blankForLocale(prefs.locale, undefined, prefs.uiMode === 'sketch' ? prefs.sketchNewDocumentColorProfile : undefined)
+  }, [])
+  const [editor] = useState(() => source?.editor || new Editor(newBlankDocument()))
   useEffect(() => {
     if (uiMode !== 'sketch') {
       setSketchInsertion(null)
       if (editor.state.sketchFadeEdit) editor.set({ sketchFadeEdit: undefined })
     }
   }, [uiMode, editor])
+  useLayoutEffect(() => {
+    if (!showHome) return
+    setSketchInsertion(null)
+    setShowSketchData(false)
+  }, [showHome])
+  useLayoutEffect(() => {
+    if (!showAnimation) return
+    if (showHome || sketchComponentsVisible || sourceBrowsing) {
+      publishLiveAnimationSample(editor, null)
+      setShowAnimation(false)
+    }
+  }, [editor, showAnimation, showHome, sketchComponentsVisible, sourceBrowsing])
   const requestSketchPreview = useCallback((from?: string) => {
     if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
     const session = editor.sessionGeneration
@@ -1088,6 +1104,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   // Pending page choices belong to one editor session, even across same-id reloads.
   useLayoutEffect(() => {
     setPendingTiffImports(previous => previous.length ? [] : previous)
+    setSketchInsertion(current => current && current.page === s.page ? current : null)
   }, [editor, editor.sessionGeneration, s.page])
   // Document-scoped panels and dialogs never carry state across a session
   // boundary (tab switch, native-menu document switch, or reopen). Close and
@@ -1099,6 +1116,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     setPrintDialogMode(null)
     setShowAnimation(false)
     publishLiveAnimationSample(editor, null)
+    setSketchInsertion(null)
+    setShowSketchData(false)
     setShowHistory(false)
     setHistoryCreateMilestone(false); setSpecification(null)
   }, [editor.sessionGeneration])
@@ -2439,7 +2458,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           transitioning: desktopStatus.transitioning, interactionActive: editor.interactionActive,
           modalOwnsFocus: modalOwnsKeyboard(document.activeElement) })) return
         if (!commitPendingEdits(editor)) return
-        if (name === 'new') void createNewDocument(blankForLocale(interfacePreference.getSnapshot().locale))
+        if (name === 'new') void createNewDocument(newBlankDocument())
         else if (name === 'open') void openLocalDesign().then(result => { if (result === true) resumeEditor() }).catch(error => editor.notify(error instanceof Error ? error.message : String(error)))
         else if (name === 'openPending') void openPendingDesign().then(opened => { if (opened) resumeEditor() }).catch(error => editor.notify(error instanceof Error ? error.message : String(error)))
         return
@@ -2496,7 +2515,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       else if (name === 'saveAs') void desktopSession.save(true)
       else if (name === 'revert') void desktopSession.revert()
       else if (name === 'duplicate-document') void desktopSession.duplicateDocument()
-      else if (name === 'new') void createNewDocument(blankForLocale(interfacePreference.getSnapshot().locale))
+      else if (name === 'new') void createNewDocument(newBlankDocument())
       else if (name === 'recover') void desktopSession.recover()
       else if (name === 'show-version-history') {
         if (!source && !largeDocument && !modalOwnsKeyboard(document.activeElement)) {
@@ -3253,7 +3272,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     { label: english ? 'Document' : '文档', items: [
       { label: english ? 'Styles' : '样式', icon: Palette, active: false, activate: () => setShowTools('styles') },
       { label: english ? 'Libraries' : '资源库', icon: LibraryBig, active: false, activate: openLibraries },
-      { label: english ? 'Motion' : '动效', icon: Clapperboard, active: showAnimation, activate: () => { setFigmaDrawMode(false); setShowAnimation(v => !v) } },
+      { label: english ? 'Motion' : '动效', icon: Clapperboard, active: showAnimation, disabled: !!sourceBrowsing, activate: () => { if (sourceBrowsing) return; setFigmaDrawMode(false); setShowAnimation(v => !v) } },
       { label: english ? 'Plugins' : '插件', icon: Puzzle, active: false, disabled: !!source || !!largeDocument, activate: () => setPluginPanelView('plugins') },
     ] },
   ] : []
@@ -3556,7 +3575,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {showHome && homeSource && <LocalHome source={homeSource} ready={ready} startupError={startupError} importError={homeImportError} busy={switching || desktopStatus.busy}
         currentName={s.doc.name} onResume={resumeEditor}
         onContinue={desktopSession?.canResumeLatestWorkspace ? id => desktopSession.resumeLatestWorkspace(id) : undefined}
-        onNew={() => openWebDesign(() => createNewDocument(blankForLocale(interfacePreference.getSnapshot().locale)))}
+        onNew={() => openWebDesign(() => createNewDocument(newBlankDocument()))}
         onNewSpecification={uiMode === 'figma' && !source && !largeDocument ? openNewSpecification : undefined}
         onCreateTemplate={(id) => openWebDesign(() => createNewDocument(documentFromHomeTemplate(id, interfacePreference.getSnapshot().locale)))}
         libraries={Object.entries(s.doc.designSystem?.libraries ?? {}).flatMap(([id, library]) => typeof library?.name === 'string' ? [{ id, name: library.name }] : [])}
@@ -3680,7 +3699,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             type="button"
             role="menuitem"
             aria-pressed={showAnimation}
-            onClick={() => setShowAnimation((v) => !v)}
+            disabled={!!sourceBrowsing || sketchComponentsVisible}
+            onClick={() => { if (!sourceBrowsing && !sketchComponentsVisible) setShowAnimation((v) => !v) }}
           >
             {menuText.animation}
           </button>
@@ -3755,7 +3775,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             </>}
             {(() => {
               const fileActions = <>
-                <button onClick={() => { void createNewDocument(blankForLocale(interfacePreference.getSnapshot().locale)) }}>
+                <button onClick={() => { void createNewDocument(newBlankDocument()) }}>
                   <Plus size={15} />{panelText.newDesign}
                 </button>
                 {desktopSession ? <>
@@ -3948,9 +3968,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {selectionReplacement && <SketchSelectionReplacementDialog editor={editor} target={selectionReplacement}
         onClose={() => setSelectionReplacement(undefined)} />}
       {sketchReplacement && <SketchReplacementDialog editor={editor} target={sketchReplacement} onClose={() => setSketchReplacement(null)} />}
-      {uiMode === 'sketch' && sketchInsertion && <SketchInsertionDialog editor={editor} anchor={sketchInsertion} onClose={() => setSketchInsertion(null)} />}
+      {uiMode === 'sketch' && !showHome && sketchInsertion && sketchInsertion.generation === editor.sessionGeneration && sketchInsertion.documentId === s.doc.id && <SketchInsertionDialog editor={editor} anchor={sketchInsertion} onClose={() => setSketchInsertion(null)} />}
       {sketchSymbol && <SketchSymbolDialog editor={editor} target={sketchSymbol} onClose={() => setSketchSymbol(null)} />}
-      {showSketchData && <Suspense fallback={null}><SketchDataDialog editor={editor} onClose={() => setShowSketchData(false)} /></Suspense>}
+      {!showHome && showSketchData && <Suspense fallback={null}><SketchDataDialog key={editor.sessionGeneration} editor={editor} onClose={() => setShowSketchData(false)} /></Suspense>}
       {showHistory && !source && (
         <ErrorBoundary variant="panel" label="文档历史" onClose={() => setShowHistory(false)}>
         <Suspense fallback={null}>
@@ -4149,7 +4169,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         setSketchMode(null)
         window.setTimeout(() => file.current?.click(), 0)
       }} />}
-      {showAnimation && <ErrorBoundary key={`animation:${editor.sessionGeneration}`} variant="panel" label="动画面板" onClose={() => { publishLiveAnimationSample(editor, null); setShowAnimation(false) }}><Suspense fallback={null}><AnimationPanel editor={editor} onPreviewSample={handleLiveAnimationSample} onClose={() => { publishLiveAnimationSample(editor, null); setShowAnimation(false) }} /></Suspense></ErrorBoundary>}
+      {showAnimation && !showHome && !sketchComponentsVisible && !sourceBrowsing && <ErrorBoundary key={`animation:${editor.sessionGeneration}`} variant="panel" label="动画面板" onClose={() => { publishLiveAnimationSample(editor, null); setShowAnimation(false) }}><Suspense fallback={null}><AnimationPanel editor={editor} onPreviewSample={handleLiveAnimationSample} onClose={() => { publishLiveAnimationSample(editor, null); setShowAnimation(false) }} /></Suspense></ErrorBoundary>}
       {pluginPanelView === 'widgets' && <ErrorBoundary variant="panel" label="组件目录" onClose={() => setPluginPanelView(null)}>
         <Suspense fallback={null}>
           <WidgetCatalog desktop={desktop} onOpenPlugins={() => setPluginPanelView('plugins')} onRunWidget={grant => { setPluginLaunch(prev => ({ grant, token: (prev?.token ?? 0) + 1 })); setPluginPanelView('plugins') }} onClose={() => setPluginPanelView(null)} />
