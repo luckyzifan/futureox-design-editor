@@ -808,7 +808,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const editSelectedText = useCallback((id: string) => {
     if (!commitPendingEdits(editor) || editor.interactionActive || editor.state.busy) return
     const { doc, page, selection } = editor.state
-    if (selection.length !== 1 || selection[0] !== id || doc.nodes[id]?.kind !== 'text' ||
+    const editableText = doc.nodes[id]?.kind === 'text' || !!doc.nodes[id]?.connector
+    if (selection.length !== 1 || selection[0] !== id || !editableText ||
         !interactivePath(doc, page, id, false, editor.parentMap()).length) return
     setTextEdit(id)
   }, [editor, setTextEdit])

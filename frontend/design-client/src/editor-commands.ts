@@ -1582,7 +1582,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
           editor.set({ tool: 'select', frameCrop: editor.state.frameCrop === id ? null : id })
           break
         }
-        if (node && !container(node) && node.kind !== 'text' && node.kind !== 'slice')
+        if (node && !container(node) && node.kind !== 'text' && node.kind !== 'slice' && !node.connector)
           editor.set({ tool: 'vector', editingVertex: null, editingVertices: [] })
         else editor.selectChildren()
         break
