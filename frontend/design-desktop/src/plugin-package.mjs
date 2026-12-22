@@ -1052,21 +1052,50 @@ function entryDir(relative) {
   const index = relative.lastIndexOf('/')
   return index < 0 ? '' : relative.slice(0, index + 1)
 }
+const SOURCE_DIRS = ['src/', 'plugin-src/', 'source/']
+const UI_SOURCE_DIRS = ['src/', 'ui-src/', 'plugin-src/', 'source/', 'ui/', 'src/ui/']
+const BUILD_OUTPUT_DIR = /^(?:dist|build|out)\//
+const GENERIC_ENTRY_STEMS = new Set(['code', 'main', 'bundle', 'index', 'app', 'plugin'])
+const ENTRY_STEM_ALIASES = ['plugin', 'main', 'code', 'index', 'app', 'entry']
+function logicalSourceFile(relative) {
+  const dir = entryDir(relative), base = relative.slice(relative.lastIndexOf('/') + 1)
+  return BUILD_OUTPUT_DIR.test(dir) ? `${dir.replace(BUILD_OUTPUT_DIR, '')}${base}` : base
+}
 /** Bounded source names for an unbuilt official sample. Nothing outside these is read. */
 export function pluginEntrySourcePaths(main) {
   if (entryFlavor(main) !== 'javascript') return [main]
   const stem = entryStem(main), dir = entryDir(main)
   const paths = [`${dir}${stem}.ts`, `${dir}${stem}.tsx`]
-  if (dir) paths.push(`${stem}.ts`, `${stem}.tsx`)
-  for (const source of ['src/', 'plugin-src/', 'source/'])
-    paths.push(`${source}${stem}.ts`, `${source}${stem}.tsx`, `${source}${stem}.js`)
+  if (dir) paths.push(`${stem}.ts`, `${stem}.tsx`, `${stem}.js`)
+  const logical = BUILD_OUTPUT_DIR.test(dir) ? `${dir.replace(BUILD_OUTPUT_DIR, '')}${stem}` : stem
+  const names = [logical]
+  if (GENERIC_ENTRY_STEMS.has(stem.toLowerCase())) {
+    const logicalDir = logical.slice(0, logical.lastIndexOf('/') + 1)
+    for (const alias of ENTRY_STEM_ALIASES) {
+      const name = `${logicalDir}${alias}`
+      if (!names.includes(name)) names.push(name)
+    }
+  }
+  if (logical !== stem && !names.includes(stem)) names.push(stem)
+  for (const source of SOURCE_DIRS) {
+    for (const name of names) {
+      paths.push(`${source}${name}.ts`, `${source}${name}.tsx`, `${source}${name}.js`)
+      paths.push(`${source}${name}/index.ts`, `${source}${name}/index.tsx`, `${source}${name}/index.js`)
+    }
+  }
   return [...new Set(paths)]
 }
 export function pluginUiSourcePaths(ui) {
   const base = ui.slice(ui.lastIndexOf('/') + 1)
+  const dir = entryDir(ui)
   const paths = [ui]
-  if (entryDir(ui)) paths.push(base)
-  for (const source of ['src/', 'ui-src/', 'plugin-src/', 'source/']) paths.push(`${source}${base}`)
+  if (dir) paths.push(base)
+  const logical = logicalSourceFile(ui)
+  const names = [logical]
+  if (logical !== base) names.push(base)
+  for (const source of UI_SOURCE_DIRS) {
+    for (const name of names) paths.push(`${source}${name}`)
+  }
   return [...new Set(paths)]
 }
 
