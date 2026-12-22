@@ -112,6 +112,26 @@ function sketchZip({ prefix, identifier, name, script = 'function onRun(context)
   })
 }
 
+function sketchReleaseZip({ prefix, identifier, name, script = 'function onRun(context) {}', resources = {}, extra = {} }) {
+  const entries = {
+    [`${prefix}Contents/Sketch/manifest.json`]: JSON.stringify({
+      ...sketchManifest(identifier, name),
+      version: '1.0.0',
+      commands: [{ name: 'Run', identifier: 'run', script: 'main.js', handler: 'onRun' }],
+    }),
+    [`${prefix}Contents/Sketch/main.js`]: script,
+  }
+  for (const [relative, data] of Object.entries(resources)) {
+    entries[`${prefix}Contents/Resources/${relative}`] = data
+  }
+  for (const [name, data] of Object.entries(extra)) entries[name] = data
+  return buildZip(entries)
+}
+
+function validSourceMapText(file) {
+  return JSON.stringify({ version: 3, file, sources: [`src/${file}`], names: [], mappings: 'AAAA' })
+}
+
 async function withTempRoot(fn) {
   const root = await mkdtemp(path.join(tmpdir(), 'futureox-plugin-catalog-'))
   try { return await fn(root) }
@@ -693,6 +713,201 @@ test('catalog installs Sketch archives from JSON/XML appcasts and GitHub fallbac
     assert.ok(network.calls.some(call => call.url === 'https://downloads.example.test/sketch-json.zip'))
     assert.ok(network.calls.some(call => call.url === 'https://downloads.example.test/sketch-xml.zip'))
     assert.ok(network.calls.some(call => call.url === 'https://updates.example.test/broken.json'))
+  })
+})
+
+test('#5323/#5324/#5325 catalog install preserves Sketch Contents/Resources across IMVIA/Glyph Palette/color-blindless release layouts', async () => {
+  await withTempRoot(async (root) => {
+    const entries = [
+      {
+        identifier: 'com.imvia.creative-bridge.sketch',
+        appcast: 'https://updates.example.test/imvia-sketch.json',
+        homepage: 'https://example.test/imvia',
+        version: '0.4.2',
+        title: 'IMVIA Creative Bridge',
+        description: 'IMVIA release layout',
+        author: 'RuBing Xiong',
+      },
+      {
+        identifier: 'studio.workingon.glyph-palette',
+        appcast: 'https://updates.example.test/glyph-palette.json',
+        homepage: 'https://example.test/glyph-palette',
+        version: '1.5.9',
+        title: 'Glyph Palette',
+        description: 'Glyph Palette release layout',
+        author: 'workingon.studio',
+      },
+      {
+        identifier: 'color-blindless',
+        appcast: 'https://updates.example.test/color-blindless.xml',
+        homepage: 'https://github.com/doreenyou/color-blindless',
+        version: '1.0.2',
+        title: 'Color Blindless',
+        description: 'Color Blindless release layout',
+        author: 'Youran You',
+      },
+    ]
+    const imviaHtml = '<!doctype html><html><body><div>IMVIA Creative Bridge</div><script src="ui/panel.js"></script></body></html>'
+    const glyphHtml = '<!doctype html><html><body><div>Glyph Palette</div></body></html>'
+    const colorHtml = '<!doctype html><html><body><div id="root"></div><script src="../resources_index.js"></script></body></html>'
+    const colorIndex = 'window.__colorBundleLoaded = true'
+    const glyphIcon = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01, 0x02, 0xff])
+    const imviaZip = sketchReleaseZip({
+      prefix: 'IMVIA Creative Bridge.sketchplugin/',
+      identifier: 'com.imvia.creative-bridge.sketch',
+      name: 'IMVIA Creative Bridge',
+      resources: { 'ui.html': imviaHtml, 'ui/panel.js': 'window.__imviaPanelLoaded = true', 'icon.png': glyphIcon },
+    })
+    const glyphZip = sketchReleaseZip({
+      prefix: 'glyph-palette.sketchplugin/',
+      identifier: 'studio.workingon.glyph-palette',
+      name: 'Glyph Palette',
+      resources: { 'icon.png': glyphIcon, 'ui/dist/index.html': glyphHtml },
+    })
+    const colorZip = sketchReleaseZip({
+      prefix: 'color-blindless.sketchplugin/',
+      identifier: 'color-blindless',
+      name: 'color-blindless',
+      resources: {
+        '_webpack_resources/d61bf5fd90bff2b5823a452c005015db.html': colorHtml,
+        'resources_index.js': colorIndex,
+        'resources_index.js.map': validSourceMapText('resources_index.js'),
+        'icon.png': glyphIcon,
+      },
+      extra: {
+        'color-blindless.sketchplugin/Contents/Resources/__MACOSX/._panel.html': 'ignored',
+        'color-blindless.sketchplugin/Contents/Resources/._panel.html': 'ignored',
+      },
+    })
+    const appcasts = {
+      'https://updates.example.test/imvia-sketch.json': JSON.stringify({ downloadURL: 'https://downloads.example.test/imvia.zip' }),
+      'https://updates.example.test/glyph-palette.json': JSON.stringify({ downloadURL: 'https://downloads.example.test/glyph.zip' }),
+      'https://updates.example.test/color-blindless.xml': '<?xml version="1.0"?><rss><channel><item><enclosure url="https://downloads.example.test/color.zip" type="application/zip"/></item></channel></rss>',
+    }
+    const downloads = {
+      'https://downloads.example.test/imvia.zip': imviaZip,
+      'https://downloads.example.test/glyph.zip': glyphZip,
+      'https://downloads.example.test/color.zip': colorZip,
+    }
+    const network = makeNetwork(input => {
+      if (input.url === SKETCH_URL) return Buffer.from(JSON.stringify(entries))
+      if (Object.hasOwn(appcasts, input.url)) return Buffer.from(appcasts[input.url])
+      if (Object.hasOwn(downloads, input.url)) return downloads[input.url]
+      throw new Error(`Unexpected URL ${input.url}`)
+    })
+    const catalog = createPluginCatalog({ profileRoot: root, network })
+    const listed = await catalog.list({ source: 'sketch' })
+    assert.equal(listed.items.length, 3)
+    for (const [title, pluginId, installedName] of [
+      ['IMVIA Creative Bridge', 'com.imvia.creative-bridge.sketch', 'IMVIA Creative Bridge'],
+      ['Glyph Palette', 'studio.workingon.glyph-palette', 'Glyph Palette'],
+      ['Color Blindless', 'color-blindless', 'color-blindless'],
+    ]) {
+      const item = listed.items.find(entry => entry.title === title)
+      assert.ok(item)
+      const result = await catalog.install({ source: 'sketch', id: item.id })
+      assert.deepEqual(result, { source: 'sketch', id: item.id, pluginId, name: installedName })
+      const target = path.join(root, 'plugins', `catalog-sketch-${item.id.slice('sketch:'.length)}`)
+      await assert.rejects(() => lstat(path.join(target, 'manifest.json')))
+    }
+    const imviaDir = path.join(root, 'plugins', `catalog-sketch-${listed.items.find(item => item.title === 'IMVIA Creative Bridge').id.slice('sketch:'.length)}`)
+    const glyphDir = path.join(root, 'plugins', `catalog-sketch-${listed.items.find(item => item.title === 'Glyph Palette').id.slice('sketch:'.length)}`)
+    const colorDir = path.join(root, 'plugins', `catalog-sketch-${listed.items.find(item => item.title === 'Color Blindless').id.slice('sketch:'.length)}`)
+    assert.equal(await readFile(path.join(imviaDir, 'Contents', 'Resources', 'ui.html'), 'utf8'), imviaHtml)
+    assert.equal(await readFile(path.join(imviaDir, 'Contents', 'Resources', 'ui', 'panel.js'), 'utf8'), 'window.__imviaPanelLoaded = true')
+    assert.equal(await readFile(path.join(glyphDir, 'Contents', 'Resources', 'ui', 'dist', 'index.html'), 'utf8'), glyphHtml)
+    assert.deepEqual(await readFile(path.join(glyphDir, 'Contents', 'Resources', 'icon.png')), glyphIcon)
+    assert.equal(await readFile(path.join(colorDir, 'Contents', 'Resources', 'resources_index.js'), 'utf8'), colorIndex)
+    assert.equal(await readFile(path.join(colorDir, 'Contents', 'Resources', '_webpack_resources', 'd61bf5fd90bff2b5823a452c005015db.html'), 'utf8'), colorHtml)
+    await assert.rejects(() => lstat(path.join(colorDir, 'Contents', 'Resources', '__MACOSX', '._panel.html')))
+    await assert.rejects(() => lstat(path.join(colorDir, 'Contents', 'Resources', '._panel.html')))
+    assert.deepEqual((await readdir(root)).filter(name => name.startsWith('.plugin-catalog-')), [])
+
+    const scanned = await scanDeclaredPlugins(path.join(root, 'plugins'))
+    assert.deepEqual(scanned.plugins.map(plugin => plugin.id).sort(), [
+      'color-blindless', 'com.imvia.creative-bridge.sketch', 'studio.workingon.glyph-palette',
+    ])
+    const byId = new Map(scanned.plugins.map(plugin => [plugin.id, plugin]))
+    const localeSort = list => list.slice().sort((a, b) => a.localeCompare(b, 'en'))
+    assert.deepEqual(byId.get('com.imvia.creative-bridge.sketch').sketchResources, localeSort(['ui.html', 'ui/panel.js', 'icon.png']))
+    assert.deepEqual(byId.get('studio.workingon.glyph-palette').sketchResources, localeSort(['icon.png', 'ui/dist/index.html']))
+    assert.deepEqual(byId.get('color-blindless').sketchResources, localeSort([
+      '_webpack_resources/d61bf5fd90bff2b5823a452c005015db.html', 'icon.png', 'resources_index.js',
+    ]))
+
+    const host = createPluginDirectoryHost()
+    const enabled = host.enableDeclared(scanned.plugins)
+    const grantOf = id => enabled.find(plugin => plugin.id === id).grant
+    const imviaRead = await host.readResources(grantOf('com.imvia.creative-bridge.sketch'), ['ui.html', 'ui/panel.js'])
+    assert.equal(Buffer.from(imviaRead.files['ui.html'], 'base64').toString('utf8'), imviaHtml)
+    const glyphRead = await host.readResources(grantOf('studio.workingon.glyph-palette'), ['ui/dist/index.html', 'icon.png'])
+    assert.equal(Buffer.from(glyphRead.files['ui/dist/index.html'], 'base64').toString('utf8'), glyphHtml)
+    assert.deepEqual(Buffer.from(glyphRead.files['icon.png'], 'base64'), glyphIcon)
+    const colorRead = await host.readResources(grantOf('color-blindless'), ['_webpack_resources/d61bf5fd90bff2b5823a452c005015db.html', 'resources_index.js'])
+    assert.equal(Buffer.from(colorRead.files['resources_index.js'], 'base64').toString('utf8'), colorIndex)
+    await assert.rejects(
+      () => host.readResources(grantOf('color-blindless'), ['resources_index.js.map']),
+      /not part of this package/,
+    )
+  })
+})
+
+test('#5323/#5324/#5325 catalog rejects escaping, missing, and oversized Sketch resources without leaving staging files', async () => {
+  await withTempRoot(async (root) => {
+    const entry = {
+      identifier: 'com.example.sketch-resource-failure',
+      appcast: 'https://updates.example.test/failure.json',
+      title: 'Sketch Resource Failure',
+      name: 'sketch-resource-failure',
+      description: 'Sketch bad resource archive',
+      author: 'Test',
+    }
+    let archive = Buffer.alloc(0)
+    const network = makeNetwork(input => {
+      if (input.url === SKETCH_URL) return Buffer.from(JSON.stringify([entry]))
+      if (input.url === 'https://updates.example.test/failure.json') {
+        return Buffer.from(JSON.stringify({ downloadURL: 'https://downloads.example.test/failure.zip' }))
+      }
+      if (input.url === 'https://downloads.example.test/failure.zip') return archive
+      throw new Error(`Unexpected URL ${input.url}`)
+    })
+    const catalog = createPluginCatalog({ profileRoot: root, network })
+    const item = (await catalog.list({ source: 'sketch' })).items[0]
+    const expectRejected = async (code) => {
+      await assert.rejects(() => catalog.install({ source: 'sketch', id: item.id }), error => {
+        assert.equal(error.code, code)
+        assert.equal(error.message.includes(root), false)
+        return true
+      })
+      assert.deepEqual(await readdir(root), [])
+    }
+    const manifestPath = 'Failure.sketchplugin/Contents/Sketch/manifest.json'
+    const baseEntries = {
+      [manifestPath]: JSON.stringify({
+        name: 'Sketch Resource Failure',
+        identifier: entry.identifier,
+        commands: [{ name: 'Run', identifier: 'run', script: 'main.js', handler: 'onRun' }],
+      }),
+      'Failure.sketchplugin/Contents/Sketch/main.js': 'function onRun(context) {}',
+    }
+    archive = buildZip({ ...baseEntries, 'Failure.sketchplugin/Contents/Resources/../escaped.txt': 'escape' })
+    await expectRejected('PLUGIN_CATALOG_ARCHIVE')
+    archive = buildZip({ ...baseEntries, 'Failure.sketchplugin/Contents/Resources/./panel.html': '<p>dot segment</p>' })
+    await expectRejected('PLUGIN_CATALOG_ARCHIVE')
+    archive = buildZip({ ...baseEntries, 'Failure.sketchplugin/Contents/Resources/../../outside.html': '<p>escape</p>' })
+    await expectRejected('PLUGIN_CATALOG_ARCHIVE')
+    archive = buildZip({
+      'Failure.sketchplugin/Contents/Sketch/manifest.json': baseEntries[manifestPath],
+      'Failure.sketchplugin/Contents/Resources/panel.html': '<p>resource without declared script</p>',
+    })
+    await expectRejected('PLUGIN_CATALOG_UNUSABLE')
+    archive = sketchReleaseZip({
+      prefix: 'Failure.sketchplugin/',
+      identifier: entry.identifier,
+      name: 'Sketch Resource Failure',
+      resources: { 'panel.html': '<p>panel</p>', 'oversized.bin': Buffer.alloc(8 * 1024 * 1024 + 1) },
+    })
+    await expectRejected('PLUGIN_CATALOG_UNUSABLE')
   })
 })
 
