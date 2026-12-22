@@ -187,7 +187,13 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
     { key: 'dispersion', label: '色散 %', factor: 100 },
   ] as const
   const frostLabel = mode === 'sketch' ? '模糊' : '磨砂'
-  const tintValue = glass.tintColor ?? glassTintColor(splitColorAlpha(fx.color || '#ffffff').color)
+  const material = glass.material ?? 'custom'
+  // Untinted Custom glass renders with no tint on canvas; never display the
+  // legacy effect default at 35% as a ghost swatch before a tint is authored.
+  const tintBaseColor = splitColorAlpha(fx.color || '#ffffff').color
+  const tintValue = glass.tintColor ?? (material === 'tinted'
+    ? glassTintColor(tintBaseColor)
+    : glassTintColor(tintBaseColor, 0))
   const tintParts = splitColorAlpha(tintValue)
   const tintBase = tintParts.color
   const tintOpacity = clampNumber(Number(tintParts.opacity), 0, 100)
@@ -260,6 +266,11 @@ export function GlassEffectPanel({ effect: fx, mode, styleScale, styleDescriptio
                     delete effect.glass.tintColor
                   } else if (material === 'tinted' && !effect.glass.tintColor) {
                     effect.glass.tintColor = glassTintColor(effect.color || '#ffffff')
+                  } else if (material === 'custom' && !effect.glass.tintColor) {
+                    effect.glass.tintColor = glassTintColor(
+                      splitColorAlpha(effect.color || '#ffffff').color,
+                      0,
+                    )
                   }
                 })
               }}

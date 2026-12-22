@@ -207,10 +207,21 @@ export function gradientGeometry(
   if (kind === 'radial') {
     const center = mapGradient({ x: 0.5, y: 0.5 })
     const { primary } = crossBasis(safeWidth, safeHeight, finiteAngle)
+    // `reach` is measured in the paint's unit-gradient disk, where the radial
+    // curve t=1 lies at radius .5 around (.5,.5). Map the requested local
+    // direction into gradient space once, normalize it, then apply the paint
+    // matrix once to return to local UV; multiplying the local step by the
+    // matrix again would shrink a 0.5× transform to 0.25×.
     const mappedPrimary = linearVector(inverseMatrix, primary)
     const length = Math.hypot(mappedPrimary.x, mappedPrimary.y)
-    const reach = length > 1e-12 ? 0.5 / length : 0.5
-    const end = toLocal(apply(matrix, { x: 0.5 + primary.x * reach, y: 0.5 + primary.y * reach }))
+    const reach = 0.5
+    const direction = length > 1e-12
+      ? { x: mappedPrimary.x / length, y: mappedPrimary.y / length }
+      : primary
+    const end = toLocal(apply(matrix, {
+      x: 0.5 + direction.x * reach,
+      y: 0.5 + direction.y * reach,
+    }))
     return {
       center, start: center, end,
       pointAt: (offset: number) => lerpPoint(center, end, clampOffset(offset)),

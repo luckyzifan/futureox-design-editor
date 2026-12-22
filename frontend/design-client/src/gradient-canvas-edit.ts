@@ -1,3 +1,5 @@
+import { reconcilePaintRowBindings } from './paint-row-clipboard'
+
 /** Canvas gradient handles follow an explicit fill-edit session.
  * Selecting a layer does not open the session. */
 export type GradientCanvasEdit = {
@@ -69,7 +71,7 @@ export function gradientCanvasEditing(
 export function tryDeleteActiveGradientStop(editor: {
   sessionGeneration: number
   state: { page: string; doc: { nodes: Record<string, { locked?: boolean; fills: { id: string; stops?: unknown[] }[]; strokes: { paint: { id: string; stops?: unknown[] } }[] }> } }
-  updateProperties: (ids: string[], mutate: (n: any) => void, label?: string) => void
+  updateProperties: (ids: string[], mutate: (n: any, document: any) => void, label?: string) => void
 }): boolean {
   const gEdit = gradientCanvasEdit()
   if (!gEdit || gEdit.session !== editor.sessionGeneration || gEdit.page !== editor.state.page || gEdit.selectedStop === undefined) return false
@@ -78,10 +80,16 @@ export function tryDeleteActiveGradientStop(editor: {
   const paint = target.fills.find(f => f.id === gEdit.paintId) ?? target.strokes.find(s => s.paint.id === gEdit.paintId)?.paint
   if (!paint || !paint.stops || paint.stops.length <= 2 || gEdit.selectedStop >= paint.stops.length) return false
   const dropIndex = gEdit.selectedStop
-  editor.updateProperties([gEdit.nodeId], draftNode => {
-    const fp = draftNode.fills.find((f: { id: string }) => f.id === gEdit.paintId) ?? draftNode.strokes.find((s: { paint: { id: string } }) => s.paint.id === gEdit.paintId)?.paint
+  editor.updateProperties([gEdit.nodeId], (draftNode: any, document: any) => {
+    const fillIndex = draftNode.fills.findIndex((f: { id: string }) => f.id === gEdit.paintId)
+    const field = fillIndex >= 0 ? 'fills' : 'strokes'
+    const index = fillIndex >= 0 ? fillIndex : draftNode.strokes.findIndex((s: { paint: { id: string } }) => s.paint.id === gEdit.paintId)
+    const fp = fillIndex >= 0 ? draftNode.fills[fillIndex] : draftNode.strokes[index]?.paint
     if (fp?.stops && fp.stops.length > 2 && dropIndex < fp.stops.length) {
+      const previousStops = fp.stops
       fp.stops = fp.stops.filter((_: unknown, idx: number) => idx !== dropIndex)
+      // Keep index-addressed stop bindings attached to their surviving stop.
+      reconcilePaintRowBindings(draftNode, field, index, previousStops, document)
     }
   }, '删除渐变色标')
   selectGradientCanvasStop(Math.max(0, dropIndex - 1))

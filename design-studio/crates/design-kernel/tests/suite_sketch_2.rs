@@ -106,3 +106,6 @@ mod sketch_blank_layout_receipts_4801;
 
 #[path = "sketch_r9_4686_4689_4690_4691.rs"]
 mod sketch_r9_4686_4689_4690_4691;
+
+#[path = "issue_5150_sketch_roundtrip.rs"]
+mod issue_5150_sketch_roundtrip;

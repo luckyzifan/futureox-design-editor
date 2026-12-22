@@ -646,6 +646,32 @@ pub(crate) fn gradient_paint(
     Some(paint)
 }
 
+/// Sketch normalized endpoints for an untransformed paint angle. The kernel
+/// evaluates an untransformed linear angle in the normalized object box while
+/// Sketch projects `from`/`to` in layer pixels, so diagonal angles must be
+/// conjugating the aspect ratio before writing the native anchors.
+pub(crate) fn sketch_linear_angle_endpoints(
+    angle: f64,
+    size: [f64; 2],
+) -> Result<([f64; 2], [f64; 2]), String> {
+    let (sin, cos) = angle.to_radians().sin_cos();
+    let norm = (cos.abs() + sin.abs()).max(1e-12);
+    // Build the conformal transform whose inverse row 0 is the normalized
+    // linear angle gradient: t = ((u-.5)*cos + (v-.5)*sin)/norm + .5.
+    let matrix = Transform([
+        norm * cos,
+        norm * sin,
+        -norm * sin,
+        norm * cos,
+        0.5 - 0.5 * norm * (cos - sin),
+        0.5 - 0.5 * norm * (sin + cos),
+    ]);
+    if matrix.0.iter().any(|v| !v.is_finite() || v.abs() > 1e7) {
+        return Err("Non-finite linear gradient angle".into());
+    }
+    sketch_linear_gradient_endpoints(matrix, size)
+}
+
 /// Recover Sketch normalized linear-gradient endpoints `(from, to)` from a
 /// paint transform on a layer of pixel size `[w, h]`. Iso-color lines remain
 /// perpendicular to `(to - from)` in layer pixels.

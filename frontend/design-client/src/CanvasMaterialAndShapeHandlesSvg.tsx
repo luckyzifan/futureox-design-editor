@@ -23,6 +23,7 @@ import { shapeParameters, type Drag, type GradientStopKeyboardTarget } from './c
 import type { Editor, EditorState } from './engine'
 import { apply, inverse, matrixString, regularShapeCountHandlePoint } from './geometry'
 import { gradientCanvasEditing, selectGradientCanvasMeshPoint, selectGradientCanvasStop, type gradientCanvasEdit } from './gradient-canvas-edit'
+import { reconcilePaintRowBindings } from './paint-row-clipboard'
 import { meshPointToLocal } from './mesh-gradient'
 import type { DesignDocument, DesignNode, Matrix, Point } from './model'
 import {
@@ -562,12 +563,17 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
               if (!next) return
               editor.updateProperties(
                 [n.id],
-                (node) => {
+                (node, document) => {
+                  const field = gradient.channel === 'stroke' ? 'strokes' : 'fills'
                   const targetPaint =
                     gradient.channel === 'stroke'
                       ? node.strokes[gradient.index]?.paint
                       : node.fills[gradient.index]
-                  if (targetPaint && targetPaint.id === gradient.paint.id) targetPaint.stops = next
+                  if (targetPaint && targetPaint.id === gradient.paint.id) {
+                    const previousStops = targetPaint.stops.map(stop => ({ ...stop }))
+                    targetPaint.stops = next
+                    reconcilePaintRowBindings(node, field, gradient.index, previousStops, document)
+                  }
                 },
                 '添加渐变色标',
               )
