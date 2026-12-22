@@ -26,7 +26,7 @@ const hooks = registerHooks({
         return { x, y, width: Math.max(...boxes.map(b => b.x+b.width))-x, height: Math.max(...boxes.map(b => b.y+b.height))-y };
       };` }
     if (url.startsWith('file:') && url.endsWith('.ts')) return { format: 'module', shortCircuit: true,
-      source: stripTypeScriptTypes(readFileSync(new URL(url), 'utf8'), { mode: 'transform' }) }
+      source: stripTypeScriptTypes(readFileSync(new URL(url), 'utf8')) }
     return next(url, context)
   },
 })
