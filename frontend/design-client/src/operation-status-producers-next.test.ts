@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { expect, test } from 'vitest'
 import { operationStatusText, type OperationStatus } from './operation-status-messages'
 const app = readFileSync(new URL('./App.tsx', import.meta.url), 'utf8')
+const colorPicker = readFileSync(new URL('./canvas-color-picker.ts', import.meta.url), 'utf8')
 const exportActions = readFileSync(new URL('./app-export-actions.ts', import.meta.url), 'utf8')
 const desktopSession = readFileSync(new URL('./desktop-session.ts', import.meta.url), 'utf8')
 const appStatus = readFileSync(new URL('./app-status-chrome.tsx', import.meta.url), 'utf8')
@@ -44,6 +45,7 @@ const sources: Record<OperationStatus['key'], string> = {
  importInputInvalid: readFileSync(new URL('./import-input-policy.ts', import.meta.url), 'utf8'),
  openCanvasBeforeImageImport: app,
  devModeReadOnly: app, devModeCannotImportImages: app,
+ eyedropperLockedTarget: colorPicker, eyedropperUnsupportedTarget: colorPicker,
  saveBlockedObserver: readFileSync(new URL('./desktop-session.ts', import.meta.url), 'utf8'),
  instanceDetachHint: readFileSync(new URL('./Canvas.tsx', import.meta.url), 'utf8'),
  sketchLibrarySourceUnavailable: libraryWorkspace, sketchLibraryWorkspaceUnavailable: libraryWorkspace,

@@ -1,7 +1,7 @@
 import { SketchLibraryActions } from './SketchLibraryActions'
 import { applySharedStyleInDraft } from './shared-style-apply'
 import { SketchSourceOverrideSettings } from './SketchSourceOverrideSettings'
-import { sketchSourceDisabledFields, sketchSourceOverrideInventory, sketchSourcePropertyFilter } from './sketch-source-overrides'
+import { sketchSourceDisabledFieldIndex, sketchSourcePropertyFilter } from './sketch-source-overrides'
 import { ChevronDown, ImagePlus, Orbit, RotateCcw } from 'lucide-react'
 import { DraftInput } from './DraftInput'
 import { AppSelect } from './AppSelect'
@@ -253,14 +253,51 @@ function SketchSymbolOverridesSection({
   const en = locale === 'en'
   const { tr } = usePropertyText()
   const disabledKeys = new Set(source.component?.disabledOverrides ?? [])
-  const inventory = sketchSourceOverrideInventory(doc, source)
+  const overrideState = useMemo(() => {
+    const fieldIndex = sketchSourceDisabledFieldIndex(doc, source)
+    const parents = editor.parentMap(doc)
+    const entries = sketchComponentEntries(doc, undefined, parents)
+    const familyEntry = new Map<string, number>()
+    entries.forEach((entry, index) => {
+      const owner = variantOwner(doc, entry.id, parents)
+      if (owner?.componentSet) familyEntry.set(owner.id, index)
+    })
+    const catalogCache = new Map<string, typeof entries>()
+    const catalogFor = (current: string) => {
+      const cached = catalogCache.get(current)
+      if (cached) return cached
+      let result = entries
+      const node = doc.nodes[current]
+      if (node?.component && !node.instanceOrigin) {
+        const owner = variantOwner(doc, current, parents)
+        const index = owner?.componentSet ? familyEntry.get(owner.id) : undefined
+        if (index !== undefined && entries[index]?.id !== current)
+          result = entries.map((entry, at) => at === index ? { ...entry, id: current } : entry)
+      }
+      catalogCache.set(current, result)
+      return result
+    }
+    return { fieldIndex, catalogFor }
+  }, [doc, editor, source.id])
+  const inventory = overrideState.fieldIndex.inventory
   if (inventory && inventory.rows.length > 0 && inventory.rows.every(row => !row.enabled)) {
     return null
   }
+  const sourceByChild = new Map<string, DesignNode | undefined>()
+  const disabledByChild = new Map<string, Set<string>>()
+  const sourceForChild = (child: DesignNode) => {
+    if (!sourceByChild.has(child.id)) sourceByChild.set(child.id, instanceDescendantSource(doc, child.id))
+    return sourceByChild.get(child.id)
+  }
   const disabledForChild = (child: DesignNode): Set<string> => {
-    const sourceNode = instanceDescendantSource(doc, child.id)
-    if (!sourceNode) return new Set()
-    return sketchSourceDisabledFields(doc, source, sourceNode.id)
+    const cached = disabledByChild.get(child.id)
+    if (cached) return cached
+    const sourceNode = sourceForChild(child)
+    const disabled = sourceNode
+      ? overrideState.fieldIndex.all ?? overrideState.fieldIndex.bySourceNode.get(sourceNode.id) ?? new Set<string>()
+      : new Set<string>()
+    disabledByChild.set(child.id, disabled)
+    return disabled
   }
   const descendants = collectSubtreeDescendants(doc, instance.id).filter(child => {
     return !disabledKeys.has(relativeInstanceLayerKey(instance, child))
@@ -301,7 +338,7 @@ function SketchSymbolOverridesSection({
       </div>
       {overridable.map(child => {
         const dis = disabledForChild(child)
-        const sourceChild = instanceDescendantSource(doc, child.id)
+        const sourceChild = sourceForChild(child)
         const imageFillIdx = child.fills.findIndex(f => f.kind === 'image')
         const imageFill = !dis.has('image') && imageFillIdx >= 0 ? child.fills[imageFillIdx] : undefined
         const resizeBehavior = imageFill?.tile ? 'tile' : imageFill?.fit === 'contain' ? 'fit' : imageFill?.fit === 'stretch' ? 'stretch' : 'fill'
@@ -350,7 +387,7 @@ function SketchSymbolOverridesSection({
                   }}
                 >
                   <option value="__none__">{en ? 'None (Hidden)' : '无（隐藏）'}</option>
-                  {sketchComponentEntries(doc, child.instance.componentId).map(c => (
+                  {overrideState.catalogFor(child.instance.componentId).map(c => (
                     <option key={c.id} value={c.id}>{c.name}</option>
                   ))}
                 </select>
@@ -639,6 +676,11 @@ export function ComponentPanel({
   </div>
   const allowedProperty = sketch && source ? sketchSourcePropertyFilter(d, source) : () => true
   const nestedMasterInstances = masterDescendants.filter(child => !!child.instance && !child.instanceOrigin)
+  const swapOptions = sketch ? [] : masters.map(c => {
+    const ownerSet = family(d, c.id, parents)
+    return { value: c.id, label: ownerSet ? `${ownerSet.name} / ${c.name}` : c.name }
+  })
+  const swapSelectedLabel = swapOptions.find(option => option.value === target?.instance?.componentId)?.label
   return (
     <section className="component-panel">
       {!(sketch && target?.instance && source) && <h3>
@@ -1197,14 +1239,10 @@ export function ComponentPanel({
               value={target.instance.componentId}
               disabled={instanceLocked}
               minMenuWidth={180}
+              placeholder={swapSelectedLabel}
               options={(sketch
                 ? sketchComponentEntries(d, target.instance.componentId).map(c => ({ value: c.id, label: c.name }))
-                : masters
-                    .map(c => {
-                      const ownerSet = family(d, c.id, parents)
-                      const label = ownerSet ? `${ownerSet.name} / ${c.name}` : c.name
-                      return { value: c.id, label }
-                    })
+                : swapOptions
                     .filter(item => !swapQuery.trim() || item.label.toLowerCase().includes(swapQuery.trim().toLowerCase()))
               )}
               onChange={(next) => editor.swapInstance(target.id, next, sketch ? sketchPreserveInstanceSize : undefined)}

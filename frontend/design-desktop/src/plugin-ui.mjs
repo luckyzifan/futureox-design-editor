@@ -435,9 +435,24 @@ export function createPluginUiHost({
   const activeDownloads = new WeakMap()
   const closingDownloads = new Set()
   const deferredTimers = new WeakMap()
+  const owners = new WeakMap()
+  const focusedWindows = new WeakSet()
+  const restoreFocusWindows = new WeakSet()
+
+  function restoreOwnerFocus(target) {
+    const owner = owners.get(target)
+    focusedWindows.delete(target)
+    restoreFocusWindows.delete(target)
+    if (!owner || owner.isDestroyed?.()) return
+    // On Linux a frameless plugin window can close without the window manager
+    // returning focus to the host; the next click then only activates the host
+    // window instead of reaching PluginPanel's Close button (#5211).
+    try { owner.focus?.() } catch {}
+  }
 
   function forceCloseWindow(target) {
     if (!target || target.isDestroyed()) return
+    if (focusedWindows.has(target) || target.isFocused?.() === true) restoreFocusWindows.add(target)
     try { target.close?.() } catch {}
     if (!target.isDestroyed()) {
       try { target.destroy?.() } catch {}
@@ -810,6 +825,12 @@ export function createPluginUiHost({
         },
       })
       if (platform === 'linux') opened.setMenuBarVisibility?.(false)
+      owners.set(opened, parent && !parent.isDestroyed?.() ? parent : null)
+      opened.on?.('focus', () => focusedWindows.add(opened))
+      opened.on?.('blur', () => focusedWindows.delete(opened))
+      opened.on?.('close', () => {
+        if (focusedWindows.has(opened) || opened.isFocused?.() === true) restoreFocusWindows.add(opened)
+      })
       child = opened
       activeUrl = url
       scopes.set(opened, scope)
@@ -884,6 +905,7 @@ export function createPluginUiHost({
         failLoad?.()
       })
       opened.on('closed', () => {
+        const restoreFocus = restoreFocusWindows.has(opened) || focusedWindows.has(opened)
         const cancelLoad = loadCancels.get(opened)
         loadCancels.delete(opened)
         cancelLoad?.(new Error('Plugin UI closed before loading finished'))
@@ -899,6 +921,8 @@ export function createPluginUiHost({
           child = null
           activeUrl = null
         }
+        if (restoreFocus && !child) restoreOwnerFocus(opened)
+        else { focusedWindows.delete(opened); restoreFocusWindows.delete(opened); owners.delete(opened) }
         if (!silent.has(opened)) send('design-desktop:plugin-ui-closed', { closed: true })
       })
       return new Promise((resolve, reject) => {
@@ -987,7 +1011,9 @@ export function createPluginUiHost({
         // Defer destroying the window briefly while a staged export finishes
         // writing to disk (e.g. Export .zip calling figma.closePlugin right
         // after `<a download>.click()`, #4629).
+        if (focusedWindows.has(closing) || closing.isFocused?.() === true) restoreFocusWindows.add(closing)
         closing.hide?.()
+        if (restoreFocusWindows.has(closing)) restoreOwnerFocus(closing)
         closingDownloads.add(closing)
         const timer = setTimeout(() => {
           closingDownloads.delete(closing)

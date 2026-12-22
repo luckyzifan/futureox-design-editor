@@ -108,24 +108,29 @@ test('#3324 Linux Chinese Sketch Show/Hide UI shows literal Ctrl+. without the E
   assert.equal(windowsToggle?.accelerator, 'CmdOrCtrl+.')
 })
 
-test('#3333 Linux Chinese Sketch Include Resolved keeps its right-column accelerator and clean label spacing', () => {
+test('#3333 Linux/Windows Sketch comments omit macOS-only accelerators and keep clean label spacing', () => {
   const view = submenuOf(applicationMenu({ interfaceLocale: 'zh-CN' }), '视图')
   const comments = view.find(item => item.label === '评论')?.submenu
   assert.ok(comments)
   const show = comments.find(item => item.label === '显示评论')
   const include = comments.find(item => item.label.startsWith('包括已解决项目'))
   assert.ok(show && include)
-  assert.equal(show.accelerator, 'Control+N')
-  assert.equal(include.accelerator, 'Control+Shift+N')
-  assert.equal(include.label, '包括已解决项目\u00a0\u00a0')
+  assert.equal(show.accelerator, undefined)
+  assert.equal(include.accelerator, undefined)
+  assert.equal(include.label, '包括已解决项目')
 
   const englishComments = submenuOf(applicationMenu({ interfaceLocale: 'en' }), 'View')
     .find(item => item.label === 'Comments')?.submenu
-  assert.equal(englishComments.find(item => item.label === 'Include Resolved')?.accelerator, 'Control+Shift+N')
+  assert.equal(englishComments.find(item => item.label === 'Include Resolved')?.accelerator, undefined)
 
   const windowsComments = submenuOf(applicationMenu({ platform: 'win32', interfaceLocale: 'zh-CN' }), '视图')
     .find(item => item.label === '评论')?.submenu
-  assert.equal(windowsComments.find(item => item.label === '包括已解决项目')?.accelerator, 'Control+Shift+N')
+  assert.equal(windowsComments.find(item => item.label === '包括已解决项目')?.accelerator, undefined)
+
+  const macComments = submenuOf(applicationMenu({ platform: 'darwin', interfaceLocale: 'en' }), 'View')
+    .find(item => item.label === 'Comments')?.submenu
+  assert.equal(macComments.find(item => item.label === 'Show Comments')?.accelerator, 'Control+N')
+  assert.equal(macComments.find(item => item.label === 'Include Resolved')?.accelerator, 'Control+Shift+N')
 })
 
 test('Linux app menu covers every renderer command from the native templates in both locales', () => {

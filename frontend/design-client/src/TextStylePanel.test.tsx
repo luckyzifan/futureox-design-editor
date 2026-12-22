@@ -663,6 +663,52 @@ test('letter spacing unit persists across selections per layout and multi-select
   }
 })
 
+test('#5191 Figma decoration toggles preserve every text run and apply across the whole layer', async () => {
+  await loadFontFixture()
+  const previous = interfacePreference.getSnapshot()
+  interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN' })
+  const f = fixture(), h = harness()
+  try {
+    f.editor.updateProperties([f.text.id], n => {
+      n.text = 'Hello World'
+      n.textRuns = [
+        { start: 0, end: 5, weight: 700 },
+        { start: 5, end: 11, color: '#ff0000' },
+      ]
+    }, '富文本装饰分段')
+    const button = (label: string) => find(panel(f, h), byLabel(label))
+    const runs = () => f.editor.state.doc.nodes[f.text.id].textRuns!
+    expect(button('下划线').props['aria-pressed']).toBe(false)
+    button('下划线').props.onClick()
+    expect(runs()).toHaveLength(2)
+    expect(runs()[0]).toMatchObject({ start: 0, end: 5, weight: 700, underline: true })
+    expect(runs()[1]).toMatchObject({ start: 5, end: 11, color: '#ff0000', underline: true })
+    expect(button('下划线').props['aria-pressed']).toBe(true)
+
+    button('下划线').props.onClick()
+    expect(runs()).toHaveLength(2)
+    expect(runs()[0]).toMatchObject({ start: 0, end: 5, weight: 700 })
+    expect(runs()[1]).toMatchObject({ start: 5, end: 11, color: '#ff0000' })
+    expect(runs().some(run => run.underline)).toBe(false)
+
+    button('删除线').props.onClick()
+    expect(runs()).toHaveLength(2)
+    expect(runs()[0]).toMatchObject({ start: 0, end: 5, weight: 700, strikethrough: true })
+    expect(runs()[1]).toMatchObject({ start: 5, end: 11, color: '#ff0000', strikethrough: true })
+    expect(button('删除线').props['aria-pressed']).toBe(true)
+
+    button('无装饰').props.onClick()
+    expect(runs()).toHaveLength(2)
+    expect(runs()[0]).toMatchObject({ start: 0, end: 5, weight: 700 })
+    expect(runs()[1]).toMatchObject({ start: 5, end: 11, color: '#ff0000' })
+    expect(runs().some(run => run.underline || run.strikethrough)).toBe(false)
+    expect(button('无装饰').props['aria-pressed']).toBe(true)
+  } finally {
+    interfacePreference.set({ uiMode: previous.uiMode, locale: previous.locale })
+    h.unmount()
+  }
+})
+
 test('auto line height keeps the numeric field mounted and editable', async () => {
   await loadFontFixture()
   const previous = interfacePreference.getSnapshot()

@@ -436,6 +436,50 @@ test('text, frames, locked shapes, and in-progress drags keep their existing Ent
   expect(editor.canUndo).toBe(false)
 })
 
+test('#5191 Enter on a connector edits its label instead of exposing the routed network as vector anchors', async () => {
+  useLayout('figma')
+  const connector = node('vector', 40, 60, 200, 80)
+  connector.name = '折线连接器'
+  connector.text = ''
+  connector.connector = {
+    from: { point: { x: 0, y: 0 } },
+    to: { point: { x: 200, y: 80 } },
+    style: 'elbow',
+  }
+  connector.network = {
+    vertices: [
+      { id: 'v0', x: 0, y: 0 }, { id: 'v1', x: 100, y: 0 },
+      { id: 'v2', x: 100, y: 80 }, { id: 'v3', x: 200, y: 80 },
+    ],
+    edges: [
+      { id: 'e0', from: 'v0', to: 'v1' }, { id: 'e1', from: 'v1', to: 'v2' },
+      { id: 'e2', from: 'v2', to: 'v3' },
+    ],
+    fillRule: 'nonzero',
+  }
+  const doc = place([connector])
+  doc.schemaVersion = 20
+  await show(doc)
+  await act(async () => { editor.select([connector.id]); key('Enter') })
+  expect(editor.state.tool).toBe('select')
+  expect(anchors()).toEqual([])
+  expect(mount.querySelector('[data-testid="vector-edit-toolbar"]')).toBeNull()
+  const field = mount.querySelector<HTMLTextAreaElement>('textarea[aria-label="画布文字编辑"]')
+  expect(field).not.toBeNull()
+  expect(field!.value).toBe('')
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(dom.window.HTMLTextAreaElement.prototype, 'value')!.set!.call(field, 'Flow label')
+    field!.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => {
+    field!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+  })
+  expect(editor.state.doc.nodes[connector.id].text).toBe('Flow label')
+  expect(editor.state.tool).toBe('select')
+  expect(mount.querySelector('textarea[aria-label="画布文字编辑"]')).toBeNull()
+  expect(anchors()).toEqual([])
+})
+
 test('Sketch deletes a single interior point with one atomic geometry and selection edit', async () => {
   useLayout('sketch')
   const path = node('vector', 12, 20, 60, 16)

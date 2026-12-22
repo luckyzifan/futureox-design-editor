@@ -3,6 +3,8 @@ import { useEditorPanelSlice } from './editor-selectors'
 import {
   ALL_ASSETS_FILE_LIMIT_REASON,
   ALL_ASSETS_PATH_REASON,
+  allAssetScaleFilterValue,
+  allAssetScaleLabel,
   planAllAssets,
   type AllAssetScope,
   type AllAssetTask,
@@ -133,12 +135,21 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
   }, [snap.doc, plan])
   const encodingForRun: 'srgb' | 'display-p3' | '' = encoding || (needsChoice.size && snap.doc.colorManagement ? '' : 'srgb')
   const waitingForEncoding = [...checked].some(id => needsChoice.has(id)) && encodingForRun === ''
-  const { formats, scales } = useMemo(() => ({
-    formats: [...new Set(plan.tasks.map(task => task.format))],
-    scales: [...new Set(plan.tasks.map(task => task.scale))].sort((a, b) => a - b),
-  }), [plan])
+  const { formats, scaleOptions } = useMemo(() => {
+    const byValue = new Map<string, { value: string; label: string; order: number }>()
+    for (const task of plan.tasks) {
+      const value = allAssetScaleFilterValue(task)
+      if (!byValue.has(value)) byValue.set(value, { value, label: allAssetScaleLabel(task), order: task.scale })
+    }
+    return {
+      formats: [...new Set(plan.tasks.map(task => task.format))],
+      scaleOptions: [...byValue.values()]
+        .sort((a, b) => a.order - b.order || a.label.localeCompare(b.label))
+        .map(({ value, label }) => ({ value, label })),
+    }
+  }, [plan])
   const effectiveFormat = formatFilter === 'all' || formats.includes(formatFilter as AllAssetTask['format']) ? formatFilter : 'all'
-  const effectiveScale = scaleFilter === 'all' || scales.some(scale => String(scale) === scaleFilter) ? scaleFilter : 'all'
+  const effectiveScale = scaleFilter === 'all' || scaleOptions.some(option => option.value === scaleFilter) ? scaleFilter : 'all'
   if (effectiveFormat !== formatFilter) setFormatFilter('all')
   if (effectiveScale !== scaleFilter) setScaleFilter('all')
   const deferredQuery = useDeferredValue(query)
@@ -148,7 +159,7 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
     const needle = deferredQuery.trim().toLocaleLowerCase('en-US')
     return plan.tasks.filter(task => {
       if (effectiveFormat !== 'all' && task.format !== effectiveFormat) return false
-      if (effectiveScale !== 'all' && String(task.scale) !== effectiveScale) return false
+      if (effectiveScale !== 'all' && allAssetScaleFilterValue(task) !== effectiveScale) return false
       if (!needle) return true
       return searchable.get(task.id)?.includes(needle) ?? false
     })
@@ -444,7 +455,7 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
       ]} onChange={value => setFormatFilter(value)} /></div>
       <div className="dialog-field"><span>{text('倍率', 'Scale')}</span><AppSelect ariaLabel={text('按倍率筛选资产', 'Filter assets by scale')} value={effectiveScale} disabled={busy} minMenuWidth={120} options={[
         { value: 'all', label: text('全部倍率', 'All scales') },
-        ...scales.map(scale => ({ value: String(scale), label: `${scale}x` })),
+        ...scaleOptions,
       ]} onChange={value => setScaleFilter(value)} /></div>
     </div>
     <div className="dialog-row feature-row" style={{ margin: 0 }}>
@@ -500,7 +511,7 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
               <label className="all-assets-task" style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, width: '100%' }}>
                 <input
                   type="checkbox"
-                  aria-label={text(`${task.nodeName} ${formatLabel(task.format, false)} ${task.absoluteSize ? task.absoluteSize.value + task.absoluteSize.unit : task.scale + 'x'} ${task.suffix || '无后缀'}`, `${task.nodeName} ${formatLabel(task.format, true)} ${task.absoluteSize ? task.absoluteSize.value + task.absoluteSize.unit : task.scale + 'x'} ${task.suffix || 'no suffix'}`)}
+                  aria-label={text(`${task.nodeName} ${formatLabel(task.format, false)} ${allAssetScaleLabel(task)} ${task.suffix || '无后缀'}`, `${task.nodeName} ${formatLabel(task.format, true)} ${allAssetScaleLabel(task)} ${task.suffix || 'no suffix'}`)}
                   checked={checked.has(task.id)}
                   disabled={busy || !task.executable}
                   onChange={event => toggleIds([task], event.target.checked)}
@@ -511,7 +522,7 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
                   formatTag={formatLabel(task.format, english)}
                   src={imageThumb}
                 />
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{formatLabel(task.format, english)} · {task.absoluteSize ? task.absoluteSize.value + task.absoluteSize.unit : task.scale + 'x'}{dims ? ` · ${dims}` : ''} · {task.suffix || text('无后缀', 'no suffix')} · {task.path}{task.blockReason ? ` · ${present(task.blockReason)}` : ''}</span>
+                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{formatLabel(task.format, english)} · {allAssetScaleLabel(task)}{dims ? ` · ${dims}` : ''} · {task.suffix || text('无后缀', 'no suffix')} · {task.path}{task.blockReason ? ` · ${present(task.blockReason)}` : ''}</span>
               </label>
             </div>
           })}
@@ -548,7 +559,7 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
             return <label className="all-assets-task" key={task.id} style={{ paddingLeft: 20, display: 'flex', alignItems: 'center', gap: 8 }}>
               <input
                 type="checkbox"
-                aria-label={text(`${task.nodeName} ${formatLabel(task.format, false)} ${task.absoluteSize ? task.absoluteSize.value + task.absoluteSize.unit : task.scale + 'x'} ${task.suffix || '无后缀'}`, `${task.nodeName} ${formatLabel(task.format, true)} ${task.absoluteSize ? task.absoluteSize.value + task.absoluteSize.unit : task.scale + 'x'} ${task.suffix || 'no suffix'}`)}
+                aria-label={text(`${task.nodeName} ${formatLabel(task.format, false)} ${allAssetScaleLabel(task)} ${task.suffix || '无后缀'}`, `${task.nodeName} ${formatLabel(task.format, true)} ${allAssetScaleLabel(task)} ${task.suffix || 'no suffix'}`)}
                 checked={checked.has(task.id)}
                 disabled={busy || !task.executable}
                 onChange={event => toggleIds([task], event.target.checked)}
@@ -559,7 +570,7 @@ export function AllAssetsExport({ editor, encode, selectionOnly = false, onClose
                 formatTag={formatLabel(task.format, english)}
                 src={imageThumb}
               />
-              <span>{formatLabel(task.format, english)} · {task.absoluteSize ? task.absoluteSize.value + task.absoluteSize.unit : task.scale + 'x'}{dims ? ` · ${dims}` : ''} · {task.suffix || text('无后缀', 'no suffix')} · {task.path}{task.blockReason ? ` · ${present(task.blockReason)}` : ''}</span>
+              <span>{formatLabel(task.format, english)} · {allAssetScaleLabel(task)}{dims ? ` · ${dims}` : ''} · {task.suffix || text('无后缀', 'no suffix')} · {task.path}{task.blockReason ? ` · ${present(task.blockReason)}` : ''}</span>
             </label>
           })}
         </section>

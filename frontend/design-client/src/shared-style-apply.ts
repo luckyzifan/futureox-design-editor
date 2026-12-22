@@ -5,6 +5,11 @@ import { stroke, type DesignDocument, type DesignNode } from './model'
 export type SharedStyleField = 'fills' | 'strokes' | 'textStyle' | 'effects' | 'layoutGrids'
 export type SharedStyleRecord = DesignSystem['styles'][string]
 
+/** Layout grids are authored only on frames, components and instances. */
+export function supportsLayoutGridStyle(node: DesignNode) {
+  return node.kind === 'frame' || !!node.component || !!node.instance
+}
+
 /** Materialize the resolved stroke payload of a paint style onto a node.
  * Full Sketch layer styles own their complete stroke geometry; Figma
  * paint-only styles replace stroke paints while preserving local geometry. */
@@ -129,7 +134,7 @@ export function applySharedStyleInDraft(
   const style = doc.designSystem?.styles[styleId]
   if (!target || !style || !compatibleSharedStyle(field, style)) return false
   if (field === 'textStyle' && target.kind !== 'text') return false
-  if (field === 'layoutGrids' && target.kind !== 'frame') return false
+  if (field === 'layoutGrids' && !supportsLayoutGridStyle(target)) return false
   const matches = (path: string) => sharedStyleTargetsField(field, style, path)
   let clearedBindings = false
   if (target.bindings) {

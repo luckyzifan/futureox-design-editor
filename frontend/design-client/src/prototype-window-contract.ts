@@ -6,6 +6,7 @@ type Snapshot = {
   locale: InterfaceLocale
   frameOrder?: SketchFrameOrder
   sketchAppearance?: SketchAppearance
+  reducedMotion?: boolean
   revision: number
   start: string
   page: string

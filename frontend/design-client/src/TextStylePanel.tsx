@@ -692,8 +692,8 @@ export function TextStylePanel({
       </div>
       {uiMode === 'figma' && (() => {
         const runs = node.textRuns ?? []
-        const hasUnderline = node.text.length > 0 && runs.length > 0 && runs.every(r => !!r.underline)
-        const hasStrike = node.text.length > 0 && runs.length > 0 && runs.every(r => !!r.strikethrough)
+        const hasUnderline = node.text.length > 0 && runs.length > 0 && wholeTextRunValues(node, r => !!r?.underline).every(Boolean)
+        const hasStrike = node.text.length > 0 && runs.length > 0 && wholeTextRunValues(node, r => !!r?.strikethrough).every(Boolean)
         const decCopy = { en: { group: 'Decoration', none: 'None', underline: 'Underline', strike: 'Strikethrough' }, 'zh-CN': { group: '文本装饰', none: '无装饰', underline: '下划线', strike: '删除线' } }[locale]
         const toggleDecoration = (kind: 'none' | 'underline' | 'strikethrough') => {
           editor.updateProperties(ids, n => {
@@ -703,7 +703,11 @@ export function TextStylePanel({
               : kind === 'underline'
                 ? { underline: hasUnderline ? undefined : true, strikethrough: undefined }
                 : { strikethrough: hasStrike ? undefined : true, underline: undefined }
-            n.textRuns = [{ start: 0, end: n.text.length, ...(n.textRuns?.[0] ?? {}), ...next }]
+            const runsEdit = uiMode === 'figma' ? beginTextRunsEdit(n) : undefined
+            // Apply the decoration to every segment so each run keeps its own
+            // weight, color, font and paragraph overrides.
+            styleTextRange(n, 0, n.text.length, next)
+            if (runsEdit) detachEditedTextRuns(n, runsEdit)
           }, '修改文本装饰')
         }
         return (

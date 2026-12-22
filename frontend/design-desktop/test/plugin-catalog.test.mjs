@@ -972,3 +972,171 @@ test('#4938 catalog loads under transparent-proxy 198.18.0.0/15 DNS and surfaces
     assert.match(zhDenied.message, /安全策略|受限网段/)
   })
 })
+
+test('#5216 listed Sketch catalog installs from vendor appcast and download asset hosts with pinned public DNS', async () => {
+  await withTempRoot(async (root) => {
+    const entries = [{
+      identifier: 'com.example.vendor-layers',
+      appcast: 'https://updates.example.test/sketch/appcast.json',
+      homepage: 'https://updates.example.test/sketch',
+      version: '1.0.0',
+      title: 'Vendor Layers',
+      description: 'Listed Sketch plugin hosted by its vendor',
+      author: 'Vendor',
+    }]
+    const appcastUrl = entries[0].appcast
+    const downloadUrl = 'https://downloads.example.test/sketch/vendor-layers.zip'
+    const archive = sketchZip({ prefix: 'VendorLayers.sketchplugin/', identifier: 'com.example.vendor-layers', name: 'Vendor Layers' })
+    const lookups = []
+    const requests = []
+    const catalog = createPluginCatalog({
+      profileRoot: root,
+      lookup: async host => {
+        lookups.push(host)
+        return [{ address: PUBLIC_ADDRESS, family: 4 }]
+      },
+      request: (address, options, callback) => {
+        requests.push({ href: address.href, servername: options.servername, rejectUnauthorized: options.rejectUnauthorized, lookup: options.lookup })
+        return fakeTransport(address, options, callback, () => {
+          if (address.href === SKETCH_URL) return { bytes: Buffer.from(JSON.stringify(entries)) }
+          if (address.href === appcastUrl) return { bytes: Buffer.from(JSON.stringify({ downloadURL: downloadUrl })) }
+          if (address.href === downloadUrl) return { bytes: archive }
+          throw new Error(`Unexpected URL ${address.href}`)
+        })
+      },
+    })
+    const listed = await catalog.list({ source: 'sketch' })
+    assert.equal(listed.items.length, 1)
+    const item = listed.items[0]
+    assert.equal(item.title, 'Vendor Layers')
+    assert.equal(item.downloadable, true)
+    const result = await catalog.install({ source: 'sketch', id: item.id })
+    assert.deepEqual(result, { source: 'sketch', id: item.id, pluginId: 'com.example.vendor-layers', name: 'Vendor Layers' })
+    const target = path.join(root, 'plugins', `catalog-sketch-${item.id.slice('sketch:'.length)}`)
+    assert.match(await readFile(path.join(target, 'Contents', 'Sketch', 'script.cocoascript'), 'utf8'), /onRun/)
+    assert.deepEqual(lookups.slice(0, 3), ['raw.githubusercontent.com', 'updates.example.test', 'downloads.example.test'])
+    assert.deepEqual(requests.map(request => request.href), [SKETCH_URL, appcastUrl, downloadUrl])
+    for (const request of requests) {
+      const host = new URL(request.href).hostname
+      assert.equal(request.servername, host)
+      assert.equal(request.rejectUnauthorized, true)
+      request.lookup(host, {}, (error, address, family) => {
+        assert.equal(error, null)
+        assert.equal(address, PUBLIC_ADDRESS)
+        assert.equal(family, 4)
+      })
+    }
+  })
+})
+
+test('#5216 catalog asset hosts fail closed on restricted DNS, unlisted redirects and blocked IP redirects', async () => {
+  await withTempRoot(async (root) => {
+    const entries = [{
+      identifier: 'com.example.vendor-denied',
+      appcast: 'https://updates.example.test/sketch/appcast.json',
+      homepage: 'https://updates.example.test/denied',
+      title: 'Vendor Denied',
+      description: 'Vendor plugin used for policy denials',
+    }]
+    const appcastUrl = entries[0].appcast
+    const downloadUrl = 'https://downloads.example.test/vendor.zip'
+    const archive = sketchZip({ prefix: 'VendorDenied.sketchplugin/', identifier: 'com.example.vendor-denied', name: 'Vendor Denied' })
+    async function attempt({ lookupFor = () => [{ address: PUBLIC_ADDRESS, family: 4 }], redirectFor = () => null } = {}) {
+      const calls = []
+      const catalog = createPluginCatalog({
+        profileRoot: root,
+        lookup: async host => lookupFor(host),
+        request: (address, options, callback) => {
+          calls.push(address.href)
+          return fakeTransport(address, options, callback, () => {
+            const location = redirectFor(address.href)
+            if (location) return { status: 302, headers: { location }, bytes: Buffer.alloc(0) }
+            if (address.href === SKETCH_URL) return { bytes: Buffer.from(JSON.stringify(entries)) }
+            if (address.href.startsWith('https://updates.example.test/') && address.href.endsWith('/appcast.json')) {
+              return { bytes: Buffer.from(JSON.stringify({ downloadURL: downloadUrl })) }
+            }
+            if (address.href === downloadUrl) return { bytes: archive }
+            throw new Error(`Unexpected URL ${address.href}`)
+          })
+        },
+      })
+      const listed = await catalog.list({ source: 'sketch' })
+      return { calls, install: () => catalog.install({ source: 'sketch', id: listed.items[0].id }) }
+    }
+
+    const restrictedAppcastDns = await attempt({
+      lookupFor: host => host === 'updates.example.test'
+        ? [{ address: '10.0.0.5', family: 4 }]
+        : [{ address: PUBLIC_ADDRESS, family: 4 }],
+    })
+    await assert.rejects(restrictedAppcastDns.install, error => error.code === 'PLUGIN_CATALOG_NETWORK_DENIED')
+    assert.deepEqual(restrictedAppcastDns.calls, [SKETCH_URL])
+
+    const mixedDownloadDns = await attempt({
+      lookupFor: host => host === 'downloads.example.test'
+        ? [{ address: PUBLIC_ADDRESS, family: 4 }, { address: '127.0.0.1', family: 4 }]
+        : [{ address: PUBLIC_ADDRESS, family: 4 }],
+    })
+    await assert.rejects(mixedDownloadDns.install, error => error.code === 'PLUGIN_CATALOG_NETWORK_DENIED')
+    assert.deepEqual(mixedDownloadDns.calls, [SKETCH_URL, appcastUrl])
+
+    const unlistedAppcastRedirect = await attempt({
+      redirectFor: href => href === appcastUrl ? 'https://other.example.test/appcast.json' : null,
+    })
+    await assert.rejects(unlistedAppcastRedirect.install, error => error.code === 'PLUGIN_CATALOG_NETWORK_DENIED')
+    assert.deepEqual(unlistedAppcastRedirect.calls, [SKETCH_URL, appcastUrl])
+
+    const blockedDownloadRedirect = await attempt({
+      redirectFor: href => href === downloadUrl ? 'https://127.0.0.1/secret.zip' : null,
+    })
+    await assert.rejects(blockedDownloadRedirect.install, error => error.code === 'PLUGIN_CATALOG_NETWORK_DENIED')
+    assert.deepEqual(blockedDownloadRedirect.calls, [SKETCH_URL, appcastUrl, downloadUrl])
+
+    const unlistedDownloadRedirect = await attempt({
+      redirectFor: href => href === downloadUrl ? 'https://cdn.example.test/final.zip' : null,
+    })
+    await assert.rejects(unlistedDownloadRedirect.install, error => error.code === 'PLUGIN_CATALOG_NETWORK_DENIED')
+    assert.deepEqual(unlistedDownloadRedirect.calls, [SKETCH_URL, appcastUrl, downloadUrl])
+
+    const sameOriginAppcastRedirect = await attempt({
+      redirectFor: href => href === appcastUrl ? 'https://updates.example.test/sketch/latest/appcast.json' : null,
+    })
+    const installed = await sameOriginAppcastRedirect.install()
+    assert.equal(installed.pluginId, 'com.example.vendor-denied')
+    assert.deepEqual(sameOriginAppcastRedirect.calls, [
+      SKETCH_URL, appcastUrl, 'https://updates.example.test/sketch/latest/appcast.json', downloadUrl,
+    ])
+  })
+})
+
+test('#5216 catalog keeps GitHub archive redirects on host-owned origins', async () => {
+  await withTempRoot(async (root) => {
+    const entries = [{
+      identifier: 'com.example.github-redirect',
+      homepage: 'https://github.com/RedirectOrg/sketch-redirect',
+      title: 'GitHub Redirect',
+      description: 'Sketch plugin with GitHub archive fallback',
+    }]
+    const archiveUrl = 'https://github.com/RedirectOrg/sketch-redirect/archive/HEAD.zip'
+    const codeloadUrl = 'https://codeload.github.com/RedirectOrg/sketch-redirect/zip/0123456789abcdef'
+    const archive = sketchZip({ prefix: 'sketch-redirect-HEAD/', identifier: 'com.example.github-redirect', name: 'GitHub Redirect' })
+    const calls = []
+    const catalog = createPluginCatalog({
+      profileRoot: root,
+      lookup: async () => [{ address: PUBLIC_ADDRESS, family: 4 }],
+      request: (address, options, callback) => {
+        calls.push(address.href)
+        return fakeTransport(address, options, callback, () => {
+          if (address.href === SKETCH_URL) return { bytes: Buffer.from(JSON.stringify(entries)) }
+          if (address.href === archiveUrl) return { status: 302, headers: { location: codeloadUrl }, bytes: Buffer.alloc(0) }
+          if (address.href === codeloadUrl) return { bytes: archive }
+          throw new Error(`Unexpected URL ${address.href}`)
+        })
+      },
+    })
+    const listed = await catalog.list({ source: 'sketch' })
+    const installed = await catalog.install({ source: 'sketch', id: listed.items[0].id })
+    assert.equal(installed.pluginId, 'com.example.github-redirect')
+    assert.deepEqual(calls, [SKETCH_URL, archiveUrl, codeloadUrl])
+  })
+})

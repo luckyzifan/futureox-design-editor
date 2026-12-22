@@ -11,7 +11,7 @@ import { PLUGIN_PRELUDE } from './prelude'
 import { normalizeSystemFontFaces } from './figma-font-catalog'
 import { resolvePluginSystemFontRead } from './system-font-source'
 import {
-  createPluginSession, type PluginCodegenOutput, type PluginFontJob, type PluginPromptOutcome, type PluginPromptRequest, type PluginPromptResult, type PluginSystemFonts, type PluginUiState,
+  createPluginSession, type PluginCodegenOutput, type PluginFontJob, type PluginPromptOutcome, type PluginPromptRequest, type PluginPromptResult, type PluginSession, type PluginSystemFonts, type PluginUiState,
 } from './session'
 import type { PluginCodegenUnit } from './session-jobs'
 import type { PluginDocumentChanges } from './document-changes'
@@ -126,18 +126,33 @@ const BINARY_HOST_OPS = new Set(['imageCreate', 'base64Encode', 'base64Decode'])
 // local-listener operations are available in this phase (never visible UI or
 // document writes, #4933).
 const PARAMETER_DISCOVERY_OPS = new Set([
-  'meta', 'listen', 'log', 'logClear', 'readDocument', 'readNode', 'children',
+  'meta', 'listen', 'log', 'logClear', 'readDocument', 'readNode', 'readNodeSummaries', 'children',
   'viewportRead', 'styleList', 'styleRead', 'collectionList', 'collectionRead',
   'variableList', 'variableRead', 'showUI', 'uiHide', 'uiClose', 'postMessage',
   'timerSchedule', 'timerCancel', 'networkFetch',
 ])
 
 
+type ReleasedSessionState = {
+  ui: PluginUiState | null
+  closed: boolean
+  closeMessage: string
+  flushes: number
+  applying: boolean
+  codegen: readonly PluginCodegenOutput[]
+  codegenUnitOption: PluginSession['codegenUnitOption']
+  codegenUnit: PluginSession['codegenUnit']
+}
+
 export class PluginController {
   readonly notifications: readonly string[]
   readonly logs: readonly string[]
   private runtime: QuickJSRuntime | null
   private context: QuickJSContext | null
+  private session: PluginSession | null
+  private released: ReleasedSessionState | null = null
+  private readonly pluginIdValue: string
+  private readonly modeValue: PluginLaunchMode
   private readonly asyncResults = new Set<QuickJSHandle>()
   private readonly intervalResults = new Set<QuickJSHandle>()
   private readonly exportAbort = new AbortController()
@@ -156,22 +171,25 @@ export class PluginController {
   private readonly stopOnAbort = () => { queueMicrotask(() => this.close()) }
   private systemFaces: Promise<readonly import('./session').PluginSystemFontFace[] | null> | null = null
   private constructor(
-    private readonly session: ReturnType<typeof createPluginSession>,
+    session: PluginSession,
     runtime: QuickJSRuntime,
     context: QuickJSContext,
     private readonly declaredCodegenPreferences: readonly PluginCodegenPreference[],
-    private readonly fetchImpl: PluginFetch | undefined,
-    private readonly networkDomains: readonly string[],
-    private readonly systemFonts: PluginSystemFonts | undefined,
-    private readonly signal: AbortSignal | undefined,
-    private readonly onError: PluginHooks['onError'],
-    private readonly onPromptInput: PluginHooks['onPromptInput'],
+    private fetchImpl: PluginFetch | undefined,
+    private networkDomains: readonly string[],
+    private systemFonts: PluginSystemFonts | undefined,
+    private signal: AbortSignal | undefined,
+    private onError: PluginHooks['onError'],
+    private onPromptInput: PluginHooks['onPromptInput'],
     private readonly parameterDiscovery: boolean,
   ) {
+    this.session = session
     this.runtime = runtime
     this.context = context
     this.notifications = session.notifications
     this.logs = session.logs
+    this.pluginIdValue = session.pluginId
+    this.modeValue = session.launchMode
     this.runtimeMs = session.limits.runtimeMs
     this.runtimeMaxMs = session.limits.runtimeMaxMs
     runtime.setInterruptHandler(() => this.shouldInterruptGuest())
@@ -191,7 +209,7 @@ export class PluginController {
     if (!selection && bundle.sketchSelectionActionOnly)
       throw new PluginApiError('unsupported_api', 'Sketch SelectionChanged action handlers are not supported as commands')
     if (!selection && bundle.sketchSelectionFinished && hooks?.command === 'SelectionChanged.finish')
-      throw new PluginApiError('unsupported_api', 'A Sketch selection action is not a menu command')
+      throw new PluginApiError('unsupported_api', 'Sketch SelectionChanged.finish requires an explicit local selection action start; it is not a menu command')
     const launch = pluginLaunchContext(bundle.manifest, hooks?.mode ?? 'default', hooks?.command)
     const offlineCodegenUi = launch.mode === 'codegen' && isOfflineCodegenPluginManifest(bundle.manifest)
     hooks?.signal?.throwIfAborted()
@@ -380,54 +398,56 @@ export class PluginController {
     }
   }
 
-  get ui(): PluginUiState | null { return this.session.ui }
-  get closed() { return this.session.closed }
-  get closeMessage() { return this.session.closeMessage }
-  get flushes() { return this.session.flushes }
-  get pluginId() { return this.session.pluginId }
-  get applying() { return this.session.applying }
+  get ui(): PluginUiState | null { return this.session ? this.session.ui : this.released?.ui ?? null }
+  get closed() { return this.session ? this.session.closed : this.released?.closed ?? true }
+  get closeMessage() { return this.session ? this.session.closeMessage : this.released?.closeMessage ?? '' }
+  get flushes() { return this.session ? this.session.flushes : this.released?.flushes ?? 0 }
+  get pluginId() { return this.pluginIdValue }
+  get applying() { return this.session ? this.session.applying : this.released?.applying ?? false }
   /** Context this launch resolved to: default (design), inspect, or codegen. */
-  get mode(): PluginLaunchMode { return this.session.launchMode }
-  get editorType(): PluginEditorType { return pluginEditorType(this.session.launchMode) }
+  get mode(): PluginLaunchMode { return this.modeValue }
+  get editorType(): PluginEditorType { return pluginEditorType(this.modeValue) }
   /** Sections from the latest codegen generate event. */
-  get codegen(): readonly PluginCodegenOutput[] { return this.session.codegenOutputs }
+  get codegen(): readonly PluginCodegenOutput[] { return this.session ? this.session.codegenOutputs : this.released?.codegen ?? [] }
   /** Manifest-declared codegenPreferences entries; only actions get host entry points. */
   get codegenPreferences(): readonly PluginCodegenPreference[] { return this.declaredCodegenPreferences }
-  get codegenUnitOption() { return this.session.codegenUnitOption }
-  get codegenUnit() { return this.session.codegenUnit }
+  get codegenUnitOption() { return this.session ? this.session.codegenUnitOption : this.released?.codegenUnitOption }
+  get codegenUnit() { return this.session ? this.session.codegenUnit : this.released?.codegenUnit ?? 'PIXEL' }
   /** Ask the plugin's generate handler for code sections for the current selection.
    * Resolves false when nothing is selected or the plugin has no runnable context. */
   async requestCodegen(unit?: PluginCodegenUnit): Promise<boolean> {
-    if (this.session.launchMode !== 'codegen')
+    const session = this.session
+    if ((session?.launchMode ?? this.modeValue) !== 'codegen')
       throw new PluginApiError('unsupported_codegen', 'Codegen events only run in codegen mode')
     for (let round = 0; round < PLUGIN_LIMITS.codegenRefreshRounds; round++) {
-      if (!this.context || this.session.closed) return false
+      if (!this.context || !session || session.closed) return false
       let generated = false
       const pending = this.dispatch(() => {
-        if (!this.context || this.session.closed) return
+        if (!this.context || !session || session.closed) return
         // Change the chosen unit inside the serialized plugin turn so an async
         // generate callback cannot read a newer preference than its event.
-        if (round === 0 && unit !== undefined) this.session.chooseCodegenUnit(unit)
-        generated = this.session.codegenTarget() !== null
+        if (round === 0 && unit !== undefined) session.chooseCodegenUnit(unit)
+        generated = session.codegenTarget() !== null
         return generated ? 'globalThis.__deliverPluginCodegen()' : undefined
       })
       if (pending) await pending
       if (!generated) return false
-      if (!this.session.takeCodegenRefresh()) return true
+      if (!session?.takeCodegenRefresh()) return true
     }
     return true
   }
 
   /** Run one declared codegenPreferences action inside this plugin's sandbox only. */
   async dispatchPreferencesChange(propertyName: string): Promise<void> {
-    if (this.session.launchMode !== 'codegen')
+    const session = this.session
+    if ((session?.launchMode ?? this.modeValue) !== 'codegen')
       throw new PluginApiError('unsupported_codegen', 'Codegen preferences only run in codegen mode')
-    if (!this.context || this.session.closed) return
+    if (!this.context || !session || session.closed) return
     const pending = this.dispatch(`globalThis.__deliverPluginPreferencesChange(${JSON.stringify(String(propertyName))})`)
     if (pending) await pending
   }
 
-  watches(type: PluginEditorEvent | 'drop' | 'run') { return this.session.watches(type) }
+  watches(type: PluginEditorEvent | 'drop' | 'run') { return this.session ? this.session.watches(type) : false }
 
   emit(type: PluginEditorEvent, change?: PluginDocumentChanges) {
     return this.dispatch(`globalThis.__deliverPluginEvent(${JSON.stringify(type)}, ${JSON.stringify(change ?? null)})`)
@@ -514,7 +534,8 @@ export class PluginController {
    * its handlers. The host never collects quick-action parameters, so the event has
    * no parameters property, the same shape Figma sends when the parameter UI was skipped. */
   async deliverRun() {
-    if (!this.context || this.session.closed || !this.session.listensToRun()) return
+    const session = this.session
+    if (!this.context || !session || session.closed || !session.listensToRun()) return
     const pending = this.evaluate('globalThis.__deliverPluginRun()')
     if (pending) await pending
   }
@@ -536,8 +557,9 @@ export class PluginController {
     parameters: Readonly<Record<string, PluginParameterValue>>,
   ): Promise<{ suggestions: Array<{ name: string; data: unknown }>; error: string | null; loadingMessage: string | null }> {
     const empty = { suggestions: [], error: null, loadingMessage: null }
-    if (!this.context || this.session.closed) return empty
-    this.session.beginParameterSuggestion()
+    const session = this.session
+    if (!this.context || !session || session.closed) return empty
+    session.beginParameterSuggestion()
     const text = await this.evaluateStringResult(
       `globalThis.__deliverPluginParameterInput(${JSON.stringify(key)}, ${JSON.stringify(query)}, JSON.parse(${JSON.stringify(JSON.stringify(parameters))}))`,
       'plugin-parameters.js',
@@ -610,13 +632,14 @@ export class PluginController {
   }
 
   close() {
-    this.session.abandonTurn()
+    this.session?.abandonTurn()
     this.release()
   }
 
   private dispatch(code: string | (() => string | undefined), capture?: (context: QuickJSContext, result: QuickJSHandle) => void): Promise<void> | void {
     const run = () => {
-      if (!this.context || this.session.closed) return
+      const session = this.session
+      if (!this.context || !session || session.closed) return
       const fail = (error: unknown) => { this.close(); throw error }
       try {
         const source = typeof code === 'function' ? code() : code
@@ -640,27 +663,30 @@ export class PluginController {
   }
 
   private finishTurn() {
-    if (!this.context) return
-    this.session.flush()
-    if (!this.parameterDiscovery && !this.session.closed && !this.session.uiShown && !this.session.listening && !this.session.nextInterval())
-      this.session.complete()
-    if (this.session.closed) this.release()
+    const session = this.session
+    if (!this.context || !session) return
+    session.flush()
+    if (!this.parameterDiscovery && !session.closed && !session.uiShown && !session.listening && !session.nextInterval())
+      session.complete()
+    if (session.closed) this.release()
     else this.scheduleInterval()
   }
 
   private scheduleInterval() {
     if (this.intervalWakeup !== null) clearTimeout(this.intervalWakeup)
     this.intervalWakeup = null
-    if (!this.context || this.session.closed || this.intervalTurnPending) return
-    const next = this.session.nextInterval()
+    const session = this.session
+    if (!this.context || !session || session.closed || this.intervalTurnPending) return
+    const next = session.nextInterval()
     if (!next) return
     this.intervalWakeup = setTimeout(() => {
       this.intervalWakeup = null
       this.intervalTurnPending = true
+      const reportError = this.onError
       const complete = () => { this.intervalTurnPending = false; this.scheduleInterval() }
-      const fail = (error: unknown) => { this.close(); this.onError?.(error) }
+      const fail = (error: unknown) => { this.close(); reportError?.(error) }
       try {
-        const turn = this.dispatch(() => this.session.advanceInterval(next.id)
+        const turn = this.dispatch(() => this.session?.advanceInterval(next.id)
           ? `globalThis.__deliverPluginTimer(${next.id})` : undefined)
         if (turn) void turn.then(complete, fail)
         else complete()
@@ -681,7 +707,8 @@ export class PluginController {
   }
 
   private evaluate(code: string, capture?: (context: QuickJSContext, result: QuickJSHandle) => void): Promise<void> | void {
-    if (!this.context || !this.runtime) throw new PluginApiError('plugin_closed', 'The plugin has finished')
+    const session = this.session
+    if (!this.context || !this.runtime || !session) throw new PluginApiError('plugin_closed', 'The plugin has finished')
     this.beginTurnBudget()
     const result = this.evalGuest(code)
     if (!result) return
@@ -690,7 +717,7 @@ export class PluginController {
       this.drain()
       this.observeIntervalResults()
       const waiting = this.completionPending(result)
-      if (!this.session.closed && !this.session.hasSuspendedPrompt() && (this.session.hasNetwork() || this.session.hasFontJobs() || this.session.hasFontCatalogJobs() || this.session.hasExportJobs() || this.session.hasPromptJobs() || this.session.hasTimers() || this.session.hasStorageJobs())) {
+      if (!session.closed && !session.hasSuspendedPrompt() && (session.hasNetwork() || session.hasFontJobs() || session.hasFontCatalogJobs() || session.hasExportJobs() || session.hasPromptJobs() || session.hasTimers() || session.hasStorageJobs())) {
         // Hold completion promises so an asynchronous throw reaches the
         // caller, and dispose them before closing a suspended QuickJS turn.
         this.asyncResults.add(result)
@@ -755,7 +782,8 @@ export class PluginController {
   }
 
   private async evaluateStringResult(code: string, filename: string): Promise<string | null> {
-    if (!this.context || !this.runtime) throw new PluginApiError('plugin_closed', 'The plugin has finished')
+    const session = this.session
+    if (!this.context || !this.runtime || !session) throw new PluginApiError('plugin_closed', 'The plugin has finished')
     this.beginTurnBudget()
     const result = this.evalGuest(code, filename)
     if (!result) return null
@@ -765,26 +793,27 @@ export class PluginController {
       this.observeIntervalResults()
       const immediate = this.readGuestStringResult(result)
       if (immediate !== null) return immediate
-      if (!this.context || this.session.closed) return null
+      const active = () => this.context !== null && this.session === session && !session.closed
+      if (!active()) return null
       const hasPendingHostJobs = () =>
-        this.session.hasNetwork() || this.session.hasFontJobs() || this.session.hasFontCatalogJobs() ||
-        this.session.hasExportJobs() || this.session.hasPromptJobs() || this.session.hasTimers() || this.session.hasStorageJobs()
+        session.hasNetwork() || session.hasFontJobs() || session.hasFontCatalogJobs() ||
+        session.hasExportJobs() || session.hasPromptJobs() || session.hasTimers() || session.hasStorageJobs()
       const uiWaitDeadline = Math.min(this.turnDeadline, performance.now() + 8000)
       for (;;) {
         if (hasPendingHostJobs()) {
           await this.finishAsync(() => !this.promisePending(result))
         }
-        if (!this.context || this.session.closed) return null
+        if (!active()) return null
         this.drain()
         this.observeIntervalResults()
         const settled = this.readGuestStringResult(result)
         if (settled !== null) return settled
-        if (!this.session.uiShown || this.signal?.aborted || performance.now() >= uiWaitDeadline) break
+        if (!session.uiShown || this.signal?.aborted || performance.now() >= uiWaitDeadline) break
         await this.waitForUiMessage(uiWaitDeadline)
-        if (!this.context || this.session.closed) return null
+        if (!active()) return null
         this.refreshCpuBudget()
       }
-      if (!this.context || this.session.closed) return null
+      if (!active()) return null
       this.drain()
       this.observeIntervalResults()
       const settled = this.readGuestStringResult(result)
@@ -812,7 +841,7 @@ export class PluginController {
   }
 
   private retainForInterval(result: QuickJSHandle) {
-    if (!this.session.nextInterval()) return false
+    if (!this.session?.nextInterval()) return false
     if (this.intervalResults.size >= PLUGIN_LIMITS.pendingTimers)
       throw new PluginApiError('plugin_limit', 'Too many outstanding interval promises')
     this.intervalResults.add(result)
@@ -820,7 +849,7 @@ export class PluginController {
   }
 
   private observeIntervalResults() {
-    const intervals = this.session.nextInterval()
+    const intervals = this.session?.nextInterval()
     for (const result of this.intervalResults) {
       if (this.completionPending(result) && intervals) continue
       this.intervalResults.delete(result)
@@ -883,14 +912,17 @@ export class PluginController {
   }
 
   private async finishAsync(until?: () => boolean) {
+    const session = this.session
+    if (!session) return
+    const active = () => this.context !== null && this.session === session && !session.closed
     let firedTimers = 0
-    while (this.context && !this.session.closed && !this.session.hasSuspendedPrompt()) {
+    while (active() && !session.hasSuspendedPrompt()) {
       if (until?.()) break
       this.assertTurnBudget()
-      const storage = this.session.takeStorageJob()
+      const storage = session.takeStorageJob()
       if (storage) {
         let payload: Record<string, unknown>
-        try { payload = { ok: true, value: await this.session.performStorage(storage.operation) } }
+        try { payload = { ok: true, value: await session.performStorage(storage.operation) } }
         catch (error) {
           payload = {
             ok: false, code: error instanceof PluginApiError ? error.code : 'storage_failed',
@@ -902,8 +934,8 @@ export class PluginController {
         this.drain()
         continue
       }
-      if (this.session.hasPromptJobs()) {
-        const promptJob = this.session.takePromptJob()
+      if (session.hasPromptJobs()) {
+        const promptJob = session.takePromptJob()
         if (!promptJob) break
         let payload: Record<string, unknown>
         try {
@@ -927,11 +959,11 @@ export class PluginController {
         this.drain()
         continue
       }
-      if (this.session.hasNetwork()) {
-        const job = this.session.takeNetwork()
+      if (session.hasNetwork()) {
+        const job = session.takeNetwork()
         if (!job) break
         let payload: Record<string, unknown>
-        try { payload = await performPluginFetch(job, this.fetchImpl, this.networkDomains, this.session.limits.fetchResponseBytes) }
+        try { payload = await performPluginFetch(job, this.fetchImpl, this.networkDomains, session.limits.fetchResponseBytes) }
         catch (error) {
           payload = { ok: false, code: error instanceof PluginApiError ? error.code : 'network_denied', message: error instanceof Error ? error.message : String(error) }
         }
@@ -940,8 +972,8 @@ export class PluginController {
         this.drain()
         continue
       }
-      if (this.session.hasFontJobs()) {
-        const job = this.session.takeFontJobs()
+      if (session.hasFontJobs()) {
+        const job = session.takeFontJobs()
         if (!job) break
         const payload = await this.loadSystemFont(job)
         this.refreshCpuBudget()
@@ -949,8 +981,8 @@ export class PluginController {
         this.drain()
         continue
       }
-      if (this.session.hasFontCatalogJobs()) {
-        const job = this.session.takeFontCatalogJob()
+      if (session.hasFontCatalogJobs()) {
+        const job = session.takeFontCatalogJob()
         if (!job) break
         const payload = await this.loadSystemFontCatalog()
         this.refreshCpuBudget()
@@ -958,10 +990,10 @@ export class PluginController {
         this.drain()
         continue
       }
-      const job = this.session.takeExportJobs()
+      const job = session.takeExportJobs()
       if (job) {
         let payload: Record<string, unknown>
-        try { payload = { ok: true, ...(await this.session.captureRasterExport(job, this.exportAbort.signal)) } }
+        try { payload = { ok: true, ...(await session.captureRasterExport(job, this.exportAbort.signal)) } }
         catch (error) {
           const code = error instanceof PluginApiError || error instanceof AutomationError && error.code === 'export_limit' ? error.code : 'export_failed'
           payload = { ok: false, code, message: (error instanceof Error ? error.message : String(error)).slice(0, 500) }
@@ -971,17 +1003,17 @@ export class PluginController {
         this.drain()
         continue
       }
-      const timer = this.session.nextTimer()
+      const timer = session.nextTimer()
       if (!timer) break
       if (++firedTimers > PLUGIN_LIMITS.timerCallbacksPerTurn) {
         throw new PluginApiError('plugin_limit', 'Plugin timer work exceeded its turn budget')
       }
       await this.waitForTimer(Math.ceil(timer.due - performance.now()))
-      if (!this.context || this.session.closed) break
+      if (!active()) break
       this.assertTurnBudget()
       this.refreshCpuBudget()
-      this.session.assertCurrent()
-      if (this.session.consumeTimer(timer.id)) {
+      session.assertCurrent()
+      if (session.consumeTimer(timer.id)) {
         const result = this.evalGuest(`globalThis.__deliverPluginTimer(${timer.id})`, 'plugin-timer.js')
         if (result) this.asyncResults.add(result)
         this.drain()
@@ -1002,27 +1034,31 @@ export class PluginController {
    * caller. The plugin promise resolves only after the document owns the font. */
   private async loadSystemFont(job: PluginFontJob): Promise<Record<string, unknown>> {
     try {
-      if (!this.systemFonts) {
-        if (this.session.hasDocumentFamily(job.family)) return { ok: true }
+      const session = this.session
+      if (!session) return { ok: false, code: 'plugin_closed', message: 'The plugin has finished' }
+      const systemFonts = this.systemFonts
+      if (!systemFonts) {
+        if (session.hasDocumentFamily(job.family)) return { ok: true }
         return { ok: false, code: 'font_unavailable', message: `Font ${job.family} is not loaded in this document` }
       }
       const faces = await this.systemFaceList()
+      if (!this.context || this.session !== session || session.closed) return { ok: false, code: 'plugin_closed', message: 'The plugin has finished' }
       if (!faces) {
-        if (this.session.hasDocumentFamily(job.family)) return { ok: true }
+        if (session.hasDocumentFamily(job.family)) return { ok: true }
         return { ok: false, code: 'font_unavailable', message: 'No system font catalog is available in this build' }
       }
-      const face = this.session.matchSystemFont(faces, job.family, job.style)
+      const face = session.matchSystemFont(faces, job.family, job.style)
       if (!face) {
-        if (this.session.hasDocumentFamily(job.family)) return { ok: true }
+        if (session.hasDocumentFamily(job.family)) return { ok: true }
         return { ok: false, code: 'font_unavailable', message: `Font ${job.family} ${job.style} is not installed` }
       }
-      if (this.session.reuseImportedSystemFont(job, face)) return { ok: true }
-      const bytes = await this.systemFonts.read({ id: face.id })
-      if (!this.context || this.session.closed) return { ok: false, code: 'plugin_closed', message: 'The plugin has finished' }
+      if (session.reuseImportedSystemFont(job, face)) return { ok: true }
+      const bytes = await systemFonts.read({ id: face.id })
+      if (!this.context || this.session !== session || session.closed) return { ok: false, code: 'plugin_closed', message: 'The plugin has finished' }
       if (!bytes) return { ok: false, code: 'font_unavailable', message: `Font ${job.family} could not be read` }
       const resolved = resolvePluginSystemFontRead(face, bytes)
       if ('error' in resolved) return { ok: false, code: 'font_failed', message: resolved.error }
-      this.session.importSystemFont(job, bytes.data, resolved.face, resolved.index)
+      session.importSystemFont(job, bytes.data, resolved.face, resolved.index)
       return { ok: true }
     } catch (error) {
       const code = error instanceof PluginApiError ? error.code : 'font_failed'
@@ -1035,9 +1071,11 @@ export class PluginController {
    * loadFontAsync matches. Only names/styles are returned; reads happen later. */
   private async loadSystemFontCatalog(): Promise<Record<string, unknown>> {
     try {
+      const session = this.session
+      if (!session) return { ok: false, code: 'plugin_closed', message: 'The plugin has finished' }
       const faces = this.systemFonts ? await this.systemFaceList() : null
-      if (!this.context || this.session.closed) return { ok: false, code: 'plugin_closed', message: 'The plugin has finished' }
-      return { ok: true, fonts: this.session.availableFonts(faces) }
+      if (!this.context || this.session !== session || session.closed) return { ok: false, code: 'plugin_closed', message: 'The plugin has finished' }
+      return { ok: true, fonts: session.availableFonts(faces) }
     } catch (error) {
       const code = error instanceof PluginApiError ? error.code : 'font_failed'
       const message = error instanceof Error ? error.message : String(error)
@@ -1064,16 +1102,32 @@ export class PluginController {
   }
 
   private release() {
-    // Null out runtime/context handles before disposal and isolate QuickJS
-    // teardown errors so stopping a plugin can never wedge the host panel or
-    // leave the plugin UI window open (#4651, #4652).
+    // Null out runtime/context/session handles before disposal and isolate
+    // QuickJS teardown errors so stopping a plugin can never wedge the host
+    // panel, pin the closed editor/document, or leave the plugin UI open (#4651, #4652).
     const context = this.context
     const runtime = this.runtime
+    const session = this.session
     this.context = null
     this.runtime = null
+    this.session = null
+    if (session) {
+      this.released ??= {
+        ui: session.ui, closed: session.closed, closeMessage: session.closeMessage, flushes: session.flushes,
+        applying: session.applying, codegen: [...session.codegenOutputs],
+        codegenUnitOption: session.codegenUnitOption, codegenUnit: session.codegenUnit,
+      }
+      try { session.abandonTurn() } catch {}
+    }
     this.notifyUiWaiters()
-    try { this.session.abandonTurn() } catch {}
     this.signal?.removeEventListener('abort', this.stopOnAbort)
+    this.signal = undefined
+    this.fetchImpl = undefined
+    this.networkDomains = []
+    this.systemFonts = undefined
+    this.systemFaces = null
+    this.onError = undefined
+    this.onPromptInput = undefined
     try { this.exportAbort.abort() } catch {}
     try { this.cancelTimerWait?.() } catch {}
     if (this.intervalWakeup !== null) clearTimeout(this.intervalWakeup)
@@ -1088,6 +1142,9 @@ export class PluginController {
     }
     if (runtime) {
       try { runtime.dispose() } catch {}
+    }
+    if (session) {
+      try { session.release() } catch (error) { void error }
     }
   }
 

@@ -67,7 +67,9 @@ export function createKeyboardNudgeGesture(editor: Editor) {
       }
       mutate()
     },
-    release(key: string) { if (active?.key === key) finish() },
+    // macOS suppresses the arrow keyup after Cmd+Arrow, so modifier release
+    // must commit the held edit instead of leaving interactionActive stuck.
+    release(key: string) { if (active && (active.key === key || key === 'Meta' || key === 'Control')) finish() },
     finish,
     dispose() { finish(); stopEditor(); stopPending(); if (owners.get(editor) === owner) owners.delete(editor) },
   }
