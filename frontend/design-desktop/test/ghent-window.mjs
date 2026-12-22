@@ -8,6 +8,7 @@ import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-
 import { assertCurrentDesktopBuild } from '../scripts/build-inputs.mjs'
 import { assertNativeZoomFrame, waitForNativeZoomFrame } from '../scripts/lib/high-zoom-contract.mjs'
 import { ghentUIFixture, layerId } from './ghent-ui-fixture.mjs'
+import { invokeNativeMenuCommand } from './native-menu-focus.mjs'
 
 const desktop = electronAppDirectory(import.meta.url)
 await assertCurrentDesktopBuild(desktop)
@@ -52,18 +53,10 @@ export async function withGhentWindow(run, {
     const press = async key => { await canvas.focus(); await page.keyboard.press(key) }
     async function native(label) {
       await canvas.focus()
-      await app.evaluate(({Menu,BrowserWindow}, label) => {
-        const visit = menu => {
-          for (const child of menu.items) {
-            if (child.label === label) return child
-            const nested = child.submenu && visit(child.submenu)
-            if (nested) return nested
-          }
-        }
-        const item = visit(Menu.getApplicationMenu())
-        if (!item || !item.enabled) throw Error('Missing enabled native command '+label)
-        item.click(item, BrowserWindow.getAllWindows()[0])
-      },label)
+      // Renderer DOM focus and system window focus are separate preconditions.
+      // The helper focuses the owned BrowserWindow, asserts isFocused() before
+      // reading the native menu, and preserves the inactive-window menu guard.
+      await invokeNativeMenuCommand(app, label)
     }
     const camera = async () => {
       const { current } = await waitForNativeZoomFrame(page)

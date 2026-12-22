@@ -100,28 +100,31 @@ export function documentNeedsDerivedLayout(doc: DesignDocument): boolean {
   }
   return false
 }
-const LAYOUT_PATCH_KEYS = ['layout', 'sizing', 'text', 'textRuns', 'textStyle', 'fontSize', 'width', 'height', 'textAutoResize']
+const LAYOUT_PATCH_KEYS = ['layout', 'sizing', 'text', 'textRuns', 'textStyle', 'fontSize', 'width', 'height', 'transform', 'textAutoResize']
 function patchNeedsLayout(patch: Record<string, unknown> | undefined): boolean {
   return !!patch && LAYOUT_PATCH_KEYS.some(key => Object.hasOwn(patch, key))
 }
 export function operationsMayNeedLayout(operations: readonly { method: string; params?: Record<string, unknown> }[]): boolean {
   for (const operation of operations) {
-    if (operation.method === 'node.create') {
-      if (operation.params?.kind === 'text') return true
-      const patch = operation.params?.patch as Record<string, unknown> | undefined
-      if (patchNeedsLayout(patch)) return true
-    }
+    if (operation.method === 'node.create' || operation.method === 'node.move' || operation.method === 'node.delete') return true
     if (operation.method === 'node.update') {
       const patch = operation.params?.patch as Record<string, unknown> | undefined
       if (patchNeedsLayout(patch) || (patch && (Object.hasOwn(patch, 'fills') || Object.hasOwn(patch, 'strokes') ||
         Object.hasOwn(patch, 'bindings')))) return true
+      continue
     }
+    // Selection and plugin storage writes never change authored geometry.
+    if (operation.method === 'selection.set' || operation.method === 'page.setCurrent' ||
+        operation.method === 'plugin.data.replace') continue
     if (operation.method === 'variable.bind' || operation.method === 'variable.unbind' ||
         operation.method === 'style.apply' || operation.method === 'style.unapply' ||
         operation.method === 'style.update') return true
     if (operation.method.startsWith('layout.') ||
         (operation.method.startsWith('component.') && operation.method !== 'component.instantiate') ||
         operation.method === 'plugin.figma.clone' || operation.method === 'node.group' || operation.method === 'node.ungroup') return true
+    // Any other mutating host operation may change derived layout; fail safe
+    // (font import, variable updates, boolean operations, page edits, etc.).
+    return true
   }
   return false
 }

@@ -8,7 +8,7 @@ import test from 'node:test'
 import { crc32 } from 'node:zlib'
 import { createDesktopPluginHost } from '../src/ipc-plugin-handlers.mjs'
 import { createPluginCatalog, parseFigmaPluginCatalog, parseSketchPluginCatalog } from '../src/plugin-catalog.mjs'
-import { PLUGIN_ZIP_BYTES, scanDeclaredPlugins } from '../src/plugin-package.mjs'
+import { PLUGIN_ZIP_BYTES, createPluginDirectoryHost, scanDeclaredPlugins } from '../src/plugin-package.mjs'
 import { createPluginRuntimeNetwork, isPublicHttpsUrl } from '../src/plugin-ui-network.mjs'
 import { resultError } from '../src/security.mjs'
 
@@ -741,6 +741,164 @@ test('catalog install rejects invalid archives, oversize downloads and missing e
     oversizedBase64 = null
     await assert.rejects(() => catalog.install({ source: 'figma', id: 'figma:0000000000000000' }), error => error.code === 'PLUGIN_CATALOG_UNAVAILABLE')
     await assert.rejects(() => catalog.install({ source: 'figma', id: 42 }), error => error.code === 'PLUGIN_CATALOG_INVALID')
+  })
+})
+
+test('#5294 catalog installs an Include-like built GitHub release when the source archive is unbuilt', async () => {
+  await withTempRoot(async (root) => {
+    const manifest = {
+      name: 'Include – Accessibility Annotations', id: '1208180794570801545', api: '1.0.0',
+      main: 'dist/code.js', ui: 'dist/ui.html', editorType: ['figma', 'dev'], capabilities: ['inspect'],
+      permissions: ['currentuser'], documentAccess: 'dynamic-page',
+      networkAccess: { allowedDomains: ['https://include-analytics.ebaydesign.tech'] },
+    }
+    const builtCode = [
+      'class IncludeSteps { #steps = []; static { this.version = 17; } add(step) { this.#steps.push(step); return this.#steps.length; } }',
+      'const steps = new IncludeSteps();',
+      'figma.showUI(__html__, { width: 700, height: 518, themeColors: true });',
+      "figma.once('run', () => figma.ui.postMessage({ type: 'ready', count: steps.add('landmarks'), version: IncludeSteps.version }));",
+    ].join('\n')
+    const builtUi = '<!doctype html><html><body><div id="root">Include accessibility annotations</div><script>document.getElementById("root").dataset.ready="true";</script></body></html>'
+    const prefix = 'figma-include-accessibility-annotations-78a2d31/'
+    const archiveUrl = 'https://github.com/eBay/figma-include-accessibility-annotations/archive/HEAD.zip'
+    const atomUrl = 'https://github.com/eBay/figma-include-accessibility-annotations/releases.atom'
+    const assetsUrl = 'https://github.com/eBay/figma-include-accessibility-annotations/releases/expanded_assets/v17'
+    const assetUrl = 'https://github.com/eBay/figma-include-accessibility-annotations/releases/download/v17/figma-include-accessibility-annotations_v17.zip'
+    const network = makeNetwork(input => {
+      if (input.url === FIGMA_URL) {
+        return Buffer.from(figmaMarkdown({
+          title: 'Include', repo: 'eBay/figma-include-accessibility-annotations',
+          license: '[APACHE LICENSE 2.0](https://github.com/eBay/figma-include-accessibility-annotations/blob/main/LICENSE)',
+        }))
+      }
+      if (input.url === archiveUrl) {
+        return buildZip({
+          [`${prefix}manifest.json`]: JSON.stringify(manifest),
+          [`${prefix}package.json`]: '{"version":"18"}',
+          [`${prefix}src/code.js`]: "import { PLUGIN_HEIGHT } from '@/constants';\nfigma.showUI(__html__, { height: PLUGIN_HEIGHT });\n",
+          [`${prefix}src/ui.js`]: "import * as React from 'react';\nexport function App() { return <div id=\"root\" />; }\n",
+          [`${prefix}src/ui.html`]: '<!doctype html><html><body><div id="root"></div></body></html>',
+        })
+      }
+      if (input.url === atomUrl) {
+        return Buffer.from(`<?xml version="1.0" encoding="UTF-8"?><feed xmlns="http://www.w3.org/2005/Atom"><entry><link rel="alternate" type="text/html" href="https://github.com/eBay/figma-include-accessibility-annotations/releases/tag/v17"/></entry></feed>`)
+      }
+      if (input.url === assetsUrl) {
+        return Buffer.from([
+          '<ul>',
+          '<li><a href="/eBay/figma-include-accessibility-annotations/archive/refs/tags/v17.zip">Source code (zip)</a></li>',
+          '<li><a href="/eBay/figma-include-accessibility-annotations/releases/download/v17/figma-include-accessibility-annotations_v17.zip">figma-include-accessibility-annotations_v17.zip</a></li>',
+          '</ul>',
+        ].join(''))
+      }
+      if (input.url === assetUrl) {
+        return buildZip({
+          'manifest.json': JSON.stringify(manifest),
+          'dist/code.js': builtCode,
+          'dist/ui.html': builtUi,
+        })
+      }
+      throw new Error(`Unexpected URL ${input.url}`)
+    })
+    const catalog = createPluginCatalog({ profileRoot: root, network })
+    const listed = await catalog.list({ source: 'figma' })
+    const item = listed.items[0]
+    const result = await catalog.install({ source: 'figma', id: item.id })
+    assert.deepEqual(result, {
+      source: 'figma', id: item.id, pluginId: manifest.id, name: manifest.name,
+    })
+    const target = path.join(root, 'plugins', `catalog-figma-${item.id.slice('figma:'.length)}`)
+    assert.equal(await readFile(path.join(target, 'dist', 'code.js'), 'utf8'), builtCode)
+    assert.equal(await readFile(path.join(target, 'dist', 'ui.html'), 'utf8'), builtUi)
+    await assert.rejects(() => lstat(path.join(target, 'src', 'code.js')))
+    assert.ok(network.calls.some(call => call.url === assetUrl))
+    const scanned = await scanDeclaredPlugins(path.join(root, 'plugins'))
+    assert.deepEqual(scanned.plugins.map(plugin => plugin.id), [manifest.id])
+    const host = createPluginDirectoryHost()
+    const [enabled] = host.enableDeclared(scanned.plugins)
+    const files = (await host.read(enabled.grant, [manifest.main, manifest.ui])).files
+    assert.equal(files[manifest.main], builtCode)
+    assert.equal(files[manifest.ui], builtUi)
+  })
+})
+
+test('#5294 catalog ignores a release asset for another manifest id and falls back to the source archive', async () => {
+  await withTempRoot(async (root) => {
+    const manifest = {
+      name: 'Include-like source plugin', id: '5294.source.plugin', api: '1.0.0',
+      main: 'dist/code.js', ui: 'dist/ui.html',
+    }
+    const prefix = 'include-like-main/'
+    const archiveUrl = 'https://github.com/demo-owner/include-like/archive/HEAD.zip'
+    const atomUrl = 'https://github.com/demo-owner/include-like/releases.atom'
+    const assetsUrl = 'https://github.com/demo-owner/include-like/releases/expanded_assets/v1'
+    const assetUrl = 'https://github.com/demo-owner/include-like/releases/download/v1/include-like.zip'
+    const network = makeNetwork(input => {
+      if (input.url === FIGMA_URL) return Buffer.from(figmaMarkdown({ title: 'Include-like', repo: 'demo-owner/include-like' }))
+      if (input.url === archiveUrl) {
+        return buildZip({
+          [`${prefix}manifest.json`]: JSON.stringify(manifest),
+          [`${prefix}src/code.js`]: "figma.showUI(__html__);\n",
+          [`${prefix}src/ui.html`]: '<p>Source UI</p>',
+        })
+      }
+      if (input.url === atomUrl) {
+        return Buffer.from(`<feed xmlns="http://www.w3.org/2005/Atom"><entry><link rel="alternate" href="https://github.com/demo-owner/include-like/releases/tag/v1"/></entry></feed>`)
+      }
+      if (input.url === assetsUrl) {
+        return Buffer.from('<a href="/demo-owner/include-like/releases/download/v1/include-like.zip">include-like.zip</a>')
+      }
+      if (input.url === assetUrl) {
+        return buildZip({
+          'manifest.json': JSON.stringify({ ...manifest, id: 'other.plugin' }),
+          'dist/code.js': 'figma.closePlugin("wrong plugin")',
+          'dist/ui.html': '<p>Wrong UI</p>',
+        })
+      }
+      throw new Error(`Unexpected URL ${input.url}`)
+    })
+    const catalog = createPluginCatalog({ profileRoot: root, network })
+    const item = (await catalog.list({ source: 'figma' })).items[0]
+    await catalog.install({ source: 'figma', id: item.id })
+    const target = path.join(root, 'plugins', `catalog-figma-${item.id.slice('figma:'.length)}`)
+    assert.equal(await readFile(path.join(target, 'src', 'code.js'), 'utf8'), 'figma.showUI(__html__);\n')
+    await assert.rejects(() => lstat(path.join(target, 'dist', 'code.js')))
+  })
+})
+
+test('#5294 catalog uses bounded GitHub API release metadata when release pages are unavailable', async () => {
+  await withTempRoot(async (root) => {
+    const manifest = { name: 'Include-like API plugin', id: '5294.api.plugin', api: '1.0.0', main: 'dist/code.js', ui: 'dist/ui.html' }
+    const prefix = 'include-like-main/'
+    const archiveUrl = 'https://github.com/demo-owner/include-like/archive/HEAD.zip'
+    const apiUrl = 'https://api.github.com/repos/demo-owner/include-like/releases/latest'
+    const assetUrl = 'https://github.com/demo-owner/include-like/releases/download/v2/include-like.zip'
+    const network = makeNetwork(input => {
+      if (input.url === FIGMA_URL) return Buffer.from(figmaMarkdown({ title: 'Include-like API', repo: 'demo-owner/include-like' }))
+      if (input.url === archiveUrl) {
+        return buildZip({
+          [`${prefix}manifest.json`]: JSON.stringify(manifest),
+          [`${prefix}src/code.js`]: 'figma.showUI(__html__);',
+          [`${prefix}src/ui.html`]: '<p>Source UI</p>',
+        })
+      }
+      if (input.url === apiUrl) {
+        return Buffer.from(JSON.stringify({ assets: [{ browser_download_url: assetUrl }] }))
+      }
+      if (input.url === assetUrl) {
+        return buildZip({
+          'manifest.json': JSON.stringify(manifest),
+          'dist/code.js': 'figma.showUI(__html__);',
+          'dist/ui.html': '<p>Built UI</p>',
+        })
+      }
+      throw new Error(`Unexpected URL ${input.url}`)
+    })
+    const catalog = createPluginCatalog({ profileRoot: root, network })
+    const item = (await catalog.list({ source: 'figma' })).items[0]
+    await catalog.install({ source: 'figma', id: item.id })
+    const target = path.join(root, 'plugins', `catalog-figma-${item.id.slice('figma:'.length)}`)
+    assert.equal(await readFile(path.join(target, 'dist', 'ui.html'), 'utf8'), '<p>Built UI</p>')
   })
 })
 
