@@ -6,7 +6,7 @@ import {
   assertPluginSource, missingPluginSource, parsePluginManifest, pluginBundleFromSources, pluginEntryFlavor,
   pluginEntrySourcePaths, pluginSourceUnsupported, pluginUiPaths, pluginUiSourcePaths, type PluginBundle,
 } from './manifest'
-import { buildSketchPluginBundle, isSketchPluginManifest } from './sketch-plugin'
+import { buildSketchPluginBundle, isSketchBundleSourceFile, isSketchPluginManifest } from './sketch-plugin'
 import { admitSketchBundleResource, sketchBundleResourceName } from './sketch-resources'
 import { crc32Update } from '../../shared/checksums'
 
@@ -253,7 +253,7 @@ function decodeArchive(bytes: Uint8Array, compile?: CompileTypeScript): PluginBu
       }
       if (!fullPath.startsWith(root) || fullPath === manifestPath) continue
       const rel = fullPath.slice(root.length)
-      if (!/\.(?:m?js|cocoascript|json)$/i.test(rel)) continue
+      if (!isSketchBundleSourceFile(rel)) continue
       sketchFiles.set(rel, textFile(data, rel))
     }
     const sketchBundle = buildSketchPluginBundle(rawManifest, sketchFiles, sketchResources)

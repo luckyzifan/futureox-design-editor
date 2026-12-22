@@ -55,6 +55,10 @@ export function isSketchPluginManifest(raw: unknown, manifestPath = ''): boolean
   )
 }
 
+export function isSketchBundleSourceFile(path: string): boolean {
+  return /\.(?:m?js|cocoascript|sketchscript|json)$/i.test(path)
+}
+
 export function parseSketchManifest(raw: unknown): {
   name: string
   id: string
