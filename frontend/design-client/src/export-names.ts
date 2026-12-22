@@ -102,19 +102,69 @@ export function truncateExportStem(stem: string, maxLength: number): string {
   return fitted || 'design'
 }
 
+const SVG_EXTENSION_SUFFIX = /\.(?:svgz|svg)$/i
+
+/** Strip trailing copies of an output extension without touching internal dots.
+ * SVG and SVGZ are one family here so format/compression switches replace the
+ * suffix instead of stacking `.svg.svgz` or `.svgz.svgz`. */
+export function stripExportExtension(name: string, extension: string): string {
+  const ext = extension.replace(/^\./, '').toLowerCase()
+  if (!ext) return name
+  if (ext === 'svg' || ext === 'svgz') {
+    let next = name
+    while (SVG_EXTENSION_SUFFIX.test(next)) next = next.replace(SVG_EXTENSION_SUFFIX, '')
+    return next
+  }
+  const escaped = ext.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const pattern = new RegExp(`\\.${escaped}$`, 'i')
+  let next = name
+  while (pattern.test(next)) next = next.replace(pattern, '')
+  return next
+}
+
+/** Ensure a flat filename ends with exactly one canonical output extension. */
+export function ensureExportExtension(name: string, extension: string): string {
+  const ext = extension.replace(/^\./, '').toLowerCase()
+  const stem = stripExportExtension(name, ext)
+  return ext ? `${stem}.${ext}` : stem
+}
+
+/** Format-aware SVG/SVGZ export name: case-insensitive `.svg`/`.svgz` suffixes
+ * are normalized instead of duplicated, while multi-dot stems such as
+ * `v1.2.cover.svg` keep every internal dot. */
+export function svgExportFileName(name: string, compressed = false): string {
+  return ensureExportExtension(filename(name), compressed ? 'svgz' : 'svg')
+}
+
 /** Build a flat filename whose stem plus suffix and extension stay within the
  * host's 180-character basename limit. */
 export function exportFileName(base: string, extension: string, suffix = ''): string {
   const ext = extension.replace(/^\./, '').toLowerCase()
   const tail = `${suffix}.${ext}`
   const budget = Math.max(1, MAX_EXPORT_FILENAME_LENGTH - tail.length)
-  const stem = trimDotsAndSpaces(truncateStem(filename(base), budget)) || 'design'
+  const baseStem = stripExportExtension(filename(base), ext)
+  const stem = trimDotsAndSpaces(truncateStem(filename(baseStem), budget)) || 'design'
   return `${stem}${tail}`
 }
 
 export function exportLeafName(relativePath: string): string {
   const slash = relativePath.lastIndexOf('/')
   return slash >= 0 ? relativePath.slice(slash + 1) : relativePath
+}
+
+/** Collapse repeated identical trailing extensions such as `.svg.svg` while
+ * preserving internal dots and the authored extension case. */
+export function collapseDuplicateExportExtension(name: string): string {
+  const slash = name.lastIndexOf('/')
+  const directory = slash >= 0 ? name.slice(0, slash + 1) : ''
+  let leaf = slash >= 0 ? name.slice(slash + 1) : name
+  const dot = leaf.lastIndexOf('.')
+  if (dot <= 0) return name
+  const ext = leaf.slice(dot + 1).toLowerCase()
+  if (!ext) return name
+  const suffix = `.${ext}`
+  while (leaf.toLowerCase().endsWith(`${suffix}${suffix}`)) leaf = leaf.slice(0, -suffix.length)
+  return `${directory}${leaf}`
 }
 
 /** Return a deterministic collision-free relative path. Keys match the host's

@@ -8,7 +8,7 @@ import { bytesToDataUrl, readBlobBytes } from './shared/encoding'
 import { expandRepeats, repeatSourceId, hasRepeats } from './repeat-transforms'
 import { prunePrototypeReferences } from './prototype'
 import { roundSvgCoordinates } from './export-options'
-import { exportFileName, filename } from './export-names'
+import { exportFileName, filename, svgExportFileName } from './export-names'
 import { AVIF_P3_UNSUPPORTED, detectPngColorSpaceTag } from './export-transcode'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { Scene } from './Renderer'
@@ -1181,7 +1181,7 @@ export function compatibleSketchSvg(doc:DesignDocument,pageId:string,target:Expo
   const authored=resolveExportLayout(doc)
   const {source}=svgSourceFromAuthored(authored,pageId,target,scale,undefined,'outlines','references',
     false,0,undefined,undefined,true)
-  return {name:filename(targetName(authored,target))+'.svg',blob:new Blob([source],{type:'image/svg+xml'})}
+  return {name:svgExportFileName(targetName(authored,target)),blob:new Blob([source],{type:'image/svg+xml'})}
 }
 
 export function svgSource(doc: DesignDocument, pageId: string, target: ExportTarget = {kind:'page'}, scale = 1, precision?: number, textMode: 'outlines' | 'editable' = 'outlines', fontMode: 'references' | 'embed' = 'references', fontEmbeddingAllowed = false, fontByteLimit = 4 * 1024 * 1024, embeddedFonts?: DesignDocument['fonts']) {
@@ -1691,7 +1691,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     )
     if (issues.length)
       throw new Error(`SVG 暂不能无损保留${issues.join('、')}，请导出 PNG；原设计已保留`)
-    return { name: `${filename(targetName(authored, target))}.svg`, blob: new Blob([rawSource], { type: 'image/svg+xml' }) }
+    return { name: svgExportFileName(targetName(authored, target)), blob: new Blob([rawSource], { type: 'image/svg+xml' }) }
   }
 
   return {

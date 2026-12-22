@@ -10,6 +10,7 @@ import {
   MAX_ASSET_PATH_LENGTH,
   MAX_EXPORT_FILENAME_LENGTH,
   MAX_EXPORT_STEM_LENGTH,
+  stripExportExtension,
   truncateExportStem,
 } from './export-names'
 import type { ColorOutput } from './color'
@@ -386,7 +387,8 @@ export function formatLayerExportPath(
     MAX_ASSET_PATH_LENGTH - directoryPrefix.length,
   ))
   const stemBudget = Math.max(1, leafBudget - extension.length - 1)
-  const leafName = `${truncateExportStem(rawLeafStem, stemBudget)}.${extension}`
+  const cleanStem = stripExportExtension(rawLeafStem, extension)
+  const leafName = `${truncateExportStem(cleanStem, stemBudget)}.${extension}`
   return `${directoryPrefix}${leafName}`
 }
 
