@@ -61,3 +61,20 @@ impl super::TextLayout {
         Ok(String::from_utf8(bytes).expect("serde_json emits valid UTF-8"))
     }
 }
+
+#[cfg(any(test, target_arch = "wasm32"))]
+impl super::Fonts {
+    /// Editing needs the same wrap, truncation and alignment as final layout.
+    /// The outline pass positions path glyphs, so retain it for those nodes.
+    pub(crate) fn editing_layout(
+        &self,
+        node: &crate::scene::Node,
+    ) -> Result<super::TextLayout, String> {
+        let output = if node.text_path.is_some() {
+            super::OutlineOutput::Geometry
+        } else {
+            super::OutlineOutput::None
+        };
+        self.node_outline_layout(node, super::node_wrap_limit(node), output)
+    }
+}

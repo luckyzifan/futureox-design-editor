@@ -570,10 +570,11 @@ function sanitizeRunColorsForLayout(n: DesignNode): { node: DesignNode; restore:
   })
   return { node: { ...n, textRuns }, restore }
 }
-export function kernelTextLayout(n: DesignNode) {
+export function kernelTextLayout(n: DesignNode, editing = false) {
   if (!ready || !layoutEngine) throw new Error('文字内核尚未就绪')
   const { node: layoutNode, restore } = sanitizeRunColorsForLayout(n)
-  const parsed = JSON.parse(layoutEngine.text_layout(JSON.stringify(layoutNode))) as {
+  const wire = JSON.stringify(layoutNode)
+  const parsed = JSON.parse(editing ? layoutEngine.editing_text_layout(wire) : layoutEngine.text_layout(wire)) as {
     spans: { path: string; color?: string; link?: string }[]
     bounds: Bounds | null
     width: number

@@ -549,8 +549,10 @@ fn split_crossings(mut network: Network) -> Result<Network, String> {
                         if let Some((local_a, local_b, approx)) =
                             segment_intersection_tol(p0, p1, q0, q1, -1e-9, 1. + 1e-9)
                         {
-                            let mut t = (a0 + local_a.clamp(0., 1.) * (a1 - a0)).clamp(1e-7, 1. - 1e-7);
-                            let mut u = (b0 + local_b.clamp(0., 1.) * (b1 - b0)).clamp(1e-7, 1. - 1e-7);
+                            let mut t =
+                                (a0 + local_a.clamp(0., 1.) * (a1 - a0)).clamp(1e-7, 1. - 1e-7);
+                            let mut u =
+                                (b0 + local_b.clamp(0., 1.) * (b1 - b0)).clamp(1e-7, 1. - 1e-7);
                             let mut best_pt = approx;
                             let mut best_err =
                                 (cubic_at(curves[left], t) - cubic_at(curves[right], u)).length();
@@ -576,9 +578,9 @@ fn split_crossings(mut network: Network) -> Result<Network, String> {
                                 let du = (dl.y * f.x - dl.x * f.y) / det;
                                 let nt = (t + dt).clamp(1e-7, 1. - 1e-7);
                                 let nu = (u + du).clamp(1e-7, 1. - 1e-7);
-                                let next_err =
-                                    (cubic_at(curves[left], nt) - cubic_at(curves[right], nu))
-                                        .length();
+                                let next_err = (cubic_at(curves[left], nt)
+                                    - cubic_at(curves[right], nu))
+                                .length();
                                 if next_err < err {
                                     t = nt;
                                     u = nu;
@@ -895,64 +897,121 @@ pub fn fill_region(
     Ok(network)
 }
 
+/// One drag owns its starting coordinates. Every sample is absolute, so
+/// rejected positions never accumulate rounding or contaminate the next pose.
+pub(crate) struct VertexTranslation {
+    pub(crate) network: Network,
+    // Channel 0 is a vertex, 1 and 2 are edge controls.
+    edits: Vec<(usize, u8, Point)>,
+}
+
+impl VertexTranslation {
+    pub(crate) fn new(network: Network, ids: &[String]) -> Result<Self, String> {
+        if ids.len() > 10000 || network.vertices.len() > 10000 || network.edges.len() > 10000 {
+            return Err("Invalid vertex translation".into());
+        }
+        let mut selected: std::collections::HashMap<_, _> =
+            ids.iter().map(|id| (id.as_str(), false)).collect();
+        let mut edits = Vec::new();
+        for (i, v) in network.vertices.iter().enumerate() {
+            if let Some(found) = selected.get_mut(v.id.as_str()) {
+                *found = true;
+                edits.push((i, 0, Point::new(v.x, v.y)));
+            }
+        }
+        if selected.values().any(|found| !found) {
+            return Err("Unknown selected vertex".into());
+        }
+        for (i, e) in network.edges.iter().enumerate() {
+            if selected.contains_key(e.from.as_str())
+                && let Some(p) = e.c1
+            {
+                edits.push((i, 1, p));
+            }
+            if selected.contains_key(e.to.as_str())
+                && let Some(p) = e.c2
+            {
+                edits.push((i, 2, p));
+            }
+        }
+        Ok(Self { network, edits })
+    }
+
+    pub(crate) fn apply(&mut self, delta: Point) -> Result<(), String> {
+        if !delta.finite() {
+            return Err("Invalid vertex translation".into());
+        }
+        let network = &mut self.network;
+        for &(i, channel, start) in &self.edits {
+            let p = start + delta;
+            match channel {
+                0 => {
+                    network.vertices[i].x = p.x;
+                    network.vertices[i].y = p.y;
+                }
+                1 => network.edges[i].c1 = Some(p),
+                _ => network.edges[i].c2 = Some(p),
+            }
+        }
+        if network
+            .vertices
+            .iter()
+            .any(|v| !v.x.is_finite() || !v.y.is_finite() || v.x.abs() > 1e7 || v.y.abs() > 1e7)
+            || network
+                .edges
+                .iter()
+                .flat_map(|e| [e.c1, e.c2])
+                .flatten()
+                .any(|p| !p.finite() || p.x.abs() > 1e7 || p.y.abs() > 1e7)
+        {
+            return Err("Vertex translation exceeds coordinate budget".into());
+        }
+        network.paths()?;
+        Ok(())
+    }
+
+    #[cfg(any(test, target_arch = "wasm32"))]
+    pub(crate) fn sample(&mut self, delta: Point) -> Result<Vec<f64>, String> {
+        self.apply(delta)?;
+        let mut out = Vec::with_capacity(self.edits.len() * 4);
+        for &(i, channel, start) in &self.edits {
+            let p = start + delta;
+            out.extend_from_slice(&[i as f64, channel as f64, p.x, p.y]);
+        }
+        Ok(out)
+    }
+}
+
 /// Translate selected vertices and their incident control points exactly once.
 pub fn translate_vertices(
-    mut network: Network,
+    network: Network,
     ids: &[String],
     delta: Point,
 ) -> Result<Network, String> {
-    use std::collections::HashSet;
-    if !delta.finite()
-        || ids.len() > 10000
-        || network.vertices.len() > 10000
-        || network.edges.len() > 10000
-    {
+    if !delta.finite() {
         return Err("Invalid vertex translation".into());
     }
-    let selected: HashSet<_> = ids.iter().map(String::as_str).collect();
-    if selected
-        .iter()
-        .any(|id| !network.vertices.iter().any(|v| v.id == *id))
-    {
-        return Err("Unknown selected vertex".into());
-    }
-    for v in &mut network.vertices {
-        if selected.contains(v.id.as_str()) {
-            v.x += delta.x;
-            v.y += delta.y
-        }
-    }
-    for e in &mut network.edges {
-        if selected.contains(e.from.as_str())
-            && let Some(p) = &mut e.c1
-        {
-            *p = *p + delta
-        }
-        if selected.contains(e.to.as_str())
-            && let Some(p) = &mut e.c2
-        {
-            *p = *p + delta
-        }
-    }
-    if network
-        .vertices
-        .iter()
-        .any(|v| !v.x.is_finite() || !v.y.is_finite() || v.x.abs() > 1e7 || v.y.abs() > 1e7)
-        || network
-            .edges
-            .iter()
-            .flat_map(|e| [e.c1, e.c2])
-            .flatten()
-            .any(|p| !p.finite() || p.x.abs() > 1e7 || p.y.abs() > 1e7)
-    {
-        return Err("Vertex translation exceeds coordinate budget".into());
-    }
-    network.paths()?;
-    Ok(network)
+    let mut plan = VertexTranslation::new(network, ids)?;
+    plan.apply(delta)?;
+    Ok(plan.network)
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn drag_samples_reuse_origins_after_rejection_and_deduplicate_ids() {
+        let mut network = request("nearest").network;
+        network.edges[0].c1 = Some(Point::new(10., 2.));
+        network.edges[0].c2 = Some(Point::new(80., 2.));
+        assert!(VertexTranslation::new(network.clone(), &["missing".into()]).is_err());
+        let mut drag = VertexTranslation::new(network, &["a".into(), "a".into()]).unwrap();
+        let first = drag.sample(Point::new(1., 3.)).unwrap();
+        assert_eq!(first, [0., 0., 1., 3., 0., 1., 11., 5.]);
+        assert!(drag.sample(Point::new(1e8, 0.)).is_err());
+        assert_eq!(drag.sample(Point::new(1., 3.)).unwrap(), first);
+        assert_eq!(drag.network.edges[0].c2, Some(Point::new(80., 2.)));
+    }
+
     fn request(action: &str) -> Request {
         Request {
             network: Network {
@@ -1146,13 +1205,35 @@ mod tests {
     fn fill_region_splits_double_crossing_arch_including_chord_boundaries() {
         let network = Network {
             vertices: vec![
-                Vertex { id: "v0".into(), x: 0., y: 50. },
-                Vertex { id: "v1".into(), x: 100., y: 50. },
-                Vertex { id: "v2".into(), x: 20., y: 0. },
-                Vertex { id: "v3".into(), x: 80., y: 0. },
+                Vertex {
+                    id: "v0".into(),
+                    x: 0.,
+                    y: 50.,
+                },
+                Vertex {
+                    id: "v1".into(),
+                    x: 100.,
+                    y: 50.,
+                },
+                Vertex {
+                    id: "v2".into(),
+                    x: 20.,
+                    y: 0.,
+                },
+                Vertex {
+                    id: "v3".into(),
+                    x: 80.,
+                    y: 0.,
+                },
             ],
             edges: vec![
-                Edge { id: "e0".into(), from: "v0".into(), to: "v1".into(), c1: None, c2: None },
+                Edge {
+                    id: "e0".into(),
+                    from: "v0".into(),
+                    to: "v1".into(),
+                    c1: None,
+                    c2: None,
+                },
                 Edge {
                     id: "e1".into(),
                     from: "v2".into(),

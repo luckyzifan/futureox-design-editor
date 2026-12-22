@@ -111,6 +111,24 @@ export function selectionSizePillTextBounds(
   return result
 }
 
+/** Share only broad-phase results. SVG and GPU may independently display
+ * different retained poses and must still test their own oriented quads. */
+export function pillTextQuery(
+  document: Parameters<typeof selectionSizePillTextBounds>[0],
+  index: { query(bounds: Bounds): Parameters<typeof selectionSizePillTextBounds>[1] },
+  ids: string[],
+) {
+  const recent: { box: Bounds; result: Bounds[] }[] = []
+  return (box: Bounds) => {
+    const hit = recent.find(({box: b}) => b.x === box.x && b.y === box.y && b.width === box.width && b.height === box.height)
+    if (hit) return hit.result
+    const result = selectionSizePillTextBounds(document, index.query(box), ids)
+    if (recent.length === 4) recent.shift()
+    recent.push({box, result})
+    return result
+  }
+}
+
 function pillChipQuad(layout: SelectionSizePillLayout, chipWidth: number, zoom: number): Point[] {
   const width = chipWidth / zoom
   // Both renderers apply offsetY and the 13/5 chip-height paddings as CSS
@@ -174,14 +192,22 @@ const PILL_FONT_SIZE = 10
 export function avoidSelectionSizePillText(
   layout: SelectionSizePillLayout,
   selectionBox: Bounds,
-  avoidance: SelectionSizePillTextAvoidance | undefined,
+  avoidance: Omit<SelectionSizePillTextAvoidance, 'textBounds'> & {
+    textBounds: readonly Bounds[] | ((box: Bounds) => readonly Bounds[])
+  } | undefined,
 ): SelectionSizePillLayout {
-  if (!avoidance || !avoidance.textBounds.length ||
+  if (!avoidance || (typeof avoidance.textBounds !== 'function' && !avoidance.textBounds.length) ||
       !(avoidance.zoom > 0) || !Number.isFinite(avoidance.zoom)) return layout
   const chipWidth = selectionChromeChipWidth(avoidance.text, PILL_FONT_SIZE) + 12
   const clear = (candidate: SelectionSizePillLayout) => {
     const quad = pillChipQuad(candidate, chipWidth, avoidance.zoom)
-    for (const box of avoidance.textBounds) if (quadIntersectsBounds(quad, box)) return false
+    let nearby = avoidance.textBounds
+    if (typeof nearby === 'function') {
+      const xs = quad.map(p => p.x), ys = quad.map(p => p.y)
+      const x = Math.min(...xs), y = Math.min(...ys)
+      nearby = nearby({ x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y })
+    }
+    for (const box of nearby) if (quadIntersectsBounds(quad, box)) return false
     return true
   }
   if (clear(layout)) return layout
