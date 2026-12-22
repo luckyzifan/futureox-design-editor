@@ -2483,11 +2483,11 @@ export class GpuRenderer {
    * loadImages/imageFor still validate the real owner and policy, and decode
    * normally after eviction or invalidation. This never authorizes sampling. */
   private imageHydrationHint?: { owner: ImageResidencyOwner; policy: string }
-  hasUploadedImageSource(scene: GpuScene, uri: string): boolean {
+  hasUploadedImageSource(scene: GpuScene, uri: string, level = 0): boolean {
     const previous=this.imageHydrationHint
     if (!previous || previous.policy!==JSON.stringify([!!scene.floatCompositing,scene.colorManagement||null])) return false
     const owner=imageLoaderResidencyOwner(this.managedImageLoader)
-    return owner===previous.owner && imageResidencyOwnerCurrent(owner) && (this.images.keysFor(uri).size>0 || this.images.has(uri))
+    return owner===previous.owner && imageResidencyOwnerCurrent(owner) && this.images.hasLevel(uri, level)
   }
   private async loadImages(scene: GpuScene) {
     const needed = sceneIndex(scene).images
@@ -7651,7 +7651,8 @@ export class GpuRenderer {
     if (this.driver.name !== 'webgpu' || !this.driver.managed || this.driver.hdr || this.driver.displayMath ||
         this.scene.coherentSamples || this.scene.colorManagement || !this.driver.uploadLinear ||
         !this.managedImageLoader || !paint?.image || paint.sketchBitmapSampling ||
-        this.scene.resolve || this.scene.presentation || this.imageMips || this.sampleIndex !== undefined)
+        this.scene.resolve || this.scene.presentation || this.sampleIndex !== undefined ||
+        (this.imageMips && this.imageLevel(n, paint) !== 0))
       throw Error('Unsupported bounded image Gaussian renderer')
     if (!exactBlendLattice([output]) || output.w < 1 || output.h < 1 ||
         output.w * output.h > 4_194_304)
