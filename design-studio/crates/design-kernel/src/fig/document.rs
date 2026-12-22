@@ -171,7 +171,7 @@ fn build_style(
 ) -> Result<Option<SharedStyle>, Error> {
     let style_type = str_of(record, "styleType").unwrap_or("");
     let id = guid_string(record.get("guid").unwrap_or(&Value::Null));
-    if matches!(style_type, "GRID" | "EXPORT") {
+    if style_type == "EXPORT" {
         notes.push(format!(
             "shared style {id} ({style_type}) is retained as source metadata, not an executable style"
         ));
@@ -253,6 +253,23 @@ fn build_style(
             effects: Vec::new(),
             bindings: BTreeMap::new(),
         },
+        "GRID" => {
+            let mut grids = Vec::new();
+            if let Some(lg) = &node.layout_grid {
+                grids.push((**lg).clone());
+            }
+            grids.extend(node.layout_grids.iter().cloned());
+            SharedStyle {
+                sketch_corners: None,
+                name,
+                kind: "grid".into(),
+                value: serde_json::to_value(&grids)
+                    .map_err(|e| Error::Malformed(e.to_string()))?,
+                strokes: Vec::new(),
+                effects: Vec::new(),
+                bindings: BTreeMap::new(),
+            }
+        }
         _ => return Ok(None),
     };
     Ok(Some(style))
@@ -344,7 +361,7 @@ pub(super) fn import_styles(
             key_to_style_id.insert(asset_key.to_string(), id.clone());
         }
         let style_type = str_of(record, "styleType").unwrap_or("");
-        if matches!(style_type, "GRID" | "EXPORT") {
+        if style_type == "EXPORT" {
             retained.push(serde_json::json!({
                 "id": id,
                 "name": str_of(record, "name").unwrap_or(""),
@@ -425,8 +442,24 @@ pub(super) fn import_styles(
                 );
             }
         }
-        if guid_ref(record, "inheritGridStyleID").is_some() {
-            push_untranslated(node, "grid style reference is not executable");
+        if let Some((source_key, style_id)) =
+            style_link_ref(record, "inheritGridStyleID", "styleIdForGrid", &key_to_style_id)
+        {
+            let valid_grid_style = node.kind == "frame"
+                && style_ids.contains(&style_id)
+                && doc
+                    .design_system
+                    .as_ref()
+                    .and_then(|s| s.styles.get(&style_id))
+                    .is_some_and(|s| s.kind == "grid");
+            if valid_grid_style {
+                node.style_refs.insert("layoutGrids".into(), style_id);
+            } else {
+                push_untranslated(
+                    node,
+                    &format!("unresolved shared style {source_key}={style_id}"),
+                );
+            }
         }
         if record
             .get("boundVariables")

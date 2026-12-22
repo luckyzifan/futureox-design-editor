@@ -8,7 +8,7 @@ export function parseSvgPathCommands(data: string) {
     .normalizeST()
     .qtToC()
     .aToC().commands
-  if (commands.length > 20000) throw new Error('SVG 路径超过 20000 段')
+  if (commands.length > 200000) throw new Error('SVG 路径超过 200000 段')
   return commands
 }
 

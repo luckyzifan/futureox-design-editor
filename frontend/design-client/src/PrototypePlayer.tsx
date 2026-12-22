@@ -70,7 +70,7 @@ import {
 import { PlaybackClock, type AnimationSample } from './animation'
 import { animatePrototypeScroll } from './prototype-scroll'
 import { computeStickyScreenTop, offsetStickyDocument, prototypeStickySplit } from './prototype-sticky'
-import { isAxisAlignedHotspotMatrix, layoutFigmaOverlayOffset, nestedPrototypeLocalClip, planNestedScrollTo, prototypeHotspotStyle, stickyAnchorOffset } from './prototype-player-helpers'
+import { collectTextLinkHotspots, isAxisAlignedHotspotMatrix, layoutFigmaOverlayOffset, nestedPrototypeLocalClip, planNestedScrollTo, prototypeHotspotStyle, stickyAnchorOffset } from './prototype-player-helpers'
 import {
   DEVICE_FRAME_PRESETS,
   DEVICE_SHELL_COLORS,
@@ -2289,6 +2289,13 @@ export function PrototypePlayer({
                     />
                   )
                 })}
+              {collectTextLinkHotspots(doc, entries, descendants, fixedIds, stickyIds, id => effectivePrototypeInteractions(doc, id).length > 0, normalizeSafePrototypeUrl).map(link => (
+                <button type="button" key={`text-link-${link.id}`} aria-label={`${link.name || tr('文字链接')}: ${link.url}`} title={link.url}
+                  className="prototype-hotspot prototype-text-link-hotspot" data-testid="prototype-text-link-hotspot" data-link-url={link.url}
+                  style={{ position: 'absolute', left: (link.bounds.x - frame.x) * zoom, top: (link.bounds.y - frame.y) * zoom, width: Math.max(1, link.bounds.width * zoom), height: Math.max(1, link.bounds.height * zoom), zIndex: 2, cursor: 'pointer' }}
+                  onClick={event => { event.stopPropagation(); setState(current => ({ ...current, pendingLink: { url: link.url, openInNewTab: true, serial: (current.pendingLink?.serial ?? 0) + 1 } })) }}
+                />
+              ))}
             </div>
           </div>
           {stickySplit && <div data-testid="prototype-sticky-layer"

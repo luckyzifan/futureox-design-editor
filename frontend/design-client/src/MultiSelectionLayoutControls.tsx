@@ -99,8 +99,10 @@ export function MultiSelectionLayoutControls({ editor, nodes }: { editor: Editor
   }
   const constraintsAvailable = nodes.every(node => {
     const parent = parentOf(node)
-    return !!parent && !parent.graphic && (parent.kind === 'frame' || parent.kind === 'section')
+    if (!parent || parent.graphic || parent.kind !== 'frame') return false
+    return !parent.layout || parent.layout.mode === 'none' || !!node.sizing?.absolute
   })
+  const allFrames = nodes.every(node => node.kind === 'frame')
   const ignoreLayout = commonValue(nodes.map(node => !!node.sizing?.absolute))
   const showIgnoreLayout = nodes.some(flowChild)
   const horizontalPadding = commonValue(nodes.flatMap(node => {
@@ -269,17 +271,17 @@ export function MultiSelectionLayoutControls({ editor, nodes }: { editor: Editor
           onChange={event => commit('修改自动布局', target => applyLayoutWrap(target, event.target.checked, true))} />
         <span>{tr('自动换行')}</span>
       </label>
-      <label className="check-row">
-        <input type="checkbox" aria-label={tr('裁剪超出内容')}
-          ref={element => { if (element) element.indeterminate = clipCommon === undefined }}
-          aria-checked={clipCommon === undefined ? 'mixed' : !!clipCommon}
-          checked={clipCommon === true} disabled={busy}
-          onChange={event => {
-            const clip = event.target.checked
-            editor.updateProperties(ids, target => { target.clip = clip }, '裁剪超出内容')
-          }} />
-        <span>{tr('裁剪超出内容')}</span>
-      </label>
     </>}
+    {allFrames && <label className="check-row">
+      <input type="checkbox" aria-label={tr('裁剪超出内容')}
+        ref={element => { if (element) element.indeterminate = clipCommon === undefined }}
+        aria-checked={clipCommon === undefined ? 'mixed' : !!clipCommon}
+        checked={clipCommon === true} disabled={busy}
+        onChange={event => {
+          const clip = event.target.checked
+          editor.updateProperties(ids, target => { target.clip = clip }, '裁剪超出内容')
+        }} />
+      <span>{tr('裁剪超出内容')}</span>
+    </label>}
   </>
 }

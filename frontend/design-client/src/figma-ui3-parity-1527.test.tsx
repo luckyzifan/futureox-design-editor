@@ -211,21 +211,25 @@ test('AssetsPanel groups Component Set variants and slash-prefixed sets with var
       root.render(<PendingEditContext.Provider value={editor}><AssetsPanel editor={editor} /></PendingEditContext.Provider>)
     })
     const groups = [...mount.querySelectorAll<HTMLElement>('[data-testid="component-set-group"]')]
-    expect(groups).toHaveLength(2)
+    expect(groups).toHaveLength(1)
     expect(groups[0].textContent).toContain('❖ Button')
     expect(groups[0].querySelector('[data-testid="component-variant-badge"]')?.textContent).toBe('2 个变体')
-    expect(groups[1].textContent).toContain('❖ Icon')
-    expect(groups[1].querySelector('[data-testid="component-variant-badge"]')?.textContent).toBe('2 个变体')
-    expect(mount.querySelectorAll('[data-testid="component-asset-preview"] svg').length).toBe(5)
 
-    // Collapsing a Component Set hides its variant cards and re-expanding restores them.
-    const header = groups[0].querySelector<HTMLButtonElement>('.component-set-header')!
+    const folders = [...mount.querySelectorAll<HTMLElement>('[data-testid="component-folder-group"]')]
+    expect(folders).toHaveLength(1)
+    expect(folders[0].textContent).toContain('Icon')
+    expect(folders[0].querySelector('.component-folder-count')?.textContent).toBe('2 个组件')
+    // 1 representative Component Set card + 2 folder components + 1 standalone component = 4 previews
+    expect(mount.querySelectorAll('[data-testid="component-asset-preview"] svg').length).toBe(4)
+
+    // Collapsing a slash-grouped folder hides its component cards and re-expanding restores them.
+    const header = folders[0].querySelector<HTMLButtonElement>('.component-set-header')!
     expect(header.getAttribute('aria-expanded')).toBe('true')
     await act(async () => header.click())
     expect(header.getAttribute('aria-expanded')).toBe('false')
-    expect(groups[0].querySelectorAll('.component-asset')).toHaveLength(0)
+    expect(folders[0].querySelectorAll('.component-asset')).toHaveLength(0)
     await act(async () => header.click())
-    expect(groups[0].querySelectorAll('.component-asset')).toHaveLength(2)
+    expect(folders[0].querySelectorAll('.component-asset')).toHaveLength(2)
   } finally {
     editor.dispose()
   }
@@ -341,7 +345,7 @@ test('4-dot Shared Style Picker (∷) creates, applies, and detaches shared styl
     expect(swatch.getAttribute('data-style-bound')).toBe('true')
     expect(swatch.getAttribute('title')).toContain('共享样式')
     await act(async () => swatch.click())
-    expect(mount.querySelector('[role="alert"]')?.textContent).toContain('共享样式')
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain('共享样式')
     expect(editor.state.doc).toBe(linkedDoc)
 
     const detachBtn = mount.querySelector<HTMLButtonElement>('[data-testid="linked-style-fills"] button')!

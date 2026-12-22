@@ -2114,14 +2114,17 @@ export function AnimationPanel({
           <div className="animation-properties">
             <label>
               {tr('名称')}
-              <input
+              <DraftInput
                 aria-label={tr('动画名称')}
                 value={clip.name}
-                onChange={(e) =>
+                editor={editor}
+                onCommit={(value) => {
+                  const next = value.trim()
+                  if (!next || next === clip.name) return
                   update('重命名动画', (c) => {
-                    c.name = e.target.value
+                    c.name = next
                   })
-                }
+                }}
               />
             </label>
             <label>

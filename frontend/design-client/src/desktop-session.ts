@@ -676,6 +676,10 @@ export class DesktopSession {
       if (!this.adoptWorkspace(document, result, false, true, true, undefined, false, false)) return false
       this.localDrafts.delete(id)
       this.editedDocuments.delete(id)
+      if (this.sourceBindings.has(id)) {
+        this.sourceDirtyDocuments.add(id)
+        this.publish()
+      }
       progress?.adopted()
       await this.updateRecovery()
       return { document: this.editor.state.doc, revision: result.revision }

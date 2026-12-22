@@ -1331,17 +1331,19 @@ test('117.sketch still exports its 106 editable strings despite native line boxe
   // 94feab0af when #4366 made every layer with proportionsConstrained also
   // write targetAspectRatio (198 layers here, each equal to its layer size)
   // and later schema work (#4381, #4391, #4403, #4407, #4624) grew the
-  // embedded schema from 5402 to 6201 deflated bytes. The decoded message is
-  // identical apart from those 198 aspect-ratio fields, and all 575 blobs
-  // stayed byte-identical. Pin the schema, message payload and blobs
-  // separately so a future move identifies which layer drifted.
+  // embedded schema from 5402 to 6201 deflated bytes; #5010/#5054 added
+  // `inheritGridStyleID` (170) and `styleIdForGrid` (336) for executable
+  // grid styles, growing only the embedded schema to 6214 deflated bytes
+  // while keeping the message payload and all 575 blobs byte-identical.
+  // Pin the schema, message payload and blobs separately so a future move
+  // identifies which layer drifted.
   const canvas = figArchive(bytes)['canvas.fig']
   expect(createHash('sha256').update(canvas).digest('hex'))
-    .toBe('62eedb3d88fe52421f01de2cc31468844a5e011ff0f38410c5c605e563df42f7')
+    .toBe('042f19ca99a365ed3b75418785bf73a27b82e2aadedd44ed4aac3e052c463fa4')
   const schemaLength = new DataView(canvas.buffer, canvas.byteOffset, canvas.byteLength).getUint32(12, true)
-  expect(schemaLength).toBe(6201)
+  expect(schemaLength).toBe(6214)
   expect(createHash('sha256').update(canvas.slice(16, 16 + schemaLength)).digest('hex'))
-    .toBe('b552857790a5c45ae4ba2bbb5d44866194c4656c273e1343abdd2d2cfc530be4')
+    .toBe('f31f7fefb9e9490d0d4da57c5934e0b2cfce514d0631e78b6e8fb43498e5bd51')
   expect(createHash('sha256').update(canvas.slice(16 + schemaLength)).digest('hex'))
     .toBe('9f2e1715371a00b6bcc523ad2818bb35fe7ebd7436a4109e6c176e093828c991')
   const message = decodeFig(bytes).data

@@ -224,6 +224,7 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
   }
   if (profile === 'figma-like' && (layout.profileExplicit || uiMode !== 'sketch') && figmaDraw) {
     tools.set('set-tool-shape-builder', 'M')
+    tools.set('set-tool-vector-lasso', 'Q')
     // Figma Draw's Width tool edits a variable-width stroke profile on
     // the canvas. It stays out of the Design layout, which has no such tool.
     tools.set('set-tool-width', 'Shift+W')
@@ -595,7 +596,7 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
     const { key } = parseShortcutCombo(next.combo)
     const needsPhysicalCode = override
       ? next.combo.includes('Alt+') || !/^[A-Za-z0-9]$/.test(key)
-      : profile === 'sketch-like' && next.combo.includes('Alt+') && /^[A-Z]$/.test(key)
+      : next.combo.includes('Alt+') && (/^[A-Z]$/.test(key) || key === '[' || key === ']' || key === '/')
     if (next.physicalCode === undefined && needsPhysicalCode) {
       const physicalCode = shortcutPhysicalCodeForKey(key)
       if (physicalCode) next.physicalCode = physicalCode
@@ -714,6 +715,7 @@ const MAC_OPTION_OUTPUTS: Readonly<Record<string, readonly [string, string, bool
   '∑': ['W', 'KeyW', false], '„': ['W', 'KeyW', true],
   '≈': ['X', 'KeyX', false], '˛': ['X', 'KeyX', true],
   '¥': ['Y', 'KeyY', false], 'Á': ['Y', 'KeyY', true],
+  'Ω': ['Z', 'KeyZ', false], '¸': ['Z', 'KeyZ', true],
   '¡': ['1', 'Digit1', false], '⁄': ['1', 'Digit1', true],
   '™': ['2', 'Digit2', false], '€': ['2', 'Digit2', true],
   '“': ['[', 'BracketLeft', false], '‘': [']', 'BracketRight', false],
@@ -741,6 +743,9 @@ function matchesResolved(event: ShortcutKey, { binding, key, meta, ctrl, alt, sh
   // Explicit US/Generic Option outputs only. Preserve logical ASCII keys on
   // other layouts; never guess a base key for unknown symbols or dead keys.
   if (platform === 'mac' && alt && !/^[\x00-\x7f]+$/.test(event.key)) {
+    // French AZERTY macOS Option+A ('æ' on KeyQ) and Option+W ('‹' on KeyZ).
+    if (event.key === 'æ' && event.code === 'KeyQ' && !event.shiftKey && key.toUpperCase() === 'A') return true
+    if (event.key === '‹' && event.code === 'KeyZ' && !event.shiftKey && key.toUpperCase() === 'W') return true
     const known = MAC_OPTION_OUTPUTS[event.key]
     return !!known && key.toUpperCase() === known[0] && (!event.code || event.code === known[1]) && event.shiftKey === known[2]
   }

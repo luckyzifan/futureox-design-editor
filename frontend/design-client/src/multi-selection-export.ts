@@ -128,7 +128,7 @@ export async function buildMultiSelectionExportFiles(
         colorSpace: colorOutput?.space === 'display-p3' ? 'display-p3' : 'srgb',
       })).blob
     }
-    if (asset.width && asset.height) remaining = Math.max(0, remaining - asset.width * asset.height)
+    if (asset.width && asset.height) remaining = Math.max(0, remaining + row.pixels - asset.width * asset.height)
     const affixMode = readSketchExportAffixMode(doc, node, row.index)
     const naming = row.size.unit === 'x' ? row.setting : { ...row.setting, scale: 1 }
     const name = formatLayerExportPath(node.name, naming, affixMode)
