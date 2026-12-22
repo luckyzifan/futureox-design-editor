@@ -83,6 +83,84 @@ function resetLocalLabFlags(): boolean {
   return saved
 }
 
+const SKETCH_SETTINGS_COPY = {
+  en: {
+    unmanagedSrgb: 'Unmanaged (sRGB)',
+    addedGlobalData: 'Added global data source(s).',
+    addedSessionData: 'Added for this session (storage quota exceeded).',
+    localImages: 'Local Images',
+    addedImages: (n: number) => `Added ${n} local image(s).`,
+    addedSessionImages: 'Added for this session (images exceed localStorage cap).',
+    imageFolder: 'Image Folder',
+    addedFolder: (name: string) => `Added image folder "${name}".`,
+    addTextJson: 'Add TXT / JSON…',
+    addImages: 'Add Images…',
+    addFolder: 'Add Image Folder…',
+    enable: 'Enable',
+    remove: 'Remove',
+    removedDataset: (name: string) => `Removed "${name}".`,
+    hdrTitle: 'HDR / float display compositing',
+    hdrHelp: 'Opt into float display output on next reload. Exact PNG/export/readback output is unchanged.',
+    hdrLockedHost: 'Locked by desktop host launch policy',
+    hdrLockedBuild: 'Locked by build environment (VITE_DESIGN_HDR=1)',
+    mipsTitle: 'Deterministic image mip-chain sampling',
+    mipsHelp: 'Enable deterministic kernel mip-chain sampling for minified images on next reload.',
+    mipsLockedBuild: 'Locked by build environment (VITE_DESIGN_MIPS)',
+    atlasTitle: 'Grid-sampled image atlas packing',
+    atlasHelp: 'Enable byte-exact texture atlas residency for grid-sampled images on next reload.',
+    atlasLockedBuild: 'Locked by build environment (VITE_DESIGN_IMAGE_ATLAS)',
+    labsHeading: 'Sketch Labs (Opt-in Beta Features)',
+    labsHelp: 'Experimental display options default to Off to preserve exact rendering. Local toggles apply on next reload; desktop host launch policy always takes precedence.',
+    labSaved: 'Saved. Reload the window for render policy changes to take effect.',
+    labUnsaved: 'Storage unavailable; this opt-in toggle could not be saved.',
+    hostFlagsHeading: (n: number) => `Host Opt-in Render Flags (${n})`,
+    hostFlagsHelp: 'Read-only view of host-owned experimental opt-in flags (default Off unless explicitly enabled by trusted host environment).',
+    filterFlagsAria: 'Filter experimental flags',
+    filterFlagsPlaceholder: 'Filter flag name…',
+    flagEnabledHost: 'Enabled (host env)',
+    flagOffDefault: 'Off (default)',
+  },
+  'zh-CN': {
+    unmanagedSrgb: '未托管（默认 sRGB）',
+    addedGlobalData: '已添加全局数据源，将在所有文档中可用。',
+    addedSessionData: '已在本次会话添加（超出本地存储配额）。',
+    localImages: '本地图片组',
+    addedImages: (n: number) => `已添加 ${n} 张全局本地图片。`,
+    addedSessionImages: '已在本次会话添加（图片超出本地存储配额）。',
+    imageFolder: '本地图片目录',
+    addedFolder: (name: string) => `已添加图片目录「${name}」。`,
+    addTextJson: '添加 TXT / JSON…',
+    addImages: '添加图片…',
+    addFolder: '添加图片目录…',
+    enable: '启用',
+    remove: '移除',
+    removedDataset: (name: string) => `已移除「${name}」。`,
+    hdrTitle: 'HDR / 浮点显示合成',
+    hdrHelp: '在下一次重载时尝试启用浮点显示输出；不影响 PNG/精确导出与回读结果。',
+    hdrLockedHost: '由桌面宿主启动策略锁定',
+    hdrLockedBuild: '由构建环境变量锁定（VITE_DESIGN_HDR=1）',
+    mipsTitle: '确定性图像 Mipmap 采样',
+    mipsHelp: '在下一次重载时为缩小图像启用内核确定性 Mipmap 采样。',
+    mipsLockedBuild: '由构建环境变量锁定（VITE_DESIGN_MIPS）',
+    atlasTitle: '网格采样图像图集打包',
+    atlasHelp: '在下一次重载时对网格采样图像启用字节精确纹理图集常驻。',
+    atlasLockedBuild: '由构建环境变量锁定（VITE_DESIGN_IMAGE_ATLAS）',
+    labsHeading: 'Sketch 实验室（可选 Beta 渲染功能）',
+    labsHelp: '实验性显示选项默认关闭以保证渲染精确性。本地开关在下一次重载后生效；桌面宿主启动策略始终具有最高优先级。',
+    labSaved: '已保存，重新加载窗口后生效。',
+    labUnsaved: '存储不可用，无法持久化该实验室开关。',
+    hostFlagsHeading: (n: number) => `宿主环境可选渲染开关（共 ${n} 项）`,
+    hostFlagsHelp: '只读展示宿主环境拥有的实验性可选渲染开关（仅在受信任宿主环境中显式开启时生效，默认全部关闭）。',
+    filterFlagsAria: '筛选实验性渲染开关',
+    filterFlagsPlaceholder: '筛选开关名称…',
+    flagEnabledHost: '已启用（宿主环境）',
+    flagOffDefault: '默认关闭',
+  },
+} as const
+function sketchSettingsCopy(locale: string) {
+  return locale === 'en' ? SKETCH_SETTINGS_COPY.en : SKETCH_SETTINGS_COPY['zh-CN']
+}
+
 export { requestSettingsSection, subscribeSettingsSection, type SettingsSection }
 const commonSections: { id: SettingsSection; label: InterfaceMessageKey }[] = [
   { id: 'input', label: 'inputTab' }, { id: 'canvas', label: 'canvasTab' }, { id: 'accessibility', label: 'accessibilityTab' }, { id: 'exports', label: 'exportsTab' }, { id: 'saving', label: 'savingTab' }, { id: 'agent', label: 'agentTab' }, { id: 'diagnostics', label: 'diagnosticsTab' },
@@ -112,6 +190,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
     figmaKeepToolSelected, figmaRightClickDragToPan,
     sketchAnimateZoom, sketchZoomSelection, sketchZoomBack, sketchInvertScroll, sketchGuideColor,
     sketchMeasureColor, sketchPrototypeColor, sketchNewDocumentColorProfile } = useInterfacePreferences()
+  const sketchCopy = sketchSettingsCopy(locale)
   const sections: typeof commonSections = uiMode === 'sketch'
     ? [
         ...commonSections.slice(0, 2),
@@ -643,7 +722,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                   triggerTestId="sketch-new-doc-color-profile"
                   menuTestId="sketch-new-doc-color-profile-menu"
                   options={[
-                    { value: 'unmanaged', label: locale === 'en' ? 'Unmanaged (sRGB)' : '未托管（默认 sRGB）' },
+                    { value: 'unmanaged', label: sketchCopy.unmanagedSrgb },
                     { value: 'srgb', label: 'sRGB IEC61966-2.1' },
                     { value: 'display-p3', label: 'Display P3' },
                   ]}
@@ -681,9 +760,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                         const res = registerGlobalSketchDataset(dataset)
                         if (!res.saved) savedAll = false
                       }
-                      setDataStatus(savedAll
-                        ? (locale === 'en' ? 'Added global data source(s).' : '已添加全局数据源，将在所有文档中可用。')
-                        : (locale === 'en' ? 'Added for this session (storage quota exceeded).' : '已在本次会话添加（超出本地存储配额）。'))
+                      setDataStatus(savedAll ? sketchCopy.addedGlobalData : sketchCopy.addedSessionData)
                     } catch (err) {
                       setDataError(err instanceof Error ? err.message : String(err))
                     }
@@ -703,11 +780,9 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                     setDataError('')
                     setDataStatus('')
                     try {
-                      const dataset = await mountLocalImageFiles(locale === 'en' ? 'Local Images' : '本地图片组', files)
+                      const dataset = await mountLocalImageFiles(sketchCopy.localImages, files)
                       const res = registerGlobalSketchDataset(dataset)
-                      setDataStatus(res.saved
-                        ? (locale === 'en' ? `Added ${dataset.items.length} local image(s).` : `已添加 ${dataset.items.length} 张全局本地图片。`)
-                        : (locale === 'en' ? 'Added for this session (images exceed localStorage cap).' : '已在本次会话添加（图片超出本地存储配额）。'))
+                      setDataStatus(res.saved ? sketchCopy.addedImages(dataset.items.length) : sketchCopy.addedSessionImages)
                     } catch (err) {
                       setDataError(err instanceof Error ? err.message : String(err))
                     }
@@ -728,25 +803,23 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                     setDataStatus('')
                     try {
                       const rel = (files[0] as File & { webkitRelativePath?: string }).webkitRelativePath
-                      const folder = rel && rel.includes('/') ? rel.split('/')[0] : (locale === 'en' ? 'Image Folder' : '本地图片目录')
+                      const folder = rel && rel.includes('/') ? rel.split('/')[0] : sketchCopy.imageFolder
                       const dataset = await mountLocalImageFiles(folder, files)
                       const res = registerGlobalSketchDataset(dataset)
-                      setDataStatus(res.saved
-                        ? (locale === 'en' ? `Added image folder "${dataset.name}".` : `已添加图片目录「${dataset.name}」。`)
-                        : (locale === 'en' ? 'Added for this session (images exceed localStorage cap).' : '已在本次会话添加（图片超出本地存储配额）。'))
+                      setDataStatus(res.saved ? sketchCopy.addedFolder(dataset.name) : sketchCopy.addedSessionImages)
                     } catch (err) {
                       setDataError(err instanceof Error ? err.message : String(err))
                     }
                   }}
                 />
                 <button type="button" className="primary" data-testid="sketch-data-add-text" onClick={() => dataFileInput.current?.click()}>
-                  {locale === 'en' ? 'Add TXT / JSON…' : '添加 TXT / JSON…'}
+                  {sketchCopy.addTextJson}
                 </button>
                 <button type="button" data-testid="sketch-data-add-images" onClick={() => dataImagesInput.current?.click()}>
-                  {locale === 'en' ? 'Add Images…' : '添加图片…'}
+                  {sketchCopy.addImages}
                 </button>
                 <button type="button" data-testid="sketch-data-add-folder" onClick={() => dataDirInput.current?.click()}>
-                  {locale === 'en' ? 'Add Image Folder…' : '添加图片目录…'}
+                  {sketchCopy.addFolder}
                 </button>
               </div>
               {dataError && <p role="alert" className="settings-help">{dataError}</p>}
@@ -759,7 +832,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                       <input
                         type="checkbox"
                         checked={enabled}
-                        aria-label={`${locale === 'en' ? 'Enable' : '启用'} ${dataset.name}`}
+                        aria-label={`${sketchCopy.enable} ${dataset.name}`}
                         onChange={event => {
                           setDataError('')
                           const saved = setSketchDatasetEnabled(dataset.id, event.currentTarget.checked)
@@ -776,15 +849,15 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                       <button
                         type="button"
                         data-testid={`sketch-data-remove-${dataset.id}`}
-                        aria-label={`${locale === 'en' ? 'Remove' : '移除'} ${dataset.name}`}
+                        aria-label={`${sketchCopy.remove} ${dataset.name}`}
                         onClick={() => {
                           setDataError('')
                           removeGlobalSketchDataset(dataset.id)
                           removeSketchDataset(editor, dataset.id)
-                          setDataStatus(locale === 'en' ? `Removed "${dataset.name}".` : `已移除「${dataset.name}」。`)
+                          setDataStatus(sketchCopy.removedDataset(dataset.name))
                         }}
                       >
-                        {locale === 'en' ? 'Remove' : '移除'}
+                        {sketchCopy.remove}
                       </button>
                     )}
                   </li>
@@ -812,43 +885,29 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                 {
                   key: 'forma.render.hdr',
                   testId: 'sketch-lab-hdr',
-                  title: locale === 'en' ? 'HDR / float display compositing' : 'HDR / 浮点显示合成',
-                  help: locale === 'en'
-                    ? 'Opt into float display output on next reload. Exact PNG/export/readback output is unchanged.'
-                    : '在下一次重载时尝试启用浮点显示输出；不影响 PNG/精确导出与回读结果。',
+                  title: sketchCopy.hdrTitle,
+                  help: sketchCopy.hdrHelp,
                   locked: hostHdr !== undefined || buildHdr,
                   effective: hostHdr !== undefined ? hostHdr : (buildHdr || labToggles['forma.render.hdr']),
-                  sourceNote: hostHdr !== undefined
-                    ? (locale === 'en' ? 'Locked by desktop host launch policy' : '由桌面宿主启动策略锁定')
-                    : buildHdr
-                      ? (locale === 'en' ? 'Locked by build environment (VITE_DESIGN_HDR=1)' : '由构建环境变量锁定（VITE_DESIGN_HDR=1）')
-                      : '',
+                  sourceNote: hostHdr !== undefined ? sketchCopy.hdrLockedHost : buildHdr ? sketchCopy.hdrLockedBuild : '',
                 },
                 {
                   key: 'forma.render.mips',
                   testId: 'sketch-lab-mips',
-                  title: locale === 'en' ? 'Deterministic image mip-chain sampling' : '确定性图像 Mipmap 采样',
-                  help: locale === 'en'
-                    ? 'Enable deterministic kernel mip-chain sampling for minified images on next reload.'
-                    : '在下一次重载时为缩小图像启用内核确定性 Mipmap 采样。',
+                  title: sketchCopy.mipsTitle,
+                  help: sketchCopy.mipsHelp,
                   locked: buildMips,
                   effective: buildMips ? env.VITE_DESIGN_MIPS === '1' : labToggles['forma.render.mips'],
-                  sourceNote: buildMips
-                    ? (locale === 'en' ? 'Locked by build environment (VITE_DESIGN_MIPS)' : '由构建环境变量锁定（VITE_DESIGN_MIPS）')
-                    : '',
+                  sourceNote: buildMips ? sketchCopy.mipsLockedBuild : '',
                 },
                 {
                   key: 'forma.render.atlas',
                   testId: 'sketch-lab-atlas',
-                  title: locale === 'en' ? 'Grid-sampled image atlas packing' : '网格采样图像图集打包',
-                  help: locale === 'en'
-                    ? 'Enable byte-exact texture atlas residency for grid-sampled images on next reload.'
-                    : '在下一次重载时对网格采样图像启用字节精确纹理图集常驻。',
+                  title: sketchCopy.atlasTitle,
+                  help: sketchCopy.atlasHelp,
                   locked: buildAtlas,
                   effective: buildAtlas ? env.VITE_DESIGN_IMAGE_ATLAS === '1' : labToggles['forma.render.atlas'],
-                  sourceNote: buildAtlas
-                    ? (locale === 'en' ? 'Locked by build environment (VITE_DESIGN_IMAGE_ATLAS)' : '由构建环境变量锁定（VITE_DESIGN_IMAGE_ATLAS）')
-                    : '',
+                  sourceNote: buildAtlas ? sketchCopy.atlasLockedBuild : '',
                 },
               ]
               const term = labsQuery.trim().toLowerCase()
@@ -856,10 +915,8 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
               const rustFlags = RUST_KERNEL_OPT_IN_FLAGS.filter(flag => !term || flag.toLowerCase().includes(term))
               return <>
                 <div className="settings-card">
-                  <h3>{locale === 'en' ? 'Sketch Labs (Opt-in Beta Features)' : 'Sketch 实验室（可选 Beta 渲染功能）'}</h3>
-                  <p className="settings-help">{locale === 'en'
-                    ? 'Experimental display options default to Off to preserve exact rendering. Local toggles apply on next reload; desktop host launch policy always takes precedence.'
-                    : '实验性显示选项默认关闭以保证渲染精确性。本地开关在下一次重载后生效；桌面宿主启动策略始终具有最高优先级。'}</p>
+                  <h3>{sketchCopy.labsHeading}</h3>
+                  <p className="settings-help">{sketchCopy.labsHelp}</p>
                   {localLabItems.map(item => (
                     <div className="settings-control" key={item.key}>
                       <label className="settings-toggle">
@@ -872,9 +929,7 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                             const next = event.currentTarget.checked
                             const saved = writeLocalLabFlag(item.key, next)
                             setLabToggles(prev => ({ ...prev, [item.key]: next }))
-                            setLabStatus(saved
-                              ? (locale === 'en' ? 'Saved. Reload the window for render policy changes to take effect.' : '已保存，重新加载窗口后生效。')
-                              : (locale === 'en' ? 'Storage unavailable; this opt-in toggle could not be saved.' : '存储不可用，无法持久化该实验室开关。'))
+                            setLabStatus(saved ? sketchCopy.labSaved : sketchCopy.labUnsaved)
                           }}
                         />
                         <span>{item.title}</span>
@@ -885,16 +940,14 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                   {labStatus && <p role="status" className="settings-help">{labStatus}</p>}
                 </div>
                 <div className="settings-card">
-                  <h3>{locale === 'en' ? `Host Opt-in Render Flags (${EXPERIMENTAL_OPT_IN_FLAGS.length + RUST_KERNEL_OPT_IN_FLAGS.length})` : `宿主环境可选渲染开关（共 ${EXPERIMENTAL_OPT_IN_FLAGS.length + RUST_KERNEL_OPT_IN_FLAGS.length} 项）`}</h3>
-                  <p className="settings-help">{locale === 'en'
-                    ? 'Read-only view of host-owned experimental opt-in flags (default Off unless explicitly enabled by trusted host environment).'
-                    : '只读展示宿主环境拥有的实验性可选渲染开关（仅在受信任宿主环境中显式开启时生效，默认全部关闭）。'}</p>
+                  <h3>{sketchCopy.hostFlagsHeading(EXPERIMENTAL_OPT_IN_FLAGS.length + RUST_KERNEL_OPT_IN_FLAGS.length)}</h3>
+                  <p className="settings-help">{sketchCopy.hostFlagsHelp}</p>
                   <input
                     type="search"
                     className="sketch-labs-filter"
                     data-testid="sketch-labs-flag-search"
-                    aria-label={locale === 'en' ? 'Filter experimental flags' : '筛选实验性渲染开关'}
-                    placeholder={locale === 'en' ? 'Filter flag name…' : '筛选开关名称…'}
+                    aria-label={sketchCopy.filterFlagsAria}
+                    placeholder={sketchCopy.filterFlagsPlaceholder}
                     value={labsQuery}
                     onChange={event => setLabsQuery(event.currentTarget.value)}
                   />
@@ -903,14 +956,14 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                       const active = isOptInFlagEnabled(env, flag)
                       return <li key={flag} data-flag={flag} data-enabled={active ? 'true' : 'false'}>
                         <code>{flag}</code>
-                        <span className="dialog-badge">{active ? (locale === 'en' ? 'Enabled (host env)' : '已启用（宿主环境）') : (locale === 'en' ? 'Off (default)' : '默认关闭')}</span>
+                        <span className="dialog-badge">{active ? sketchCopy.flagEnabledHost : sketchCopy.flagOffDefault}</span>
                       </li>
                     })}
                     {rustFlags.map(flag => {
                       const active = env[flag] === '1'
                       return <li key={flag} data-flag={flag} data-enabled={active ? 'true' : 'false'}>
                         <code>{flag}</code>
-                        <span className="dialog-badge">{active ? (locale === 'en' ? 'Enabled (host env)' : '已启用（宿主环境）') : (locale === 'en' ? 'Off (default)' : '默认关闭')}</span>
+                        <span className="dialog-badge">{active ? sketchCopy.flagEnabledHost : sketchCopy.flagOffDefault}</span>
                       </li>
                     })}
                   </ul>
