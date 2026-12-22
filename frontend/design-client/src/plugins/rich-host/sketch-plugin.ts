@@ -405,7 +405,7 @@ function __createSketchRuntime(figma) {
   function __makeClassToken(name, statics) {
     return Object.freeze(Object.assign({ __sketchClass: name, toString: function () { return name } }, statics || {}))
   }
-  for (const name of ['MSArtboardGroup', 'MSPage', 'MSSymbolInstance', 'MSSymbolMaster', 'MSTextLayer', 'MSSliceLayer', 'MSShapePathLayer', 'MSOverrideValue'])
+  for (const name of ['MSArtboardGroup', 'MSPage', 'MSSymbolInstance', 'MSSymbolMaster', 'MSTextLayer', 'MSSliceLayer', 'MSShapePathLayer', 'MSBitmapLayer', 'MSOverrideValue'])
     globalThis[name] = __makeClassToken(name)
   // CocoaScript NSString selectors used by package-resource paths.
   for (const [name, fn] of Object.entries({
@@ -875,6 +875,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
     if (node.type === 'INSTANCE') return 'SymbolInstance'
     if (node.type === 'GROUP' || node.type === 'SECTION') return 'Group'
     if (node.type === 'SLICE') return 'Slice'
+    if (node.type === 'RECTANGLE' && node.sketchSourceBitmap === true) return 'Image'
     if (node.type === 'FRAME') {
       if (node.sketchOrdinaryGroup === true) return 'Group'
       try { if (typeof node.getPluginData === 'function' && node.getPluginData('sketch:layerType') === 'Group') return 'Group' } catch (_e) {}
@@ -1154,6 +1155,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
     if (kind === 'SymbolInstance') return 'MSSymbolInstance'
     if (kind === 'Text') return 'MSTextLayer'
     if (kind === 'Slice') return 'MSSliceLayer'
+    if (kind === 'Image') return 'MSBitmapLayer'
     return 'MSShapeGroup'
   }
   function legacyClassToken(node) {

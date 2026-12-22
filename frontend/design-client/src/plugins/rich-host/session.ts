@@ -1855,8 +1855,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     return {
       id: node.id, type, name: node.name, x: node.transform[4], y: node.transform[5],
       ...(expanded !== undefined ? { expanded } : {}),
-      ...(options.sketchCompatibility && type === 'FRAME' && readSketchNodeBinding(doc, node, sketchOrdinaryGroupBinding) === 'true'
-        ? { sketchOrdinaryGroup: true } : {}),
+      ...(options.sketchCompatibility ? { ...(type === 'FRAME' && readSketchNodeBinding(doc, node, sketchOrdinaryGroupBinding) === 'true' ? { sketchOrdinaryGroup: true } : {}),
+        ...(type === 'RECTANGLE' && readSketchNodeBinding(doc, node, 'sketchSourceBitmap') === 'true' ? { sketchSourceBitmap: true } : {}) } : {}),
       ...(type === 'FRAME' || type === 'COMPONENT' || type === 'INSTANCE'
         ? { numberOfFixedChildren: fixedChildCount(node, doc), layoutGrids } : {}),
       width: node.width,
