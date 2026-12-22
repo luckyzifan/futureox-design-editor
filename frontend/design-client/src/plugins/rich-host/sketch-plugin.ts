@@ -1942,11 +1942,14 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
           symbolsPage = figma.createPage()
           symbolsPage.name = 'Symbols'
         }
-        let nextX = 0
-        const existing = symbolsPage.children || []
-        for (let i = 0; i < existing.length; i++) {
-          const c = existing[i]
-          nextX = Math.max(nextX, Number(c.x || 0) + Number(c.width || 0) + 40)
+        let nextX = host('sketchSymbolPageRightEdge', { id: symbolsPage.id })
+        if (nextX === null) {
+          nextX = 0
+          const existing = symbolsPage.children || []
+          for (let i = 0; i < existing.length; i++) {
+            const c = existing[i]
+            nextX = Math.max(nextX, Number(c.x || 0) + Number(c.width || 0) + 40)
+          }
         }
         symbolsPage.appendChild(master)
         master.x = nextX

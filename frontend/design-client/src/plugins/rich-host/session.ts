@@ -270,6 +270,14 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   let flushing = false
   let flushes = 0
   let calls = 0
+  let sketchSymbolPlacementScans = 0
+  const sketchSymbolSelectionAtLaunch = editor.state.selection.length
+  // A large command must retain its existing per-node guard path. Coalescing
+  // observations is safe only when the estimated pairwise placement work fits
+  // the original host-call budget; otherwise more expensive writes could be
+  // admitted before the normal rollback guard, increasing peak memory.
+  const sketchSymbolPlacementEligible = options.sketchCompatibility === true &&
+    sketchSymbolSelectionAtLaunch * Math.max(0, sketchSymbolSelectionAtLaunch - 1) / 2 <= PLUGIN_LIMITS.hostCalls
   let applying = 0
   const sketchHost = createSketchHostSupport({
     editor, mode, command: options.command, sketchCompatibility: options.sketchCompatibility === true,
@@ -1537,6 +1545,29 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     call(op: string, payload: unknown): unknown {
       enterHostCall(op)
       const body = payload && typeof payload === 'object' ? payload as Record<string, unknown> : {}
+      if (op === 'sketchSymbolPageRightEdge') {
+        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+        if (!sketchSymbolPlacementEligible) return null
+        const pageId = shortText(body.id, 'id', 80)
+        const { document } = stagedView()
+        const page = document.pages.find(candidate => candidate.id === pageId && candidate.name === 'Symbols')
+        // Optimise only ordinary authored symbol sources. Preserve the old
+        // guest-proxy path for unusual layers and any view-admission semantics.
+        // Bound both one read and cumulative scanned children; once exhausted
+        // the original per-node host-call accounting still applies.
+        if (!page || page.children.length > hostLimits.findNodes ||
+            sketchSymbolPlacementScans + page.children.length > PLUGIN_LIMITS.hostCalls) return null
+        sketchSymbolPlacementScans += page.children.length
+        let right = 0
+        for (const childId of page.children) {
+          if (!Object.hasOwn(document.nodes, childId)) return null
+          const node = document.nodes[childId]
+          if (node.kind !== 'frame' || !node.component || node.instance || node.instanceOrigin ||
+              node.fills.some(fill => fill.kind === 'image') || node.strokes.some(stroke => stroke.paint.kind === 'image')) return null
+          right = Math.max(right, (node.transform[4] || 0) + (node.width || 0) + 40)
+        }
+        return right
+      }
       if (op === 'sketchFormatDate') {
         if (!formatSketchDate) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
         return formatSketchDate(body)
