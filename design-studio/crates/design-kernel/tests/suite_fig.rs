@@ -100,3 +100,6 @@ mod issues_4368_4371;
 
 #[path = "large_doc_io_limits_4624_4650.rs"]
 mod large_doc_io_limits_4624_4650;
+
+#[path = "fig_sketch_117_roundtrip_5140.rs"]
+mod fig_sketch_117_roundtrip_5140;

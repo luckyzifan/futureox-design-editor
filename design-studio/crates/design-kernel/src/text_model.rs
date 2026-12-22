@@ -21,11 +21,19 @@ pub fn sketch_source_names_by_node(document: &Document) -> BTreeMap<String, Sket
             .and_then(serde_json::Value::as_object)
         {
             for (id, entry) in metadata {
-                let raw = entry
-                    .get("bindings")
-                    .and_then(|bindings| bindings.get("sketchSourceFonts"))
+                let bindings = entry.get("bindings");
+                let raw = bindings
+                    .and_then(|b| b.get("sketchSourceFonts"))
                     .and_then(serde_json::Value::as_str);
                 if let Some(source) = raw.and_then(|raw| serde_json::from_str(raw).ok()) {
+                    names.insert(id.clone(), source);
+                } else if let Some(raw) = bindings
+                    .and_then(|b| b.get(SOURCE_WEIGHT_AXES_BINDING))
+                    .and_then(serde_json::Value::as_str)
+                    && let Some(node) = document.nodes.get(id)
+                    && let Some(source) =
+                        crate::fig::weight::WeightSlots::retained_source_names_from_raw(raw, node)
+                {
                     names.insert(id.clone(), source);
                 }
             }
@@ -62,7 +70,9 @@ pub fn sketch_source_names_by_node(document: &Document) -> BTreeMap<String, Sket
         if node.kind != "text" || names.contains_key(&node.id) {
             continue;
         }
-        if let Some(source) = SketchSourceNames::from_bindings(&node.bindings) {
+        if let Some(source) = SketchSourceNames::from_bindings(&node.bindings)
+            .or_else(|| crate::fig::weight::WeightSlots::retained_source_names(node))
+        {
             names.insert(node.id.clone(), source);
         }
     }
@@ -177,6 +187,9 @@ pub(crate) fn validate_node_with_color(
                 .is_some_and(|v| !v.is_finite() || !(1. ..=1000.).contains(&v))
             || run
                 .letter_spacing
+                .is_some_and(|v| !v.is_finite() || v.abs() > 1000.)
+            || run
+                .baseline_offset
                 .is_some_and(|v| !v.is_finite() || v.abs() > 1000.)
             || run
                 .line_height

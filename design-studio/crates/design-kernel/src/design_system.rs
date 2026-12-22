@@ -1976,6 +1976,12 @@ fn apply_typed_binding(
                 .letter_spacing = parse_f64(val)?;
             return Ok(());
         }
+        "textStyle.baselineOffset" => {
+            n.text_style
+                .get_or_insert_with(Default::default)
+                .baseline_offset = parse_f64(val)?;
+            return Ok(());
+        }
         "textStyle.paragraphSpacing" => {
             n.text_style
                 .get_or_insert_with(Default::default)
@@ -2551,6 +2557,7 @@ pub(crate) fn resolve_node_with_cache(
                                 run.weight = Some(ts.weight);
                                 run.italic = ts.italic;
                                 run.letter_spacing = None;
+                                run.baseline_offset = None;
                             }
                             if let Some(u) = shared_underline {
                                 run.underline = u;

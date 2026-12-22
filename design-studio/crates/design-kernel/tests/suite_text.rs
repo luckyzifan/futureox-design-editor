@@ -22,3 +22,6 @@ mod text_indent;
 
 #[path = "text_paragraph.rs"]
 mod text_paragraph;
+
+#[path = "text_baseline_offset_5132.rs"]
+mod text_baseline_offset_5132;

@@ -75,6 +75,13 @@ impl WeightSlots {
     /// without a host `fontSources` table (native FIG import).
     pub(crate) fn retained_source_names(node: &Node) -> Option<crate::font::SketchSourceNames> {
         let raw = node.bindings.get(KEY)?;
+        Self::retained_source_names_from_raw(raw, node)
+    }
+
+    pub(crate) fn retained_source_names_from_raw(
+        raw: &str,
+        node: &Node,
+    ) -> Option<crate::font::SketchSourceNames> {
         let bound: Bound = serde_json::from_str(raw).ok()?;
         if !bound.slots.valid() {
             return None;

@@ -1,5 +1,21 @@
 use serde::Serialize;
 
+pub(super) fn cluster_baseline_offset(
+    runs: &[crate::font::TextRun],
+    cluster: usize,
+    style: &crate::font::TextStyle,
+) -> f64 {
+    let offset = runs
+        .get(
+            runs.partition_point(|run| run.start <= cluster)
+                .saturating_sub(1),
+        )
+        .filter(|run| run.start <= cluster && cluster < run.end)
+        .and_then(|run| run.baseline_offset)
+        .unwrap_or(style.baseline_offset);
+    if offset.is_finite() { offset } else { 0. }
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TextLine {

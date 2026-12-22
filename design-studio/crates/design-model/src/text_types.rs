@@ -38,6 +38,9 @@ pub struct TextStyle {
     pub line_height_auto: bool,
     #[serde(skip_serializing_if = "is_zero")]
     pub letter_spacing: f64,
+    /// Vertical baseline shift in design points (positive raises glyphs, negative lowers).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub baseline_offset: f64,
     #[serde(skip_serializing_if = "is_false")]
     pub wrap: bool,
     /// Empty and `auto` keep greedy wrapping. `pretty` avoids a lone final
@@ -167,6 +170,7 @@ impl Default for TextStyle {
             line_box_baseline: String::new(),
             line_height_auto: false,
             letter_spacing: 0.,
+            baseline_offset: 0.,
             wrap: false,
             wrap_style: String::new(),
             truncation: String::new(),
@@ -286,6 +290,9 @@ pub struct TextRun {
     /// Line-box multiplier for this run's font size.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line_height: Option<f64>,
+    /// Vertical baseline shift in design points for this run. None inherits layer style.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_offset: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
@@ -356,6 +363,8 @@ impl TextStyle {
             .contains(&self.line_box_baseline.as_str())
             || !self.letter_spacing.is_finite()
             || self.letter_spacing.abs() > 1000.
+            || !self.baseline_offset.is_finite()
+            || self.baseline_offset.abs() > 1000.
             || !self.paragraph_spacing.is_finite()
             || !(0. ..=10000.).contains(&self.paragraph_spacing)
             || self
@@ -415,4 +424,59 @@ pub fn valid_run_variations(axes: &[TextVariation]) -> bool {
 pub struct TextSize {
     pub width: f64,
     pub height: f64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn baseline_offset_defaults_omits_zero_and_validates_bounds() {
+        let style = TextStyle::default();
+        assert_eq!(style.baseline_offset, 0.0);
+        let serialized = serde_json::to_value(&style).unwrap();
+        assert!(serialized.get("baselineOffset").is_none());
+
+        let raised = TextStyle {
+            baseline_offset: 6.5,
+            ..TextStyle::default()
+        };
+        assert!(raised.validate().is_ok());
+        let json = serde_json::to_value(&raised).unwrap();
+        assert_eq!(json["baselineOffset"], 6.5);
+        let roundtripped: TextStyle = serde_json::from_value(json).unwrap();
+        assert_eq!(roundtripped.baseline_offset, 6.5);
+
+        let lowered = TextStyle {
+            baseline_offset: -1000.0,
+            ..TextStyle::default()
+        };
+        assert!(lowered.validate().is_ok());
+
+        for invalid in [1000.5, -1000.5, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let bad = TextStyle {
+                baseline_offset: invalid,
+                ..TextStyle::default()
+            };
+            assert!(bad.validate().is_err(), "expected invalid for {invalid}");
+        }
+
+        let run = TextRun {
+            start: 0,
+            end: 3,
+            baseline_offset: Some(0.0),
+            ..TextRun::default()
+        };
+        let run_json = serde_json::to_value(&run).unwrap();
+        assert_eq!(run_json["baselineOffset"], 0.0);
+        let run_back: TextRun = serde_json::from_value(run_json).unwrap();
+        assert_eq!(run_back.baseline_offset, Some(0.0));
+
+        let plain_run = TextRun {
+            start: 0,
+            end: 3,
+            ..TextRun::default()
+        };
+        assert!(serde_json::to_value(&plain_run).unwrap().get("baselineOffset").is_none());
+    }
 }

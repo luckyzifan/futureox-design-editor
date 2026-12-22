@@ -962,6 +962,7 @@ impl Projection<'_> {
                 link: None,
                 letter_spacing: None,
                 line_height: None,
+                baseline_offset: None,
             });
         }
         Ok(())

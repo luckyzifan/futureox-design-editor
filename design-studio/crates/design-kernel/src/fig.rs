@@ -14,6 +14,7 @@ pub(crate) mod face;
 mod mixed_vector;
 mod properties;
 mod singular;
+mod sketch_retention;
 mod spatial;
 mod text_indices;
 pub(crate) mod weight;
@@ -135,32 +136,8 @@ type FigArchive = (
     Vec<Vec<u8>>,
     Option<String>,
     Option<String>,
-    BTreeMap<String, String>,
+    sketch_retention::RetainedFigImportMeta,
 );
-
-/// Sketch-only line boxes a Futureox archive retained per node guid key
-/// (`sessionID:localID`). Bounded and allow-listed: an unknown value or an
-/// oversized map is ignored rather than trusted.
-fn retained_line_box_baselines(meta: &Value) -> BTreeMap<String, String> {
-    let Some(map) = meta
-        .get("futureox_text_line_box_baselines")
-        .and_then(Value::as_object)
-    else {
-        return BTreeMap::new();
-    };
-    map.iter()
-        .filter(|(key, _)| key.len() <= 40 && key.contains(':'))
-        .filter_map(|(key, value)| {
-            let value = value.as_str()?;
-            matches!(
-                value,
-                "nearest-point" | "sketch-font-leading" | "sketch-fixed-advance"
-            )
-            .then(|| (key.clone(), value.to_owned()))
-        })
-        .take(512)
-        .collect()
-}
 fn strip_image_ext(name: &str) -> &str {
     for ext in [".png", ".jpg", ".jpeg", ".webp", ".gif", ".tif", ".tiff"] {
         if name.len() > ext.len() && name[name.len() - ext.len()..].eq_ignore_ascii_case(ext) {
@@ -201,7 +178,7 @@ fn parse_fig_archive(bytes: &[u8]) -> Result<FigArchive, Error> {
             BTreeMap::new(),
             None,
             None,
-            BTreeMap::new(),
+            sketch_retention::RetainedFigImportMeta::default(),
         ));
     }
     let files = crate::interop::read_fig_zip_public(bytes).map_err(|e| Error::Io(e.to_string()))?;
@@ -218,7 +195,7 @@ type FigContainer = (
     BTreeMap<String, Vec<u8>>,
     Option<String>,
     Option<String>,
-    BTreeMap<String, String>,
+    sketch_retention::RetainedFigImportMeta,
 );
 
 fn parse_fig_files(files: BTreeMap<String, Vec<u8>>) -> Result<FigContainer, Error> {
@@ -237,12 +214,12 @@ fn parse_fig_files(files: BTreeMap<String, Vec<u8>>) -> Result<FigContainer, Err
     let generator = meta
         .as_ref()
         .and_then(|meta| meta["generator"].as_str().map(str::to_owned));
-    let baselines = if generator.as_deref() == Some("futureox-design") {
+    let retained = if generator.as_deref() == Some("futureox-design") {
         meta.as_ref()
-            .map(retained_line_box_baselines)
+            .map(sketch_retention::parse_retained_meta)
             .unwrap_or_default()
     } else {
-        BTreeMap::new()
+        sketch_retention::RetainedFigImportMeta::default()
     };
     let canvas = files
         .iter()
@@ -254,12 +231,12 @@ fn parse_fig_files(files: BTreeMap<String, Vec<u8>>) -> Result<FigContainer, Err
         take_archive_images(files),
         name,
         generator,
-        baselines,
+        retained,
     ))
 }
 
 fn finish_fig_archive(
-    (tree, images, name, generator, baselines): FigContainer,
+    (tree, images, name, generator, retained): FigContainer,
 ) -> Result<FigArchive, Error> {
     // kiwi blobs: {bytes: [u8]} entries carrying vector networks etc.
     let mut kiwi_blobs = Vec::new();
@@ -274,7 +251,7 @@ fn finish_fig_archive(
             }
         }
     }
-    Ok((tree, images, kiwi_blobs, name, generator, baselines))
+    Ok((tree, images, kiwi_blobs, name, generator, retained))
 }
 
 // ---------------------------------------------------------------------------
@@ -3182,7 +3159,8 @@ impl FigImporter<'_> {
             .unwrap_or(16.);
         node.font_size = font_size.max(1.);
         let mut style = crate::font::TextStyle {
-            wrap: str_of(change, "textAutoResize") != Some("WIDTH_AND_HEIGHT"),
+            wrap: str_of(change, "textAutoResize") != Some("WIDTH_AND_HEIGHT")
+                || sketch_retention::has_finite_max_width(change),
             ..Default::default()
         };
         apply_fig_text_flow(&mut style, change, untranslated);

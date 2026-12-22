@@ -3,7 +3,7 @@
 use super::FULL_DOCUMENT_VALIDATIONS;
 use super::{
     BTreeMap, Document, DocumentNodes, Effect, GRADIENT_SPREAD_SCHEMA, HashSet, Node, Paint,
-    validate_guides,
+    TEXT_BASELINE_OFFSET_SCHEMA, validate_guides,
 };
 
 impl Document {
@@ -106,6 +106,37 @@ impl Document {
                         .iter()
                         .any(|stroke| present(&stroke.paint))
             })
+    }
+    pub fn requires_schema43(&self) -> bool {
+        let style_has_43 = |value: &serde_json::Value| {
+            value
+                .get("baselineOffset")
+                .and_then(serde_json::Value::as_f64)
+                .is_some_and(|v| v != 0.)
+        };
+        let runs_have_43 = |value: &serde_json::Value| {
+            value.as_array().is_some_and(|runs| {
+                runs.iter()
+                    .any(|r| r.get("baselineOffset").is_some_and(|v| !v.is_null()))
+            })
+        };
+        self.nodes.values().any(|node| {
+            node.text_style
+                .as_ref()
+                .is_some_and(|s| s.baseline_offset != 0.)
+                || node.text_runs.iter().any(|r| r.baseline_offset.is_some())
+                || node.instance.as_ref().is_some_and(|instance| {
+                    instance.overrides.values().any(|ov| {
+                        ov.get("textStyle").is_some_and(style_has_43)
+                            || ov.get("textRuns").is_some_and(runs_have_43)
+                    })
+                })
+        }) || self.design_system.as_ref().is_some_and(|system| {
+            system
+                .styles
+                .values()
+                .any(|style| style.kind == "text" && style_has_43(&style.value))
+        })
     }
     pub fn requires_schema37(&self) -> bool {
         let marked = |style: &crate::font::TextStyle| {
@@ -504,11 +535,11 @@ impl Document {
     }
     fn validate_schema_gates_head(&self) -> Result<(), String> {
         let v = self.schema_version;
-        if v >= GRADIENT_SPREAD_SCHEMA {
+        if v >= TEXT_BASELINE_OFFSET_SCHEMA {
             return Ok(());
         }
-        // Single fused scan across all nodes instead of up to 16 separate
-        // whole-document passes when `schema_version < 42`. Bit flags preserve
+        // Single fused scan across all nodes instead of up to 17 separate
+        // whole-document passes when `schema_version < 43`. Bit flags preserve
         // the exact error message and precedence order of each gate.
         const S38_SHARED_CORNERS: u32 = 1 << 0;
         const S38_RANGE_AXES: u32 = 1 << 1;
@@ -525,9 +556,11 @@ impl Document {
         const S19_ZOOM_BLUR: u32 = 1 << 12;
         const S18_SPATIAL_BLUR: u32 = 1 << 13;
         const S17_COLOR_CTRL: u32 = 1 << 14;
+        const S43_BASELINE_OFFSET: u32 = 1 << 15;
 
         let check38 = v < 38;
         let check42 = v < GRADIENT_SPREAD_SCHEMA;
+        let check43 = v < TEXT_BASELINE_OFFSET_SCHEMA;
         let check27 = v < 27;
         let check21 = v < 21;
         let check33 = v < 33;
@@ -588,6 +621,9 @@ impl Document {
                     if check27 && r.italic {
                         flags |= S27_ITALIC;
                     }
+                    if check43 && r.baseline_offset.is_some() {
+                        flags |= S43_BASELINE_OFFSET;
+                    }
                     if check21 && (r.letter_spacing.is_some() || r.line_height.is_some()) {
                         flags |= S21_RUN_SPACING;
                     }
@@ -602,6 +638,9 @@ impl Document {
                 }
             }
             if let Some(style) = n.text_style.as_deref() {
+                if check43 && style.baseline_offset != 0. {
+                    flags |= S43_BASELINE_OFFSET;
+                }
                 if check33 && (!style.list.is_empty() || style.list_level.is_some()) {
                     flags |= S33_LISTS;
                 }
@@ -725,6 +764,9 @@ impl Document {
                             {
                                 flags |= S27_ITALIC;
                             }
+                            if check43 && r.get("baselineOffset").is_some_and(|v| !v.is_null()) {
+                                flags |= S43_BASELINE_OFFSET;
+                            }
                             if check21
                                 && (r.get("letterSpacing").is_some_and(|v| !v.is_null())
                                     || r.get("lineHeight").is_some_and(|v| !v.is_null()))
@@ -745,6 +787,14 @@ impl Document {
                         }
                     }
                     if let Some(ts) = ov.get("textStyle") {
+                        if check43
+                            && ts
+                                .get("baselineOffset")
+                                .and_then(serde_json::Value::as_f64)
+                                .is_some_and(|v| v != 0.)
+                        {
+                            flags |= S43_BASELINE_OFFSET;
+                        }
                         if check33
                             && (ts.get("list").is_some_and(|v| !v.is_null())
                                 || ts.get("listLevel").is_some_and(|v| !v.is_null()))
@@ -834,6 +884,14 @@ impl Document {
                     }
                 }
                 if s.kind == "text" {
+                    if check43
+                        && s.value
+                            .get("baselineOffset")
+                            .and_then(serde_json::Value::as_f64)
+                            .is_some_and(|v| v != 0.)
+                    {
+                        flags |= S43_BASELINE_OFFSET;
+                    }
                     if check37
                         && (matches!(
                             s.value.get("wrapStyle").and_then(|v| v.as_str()),
@@ -994,6 +1052,9 @@ impl Document {
         if flags & S42_SPREAD != 0 {
             return Err("Gradient spread methods require document schema 42".into());
         }
+        if flags & S43_BASELINE_OFFSET != 0 {
+            return Err("Text baseline offset requires document schema 43".into());
+        }
         if flags & S27_ITALIC != 0 {
             return Err("Italic text runs require schema 27".into());
         }
@@ -1126,7 +1187,7 @@ impl Document {
         {
             return Err("Ruler guide limit exceeded".into());
         }
-        if self.schema_version > GRADIENT_SPREAD_SCHEMA {
+        if self.schema_version > TEXT_BASELINE_OFFSET_SCHEMA {
             return Err("Document schema version is newer than this application supports".into());
         }
         if self.schema_version < 1

@@ -1944,6 +1944,7 @@ fn resize_graphic_member(
             node.font_size *= style;
             if let Some(text) = node.text_style.as_mut() {
                 text.letter_spacing *= style;
+                text.baseline_offset = (text.baseline_offset * style).clamp(-1000., 1000.);
                 text.paragraph_spacing *= style;
                 text.paragraph_indent *= style;
                 if let Some(line) = text.line_height_pixels.as_mut() {

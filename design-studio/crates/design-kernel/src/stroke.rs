@@ -895,13 +895,6 @@ pub(crate) fn expand_network_with_zero_seams(
                 break;
             }
         }
-        let half_width = stroke.width
-            * if stroke.align == "center" || !closed {
-                0.5
-            } else {
-                1.
-            }
-            + dilation;
         if walk
             .iter()
             .min_by_key(|cand| cand.0)
@@ -925,6 +918,20 @@ pub(crate) fn expand_network_with_zero_seams(
         } else {
             last_e.to.as_str()
         };
+        let start_open = full_degree.get(walk_start).copied().unwrap_or(0) <= 1;
+        let end_open = full_degree.get(walk_end).copied().unwrap_or(0) <= 1;
+        // A ring closed across a zero-length seam edge encloses a fill area that
+        // clips inside/outside strokes, so keep 2x expansion while butt-terminating
+        // the seam itself.
+        let seam_closed =
+            !closed && !start_open && !end_open && vertices[walk_start] == vertices[walk_end];
+        let half_width = stroke.width
+            * if stroke.align == "center" || (!closed && !seam_closed) {
+                0.5
+            } else {
+                1.
+            }
+            + dilation;
         let mut path = Path::default();
         for (idx, &(edge_idx, rev)) in walk.iter().enumerate() {
             let e = &network.edges[edge_idx];
@@ -960,8 +967,6 @@ pub(crate) fn expand_network_with_zero_seams(
             out.extend(expand(&local, stroke, expansion, dilation)?);
             continue;
         }
-        let start_open = full_degree.get(walk_start).copied().unwrap_or(0) <= 1;
-        let end_open = full_degree.get(walk_end).copied().unwrap_or(0) <= 1;
         let local = path.flatten(Transform::default(), flat)?;
         if start_open && end_open {
             out.extend(expand(&local, stroke, expansion, dilation)?);
@@ -969,7 +974,16 @@ pub(crate) fn expand_network_with_zero_seams(
         }
         let mut butt_stroke = stroke.clone();
         butt_stroke.cap = "butt".into();
-        out.extend(expand(&local, &butt_stroke, expansion, dilation)?);
+        if seam_closed {
+            out.extend(expand_clipped_to_fill(
+                &local,
+                &butt_stroke,
+                expansion,
+                dilation,
+            )?);
+        } else {
+            out.extend(expand(&local, &butt_stroke, expansion, dilation)?);
+        }
         if stroke.dash.is_empty() && stroke.width_profile.is_empty() && half_width > 0. {
             if let Some(contour) = local.first()
                 && contour.points.len() >= 2

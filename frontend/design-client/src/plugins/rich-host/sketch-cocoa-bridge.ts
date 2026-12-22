@@ -46,6 +46,7 @@ function __installSketchCocoaBridge(options) {
   })
   const NSNumberToken = makeClassToken('NSNumber', {
     numberWithInt: function (value) { return Number(value) },
+    numberWithFloat: function (value) { return Number(value) },
     numberWithDouble: function (value) { return Number(value) },
     numberWithBool: function (value) { return Boolean(value) },
     numberWithLong: function (value) { return Number(value) },
@@ -553,6 +554,7 @@ function __installSketchCocoaBridge(options) {
 
   return {
     makeNSString: __makeNSString,
+    makeDictionary: makeDictionary,
     makeRectValue: __makeRectValue,
     listValueForKeyPath: __listValueForKeyPath,
     filterListByPredicate: __filterListByPredicate,

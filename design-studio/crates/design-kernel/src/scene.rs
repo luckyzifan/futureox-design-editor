@@ -563,6 +563,7 @@ pub struct VideoPlaybackSettings {
     pub poster_time: Option<f64>,
 }
 pub const GRADIENT_SPREAD_SCHEMA: u32 = 42;
+pub const TEXT_BASELINE_OFFSET_SCHEMA: u32 = 43;
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum GradientSpread {
@@ -2240,9 +2241,12 @@ impl Network {
             if mov {
                 path.commands.push(Command::Move(a));
             }
-            // Figma's flatten can repeat the closing anchor exactly. A short
-            // local edge can instead cover several pixels after a parent transform.
-            if a == b && c1.is_none() && c2.is_none() {
+            // Figma's flatten can repeat the closing anchor exactly, and Sketch
+            // can attach a coincident single handle to a zero-length closing edge.
+            if a == b
+                && c1.is_none_or(|p| p == a)
+                && c2.is_none_or(|p| p == b)
+            {
                 return;
             }
             path.commands.push(

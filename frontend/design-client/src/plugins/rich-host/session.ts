@@ -8,6 +8,7 @@ import type { PluginCodegenPreferences, PluginCodegenUnit } from './session-jobs
 import { createSketchDateFormat } from './sketch-date-format'
 import { createSnapshotParentFinder } from './document-tree'
 import { sketchTextFragments } from './sketch-text-fragments'
+import { applySketchTextAttributeOnNode, readSketchTextAttributedSegments, readSketchTextStyleAttributes } from './sketch-baseline-offset'
 import { readSketchBoundTextStyle, readSketchLegacyTextStyles } from './sketch-legacy-text-styles'
 import { buildPluginPromptRequest, type PluginPromptRequest, type PluginPromptResult, type PluginPromptJob, type PluginSystemFontFace, type PluginSystemFonts, type PluginFontJob, type PluginExportJob, type PluginUiState, type PluginCodegenSection, type PluginCodegenOutput, type PluginCodegenTarget } from './session-jobs'
 export type { PluginPromptFormField, PluginPromptRequest, PluginPromptResult, PluginPromptJob, PluginSystemFontFace, PluginSystemFonts, PluginFontJob, PluginExportJob, PluginUiState, PluginCodegenSection, PluginCodegenOutput, PluginCodegenTarget } from './session-jobs'
@@ -27,7 +28,7 @@ import { readSketchNodeBinding, sketchOrdinaryGroupBinding } from '../../sketch-
 import { sketchGroupFitPatches, sketchOrdinaryGroupExtension } from './sketch-ordinary-group'
 import { prepareSelectionScaleBake, SelectionScaleError } from '../../selection-scale'
 import type { CommittedEditReceipt, Editor } from '../../engine'
-import { hasSchema38Features } from '../../schema-features'
+import { hasSchema38Features, hasSchema43Features, TEXT_BASELINE_OFFSET_SCHEMA } from '../../schema-features'
 import { kernelLayout } from '../../kernel/picking'
 import { defaultTextStyle, stroke, uid, type Constraints, type DesignDocument, type DesignNode, type Effect, type Kind, type LayoutGrid, type Matrix, type Paint, type Stroke, type TextStyle } from '../../model'
 import { applyLineHeightStyle, clampSize, figmaLineHeight, letterSpacingOf, lineHeightOf, parseFigmaTextCase, solveConstrainedAxis, toFigmaGridTracks, toFigmaStrokeCap, toFigmaTextCase, type StrokeStylePrefs } from './figma-session-values'
@@ -357,6 +358,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       })
       if (staged.schemaVersion < 38 && hasSchema38Features(staged))
         staged = { ...staged, schemaVersion: 38 as const }
+      if (staged.schemaVersion < TEXT_BASELINE_OFFSET_SCHEMA && hasSchema43Features(staged))
+        staged = { ...staged, schemaVersion: TEXT_BASELINE_OFFSET_SCHEMA }
       const resolved = kernelLayout(staged)
       laidOutDraft = resolved
       draft = { ...draft, document: resolved }
@@ -2368,6 +2371,23 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
         const id = shortText(body.id, 'id', 80)
         return sketchTextFragments(stagedView().document, id)
+      }
+      if (op === 'readSketchTextStyleAttributes' || op === 'readSketchTextAttributedState') {
+        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+        const id = shortText(body.id, 'id', 80)
+        const layer = stagedView().document.nodes[id]
+        if (!layer || layer.kind !== 'text') throw new PluginApiError('invalid_kind', 'Sketch attributed-text APIs require a text layer')
+        return op === 'readSketchTextStyleAttributes' ? readSketchTextStyleAttributes(layer) : readSketchTextAttributedSegments(layer)
+      }
+      if (op === 'writeSketchTextAttribute') {
+        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+        requireDesignWrite()
+        const id = shortText(body.id, 'id', 80)
+        const result = applySketchTextAttributeOnNode(stagedView().document, id, body)
+        if (!result.changed) return null
+        ensureRoom()
+        queueTextResult(id, result.node, result.styleChanged)
+        return null
       }
       if (op === 'readSketchTextSpacing' || op === 'writeSketchTextSpacing') {
         if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')

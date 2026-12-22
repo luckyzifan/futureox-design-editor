@@ -1207,8 +1207,8 @@ struct FigExporter<'a> {
     /// Content-free names of authored settings this archive cannot carry.
     /// A FIG reader that ignores them would silently change the layout.
     fidelity_notes: BTreeSet<String>,
-    /// Source line boxes retained per node guid key (`sessionID:localID`).
-    retained_line_box_baselines: BTreeMap<String, String>,
+    /// Source metadata retained per node guid key (`sessionID:localID`) in `meta.json`.
+    retained: archive::RetainedFigMeta,
     /// Sketch re-export keeps the historical LINE records byte-for-byte; the
     /// legacy 117 fixture is a wire-compatibility oracle for that path.
     legacy_sketch_lines: bool,
@@ -1272,7 +1272,7 @@ impl<'a> FigExporter<'a> {
             blobs: Vec::new(),
             omitted_preset_formats: BTreeSet::new(),
             fidelity_notes: BTreeSet::new(),
-            retained_line_box_baselines: BTreeMap::new(),
+            retained: archive::RetainedFigMeta::default(),
             legacy_sketch_lines: doc.design_system.as_ref().is_some_and(|system| {
                 system
                     .sketch_containers
@@ -3185,9 +3185,17 @@ impl<'a> FigExporter<'a> {
         // Effects
         if !n.effects.is_empty() {
             let mut effects = Vec::with_capacity(n.effects.len());
+            let node_guid = self.node_guids.get(&n.id).copied();
             for (i, effect) in n.effects.iter().enumerate() {
                 let mut encoded = self.encode_effect(effect, Some([n.width, n.height]))?;
                 attach_effect_bindings(&n.bindings, i, &self.var_guids, &mut encoded);
+                if effect.kind == "background-blur"
+                    && effect.sketch_backdrop
+                    && effect.gradient_blur.is_none()
+                    && let Some((session, local)) = node_guid
+                {
+                    self.retained.record_sketch_backdrop(session, local, i);
+                }
                 effects.push(encoded);
             }
             if !effects.is_empty() {
@@ -3870,6 +3878,23 @@ impl<'a> FigExporter<'a> {
             style.weight,
             style.italic,
         );
+        if retained_source.is_some()
+            && !unresolved_single_face_sketch_style(&style, n)
+            && style.font_id == "default"
+            && style.variations.is_empty()
+            && n.text_runs
+                .iter()
+                .all(|r| r.weight.is_none() && r.font_id.as_deref().is_none_or(|id| id == "default"))
+            && super::style_weight(&base.style).is_some_and(|w| (w - style.weight).abs() > f32::EPSILON)
+            && let Some(&(session, local)) = self.node_guids.get(&n.id)
+        {
+            self.retained.record_fallback_weight(session, local, style.weight);
+        }
+        if style.baseline_offset != 0.
+            || n.text_runs.iter().any(|r| r.baseline_offset.is_some_and(|v| v != 0.))
+        {
+            self.note_fidelity("text-baseline-offset-not-expressible-in-fig");
+        }
         m.insert("fontName".into(), json!(base));
         m.insert("fontSize".into(), json!(n.font_size.max(1.)));
         write_text_alignment(&style, m);
@@ -3890,10 +3915,10 @@ impl<'a> FigExporter<'a> {
             "nearest-point" | "sketch-font-leading" | "sketch-fixed-advance"
         ) && let Some(&(session, local)) = self.node_guids.get(&n.id)
         {
-            if self.retained_line_box_baselines.len() >= 512 {
+            if self.retained.line_box_baselines.len() >= 512 {
                 self.note_fidelity("text-line-box-retention-truncated");
             } else {
-                self.retained_line_box_baselines.insert(
+                self.retained.line_box_baselines.insert(
                     format!("{session}:{local}"),
                     style.line_box_baseline.clone(),
                 );
@@ -6410,7 +6435,7 @@ struct FigFiles {
     name: String,
     omitted_preset_formats: BTreeSet<String>,
     fidelity_notes: BTreeSet<String>,
-    retained_line_box_baselines: BTreeMap<String, String>,
+    retained: archive::RetainedFigMeta,
 }
 
 fn fig_hidden_sketch_outline(node: &Node) -> bool {
@@ -6778,7 +6803,7 @@ fn encode_canvas_checked(doc: &Document, needs_validation: bool) -> Result<FigFi
         name: file_name.to_string(),
         omitted_preset_formats: exporter.omitted_preset_formats,
         fidelity_notes: exporter.fidelity_notes,
-        retained_line_box_baselines: exporter.retained_line_box_baselines,
+        retained: exporter.retained,
     })
 }
 

@@ -6,8 +6,8 @@ import { assertDocumentStructure, documentCapacity } from './document-capacity'
 import { resourceLimits } from './resource-budget'
 import { immutableDocument } from './immutable-document'
 import { validSharedCorners } from './sketch-shared-corners'
-import { GRADIENT_SPREAD_SCHEMA, hasSchema15Features, hasSchema38Features, hasSchema42Features, hasTextRangeAxes, INDIVIDUAL_STROKE_SCHEMA, prototypeNeedsSchema38, supportsIndividualStrokes, VERTEX_CORNER_SMOOTHING_SCHEMA } from './schema-features'
-export { GRADIENT_SPREAD_SCHEMA, hasSchema38Features, hasSchema42Features, INDIVIDUAL_STROKE_SCHEMA, prototypeNeedsSchema38, supportsIndividualStrokes } from './schema-features'
+import { GRADIENT_SPREAD_SCHEMA, hasSchema15Features, hasSchema38Features, hasSchema42Features, hasSchema43Features, hasTextRangeAxes, INDIVIDUAL_STROKE_SCHEMA, prototypeNeedsSchema38, supportsIndividualStrokes, TEXT_BASELINE_OFFSET_SCHEMA, VERTEX_CORNER_SMOOTHING_SCHEMA } from './schema-features'
+export { GRADIENT_SPREAD_SCHEMA, hasSchema38Features, hasSchema42Features, hasSchema43Features, INDIVIDUAL_STROKE_SCHEMA, prototypeNeedsSchema38, supportsIndividualStrokes, TEXT_BASELINE_OFFSET_SCHEMA } from './schema-features'
 import { validateRepeat, validateRepeatDocument, type RepeatTransform } from './repeat-transforms'
 import { hasLogic, validateLogicActions } from './prototype-logic'
 import { hasExtendedPrototypeTriggers, isPrototypeTrigger, normalizePrototypeKey, PROTOTYPE_TRIGGER_SCHEMA } from './prototype-triggers'
@@ -800,6 +800,8 @@ export type TextStyle = {
   /** Text with an automatic line box uses the font's own line metrics. */
   lineHeightAuto?: boolean
   letterSpacing: number
+  /** Vertical baseline shift in design points (positive raises glyphs, negative lowers; schema 43). */
+  baselineOffset?: number
   wrap: boolean
   /** Pretty keeps the paragraph prefix full and avoids a lone final word when it fits. */
   wrapStyle?: 'auto' | 'balance' | 'pretty'
@@ -869,6 +871,8 @@ export type TextRun = {
   letterSpacing?: number
   /** Multiplier of this run's font size. Overrides the node line-height floor on lines that use it. */
   lineHeight?: number
+  /** Vertical baseline shift in design points for this run (schema 43). */
+  baselineOffset?: number
 }
 export const defaultTextStyle = (): TextStyle => ({
   fontId: 'default',
@@ -924,7 +928,7 @@ export type DesignDocument = {
   rasterProfile?: 'analytic' | 'figma' | 'figmaSoftware'
   fonts?: Record<string, { family: string; style?: string; data: string; index?: number; postscript?: string }>
   animations?: AnimationClip[]
-  schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42
+  schemaVersion: 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43
   id: string
   name: string
   pages: Page[]
@@ -1354,7 +1358,7 @@ export type DocumentValidationScope = { pageId: string; ids: readonly string[] }
 export function validateDocument(value: unknown, scope?: DocumentValidationScope): DesignDocument {
   if (
     !isObject(value) ||
-    ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42].includes(value.schemaVersion as number) ||
+    ![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43].includes(value.schemaVersion as number) ||
     typeof value.id !== 'string' ||
     typeof value.name !== 'string' ||
     !Array.isArray(value.pages) ||
@@ -1448,6 +1452,8 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
   }
   if (d.schemaVersion < GRADIENT_SPREAD_SCHEMA && hasSchema42Features(featureDoc, nodes))
     throw new Error('SVG 渐变扩展模式需要设计文件版本 42')
+  if (d.schemaVersion < TEXT_BASELINE_OFFSET_SCHEMA && hasSchema43Features(featureDoc, nodes))
+    throw new Error('文字基线偏移需要设计文件版本 43')
   // Mirror scene::Document::validate and animation::validate schema gates.
   // This pre-initialization boundary is not a replacement for full Rust validation.
   for (const events of Object.values(d.prototype?.interactions || {})) for (const event of events) {
@@ -1628,6 +1634,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         !finite(style.lineHeight, 0.1, 10) ||
         (style.lineHeightPixels !== undefined && !finite(style.lineHeightPixels, 0.1, 40960)) ||
         !finite(style.letterSpacing, -1000, 1000) ||
+        (style.baselineOffset !== undefined && !finite(style.baselineOffset, -1000, 1000)) ||
         typeof style.wrap !== 'boolean' ||
         (style.wrapStyle !== undefined && style.wrapStyle !== 'auto' && style.wrapStyle !== 'balance' && style.wrapStyle !== 'pretty') ||
         (style.truncation !== undefined && style.truncation !== 'none' && style.truncation !== 'ending') ||
@@ -1674,6 +1681,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
           (run.color != null && !color.test(run.color)) ||
           (run.link != null && (typeof run.link !== 'string' || !wellFormed(run.link) || run.link.length > 4096 || /[\u0000-\u001f\u007f]/.test(run.link) || !/^(?:https?:\/\/|mailto:)/.test(run.link))) ||
           (run.letterSpacing !== undefined && !finite(run.letterSpacing, -1000, 1000)) ||
+          (run.baselineOffset !== undefined && !finite(run.baselineOffset, -1000, 1000)) ||
           (run.lineHeight !== undefined && !finite(run.lineHeight, 0.1, 10)) ||
           (run.fontId !== undefined &&
             run.fontId !== 'default' &&

@@ -1726,23 +1726,10 @@ pub(crate) fn import_fig_native_files(files: BTreeMap<String, Vec<u8>>) -> Resul
 }
 
 fn finish_fig_import(
-    (tree, images, kiwi_blobs, name, generator, baselines): super::FigArchive,
+    (tree, images, kiwi_blobs, name, generator, retained): super::FigArchive,
 ) -> Result<Document, Error> {
     let mut doc = document_from_canvas_generated(&tree, images, kiwi_blobs, generator.as_deref())?;
-    // A Futureox archive retains the source line box of a text layer that FIG
-    // cannot express. Restoring it keeps the first baseline where the source
-    // had it without touching the editable text or the layer position.
-    for (key, baseline) in &baselines {
-        let Some((session, local)) = key.split_once(':') else {
-            continue;
-        };
-        let id = format!("fig-{session}-{local}");
-        if let Some(node) = doc.nodes.get_mut(&id)
-            && let Some(style) = node.text_style.as_deref_mut()
-        {
-            style.line_box_baseline = baseline.clone();
-        }
-    }
+    super::sketch_retention::apply_retained_meta(&mut doc, &tree, generator.as_deref(), &retained);
     if doc.name == "Document"
         && let Some(name) = name
     {

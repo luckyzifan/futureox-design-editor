@@ -11,6 +11,7 @@ import { SKETCH_BUFFER_SHIM } from './sketch-buffer'
 import { SKETCH_BLENDING_SOURCE } from './sketch-style-blending'
 import { SKETCH_COCOA_BRIDGE_SHIM } from './sketch-cocoa-bridge'
 import { SKETCH_COCOA_DIALOG_SHIM } from './sketch-cocoa-dialog'
+import { SKETCH_ATTRIBUTED_TEXT_SHIM } from './sketch-baseline-offset'
 import { SKETCH_PATH_SHIM } from './sketch-path-shim'
 import { SKETCH_LEGACY_FRAME_RESIZE_SOURCE } from './sketch-legacy-frame-resize'
 import { buildSketchBundleFileMap, SKETCH_BUNDLE_DATA_SHIM } from './sketch-bundle-files'
@@ -902,7 +903,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
   }
 
   function makeLayerSketchObject(node) {
-    return {
+    const obj = {
       get hasClippingMask() { return host('readSketchMask', { id: node.id }).masksSiblings },
       set hasClippingMask(value) { host('writeSketchMask', { id: node.id, masksSiblings: Boolean(value) }) },
       setHasClippingMask: function (value) { host('writeSketchMask', { id: node.id, masksSiblings: Boolean(value) }) },
@@ -917,6 +918,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
         return null
       },
     }
+    return __attributedText.attachToTextObject(obj, node)
   }
 
   function wrapPage(pageNode) {
@@ -1851,6 +1853,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
         } }
       }
     }
+    __attributedText.attachToTextObject(obj, node)
     legacyLayerCache.set(node.id, obj)
     return obj
   }
@@ -2583,6 +2586,12 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
     getLegacySelection: legacySelection,
     createFiber: Async.createFiber,
   })
+  const __attributedText = __installSketchAttributedText({
+    host: host,
+    textOf: __cocoaTextOf,
+    makeDictionary: __cocoaBridge.makeDictionary,
+    makeNSString: __cocoaBridge.makeNSString,
+  })
   __installSketchCocoaDialog({
     host: host,
     textOf: __cocoaTextOf,
@@ -2697,6 +2706,7 @@ export function buildSketchPluginBundle(
   const main = `${SKETCH_EVENTS_SHIM}
 ${SKETCH_BUFFER_SHIM}
 ${SKETCH_COCOA_BRIDGE_SHIM}
+${SKETCH_ATTRIBUTED_TEXT_SHIM}
 ${SKETCH_COCOA_DIALOG_SHIM}
 ${SKETCH_BUNDLE_DATA_SHIM}
 ${SKETCH_LEGACY_TOP_LEVEL_HELPER}

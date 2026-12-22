@@ -3,6 +3,7 @@ import type { DesignDocument, DesignNode } from './model'
 export const INDIVIDUAL_STROKE_SCHEMA = 38 as const
 export const VERTEX_CORNER_SMOOTHING_SCHEMA = 41 as const
 export const GRADIENT_SPREAD_SCHEMA = 42 as const
+export const TEXT_BASELINE_OFFSET_SCHEMA = 43 as const
 
 export function supportsIndividualStrokes(n: Pick<DesignNode, 'kind' | 'network'> | undefined): boolean {
   return !!n && (n.kind === 'rectangle' || n.kind === 'frame' || n.kind === 'section') && !n.network
@@ -38,6 +39,7 @@ export function previewSchemaVersion(
   if (version < INDIVIDUAL_STROKE_SCHEMA && hasSchema38Features(probe)) version = INDIVIDUAL_STROKE_SCHEMA
   if (version < VERTEX_CORNER_SMOOTHING_SCHEMA && hasSchema41Features(probe)) version = VERTEX_CORNER_SMOOTHING_SCHEMA
   if (version < GRADIENT_SPREAD_SCHEMA && hasSchema42Features(probe)) version = GRADIENT_SPREAD_SCHEMA
+  if (version < TEXT_BASELINE_OFFSET_SCHEMA && hasSchema43Features(probe)) version = TEXT_BASELINE_OFFSET_SCHEMA
   return version as DesignDocument['schemaVersion']
 }
 
@@ -66,6 +68,33 @@ export function hasSchema42Features(d: DesignDocument, nodes = Object.values(d.n
   }
   return !!d.animations?.some(clip => clip.tracks.some(t => t.keyframes.some(kf =>
     kf.value.fills.some(paintRequires42) || kf.value.strokes.some(strokeHas42))))
+}
+
+/** Authored text baselineOffset on TextStyle or TextRun (schema 43). */
+export function hasSchema43Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
+  const styleHas43 = (style: unknown) => {
+    if (!style || typeof style !== 'object') return false
+    const offset = (style as { baselineOffset?: unknown }).baselineOffset
+    return typeof offset === 'number' && offset !== 0
+  }
+  const runsHave43 = (runs: unknown) =>
+    Array.isArray(runs) &&
+    runs.some(run => !!run && typeof run === 'object' && (run as { baselineOffset?: unknown }).baselineOffset !== undefined)
+  for (const n of nodes) {
+    if (!n) continue
+    if (styleHas43(n.textStyle) || runsHave43(n.textRuns)) return true
+    if (n.instance?.overrides) {
+      for (const ov of Object.values(n.instance.overrides)) {
+        if (!ov || typeof ov !== 'object') continue
+        const fields = ov as { textStyle?: unknown; textRuns?: unknown }
+        if (styleHas43(fields.textStyle) || runsHave43(fields.textRuns)) return true
+      }
+    }
+  }
+  for (const style of Object.values(d.designSystem?.styles ?? {})) {
+    if (style.kind === 'text' && styleHas43(style.value)) return true
+  }
+  return false
 }
 
 export function hasTextRangeAxes(n: DesignDocument['nodes'][string] | null | undefined): boolean {

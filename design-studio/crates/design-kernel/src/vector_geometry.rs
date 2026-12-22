@@ -150,6 +150,9 @@ pub(crate) fn edge_cubic_controls(
     c1: Option<Point>,
     c2: Option<Point>,
 ) -> Option<(Point, Point)> {
+    if a == b && c1.is_none_or(|p| p == a) && c2.is_none_or(|p| p == b) {
+        return None;
+    }
     match (c1, c2) {
         (Some(c1), Some(c2)) => Some((c1, c2)),
         (Some(h), None) | (None, Some(h)) => Some((a.lerp(h, 2. / 3.), b.lerp(h, 2. / 3.))),

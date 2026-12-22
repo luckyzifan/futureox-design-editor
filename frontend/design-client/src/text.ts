@@ -17,7 +17,12 @@ export function inlineTextPreviewSchema(
   version: DesignDocument['schemaVersion'],
   node: DesignNode,
 ): DesignDocument['schemaVersion'] {
-  return (node.textRuns?.some(run => run.italic) ? Math.max(27, version) : version) as DesignDocument['schemaVersion']
+  let next: number = version
+  if (node.textRuns?.some(run => run.italic)) next = Math.max(27, next)
+  if ((node.textStyle?.baselineOffset ?? 0) !== 0 || node.textRuns?.some(run => run.baselineOffset !== undefined)) {
+    next = Math.max(43, next)
+  }
+  return next as DesignDocument['schemaVersion']
 }
 
 /** The layer tree title follows an auto-named text layer's first non-empty line. */
@@ -35,7 +40,7 @@ export function updateTextLayerTitle(node: DesignNode, value: string, previous =
  * normalizes them exactly like an inspector edit (#4729); the run-only fields
  * (color, underline, strikethrough, link, fontSize) and the run-carried font
  * choice stay in the runs. */
-const baselineRunPatchKeys = ['weight', 'italic', 'letterSpacing', 'lineHeight', 'textCase', 'features', 'variations'] as const
+const baselineRunPatchKeys = ['weight', 'italic', 'letterSpacing', 'lineHeight', 'baselineOffset', 'textCase', 'features', 'variations'] as const
 export function baselineTextStylePatch(patch: Partial<TextRun>): Partial<TextStyle> {
   const style: Partial<TextStyle> = {}
   for (const key of baselineRunPatchKeys) {
@@ -69,6 +74,7 @@ export function applyWholeTextStyle(node: DesignNode, patch: Partial<TextStyle>)
     if (patch.italic !== undefined) delete run.italic
     if (patch.textCase !== undefined) delete run.textCase
     if (patch.letterSpacing !== undefined) delete run.letterSpacing
+    if (patch.baselineOffset !== undefined) delete run.baselineOffset
     if (patch.lineHeightAuto !== undefined || patch.lineHeight !== undefined || patch.lineHeightPixels !== undefined) delete run.lineHeight
     if (run.paragraph) {
       if (patch.align !== undefined) run.paragraph.align = patch.align

@@ -2520,6 +2520,7 @@ impl<'a> Importer<'a> {
                                 .map(|weight| (weight as f32).clamp(1., 1000.)),
                             letter_spacing: run_spacing,
                             line_height: None,
+                            baseline_offset: None,
                         });
                         // first run fills the defaults
                         if node.text_runs.len() == 1 {

@@ -29,7 +29,7 @@ const sizing = partial({ ...gridSizingInputs, width: enumeration('fixed', 'hug',
   alignSelf: { anyOf: [alignment, { type: 'null' }] }, columnSpan: { type: 'integer', minimum: 1, maximum: 64 }, rowSpan: { type: 'integer', minimum: 1, maximum: 64 } })
 const anchor = enumeration('start', 'center', 'end', 'stretch', 'scale')
 const constraints = partial({ horizontal: anchor, vertical: anchor, referenceWidth: { anyOf: [number(0), { type: 'null' }] }, referenceHeight: { anyOf: [number(0), { type: 'null' }] } })
-const textStyle = partial({ fontId: id, weight: number(1, 1000), lineHeight: number(0, 100), letterSpacing: number(), wrap: bool,
+const textStyle = partial({ fontId: id, weight: number(1, 1000), lineHeight: number(0, 100), letterSpacing: number(), baselineOffset: number(-1000, 1000), wrap: bool,
   wrapStyle: enumeration('auto', 'balance', 'pretty'), truncation: enumeration('none', 'ending'),
   align: enumeration('start', 'center', 'end', 'justify'), direction: enumeration('auto', 'ltr', 'rtl'), textCase: enumeration('original', 'upper', 'lower'),
   paragraphSpacing: number(0), paragraphIndent: number(), writingMode: enumeration('horizontal', 'vertical') })
@@ -43,7 +43,7 @@ const ids = { type: 'array', items: id, minItems: 1, maxItems: 1000, uniqueItems
 const paintPatch = partial({ color: { type: 'string', minLength: 1, maxLength: 512 }, opacity: number(0, 1), visible: bool,
   angle: number(), blend: enumeration(...blendModes), fit: enumeration('cover', 'contain', 'stretch'), transform })
 const rangePatch = partial({ fontId: id, fontSize: number(1, 4096), weight: number(1, 1000), color: { type: 'string', minLength: 1, maxLength: 512 },
-  underline: bool, strikethrough: bool, link: { type: 'string', maxLength: 4096 }, textCase: enumeration('original', 'upper', 'lower') })
+  underline: bool, strikethrough: bool, link: { type: 'string', maxLength: 4096 }, textCase: enumeration('original', 'upper', 'lower'), baselineOffset: number(-1000, 1000) })
 const err = (code: string, message: string, details?: unknown): never => { throw new AutomationError(code, message, details) }
 function requiredNode(doc: DesignDocument, id: unknown): DesignNode {
   if (typeof id !== 'string' || !Object.hasOwn(doc.nodes, id)) return err('not_found', `Node ${String(id)} does not exist`)

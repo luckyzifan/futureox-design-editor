@@ -328,6 +328,12 @@ function promoteSchemaForNode(target: DesignDocument, n: DesignNode, keys: reado
   )) {
     target.schemaVersion = 42
   }
+  if (target.schemaVersion < 43 && keys.includes('textStyle') && (
+    (n.textStyle?.baselineOffset ?? 0) !== 0 ||
+    n.textRuns?.some(run => run.baselineOffset !== undefined)
+  )) {
+    target.schemaVersion = 43
+  }
 }
 
 function promoteSchemaForLayout(target: DesignDocument, layout: AutoLayout | undefined) {

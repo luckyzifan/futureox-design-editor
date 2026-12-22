@@ -1625,6 +1625,7 @@ fn apply_text(
                         weight: None,
                         letter_spacing: None,
                         line_height: None,
+                        baseline_offset: None,
                     };
                     if let Ok(value) = serde_json::to_value(vec![run]) {
                         fields.insert("textRuns".into(), value);
@@ -3599,6 +3600,7 @@ fn apply_uniform_scale_overrides(
             {
                 let mut s = (**style).clone();
                 s.letter_spacing = clamp(s.letter_spacing * factor, -1000., 1000.);
+                s.baseline_offset = clamp(s.baseline_offset * factor, -1000., 1000.);
                 s.paragraph_spacing = clamp(s.paragraph_spacing * factor, 0., 10000.);
                 s.paragraph_indent = clamp(s.paragraph_indent * factor, 0., 10000.);
                 if let Some(px) = s.line_height_pixels {
@@ -3614,6 +3616,9 @@ fn apply_uniform_scale_overrides(
                     }
                     if let Some(ls) = r.letter_spacing {
                         r.letter_spacing = Some(clamp(ls * factor, -1000., 1000.));
+                    }
+                    if let Some(bo) = r.baseline_offset {
+                        r.baseline_offset = Some(clamp(bo * factor, -1000., 1000.));
                     }
                 }
                 entry.insert("textRuns".into(), serde_json::to_value(runs).unwrap());

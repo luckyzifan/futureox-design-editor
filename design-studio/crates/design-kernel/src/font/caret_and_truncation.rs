@@ -352,13 +352,17 @@ impl Fonts {
             .position(|glyph| line_start <= glyph.cluster && glyph.cluster < line_end)
             .unwrap_or(glyphs.len());
         let line_glyphs = glyphs.split_off(split);
-        let baseline_y = line_glyphs.first().map(|glyph| glyph.y).unwrap_or_else(|| {
-            let prev_offset = keep
-                .checked_sub(1)
-                .and_then(|prev| glyphs.last().map(|glyph| (glyph.y - lines[prev].y).max(0.)))
-                .unwrap_or(size * 0.8);
-            lines[keep].y + prev_offset
-        });
+        let baseline_y = lines[keep]
+            .baseline_offset
+            .map(|offset| lines[keep].y + lines[keep].height - offset)
+            .or_else(|| line_glyphs.first().map(|glyph| glyph.y))
+            .unwrap_or_else(|| {
+                let prev_offset = keep
+                    .checked_sub(1)
+                    .and_then(|prev| glyphs.last().map(|glyph| (glyph.y - lines[prev].y).max(0.)))
+                    .unwrap_or(size * 0.8);
+                lines[keep].y + prev_offset
+            });
         let origin = line_glyphs.first().map(|glyph| glyph.x).unwrap_or(0.);
         let ink_y = line_glyphs
             .first()
@@ -596,7 +600,8 @@ impl Fonts {
                 let local_x = glyph.x;
                 let local_y = glyph.y;
                 glyph.x = pen + local_x;
-                glyph.y = baseline_y + local_y;
+                glyph.y = baseline_y + local_y
+                    - super::line::cluster_baseline_offset(runs, glyph.cluster, style);
                 if glyph.ink_offset.y == 0. {
                     glyph.ink_offset.y = ink_y;
                 }
@@ -667,7 +672,8 @@ impl Fonts {
             let local_x = glyph.x;
             let local_y = glyph.y;
             glyph.x = pen + local_x;
-            glyph.y = baseline_y + local_y;
+            glyph.y = baseline_y + local_y
+                - super::line::cluster_baseline_offset(runs, glyph.cluster, style);
             if glyph.ink_offset.y == 0. {
                 glyph.ink_offset.y = ink_y;
             }

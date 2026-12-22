@@ -2,6 +2,7 @@ import { decode_fig_network_json, decode_fig_network_stroke_json, decode_fig_rou
 import { assertImportInputBytes } from './import-input-policy'
 import { fig_weight_slots_json } from './generated/design-kernel/design_kernel'
 import { figArchive, figArchiveBudget, inflateFigDeflate, isFigCanvasHeader } from './import-fig-archive'
+import { applyRetainedFigMeta, hasFiniteFigMaxWidth, parseRetainedFigMeta } from './import-fig-sketch-retention'
 import { assertFigSourceLayerCount } from './import-fig-limits'
 export { figArchive } from './import-fig-archive'
 import { decompressFigZstd, isFigZstdStream } from './import-fig-zstd'
@@ -925,25 +926,8 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     if (!meta || meta.byteLength > 64 * 1024) return false
     try { return JSON.parse(new TextDecoder().decode(meta))?.generator === 'futureox-design' } catch { return false }
   })()
-  // Source line boxes a Futureox archive retained per node guid key. FIG has
-  // no Sketch line box, so without this the same numbers re-import as a Figma
-  // pixel line box and move the first baseline.
-  const retainedLineBoxes = (() => {
-    const out = new Map<string, 'nearest-point' | 'sketch-font-leading' | 'sketch-fixed-advance'>()
-    const meta = files['meta.json']
-    if (!futureoxArchive || !meta) return out
-    try {
-      const raw = JSON.parse(new TextDecoder().decode(meta))?.futureox_text_line_box_baselines
-      if (!raw || typeof raw !== 'object') return out
-      for (const [key, value] of Object.entries(raw as Record<string, unknown>).slice(0, 512)) {
-        if (typeof key !== 'string' || key.length > 40 || !key.includes(':')) continue
-        if (value === 'nearest-point' || value === 'sketch-font-leading' || value === 'sketch-fixed-advance') {
-          out.set(key, value)
-        }
-      }
-    } catch { /* An unreadable retention map keeps the derived line box. */ }
-    return out
-  })()
+  const retainedMeta = parseRetainedFigMeta(files, futureoxArchive)
+  const retainedLineBoxes = retainedMeta.lineBoxBaselines
   assertFigSourceLayerCount(source.length)
   const records = new Map<string, any>()
   const removedIds = new Set<string>()
@@ -1940,7 +1924,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       targetNode.fontSize = Number.isFinite(rec.fontSize) && rec.fontSize >= 1 ? Math.min(4096, rec.fontSize) : defaultFontSize
       targetNode.textStyle = {
         ...defaultTextStyle(),
-        wrap: rec.textAutoResize !== 'WIDTH_AND_HEIGHT',
+        wrap: rec.textAutoResize !== 'WIDTH_AND_HEIGHT' || hasFiniteFigMaxWidth(rec),
         paragraphSpacing: rec.paragraphSpacing || 0,
         paragraphIndent: rec.paragraphIndent || 0,
         ...(Number.isFinite(rec.listSpacing) && rec.listSpacing >= 0 && rec.listSpacing <= 10000
@@ -2849,6 +2833,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       }
     }
   }
+  applyRetainedFigMeta(doc, records, ids, futureoxArchive, retainedMeta)
   shareImportedRasters(doc, emptySystem)
   const diagnostics = (doc.designSystem?.sketchContainers?.figDocument as { diagnostics?: UnsupportedFeatureDiagnostic[] } | undefined)?.diagnostics
   return {

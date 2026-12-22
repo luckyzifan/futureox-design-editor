@@ -4392,7 +4392,7 @@ impl Fonts {
                         .min(boundaries.len() - 1)];
                     let hanging = is_hanging(glyph);
                     glyph.x += x;
-                    glyph.y += baseline_y;
+                    glyph.y += baseline_y - line::cluster_baseline_offset(runs, glyph.cluster, style);
                     glyph.ink_offset.y += ink_y;
                     x += glyph.advance;
                     if space_extra > 0. && !hanging && text[glyph.byte..].starts_with(' ') {

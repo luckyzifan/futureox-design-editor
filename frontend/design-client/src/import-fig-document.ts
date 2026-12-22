@@ -1,6 +1,7 @@
 import type { DesignDocument, Effect, Paint, RulerGuide, Stroke, TextStyle } from './model'
 import { defaultTextStyle } from './model'
 import { applyFigTextLayout, figTextCase, parseFigFontStyle } from './import-fig-text'
+import { hasFiniteFigMaxWidth } from './import-fig-sketch-retention'
 import { figLayoutGrids } from './import-fig-properties'
 import { isFigCodeLayerRecord, isFigShaderPaint } from './import-fig-nodes'
 import type { UnsupportedFeatureDiagnostic } from './import-svg'
@@ -67,7 +68,7 @@ function textStyleOf(record: FigRecord, warnings: Warnings) {
   const style: TextStyle & { fontSize?: number } = {
     ...defaultTextStyle(),
     fontSize,
-    wrap: record.textAutoResize !== 'WIDTH_AND_HEIGHT',
+    wrap: record.textAutoResize !== 'WIDTH_AND_HEIGHT' || hasFiniteFigMaxWidth(record),
     paragraphSpacing: record.paragraphSpacing || 0,
     paragraphIndent: record.paragraphIndent || 0,
     align: record.textAlignHorizontal === 'CENTER' ? 'center' as const
