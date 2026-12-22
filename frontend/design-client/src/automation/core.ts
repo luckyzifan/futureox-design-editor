@@ -983,7 +983,10 @@ export class DesignAutomationApi {
       if (fullyCloned || clonedNodeIds.has(id)) return
       const node = candidate.nodes[id]
       if (!node) return
-      candidate.nodes[id] = { ...node }
+      // Nested authored facets (layout, sizing, textStyle, constraints, ...)
+      // are patched leaf-by-leaf in place by the granular extensions. A
+      // shallow node copy would mutate the previous published snapshot.
+      candidate.nodes[id] = structuredClone(node)
       clonedNodeIds.add(id)
     }
     const cloneNodeChildren = (id: string) => {
@@ -1172,12 +1175,42 @@ export class DesignAutomationApi {
       revision: this.editor.state.version, pageId: this.editor.state.page, selection: [...this.editor.state.selection],
       canUndo: this.editor.canUndo, canRedo: this.editor.canRedo }
     let committed = false, committedResult: unknown
-    if (!equalValue(before, candidate)) {
+    // The mutable draft shares every untouched node with `before`. Publish the
+    // exact changed rows instead of replacing the whole node table so large
+    // documents keep a complete changed-node witness and immutable sharing.
+    const changedNodeIds: string[] = []
+    const removedNodeIds: string[] = []
+    if (candidate !== before) {
+      for (const id of Object.keys(candidate.nodes)) {
+        if (!Object.hasOwn(before.nodes, id) || candidate.nodes[id] !== before.nodes[id]) changedNodeIds.push(id)
+      }
+      for (const id of Object.keys(before.nodes)) {
+        if (!Object.hasOwn(candidate.nodes, id)) removedNodeIds.push(id)
+      }
+    }
+    const changedRootKeys: string[] = []
+    if (candidate !== before) {
+      for (const key of Object.keys(candidate) as (keyof DesignDocument)[]) {
+        if (key === 'nodes') continue
+        if (!Object.hasOwn(before, key) || !Object.is(before[key], candidate[key])) changedRootKeys.push(key)
+      }
+      for (const key of Object.keys(before) as (keyof DesignDocument)[]) {
+        if (key !== 'nodes' && !Object.hasOwn(candidate, key)) changedRootKeys.push(key)
+      }
+    }
+    const changed = changedNodeIds.length > 0 || removedNodeIds.length > 0 || changedRootKeys.length > 0
+    if (changed) {
       const amendLast = this.undoPolicy?.amendLast?.() ?? false
       const changeResult = this.editor.change(label, draft => {
         if (draft.id !== candidate.id) fail('document_mismatch', 'Cannot replace the document identity')
-        for (const key of Object.keys(draft)) if (!Object.hasOwn(candidate, key)) delete (draft as unknown as Record<string, unknown>)[key]
-        Object.assign(draft, candidate)
+        for (const key of changedRootKeys) {
+          if (!Object.hasOwn(candidate, key)) delete (draft as unknown as Record<string, unknown>)[key]
+          else (draft as unknown as Record<string, unknown>)[key] = (candidate as unknown as Record<string, unknown>)[key]
+        }
+        for (const id of removedNodeIds) delete (draft.nodes as Record<string, unknown>)[id]
+        for (const id of changedNodeIds) {
+          if (Object.hasOwn(candidate.nodes, id)) (draft.nodes as Record<string, unknown>)[id] = candidate.nodes[id]
+        }
       }, undefined, undefined, 'automation', 'other', undefined, amendLast)
       if (changeResult?.status === 'rejected') fail('commit_failed', changeResult.message || this.editor.state.message)
       if (changeResult?.status === 'committed') {

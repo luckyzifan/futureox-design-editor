@@ -13,6 +13,7 @@ export function createPluginLayoutTracker() {
   let dirtyAll = false
   const dirtyIds = new Set<string>()
   let dirtyParents: Map<string, string> | null = null
+  let afterParents: Map<string, string> | null = null
 
   function nodeLayoutSensitive(doc: DesignDocument, id: string | undefined): boolean {
     if (!id) return false
@@ -24,11 +25,38 @@ export function createPluginLayoutTracker() {
     return hasSketchSmartLayout(doc, node)
   }
 
+  function needsKernelResolution(doc: DesignDocument, id: string | undefined): boolean {
+    if (!id) return false
+    const node = doc.nodes[id]
+    if (!node) return false
+    return !!node.component || !!node.componentSet || !!node.instance || !!node.instanceOrigin ||
+      !!node.connector || !!node.booleanOperation ||
+      Object.keys(node.bindings || {}).length > 0 || Object.keys(node.styleRefs || {}).length > 0 ||
+      Object.keys(node.variableModes || {}).length > 0
+  }
+
+  function layoutAffected(doc: DesignDocument, id: string): boolean {
+    if (nodeLayoutSensitive(doc, id) || needsKernelResolution(doc, id)) return true
+    afterParents ??= allParents(doc)
+    let parent = afterParents.get(id)
+    for (let depth = 0; parent && doc.nodes[parent] && depth < 256; depth++) {
+      if (nodeLayoutSensitive(doc, parent) || needsKernelResolution(doc, parent)) return true
+      parent = afterParents.get(parent)
+    }
+    return false
+  }
+
   function reset() {
     needsLayout = false
     dirtyAll = false
     dirtyIds.clear()
     dirtyParents = null
+    afterParents = null
+  }
+
+  function markDirty(id: string) {
+    dirtyIds.add(id)
+    needsLayout = true
   }
 
   function markOperations(
@@ -38,50 +66,77 @@ export function createPluginLayoutTracker() {
     afterDoc: DesignDocument,
   ) {
     if (!operationsMayNeedLayout(operations)) return
-    needsLayout = true
     for (let index = 0; index < operations.length; index++) {
       const operation = operations[index]
       const params = operation.params ?? {}
       const result = results[index]?.result as { id?: unknown } | null | undefined
       if (operation.method === 'node.update') {
         if (Array.isArray(params.ids)) {
-          for (const id of params.ids) if (typeof id === 'string') dirtyIds.add(id)
+          const patch = params.patch && typeof params.patch === 'object' && !Array.isArray(params.patch)
+            ? params.patch as Record<string, unknown> : null
+          const materialized = !!patch && ('fills' in patch || 'strokes' in patch || 'bindings' in patch ||
+            'styleRefs' in patch || 'variableModes' in patch)
+          for (const id of params.ids) {
+            if (typeof id !== 'string') continue
+            if (materialized || layoutAffected(afterDoc, id)) markDirty(id)
+          }
           continue
         }
+        needsLayout = true
         dirtyAll = true
         continue
       }
       if (operation.method === 'node.create') {
         const created = typeof result?.id === 'string' ? result.id : typeof params.id === 'string' ? params.id : null
         if (created) {
-          dirtyIds.add(created)
-          if (typeof params.parentId === 'string' && nodeLayoutSensitive(afterDoc, params.parentId))
-            dirtyIds.add(params.parentId)
-        } else dirtyAll = true
+          if (layoutAffected(afterDoc, created)) markDirty(created)
+          if (typeof params.parentId === 'string' && layoutAffected(afterDoc, params.parentId))
+            markDirty(params.parentId)
+        } else {
+          needsLayout = true
+          dirtyAll = true
+        }
         continue
       }
       if (operation.method === 'node.move') {
         const moved = Array.isArray(params.ids) ? params.ids.filter((id): id is string => typeof id === 'string') : []
+        let layoutMoved = false
         for (const id of moved) {
-          dirtyIds.add(id)
           if (beforeDoc.nodes[id]) {
             dirtyParents ??= allParents(beforeDoc)
             const oldParent = dirtyParents.get(id)
-            if (oldParent && nodeLayoutSensitive(beforeDoc, oldParent)) dirtyIds.add(oldParent)
+            if (oldParent && (nodeLayoutSensitive(beforeDoc, oldParent) || needsKernelResolution(beforeDoc, oldParent))) {
+              markDirty(oldParent)
+              layoutMoved = true
+            }
+          }
+          if (layoutAffected(afterDoc, id)) {
+            markDirty(id)
+            layoutMoved = true
           }
         }
-        if (typeof params.parentId === 'string' && nodeLayoutSensitive(afterDoc, params.parentId))
-          dirtyIds.add(params.parentId)
+        if (typeof params.parentId === 'string' && layoutAffected(afterDoc, params.parentId)) {
+          markDirty(params.parentId)
+          layoutMoved = true
+        }
+        if (layoutMoved) {
+          for (const id of moved) markDirty(id)
+        }
         continue
       }
       if (operation.method === 'variable.bind' || operation.method === 'variable.unbind' ||
           operation.method === 'style.apply' || operation.method === 'style.unapply') {
-        if (typeof params.nodeId === 'string') { dirtyIds.add(params.nodeId); continue }
+        if (typeof params.nodeId === 'string') {
+          markDirty(params.nodeId)
+          continue
+        }
+        needsLayout = true
         dirtyAll = true
         continue
       }
       // Deletions, style updates, layout/component/boolean mutations and other
       // host extensions may reflow arbitrary nodes; resolve fail-closed.
+      needsLayout = true
       dirtyAll = true
     }
   }
