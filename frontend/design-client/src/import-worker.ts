@@ -14,7 +14,7 @@ import { nodeFromKernel } from './document-patch'
 import { prepareSketchLayers } from './sketch-import-ids'
 type FileJob = { name: string; format: PreparedImportFormat | 'sketch-library'; prepareRuntime?: DocumentPreparationRuntime } & ({ bytes: ArrayBuffer } | { file: File })
   | { document: DesignDocument; format: 'sketch-export' }
-  | { document: DesignDocument; format: 'sketch-export-report'; meshRasterSize?: number }
+  | { document: DesignDocument; format: 'sketch-export-report'; meshRasterSize?: number; resolveFontConflicts?: boolean }
   | { document: DesignDocument; format: 'sketch-export-baked'; meshRasterSize?: number }
   | { document: DesignDocument; format: 'sketch-export-image-appearance' }
   | { document: DesignDocument; format: 'fig-export'; pageId?: string; cancellation?: SharedArrayBuffer }
@@ -97,7 +97,11 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
       }
       const source = serializeDocumentJson(event.data.document)
       const meshRasterSize = event.data.meshRasterSize
-      const options = JSON.stringify(meshRasterSize === undefined ? {} : { meshRasterSize })
+      const resolveFontConflicts = event.data.resolveFontConflicts
+      const options = JSON.stringify({
+        ...(meshRasterSize === undefined ? {} : { meshRasterSize }),
+        ...(resolveFontConflicts === undefined ? {} : { resolveFontConflicts }),
+      })
       const [archive, notices] = typeof kernel.export_sketch_report_options_json === 'function'
         ? kernel.export_sketch_report_options_json(source, options)
         : kernel.export_sketch_report_json(source)
@@ -157,7 +161,7 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
       const source = serializeDocumentJson(doc)
       const limit = 32 * 1024 * 1024
       let font: Uint8Array | undefined
-      if (source.length <= limit && Object.keys(doc.nodes).length <= 1024 &&
+      if (source.length <= limit &&
           (!doc.colorManagement || doc.colorManagement.documentSpace === 'srgb')) {
         // A thumbnail may use the same local fallback as the editor.
         // No preview resource is required for the actual FIG document.
@@ -183,7 +187,7 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
       const source = serializeDocumentJson(doc)
       const limit = 32 * 1024 * 1024
       let font: Uint8Array | undefined
-      if (source.length <= limit && Object.keys(doc.nodes).length <= 1024 &&
+      if (source.length <= limit &&
           (!doc.colorManagement || doc.colorManagement.documentSpace === 'srgb')) {
         font = Object.values(doc.nodes).some(n => n.kind === 'text')
           ? await readKernelAsset('/fonts/NotoSansSC.ttf', limit, AbortSignal.timeout(5000)).catch(() => undefined)

@@ -1,6 +1,8 @@
 //! Regression coverage for #4823: Sketch compatibility export must report every
 //! silent loss through structured notices, allow mesh bake resolution changes,
 //! and expose structured refusal codes without leaking raw layer UUIDs.
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use futureox_design_kernel::font::FontResource;
 use futureox_design_kernel::interop::{
     SketchExportOptions, export_sketch, export_sketch_report, export_sketch_report_with_options,
     read_zip_public,
@@ -264,12 +266,103 @@ fn sketch_refusals_are_structured_and_localizable() {
     assert!(error.contains("Sketch export cannot preserve editable 3D effects"));
 }
 
+fn duplicate_font_document() -> Document {
+    let first = include_bytes!(
+        "../../../../frontend/design-client/public/fonts/poppins/Poppins-Regular.ttf"
+    );
+    let second = include_bytes!(
+        "../../../../frontend/design-client/public/fonts/poppins/v2.000/Poppins-Regular.ttf"
+    );
+    let mut doc: Document = serde_json::from_value(json!({
+        "schemaVersion": 42,
+        "id": "doc-5142",
+        "name": "Duplicate embedded fonts",
+        "pages": [{
+            "id": "page",
+            "name": "Page",
+            "background": "#ffffff",
+            "children": ["text-a", "text-b"]
+        }],
+        "nodes": {
+            "text-a": {
+                "id": "text-a", "kind": "text", "name": "A", "text": "Hello",
+                "width": 160, "height": 40, "fontSize": 16,
+                "transform": [1, 0, 0, 1, 0, 0],
+                "textStyle": {"fontId": "poppins-a"}
+            },
+            "text-b": {
+                "id": "text-b", "kind": "text", "name": "B", "text": "World",
+                "width": 160, "height": 40, "fontSize": 16,
+                "transform": [1, 0, 0, 1, 0, 60],
+                "textStyle": {"fontId": "poppins-b"}
+            }
+        }
+    }))
+    .unwrap();
+    for (id, bytes) in [
+        ("poppins-a", first.as_slice()),
+        ("poppins-b", second.as_slice()),
+    ] {
+        doc.fonts.insert(
+            id.into(),
+            FontResource {
+                family: "Poppins".into(),
+                data: STANDARD.encode(bytes).into(),
+                index: 0,
+                postscript: Some("Poppins-Regular".into()),
+            },
+        );
+    }
+    doc.validate()
+        .expect("duplicate-font fixture must validate");
+    doc
+}
+
+#[test]
+fn sketch_font_conflict_refuses_by_default_and_resolves_on_explicit_continue() {
+    let doc = duplicate_font_document();
+    let before = serde_json::to_value(&doc).unwrap();
+    let error = export_sketch(&doc).unwrap_err().to_string();
+    assert!(
+        error.contains("[sketch-refusal:font-conflict]"),
+        "missing structured font conflict: {error}"
+    );
+    assert!(
+        error.contains("Conflicting embedded fonts share Sketch PostScript name `Poppins-Regular`"),
+        "{error}"
+    );
+
+    let options = SketchExportOptions::from_json(r#"{"resolveFontConflicts":true}"#).unwrap();
+    assert!(options.resolve_font_conflicts);
+    let (bytes, notes) = export_sketch_report_with_options(&doc, options).unwrap();
+    assert!(
+        notes
+            .iter()
+            .any(|note| note == "Sketch: duplicate-embedded-font-dropped:Poppins-Regular"),
+        "missing duplicate-font diagnostic: {notes:?}"
+    );
+    let files = read_zip_public(&bytes).unwrap();
+    let document: Value = serde_json::from_slice(files.get("document.json").unwrap()).unwrap();
+    let references = document["fontReferences"].as_array().unwrap();
+    assert_eq!(references.len(), 1);
+    assert_eq!(references[0]["postscriptNames"], json!(["Poppins-Regular"]));
+    let reopened = futureox_design_kernel::interop::import_sketch_report(&bytes).unwrap();
+    assert_eq!(reopened.document.fonts.len(), 1);
+    assert_eq!(serde_json::to_value(&doc).unwrap(), before);
+    assert!(export_sketch_report_with_options(&doc, SketchExportOptions::default()).is_err());
+}
+
 #[test]
 fn sketch_export_options_reject_invalid_mesh_resolution() {
     assert!(SketchExportOptions::from_json(r#"{"meshRasterSize":4096}"#).is_err());
+    assert!(SketchExportOptions::from_json(r#"{"resolveFontConflicts":"yes"}"#).is_err());
     assert!(SketchExportOptions::from_json("not json").is_err());
     assert!(
         SketchExportOptions::from_json(r#"{"meshRasterSize":256}"#)
             .is_ok_and(|options| options.mesh_raster_size == 256)
+    );
+    assert!(
+        SketchExportOptions::from_json(r#"{"resolveFontConflicts":true}"#)
+            .is_ok_and(|options| options.resolve_font_conflicts)
     );
 }

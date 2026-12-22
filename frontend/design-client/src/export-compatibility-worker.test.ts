@@ -1,3 +1,4 @@
+import { unzipSync, strFromU8 } from 'fflate'
 import { parseDocumentJson } from './document-compact-json'
 import { afterAll, beforeAll, expect, test, vi } from 'vitest'
 import { blank, effect, node, paint, stroke, type DesignDocument, type DesignNode } from './model'
@@ -83,6 +84,26 @@ test('FIG copy reports all discarded effect kinds and preserves source bytes', a
   const restored = importFig(new Uint8Array(copy.bytes)).document
   expect(Object.values(restored.nodes)[0].effects).toEqual([])
   expect(JSON.stringify(doc)).toEqual(before)
+})
+
+test.each(['fig-export', 'fig-export-relaxed'] as const)('%s keeps the first-page thumbnail above 1024 nodes (#5143)', async format => {
+  const doc = blank('Large FIG preview')
+  doc.schemaVersion = 38
+  for (let index = 0; index < 1100; index++) {
+    const layer = node('rectangle', (index % 40) * 5, Math.floor(index / 40) * 5, 4, 4)
+    doc.nodes[layer.id] = layer
+    doc.pages[0].children.push(layer.id)
+  }
+  const result = await send(format, doc)
+  expect(result.error).toBeUndefined()
+  const archive = unzipSync(new Uint8Array(result.bytes))
+  const meta = JSON.parse(strFromU8(archive['meta.json']))
+  expect(meta.thumbnail_source).toBe('first-page')
+  const thumbnail = archive['thumbnail.png']
+  expect(thumbnail).toBeDefined()
+  const png = new DataView(thumbnail.buffer, thumbnail.byteOffset, thumbnail.byteLength)
+  expect(png.getUint32(0)).toBe(0x89504e47)
+  expect(png.getUint32(16)).toBeGreaterThan(32)
 })
 
 test('one file-worker job publishes complete sibling files with notices and rejects relaxed FIG conversion', async () => {

@@ -286,6 +286,32 @@ export function createExportActions({
         desktopPet.event('export')
         const summary = locale === 'en' ? 'Compatibility .fig copy exported.' : '已导出兼容 .fig 副本。'
         editor.notify(omittedPresetFormats.length ? figPresetOmissionMessage(omittedPresetFormats, locale) : summary)
+      } else if (prompt.fallback === 'dedupe-fonts') {
+        const hasMesh = sketchExportMeshPresent(prompt.document)
+        let meshRasterSize = DEFAULT_SKETCH_MESH_RASTER_SIZE
+        const resolveFontConflicts = true
+        let report = await exportSketchReportInWorker(prompt.document, request.signal, { meshRasterSize, resolveFontConflicts })
+        if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
+        if (report.notices.length || hasMesh) {
+          const choice = await sketchReview.approve(report.notices, request.signal, { hasMesh })
+          if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
+          if (!choice.approved) { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
+          if (hasMesh && choice.meshRasterSize !== meshRasterSize) {
+            meshRasterSize = choice.meshRasterSize
+            report = await exportSketchReportInWorker(prompt.document, request.signal, { meshRasterSize, resolveFontConflicts })
+            if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
+          }
+        }
+        const { bytes, notices } = report
+        const saved = await saveSingleExportBytes(`${prompt.label || 'design'}.sketch`, bytes, { locale })
+        if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
+        if (saved.status === 'cancelled') { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
+        if (saved.status !== 'ok') { trace.result(ActionOutcome.rejected, ActionReason.validation); desktopPet.event('error'); editor.notify(saved.message); return }
+        trace.result(ActionOutcome.observed)
+        desktopPet.event('export')
+        setExportRefusalChoice(null)
+        const noticesText = notices.length ? ' ' + notices.map(notice => sketchExportNoticeText(notice, locale)).join(' ') : ''
+        notifySketchReady(sketchExportReadyBaseText(notices.length ? 'notices' : 'plain', locale) + noticesText)
       } else if (prompt.fallback === 'rasterize-png') {
         const pageId = prompt.pageId && prompt.document.pages.some(page => page.id === prompt.pageId)
           ? prompt.pageId : prompt.document.pages[0]?.id

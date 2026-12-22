@@ -303,10 +303,10 @@ export function sketchExportBlockedLayers(
 }
 
 /** Fallback the refusal dialog can offer: explicit vector baking for geometry,
- * or rasterized PNG export for unsupported features that have no editable
- * Sketch carrier. */
-export function sketchExportFallbackKind(error: unknown): 'bake' | 'rasterize-png' | undefined {
-  if (sketchFontConflict(error)) return undefined
+ * duplicate-font omission for a Sketch PostScript-name conflict, or rasterized
+ * PNG export for unsupported features that have no editable Sketch carrier. */
+export function sketchExportFallbackKind(error: unknown): 'bake' | 'rasterize-png' | 'dedupe-fonts' | undefined {
+  if (sketchFontConflict(error)) return 'dedupe-fonts'
   const text = errorText(error)
   // Worker/timeout/validation failures are not refusal classes; they keep the
   // persistent toast path instead of opening an export-decision dialog.
@@ -328,6 +328,11 @@ function isKnownSketchRefusal(error: unknown): boolean {
 /** Per-layer lossy notices the Sketch encoder recorded, in the same
  * `Sketch: <note>` form re-import warnings use. */
 const NOTICES: readonly { match: RegExp; zh: (m: RegExpExecArray) => string; en: (m: RegExpExecArray) => string }[] = [
+  {
+    match: /^(?:Sketch:\s*)?duplicate-embedded-font-dropped:(.+)$/,
+    zh: m => `已从 Sketch 副本中省略重复的内嵌字体「${cleanLabel(m[1])}」；Sketch 每个 PostScript 名称只保留一份内嵌字体。`,
+    en: m => `Duplicate embedded font “${cleanLabel(m[1])}” was omitted from the Sketch copy; Sketch keeps only one embedded font per PostScript name.`,
+  },
   {
     match: /^(?:Sketch:\s*)?fill-diamond->radial$/,
     zh: () => '菱形渐变已近似为径向渐变：Sketch 只支持线性、径向和角度渐变。',
@@ -423,8 +428,8 @@ export function sketchExportFailureText(
   if (name) {
     return bilingual(
       locale,
-      `无法导出 Sketch：文档内嵌的两个字体共用 PostScript 名称「${name}」，无法无损区分。请先统一或移除重复的内嵌字体后再导出。`,
-      `Cannot export Sketch: two embedded fonts share the PostScript name “${name}” and cannot be distinguished losslessly. Unify or remove the duplicate embedded font, then export again.`,
+      `无法导出 Sketch：文档内嵌的两个字体共用 PostScript 名称「${name}」。可以省略重复字体并继续导出兼容副本；源文档保持不变。`,
+      `Cannot export Sketch losslessly: two embedded fonts share the PostScript name “${name}”. You can omit the duplicate font and continue exporting a compatibility copy; the source document stays unchanged.`,
     )
   }
   const context: RefusalContext = {

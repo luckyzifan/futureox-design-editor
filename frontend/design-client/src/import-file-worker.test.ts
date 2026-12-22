@@ -475,6 +475,18 @@ test('export worker budgets scale with document workload and stay bounded', () =
   expect(exportWorkerBudgetMs(nodesDocument(50_000))).toBe(EXPORT_WORKER_MAX_BUDGET_MS)
 })
 
+test('Sketch report forwards explicit font-conflict resolution to the owned worker', async () => {
+  installWorker()
+  const pending = exportSketchReportInWorker(blank(), undefined, { meshRasterSize: 256, resolveFontConflicts: true })
+  const worker = ImportWorker.instances[0]
+  expect(worker.postMessage.mock.calls[0][0]).toMatchObject({
+    format: 'sketch-export-report', meshRasterSize: 256, resolveFontConflicts: true,
+  })
+  worker.reply({ bytes: new ArrayBuffer(4), notices: [] })
+  await pending
+  expect(worker.terminate).toHaveBeenCalledOnce()
+})
+
 test('a large Sketch export uses its scaled timeout budget and localizes the timeout', async () => {
   installWorker(); vi.useFakeTimers()
   const pending = exportSketchReportInWorker(nodesDocument(2_000))

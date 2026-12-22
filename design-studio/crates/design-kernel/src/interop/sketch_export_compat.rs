@@ -12,9 +12,10 @@ pub struct SketchExportOptions {
     /// mesh rasterizer to 8..=2048. Defaults to 512 instead of the historical
     /// silently blurry 192 px bake (#4823).
     pub mesh_raster_size: u32,
-    /// When true (compatibility export), deterministically deduplicate
+    /// When true (explicit compatibility copy), deterministically deduplicate
     /// conflicting embedded fonts that share a Sketch PostScript name instead
-    /// of refusing the whole export (#4996). Strict export leaves this false.
+    /// of refusing the whole export (#4996, #5142). Strict export leaves this
+    /// false so the host can present the explicit continue choice first.
     pub resolve_font_conflicts: bool,
 }
 
@@ -40,6 +41,12 @@ impl SketchExportOptions {
                 return Err("Invalid mesh raster resolution".into());
             };
             options.mesh_raster_size = size as u32;
+        }
+        if let Some(resolve) = value.get("resolveFontConflicts") {
+            let Some(resolve) = resolve.as_bool() else {
+                return Err("Invalid font conflict resolution option".into());
+            };
+            options.resolve_font_conflicts = resolve;
         }
         Ok(options)
     }

@@ -1022,6 +1022,32 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         setStatus(omittedPresetFormats.length
           ? figPresetOmissionMessage(omittedPresetFormats, locale)
           : tx(`已导出兼容副本 ${saved.displayName}`, `Exported compatibility copy ${saved.displayName}`))
+      } else if (prompt.fallback === 'dedupe-fonts') {
+        const hasMesh = sketchExportMeshPresent(prompt.document)
+        let meshRasterSize = DEFAULT_SKETCH_MESH_RASTER_SIZE
+        let report = await workers.exportSketchReportInWorker(prompt.document, controller.signal, { meshRasterSize, resolveFontConflicts: true })
+        if (!current()) return
+        if (report.notices.length || hasMesh) {
+          const choice = await sketchReview.approve(report.notices, controller.signal, { hasMesh })
+          if (!current()) return
+          if (!choice.approved) { setStatus(tx('已取消导出', 'Export cancelled')); return }
+          if (hasMesh && choice.meshRasterSize !== meshRasterSize) {
+            meshRasterSize = choice.meshRasterSize
+            report = await workers.exportSketchReportInWorker(prompt.document, controller.signal, { meshRasterSize, resolveFontConflicts: true })
+            if (!current()) return
+          }
+        }
+        const { bytes, notices } = report
+        const saved = await saveSingleExport(filename(prompt.label) + '.sketch',
+          new Blob([new Uint8Array(bytes).buffer], { type: 'application/zip' }),
+          { title: tx('导出选区为 Sketch', 'Export selection as Sketch') })
+        if (controller.signal.aborted || request.current !== controller) return
+        if (saved.status === 'cancelled') { setStatus(tx('已取消导出', 'Export cancelled')); return }
+        if (saved.status !== 'ok') throw new Error(saved.message)
+        setRevealToken(saved.revealToken ?? null)
+        setRefusalChoice(null)
+        const noticesText = notices.length ? ' ' + notices.map(notice => sketchExportNoticeText(notice, locale)).join(' ') : ''
+        setStatus(tx(`已导出 ${saved.displayName}。`, `Exported ${saved.displayName}. `) + noticesText)
       } else if (prompt.fallback === 'rasterize-png') {
         const pageId = prompt.pageId && prompt.document.pages.some(page => page.id === prompt.pageId)
           ? prompt.pageId : prompt.document.pages[0]?.id

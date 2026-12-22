@@ -56,6 +56,7 @@ for(const format of ['zip','folder'])for(const reopen of [false,true])it('offici
   const page=JSON.parse(strFromU8(entries[pagePath!]))
   const nativeGroup=page.layers.find((x:{name:string})=>x.name===group.name)
   expect(nativeGroup).toMatchObject({_class:'group',frame:{width:200,height:200}})
+  expect(nativeGroup.clippingBehavior).toBeUndefined()
   for(const label of ['Unmarked artboard'])
    expect(page.layers.find((x:{name:string})=>x.name===label)).toMatchObject({_class:'artboard'})
   expect(nativeGroup.layers).toHaveLength(1)
@@ -83,6 +84,7 @@ for(const format of ['zip','folder'])for(const reopen of [false,true])it('offici
   const coldLayer=cRestored.nodes[group.id]
   const cAfter=rendered(cRestored)
   expect.soft(wire._class).toBe('artboard')
+  expect.soft(wire.clippingBehavior).toBe(1)
   expect.soft(coldLayer).toMatchObject({kind:'frame',clip:true,width:80,height:80})
   expect.soft(sha(cAfter)).toBe(sha(clippedPixels))
   expect(page.layers.find((x:{name:string})=>x.name==='Clipped marked artboard')).toMatchObject({_class:'artboard'})

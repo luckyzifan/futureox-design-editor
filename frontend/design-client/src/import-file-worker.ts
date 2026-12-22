@@ -174,11 +174,17 @@ export function exportSketchInWorker(document: DesignDocument, signal?: AbortSig
 /** Compatibility export that also returns the per-layer lossy notices the
  * encoder recorded (`Sketch: fill-diamond->radial`), so the desktop export
  * worker reports the same specific loss the MCP path re-derives on re-import. */
-export function exportSketchReportInWorker(document: DesignDocument, signal?: AbortSignal, options?: { meshRasterSize?: number }):
+export function exportSketchReportInWorker(document: DesignDocument, signal?: AbortSignal, options?: { meshRasterSize?: number; resolveFontConflicts?: boolean }):
   Promise<{ bytes: Uint8Array; notices: string[] }> {
   const maxBytes = exportByteLimit()
   const meshRasterSize = options?.meshRasterSize
-  return runFileWorker({ format: 'sketch-export-report', document, ...(meshRasterSize === undefined ? {} : { meshRasterSize }) }, [], 'Sketch 导出', (message) => {
+  const resolveFontConflicts = options?.resolveFontConflicts
+  return runFileWorker({
+    format: 'sketch-export-report',
+    document,
+    ...(meshRasterSize === undefined ? {} : { meshRasterSize }),
+    ...(resolveFontConflicts === undefined ? {} : { resolveFontConflicts }),
+  }, [], 'Sketch 导出', (message) => {
     const bytes = exportBytes(message, maxBytes, 'Sketch')
     const notices = message.notices
     if (!Array.isArray(notices) || notices.length > 64 ||

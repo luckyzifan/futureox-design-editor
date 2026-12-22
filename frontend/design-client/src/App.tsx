@@ -2881,6 +2881,25 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     }
     return desktopSession ? desktopSession.openPending(payload => handleDelegatedNativeOpen(payload)) : false
   }
+  async function importDesignFormats(): Promise<boolean> {
+    if (!ready || switching || desktopStatus.busy || editor.interactionActive || !commitPendingEdits(editor)) return false
+    fileImports.invalidate()
+    if (desktopSession && desktop?.openFileDialog) {
+      setHomeImportError('')
+      const outcome = await desktopSession.openDialog()
+      if (outcome.status === 'opened') { resumeEditor(); return true }
+      if (outcome.status === 'error') {
+        const message = importFailureText(outcome.message, locale, !showHome) ?? outcome.message
+        if (showHome) setHomeImportError(message)
+        throw new Error(message)
+      }
+      if (outcome.status === 'delegated') return handleDelegatedNativeOpen(outcome.payload, { throwOnError: true })
+      return false
+    }
+    importMode.current = 'open'
+    file.current?.click()
+    return false
+  }
   async function openLocalDesign(): Promise<boolean | 'pending'> {
     if (!ready || switching || desktopStatus.busy || editor.interactionActive || !commitPendingEdits(editor)) return false
     fileImports.invalidate()
@@ -3788,7 +3807,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
                   <Plus size={15} />{source ? menuText.exportFull : menuText.exportCopy}
                   {desktopSession?.supportsWorkspace && !source && <kbd>{formatShortcutCombo(uiMode === 'sketch' ? 'Mod+Alt+Shift+S' : 'Mod+Shift+S', shortcutContext.platform)}</kbd>}
                 </button>
-                <button onClick={() => { fileImports.invalidate(); importMode.current = 'open'; file.current?.click(); setMenu(false) }}><FolderOpen size={15} />{menuText.importFormats}</button>
+                <button onClick={() => { setMenu(false); void importDesignFormats().catch(error => editor.notify(error instanceof Error ? error.message : String(error))) }}><FolderOpen size={15} />{menuText.importFormats}</button>
                 <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => { setMenu(false); void dispatchEditorCommand(editor, 'place-image') }}><ImagePlus size={15} />{menuText.placeImage}<kbd>{formatShortcutCombo('Mod+Shift+K', shortcutContext.platform)}</kbd></button>
                 {!source && desktop?.largeDocument && <button type="button" disabled={!ready || switching || desktopStatus.busy || editor.interactionActive} onClick={() => { if (!commitPendingEdits(editor)) return; setMenu(false); setLargeDocument({ openingToken: beginOpening('open') }) }}>{menuText.openLarge}</button>}
                 {uiMode === 'sketch' && (['inspect', 'edit'] as const).map(mode => <button type="button" key={mode} disabled={!ready || switching || desktopStatus.busy || s.busy || editor.interactionActive || !sketchCapabilities[mode]} title={sketchCapabilities[mode] ? (mode === 'inspect' ? menuText.sketchInspectTitle : menuText.sketchEditTitle) : menuText.sketchUnavailable} onClick={() => { if (!commitPendingEdits(editor)) return; fileImports.invalidate(); setMenu(false); setSketchMode(mode) }}>{mode === 'inspect' ? menuText.inspectSketch : menuText.editSketch}</button>)}
@@ -4144,10 +4163,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {!showHome && <><Suspense fallback={null}><ShortcutReference /></Suspense><Suspense fallback={null}><SketchRunScriptDialog editor={editor} /></Suspense></>}
       {showShapeBuilder && <ErrorBoundary variant="panel" label="形状生成器" onClose={() => setShowShapeBuilder(false)}><Suspense fallback={null}><ShapeBuilderDialog editor={editor} onClose={() => setShowShapeBuilder(false)} /></Suspense></ErrorBoundary>}
       {sketchMode && desktop && <NativeSketchDialog bridge={desktop} mode={sketchMode} suspended={!!desktopPrompt} onClose={() => setSketchMode(null)} returnFocus={fileMenuTrigger.current} onImportCompatibility={() => {
-        fileImports.invalidate()
-        importMode.current = 'open'
         setSketchMode(null)
-        window.setTimeout(() => file.current?.click(), 0)
+        window.setTimeout(() => void importDesignFormats().catch(error => editor.notify(error instanceof Error ? error.message : String(error))), 0)
       }} />}
       {showAnimation && <ErrorBoundary key={`animation:${editor.sessionGeneration}`} variant="panel" label="动画面板" onClose={() => { publishLiveAnimationSample(editor, null); setShowAnimation(false) }}><Suspense fallback={null}><AnimationPanel editor={editor} onPreviewSample={handleLiveAnimationSample} onClose={() => { publishLiveAnimationSample(editor, null); setShowAnimation(false) }} /></Suspense></ErrorBoundary>}
       {pluginPanelView === 'widgets' && <ErrorBoundary variant="panel" label="组件目录" onClose={() => setPluginPanelView(null)}>
