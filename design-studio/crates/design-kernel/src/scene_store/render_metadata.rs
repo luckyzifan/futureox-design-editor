@@ -60,6 +60,7 @@ impl<'de> Deserialize<'de> for RenderBindings {
                         "sketchSourceBitmap"
                         | "sketchSourceCoverImageFill"
                         | "sketchSourceGroup"
+                        | crate::sketch_keys::NATIVE_PASS_THROUGH
                         | "sketchPortableZoomBlur"
                         | "sketchIncludeBackgroundInInstance"
                         | "instanceOf"

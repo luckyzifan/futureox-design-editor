@@ -43,7 +43,8 @@ export function glass(this: GpuRendererHost,
       let field:Surface|undefined, axes:Uint32Array|undefined
       if(!this.scene.disableSparseGlass && this.driver.name==='webgpu' && this.driver.managed && !this.driver.hdr &&
           !this.driver.displayMath && !this.scene.softwareRaster && !n.captureReplay && exactBlendLattice([region,fieldRegion]) &&
-          fieldRegion.w*fieldRegion.h>=4096 && n.matrix[1]===0 && n.matrix[2]===0 && import.meta.env.VITE_DESIGN_GLASS_FIELD_AXES!=='0'){
+          fieldRegion.w*fieldRegion.h>=4096 && n.matrix[1]===0 && n.matrix[2]===0 && fx.glass?.material == null &&
+          import.meta.env.VITE_DESIGN_GLASS_FIELD_AXES!=='0'){
         const started=performance.now()
         const program=glass_field_program(regionJson,fieldRegionJson,new Float64Array(n.matrix),
           shapeJson,fxJson,sample)

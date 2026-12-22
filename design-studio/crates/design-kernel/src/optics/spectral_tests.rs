@@ -67,6 +67,37 @@ fn folded_glass_shader_addresses_reproduce_dense_field_words() {
 }
 
 #[test]
+fn sketch_glass_does_not_use_the_figma_axis_fold() {
+    use super::*;
+    let shape = GlassShape {
+        size: [300., 100.],
+        radius: 24.,
+        radii: None,
+    };
+    let basis = Rect::new(0, 0, 300, 100);
+    let sketch: GlassParameters = serde_json::from_value(serde_json::json!({
+        "depth": 10., "refraction": 0.85, "dispersion": 0.15,
+        "lightAngle": 45., "lightIntensity": 0.5, "material": "clear"
+    }))
+    .unwrap();
+    let matrix = Transform::default();
+    assert!(
+        GlassFieldProgram::new(basis, basis, shape, matrix, sketch.clone(), None)
+            .unwrap()
+            .is_none(),
+        "Sketch radial glass must not fold its varying straight-edge rays"
+    );
+    let mut figma = sketch;
+    figma.material = None;
+    assert!(
+        GlassFieldProgram::new(basis, basis, shape, matrix, figma, None)
+            .unwrap()
+            .is_some(),
+        "Figma glass keeps the axis-fold optimization"
+    );
+}
+
+#[test]
 fn constant_interior_is_bit_exact_for_every_proved_pixel_and_sample() {
     use super::*;
     let shape = GlassShape {

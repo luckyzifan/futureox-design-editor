@@ -1074,7 +1074,7 @@ fn single_backdrop_covered_by_root_halo(
     let Some((node, effect, matrix)) = consumer else {
         return false;
     };
-    if effect.sketch_backdrop {
+    if effect.sketch_backdrop || effect.is_sketch_glass() {
         // Sketch clamps to the entire captured shape, so the portable
         // Gaussian proof for a cropped single consumer does not apply.
         return false;
@@ -1083,7 +1083,12 @@ fn single_backdrop_covered_by_root_halo(
     if !(0..=2048).contains(&halo) {
         return false;
     }
-    let sigma = effect.backdrop_radius() * matrix.max_scale() / 2.;
+    let scale = matrix.max_scale();
+    let sigma = if effect.is_sketch_glass() {
+        effect.sketch_backdrop_sigma(scale)
+    } else {
+        effect.backdrop_radius() * scale / 2.
+    };
     let Ok(radii) = crate::effects::gaussian_box_radii(sigma) else {
         return false;
     };

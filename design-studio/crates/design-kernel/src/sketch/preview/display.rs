@@ -136,6 +136,8 @@ fn blend(v: &Value) -> Result<String> {
         "saturation",
         "color",
         "luminosity",
+        "plus-darker",
+        "plus-lighter",
     ];
     modes
         .get(code as usize)
@@ -478,6 +480,12 @@ impl Projection<'_> {
             self.warnings.insert(crate::interop::FADE_WARNING.into());
         }
         n.blend = blend(&style["contextSettings"])?;
+        if matches!(class, "group" | "artboard" | "frame" | "canvasFrame" | "symbolMaster")
+            && n.blend == "normal"
+            && n.opacity == 1.
+        {
+            n.blend = "pass-through".into();
+        }
         for (i, p) in array(style, "fills")
             .iter()
             .enumerate()
@@ -496,6 +504,18 @@ impl Projection<'_> {
         let opts = &style["borderOptions"];
         let mut miter_notes = Vec::new();
         let miter_limit = crate::interop::sketch_style_miter_limit(style, &mut miter_notes);
+        let marker_code = |key: &str| {
+            style
+                .get(key)
+                .and_then(Value::as_i64)
+                .or_else(|| opts.get(key).and_then(Value::as_i64))
+        };
+        let start_marker = marker_code("startMarkerType")
+            .map(|code| crate::interop::marker_of(code, &mut miter_notes))
+            .unwrap_or_default();
+        let end_marker = marker_code("endMarkerType")
+            .map(|code| crate::interop::marker_of(code, &mut miter_notes))
+            .unwrap_or_default();
         for note in miter_notes {
             self.warnings.insert(note);
         }
@@ -545,24 +565,48 @@ impl Projection<'_> {
                 center_dashes: crate::interop::sketch_center_dashes(opts),
                 visible: true,
                 width_profile: vec![],
-                start_marker: Default::default(),
-                end_marker: Default::default(),
+                start_marker,
+                end_marker,
             });
         }
-        for (key, kind) in [("shadows", "shadow"), ("innerShadows", "inner-shadow")] {
-            let entries = array(style, key);
-            let ordered: Vec<(usize, &Value)> = if key == "shadows" {
-                entries.iter().enumerate().rev().collect()
+        let mut outer_shadows = Vec::new();
+        let mut inline_inner = Vec::new();
+        for (i, e) in array(style, "shadows").iter().enumerate() {
+            if !yes(e, "isEnabled", true) {
+                continue;
+            }
+            let is_inner = yes(e, "isInnerShadow", false)
+                || num(e, "isInnerShadow", 0.) == 1.
+                || e.get("_class").and_then(Value::as_str) == Some("innerShadow");
+            if is_inner {
+                inline_inner.push((i, e));
             } else {
-                entries.iter().enumerate().collect()
-            };
-            for (i, e) in ordered
-                .into_iter()
-                .filter(|(_, e)| yes(e, "isEnabled", true))
-            {
+                outer_shadows.push((i, e));
+            }
+        }
+        let mut inner_shadows = Vec::new();
+        if inline_inner.is_empty() {
+            for (i, e) in array(style, "innerShadows").iter().enumerate() {
+                if yes(e, "isEnabled", true) {
+                    inner_shadows.push((i, e));
+                }
+            }
+        } else {
+            inner_shadows = inline_inner;
+        }
+        outer_shadows.reverse();
+        for (inner, entries) in [
+            (false, outer_shadows),
+            (true, inner_shadows),
+        ] {
+            for (i, e) in entries {
+                let context = e.get("contextSettings").unwrap_or(&Value::Null);
                 n.effects.push(Effect {
-                    id: format!("{id}:{key}{i}"),
-                    kind: kind.into(),
+                    id: format!(
+                        "{id}:{}{i}",
+                        if inner { "inner-shadow" } else { "shadow" }
+                    ),
+                    kind: if inner { "inner-shadow" } else { "shadow" }.into(),
                     visible: true,
                     radius: number(e, "blurRadius", 0.)?,
                     x: number(e, "offsetX", 0.)?,
@@ -570,8 +614,8 @@ impl Projection<'_> {
                     spread: number(e, "spread", 0.)?,
                     color: color(&e["color"])?,
                     // The color already carries Sketch's shadow alpha.
-                    opacity: 1.,
-                    blend: "normal".into(),
+                    opacity: number(context, "opacity", 1.)?.clamp(0., 1.),
+                    blend: blend(context)?,
                     amount: 0.,
                     glass: None,
                     texture: None,
@@ -579,8 +623,8 @@ impl Projection<'_> {
                     gradient_blur: None,
                     inactive_gradient_blur: None,
                     show_shadow_behind_node: None,
-                    shadow_knockout: kind == "shadow",
-                    sketch_shadow_offset: kind == "shadow",
+                    shadow_knockout: !inner,
+                    sketch_shadow_offset: !inner,
                     sketch_backdrop: false,
                     color_controls: None,
                     zoom_blur: None,
@@ -590,13 +634,13 @@ impl Projection<'_> {
             }
         }
         for (i, blur) in crate::interop::sketch_blurs(style).into_iter().enumerate() {
+            let blur_type = num(blur, "type", 0.) as i32;
             if crate::interop::legacy_sketch_group_blur(&v, style)
                 || !crate::interop::sketch_blur_enabled(blur)
-                || num(blur, "radius", 0.) <= 0.
+                || (blur_type != 4 && num(blur, "radius", 0.) <= 0.)
             {
                 continue;
             }
-            let blur_type = num(blur, "type", 0.) as i32;
             if blur_type == 4 {
                 if let Some(mut effect) =
                     crate::interop::sketch_glass(blur, crate::color::ColorSpace::Srgb)

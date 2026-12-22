@@ -2736,7 +2736,7 @@ export class Editor {
     const action = beginEditorAction(this, CanvasAction.create, ActionSource.unknown, 202)
     try {
     const n = node(kind, b.x, b.y, Math.max(1, b.width), Math.max(1, b.height))
-    if (interfacePreference.getSnapshot().uiMode === 'figma' && container(n)) n.blend = 'pass-through'
+    if (container(n)) n.blend = 'pass-through'
     if (network) n.network = network
     this.change(
       `创建${n.name}`,
@@ -3000,6 +3000,7 @@ export class Editor {
             && materializeGroupContent(doc, roots[0])
           if (hugGroup) inferred.padding = [0, 0, 0, 0]
           if (!sketch || target.kind !== 'section') target.kind = 'frame'
+          if (sketch && target.blend === 'normal' && target.opacity === 1) target.blend = 'pass-through'
           target.layout = { ...defaultLayout(), ...target.layout, mode: 'horizontal' }
           if (!applyInferredFrame(doc, target.id, inferred) && target.kind !== 'section' && target.children.length >= 2) {
             const tree = JSON.parse(
@@ -3032,6 +3033,7 @@ export class Editor {
       frame.name = roots.length === 1 ? autoLayoutWrapperName(this.state.doc.nodes[roots[0]], createdName) : createdName
       frame.fills = []
       frame.clip = false
+      frame.blend = 'pass-through'
       frame.layout = defaultLayout(); frame.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
       frame.transform = multiply(inverse(pm), translate(box.x - outset, box.y - outset))
       const result = this.change(sketch ? sketchStackHistoryLabel('create', pref.locale) : '创建自动布局', doc => {

@@ -422,7 +422,7 @@ pub(crate) fn sketch_center_dashes(options: &Value) -> bool {
 /// 6=OpenSquare, 7=FilledSquare. Open circle/square variants approximate to their
 /// filled kernel shapes and record a lossy note; the raw source code is also
 /// preserved via `sketchSourceMarkerTypes` for lossless round-trip.
-pub(super) fn marker_of(code: i64, lossy: &mut Vec<String>) -> crate::stroke::Marker {
+pub(crate) fn marker_of(code: i64, lossy: &mut Vec<String>) -> crate::stroke::Marker {
     use crate::stroke::Marker;
     match code {
         0 => Marker::None,

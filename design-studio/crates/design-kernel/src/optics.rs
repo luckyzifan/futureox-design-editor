@@ -46,7 +46,9 @@ impl GlassShape {
                 .corner_source
                 .as_ref()?
                 .rectangle_radii(node.width, node.height)?
-        } else if matches!(node.kind.as_str(), "rectangle" | "frame" | "section") {
+        } else if matches!(node.kind.as_str(), "rectangle" | "frame" | "section")
+            || node.has_group_glass()
+        {
             node.radii
         } else {
             return None;
@@ -341,7 +343,11 @@ impl GlassFieldProgram {
         sample: Option<usize>,
     ) -> Result<Option<Self>, String> {
         let geometry = Geometry::new(basis, shape, matrix, &glass, sample)?;
-        if rect.checked_intersect(basis) != Some(rect)
+        // Sketch liquid glass bends toward the layer centre, so the straight
+        // edge's displacement changes continuously along its tangent. The
+        // axis fold below is valid only for constant-edge-normal Figma glass.
+        if geometry.sketch
+            || rect.checked_intersect(basis) != Some(rect)
             || rect.empty()
             || matrix.0[1] != 0.
             || matrix.0[2] != 0.

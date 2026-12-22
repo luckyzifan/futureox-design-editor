@@ -157,6 +157,7 @@ export function applyLayoutAdd(doc: DesignDocument, plan: LayoutAddPlan) {
   }
   const target = doc.nodes[plan.target]
   if (target.kind !== 'section') target.kind = 'frame'
+  if (plan.sketch && target.blend === 'normal' && target.opacity === 1) target.blend = 'pass-through'
   target.layout = plan.layout; target.children = [...plan.childOrder]
   if (plan.sketch && (plan.layout.mode === 'horizontal' || plan.layout.mode === 'vertical')) {
     target.bindings = { ...target.bindings, sketchStack: 'true' }

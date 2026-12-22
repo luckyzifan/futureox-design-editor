@@ -1630,6 +1630,7 @@ impl Engine {
                 "sketchSourceBitmap",
                 "sketchSourceCoverImageFill",
                 "sketchSourceGroup",
+                crate::sketch_keys::NATIVE_PASS_THROUGH,
                 "sketchPortableZoomBlur",
                 crate::sketch_round::RECEIPT,
                 crate::sketch_round::IMPLICIT_RECEIPT,
@@ -6223,7 +6224,13 @@ impl Engine {
         let sketch_reduced_group = match page.children.as_slice() {
             [id] if self.images.sketch_png_footprint => doc.nodes.get(id).filter(|node| {
                 node.kind == "group"
-                    && node.blend == "normal"
+                    && (node.blend == "normal"
+                        || (node.blend == "pass-through"
+                            && crate::interop::sketch_binding(
+                                doc,
+                                node,
+                                crate::sketch_keys::NATIVE_PASS_THROUGH,
+                            ) == Some("true")))
                     && node.opacity == 1.
                     && crate::interop::sketch_binding(doc, node, "sketchSourceGroup")
                         == Some("true")

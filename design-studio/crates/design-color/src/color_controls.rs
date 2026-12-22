@@ -132,12 +132,12 @@ impl ColorControls {
         }
         result
     }
-    fn uses_sketch_glass_tone(&self, managed: bool, sketch_glass: bool) -> bool {
-        sketch_glass
-            && !managed
-            && self.space != Some(ColorSpace::DisplayP3)
-            && self.contrast == 1.
-            && self.hue == 0.
+    fn uses_sketch_glass_tone(&self, _managed: bool, sketch_glass: bool) -> bool {
+        // Sketch applies its glass tone controls in the document's encoded
+        // color space, including Display P3 archives that carry color
+        // management. The managed/Display P3 branches must not switch to the
+        // generic full-brightness Rec.709 pipeline.
+        sketch_glass && self.contrast == 1. && self.hue == 0.
     }
     fn sketch_glass_adjustment(&self) -> ([f32; 12], f32) {
         // Sketch 2026.4.2 custom glass clamps half of the authored brightness
@@ -366,6 +366,45 @@ mod tests {
             for (a, e) in actual.pixels.iter().zip(&expected.pixels) {
                 assert_eq!(a.0.map(f32::to_bits), e.0.map(f32::to_bits));
             }
+        }
+    }
+    #[test]
+    fn sketch_glass_tone_keeps_half_brightness_and_rec601_in_managed_p3() {
+        let controls = ColorControls {
+            space: Some(crate::color::ColorSpace::DisplayP3),
+            brightness: 0.4,
+            contrast: 1.,
+            saturation: 1.5,
+            hue: 0.,
+        };
+        for (managed, encoded_p3) in [(false, false), (true, false), (true, true)] {
+            let uniforms = controls.backdrop_uniforms(managed, encoded_p3, true);
+            assert_eq!(uniforms[12], 0., "tone path must not add a working-space matrix");
+            assert_eq!(uniforms[14], 1., "Sketch tone clamps SDR samples");
+            assert!((uniforms[15] - 0.2).abs() < 1e-7, "half brightness offset");
+            // Rec.601 saturation at 1.5: row 0 green weight (0.587 - 0.299)*0.5.
+            let expected_g = ((1. - 1.5) * 0.587) as f32;
+            assert!((uniforms[1] - expected_g).abs() < 1e-6, "{uniforms:?}");
+        }
+        let mut surface = Surface::new(crate::math::Rect::new(0, 0, 1, 1)).unwrap();
+        surface.pixels[0] = Pixel([0.25, 0.375, 0.5, 1.]);
+        controls.apply_backdrop(&mut surface, Some(ColorSettings::default()), true);
+        let (matrix, brightness) = controls.sketch_glass_adjustment();
+        assert!((brightness - 0.2).abs() < 1e-7);
+        let shifted = Pixel([
+            0.25 + brightness,
+            0.375 + brightness,
+            0.5 + brightness,
+            1.,
+        ]);
+        let expected = apply_matrix(shifted, &matrix);
+        for channel in 0..3 {
+            assert!(
+                (surface.pixels[0].0[channel] - expected.0[channel]).abs() < 1e-6,
+                "channel {channel}: {:?} != {:?}",
+                surface.pixels[0],
+                expected
+            );
         }
     }
     #[test]

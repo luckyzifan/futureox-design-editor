@@ -3528,7 +3528,10 @@ pub(super) fn export_prepared_layer(
         // the affected descendant blend modes so the reopened appearance
         // difference is attributed to the layer that causes it instead of
         // arriving as one generic compatibility notice.
-        if n.blend == "pass-through" && !n.children.is_empty() {
+        if n.blend == "pass-through"
+            && !n.children.is_empty()
+            && sketch_binding(doc, n, crate::sketch_keys::NATIVE_PASS_THROUGH) != Some("true")
+        {
             let mut modes = BTreeSet::new();
             collect_pass_through_descendant_blends(doc, n, &mut modes);
             if modes.is_empty() {

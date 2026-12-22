@@ -95,11 +95,30 @@ test.each(['figma', 'sketch'] as const)('#2621 new %s containers use their compo
     editor.select([shape])
     const component = editor.createComponent()
     const { nodes } = editor.authoredDocument
-    const expected = mode === 'figma' ? 'pass-through' : 'normal'
-    expect(nodes[frame].blend).toBe(expected)
-    expect(nodes[section].blend).toBe(expected)
-    expect(nodes[component].blend).toBe(expected)
+    expect(nodes[frame].blend).toBe('pass-through')
+    expect(nodes[section].blend).toBe('pass-through')
+    expect(nodes[component].blend).toBe('pass-through')
     expect(nodes[shape].blend).toBe('normal')
+  } finally {
+    editor.dispose()
+  }
+})
+
+test.each(['figma', 'sketch'] as const)('#5149 new %s stack wrappers and instances pass through', mode => {
+  interfacePreference.set({ uiMode: mode })
+  const editor = new Editor(blank())
+  try {
+    const a = editor.add('rectangle', { x: 0, y: 0, width: 20, height: 20 })
+    const b = editor.add('rectangle', { x: 30, y: 0, width: 20, height: 20 })
+    editor.select([a, b])
+    expect(editor.autoLayout('horizontal')).toMatchObject({ status: 'committed' })
+    const wrapper = Object.values(editor.authoredDocument.nodes).find(n => n.kind === 'frame' && n.layout)!
+    expect(wrapper.blend).toBe('pass-through')
+    const component = editor.createComponent()
+    expect(editor.authoredDocument.nodes[component].blend).toBe('pass-through')
+    const instanceDoc = structuredClone(editor.authoredDocument)
+    const instance = insertInstance(instanceDoc, component, editor.state.page, { x: 200, y: 0 })
+    expect(instanceDoc.nodes[instance].blend).toBe('pass-through')
   } finally {
     editor.dispose()
   }

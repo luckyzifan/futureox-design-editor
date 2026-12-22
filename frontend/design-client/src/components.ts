@@ -729,7 +729,7 @@ export function createMain(d: DesignDocument, ids: string[], page: string, figma
     n.name = ids.length === 1 ? d.nodes[root].name : '组件'
     n.fills = []
     n.clip = false
-    if (figma) n.blend = 'pass-through'
+    n.blend = 'pass-through'
     n.transform = multiply(inverse(pm), translate(b.x, b.y))
     const wm = multiply(pm, n.transform)
     const list = d.nodes[parent]?.children || d.pages.find((p) => p.id === parent)!.children

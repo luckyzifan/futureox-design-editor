@@ -1003,7 +1003,7 @@ impl Painter<'_> {
                         background = filtered;
                     } else {
                         let radius = fx.backdrop_radius() * scale;
-                        background = if fx.sketch_backdrop {
+                        background = if fx.sketch_backdrop || fx.is_sketch_glass() {
                             effects::gaussian_backdrop(
                                 background.try_clone()?,
                                 fx.sketch_backdrop_sigma(scale),
@@ -1197,9 +1197,12 @@ impl Painter<'_> {
                         controls.apply_backdrop(
                             &mut background,
                             self.doc.color_management,
-                            fx.kind == "glass" && fx.sketch_backdrop,
+                            fx.is_sketch_glass(),
                         );
-                        if fx.sketch_backdrop || fx.sketch_ramp().is_some() {
+                        if fx.sketch_backdrop
+                            || fx.is_sketch_glass()
+                            || fx.sketch_ramp().is_some()
+                        {
                             self.clamp_sketch_backdrop_controls(&mut background);
                         }
                     }
@@ -3209,7 +3212,12 @@ impl Painter<'_> {
             } else {
                 working
             };
-            let sigma = fx.backdrop_radius() * p.matrix.max_scale() / 2.;
+            let scale = p.matrix.max_scale();
+            let sigma = if fx.is_sketch_glass() {
+                fx.sketch_backdrop_sigma(scale)
+            } else {
+                fx.backdrop_radius() * scale / 2.
+            };
             let support: u32 = effects::gaussian_box_radii(sigma)?.into_iter().sum();
             let capture = samples.expand(support as i32).intersect(basis);
             return Ok((
@@ -3891,6 +3899,12 @@ impl Painter<'_> {
                         crate::coverage::backdrop_box(prepared.fill_bounds, self.extent),
                     )
                 });
+                let sketch_glass = fx.is_sketch_glass();
+                let sigma = if sketch_glass {
+                    fx.sketch_backdrop_sigma(scale)
+                } else {
+                    fx.backdrop_radius() * scale / 2.
+                };
                 let mut blurred = if let Some(aperture) = frost {
                     effects::gaussian_backdrop(
                         effects::copy_region(target, aperture)?,
@@ -3910,16 +3924,15 @@ impl Painter<'_> {
                         crate::math::Point::default(),
                         false,
                     )?
+                } else if sketch_glass {
+                    let copy = effects::copy_region(target, r)?;
+                    effects::gaussian_backdrop(copy, sigma, self.compatible)?
                 } else if let NodeWindow::OwnedBackdrop { viewport, samples } = window {
                     // Keep the original destination pixels. The reverse pass
                     // proved the full Gaussian boundary and every ray's input.
                     let destination = effects::copy_region(target, viewport)?;
                     let capture = std::mem::replace(target, destination);
-                    effects::blur_owned_capture(
-                        capture,
-                        samples,
-                        fx.backdrop_radius() * scale / 2.,
-                    )?
+                    effects::blur_owned_capture(capture, samples, sigma)?
                 } else if bounded {
                     let samples = if let Some((shape, glass)) =
                         crate::optics::GlassShape::from_node(n).zip(resolved_glass.as_ref())
@@ -3928,19 +3941,7 @@ impl Painter<'_> {
                     } else {
                         r
                     };
-                    effects::gaussian_region(
-                        target,
-                        basis,
-                        samples,
-                        fx.backdrop_radius() * scale / 2.,
-                    )?
-                } else if fx.sketch_backdrop && fx.kind == "glass" {
-                    let copy = effects::copy_region(target, r)?;
-                    effects::gaussian_backdrop(
-                        copy,
-                        fx.sketch_backdrop_sigma(scale),
-                        self.compatible,
-                    )?
+                    effects::gaussian_region(target, basis, samples, sigma)?
                 } else {
                     let copy = effects::copy_region(target, r)?;
                     self.blur_filter(fx.backdrop_radius() * scale)
@@ -3950,9 +3951,9 @@ impl Painter<'_> {
                     controls.apply_backdrop(
                         &mut blurred,
                         self.doc.color_management,
-                        fx.kind == "glass" && fx.sketch_backdrop,
+                        fx.is_sketch_glass(),
                     );
-                    if fx.sketch_backdrop || fx.sketch_ramp().is_some() {
+                    if fx.sketch_backdrop || fx.is_sketch_glass() || fx.sketch_ramp().is_some() {
                         self.clamp_sketch_backdrop_controls(&mut blurred);
                     }
                 }

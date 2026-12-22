@@ -193,7 +193,11 @@ impl BackdropDemand {
 }
 
 fn valid_backdrop(fx: &Effect, n: &Node) -> bool {
-    if fx.sketch_backdrop || fx.gradient_blur.is_some() || fx.color_controls.is_some() {
+    if fx.sketch_backdrop
+        || fx.is_sketch_glass()
+        || fx.gradient_blur.is_some()
+        || fx.color_controls.is_some()
+    {
         return false;
     }
     if fx.kind == "background-blur" {
@@ -210,7 +214,12 @@ fn backdrop_reads(fx: &Effect, n: &Node, p: &Prepared, covered: Rect) -> Result<
     } else {
         covered
     };
-    let sigma = fx.backdrop_radius() * p.matrix.max_scale() / 2.;
+    let scale = p.matrix.max_scale();
+    let sigma = if fx.is_sketch_glass() {
+        fx.sketch_backdrop_sigma(scale)
+    } else {
+        fx.backdrop_radius() * scale / 2.
+    };
     let reach = crate::effects::gaussian_box_radii(sigma)?
         .into_iter()
         .sum::<u32>() as i32;

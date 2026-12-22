@@ -1317,6 +1317,14 @@ impl Effect {
                 g.refraction != 0. || g.dispersion != 0. || g.light_intensity != 0.
             })
     }
+    pub fn is_sketch_glass(&self) -> bool {
+        self.kind == "glass"
+            && (self.sketch_backdrop
+                || self
+                    .glass
+                    .as_ref()
+                    .is_some_and(|glass| glass.material.is_some()))
+    }
     /// The authored glass frost control retains zero in the document, but
     /// its backdrop capture has a one-unit minimum filter support.
     pub fn backdrop_radius(&self) -> f64 {
@@ -1343,8 +1351,7 @@ impl Effect {
     /// and small rotations do not suddenly drop the aperture and bleed far
     /// outside the lens.
     pub fn sketch_frost_aperture(&self, _matrix: Transform, bounds: [f64; 4]) -> Option<Rect> {
-        if !self.sketch_backdrop
-            || self.kind != "glass"
+        if !self.is_sketch_glass()
             || self.radius <= 0.
             || self.glass.is_none()
             || self.gradient_blur.is_some()
@@ -1369,7 +1376,7 @@ impl Effect {
     }
 
     pub(crate) fn backdrop_outset(&self, scale: f64) -> f64 {
-        if (self.sketch_backdrop || self.sketch_ramp().is_some()) && self.radius > 0. {
+        if (self.is_sketch_glass() || self.sketch_ramp().is_some()) && self.radius > 0. {
             let sigma = self.sketch_backdrop_sigma(scale);
             // The uniform filter keeps the three-sigma pad. A progressive
             // mask must also cover the full footprint of its upper octave,
@@ -1543,7 +1550,7 @@ impl Node {
             .iter()
             .filter(|e| {
                 e.visible
-                    && !e.sketch_backdrop
+                    && !e.is_sketch_glass()
                     && !matches!(
                         e.kind.as_str(),
                         "gaussian-blur" | "motion-blur" | "zoom-blur"
@@ -1635,7 +1642,7 @@ impl Node {
             + self
                 .effects
                 .iter()
-                .filter(|e| e.visible && e.sketch_backdrop)
+                .filter(|e| e.visible && e.is_sketch_glass())
                 .map(|e| e.backdrop_outset(scale))
                 .sum::<f64>()
     }
@@ -1677,6 +1684,23 @@ impl Node {
     }
     pub(crate) fn backdrop_effect(&self) -> Option<&Effect> {
         selected_backdrop(&self.effects)
+    }
+    /// Sketch applies glass directly to groups as well as shapes. A group owns
+    /// no path of its own, so a visible backdrop effect uses the group's
+    /// content bounds as its aperture while masks and clips remain on children.
+    pub(crate) fn has_group_backdrop(&self) -> bool {
+        self.kind == "group"
+            && self
+                .effects
+                .iter()
+                .any(|e| e.visible && matches!(e.kind.as_str(), "glass" | "background-blur"))
+    }
+    pub(crate) fn has_group_glass(&self) -> bool {
+        self.kind == "group"
+            && self
+                .effects
+                .iter()
+                .any(|e| e.visible && e.kind == "glass")
     }
 
     pub(crate) fn has_visible_fill(&self) -> bool {
@@ -2795,6 +2819,11 @@ impl Node {
             // geometry — Sketch zero-extent layers imported with a minimum
             // selection box land here and must render empty, not fail the
             // frame ("group"/"text" own no shape of their own either).
+            // A group carrying a backdrop material samples its own content
+            // bounds; without this path the effect has zero coverage.
+            "group" if self.has_group_backdrop() => {
+                Path::rectangle(self.width, self.height, self.radii, self.smoothing)
+            }
             "group" | "text" | "vector" => Path::default(),
             "slice" | "frame" | "section" | "rectangle" => {
                 Path::rectangle(self.width, self.height, self.radii, self.smoothing)

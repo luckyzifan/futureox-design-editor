@@ -766,6 +766,7 @@ impl<'c> Compositor<'_, '_, 'c> {
         }
         if let Some(fx) = futureox_design_kernel::scene::selected_backdrop(&n.effects) {
             let sketch_backdrop = fx.sketch_backdrop
+                || fx.is_sketch_glass()
                 || fx
                     .gradient_blur
                     .as_ref()
@@ -883,16 +884,12 @@ impl<'c> Compositor<'_, '_, 'c> {
                     }
                     mixed
                 };
-                let blurred = self.backdrop_color_controls(mixed, fx)?;
-                if mixed.id != blurred.id {
-                    self.frame.release(&[mixed]);
-                }
                 let next = if fx.kind == "glass" {
-                    self.glass(blurred, fill, n, fx, false, None)?
+                    self.glass(mixed, fill, n, fx, false, None)?
                 } else {
-                    self.compose(blurred, layer, "normal", 1., Some(fill))?
+                    self.compose(mixed, layer, "normal", 1., Some(fill))?
                 };
-                self.frame.release(&[blurred, layer]);
+                self.frame.release(&[mixed, layer]);
                 layer = next;
             }
         }
@@ -3012,11 +3009,6 @@ impl<'c> Compositor<'_, '_, 'c> {
                 // all subsequent pass parameters using the dedicated phase path.
                 if n.capture_replay.is_none() {
                     background = self.backdrop_blur(background, n, fx, cropped, b)?;
-                    let adjusted = self.backdrop_color_controls(background, fx)?;
-                    if adjusted.id != background.id {
-                        self.frame.release(&[background]);
-                    }
-                    background = adjusted;
                 }
                 for i in 0..4 {
                     let optical = if n.glass_shape.is_some() && fx.evaluated_glass().is_some() {
@@ -4173,7 +4165,7 @@ impl<'c> Compositor<'_, '_, 'c> {
             } else {
                 self.progressive_tent(sharp, n, gradient, [r0, r1], cropped, b)?
             }
-        } else if fx.sketch_backdrop {
+        } else if fx.sketch_backdrop || fx.is_sketch_glass() {
             self.blur_mode(
                 sharp,
                 fx.sketch_backdrop_sigma(n.matrix.max_scale()) * 2.,
@@ -4206,7 +4198,17 @@ impl<'c> Compositor<'_, '_, 'c> {
             self.frame.draw(expanded, u, &[background], false, None)?;
             self.frame.release(&[background]);
             background = expanded;
-        } else if fx.kind == "glass" && (n.glass_shape.is_none() || fx.evaluated_glass().is_none())
+        }
+        // Sketch tone controls belong to the refracted backdrop, before any
+        // specular highlight or tint in JFA/material glass.
+        let adjusted = self.backdrop_color_controls(background, fx)?;
+        if adjusted.id != background.id {
+            self.frame.release(&[background]);
+        }
+        background = adjusted;
+        if !cropped
+            && fx.kind == "glass"
+            && (n.glass_shape.is_none() || fx.evaluated_glass().is_none())
         {
             let masks = (0..4)
                 .map(|i| self.mask(&n.fill, i))
@@ -4377,6 +4379,7 @@ impl<'c> Compositor<'_, '_, 'c> {
         effect: &Effect,
     ) -> Result<Surface, String> {
         let clamp = effect.sketch_backdrop
+            || effect.is_sketch_glass()
             || effect
                 .gradient_blur
                 .as_ref()
@@ -4385,7 +4388,7 @@ impl<'c> Compositor<'_, '_, 'c> {
             input,
             effect.color_controls.as_ref(),
             clamp,
-            effect.kind == "glass" && effect.sketch_backdrop,
+            effect.is_sketch_glass(),
         )
     }
     fn color_controls_clamped(

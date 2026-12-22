@@ -580,6 +580,92 @@ fn sketch_glass_tone_matches_native_flat_srgb_samples() {
 }
 
 #[test]
+fn sketch_glass_display_p3_uses_the_sketch_tone_pipeline() {
+    let mut doc = glass_2676_document();
+    doc["schemaVersion"] = json!(17);
+    doc["colorManagement"] = json!({
+        "documentSpace": "display-p3",
+        "referenceWhiteNits": 203,
+        "peakLuminanceNits": 1000,
+        "compositingSpace": "display-p3",
+    });
+    for id in ["blue", "yellow", "coral"] {
+        doc["nodes"][id]["fills"][0]["color"] = json!("#406080");
+    }
+    let glass = &mut doc["nodes"]["glass"]["effects"][0];
+    glass["radius"] = json!(0.);
+    glass["glass"] = json!({
+        "depth": 8., "refraction": 0., "dispersion": 0.,
+        "lightAngle": 45., "lightIntensity": 0., "material": "clear"
+    });
+    glass["sketchBackdrop"] = json!(true);
+    glass["colorControls"] = json!({
+        "space": "display-p3", "brightness": 0.4, "contrast": 1., "saturation": 1., "hue": 0.,
+    });
+    let opts: RenderOptions = serde_json::from_value(json!({
+        "pageId": "p", "width": 200, "height": 140,
+        "view": {"x": 0, "y": 0, "zoom": 1}, "rasterProfile": "figma"
+    }))
+    .unwrap();
+    let pixels = engine(&doc).render_linear(&opts).unwrap();
+    let center = pixels[70 * 200 + 100].0;
+    for (actual, expected) in center[..3].iter().zip([
+        (64. / 255. + 0.2) as f32,
+        (96. / 255. + 0.2) as f32,
+        (128. / 255. + 0.2) as f32,
+    ]) {
+        assert!(
+            (*actual - expected).abs() < 2e-3,
+            "P3 Sketch glass brightness must use the half-offset pipeline: {center:?}"
+        );
+    }
+}
+
+#[test]
+fn group_level_sketch_glass_renders_its_content_bounds() {
+    let make = |glass: bool| {
+        json!({
+            "schemaVersion": 17, "id": "group-glass", "name": "Group glass",
+            "pages": [{"id": "p", "name": "Page", "background": "#ffffff", "children": ["left", "right", "group"]}],
+            "nodes": {
+                "left": {"id": "left", "kind": "rectangle", "width": 60, "height": 80,
+                    "fills": [{"kind": "solid", "color": "#e02020"}]},
+                "right": {"id": "right", "kind": "rectangle", "width": 60, "height": 80,
+                    "transform": [1, 0, 0, 1, 60, 0], "fills": [{"kind": "solid", "color": "#2040e0"}]},
+                "group": {"id": "group", "kind": "group", "width": 100, "height": 60,
+                    "transform": [1, 0, 0, 1, 10, 10], "blend": "normal", "fills": [],
+                    "effects": if glass { json!([{
+                        "kind": "glass", "radius": 0, "opacity": 1, "color": "#000000",
+                        "visible": true, "sketchBackdrop": true,
+                        "glass": {"material": "clear", "depth": 10, "refraction": 0.85,
+                            "dispersion": 0.15, "lightAngle": 45, "lightIntensity": 0.5}
+                    }]) } else { json!([]) }}
+            }
+        })
+    };
+    let opts: RenderOptions = serde_json::from_value(json!({
+        "pageId": "p", "width": 120, "height": 80,
+        "view": {"x": 0, "y": 0, "zoom": 1}, "rasterProfile": "analytic"
+    }))
+    .unwrap();
+    let actual = engine(&make(true)).render(&opts).unwrap();
+    let control = engine(&make(false)).render(&opts).unwrap();
+    let mut changed_inside = 0;
+    for y in 10..70usize {
+        for x in 10..110usize {
+            let at = (y * 120 + x) * 4;
+            if actual[at..at + 4] != control[at..at + 4] {
+                changed_inside += 1;
+            }
+        }
+    }
+    assert!(
+        changed_inside > 500,
+        "group-level glass must render its bounds: {changed_inside}"
+    );
+}
+
+#[test]
 fn sketch_glass_frost_uses_the_lens_aperture_at_one_and_two_x() {
     let mut doc = glass_2676_document();
     for id in ["blue", "yellow"] {

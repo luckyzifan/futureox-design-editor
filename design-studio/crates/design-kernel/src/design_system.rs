@@ -1364,6 +1364,7 @@ fn is_sketch_layout_receipt_key(key: &str) -> bool {
             | "sketchFixedUnpinnedAxes"
             | "sketchStack"
             | "sketchModernLayout"
+            | crate::sketch_keys::NATIVE_PASS_THROUGH
             | crate::sketch_keys::SOURCE_TRANSFORM
     )
 }

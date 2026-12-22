@@ -194,8 +194,8 @@ pub(crate) use sketch_styles::{
     FADE_WARNING, SketchProgressiveBlur, legacy_sketch_group_blur, sketch_blur_enabled,
     sketch_blurs, sketch_border_weights, sketch_center_dashes, sketch_container_corners,
     sketch_fixed_line_baseline, sketch_frame_background_already_in_style, sketch_glass,
-    sketch_progressive_blur, sketch_radius, sketch_rectangle_style, sketch_smooth_corner_value,
-    sketch_style_miter_limit, sketch_vertical_alignment,
+    marker_of, sketch_progressive_blur, sketch_radius, sketch_rectangle_style,
+    sketch_smooth_corner_value, sketch_style_miter_limit, sketch_vertical_alignment,
 };
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod archive_image_tests;
@@ -1636,6 +1636,24 @@ impl<'a> Importer<'a> {
             let (opacity, blend) = blend_of(&style);
             node.opacity = opacity;
             node.blend = blend;
+            // Sketch groups, frames, stacks and instances use Normal as their
+            // default context blend, but still pass the backdrop through to
+            // children. A visible effect or group/instance tint already
+            // isolates the source in `Node::passes_backdrop()`.
+            let container = matches!(
+                class,
+                "group"
+                    | "artboard"
+                    | "frame"
+                    | "canvasFrame"
+                    | "symbolMaster"
+                    | "symbolInstance"
+            );
+            if container && node.blend == "normal" && node.opacity == 1. {
+                node.blend = "pass-through".into();
+                node.bindings
+                    .insert(crate::sketch_keys::NATIVE_PASS_THROUGH.into(), "true".into());
+            }
             // P1-6: shared style reference survives as a style_ref
             if let Some(shared) = layer
                 .get("sharedStyleID")
