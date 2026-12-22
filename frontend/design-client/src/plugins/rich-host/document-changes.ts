@@ -65,7 +65,10 @@ export function pluginDocumentChanges(previous: DesignDocument, next: DesignDocu
       if (!before) created.push(id)
       else {
         const properties = changedProperties(before, after)
-        if (properties.length) record({ type: 'PROPERTY_CHANGE', id, properties })
+        if (properties.length) {
+          record({ type: 'PROPERTY_CHANGE', id, properties })
+          if (truncated) return { documentChanges, truncated: true }
+        }
       }
     }
     for (const id in previous.nodes) {
