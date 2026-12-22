@@ -387,6 +387,11 @@ try {
     await click('select inference frame',page.getByTestId(`layer-${first.id}`));await canvas.focus();await key('Shift+KeyA')
     await expect.poll(async()=>(await stored(fixture.name))?.document.nodes[first.id].layout?.mode).toBe('vertical')
     await expect(page.getByLabel('项目间距',{exact:true})).toHaveValue('8')
+    const paddingToggle = page.getByTestId('toggle-individual-padding')
+    if (await paddingToggle.getAttribute('aria-pressed') === 'false') {
+      await click('show individual padding', paddingToggle)
+    }
+    await expect(paddingToggle).toHaveAttribute('aria-pressed', 'true')
     for(const label of ['上内边距','右内边距','下内边距','左内边距'])await expect(page.getByLabel(label,{exact:true})).toHaveValue('16')
     await expect.poll(async()=>(await stored(fixture.name))?.document.nodes[first.id].children).toEqual(children.map(n=>n.id))
     checked('packaged Electron Shift+A invokes Rust inferred layout with the measured vertical gap')
