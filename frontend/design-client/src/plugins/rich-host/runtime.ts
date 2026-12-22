@@ -116,6 +116,8 @@ export type PluginHooks = {
   runSketchCommand?: SketchProcessRunner
   /** Optional serializable Sketch action context for an action-launched command. */
   sketchActionContext?: Record<string, unknown>
+  /** Explicit host dispatch in one local editor session, separate from menu commands. */
+  sketchSelection?: { documentId: string; generation: number; pageId: string; oldIds: readonly string[] }
 }
 
 const BINARY_HOST_OPS = new Set(['imageCreate', 'base64Encode', 'base64Decode'])
@@ -173,12 +175,28 @@ export class PluginController {
 
   static async open(bundle: PluginBundle, editor: Parameters<typeof createPluginSession>[0], hooks?: PluginHooks, parameterDiscovery = false) {
     assertPluginBundle(bundle)
+    const selection = hooks?.sketchSelection
+    if (selection && (
+      parameterDiscovery || !bundle.sketchAdapter || !bundle.sketchSelectionFinished ||
+      hooks?.command !== undefined || hooks?.sketchActionContext ||
+      selection.documentId !== editor.authoredDocument.id || selection.generation !== editor.sessionGeneration ||
+      selection.pageId !== editor.state.page || selection.oldIds.length > 80 ||
+      editor.state.selection.length > 80
+    )) throw new PluginApiError('unsupported_api', 'No local Sketch selection action is available in this document session')
+    if (!selection && bundle.sketchSelectionFinished && hooks?.command === 'SelectionChanged.finish')
+      throw new PluginApiError('unsupported_api', 'A Sketch selection action is not a menu command')
     const launch = pluginLaunchContext(bundle.manifest, hooks?.mode ?? 'default', hooks?.command)
     hooks?.signal?.throwIfAborted()
+    const expectedSelection = selection ? [...editor.state.selection] : null
     const quick = await quickJs()
     const resolvedPrompts: PluginPromptOutcome[] = []
     for (;;) {
       hooks?.signal?.throwIfAborted()
+      if (selection && expectedSelection && (editor.authoredDocument.id !== selection.documentId ||
+          editor.sessionGeneration !== selection.generation || editor.state.page !== selection.pageId ||
+          expectedSelection.length !== editor.state.selection.length ||
+          expectedSelection.some((id, index) => id !== editor.state.selection[index])))
+        throw new PluginApiError('editor_mode_changed', 'The local Sketch selection changed before the action started')
       if (hooks?.isModeCurrent && !hooks.isModeCurrent())
         throw new PluginApiError('editor_mode_changed', 'The editor mode changed before the plugin started')
       const runtime = quick.newRuntime()
@@ -221,6 +239,7 @@ export class PluginController {
           resolvedPrompts,
           runSketchCommand: hooks?.runSketchCommand,
           sketchActionContext: hooks?.sketchActionContext,
+          sketchSelection: selection ? { oldIds: [...selection.oldIds] } : undefined,
           hooks,
         })
         const controller = new PluginController(session, runtime, context, bundle.manifest.codegenPreferences ?? [], hooks?.fetch, effectiveDomains, hooks?.systemFonts, hooks?.signal, hooks?.onError, hooks?.onPromptInput)

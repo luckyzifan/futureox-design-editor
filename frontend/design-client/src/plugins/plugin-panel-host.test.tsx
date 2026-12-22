@@ -472,3 +472,54 @@ test('#4879 folder install errors and success status use localized copy', async 
     })
   })
 })
+
+test('the original Sketch tile command waits for explicit local selection confirmation', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { initializeKernelModule } = await import('../kernel/module')
+  const { node, paint } = await import('../model')
+  const { encodeDocumentBinary } = await import('../kernel/binfmt')
+  await initializeKernelModule(readFileSync(new URL('../../public/kernel/design_kernel_bg.wasm', import.meta.url)))
+  const doc=blank('Original Sketch tile panel')
+  const tile=node('rectangle',10,20,10,8); tile.name='Tile source'
+  const target=node('ellipse',45,25,23,17); target.name='Target'; target.fills=[paint('#336699')]
+  doc.nodes[tile.id]=tile;doc.nodes[target.id]=target;doc.pages[0].children=[tile.id,target.id]
+  const { Editor: EditorClass }=await import('../engine')
+  editor=new EditorClass(doc); editors.push(editor)
+  editor.select([tile.id])
+  const initial=encodeDocumentBinary(editor.authoredDocument)
+  await renderPanel()
+  const fixture = new URL('../../../../testing/fixtures/regression/plugin-compat-20261219/sketch/layers-as-tile-pattern/plugin.sketchplugin/Contents/', import.meta.url)
+  const files=['Sketch/manifest.json','Sketch/fill-shape-with-layers.js','Sketch/fill-shapes-with-symbol.js','Resources/icon.png']
+  const archive=zipSync(Object.fromEntries(files.map(file=>['plugin.sketchplugin/Contents/'+file,
+    new Uint8Array(readFileSync(new URL(file,fixture)))])))
+  await loadZip(archive)
+  const getButton=(name:string)=>[...document.querySelectorAll('button')].find(b=>b.textContent===name)
+  const apply='Run plugin action on the new selection'
+  const begin = async () => {
+    await act(async () => { getButton('Fill Shape with Selected Layers')!.click() })
+    await vi.waitFor(async () => {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
+      if (!getButton(apply)) throw new Error('Selection continuation unavailable: ' +
+        (document.querySelector('[role=alert]')?.textContent ?? document.querySelector('[role=status]')?.textContent))
+    }, { timeout: 15000 })
+  }
+  await begin()
+  await act(async () => { root.render(<PluginPanel editor={editor} open={false} onClose={() => {}} />) })
+  await renderPanel()
+  expect(getButton(apply)).toBeUndefined()
+  expect(encodeDocumentBinary(editor.authoredDocument)).toEqual(initial)
+  await loadZip(archive)
+  await begin()
+  await act(async()=>{getButton(apply)!.click()})
+  expect(document.body.textContent).toContain('Select the target layers on the current page first.')
+  expect(encodeDocumentBinary(editor.authoredDocument)).toEqual(initial)
+  await act(async()=>{editor.select([target.id])})
+  expect(encodeDocumentBinary(editor.authoredDocument)).toEqual(initial)
+  await act(async()=>{getButton(apply)!.click()})
+  await act(async()=>{await vi.waitFor(()=>{expect(editor.authoredDocument.nodes[target.id].mask).toBe(true)}, {timeout:15000})})
+  expect(getButton(apply)).toBeUndefined()
+  const parent=Object.values(editor.authoredDocument.nodes).find(n=>n.children[0]===target.id)
+  expect(parent?.children).toHaveLength(10)
+  await act(async()=>{editor.undo()})
+  expect(encodeDocumentBinary(editor.authoredDocument)).toEqual(initial)
+})

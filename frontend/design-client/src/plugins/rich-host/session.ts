@@ -211,6 +211,7 @@ export type PluginSessionOptions = {
   runSketchCommand?: SketchProcessRunner
   /** Optional serializable Sketch action context for an action-launched command. */
   sketchActionContext?: Record<string, unknown>
+  sketchSelection?: { oldIds: readonly string[] }
 }
 type PendingFontImport = NonNullable<ReturnType<typeof planSystemFont>['pending']>
 const KINDS = new Set<Kind>(['slice', 'frame', 'section', 'group', 'rectangle', 'ellipse', 'polygon', 'star', 'line', 'vector', 'text'])
@@ -2514,6 +2515,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         currentUser: LOCAL_USER, permissions, parameters, locale: options.locale ?? 'en-US',
         ...(options.sketchCompatibility ? { sketchCompatibility: true } : {}),
         ...(options.sketchActionContext ? { actionContext: options.sketchActionContext } : {}),
+        ...(options.sketchSelection ? { sketchSelection: options.sketchSelection } : {}),
         limits: {
           imageBytes: hostLimits.imageBytes,
           exportBase64Chars: hostLimits.exportBase64Chars,

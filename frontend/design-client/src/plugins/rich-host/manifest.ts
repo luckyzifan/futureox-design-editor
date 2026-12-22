@@ -62,6 +62,8 @@ export type PluginManifest = {
 export type PluginBundle = {
   /** Set only by the host Sketch bundle builder. */
   sketchAdapter?: true
+  /** One supported, declared local action; never a menu command. */
+  sketchSelectionFinished?: readonly string[]
   /** Bytes admitted by the selected Sketch plugin package loader. */
   sketchResources?: ReadonlyMap<string, Uint8Array>
   manifest: PluginManifest
