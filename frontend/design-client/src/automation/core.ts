@@ -44,7 +44,7 @@ import { utf8ByteLength } from '../shared/encoding'
 
 const DRAFT_DEFERRED_VALIDATORS = new Set([
   'node.move', 'node.update', 'node.create', 'node.delete', 'selection.set', 'page.setCurrent',
-  'component.instantiate', 'plugin.figma.group', 'plugin.data.replace', 'font.import',
+  'component.instantiate', 'plugin.figma.group', 'plugin.sketch.createSymbolFromLayers', 'plugin.data.replace', 'font.import',
 ])
 const DRAFT_SEEDED_METHODS = new Set([
   'node.move', 'node.update', 'node.create', 'node.delete', 'component.instantiate', 'plugin.figma.group',
@@ -52,6 +52,7 @@ const DRAFT_SEEDED_METHODS = new Set([
 const DRAFT_CONTEXT_ONLY = new Set(['selection.set', 'page.setCurrent'])
 const DRAFT_MUTABLE_METHODS = new Set([
   'node.move', 'node.update', 'node.create', 'node.delete', 'component.instantiate', 'plugin.figma.group',
+  'plugin.sketch.createSymbolFromLayers',
   'selection.set', 'page.setCurrent',
 ])
 const DRAFT_STRUCTURAL_MUTABLE = new Set([
