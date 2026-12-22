@@ -1671,6 +1671,10 @@ rawFigma.clientStorage = trackMissingApi(rawFigma.clientStorage, 'figma.clientSt
 const figma = trackMissingApi(rawFigma, 'figma')
 globalThis.__deliverPluginMessage = function (rawMessage) {
   const message = unpackBinaryMessage(rawMessage)
+  if (message && typeof message === 'object' && Object.prototype.hasOwnProperty.call(message, '__futureoxSketchPanel') &&
+      typeof globalThis.__deliverSketchPanelBridge === 'function') {
+    return globalThis.__deliverSketchPanelBridge(message.__futureoxSketchPanel)
+  }
   const props = { origin: '' }
   const promises = []
   if (typeof figma.ui.onmessage === 'function') {

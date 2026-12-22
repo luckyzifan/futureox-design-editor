@@ -470,7 +470,7 @@ describe('#4701 Sketch Color Variables Migrator events module & web-view isolati
     }
   })
 
-  it('loads require("events") in sketch-module-web-view and fails closed with unsupported_api at NSPanel without mutating the document', async () => {
+  it('loads require("events") in sketch-module-web-view and keeps unsupported_api fail-closed for out-of-scope NSOpenPanel without mutating the document', async () => {
     const doc = blank('CVM Boundary')
     const rect = node('rectangle', 20, 30, 80, 50)
     rect.name = 'Swatch Target'
@@ -505,12 +505,7 @@ describe('#4701 Sketch Color Variables Migrator events module & web-view isolati
               420,
               520,
             )
-            NSPanel.alloc().initWithContentRect_styleMask_backing_defer(
-              bounds,
-              NSTitledWindowMask | NSClosableWindowMask,
-              NSBackingStoreBuffered,
-              true,
-            )
+            NSOpenPanel.openPanel()
           }
           function onRun() {
             new BrowserWindow({ identifier: 'color-variables-migrator.webview', width: 420, height: 520 })
@@ -520,7 +515,7 @@ describe('#4701 Sketch Color Variables Migrator events module & web-view isolati
     )
 
     await expect(openPlugin(editor, cvmBundle))
-      .rejects.toMatchObject({ code: 'unsupported_api', message: expect.stringContaining('NSPanel') })
+      .rejects.toMatchObject({ code: 'unsupported_api', message: expect.stringContaining('NSOpenPanel') })
     expect(editor.authoredDocument).toBe(beforeDoc)
     expect(editor.canUndo).toBe(false)
     expect(encodeDocumentBinary(editor.authoredDocument)).toEqual(beforeBytes)

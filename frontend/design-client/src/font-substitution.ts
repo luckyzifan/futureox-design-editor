@@ -17,8 +17,14 @@ export function bundledFaceChoices(faces: readonly DocumentFace[]): DocumentFace
   return [{ id: 'default', family: BUNDLED_NOTO_SANS_SC.family, style: 'Regular', postscript: 'NotoSansSC-Regular', weight: BUNDLED_NOTO_SANS_SC.weight, italic: false, variable: true, axes: BUNDLED_NOTO_SANS_SC.axes }, ...faces]
 }
 
+const bundledChoiceCache = new WeakMap<readonly DocumentFace[], readonly DocumentFace[]>()
 export function suggestDocumentFont(name: string, faces: readonly DocumentFace[]) {
-  return suggestFontFace(name, bundledFaceChoices(faces))
+  let bundled = bundledChoiceCache.get(faces)
+  if (!bundled) {
+    bundled = bundledFaceChoices(faces)
+    bundledChoiceCache.set(faces, bundled)
+  }
+  return suggestFontFace(name, bundled)
 }
 
 const blocked = (message: string): FontEditResult => ({ status: 'blocked', changedNodes: 0, changedReferences: 0, visitedNodes: 0, visitedRuns: 0, skippedLocked: 0, skippedLinked: 0, inherited: 0, message })

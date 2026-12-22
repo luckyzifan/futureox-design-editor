@@ -646,6 +646,9 @@ struct SourceSubtree {
     #[serde(default)]
     restored_node_metadata: BTreeMap<String, Value>,
     #[serde(default)]
+    prototype_interactions:
+        Option<BTreeMap<String, Vec<futureox_design_kernel::prototype::Interaction>>>,
+    #[serde(default)]
     page_roots: Option<Vec<String>>,
 }
 
@@ -913,13 +916,30 @@ fn stage_subtree(
     retained_node_metadata: &BTreeMap<String, Value>,
     cancel: &AtomicBool,
 ) -> Result<Document> {
-    if patch.subtree.is_empty() && patch.node_patches.is_empty() && patch.page_roots.is_none() {
+    let SourceSubtree {
+        subtree,
+        node_patches,
+        copied_export_metadata,
+        restored_node_metadata,
+        prototype_interactions,
+        page_roots,
+    } = patch;
+    if subtree.is_empty()
+        && node_patches.is_empty()
+        && page_roots.is_none()
+        && prototype_interactions.is_none()
+    {
         return Err(issue("Empty source subtree transaction"));
     }
+    let touched: BTreeSet<String> = subtree
+        .keys()
+        .chain(node_patches.keys())
+        .cloned()
+        .collect();
     let mut next = current.clone();
-    for (id, mut fields) in patch.node_patches {
+    for (id, mut fields) in node_patches {
         check_cancel(cancel).map_err(issue)?;
-        if patch.subtree.contains_key(&id)
+        if subtree.contains_key(&id)
             || fields.set.contains_key("id")
             || fields
                 .remove
@@ -948,7 +968,7 @@ fn stage_subtree(
         }
         next.nodes.insert(id, node);
     }
-    for (id, node) in patch.subtree {
+    for (id, node) in subtree {
         check_cancel(cancel).map_err(issue)?;
         match node {
             Some(node) if node.id == id => {
@@ -973,7 +993,7 @@ fn stage_subtree(
             None => return Err(issue("Removed node is outside this editing window")),
         }
     }
-    for (id, bindings) in patch.copied_export_metadata {
+    for (id, bindings) in copied_export_metadata {
         check_cancel(cancel).map_err(issue)?;
         let node = next
             .nodes
@@ -981,7 +1001,7 @@ fn stage_subtree(
             .ok_or_else(|| issue("Missing layer for inherited export metadata"))?;
         if current.nodes.contains_key(&id)
             || bindings.is_empty()
-            || patch.restored_node_metadata.contains_key(&id)
+            || restored_node_metadata.contains_key(&id)
             || bindings
                 .keys()
                 .any(|key| !interop::SKETCH_COPIED_NODE_BINDINGS.contains(&key.as_str()))
@@ -1009,7 +1029,7 @@ fn stage_subtree(
             return Err(issue("Conflicting source node metadata"));
         }
     }
-    for (id, value) in patch.restored_node_metadata {
+    for (id, value) in restored_node_metadata {
         check_cancel(cancel).map_err(issue)?;
         if current.nodes.contains_key(&id)
             || !next.nodes.contains_key(&id)
@@ -1031,8 +1051,42 @@ fn stage_subtree(
             return Err(issue("Conflicting source node metadata"));
         }
     }
-    if let Some(roots) = patch.page_roots {
+    if let Some(roots) = page_roots {
         next.pages[0].children = roots;
+    }
+    if let Some(interactions) = prototype_interactions {
+        let before = current
+            .prototype
+            .as_ref()
+            .map(|prototype| &prototype.interactions);
+        let ids = before
+            .into_iter()
+            .flat_map(|values| values.keys())
+            .chain(interactions.keys())
+            .collect::<BTreeSet<_>>();
+        for id in ids {
+            if before.and_then(|values| values.get(id)) == interactions.get(id) {
+                continue;
+            }
+            if !touched.contains(id)
+                || (!current.nodes.contains_key(id) && !next.nodes.contains_key(id))
+            {
+                return Err(issue(
+                    "Prototype interaction edits must name a changed source layer",
+                ));
+            }
+        }
+        let prototype = next.prototype.get_or_insert_with(Default::default);
+        prototype.interactions = interactions;
+        if prototype.interactions.is_empty()
+            && prototype.start_node.is_none()
+            && prototype
+                .flows
+                .as_ref()
+                .is_none_or(|flows| flows.is_empty())
+        {
+            next.prototype = None;
+        }
     }
     promote_schema_version(&mut next);
     Ok(next)

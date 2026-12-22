@@ -3,11 +3,13 @@ import { cloneValue } from './draft'
 import { editableNetwork } from './editable-network'
 import type { Editor } from './engine'
 import { bounds, inverse, multiply, worldMatrix } from './geometry'
+import { rotatedFrameViewport, sketchTrimsExport } from './export-metadata'
 import { interfacePreference } from './interface-preference'
 import { activateDocumentFonts, kernelTextLayout } from './kernel/picking'
 import { container, node, paint, type DesignDocument, type DesignNode, type Matrix, type Network, type Point } from './model'
 import { pathNetwork } from './path-network'
 import { sketchLayerPreference } from './sketch-layer-preference'
+import { setSketchNodeBinding } from './sketch-node-bindings'
 import { bytesToDataUrl, readBlobBytes } from './shared/encoding'
 import { strokeHasInk } from './stroke-ink'
 
@@ -24,6 +26,57 @@ function hasLockedAncestorOrSelf(editor: Editor): boolean {
   return false
 }
 
+/** Flatten removes the whole selected subtree, so a nested lock or component
+ * master must reject the operation before any raster work or history write. */
+function subtreeHasProtectedLayer(doc: DesignDocument, id: string): boolean {
+  const stack = [id]
+  const seen = new Set<string>()
+  while (stack.length) {
+    const currentId = stack.pop()!
+    if (seen.has(currentId)) continue
+    seen.add(currentId)
+    const current = doc.nodes[currentId]
+    if (!current) continue
+    if (current.locked || current.component || current.componentSet) return true
+    for (const child of current.children) stack.push(child)
+  }
+  return false
+}
+
+function activeSketchMask(node: DesignNode): boolean {
+  return node.mask && (node.maskType === 'shape' || node.visible || !!node.sketchFade?.enabled)
+}
+
+/** A replacement bitmap can preserve an incoming mask only when the selected
+ * siblings occupy one chain state. Mixed mask starts/breaks or removing a mask
+ * that still clips unselected siblings would silently change the page. */
+function flattenMaskChainPlan(doc: DesignDocument, siblings: readonly string[], ordered: readonly string[]): { breakChain: boolean } | null {
+  if (!ordered.length) return null
+  const selected = new Set(ordered)
+  const slot = siblings.indexOf(ordered[0])
+  if (slot < 0 || ordered.some(id => !siblings.includes(id))) return null
+  let openBefore = false
+  for (let index = 0; index < slot; index++) {
+    const sibling = doc.nodes[siblings[index]]
+    if (!sibling) continue
+    if (sibling.maskChain === 'break') openBefore = false
+    if (activeSketchMask(sibling)) openBefore = true
+  }
+  const first = doc.nodes[ordered[0]]
+  if (!first) return null
+  const breaks = ordered.filter(id => doc.nodes[id]?.maskChain === 'break')
+  if (breaks.some(id => id !== ordered[0])) return null
+  for (const id of ordered) {
+    const layer = doc.nodes[id]
+    if (!layer?.mask) continue
+    const at = siblings.indexOf(id)
+    for (let index = at + 1; index < siblings.length; index++) {
+      if (!selected.has(siblings[index])) return null
+    }
+  }
+  return { breakChain: first.mask ? openBefore : breaks.length > 0 }
+}
+
 /** Sketch Layer > Flatten Selection to Bitmap: rasterizes 1..64 unlocked,
  * visible sibling layers on the active page into a single bitmap image layer. */
 export function canFlattenSelectionToBitmap(editor: Editor): boolean {
@@ -35,11 +88,16 @@ export function canFlattenSelectionToBitmap(editor: Editor): boolean {
   const parentId = parents.get(ids[0])
   if (!parentId || ids.some(id => parents.get(id) !== parentId)) return false
   const parent = doc.nodes[parentId]
-  if (parent && (parent.locked || parent.booleanOperation || parent.instance || parent.instanceOrigin)) return false
+  if (parent && (parent.locked || parent.booleanOperation || parent.component || parent.componentSet || parent.instance || parent.instanceOrigin)) return false
+  const siblings = doc.nodes[parentId]?.children ?? doc.pages.find(item => item.id === page)?.children
+  if (!siblings) return false
+  const ordered = [...ids].sort((a, b) => siblings.indexOf(a) - siblings.indexOf(b))
+  if (!flattenMaskChainPlan(doc, siblings, ordered)) return false
   return ids.every(id => {
     const layer = doc.nodes[id]
     return !!layer && layer.visible && layer.kind !== 'slice' &&
       !layer.component && !layer.componentSet && !layer.instanceOrigin &&
+      !subtreeHasProtectedLayer(doc, id) &&
       pageOfNode(doc, id, parents) === page
   })
 }
@@ -47,6 +105,45 @@ export function canFlattenSelectionToBitmap(editor: Editor): boolean {
 async function blobToPngDataUrl(blob: Blob): Promise<string> {
   if (blob.size > 24 * 1024 * 1024) throw new Error('位图尺寸超过上限，请使用导出功能')
   return bytesToDataUrl(await readBlobBytes(blob), 'image/png')
+}
+
+/** Exporting normally trims transparent margins when that Sketch layer option
+ * is set. Flatten maps the whole returned raster onto one box, so trimming
+ * here would stretch the retained pixels into the old bounds. */
+function withoutSketchExportTrim(doc: DesignDocument, id: string): DesignDocument {
+  const layer = doc.nodes[id]
+  if (!layer) return doc
+  const metadata = doc.designSystem?.sketchContainers?.nodeMetadata as
+    Record<string, { bindings?: Record<string, unknown> }> | undefined
+  const entry = metadata?.[id]
+  const hasNodeTrim = layer.bindings?.sketchTrimTransparentPixels === 'true'
+  const hasMetadataTrim = entry?.bindings?.sketchTrimTransparentPixels === 'true'
+  if (!hasNodeTrim && !hasMetadataTrim) return doc
+  const nodes = { ...doc.nodes }
+  if (hasNodeTrim) {
+    const bindings = { ...layer.bindings }
+    delete bindings.sketchTrimTransparentPixels
+    const next = { ...layer }
+    if (Object.keys(bindings).length) next.bindings = bindings
+    else delete next.bindings
+    nodes[id] = next
+  }
+  let designSystem = doc.designSystem
+  if (hasMetadataTrim && designSystem && metadata && entry) {
+    const bindings = { ...entry.bindings }
+    delete bindings.sketchTrimTransparentPixels
+    const nextEntry = { ...entry }
+    if (Object.keys(bindings).length) nextEntry.bindings = bindings
+    else delete nextEntry.bindings
+    const nodeMetadata = { ...metadata }
+    if (Object.keys(nextEntry).length) nodeMetadata[id] = nextEntry
+    else delete nodeMetadata[id]
+    designSystem = {
+      ...designSystem,
+      sketchContainers: { ...designSystem.sketchContainers, nodeMetadata },
+    }
+  }
+  return { ...doc, nodes, ...(designSystem ? { designSystem } : {}) }
 }
 
 export async function flattenSelectionToBitmap(editor: Editor): Promise<boolean> {
@@ -62,6 +159,8 @@ export async function flattenSelectionToBitmap(editor: Editor): Promise<boolean>
   const siblings = before.nodes[parentId]?.children ?? before.pages.find(item => item.id === page)?.children
   if (!siblings) return false
   const ordered = [...ids].sort((a, b) => siblings.indexOf(a) - siblings.indexOf(b))
+  const maskPlan = flattenMaskChainPlan(before, siblings, ordered)
+  if (!maskPlan) return false
   const current = () =>
     editor.state.doc === before &&
     editor.sessionGeneration === epoch &&
@@ -73,12 +172,23 @@ export async function flattenSelectionToBitmap(editor: Editor): Promise<boolean>
 
   const { exportImage, rasterExportBounds } = await import('./export')
   if (!current()) return false
-  const target = { kind: 'selection' as const, nodeIds: ordered }
+  const single = ordered.length === 1 ? before.nodes[ordered[0]] : undefined
+  // A rotated/flipped frame exports in its own axes; keep that placement so
+  // the bitmap does not lose rotation or teleport to the local (0, 0).
+  const axes = single?.kind === 'frame'
+    ? rotatedFrameViewport(single, worldMatrix(before, single.id, parents))
+    : undefined
+  const target = axes
+    ? { kind: 'selection' as const, nodeIds: ordered, bounds: axes.bounds }
+    : { kind: 'selection' as const, nodeIds: ordered }
   const box = rasterExportBounds(before, page, target, 'png')
   const colorOutput = before.colorManagement
     ? { space: before.colorManagement.documentSpace, toneMap: 'none' as const }
     : undefined
-  const asset = await exportImage(before, page, 'png', sketchLayerPreference.getSnapshot().flattenBitmapScale, colorOutput, undefined, target)
+  const rasterDoc = single && sketchTrimsExport(before, single)
+    ? withoutSketchExportTrim(before, single.id)
+    : before
+  const asset = await exportImage(rasterDoc, page, 'png', sketchLayerPreference.getSnapshot().flattenBitmapScale, colorOutput, undefined, target)
   const image = await blobToPngDataUrl(asset.blob)
   if (!current()) return false
 
@@ -92,33 +202,34 @@ export async function flattenSelectionToBitmap(editor: Editor): Promise<boolean>
   const parentMatrix: Matrix = parentId === page
     ? [1, 0, 0, 1, 0, 0]
     : worldMatrix(before, parentId, parents)
-  bitmap.transform = multiply(inverse(parentMatrix), [1, 0, 0, 1, box.x, box.y])
+  const worldPlacement: Matrix = axes ? axes.transform : [1, 0, 0, 1, box.x, box.y]
+  bitmap.transform = multiply(inverse(parentMatrix), worldPlacement)
 
   const result = editor.change('拼合选中图像', draft => {
     const list = draft.nodes[parentId]?.children ?? draft.pages.find(item => item.id === page)!.children
     const slot = Math.min(...ordered.map(id => list.indexOf(id)).filter(index => index >= 0))
-    const removeSubtree = (id: string) => {
-      for (const child of draft.nodes[id]?.children ?? []) removeSubtree(child)
-      delete draft.nodes[id]
+    const removedIds: string[] = []
+    const collectSubtree = (id: string) => {
+      const targetNode = draft.nodes[id]
+      if (!targetNode) return
+      for (const child of targetNode.children) collectSubtree(child)
+      removedIds.push(id)
     }
     draft.nodes[bitmap.id] = bitmap
+    setSketchNodeBinding(draft, draft.nodes[bitmap.id], 'sketchSourceBitmap', 'true')
+    if (maskPlan.breakChain) draft.nodes[bitmap.id].maskChain = 'break'
     const safeSlot = Number.isFinite(slot) ? slot : list.length
-    if (parentId === page) {
-      const hadBreak = ordered.some(id => draft.nodes[id]?.maskChain === 'break')
-      let openMaskBefore = false
-      for (let i = 0; i < safeSlot; i++) {
-        const sibling = draft.nodes[list[i]]
-        if (!sibling) continue
-        if (sibling.maskChain === 'break') openMaskBefore = false
-        if (sibling.mask) openMaskBefore = true
-      }
-      if (hadBreak || openMaskBefore) bitmap.maskChain = 'break'
-    }
     list.splice(safeSlot, 0, bitmap.id)
     for (const id of ordered) {
       const at = list.indexOf(id)
       if (at >= 0) list.splice(at, 1)
-      removeSubtree(id)
+      collectSubtree(id)
+    }
+    for (const id of removedIds) {
+      delete draft.nodes[id]
+      const metadata = draft.designSystem?.sketchContainers?.nodeMetadata as
+        Record<string, unknown> | undefined
+      if (metadata && id in metadata) delete metadata[id]
     }
   }, [bitmap.id])
   return result.status === 'committed'

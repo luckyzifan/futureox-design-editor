@@ -3614,9 +3614,11 @@ export class Editor {
           if (this.state.doc !== base || this.sessionGeneration !== session || this.state.version !== revision)
             throw new SelectionCommandError('superseded', 'Selection owner changed before boolean grouping')
           if (mask) {
-            draft.nodes[plan.wrap.ids[0]].mask = true
+            const maskNode = draft.nodes[plan.wrap.ids[0]]
+            maskNode.mask = true
+            if (maskNode.maskChain === 'break') delete maskNode.maskChain
             if (interfacePreference.getSnapshot().uiMode === 'sketch') {
-              draft.nodes[plan.wrap.ids[0]].maskType ??= 'shape'
+              maskNode.maskType ??= 'shape'
               if (draft.schemaVersion < 4) draft.schemaVersion = 4
             }
           }
@@ -3653,12 +3655,14 @@ export class Editor {
         if (this.state.doc !== base || this.sessionGeneration !== session || this.state.version !== revision)
           throw new SelectionCommandError('superseded', 'Selection owner changed before grouping')
         if (mask) {
-          draft.nodes[plan.ids[0]].mask = true
+          const maskNode = draft.nodes[plan.ids[0]]
+          maskNode.mask = true
+          if (maskNode.maskChain === 'break') delete maskNode.maskChain
           if (interfacePreference.getSnapshot().uiMode === 'sketch') {
-            draft.nodes[plan.ids[0]].maskType ??= 'shape'
+            maskNode.maskType ??= 'shape'
             if (draft.schemaVersion < 4) draft.schemaVersion = 4
           } else {
-            draft.nodes[plan.ids[0]].maskType ??= 'alpha'
+            maskNode.maskType ??= 'alpha'
             if (draft.schemaVersion < 4) draft.schemaVersion = 4
           }
         }
@@ -5147,8 +5151,10 @@ export class Editor {
       const { bounds: box, geometry } = kernelPrepareVectorOffset(source, offset, false)
       const baked = cloneValue(source)
       baked.kind = 'vector'
-      baked.width = box.width
-      baked.height = box.height
+      // A horizontal or vertical line offsets to a zero-extent axis; the
+      // document validator requires strictly positive frame extents.
+      baked.width = Math.max(box.width, 1e-6)
+      baked.height = Math.max(box.height, 1e-6)
       baked.transform = multiply(source.transform, translate(box.x, box.y))
       baked.vectorGeometry = geometry
       baked.radii = [0, 0, 0, 0]

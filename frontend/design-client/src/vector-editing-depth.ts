@@ -1,3 +1,4 @@
+import { selectionLocalBounds } from './canvas-view'
 import { createEditorPreviewChannel } from './editor-preview-channel'
 import type { Editor } from './engine'
 import { allParents, apply, around, boxPoints, cloneNetwork, cubicAt, edgeD, inverse, lerp, rotate, worldMatrix } from './geometry'
@@ -363,10 +364,12 @@ export function computeRotateCopyPreviewOutlines(
     const parents = allParents(target.document)
     basePolygons = target.roots.flatMap(id => {
       const node = target.document.nodes[id]
-      if (!node || ![node.width, node.height].every(Number.isFinite)) return []
+      if (!node) return []
+      const local = selectionLocalBounds(target.document, id)
+      if (![local.x, local.y, local.width, local.height].every(Number.isFinite)) return []
       const matrix = worldMatrix(target.document, id, parents)
       if (!matrix.every(Number.isFinite)) return []
-      return [boxPoints({ x: 0, y: 0, width: node.width, height: node.height }).map(point => apply(matrix, point))]
+      return [boxPoints(local).map(point => apply(matrix, point))]
     })
     rotateCopiesBaseCache.set(target, basePolygons)
   }

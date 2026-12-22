@@ -1063,7 +1063,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       const spec = sketchSelectivePasteSpecs[command]
       if (spec.mode === 'image-as-fill' && content?.image) {
         assertSize(content.image)
-        if (!/^data:image\/(png|jpeg|webp|gif|tiff);base64,/.test(content.image)) throw Error('剪贴板图片格式不支持')
+        if (!/^data:image\/(png|jpeg|webp|gif|tiff);base64,/.test(content.image) && !/^fd-raster:[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(content.image)) throw Error('剪贴板图片格式不支持')
         editor.change(spec.undo, d => pasteImageAsFill(d, ids, content.image!))
         return
       }
@@ -1865,6 +1865,9 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       case 'mask-selection': {
         const { selection } = editor.state
         if (!selection.length || lockedSelectionIds(editor).length) break
+        const selectedNodes = selection.map(id => before.nodes[id]).filter((node): node is DesignNode => !!node)
+        if (selectedNodes.length !== selection.length ||
+            selectedNodes.some(node => node.kind === 'slice' || node.kind === 'section' || !!node.componentSet)) break
         if (interfacePreference.getSnapshot().uiMode !== 'figma') {
           if (selection.length === 1) {
             const target = before.nodes[selection[0]]
@@ -1873,16 +1876,28 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
               node.mask = !node.mask
               if (node.mask) {
                 node.maskType ??= 'shape'
+                if (node.maskChain === 'break') delete node.maskChain
                 if (doc.schemaVersion < 4) doc.schemaVersion = 4
               } else {
                 delete node.maskType
-                if (node.maskChain === 'start') {
-                  delete node.maskChain
-                }
+                delete node.maskChain
               }
             }, target.mask ? '移除蒙版' : '用作蒙版')
           } else {
-            editor.group(true)
+            const roots = editor.topSelection()
+            if (roots.length < 2) break
+            const masks = roots.map(id => before.nodes[id]).filter(node => node?.mask)
+            if (masks.length) {
+              // Multi-selecting an existing mask toggles it off instead of
+              // wrapping the layers in a second, nested mask group.
+              editor.updateProperties(masks.map(node => node.id), node => {
+                node.mask = false
+                delete node.maskType
+                delete node.maskChain
+              }, '移除蒙版')
+            } else {
+              editor.group(true)
+            }
           }
           break
         }

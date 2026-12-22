@@ -6,6 +6,8 @@ import { interfacePreference } from './interface-preference'
 import { commitPendingEdits } from './pending-edits'
 import { resourceLimits } from './resource-budget'
 import { explicitWeightSlots, hasExplicitRunWeight, lookupMatchedFont, namedInstanceWeight, preserveUnmatchedSourceRuns, resolveSourceFonts, sourceFonts, sourceNameResolved, type FontResource, type SourceFontRequest } from './font-matching'
+import { documentTransition, documentTransitionNodeIds } from './document-patch'
+import { immutableDocument } from './immutable-document'
 
 export const FONT_PAGE_SIZE = 40
 export type FontChoice = { id: string; family: string; style?: string; postscript?: string }
@@ -88,17 +90,16 @@ export function fontTargets(doc: DesignDocument, scope: FontScope, options: Font
 /** Read only identities the document operation is allowed to change. Locked
  * and inherited-only fields must not consume the resource cap; shared styles
  * are editable through their shared definition or explicit detach. */
-export function unmatchedEditableSourceFontRequests(doc: DesignDocument): SourceFontRequest[] {
-  const requests: SourceFontRequest[] = []
+function scanUnmatchedEditableSourceFonts(doc: DesignDocument, visit: (name: string, digest: string | undefined) => void) {
   for (const target of fontTargets(doc, { kind: 'document' }, { detachSharedStyle: true }).targets) {
     const n = doc.nodes[target.id], source = sourceFonts(doc, n), base = n.textStyle?.fontId ?? 'default'
     if (target.style && typeof source.style === 'string' && base === 'default' && !sourceNameResolved(source, source.style))
-      requests.push({ name: source.style, ...(source.digest ? { digest: source.digest } : {}) })
+      visit(source.style, source.digest)
     if (target.runs) for (const [index, name] of Object.entries(source.runs || {})) {
       const run = n.textRuns?.[Number(index)]
       const digest = source.runDigests?.[index]
       if (run && typeof name === 'string' && (run.fontId ?? base) === 'default' && !sourceNameResolved(source, name))
-        requests.push({ name, ...(digest ? { digest } : {}) })
+        visit(name, digest)
     }
   }
   for (const [id, style] of Object.entries(doc.designSystem?.styles ?? {})) {
@@ -107,12 +108,59 @@ export function unmatchedEditableSourceFontRequests(doc: DesignDocument): Source
     if ((typeof value.fontId === 'string' ? value.fontId : 'default') !== 'default') continue
     const { name, source } = sharedTextStyleFontSource(doc, id)
     if (name && !sourceNameResolved(source, name))
-      requests.push({ name, ...(source.digest ? { digest: source.digest } : {}) })
+      visit(name, source.digest)
   }
+}
+export function unmatchedEditableSourceFontRequests(doc: DesignDocument): SourceFontRequest[] {
+  const requests: SourceFontRequest[] = []
+  scanUnmatchedEditableSourceFonts(doc, (name, digest) => {
+    requests.push({ name, ...(digest ? { digest } : {}) })
+  })
   return requests
 }
+export type UnmatchedEditableSourceFontUsage = { name: string; references: number; digestReferences: number }
+const usageCache = new WeakMap<DesignDocument, readonly UnmatchedEditableSourceFontUsage[]>()
+function hasFontSourceRelevantChange(before: DesignDocument, after: DesignDocument, changed: ReadonlySet<string>): boolean {
+  for (const id of changed) {
+    const a = before.nodes[id], b = after.nodes[id]
+    if (!a || !b) return true
+    if (a.kind !== b.kind || a.locked !== b.locked || a.children !== b.children ||
+        a.styleRefs !== b.styleRefs || a.instance !== b.instance || a.instanceOrigin !== b.instanceOrigin ||
+        a.textStyle !== b.textStyle || a.textRuns !== b.textRuns) return true
+  }
+  return false
+}
+/** Cached per immutable document; unrelated edits reuse the previous unique-name summary. */
+export function unmatchedEditableSourceFontUsage(doc: DesignDocument): readonly UnmatchedEditableSourceFontUsage[] {
+  const immutable = immutableDocument(doc)
+  const cached = immutable ? usageCache.get(doc) : undefined
+  if (cached) return cached
+  if (immutable) {
+    const transition = documentTransition(doc)
+    if (transition && immutableDocument(transition.before) && transition.before.designSystem === doc.designSystem &&
+        transition.before.pages === doc.pages) {
+      const previous = usageCache.get(transition.before)
+      const changed = previous ? documentTransitionNodeIds(transition.before, doc) : undefined
+      if (previous && changed && !hasFontSourceRelevantChange(transition.before, doc, changed)) {
+        usageCache.set(doc, previous)
+        return previous
+      }
+    }
+  }
+  const usage = new Map<string, { references: number; digestReferences: number }>()
+  scanUnmatchedEditableSourceFonts(doc, (name, digest) => {
+    const row = usage.get(name) ?? { references: 0, digestReferences: 0 }
+    row.references++
+    if (digest) row.digestReferences++
+    usage.set(name, row)
+  })
+  const result = Array.from(usage, ([name, row]) => ({ name, ...row }))
+  if (immutable) usageCache.set(doc, result)
+  return result
+}
 export function unmatchedEditableSourceFonts(doc: DesignDocument): string[] {
-  return [...new Set(unmatchedEditableSourceFontRequests(doc).map(request => request.name))]
+  return unmatchedEditableSourceFontUsage(doc).map(row => row.name)
+>>>>>>> origin/main
 }
 export function detachTextStyle(node: DesignNode) {
   if (!node.styleRefs?.textStyle) return

@@ -14,7 +14,7 @@ import { SystemFontPicker } from './SystemFontPicker'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import { AlignLeft, AlignCenter, AlignRight, AlignJustify } from 'lucide-react'
 import { FontManagementPanel } from './FontManagementPanel'
-import { applySelectionFont, unmatchedEditableSourceFontRequests } from './font-management'
+import { applySelectionFont, unmatchedEditableSourceFontUsage } from './font-management'
 import { commitPendingEdits, pendingEditsChanged, registerPendingEdit } from './pending-edits'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useEditorPanelSlice } from './editor-selectors'
@@ -88,10 +88,22 @@ function wholeTextItalic(node: DesignNode): boolean {
   }
   return covered === node.text.length
 }
-function textParagraphRanges(text: string) {
-  return Array.from(text.matchAll(/[^\r\n\u2028\u2029]*(?:\r\n|[\r\n\u2028\u2029]|$)/g))
-    .filter(m => m[0].length)
-    .map(m => ({ start: m.index!, end: m.index! + m[0].length, text: m[0] }))
+type TextParagraphRange = { start: number; end: number }
+const MAX_PARAGRAPH_OPTIONS = 200
+/** Scan once and retain only the selectable paragraph ranges. The reducer UI
+ * never needs the full text of every paragraph in a huge layer. */
+function scanTextParagraphs(text: string): { ranges: TextParagraphRange[]; total: number } {
+  const ranges: TextParagraphRange[] = []
+  let total = 0
+  const pattern = /[^\r\n\u2028\u2029]*(?:\r\n|[\r\n\u2028\u2029]|$)/g
+  let match: RegExpExecArray | null
+  while ((match = pattern.exec(text))) {
+    if (!match[0].length) break
+    total++
+    if (ranges.length <= MAX_PARAGRAPH_OPTIONS)
+      ranges.push({ start: match.index, end: match.index + match[0].length })
+  }
+  return { ranges, total }
 }
 function mergeListDelta(current: readonly string[] | undefined, base: readonly string[], next: readonly string[], cap: number) {
   const baseSet = new Set(base)
@@ -140,17 +152,20 @@ export function TextStylePanel({
     interfacePreference.set({ letterSpacingUnits: { ...letterSpacingUnits, [uiMode]: unit } })
   const showPropertyLabels = uiMode === 'figma' && figmaPropertyLabels
   const [paragraphIndex, setParagraphIndex] = useState(0)
-  const paragraphs = useMemo(() => textParagraphRanges(node.text), [node.text])
-  const paragraphRange = paragraphs[Math.min(paragraphIndex, paragraphs.length - 1)]
+  const paragraphScan = useMemo(() => scanTextParagraphs(node.text), [node.text])
+  const paragraphs = paragraphScan.ranges
+  const paragraphCount = paragraphScan.total
+  const paragraphRange = paragraphs[Math.min(paragraphIndex, Math.max(0, paragraphCount - 1))]
   const paragraph: TextParagraph = paragraphRange && node.textRuns?.find(r => r.start <= paragraphRange.start && paragraphRange.start < r.end)?.paragraph
     || { align: node.textStyle?.align ?? 'start', minimumLineHeight: 0, maximumLineHeight: 0, spacing: node.textStyle?.paragraphSpacing ?? 0, indent: node.textStyle?.paragraphIndent ?? 0 }
   const updateParagraph = (patch: Partial<TextParagraph>) => {
     if (!paragraphRange) return
     editor.updateProperties(ids, (n, draft) => {
       if (n.kind !== 'text') return
-      const targetParagraphs = textParagraphRanges(n.text)
-      if (!targetParagraphs.length) return
-      const targetRange = targetParagraphs[Math.min(paragraphIndex, targetParagraphs.length - 1)]
+      const targetScan = scanTextParagraphs(n.text)
+      if (!targetScan.total) return
+      const targetRange = targetScan.ranges[Math.min(paragraphIndex, targetScan.total - 1)]
+      if (!targetRange) return
       const existing: TextParagraph = n.textRuns?.find(r => r.start <= targetRange.start && targetRange.start < r.end)?.paragraph
         || { align: n.textStyle?.align ?? 'start', minimumLineHeight: 0, maximumLineHeight: 0, spacing: n.textStyle?.paragraphSpacing ?? 0, indent: n.textStyle?.paragraphIndent ?? 0 }
       const alignmentOnly = Object.keys(patch).length > 0 && Object.keys(patch).every(k => k === 'align')
@@ -168,18 +183,16 @@ export function TextStylePanel({
   const parents = editor.parentMap(doc)
   const units = propertyUnits(doc, node.id, parents)
   const styleDescription = styleUnitDescription(doc, [node.id], parents)
-  const rawUnmatchedRequests = unmatchedSourceFontRequests(doc, node)
+  const rawUnmatchedRequests = useMemo(() => unmatchedSourceFontRequests(doc, node), [doc, node])
   const localFonts = useHostLocalFonts(rawUnmatchedRequests.some((req) => !req.digest))
-  const unmatchedFonts = useMemo(
-    () => [
-      ...new Set(
-        rawUnmatchedRequests
-          .filter((req) => req.digest || !resolveListedFace(req.name, localFonts))
-          .map((req) => req.name),
-      ),
-    ],
-    [rawUnmatchedRequests, localFonts],
-  )
+  const unmatchedFonts = useMemo(() => {
+    const unresolved = new Set<string>()
+    for (const req of rawUnmatchedRequests) {
+      if (unresolved.has(req.name)) continue
+      if (req.digest || !resolveListedFace(req.name, localFonts)) unresolved.add(req.name)
+    }
+    return [...unresolved]
+  }, [rawUnmatchedRequests, localFonts])
   const [imports] = useState(() => new ImportOwner())
   useEffect(() => { imports.activate(); return () => imports.dispose() }, [imports])
   const [detachFontStyle, setDetachFontStyle] = useState(false)
@@ -452,7 +465,7 @@ export function TextStylePanel({
   }
   const hint = (text: string) =>
     text ? <p role="alert" style={{ color: '#bf3d34', margin: 0 }}>{text}</p> : null
-  const hasMissingFonts = useMemo(() => unmatchedEditableSourceFontRequests(doc).length > 0, [doc])
+  const hasMissingFonts = useMemo(() => unmatchedEditableSourceFontUsage(doc).length > 0, [doc])
   const fontToolsControls = <>
       <SystemFontPicker editor={editor} ids={ids} detachSharedStyle={uiMode === 'figma' ? true : detachFontStyle} />
       {/* Batch replacement owns a separate, explicit detach choice. */}
@@ -573,6 +586,17 @@ export function TextStylePanel({
     (resolvedHostFont?.italic ?? false) ||
     style.italic === true ||
     wholeTextItalic(node)
+  const selectedParagraph = Math.min(paragraphIndex, Math.max(0, paragraphCount - 1))
+  const paragraphOptionIndexes: number[] = []
+  if (paragraphCount) {
+    for (let i = 0; i < Math.min(paragraphCount, MAX_PARAGRAPH_OPTIONS); i++) paragraphOptionIndexes.push(i)
+    if (selectedParagraph >= MAX_PARAGRAPH_OPTIONS && paragraphRange) paragraphOptionIndexes.push(selectedParagraph)
+  }
+  const paragraphOptions = paragraphOptionIndexes.map(i => {
+    const range = paragraphs[i]!
+    const label = node.text.slice(range.start, Math.min(range.end, range.start + 160)).trim().slice(0, 24)
+    return { value: String(i), label: `${i + 1} · ${label || tr('空段落')}` }
+  })
   return (
     <div className="text-style-panel" onCompositionStartCapture={() => { composing.current = true; pendingEditsChanged(editor) }} onCompositionEndCapture={() => { composing.current = false; pendingEditsChanged(editor) }}>
       <div className="figma-typeface-row">
@@ -868,14 +892,14 @@ export function TextStylePanel({
                 onChange={listSpacing => update({ listSpacing })} />
             )}
           </>
-          {paragraphs.length > 0 && <details><summary>{tr('分段样式')}</summary>
+          {paragraphCount > 0 && <details><summary>{tr('分段样式')}</summary>
+            {paragraphCount > MAX_PARAGRAPH_OPTIONS && <small>{locale === 'en'
+              ? `Showing the first ${Math.min(paragraphCount, MAX_PARAGRAPH_OPTIONS)} of ${paragraphCount} paragraphs.`
+              : `仅显示前 ${Math.min(paragraphCount, MAX_PARAGRAPH_OPTIONS)} 段，共 ${paragraphCount} 段。`}</small>}
             <label>{tr('段落')}<MenuSelect
               label={tr('选择段落')}
-              value={String(Math.min(paragraphIndex, paragraphs.length - 1))}
-              options={paragraphs.map((p, i) => ({
-                value: String(i),
-                label: `${i + 1} · ${p.text.trim().slice(0, 24) || tr('空段落')}`,
-              }))}
+              value={String(selectedParagraph)}
+              options={paragraphOptions}
               onChange={value => setParagraphIndex(Number(value))}
             /></label>
             <label>{tr('对齐')}<MenuSelect

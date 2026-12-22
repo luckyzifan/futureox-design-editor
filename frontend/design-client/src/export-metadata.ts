@@ -346,12 +346,18 @@ export function setSketchFrameFillIncludedInExport(doc: DesignDocument, node: De
   writeNodeMetadataBinding(doc, node, 'sketchOmitFrameFillInExport', included ? undefined : 'true')
 }
 
+export function normalizePrefixSuffix(suffix: string): string {
+  const auto = /^@(\d+(?:\.\d+)?[xwh])$/.exec(suffix.trim())
+  return auto ? `${auto[1]}_` : suffix
+}
+
 export function formatLayerExportStem(
   nodeName: string,
   setting: Pick<ExportSetting, 'scale' | 'suffix'>,
   mode: ExportAffixMode = 'suffix',
 ): string {
-  const affix = setting.suffix || (setting.scale === 1 ? '' :
+  const suffix = mode === 'prefix' ? normalizePrefixSuffix(setting.suffix) : setting.suffix
+  const affix = suffix || (setting.scale === 1 ? '' :
     mode === 'prefix' ? `${setting.scale}x_` : `@${setting.scale}x`)
   const name = nodeName.slice(0, MAX_EXPORT_STEM_LENGTH - affix.length).replace(/[\ud800-\udbff]$/, '')
   return mode === 'prefix' ? `${affix}${name}` : `${name}${affix}`
@@ -586,7 +592,7 @@ export function sliceRegionTarget(
     ...includePageBackground,
     ...(options.transform ? { transform: [...options.transform] } : {}),
     ...(groupNodeId ? { exportGroupContentsOnly: true, groupNodeId } : {}),
-    ...(options.backgroundColor && options.format !== 'jpeg' ? { backgroundColor: options.backgroundColor } : {}),
+    ...(options.backgroundColor ? { backgroundColor: options.backgroundColor } : {}),
   }
 }
 
@@ -809,7 +815,14 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
   doc = withSketchMaskCoverage(doc)
   const issues = new Set<string>()
   const selected = target.kind === 'selection' ? new Set(target.nodeIds) : undefined
-  const slice = target.kind === 'slice' ? target.bounds : undefined
+  const slice = target.kind === 'slice'
+    ? target.transform
+      ? bounds(boxPoints(target.bounds).map(point => apply(target.transform!, point)))
+      : target.bounds
+    : undefined
+  const sliceGroup = target.kind === 'slice' && target.exportGroupContentsOnly && target.groupNodeId
+    ? target.groupNodeId
+    : undefined
   const inSlice = (bounds: Bounds) => !slice || intersectBounds(bounds, slice) !== null
   if (sketchSiblingClip(doc, target) === 'complex') issues.add('蒙版')
   const page = scopePageRoots ? doc.pages.find(page => page.id === pageId) : undefined
@@ -904,6 +917,7 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
   const legacyScene = () => {
     for (const entry of scene(doc, pageId)) {
       if (selected && !selected.has(entry.id) && !entry.ancestors.some(id => selected.has(id))) continue
+      if (sliceGroup && entry.id !== sliceGroup && !entry.ancestors.includes(sliceGroup)) continue
       // A slice only owns the pixels inside its bounds; unrelated page layers
       // must not force it to fall back to a raster PDF.
       if (slice && !inSlice(entry.bounds)) continue

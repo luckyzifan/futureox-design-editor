@@ -2314,6 +2314,9 @@ fn export_layer_impl(
                     .map_err(Error::InvalidDocument)?
             }
         };
+        if let Some(source) = geometry.corner_source.as_deref() {
+            super::sketch_corner_source::attach_native_corner_points(n, source, &network)?;
+        }
         n.network = Some(network.into());
     }
     export_prepared_layer(doc, id, node, parent, images, descendants)
@@ -5164,13 +5167,16 @@ pub(super) fn export_prepared_layer(
                 Some("shape" | "outline") => {
                     layer.insert("clippingMaskMode".into(), json!(0));
                 }
-                Some("alpha") => {
+                // An omitted maskType is the model's default alpha mask, not
+                // Sketch's default outline mask. Preserve its rendered behavior
+                // through an archive round-trip.
+                None | Some("alpha") => {
                     layer.insert("clippingMaskMode".into(), json!(1));
                 }
                 Some("luminance") => {
                     return Err(Error::SketchRefusal(SketchExportRefusal::LuminanceMask));
                 }
-                _ => {}
+                Some(_) => {}
             }
         }
         // Kernel-native payloads that Sketch cannot express travel through

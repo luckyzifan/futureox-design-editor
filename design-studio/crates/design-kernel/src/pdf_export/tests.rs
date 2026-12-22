@@ -1824,6 +1824,78 @@ fn pdf_export_reflects_leading_trim_hanging_punctuation_and_hanging_list() {
 }
 
 #[test]
+fn pdf_respects_sketch_include_fill_in_exports_false_for_page_and_book() {
+    let mut doc = document(
+        json!({
+            "frame": {
+                "id": "frame", "name": "Artboard", "kind": "frame",
+                "width": 100., "height": 80., "transform": [1., 0., 0., 1., 0., 0.],
+                "clip": true, "children": ["shape"],
+                "fills": [{"id": "fill", "kind": "solid", "color": "#ff0000", "opacity": 1.}]
+            },
+            "shape": {
+                "id": "shape", "name": "Ink", "kind": "rectangle",
+                "width": 20., "height": 20., "transform": [1., 0., 0., 1., 10., 10.],
+                "fills": [{"id": "ink", "kind": "solid", "color": "#0000ff", "opacity": 1.}]
+            }
+        }),
+        &["frame"],
+    );
+    doc.schema_version = 10;
+    doc.design_system = Some(crate::design_system::DesignSystem {
+        sketch_containers: BTreeMap::from([(
+            "nodeMetadata".into(),
+            json!({"frame": {"bindings": {"sketchOmitFrameFillInExport": "true"}}}),
+        )]),
+        ..Default::default()
+    });
+    let page_pdf = encode_pdf_vector(&doc, "p", 100., 80., None).unwrap();
+    let page_content = content_stream(&page_pdf);
+    assert!(!page_content.contains("1 0 0 rg"), "{page_content}");
+    assert!(page_content.contains("0 0 1 rg"), "{page_content}");
+
+    let book_doc = json!({
+        "schemaVersion": 10, "id": "d", "name": "book",
+        "designSystem": {
+            "collections": {}, "variables": {}, "activeModes": {}, "styles": {}, "libraries": {},
+            "sketchContainers": {"nodeMetadata": {"frame": {"bindings": {"sketchOmitFrameFillInExport": "true"}}}}
+        },
+        "pages": [{"id": "p", "name": "page", "children": ["frame"], "background": "#ffffff"}],
+        "nodes": {
+            "frame": {
+                "id": "frame", "name": "Artboard", "kind": "frame",
+                "width": 100., "height": 80., "transform": [1., 0., 0., 1., 0., 0.],
+                "clip": true, "children": ["shape"],
+                "fills": [{"id": "fill", "kind": "solid", "color": "#ff0000", "opacity": 1.}]
+            },
+            "shape": {
+                "id": "shape", "name": "Ink", "kind": "rectangle",
+                "width": 20., "height": 20., "transform": [1., 0., 0., 1., 10., 10.],
+                "fills": [{"id": "ink", "kind": "solid", "color": "#0000ff", "opacity": 1.}]
+            }
+        }
+    });
+    let mut engine = Engine::new();
+    engine.load_document(&book_doc.to_string()).unwrap();
+    let book = engine
+        .export_pdf_vector_pages(&[PdfBookPageSpec {
+            page_id: "p".into(),
+            node_ids: vec!["frame".into()],
+            origin_x: 0.,
+            origin_y: 0.,
+            width: 100.,
+            height: 80.,
+            background: None,
+            raster_png_data_uri: None,
+            world_to_page: None,
+        }])
+        .unwrap();
+    let book_content = content_stream(&book);
+    assert!(!book_content.contains("1 0 0 rg"), "{book_content}");
+    assert!(book_content.contains("0 0 1 rg"), "{book_content}");
+}
+
+#[test]
 fn r5_4574_pdf_export_fill_rule_isolation_sibling_strokes_and_p3_image() {
     // 1. vector_geometry nonzero fill_rule emits `f` instead of `f*`.
     let mut engine = Engine::new();

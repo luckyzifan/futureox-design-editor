@@ -2218,30 +2218,79 @@ impl<'a> Importer<'a> {
                     }
                     let is_open = sketch_bool(path_field("isClosed")) == Some(false);
                     let mut corners_modeled = false;
-                    if any_corner_radius
-                        && !is_open
+                    let closed_ring = !is_open
                         && node.width > 1e-6
                         && node.height > 1e-6
                         && points.len() >= 3
-                        && let Some(filleted) = fillet_sketch_shape_path(
-                            &network,
-                            &corner_radii,
-                            [node.width, node.height],
-                            node.smoothing,
-                        )
-                    {
-                        if let Ok(raw_points) = serde_json::to_string(points)
-                            && let Ok(sig) = serde_json::to_string(&filleted)
-                        {
-                            node.bindings.insert(
-                                "sketchSourceRoundedPath".into(),
-                                json!({"points": raw_points, "network": sig}).to_string(),
-                            );
+                        && network.vertices.len() == network.edges.len()
+                        && corner_radii
+                            .iter()
+                            .all(|radius| radius.is_finite() && (0. ..=1e7).contains(radius));
+                    // A native Sketch shapePath keeps its authored anchor
+                    // count. Model closed per-point radii as editable
+                    // cornerSource geometry (4 points + radii + curveModes)
+                    // instead of baking fillets into extra zero-radius points.
+                    if any_corner_radius && closed_ring && node.smoothing.is_finite() {
+                        let mut pixel_network = network.clone();
+                        for vertex in &mut pixel_network.vertices {
+                            vertex.x *= node.width;
+                            vertex.y *= node.height;
                         }
-                        network = filleted;
-                        corners_modeled = true;
+                        for edge in &mut pixel_network.edges {
+                            for handle in [&mut edge.c1, &mut edge.c2].into_iter().flatten() {
+                                handle.x *= node.width;
+                                handle.y *= node.height;
+                            }
+                        }
+                        let smoothing = node.smoothing.clamp(0., 1.);
+                        let smoothings = vec![smoothing; pixel_network.vertices.len()];
+                        if let Ok(Some(mut geometry)) = crate::fig_geometry::corner_geometry(
+                            &pixel_network,
+                            &corner_radii,
+                            &smoothings,
+                        ) {
+                            geometry.corner_source = Some(
+                                crate::vector_geometry::CornerSource {
+                                    network: pixel_network,
+                                    radii: corner_radii.clone(),
+                                    smoothing,
+                                    smoothings: None,
+                                    scale: [1., 1.],
+                                }
+                                .into(),
+                            );
+                            node.vector_geometry = Some(geometry.into());
+                            node.network = None;
+                            node.bindings.remove("sketchNormalizedCoordinates");
+                            corners_modeled = true;
+                        }
                     }
-                    node.network = Some((network).into());
+                    if !corners_modeled {
+                        if any_corner_radius
+                            && !is_open
+                            && node.width > 1e-6
+                            && node.height > 1e-6
+                            && points.len() >= 3
+                            && let Some(filleted) = fillet_sketch_shape_path(
+                                &network,
+                                &corner_radii,
+                                [node.width, node.height],
+                                node.smoothing,
+                            )
+                        {
+                            if let Ok(raw_points) = serde_json::to_string(points)
+                                && let Ok(sig) = serde_json::to_string(&filleted)
+                            {
+                                node.bindings.insert(
+                                    "sketchSourceRoundedPath".into(),
+                                    json!({"points": raw_points, "network": sig}).to_string(),
+                                );
+                            }
+                            network = filleted;
+                            corners_modeled = true;
+                        }
+                        node.network = Some((network).into());
+                    }
                     if any_corner_radius {
                         node.bindings.insert(
                             crate::sketch_keys::POINT_CORNER_RADII.into(),
@@ -4306,6 +4355,8 @@ pub use sketch_symbols::{
 mod sketch_export;
 #[path = "sketch_export_bake.rs"]
 mod sketch_export_bake;
+#[path = "sketch_corner_source.rs"]
+mod sketch_corner_source;
 #[path = "sketch_export_compat.rs"]
 mod sketch_export_compat;
 pub(crate) use sketch_export::text_layout_signature;

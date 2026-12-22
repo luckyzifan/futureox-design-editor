@@ -1058,6 +1058,7 @@ fn render_cpu_frame_uncached(
         return Ok((bytes, "exact", degraded));
     }
     engine.prepare_frame(options)?;
+    engine.resolve_layout_for_page(&options.page_id)?;
     let instruction = engine.render_instruction_for(options)?;
     let previous = engine
         .tiled_renderer()

@@ -7,7 +7,7 @@ import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Canvas } from './Canvas'
 import { Editor } from './engine'
-import { blank, node, uid, stroke, type DesignNode } from './model'
+import { blank, node, uid, stroke, validateDocument, type DesignNode } from './model'
 import { shortcutPreference } from './shortcut-preference'
 import { worldMatrix, apply } from './geometry'
 import { dispatchEditorCommand } from './editor-commands'
@@ -278,8 +278,13 @@ test('set-tool-offset-path: selected vector receives exact release offset, cance
   const n = node('rectangle', 100, 100, 100, 80); await render([n]); await act(async () => editor.select([n.id])); const before = editor.state.doc
   await activate('set-tool-offset-path'); await cancelDrag(150, 140, 170, 140); unchanged(before)
   await act(async () => pointer('pointerdown', 150, 140)); await act(async () => pointer('pointerup', 175, 140))
-  const result = editor.state.doc.nodes[n.id]; expect(result.pathOffset).toBe(25)
-  expect(result.transform).toEqual(before.nodes[n.id].transform); expect(result.width).toBe(100); expect(result.height).toBe(80)
+  const result = editor.state.doc.nodes[n.id]
+  expect(result.kind).toBe('vector')
+  expect(result.pathOffset).toBeUndefined()
+  expect(result.vectorGeometry).toBeDefined()
+  expect(result.width).toBeCloseTo(150)
+  expect(result.height).toBeCloseTo(130)
+  expect(() => validateDocument(editor.state.doc)).not.toThrow()
   await history(before)
 })
 test('set-tool-text-path: actual selected path creates linked text geometry and preserves source with history', async () => {
