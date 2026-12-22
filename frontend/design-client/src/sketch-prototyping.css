@@ -251,12 +251,18 @@
 }
 :root[data-sketch-appearance="dark"] {
   color-scheme: dark;
-  .prototype-native .prototype-player { background: #191919; color: #ededee; }
-  .prototype-native .prototype-player > header {
+  .prototype-native .prototype-player,
+  .prototype-sketch-backdrop .prototype-player[data-sketch-preview] {
+    background: #191919; color: #ededee;
+  }
+  .prototype-native .prototype-player > header,
+  .prototype-sketch-backdrop .prototype-player[data-sketch-preview] > header {
     background: #242426; border-bottom: 1px solid #333337;
   }
   .prototype-native .prototype-player > header select,
-  .prototype-native .prototype-player > header > .app-select .app-select-trigger {
+  .prototype-native .prototype-player > header > .app-select .app-select-trigger,
+  .prototype-sketch-backdrop .prototype-player[data-sketch-preview] header select,
+  .prototype-sketch-backdrop .prototype-player[data-sketch-preview] header .app-select-trigger {
     background: #303034; color: #ededee;
   }
   .prototype-native header button:not(.app-select-trigger),
@@ -264,18 +270,28 @@
   .prototype-native .prototype-window-more summary {
     color: #d9d9de;
   }
+  .prototype-sketch-backdrop .prototype-player[data-sketch-preview] header button:not(.app-select-trigger) {
+    background: #303034; color: #ededee; border-color: #3a3a3e;
+  }
   .prototype-native header button:not(.app-select-trigger):hover:not(:disabled),
   .prototype-native .prototype-window-settings summary:hover,
   .prototype-native .prototype-window-more summary:hover {
     background: #38383b;
   }
-  .prototype-native .prototype-window-settings[open] > div {
+  .prototype-sketch-backdrop .prototype-player[data-sketch-preview] header button:not(.app-select-trigger):hover:not(:disabled) {
+    background: #38383b; color: #ffffff;
+  }
+  .prototype-native .prototype-window-settings[open] > div,
+  .prototype-sketch-backdrop .prototype-window-settings[open] > div,
+  .prototype-sketch-backdrop .prototype-window-more[open] > div {
     background: #2a2a2d; color: #ededee; border: 1px solid #3a3a3e;
   }
-  .prototype-native .prototype-restore-toolbar {
+  .prototype-native .prototype-restore-toolbar,
+  .prototype-sketch-backdrop .prototype-restore-toolbar {
     background: #2a2a2d; color: #ededee; border-color: #3a3a3e;
   }
-  .prototype-native .prototype-local-notice { color: #a6a6ac; }
+  .prototype-native .prototype-local-notice,
+  .prototype-sketch-backdrop .prototype-local-notice { color: #a6a6ac; }
 }
 .prototype-native .prototype-restore-toolbar { position: absolute; right: 8px; top: 8px; z-index: 12; }
 .prototype-native [data-sketch-hints=true] .prototype-hotspot:not(:disabled) {

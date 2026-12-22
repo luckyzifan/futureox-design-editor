@@ -90,7 +90,13 @@ test('Sketch binds Edit Parent Component and Reset Overrides with the native men
     const context: ShortcutContext = { profile: 'sketch-like', platform, uiMode: 'sketch', desktop: true }
     const mod = platform === 'mac' ? { metaKey: true } : { ctrlKey: true }
     expect(resolveShortcut(key('Enter', 'Enter', { ...mod, shiftKey: true }), context)?.command).toBe('edit-parent-component')
-    expect(resolveShortcut(key('s', 'KeyS', { ctrlKey: true, altKey: true }), context)?.command).toBe('sketch-style-reset')
+    if (platform === 'mac') {
+      expect(resolveShortcut(key('s', 'KeyS', { ctrlKey: true, altKey: true }), context)?.command).toBe('sketch-style-reset')
+    } else {
+      // Subtract keeps Ctrl+Alt+S; Reset Overrides takes a distinct non-Mac chord.
+      expect(resolveShortcut(key('s', 'KeyS', { ctrlKey: true, altKey: true }), context)?.command).toBe('boolean-subtract')
+      expect(resolveShortcut(key('r', 'KeyR', { ctrlKey: true, altKey: true, shiftKey: true }), context)?.command).toBe('sketch-style-reset')
+    }
   }
 })
 

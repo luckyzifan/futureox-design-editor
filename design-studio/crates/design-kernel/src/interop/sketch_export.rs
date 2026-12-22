@@ -2564,7 +2564,7 @@ pub(super) fn export_prepared_layer(
                 class = "bitmap";
             }
         }
-        if n.bindings.contains_key(SKETCH_SOURCE_HOTSPOT)
+        if sketch_binding(doc, n, SKETCH_SOURCE_HOTSPOT).is_some()
             && n.kind == "rectangle"
             && n.fills.is_empty()
             && n.strokes.is_empty()
@@ -4845,7 +4845,10 @@ pub(super) fn export_prepared_layer(
             };
             if let Some(first) = events.iter().find(|e| {
                 e.condition.is_none()
-                    && matches!(e.trigger.as_str(), "click" | "hover" | "mouse-down")
+                    && matches!(
+                        e.trigger.as_str(),
+                        "click" | "hover" | "mouse-down" | "while-hovering" | "while-pressing"
+                    )
                     && e.actions
                         .iter()
                         .any(|a| matches!(a.kind.as_str(), "back" | "navigate" | "overlay"))
@@ -4878,8 +4881,8 @@ pub(super) fn export_prepared_layer(
                 flow.insert(
                     "interactionTrigger".into(),
                     json!(match first.trigger.as_str() {
-                        "hover" => 2,
-                        "mouse-down" => 4,
+                        "hover" | "while-hovering" => 2,
+                        "mouse-down" | "while-pressing" => 4,
                         _ => 1,
                     }),
                 );
@@ -4905,8 +4908,13 @@ pub(super) fn export_prepared_layer(
                         Some("slide-bottom") => 2,
                         Some("slide-top") => 3,
                         Some("dissolve") => 4,
-                        None if action.kind == "navigate"
-                            && action.transition_should_smart_animate != Some(false) =>
+                        None if (action.kind == "navigate"
+                            && action.transition_should_smart_animate != Some(false))
+                            || (action.kind == "back"
+                                && (action.transition_should_smart_animate == Some(true)
+                                    || (action.transition_should_smart_animate != Some(false)
+                                        && (action.duration_ms > 0
+                                            || action.easing_curve.is_some())))) =>
                             5,
                         _ => -1,
                     }),

@@ -38,7 +38,14 @@ function pixelDistribution(order: readonly { r: Bounds; index: number }[], offse
 }
 /** Bounds are measured by the adapter against its exact snapshot/candidate.
  * The internal Core tag identifies that contract; it grants no authority and measures no geometry.
- * Offsets follow input order. Distribution preserves the original axis span when equal gaps can fit and accepts signed gaps. */
+ * Offsets follow input order. Distribution accepts signed gaps and preserves both
+ * original axis span boundaries when equal gaps can fit: the first ordered layer
+ * stays fixed, while the last ordered layer stays fixed only when it owns the
+ * maximum trailing edge and the feasible gap equals the trailing gap. Prefix
+ * constraints keep every layer's start at or after the original start and its
+ * end at or before the original maximum end. When those constraints conflict,
+ * i.e. equal gaps cannot preserve both boundaries, the legacy trailing-gap
+ * layout remains as the documented infeasible-case fallback. */
 export function planArrangement(profile: CommandProfile, rects: readonly Bounds[], axis: 'x' | 'y', mode: ArrangementMode,
   parent?: Bounds, reference?: Bounds, fitPixels = false): ArrangementPlan | null {
   if (!rects.length || (mode === 'distribute' ? rects.length < 3 : rects.length === 1 && !parent)) return null
@@ -53,15 +60,23 @@ export function planArrangement(profile: CommandProfile, rects: readonly Bounds[
     const span = maxEnd - first[axis]
     const lastOwnsEnd = Math.abs(last[axis] + last[size] - maxEnd) <= 1e-9
     const trailingGap = (span - order.reduce((sum, { r }) => sum + r[size], 0)) / (order.length - 1)
-    // Every prefix ends at prefixSize + i * gap; the last layer's end is
-    // not necessarily the maximum when signed gaps contain a wide inner layer.
+    // Every layer i starts at first.axis + prefixBefore + i * gap and ends at
+    // first.axis + prefixThrough + i * gap. The last layer's end is not
+    // necessarily the maximum when signed gaps contain a wide inner layer.
+    // Bound gap so starts stay at/after the first origin and every prefix end
+    // stays at/before maxEnd. Upper is the tightest cap and lands one prefix
+    // on maxEnd when feasible.
     let prefix = first[size], lower = -Infinity, upper = Infinity
     for (let i = 1; i < order.length; i++) {
       lower = Math.max(lower, -prefix / i)
       prefix += order[i].r[size]
       upper = Math.min(upper, (span - prefix) / i)
     }
+    // If no equal gap satisfies both boundary constraints, keep the legacy
+    // trailing gap rather than inventing a non-equal-gap layout.
     const gap = lower <= upper ? upper : trailingGap
+    // Only the layer that owns maxEnd stays pinned, and only when this gap is
+    // the original trailing gap; an inner owner moves the last layer instead.
     const pinLast = lastOwnsEnd && Math.abs(gap - trailingGap) <= 1e-9
     let cursor = first[axis]
     for (let at = 0; at < order.length; at++) {

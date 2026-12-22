@@ -10,6 +10,7 @@ import { AppMenuBar } from './AppMenuBar'
 import { appMenuLabel, buildAppMenuBarModel } from './app-menu-bar'
 import type { DesktopBridge, DesktopCommand } from './desktop'
 import { Editor } from './engine'
+import { isSketchRoundedRectangleMode, isSketchTriangleMode } from './editor-commands'
 import { pickedFilesToFiles } from './host-picked-files'
 import { interfacePreference } from './interface-preference'
 import * as localStore from './local-store'
@@ -309,6 +310,57 @@ test('#3399/#3410 Linux App renders the app-owned top menu bar and sends the doc
   expect([...bar().querySelectorAll('.app-menu-trigger')].map(button => button.textContent))
     .toEqual(['文件', '编辑', '插入', '图层', '文本', '原型', '排列', '插件', '视图', '帮助'])
 })
+
+test('#5155.3 Linux App menu arms Rounded Rectangle and Triangle from canvas and assets view', async () => {
+  const { default: App } = await import('./App')
+  interfacePreference.set({ uiMode: 'sketch', locale: 'zh-CN' })
+  shortcutPreference.set('sketch-like')
+  const set = Editor.prototype.set
+  let active: Editor | undefined
+  vi.spyOn(Editor.prototype, 'set').mockImplementation(function (this: Editor, patch) {
+    active ??= this
+    return set.call(this, patch)
+  })
+  const setSketchViewOptions = vi.fn(async (_options: { commandBar?: string }) => ({ status: 'ok' as const }))
+  Object.defineProperty(window, 'coreDesktop', { configurable: true, value: bridge({ setSketchViewOptions }) })
+  await act(async () => {
+    root.render(<App />)
+    for (let i = 0; i < 40; i++) await Promise.resolve()
+  })
+  const resume = buttonsIn(document).find(button => button.textContent?.includes('继续编辑'))
+  expect(resume).toBeTruthy()
+  await act(async () => resume!.click())
+  expect(active).toBeDefined()
+  editors.push(active!)
+  const bar = () => document.querySelector<HTMLElement>('[data-testid="app-menu-bar"]')!
+  const pick = async (menu: string, itemText: string) => {
+    const trigger = buttonsIn(bar()).find(button => button.textContent === menu)!
+    await act(async () => trigger.click())
+    const item = buttonsIn(document.querySelector<HTMLElement>('.app-menu-dropdown')!)
+      .find(button => button.textContent?.includes(itemText))!
+    expect(item, `${menu} > ${itemText}`).toBeTruthy()
+    await act(async () => { item.click(); for (let i = 0; i < 12; i++) await Promise.resolve() })
+  }
+  const assetSwitch = () => document.querySelector<HTMLButtonElement>('.sketch-asset-switch')!
+  await pick('插入', '圆角矩形')
+  expect(active!.state.tool).toBe('rectangle')
+  expect(isSketchRoundedRectangleMode(active!)).toBe(true)
+
+  await act(async () => { assetSwitch().click(); for (let i = 0; i < 12; i++) await Promise.resolve() })
+  expect(assetSwitch().getAttribute('aria-pressed')).toBe('true')
+  await pick('插入', '三角形')
+  expect(active!.state.tool).toBe('polygon')
+  expect(isSketchTriangleMode(active!)).toBe(true)
+  expect(assetSwitch().getAttribute('aria-pressed')).toBe('false')
+
+  await settle(() => setSketchViewOptions.mock.calls.at(-1)?.[0]?.commandBar === 'Mod+K')
+  await act(async () => {
+    interfacePreference.set({ shortcutOverrides: { ...interfacePreference.getSnapshot().shortcutOverrides, 'open-command-search': 'Mod+/' } })
+    for (let i = 0; i < 20; i++) await Promise.resolve()
+  })
+  await settle(() => setSketchViewOptions.mock.calls.at(-1)?.[0]?.commandBar === 'Mod+/')
+  expect(setSketchViewOptions.mock.calls.at(-1)?.[0]).toMatchObject({ commandBar: 'Mod+/' })
+}, 120_000)
 
 test('Linux menu displays the current host commands, disabled states and literal punctuation separately', async () => {
   const received: DesktopCommand[] = []

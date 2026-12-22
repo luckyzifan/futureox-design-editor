@@ -208,12 +208,12 @@ export function spacingDiagram(selection: Bounds, target: Bounds, zoom = 1, unit
   const selRight = selection.x + selection.width, tgtRight = target.x + target.width
   const selBottom = selection.y + selection.height, tgtBottom = target.y + target.height
   const separatedGap = (gap: number, along: number, cross0: number, cross1: number, horizontal: boolean) => {
-    if (gap <= EPS) return { lines: [] as Measurement[], pills: [] as SpacingPill[] }
+    const distance = Math.max(0, gap)
     const line: Measurement = horizontal
-      ? { ...segment(along - gap / 2, (cross0 + cross1) / 2, along + gap / 2, (cross0 + cross1) / 2, 'horizontal'), tick: true, role: 'gap' }
-      : { ...segment((cross0 + cross1) / 2, along - gap / 2, (cross0 + cross1) / 2, along + gap / 2, 'vertical'), tick: true, role: 'gap' }
-    const label = formattedDistance(gap, unit)
-    const next: SpacingPill[] = gap * scale < 18
+      ? { ...segment(along - distance / 2, (cross0 + cross1) / 2, along + distance / 2, (cross0 + cross1) / 2, 'horizontal'), tick: true, role: 'gap' }
+      : { ...segment((cross0 + cross1) / 2, along - distance / 2, (cross0 + cross1) / 2, along + distance / 2, 'vertical'), tick: true, role: 'gap' }
+    const label = formattedDistance(distance, unit)
+    const next: SpacingPill[] = distance * scale < 18
       ? horizontal
         ? [
             { text: label, anchor: { x: along, y: cross0 }, offset: { x: 0, y: -12 } },

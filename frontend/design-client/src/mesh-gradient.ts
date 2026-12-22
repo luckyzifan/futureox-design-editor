@@ -1,4 +1,6 @@
 import type { ColorSettings } from './color'
+import { apply, inverse } from './commands/affine'
+import type { Matrix, Point } from './model'
 import { resize_mesh_gradient_json } from './generated/design-kernel/design_kernel'
 import { resourceLimits } from './resource-budget'
 
@@ -129,12 +131,71 @@ export function resizeMeshGradient(
   return JSON.parse(resize_mesh_gradient_json(JSON.stringify(mesh), rows, columns, JSON.stringify(settings)))
 }
 
-export function meshCssPreviewBackground(mesh: MeshGradient): string {
+/** Map a normalized mesh control point into node-local pixel coordinates,
+ * honoring `paint.transform` identically to Rust `MeshSampler::sample_uv`. */
+export function meshPointToLocal(
+  point: { x: number; y: number },
+  width: number,
+  height: number,
+  transform?: Matrix,
+): Point {
+  const uv = transform ? apply(transform, point) : point
+  return { x: uv.x * width, y: uv.y * height }
+}
+
+/** Inverse of `meshPointToLocal`: convert a node-local pixel position back into
+ * clamped mesh-UV coordinates so canvas dragging stays aligned under transforms. */
+export function localToMeshPoint(
+  local: Point,
+  width: number,
+  height: number,
+  transform?: Matrix,
+): Point {
+  const uv = { x: local.x / width, y: local.y / height }
+  const invertible = !!transform && Math.abs(transform[0] * transform[3] - transform[1] * transform[2]) > 1e-9
+  const meshUv = invertible ? apply(inverse(transform), uv) : uv
+  return { x: clampMeshCoordinate(meshUv.x), y: clampMeshCoordinate(meshUv.y) }
+}
+
+function meshPointCssColor(color: string, opacity: number): string {
+  const alpha = Number.isFinite(opacity) ? Math.max(0, Math.min(1, opacity)) : 1
+  if (alpha >= 1) return color
+  const trimmed = color.trim()
+  const hex = /^#([0-9a-f]{6})$/i.exec(trimmed)
+  if (hex) {
+    const r = parseInt(hex[1].slice(0, 2), 16)
+    const g = parseInt(hex[1].slice(2, 4), 16)
+    const b = parseInt(hex[1].slice(4, 6), 16)
+    return `rgba(${r}, ${g}, ${b}, ${Number(alpha.toFixed(4))})`
+  }
+  if (trimmed.startsWith('color(') && trimmed.endsWith(')')) {
+    const parts = trimmed.slice(6, -1).replaceAll('/', ' / ').trim().split(/\s+/)
+    if (parts.length >= 4) {
+      const existingAlpha = parts.length === 6 && parts[4] === '/' ? Number(parts[5]) : 1
+      const combined = Number.isFinite(existingAlpha) ? Math.max(0, Math.min(1, existingAlpha * alpha)) : alpha
+      return `color(${parts[0]} ${parts[1]} ${parts[2]} ${parts[3]} / ${Number(combined.toFixed(4))})`
+    }
+  }
+  if (alpha <= 0) return 'transparent'
+  return `color-mix(in srgb, ${trimmed} ${Math.round(alpha * 1000) / 10}%, transparent)`
+}
+
+export function meshCssPreviewStyle(mesh: MeshGradient): { backgroundImage: string; backgroundColor: string } {
   const layers = mesh.points.map(pt => {
     const x = Math.round(Math.max(0, Math.min(1, pt.x)) * 100)
     const y = Math.round(Math.max(0, Math.min(1, pt.y)) * 100)
-    return `radial-gradient(circle at ${x}% ${y}%, ${pt.color} 0%, transparent 68%)`
+    const color = meshPointCssColor(pt.color, pt.opacity ?? 1)
+    return `radial-gradient(circle at ${x}% ${y}%, ${color} 0%, transparent 68%)`
   })
-  const base = mesh.points[0]?.color || '#4f46e5'
-  return `${layers.join(', ')}, ${base}`
+  const allOpaque = mesh.points.every(pt => (pt.opacity ?? 1) >= 1)
+  return {
+    backgroundImage: layers.join(', '),
+    backgroundColor: allOpaque ? (mesh.points[0]?.color || '#4f46e5') : 'transparent',
+  }
+}
+
+export function meshCssPreviewBackground(mesh: MeshGradient): string {
+  const { backgroundImage, backgroundColor } = meshCssPreviewStyle(mesh)
+  if (backgroundColor === 'transparent') return backgroundImage
+  return `${backgroundImage}, ${backgroundColor}`
 }

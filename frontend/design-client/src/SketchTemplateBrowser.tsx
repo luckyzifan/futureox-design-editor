@@ -6,13 +6,21 @@ import { usePropertyText } from './property-interface-messages'
 import { placeSketchTemplate, sketchTemplates } from './sketch-templates'
 import './sketch-variants.css'
 
-export function SketchTemplateBrowser({editor,graphic,children}:{editor:Editor;graphic:boolean;children:ReactNode}) {
+export function SketchTemplateBrowser({editor,graphic,query='',swap=false,children}:{editor:Editor;graphic:boolean;query?:string;swap?:boolean;children:ReactNode}) {
   const {locale}=usePropertyText(), en=locale==='en'
   const [selected,setSelected]=useState('builtin')
   const doc=useSyncExternalStore(editor.subscribe,()=>editor.authoredDocument)
   const items=sketchTemplates(doc,graphic)
   const catalogs=new Set(items.map(t=>t.library??'local'))
   const current=catalogs.has(selected)?selected:'builtin'
+  const terms=query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean)
+  const filtered=current==='builtin' ? [] : items.filter(t=>{
+    if ((t.library??'local')!==current) return false
+    if (!terms.length) return true
+    const w=swap?t.node.height:t.node.width, h=swap?t.node.width:t.node.height
+    const haystack=`${t.node.name} ${w} ${h} ${t.node.width} ${t.node.height}`.toLocaleLowerCase()
+    return terms.every(term=>haystack.includes(term))
+  })
   return <>
     {catalogs.size>0 && <select className="sketch-template-library" aria-label={en?'Template Library':'模板资源库'}
       value={current} onChange={event=>setSelected(event.currentTarget.value)}>
@@ -21,10 +29,11 @@ export function SketchTemplateBrowser({editor,graphic,children}:{editor:Editor;g
       {[...catalogs].filter(id=>id!=='local').map(id=><option key={id} value={id}>{doc.designSystem!.libraries[id].name}</option>)}
     </select>}
     {current==='builtin' ? children : <section className="sketch-frame-template-list">
-      {items.filter(t=>(t.library??'local')===current).map(({node})=>
-        <button key={node.id} type="button" data-template-source={node.id} onClick={()=>placeSketchTemplate(editor,node.id)}>
-          <span>{node.name}</span><small>{node.width} × {node.height}</small>
+      {filtered.map(({node})=>
+        <button key={node.id} type="button" data-template-source={node.id} onClick={()=>placeSketchTemplate(editor,node.id,{swap})}>
+          <span>{node.name}</span><small>{swap?node.height:node.width} × {swap?node.width:node.height}</small>
         </button>)}
+      {!filtered.length && <p className="sketch-template-empty">{en?'No matching templates':'没有匹配的模板'}</p>}
     </section>}
   </>
 }
@@ -56,11 +65,11 @@ export function SketchFrameTemplates({editor}:{editor:Editor}) {
       <div className="sketch-frame-template-tools">
         <input aria-label={en ? 'Search frame presets' : '搜索画框预设'} placeholder={en ? 'Search name or size' : '搜索名称或尺寸'}
           value={query} onChange={event=>setQuery(event.target.value)}
-          onKeyDown={event=>{ if(event.key==='ArrowDown' && presets.length){event.preventDefault(); event.currentTarget.parentElement?.parentElement?.querySelector<HTMLButtonElement>('.sketch-frame-template-list button')?.focus()} }}/>
+          onKeyDown={event=>{ if(event.key==='ArrowDown'){const first=event.currentTarget.parentElement?.parentElement?.querySelector<HTMLButtonElement>('.sketch-frame-template-list button'); if(first){event.preventDefault(); first.focus()}} }}/>
         <label><input type="checkbox" checked={swap} onChange={event=>setSwap(event.target.checked)}/>{en ? 'Swap orientation' : '交换横竖方向'}</label>
       </div>
       {uiMode === 'sketch'
-        ? <SketchTemplateBrowser editor={editor} graphic={false}>{lists}</SketchTemplateBrowser>
+        ? <SketchTemplateBrowser editor={editor} graphic={false} query={query} swap={swap}>{lists}</SketchTemplateBrowser>
         : lists}
     </div>
   </aside>

@@ -1,10 +1,12 @@
 import {codeFontResource} from './tool-activation'
 import {allParents} from './geometry'
 import {isEffectivelyLocked} from './layer-lock'
+import {cloneValue} from './draft'
 import {
   node,
   paint,
   stroke,
+  uid,
   defaultLayout,
   defaultSizing,
   defaultTextStyle,
@@ -294,14 +296,28 @@ export function stickyNoteRootForText(doc: DesignDocument, textId: string): Desi
   const parent = parentId ? doc.nodes[parentId] : undefined
   return parent?.board?.kind === 'sticky' && parent.children.includes(textId) ? parent : undefined
 }
-/** The next FigJam sticky sits immediately to the right of its sibling. */
+/** The next FigJam sticky sits immediately to the right of its sibling,
+ * inheriting the previous sticky note's width while starting at default height. */
 export function nextStickyNoteBounds(root: DesignNode): Bounds {
   return {
     x: root.transform[4] + root.width + stickyNoteNextGap,
     y: root.transform[5],
-    width: stickyNoteDefaultSize.width,
+    width: Math.max(40, root.width),
     height: stickyNoteDefaultSize.height,
   }
+}
+/** Build the sibling sticky note created by Cmd/Ctrl+Enter, inheriting the
+ * previous sticky note's custom fill color and width. */
+export function nextStickyNoteObjects(root: DesignNode, locale: 'zh-CN' | 'en' = 'zh-CN') {
+  const created = boardObjects('sticky', nextStickyNoteBounds(root), locale)
+  const nextRoot = created.nodes.find(n => n.id === created.root)
+  if (nextRoot && root.fills.length) {
+    nextRoot.fills = root.fills.map(fill => ({ ...cloneValue(fill), id: uid() }))
+    const fillBindings = Object.fromEntries(Object.entries(root.bindings || {}).filter(([key]) => key.startsWith('fills.')))
+    if (Object.keys(fillBindings).length) nextRoot.bindings = fillBindings
+    if (root.styleRefs?.fills) nextRoot.styleRefs = { fills: root.styleRefs.fills }
+  }
+  return created
 }
 /** FigJam/whiteboard keyboard context in Figma Design: a board tool is
  * armed or the selection is (inside) a board object. Plain design layers and

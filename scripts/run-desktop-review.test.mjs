@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url'
 import test from 'node:test'
 import { finishReviewWindow } from '../frontend/design-desktop/test/desktop-review/window.mjs'
 import { enterImageBoard } from '../frontend/design-desktop/test/desktop-review/views.mjs'
+import { resolveVirtualLayer } from '../frontend/design-desktop/test/desktop-review/virtual-layers.mjs'
 import { reviewOptions } from './run-desktop-review.mjs'
 import { compareRuns } from '../frontend/design-desktop/test/desktop-review/compare.mjs'
 
@@ -17,6 +18,75 @@ const run = (release, moving, hash = 'same') => ({
   host: { window: [1440, 940], gpuBudgetMiB: 1024 },
   frames: { moved: { hash, width: 1804, height: 1820, dpr: 2, camera: [24, 100, 2] } },
   metrics: { release: { kind: 'latency', samples: release }, moves: { kind: 'frames', samples: moving } },
+})
+
+// Mirrors Layers.tsx layerScrollWindow (6-row overscan above, 12 below) so the
+// test exercises the same virtual mounting behavior as the real layer tree.
+function virtualLayerTree(rows, { clientHeight = 100, rowHeight = 25 } = {}) {
+  let scrollTop = 0
+  const scrollCalls = []
+  const maxScroll = () => Math.max(0, rows.length * rowHeight - clientHeight)
+  const io = {
+    async snapshot() {
+      if (!rows.length) return { scrollTop, clientHeight, scrollHeight: 0, rowHeight: 0, rows: [] }
+      const start = Math.max(0, Math.floor(scrollTop / rowHeight) - 6)
+      const end = Math.min(rows.length, start + Math.ceil(clientHeight / rowHeight) + 12)
+      return {
+        scrollTop, clientHeight, scrollHeight: rows.length * rowHeight, rowHeight,
+        rows: rows.slice(start, end).map((row, offset) => ({
+          ...row, index: start + offset, top: (start + offset) * rowHeight, height: rowHeight,
+        })),
+      }
+    },
+    async scrollTo(top) {
+      scrollCalls.push(top)
+      scrollTop = Math.max(0, Math.min(maxScroll(), top))
+    },
+  }
+  return { io, scrollCalls }
+}
+
+test('desktop review layer helper scrolls virtual windows and verifies ancestor hierarchy', async () => {
+  const rows = [
+    { id: 'root', label: '117', level: 1, expanded: 'true' },
+    { id: 'g36', label: '组合 36', level: 2, expanded: 'true' },
+  ]
+  for (let i = 0; i < 45; i++) rows.push({ id: `child-${i}`, label: `子项 ${i}`, level: 3, expanded: null })
+  rows.push({ id: 'g18', label: '组合 18', level: 3, expanded: 'true' })
+  for (let i = 0; i < 45; i++)
+    rows.push({ id: `leaf-${i}`, label: i === 40 ? '椭圆 39' : `叶 ${i}`, level: 4, expanded: null })
+  const tree = virtualLayerTree(rows)
+  const firstWindow = await tree.io.snapshot()
+  assert.ok(firstWindow.rows.every(row => row.label !== '组合 18' && row.label !== '椭圆 39'))
+  const root = await resolveVirtualLayer(tree.io, '117', { level: 1 })
+  const group = await resolveVirtualLayer(tree.io, '组合 36', { level: 2, after: root })
+  const inner = await resolveVirtualLayer(tree.io, '组合 18', { level: 3, after: group })
+  const leaf = await resolveVirtualLayer(tree.io, '椭圆 39', { level: 4, after: inner })
+  assert.equal(leaf.index, 88)
+  assert.ok(tree.scrollCalls.some(top => top > 0))
+  assert.ok(tree.scrollCalls.length > 2)
+})
+
+test('desktop review layer helper keeps flattened occurrence order and rejects broken ancestry', async () => {
+  const duplicates = [
+    { id: 'first', label: '重复', level: 1, expanded: null },
+    ...Array.from({ length: 32 }, (_, index) => ({ id: `other-${index}`, label: `其他 ${index}`, level: 1, expanded: null })),
+    { id: 'second', label: '重复', level: 1, expanded: null },
+  ]
+  const tree = virtualLayerTree(duplicates)
+  const second = await resolveVirtualLayer(tree.io, '重复', { nth: 1 })
+  assert.equal(second.id, 'second')
+  assert.ok(tree.scrollCalls.some(top => top > 0))
+
+  const flat = virtualLayerTree([
+    { id: 'p', label: 'P', level: 1, expanded: 'true' },
+    { id: 'c1', label: 'C1', level: 2, expanded: null },
+    { id: 'sib', label: 'Sib', level: 1, expanded: null },
+    { id: 'c2', label: 'C2', level: 2, expanded: null },
+  ])
+  await assert.rejects(resolveVirtualLayer(flat.io, 'C2', { level: 2, after: { id: 'p', index: 0, level: 1 } }),
+    /LAYER_HIERARCHY_MISMATCH/)
+  await assert.rejects(resolveVirtualLayer(flat.io, 'Missing'), /LAYER_ROW_NOT_FOUND/)
 })
 
 test('list and options are usable before any desktop artifact or test fixture exists', () => {

@@ -31,6 +31,7 @@ import { useFigExportReview } from './FigExportReview'
 import { DEFAULT_SKETCH_MESH_RASTER_SIZE, sketchExportMeshPresent, useSketchExportReview } from './SketchExportReview'
 import { figPresetOmissionMessage } from './file-menu-messages'
 import { sketchExportBlockedLayers, sketchExportFailureNotice, sketchExportFailureText, sketchExportFallbackKind, sketchExportNoticeText } from './sketch-export-failure-text'
+import { sketchSelectionDedupedFontsReadyText } from './sketch-compat-messages'
 import { kernelBudgetFailureText } from './canvas-status-label'
 import { figExportDiscardableRefusal, figExportFailureText } from './fig-export-failure-text'
 import { supportsAvifEncode } from './export'
@@ -42,7 +43,7 @@ import { reportDesktopProgress } from './desktop-progress'
 import { ExportPresetsManager } from './ExportPresetsManager'
 import { AppSelect } from './AppSelect'
 import { applyExportPresetToNode, useExportPresets, type ExportPreset } from './export-presets'
-import { uniqueExportPath } from './export-names'
+import { svgExportFileName, uniqueExportPath } from './export-names'
 import { commitPendingEdits } from './pending-edits'
 import { ColorSwatchPicker } from './ColorInput'
 import { revealSavedExport, saveMultipleExports, saveSingleExport } from './export-delivery'
@@ -758,14 +759,14 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         if (!svgScale.trim()) throw new Error(tx('请填写 SVG 视口倍率', 'Enter the SVG viewport scale.'))
         const options = validateSvgOptions({ scale: Number(svgScale), precision: precision === '' ? undefined : Number(precision), compression, textMode, fontMode: textMode === 'editable' && embedFonts ? 'embed' : 'references', ...(embedFonts && textMode === 'editable' ? {fontEmbeddingAllowed: true} : {}) })
         if ('bindExportSource' in exportModule) exportModule.bindExportSource?.(document, committed.doc)
-        const { svgSource, filename } = exportModule
+        const { svgSource } = exportModule
         if (options.fontMode === 'embed') {
           const artifact = await createSvgArtifact(document, page, target, options, controller.signal)
           if (controller.signal.aborted || request.current !== controller) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
           const url=URL.createObjectURL(artifact.blob); urls.current.push(url)
           trace.result(ActionOutcome.observed)
           desktopPet.event('export')
-          const next: Asset[] = [{name:`${filename(document.name)}.${options.compression === 'gzip' ? 'svgz' : 'svg'}`,url,blob:artifact.blob,width:artifact.bounds.width*options.scale,height:artifact.bounds.height*options.scale,scale:options.scale,pdf:false,pdfVector:false}]
+          const next: Asset[] = [{name:svgExportFileName(document.name, options.compression === 'gzip'),url,blob:artifact.blob,width:artifact.bounds.width*options.scale,height:artifact.bounds.height*options.scale,scale:options.scale,pdf:false,pdfVector:false}]
           setAssets(next)
           if (saveImmediately) {
             await saveGeneratedAssets(next)
@@ -782,7 +783,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         urls.current.push(url)
         trace.result(ActionOutcome.observed)
         desktopPet.event('export')
-        const next: Asset[] = [{ name: `${filename(document.name)}.${options.compression === 'gzip' ? 'svgz' : 'svg'}`, url, blob, width: result.box.width * options.scale, height: result.box.height * options.scale, scale: options.scale, pdf: false, pdfVector: false }]
+        const next: Asset[] = [{ name: svgExportFileName(document.name, options.compression === 'gzip'), url, blob, width: result.box.width * options.scale, height: result.box.height * options.scale, scale: options.scale, pdf: false, pdfVector: false }]
         setAssets(next)
         if (saveImmediately) {
           await saveGeneratedAssets(next)
@@ -1042,6 +1043,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         let meshRasterSize = DEFAULT_SKETCH_MESH_RASTER_SIZE
         let report = await workers.exportSketchBakedInWorker(prompt.document, controller.signal, { meshRasterSize })
         if (!current()) return
+        setRefusalChoice(null)
         if (report.notices.length || hasMesh) {
           const choice = await sketchReview.approve(report.notices, controller.signal, { hasMesh })
           if (!current()) return
@@ -1060,9 +1062,10 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         if (saved.status === 'cancelled') { setStatus(tx('已取消导出', 'Export cancelled')); return }
         if (saved.status !== 'ok') throw new Error(saved.message)
         setRevealToken(saved.revealToken ?? null)
-        setRefusalChoice(null)
-        const base = tx(`已导出 ${saved.displayName}，并把 ${baked} 处几何烘焙为可编辑矢量；可编辑源文档保持不变。`,
-          `Exported ${saved.displayName} with ${baked} geometry item(s) baked into editable vectors; the editable source document is unchanged.`)
+        const base = prompt.fallback === 'dedupe-fonts'
+          ? sketchSelectionDedupedFontsReadyText(saved.displayName, baked, locale)
+          : tx(`已导出 ${saved.displayName}，并把 ${baked} 处几何烘焙为可编辑矢量；可编辑源文档保持不变。`,
+            `Exported ${saved.displayName} with ${baked} geometry item(s) baked into editable vectors; the editable source document is unchanged.`)
         setStatus(base + (notices.length ? ' ' + notices.map(notice => sketchExportNoticeText(notice, locale)).join(' ') : ''))
       }
     } catch (error) {

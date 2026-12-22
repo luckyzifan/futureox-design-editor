@@ -1,4 +1,4 @@
-import { DEFAULT_SKETCH_COMMAND_BAR, interfacePreference, useInterfacePreferences, useInterfaceText } from './interface-preference'
+import { DEFAULT_SKETCH_COMMAND_BAR, interfacePreference, sketchCommandBarCombo, useInterfacePreferences, useInterfaceText } from './interface-preference'
 import { platformModifierText } from './interface-messages'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { AppSelect } from './AppSelect'
@@ -71,6 +71,7 @@ export function KeyboardProfileSettings() {
   const editReturn = useRef<HTMLElement | null>(null)
   const platform = shortcutPlatform()
   const context = { profile, platform, desktop: !!desktopBridge(), uiMode, keyboardLayout: figmaKeyboardLayout, profileExplicit: mode !== 'follow-layout' }
+  const commandBarValue = sketchCommandBarCombo(shortcutOverrides['open-command-search'] ?? sketchCommandBar)
   const layoutName = uiMode === 'sketch' ? 'Sketch' : 'Figma'
   const profileName = profile === 'sketch-like' ? local.sketchLike : local.figmaLike
   const followLabel = local.follow(layoutName)
@@ -182,12 +183,16 @@ export function KeyboardProfileSettings() {
     {profile === 'sketch-like' && platform === 'mac' && <div className="sketch-command-pref">
       <label htmlFor={id + '-bar'}>{local.commandBar}</label>
       <input id={id + '-bar'} data-shortcut-recorder="open-command-search" data-testid="sketch-command-key" readOnly
-        value={recording ? local.pressShortcut : formatShortcutCombo(sketchCommandBar, 'mac')}
+        value={recording ? local.pressShortcut : formatShortcutCombo(commandBarValue, 'mac')}
         onFocus={() => { setRecording(true); void desktopBridge()?.setShortcutRecording?.(true) }}
         onBlur={() => { setRecording(false); setInvalid(false); void desktopBridge()?.setShortcutRecording?.(false) }}
         onKeyDown={event => handleRecordKey(event, 'open-command-search', true)} />
       <button type="button" ref={restore} data-testid="sketch-reset-command-key"
-        onClick={() => setTemporary(!interfacePreference.set({ sketchCommandBar: DEFAULT_SKETCH_COMMAND_BAR }))}>
+        onClick={() => {
+          const overrides = { ...interfacePreference.getSnapshot().shortcutOverrides }
+          delete overrides['open-command-search']
+          setTemporary(!interfacePreference.set({ sketchCommandBar: DEFAULT_SKETCH_COMMAND_BAR, shortcutOverrides: overrides }))
+        }}>
         {local.reset}
       </button>
       {invalid && <small role="alert">{local.commandBarInvalid}</small>}

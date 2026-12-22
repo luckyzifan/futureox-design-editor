@@ -118,7 +118,15 @@ export function sketchWireSources(editor: Editor) {
 export function ensureSketchOverlayTarget(doc: DesignDocument, action: PrototypeAction | undefined) {
   if (action?.kind !== 'overlay' || !action.target) return
   const target = doc.nodes[action.target]
-  if (target?.kind === 'frame' && !sketchOverlay(doc, target)) setSketchOverlay(doc, target.id, 0)
+  if (target?.kind === 'frame' && !sketchOverlay(doc, target)) {
+    // A frame cannot simultaneously be a Start Point and an Overlay (#5152).
+    if (doc.prototype?.startNode === target.id) delete doc.prototype.startNode
+    if (doc.prototype?.flows?.length) {
+      doc.prototype.flows = doc.prototype.flows.filter(flow => flow.startNode !== target.id)
+      if (!doc.prototype.flows.length) delete doc.prototype.flows
+    }
+    setSketchOverlay(doc, target.id, 0)
+  }
 }
 
 export const sketchNavigationIndex = (event: Interaction | undefined) =>
@@ -188,18 +196,26 @@ export function setSketchNavigation(doc: DesignDocument, ids: readonly string[],
       continue
     }
     const old = event.actions[index]
-    const kind = automatic ? 'navigate' : target === null ? 'back' : old?.kind === 'overlay' ? 'overlay' : 'navigate'
-    const next: PrototypeAction = old?.kind === kind ? { ...old } : { kind, transitionStyle: 'none' }
+    const targetIsOverlay = !!target && !!sketchOverlay(doc, doc.nodes[target])
+    const kind = automatic
+      ? 'navigate'
+      : target === null
+        ? 'back'
+        : targetIsOverlay
+          ? 'overlay'
+          : 'navigate'
+    const next: PrototypeAction = old?.kind === kind ? { ...old } : { kind, ...(kind === 'overlay' ? {} : { transitionStyle: 'none' }) }
+    if (kind !== 'overlay') delete next.overlayPosition
     if (automatic) {
       next.target = id
       next.value = SKETCH_AUTO_LINK
     } else {
       if (next.value === SKETCH_AUTO_LINK) delete next.value
       if (target) next.target = target
+      else delete next.target
     }
     if (index < 0) event.actions.push(next)
     else event.actions[index] = next
-    ensureSketchOverlayTarget(doc, next)
     if (!prototype.startNode && !prototype.flows?.length) {
       const frame = outerPrototypeFrame(doc, id)
       if (frame && !sketchOverlay(doc, doc.nodes[frame])) prototype.startNode = frame

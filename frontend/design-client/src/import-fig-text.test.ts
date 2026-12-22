@@ -228,3 +228,25 @@ test('base textDecoration is inherited by un-overridden runs and gaps while expl
   expect(clamped.textStyle).toMatchObject({ truncation: 'ending', maxLines: 2 })
   expect(warnings.size).toBe(0)
 })
+
+test('only retained Sketch-line-box archives recover fixed paragraph override pixels', () => {
+  const make = (own: boolean, units: string = 'PIXELS', value = 24, lineType = 'PLAIN', align?: string) => {
+    const n = node('text'); n.text = 'A😀'; n.fontSize = 20; n.textStyle = { ...defaultTextStyle(), align: 'center' }
+    const warnings = new Set<string>()
+    importFigTextRuns(n, { textData: {
+      characterStyleIDs: [1, 1, 1], lines: [{ lineType }],
+      styleOverrideTable: [{ styleID: 1, lineHeight: { units, value }, ...(align ? { textAlignHorizontal: align } : {}) }],
+    } }, warnings, 'srgb', undefined, own)
+    return { run: n.textRuns?.[0], warnings }
+  }
+  expect(make(true).run).toEqual({ start: 0, end: 3, paragraph: { align: 'center', minimumLineHeight: 24, maximumLineHeight: 24, spacing: 0, indent: 0 } })
+  expect(make(true, 'PIXELS', 24, 'PLAIN', 'RIGHT').run?.paragraph?.align).toBe('end')
+  for (const result of [make(false), make(true, 'PIXELS', 24, 'ORDERED_LIST')]) {
+    expect(result.run?.paragraph).toBeUndefined()
+    expect(result.run?.lineHeight).toBeCloseTo(1.2)
+  }
+  expect(make(true, 'RAW', 1.5).run).toEqual({ start: 0, end: 3, lineHeight: 1.5 })
+  expect(make(true, 'PIXELS', 10001).run?.paragraph).toBeUndefined()
+  expect(make(true, 'PIXELS', -1).run?.paragraph).toBeUndefined()
+  expect(make(true, 'PIXELS', 24, 'PLAIN', 'UNKNOWN').run?.paragraph).toBeUndefined()
+})

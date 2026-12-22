@@ -123,13 +123,14 @@ test('an authored-period image tile exports as an exact SVG pattern (#2627)', ()
   expect(svgExportIssues(doc, doc.pages[0].id)).toEqual([])
   const source = svgSource(doc, doc.pages[0].id).source
   expect(source).toContain('<pattern')
-  expect(source).toContain('width="80" height="60"')
+  // Authored image size 40×30 is independent of its 4×2 gap.
+  expect(source).toContain('width="88" height="64"')
   expect(source).toMatch(/patternTransform="matrix\(6\.123[^)]*\)"/)
   expect(source.match(/<image\b/g)).toHaveLength(5)
   // The even row band carries the half-period brick offset; the odd band
   // keeps the authored phase.
-  expect(source).toContain('x="-20" y="0"')
-  expect(source).toContain('x="40" y="30"')
+  expect(source).toContain('x="-22" y="0"')
+  expect(source).toContain('x="44" y="32"')
   // A native-size period has no decoded extent in the exporter and stays a
   // strict-SVG issue instead of guessing a cell.
   fill.tile = { mode: 'grid', size: [0, 0], offset: [0, 0] }

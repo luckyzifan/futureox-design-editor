@@ -1013,7 +1013,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
   }
   const keepFonts = (layer: DesignNode, record: any, afterRuns?: () => void) => {
     const slots: import('./import-fig-text').WeightSlots = {ranges:[]}
-    const importedFonts = importFigTextRuns(layer, record, warnings, colorSpace, slots)
+    const importedFonts = importFigTextRuns(layer, record, warnings, colorSpace, slots, retainedLineBoxes.has(guid(record.guid)))
     const initialSpans = (layer.textRuns ?? []).map((run, i) => ({
       start: run.start,
       end: run.end,

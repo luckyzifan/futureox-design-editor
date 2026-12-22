@@ -18,13 +18,15 @@ function previewBackgroundColor(appearance, nativeTheme) {
 }
 
 function checkSnapshot(input, opening) {
-  record(input, ['owner', 'locale', 'frameOrder', 'sketchAppearance', 'revision', 'start', 'page', 'selection', 'snapshot', 'follow', 'floating',
+  record(input, ['owner', 'locale', 'frameOrder', 'sketchAppearance', 'reducedMotion', 'revision', 'start', 'page', 'selection', 'snapshot', 'follow', 'floating',
     ...(opening ? ['restart'] : [])])
   if (input.restart !== undefined && typeof input.restart !== 'boolean') throw new Error('Invalid prototype playback request')
   if (input.frameOrder !== undefined && !['ltr','rtl'].includes(input.frameOrder))
     throw new Error('Unsupported Sketch frame order')
   if (input.sketchAppearance !== undefined && !validAppearance(input.sketchAppearance))
     throw new Error('Unsupported Sketch appearance')
+  if (input.reducedMotion !== undefined && typeof input.reducedMotion !== 'boolean')
+    throw new Error('Invalid reduced motion preference')
   if (!validOwner(input.owner) || !revision(input.revision) || !['zh-CN', 'en'].includes(input.locale) ||
       !identifier(input.start) || !identifier(input.page) || input.selection !== null && !identifier(input.selection))
     throw new Error('Invalid prototype snapshot owner or frame')
@@ -107,6 +109,7 @@ export function createPrototypeWindow({ session, BrowserWindow, ipcMain, shell, 
     state.ready = true
     const { locale, start, page, selection, follow, floating, revision: current } = state
     return { locale, frameOrder:state.frameOrder ?? 'ltr', sketchAppearance: state.sketchAppearance ?? 'system',
+      reducedMotion: state.reducedMotion === true,
       revision: current, start, page, selection, follow, floating,
       playbackRequest: state.playbackRequest, ...(last !== current ? { snapshot: state.snapshot } : {}) }
   })
@@ -146,6 +149,7 @@ export function createPrototypeWindow({ session, BrowserWindow, ipcMain, shell, 
     const nextAppearance = input.sketchAppearance ?? state.sketchAppearance
     Object.assign(state, { locale: input.locale, frameOrder:input.frameOrder ?? state.frameOrder,
       sketchAppearance: nextAppearance,
+      ...(input.reducedMotion !== undefined ? { reducedMotion: input.reducedMotion } : {}),
       start: input.start, page: input.page, selection: input.selection, revision: input.revision })
     if (!state.child.isDestroyed())
       state.child.setBackgroundColor?.(previewBackgroundColor(nextAppearance, nativeTheme))

@@ -1,14 +1,25 @@
 import {expect,it} from 'vitest'
 import {Editor} from '../engine'
 import {blank,defaultLayout,defaultSizing,node,validateDocument} from '../model'
+import {emptySystem} from '../design-system'
 import {encodeDocumentBinary,decodeDocumentBinary} from '../kernel/binfmt'
 import {createEditorDesignAutomation} from '../automation/index'
-for(const mode of ['horizontal','vertical','grid'] as const)for(const angle of [0,45,90,135,270])for(const variant of mode==='grid'?['stretch','center']:['stretch','center','sketch-local','fill-main','aspect-lock'])it([mode,angle,variant].join(' '),()=>{
- const d=blank('Rotated Hug removal'),f=node('frame',20,30,300,180),t=node('text',0,0,30,30),rad=angle*Math.PI/180
+const sq=Math.SQRT1_2
+const rotations:[string,[number,number,number,number]][]=[
+ ['0',[1,0,0,1]],
+ ['45',[sq,sq,-sq,sq]],
+ ['90',[0,1,-1,0]],
+ ['near90',[1e-10,1,-1,1e-10]],
+ ['135',[-sq,sq,-sq,-sq]],
+ ['270',[0,-1,1,0]],
+]
+for(const mode of ['horizontal','vertical','grid'] as const)for(const [angle,linear] of rotations)for(const variant of mode==='grid'?['stretch','center']:['stretch','center','sketch-local','sketch-metadata','fill-main','aspect-lock'])it([mode,angle,variant].join(' '),()=>{
+ const d=blank('Rotated Hug removal'),f=node('frame',20,30,300,180),t=node('text',0,0,30,30)
  t.text='Short';t.sizing={...defaultSizing(),width:variant==='fill-main'&&mode==='horizontal'?'fill':'hug',height:variant==='fill-main'&&mode==='vertical'?'fill':'hug'}
- t.transform=[Math.cos(rad),Math.sin(rad),-Math.sin(rad),Math.cos(rad),0,0]
+ t.transform=[...linear,0,0]
  f.layout={...defaultLayout(),mode,columns:1,fillRows:mode==='grid',align:variant==='center'||variant==='fill-main'?'center':'stretch'}
  if(variant==='sketch-local'){d.schemaVersion=38;f.bindings={sketchStack:'true'}}
+ if(variant==='sketch-metadata'){d.schemaVersion=38;d.designSystem={...emptySystem(),sketchContainers:{nodeMetadata:{[f.id]:{bindings:{sketchStack:'true'}}}}}}
  if(variant==='aspect-lock'){d.schemaVersion=38;t.constrainProportions=true;t.targetAspectRatio=[2,1]}
  f.children=[t.id];d.nodes[f.id]=f;d.nodes[t.id]=t;d.pages[0].children=[f.id]
  const ui=new Editor(d),mcp=new Editor(d),api=createEditorDesignAutomation(mcp)
@@ -20,12 +31,17 @@ for(const mode of ['horizontal','vertical','grid'] as const)for(const angle of [
   const actual=ui.authoredDocument.nodes[t.id],after=encodeDocumentBinary(ui.authoredDocument)
   expect(encodeDocumentBinary(mcp.authoredDocument)).toEqual(after)
   expect([actual.transform,actual.width,actual.height]).toEqual([original.transform,original.width,original.height])
-  const swapped=variant!=='sketch-local'&&Math.abs(Math.sin(rad))>Math.abs(Math.cos(rad))+1e-9
-  const assignedWidth=variant==='aspect-lock'?true:variant==='fill-main'?(mode==='horizontal'||swapped):variant!=='center'&&(mode==='grid'||mode==='vertical'&&!swapped||mode==='horizontal'&&swapped)
-  const assignedHeight=variant==='aspect-lock'?true:variant==='fill-main'?(mode==='vertical'||swapped):variant!=='center'&&(mode==='grid'||mode==='horizontal'&&!swapped||mode==='vertical'&&swapped)
+  const localStack=variant==='sketch-local'||variant==='sketch-metadata'
+  const swapped=!localStack&&Math.abs(linear[2])>Math.abs(linear[0])+1e-9
+  const fillMain=variant==='fill-main',centered=variant==='center'||fillMain
+  const assignedWidth=variant==='aspect-lock'?true:fillMain?(mode==='horizontal'||swapped):!centered&&(mode==='grid'||mode==='vertical'&&!swapped||mode==='horizontal'&&swapped)
+  const assignedHeight=variant==='aspect-lock'?true:fillMain?(mode==='vertical'||swapped):!centered&&(mode==='grid'||mode==='horizontal'&&!swapped||mode==='vertical'&&swapped)
   expect(actual.sizing).toMatchObject({width:assignedWidth?'fixed':'hug',height:assignedHeight?'fixed':'hug'})
   const cold=new Editor(validateDocument(decodeDocumentBinary(after)))
-  try{expect([cold.authoredDocument.nodes[t.id].transform,cold.authoredDocument.nodes[t.id].width,cold.authoredDocument.nodes[t.id].height]).toEqual([actual.transform,actual.width,actual.height])}finally{cold.dispose()}
+  try{
+   expect([cold.authoredDocument.nodes[t.id].transform,cold.authoredDocument.nodes[t.id].width,cold.authoredDocument.nodes[t.id].height]).toEqual([actual.transform,actual.width,actual.height])
+   expect(cold.authoredDocument.nodes[t.id].sizing).toMatchObject(actual.sizing!)
+  }finally{cold.dispose()}
   ui.undo();mcp.undo();expect(encodeDocumentBinary(ui.authoredDocument)).toEqual(before);expect(encodeDocumentBinary(mcp.authoredDocument)).toEqual(before)
   ui.redo();mcp.redo();expect(encodeDocumentBinary(ui.authoredDocument)).toEqual(after);expect(encodeDocumentBinary(mcp.authoredDocument)).toEqual(after)
  }finally{api.dispose();ui.dispose();mcp.dispose()}

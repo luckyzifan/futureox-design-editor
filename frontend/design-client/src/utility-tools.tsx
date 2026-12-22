@@ -31,6 +31,7 @@ import { PEN_BLUE } from './pen-geometry'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import { findScissorsAnchor } from './vector-editing-depth'
 import { replaceVectorPaths } from './figma-vector-menu'
+import { isSingleContinuousTextPath } from './typography-advanced'
 
 export const utilityToolNames: Partial<Record<Tool, string>> = {
   multiselect: '多选',
@@ -384,11 +385,26 @@ export function useUtilityTools(
           }
           return editableNetwork(sourceNode)
         }
+        const resolveValidTextPathNetwork = (sourceNode: DesignNode) => {
+          try {
+            const network = resolvePathNetworkForNode(sourceNode)
+            return isSingleContinuousTextPath(network) ? network : null
+          } catch {
+            return null
+          }
+        }
+        const rejectNonContinuousPath = () => {
+          action.block(ActionReason.validation)
+          editor.notify('路径文本仅支持单条连续路径，不支持分叉或多轮廓路径', { key: 'textPathRequiresContinuousPath' })
+          return true
+        }
         const isPathCandidate = (candidate: DesignNode | undefined): candidate is DesignNode =>
           !!candidate && !['text', 'frame', 'section', 'group', 'slice'].includes(candidate.kind)
         // #3141: If an existing text layer is selected and the user clicks a vector/shape path,
         // attach that existing text layer onto the path preserving user text instead of rejecting.
         if (selectedNode?.kind === 'text' && !selectedNode.locked && isPathCandidate(clickedNode)) {
+          const network = resolveValidTextPathNetwork(clickedNode)
+          if (!network) return rejectNonContinuousPath()
           const parents = allParents(editor.state.doc)
           const textParent = parents.get(selectedNode.id)
           const nextTransform = textParent
@@ -397,8 +413,7 @@ export function useUtilityTools(
                 worldMatrix(editor.state.doc, clickedNode.id, parents),
               )
             : worldMatrix(editor.state.doc, clickedNode.id, parents)
-          const network = resolvePathNetworkForNode(clickedNode)
-          editor.change(
+          const result = editor.change(
             '附加路径文本',
             (draft) => {
               if (draft.schemaVersion < 10) draft.schemaVersion = 10
@@ -411,8 +426,10 @@ export function useUtilityTools(
             },
             [selectedNode.id],
           )
-          editor.set({ tool: 'select' })
-          action.finish()
+          if (result?.status === 'committed') {
+            editor.set({ tool: 'select' })
+            action.finish()
+          }
           return true
         }
         const source = isPathCandidate(selectedNode) ? selectedNode : clickedNode
@@ -421,6 +438,8 @@ export function useUtilityTools(
           editor.notify(locale === 'en' ? 'Select a continuous path first' : '请先选择一条连续路径')
           return true
         }
+        const sourceNetwork = resolveValidTextPathNetwork(source)
+        if (!sourceNetwork) return rejectNonContinuousPath()
         const parents = allParents(editor.state.doc)
         const sourceParent = parents.get(source.id)
         const parentNode = sourceParent ? editor.state.doc.nodes[sourceParent] : undefined
@@ -449,8 +468,8 @@ export function useUtilityTools(
         if (figmaMode && source.effects.length) {
           text.effects = structuredClone(source.effects)
         }
-        text.textPath = { network: resolvePathNetworkForNode(source), offset: 0, normal: 0, reverse: false }
-        editor.change(
+        text.textPath = { network: sourceNetwork, offset: 0, normal: 0, reverse: false }
+        const result = editor.change(
           '创建路径文本',
           (doc) => {
             if (doc.schemaVersion < 10) doc.schemaVersion = 10
@@ -465,11 +484,13 @@ export function useUtilityTools(
           },
           [text.id],
         )
-        editor.set({ tool: 'select' })
-        action.finish()
-        // New path text is selected by the commit; open its inline field so the
-        // first keystroke types instead of firing a single-key canvas shortcut.
-        onTextPlaced?.(text.id)
+        if (result?.status === 'committed') {
+          editor.set({ tool: 'select' })
+          action.finish()
+          // New path text is selected by the commit; open its inline field so the
+          // first keystroke types instead of firing a single-key canvas shortcut.
+          onTextPlaced?.(text.id)
+        }
         return true
       }
       if (tool === 'paint-bucket') {

@@ -22,7 +22,7 @@ import { createRenderDiagnostics, sanitizeRecord, sanitizeBatch, PREFIX } from '
 import { createPetHost } from './pet/host.mjs'
 import { diagnosticFileAdapter } from './diagnostic-file.mjs'
 import { HOST_ERROR_LOG_DIRECTORY, configureHostErrorLog, hostErrorLogEnabled } from './host-error-log.mjs'
-import { forwardNativeEditorShortcut, isMappedFigmaKeyboardLayout } from './keyboard-shortcuts.mjs'
+import { forwardNativeEditorShortcut, isMappedFigmaKeyboardLayout, isSketchCommandBarShortcut } from './keyboard-shortcuts.mjs'
 import { registerAutomationBridge } from './automation-bridge.mjs'
 import { desktopMcpClientConfig, startDesktopFigmaMcp } from './figma-mcp-host.mjs'
 import { SketchSessionHost } from './sketch-session.mjs'
@@ -1144,7 +1144,7 @@ register('set-sketch-view-options', value => {
   const requiredBooleans = ['selection', 'highlight', 'guides', 'comments', 'resolved']
   const optionalBooleans = ['prototyping', 'renameFormat', 'grid', 'rulers', 'layout', 'minimap', 'pixelPreview']
   if (!value || typeof value.commandBar !== 'string' ||
-      !/^Mod[+](?:Ctrl[+])?(?:Alt[+])?(?:Shift[+])?[A-Z]$/.test(value.commandBar) ||
+      !isSketchCommandBarShortcut(value.commandBar) ||
       !requiredBooleans.every(key => typeof value[key] === 'boolean') ||
       !optionalBooleans.every(key => value[key] === undefined || typeof value[key] === 'boolean'))
     throw new TypeError('Unsupported Sketch view options')

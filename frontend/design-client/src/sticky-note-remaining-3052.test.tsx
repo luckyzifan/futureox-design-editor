@@ -282,3 +282,42 @@ test('#3052 Cmd+Enter commits the note and creates the next sticky to its right 
   expect(editor.state.doc).toEqual(before)
   expect(editor.canUndo).toBe(false)
 })
+
+test('#5125 Ctrl+Enter while editing a customized sticky inherits its custom color and width on Canvas', async () => {
+  await renderCanvas()
+  const first = await placeSticky(100, 100)
+  await pressKey(first.area, 'Escape')
+  expect(editorArea()).toBeNull()
+
+  await act(async () => {
+    await dispatchEditorCommand(editor, 'set-tool-default')
+    editor.updateProperties([first.rootId], draft => {
+      draft.fills[0] = { ...draft.fills[0], color: '#FFA8DB' }
+      draft.width = 320
+    }, '自定义便签配色与宽度')
+  })
+
+  // Double-click sticky to re-enter text edit, then press Ctrl+Enter.
+  await act(async () => {
+    pointer('pointerdown', 180, 180, { detail: 2 })
+    pointer('pointerup', 180, 180, { detail: 2 })
+    host().dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true, clientX: 180, clientY: 180 }))
+    for (let i = 0; i < 6; i++) await Promise.resolve()
+  })
+  const editArea = editorArea()
+  expect(editArea).not.toBeNull()
+  const ctrlEnter = await pressKey(editArea!, 'Enter', { ctrlKey: true })
+  expect(ctrlEnter.defaultPrevented).toBe(true)
+
+  const page = editor.state.doc.pages.find(item => item.id === editor.state.page)!
+  expect(page.children).toHaveLength(2)
+  const nextRootId = page.children.find(id => id !== first.rootId)!
+  const nextRoot = editor.state.doc.nodes[nextRootId]
+  const nextText = editor.state.doc.nodes[nextRoot.children[0]]
+  expect(nextRoot.board?.kind).toBe('sticky')
+  expect(nextRoot.fills[0].color).toBe('#FFA8DB')
+  expect(nextRoot.width).toBe(320)
+  expect(nextRoot.height).toBe(240)
+  expect(nextRoot.transform[4]).toBe(editor.state.doc.nodes[first.rootId].transform[4] + 320 + stickyNoteNextGap)
+  expect(nextText.width).toBe(288)
+})

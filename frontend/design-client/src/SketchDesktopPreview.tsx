@@ -18,6 +18,13 @@ function preferences(): PrototypePreferences {
     return { follow: value?.follow !== false, floating: value?.floating === true }
   } catch { return { follow: true, floating: false } }
 }
+export function resetSketchPreviewPreferences(): boolean {
+  try {
+    if (typeof localStorage === 'undefined') return false
+    localStorage.removeItem(preferencesKey)
+    return true
+  } catch { return false }
+}
 
 /** Keep the independent window bound to one editor session. Selection
  * updates send an ID only. Never serialize a gesture or property preview. */
@@ -32,7 +39,7 @@ export function SketchDesktopPreview({ editor, host, locale, sequence, start, re
 }) {
   const active = useRef<{ key: string; request: number; version?: number } | undefined>(undefined)
   const [inlineStart,setInlineStart] = useState<string>()
-  const { sketchFrameOrder: frameOrder, sketchAppearance } = useInterfacePreferences()
+  const { sketchFrameOrder: frameOrder, sketchAppearance, reducedMotion } = useInterfacePreferences()
   const onClose = useRef(close)
   onClose.current = close
   useEffect(()=>{
@@ -93,7 +100,7 @@ export function SketchDesktopPreview({ editor, host, locale, sequence, start, re
     const prefs = opening ? preferences() : null
     const initial = prefs && !prefs.follow && !restart
       ? sketchPreviewStart(doc, page, selected ?? undefined, false) ?? start : start
-    const request = { owner: state.key, revision: version, locale, frameOrder, sketchAppearance, start: initial, page, selection: selected }
+    const request = { owner: state.key, revision: version, locale, frameOrder, sketchAppearance, reducedMotion, start: initial, page, selection: selected }
     const snapshot = opening || version !== state.version ? JSON.stringify(sketchPreviewSnapshot(editor.authoredDocument, initial)) : undefined
     if(snapshot!==undefined && !fitsPreviewWindow(snapshot)) {
       // Retire an earlier reader before playing the full document locally.
@@ -116,7 +123,7 @@ export function SketchDesktopPreview({ editor, host, locale, sequence, start, re
       if (reply.status === 'error' || reply.status === 'conflict') fail(reply.message)
       if (reply.status === 'cancelled' && active.current === state && state.version === version && state.request === sequence) onClose.current()
     }).catch(fail)
-  }, [editor, host, sequence, version, locale, frameOrder, sketchAppearance, start, restart, page, selected, paused])
+  }, [editor, host, sequence, version, locale, frameOrder, sketchAppearance, reducedMotion, start, restart, page, selected, paused])
   return inlineStart ? <DeferredPanel key={sequence} load={loadPrototypePlayer} locale={locale} component="prototype-player"
     panelProps={{ sketch: true, document: doc, pageId: page, startNode: inlineStart,
     onClose: close, previewNotice: locale==='en'

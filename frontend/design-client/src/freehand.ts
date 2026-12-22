@@ -1,5 +1,5 @@
 import * as kernelModule from './generated/design-kernel/design_kernel'
-import { applyDrawBrushStyle, type DrawBrushStyle } from './draw-brush-style'
+import { applyDrawBrushStyle, isDrawBrushStyle, type DrawBrushStyle } from './draw-brush-style'
 import type { BrushDirection, BrushTiltSample } from './vector-brush'
 import {
   node,
@@ -180,6 +180,28 @@ export function freehandNode(
   )
   if (fitted.dotPressure !== null) {
     const size = Math.max(0.01, width * fitted.dotPressure * 2)
+    if (tool === 'brush' && uiMode !== 'sketch' && isDrawBrushStyle(settings.style)) {
+      const span = Math.max(1, size)
+      const n = node('vector', fitted.origin.x - span / 2, fitted.origin.y - span / 2, span, span)
+      n.id = id
+      n.network = {
+        vertices: [
+          { id: 'v0', x: 0, y: span / 2 },
+          { id: 'v1', x: span, y: span / 2 },
+        ],
+        edges: [{ id: 'e0', from: 'v0', to: 'v1' }],
+        fillRule: 'nonzero',
+      }
+      n.opacity = fitted.dotPressure === 0 ? 0 : Math.max(0, Math.min(1, settings.opacity ?? 1))
+      n.strokes = [
+        {
+          ...stroke(settings.color, size),
+          ...(pressure ? { widthProfile: [{ position: 0, left: 1, right: 1 }, { position: 1, left: 1, right: 1 }] } : {}),
+        },
+      ]
+      applyDrawBrushStyle(n, { ...settings, width: size })
+      return n
+    }
     const n = node('ellipse', fitted.origin.x - size / 2, fitted.origin.y - size / 2, size, size)
     n.id = id
     n.name = locale === 'en' ? (tool === 'brush' ? 'Brush dot' : 'Pencil dot') : tool === 'brush' ? '画笔点' : '铅笔点'

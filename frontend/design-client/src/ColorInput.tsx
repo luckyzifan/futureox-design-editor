@@ -48,6 +48,7 @@ export function ColorSwatchPicker({
   disabled,
   portalContainer,
   commitPending = true,
+  closeSignal,
   onBeforeOpen,
   onOpenChange,
 }: {
@@ -59,11 +60,21 @@ export function ColorSwatchPicker({
   disabled?: boolean
   portalContainer?: HTMLElement | null
   commitPending?: boolean
+  closeSignal?: number
   onBeforeOpen?: () => void
   onOpenChange?: (open: boolean) => void
 }) {
   const trigger = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState(false)
+  const lastCloseSignal = useRef(closeSignal)
+  useEffect(() => {
+    if (closeSignal === lastCloseSignal.current) return
+    lastCloseSignal.current = closeSignal
+    if (open) {
+      setOpen(false)
+      onOpenChange?.(false)
+    }
+  }, [closeSignal, open, onOpenChange])
   const { editor, diagnostic, applyColor, sample, setError } = useColorSample(value, onChange)
   const documentSpace = editor?.state.doc.colorManagement?.documentSpace
   const hex = displayColorHex(value)?.toLowerCase() ?? value

@@ -125,7 +125,8 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
     return () => window.removeEventListener(REOPEN_CLOSED_TAB_EVENT, onReopen)
   }, [session, busy, closedVersion])
   const newDocument = () => void open(() => {
-    const blank = blankForLocale(interfacePreference.getSnapshot().locale)
+    const prefs = interfacePreference.getSnapshot()
+    const blank = blankForLocale(prefs.locale, undefined, prefs.uiMode === 'sketch' ? prefs.sketchNewDocumentColorProfile : undefined)
     return typeof session.newDocument === 'function' ? session.newDocument(blank) : session.replace(blank)
   })
   const activateDocument = (id: string) => {

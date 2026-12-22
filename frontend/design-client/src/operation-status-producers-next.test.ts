@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { expect, test } from 'vitest'
 import { operationStatusText, type OperationStatus } from './operation-status-messages'
 const app = readFileSync(new URL('./App.tsx', import.meta.url), 'utf8')
+const colorPicker = readFileSync(new URL('./canvas-color-picker.ts', import.meta.url), 'utf8')
 const exportActions = readFileSync(new URL('./app-export-actions.ts', import.meta.url), 'utf8')
 const desktopSession = readFileSync(new URL('./desktop-session.ts', import.meta.url), 'utf8')
 const appStatus = readFileSync(new URL('./app-status-chrome.tsx', import.meta.url), 'utf8')
@@ -35,7 +36,7 @@ const sources: Record<OperationStatus['key'], string> = {
  detachTabWindowUnavailable: app, detachTabWindowSaveBlocked: app, detachTabWindowOpenFailed: app, detachTabWindowClosePending: app, detachTabWindowFailed: app,
  mergeWindowsUnavailable: app, mergeWindowsBusy: app, mergeWindowsCancelled: app, mergeWindowsFailed: app, mergeWindowsTabsIncomplete: app, mergeWindowsMerged: app,
  layersMovedToPage: commands,
- imageImportFailed: app, saveFailedCanvasRetained: app, kernelStartupFailed: app, recoveryFailedAutosavePaused: app, closeFailedDocumentRetained: app, workspaceSwitchFailedDocumentRetained: app,
+ imageImportFailed: app, designImportFailed: app, saveFailedCanvasRetained: app, kernelStartupFailed: app, recoveryFailedAutosavePaused: app, closeFailedDocumentRetained: app, workspaceSwitchFailedDocumentRetained: app,
  operationFailedCanvasRetained: readFileSync(new URL('./desktop-session.ts', import.meta.url), 'utf8'),
  finishOrCancelDrag: commands, propertiesCopied: commands, toolUnavailable: commands, unknownToolCommand: commands, sharedFontStyleNeedsLocalOverride: fonts,
  emptyClipboard: readFileSync(new URL('./engine.ts', import.meta.url), 'utf8'),
@@ -44,6 +45,7 @@ const sources: Record<OperationStatus['key'], string> = {
  importInputInvalid: readFileSync(new URL('./import-input-policy.ts', import.meta.url), 'utf8'),
  openCanvasBeforeImageImport: app,
  devModeReadOnly: app, devModeCannotImportImages: app,
+ eyedropperLockedTarget: colorPicker, eyedropperUnsupportedTarget: colorPicker,
  saveBlockedObserver: readFileSync(new URL('./desktop-session.ts', import.meta.url), 'utf8'),
  instanceDetachHint: readFileSync(new URL('./Canvas.tsx', import.meta.url), 'utf8'),
  sketchLibrarySourceUnavailable: libraryWorkspace, sketchLibraryWorkspaceUnavailable: libraryWorkspace,
@@ -51,6 +53,8 @@ const sources: Record<OperationStatus['key'], string> = {
  sketchLibraryImportFailed: libraryOperations, sketchLibraryUninstallFailed: libraryOperations,
  sizingSetToFixed: readFileSync(new URL('./layout-sizing.ts', import.meta.url), 'utf8'),
  pdfFramesExported: readFileSync(new URL('./ExportFramesPdfDialog.tsx', import.meta.url), 'utf8'),
+ textPathRequiresContinuousPath: readFileSync(new URL('./utility-tools.tsx', import.meta.url), 'utf8'),
+ bitmapEditLayerRequired: readFileSync(new URL('./PaintEditor.tsx', import.meta.url), 'utf8'),
 }
 test.each(Object.keys(sources) as OperationStatus['key'][])('explicit producer %s localizes only tagged display; raw diagnostic/history APIs remain raw', key => {
  expect(sources[key]).toContain(`'${key}'`)

@@ -23,6 +23,7 @@ import { clearStyleStack, styleSlots, editStyleSlot, styleValue, setStyleValue, 
 import { MultiFillRow, MultiStrokeColorField, paintNames } from './MultiPaintFields'
 import {
   clearIndividualStrokeBindings,
+  clearZeroedIndividualStrokeBindings,
   INDIVIDUAL_STROKE_SIDE_LABELS,
   individualStrokePresetWeights,
   individualStrokeSideOf,
@@ -363,7 +364,10 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
                 clearIndividualStrokeBindings(n)
               } else {
                 n.strokeWeights = individualStrokePresetWeights(nextSide, baseW, n.strokeWeights)
-                if (nextSide !== 'custom' && n.strokes[0]) n.strokes[0].width = baseW
+                if (nextSide !== 'custom') {
+                  clearZeroedIndividualStrokeBindings(n, n.strokeWeights)
+                  if (n.strokes[0]) n.strokes[0].width = baseW
+                }
               }
             }, `批量修改${title}四边`)
           }

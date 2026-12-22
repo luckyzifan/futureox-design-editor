@@ -1,9 +1,34 @@
 import { cloneValue } from './draft'
 import type { DesignSystem } from './design-system'
-import type { DesignDocument, DesignNode } from './model'
+import { stroke, type DesignDocument, type DesignNode } from './model'
 
 export type SharedStyleField = 'fills' | 'strokes' | 'textStyle' | 'effects' | 'layoutGrids'
 export type SharedStyleRecord = DesignSystem['styles'][string]
+
+/** Layout grids are authored only on frames, components and instances. */
+export function supportsLayoutGridStyle(node: DesignNode) {
+  return node.kind === 'frame' || !!node.component || !!node.instance
+}
+
+/** Materialize the resolved stroke payload of a paint style onto a node.
+ * Full Sketch layer styles own their complete stroke geometry; Figma
+ * paint-only styles replace stroke paints while preserving local geometry. */
+export function materializePaintStyleStrokes(target: DesignNode, style: SharedStyleRecord) {
+  if (style.kind !== 'paint') return false
+  if (style.strokes?.length) {
+    target.strokes = cloneValue(style.strokes)
+    return true
+  }
+  if (!Array.isArray(style.value)) return false
+  const paints = style.value as DesignNode['strokes'][number]['paint'][]
+  target.strokes = paints.map((paint, index) => {
+    const existing = target.strokes[index]
+    return existing
+      ? { ...existing, paint: cloneValue(paint) }
+      : { ...stroke('#000000', 1), paint: cloneValue(paint) }
+  })
+  return true
+}
 
 export function compatibleSharedStyle(field: SharedStyleField, style: SharedStyleRecord): boolean {
   if (field === 'fills') {
@@ -34,11 +59,7 @@ export function detachSharedStyleFieldInDraft(target: DesignNode, field: SharedS
     if (field === 'fills' && style.kind === 'paint' && Array.isArray(style.value)) {
       target.fills = cloneValue(style.value)
     } else if (field === 'strokes' && style.kind === 'paint') {
-      if (style.strokes?.length) target.strokes = cloneValue(style.strokes)
-      else if (Array.isArray(style.value) && style.value[0] && target.strokes[0]) {
-        const firstPaint = style.value[0] as DesignNode['fills'][number]
-        target.strokes = target.strokes.map((st, idx) => idx === 0 ? { ...st, paint: cloneValue(firstPaint) } : st)
-      }
+      materializePaintStyleStrokes(target, style)
     } else if (field === 'effects' && style.kind === 'effect' && Array.isArray(style.value)) {
       target.effects = cloneValue(style.value)
     } else if (field === 'textStyle' && style.kind === 'text' && style.value && typeof style.value === 'object') {
@@ -113,7 +134,7 @@ export function applySharedStyleInDraft(
   const style = doc.designSystem?.styles[styleId]
   if (!target || !style || !compatibleSharedStyle(field, style)) return false
   if (field === 'textStyle' && target.kind !== 'text') return false
-  if (field === 'layoutGrids' && target.kind !== 'frame') return false
+  if (field === 'layoutGrids' && !supportsLayoutGridStyle(target)) return false
   const matches = (path: string) => sharedStyleTargetsField(field, style, path)
   let clearedBindings = false
   if (target.bindings) {

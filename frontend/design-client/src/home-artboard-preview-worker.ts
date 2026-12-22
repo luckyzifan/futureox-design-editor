@@ -1,4 +1,5 @@
-import { initializeKernelModule, offerKernelModuleShare, renderRegionPngSync } from './kernel/module'
+import { initializeKernelModule, offerKernelModuleShare } from './kernel/module'
+import { renderRegionPngSync } from './kernel/bitmap-codecs'
 import { KERNEL_MODULE_SHARE_COMMAND } from './kernel/module-sharing'
 
 export type HomeArtboardPreviewRequest = {

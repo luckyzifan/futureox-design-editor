@@ -33,7 +33,7 @@ describe('Sketch selection action-only declarations', () => {
   const actions = { 'SelectionChanged.finish': 'onSelectionChanged' }
   const actionOnly = { identifier: 'watch', name: 'Watch', script: 'watch.js', handlers: { actions } }
 
-  it.each(['SelectionChanged', 'SelectionChanged.begin', 'SelectionChanged.finish'])(
+  it.each(['SelectionChanged', 'SelectionChanged.begin'])(
     'does not promote %s to a runnable command',
     key => {
       expect(() => parseSketchManifest({ commands: [{
@@ -41,6 +41,23 @@ describe('Sketch selection action-only declarations', () => {
       }] })).toThrow(expect.objectContaining({ code: 'unsupported_api', message: expect.stringContaining('SelectionChanged') }))
     },
   )
+
+  it('admits SelectionChanged.finish action-only manifest without promoting it to an ordinary command (#5137)', async () => {
+    const parsed = parseSketchManifest({ commands: [actionOnly] })
+    expect(parsed.commands).toEqual([])
+    expect(parsed.selectionActionOnly).toBe(true)
+    expect(parsed.selectionFinished).toMatchObject({ identifier: 'watch', script: 'watch.js', handler: 'onSelectionChanged' })
+    const bundle = buildSketchPluginBundle(
+      { name: 'Watch Only', identifier: 'sketch.watch.only', commands: [actionOnly] },
+      new Map([['watch.js', 'function onSelectionChanged() {}']]),
+    )
+    expect(bundle.manifest.commands).toEqual([])
+    expect(bundle.sketchSelectionActionOnly).toBe(true)
+    await expect(openPlugin(makeEditor(), bundle)).rejects.toMatchObject({
+      code: 'unsupported_api',
+      message: expect.stringContaining('SelectionChanged'),
+    })
+  })
 
   it('keeps mixed packages runnable through their explicit commands', () => {
     const explicit = { ...actionOnly, identifier: 'manual', handler: 'runOriginal' }

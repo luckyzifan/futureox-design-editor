@@ -12,8 +12,11 @@ import {
   mountLocalImageFiles,
   populateSketchData,
   refreshSketchData,
+  registerGlobalSketchDataset,
   removeSketchDataset,
   registerSketchDataset,
+  sketchDataRegistrySnapshot,
+  subscribeSketchDataRegistry,
   type SketchDataOrder,
 } from './sketch-data'
 import './frame-presets.css'
@@ -31,6 +34,7 @@ export function SketchDataDialog({
   // wheel view must not re-render the dataset list. doc/selection changes
   // still publish a new snapshot.
   const s = useSyncExternalStore(editor.subscribe, editor.panelSnapshot)
+  useSyncExternalStore(subscribeSketchDataRegistry, sketchDataRegistrySnapshot, sketchDataRegistrySnapshot)
   const datasets = listSketchDatasets(s.doc, locale)
   const dialog = useRef<HTMLElement>(null)
   const firstControl = useRef<HTMLElement>(null)
@@ -72,6 +76,7 @@ export function SketchDataDialog({
         const mounted = await mountLocalDataFile(file)
         if (editor.sessionGeneration !== session) return
         registerSketchDataset(editor, mounted)
+        registerGlobalSketchDataset(mounted)
         lastId = mounted.id
       }
       setDatasetId(lastId)
@@ -92,6 +97,7 @@ export function SketchDataDialog({
       const mounted = await mountLocalImageFiles(folderName, Array.from(files))
       if (editor.sessionGeneration !== session) return
       registerSketchDataset(editor, mounted)
+      registerGlobalSketchDataset(mounted)
       setDatasetId(mounted.id)
       setField('')
       setError('')

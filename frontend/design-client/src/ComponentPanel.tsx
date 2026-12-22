@@ -676,6 +676,11 @@ export function ComponentPanel({
   </div>
   const allowedProperty = sketch && source ? sketchSourcePropertyFilter(d, source) : () => true
   const nestedMasterInstances = masterDescendants.filter(child => !!child.instance && !child.instanceOrigin)
+  const swapOptions = sketch ? [] : masters.map(c => {
+    const ownerSet = family(d, c.id, parents)
+    return { value: c.id, label: ownerSet ? `${ownerSet.name} / ${c.name}` : c.name }
+  })
+  const swapSelectedLabel = swapOptions.find(option => option.value === target?.instance?.componentId)?.label
   return (
     <section className="component-panel">
       {!(sketch && target?.instance && source) && <h3>
@@ -1234,14 +1239,10 @@ export function ComponentPanel({
               value={target.instance.componentId}
               disabled={instanceLocked}
               minMenuWidth={180}
+              placeholder={swapSelectedLabel}
               options={(sketch
                 ? sketchComponentEntries(d, target.instance.componentId).map(c => ({ value: c.id, label: c.name }))
-                : masters
-                    .map(c => {
-                      const ownerSet = family(d, c.id, parents)
-                      const label = ownerSet ? `${ownerSet.name} / ${c.name}` : c.name
-                      return { value: c.id, label }
-                    })
+                : swapOptions
                     .filter(item => !swapQuery.trim() || item.label.toLowerCase().includes(swapQuery.trim().toLowerCase()))
               )}
               onChange={(next) => editor.swapInstance(target.id, next, sketch ? sketchPreserveInstanceSize : undefined)}

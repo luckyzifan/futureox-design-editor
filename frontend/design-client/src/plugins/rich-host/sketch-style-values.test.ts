@@ -110,6 +110,117 @@ it('commits indexed border thickness and shadow fields without repainting or rep
   } finally { ed.dispose() }
 })
 
+it('repro #4931: Document.selectedLayers reads inner shadows/blurs and saves border, shadow and blur edits through FD', async () => {
+  const doc = blank('Issue 4931 style bridge')
+  const layer = node('rectangle', 20, 30, 100, 50)
+  const border = { ...stroke('#000000'), width: 4 }
+  const outer = { ...effect('shadow'), x: 6, y: 2, radius: 8, color: '#000000', opacity: 0.4 }
+  const inner = { ...effect('inner-shadow'), x: 5, y: 1, radius: 4, visible: true }
+  const blur = { ...effect('blur'), radius: 6, visible: true }
+  layer.strokes = [border]
+  layer.effects = [outer, inner, blur]
+  doc.nodes = { [layer.id]: layer }
+  doc.pages[0].children = [layer.id]
+  const ed = new Editor(doc)
+  try {
+    ed.select([layer.id])
+    const before = encodeDocumentBinary(ed.authoredDocument)
+    const notes = await run(ed, `
+      const selectedLayer = sketch.getSelectedDocument().selectedLayers.layers[0]
+      const current = selectedLayer.style
+      const before = {
+        thickness: current.borders[0].thickness,
+        outerX: current.shadows[0].x,
+        innerX: current.innerShadows[0].x,
+        innerIsInner: current.innerShadows[0].isInnerShadow,
+        blurRadius: current.blur.radius,
+        blurCount: current.blurs.length,
+        blurType: current.blurs[0].blurType,
+      }
+      current.borders[0].thickness = 13
+      current.shadows[0].x = 12
+      current.innerShadows[0].x = 9
+      current.blurs[0].radius = 7
+      current.blurs[0].blurType = 'Background'
+      sketch.UI.message(JSON.stringify({
+        before,
+        after: {
+          thickness: current.borders[0].thickness,
+          outerX: current.shadows[0].x,
+          innerX: current.innerShadows[0].x,
+          blurRadius: current.blur.radius,
+          blurType: current.blur.blurType,
+        },
+      }))
+    `)
+    expect(JSON.parse(notes[0])).toEqual({
+      before: {
+        thickness: 4, outerX: 6, innerX: 5, innerIsInner: true,
+        blurRadius: 6, blurCount: 1, blurType: 'Gaussian',
+      },
+      after: { thickness: 13, outerX: 12, innerX: 9, blurRadius: 7, blurType: 'Background' },
+    })
+    const live = ed.authoredDocument.nodes[layer.id]
+    expect(live.strokes).toEqual([{ ...border, width: 13 }])
+    expect(live.effects).toEqual([
+      { ...outer, x: 12 },
+      { ...inner, x: 9 },
+      { ...blur, radius: 7, kind: 'background-blur' },
+    ])
+    const after = encodeDocumentBinary(ed.authoredDocument)
+    expect(after).not.toEqual(before)
+    const cold = new Editor(decodeDocumentBinary(after) as DesignDocument)
+    try {
+      cold.select([layer.id])
+      const readback = await run(cold, `sketch.UI.message(JSON.stringify({
+        thickness: style.borders[0].thickness,
+        outerX: style.shadows[0].x,
+        innerX: style.innerShadows[0].x,
+        blurRadius: style.blur.radius,
+        blurType: style.blur.blurType,
+      }))`)
+      expect(JSON.parse(readback[0])).toEqual({ thickness: 13, outerX: 12, innerX: 9, blurRadius: 7, blurType: 'Background' })
+    } finally { cold.dispose() }
+    ed.undo()
+    expect(encodeDocumentBinary(ed.authoredDocument)).toEqual(before)
+    ed.redo()
+    expect(encodeDocumentBinary(ed.authoredDocument)).toEqual(after)
+  } finally { ed.dispose() }
+})
+
+it('persists replaced border, shadow, inner-shadow and blur arrays into model effects', async () => {
+  const { ed, layer } = setup(null)
+  try {
+    const notes = await run(ed, `
+      style.borders = [
+        { color: '#ff0000ff', thickness: 5 },
+        { color: '#00ff00ff', thickness: 9 },
+      ]
+      style.shadows = [{ color: '#11223344', x: 4, y: 5, blur: 6, spread: 1, enabled: true }]
+      style.innerShadows = [{ color: '#44556677', x: -2, y: -1, blur: 3, spread: 0, enabled: false }]
+      style.blurs = [{ enabled: true, radius: 12, blurType: 'Background' }]
+      sketch.UI.message(JSON.stringify({
+        thickness: style.borders.map(border => border.thickness),
+        shadows: style.shadows.map(item => [item.x, item.y, item.blur, item.spread, item.enabled]),
+        inner: style.innerShadows.map(item => [item.x, item.enabled, item.isInnerShadow]),
+        blur: style.blurs.map(item => [item.radius, item.enabled, item.blurType]),
+      }))
+    `)
+    expect(JSON.parse(notes[0])).toEqual({
+      thickness: [5, 9],
+      shadows: [[4, 5, 6, 1, true]],
+      inner: [[-2, false, true]],
+      blur: [[12, true, 'Background']],
+    })
+    const next = ed.authoredDocument.nodes[layer.id]
+    expect(next.strokes.map(item => item.width)).toEqual([5, 9])
+    expect(next.effects.map(item => item.kind)).toEqual(['shadow', 'inner-shadow', 'background-blur'])
+    expect(next.effects[0]).toMatchObject({ x: 4, y: 5, radius: 6, spread: 1, visible: true })
+    expect(next.effects[1]).toMatchObject({ x: -2, y: -1, radius: 3, visible: false })
+    expect(next.effects[2]).toMatchObject({ radius: 12, visible: true })
+  } finally { ed.dispose() }
+})
+
 it('does not queue rejected negative widths and non-finite shadow offsets', async () => {
   const { ed } = setup(null)
   try {

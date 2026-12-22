@@ -313,6 +313,14 @@ body[data-window-controls="inset"] :is(.modal-backdrop, .settings-backdrop, .plu
   pointer-events: auto;
 }
 
+.editor-shell .canvas-workspace:has(.bitmap-edit-overlay) {
+  z-index: 1700;
+}
+
+body:has(.bitmap-edit-overlay) .property-color-popover:not([inert]) {
+  z-index: 1750;
+}
+
 /* Prevent HTML5 Top-Layer [popover] panels inside the editor shell from visually
    bleeding above modal dialogs when a modal is triggered via keyboard shortcut */
 body:has(:is(
@@ -327,7 +335,8 @@ body:has(:is(
   .specification-backdrop,
   .check-designs-backdrop,
   .sketch-grid-backdrop,
-  .command-search-backdrop
+  .command-search-backdrop,
+  .bitmap-edit-overlay
 )) .editor-shell [popover]:popover-open {
   visibility: hidden !important;
   pointer-events: none !important;

@@ -3,11 +3,11 @@ import { localizedToolCommands, unavailableReason } from './tool-registry'
 /** Ephemeral UI metadata only. Never serialize into a document or history label. */
 export type OperationStatus =
   | { key: 'confirmChanged' | 'librarySaved' | 'revisionRestoredWithChanges' | 'revisionRestoredCanvasKept' | 'localCopySavedWithChanges' | 'readChanged' | 'openHandleUnavailable' | 'copyRecovered' | 'closePendingCalculation' | 'closeChanged' | 'fileOperationBusy' | 'saveDuringDrag' | 'diskFileChanged' | 'noDiskVersion' | 'restoreDuringDrag' | 'diskRestored' | 'switchDuringDrag' }
-  | { key: 'exportPreviewGenerating' | 'exportFileReady' | 'sketchExportGenerating' | 'sketchExportReadyCompatibility' | 'sketchExportReadyStaticGrid' | 'openBlockedActiveOperation' | 'imageImportBlockedActiveOperation' | 'singleDesignFileRequired' | 'designImportComplete' | 'finishOrCancelDrag' | 'propertiesCopied' | 'sharedFontStyleNeedsLocalOverride' | 'instanceDetachHint' | 'importInputTooLarge' | 'importInputInvalid' | 'openCanvasBeforeImageImport' | 'figExportGenerating' | 'exportCancelled' | 'exportDiscarded' | 'exportBusy' | 'exportBlocked' | 'exportStaleRefusal' | 'devModeReadOnly' | 'devModeCannotImportImages' | 'saveBlockedObserver' | 'detachTabWindowUnavailable' | 'detachTabWindowSaveBlocked' | 'detachTabWindowClosePending' | 'mergeWindowsUnavailable' | 'mergeWindowsBusy' | 'mergeWindowsCancelled' | 'mergeWindowsTabsIncomplete' }
+  | { key: 'exportPreviewGenerating' | 'exportFileReady' | 'sketchExportGenerating' | 'sketchExportReadyCompatibility' | 'sketchExportReadyStaticGrid' | 'openBlockedActiveOperation' | 'imageImportBlockedActiveOperation' | 'singleDesignFileRequired' | 'designImportComplete' | 'finishOrCancelDrag' | 'propertiesCopied' | 'sharedFontStyleNeedsLocalOverride' | 'instanceDetachHint' | 'importInputTooLarge' | 'importInputInvalid' | 'openCanvasBeforeImageImport' | 'figExportGenerating' | 'exportCancelled' | 'exportDiscarded' | 'exportBusy' | 'exportBlocked' | 'exportStaleRefusal' | 'devModeReadOnly' | 'devModeCannotImportImages' | 'eyedropperLockedTarget' | 'eyedropperUnsupportedTarget' | 'saveBlockedObserver' | 'detachTabWindowUnavailable' | 'detachTabWindowSaveBlocked' | 'detachTabWindowClosePending' | 'mergeWindowsUnavailable' | 'mergeWindowsBusy' | 'mergeWindowsCancelled' | 'mergeWindowsTabsIncomplete' | 'textPathRequiresContinuousPath' | 'bitmapEditLayerRequired' }
   | { key: 'importedGroupsAppended'; count: number }
   | { key: 'mergeWindowsMerged'; count: number }
   | { key: 'layersMovedToPage'; pageName: string; layerName?: string; count: number }
-  | { key: 'imageImportFailed' | 'saveFailedCanvasRetained' | 'kernelStartupFailed' | 'recoveryFailedAutosavePaused' | 'closeFailedDocumentRetained' | 'workspaceSwitchFailedDocumentRetained' | 'operationFailedCanvasRetained' | 'figExportFailed' | 'sketchExportFailed' | 'sketchExportReadyNotices' | 'detachTabWindowOpenFailed' | 'detachTabWindowFailed' | 'mergeWindowsFailed'; error: string }
+  | { key: 'imageImportFailed' | 'designImportFailed' | 'saveFailedCanvasRetained' | 'kernelStartupFailed' | 'recoveryFailedAutosavePaused' | 'closeFailedDocumentRetained' | 'workspaceSwitchFailedDocumentRetained' | 'operationFailedCanvasRetained' | 'figExportFailed' | 'sketchExportFailed' | 'sketchExportReadyNotices' | 'detachTabWindowOpenFailed' | 'detachTabWindowFailed' | 'mergeWindowsFailed'; error: string }
   | { key: 'toolUnavailable' | 'unknownToolCommand'; commandId: string }
   | { key: 'emptyClipboard' }
   | { key: 'codeCopied'; format: 'tailwind' | 'swiftui' | 'compose' }
@@ -60,7 +60,7 @@ export function operationStatusText(raw: string, presentation: MessagePresentati
     case 'sketchExportGenerating': return 'Generating Sketch compatibility file…'
     case 'sketchExportReadyCompatibility': return 'Sketch compatibility file ready; also keep the .fd file for complete editing information'
     case 'sketchExportReadyStaticGrid': return 'Sketch compatibility file ready. Grid layers were exported at their current positions. Keep the .fd file to edit the grid.'
-    case 'figExportFailed': case 'sketchExportFailed': case 'sketchExportReadyNotices': return status.error || raw
+    case 'figExportFailed': case 'sketchExportFailed': case 'sketchExportReadyNotices': case 'designImportFailed': return status.error || raw
     case 'exportCancelled': return 'Export cancelled.'
     case 'exportDiscarded': return 'The document or selection changed while the export was running, so this result was discarded and no file was written. Export again.'
     case 'exportBusy': return 'An export is already running. Wait for it to finish before exporting again.'
@@ -104,7 +104,11 @@ export function operationStatusText(raw: string, presentation: MessagePresentati
     case 'instanceDetachHint': return 'Instance content derives from its main component: use “Detach instance” on the context menu to edit child layers'
     case 'devModeReadOnly': return 'Dev Mode is view-only; documents cannot be modified.'
     case 'devModeCannotImportImages': return 'Dev Mode is view-only; images cannot be imported.'
+    case 'eyedropperLockedTarget': return 'Locked layers cannot be changed with the eyedropper'
+    case 'eyedropperUnsupportedTarget': return 'The selected layer cannot receive an eyedropper color'
     case 'saveBlockedObserver': return 'Another window is editing this design. The current document is read-only; reload or take over editing before saving.'
+    case 'textPathRequiresContinuousPath': return 'Text on path requires one continuous path without branches or multiple contours.'
+    case 'bitmapEditLayerRequired': return 'Select an editable bitmap layer.'
     default: return raw
   }
 }

@@ -1643,7 +1643,11 @@ export function prototypeEvent(
       const openSketchOverlay = () => {
         const options = next.sketch ? sketchFlowOverlay(doc, doc.nodes[id]) : undefined
         const toggle = trigger === 'click' && options?.toggle === true
-        const hold = trigger === 'hover' ? 'while-hovering' : trigger === 'mouse-down' ? 'while-pressing' : undefined
+        const hold = trigger === 'hover' || trigger === 'while-hovering'
+          ? 'while-hovering'
+          : trigger === 'mouse-down' || trigger === 'while-pressing'
+            ? 'while-pressing'
+            : undefined
         const index = next.overlays.findIndex((target, i) =>
           target === a.target && next.overlayPositions?.[i]?.sketchSource === id)
         if (index !== -1 && toggle) {
@@ -2039,6 +2043,15 @@ export function prototypeEvent(
         })
         next.maintainedInteractions[id] = filtered
       }
+    }
+  }
+  if (next.sketch && !only && (trigger === 'leave' || trigger === 'mouse-up')) {
+    const holdMatch = trigger === 'leave' ? 'while-hovering' : 'while-pressing'
+    const slot = next.overlayPositions?.findIndex(p => p?.sketchSource === id && p.sketchHold === holdMatch) ?? -1
+    if (slot >= 0) {
+      next.overlays.splice(slot, 1)
+      next.overlayPositions!.splice(slot, 1)
+      applied = true
     }
   }
   if (applied) next.eventCount = (state.eventCount ?? 0) + 1

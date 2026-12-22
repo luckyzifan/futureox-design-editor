@@ -66,6 +66,7 @@ export function DocumentHistoryDialog({
   const busyRef = useRef(false)
   const mountedRef = useRef(true)
   const headRevisionRef = useRef<number | undefined>(undefined)
+  const [headRevision, setHeadRevision] = useState<number | undefined>(undefined)
   const [diff, setDiff] = useState<DiffState | null>(null)
   const [diffView, setDiffView] = useState<'list' | 'side-by-side' | 'overlay' | 'pixel'>('list')
   const [diffPage, setDiffPage] = useState(0)
@@ -96,10 +97,24 @@ export function DocumentHistoryDialog({
     }
     onClose()
   }
+  const cancelInlineForm = () => {
+    if (busyRef.current || pending !== null) return false
+    if (creatingMilestone) {
+      setCreatingMilestone(false)
+      return true
+    }
+    if (editingRevision !== null) {
+      setEditingRevision(null)
+      return true
+    }
+    return false
+  }
   useModalOwnership(backdrop, closeButton)
   useModalOwnership(confirmation, pendingCancelButton, undefined, pending !== null)
   const dismissRef = useRef(dismiss)
   dismissRef.current = dismiss
+  const cancelInlineFormRef = useRef(cancelInlineForm)
+  cancelInlineFormRef.current = cancelInlineForm
   useEffect(() => {
     if (initialCreateMilestone) setCreatingMilestone(true)
   }, [initialCreateMilestone])
@@ -120,7 +135,7 @@ export function DocumentHistoryDialog({
       if (preview) return
       if (document.querySelector('.app-select-menu, .menu-select-menu')) return
       event.preventDefault()
-      dismissRef.current()
+      if (!cancelInlineFormRef.current()) dismissRef.current()
     }
     window.addEventListener('keydown', onWindowKeyDown)
     return () => window.removeEventListener('keydown', onWindowKeyDown)
@@ -130,8 +145,6 @@ export function DocumentHistoryDialog({
     () => (page?.entries ?? []).filter(entry => !milestonesOnly || Boolean(entry.isMilestone || entry.milestoneTitle)),
     [page, milestonesOnly],
   )
-  const visibleHeadRevision = visibleEntries[0]?.revision
-  const headRevision = milestonesOnly ? headRevisionRef.current ?? visibleHeadRevision : visibleHeadRevision
   const previousByRevision = useMemo(() => {
     const previous = new Map<number, HistoryEntry>()
     for (let index = 0; index < visibleEntries.length - 1; index++)
@@ -189,18 +202,33 @@ export function DocumentHistoryDialog({
         ? history.list(documentId)
         : history.list(documentId, beforeRevision)
   }
+  function updateHeadRevision(revision: number | undefined) {
+    headRevisionRef.current = revision
+    setHeadRevision(revision)
+  }
+  async function loadHistoryPage(beforeRevision?: number) {
+    if (!milestonesOnly) {
+      const result = await listHistory(beforeRevision)
+      return { result, headLoaded: beforeRevision === undefined, head: result.entries[0]?.revision }
+    }
+    const [result, headPage] = await Promise.all([
+      listHistory(beforeRevision),
+      beforeRevision === undefined ? history.list(documentId) : Promise.resolve(null),
+    ])
+    return { result, headLoaded: headPage !== null, head: headPage?.entries[0]?.revision }
+  }
   async function reloadList() {
-    const result = await listHistory()
-    if (!milestonesOnly && result.entries[0]) headRevisionRef.current = result.entries[0].revision
+    const { result, headLoaded, head } = await loadHistoryPage()
+    if (headLoaded) updateHeadRevision(head)
     setPage(result)
     syncCompareDefaults(selectedCompareEntries(result))
   }
   useEffect(() => {
     let alive = true
-    listHistory()
-      .then((result) => {
+    loadHistoryPage()
+      .then(({ result, headLoaded, head }) => {
         if (!alive) return
-        if (!milestonesOnly && result.entries[0]) headRevisionRef.current = result.entries[0].revision
+        if (headLoaded) updateHeadRevision(head)
         setPage(result)
         setDiffPage(0)
         syncCompareDefaults(selectedCompareEntries(result))
@@ -257,6 +285,7 @@ export function DocumentHistoryDialog({
 
   function requestRestore(revision: number) {
     if (busyRef.current || pending !== null || headRevision === undefined) return
+    if (revision === headRevision) return
     // The desktop session runs its own leave dialog before restoring; only the
     // browser path needs an in-panel confirmation for unsaved edits.
     if (!desktop && unsaved) {
@@ -284,7 +313,7 @@ export function DocumentHistoryDialog({
   const currentDiffPage = Math.min(diffPage, diffPageCount - 1)
 
   return (
-    <div ref={backdrop} className="modal-backdrop" onPointerDown={e => { if (e.target === e.currentTarget) dismiss() }} onKeyDown={event => modalKeyDown(event, dismiss)}>
+    <div ref={backdrop} className="modal-backdrop" onPointerDown={e => { if (e.target === e.currentTarget) dismiss() }} onKeyDown={event => modalKeyDown(event, () => { if (!cancelInlineForm()) dismiss() })}>
       <section className="remote-modal dialog-structured workspace-library" data-ui-mode={uiMode} role="dialog" aria-modal="true" aria-label={tr('历史版本')} tabIndex={-1}>
         <header className="dialog-header">
           <div className="dialog-header-title">
@@ -314,6 +343,8 @@ export function DocumentHistoryDialog({
             onClick={() =>
               void guarded(async () => {
                 await reloadList()
+                session?.clearHistoryConflict?.()
+                setError('')
                 setPreview(null)
                 setDiff(null)
                 setPending(null)
@@ -345,7 +376,8 @@ export function DocumentHistoryDialog({
                 const cleanTitle = milestoneTitle.trim()
                 if (!cleanTitle || !currentDocument || !history.createMilestone) return
                 void guarded(async () => {
-                  await history.createMilestone!(currentDocument, headRevision, cleanTitle, milestoneNote.trim() || undefined)
+                  const created = await history.createMilestone!(currentDocument, headRevision, cleanTitle, milestoneNote.trim() || undefined)
+                  if (created && typeof created.revision === 'number') updateHeadRevision(created.revision)
                   setMilestoneTitle('')
                   setMilestoneNote('')
                   setCreatingMilestone(false)
@@ -553,7 +585,8 @@ export function DocumentHistoryDialog({
                   <button
                     type="button"
                     className="dialog-btn primary"
-                    disabled={busy || pending !== null || (entry.revision === headRevision && !unsaved)}
+                    disabled={busy || pending !== null || entry.revision === headRevision}
+                    title={entry.revision === headRevision ? tr('已是当前版本') : undefined}
                     aria-label={revisionActionLabel('恢复版本', entry.revision, locale)}
                     onClick={() => requestRestore(entry.revision)}
                   >
@@ -723,6 +756,7 @@ export function DocumentHistoryDialog({
           document={preview.document}
           revision={preview.revision}
           busy={busy}
+          isCurrentHead={preview.revision === headRevision}
           onExit={() => setPreview(null)}
           locale={locale}
           onSaveAsCopy={canDuplicateRevision ? () => {
@@ -732,6 +766,7 @@ export function DocumentHistoryDialog({
           } : undefined}
           onRestore={() => {
             const revision = preview.revision
+            if (revision === headRevision) return
             setPreview(null)
             requestRestore(revision)
           }}
@@ -971,6 +1006,7 @@ function RevisionPreview({
   document,
   revision,
   busy,
+  isCurrentHead,
   locale,
   onExit,
   onSaveAsCopy,
@@ -979,12 +1015,14 @@ function RevisionPreview({
   document: DesignDocument
   revision: number
   busy: boolean
+  isCurrentHead?: boolean
   locale: 'zh-CN' | 'en'
   onExit: () => void
   onSaveAsCopy?: () => void
   onRestore: () => void
 }) {
   const { tr } = useProfessionalDialogText()
+  const headRestoreDisabled = Boolean(isCurrentHead)
   const visiblePages = useMemo(() => userPages(document), [document])
   const [pageId, setPageId] = useState(visiblePages[0]?.id ?? document.pages[0]?.id ?? '')
   const backdrop = useRef<HTMLDivElement>(null)
@@ -1021,7 +1059,15 @@ function RevisionPreview({
               {locale === 'en' ? 'Save as copy' : '从此版本另存为新设计'}
             </button>
           )}
-          <button type="button" disabled={busy} onClick={onRestore}>
+          {headRestoreDisabled && (
+            <span className="dialog-status-note" data-current-version-note="true">{tr('已是当前版本')}</span>
+          )}
+          <button
+            type="button"
+            disabled={busy || headRestoreDisabled}
+            title={headRestoreDisabled ? tr('已是当前版本') : undefined}
+            onClick={onRestore}
+          >
             {tr('恢复此版本')}
           </button>
           <button ref={closeButton} type="button" onClick={onExit}>

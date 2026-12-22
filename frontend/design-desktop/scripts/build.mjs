@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { buildInputs, buildOutput, buildProfile, buildTarget, desktopNativeFeatures, nativeBuildEnvironment, cargoArtifactDirectory, hostBundleHashes, isCurrentDesktopBuild, PROFILING_SIDECAR_MARKER, renderExperiments, rendererSwitchEnvironment, staticDxcBuildRequested, targetCrtContract, targetDetails } from './build-inputs.mjs'
+import { appleSiliconRowEncoder, buildInputs, buildOutput, buildProfile, buildTarget, desktopNativeFeatures, nativeBuildEnvironment, cargoArtifactDirectory, hostBundleHashes, isCurrentDesktopBuild, PROFILING_SIDECAR_MARKER, renderExperiments, rendererSwitchEnvironment, staticDxcBuildRequested, targetCrtContract, targetDetails } from './build-inputs.mjs'
 import { installBundledFfmpeg } from './ffmpeg-bundle.mjs'
 import { installSidecar, installSidecarLink } from './install-sidecar.mjs'
 import { assertStaticMsvcCrtFile } from './pe-imports.mjs'
@@ -30,6 +30,9 @@ const nativeFeatures = desktopNativeFeatures({
   separateBinaries,
   mappedSourceSnapshot: process.argv.includes('--mapped-source-snapshot'),
   staticDxc: staticDxcBuildRequested(process.env),
+  // Same bytes as the C++ row kernel (docs/verification/FAST_RGBA8_M4_20261222.zh-CN.md);
+  // the Rust encoder spent less CPU on translucent rows when measured on an Apple M4.
+  fastRgba8: appleSiliconRowEncoder(triple),
 })
 const experiments = renderExperiments()
 const ifStale = process.argv.includes('--if-stale')

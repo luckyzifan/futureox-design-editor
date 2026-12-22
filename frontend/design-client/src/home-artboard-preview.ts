@@ -1,6 +1,7 @@
 import { documentCapacity } from './document-capacity'
 import { serializeDocumentJson } from './document-compact-json'
-import { initializeKernelModule, kernelModuleShareDescriptor, renderRegionPngSync } from './kernel/module'
+import { initializeKernelModule, kernelModuleShareDescriptor } from './kernel/module'
+import { renderRegionPngSync } from './kernel/bitmap-codecs'
 import { postKernelModuleShare } from './kernel/module-sharing'
 import type { DesignDocument } from './model'
 import type { HomeEntry } from './local-home-source'

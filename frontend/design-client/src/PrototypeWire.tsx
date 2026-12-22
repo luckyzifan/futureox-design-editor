@@ -13,6 +13,7 @@ import { commitPendingEdits } from './pending-edits'
 import { prototypeArrowPoints } from './canvas-navigation'
 import { addPrototypeFlow, outerPrototypeFrame, prototypeFlowsOnPage } from './prototype-flows'
 import { editablePrototypeWireInteractions } from './prototype'
+import { useInterfacePreferences } from './interface-preference'
 
 export const PrototypeFlowBadges = memo(function PrototypeFlowBadges({ document, page, entries, entryById, view, size, locale, onPreview, sketch = false }: {
   document: DesignDocument; page: string; entries: readonly SceneEntry[]; entryById?: ReadonlyMap<string, SceneEntry>; view: CanvasCamera
@@ -68,6 +69,7 @@ export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entr
   overlayPreview?: boolean; sketch?: boolean; editor: Editor; entries: readonly SceneEntry[]; entryById?: ReadonlyMap<string, SceneEntry>
   view: CanvasCamera; locale: string; hoverId?: string | null; selection?: readonly string[]; sketchWire?: boolean
 }) {
+  const { sketchPrototypeColor } = useInterfacePreferences()
   const { doc, page } = editor.state
   const selection = selectionProp ?? editor.state.selection
   const armed = sketch && (sketchWireProp ?? !!editor.state.sketchWire)
@@ -271,9 +273,9 @@ export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entr
         if (event.button !== 0 || !editor.state.sketchWire) return
         drop(position(event))
       }} onDoubleClick={event => event.stopPropagation()} />}
-    {to && curve && <svg className="prototype-wire-preview" aria-hidden="true">
+    {to && curve && <svg className="prototype-wire-preview" aria-hidden="true" style={sketch ? { stroke: sketchPrototypeColor } : undefined}>
       <path d={`M${from.x} ${from.y} C${curve.c1.x} ${curve.c1.y} ${curve.c2.x} ${curve.c2.y} ${to.x} ${to.y}`} />
-      <polygon data-testid="prototype-wire-arrow" points={prototypeArrowPoints(to, curve.c2, 1).map(point => `${point.x},${point.y}`).join(' ')} />
+      <polygon data-testid="prototype-wire-arrow" style={sketch ? { fill: sketchPrototypeColor } : undefined} points={prototypeArrowPoints(to, curve.c2, 1).map(point => `${point.x},${point.y}`).join(' ')} />
       {outline && <rect x={outline.x * view.zoom + view.x} y={outline.y * view.zoom + view.y}
         width={outline.width * view.zoom} height={outline.height * view.zoom} />}
     </svg>}
