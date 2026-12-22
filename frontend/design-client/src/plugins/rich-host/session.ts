@@ -9,8 +9,8 @@ import { createSketchDateFormat } from './sketch-date-format'
 import { createSnapshotParentFinder } from './document-tree'
 import { sketchTextFragments } from './sketch-text-fragments'
 import { readSketchBoundTextStyle, readSketchLegacyTextStyles } from './sketch-legacy-text-styles'
-import type { PluginPromptRequest, PluginPromptResult, PluginPromptJob, PluginSystemFontFace, PluginSystemFonts, PluginFontJob, PluginExportJob, PluginUiState, PluginCodegenSection, PluginCodegenOutput, PluginCodegenTarget } from './session-jobs'
-export type { PluginPromptRequest, PluginPromptResult, PluginPromptJob, PluginSystemFontFace, PluginSystemFonts, PluginFontJob, PluginExportJob, PluginUiState, PluginCodegenSection, PluginCodegenOutput, PluginCodegenTarget } from './session-jobs'
+import { buildPluginPromptRequest, type PluginPromptRequest, type PluginPromptResult, type PluginPromptJob, type PluginSystemFontFace, type PluginSystemFonts, type PluginFontJob, type PluginExportJob, type PluginUiState, type PluginCodegenSection, type PluginCodegenOutput, type PluginCodegenTarget } from './session-jobs'
+export type { PluginPromptFormField, PluginPromptRequest, PluginPromptResult, PluginPromptJob, PluginSystemFontFace, PluginSystemFonts, PluginFontJob, PluginExportJob, PluginUiState, PluginCodegenSection, PluginCodegenOutput, PluginCodegenTarget } from './session-jobs'
 import { requireSketchTextSpacing, sketchTextSpacing, sketchTextSpacingExtension, sketchTextSpacingStyle } from './sketch-text-spacing'
 import { rotationOf } from './figma-geometry'
 import { parameterValues, type PluginParameterValue } from './parameter-values'
@@ -79,7 +79,8 @@ import { textNodeFontName } from './figma-text-fonts'
 import { handleFigmaTextHostOp } from './figma-text-host'
 import { figmaPluginExportSettingsExtension, parseFigmaExportSettings, toFigmaExportSettings } from './figma-export-settings'
 import { resolvePageInsert } from './figma-page-order'
-import { listSketchSourceOverrides, sketchSourceOverrideExtension, sketchSourceOverrideParams } from './sketch-source-override-plugin'
+import { sketchSourceOverrideExtension } from './sketch-source-override-plugin'
+import { handleSketchOverrideHostOp, sketchInstanceOverrideExtension } from './sketch-instance-overrides'
 import { handleSketchMaskHostOp, sketchMaskExtension, sketchMaskWithShapeActionExtension } from './sketch-masking'
 import { handleSketchStyleValueHostOp } from './sketch-style-value'
 import { handleSketchFillHostOp } from './sketch-fills'
@@ -156,7 +157,7 @@ const ALIGN_TO_FIGMA: Record<string, string> = {
 const LOCAL_USER = Object.freeze({ id: 'local', name: 'Local user', color: '#0D99FF', photoUrl: null })
 
 export type PluginPromptOutcome =
-  | { ok: true; value: string }
+  | { ok: true; value: string; values?: Record<string, string | number | boolean> }
   | { ok: false; code: string; message: string }
 
 const IRREVERSIBLE_REPLAY_OPS = new Set([
@@ -196,7 +197,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   }
   const api = createEditorDesignAutomation(editor, undefined, [
     pluginDataExtension, figmaPluginGroupExtension, figmaPluginCloneExtension, figmaPluginExportSettingsExtension,
-    ...(options.sketchCompatibility ? [sketchOrdinaryGroupExtension, sketchTextSpacingExtension, sketchSourceOverrideExtension, sketchMaskExtension, sketchMaskWithShapeActionExtension] : []),
+    ...(options.sketchCompatibility ? [sketchOrdinaryGroupExtension, sketchTextSpacingExtension, sketchSourceOverrideExtension, sketchInstanceOverrideExtension, sketchMaskExtension, sketchMaskWithShapeActionExtension] : []),
   ], {
     amendLast: amendLastForMutation,
     onMutationCommitted: noteMutationCommitted,
@@ -1770,16 +1771,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         if (!options.onPromptInput) {
           throw new PluginApiError('ui_input_unavailable', 'Interactive input prompt is not available in this host')
         }
-        const message = shortText(body.message ?? '', 'message', 500)
-        const opts = body.options && typeof body.options === 'object' ? body.options as Record<string, unknown> : {}
-        const request: PluginPromptRequest = {
-          message,
-          ...(typeof opts.initialValue === 'string' ? { initialValue: opts.initialValue.slice(0, 2000) } : {}),
-          ...(opts.type === 'selection' ? { type: 'selection' as const } : { type: 'string' as const }),
-          ...(Array.isArray(opts.possibleValues)
-            ? { possibleValues: opts.possibleValues.slice(0, 100).map(v => String(v)) }
-            : {}),
-        }
+        const request = buildPluginPromptRequest(shortText(body.message ?? '', 'message', 500), body.options)
         if (op === 'promptInputSync') {
           if (promptReplayCursor < resolvedPrompts.length) {
             const outcome = resolvedPrompts[promptReplayCursor]
@@ -2357,23 +2349,14 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           write: (id, key, value) => write(id, key, value),
         })
       }
-      if (op === 'listSketchSourceOverrides' || op === 'writeSketchSourceOverrideEditable') {
-        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
-        if (op === 'listSketchSourceOverrides') {
-          return listSketchSourceOverrides(stagedView().document, shortText(body.id, 'Symbol Source id', 80))
-        }
-        requireDesignWrite()
-        const params = sketchSourceOverrideParams(body)
-        const current = listSketchSourceOverrides(stagedView().document, params.id).find(row => row.id === params.overrideId)
-        if (current?.editable === params.editable) return null
-        if (commands.length >= PLUGIN_LIMITS.batchOps)
-          throw new PluginApiError('plugin_limit', 'Sketch override edits exceed the plugin edit batch limit')
-        const command: Command = { type: 'sketchSourceOverride', params }
-        previewDraftOps(compile([...commands, command], currentPageId()))
-        commands.push(command)
-        markCommandsDirty()
-        return null
-      }
+      const sketchOverride = handleSketchOverrideHostOp(op, body, {
+        sketchCompatibility: options.sketchCompatibility === true,
+        stagedView,
+        requireDesignWrite,
+        queueSourceOverride: params => { ensureRoom(); const command: Command = { type: 'sketchSourceOverride', params }; previewDraftOps(compile([...commands, command], currentPageId())); commands.push(command); markCommandsDirty() },
+        queueInstanceOverride: params => { ensureRoom(); const command: Command = { type: 'sketchInstanceOverride', params }; previewDraftOps(compile([...commands, command], currentPageId())); commands.push(command); markCommandsDirty() },
+      })
+      if (sketchOverride.handled) return sketchOverride.value
       if (op === 'readSketchTextSharedStyle' || op === 'readSketchLegacyTextStyles') {
         if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
         const doc = stagedView().document

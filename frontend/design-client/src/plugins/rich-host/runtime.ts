@@ -350,7 +350,7 @@ export class PluginController {
           const response = await hooks.onPromptInput(suspendedPrompt)
           outcome = response.cancelled
             ? { ok: false, code: 'user_cancelled', message: 'User cancelled input prompt' }
-            : { ok: true, value: response.value }
+            : { ok: true, value: response.value, ...(response.values ? { values: response.values } : {}) }
         }
       } catch (error) {
         outcome = {
@@ -898,7 +898,7 @@ export class PluginController {
           } else {
             const response = await this.onPromptInput(promptJob.request)
             if (response.cancelled) payload = { ok: false, code: 'user_cancelled', message: 'User cancelled input prompt' }
-            else payload = { ok: true, value: response.value }
+            else payload = { ok: true, value: response.value, ...(response.values ? { values: response.values } : {}) }
           }
         } catch (error) {
           payload = {

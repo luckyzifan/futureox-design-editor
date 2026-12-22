@@ -45,6 +45,7 @@ test('#4852 Figma app menu carries Run Last Plugin without changing Sketch', () 
   expect(figma.items.filter(item => item.type === 'command').map(item => [item.command, item.label.en, item.label['zh-CN']])).toEqual([
     ['plugins', 'Open plugin host…', '打开插件宿主…'],
     ['figma-run-last-plugin', 'Run Last Plugin', '运行上一个插件'],
+    ['figma-show-plugins-folder', 'Show Plugins Folder', '显示插件文件夹'],
   ])
   const sketch = buildAppMenuBarModel('sketch').find(menu => menu.id === 'plugins')!
   const sketchCommands = sketch.items.flatMap(item => item.type === 'command' ? [item.command] : [])

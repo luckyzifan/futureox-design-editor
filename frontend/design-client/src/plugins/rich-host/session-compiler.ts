@@ -1,3 +1,4 @@
+import { sketchInstanceOverrideExtension, type sketchInstanceOverrideParams } from './sketch-instance-overrides'
 import { collectParents } from './document-tree'
 import { requireSketchTextSpacing, sketchTextSpacingStyle } from './sketch-text-spacing'
 import { parseEllipseArc, relativeMatrix, withRotation } from './figma-geometry'
@@ -29,6 +30,7 @@ export type Command =
   | { type: 'update'; id: string; assignments: Assignment[] }
   | { type: 'exportSettings'; id: string; rows: ParsedFigmaExportRow[] }
   | { type: 'sketchTextSpacing'; id: string; mode: ReturnType<typeof requireSketchTextSpacing> }
+  | { type: 'sketchInstanceOverride'; params: ReturnType<typeof sketchInstanceOverrideParams> }
   | { type: 'sketchSourceOverride'; params: ReturnType<typeof sketchSourceOverrideParams> }
   | { type: 'sketchMask'; params: Record<string, unknown> }
   | { type: 'sketchFitGeometry'; id: string; patch: GroupFitPatch }
@@ -744,6 +746,8 @@ export function createCommandCompiler({
         working.textStyle = sketchTextSpacingStyle(working, command.mode) ?? null
         synthetic.set(command.id, working)
         ops.push({ method: 'plugin.sketch.textSpacing', params: { id: command.id, mode: command.mode } })
+      } else if (command.type === 'sketchInstanceOverride') {
+        ops.push({ method: sketchInstanceOverrideExtension.name, params: command.params })
       } else if (command.type === 'sketchSourceOverride') {
         ops.push({ method: sketchSourceOverrideExtension.name, params: command.params })
       } else if (command.type === 'sketchMask') {
