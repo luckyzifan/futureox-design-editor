@@ -190,11 +190,12 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
              nodes.every((n) => !n.instanceOrigin && n.kind !== 'slice' && (n.kind === 'text' ? n.text.trim().length > 0 : (!n.component && !n.instance && !n.componentSet))) &&
              nodes.some((n) => (n.kind === 'text' && n.text.trim().length > 0) || n.strokes.some((stroke) => strokeHasInk(n, stroke))))
     items.push({ command: 'outline-stroke', label: '轮廓化描边', group: 'geometry', disabled: !mutable })
-  const singleMask = nodes.length === 1 &&
+  const maskable = nodes.length > 0 && nodes.every(n => n.kind !== 'slice' && n.kind !== 'section' && !n.componentSet)
+  const singleMask = nodes.length === 1 && maskable &&
     !nodes[0].instanceOrigin && (nodes[0].visible || nodes[0].mask)
   if (nodes.length) items.push({
     command: 'mask-selection', label: singleMask && nodes[0].mask ? '移除蒙版' : '用作蒙版', group: 'geometry',
-    disabled: !mutable || (roots.length < 2 && !singleMask),
+    disabled: !mutable || !maskable || (roots.length < 2 && !singleMask),
   })
   if (context.uiMode === 'sketch' && nodes.length) {
     items.push({ command: 'fit-frame-content', label: '调整尺寸以适应内容', group: 'geometry',
