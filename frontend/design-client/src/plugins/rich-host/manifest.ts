@@ -64,6 +64,8 @@ export type PluginBundle = {
   sketchAdapter?: true
   /** One supported, declared local action; never a menu command. */
   sketchSelectionFinished?: readonly string[]
+  /** True when a local Sketch package declares only a SelectionChanged.finish action (#5137). */
+  sketchSelectionActionOnly?: true
   /** Bytes admitted by the selected Sketch plugin package loader. */
   sketchResources?: ReadonlyMap<string, Uint8Array>
   /** Read-only in-memory Contents/Sketch bundle files (manifest + audited scripts/JSON) (#5053). */
@@ -419,6 +421,30 @@ export function pluginLaunchContext(manifest: PluginManifest, preferred: PluginL
   )
 }
 
+/**
+ * Host-owned policy: only offline-only Dev codegen plugins (`editorType: ['dev']`,
+ * `capabilities: ['codegen']`, zero remote `networkAccess` domains including
+ * `devAllowedDomains`) qualify for `PLUGIN_LIMITS.codegenUiBytes` (#5136).
+ * Standard plugins and networked codegen plugins stay capped at `PLUGIN_LIMITS.uiBytes`.
+ */
+export function isOfflineCodegenPluginManifest(
+  manifest: Pick<PluginManifest, 'editorType' | 'capabilities' | 'networkIgnored' | 'networkDomains' | 'uiNetworkDomains' | 'devNetworkDomains'>,
+): boolean {
+  if (manifest.editorType.length !== 1 || manifest.editorType[0] !== 'dev') return false
+  if (manifest.capabilities.length !== 1 || manifest.capabilities[0] !== 'codegen') return false
+  if (manifest.networkIgnored) return false
+  if (manifest.networkDomains.length > 0) return false
+  if ((manifest.uiNetworkDomains?.length ?? 0) > 0) return false
+  if ((manifest.devNetworkDomains?.length ?? 0) > 0) return false
+  return true
+}
+
+export function pluginUiLimitBytes(
+  manifest: Pick<PluginManifest, 'editorType' | 'capabilities' | 'networkIgnored' | 'networkDomains' | 'uiNetworkDomains' | 'devNetworkDomains'>,
+): number {
+  return isOfflineCodegenPluginManifest(manifest) ? PLUGIN_LIMITS.codegenUiBytes : PLUGIN_LIMITS.uiBytes
+}
+
 export function assertPluginSource(source: string, label: string, maxBytes: number) {
   if (typeof source !== 'string') throw new PluginApiError('invalid_plugin', `${label} must be text`)
   const bytes = new TextEncoder().encode(source).byteLength
@@ -428,17 +454,18 @@ export function assertPluginSource(source: string, label: string, maxBytes: numb
 
 export function assertPluginBundle(bundle: PluginBundle) {
   assertPluginSource(bundle.main, bundle.manifest.main, PLUGIN_LIMITS.mainBytes)
+  const uiLimit = pluginUiLimitBytes(bundle.manifest)
   const entries = Object.entries(bundle.manifest.uiFiles ?? {})
   const files = bundle.uiFiles ?? {}
   if (entries.length !== Object.keys(files).length || entries.some(([name]) => !Object.hasOwn(files, name)))
     throw new PluginApiError('invalid_plugin', 'Plugin UI files must match the manifest')
   if (entries.length === 0) {
-    if (bundle.ui != null) assertPluginSource(bundle.ui, bundle.manifest.ui || 'ui.html', PLUGIN_LIMITS.uiBytes)
+    if (bundle.ui != null) assertPluginSource(bundle.ui, bundle.manifest.ui || 'ui.html', uiLimit)
     return
   }
   if (bundle.ui !== (Object.hasOwn(files, 'main') ? files.main : null))
     throw new PluginApiError('invalid_plugin', 'Default plugin UI must match the manifest')
-  let remaining = PLUGIN_LIMITS.uiBytes
+  let remaining = uiLimit
   const seenPaths = new Map<string, string>()
   for (const [name, path] of entries) {
     const seen = seenPaths.get(path)

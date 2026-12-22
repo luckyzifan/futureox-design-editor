@@ -4,10 +4,10 @@ import { imageContentId } from './images'
 import { PLUGIN_LIMITS } from './limits'
 import {
   assertPluginSource, missingPluginSource, parsePluginManifest, pluginBundleFromSources, pluginEntryFlavor,
-  pluginEntrySourcePaths, pluginSourceUnsupported, pluginUiPaths, pluginUiSourcePaths, type PluginBundle,
+  pluginEntrySourcePaths, pluginSourceUnsupported, pluginUiLimitBytes, pluginUiPaths, pluginUiSourcePaths, type PluginBundle,
 } from './manifest'
 import { buildSketchPluginBundle, isSketchBundleSourceFile, isSketchPluginManifest } from './sketch-plugin'
-import { admitSketchBundleResource, sketchBundleResourceName } from './sketch-resources'
+import { admitSketchBundleResource, createSketchDebugSourceMapBudget, sketchBundleResourceName } from './sketch-resources'
 import { crc32Update } from '../../shared/checksums'
 
 const EOCD_SIG = 0x06054b50
@@ -244,9 +244,11 @@ function decodeArchive(bytes: Uint8Array, compile?: CompileTypeScript): PluginBu
   if (isSketchPluginManifest(rawManifest, manifestPath)) {
     const sketchFiles = new Map<string, string>()
     const sketchResources = new Map<string, Uint8Array>()
+    const debugSourceMaps = createSketchDebugSourceMapBudget()
     for (const [fullPath, data] of files) {
       const resource = sketchBundleResourceName(manifestPath, fullPath)
       if (resource) {
+        if (debugSourceMaps.tryExclude(resource, data)) continue
         admitSketchBundleResource(sketchResources, resource, data.byteLength)
         sketchResources.set(resource, data)
         continue
@@ -281,7 +283,7 @@ function decodeArchive(bytes: Uint8Array, compile?: CompileTypeScript): PluginBu
   if (flavor === 'typescript' && !compile) throw pluginSourceUnsupported(entryPath, 'compiler')
   const source = read(entryPath, flavor === 'javascript' ? PLUGIN_LIMITS.mainBytes : PLUGIN_LIMITS.typeSourceBytes)
   const sources = new Map<string, string>()
-  let remaining = PLUGIN_LIMITS.uiBytes
+  let remaining = pluginUiLimitBytes(manifest)
   for (const declared of pluginUiPaths(manifest)) {
     const uiPath = pluginUiSourcePaths(declared).find(path => files.has(root + path))
     if (!uiPath) throw missingPluginSource(manifest, declared)

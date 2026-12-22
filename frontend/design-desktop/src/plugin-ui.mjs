@@ -3,7 +3,7 @@ import { mkdirSync } from 'node:fs'
 import { copyFile, lstat, rename, stat, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import { desktopText } from './native-locale.mjs'
-import { PLUGIN_UI_BYTES } from './plugin-package.mjs'
+import { PLUGIN_CODEGEN_UI_BYTES, PLUGIN_UI_BYTES } from './plugin-package.mjs'
 import { createPluginUiNavigationPolicy, createPluginUiNetwork, hasWildcardAllowedDomain } from './plugin-ui-network.mjs'
 
 export const PLUGIN_MESSAGE_BYTES = 4 * 1024 * 1024
@@ -344,10 +344,11 @@ function linuxPluginChromeHead(title, dark) {
   return `<style id="futureox-linux-plugin-chrome">html{padding-top:${LINUX_PLUGIN_TITLEBAR_HEIGHT}px !important;box-sizing:border-box !important;}#futureox-linux-plugin-bar{position:fixed;top:0;left:0;right:0;height:${LINUX_PLUGIN_TITLEBAR_HEIGHT}px;display:flex;align-items:center;justify-content:space-between;padding:0 8px 0 10px;background:${bg};color:${fg};border-bottom:1px solid ${border};font:500 12px/${LINUX_PLUGIN_TITLEBAR_HEIGHT}px system-ui,-apple-system,sans-serif;box-sizing:border-box;z-index:2147483647;-webkit-app-region:drag;user-select:none;}#futureox-linux-plugin-bar button{-webkit-app-region:no-drag;border:0;background:transparent;color:inherit;width:22px;height:22px;border-radius:4px;cursor:pointer;font-size:14px;line-height:1;display:grid;place-items:center;padding:0;}#futureox-linux-plugin-bar button:hover{background:rgba(128,128,128,.2);}</style><script>(function(){function mount(){if(document.getElementById('futureox-linux-plugin-bar')||!document.documentElement)return;var bar=document.createElement('div');bar.id='futureox-linux-plugin-bar';bar.setAttribute('data-plugin-drag-bar','true');var label=document.createElement('span');label.textContent=${safeTitle};label.style.cssText='overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';var btn=document.createElement('button');btn.type='button';btn.setAttribute('aria-label','Close plugin window');btn.textContent='\\u00d7';btn.addEventListener('click',function(){window.close();});bar.appendChild(label);bar.appendChild(btn);document.documentElement.appendChild(bar);}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',mount,{once:true});else mount();})();</script>`
 }
 
-export function wrapPluginUiDocument(html, { themeColors = false, theme = 'light', linuxChrome = false, title = 'Plugin' } = {}) {
+export function wrapPluginUiDocument(html, { themeColors = false, theme = 'light', linuxChrome = false, title = 'Plugin', maxUiBytes = PLUGIN_UI_BYTES } = {}) {
   if (typeof html !== 'string') throw new TypeError('Plugin UI must be a string')
-  if (Buffer.byteLength(html, 'utf8') > PLUGIN_UI_BYTES) {
-    const error = new Error(`Plugin UI exceeds ${PLUGIN_UI_BYTES} UTF-8 bytes`)
+  const limit = maxUiBytes === PLUGIN_CODEGEN_UI_BYTES ? PLUGIN_CODEGEN_UI_BYTES : PLUGIN_UI_BYTES
+  if (Buffer.byteLength(html, 'utf8') > limit) {
+    const error = new Error(`Plugin UI exceeds ${limit} UTF-8 bytes`)
     error.code = 'PLUGIN_UI_TOO_LARGE'
     throw error
   }
@@ -746,16 +747,21 @@ export function createPluginUiHost({
     })
   }
   return {
-    open({ html, width, height, title, visible = true, parent, allowedDomains, themeColors = false, theme = 'light' }) {
+    open({ html, width, height, title, visible = true, parent, allowedDomains, themeColors = false, theme = 'light', maxUiBytes = PLUGIN_UI_BYTES }) {
       ensure()
       this.close()
       const size = pluginUiSize(width, height)
       const safeTitle = typeof title === 'string' ? title.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 80) || 'Plugin' : 'Plugin'
       const linuxChrome = platform === 'linux'
       const windowHeight = linuxChrome ? size.height + LINUX_PLUGIN_TITLEBAR_HEIGHT : size.height
+      // Defense in depth (#5136): offline codegen UI allowance applies only when no network domains are permitted.
+      const hasNetworkDomains = Array.isArray(allowedDomains) && allowedDomains.some(d => typeof d === 'string' && d.trim() && d.trim() !== 'none')
+      const effectiveMaxUiBytes = !hasNetworkDomains && maxUiBytes === PLUGIN_CODEGEN_UI_BYTES ? PLUGIN_CODEGEN_UI_BYTES : PLUGIN_UI_BYTES
       let document
       try {
-        document = wrapPluginUiDocument(html, { themeColors: themeColors === true, theme, linuxChrome, title: safeTitle })
+        document = wrapPluginUiDocument(html, {
+          themeColors: themeColors === true, theme, linuxChrome, title: safeTitle, maxUiBytes: effectiveMaxUiBytes,
+        })
       } catch (error) {
         if (error && typeof error === 'object' && !error.code) error.code = 'PLUGIN_UI_LOAD_FAILED'
         throw error

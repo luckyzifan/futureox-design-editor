@@ -6,7 +6,7 @@ import { bundleStorageScope, type PluginStorage, type PluginStorageRequest } fro
 import { PluginApiError, PluginClosed, PluginPromptSuspend } from './errors'
 import { matchNetworkAccess, type PluginFetch } from './network'
 import { PLUGIN_LIMITS, type PluginHostLimitOverrides } from './limits'
-import { assertPluginBundle, pluginEditorType, pluginLaunchContext, type PluginBundle, type PluginCodegenPreference, type PluginEditorType, type PluginLaunchMode } from './manifest'
+import { assertPluginBundle, isOfflineCodegenPluginManifest, pluginEditorType, pluginLaunchContext, type PluginBundle, type PluginCodegenPreference, type PluginEditorType, type PluginLaunchMode } from './manifest'
 import { PLUGIN_PRELUDE } from './prelude'
 import { normalizeSystemFontFaces } from './figma-font-catalog'
 import { resolvePluginSystemFontRead } from './system-font-source'
@@ -188,9 +188,12 @@ export class PluginController {
       selection.pageId !== editor.state.page || selection.oldIds.length > 80 ||
       editor.state.selection.length > 80
     )) throw new PluginApiError('unsupported_api', 'No local Sketch selection action is available in this document session')
+    if (!selection && bundle.sketchSelectionActionOnly)
+      throw new PluginApiError('unsupported_api', 'Sketch SelectionChanged action handlers are not supported as commands')
     if (!selection && bundle.sketchSelectionFinished && hooks?.command === 'SelectionChanged.finish')
       throw new PluginApiError('unsupported_api', 'A Sketch selection action is not a menu command')
     const launch = pluginLaunchContext(bundle.manifest, hooks?.mode ?? 'default', hooks?.command)
+    const offlineCodegenUi = launch.mode === 'codegen' && isOfflineCodegenPluginManifest(bundle.manifest)
     hooks?.signal?.throwIfAborted()
     const expectedSelection = selection ? [...editor.state.selection] : null
     const quick = await quickJs()
@@ -229,6 +232,7 @@ export class PluginController {
           mode: launch.mode,
           codegenLanguages: bundle.manifest.codegenLanguages.map(language => language.value),
           codegenPreferences: bundle.manifest.codegenPreferences,
+          offlineCodegenUi,
           isModeCurrent: hooks?.isModeCurrent,
           uiHtml: bundle.ui,
           storage: hooks?.storage,
@@ -251,6 +255,9 @@ export class PluginController {
         const controller = new PluginController(session, runtime, context, bundle.manifest.codegenPreferences ?? [], hooks?.fetch, effectiveDomains, hooks?.systemFonts, hooks?.signal, hooks?.onError, hooks?.onPromptInput, parameterDiscovery)
         release = () => { session.abandonTurn(); controller.release() }
         const postMessagePayloadCap = Math.ceil(PLUGIN_LIMITS.messageBytes * 4 / 3) + 65536
+        const showUiPayloadCap = offlineCodegenUi
+          ? Math.max(PLUGIN_LIMITS.payloadBytes, PLUGIN_LIMITS.codegenUiBytes * 2 + 65536)
+          : PLUGIN_LIMITS.payloadBytes
         const host = context.newFunction('__host', (opHandle, payloadHandle) => {
           try {
             const op = context.getString(opHandle)
@@ -258,7 +265,13 @@ export class PluginController {
               throw new PluginApiError('unsupported_api', 'Parameter suggestions can only read document context')
             if (hooks?.rejectOps?.has(op)) throw new PluginApiError('unsupported_api', `${op} is not supported by use_figma`)
             const payloadText = context.getString(payloadHandle)
-            const limit = op === 'postMessage' ? postMessagePayloadCap : BINARY_HOST_OPS.has(op) ? PLUGIN_LIMITS.binaryPayloadBytes : PLUGIN_LIMITS.payloadBytes
+            const limit = op === 'postMessage'
+              ? postMessagePayloadCap
+              : op === 'showUI'
+                ? showUiPayloadCap
+                : BINARY_HOST_OPS.has(op)
+                  ? PLUGIN_LIMITS.binaryPayloadBytes
+                  : PLUGIN_LIMITS.payloadBytes
             if (payloadText.length > limit) throw new PluginApiError('plugin_limit', 'Plugin payload is too large')
             const payload = JSON.parse(payloadText) as unknown
             if (parameterDiscovery && op === 'showUI') {

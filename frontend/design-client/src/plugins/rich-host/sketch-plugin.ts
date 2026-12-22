@@ -72,6 +72,7 @@ export function parseSketchManifest(raw: unknown): {
   version: string
   commands: SketchCommandSpec[]
   selectionFinished?: SketchCommandSpec
+  selectionActionOnly?: true
 } {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new PluginApiError('invalid_manifest', 'Sketch manifest.json must be an object')
@@ -159,6 +160,9 @@ export function parseSketchManifest(raw: unknown): {
   }
   if (!commands.length) {
     if (unsupportedSupplier) throw new PluginApiError('unsupported_api', 'Sketch data supplier needs a single supported Startup lifecycle')
+    if (!obj.suppliesData && selectionHandlers.length === 1) {
+      return { name, id, version, commands: [], selectionFinished: selectionHandlers[0], selectionActionOnly: true }
+    }
     if (unsupportedSelectionAction) {
       throw new PluginApiError('unsupported_api', 'Sketch SelectionChanged action handlers are not supported as commands')
     }
@@ -1889,79 +1893,19 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       __touchApi()
       const items = __sketchToArray(rawLayers)
       if (!items.length) throw new Error('invalid_value: MSSymbolCreator requires at least one layer')
-      const nodes = items.map(function (item) {
+      const layerIds = items.map(function (item) {
         const raw = item && item._figmaNode ? item._figmaNode : item
-        if (!raw || !raw.id || raw.removed || raw.type === 'PAGE' || raw.type === 'DOCUMENT') {
+        if (!raw || typeof raw.id !== 'string' || !raw.id || raw.removed) {
           throw new Error('invalid_value: MSSymbolCreator requires live attached layers')
         }
-        return raw
+        return raw.id
       })
-      const origParent = nodes[0].parent
-      if (!origParent || typeof origParent.insertChild !== 'function') {
-        throw new Error('invalid_value: MSSymbolCreator requires layers with a valid parent')
-      }
-      for (let i = 1; i < nodes.length; i++) {
-        if (!nodes[i].parent || nodes[i].parent.id !== origParent.id) {
-          throw new Error('invalid_value: MSSymbolCreator requires layers in the same parent')
-        }
-      }
-      const siblings = origParent.children || []
-      let minIndex = siblings.length
-      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
-      for (let i = 0; i < nodes.length; i++) {
-        const n = nodes[i]
-        const idx = siblings.findIndex(function (s) { return s.id === n.id })
-        if (idx >= 0 && idx < minIndex) minIndex = idx
-        const nx = Number(n.x || 0), ny = Number(n.y || 0)
-        const nw = Number(n.width || 0), nh = Number(n.height || 0)
-        minX = Math.min(minX, nx); minY = Math.min(minY, ny)
-        maxX = Math.max(maxX, nx + nw); maxY = Math.max(maxY, ny + nh)
-      }
-      const width = Math.max(1, maxX - minX)
-      const height = Math.max(1, maxY - minY)
-      const symbolName = String(rawName == null ? '' : rawName).trim() || nodes[0].name || 'Symbol'
-      const master = figma.createComponent()
-      master.name = symbolName.slice(0, 200)
-      master.resize(width, height)
-      master.fills = []
-      for (let i = 0; i < nodes.length; i++) {
-        const n = nodes[i]
-        const relX = Number(n.x || 0) - minX
-        const relY = Number(n.y || 0) - minY
-        master.appendChild(n)
-        n.x = relX
-        n.y = relY
-      }
-      if (sendToSymbolsPage) {
-        const pages = figma.root.children || []
-        let symbolsPage = null
-        for (let i = 0; i < pages.length; i++) {
-          if (pages[i].name === 'Symbols') { symbolsPage = pages[i]; break }
-        }
-        if (!symbolsPage) {
-          symbolsPage = figma.createPage()
-          symbolsPage.name = 'Symbols'
-        }
-        let nextX = 0
-        const existing = symbolsPage.children || []
-        for (let i = 0; i < existing.length; i++) {
-          const c = existing[i]
-          nextX = Math.max(nextX, Number(c.x || 0) + Number(c.width || 0) + 40)
-        }
-        symbolsPage.appendChild(master)
-        master.x = nextX
-        master.y = 0
-      } else {
-        master.x = minX
-        master.y = minY
-      }
-      const instance = master.createInstance()
-      instance.name = symbolName.slice(0, 200)
-      const slot = Math.max(0, Math.min((origParent.children || []).length, minIndex))
-      origParent.insertChild(slot, instance)
-      instance.x = minX
-      instance.y = minY
-      return legacyLayer(instance)
+      const created = host('sketchCreateSymbolFromLayers', {
+        layerIds: layerIds,
+        name: rawName == null ? '' : String(rawName),
+        sendToSymbolsPage: Boolean(sendToSymbolsPage),
+      })
+      return legacyLayer(wrap(created.instanceId))
     },
   })
 
@@ -2651,6 +2595,12 @@ export function buildSketchPluginBundle(
       )
     }
   }
+  if (parsed.selectionActionOnly && parsed.selectionFinished && !scriptFiles.has(parsed.selectionFinished.script)) {
+    throw new PluginApiError(
+      'missing_source',
+      `Sketch plugin "${parsed.name}" is missing selection action script "${parsed.selectionFinished.script}"`,
+    )
+  }
 
   const moduleEntries: string[] = []
   for (const [relPath, source] of scriptFiles) {
@@ -2676,7 +2626,7 @@ export function buildSketchPluginBundle(
       }
       // Lexical exports take precedence over the selected script's receiver.
       // Never read arbitrary properties of the receiver during module initialization.
-      const handlerHooks = parsed.commands
+      const handlerHooks = [...parsed.commands, ...(parsed.selectionFinished ? [parsed.selectionFinished] : [])]
         .filter(c => c.script === relPath)
         .flatMap(c => c.supplierActions ? Object.values(c.supplierActions) : [c.handler])
         .filter((h, idx, arr) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(h) && arr.indexOf(h) === idx)
@@ -2692,7 +2642,7 @@ export function buildSketchPluginBundle(
   }
 
   const sketchBundleFiles = buildSketchBundleFileMap(manifestRaw, scriptFiles)
-  const supplier = parsed.commands[0].supplierActions
+  const supplier = parsed.commands[0]?.supplierActions
   const commandsJson = JSON.stringify(parsed.commands)
   const main = `${SKETCH_EVENTS_SHIM}
 ${SKETCH_BUFFER_SHIM}
@@ -2788,10 +2738,12 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
   const __wanted = figma.command
   const __selectionEvent = typeof __pluginMeta === 'object' && __pluginMeta && __pluginMeta.sketchSelection
   const __selectionHandler = ${JSON.stringify(parsed.selectionFinished && scriptFiles.has(parsed.selectionFinished.script) ? parsed.selectionFinished : null)}
-  let __selected = __commands[0]
+  let __selected = __commands[0] || null
   if (__selectionEvent) {
     if (!__selectionHandler) throw new Error('unsupported_api: No local Sketch selection handler is available')
     __selected = __selectionHandler
+  } else if (!__selected) {
+    throw new Error('unsupported_api: Sketch SelectionChanged action handlers are not supported as commands')
   } else if (__wanted) {
     let matched = false
     for (let i = 0; i < __commands.length; i++) {
@@ -2959,7 +2911,10 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
     main,
     ui: null,
     sketchAdapter: true,
-    ...(parsed.selectionFinished && scriptFiles.has(parsed.selectionFinished.script) ? { sketchSelectionFinished: parsed.commands.filter(c => c.script === parsed.selectionFinished?.script).map(c => c.identifier) } : {}),
+    ...(parsed.selectionFinished && scriptFiles.has(parsed.selectionFinished.script) ? {
+      sketchSelectionFinished: parsed.commands.filter(c => c.script === parsed.selectionFinished?.script).map(c => c.identifier),
+      ...(parsed.selectionActionOnly ? { sketchSelectionActionOnly: true as const } : {}),
+    } : {}),
     ...(sketchResources.size ? { sketchResources } : {}),
     sketchBundleFiles,
   }

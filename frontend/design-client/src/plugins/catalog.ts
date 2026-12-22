@@ -13,6 +13,7 @@ export type DeclaredPlugin = {
   capabilities: string[]
   sketchFiles?: string[]
   sketchResources?: string[]
+  sketchSelectionActionOnly?: true
   native?: true
   nativePlatforms?: string[]
   manifestPath?: string
@@ -77,6 +78,7 @@ function parseDeclaredPluginRecord(
       manifestText,
       editorType: ['figma'],
       capabilities: [],
+      ...(sketch.selectionActionOnly ? { sketchSelectionActionOnly: true as const } : {}),
       ...(sketchFiles ? { sketchFiles } : {}),
       ...(sketchResources ? { sketchResources } : {}),
       ...(manifestPath ? { manifestPath } : {}),

@@ -85,6 +85,7 @@ import { handleSketchMaskHostOp, sketchMaskExtension, sketchMaskWithShapeActionE
 import { handleSketchStyleValueHostOp } from './sketch-style-value'
 import { handleSketchFillHostOp } from './sketch-fills'
 import { handleSketchPathHostOp } from './sketch-path-compat'
+import { runSketchCreateSymbolFromLayers, sketchSymbolCreateExtension } from './sketch-symbol-creator'
 import { gridStyleView, handleGridStyleHostOp, legacyGridView } from './grid-style-host'
 import { figmaMaskType } from './figma-masks'
 import { fillBindingWrites, variableBindPath, attachFillBindings } from './figma-variable-bind'
@@ -117,6 +118,8 @@ export type PluginSessionOptions = {
   /** Manifest codegen language values. The first one becomes the event language. */
   codegenLanguages?: readonly string[]
   codegenPreferences?: readonly PluginCodegenPreference[]
+  /** Host-owned flag: true only for offline-only Dev codegen formatter plugins (#5136). */
+  offlineCodegenUi?: boolean
   isModeCurrent?: () => boolean
   uiHtml: string | null
   storage?: PluginStorage
@@ -197,7 +200,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   }
   const api = createEditorDesignAutomation(editor, undefined, [
     pluginDataExtension, figmaPluginGroupExtension, figmaPluginCloneExtension, figmaPluginExportSettingsExtension,
-    ...(options.sketchCompatibility ? [sketchOrdinaryGroupExtension, sketchTextSpacingExtension, sketchSourceOverrideExtension, sketchInstanceOverrideExtension, sketchMaskExtension, sketchMaskWithShapeActionExtension] : []),
+    ...(options.sketchCompatibility ? [sketchOrdinaryGroupExtension, sketchTextSpacingExtension, sketchSourceOverrideExtension, sketchInstanceOverrideExtension, sketchMaskExtension, sketchMaskWithShapeActionExtension, sketchSymbolCreateExtension] : []),
   ], {
     amendLast: amendLastForMutation,
     onMutationCommitted: noteMutationCommitted,
@@ -1677,9 +1680,12 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (op === 'showUI') {
         const html = typeof body.html === 'string' ? body.html : options.uiHtml
         if (!html) throw new PluginApiError('missing_ui', 'showUI needs HTML or a manifest ui file')
+        const maxUiBytes = mode === 'codegen' && options.offlineCodegenUi === true
+          ? PLUGIN_LIMITS.codegenUiBytes
+          : PLUGIN_LIMITS.uiBytes
         const uiBytes = new TextEncoder().encode(html).byteLength
-        if (uiBytes > PLUGIN_LIMITS.uiBytes)
-          throw new PluginApiError('plugin_too_large', `Plugin UI is too large (${uiBytes} bytes; the local plugin UI panel limit is ${PLUGIN_LIMITS.uiBytes} bytes)`)
+        if (uiBytes > maxUiBytes)
+          throw new PluginApiError('plugin_too_large', `Plugin UI is too large (${uiBytes} bytes; the local plugin UI panel limit is ${maxUiBytes} bytes)`)
         const visible = body.visible === undefined ? true : boolean(body.visible, 'visible')
         const themeColors = body.themeColors === undefined ? false : boolean(body.themeColors, 'themeColors')
         publishUi({
@@ -2598,6 +2604,15 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         }
         markCommandsDirty()
         return null
+      }
+      if (op === 'sketchCreateSymbolFromLayers') {
+        return runSketchCreateSymbolFromLayers(body, {
+          sketchCompatibility: options.sketchCompatibility === true,
+          requireDesignWrite,
+          syncQueued,
+          stagedView,
+          batch,
+        })
       }
       if (op === 'setSketchSelection') {
         if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
