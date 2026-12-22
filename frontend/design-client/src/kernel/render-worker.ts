@@ -96,7 +96,7 @@ import { compiledFilterColumnSupport, FilterTileOrder, validTileFillPriorities }
 import { GPU_PRIORITY_BURST, RenderWorkQueue } from './render-work-queue'
 import { analyticDisplayDamage, disjointNativeRepair, paintDamageIntersects, viewportDamage, type AnalyticBackdropRead, type PaintDamage, type PaintRect } from './paint-damage'
 import { rigidSiblingRepair } from './rigid-sibling-repair'
-import { pageHasFilteredContent } from './canvas-effect-sampling'
+import { effectRepairBounds, pageHasFilteredContent, pageHasSketchBackdrop } from './canvas-effect-sampling'
 import {residentFrameSignature, sameResidentFrame} from './gpu/resident-frame'
 import { canCommitResidentFrame, matchesResidentFrame } from './gpu/retained-commit'
 import { pageTranslationCommit } from './gpu/page-translation-commit'
@@ -3404,7 +3404,8 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 !request.png && !request.readback && !exportFormat && !request.sourceSnapshot && !renderOptions.animation &&
                 !renderOptions.grid && !renderOptions.checkerboard && !renderOptions.exportRegion && !renderOptions.pixelPreview &&
                 !canvasDisplayFilters && !previewDisplayFilters && !canvasMath && !canvasTentRadius &&
-                !canvasImageSource && !canvasMaterialSource && gpu?.driver.beginViewportRepair) {
+                !canvasImageSource && !canvasMaterialSource && gpu?.driver.beginViewportRepair &&
+                !(renderOptions.rasterProfile === 'analytic' && laneState.synchronizedInteractionDocument && pageHasSketchBackdrop(laneState.synchronizedInteractionDocument, renderOptions.pageId))) {
               const {width,height,view}=renderOptions, frame=displayFrame, driver=gpu.driver
               const contract=pixelSourceContract(renderOptions), owner=kernel.contentIdentity
               const sameView=()=>displayFrame?.view.x===frame.view.x && displayFrame?.view.y===frame.view.y &&
@@ -3414,7 +3415,8 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               const windowCamera = { ...view, x: view.x - origin.x, y: view.y - origin.y }
               // The indexed native certificate can describe old and new paint
               // for 128 leaves. Keep the ordinary area and raster-owner checks.
-              const damageRegion = viewportDamage(repairDamage, windowCamera, width, height, rigidRepair ? 256 : undefined)
+              const damageRegion = effectRepairBounds(viewportDamage(repairDamage, windowCamera, width, height, rigidRepair ? 256 : undefined),
+                width, height, !!wholeViewportCommit && !rigidRepair && sourceFilterFields)
               const aligned = Number.isSafeInteger(origin.x) && Number.isSafeInteger(origin.y)
               if (damageRegion && view.zoom===frame.view.zoom*frame.dpr && aligned &&
                   width===Math.ceil(frame.width*frame.dpr) && height===Math.ceil(frame.height*frame.dpr)) {
