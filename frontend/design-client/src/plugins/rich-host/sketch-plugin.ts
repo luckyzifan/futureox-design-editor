@@ -165,7 +165,7 @@ export function parseSketchManifest(raw: unknown): {
       return { name, id, version, commands: [], selectionFinished: selectionHandlers[0], selectionActionOnly: true }
     }
     if (unsupportedSelectionAction) {
-      throw new PluginApiError('unsupported_api', 'Sketch SelectionChanged action handlers are not supported as commands')
+      throw new PluginApiError('unsupported_api', 'Sketch SelectionChanged action-only plugins require one supported SelectionChanged.finish handler; actions are not menu commands')
     }
     throw new PluginApiError('invalid_manifest', 'Sketch manifest has no runnable script commands')
   }
@@ -1001,7 +1001,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       get nativeLayers() {
         throw new Error('unsupported_api: Selection.nativeLayers (native macOS Sketch Objective-C layers) is not supported in Futureox Design; use Selection.layers instead')
       },
-      clear: function () { page.selection = []; return this },
+      clear: function () { host('setSketchSelection', { ids: [], pageId: page.id }); return this },
       forEach: function (fn) {
         const list = this.layers
         for (let i = 0; i < list.length; i++) fn(list[i], i, list)
@@ -2385,6 +2385,7 @@ ${SKETCH_PATH_SHIM}
     makeContextDocument: makeContextDocument,
     flushDetachedLegacyNodes: flushDetachedLegacyNodes,
     legacySelection: legacySelection,
+    makeList: legacyList,
     makeNSString: __cocoaBridge.makeNSString,
     hydrateSettings: hydrateSettings,
     waitUntilDone: function () {
@@ -2433,7 +2434,9 @@ export function buildSketchPluginBundle(
       )
     }
   }
-  if (parsed.selectionActionOnly && parsed.selectionFinished && !scriptFiles.has(parsed.selectionFinished.script)) {
+  const selectionSpec = parsed.selectionFinished && scriptFiles.has(parsed.selectionFinished.script)
+    ? parsed.selectionFinished : null
+  if (parsed.selectionFinished && !selectionSpec) {
     throw new PluginApiError(
       'missing_source',
       `Sketch plugin "${parsed.name}" is missing selection action script "${parsed.selectionFinished.script}"`,
@@ -2464,9 +2467,11 @@ export function buildSketchPluginBundle(
       }
       // Lexical exports take precedence over the selected script's receiver.
       // Never read arbitrary properties of the receiver during module initialization.
-      const handlerHooks = [...parsed.commands, ...(parsed.selectionFinished ? [parsed.selectionFinished] : [])]
+      const handlerNames = parsed.commands
         .filter(c => c.script === relPath)
         .flatMap(c => c.supplierActions ? Object.values(c.supplierActions) : [c.handler])
+      if (selectionSpec?.script === relPath) handlerNames.push(selectionSpec.handler)
+      const handlerHooks = handlerNames
         .filter((h, idx, arr) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(h) && arr.indexOf(h) === idx)
         .map(h => {
           const key = JSON.stringify(h)
@@ -2575,7 +2580,7 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
   const __commands = ${commandsJson}
   const __wanted = figma.command
   const __selectionEvent = typeof __pluginMeta === 'object' && __pluginMeta && __pluginMeta.sketchSelection
-  const __selectionHandler = ${JSON.stringify(parsed.selectionFinished && scriptFiles.has(parsed.selectionFinished.script) ? parsed.selectionFinished : null)}
+  const __selectionHandler = ${JSON.stringify(selectionSpec)}
   let __selected = __commands[0] || null
   if (__selectionEvent) {
     if (!__selectionHandler) throw new Error('unsupported_api: No local Sketch selection handler is available')
@@ -2592,10 +2597,12 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
         const actions = __commands[i].actions
         if (actions && typeof actions === 'object' && __hasOwn(actions, __wanted) && typeof actions[__wanted] === 'string') {
           __selected = Object.assign({}, __commands[i], { handler: actions[__wanted], defaultRunHandler: false })
+          matched = true
           break
         }
       }
     }
+    if (!matched && ${supplier ? 'false' : 'true'}) throw new Error('unsupported_api: Sketch command or action "' + __wanted + '" is not declared by this plugin')
   }
   const __doc = __rt.makeContextDocument()
   const __actionContext = (function () {
@@ -2612,8 +2619,8 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
       }
       return {
         document: __doc,
-        oldSelection: __selectionEvent.oldIds.map(id => __doc.getLayerWithID(id)).filter(Boolean).map(actionLayer),
-        newSelection: __doc.selectedLayers.layers.map(actionLayer),
+        oldSelection: __rt.makeList(__selectionEvent.oldIds.map(id => __doc.getLayerWithID(id)).filter(Boolean).map(actionLayer)),
+        newSelection: __rt.makeList(__doc.selectedLayers.layers.map(actionLayer)),
       }
     }
     if (!raw) return { document: __doc, oldSelection: [], newSelection: __doc.selectedLayers.layers }
@@ -2724,7 +2731,7 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
   const manifestCommands: PluginCommand[] = supplier
     ? Object.keys(supplier).filter(action => action !== 'Startup' && action !== 'Shutdown')
       .map(action => ({ name: action.replace(/([a-z])([A-Z])/g, '$1 $2'), command: action }))
-    : parsed.commands.length > 1
+    : parsed.commands.length > 1 || selectionSpec
       ? parsed.commands.map(c => ({ name: c.name, command: c.identifier }))
       : []
 
@@ -2749,8 +2756,8 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
     main,
     ui: null,
     sketchAdapter: true,
-    ...(parsed.selectionFinished && scriptFiles.has(parsed.selectionFinished.script) ? {
-      sketchSelectionFinished: parsed.commands.filter(c => c.script === parsed.selectionFinished?.script).map(c => c.identifier),
+    ...(selectionSpec ? {
+      sketchSelectionFinished: parsed.commands.filter(c => c.script === selectionSpec.script).map(c => c.identifier),
       ...(parsed.selectionActionOnly ? { sketchSelectionActionOnly: true as const } : {}),
     } : {}),
     ...(sketchResources.size ? { sketchResources } : {}),

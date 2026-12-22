@@ -959,11 +959,23 @@ export function resolveSaveTargetFilename(filename, extensions = []) {
   const cleaned = typeof filename === 'string' ? filename.trim() : ''
   if (!cleaned || cleaned === '.' || cleaned === '..' || cleaned.includes('/') || cleaned.includes('\0')) return null
   const usable = Array.isArray(extensions)
-    ? extensions.filter(ext => typeof ext === 'string' && ext && ext !== '*')
+    ? extensions.filter(ext => typeof ext === 'string' && ext && ext !== '*').map(ext => ext.replace(/^\./, '').toLowerCase())
     : []
   if (!usable.length) return cleaned
   const lower = cleaned.toLowerCase()
-  if (usable.some(ext => lower.endsWith(`.${ext.toLowerCase()}`))) return cleaned
+  const matched = usable.find(ext => lower.endsWith(`.${ext}`))
+  if (matched) {
+    const suffix = `.${matched}`
+    let next = cleaned
+    while (next.toLowerCase().endsWith(`${suffix}${suffix}`)) next = next.slice(0, -suffix.length)
+    return next
+  }
+  const svgExt = usable.find(ext => ext === 'svg' || ext === 'svgz')
+  if (svgExt && /\.svgz?$/i.test(cleaned)) {
+    let stem = cleaned
+    while (/\.svgz?$/i.test(stem)) stem = stem.replace(/\.svgz?$/i, '')
+    return stem ? `${stem}.${svgExt}` : cleaned
+  }
   return `${cleaned}.${usable[0]}`
 }
 

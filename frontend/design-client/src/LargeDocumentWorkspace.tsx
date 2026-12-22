@@ -198,6 +198,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
   const [editorLocked,setEditorLocked]=useState(false),[warnings,setWarnings]=useState<string[]>([])
   const navigationIntent=useRef(0),preparingOverview=useRef(false)
   const queuedLoad=useRef<CanvasSelection|null>(null),loadingRowRef=useRef<CanvasSelection|null>(null),drainingLoads=useRef(false),preparingSource=useRef(false)
+  const pendingPage=useRef<string|null>(null)
   const alive=useRef(true),started=useRef(false),baseline=useRef<DesignDocument|null>(null),canvas=useRef<HTMLDivElement>(null),abort=useRef<AbortController|null>(null)
   const reboundJsonId = useRef<string | undefined>(undefined)
   const admittedOpen=useRef<LargeDocumentStatus|null>(null)
@@ -212,6 +213,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
     const sameOwner=!!prev&&prev.owner.documentId===next.owner.documentId&&prev.owner.sessionEpoch===next.owner.sessionEpoch
     if(!sameSource(prev,next))clearNavigation()
     if(!sameOwner){
+      pendingPage.current=null
       setRetainedOpening(undefined);setEditedMaterials(new Set())
       if(next.revision!==0){pendingMaterial.current=null;openingRef.current=undefined;setOpeningGeneration(undefined);setShowOpening(false)}
     } else if(next.revision!==0&&next.revision!==prev?.revision){
@@ -282,8 +284,18 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
       if(alive.current){
         setBusy(false);setEditorLocked(false)
         if(queuedLoad.current&&!drainingLoads.current)queueMicrotask(()=>void drainLoads())
+        else if(pendingPage.current)queueMicrotask(flushPendingPage)
       }else queueMicrotask(()=>{if(alive.current)setBusy(false)})
     }
+  }
+  const flushPendingPage=()=>{
+    const page=pendingPage.current
+    if(!page||!alive.current||busyRef.current||queuedLoad.current)return
+    // The user can click a page while a save/refinement owns the source lane.
+    // Honor the latest page choice once that lane frees instead of silently
+    // dropping the click behind a busy gate.
+    pendingPage.current=null
+    void run(()=>enterOverview(false,page),true)
   }
   const afterAutosave=async(work:()=>Promise<void>,lockEditor=false)=>{
     await autosave.current
@@ -296,6 +308,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
     finally{drainingLoads.current=false}
   }
   const requestLoad=(row:CanvasSelection)=>{
+    pendingPage.current=null
     const inFlight=loadingRowRef.current
     if(preparingSource.current&&!queuedLoad.current&&inFlight&&inFlight.key===row.key&&(inFlight.sceneOffset??0)===(row.sceneOffset??0)&&inFlight.sceneLimit===row.sceneLimit){
       inFlight.afterLoad=row.afterLoad
@@ -883,6 +896,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
     if(statusRef.current)admitted(await bridge.close(request()))
     if(!/\.(json|sketch)$/i.test(file.name)){flushSync(()=>onExit(file));return}
     admittedOpen.current=null;openOutcome.current='pending';rebindTried.current=false
+    pendingPage.current=null
     baseline.current=null;initialNodeMetadataRef.current=undefined;editor.setPasteRootContainer(undefined);activeRef.current=null;setActive(null);updatePageRange(null);itemsForSnapshot.current=[]
     editor.setMutationRestriction(undefined);editor.load(blank(),true);editor.setMutationRestriction('正在准备源文件，暂时只能浏览。');editor.set({selection:[]})
     setRetainedOpening(undefined);setEditedMaterials(new Set());openingRef.current=undefined;statusRef.current=null;setStatus(null);setFailureStage(undefined);failureStageRef.current=undefined;setStageRejection({});reportedWindow.current=''
@@ -937,6 +951,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
   const pageBoxes=useMemo(()=>activeSourcePage?materialRows.filter(row=>row.pageId===activeSourcePage).map(row=>row.placed):undefined,[materialRows,activeSourcePage])
   const navigate=(pageId:string,item?:SourceCanvasItem)=>{
     const host=canvas.current
+    pendingPage.current=null
     navigationIntent.current++;pageDetailIntent.current=undefined;declinedDemand.current='';pendingMaterial.current=null;queuedLoad.current=null;setSourcePage(pageId)
     if(preparingSource.current){abort.current?.abort();void bridge.cancel().catch(error => { recordLocalError('desktop', error) })}
     const index=item?materialRows.indexOf(item):-1
@@ -967,9 +982,12 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
   const selectPage=(pageId:string)=>{
     setQuery('')
     if(browsing){navigate(pageId);return}
+    if(busyRef.current){pendingPage.current=pageId;return}
+    pendingPage.current=null
     void run(()=>enterOverview(false,pageId),true)
   }
   const editMaterial=(row:SourceCanvasItem,afterLoad?:(id:string)=>void,preserveCameraOffset?:Point)=>{
+    pendingPage.current=null
     const exact=itemsForSnapshot.current.find(item=>item.id===row.id&&item.pageId===row.pageId)
     if(exact&&statusRef.current){pendingMaterial.current=null;openMaterial(exact,afterLoad,preserveCameraOffset);return}
     if(pendingMaterial.current&&pendingMaterial.current.id===row.id&&pendingMaterial.current.pageId===row.pageId){
@@ -1094,7 +1112,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
       <nav className="source-page-list" aria-label={tr('页面列表')}>
         {pages.map(([id,name,count])=>{
           const current=id===activeSourcePage
-          return <button key={id} type="button" className="source-page-item" data-source-page-id={id} data-source-page-picker="" aria-current={current?'page':undefined} disabled={busy&&!browsing} title={name} onClick={()=>selectPage(id)}>
+          return <button key={id} type="button" className="source-page-item" data-source-page-id={id} data-source-page-picker="" aria-current={current?'page':undefined} title={name} onClick={()=>selectPage(id)}>
             <span className="source-page-item-name">{name}</span><small>{count}</small>
           </button>
         })}

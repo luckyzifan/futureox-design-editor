@@ -56,9 +56,12 @@ describe('Sketch 2026.4.2 layer order chords (#2449)', () => {
     expect(resolveShortcut(key('ArrowRight', 'ArrowRight', { metaKey: true, altKey: true }), sketchMac)).toMatchObject({
       command: 'resize-width-increase', preserveFrameContents: true,
     })
-    // Non-Mac Sketch keeps Alt+Ctrl+ArrowUp / Alt+Shift+Ctrl+ArrowUp per Linux/Win menu parity.
-    expect(resolveShortcut(key('ArrowUp', 'ArrowUp', { ctrlKey: true, altKey: true }), sketchLinux)?.command).toBe('bring-forward')
-    expect(resolveShortcut(key('ArrowUp', 'ArrowUp', { ctrlKey: true, altKey: true, shiftKey: true }), sketchLinux)?.command).toBe('bring-to-front')
+    // Non-Mac Sketch keeps the bracket chords the native Arrange menu shows,
+    // leaving Ctrl+Alt+Shift+Up for Move to Parent.
+    expect(resolveShortcut(key(']', 'BracketRight', { ctrlKey: true }), sketchLinux)?.command).toBe('bring-forward')
+    expect(resolveShortcut(key(']', 'BracketRight', { ctrlKey: true, altKey: true }), sketchLinux)?.command).toBe('bring-to-front')
+    expect(resolveShortcut(key('ArrowUp', 'ArrowUp', { ctrlKey: true, altKey: true }), sketchLinux)).toBeNull()
+    expect(resolveShortcut(key('ArrowUp', 'ArrowUp', { ctrlKey: true, altKey: true, shiftKey: true }), sketchLinux)?.command).toBe('sketch-move-up')
   })
 
   test('one step and absolute moves leave geometry unchanged and undo once', async () => {

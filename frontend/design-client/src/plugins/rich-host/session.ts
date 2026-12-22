@@ -87,6 +87,7 @@ import { handleSketchStyleValueHostOp } from './sketch-style-value'
 import { pluginStyleName } from './plugin-style-name'
 import { handleSketchFillHostOp } from './sketch-fills'
 import { handleSketchPathHostOp } from './sketch-path-compat'
+import { readNodeSummaryBatch } from './node-summary-batch'
 import { runSketchCreateSymbolFromLayers, sketchSymbolCreateExtension } from './sketch-symbol-creator'
 import { gridStyleView, handleGridStyleHostOp, legacyGridView } from './grid-style-host'
 import { figmaMaskType } from './figma-masks'
@@ -1492,6 +1493,23 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       storageBytes = 0
       storageWriter.clear()
     },
+    /** Drop every host-owned cache and handle after the controller released. */
+    release() {
+      api.dispose()
+      commands.splice(0)
+      draft = null; laidOutDraft = null; draftNeedsLayout = false; syncingDraft = false; flushing = false
+      images.clear(); imageUrls.clear()
+      networkJobs.length = 0; fontJobs.length = 0; fontCatalogJobs.length = 0; exportJobs.length = 0; promptJobs.length = 0
+      storageJobs.length = 0; storageBytes = 0; storageWriter.clear()
+      timers.clear(); systemFontAliases.clear(); systemFaceImports.clear(); pendingFonts.clear(); fontFamilies = null
+      workingPreview.clear(); pageSelections.clear(); committedStrokePrefs.clear(); committedHandleMirroring.clear()
+      modeAliases.clear(); pendingExpanded.clear(); flushedGroupPrecompensated.clear(); turnSelfLockedAdds.clear(); selfLockedIds.clear()
+      listeners.clear(); runListening = false; codegenListening = false
+      pluginStore = {}; pluginStoreDirty = false
+      suspendedPrompt = null; ui = null; uiShown = false
+      codegenRefresh = false; pendingNotifications.length = 0
+      permissions.length = 0
+    },
     hasStorageJobs: () => storageJobs.length > 0,
     takeStorageJob() {
       const job = storageJobs.shift()
@@ -1641,6 +1659,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           base64Bytes: hostLimits.base64Bytes,
           base64Chars: hostLimits.base64Chars,
           findNodes: hostLimits.findNodes,
+          nodeReadBatch: PLUGIN_LIMITS.nodeReadBatch,
         },
       }
       if (op === 'listen') {
@@ -1964,6 +1983,12 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         return [{ type: 'SOLID', color: { r, g, b }, opacity: a, visible: true, blendMode: 'NORMAL' }]
       }
       if (op === 'readDocument') { return documentView() }
+      if (op === 'readNodeSummaries') {
+        if (!Array.isArray(body.ids) || !body.ids.length || body.ids.length > PLUGIN_LIMITS.nodeReadBatch)
+          throw new PluginApiError('invalid_value', `readNodeSummaries expects 1-${PLUGIN_LIMITS.nodeReadBatch} node ids`)
+        const ids = body.ids.map(value => shortText(value, 'id', 80))
+        return { nodes: readNodeSummaryBatch(stagedView().document, ids, PLUGIN_LIMITS.nodeReadBatch) }
+      }
       if (op === 'readNode') {
         const id = shortText(body.id, 'id', 80)
         const doc = documentView()

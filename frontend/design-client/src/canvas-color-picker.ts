@@ -7,10 +7,11 @@ import { displayColorHex, validColor } from './color'
 import { commitPendingEdits } from './pending-edits'
 import { desktopBridge } from './desktop'
 import { clearWholeTextRunColor } from './text'
-import { eyedropperReadout, formatPickerColor, parsePickerColor, type ColorNotation } from './color-field'
+import { eyedropperReadout, formatPickerColor, parsePickerColor } from './color-field'
 import { rememberedGradientStop, rememberedPaintChannel, sampledPaintChannel, type GradientStopContext, type PaintChannel } from './eyedropper-target'
 import { interfacePreference } from './interface-preference'
 import { recentColorsStore } from './recent-colors'
+import { isEffectivelyLocked } from './layer-lock'
 
 const pickerText = (zh: string, en: string) => interfacePreference.getSnapshot().locale === 'en' ? en : zh
 
@@ -190,7 +191,7 @@ export function applySampledColorToNode(
   channel: PaintChannel,
   stopContext: GradientStopContext | null,
 ) {
-  if (n.kind === 'slice') return
+  if (n.kind === 'slice' || n.locked) return
   const updatePaint = (target: Paint, matchingStop: boolean): Paint => {
     if (GRADIENT_KINDS.has(target.kind) && target.stops.length > 0 && matchingStop) {
       const idx = Math.max(0, Math.min(target.stops.length - 1, stopContext?.stopIndex ?? 0))
@@ -247,9 +248,10 @@ function previewSampledColorOnSelection(
   stopContext: GradientStopContext | null,
 ) {
   const patches: Record<string, Partial<DesignNode>> = {}
+  const parents = editor.parentMap()
   for (const id of ids) {
     const existing = editor.state.doc.nodes[id]
-    if (!existing || existing.kind === 'slice' || existing.locked) continue
+    if (!existing || existing.kind === 'slice' || isEffectivelyLocked(editor.state.doc, id, parents)) continue
     const clone = structuredClone(existing)
     applySampledColorToNode(clone, color, channel, stopContext)
     patches[id] = {
@@ -272,14 +274,16 @@ export type PickSelectionColorOptions = {
  * not the group itself: a group fill is a Sketch Tint that would recolor every
  * child through one material. Eyedropper click, drag, and screen picks share
  * this target resolution so drag cannot paint the container after a click. */
-export function samplePaintTargetIds(editor: Editor, ids: readonly string[] = editor.topSelection()): string[] {
+export function samplePaintTargetIds(editor: Editor, ids: readonly string[] = editor.topSelection(true)): string[] {
   const paintTargets = new Set<string>()
   const seen = new Set<string>()
+  const doc = editor.state.doc
+  const parents = editor.parentMap()
   const collect = (id: string) => {
     if (seen.has(id)) return
     seen.add(id)
-    const node = editor.state.doc.nodes[id]
-    if (!node) return
+    const node = doc.nodes[id]
+    if (!node || node.kind === 'slice' || isEffectivelyLocked(doc, id, parents)) return
     if (node.kind === 'group' && node.children.length) {
       for (const child of node.children) collect(child)
       return
@@ -290,10 +294,42 @@ export function samplePaintTargetIds(editor: Editor, ids: readonly string[] = ed
   return [...paintTargets]
 }
 
+function sampledColorBlockReason(editor: Editor, ids: readonly string[]): 'locked' | 'unsupported' {
+  const doc = editor.state.doc
+  const parents = editor.parentMap()
+  let unsupported = false
+  const blockedBy = (id: string): 'locked' | null => {
+    const node = doc.nodes[id]
+    if (!node) return null
+    if (isEffectivelyLocked(doc, id, parents)) return 'locked'
+    if (node.kind === 'slice') {
+      unsupported = true
+      return null
+    }
+    if (node.kind === 'group') {
+      for (const child of node.children) {
+        const reason = blockedBy(child)
+        if (reason) return reason
+      }
+    }
+    return null
+  }
+  for (const id of ids) {
+    const reason = blockedBy(id)
+    if (reason) return reason
+  }
+  return unsupported ? 'unsupported' : 'locked'
+}
+
+function sampledColorDisplayText(color: string, model: SampleColorModel): string {
+  if (parsePickerColor(color)?.space === 'display-p3') return `P3 ${color}`
+  return model === 'HEX' ? color.toUpperCase() : eyedropperReadout(color, model)
+}
+
 export async function pickSelectionColor(editor: Editor, signal?: AbortSignal, options?: PickSelectionColorOptions) {
   if(!commitPendingEdits(editor))return
   const session=editor.sessionGeneration,version=editor.state.version,page=editor.state.page,
-    ids=editor.topSelection(),selection=editor.state.selection.join(',')
+    ids=editor.topSelection(true),hasSelection=editor.state.selection.length>0,selection=editor.state.selection.join(',')
   const requestPromise = requestCanvasColor(editor, signal)
   const requestId = pending.get(editor)?.id
   const result = await requestPromise
@@ -306,14 +342,8 @@ export async function pickSelectionColor(editor: Editor, signal?: AbortSignal, o
   const stopContext = claimed
     ? claimed.stopContext
     : options?.stopContext !== undefined ? options.stopContext : rememberedGradientStop(editor)
-  if(ids.length) {
-    const paintTargets = samplePaintTargetIds(editor, ids)
-    if (paintTargets.length) editor.updateProperties(paintTargets, n => {
-      applySampledColorToNode(n, picked, channel, stopContext)
-    }, '画布取色')
-    recentColorsStore.record(picked)
-  } else {
-    const text=eyedropperReadout(result.sRGBHex,(models.get(editor)||'HSB') as ColorNotation), clipboard=desktopBridge()?.clipboard
+  if (!hasSelection) {
+    const text = sampledColorDisplayText(picked, models.get(editor) || 'HEX'), clipboard = desktopBridge()?.clipboard
     if(clipboard){const writeResult=await clipboard.write({text});if(writeResult.status!=='ok')throw new Error(writeResult.status==='cancelled'?pickerText('复制颜色已取消', 'Color copy cancelled'):writeResult.message)}
     else if(navigator.clipboard?.writeText)await navigator.clipboard.writeText(text)
     else throw new Error(pickerText('当前环境不能写入剪贴板', 'Clipboard write is unavailable in this environment'))
@@ -321,6 +351,18 @@ export async function pickSelectionColor(editor: Editor, signal?: AbortSignal, o
     if(session===editor.sessionGeneration&&page===editor.state.page)editor.notify(pickerText(`已复制 ${text}`, `Copied ${text}`))
     return
   }
+  const paintTargets = samplePaintTargetIds(editor, ids)
+  if (!paintTargets.length) {
+    if (sampledColorBlockReason(editor, ids) === 'locked')
+      editor.notify(pickerText('锁定图层不能被吸管修改', 'Locked layers cannot be changed with the eyedropper'), { key: 'eyedropperLockedTarget' })
+    else
+      editor.notify(pickerText('所选图层不支持吸管取色', 'The selected layer cannot receive an eyedropper color'), { key: 'eyedropperUnsupportedTarget' })
+    return
+  }
+  editor.updateProperties(paintTargets, n => {
+    applySampledColorToNode(n, picked, channel, stopContext)
+  }, '画布取色')
+  recentColorsStore.record(picked)
   const displayPicked = HEX6.test(picked) ? picked.toUpperCase() : picked
   editor.notify(pickerText(`已取样 ${displayPicked}`, `Sampled ${displayPicked}`))
 }
@@ -977,6 +1019,6 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
     window.addEventListener('pointermove',move,true);window.addEventListener('pointerdown',down,true);window.addEventListener('pointerup',up,true);window.addEventListener('pointercancel',cancel,true);window.addEventListener('keydown',key,true);window.addEventListener('keyup',keyup,true);window.addEventListener('blur',blur)
     return()=>{alive=false;queued=null;if(drag)finishDrag(false);window.removeEventListener('pointermove',move,true);window.removeEventListener('pointerdown',down,true);window.removeEventListener('pointerup',up,true);window.removeEventListener('pointercancel',cancel,true);window.removeEventListener('keydown',key,true);window.removeEventListener('keyup',keyup,true);window.removeEventListener('blur',blur);cancelCanvasColorPicker(editor)}
   },[editor,host])
-  const label=hover?(parsePickerColor(hover.color)?.space === 'display-p3' ? `P3 ${hover.color}` : (model==='HEX'?hover.color.toUpperCase():eyedropperReadout(hover.color,model))):''
+  const label=hover?sampledColorDisplayText(hover.color,model):''
   return hover?{...hover,label,model,span:LOUPE_SPAN,center:(LOUPE_SPAN*LOUPE_SPAN-1)/2}:null
 }

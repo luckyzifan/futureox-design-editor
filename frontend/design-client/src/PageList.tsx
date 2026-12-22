@@ -264,6 +264,41 @@ const PageListView = memo(function PageListView({
     setSelectedPages(new Set([id]))
     anchorPage.current = id
   }
+  const switchToPage = (id: string) => {
+    const serial = editor.state.messageSerial
+    let failure: unknown
+    let switched = false
+    try { switched = editor.switchPage(id) } catch (error) { failure = error }
+    const reached = editor.state.page === id
+    if (switched || reached) {
+      anchorPage.current = id
+      setSelectedPages(new Set([id]))
+      if (failure && editor.state.messageSerial === serial) {
+        const page = editor.state.doc.pages.find(item => item.id === id)
+        const name = page?.name || id
+        const detail = failure instanceof Error ? failure.message : String(failure)
+        editor.notify(locale === 'en'
+          ? `Page “${name}” switched, but updating the workspace failed: ${detail}. Try again if the view looks stale.`
+          : `页面「${name}」已切换，但刷新视图失败：${detail}。如画面未更新，请重试。`)
+      }
+      return true
+    }
+    // A failed switch must not leave the optimistic row selection stuck on a
+    // page that never became active, and must give the user a recoverable
+    // reason instead of a silent no-op or an endless loading state.
+    const active = editor.state.page
+    anchorPage.current = active
+    setSelectedPages(new Set([active]))
+    if (editor.state.messageSerial === serial) {
+      const page = editor.state.doc.pages.find(item => item.id === id)
+      const name = page?.name || id
+      const detail = failure instanceof Error ? failure.message : failure ? String(failure) : ''
+      editor.notify(locale === 'en'
+        ? `Could not switch to page “${name}”${detail ? `: ${detail}` : ''}. The current page was kept; finish the current input or operation and try again.`
+        : `无法切换到页面「${name}」${detail ? `：${detail}` : ''}。已保留当前页面，请完成当前输入或操作后重试。`)
+    }
+    return false
+  }
   const selectPage = (id: string, event: { shiftKey: boolean; metaKey: boolean; ctrlKey: boolean }) => {
     const all = userPages(editor.state.doc)
     if (event.shiftKey) {
@@ -283,9 +318,7 @@ const PageListView = memo(function PageListView({
       anchorPage.current = id
       return
     }
-    anchorPage.current = id
-    setSelectedPages(new Set([id]))
-    editor.switchPage(id)
+    switchToPage(id)
   }
   /** Menu commands apply to the whole multi-selection when the pressed page is part of it. */
   const batchTargets = (id: string) => {
@@ -423,7 +456,7 @@ const PageListView = memo(function PageListView({
             event.stopPropagation()
             if (!canMutatePages() || !commitPendingEdits(editor)) return
             const previousPageId = activePage
-            editor.switchPage(page.id)
+            if (previousPageId !== page.id && !switchToPage(page.id)) return
             requestAgentTarget({ pageId: page.id, previousPageId, prompt: locale === 'en' ? `Refine: edit “${page.name}”` : `细节调整：修改「${page.name}」`, send: false })
           }}>AI</button>
           <button type="button" className="page-options" aria-label={`${text.pageActions}${locale === 'en' ? ': ' : '：'}${page.name}`}

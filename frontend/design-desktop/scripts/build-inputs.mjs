@@ -249,9 +249,20 @@ export function staticDxcBuildRequested(env = process.env) {
   return env.FUTUREOX_DX12_STATIC_DXC === '1'
 }
 
-export function desktopNativeFeatures({ separateBinaries = false, mappedSourceSnapshot = false, staticDxc = false } = {}) {
+export const FAST_RGBA8_FEATURE = 'futureox-design-kernel/fast-rgba8'
+
+/** The `fast-rgba8` row encoder is compiled only under `target_os = "macos"` +
+ * `target_arch = "aarch64"`, so the feature follows the Rust target (an explicit
+ * cross triple, else the host). A cross build keeps the C++ kernel elsewhere. */
+export function appleSiliconRowEncoder(triple, hostPlatform = process.platform, hostArch = process.arch) {
+  const { platform, arch } = targetDetails(triple, hostPlatform, hostArch)
+  return platform === 'darwin' && arch === 'arm64'
+}
+
+export function desktopNativeFeatures({ separateBinaries = false, mappedSourceSnapshot = false, staticDxc = false, fastRgba8 = false } = {}) {
   return [
     ...(separateBinaries ? [] : ['futureox-design-desktop-backend/multi-call']),
+    ...(fastRgba8 ? [FAST_RGBA8_FEATURE] : []),
     ...(mappedSourceSnapshot
       ? ['futureox-design-kernel/mapped-source-snapshot', 'futureox-design-desktop-backend/mapped-source-snapshot']
       : []),

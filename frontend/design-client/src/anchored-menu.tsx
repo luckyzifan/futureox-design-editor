@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEventHandler, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEventHandler, type MouseEventHandler, type ReactNode } from 'react'
 import { MIN_ROW_MENU_HEIGHT, wholeRowsHeight } from './menu-rows'
 import { menuPlacementScale } from './menu-placement-scale'
 
@@ -53,7 +53,7 @@ export function clampAnchoredMenu(
 }
 
 export function AnchoredMenu({
-  anchor, className, prefer = 'below', wholeRows = false, avoidTrigger = false, children, role, label, onKeyDown, id, ariaOrientation,
+  anchor, className, prefer = 'below', wholeRows = false, avoidTrigger = false, children, role, label, onKeyDown, onMouseOver, onMouseOut, id, ariaOrientation,
 }: {
   anchor: HTMLElement | null
   className?: string
@@ -66,6 +66,8 @@ export function AnchoredMenu({
   role?: string
   label?: string
   onKeyDown?: KeyboardEventHandler<HTMLDivElement>
+  onMouseOver?: MouseEventHandler<HTMLDivElement>
+  onMouseOut?: MouseEventHandler<HTMLDivElement>
   id?: string
   ariaOrientation?: 'vertical' | 'horizontal'
 }) {
@@ -164,6 +166,7 @@ export function AnchoredMenu({
   const left = position ? (position.zoom ? position.left / position.scale : position.left) : (hasAnchorBox ? box.left : 8)
   const top = position ? (position.zoom ? position.top / position.scale : position.top) : (hasAnchorBox ? box.bottom + 8 : 48)
   return <div ref={menu} id={id} className={className} role={role} aria-label={label} aria-orientation={ariaOrientation} onKeyDown={onKeyDown}
+    onMouseOver={onMouseOver} onMouseOut={onMouseOut}
     style={{ position: 'fixed', zIndex: 810, left, top, visibility: position || hasAnchorBox ? 'visible' : 'hidden',
       maxHeight: rowBound ?? (position ? position.maxHeight / position.scale : prefer === 'below' && typeof window !== 'undefined' ? Math.max(0, window.innerHeight - top - 8) : undefined),
       overflowY: 'auto' }}>{children}</div>

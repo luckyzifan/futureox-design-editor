@@ -34,13 +34,11 @@ import { ensureKernelLayoutEngine, kernelLayoutReady } from './kernel/picking'
 import { AUTOSAVE_IDLE_MS, BufferedAutosave } from './buffered-autosave'
 import { WorkspacePager, type WorkspacePageEntry, type WorkspacePageText } from './workspace-pager'
 import type { DesktopBridge, DesktopFile, DesktopOpenDialogResult, DesktopResult, WorkspaceBridge, WorkspaceDocument, WorkspaceOpened } from './desktop'
-
 function localizedSessionText(zh: string, en: string) {
   return interfacePreference.getSnapshot().locale === 'en' ? en : zh
 }
-
 export type LeaveDecision = 'save' | 'discard' | 'cancel'
-export type LeaveReason = 'open' | 'new' | 'recover' | 'revert' | 'close' | 'tab'
+export type LeaveReason = 'open' | 'new' | 'recover' | 'revert' | 'history' | 'close' | 'tab'
 export type DesktopStatus = {
   dirty: boolean
   pristineBlank: boolean
@@ -75,7 +73,6 @@ type SessionEditor = Pick<Editor, 'state' | 'subscribe' | 'load' | 'notify'> & P
 // rolled back. Timeout, transport loss and invalid acknowledgements stay pending.
 const rejectedWorkspaceWrite = (result: DesktopResult<unknown>) => result.status !== 'ok' && result.status !== 'cancelled' &&
   (result.status === 'conflict' || ['INVALID_REQUEST', 'WORKSPACE_CONFLICT', 'WORKSPACE_LOCKED', 'WORKSPACE_MUTATION_CONFLICT', 'WORKSPACE_STORAGE_FULL', 'WORKSPACE_WRITE_FAILED', 'WORKSPACE_MIGRATION'].includes(result.code))
-
 /** Disk acknowledgements are scoped to immutable snapshots, never to the latest edit. */
 export type WorkspaceTab = { id: string; name: string; persisted: boolean; dirty?: boolean }
 type WorkspaceText = WorkspacePageText
@@ -89,13 +86,11 @@ const WORKSPACE_SWAP_ENTRIES = 24
 // A tab switch may revisit any of several open tabs. Keep the same bounded
 // entry count as the disk startup-artifact cache (each preview is <= 1 MiB).
 const WORKSPACE_PREVIEW_ENTRIES = 8
-
 /** A Blob owns its bytes outside the JS string; decoding is asynchronous
  * and the expanded text belongs only to the active admission. */
 function readOnlyWorkspaceBlob(blob: Blob, swapSource?: WorkspacePageText['swapSource']): WorkspaceText {
   return { bytes: blob.size, read: async () => ({ json: await blob.text() }), swapSource }
 }
-
 function immutableDocumentMemoryBytes(document: DesignDocument, utf8Limit?: number): number {
   let bytes = Math.max(1024, Object.keys(document.nodes).length * 512)
   if (document.fonts) {
@@ -133,7 +128,6 @@ function compactWorkspaceSize(text: DocumentText, plainBytes: number): number | 
   if (bytes < plainBytes && bytes <= WORKSPACE_CACHE_BYTES) return bytes
 }
 type WorkspaceCopy = { document: DesignDocument; documentJson: string; mutationId: string }
-
 /** Tab switches during an open/import must not surface the host file lock as
  * a hard failure. A cached snapshot can replace the canvas immediately; a
  * busy editor only queues the switch until that operation releases the document. */
@@ -260,7 +254,7 @@ export class DesktopSession {
       const next = this.tabsValue.find(t => t.id !== id && t.persisted)
       let navigated = false
       try {
-        navigated = await (next ? this.openWorkspace(next.id) : this.replace(blankForLocale(interfacePreference.getSnapshot().locale)))
+        const p = interfacePreference.getSnapshot(); navigated = await (next ? this.openWorkspace(next.id) : this.replace(blankForLocale(p.locale, undefined, p.uiMode === 'sketch' ? p.sketchNewDocumentColorProfile : undefined)))
       } finally { this.closeDiscardId = undefined }
       if (!navigated) return false
       if (discardDraft && !(await this.discardLocalDraft(id))) return false
@@ -319,14 +313,16 @@ export class DesktopSession {
     }
   }
   private closeDiscardId?: string
-  private leaveTargetName?: string
+  private leaveTargetName?: string; private leaveTargetRevision?: number
   get pendingLeaveDocumentName() { return this.leaveTargetName }
-  private async promptLeave(reason: LeaveReason, targetName?: string): Promise<LeaveDecision> {
-    this.leaveTargetName = targetName
+  get pendingLeaveTargetRevision() { return this.leaveTargetRevision }
+  get pendingLeaveRevision() { return this.leaveTargetRevision }
+  private async promptLeave(reason: LeaveReason, targetName?: string, targetRevision?: number): Promise<LeaveDecision> {
+    this.leaveTargetName = targetName; this.leaveTargetRevision = targetRevision
     try {
       return await this.confirmLeave(reason)
     } finally {
-      this.leaveTargetName = undefined
+      this.leaveTargetName = undefined; this.leaveTargetRevision = undefined
     }
   }
   private forgetHandle(handle?: string) {
@@ -624,6 +620,10 @@ export class DesktopSession {
       return opened
     })
   }
+  clearHistoryConflict() {
+    if (this.operation !== 'idle' || !this.conflict || this.conflictSource !== 'workspace') return
+    this.error = undefined; this.conflict = false; this.conflictSource = undefined; this.workspaceWriteBlocked = false; this.publish()
+  }
   restoreWorkspace(id: string, revision: number, expectedRevision: number): Promise<false | { document: DesignDocument; revision: number }> {
     return this.runOpening('open', async begin => {
       const workspace = this.bridge.workspace
@@ -644,7 +644,7 @@ export class DesktopSession {
         if (this.disposed || id !== this.currentDocument.id) return false
         fence = this.generation
         if (this.dirty || this.sourceDirty || this.tabNeedsConfirmation(id)) {
-          const decision = await this.promptLeave('revert', this.currentDocument.name)
+          const decision = await this.promptLeave('revert', this.currentDocument.name, revision)
           if (decision === 'cancel') return false
           if (!this.authorized(fence)) return false
           if (decision === 'save') {

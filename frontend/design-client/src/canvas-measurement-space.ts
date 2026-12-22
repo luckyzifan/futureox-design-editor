@@ -1,5 +1,5 @@
 import { selectionLocalBounds } from './canvas-view'
-import { apply, bounds, boxPoints, inverse, multiply, worldMatrix } from './geometry'
+import { apply, bounds, boxPoints, inverse, multiply, unionBounds, worldMatrix } from './geometry'
 import type { Bounds, DesignDocument, Matrix } from './model'
 
 export type LocalMeasurementSpace = {
@@ -13,17 +13,21 @@ export type LocalMeasurementSpace = {
 const SKEW_EPS = 1e-9
 const rotated = (matrix: Matrix) => Math.abs(matrix[1]) > SKEW_EPS || Math.abs(matrix[2]) > SKEW_EPS
 
-function ownerOf(doc: DesignDocument, parents: ReadonlyMap<string, string>, selectionId: string, targetId: string) {
-  if (selectionId === targetId) return null
+function ownerOf(doc: DesignDocument, parents: ReadonlyMap<string, string>, selectionIds: readonly string[], targetId: string) {
+  if (!selectionIds.length || selectionIds.includes(targetId)) return null
   // Lowest common ancestor (LCA) inside the node tree so siblings in nested
   // groups inside a rotated frame still measure in the frame's local space (#4947).
-  const ancestors = new Set<string>()
-  for (let at: string | undefined = selectionId; at; at = parents.get(at)) {
-    ancestors.add(at)
-    if (!doc.nodes[at]) break
+  let common: string[] | null = null
+  for (const selectionId of selectionIds) {
+    const chain = new Set<string>()
+    for (let at: string | undefined = selectionId; at; at = parents.get(at)) {
+      chain.add(at)
+      if (!doc.nodes[at]) break
+    }
+    common = common ? common.filter(at => chain.has(at)) : [...chain]
   }
   for (let at: string | undefined = targetId; at; at = parents.get(at)) {
-    if (ancestors.has(at)) return doc.nodes[at] ? at : null
+    if (common?.includes(at)) return doc.nodes[at] ? at : null
     if (!doc.nodes[at]) break
   }
   return null
@@ -78,19 +82,22 @@ export function clippedEntryBounds(
 export function localMeasurementSpace(
   doc: DesignDocument,
   parents: ReadonlyMap<string, string>,
-  selectionId: string,
+  selection: string | readonly string[],
   targetId: string,
 ): LocalMeasurementSpace | null {
-  const ownerId = ownerOf(doc, parents, selectionId, targetId)
+  const selectionIds = typeof selection === 'string' ? [selection] : selection
+  const ownerId = ownerOf(doc, parents, selectionIds, targetId)
   const owner = ownerId ? doc.nodes[ownerId] : undefined
   if (!ownerId || !owner) return null
   try {
     const transform = worldMatrix(doc, ownerId, parents)
     if (!rotated(transform)) return null
-    const selection = boxInOwner(doc, parents, ownerId, selectionId)
+    const selectionBoxes = selectionIds.map(id => boxInOwner(doc, parents, ownerId, id))
+      .filter((box): box is Bounds => box !== null)
     const target = boxInOwner(doc, parents, ownerId, targetId)
-    if (!selection || !target) return null
-    return { ownerId, transform, selection, target }
+    if (!selectionBoxes.length || !target) return null
+    const selectionBounds = unionBounds(selectionBoxes)
+    return { ownerId, transform, selection: selectionBounds, target }
   } catch {
     return null
   }

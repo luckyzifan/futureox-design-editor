@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import { apply } from './geometry'
 import { worldToScreen } from './canvas-camera'
 import type { DesignNode, Matrix } from './model'
@@ -8,7 +9,7 @@ import { normalizeSafePrototypeUrl } from './prototype'
 import { formatShortcutCombo, shortcutLabel, shortcutPlatform } from './shortcut-profiles'
 import { sketchComponentAction } from './sketch-variants'
 
-export function CanvasSelectionFloatingActions({
+export const CanvasSelectionFloatingActions = memo(function CanvasSelectionFloatingActions({
   editor,
   node,
   matrix,
@@ -32,7 +33,10 @@ export function CanvasSelectionFloatingActions({
     if (safeUrl) {
       const anchor = worldToScreen(displayView, apply(matrix, { x: 0, y: node.height }))
       const pillLeft = Math.max(8, Math.min(anchor.x, Math.max(8, size.width - 220)))
-      const pillTop = Math.max(60, Math.min(anchor.y + 8, Math.max(60, size.height - 32)))
+      // The blue W × H size pill extends 26px below the selection edge
+      // (selectionSizePillLayout offsetY 21 + chip padding 5). Clear it with an
+      // 8px gap so the link pill never overlaps it (#5192).
+      const pillTop = Math.max(60, Math.min(anchor.y + 34, Math.max(60, size.height - 32)))
       return <button type="button" className="canvas-text-link-pill" data-testid="canvas-text-link-pill"
         title={safeUrl}
         style={{ position: 'absolute', left: 0, top: 0, transform: `translate3d(${pillLeft}px, ${pillTop}px, 0)`, zIndex: 25 }}
@@ -96,4 +100,4 @@ export function CanvasSelectionFloatingActions({
       <path d="M3.5 6.5h6M6.5 3.5v6" />
     </svg>
   </button>
-}
+})

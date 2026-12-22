@@ -289,7 +289,7 @@ export function insertTextWithNeighborStyle(node: DesignNode, start: number, ins
 
 function applyTextRange(node: DesignNode, start: number, end: number, inserted: string, source?: FontSourceRecord, preferPrevious = false) {
   const old = node.text, valid = boundaries(old)
-  if (node.kind !== 'text' || !Number.isInteger(start) || !Number.isInteger(end) || start > end || !valid.has(start) || !valid.has(end))
+  if ((node.kind !== 'text' && !node.connector) || !Number.isInteger(start) || !Number.isInteger(end) || start > end || !valid.has(start) || !valid.has(end))
     throw new Error('请选择完整字素范围')
   if (typeof inserted !== 'string' || /[\uD800-\uDFFF]/u.test(inserted)) throw new Error('插入文字必须是有效的 UTF-16')
   const text = old.slice(0, start) + inserted + old.slice(end), nextEnd = start + inserted.length

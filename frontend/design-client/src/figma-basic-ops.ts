@@ -12,8 +12,10 @@ export function canEnterOutlineEdit(node: {
   locked?: boolean
   instance?: unknown
   instanceOrigin?: unknown
+  connector?: unknown
 } | null | undefined): boolean {
-  return !!node && node.locked !== true && node.instance == null && node.instanceOrigin == null && OUTLINE_EDIT_KINDS.has(node.kind)
+  return !!node && node.locked !== true && node.instance == null && node.instanceOrigin == null &&
+    !node.connector && OUTLINE_EDIT_KINDS.has(node.kind)
 }
 
 /** Single unlocked top-level outline. Callers still give containers and text
@@ -21,27 +23,28 @@ export function canEnterOutlineEdit(node: {
 export function enterKeyEditsOutline(
   selection: readonly string[],
   topSelection: readonly string[],
-  node: { id: string; kind: string; locked?: boolean; instance?: unknown; instanceOrigin?: unknown } | null | undefined,
+  node: { id: string; kind: string; locked?: boolean; instance?: unknown; instanceOrigin?: unknown; connector?: unknown } | null | undefined,
 ): boolean {
   return selection.length === 1 && !!node && selection[0] === node.id && topSelection.includes(node.id) && canEnterOutlineEdit(node)
 }
 
 export function doubleClickFollowUp(
   result: { id: string; changed: boolean } | null,
-  node: { id: string; kind: string; locked?: boolean; instance?: unknown; instanceOrigin?: unknown; network?: unknown; children?: readonly string[] } | null,
+  node: { id: string; kind: string; locked?: boolean; instance?: unknown; instanceOrigin?: unknown; connector?: unknown; network?: unknown; children?: readonly string[] } | null,
   topLevel: boolean,
 ): DoubleClickFollowUp {
   if (!result || !node || node.id !== result.id || !topLevel) return 'select'
-  if (node.kind === 'text') return 'edit-text'
+  if (node.kind === 'text' || node.connector) return 'edit-text'
   if (!result.changed && node.instance && !node.children?.length) return 'instance'
   if (!result.changed && canEnterOutlineEdit(node)) return 'edit-vector'
   return 'select'
 }
 
-/** Enter selects children when the container has any. On a text layer it
- * starts editing. Outline entry is a separate decision and does not convert. */
-export function enterKeyEditsText(node: { kind: string } | null, blockedByParent: boolean): boolean {
-  return !!node && !blockedByParent && node.kind === 'text'
+/** Enter selects children when the container has any. On a text layer or a
+ * connector label it starts editing. Outline entry is a separate decision and
+ * does not convert. */
+export function enterKeyEditsText(node: { kind: string; connector?: unknown } | null, blockedByParent: boolean): boolean {
+  return !!node && !blockedByParent && (node.kind === 'text' || !!node.connector)
 }
 
 /** Mac desktop Figma deep-selects with Command. Control-click is the context

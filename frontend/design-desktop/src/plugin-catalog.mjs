@@ -16,7 +16,9 @@ import {
 import { createPluginRuntimeNetwork, isPublicHttpsUrl } from './plugin-ui-network.mjs'
 import { normalizeSafeExternalUrl } from './security.mjs'
 
-// Catalog entries and redirects are untrusted. Only the desktop host chooses download origins.
+// Catalog entries and redirects are untrusted. Each catalog request is scoped
+// to the exact public HTTPS origin of the host-selected catalog/appcast/download
+// URL, plus these fixed host-owned origins for GitHub sources and redirects.
 const CATALOG_ORIGINS = Object.freeze([
   'https://raw.githubusercontent.com',
   'https://github.com',
@@ -591,11 +593,18 @@ export function createPluginCatalog({
   const cache = new Map()
   const pendingLoads = new Map()
 
+  function catalogRequestOrigins(url) {
+    let host
+    try { host = new URL(url).hostname.toLowerCase() } catch { host = '' }
+    if (!host) return CATALOG_ORIGINS
+    return [...new Set([`https://${host}`, ...CATALOG_ORIGINS])]
+  }
+
   async function fetchBytes(url, { maxBytes, failureCode }) {
     if (typeof url !== 'string' || !isPublicHttpsUrl(url)) throw catalogError(failureCode)
     let result
     try {
-      result = await network.fetch({ url, method: 'GET' }, CATALOG_ORIGINS)
+      result = await network.fetch({ url, method: 'GET' }, catalogRequestOrigins(url))
     } catch (error) {
       if (isCatalogError(error)) throw error
       if (error?.code === 'PLUGIN_NETWORK_DENIED') throw catalogError('PLUGIN_CATALOG_NETWORK_DENIED')
