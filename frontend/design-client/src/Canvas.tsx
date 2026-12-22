@@ -1449,13 +1449,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const hoverSuppressed = uiMode === 'sketch' && !sketchHighlights
   const hoverOverride = contextMenu ? layerMenuPreview : undefined
   const previousCanvasUiMode = useRef(uiMode)
-  useLayoutEffect(() => {
-    const modeChanged = previousCanvasUiMode.current !== uiMode
-    previousCanvasUiMode.current = uiMode
-    setContextMenu(null); setLayerMenuPreview(null)
-    if (modeChanged && (editor.state.commentDraft || editor.state.commentSelection))
-      editor.set({ commentDraft: undefined, commentSelection: undefined })
-  }, [editor, uiMode, state.page, editor.sessionGeneration])
+  useLayoutEffect(() => { const changed = previousCanvasUiMode.current !== uiMode; previousCanvasUiMode.current = uiMode; setContextMenu(null); setLayerMenuPreview(null); if (changed && (editor.state.commentDraft || editor.state.commentSelection)) editor.set({ commentDraft: undefined, commentSelection: undefined }) }, [editor, uiMode, state.page, editor.sessionGeneration])
   const [pen, setPen] = useState<Pen | null>(null)
   const sketchInteraction = uiMode === 'sketch' && (sketchPrototype || state.sketchWire || state.tool === 'hotspot' ||
     state.selection.length === 1 && isSketchHotspot(state.doc, state.doc.nodes[state.selection[0]]))
