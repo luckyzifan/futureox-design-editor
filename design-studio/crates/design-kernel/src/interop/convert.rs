@@ -2731,76 +2731,7 @@ impl<'a> Importer<'a> {
                             }
                         }
                     }
-                    // Normalize imported Sketch attributedString runs onto valid,
-                    // non-overlapping UTF-16 grapheme boundaries so real-world Sketch
-                    // files with zero-length runs, trailing overflow, or mid-cluster
-                    // NSString ranges admit cleanly. Keep per-run native receipts
-                    // aligned with the surviving sorted runs.
-                    if !node.text_runs.is_empty() {
-                        use unicode_segmentation::UnicodeSegmentation;
-                        let mut boundaries = vec![0usize];
-                        let mut utf16 = 0usize;
-                        for g in node.text.graphemes(true) {
-                            utf16 += g.encode_utf16().count();
-                            boundaries.push(utf16);
-                        }
-                        let snap_start = |pos: usize| -> usize {
-                            match boundaries.binary_search(&pos) {
-                                Ok(i) => boundaries[i],
-                                Err(i) => boundaries[i.saturating_sub(1)],
-                            }
-                        };
-                        let snap_end = |pos: usize| -> usize {
-                            match boundaries.binary_search(&pos) {
-                                Ok(i) => boundaries[i],
-                                Err(i) => boundaries[i.min(boundaries.len() - 1)],
-                            }
-                        };
-                        let mut normalized = Vec::with_capacity(node.text_runs.len());
-                        let mut normalized_extras: Vec<(Option<i64>, Option<f64>)> = Vec::new();
-                        let mut prev_end = 0usize;
-                        let pending_runs = std::mem::take(&mut node.text_runs);
-                        let pending_extras = std::mem::take(&mut run_extras);
-                        let mut indexed: Vec<_> = pending_runs.into_iter().enumerate()
-                            .map(|(index, run)| (run, pending_extras.get(index).copied().unwrap_or((None, None)))).collect();
-                        indexed.sort_by_key(|(run, _)| run.start);
-                        for (mut run, extra) in indexed {
-                            let s = snap_start(run.start.min(utf16)).max(prev_end);
-                            let e = snap_end(run.end.min(utf16));
-                            if s < e {
-                                run.start = s;
-                                run.end = e;
-                                prev_end = e;
-                                normalized.push(run);
-                                normalized_extras.push(extra);
-                            }
-                        }
-                        node.text_runs = normalized.into();
-                        let mut underline_styles = Map::new();
-                        let mut run_line_spacings = Map::new();
-                        for (index, (underline, line_spacing)) in
-                            normalized_extras.into_iter().enumerate()
-                        {
-                            if let Some(code) = underline {
-                                underline_styles.insert(index.to_string(), json!(code));
-                            }
-                            if let Some(value) = line_spacing {
-                                run_line_spacings.insert(index.to_string(), json!(value));
-                            }
-                        }
-                        if !underline_styles.is_empty() {
-                            node.bindings.insert(
-                                "sketchUnderlineStyles".into(),
-                                Value::Object(underline_styles).to_string(),
-                            );
-                        }
-                        if !run_line_spacings.is_empty() {
-                            node.bindings.insert(
-                                "sketchParagraphLineSpacing".into(),
-                                Value::Object(run_line_spacings).to_string(),
-                            );
-                        }
-                    }
+                    super::text_features::normalize_sketch_text_runs(&mut node, run_extras);
                 }
                 // Equivalent unconstrained paragraphs need no new schema facet.
                 if node.text_runs.iter().all(|r| {
