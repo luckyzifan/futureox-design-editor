@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { importLocal, certifiedPixels, exactFrame } from './window.mjs'
-import { expand, layer } from './gestures.mjs'
+import { expand, layer, revealLayer } from './gestures.mjs'
 
 const source = fileURLToPath(new URL('./sibling-scene.fd', import.meta.url))
 const command = process.platform === 'darwin' ? 'Meta' : 'Control'
@@ -12,9 +12,11 @@ export async function siblings(window, mode) {
   await expect(layer(page, 'Art')).toBeVisible()
   await canvas.focus()
   await page.keyboard.press(mode === 'Sketch' ? command + '+1' : 'Shift+1')
-  await expand(page, 'Art')
-  await layer(page, 'Rear').click()
-  await expect(layer(page, 'Rear')).toHaveAttribute('aria-selected', 'true')
+  const art = await expand(page, 'Art')
+  const rearOptions = { level: 2, after: art }
+  let rear = await revealLayer(page, 'Rear', rearOptions)
+  await rear.click()
+  await expect(rear).toHaveAttribute('aria-selected', 'true')
   const reference = await certifiedPixels(canvas, page)
   const box = await canvas.boundingBox()
   const [x, y, zoom] = reference.camera
@@ -83,8 +85,9 @@ export async function siblings(window, mode) {
     await expect.poll(async () => (await colors())[3]).toEqual(recolored)
     await canvas.focus()
     await page.keyboard.press('v')
-    await layer(page, 'Rear').click()
-    await expect(layer(page, 'Rear')).toHaveAttribute('aria-selected', 'true')
+    rear = await revealLayer(page, 'Rear', rearOptions)
+    await rear.click()
+    await expect(rear).toHaveAttribute('aria-selected', 'true')
     await holdRear(200)
     await expect(ghost).toHaveCount(0)
     assert.deepEqual((await colors())[3], recolored, 'RECOLORED_FOREGROUND_COVERED_DURING_DRAG')
