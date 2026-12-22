@@ -6,7 +6,7 @@ import {
   avoidSelectionSizePillText,
   selectionSizeLabel,
   selectionSizePillLayout,
-  selectionSizePillTextBounds,
+  selectionSizePillTextBounds, pillTextQuery,
 } from './selection-size-label'
 
 const box = { x: 0, y: 0, width: 180, height: 130 }
@@ -116,4 +116,19 @@ test('#3219 the overlay puts the chip over text and keeps gesture identity froze
   const clear = canvasOverlayCommands({ ...input, sceneEntries: [] })
   expect(label(clear).anchor).toEqual({ x: 90, y: 130 })
   expect(selectionSizeLabel({ width: 180, height: 130 }, box)).toBe('180 × 130')
+})
+
+test('shared SAT candidates are queried locally and exclude selected descendants', () => {
+  const target = node('text', 0, 0, 20, 20)
+  const doc = {nodes: {[target.id]: target}}
+  let calls = 0
+  const query = pillTextQuery(doc, {query(area) {
+    calls++
+    expect(area.width).toBeLessThan(180)
+    return [{id: target.id, ancestors: [], bounds: bottomText}]
+  }}, ['other'])
+  const probe = () => avoidSelectionSizePillText(bottom, box, {textBounds: query, zoom: 1, text})
+  expect(probe().placement).toBe('top')
+  expect(probe().placement).toBe('top')
+  expect(calls).toBe(2)
 })

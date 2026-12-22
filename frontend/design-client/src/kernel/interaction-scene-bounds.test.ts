@@ -221,3 +221,17 @@ test('full CPU viewport keeps nested masks, clipped roots and offscreen effect s
         comparedBytes: result.length, colors: colors.size, sha256: createHash('sha256').update(result).digest('hex'), byteDifferences: 0 }))
   } finally { engine.free() }
 })
+
+test('nested siblings keep the same bounds and shared mask exclusions when selected together', () => {
+  const doc = blank(), root = node('frame', 5, 6, 500, 500), page = doc.pages[0]
+  const group = node('group', 0, 0, 20, 30), text = node('text', 2, 3, 20, 20), sibling = node('rectangle', 100, 20, 25, 11)
+  page.children = [root.id]; root.children = [group.id, sibling.id]; group.children = [text.id]
+  for (const n of [root, group, text, sibling]) doc.nodes[n.id] = n
+  const scope = (ids: string[]) => buildInteractionDependencyScope(doc, page.id, scene(doc, page.id), ids,
+    {zoom: 2, dpr: 2, allowFixedBackdrop: true})
+  const ids = [group.id, text.id, sibling.id]
+  const all = scope(ids)
+  for (const id of ids) expect(all.rootBounds.get(id)).toEqual(scope([id]).rootBounds.get(id))
+  sibling.mask = true
+  expect(scope(ids).localizedBounds.size).toBe(0)
+})

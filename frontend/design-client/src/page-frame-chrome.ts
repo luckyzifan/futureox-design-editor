@@ -24,7 +24,46 @@ export function frameTitleShown(entry: SceneEntry, node: DesignNode, selected: R
   return !!parent && selected.has(parent.id) && parent.kind === 'frame'
 }
 
+/** Skip title shaping only outside both the SVG margin and the presenter's
+ * conservative label extent. Keep active owners for retained drag overlays. */
+export function visibleTitleEntries(entries: SceneEntry[], nodes: Record<string, DesignNode>,
+  selected: ReadonlySet<string>, hover: string | null | undefined, editing: string | undefined,
+  view: { x: number; y: number; zoom: number }, size: { width: number; height: number }, overscan: number) {
+  if (entries.length <= 64 || !(size.width > 0 && size.height > 0 && view.zoom > 0)) return entries
+  return entries.filter(entry => {
+    if (selected.has(entry.id) || hover === entry.id || editing === entry.id ||
+        selected.size && entry.ancestors.some(id => selected.has(id))) return true
+    const [a,b,c,d,tx,ty] = entry.matrix
+    const pad = overscan + (nodes[entry.id].name.length + 2) * FRAME_TITLE_SIZE * Math.max(1, Math.hypot(a,b,c,d)) * 2
+    const x = tx * view.zoom + view.x, y = ty * view.zoom + view.y
+    if (!(x + pad < 0 || x - pad > size.width || y + pad < 0 || y - pad > size.height)) return true
+    const r = entry.bounds, margin = overscan + 256
+    return (r.x + r.width) * view.zoom + view.x >= -margin && r.x * view.zoom + view.x <= size.width + margin &&
+      (r.y + r.height) * view.zoom + view.y >= -margin && r.y * view.zoom + view.y <= size.height + margin
+  })
+}
+
+const titleFits = new Map<string, Map<number, string>>()
+if (typeof document !== 'undefined') {
+  document.fonts?.addEventListener?.('loadingdone', () => titleFits.clear())
+  document.fonts?.addEventListener?.('loadingerror', () => titleFits.clear())
+}
 export function fitFrameTitle(text: string, width: number): string {
+  if (text.length > 512 || !Number.isFinite(width)) return measureTitle(text, width)
+  let widths = titleFits.get(text)
+  if (!widths) {
+    if (titleFits.size >= 1024) titleFits.delete(titleFits.keys().next().value ?? '')
+    titleFits.set(text, widths = new Map())
+  }
+  const cached = widths.get(width)
+  if (cached !== undefined) return cached
+  const fitted = measureTitle(text, width)
+  if (widths.size >= 4) widths.clear()
+  widths.set(width, fitted)
+  return fitted
+}
+
+function measureTitle(text: string, width: number): string {
   if (frameTitleMeasure === undefined) {
     frameTitleMeasure = typeof OffscreenCanvas === 'undefined' ? null : new OffscreenCanvas(1, 1).getContext('2d')
     if (frameTitleMeasure) frameTitleMeasure.font = `${FRAME_TITLE_SIZE}px ${CANVAS_CHROME_FONT}`

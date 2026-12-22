@@ -18,7 +18,7 @@ import { hoverRefreshDelayMs } from './kernel/power-policy'
 import { currentPowerSnapshot } from './kernel/power-source'
 import { CpuStage, measureCpuStage } from './cpu-stage-diagnostics'
 import { recoverInteractionPreview } from './kernel/interaction-preview-recovery'
-import { avoidSelectionSizePillText, selectionSizeLabel, selectionSizePillLayout, selectionSizePillTextBounds } from './selection-size-label'
+import { avoidSelectionSizePillText, selectionSizeLabel, selectionSizePillLayout, pillTextQuery } from './selection-size-label'
 import { sketchStackArrowPlan } from './sketch-stack-commands'
 import { dragFade } from './sketch-fade-geometry'
 
@@ -52,7 +52,7 @@ import { sketchSectionCoversViewport } from './sketch-sections'
 import { sketchRevealTopMargin, sketchStatusOffset } from './sketch-layout-metrics'
 
 import { sketchComponentAction } from './sketch-variants'
-import { frameTitleShown } from './page-frame-chrome'
+import { frameTitleShown, visibleTitleEntries } from './page-frame-chrome'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import { editableInstancePath } from './sketch-instance-path'
 import { figmaDevMode, setFigmaDevMode, useFigmaDevMode } from './figma-dev-mode'
@@ -165,7 +165,7 @@ import { sketchRadiiAfterDrag, cornerRadiiAfterDrag, glassLightAngle, gradientAn
 import { endGradientCanvasEdit, gradientCanvasEdit, selectGradientCanvasStop, subscribeGradientCanvasEdit, tryDeleteActiveGradientStop } from './gradient-canvas-edit'
 import { clampMeshCoordinate } from './mesh-gradient'
 import { beginArcDrag, cornerRadiusAfterDrag, dragEllipseArc, ellipseArcClosed, ellipseArcInnerRadius, ellipseHandleHit, shapeParameterCaption } from './shape-control-handles'
-import { previewVectorVertexDrag, vectorEdgeBendParameter, vectorEdgeBendPatch } from './vector-edit-gestures'
+import { createDragSlot, previewVectorVertexDrag, vectorEdgeBendParameter, vectorEdgeBendPatch } from './vector-edit-gestures'
 import { CanvasContextMenu, type CanvasContextMenuProps } from './CanvasContextMenu'
 import { ArrangementPreview } from './ArrangementPreview'
 import { enclosedSketchFrameLayers } from './sketch-frame-creation'
@@ -283,7 +283,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const endGpuMove = useCallback(() => {
     gpuMove.current?.end(paperDocument(editor.state.doc, editor.state.page, paper))
   }, [editor, paper])
-  const drag = useRef<Drag | null>(null)
+  const [drag] = useState(createDragSlot)
+  useEffect(() => () => { drag.current = null }, [drag])
   const suppressContextMenuUntil = useRef(0)
   const allowRightClickMenu = useRef(false)
   const rotationShortcut = useRef(false)
@@ -2226,10 +2227,13 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const showTransformHandles = showRotationOrigin && !sketchRotateHideHandles
   const showLineEndpoints = lineEndpointControl && showSelectionChrome && !sketchRotateHideHandles
   const showPixelGrid = !hidePanChrome && state.pixelGrid
-  const frameTitles = useMemo(() => entries.filter(e => {
+  const titleEntries = useMemo(() => entries.filter(e => {
     const n = state.doc.nodes[e.id]
     return frameTitleShown(e, n, selection, e.depth ? state.doc.nodes[e.parent] : undefined, uiMode)
   }), [entries, state.doc, selection, uiMode])
+  const frameTitles = useMemo(() => visibleTitleEntries(titleEntries, state.doc.nodes, selection, hover, frameTitleEdit?.id,
+    displayView, size, cameraFreeFlag ? PAN_RERENDER_MARGIN_PX : 0), [titleEntries, state.doc, selection, hover, frameTitleEdit?.id, displayView.x, displayView.y, zoom, size, cameraFreeFlag])
+  const sizePillTextBounds = useMemo(() => pillTextQuery(state.doc, index, selected.map(e => e.id)), [state.doc, index, selected])
   const activeGesture = !!ownedDrag
   const liveRotating = ownedDrag?.kind === 'rotate' && !!ownedDrag.sampledMovement
   const overlay = useMemo(() => canvasOverlayCommands({
@@ -2239,12 +2243,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     orientedFrame:sharedOutline,measurementTarget:measurementTarget&&(measurementSpace||measurementBounds)?{id:measurementTarget,bounds:measurementSpace?.target ?? measurementBounds!}:null,
     measurementTransform:measurementSpace?.transform,
     directMeasurement, zoom, uiMode, devUnit, activeGesture, gestureKind: liveTransformKind, alignmentReference: state.alignmentReference,
-    sceneEntries: entries,
-  }, selectionMembers), [interactionDocument,state.page,state.tool,showPixelGrid,editor.sessionGeneration,frameTitles,showSelectionChrome,showTransformHandles,selected,selectionMembers,
+    nearbyText: sizePillTextBounds,
+  }, selectionMembers), [sizePillTextBounds,interactionDocument,state.page,state.tool,showPixelGrid,editor.sessionGeneration,frameTitles,showSelectionChrome,showTransformHandles,selected,selectionMembers,
     measurementTarget,measurementBounds,measurementSpace,directMeasurement,spatialOutline,selectionChromeCorners,selectionChromeBox,selectionMeasurementBounds,localSelection,selectionFeedback,zoom,uiMode,devUnit,sharedOutline,activeGesture,liveTransformKind,state.alignmentReference])
-  const sizePillTextBounds = useMemo(() => showSelectionChrome
-    ? selectionSizePillTextBounds(state.doc, entries, selected.map(entry => entry.id))
-    : [], [showSelectionChrome, state.doc, entries, selected])
   const frameTitleLabels = useMemo(() => new Map(overlay.commands.labels.filter(label =>
     label.kind === 'frame-title' || label.kind === 'section-title').map(label => [label.owners?.at(-1), label])), [overlay])
   const measurements = overlay.commands.measurements || []
@@ -2257,8 +2258,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   }
   const marqueeChrome = useMemo(() => {
     if (!marqueePreview?.length) return null
-    const ids = new Set(marqueePreview)
-    const chosen = entries.filter(entry => ids.has(entry.id))
+    const chosen = currentScene.selected(marqueePreview)
     if (!chosen.length) return null
     const box = unionBounds(chosen.map(entry => entry.bounds))
     const memberPoints = chosen.length > 1
@@ -2274,7 +2274,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       chosen, memberPoints, box: frameBox, corners, handles: selectionHandles(corners, zoom),
       size: selectionSizeLabel(shared?.box ?? null, box, shared?.basis),
     }
-  }, [marqueePreview, entries, zoom, state.doc])
+  }, [marqueePreview, currentScene, zoom, state.doc])
   const committedHeldCreation = heldCreation &&
     heldCreation.session === editor.sessionGeneration &&
     heldCreation.page === state.page

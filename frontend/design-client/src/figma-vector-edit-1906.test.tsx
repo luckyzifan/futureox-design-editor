@@ -11,6 +11,7 @@ import { interfacePreference } from './interface-preference'
 import { FigmaVectorEditToolbar } from './FigmaVectorEditToolbar'
 import { FigmaVectorPointControls } from './FigmaVectorPointControls'
 import { rectangleAnchorCorner, selectAllVectorAnchors, vectorEditChrome } from './figma-vector-edit'
+import { beginVertexDrag, translateVertices } from './utility-tools'
 import { editableNetwork } from './editable-network'
 import { initializePicking } from './kernel/picking'
 
@@ -118,7 +119,8 @@ test('selecting a rectangle anchor edits that corner radius and its handle mode'
   doc.nodes[shape.id] = shape
   doc.pages[0].children = [shape.id]
   const editor = new Editor(doc)
-  const topRight = editableNetwork(shape).vertices[0].id
+  const topRight = editableNetwork(shape).vertices.find(v => v.x === shape.width && v.y === 0)?.id
+  if (!topRight) throw new Error('Missing top-right rectangle vertex')
   editor.select([shape.id])
   editor.set({ tool: 'vector', editingVertex: topRight, editingVertices: [topRight] })
   const mount = mountDom()
@@ -178,4 +180,16 @@ test('#2618 a closed straight vector anchor exposes its radius and keeps the con
   expect(edited.vectorGeometry?.cornerSource?.radii[0]).toBe(8)
   expect(edited.vectorGeometry?.fillRule).toBe('evenodd')
   editor.dispose()
+})
+
+test('sparse WASM drag samples match one-shot network translations at absolute positions', () => {
+  const n = editableNetwork(node('ellipse', 0, 0, 120, 80))
+  const before = structuredClone(n), ids = [n.vertices[0].id, n.vertices[1].id]
+  const plan = beginVertexDrag(n, ids)
+  try {
+    for (const delta of [{x: 11, y: -5}, {x: 0.25, y: 2}, {x: 0, y: 0}]) {
+      expect(plan.sample(delta)).toEqual(translateVertices(n, ids, delta))
+    }
+    expect(n).toEqual(before)
+  } finally { plan.free() }
 })

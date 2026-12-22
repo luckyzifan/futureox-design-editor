@@ -20,6 +20,7 @@ export function createPluginStorageHost({
   let active
   let registryLoaded = false
   let registryWrites = Promise.resolve()
+  let reconciles = Promise.resolve()
   const knownScopes = new Set()
   const declaredScopes = new Set()
   const pendingCleanups = new Map()
@@ -108,6 +109,33 @@ export function createPluginStorageHost({
     return { purgedKeys }
   }
 
+  async function reconcileScopes(current) {
+    await ensureRegistryLoaded()
+    const removed = [...declaredScopes].filter(scope => !current.has(scope))
+    const purged = []
+    for (const scope of removed) {
+      try {
+        await purgeScope(scope)
+        purged.push(scope)
+      } catch {
+        // Retry on the next catalog reconciliation if the backend is unavailable.
+        reportStorageError('plugin-storage-reconcile')
+      }
+    }
+    for (const scope of current) {
+      declaredScopes.add(scope)
+      while (!knownScopes.has(scope) && knownScopes.size >= maxScopes) {
+        const evicted = evictableScope()
+        if (!evicted) break
+        knownScopes.delete(evicted)
+        await scheduleScopeCleanup(evicted)
+      }
+      if (knownScopes.size < maxScopes) knownScopes.add(scope)
+    }
+    await persistRegistry()
+    return purged
+  }
+
   return {
     begin(source) {
       // Strictly host-owned origins only. Caller-supplied archiveDigest is never trusted.
@@ -168,33 +196,14 @@ export function createPluginStorageHost({
     },
     purgeScope,
     async reconcileDeclaredScopes(activeDeclaredScopes) {
-      await ensureRegistryLoaded()
       const current = new Set(
         [...(activeDeclaredScopes ?? [])].filter(scope => typeof scope === 'string' && SCOPE_RE.test(scope)),
       )
-      const removed = [...declaredScopes].filter(scope => !current.has(scope))
-      const purged = []
-      for (const scope of removed) {
-        try {
-          await purgeScope(scope)
-          purged.push(scope)
-        } catch {
-          // Retry on the next catalog reconciliation if the backend is unavailable.
-          reportStorageError('plugin-storage-reconcile')
-        }
-      }
-      for (const scope of current) {
-        declaredScopes.add(scope)
-        while (!knownScopes.has(scope) && knownScopes.size >= maxScopes) {
-          const evicted = evictableScope()
-          if (!evicted) break
-          knownScopes.delete(evicted)
-          await scheduleScopeCleanup(evicted)
-        }
-        if (knownScopes.size < maxScopes) knownScopes.add(scope)
-      }
-      await persistRegistry()
-      return purged
+      // The scan result is a snapshot. Keep async cleanup and registry mutation
+      // in scan order, not merely the final writes to disk.
+      const next = reconciles.then(() => reconcileScopes(current))
+      reconciles = next.then(() => undefined, () => undefined)
+      return next
     },
     end(token) { if (active?.token === token) active = undefined },
     clear() { active = undefined },

@@ -2116,10 +2116,9 @@ impl WorkspaceStore {
                 &verified_assets,
             )
             .await?;
-        let mut verified_assets = verified_assets;
-        for (asset_hash, kind) in next_pointers.values() {
-            verified_assets.insert((asset_hash.clone(), *kind));
-        }
+        // Only the committed head pins these rows. Pruning may already have
+        // deleted an asset referenced exclusively by an earlier revision.
+        let verified_assets = next_pointers.values().cloned().collect();
         let head = CachedDeltaHead {
             encoded_size: doc_bytes,
             encoding,

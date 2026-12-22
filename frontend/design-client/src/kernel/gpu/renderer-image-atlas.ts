@@ -1,4 +1,6 @@
-import { image_mip_level, image_sampling_axes_placed, image_sampling_grid_placed } from '../../generated/design-kernel/design_kernel'
+import { ReverseIndexMap } from './reverse-index-map'
+import { sampledImageLevel } from '../image-codecs'
+import { image_sampling_axes_placed, image_sampling_grid_placed } from '../../generated/design-kernel/design_kernel'
 import { sourceBitmap } from '../../source-bitmap'
 import { EMBEDDED_RASTER_URI_PREFIX } from '../../embedded-raster'
 import type { ImageAdjust } from '../../model'
@@ -11,8 +13,8 @@ import { adjustLinearPremultiplied, adjustRgba8Premultiplied, imageAdjustActive,
 import { linearImageDimensionsSupported } from './linear-image-rows'
 import { compactSourceAxes, hostedDenseByteFrame, readDenseSourceGrid, readDenseSourceGridBytes, readSourceGrid, readSourceWindow } from './source-bitmap-grid'
 import { copySourceWindow, sourceImageWindow } from './source-image-window'
-import {ATLAS_MAX_IMAGE, ATLAS_PAD, ATLAS_SIDE, mipLevelsFor, type AtlasPage, type Surface, type GpuRendererHost } from './renderer-surface-math'
-import { rect, type GpuNode, type GpuPaint, type Rect, type Texture } from './types'
+import {ATLAS_MAX_IMAGE, ATLAS_PAD, ATLAS_SIDE, isLevelKey, type AtlasPage, type Surface, type GpuRendererHost } from './renderer-surface-math'
+import { rect, type GpuNode, type GpuScene, type GpuPaint, type Rect, type Texture } from './types'
 export function staticImageSourceDescriptor(this: GpuRendererHost, uri: string, level: number, intoAtlas: boolean, adjust?: ImageAdjust) {
     if (import.meta.env.VITE_DESIGN_STATIC_IMAGE_BLUR_CACHE !== '1' || level !== 0 || intoAtlas ||
       this.driver.name !== 'webgpu' || !this.driver.managed || this.driver.displayMath) return
@@ -37,6 +39,7 @@ export function uploadImage(this: GpuRendererHost, uri: string, level: number, i
       let base = this.images.get(baseKey)
       if (!base) {
         base = this.uploadImage(uri, level, false)
+        base.imageUri = uri
         this.images.set(baseKey, base)
       }
       const adjustedBytes = base.texture.width * base.texture.height * (managed ? 16 : 4)
@@ -113,11 +116,9 @@ export function uploadImage(this: GpuRendererHost, uri: string, level: number, i
     } finally { image.dispose?.() }
   }
 export function imageKey(this: GpuRendererHost, uri: string, level: number, intoAtlas: boolean, adjust?: ImageAdjust): string  {
-    // The tag sits after `#level` so the loader's `startsWith(`${uri}#`)`
-    // eviction still matches every variant of one asset together.
-    const tag = imageAdjustActive(adjust) ? `~${imageAdjustTag(adjust)}` : ''
-    if (intoAtlas) return `${uri}#${level}@a${tag}`
-    return level === 0 && !tag ? uri : `${uri}#${level}${tag}`
+    const tag = imageAdjustActive(adjust) ? '~' + imageAdjustTag(adjust) : ''
+    if (!intoAtlas && !level && !tag) return uri
+    return this.images.variantBase(uri) + '#' + level + (intoAtlas ? '@a' : '') + tag
   }
   /** Shelf-pack one decoded image into an atlas page. Slots carry a zero
    * border, so neighbour fetches at slot edges read exactly what a standalone
@@ -195,9 +196,13 @@ export function baseDims(this: GpuRendererHost, uri: string): [number, number]  
     let dims = this.imageDims.get(uri)
     if (!dims) {
       if (!this.managedImageLoader) throw new Error('后端缺少统一的图片解码器')
-      const info = this.managedImageLoader(uri, !(this.scene.floatCompositing || this.scene.colorManagement), 0)
-      try { dims = [info.width, info.height]; this.imageDims.set(uri, dims) }
-      finally { info.dispose?.() }
+      const byte = !(this.scene.floatCompositing || this.scene.colorManagement)
+      if (this.managedImageLoader.dimensions) dims = this.managedImageLoader.dimensions(uri, byte)
+      else {
+        const info = this.managedImageLoader(uri, byte, 0)
+        try { dims = [info.width, info.height] } finally { info.dispose?.() }
+      }
+      this.imageDims.set(uri, dims)
     }
     return dims
   }
@@ -215,18 +220,7 @@ export function imageLevel(this: GpuRendererHost, n: GpuNode, p: GpuPaint): numb
     const levels = this.imageLevels.get(n)
     const cached = levels?.get(p)
     if (cached && cached.width === dims[0] && cached.height === dims[1]) return cached.level
-    const paintJson = JSON.stringify({ kind: 'image', color: p.color, fit: p.fit, transform: p.transform, tile: p.tile, adjust: p.adjust })
-
-    // Call Rust to compute geometric mip level based on screen-space size
-    const raw = image_mip_level(
-      JSON.stringify((n.previewSource || n).rect),
-      new Float64Array((n.previewSource || n).matrix),
-      new Float64Array(n.size),
-      new Uint32Array(dims),
-      paintJson,
-      !this.imageMips && p.sketchBitmapSampling === true,
-    )
-    const level = Math.min(raw, mipLevelsFor(dims) - 1)
+    const level = sampledImageLevel(n, p, dims, this.imageMips)
     const entries = levels ?? new WeakMap()
     entries.set(p, {width:dims[0],height:dims[1],level})
     if (!levels) this.imageLevels.set(n, entries)
@@ -319,7 +313,7 @@ export function sourceSrgbImage(this: GpuRendererHost, p:GpuPaint,level:number):
       if(!dims||dims[0]<256||dims[0]*dims[1]<262144||dims[0]*dims[1]>16777216||dims[0]>limit||dims[1]+2>limit){
         this.sourceSrgbKeys.set(uri,null);return
       }
-      key=uri+'#source-srgb8';this.sourceSrgbKeys.set(uri,key)
+      key=this.images.variantBase(uri)+'#source-srgb8';this.sourceSrgbKeys.set(uri,key)
     }
     let image=this.images.get(key)
     if(!image){
@@ -528,7 +522,7 @@ export function sourceImagePaint(this: GpuRendererHost, n:GpuNode,p:GpuPaint,def
     let key=keys.get(local)
     if(!key){
       if(keys.size>=64)keys.delete(keys.keys().next().value!)
-      key=windowFullKey+'#window/'+local;keys.set(local,key)
+      key=this.images.variantBase(uri)+'#window/'+local;keys.set(local,key)
     }
     let image=this.images.get(key)
     if(!image){
@@ -568,3 +562,99 @@ export function sourceImagePaint(this: GpuRendererHost, n:GpuNode,p:GpuPaint,def
       rect(n.rect.x,n.rect.y,span,2),()=>axes,this.driver.uploadParameters)
     return {image,field}
   }
+
+/** A renderer owns the namespace. Keys are never reused across owners, and
+ * the reverse index retains the exact URI used to validate/prune the surface. */
+export class ResidentImages extends ReverseIndexMap<string, Surface, string> {
+  private ids = new Map<string, string>()
+  private next = 0
+  constructor() { super(surface => surface.imageUri ? [surface.imageUri] : []) }
+  variantBase(uri: string): string {
+    if (uri.length < 256) return uri
+    const existing = this.ids.get(uri)
+    if (existing) return existing
+    const id = '@image/' + ++this.next
+    this.ids.set(uri, id)
+    return id
+  }
+  pruneIds(needed: ReadonlySet<string>) {
+    for (const uri of this.ids.keys()) {
+      if (!needed.has(uri) && !this.keysFor(uri).size) this.ids.delete(uri)
+    }
+  }
+  override clear() { super.clear(); this.ids.clear() }
+}
+
+export function pruneAndValidateImages(this: GpuRendererHost, scene: GpuScene, needed: Set<string>, retainUnused: boolean) {
+    const pageTextures = new Set(this.atlasPages.map(page => page.texture))
+    for (const [key, surface] of this.images) {
+      // An atlas page has one physical lifetime and ledger entry, even when
+      // some of its image slots are no longer needed by this scene.
+      if (pageTextures.has(surface.texture)) continue
+      if (surface.imageUri ? needed.has(surface.imageUri) : [...needed].some(uri=>isLevelKey(key,uri)))continue
+      // A regional scene's image subset is not the document's asset lifetime.
+      // Only this private current owner may retain unused immutable uploads;
+      // ordinary LRU/working pressure still owns their complete byte ledger.
+      if (retainUnused) continue
+      this.staticImageBlurs.retireSource(surface.texture)
+      // A canceled prior frame can still own GPU reads. Such an optional
+      // source leaves on a later completed frame, never before those reads.
+      if (this.staticImageBlurs.pinsSource(surface.texture)) continue
+      this.images.delete(key)
+      this.imageAssetCounters.legacyPrunes++
+      this.used.delete(surface.texture)
+      this.lastUsed.delete(surface.texture)
+      this.driver.destroy(surface.texture)
+      this.dischargeTexture(surface.texture)
+    }
+    // generation counts resource touches, not frames. Retain current assets
+    // across arbitrary graph work; existing pressure-driven LRU eviction owns
+    // reclamation of their old mip/adjustment variants.
+    // Atlas pages retire only when none of their slots' assets remain needed.
+    for (const page of [...this.atlasPages]) {
+      if ([...page.entries.values()].some((uri) => needed.has(uri))) continue
+      if (retainUnused) continue
+      this.destroyAtlasPage(page)
+      this.imageAssetCounters.legacyPrunes++
+    }
+    for (const uri of this.imageDims.keys())
+      if (!retainUnused && !needed.has(uri)){this.imageDims.delete(uri);this.sourceWindowKeys.delete(uri);this.sourceSrgbKeys.delete(uri);this.sourcePngProofs.delete(uri)}
+    // Validate every referenced source eagerly (same failure point as before),
+    // but upload lazily at first sampling: an eagerly uploaded but not yet
+    // sampled image would pin its bytes against eviction for the whole frame,
+    // defeating the shared-budget working set this ledger provides.
+    for (const uri of needed) {
+      if (this.images.keysFor(uri).size || this.images.has(uri))continue
+      if (!sourceBitmap(uri) && !EMBEDDED_RASTER_URI_PREFIX.test(uri))
+        throw new Error('无效的 GPU 图片资源')
+      if ((scene.floatCompositing || scene.colorManagement) &&
+        (!this.managedImageLoader || !this.driver.uploadLinear))
+        throw new Error('后端缺少受管理的浮点图片解码器')
+      if (!(scene.floatCompositing || scene.colorManagement) &&
+        (!this.managedImageLoader || !this.driver.uploadRgba8))
+        throw new Error('后端缺少统一的图片解码器')
+    }
+    this.images.pruneIds(needed)
+}
+
+export function evictStandalone(this: GpuRendererHost, required: number, forced: boolean) {
+    const pageTextures = new Set(this.atlasPages.map((p) => p.texture))
+    const candidates = [...(this.images as ResidentImages)]
+      .filter(([, surface]) => !pageTextures.has(surface.texture))
+      .filter(([, surface]) => !this.pendingImageTableSources.has(surface.texture) && !this.driver.hasActiveImageTableSource?.(surface.texture))
+      .filter(([, surface]) => !this.sequentialImagePins.has(surface.texture) && !this.admissionPins.has(surface.texture))
+      .filter(([, surface]) => !this.staticImageBlurs.pinsSource(surface.texture))
+      .filter(([, surface]) => forced || !this.used.has(surface.texture))
+      .sort((a, b) => (this.lastUsed.get(a[1].texture) || 0) - (this.lastUsed.get(b[1].texture) || 0))
+    for (const [uri, surface] of candidates) {
+      if (required <= 0) break
+      this.images.delete(uri)
+      this.imageAssetCounters.pressureEvictions++
+      this.used.delete(surface.texture)
+      this.lastUsed.delete(surface.texture)
+      this.driver.destroy(surface.texture)
+      this.dischargeTexture(surface.texture)
+      required -= surface.texture.bytes
+    }
+    return required
+}

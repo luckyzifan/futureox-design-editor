@@ -4,7 +4,7 @@ import { blank, node, paint } from './model'
 import { canvasOverlayCommands } from './canvas-overlay-commands'
 import { selectionLocalBounds } from './canvas-view'
 import {
-  COMPONENT_SET_PURPLE, frameChromeLabel, frameTitleShown, sectionLabelColor,
+  COMPONENT_SET_PURPLE, visibleTitleEntries, frameChromeLabel, frameTitleShown, sectionLabelColor,
 } from './page-frame-chrome'
 
 test('frame titles and section labels use their own display styles', () => {
@@ -125,4 +125,17 @@ test('overlay uiIdentity stays zoom-invariant without active target measurement 
   expect(build(1.12).uiIdentity).toBe(build(1).uiIdentity)
   expect(build(1.75).uiIdentity).toBe(build(1).uiIdentity)
   expect(build(1.6, true).uiIdentity).not.toBe(build(1.2, true).uiIdentity)
+})
+
+test('early title filtering preserves nearby titles and offscreen interactive owners', () => {
+  const doc = blank(), page = doc.pages[0]
+  for (let i = 0; i < 90; i++) {
+    const n = node('frame', i * 10000, 10, 64, 32)
+    n.name = 'Frame'
+    doc.nodes[n.id] = n; page.children.push(n.id)
+  }
+  const all = scene(doc, page.id)
+  const visible = visibleTitleEntries(all, doc.nodes, new Set([all[20].id]), all[30].id, all[40].id,
+    {x: 0, y: 0, zoom: 1}, {width: 600, height: 500}, 128)
+  expect(visible.map(e => e.id)).toEqual([0,20,30,40].map(i => all[i].id))
 })

@@ -46,6 +46,7 @@ export type CanvasOverlayInputs = {
   devUnit?: DevUnit
   alignmentReference?: string | null
   /** Displayed scene entries used only to keep the size chip off canvas text. */
+  nearbyText?: (box: Bounds) => readonly Bounds[]
   sceneEntries?: readonly SceneEntry[]
 }
 
@@ -125,8 +126,8 @@ export function canvasOverlayCommands(input: CanvasOverlayInputs, measuredMember
         // Freeze avoidance while a live gesture translates the selection: the
         // chosen edge is part of uiIdentity and must not churn beneath an
         // already-captured move/rotate/scale overlay.
-        if (input.activeGesture || !input.sceneEntries) return base
-        const textBounds = selectionSizePillTextBounds(document, input.sceneEntries, selected.map(entry => entry.id))
+        if (input.activeGesture || (!input.nearbyText && !input.sceneEntries)) return base
+        const textBounds = input.nearbyText ?? selectionSizePillTextBounds(document, input.sceneEntries ?? [], selected.map(entry => entry.id))
         return avoidSelectionSizePillText(base, selectionBox, { textBounds, zoom, text: sizeText })
       })()
     : undefined

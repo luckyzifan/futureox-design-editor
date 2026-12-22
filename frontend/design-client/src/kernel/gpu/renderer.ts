@@ -102,7 +102,7 @@ const SURFACE_BUDGET_BYTES = DEFAULT_GPU_WORKING_BUDGET_BYTES
  * destroys at most one bounded batch per completed checkpoint cycle. */
 const RECLAIM_BATCH_BYTES = 48 * 1024 * 1024
 const RECLAIM_BATCH_RESOURCES = 64
-import { CONSTANT_RGBA_F32, CONSTANT_RGBA_U32, MATERIAL_FIELD_KINDS, anyOutOfUnitRange, containsRect, finiteUnitAlpha, finiteUnitRgb, gaussianRadii, isGradientKind, isLevelKey, isRadialGradientKind, isSamplingFieldOverGuardError, isAreaSampleHeader, isSourceFilterFactor, materialFieldKey, mipLevelsFor, noGeometryWords, numKey, rotatedLocalCaptureRect, sameSurface, samplingFieldOverGuard, sceneRgb, sketchBackdropReach, sketchFrostAperture, sketchGradientRanksPacked, spreadPathKey, type AtlasPage, type ManagedImageLoader, type Surface, type GpuRendererHost,
+import { CONSTANT_RGBA_F32, CONSTANT_RGBA_U32, MATERIAL_FIELD_KINDS, anyOutOfUnitRange, containsRect, finiteUnitAlpha, finiteUnitRgb, gaussianRadii, isGradientKind, isRadialGradientKind, isSamplingFieldOverGuardError, isAreaSampleHeader, isSourceFilterFactor, materialFieldKey, mipLevelsFor, noGeometryWords, numKey, rotatedLocalCaptureRect, sameSurface, samplingFieldOverGuard, sceneRgb, sketchBackdropReach, sketchFrostAperture, sketchGradientRanksPacked, spreadPathKey, type AtlasPage, type ManagedImageLoader, type Surface, type GpuRendererHost,
 } from './renderer-surface-math'
 export {
   gaussianRadii, isSamplingFieldOverGuardError, mipLevelsFor, rotatedLocalCaptureRect,
@@ -995,7 +995,7 @@ export class GpuRenderer {
   }
   private traceSurfaces = new WeakMap<Texture, { node: string; mode: number; sample?: number }>()
   private used = new Set<Texture>()
-  private images = new ReverseIndexMap<string,Surface,string>(s=>s.imageUri?[s.imageUri]:[])
+  private images = new imageAtlasOps.ResidentImages()
   private imageDims = new Map<string, [number, number]>()
   private sourceTransfer?: Float32Array
   private sourceSrgbKeys=new Map<string,string|null>()
@@ -1333,24 +1333,7 @@ export class GpuRenderer {
    * are bit-identical after a reload. */
   private evictImages(required: number, forced = false) {
     if (required <= 0) return
-    const pageTextures = new Set(this.atlasPages.map((p) => p.texture))
-    const candidates = [...this.images]
-      .filter(([, surface]) => !pageTextures.has(surface.texture))
-      .filter(([, surface]) => !this.pendingImageTableSources.has(surface.texture) && !this.driver.hasActiveImageTableSource?.(surface.texture))
-      .filter(([, surface]) => !this.sequentialImagePins.has(surface.texture) && !this.admissionPins.has(surface.texture))
-      .filter(([, surface]) => !this.staticImageBlurs.pinsSource(surface.texture))
-      .filter(([, surface]) => forced || !this.used.has(surface.texture))
-      .sort((a, b) => (this.lastUsed.get(a[1].texture) || 0) - (this.lastUsed.get(b[1].texture) || 0))
-    for (const [uri, surface] of candidates) {
-      if (required <= 0) break
-      this.images.delete(uri)
-      this.imageAssetCounters.pressureEvictions++
-      this.used.delete(surface.texture)
-      this.lastUsed.delete(surface.texture)
-      this.driver.destroy(surface.texture)
-      this.dischargeTexture(surface.texture)
-      required -= surface.texture.bytes
-    }
+    required = imageAtlasOps.evictStandalone.call(this as unknown as GpuRendererHost, required, forced)
     // Atlas pages evict whole (shared texture). A page pinned by any sampled
     // slot survives outside forced (post-checkpoint) pressure.
     for (const page of [...this.atlasPages]) {
@@ -2533,54 +2516,7 @@ export class GpuRenderer {
       if (next) this.requireImageResidencyCurrent()
     }
 
-    const pageTextures = new Set(this.atlasPages.map(page => page.texture))
-    for (const [key, surface] of this.images) {
-      // An atlas page has one physical lifetime and ledger entry, even when
-      // some of its image slots are no longer needed by this scene.
-      if (pageTextures.has(surface.texture)) continue
-      if (surface.imageUri ? needed.has(surface.imageUri) : [...needed].some(uri=>isLevelKey(key,uri)))continue
-      // A regional scene's image subset is not the document's asset lifetime.
-      // Only this private current owner may retain unused immutable uploads;
-      // ordinary LRU/working pressure still owns their complete byte ledger.
-      if (retainUnused) continue
-      this.staticImageBlurs.retireSource(surface.texture)
-      // A canceled prior frame can still own GPU reads. Such an optional
-      // source leaves on a later completed frame, never before those reads.
-      if (this.staticImageBlurs.pinsSource(surface.texture)) continue
-      this.images.delete(key)
-      this.imageAssetCounters.legacyPrunes++
-      this.used.delete(surface.texture)
-      this.lastUsed.delete(surface.texture)
-      this.driver.destroy(surface.texture)
-      this.dischargeTexture(surface.texture)
-    }
-    // generation counts resource touches, not frames. Retain current assets
-    // across arbitrary graph work; existing pressure-driven LRU eviction owns
-    // reclamation of their old mip/adjustment variants.
-    // Atlas pages retire only when none of their slots' assets remain needed.
-    for (const page of [...this.atlasPages]) {
-      if ([...page.entries.values()].some((uri) => needed.has(uri))) continue
-      if (retainUnused) continue
-      this.destroyAtlasPage(page)
-      this.imageAssetCounters.legacyPrunes++
-    }
-    for (const uri of this.imageDims.keys())
-      if (!retainUnused && !needed.has(uri)){this.imageDims.delete(uri);this.sourceWindowKeys.delete(uri);this.sourceSrgbKeys.delete(uri);this.sourcePngProofs.delete(uri)}
-    // Validate every referenced source eagerly (same failure point as before),
-    // but upload lazily at first sampling: an eagerly uploaded but not yet
-    // sampled image would pin its bytes against eviction for the whole frame,
-    // defeating the shared-budget working set this ledger provides.
-    for (const uri of needed) {
-      if (this.images.keysFor(uri).size || this.images.has(uri))continue
-      if (!sourceBitmap(uri) && !EMBEDDED_RASTER_URI_PREFIX.test(uri))
-        throw new Error('无效的 GPU 图片资源')
-      if ((scene.floatCompositing || scene.colorManagement) &&
-        (!this.managedImageLoader || !this.driver.uploadLinear))
-        throw new Error('后端缺少受管理的浮点图片解码器')
-      if (!(scene.floatCompositing || scene.colorManagement) &&
-        (!this.managedImageLoader || !this.driver.uploadRgba8))
-        throw new Error('后端缺少统一的图片解码器')
-    }
+    imageAtlasOps.pruneAndValidateImages.call(this as unknown as GpuRendererHost, scene, needed, retainUnused)
     const hintOwner=imageLoaderResidencyOwner(this.managedImageLoader)
     this.imageHydrationHint=hintOwner ? {owner:hintOwner,policy:JSON.stringify([!!scene.floatCompositing,scene.colorManagement||null])} : undefined
   }
