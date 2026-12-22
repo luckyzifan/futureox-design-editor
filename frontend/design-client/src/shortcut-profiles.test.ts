@@ -109,7 +109,7 @@ describe('bounded keyboard presets', () => {
   test.each(contexts)('$profile $platform desktop=$desktop has unique chords and existing commands only', context => {
     const bindings = shortcutBindings(context)
     expect(new Set(bindings.map(binding => binding.combo)).size).toBe(bindings.length)
-    for (const binding of bindings) expect([...editorCommands, 'opacity-digit', 'toggle-lock', 'toggle-visibility', 'open-command-search', 'open-quick-insert', 'open-sketch-components', 'open-layer-find', 'toggle-layout-guides', 'toggle-pixel-grid', 'toggle-pixel-snapping', 'select-parent', 'open-shortcut-reference', 'toggle-ui', 'minimize-ui', 'keyboard-box-select', 'decrease-font-size', 'increase-font-size', 'decrease-font-weight', 'increase-font-weight', 'decrease-letter-spacing', 'increase-letter-spacing', 'decrease-line-height', 'increase-line-height', 'toggle-text-underline', 'text-bullet-list', 'text-numbered-list', 'open-agent-entry', 'show-layers-panel', 'show-assets-panel', 'show-libraries-panel', 'show-design-panel', 'show-prototype-panel', 'show-inspect-panel', 'interface-scale-in', 'interface-scale-out', 'interface-scale-reset', 'preview-actual-size', 'figma-run-last-plugin']).toContain(binding.command)
+    for (const binding of bindings) expect([...editorCommands, 'opacity-digit', 'toggle-lock', 'toggle-visibility', 'open-command-search', 'open-quick-insert', 'open-sketch-components', 'open-layer-find', 'open-layer-find-replace', 'toggle-layout-guides', 'toggle-pixel-grid', 'toggle-pixel-snapping', 'select-parent', 'open-shortcut-reference', 'toggle-ui', 'minimize-ui', 'keyboard-box-select', 'decrease-font-size', 'increase-font-size', 'decrease-font-weight', 'increase-font-weight', 'decrease-letter-spacing', 'increase-letter-spacing', 'decrease-line-height', 'increase-line-height', 'toggle-text-underline', 'text-bullet-list', 'text-numbered-list', 'open-agent-entry', 'show-layers-panel', 'show-assets-panel', 'show-libraries-panel', 'show-design-panel', 'show-prototype-panel', 'show-inspect-panel', 'interface-scale-in', 'interface-scale-out', 'interface-scale-reset', 'preview-actual-size', 'figma-run-last-plugin']).toContain(binding.command)
     const layoutGuides = bindings.filter(binding => binding.command === 'toggle-layout-guides').map(binding => binding.combo)
     expect(layoutGuides).toEqual(context.profile === 'figma-like' ? ['Shift+G'] : context.platform === 'mac' ? ['Ctrl+L'] : [])
     const search = bindings.filter(binding => binding.command === 'open-command-search').map(binding => binding.combo).sort()
@@ -289,7 +289,7 @@ describe('bounded keyboard presets', () => {
     expect(resolveShortcut(key('π', { code: 'KeyP', altKey: true }), context)?.command).toBe('set-tool-pencil')
     expect(resolveShortcut(key('“', { code: 'BracketLeft', metaKey: true, altKey: true }), context)?.command).toBe('send-to-back')
     expect(resolveShortcut(key('‘', { code: 'BracketRight', metaKey: true, altKey: true }), context)?.command).toBe('bring-to-front')
-    expect(resolveShortcut(key('q', { code: 'KeyA' }), context)).toBeNull()
+    expect(resolveShortcut(key('q', { code: 'KeyA' }), context)?.command).toBe('set-tool-vector-lasso')
     expect(resolveShortcut(key('q', { code: 'KeyG', metaKey: true, altKey: true }), context)).toBeNull()
     expect(resolveShortcut(key('©', { code: 'KeyA', metaKey: true, altKey: true }), context)).toBeNull()
     expect(resolveShortcut(key('Ω', { code: 'KeyG', metaKey: true, altKey: true }), context)).toBeNull()

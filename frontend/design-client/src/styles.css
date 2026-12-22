@@ -3192,6 +3192,17 @@ fieldset.geometry-position, fieldset.geometry-frame-edges { border: 0; padding: 
   box-shadow: var(--workspace-shadow);
 }
 .property-variable-slot > button, .property-variable-field > button { justify-self: start; }
+.property-variable-slot[data-bound="true"]:not([data-preserve-field="true"]) {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+.property-variable-slot[data-bound="true"]:not([data-preserve-field="true"]) > .property-variable-picker-host {
+  grid-column: 1 / -1;
+}
+.property-variable-slot[data-bound="true"]:not([data-preserve-field="true"]) > button:not(.variable-capsule) {
+  justify-self: end;
+  flex-shrink: 0;
+}
 .property-variable-bound { display: flex; align-items: center; gap: 3px; min-width: 0; max-width: 100%; }
 .variable-capsule { display: flex; flex: 1 1 auto; gap: 4px; align-items: center; max-width: 100%; min-width: 0; padding: 2px 5px; font-size: 11px; }
 .variable-capsule b, .variable-capsule span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

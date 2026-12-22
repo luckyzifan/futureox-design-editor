@@ -189,11 +189,12 @@ export async function dispatchEditorShortcut(editor: Editor, event: ShortcutKey 
     return true
   }
   if (!event.repeat && !editor.interactionActive && !editor.state.busy) recordShortcutUse(binding)
-  if (action === 'open-command-search' || action === 'open-quick-insert' || action === 'open-sketch-components' || action === 'open-layer-find' || action === 'open-shortcut-reference') {
+  if (action === 'open-command-search' || action === 'open-quick-insert' || action === 'open-sketch-components' || action === 'open-layer-find' || action === 'open-layer-find-replace' || action === 'open-shortcut-reference') {
     if (!event.repeat && !editor.interactionActive) {
       if (action === 'open-command-search') requestCommandSearch(event.target)
       else if (action === 'open-quick-insert' || action === 'open-sketch-components') requestCommandSearch(event.target, 'components')
       else if (action === 'open-layer-find') requestLayerFind(event.target)
+      else if (action === 'open-layer-find-replace') requestLayerFind(event.target, 'replace')
       else requestShortcutReference(event.target)
     }
     return true

@@ -40,6 +40,7 @@ const titles: Partial<Record<ShortcutAction, readonly [string, string]>> = {
   'open-quick-insert': ['快速插入组件', 'Quick insert'],
   'open-sketch-components': ['组件视图', 'Components view'],
   'open-layer-find': ['搜索图层', 'Find layers'],
+  'open-layer-find-replace': ['查找并替换', 'Find and replace'],
   'open-agent-entry': ['打开智能助手', 'Open assistant'],
   'figma-run-last-plugin': ['运行上一个插件', 'Run last plugin'],
   'toggle-layout-guides': ['布局参考线', 'Layout guides'],

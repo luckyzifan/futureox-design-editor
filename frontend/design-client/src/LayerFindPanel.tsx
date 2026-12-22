@@ -34,6 +34,7 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
   const [mode, setMode] = useState<'find' | 'replace'>(() => layerFindMode())
   const [replacement, setReplacement] = useState('')
   const replaceInput = useRef<HTMLInputElement>(null)
+  const pendingReplaceFocus = useRef(false)
   const [scope, setScope] = useState<LayerFindScope>('page')
   const [matchCase, setMatchCase] = useState(false)
   const [wholeWords, setWholeWords] = useState(false)
@@ -75,10 +76,22 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
   useLayoutEffect(() => {
     const requested = layerFindMode()
     setMode(requested)
+    if (requested === 'replace' && input.current?.value) {
+      pendingReplaceFocus.current = true
+      replaceInput.current?.focus()
+      replaceInput.current?.select()
+      return
+    }
     const field = input.current
     field?.focus()
     field?.select()
   }, [generation, refocus])
+  useLayoutEffect(() => {
+    if (mode !== 'replace' || !pendingReplaceFocus.current) return
+    pendingReplaceFocus.current = false
+    replaceInput.current?.focus()
+    replaceInput.current?.select()
+  }, [mode, generation, refocus])
   useEffect(() => {
     const node = list.current
     if (!node || typeof ResizeObserver === 'undefined') return
@@ -152,13 +165,17 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
             : false
           if (remainingAfter) {
             replaceCursorRef.current = { nodeId: selected.id, offset: outcome.nextOffset }
-          } else {
+          } else if (next && next.id !== selected.id) {
             replaceCursorRef.current = null
-            if (next && next.id !== selected.id) locateLayerFindResult(editor, next)
+            locateLayerFindResult(editor, next)
+          } else {
+            // Keep the cursor past the just-replaced span so a superstring
+            // replacement (e.g. "Button" -> "Primary Button") does not loop.
+            replaceCursorRef.current = { nodeId: selected.id, offset: outcome.nextOffset }
           }
-        } else {
+        } else if (next && next.id !== selected.id) {
           replaceCursorRef.current = null
-          if (next && next.id !== selected.id) locateLayerFindResult(editor, next)
+          locateLayerFindResult(editor, next)
         }
       } else {
         replaceCursorRef.current = null
@@ -198,6 +215,24 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
       event.stopPropagation()
       move(event.key === 'ArrowUp' || (event.key === 'Enter' && event.shiftKey) ? -1 : 1)
     }
+    if ((event.key === 'Backspace' || event.key === 'Delete') && !(event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable="true"]'))) {
+      event.preventDefault()
+      event.stopPropagation()
+      return
+    }
+    if ((event.metaKey || event.ctrlKey) && event.altKey && !event.shiftKey && (event.code === 'KeyF' || event.key.toLowerCase() === 'f')) {
+      event.preventDefault()
+      event.stopPropagation()
+      pendingReplaceFocus.current = true
+      setFilterOpen(false)
+      if (mode === 'replace') {
+        replaceInput.current?.focus()
+        replaceInput.current?.select()
+      } else {
+        setMode('replace')
+      }
+      return
+    }
     if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 'f') {
       event.preventDefault()
       event.stopPropagation()
@@ -216,7 +251,7 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
     <div className="layer-find-toolbar">
       <div role="group" aria-label={text.findModeGroup} className="layer-find-group layer-find-mode-group">
         <button type="button" data-find-mode="find" aria-pressed={mode === 'find'} onClick={() => setMode('find')}>{text.findMode}</button>
-        <button type="button" data-find-mode="replace" aria-pressed={mode === 'replace'} onClick={() => { setMode('replace'); setFilterOpen(false) }}>{text.findReplace}</button>
+        <button type="button" data-find-mode="replace" aria-pressed={mode === 'replace'} onClick={() => { pendingReplaceFocus.current = true; setMode('replace'); setFilterOpen(false); if (mode === 'replace') replaceInput.current?.focus() }}>{text.findReplace}</button>
       </div>
       <div role="group" aria-label={text.findScopeGroup} className="layer-find-group layer-find-scope-group">
         <button type="button" aria-pressed={scope === 'page'} onClick={() => setScope('page')}>{text.findThisPage}</button>

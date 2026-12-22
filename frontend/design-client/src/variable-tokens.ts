@@ -1,5 +1,5 @@
 import { validColor } from './color'
-import type { DesignSystem, VariableCodeSyntax, VariableValue } from './design-system'
+import { collectionInheritanceChain, listEffectiveVariablesForCollection, type DesignSystem, type VariableCodeSyntax, type VariableValue } from './design-system'
 import { uid, type DesignDocument } from './model'
 import { validVariableCode, validVariableDescription } from './variable-editing'
 import { isPrototypeEasing } from './prototype'
@@ -24,13 +24,23 @@ export function exportVariableModeTokens(doc: DesignDocument, collectionId: stri
   if (!system || !collection) throw new Error('变量集合不存在')
   if (!collection.modes.includes(mode)) throw new Error('变量模式不存在')
   const root: Record<string, unknown> = {}
-  const variables = Object.entries(system.variables)
-    .filter(([, variable]) => variable.collection === collectionId)
-    .sort((a, b) => a[1].name.localeCompare(b[1].name) || a[0].localeCompare(b[0]))
-  for (const [id, variable] of variables) {
-    const raw = variable.values[mode]
+  const chainSet = collection.extendsCollectionId
+    ? new Set(collectionInheritanceChain(system, collectionId))
+    : undefined
+  const entries = collection.extendsCollectionId
+    ? listEffectiveVariablesForCollection(system, collectionId).map(entry => ({
+        id: entry.id,
+        variable: entry.variable,
+        raw: entry.effectiveValues[mode],
+      }))
+    : Object.entries(system.variables)
+        .filter(([, variable]) => variable.collection === collectionId)
+        .sort((a, b) => a[1].name.localeCompare(b[1].name) || a[0].localeCompare(b[0]))
+        .map(([id, variable]) => ({ id, variable, raw: variable.values[mode] }))
+  for (const { id, variable, raw } of entries) {
+    if (raw === undefined) continue
     const value = raw && typeof raw === 'object'
-      ? referenceFor(system, raw.alias, collectionId)
+      ? referenceFor(system, raw.alias, collectionId, chainSet)
       : raw
     // Native motion variables roundtrip as DTCG duration/cubicBezier tokens
     // instead of aborting the whole mode export.
@@ -185,11 +195,11 @@ function insertToken(root: Record<string, unknown>, parts: string[], token: Reco
   cursor[leaf] = token
 }
 
-function referenceFor(system: DesignSystem, id: string, collectionId: string) {
+function referenceFor(system: DesignSystem, id: string, collectionId: string, chainSet?: ReadonlySet<string>) {
   const target = system.variables[id]
   if (!target) throw new Error('别名目标不存在')
   const path = tokenParts(target.name).join('.')
-  if (target.collection === collectionId) return `{${path}}`
+  if (target.collection === collectionId || chainSet?.has(target.collection)) return `{${path}}`
   const collection = system.collections[target.collection]?.name
   if (!collection || /[.{}$]/.test(collection)) throw new Error(`变量「${target.name}」的集合名称不能写入别名`)
   return `{${collection}.${path}}`

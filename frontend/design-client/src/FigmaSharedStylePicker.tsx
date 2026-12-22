@@ -10,6 +10,7 @@ import {
   styleBindableSlots,
 } from './design-system'
 import { defaultTextStyle, uid, type DesignDocument, type DesignNode } from './model'
+import { isEffectivelyLocked } from './layer-lock'
 import { usePropertyText } from './property-interface-messages'
 import { inspectorDockLeft } from './ColorPickerPopover'
 import {
@@ -131,22 +132,25 @@ export function FigmaLinkedStyleBadge({ editor, node, field, onOpen }: {
   const linkedId = node.styleRefs?.[field]
   const linkedStyle = linkedId ? editor.state.doc.designSystem?.styles[linkedId] : undefined
   if (!linkedStyle) return null
+  const locked = isEffectivelyLocked(editor.state.doc, node.id, editor.parentMap()) || editor.state.busy || editor.interactionActive
   const [zhTitle, enTitle] = fieldLabels[field]
   return (
     <div className="figma-shared-style-pill" data-testid={`linked-style-${field}`} title={linkedStyle.name}>
       <FourDotIcon />
-      {onOpen ? <span className="figma-shared-style-name" role="button" tabIndex={0}
+      {onOpen ? <span className="figma-shared-style-name" role="button" tabIndex={locked ? -1 : 0}
+        aria-disabled={locked || undefined}
         aria-label={en ? `Change ${enTitle.toLowerCase()}` : `更换${zhTitle}`}
-        title={en ? 'Change style' : '更换样式'} onClick={onOpen}
+        title={en ? 'Change style' : '更换样式'} onClick={locked ? undefined : onOpen}
         onKeyDown={event => {
-          if (event.key !== 'Enter' && event.key !== ' ') return
+          if (locked || (event.key !== 'Enter' && event.key !== ' ')) return
           event.preventDefault(); event.stopPropagation(); onOpen()
         }}>{linkedStyle.name}</span> : <span>{linkedStyle.name}</span>}
       <button
         type="button"
         aria-label={en ? `Detach ${enTitle.toLowerCase()}` : `解除${zhTitle}`}
         title={en ? 'Detach style' : '解除样式'}
-        onClick={() => detachSharedStyleField(editor, node.id, field)}
+        disabled={locked}
+        onClick={() => { if (!locked) detachSharedStyleField(editor, node.id, field) }}
       >
         <Unlink2 size={11} aria-hidden="true" />
       </button>
@@ -154,12 +158,13 @@ export function FigmaLinkedStyleBadge({ editor, node, field, onOpen }: {
   )
 }
 
-export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, field, inlineBadge = false }: {
+export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, field, inlineBadge = false, showBadge = true }: {
   editor: Editor
   node?: DesignNode
   nodes?: DesignNode[]
   field: SharedStyleField
   inlineBadge?: boolean
+  showBadge?: boolean
 }) {
   const { locale } = usePropertyText()
   const en = locale === 'en'
@@ -334,7 +339,7 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
       for (const candidate of Object.values(draft.nodes)) {
         if (candidate.styleRefs) {
           for (const f of fields) {
-            if (candidate.styleRefs[f] === styleId) detachSharedStyleFieldInDraft(candidate, f, draft)
+            if (candidate.styleRefs?.[f] === styleId) detachSharedStyleFieldInDraft(candidate, f, draft)
           }
         }
         const overrides = candidate.instance?.overrides
@@ -388,23 +393,28 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
   }
 
   if (!node) return null
+  const parents = editor.parentMap()
+  const locked = targets.some(target => isEffectivelyLocked(doc, target.id, parents))
   return (
     <span ref={controlRef} className="figma-shared-style-control">
-      {(inlineBadge || linkedStyle) && node && linkedStyle &&
+      {showBadge && (inlineBadge || linkedStyle) && node && linkedStyle &&
         (targets.length === 1
           ? <FigmaLinkedStyleBadge editor={editor} node={node} field={field} onOpen={() => setOpen(value => !value)} />
           : <div className="figma-shared-style-pill" data-testid={`linked-style-${field}`} title={linkedStyle.name}>
               <FourDotIcon />
-              <span className="figma-shared-style-name" role="button" tabIndex={0} onClick={() => setOpen(value => !value)}>{linkedStyle.name}</span>
-              <button type="button" aria-label={en ? `Detach ${enTitle.toLowerCase()}` : `解除${zhTitle}`} title={en ? 'Detach style' : '解除样式'} onClick={detachStyle}>
+              <span className="figma-shared-style-name" role="button" tabIndex={locked ? -1 : 0} aria-disabled={locked || undefined}
+                onClick={locked ? undefined : () => setOpen(value => !value)}>{linkedStyle.name}</span>
+              <button type="button" aria-label={en ? `Detach ${enTitle.toLowerCase()}` : `解除${zhTitle}`} title={en ? 'Detach style' : '解除样式'}
+                disabled={locked} onClick={() => { if (!locked) detachStyle() }}>
                 <Unlink2 size={11} aria-hidden="true" />
               </button>
             </div>)}
-      {mixedLinked && (
+      {showBadge && mixedLinked && (
         <div className="figma-shared-style-pill figma-shared-style-mixed" data-testid={`linked-style-mixed-${field}`}>
           <FourDotIcon />
           <span>{en ? 'Mixed' : '混合'}</span>
-          <button type="button" aria-label={en ? `Detach ${enTitle.toLowerCase()}` : `解除${zhTitle}`} title={en ? 'Detach style' : '解除样式'} onClick={detachStyle}>
+          <button type="button" aria-label={en ? `Detach ${enTitle.toLowerCase()}` : `解除${zhTitle}`} title={en ? 'Detach style' : '解除样式'}
+            disabled={locked} onClick={() => { if (!locked) detachStyle() }}>
             <Unlink2 size={11} aria-hidden="true" />
           </button>
         </div>
@@ -418,7 +428,7 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
         title={label}
         aria-haspopup="dialog"
         aria-expanded={open}
-        disabled={editor.state.busy || editor.interactionActive || targets.some(target => target.locked)}
+        disabled={editor.state.busy || editor.interactionActive || locked}
         onClick={() => setOpen(value => !value)}
       >
         <FourDotIcon />
@@ -633,11 +643,12 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
   )
 }
 
-export function FigmaMultiSharedStylePicker({ editor, nodes, field, inlineBadge = false }: {
+export function FigmaMultiSharedStylePicker({ editor, nodes, field, inlineBadge = false, showBadge = true }: {
   editor: Editor
   nodes: DesignNode[]
   field: SharedStyleField
   inlineBadge?: boolean
+  showBadge?: boolean
 }) {
-  return <FigmaSharedStylePicker editor={editor} nodes={nodes} field={field} inlineBadge={inlineBadge} />
+  return <FigmaSharedStylePicker editor={editor} nodes={nodes} field={field} inlineBadge={inlineBadge} showBadge={showBadge} />
 }

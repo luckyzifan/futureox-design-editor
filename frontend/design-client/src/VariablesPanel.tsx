@@ -399,6 +399,27 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
       revealVariable(copies[0])
     }
   }
+  const duplicateRef = useRef(duplicate)
+  duplicateRef.current = duplicate
+  const selectedRowCountRef = useRef(selectedRows.size)
+  selectedRowCountRef.current = selectedRows.size
+  useEffect(() => {
+    if (!onReturnToCanvas) return
+    const onWindowKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.key !== 'Enter' || !event.shiftKey || event.metaKey || event.ctrlKey || event.altKey || event.isComposing || event.keyCode === 229) return
+      if (!selectedRowCountRef.current) return
+      const target = event.target instanceof Element ? event.target : null
+      if (target?.closest('input, textarea, select, [contenteditable="true"]')) return
+      const host = panelRef.current?.closest('#variables-workspace') ?? panelRef.current
+      if (target && target !== document.body && target !== document.documentElement && host && !host.contains(target)) return
+      if (document.querySelector('#variables-workspace .variables-removal, #variables-workspace .variables-details, .variables-context-menu')) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (!event.repeat) duplicateRef.current()
+    }
+    window.addEventListener('keydown', onWindowKeyDown)
+    return () => window.removeEventListener('keydown', onWindowKeyDown)
+  }, [onReturnToCanvas])
   const create = (kind: VariableKind) => {
     let id = ''
     if (run('新建变量', draft => { id = createVariable(draft, collectionId, kind, figma, locale) })) revealVariable(id)
@@ -750,12 +771,15 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
             const effective = effectiveMap?.get(id)
             const inherited = !!effective?.inherited
             const overridden = !!effective?.overridden
-            return <tr key={id} data-variable-id={id} data-inherited={inherited || undefined} data-overridden={overridden || undefined}
+            return <tr key={id} tabIndex={-1} data-variable-id={id} data-inherited={inherited || undefined} data-overridden={overridden || undefined}
             data-selected={selectedRows.has(id)} onContextMenu={event => {
               event.preventDefault()
               setContextMenu({ kind: 'variable', id, x: event.clientX, y: event.clientY })
             }} onClick={event => {
-              if (!(event.target as Element).closest('button,input,textarea,select,option')) pickRow(id, event)
+              if (!(event.target as Element).closest('button,input,textarea,select,option')) {
+                event.currentTarget.focus({ preventScroll: true })
+                pickRow(id, event)
+              }
             }}>
             <td><div className="variables-name-cell">
               <button type="button" className="variables-row-picker" aria-pressed={selectedRows.has(id)}

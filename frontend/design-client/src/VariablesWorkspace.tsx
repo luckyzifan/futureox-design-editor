@@ -53,8 +53,11 @@ export function VariablesWorkspace({ editor, floating, onToggleFloating, onClose
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.repeat || event.isComposing || event.keyCode === 229) return
+      const otherModal = [...document.querySelectorAll('[aria-modal="true"], [role="alertdialog"]')]
+        .some(el => el !== host.current)
       if (
-        document.querySelector('[aria-modal="true"], [role="alertdialog"], #variables-workspace .variables-removal, #variables-workspace .variables-details, .variables-context-menu') ||
+        otherModal ||
+        document.querySelector('#variables-workspace .variables-removal, #variables-workspace .variables-details, .variables-context-menu') ||
         [...document.querySelectorAll('[role="menu"]')].some(el => !el.closest('details:not([open])'))
       ) return
       const target = event.target
@@ -120,6 +123,7 @@ export function VariablesWorkspace({ editor, floating, onToggleFloating, onClose
     ? { width: 'Resize variables horizontally', height: 'Resize variables vertically', both: 'Resize variables window' }
     : { width: '调整变量浮窗宽度', height: '调整变量浮窗高度', both: '调整变量浮窗大小' }
   return <section ref={host} id="variables-workspace" className="variables-workspace" role="dialog"
+    aria-modal={!floating ? 'true' : undefined}
     data-floating={floating || undefined} aria-label={tr('本地变量')}
     style={floating ? { left: place.x, top: place.y, width: place.width, height: place.height } : undefined}>
     <div className="variables-workspace-scroll">

@@ -190,7 +190,7 @@ export function LayoutGuidePanel({ editor, frame, frames, ids, compact = false }
   const settings = tr('布局辅助线设置')
   const formatter = getNumberFormat(locale === 'en' ? 'en' : 'zh-CN', { maximumFractionDigits: 2 })
   return <section className="layout-guide-section">
-    <h3 id="layout-grid-settings" tabIndex={-1}>{tr('布局辅助线')}<span className="inspector-heading-actions"><FigmaSharedStylePicker editor={editor} nodes={targetFrames} field="layoutGrids" />{add}</span></h3>
+    <h3 id="layout-grid-settings" tabIndex={-1}>{tr('布局辅助线')}<span className="inspector-heading-actions"><FigmaSharedStylePicker editor={editor} nodes={targetFrames} field="layoutGrids" showBadge={targetFrames.length > 1} />{add}</span></h3>
     {targetFrames.length === 1 && <FigmaLinkedStyleBadge editor={editor} node={frame} field="layoutGrids" />}
     {mixed && <p className="figma-type-mixed" data-testid="layout-guide-mixed">{tr('混合')}</p>}
     {grids.map((value, index) => {
