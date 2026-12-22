@@ -3200,16 +3200,22 @@ export class Editor {
     if (this.state.doc.nodes[id]?.instance) this.select([id])
     return id
   }
+  private isInstanceLocked(id: string | undefined, owner?: string, doc = this.state.doc) {
+    if (!id) return false
+    const parents = this.parentMap(doc), root = owner ?? Components.instanceOwner(doc, id)
+    return isEffectivelyLocked(doc, id, parents) || (!!root && isEffectivelyLocked(doc, root, parents))
+  }
   detachInstance(id = this.state.selection[0]) {
     const owner = Components.instanceOwner(this.state.doc, id)
-    if (owner) this.change('分离实例', (d) => Components.detach(d, owner))
+    if (owner && !this.isInstanceLocked(id, owner)) this.change('分离实例', (d) => Components.detach(d, owner))
   }
   resetInstance(id = this.state.selection[0]) {
-    this.change('重置实例覆盖', (d) => Components.resetInstance(d, id))
+    if (!this.isInstanceLocked(id)) this.change('重置实例覆盖', (d) => Components.resetInstance(d, id))
   }
   swapInstance(id: string, target: string, keepSize?:boolean) {
     const {uiMode,locale}=interfacePreference.getSnapshot()
     return this.change('替换组件实例', (d) => {
+      if (this.isInstanceLocked(id, undefined, d)) throw new Error('图层已锁定')
       if (uiMode === 'sketch') {
         const node = d.nodes[id]
         const owner = node?.instanceOrigin ? d.nodes[node.instanceOrigin.owner] : undefined
@@ -3230,9 +3236,10 @@ export class Editor {
     this.change('移除内容插槽', d => ComponentSlots.removeSlot(d, componentId, slotId))
   }
   assignComponentSlot(instanceId: string, slotId: string, roots: string[] | null) {
-    this.change('设置插槽内容', d => ComponentSlots.assignSlot(d, instanceId, slotId, roots))
+    if (!this.isInstanceLocked(instanceId)) this.change('设置插槽内容', d => ComponentSlots.assignSlot(d, instanceId, slotId, roots))
   }
   setComponentProperty(id: string, key: string, value: string | boolean) {
+    if (this.isInstanceLocked(id)) return
     this.change('修改组件属性', (d) => {
       const instance = d.nodes[id]?.instance
       const source = instance && d.nodes[instance.componentId]
@@ -3260,6 +3267,7 @@ export class Editor {
     )
   }
   setSketchTextOverride(childId: string, value: string, options?: { explicitBlank?: boolean }) {
+    if (this.isInstanceLocked(childId)) return
     const { uiMode, locale } = interfacePreference.getSnapshot()
     this.change(
       !options?.explicitBlank && value === '' ? '重置实例文字覆盖' : '覆盖实例文字',
@@ -3306,6 +3314,7 @@ export class Editor {
     if (this.state.doc.nodes[id]?.componentSet) this.select([id])
   }
   switchVariant(id: string, axis: string, value: string) {
+    if (this.isInstanceLocked(id)) return
     const { uiMode, locale, sketchPreserveInstanceSize } = interfacePreference.getSnapshot()
     this.change('切换组件变体', (d) => Components.switchVariant(d, id, axis, value,
       uiMode === 'sketch' ? locale : undefined, uiMode === 'sketch' ? sketchPreserveInstanceSize : undefined))

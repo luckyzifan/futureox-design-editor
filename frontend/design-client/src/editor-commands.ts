@@ -1793,7 +1793,10 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         requestSketchSelectionReplacement(editor,'text')
         break
       case 'create-component': {
-        if (interfacePreference.getSnapshot().uiMode !== 'sketch') { editor.createComponent(); break }
+        if (interfacePreference.getSnapshot().uiMode !== 'sketch') {
+          if (!lockedSelectionIds(editor).length) editor.createComponent()
+          break
+        }
         const action = sketchComponentAction(before, editor.topSelection(), editor.parentMap(before))
         if (!action.enabled || lockedSelectionIds(editor).length) break
         if (action.kind === 'add') editor.addVariant(action.source)

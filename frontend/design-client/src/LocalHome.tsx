@@ -19,6 +19,7 @@ import {
   visibleHomeEntries, type HomeFolder, type HomeOrganization, type HomeSection, type HomeSortDirection, type HomeSortKey,
 } from './home-organization'
 import { isSafeHomeThumbnail, isSupportedHomeDropFile, useLocalHomeMeta } from './local-home-meta'
+import { sketchLibraryRecords, sketchLibrarySourceFile, subscribeSketchLibraryRegistry, type SketchLibraryRecord } from './sketch-library-registry'
 import './local-home.css'
 
 /** Initial Home never mounts the renderer. Once entered, retain its component
@@ -46,7 +47,18 @@ function mergeHomeEntries(previous:HomeEntry[],next:HomeEntry[]):HomeEntry[]{
  return [...previous,...next.filter(entry=>!seen.has(entry.id))]
 }
 const NO_HOME_OPEN_IDS: readonly string[] = []
+const EMPTY_LIBRARY_RECORDS: readonly SketchLibraryRecord[] = []
 const subscribeNoHomeIds = () => () => {}
+
+export type HomeLibraryEntry = {
+  id: string
+  name: string
+  version?: number
+  sourceName?: string
+  enabled?: boolean
+  installed?: boolean
+  canOpen?: boolean
+}
 
 /** Clamp a floating menu box inside all four viewport edges, flipping above
  * an anchor when requested and capping height when the menu is taller than the viewport. */
@@ -82,14 +94,16 @@ export function clampFloatingMenuPosition(input: {
   return { left, top, ...(needsScroll ? { maxHeight: availableHeight } : {}) }
 }
 
-export function LocalHome({source,ready,busy=false,startupError,importError,currentName,chooseLayout=false,libraries=[],onResume,onContinue,onNew,onNewSpecification,onOpenFile,onDropFiles,onCreateTemplate,onSettings}: {
+export function LocalHome({source,ready,busy=false,startupError,importError,currentName,chooseLayout=false,libraries=[],onOpenLibrary,onManageLibraries,onResume,onContinue,onNew,onNewSpecification,onOpenFile,onDropFiles,onCreateTemplate,onSettings}: {
  source:HomeSource;ready:boolean;busy?:boolean;startupError?:string;importError?:string;currentName:string;chooseLayout?:boolean
- libraries?:readonly {id:string;name:string}[]
+ libraries?:readonly HomeLibraryEntry[]
+ onOpenLibrary?:(id:string)=>Promise<boolean>|void;onManageLibraries?:()=>void
  onResume:()=>void;onContinue?:(recentId?:string)=>Promise<boolean>;onNew:()=>Promise<boolean>;onNewSpecification?:()=>Promise<boolean>
  onCreateTemplate?:(id:string)=>Promise<boolean>;onOpenFile:()=>Promise<boolean|'pending'>;onDropFiles?:(files:File[])=>Promise<boolean|'pending'>|void;onSettings:()=>void
 }) {
  const { locale, uiMode } = useInterfacePreferences()
  const homeMeta = useLocalHomeMeta()
+ const persistedLibraries = useSyncExternalStore(subscribeSketchLibraryRegistry, sketchLibraryRecords, () => EMPTY_LIBRARY_RECORDS)
  const [dragOver,setDragOver]=useState(false)
  const text = useInterfaceText()
  const [layoutEntry] = useState(chooseLayout)
@@ -477,7 +491,36 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
  const activeFolder=organization.folders.find(folder=>folder.id===folderId)
  const searchNeedle=query.trim().toLocaleLowerCase()
  const filteredTemplates=homeTemplates.filter(template=>template.name.toLocaleLowerCase().includes(searchNeedle)||text[templateLabel(template.id)].toLocaleLowerCase().includes(searchNeedle))
- const filteredLibraries=libraries.filter(library=>library.name.toLocaleLowerCase().includes(searchNeedle))
+ const mergedLibraries = useMemo<HomeLibraryEntry[]>(() => {
+  const byKey = new Map<string, HomeLibraryEntry>()
+  for (const record of persistedLibraries) {
+   const source = sketchLibrarySourceFile(record.id, record.digest)
+   byKey.set(record.id.toLowerCase(), {
+    id: record.id,
+    name: record.name,
+    version: record.version,
+    sourceName: record.sourceName,
+    enabled: record.enabled,
+    canOpen: Boolean(record.workingId || record.packageJson || source?.file || source?.workingId),
+   })
+  }
+  for (const library of libraries) {
+   const key = library.id.toLowerCase()
+   const existing = byKey.get(key)
+   byKey.set(key, {
+    ...existing,
+    ...library,
+    name: library.name || existing?.name || library.id,
+    version: library.version ?? existing?.version,
+    sourceName: library.sourceName ?? existing?.sourceName,
+    enabled: library.enabled ?? existing?.enabled,
+    installed: library.installed ?? true,
+    canOpen: library.canOpen ?? existing?.canOpen ?? false,
+   })
+  }
+  return [...byKey.values()].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
+ }, [libraries, persistedLibraries])
+ const filteredLibraries=mergedLibraries.filter(library=>library.name.toLocaleLowerCase().includes(searchNeedle)||(library.sourceName?.toLocaleLowerCase().includes(searchNeedle)??false))
  async function trashIds(ids:string[],restore:boolean):Promise<boolean|'handled'>{
   const op=restore?latest.current.ops?.restore:latest.current.ops?.trash
   const targets=ids.filter(id=>orderedIdSet.has(id))
@@ -662,7 +705,22 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
    {!ready&&<p className="activity-line" role={startupError?"alert":"status"}>{shown(startupError||"正在读取本机设计…")} {shown("文档操作暂不可用，仍可调整本机设置。")}{!startupError&&<span className="activity-track" aria-hidden="true"><i/></span>}</p>}
    {showSearch&&<div className="local-home-filter"><label><Search size={16}/><input ref={search} aria-label={text.searchRecentDesigns} placeholder={text.searchDesignNames} value={query} onChange={e=>setQuery(e.target.value)}/></label>{showFiles&&<><button type="button" disabled={loading||disabled} onClick={()=>void (section==='trash'&&(source.listDeletedPage??source.listDeleted??source.listTrash)?reloadDeleted():refresh())}>{text.refresh}</button><AppSelect<'all'|'fd'|'fig'|'sketch'> ariaLabel={text.homeFormatFilter} value={format} onChange={setFormat} minMenuWidth={120} options={[{value:'all',label:text.homeFormatAll},{value:'fd',label:'.fd'},{value:'fig',label:'.fig'},{value:'sketch',label:'.sketch'}]}/><div role="group" aria-label={text.fileDisplay}><button type="button" aria-label={text.gridDisplay} aria-pressed={layout==='grid'} onClick={()=>setLayout('grid')}><Grid2X2 size={17}/></button><button type="button" aria-label={text.listDisplay} aria-pressed={layout==='list'} onClick={()=>setLayout('list')}><List size={17}/></button></div><div role="group" className="local-home-sort" aria-label={text.sortDesigns}><button type="button" aria-pressed={sort==='updated'} onClick={()=>chooseSort('updated')}>{text.sortByUpdated}</button><button type="button" aria-pressed={sort==='name'} onClick={()=>chooseSort('name')}>{text.sortByName}</button><button type="button" data-home-sort-direction={direction} aria-pressed={direction==='asc'} onClick={()=>setDirection(value=>value==='asc'?'desc':'asc')}>{direction==='asc'?text.homeSortAscending:text.homeSortDescending}</button></div></>}</div>}
    {section==='templates'&&<div className="local-home-templates" aria-label={text.homeTemplates}>{filteredTemplates.length?filteredTemplates.map(template=><button key={template.id} type="button" data-home-template={template.id} disabled={disabled||!onCreateTemplate} onClick={()=>void run(()=>onCreateTemplate!(template.id))}><span className="local-home-placeholder" aria-hidden="true"><LayoutTemplate size={28}/></span><span className="local-home-file-meta"><strong>{text[templateLabel(template.id)]}</strong><small>{'sizes' in template?template.sizes.join(' · '):`${template.width} × ${template.height}`}</small></span></button>):<p className="local-home-empty">{text.noMatchingDesigns}</p>}</div>}
-   {section==='libraries'&&<div className="local-home-libraries" aria-label={text.homeLibraries}>{!libraries.length?<p className="local-home-empty">{text.homeLibrariesEmpty}</p>:filteredLibraries.length?filteredLibraries.map(library=><div className="local-home-folder" key={library.id}><Library size={16}/><strong>{library.name}</strong></div>):<p className="local-home-empty">{text.noMatchingDesigns}</p>}</div>}
+   {section==='libraries'&&<div className="local-home-libraries" aria-label={text.homeLibraries}>
+    {onManageLibraries&&<div className="local-home-library-toolbar"><button type="button" data-home-library-action="manage-all" disabled={disabled} onClick={onManageLibraries}>{text.homeManageLibraries}</button></div>}
+    {!mergedLibraries.length?<p className="local-home-empty">{text.homeLibrariesEmpty}</p>:filteredLibraries.length?filteredLibraries.map(library=><div className="local-home-folder" key={library.id} data-home-library-id={library.id}>
+     <Library size={16}/>
+     <div className="local-home-library-meta">
+      <strong>{library.name}</strong>
+      <small>
+       {[library.version?`v${library.version}`:'',library.installed?text.homeLibraryInstalled:'',library.enabled?text.homeLibraryEnabled:'',library.sourceName||''].filter(Boolean).join(' · ')}
+      </small>
+     </div>
+     <div className="local-home-library-actions">
+      {onOpenLibrary&&<button type="button" data-home-library-action="open" disabled={disabled||!library.canOpen} onClick={()=>void run(async()=>(await onOpenLibrary(library.id))!==false)}>{text.homeOpenLibrary}</button>}
+      {onManageLibraries&&<button type="button" data-home-library-action="manage" disabled={disabled} onClick={onManageLibraries}>{text.homeManageLibraries}</button>}
+     </div>
+    </div>):<p className="local-home-empty">{text.noMatchingDesigns}</p>}
+   </div>}
    {section==='projects'&&!folderId&&<div className="local-home-folders" aria-label={text.homeProjects}>
     <div className="local-home-folder-create">{folderDraft===null?<button type="button" disabled={disabled} onClick={startNewFolder}>{text.homeNewFolder}</button>:<input aria-label={text.homeFolderName} value={folderDraft} autoFocus onChange={e=>setFolderDraft(e.target.value)} onKeyDown={e=>{if(e.nativeEvent.isComposing||e.nativeEvent.keyCode===229)return;if(e.key==='Enter'&&!e.repeat){e.preventDefault();submitNewFolder(e.currentTarget.value)}if(e.key==='Escape'){e.preventDefault();e.stopPropagation();cancelNewFolder()}}} onBlur={e=>submitNewFolder(e.currentTarget.value)}/>}</div>
     {organization.folders.map(folder=>{const renamingFolder=folderRenaming?.id===folder.id;return <div className="local-home-folder" key={folder.id}>

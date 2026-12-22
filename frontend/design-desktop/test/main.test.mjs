@@ -131,6 +131,11 @@ async function host({ platform = 'darwin', savedWindow, startupFiles = [], gpuWo
       this.destroyed = true
     }
     setDocumentEdited() {}
+    setTitle(title) {
+      this.title = title
+      state.windowTitles = state.windowTitles || []
+      state.windowTitles.push(title)
+    }
     setRepresentedFilename(filePath) {
       this.representedFilename = filePath
       state.representedFilenames = state.representedFilenames || []
@@ -2488,6 +2493,25 @@ test('actual main rejects unsupported locale and forged sender without changing 
     assert.equal(state.requests.length, before)
     assert.equal((await state.invoke('set-interface-locale', 'en')).status, 'ok')
     assert.ok(state.menu.find(item => item.label === 'File'))
+  } finally { await state.dispose() }
+})
+
+test('#5033 set-window-title syncs BrowserWindow title with active document name and preserves it across locale switches', async () => {
+  const state = await host()
+  try {
+    assert.equal((await state.invoke('set-window-title', 'Design System Alpha')).status, 'ok')
+    assert.equal(state.window.title, 'Design System Alpha — Futureox Design · 设计工作室')
+    assert.equal((await state.invoke('set-interface-locale', 'en')).status, 'ok')
+    assert.equal(state.window.title, 'Design System Alpha — Futureox Design · Design Studio')
+    assert.equal((await state.invoke('set-window-title', '  Banner\u0007\nDraft  ')).status, 'ok')
+    assert.equal(state.window.title, 'BannerDraft — Futureox Design · Design Studio')
+    assert.equal((await state.invoke('set-window-title', '')).status, 'ok')
+    assert.equal(state.window.title, 'Futureox Design · Design Studio')
+    assert.equal((await state.invoke('set-window-title', 123)).status, 'error')
+    await assert.rejects(
+      state.invoke('set-window-title', 'Spoofed', { sender: state.window.webContents, senderFrame: { url: 'design-app://app/index.html' } }),
+      /Untrusted desktop IPC sender/,
+    )
   } finally { await state.dispose() }
 })
 

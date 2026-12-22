@@ -431,6 +431,7 @@ contextBridge.exposeInMainWorld(
     }),
     initialInterfaceLocale: locale === 'en' || locale === 'zh-CN' ? locale : undefined,
     setInterfaceLocale: locale => invoke('set-interface-locale', locale),
+    setWindowTitle: title => invoke('set-window-title', title),
     setInterfaceMode: mode => invoke('set-interface-mode', mode),
     ...(process.platform === 'linux' ? {
       linuxMenuModel: () => invoke('linux-menu-model'),

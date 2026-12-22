@@ -536,6 +536,7 @@ export interface DesktopBridge {
   }
   readonly initialInterfaceLocale?: 'zh-CN' | 'en'
   setInterfaceLocale?(locale: 'zh-CN' | 'en'): Promise<DesktopResult>
+  setWindowTitle?(title: string): Promise<DesktopResult>
   setInterfaceMode?(mode: 'figma' | 'sketch'): Promise<DesktopResult>
   linuxMenuModel?(): Promise<DesktopResult<{
     mode: 'figma' | 'sketch'

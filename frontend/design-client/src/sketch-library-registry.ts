@@ -391,6 +391,15 @@ function recordPackage(record: SketchLibraryRecord): LibraryPackage | undefined 
   }
 }
 
+export function sketchLibraryPackage(id: string, digest?: string): LibraryPackage | undefined {
+  load()
+  refreshFromStorage()
+  const record = records.find(
+    item => item.id.toLowerCase() === id.toLowerCase() && (digest === undefined || item.digest === digest),
+  )
+  return record ? recordPackage(record) : undefined
+}
+
 /** Make enabled application-level libraries available in a local document.
  * Returns the number of libraries installed into this document. */
 export function applyRegisteredSketchLibraries(editor: Editor) {
@@ -406,9 +415,10 @@ export function applyRegisteredSketchLibraries(editor: Editor) {
     const current = doc.designSystem?.libraries[record.id]
     if (current?.digest === pkg.digest) continue
     const release = current && current.version >= pkg.version ? { ...pkg, version: current.version + 1 } : pkg
+    const isDesignSnapshot = /\.(fig|fd)$/i.test(record.sourceName ?? '')
     try {
       const result = editor.change('同步组件库', draft => {
-        installLibrary(draft, release)
+        installLibrary(draft, release, isDesignSnapshot)
       })
       if (result.status === 'committed') installed += 1
     } catch {
