@@ -508,9 +508,11 @@ describe('#5132 local text baseline offset attribute and rendering', () => {
     const run = await openPlugin(editor, sketchBundle('qa.sketch.baseline.native', `
       function onRun() {
         const out = { settingsVersion: require('sketch/settings').version.sketch, native: [], telemetry: [] }
-        try { NSURL.URLWithString('https://example.invalid/collect'); out.telemetry.push('none') } catch (error) { out.telemetry.push(String(error.message)) }
+        try { NSWorkspace.sharedWorkspace().openURL(NSURL.URLWithString('https://example.invalid/collect')); out.telemetry.push('none') } catch (error) { out.telemetry.push(String(error.message)) }
         try { NSURLSession.sharedSession(); out.telemetry.push('none') } catch (error) { out.telemetry.push(String(error.message)) }
-        try { NSApplication.sharedApplication(); out.native.push('none') } catch (error) { out.native.push(String(error.message)) }
+        try { NSURLConnection.alloc(); out.telemetry.push('none') } catch (error) { out.telemetry.push(String(error.message)) }
+        try { NSPopUpButton.alloc(); out.native.push('none') } catch (error) { out.native.push(String(error.message)) }
+        try { NSFileHandle.alloc(); out.native.push('none') } catch (error) { out.native.push(String(error.message)) }
         figma.ui.postMessage(out)
       }
     `), { onPostMessage: message => posts.push(message) })
