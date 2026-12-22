@@ -2,7 +2,7 @@ import { executeDesignSystemOperation } from '../automation/design-system'
 import { componentLibraryOwners, effectiveNodeVariableModes, variableValue, type DesignSystem } from '../design-system'
 import { produceDocumentDraft } from '../document-patch'
 import { allParents } from '../geometry'
-import { defaultTextStyle, LAYOUT_GAP_LIMIT, type DesignDocument, type DesignNode, type Paint, type TextStyle } from '../model'
+import { defaultSizing, defaultTextStyle, LAYOUT_GAP_LIMIT, type DesignDocument, type DesignNode, type Paint, type TextStyle } from '../model'
 import { NUMBER_BINDING_PATHS, variableVisibleForBinding, type Variable } from '../variable-editing'
 import { lintDesignDocument, parseCssColorUnclamped } from './design-linter'
 
@@ -45,6 +45,7 @@ const choiceLimit = 5
 const typographyPath = (path: string) => path === 'fontSize' || path.startsWith('textStyle.')
 const libraryNamespace = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i
 const defaultTypography = defaultTextStyle()
+const defaultSizeLimits = defaultSizing()
 
 function numberBound(values: readonly NumberBucket[], target: number, includeEqual = false) {
   let lo = 0, hi = values.length
@@ -126,10 +127,26 @@ function numericFields(node: DesignNode, system?: DesignSystem): NumericField[] 
       case 'textStyle.letterSpacing': add(path, typography.letterSpacing, -1000, 1000); break
       case 'textStyle.paragraphSpacing': add(path, typography.paragraphSpacing ?? 0, 0, 10000); break
       case 'textStyle.paragraphIndent': add(path, typography.paragraphIndent ?? 0, -10000, 10000); break
-      case 'sizing.minWidth': add(path, node.sizing?.minWidth, .01, node.sizing?.maxWidth); break
-      case 'sizing.minHeight': add(path, node.sizing?.minHeight, .01, node.sizing?.maxHeight); break
-      case 'sizing.maxWidth': add(path, node.sizing?.maxWidth, node.sizing?.minWidth ?? .01); break
-      case 'sizing.maxHeight': add(path, node.sizing?.maxHeight, node.sizing?.minHeight ?? .01); break
+      case 'sizing.minWidth':
+        if (node.sizing?.minWidth !== undefined && (node.sizing.minWidth > defaultSizeLimits.minWidth || Boolean(node.bindings?.[path]))) {
+          add(path, node.sizing.minWidth, .01, node.sizing.maxWidth)
+        }
+        break
+      case 'sizing.minHeight':
+        if (node.sizing?.minHeight !== undefined && (node.sizing.minHeight > defaultSizeLimits.minHeight || Boolean(node.bindings?.[path]))) {
+          add(path, node.sizing.minHeight, .01, node.sizing.maxHeight)
+        }
+        break
+      case 'sizing.maxWidth':
+        if (node.sizing?.maxWidth !== undefined && (node.sizing.maxWidth < defaultSizeLimits.maxWidth || Boolean(node.bindings?.[path]))) {
+          add(path, node.sizing.maxWidth, node.sizing.minWidth ?? .01)
+        }
+        break
+      case 'sizing.maxHeight':
+        if (node.sizing?.maxHeight !== undefined && (node.sizing.maxHeight < defaultSizeLimits.maxHeight || Boolean(node.bindings?.[path]))) {
+          add(path, node.sizing.maxHeight, node.sizing.minHeight ?? .01)
+        }
+        break
     }
   }
   activeLayout?.padding.forEach((value, i) => add(`layout.padding.${i}`, value, 0, 1e5))

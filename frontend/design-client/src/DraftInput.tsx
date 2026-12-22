@@ -1,13 +1,13 @@
 import { usePropertyText } from './property-interface-messages'
 import { createInputDiagnostics, InputFamily, InputPhase } from './input-diagnostics'
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type InputHTMLAttributes } from 'react'
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type InputHTMLAttributes, type MutableRefObject } from 'react'
 import type { Editor } from './engine'
 import { PendingEditContext } from './pending-edit-context'
 import { pendingEditsChanged, registerPendingEdit } from './pending-edits'
 
 /** Deferred document field: preserve invalid/conflicting drafts and veto lifecycle boundaries. */
 export function DraftInput({ value, onCommit, validate = () => true, normalize = (value) => value,
-  editor: explicitEditor, diagnosticFamily = InputFamily.generic, selectOnMount, ...props }: Omit<InputHTMLAttributes<HTMLInputElement>, 'value' | 'defaultValue' | 'onChange'> & {
+  editor: explicitEditor, diagnosticFamily = InputFamily.generic, selectOnMount, resetRef, ...props }: Omit<InputHTMLAttributes<HTMLInputElement>, 'value' | 'defaultValue' | 'onChange'> & {
   value: string
   onCommit: (value: string) => void
   validate?: (value: string) => boolean
@@ -16,6 +16,8 @@ export function DraftInput({ value, onCommit, validate = () => true, normalize =
   diagnosticFamily?: number
   /** Select the whole value once the field is mounted, for fields that replace it. */
   selectOnMount?: boolean
+  /** Imperative clean-draft reset for callers that apply a draft outside Enter/blur (e.g. ArrowUp/Down). */
+  resetRef?: MutableRefObject<(() => void) | null>
 }) {
   const { tr } = usePropertyText()
   const inherited = useContext(PendingEditContext), editor = explicitEditor || inherited
@@ -66,6 +68,24 @@ export function DraftInput({ value, onCommit, validate = () => true, normalize =
     return true
   }
   const commit = useRef(finish); commit.current = finish
+  const reset = () => {
+    composing.current = false
+    original.current = value
+    latest.current = value
+    setDraft(value)
+    if (input.current) {
+      input.current.value = value
+      input.current.setCustomValidity('')
+    }
+    session.current = editor?.sessionGeneration
+    changed()
+  }
+  const resetCallback = useRef(reset); resetCallback.current = reset
+  useLayoutEffect(() => {
+    if (!resetRef) return
+    resetRef.current = () => resetCallback.current()
+    return () => { resetRef.current = null }
+  }, [resetRef])
   // `autoFocus` on the input has already run (children commit first). A focus
   // handler is not enough here: a window without focus never dispatches focus
   // events, while typed text still reaches the field.

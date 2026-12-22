@@ -424,11 +424,11 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   setFolderUndo(null);setNotice(text.homeFolderRestored)
  }
  function chooseSection(next:HomeSection){
-  setSection(next);setFolderId(null);setQuery('');setFolderDraft(null);folderCommit.current=false
+  setSection(next);setFolderId(null);setQuery('');setFormat('all');setFolderDraft(null);folderCommit.current=false
   setSelected([]);anchor.current=null;shift.current=false;setMenu(null);setRenaming(null);setFolderRenaming(null)
  }
  function openFolder(id:string|null){
-  setFolderId(id);setQuery('');setFolderDraft(null);folderCommit.current=false
+  setFolderId(id);setQuery('');setFormat('all');setFolderDraft(null);folderCommit.current=false
   setSelected([]);anchor.current=null;shift.current=false;setMenu(null);setRenaming(null);setFolderRenaming(null)
  }
  function toggleSelected(id:string,shiftKey:boolean){
@@ -526,8 +526,10 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
     const current = source.currentId === entry.id
     const isOpen = openIdSet.has(entry.id)
     const entryFormat = homeFileFormat(entry.name, entry.format ?? homeMeta.formats[entry.id])
+    const starred=starredSet.has(entry.id)
+    const menuOpen=menu?.id===entry.id
     const previewUrl = previews[`${entry.id}:${entry.revision}`] ?? (isSafeHomeThumbnail(entry.thumbnail) ? entry.thumbnail : undefined) ?? homeMeta.thumbnails[entry.id]
-    const card = <><span className="local-home-placeholder" aria-hidden="true">{previewUrl?<img className="local-home-thumb" alt="" src={previewUrl}/>:<FileMark kind={entryFormat} size={40}/>}<span className="local-home-format-badge">.{entryFormat}</span></span>
+    const card = <><span className="local-home-placeholder" aria-hidden="true">{previewUrl?<img className="local-home-thumb" alt="" src={previewUrl}/>:<FileMark kind={entryFormat} size={40}/>}<span className="local-home-format-badge">.{entryFormat}</span>{starred&&<span className="local-home-star-badge" data-testid="home-entry-starred" title={text.homeStarred}><Star size={12} fill="currentColor" aria-hidden="true"/></span>}</span>
      <span className="local-home-file-meta">
       {editing
        ?<input className="local-home-rename" aria-label={text.renameDesignField} defaultValue={editing.name} autoFocus
@@ -540,13 +542,12 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
       <small>{meta}</small>
      </span></>
     const ops=latest.current.ops
-    const starred=starredSet.has(entry.id)
     const column=virtualIndex===undefined?0:virtualIndex%virtualColumnCount
     const row=virtualIndex===undefined?0:Math.floor(virtualIndex/virtualColumnCount)
     const virtualStyle=virtualIndex===undefined||!virtualized?undefined:layout==='list'
      ?{position:'absolute' as const,top:row*virtualRowHeight,left:0,width:'100%',height:virtualRowHeight-virtualGap}
      :{position:'absolute' as const,top:row*virtualRowHeight,left:`calc(${(column*100)/virtualColumnCount}% + ${(column*virtualGap)/virtualColumnCount}px)`,width:`calc(${100/virtualColumnCount}% - ${(virtualGap*(virtualColumnCount-1))/virtualColumnCount}px)`,height:virtualRowHeight-virtualGap}
-    return <div className="local-home-entry" key={entry.id} style={virtualStyle} data-selected={visibleSelectedSet.has(entry.id)||undefined} onContextMenu={e=>{
+    return <div className="local-home-entry" key={entry.id} style={virtualStyle} data-selected={visibleSelectedSet.has(entry.id)||undefined} data-starred={starred?'true':undefined} data-menu-open={menuOpen?'true':undefined} onContextMenu={e=>{
       if(disabled)return
       e.preventDefault()
       openEntryMenu(entry.id,'cursor',e.clientX,e.clientY,e.currentTarget.querySelector<HTMLButtonElement>('.local-home-entry-menu'))
@@ -589,7 +590,8 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
     </div>}
    </div>
  }
- return <section ref={root} className="local-home" data-local-drop-zone="true" data-ui-mode={uiMode} data-drop-active={dragOver ? 'true' : undefined} aria-label={text.localDesignHome} aria-busy={loading||working||!ready} onScroll={e=>{if(virtualized&&e.target===e.currentTarget)setHomeScrollTop(e.currentTarget.scrollTop)}} onKeyUp={e=>e.stopPropagation()} onClick={e=>{if(menu&&!(e.target instanceof Element&&e.target.closest('.local-home-entry-menu,.local-home-entry-actions')))dismissEntryMenu(false)}} onKeyDown={onHomeKeyDown} onDragOver={e=>{e.preventDefault();if(!disabled)setDragOver(true)}} onDragLeave={e=>{if(e.currentTarget===e.target)setDragOver(false)}} onDrop={handleDrop}>
+ const filtered=Boolean(query.trim())||format!=='all'
+ return <section ref={root} className="local-home" data-local-drop-zone="true" data-ui-mode={uiMode} data-drop-active={dragOver ? 'true' : undefined} aria-label={text.localDesignHome} aria-busy={loading||working||!ready} onKeyUp={e=>e.stopPropagation()} onClick={e=>{if(menu&&!(e.target instanceof Element&&e.target.closest('.local-home-entry-menu,.local-home-entry-actions')))dismissEntryMenu(false)}} onKeyDown={onHomeKeyDown} onDragOver={e=>{e.preventDefault();if(!disabled)setDragOver(true)}} onDragLeave={e=>{if(e.currentTarget===e.target)setDragOver(false)}} onDrop={handleDrop}>
   <aside className="local-home-sidebar"><div className="local-home-brand"><img className="brand-mark" src={webPath('/branding/futureox-desgin.svg')} width="28" height="28" alt="" /><strong>Futureox Design</strong></div><div className="local-home-identity"><span aria-hidden="true">a</span><div><strong>admin</strong><small>{text.localWorkspace}</small></div></div>
    <nav aria-label={text.homeSections}>{SECTIONS.map(id=>{const Icon=sectionIcon(id);return <button key={id} type="button" data-home-section={id} aria-current={section===id?'page':undefined} onClick={()=>chooseSection(id)}><Icon size={16}/>{id==='recent'?text.homeRecent:sectionTitle[id]}</button>})}</nav>
    <nav aria-label={text.settingsTitle}>
@@ -609,7 +611,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
     <button type="button" disabled={disabled} onClick={()=>void run(onOpenFile)}><FolderOpen size={17}/>{text.openDesignFile}</button>
    </div>
    {section==='trash'&&<div className="local-home-actions">
-    <button type="button" className="danger local-home-empty-trash" data-destructive="true" data-testid="home-empty-trash" disabled={disabled||!deletedEntries.length||!source.ops?.emptyTrash}
+    <button type="button" className="danger local-home-empty-trash" data-destructive="true" data-testid="home-empty-trash" disabled={disabled||!deletedEntries.length||!ordered.length||!source.ops?.emptyTrash}
       onClick={event=>{confirmTrashReturn.current=event.currentTarget;setConfirmTrash({kind:'empty'})}}>{text.homeEmptyTrashAction}</button>
    </div>}
    {confirmTrash&&<HomeTrashConfirm kind={confirmTrash.kind} count={confirmTrash.kind==='purge-selected'?confirmTrash.ids.length:undefined} locale={locale} returnFocus={confirmTrashReturn.current}
@@ -678,8 +680,8 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
     {ordered.slice(virtualStartIndex,virtualEndIndex).map((entry,offset)=>renderEntry(entry,virtualStartIndex+offset))}
    </div>
   :ordered.map(entry=>renderEntry(entry))}{!ordered.length&&!currentHasMore&&ready&&<div className="local-home-empty-state">
-    <p className="local-home-empty">{query?text.noMatchingDesigns:section==='trash'?text.homeEmptyTrash:section==='starred'?text.homeEmptyStarred:section==='drafts'?text.homeEmptyDrafts:section==='projects'?text.homeEmptyFolder:source.kind==='desktop-files'?text.desktopFilesEmpty:text.noSavedDesigns}</p>
-    {!query&&<div className="local-home-empty-actions">
+    <p className="local-home-empty">{filtered?text.noMatchingDesigns:section==='trash'?text.homeEmptyTrash:section==='starred'?text.homeEmptyStarred:section==='drafts'?text.homeEmptyDrafts:section==='projects'?text.homeEmptyFolder:source.kind==='desktop-files'?text.desktopFilesEmpty:text.noSavedDesigns}</p>
+    {!filtered&&<div className="local-home-empty-actions">
       {section==='trash'
         ? <button type="button" disabled={disabled} onClick={()=>chooseSection('recent')}>{text.homeRecent}</button>
         : <><button type="button" disabled={disabled} onClick={()=>void run(onNew)}>{text.newDesign}</button>

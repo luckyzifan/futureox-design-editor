@@ -439,6 +439,8 @@ describe('#4682 Figma Dialog Layout & EN Runtime Chinese Leaks', () => {
       'justify-content': 'center',
     })
 
+    // Check designs stays side-anchored and non-blocking so recenter and hover
+    // preview remain visible and interactive on the canvas (#5061).
     const checkCss = readCss('./check-designs.css')
     let checkBackdropDecls: Record<string, string> = {}
     let checkPanelDecls: Record<string, string> = {}
@@ -448,10 +450,12 @@ describe('#4682 Figma Dialog Layout & EN Runtime Chinese Leaks', () => {
     })
     expect(checkBackdropDecls).toMatchObject({
       display: 'flex',
-      'align-items': 'center',
-      'justify-content': 'center',
+      'align-items': 'flex-start',
+      'justify-content': 'flex-end',
+      'pointer-events': 'none',
     })
     expect(checkPanelDecls.position).toBe('relative')
+    expect(checkPanelDecls['pointer-events']).toBe('auto')
     expect(checkPanelDecls.top).toBeUndefined()
     expect(checkPanelDecls.right).toBeUndefined()
   })

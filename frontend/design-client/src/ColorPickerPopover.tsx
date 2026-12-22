@@ -780,8 +780,9 @@ export function InlineColorDialog({ trigger, color, opacity, opacityMixed = fals
       if (!valid) { setError('请输入有效颜色和 0–100 的不透明度'); return false }
       recentColorsStore.record(draft.color)
       if (hasOpacitySupport) {
-        if (opacityMixed && draft.opacity.trim() === '') onCommit(draft.color)
-        else onCommit(draft.color, Number(draft.opacity) / 100)
+        const opaqueColor = withPickerOpacity(draft.color, '100', documentSpace)
+        if (opacityMixed && draft.opacity.trim() === '') onCommit(opaqueColor)
+        else onCommit(opaqueColor, Number(draft.opacity) / 100)
       } else onCommit(withPickerOpacity(draft.color, draft.opacity, documentSpace))
       return true
     }}

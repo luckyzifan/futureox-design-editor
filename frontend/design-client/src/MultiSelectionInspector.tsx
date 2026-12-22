@@ -36,6 +36,7 @@ import { nodeDegreesForPanelAngle, panelRotationDegrees } from './rotation-field
 import { MixedNumberField } from './MixedNumberField'
 import { TextSizingControls } from './TextSizingControls'
 import { MultiSelectionLayoutControls } from './MultiSelectionLayoutControls'
+import { LayoutGuidePanel } from './LayoutGuidePanel'
 import { useInterfacePreferences } from './interface-preference'
 import { canAutoPinChild } from './layout-constraints'
 import { commitPendingEdits } from './pending-edits'
@@ -302,6 +303,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
   const position = <div className="geometry-position">{metricField('x', 'X')}{metricField('y', 'Y')}</div>
   const dimensions = <div className="geometry-dimensions geometry-multiple-dimensions">{metricField('width', 'W')}{metricField('height', 'H')}{proportion}</div>
   const textNodes = nodes.filter(node => node.kind === 'text'), textIds = textNodes.map(node => node.id)
+  const frameNodes = nodes.filter(node => node.kind === 'frame')
   const multiFrame = isMultiFrameSelection(editor.state.doc, ids, parents)
   const sharedTextValue = textNodes.length >= 2 ? commonValue(textNodes.map(n => n.text)) : undefined
   const [multiTextDraft, setMultiTextDraft] = useState(sharedTextValue ?? '')
@@ -464,7 +466,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
         {sketch && <>{dimensions}{textSizing}</>}
       </section>
       {!sketch && <section className="layout-panel" data-property-section="layout">
-        <h3>{tr('布局')}<span className="inspector-heading-actions">{nodes.some(node => node.kind === 'frame') && <FigmaMultiSharedStylePicker editor={editor} nodes={nodes.filter(node => node.kind === 'frame')} field="layoutGrids" />}<button type="button" disabled={structureDisabled}
+        <h3>{tr('布局')}<span className="inspector-heading-actions"><button type="button" disabled={structureDisabled}
           aria-label={tr('添加自动布局')} title={tr('添加自动布局')}
           onClick={() => void dispatchEditorCommand(editor, 'auto-layout')}><LayoutTemplate size={15} /></button></span></h3>
         {dimensions}<MultiSelectionLayoutControls editor={editor} nodes={nodes} />{textSizing}
@@ -620,6 +622,9 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
       </section>}
       {(['fills', 'strokes', 'effects'] as const).map(field => <MultiStylePanel key={field} editor={editor} nodes={nodes}
         field={field} readUnits={readUnits} removeStacks={removeStacks} />)}
+      {!sketch && frameNodes.length > 0 && <LayoutGuidePanel
+        key={`${editor.sessionGeneration}:${frameNodes.map(node => node.id).join(',')}`}
+        editor={editor} frame={frameNodes[0]} frames={frameNodes} ids={frameNodes.map(node => node.id)} compact />}
       <section><h3>{tr("布局与组件")}</h3><div className="selection-actions">
         {sketch && <button type="button" disabled={structureDisabled} onClick={() => editor.autoLayout()}>{en ? 'Add Stack' : '添加层叠'}</button>}
         {nodes.some(n => n.repeat !== undefined) && <button type="button" disabled={structureDisabled} onClick={() => editor.bakeSelectionRepeats()}>{tr("烘焙重复变换")}</button>}

@@ -3,15 +3,17 @@
   inset: 0;
   z-index: 1200;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 20px;
-  background: rgb(0 0 0 / 12%);
+  align-items: flex-start;
+  justify-content: flex-end;
+  padding: 56px 16px 16px;
+  background: transparent;
+  pointer-events: none;
 }
 .check-designs-panel {
   position: relative;
-  width: min(460px, calc(100vw - 40px));
-  max-height: calc(100dvh - 40px);
+  pointer-events: auto;
+  width: min(360px, calc(100vw - 32px));
+  max-height: calc(100dvh - 72px);
   display: flex;
   flex-direction: column;
   overflow: hidden;
