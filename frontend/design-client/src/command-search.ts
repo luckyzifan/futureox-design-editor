@@ -1,5 +1,5 @@
 import { canDetachSketchSymbols } from './sketch-detach'
-import { applySharedStyleInDraft } from './shared-style-apply'
+import { applySharedStyleInDraft, supportsLayoutGridStyle } from './shared-style-apply'
 import { requestFindColor } from './sketch-find-color'
 import { resourceLimits } from './resource-budget'
 import { alignSelection } from './alignment-availability'
@@ -1012,14 +1012,16 @@ function librarySearchRows(editor: Editor, locale: InterfaceLocale): CommandSear
   for (const [id, style] of Object.entries(doc.designSystem?.styles ?? {})) {
     const fields = style.kind === 'text' ? ['textStyle'] as const
       : style.kind === 'effect' ? ['effects'] as const
-        : [
-            ...(Array.isArray(style.value) && style.value.length ? ['fills'] as const : []),
-            ...(style.strokes?.length ? ['strokes'] as const : []),
-          ]
+        : style.kind === 'grid' ? ['layoutGrids'] as const
+          : [
+              ...(Array.isArray(style.value) && style.value.length ? ['fills'] as const : []),
+              ...(style.strokes?.length ? ['strokes'] as const : []),
+            ]
     const targets = nodes.filter(node => node.kind !== 'slice' && (
       style.kind === 'text' ? node.kind === 'text'
         : style.kind === 'effect' ? true
-          : fields.some(field => field === 'fills' || field === 'strokes')))
+          : style.kind === 'grid' ? supportsLayoutGridStyle(node)
+            : fields.some(field => field === 'fills' || field === 'strokes')))
     const reason = !selection.length ? phrase(locale, '没有选中图层', 'Select at least one node')
       : selectionLocked ? phrase(locale, '选区或父级已锁定', 'Selection or an affected ancestor is locked')
         : !fields.length ? phrase(locale, '样式没有可应用的填充或描边', 'This style has no paints to apply')
@@ -1684,7 +1686,7 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
     if (!style) return
     const ids = editor.state.selection.filter(id => {
       const node = editor.state.doc.nodes[id]
-      return node && node.kind !== 'slice'
+      return node && node.kind !== 'slice' && (style.kind !== 'grid' || supportsLayoutGridStyle(node))
     })
     if (!ids.length) return
     const before = editor.state.version
@@ -1698,7 +1700,7 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
         } else if (style.kind === 'effect') {
           applySharedStyleInDraft(draft, id, 'effects', action.styleId)
         } else if (style.kind === 'grid') {
-          if (target.kind !== 'frame') continue
+          if (!supportsLayoutGridStyle(target)) continue
           applySharedStyleInDraft(draft, id, 'layoutGrids', action.styleId)
         } else {
           if (Array.isArray(style.value) && style.value.length) {

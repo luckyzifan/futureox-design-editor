@@ -168,9 +168,7 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
       {error && <p role="alert" className="dialog-status-note">{error}</p>}
       {!entries.length && (
         <p className="dialog-status-note">
-          {sketchMode
-            ? tr('还没有组件库。添加本地 .sketch 库后可在新文档中自动使用。')
-            : tr('还没有组件库。添加本地组件库文件（.fdlib / .fig / .fd / .sketch）后可在新文档中自动使用。')}
+          {tr('还没有组件库。添加本地组件库文件（.fdlib / .fig / .fd / .sketch）后可在新文档中自动使用。')}
         </p>
       )}
       {entries.length > 0 && (

@@ -61,7 +61,7 @@ import { isEffectivelyLocked } from './layer-lock'
 import { interfacePreference, type UiMode } from './interface-preference'
 import { sketchSourceDisabledFields, sketchSourcePropertyFilter } from './sketch-source-overrides'
 import { CameraState, savedCamera } from './camera-state'
-import { zoomAt } from './canvas-camera'
+import { fitBounds, zoomAt } from './canvas-camera'
 import {
   type AutoLayout, type ComponentProperty, type DesignDocument, type DesignNode, type Kind, type Matrix, type Network, type Point,
   blank, container, copyName, defaultLayout, defaultSizing, defaultTextStyle, demo, duplicateName, hasExtendedPrototypeTriggers, hasGradientBlur,
@@ -3356,8 +3356,10 @@ export class Editor {
     while (parents.has(page)) page = parents.get(page)!
     this.switchPage(page)
     this.select([target])
-    const m = worldMatrix(this.state.doc, target)
-    this.set({ view: { x: 60 - m[4], y: 60 - m[5], zoom: 1 } })
+    const node = this.state.doc.nodes[target]
+    const matrix = worldMatrix(this.state.doc, target)
+    const box = bounds(boxPoints({ x: 0, y: 0, width: node.width, height: node.height }).map(point => apply(matrix, point)))
+    this.set({ view: fitBounds(box, this.viewportSize(), { padding: 60, maxZoom: 1 }) })
   }
   /** Page topology must never be folded into a captured gesture's preview base.
    * Match PageList admission, and recheck after flushing recoverable input. */
