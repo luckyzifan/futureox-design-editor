@@ -144,3 +144,77 @@ test('#4977 Linux frameless plugin UI injects draggable header, offsets away fro
   assert.deepEqual(sent.at(-1), ['design-desktop:plugin-ui-notice', { kind: 'dismiss-host' }])
   host.close()
 })
+
+function focusedWindowHost() {
+  const windows = []
+  const sent = []
+  const host = createPluginUiHost({
+    platform: 'linux',
+    BrowserWindow: class extends EventEmitter {
+      constructor(options) {
+        super()
+        this.options = options
+        this.menuBarHidden = false
+        this.destroyed = false
+        this.focused = false
+        this.webContents = Object.assign(new EventEmitter(), {
+          mainFrame: {},
+          setWindowOpenHandler() {},
+          send: (...args) => sent.push(args),
+        })
+        windows.push(this)
+      }
+      isDestroyed() { return this.destroyed }
+      isFocused() { return this.focused }
+      focus() { this.focused = true; this.emit('focus') }
+      blur() { this.focused = false; this.emit('blur') }
+      loadURL(url) { this.url = url; return Promise.resolve() }
+      setMenuBarVisibility(visible) { this.menuBarHidden = visible === false }
+      show() {}
+      hide() {}
+      close() { this.emit('close'); this.destroyed = true; this.emit('closed') }
+      destroy() { this.emit('close'); this.destroyed = true; this.emit('closed') }
+    },
+    session: {
+      fromPartition() {
+        return {
+          setPermissionRequestHandler() {},
+          webRequest: { onBeforeRequest() {}, onHeadersReceived() {} },
+        }
+      },
+    },
+    ipcMain: { on() {}, handle() {} },
+    preloadPath: '/plugin-ui-preload.cjs',
+    send: (channel, value) => sent.push([channel, value]),
+  })
+  return { host, windows, sent }
+}
+
+test('#5211 closing a focused plugin UI window returns focus to the host window, without stealing it when unfocused', async () => {
+  let focusCalls = 0
+  const parent = {
+    isDestroyed: () => false,
+    focus: () => { focusCalls += 1 },
+  }
+  const { host, windows } = focusedWindowHost()
+  await host.open({ html: '<p>first</p>', title: 'First', parent })
+  const first = windows[0]
+  first.focus()
+  // Browser-window close from the plugin page (its injected Linux close button).
+  first.close()
+  assert.equal(focusCalls, 1)
+
+  await host.open({ html: '<p>second</p>', title: 'Second', parent })
+  const second = windows[1]
+  second.focus()
+  // Host-initiated close (plugin finishes or Stop plugin) must restore focus too.
+  host.close()
+  assert.equal(focusCalls, 2)
+
+  await host.open({ html: '<p>third</p>', title: 'Third', parent })
+  const third = windows[2]
+  third.focus()
+  third.blur()
+  host.close()
+  assert.equal(focusCalls, 2)
+})

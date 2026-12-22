@@ -82,6 +82,154 @@ test('the modeless floating plugin manager lets canvas shortcuts work while owni
   }
 })
 
+test('#5211 Close button closes the plugin manager after a plugin UI closes and restores focus, including on reopen', async () => {
+  interfacePreference.set({ locale: 'en', uiMode: 'figma' })
+  const opened: unknown[] = []
+  let uiClosed: (() => void) | null = null
+  const desktop = {
+    plugins: {
+      list: async () => ({ status: 'ok' as const, plugins: [{ grant, manifestText }] }),
+      read: async () => ({
+        status: 'ok' as const,
+        files: {
+          'code.js': "figma.showUI(__html__, { width: 300, height: 200 }); figma.notify('ready')",
+          'ui.html': '<!doctype html><p>Bar Chart Sample</p>',
+        },
+      }),
+      openUi: async (request: unknown) => { opened.push(request); return { status: 'ok' as const } },
+      closeUi: async () => ({ status: 'ok' as const }),
+      postUi: async () => ({ status: 'ok' as const }),
+      onUiMessage: () => () => {},
+      onUiClosed: (callback: () => void) => {
+        uiClosed = callback
+        return () => { if (uiClosed === callback) uiClosed = null }
+      },
+      onUiNotice: () => () => {},
+      onLaunch: () => () => {},
+    },
+  } as unknown as DesktopBridge
+  const { Editor: EditorClass } = await import('../engine')
+  const { blank } = await import('../model')
+  const current = new EditorClass(blank('Plugin panel close'))
+  const trigger = document.createElement('button')
+  trigger.textContent = 'Plugins opener'
+  document.body.append(trigger)
+  let closed = 0
+  const onClose = () => { closed += 1 }
+  try {
+    await act(async () => {
+      root.render(<PluginPanel editor={current} desktop={desktop} open onClose={onClose} returnFocus={trigger} />)
+      for (let i = 0; i < 4; i++) await Promise.resolve()
+    })
+    const run = [...document.querySelectorAll('button')].find(button => button.textContent === 'Run')
+    expect(run).toBeTruthy()
+    await act(async () => {
+      run!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      for (let i = 0; i < 8; i++) await Promise.resolve()
+    })
+    await vi.waitFor(() => expect(opened).toHaveLength(1))
+    await vi.waitFor(() => expect(uiClosed).not.toBeNull())
+    // The user closes the plugin's own window; the host syncs panel state.
+    await act(async () => {
+      uiClosed!()
+      for (let i = 0; i < 8; i++) await Promise.resolve()
+    })
+    const close = document.querySelector<HTMLButtonElement>('.plugin-panel .dialog-close-btn')!
+    expect(close).toBeTruthy()
+    await act(async () => { close.click() })
+    expect(closed).toBe(1)
+    await act(async () => {
+      root.render(<PluginPanel editor={current} desktop={desktop} open={false} onClose={onClose} returnFocus={trigger} />)
+    })
+    expect(document.querySelector('.plugin-panel')).toBeNull()
+    expect(document.activeElement).toBe(trigger)
+
+    // Reopening keeps the same permanent panel healthy; no close guard sticks.
+    await act(async () => {
+      root.render(<PluginPanel editor={current} desktop={desktop} open onClose={onClose} returnFocus={trigger} />)
+    })
+    const reopenedClose = document.querySelector<HTMLButtonElement>('.plugin-panel .dialog-close-btn')!
+    await act(async () => { reopenedClose.click() })
+    expect(closed).toBe(2)
+  } finally {
+    trigger.remove()
+    current.dispose()
+  }
+})
+
+test('#5211 closing the manager while a plugin UI runs keeps the UI window alive and preserves Escape and modeless backdrop', async () => {
+  interfacePreference.set({ locale: 'en', uiMode: 'figma' })
+  let closeUiCalls = 0
+  let opened = 0
+  const desktop = {
+    plugins: {
+      list: async () => ({ status: 'ok' as const, plugins: [{ grant, manifestText }] }),
+      read: async () => ({
+        status: 'ok' as const,
+        files: {
+          'code.js': "figma.showUI(__html__, { width: 300, height: 200 }); figma.notify('ready')",
+          'ui.html': '<!doctype html><p>Running UI</p>',
+        },
+      }),
+      openUi: async () => { opened += 1; return { status: 'ok' as const } },
+      closeUi: async () => { closeUiCalls += 1; return { status: 'ok' as const } },
+      postUi: async () => ({ status: 'ok' as const }),
+      onUiMessage: () => () => {},
+      onUiClosed: () => () => {},
+      onUiNotice: () => () => {},
+      onLaunch: () => () => {},
+    },
+  } as unknown as DesktopBridge
+  const { Editor: EditorClass } = await import('../engine')
+  const { blank } = await import('../model')
+  const current = new EditorClass(blank('Plugin panel running'))
+  const trigger = document.createElement('button')
+  trigger.textContent = 'Plugins opener'
+  document.body.append(trigger)
+  let closed = 0
+  const onClose = () => { closed += 1 }
+  try {
+    await act(async () => {
+      root.render(<PluginPanel editor={current} desktop={desktop} open onClose={onClose} returnFocus={trigger} />)
+      for (let i = 0; i < 4; i++) await Promise.resolve()
+    })
+    const run = [...document.querySelectorAll('button')].find(button => button.textContent === 'Run')
+    expect(run).toBeTruthy()
+    await act(async () => {
+      run!.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+      for (let i = 0; i < 8; i++) await Promise.resolve()
+    })
+    await vi.waitFor(() => expect(opened).toBe(1))
+    const closeUiBefore = closeUiCalls
+    const backdrop = document.querySelector<HTMLElement>('.plugin-panel-backdrop')!
+    expect(backdrop.classList.contains('is-modal')).toBe(false)
+    const close = document.querySelector<HTMLButtonElement>('.plugin-panel .dialog-close-btn')!
+    await act(async () => { close.click() })
+    expect(closed).toBe(1)
+    expect(closeUiCalls).toBe(closeUiBefore)
+    await act(async () => {
+      root.render(<PluginPanel editor={current} desktop={desktop} open={false} onClose={onClose} returnFocus={trigger} />)
+    })
+    expect(document.querySelector('.plugin-panel')).toBeNull()
+    expect(closeUiCalls).toBe(closeUiBefore)
+    expect(document.activeElement).toBe(trigger)
+
+    await act(async () => {
+      root.render(<PluginPanel editor={current} desktop={desktop} open onClose={onClose} returnFocus={trigger} />)
+      for (let i = 0; i < 4; i++) await Promise.resolve()
+    })
+    const panel = document.querySelector<HTMLElement>('.plugin-panel')!
+    await act(async () => {
+      panel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+    })
+    expect(closed).toBe(2)
+    expect(closeUiCalls).toBe(closeUiBefore)
+  } finally {
+    trigger.remove()
+    current.dispose()
+  }
+})
+
 test('the live Dev toggle changes the plugin catalog and launches its inspection context', async () => {
   interfacePreference.set({ locale: 'en', uiMode: 'figma' })
   const dev = JSON.stringify({ ...JSON.parse(manifestText), name: 'Only Dev', editorType: ['dev'] })
