@@ -759,7 +759,7 @@ export function ComponentPanel({
                   preferredValues={p.preferredValues}
                   locale={locale}
                   onChange={(value) =>
-                    mutateProp(prop => { prop.defaultValue = value }, '修改组件默认属性')
+                    mutateProp(prop => { prop.defaultValue = value; delete prop.variantValues }, '修改组件默认属性')
                   }
                 />
                 {p.kind === 'instance-swap' && masters.length > 0 && (
@@ -963,16 +963,29 @@ export function ComponentPanel({
                 aria-label={({ en: `Variant property ${axis}`, 'zh-CN': `变体属性 ${axis}` })[locale]}
                 disabled={locked}
                 normalize={input => input.trim()}
-                validate={input => !!input && !['__proto__', 'constructor', 'prototype'].includes(input)}
+                validate={input => {
+                  const trimmed = input.trim()
+                  if (!trimmed || ['__proto__', 'constructor', 'prototype'].includes(trimmed)) return false
+                  if (trimmed === axis) return true
+                  return !variantMembers(d, n).some(mid => {
+                    const memberVariants = d.nodes[mid]?.component?.variants
+                    return !!memberVariants && Object.hasOwn(memberVariants, trimmed)
+                  })
+                }}
                 onCommit={nextAxis => {
-                  if (!nextAxis || nextAxis === axis) return
+                  const trimmed = nextAxis.trim()
+                  if (!trimmed || trimmed === axis) return
+                  if (variantMembers(d, n).some(mid => {
+                    const memberVariants = d.nodes[mid]?.component?.variants
+                    return !!memberVariants && Object.hasOwn(memberVariants, trimmed)
+                  })) throw new Error('变体属性已存在')
                   editor.change('重命名变体属性', draft => {
                     for (const mid of variantMembers(draft, draft.nodes[n.id])) {
                       const comp = draft.nodes[mid]?.component
                       if (!comp || !Object.hasOwn(comp.variants, axis)) continue
                       const val = comp.variants[axis]
                       delete comp.variants[axis]
-                      comp.variants[nextAxis] = val
+                      comp.variants[trimmed] = val
                     }
                   })
                 }}
@@ -1001,20 +1014,39 @@ export function ComponentPanel({
           {!sketch && (
             <div className="component-set-properties" data-testid="component-set-properties">
               <h4>{locale === 'en' ? 'Component properties' : '组件集属性'}</h4>
-              {Object.entries(n.componentSetProperties ?? {}).map(([id, p]) => (
+              {Object.entries(n.componentSetProperties ?? {}).map(([id, p], propIndex, propEntries) => {
+                const reorderSetProp = (delta: -1 | 1) => {
+                  const to = propIndex + delta
+                  if (to < 0 || to >= propEntries.length) return
+                  editor.updateProperties([n.id], node => {
+                    if (!node.componentSetProperties) return
+                    const list = Object.entries(node.componentSetProperties)
+                    const at = list.findIndex(([key]) => key === id)
+                    const target = at + delta
+                    if (at < 0 || target < 0 || target >= list.length) return
+                    const [moved] = list.splice(at, 1)
+                    list.splice(target, 0, moved)
+                    node.componentSetProperties = Object.fromEntries(list)
+                  }, '调整组件集属性顺序')
+                }
+                return (
                 <div className="component-property" key={id} data-testid={`set-property-${id}`}>
-                  <DraftInput
-                    aria-label={locale === 'en' ? `Set property name ${p.name}` : `组件集属性名 ${p.name}`}
-                    value={p.name}
-                    disabled={locked}
-                    normalize={text => text.trim()}
-                    validate={text => !!text && !Object.entries(n.componentSetProperties ?? {}).some(([k, v]) => k !== id && v.name === text)}
-                    onCommit={nextName =>
-                      editor.updateProperties([n.id], node => {
-                        if (node.componentSetProperties?.[id]) node.componentSetProperties[id].name = nextName
-                      }, '重命名组件集属性')
-                    }
-                  />
+                  <div style={{ display: 'flex', gap: 4, alignItems: 'center' }}>
+                    <DraftInput
+                      aria-label={locale === 'en' ? `Set property name ${p.name}` : `组件集属性名 ${p.name}`}
+                      value={p.name}
+                      disabled={locked}
+                      normalize={text => text.trim()}
+                      validate={text => !!text && !Object.entries(n.componentSetProperties ?? {}).some(([k, v]) => k !== id && v.name === text)}
+                      onCommit={nextName =>
+                        editor.updateProperties([n.id], node => {
+                          if (node.componentSetProperties?.[id]) node.componentSetProperties[id].name = nextName
+                        }, '重命名组件集属性')
+                      }
+                    />
+                    <button type="button" aria-label={tr('上移属性')} disabled={locked || propIndex === 0} onClick={() => reorderSetProp(-1)}>↑</button>
+                    <button type="button" aria-label={tr('下移属性')} disabled={locked || propIndex === propEntries.length - 1} onClick={() => reorderSetProp(1)}>↓</button>
+                  </div>
                   <ValueInput
                     label={locale === 'en' ? `Default ${p.name}` : `默认 ${p.name}`}
                     kind={p.kind}
@@ -1024,7 +1056,10 @@ export function ComponentPanel({
                     locale={locale}
                     onChange={(value) =>
                       editor.updateProperties([n.id], node => {
-                        if (node.componentSetProperties?.[id]) node.componentSetProperties[id].defaultValue = value
+                        const prop = node.componentSetProperties?.[id]
+                        if (!prop) return
+                        prop.defaultValue = value
+                        delete prop.variantValues
                       }, '修改组件集默认属性')
                     }
                   />
@@ -1076,7 +1111,8 @@ export function ComponentPanel({
                     {tr('移除属性')}
                   </button>
                 </div>
-              ))}
+                )
+              })}
               <div className="component-actions" data-testid="add-component-set-property">
                 <input
                   aria-label={locale === 'en' ? 'New component property name' : '新增组件属性名'}

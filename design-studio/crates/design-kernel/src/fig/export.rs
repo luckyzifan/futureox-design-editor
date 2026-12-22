@@ -3528,7 +3528,7 @@ impl<'a> FigExporter<'a> {
             let effective = match self.component_properties.get(comp_root_id) {
                 Some(Some(properties)) => properties,
                 _ => {
-                    fallback = comp.properties.clone();
+                    fallback = comp.properties.to_map();
                     &fallback
                 }
             };
@@ -3649,7 +3649,7 @@ impl<'a> FigExporter<'a> {
                 let effective = match self.component_properties.get(inst.component_id.as_str()) {
                     Some(Some(properties)) => properties,
                     _ => {
-                        fallback = comp.properties.clone();
+                        fallback = comp.properties.to_map();
                         &fallback
                     }
                 };

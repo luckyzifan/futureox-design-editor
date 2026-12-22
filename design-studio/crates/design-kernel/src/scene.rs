@@ -477,9 +477,9 @@ pub struct Node {
     #[serde(
         default,
         rename = "componentSetProperties",
-        skip_serializing_if = "BTreeMap::is_empty"
+        skip_serializing_if = "crate::components::OrderedPropertyMap::is_empty"
     )]
-    pub component_set_properties: BTreeMap<String, crate::components::Property>,
+    pub component_set_properties: crate::components::OrderedPropertyMap,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub component_key: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
