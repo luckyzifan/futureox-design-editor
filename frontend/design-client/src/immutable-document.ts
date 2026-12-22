@@ -185,6 +185,10 @@ export function projectionPages(value: unknown) {
   }
 }
 
+/** Whether `doc` holds its nodes in a paged table, where replacing records
+ * copies a page instead of the table. */
+export function pagedDocument(doc: DesignDocument) { return tables.has(doc) }
+
 export function projectedIds(doc: DesignDocument): readonly string[] {
   return tables.get(doc)?.roster.keys ?? Object.keys(doc.nodes)
 }
@@ -361,6 +365,51 @@ export function captureImmutableTransforms(before: DesignDocument,
   const after = Object.freeze({ ...before, nodes })
   immutable.add(after)
   return after
+}
+
+/** Publish an immutable document that differs from `before` only in the root
+ * properties of `root` (other than `nodes`) and in the rows `updates` names.
+ * Every named row must already exist: a page is copied, never the table, so
+ * a scoped edit never walks the document. Undefined when `before` has no
+ * pages, a row is missing or a changed value cannot be captured. */
+export function publishImmutableRows(
+  before: DesignDocument,
+  root: object,
+  updates: readonly (readonly [string, Row])[],
+): DesignDocument | undefined {
+  const source = initialTable(before)
+  if (!source) return
+  for (let i = 0; i < updates.length; i++) if (!source.roster.ranks.has(updates[i][0])) return
+  try {
+  const rootCopy: Record<string, unknown> = {}
+  const rootKeys = Object.getOwnPropertyNames(root)
+  for (let i = 0; i < rootKeys.length; i++) {
+    const key = rootKeys[i]
+    if (key === 'nodes') continue
+    const desc = Object.getOwnPropertyDescriptor(root, key)
+    if (!desc || !desc.enumerable || !('value' in desc)) return
+    const prevVal = (before as unknown as Record<string, unknown>)[key]
+    const nextVal = Object.is(prevVal, desc.value) ? prevVal : captureImmutable(desc.value)
+    if (nextVal === undefined && desc.value !== undefined) return
+    Object.defineProperty(rootCopy, key, {
+      value: nextVal,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    })
+  }
+  const rows: [string, Row][] = []
+  for (let i = 0; i < updates.length; i++) {
+    const row = captureImmutable<Row>(updates[i][1])
+    if (!row) return
+    rows.push([updates[i][0], row])
+  }
+  rootCopy.nodes = undefined
+  return publishTable(rootCopy as ProjectionRoot, rows.length ? replaceRows(source, rows) : source)
+  } catch (error) {
+    if (error === unsupported) return
+    throw error
+  }
 }
 
 /** Freeze only changed node records and altered root properties over an already
