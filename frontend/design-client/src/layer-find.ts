@@ -8,6 +8,7 @@ import { graphemeBoundarySet, isPrintableAscii } from './intl-text'
 import { commitPendingEdits } from './pending-edits'
 import { internalPageIds } from './fig-document'
 import { clearBindingOverride, templateMap } from './components'
+import { immutableDocument } from './immutable-document'
 
 /** Find classifications. Empty `types` means every classification. */
 export const layerFindTypes = ['text', 'frame', 'group', 'component', 'instance', 'shape', 'image', 'section', 'other'] as const
@@ -180,8 +181,14 @@ function readOnlyLibraryNodes(doc: DesignDocument): Set<string> {
   return ids
 }
 
+const exclusionCache = new WeakMap<DesignDocument, LayerFindExclusions>()
 export function layerFindExclusions(doc: DesignDocument): LayerFindExclusions {
-  return { hiddenPageIds: hiddenPageIds(doc), readOnlyLibraryNodes: readOnlyLibraryNodes(doc) }
+  if (!immutableDocument(doc)) return { hiddenPageIds: hiddenPageIds(doc), readOnlyLibraryNodes: readOnlyLibraryNodes(doc) }
+  const cached = exclusionCache.get(doc)
+  if (cached) return cached
+  const next = { hiddenPageIds: hiddenPageIds(doc), readOnlyLibraryNodes: readOnlyLibraryNodes(doc) }
+  exclusionCache.set(doc, next)
+  return next
 }
 
 function owningPageId(doc: DesignDocument, id: string, parents: ReadonlyMap<string, string>): string | undefined {
@@ -291,8 +298,7 @@ export type LayerFindIndex = {
 }
 
 export function createLayerFindIndex(doc: DesignDocument): LayerFindIndex {
-  const hidden = hiddenPageIds(doc)
-  const libraryNodes = readOnlyLibraryNodes(doc)
+  const { hiddenPageIds: hidden, readOnlyLibraryNodes: libraryNodes } = layerFindExclusions(doc)
   const pages = new Map<string, LayerFindIndexEntry[]>()
   let all: LayerFindIndexEntry[] | undefined
   const build = (page: DesignDocument['pages'][number]) => {
@@ -401,7 +407,8 @@ export function locateLayerFindResult(editor: Editor, result: LayerFindResult): 
   const undo = editor.canUndo
   if (!commitPendingEdits(editor)) return false
   if (editor.state.doc !== before || editor.state.version !== version || editor.canUndo !== undo) return false
-  if (hiddenPageIds(before).has(result.pageId) || readOnlyLibraryNodes(before).has(result.id) || !resultOnPage(before, result))
+  const exclusions = layerFindExclusions(before)
+  if (exclusions.hiddenPageIds.has(result.pageId) || exclusions.readOnlyLibraryNodes.has(result.id) || !resultOnPage(before, result))
     return false
   if (editor.state.page !== result.pageId) {
     if (!editor.switchPage(result.pageId)) return false
@@ -471,8 +478,7 @@ export function replaceLayerFindTextDetailed(
   if (replacement.length > 100000) return { changed: 0, editable: 0 }
   const parents = editor.parentMap()
   const before = editor.state.doc
-  const hidden = hiddenPageIds(before)
-  const libraryNodes = readOnlyLibraryNodes(before)
+  const { hiddenPageIds: hidden, readOnlyLibraryNodes: libraryNodes } = layerFindExclusions(before)
   const replacements = new Map<string, ReturnType<typeof layerFindTextSpans>>()
   let editable = 0
   let nextOffset: number | undefined
