@@ -592,9 +592,9 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     imageUrls.set(dataUrlForImage(mime, base64), hash)
     return hash
   }
-  function requireDesignWrite() {
+  function requireDesignWrite(message = 'Dev inspection and codegen plugins cannot edit the design') {
     if (mode === 'inspect' || mode === 'codegen')
-      throw new PluginApiError('permission_denied', 'Dev inspection and codegen plugins cannot edit the design')
+      throw new PluginApiError('permission_denied', message)
   }
   function execute(method: string, params: Record<string, unknown>, mutate: boolean) {
     failIfReplaced()
@@ -2739,7 +2739,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           })
       }
       if (op === 'annotationsWrite') {
-        requireDesignWrite()
+        requireDesignWrite('Node annotations are read-only in Inspect and Codegen. To add annotations, use a Design-mode plugin with edit access.')
         flushQueued()
         const id = shortText(body.id, 'id', 80)
         assertDataTarget('node', id)
