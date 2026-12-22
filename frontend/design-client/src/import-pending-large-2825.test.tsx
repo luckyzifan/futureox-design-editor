@@ -9,9 +9,11 @@ import * as localStore from './local-store'
 import * as startupPreview from './startup-preview'
 
 const largeMounts = vi.fn()
+const largeProps = { current: undefined as { onExit: (file?: File) => void } | undefined }
 vi.mock('./LargeDocumentWorkspace', () => ({
-  LargeDocumentWorkspace(props: { initialResult?: { status: string; name?: string } }) {
+  LargeDocumentWorkspace(props: { initialResult?: { status: string; name?: string }; onExit: (file?: File) => void }) {
     largeMounts(props.initialResult)
+    largeProps.current = props
     return <div data-testid="mock-large-workspace">{props.initialResult?.status === 'ok' ? props.initialResult.name : 'none'}</div>
   },
 }))
@@ -120,6 +122,61 @@ test('#2825-1: openPending mounts LargeDocumentWorkspace directly instead of lea
   expect(openPendingImport).toHaveBeenCalledOnce()
   expect(largeMounts).toHaveBeenCalledWith(LARGE_STATUS)
   expect(document.querySelector('[data-testid="mock-large-workspace"]')?.textContent).toBe('huge-design.sketch')
+  expect(closeLarge).not.toHaveBeenCalled()
+})
+
+test('#5242: entering and leaving the large-document workspace keeps App hook order stable', async () => {
+  let dispatchCommand: ((name: DesktopCommand) => void) | undefined
+  const closeLarge = vi.fn(async () => ({ status: 'ok' as const }))
+  const openPendingImport = vi.fn(async () => ({
+    status: 'ok' as const,
+    kind: 'large' as const,
+    displayName: 'huge-design.sketch',
+    large: LARGE_STATUS,
+  }))
+  Object.defineProperty(window, 'coreDesktop', {
+    configurable: true,
+    value: {
+      version: 1,
+      renderPolicy: { cpuOnly: true },
+      openPendingImport,
+      openPendingDocument: async () => ({ status: 'cancelled' as const }),
+      acceptDocument: async () => ({ status: 'ok' as const }),
+      onCommand: (cb: (name: DesktopCommand) => void) => { dispatchCommand = cb; return () => {} },
+      onCloseRequested: () => () => {},
+      setDirty: async () => ({ status: 'ok' as const }),
+      readRecovery: async () => ({ status: 'cancelled' as const }),
+      clearRecovery: async () => ({ status: 'ok' as const }),
+      largeDocument: { close: closeLarge },
+    } as unknown as DesktopBridge,
+  })
+  await act(async () => {
+    root.render(<App />)
+    for (let i = 0; i < 30; i++) await Promise.resolve()
+  })
+  expect(document.querySelector('[data-testid="root-error-boundary"]')).toBeNull()
+  expect(document.querySelector('[data-testid="panel-error-boundary"]')).toBeNull()
+  expect(document.querySelector('[data-testid="header-missing-fonts-badge"]')).toBeNull()
+
+  await act(async () => {
+    dispatchCommand!('openPending')
+    for (let i = 0; i < 30; i++) await Promise.resolve()
+  })
+  expect(largeMounts).toHaveBeenCalledWith(LARGE_STATUS)
+  expect(document.querySelector('[data-testid="mock-large-workspace"]')?.textContent).toContain('huge-design.sketch')
+  expect(document.querySelector('[data-testid="root-error-boundary"]')).toBeNull()
+  expect(document.querySelector('[data-testid="panel-error-boundary"]')).toBeNull()
+  expect(largeProps.current?.onExit).toBeTypeOf('function')
+
+  await act(async () => {
+    largeProps.current?.onExit()
+    for (let i = 0; i < 30; i++) await Promise.resolve()
+  })
+  expect(document.querySelector('[data-testid="mock-large-workspace"]')).toBeNull()
+  expect(document.querySelector('[data-testid="root-error-boundary"]')).toBeNull()
+  expect(document.querySelector('[data-testid="panel-error-boundary"]')).toBeNull()
+  expect(document.querySelector('.app-shell')).not.toBeNull()
+  expect(document.querySelector('[data-testid="header-missing-fonts-badge"]')).toBeNull()
   expect(closeLarge).not.toHaveBeenCalled()
 })
 

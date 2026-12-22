@@ -116,7 +116,7 @@ try {
     }
   },source)
   await menu()
-  await page.getByRole('button',{name:/打开大型 JSON/}).click()
+  await page.getByRole('menuitem',{name:/打开大型 JSON/}).click()
   await expect.poll(async()=>(await status())?.format,{timeout:120000}).toBe('sketch')
   const activeState=await status()
   assert.ok(activeState.indexed>=10)
@@ -145,7 +145,7 @@ try {
       dialog.showSaveDialog=async()=>{dialog.showSaveDialog=original;return {canceled:false,filePath:dest}}
     },file)
     await menu()
-    await page.getByRole('button',{name:/导出完整文件/}).click()
+    await page.getByRole('menuitem',{name:/导出完整文件/}).click()
     await expect.poll(()=>stat(file).then(info=>info.size).catch(()=>0),{timeout:120000}).toBeGreaterThan(0)
     return file
   }
