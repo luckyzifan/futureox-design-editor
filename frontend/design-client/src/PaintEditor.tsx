@@ -402,7 +402,7 @@ export function PaintEditor({
               <button type="button" className="wide-button" title={GIF_FIRST_FRAME_RULE} onClick={() => file.current?.click()}>
                 <ImagePlus size={14} />{p.image ? tr('替换图片') : tr('选择图片')}
               </button>
-              {p.image && editor && (
+              {p.image && !p.video && editor && (
                 <div className="image-bitmap-actions" style={{ display: 'flex', gap: 6 }}>
                   <button
                     type="button"
@@ -432,7 +432,7 @@ export function PaintEditor({
               )}
               <ImageModeControls p={p} onChange={onChange} editor={editor} />
               <ImageRotateButtons p={p} onChange={onChange} editor={editor} width={nodeSize?.width ?? 0} height={nodeSize?.height ?? 0} />
-          {editor && <ImageAiQuickActions editor={editor} />}
+              {!p.video && editor && <ImageAiQuickActions editor={editor} />}
               {p.image && !p.video && <ImageAdjustControls paint={p} onChange={onChange} editor={editor} />}
             </div>
           ) : null
@@ -670,56 +670,41 @@ export function PaintEditor({
               <div className="field-grid">
                 <label>
                   <span>{tr('开始 (s)')}</span>
-                  <input
-                    type="number"
-                    data-testid="video-trim-start"
+                  <VideoTrimNumberInput
+                    testId="video-trim-start"
+                    value={p.videoSettings?.trimStart ?? 0}
                     min={0}
                     max={86400}
-                    step={0.1}
-                    value={p.videoSettings?.trimStart ?? 0}
-                    onChange={(e) => {
-                      const val = Math.max(0, Number(e.target.value) || 0)
-                      const nextEnd = p.videoSettings?.trimEnd !== undefined && p.videoSettings.trimEnd < val ? val : p.videoSettings?.trimEnd
-                      onChange({ ...p, videoSettings: { ...p.videoSettings, trimStart: val, ...(nextEnd !== undefined ? { trimEnd: nextEnd } : {}) } })
+                    allowEmpty={false}
+                    onCommit={(val) => {
+                      const nextStart = val ?? 0
+                      const currentStart = p.videoSettings?.trimStart ?? 0
+                      const currentEnd = p.videoSettings?.trimEnd
+                      const nextEnd = currentEnd !== undefined && currentEnd < nextStart ? nextStart : currentEnd
+                      if (nextStart === currentStart && nextEnd === currentEnd) return
+                      onChange({ ...p, videoSettings: { ...p.videoSettings, trimStart: nextStart, ...(nextEnd !== undefined ? { trimEnd: nextEnd } : {}) } })
                     }}
                   />
                 </label>
                 <label>
                   <span>{tr('结束 (s)')}</span>
-                  <input
-                    type="number"
-                    data-testid="video-trim-end"
+                  <VideoTrimNumberInput
+                    testId="video-trim-end"
+                    value={p.videoSettings?.trimEnd}
                     min={p.videoSettings?.trimStart ?? 0}
                     max={86400}
-                    step={0.1}
                     placeholder="auto"
-                    value={p.videoSettings?.trimEnd ?? ''}
-                    onChange={(e) => {
-                      const raw = e.target.value.trim()
-                      if (!raw) {
+                    allowEmpty
+                    onCommit={(val) => {
+                      if (val === undefined) {
+                        if (p.videoSettings?.trimEnd === undefined) return
                         const next = { ...p.videoSettings }
                         delete next.trimEnd
                         onChange({ ...p, videoSettings: next })
                         return
                       }
-                      const start = p.videoSettings?.trimStart ?? 0
-                      const val = Math.max(start, Number(raw) || start)
+                      if (val === p.videoSettings?.trimEnd) return
                       onChange({ ...p, videoSettings: { ...p.videoSettings, trimEnd: val } })
-                    }}
-                  />
-                </label>
-                <label>
-                  <span>{tr('封面帧 (s)')}</span>
-                  <input
-                    type="number"
-                    data-testid="video-poster-time"
-                    min={0}
-                    max={86400}
-                    step={0.1}
-                    value={p.videoSettings?.posterTime ?? 0}
-                    onChange={(e) => {
-                      const val = Math.max(0, Number(e.target.value) || 0)
-                      onChange({ ...p, videoSettings: { ...p.videoSettings, posterTime: val } })
                     }}
                   />
                 </label>
@@ -766,7 +751,7 @@ export function PaintEditor({
           />
           <button type="button" className="wide-button" title={GIF_FIRST_FRAME_RULE} onClick={() => file.current?.click()}>
             <ImagePlus size={14} />{p.image ? tr("替换图片") : tr("选择图片")}</button>
-          {p.image && editor && (
+          {p.image && !p.video && editor && (
             <div className="image-bitmap-actions" data-testid="bitmap-inspector-actions" style={{ display: 'flex', gap: 6, marginTop: 6 }}>
               <button
                 type="button"
@@ -796,13 +781,13 @@ export function PaintEditor({
               </button>
             </div>
           )}
-          {p.image && editor && (
+          {p.image && !p.video && editor && (
             <div className="design-ai-actions">
               <button type="button" onClick={() => requestImageAssistant(editor, 'expand')}>{tr("按比例扩图…")}</button>
               <button type="button" onClick={() => requestImageAssistant(editor, 'vectorize')}>{tr("位图转可编辑矢量…")}</button>
             </div>
           )}
-          {editor && <ImageAiQuickActions editor={editor} />}
+          {!p.video && editor && <ImageAiQuickActions editor={editor} />}
           <AppSelect<'cover' | 'contain' | 'stretch'>
             ariaLabel={tr("图片适应方式")}
             value={p.fit === 'contain' || p.fit === 'stretch' ? p.fit : 'cover'}
@@ -902,7 +887,7 @@ export function PaintEditor({
               />
             </div>
           </section>}
-          {p.image && <section className="image-adjust">
+          {p.image && !p.video && <section className="image-adjust">
             <div className="image-adjust-heading">{tr("图片调整")}</div>
             <ImageAdjustControls paint={p} onChange={onChange} editor={editor} />
           </section>}
@@ -1095,29 +1080,136 @@ function PatternFillControls({
   )
 }
 
+const RANGE_ADJUST_KEYS = new Set([
+  'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown',
+])
+
 function ImageAdjustControls({ paint, onChange, editor }: { paint: Paint; onChange: (next: Paint) => void; editor?: Editor | null }) {
   const { tr } = usePropertyText()
   const adjust = { ...defaultImageAdjust(), ...paint.adjust }
-  // One continuous drag is one undo step. Sliders have no natural draft input
-  // boundary, so open a transaction on pointer/key press and commit on release.
-  const begin = () => editor?.begin('调整图片')
-  const commit = () => { editor?.commit() }
+  // One continuous drag is one undo step. Track transaction ownership so
+  // Escape or popover unmount never leaves `editor.interactionActive` stuck.
+  const activeSession = useRef<number | null>(null)
+  const editorRef = useRef(editor)
+  editorRef.current = editor
+  const begin = () => {
+    const currentEditor = editorRef.current
+    if (!currentEditor || currentEditor.interactionActive) return
+    currentEditor.begin('调整图片')
+    if (currentEditor.interactionActive) activeSession.current = currentEditor.sessionGeneration
+  }
+  const end = () => {
+    const owner = activeSession.current
+    activeSession.current = null
+    const currentEditor = editorRef.current
+    if (owner === null || !currentEditor || currentEditor.sessionGeneration !== owner || !currentEditor.interactionActive) return
+    currentEditor.commit()
+  }
+  useEffect(() => () => { end() }, [editor])
   return <div className="field-grid image-adjust-sliders" data-testid="image-adjust-controls">
     {IMAGE_ADJUST_FIELDS.map(({ key, zh }) => {
       const value = Math.round((adjust[key] ?? 0) * 100)
       const set = (percent: number) => onChange({ ...paint, adjust: updateImageAdjustField(paint.adjust, key, percent) })
-      return <label key={key} className="adjust-row" aria-label={tr(zh)} title={tr('双击复位')} onDoubleClick={() => { begin(); set(0); commit() }}>
+      return <label key={key} className="adjust-row" aria-label={tr(zh)} title={tr('双击复位')} onDoubleClick={() => { begin(); set(0); end() }}>
         <span>{tr(zh)}</span>
         <input type="range" min={-100} max={100} step={1} value={value}
-          onPointerDown={begin} onPointerUp={commit} onPointerCancel={commit}
-          onKeyDown={begin} onKeyUp={commit} onBlur={commit}
+          onPointerDown={begin} onPointerUp={end} onPointerCancel={end}
+          onKeyDown={event => {
+            if (event.key === 'Escape') { end(); return }
+            if (event.metaKey || event.ctrlKey || event.altKey || !RANGE_ADJUST_KEYS.has(event.key)) return
+            begin()
+          }}
+          onKeyUp={end} onBlur={end}
           onChange={event => set(Number(event.target.value))}
-          onDoubleClick={event => { event.preventDefault(); event.stopPropagation(); begin(); set(0); commit() }} />
+          onDoubleClick={event => { event.preventDefault(); event.stopPropagation(); begin(); set(0); end() }} />
         <span className="adjust-value">{value}</span>
       </label>
     })}
     <button type="button" onClick={() => onChange({ ...paint, adjust: undefined })}>{tr('重置调整')}</button>
   </div>
+}
+
+/** Video trim time fields keep a local draft while typing so multi-digit values
+ * like "10" never clamp mid-entry into "50" or spam Undo (#5019). */
+function VideoTrimNumberInput({
+  testId,
+  value,
+  min,
+  max,
+  placeholder,
+  allowEmpty,
+  onCommit,
+}: {
+  testId: string
+  value: number | undefined
+  min: number
+  max: number
+  placeholder?: string
+  allowEmpty: boolean
+  onCommit: (next: number | undefined) => void
+}) {
+  const formatted = value !== undefined ? String(value) : ''
+  const [draft, setDraft] = useState(formatted)
+  const draftRef = useRef(formatted)
+  useEffect(() => {
+    draftRef.current = formatted
+    setDraft(formatted)
+  }, [formatted])
+  const commit = () => {
+    const raw = draftRef.current.trim()
+    if (!raw) {
+      if (allowEmpty) {
+        draftRef.current = ''
+        setDraft('')
+        onCommit(undefined)
+      } else {
+        draftRef.current = formatted
+        setDraft(formatted)
+      }
+      return
+    }
+    const parsed = Number(raw)
+    if (!Number.isFinite(parsed)) {
+      draftRef.current = formatted
+      setDraft(formatted)
+      return
+    }
+    const clamped = Math.min(max, Math.max(min, parsed))
+    const nextText = String(clamped)
+    draftRef.current = nextText
+    setDraft(nextText)
+    onCommit(clamped)
+  }
+  return (
+    <input
+      type="number"
+      data-testid={testId}
+      min={min}
+      max={max}
+      step={0.1}
+      placeholder={placeholder}
+      value={draft}
+      onChange={event => {
+        draftRef.current = event.target.value
+        setDraft(event.target.value)
+      }}
+      onBlur={commit}
+      onKeyDown={event => {
+        if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+        if (event.key === 'Enter') {
+          event.preventDefault()
+          commit()
+          event.currentTarget.blur()
+        } else if (event.key === 'Escape' && draftRef.current !== formatted) {
+          event.preventDefault()
+          event.stopPropagation()
+          draftRef.current = formatted
+          setDraft(formatted)
+          event.currentTarget.blur()
+        }
+      }}
+    />
+  )
 }
 
 /** Tile sliders commit once per edit, not once per keystroke. */

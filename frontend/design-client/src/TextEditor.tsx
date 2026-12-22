@@ -794,6 +794,10 @@ export function CanvasTextEditor({
     }
   }
   const formatShortcut = (letter: string, field: HTMLTextAreaElement) => {
+    // Separate preceding typed text into its own undoable step before applying
+    // formatting so Cmd+Z undoes only the latest typing/format step instead of
+    // wiping the whole newly-created text layer (#5036).
+    if (draftChanged()) flushDraft(field, true, false)
     const start = field.selectionStart, end = field.selectionEnd, node = latest.current
     const run = node.textRuns?.find(run => run.start <= start && (start < run.end || start === node.text.length && run.end === start))
     const pending = start === end && typingStyle.current?.offset === start ? typingStyle.current.patch : {}
@@ -850,7 +854,7 @@ export function CanvasTextEditor({
       setSelection(clamped)
     }
   }
-  const flushDraft = (field: HTMLTextAreaElement, focus = true) => {
+  const flushDraft = (field: HTMLTextAreaElement, focus = true, allowAmend = true) => {
     if (!draftChanged()) return true
     if (editor.sessionGeneration !== session.current) return false
     const live = editor.state.doc.nodes[node.id]
@@ -879,7 +883,7 @@ export function CanvasTextEditor({
       }
       if (edited.has('textRuns')) n.textRuns = latest.current.textRuns
       storeRemappedSourceFonts(doc, n.id, editedSource.current)
-    }, '编辑富文本', undefined, newLayer && !newLayerCommitted.current)
+    }, '编辑富文本', undefined, allowAmend && newLayer && !newLayerCommitted.current)
     if (editor.state.version === version) return false
     if (newLayer) newLayerCommitted.current = true
     adopt([field.selectionStart, field.selectionEnd], focus)
@@ -921,7 +925,7 @@ export function CanvasTextEditor({
       formatShortcut(command === 'text-bold' ? 'b' : command === 'text-italic' ? 'i' : command === 'text-underline' ? 'u' : 'x', field)
       return true
     }
-    if (!flushDraft(field)) return false
+    if (!flushDraft(field, true, false)) return false
     if (isFigmaTextCommand(command)) {
       if (!commitFigmaTextCommand(editor, node.id, command, range)) return false
     } else {
@@ -1696,11 +1700,19 @@ export function CanvasTextEditor({
           if (primary && !e.altKey && letter === 'z') {
             e.preventDefault()
             if (e.repeat || done.current || (isCurrent && !isCurrent())) return
-            // Commit the draft first so a toolbar font/style edit or typed text
-            // becomes the transaction Undo reverts. Previously any draft change
-            // made Cmd-Z a silent no-op.
             const range: [number, number] = [e.currentTarget.selectionStart, e.currentTarget.selectionEnd]
-            if (!flushDraft(e.currentTarget)) return
+            // Pending caret formatting (e.g. Cmd+B before typing) cancels on
+            // Undo without popping the preceding committed text step.
+            if (!e.shiftKey && !draftChanged() && typingStyle.current) {
+              typingStyle.current = null
+              setTypingStyleRevision(v => v + 1)
+              pendingEditsChanged(editor)
+              return
+            }
+            // Commit the draft as its own history entry (never amending the
+            // initial '新建文字' creation step) so Cmd+Z reverts only the recent
+            // text/style change instead of deleting a newly created text layer (#5036).
+            if (!flushDraft(e.currentTarget, true, false)) return
             if (e.shiftKey) editor.redo()
             else editor.undo()
             adopt(range)

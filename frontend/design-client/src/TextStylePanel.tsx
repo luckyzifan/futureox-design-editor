@@ -186,6 +186,7 @@ export function TextStylePanel({
   const fontTargetsKey = ids.join('\0')
   useLayoutEffect(() => { imports.invalidate(); setDetachFontStyle(false) }, [imports, editor, fontTargetsKey])
   const file = useRef<HTMLInputElement>(null)
+  const variationAxesRef = useRef<HTMLDivElement>(null)
   const pickingFonts = useRef(false)
   const variationAxisGesture = useRef<{ pointer: number; session: number } | null>(null)
   const style = { ...defaultTextStyle(), ...node.textStyle }
@@ -306,13 +307,17 @@ export function TextStylePanel({
   const committedRows = JSON.stringify((style.variations ?? []).map(v => ({ tag: v.tag, value: String(v.value) })))
   const draftsDirty = () => composing.current || featuresDraft !== featuresValue || fallbacksDraft !== fallbacksValue || draftRows !== committedRows
   if (!draftsDirty()) draftSession.current = editor.sessionGeneration
-  const pending = useRef<{ dirty: () => boolean; commit: () => boolean }>({ dirty: () => false, commit: () => true })
-  pending.current = { dirty: draftsDirty, commit: () => {
-    if (composing.current || draftSession.current !== editor.sessionGeneration || featuresHint || fallbacksHint || variationsHint) return false
+  const pending = useRef<{ dirty: () => boolean; commit: (dropIncompleteVariations?: boolean) => boolean }>({ dirty: () => false, commit: () => true })
+  pending.current = { dirty: draftsDirty, commit: (dropIncompleteVariations = false) => {
+    if (composing.current || draftSession.current !== editor.sessionGeneration || featuresHint || fallbacksHint) return false
+    const effectiveRows = dropIncompleteVariations
+      ? variationRows.filter((row) => row.tag.trim() !== '' && row.value.trim() !== '')
+      : variationRows
+    if (variationsIssue(effectiveRows, locale)) return false
     const editFeatures = featuresDraft !== featuresValue
     const editFallbacks = fallbacksDraft !== fallbacksValue
-    const editVariations = draftRows !== committedRows
-    const nextVariations = toVariations(variationRows)
+    const editVariations = JSON.stringify(effectiveRows) !== committedRows
+    const nextVariations = toVariations(effectiveRows)
     const patch: Partial<TextStyle> = {}
     if (editFeatures) patch.features = featuresItems.length ? featuresItems : undefined
     if (editFallbacks) patch.fallbacks = fallbacksItems
@@ -353,7 +358,11 @@ export function TextStylePanel({
     setVariationRows(nextVariations.map(v => ({ tag: v.tag, value: String(v.value) })))
     return true
   } }
-  useEffect(() => registerPendingEdit(editor, { dirty: () => pending.current.dirty(), commit: () => pending.current.commit() }), [editor])
+  useEffect(() => registerPendingEdit(editor, {
+    dirty: () => pending.current.dirty(),
+    commit: () => pending.current.commit(true),
+    ownsTarget: (target) => !!variationAxesRef.current?.contains(target),
+  }), [editor])
   useEffect(() => { pendingEditsChanged(editor) }, [editor, featuresDraft, fallbacksDraft, draftRows])
   const selectFont = async (id: string) => {
     imports.invalidate()
@@ -985,7 +994,7 @@ export function TextStylePanel({
             />
           </label>
           {hint(featuresHint)}
-          <div>{tr("变体轴")}
+          <div ref={variationAxesRef} data-variation-axes-group="">{tr("变体轴")}
             {fvarTable.axes.length > 0 && (
               <div className="fvar-axis-sliders" data-testid="fvar-axis-sliders">
                 {fvarTable.instances.length > 0 && (
@@ -1077,7 +1086,15 @@ export function TextStylePanel({
                   value={row.tag}
                   onChange={(e) => setVariationRows(variationRows.map((r, j) => j === i ? { ...r, tag: e.currentTarget.value } : r))}
                   onBlur={commitVariations}
-                  onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') e.currentTarget.blur()
+                    else if (e.key === 'Escape') {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      setVariationRows((style.variations ?? []).map((v) => ({ tag: v.tag, value: String(v.value) })))
+                      e.currentTarget.blur()
+                    }
+                  }}
                 />
                 <input
                   aria-label={`${locale === 'en' ? 'Variation axis value' : '变体轴数值'} ${i + 1}`}
@@ -1086,7 +1103,15 @@ export function TextStylePanel({
                   value={row.value}
                   onChange={(e) => setVariationRows(variationRows.map((r, j) => j === i ? { ...r, value: e.currentTarget.value } : r))}
                   onBlur={commitVariations}
-                  onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur() }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') e.currentTarget.blur()
+                    else if (e.key === 'Escape') {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      setVariationRows((style.variations ?? []).map((v) => ({ tag: v.tag, value: String(v.value) })))
+                      e.currentTarget.blur()
+                    }
+                  }}
                 />
                 {row.tag.trim() === 'wght' && <span>{tr("由字重字段控制")}</span>}
                 <button
