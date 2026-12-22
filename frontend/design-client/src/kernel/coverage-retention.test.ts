@@ -97,3 +97,26 @@ test('return prefers the original pinned native viewport over a later split repa
   coverage.trim(2, 120)
   expect(coverage.nativeKeys(1, native.view, 799, 782, 2)).toBeUndefined()
 })
+
+test('wide and intermediate acknowledged cameras share one budget and retire incomplete levels', () => {
+  const cache = new CoverageRetention()
+  const native = (zoom: number) => ({ view: { x: 0, y: 0, zoom }, width: 1000, height: 1000, dpr: 2 })
+  for (const zoom of [1, 2, 32, 4, 8]) cache.retain({ ...frame(String(zoom), 1000 / zoom), native: native(zoom) }, 180)
+  expect([1, 2, 4, 8, 32].filter(z => cache.has(String(z)))).toEqual([1, 2, 4])
+  expect(cache.nativeKeys(1, native(32).view, 1000, 1000, 2)).toEqual(new Set(['32']))
+  cache.trim(1, 120, new Map([['1', {}], ['4', {}], ['8', {}]]))
+  expect(cache.has('2')).toBe(false)
+  expect(cache.has('4')).toBe(true)
+  expect(cache.nativeKeys(1, native(2).view, 1000, 1000, 2)).toBeUndefined()
+  cache.trim(1, 59)
+  expect(cache.has('1')).toBe(false)
+})
+
+test('incomplete camera records release surviving siblings, invalid costs never reserve tiles', () => {
+  const cache = new CoverageRetention()
+  cache.retain({ ...frame('a', 512), keys: new Set(['a', 'b']) }, 120)
+  cache.trim(1, 120, new Map([['a', {}]]))
+  for (const size of [-1, NaN, Infinity]) cache.retain(frame('invalid', 512, 1, size), 120)
+  expect(cache.has('a')).toBe(false)
+  expect(cache.has('invalid')).toBe(false)
+})

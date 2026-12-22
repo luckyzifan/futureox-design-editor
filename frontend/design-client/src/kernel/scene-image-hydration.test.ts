@@ -631,3 +631,25 @@ test('only a matching requested mip can restore a large source from disk', async
     expect(cache.get(context.scope, 'f:' + image)).toBeUndefined()
   } finally { engine.free() }
 })
+
+test('distinct requested large-image levels share a disk identity and respect exact uploaded hints', async () => {
+  const image = 'data:image/png;base64,' + Buffer.from(encode_png_rgba(64, 64, new Uint8Array(64 * 64 * 4).fill(255))).toString('base64')
+  const packet = scene([image, image, image], true)
+  for (const [i, size] of [16, 8, 16].entries()) Object.assign(packet.nodes[String(i)], { rect: packet.extent, size: [size, size] })
+  const s = setup({ limit: 8192, read: async key => {
+    const width = key.endsWith('/mip/2') ? 16 : 8
+    return { width, height: width, data: new Float32Array(width * width * 4) }
+  } })
+  s.context.imageMips = true
+  await s.hydration.hydrate(packet)
+  await s.hydration.hydrate(packet)
+  expect(s.persistence.key).toHaveBeenCalledTimes(1)
+  expect(s.persistence.read.mock.calls.map(([key]) => key.slice(-6))).toEqual(['/mip/2', '/mip/3'])
+  expect(s.cache.size).toBe(2)
+  expect(s.cache.bytes).toBeLessThanOrEqual(s.cache.limit)
+  s.cache.clear()
+  await new SceneImageHydration(s.cache, s.context, s.persistence, () => true).hydrate(packet, () => true, (_, level) => level === 2)
+  expect(s.cache.get(s.context.scope, 'f:L2:' + image)).toBeUndefined()
+  expect(s.cache.get(s.context.scope, 'f:L3:' + image)?.width).toBe(8)
+  expect(s.persistence.read).toHaveBeenCalledTimes(3)
+})

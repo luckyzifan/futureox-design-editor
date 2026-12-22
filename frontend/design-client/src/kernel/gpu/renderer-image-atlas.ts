@@ -238,7 +238,16 @@ export function imageFor(this: GpuRendererHost, uri: string, level = 0, intoAtla
     const key = this.imageKey(uri, level, intoAtlas, adjust)
     let surface = this.images.get(key)
     if (!surface) {
+      const trace = gpuDiagnosticsEnabled(), start = trace ? performance.now() : 0
       surface = this.uploadImage(uri, level, intoAtlas, adjust)
+      if (trace) {
+        try {
+          // Host-side cold path includes decode, adjustments and driver enqueue.
+          // It does not measure device completion or physical presentation.
+          recordGpuDiagnostic('filter', { imageUploadCount: 1, imageMipLevel: level,
+            imageUploadWallMs: performance.now() - start })
+        } catch { /* Optional tracing cannot change texture ownership. */ }
+      }
       surface.imageUri=uri
       this.images.set(key, surface)
       this.imageAssetCounters.uploads++
@@ -576,6 +585,15 @@ export class ResidentImages extends ReverseIndexMap<string, Surface, string> {
     const id = '@image/' + ++this.next
     this.ids.set(uri, id)
     return id
+  }
+  // A window or an adjacent mip cannot stand in for this decoded plane.
+  // A miss must not mint a long-lived alias just to probe the cache.
+  hasLevel(uri: string, level: number) {
+    if (!level && this.has(uri)) return true
+    const base = uri.length < 256 ? uri : this.ids.get(uri)
+    if (!base) return false
+    const key = base + '#' + level
+    return this.has(key) || this.has(key + '@a')
   }
   pruneIds(needed: ReadonlySet<string>) {
     for (const uri of this.ids.keys()) {
