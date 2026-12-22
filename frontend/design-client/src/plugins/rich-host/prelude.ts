@@ -19,6 +19,8 @@ function currentFindLimit() {
   return (typeof hostLimit === 'number' && Number.isFinite(hostLimit) && hostLimit > 0) ? hostLimit : DEFAULT_FIND_LIMIT
 }
 const cache = new Map()
+const nodeSummaries = new Map()
+const missingSummaries = new Set()
 let documentCache = null
 const dead = new Set()
 const proxies = new Map()
@@ -28,6 +30,8 @@ let pendingMovedIds = new Set()
 let flushingMoves = false
 function clearDocumentSnapshots() {
   cache.clear()
+  nodeSummaries.clear()
+  missingSummaries.clear()
   documentCache = null
 }
 function bridgeCall(op, payload) {
@@ -66,7 +70,7 @@ function host(op, payload) {
   flushPendingMoves()
   globalThis.__lastMissingFigmaApi = ''
   const reading = {
-    readNode: 1, readVectorNetwork: 1, readVectorPaths: 1, isVectorNode: 1, readDocument: 1, children: 1, fonts: 1, log: 1, logClear: 1, notify: 1, postMessage: 1,
+    readNode: 1, readNodeSummaries: 1, readVectorNetwork: 1, readVectorPaths: 1, isVectorNode: 1, readDocument: 1, children: 1, fonts: 1, log: 1, logClear: 1, notify: 1, postMessage: 1,
     timerSchedule: 1, timerCancel: 1, textSegments: 1, textRangeRead: 1, getSelectionColors: 1,
     showUI: 1, uiResize: 1, uiShow: 1, uiHide: 1, uiClose: 1, loadFont: 1, meta: 1, listen: 1,
     viewportRead: 1, clientStorageGet: 1, clientStorageKeys: 1,
@@ -90,6 +94,57 @@ function readDocumentColorProfile() {
 function rejectDocumentColorProfileWrite() {
   throw new Error('unsupported_api: DocumentNode.documentColorProfile is read-only')
 }
+function summaryBatchLimit() {
+  const hostLimit = typeof __pluginMeta !== 'undefined' && __pluginMeta && __pluginMeta.limits && __pluginMeta.limits.nodeReadBatch
+  return (typeof hostLimit === 'number' && Number.isFinite(hostLimit) && hostLimit > 0) ? Math.floor(hostLimit) : 256
+}
+function cacheSummaryNodes(nodes) {
+  if (!Array.isArray(nodes)) return
+  for (let i = 0; i < nodes.length; i++) {
+    const item = nodes[i]
+    if (!item || typeof item.id !== 'string' || typeof item.type !== 'string') continue
+    const childIds = Array.isArray(item.childIds) ? item.childIds.filter(function (childId) { return typeof childId === 'string' }) : []
+    nodeSummaries.set(item.id, { id: item.id, type: item.type, childIds: childIds, visible: item.visible !== false })
+  }
+}
+function cacheSummaryFromSnap(id, snap) {
+  if (!snap || typeof snap.type !== 'string') return
+  const childIds = Array.isArray(snap.childIds) ? snap.childIds : []
+  nodeSummaries.set(id, { id: id, type: snap.type, childIds: childIds, visible: snap.visible !== false })
+}
+function ensureNodeSummaries(ids) {
+  if (!ids || !ids.length) return
+  const limit = summaryBatchLimit()
+  const wanted = []
+  const seen = new Set()
+  for (let i = 0; i < ids.length; i++) {
+    const id = ids[i]
+    if (typeof id !== 'string' || !id || nodeSummaries.has(id) || missingSummaries.has(id) || seen.has(id)) continue
+    seen.add(id)
+    wanted.push(id)
+  }
+  for (let offset = 0; offset < wanted.length; offset += limit) {
+    const chunk = wanted.slice(offset, offset + limit)
+    const result = host('readNodeSummaries', { ids: chunk })
+    const nodes = result && Array.isArray(result.nodes) ? result.nodes : []
+    cacheSummaryNodes(nodes)
+    const returned = new Set()
+    for (let i = 0; i < nodes.length; i++) {
+      if (nodes[i] && typeof nodes[i].id === 'string') returned.add(nodes[i].id)
+    }
+    for (let i = 0; i < chunk.length; i++) if (!returned.has(chunk[i])) missingSummaries.add(chunk[i])
+  }
+}
+function summaryOf(id) {
+  if (dead.has(id)) throw new Error('Node has been removed')
+  flushPendingMoves()
+  let info = nodeSummaries.get(id)
+  if (!info) {
+    ensureNodeSummaries([id])
+    info = nodeSummaries.get(id)
+  }
+  return info || null
+}
 function read(id) {
   if (dead.has(id)) throw new Error('Node has been removed')
   flushPendingMoves()
@@ -98,6 +153,7 @@ function read(id) {
     snap = host('readNode', { id: id })
     if (!snap || snap.type === 'PAGE') throw new Error('Node does not exist')
     cache.set(id, snap)
+    cacheSummaryFromSnap(id, snap)
   }
   return snap
 }
@@ -139,7 +195,11 @@ function pageProxy(id) {
     set name(value) { host('renamePage', { id: id, name: value }) },
     get documentColorProfile() { return readDocumentColorProfile() },
     set documentColorProfile(value) { rejectDocumentColorProfileWrite() },
-    get children() { return pageRecord(id).childIds.map(wrap) },
+    get children() {
+      const childIds = pageRecord(id).childIds
+      ensureNodeSummaries(childIds)
+      return childIds.map(wrap)
+    },
     get backgrounds() { return host('readPageBackgrounds', { id: id }) },
     set backgrounds(_paints) { throw new Error('unsupported_api: PageNode.backgrounds is read-only') },
     // Local pages already reside in the document; validate the page without switching it.
@@ -179,15 +239,30 @@ function pageProxy(id) {
 }
 function childIdsOf(id) {
   const pages = readDocument().pages
-  for (let i = 0; i < pages.length; i++) if (pages[i].id === id) return pages[i].childIds
+  for (let i = 0; i < pages.length; i++) if (pages[i].id === id) {
+    const pageChildren = pages[i].childIds
+    ensureNodeSummaries(pageChildren)
+    return pageChildren
+  }
   if (dead.has(id)) return []
   flushPendingMoves()
+  let info = nodeSummaries.get(id)
+  if (!info) {
+    ensureNodeSummaries([id])
+    info = nodeSummaries.get(id)
+  }
+  if (info) {
+    ensureNodeSummaries(info.childIds)
+    return info.childIds || []
+  }
   let snap = cache.get(id)
   if (!snap) {
     snap = host('readNode', { id: id })
     if (!snap || snap.type === 'PAGE') return []
     cache.set(id, snap)
+    cacheSummaryFromSnap(id, snap)
   }
+  ensureNodeSummaries(snap.childIds || [])
   return snap.childIds || []
 }
 function visit(id, callback, into, state, inInstance, hiddenInstance) {
@@ -416,6 +491,14 @@ function wrap(id) {
       const nodeId = target.id
       if (prop === 'id') return nodeId
       if (prop === 'removed') return dead.has(nodeId)
+      if (prop === 'type') {
+        const info = summaryOf(nodeId)
+        return info ? info.type : read(nodeId).type
+      }
+      if (prop === 'visible') {
+        const info = summaryOf(nodeId)
+        return info ? info.visible : read(nodeId).visible
+      }
       if (prop === 'reactions') {
         if (dead.has(nodeId)) throw new Error('Node has been removed')
         return host('readReactions', { id: nodeId }) || []
@@ -428,8 +511,9 @@ function wrap(id) {
         return snap.parentIsPage ? pageProxy(snap.parentId) : wrap(snap.parentId)
       }
       if (prop === 'children') {
-        const snap = read(nodeId)
+        const snap = summaryOf(nodeId) || read(nodeId)
         if (!__pluginMeta.sketchCompatibility && !CONTAINER_TYPES[snap.type]) return undefined
+        ensureNodeSummaries(snap.childIds)
         return snap.childIds.map(wrap)
       }
       if (prop === 'defaultVariant') {
@@ -1123,6 +1207,7 @@ const rawFigma = {
     if (!snap) return null
     if (snap.type === 'PAGE') return pageProxy(snap.id)
     cache.set(snap.id, snap)
+    cacheSummaryFromSnap(snap.id, snap)
     return wrap(snap.id)
   },
   get currentPage() { return pageProxy(readDocument().currentPageId) },

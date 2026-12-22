@@ -24,6 +24,8 @@ export const PLUGIN_LIMITS = {
   guestMemoryBytes: 64 * 1024 * 1024,
   guestStackBytes: 1024 * 1024,
   findNodes: 10_000,
+  /** Max lightweight node summaries returned by one batched tree read. */
+  nodeReadBatch: 512,
   /** Bounded total of unique font family/style entries exposed to plugins. */
   fontCatalogEntries: 4096,
   batchOps: 400,
