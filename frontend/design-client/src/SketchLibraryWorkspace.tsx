@@ -218,7 +218,7 @@ export function useSketchLibraryWorkspace({ editor, session, imports, open, read
     edit({ category: 'symbols', library: libraryId, id: '' }, true)
   useLayoutEffect(() => {
     return bindLibraryActions(editor, {
-      edit: link => { void edit(link) },
+      edit: (link, options) => { void edit(link, options?.fromHome === true) },
       visit: id => {
         if (!canStart()) return
         if (!active) setTrail({ origin: location(), current: editor.authoredDocument.id })

@@ -236,7 +236,8 @@ test('progressive layer and backdrop blur settings require schema 9 and preserve
 
 test('the correspondence names the canonical Rust feature and transform predicates', () => {
   const read = file => readFileSync(new URL(file, import.meta.url), 'utf8')
-  const scene = read('../../../design-studio/crates/design-kernel/src/scene.rs')
+  const scene = read('../../../design-studio/crates/design-kernel/src/scene.rs') + '\n' +
+    read('../../../design-studio/crates/design-kernel/src/scene/schema.rs')
   const individualStroke = read('../../../design-studio/crates/design-kernel/src/individual_stroke.rs')
   const animation = read('../../../design-studio/crates/design-kernel/src/animation.rs')
   const math = read('../../../design-studio/crates/design-foundation/src/math.rs')

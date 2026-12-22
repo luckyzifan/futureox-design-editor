@@ -119,7 +119,7 @@
 
 - **Windows**：在当前构建上重跑 `check-sketch-performance.ts --electron`（冷/热缓存、两块适配器），补上 GPU 呈现的端到端记录；度量跨显示器移动后的预算是否需要随 `display-metrics-changed` 刷新；着色器冷编译仍需在管线分组或循环结构上处理，本 PR 的删减不解决它。
 - **Linux**：先建立第一份真实 GPU 基线（Intel / AMD / NVIDIA，X11 与 Wayland）；在没有 Vulkan ICD 的主机上量首帧时间，再决定是否把冷启动预算和 CPU 参考首帧扩展为 Linux 的宿主启动决定。本 PR 的 WebGL 回退上传镜像对“有渲染节点但没有 Vulkan”的主机直接有效。
-- **macOS**：`fast-rgba8` 行编码器已编译但未启用（`build.mjs` 的 `nativeFeatures` 不含它），启用前需要 arm64 上的基准与混合一致性测试。另外本次验证发现系统 Chrome 159 的 ANGLE Metal 后端在本机渲染部分语料时会出现 Metal GPU Hang（见“验证”）；产品运行时自带的 Chromium 是否同样受影响没有验证，建议单独立项排查。
+- **macOS**：`fast-rgba8` 行编码器已编译但未启用（`build.mjs` 的 `nativeFeatures` 不含它），启用前需要 arm64 上的基准与混合一致性测试。2026-12-22 已在 Apple M4 上完成实测并按目标启用，见[`fast-rgba8` 行编码器实测](FAST_RGBA8_M4_20261222.zh-CN.md)。另外本次验证发现系统 Chrome 159 的 ANGLE Metal 后端在本机渲染部分语料时会出现 Metal GPU Hang（见“验证”）；产品运行时自带的 Chromium 是否同样受影响没有验证，建议单独立项排查。
 
 ## 验证
 

@@ -9,6 +9,7 @@ import { SKETCH_EVENTS_SHIM } from './sketch-events'
 import { SKETCH_TEXT_SUPPLIER_SHIM } from './sketch-text-supplier'
 import { SKETCH_BUFFER_SHIM } from './sketch-buffer'
 import { SKETCH_BLENDING_SOURCE } from './sketch-style-blending'
+import { SKETCH_STYLE_SOURCE } from './sketch-style-runtime'
 import { SKETCH_COCOA_BRIDGE_SHIM } from './sketch-cocoa-bridge'
 import { SKETCH_COCOA_DIALOG_SHIM } from './sketch-cocoa-dialog'
 import { SKETCH_PATH_SHIM } from './sketch-path-shim'
@@ -72,6 +73,7 @@ export function parseSketchManifest(raw: unknown): {
   version: string
   commands: SketchCommandSpec[]
   selectionFinished?: SketchCommandSpec
+  selectionActionOnly?: true
 } {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new PluginApiError('invalid_manifest', 'Sketch manifest.json must be an object')
@@ -159,8 +161,9 @@ export function parseSketchManifest(raw: unknown): {
   }
   if (!commands.length) {
     if (unsupportedSupplier) throw new PluginApiError('unsupported_api', 'Sketch data supplier needs a single supported Startup lifecycle')
-    if (selectionHandlers.length === 1 && !obj.suppliesData)
-      return { name, id, version, commands, selectionFinished: selectionHandlers[0] }
+    if (!obj.suppliesData && selectionHandlers.length === 1) {
+      return { name, id, version, commands: [], selectionFinished: selectionHandlers[0], selectionActionOnly: true }
+    }
     if (unsupportedSelectionAction) {
       throw new PluginApiError('unsupported_api', 'Sketch SelectionChanged action-only plugins require one supported SelectionChanged.finish handler; actions are not menu commands')
     }
@@ -679,170 +682,7 @@ function __createSketchRuntime(figma, onApiActivity) {
     })
   }
 
-${SKETCH_RECTANGLE_SOURCE}${SKETCH_BLENDING_SOURCE}  function applyStyleObject(node, styleObj) {
-    if (!styleObj || typeof styleObj !== 'object') return
-    if (typeof styleObj.opacity === 'number') node.opacity = Math.max(0, Math.min(1, styleObj.opacity))
-    if (styleObj.blendingMode !== undefined) node.blendMode = resolveSketchBlendingMode(styleObj.blendingMode)
-    if (Array.isArray(styleObj.fills)) {
-      node.fills = styleObj.fills.map(sketchFillToFigma)
-    }
-    if (Array.isArray(styleObj.borders)) {
-      const strokes = []
-      let thickness = null
-      for (let i = 0; i < styleObj.borders.length; i++) {
-        const b = styleObj.borders[i]
-        const fill = sketchFillToFigma(b)
-        strokes.push(fill)
-        if (b && typeof b.thickness === 'number' && thickness === null) thickness = b.thickness
-      }
-      node.strokes = strokes
-      if (thickness !== null && thickness >= 0) node.strokeWeight = thickness
-    }
-    if (Array.isArray(styleObj.shadows)) {
-      const existingEffects = Array.isArray(node.effects) ? node.effects : []
-      const preserved = existingEffects.filter(function (e) { return e && e.type !== 'DROP_SHADOW' })
-      const shadows = styleObj.shadows.map(function (sh) {
-        const sc = parseSketchColor(sh && sh.color || '#00000040')
-        return {
-          type: 'DROP_SHADOW',
-          visible: !sh || sh.enabled !== false,
-          color: { r: sc.r, g: sc.g, b: sc.b, a: sc.a },
-          offset: { x: sh && typeof sh.x === 'number' ? sh.x : 0, y: sh && typeof sh.y === 'number' ? sh.y : 2 },
-          radius: sh && typeof sh.blur === 'number' ? Math.max(0, sh.blur) : 4,
-          spread: sh && typeof sh.spread === 'number' ? sh.spread : 0,
-          blendMode: 'NORMAL',
-        }
-      })
-      node.effects = preserved.concat(shadows)
-    }
-    if (node.type === 'TEXT') {
-      if (styleObj.textColor) {
-        node.fills = [sketchFillToFigma(styleObj.textColor)]
-      }
-      if (typeof styleObj.fontSize === 'number') {
-        node.fontSize = Math.max(1, styleObj.fontSize)
-      }
-      if (styleObj.kerning === null || typeof styleObj.kerning === 'number') {
-        node.letterSpacing = { unit: 'PIXELS', value: styleObj.kerning ?? 0 }
-      }
-      if (styleObj.alignment) {
-        const map = { left: 'LEFT', center: 'CENTER', right: 'RIGHT', justify: 'JUSTIFIED' }
-        const mapped = map[String(styleObj.alignment).toLowerCase()]
-        if (mapped) node.textAlignHorizontal = mapped
-      }
-      if (styleObj.textTransform) {
-        const t = String(styleObj.textTransform).toLowerCase()
-        if (t === 'uppercase') node.textCase = 'UPPER'
-        else if (t === 'lowercase') node.textCase = 'LOWER'
-        else if (t === 'none') node.textCase = 'ORIGINAL'
-      }
-    }
-  }
-
-  function makeLiveSketchFills(node) {
-    const list = figmaFillsToSketch(node.fills)
-    for (let i = 0; i < list.length; i++) {
-      const item = list[i]
-      Object.defineProperty(item, 'enabled', {
-        enumerable: true,
-        configurable: true,
-        get: function () {
-          const paint = (Array.isArray(node.fills) ? node.fills : [])[i]
-          return paint ? paint.visible !== false : false
-        },
-        set: function (value) {
-          host('setSketchFillEnabled', { id: node.id, index: i, enabled: Boolean(value) })
-        },
-      })
-    }
-    return list
-  }
-
-  function makeSketchStyleItem(node, group, index, item, values) {
-    for (const field of Object.keys(values)) {
-      Object.defineProperty(item, field, {
-        enumerable: true,
-        get: values[field],
-        set: function (value) { host('setSketchStyleValue', { id: node.id, group: group, index: index, field: field, value: value }) },
-      })
-    }
-    return item
-  }
-
-  function makeSketchShadows(node, inner) {
-    const type = inner ? 'INNER_SHADOW' : 'DROP_SHADOW'
-    const effects = Array.isArray(node.effects) ? node.effects : []
-    return effects.flatMap(function (e, index) {
-      if (!e || e.type !== type) return []
-      const read = function () {
-        const current = node.effects[index]
-        return current && current.type === type ? current : e
-      }
-      return [makeSketchStyleItem(node, inner ? 'inner-shadow' : 'shadow', index, {
-        color: rgbaToSketchHex(e.color, e.color && typeof e.color.a === 'number' ? e.color.a : 1),
-        isInnerShadow: inner,
-      }, {
-        enabled: function () { return read().visible !== false },
-        x: function () { return read().offset?.x ?? 0 },
-        y: function () { return read().offset?.y ?? 0 },
-        blur: function () { return read().radius ?? 0 },
-        spread: function () { return read().spread ?? 0 },
-      })]
-    })
-  }
-
-  function readBasicSketchBlur(node) {
-    const effects = Array.isArray(node.effects) ? node.effects : []
-    const e = effects.find(function (item) {
-      return item && (item.type === 'LAYER_BLUR' || item.type === 'BACKGROUND_BLUR')
-    })
-    if (!e) return undefined
-    return { enabled: e.visible !== false, radius: e.radius ?? 0, blurType: e.type === 'BACKGROUND_BLUR' ? 'Background' : 'Gaussian' }
-  }
-
-  function makeStyleProxy(node) {
-    return new Proxy({}, {
-      get: function (_t, prop) {
-        if (prop === 'opacity') return node.opacity
-        if (prop === 'blendingMode') return FIGMA_TO_SKETCH_BLENDING[node.blendMode] || 'Normal'
-        if (prop === 'fills') return makeLiveSketchFills(node)
-        if (prop === 'borders') {
-          return figmaFillsToSketch(node.strokes).map(function (border, index) {
-            return makeSketchStyleItem(node, 'border', index, border, {
-              thickness: function () { return node.strokes[index]?.strokeWeight ?? node.strokeWeight ?? 1 },
-            })
-          })
-        }
-        if (prop === 'shadows' || prop === 'innerShadows') return makeSketchShadows(node, prop === 'innerShadows')
-        if (prop === 'blurs' || prop === 'blur') {
-          const blur = readBasicSketchBlur(node)
-          return prop === 'blur' ? blur : blur ? [blur] : []
-        }
-        if (prop === 'fontSize' && node.type === 'TEXT') return node.fontSize
-        if (prop === 'fontFamily' && node.type === 'TEXT') {
-          const name = node.fontName
-          return name && typeof name.family === 'string' ? name.family : undefined
-        }
-        if (prop === 'kerning' && node.type === 'TEXT') {
-          const spacing = node.letterSpacing
-          return spacing && spacing.unit === 'PIXELS' ? spacing.value : null
-        }
-        if (prop === 'textColor' && node.type === 'TEXT') {
-          const fills = node.fills
-          return Array.isArray(fills) && fills[0] ? rgbaToSketchHex(fills[0].color, fills[0].opacity) : '#000000ff'
-        }
-        return undefined
-      },
-      set: function (_t, prop, value) {
-        const patch = {}
-        patch[prop] = value
-        applyStyleObject(node, patch)
-        return true
-      },
-    })
-  }
-
-  function unwrapParent(parent) {
+${SKETCH_RECTANGLE_SOURCE}${SKETCH_BLENDING_SOURCE}${SKETCH_STYLE_SOURCE}    function unwrapParent(parent) {
     if (!parent) return figma.currentPage
     if (parent._figmaNode) return parent._figmaNode
     if (parent.id) return figma.getNodeById(parent.id) || figma.currentPage
@@ -1891,79 +1731,19 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       __touchApi()
       const items = __sketchToArray(rawLayers)
       if (!items.length) throw new Error('invalid_value: MSSymbolCreator requires at least one layer')
-      const nodes = items.map(function (item) {
+      const layerIds = items.map(function (item) {
         const raw = item && item._figmaNode ? item._figmaNode : item
-        if (!raw || !raw.id || raw.removed || raw.type === 'PAGE' || raw.type === 'DOCUMENT') {
+        if (!raw || typeof raw.id !== 'string' || !raw.id || raw.removed) {
           throw new Error('invalid_value: MSSymbolCreator requires live attached layers')
         }
-        return raw
+        return raw.id
       })
-      const origParent = nodes[0].parent
-      if (!origParent || typeof origParent.insertChild !== 'function') {
-        throw new Error('invalid_value: MSSymbolCreator requires layers with a valid parent')
-      }
-      for (let i = 1; i < nodes.length; i++) {
-        if (!nodes[i].parent || nodes[i].parent.id !== origParent.id) {
-          throw new Error('invalid_value: MSSymbolCreator requires layers in the same parent')
-        }
-      }
-      const siblings = origParent.children || []
-      let minIndex = siblings.length
-      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
-      for (let i = 0; i < nodes.length; i++) {
-        const n = nodes[i]
-        const idx = siblings.findIndex(function (s) { return s.id === n.id })
-        if (idx >= 0 && idx < minIndex) minIndex = idx
-        const nx = Number(n.x || 0), ny = Number(n.y || 0)
-        const nw = Number(n.width || 0), nh = Number(n.height || 0)
-        minX = Math.min(minX, nx); minY = Math.min(minY, ny)
-        maxX = Math.max(maxX, nx + nw); maxY = Math.max(maxY, ny + nh)
-      }
-      const width = Math.max(1, maxX - minX)
-      const height = Math.max(1, maxY - minY)
-      const symbolName = String(rawName == null ? '' : rawName).trim() || nodes[0].name || 'Symbol'
-      const master = figma.createComponent()
-      master.name = symbolName.slice(0, 200)
-      master.resize(width, height)
-      master.fills = []
-      for (let i = 0; i < nodes.length; i++) {
-        const n = nodes[i]
-        const relX = Number(n.x || 0) - minX
-        const relY = Number(n.y || 0) - minY
-        master.appendChild(n)
-        n.x = relX
-        n.y = relY
-      }
-      if (sendToSymbolsPage) {
-        const pages = figma.root.children || []
-        let symbolsPage = null
-        for (let i = 0; i < pages.length; i++) {
-          if (pages[i].name === 'Symbols') { symbolsPage = pages[i]; break }
-        }
-        if (!symbolsPage) {
-          symbolsPage = figma.createPage()
-          symbolsPage.name = 'Symbols'
-        }
-        let nextX = 0
-        const existing = symbolsPage.children || []
-        for (let i = 0; i < existing.length; i++) {
-          const c = existing[i]
-          nextX = Math.max(nextX, Number(c.x || 0) + Number(c.width || 0) + 40)
-        }
-        symbolsPage.appendChild(master)
-        master.x = nextX
-        master.y = 0
-      } else {
-        master.x = minX
-        master.y = minY
-      }
-      const instance = master.createInstance()
-      instance.name = symbolName.slice(0, 200)
-      const slot = Math.max(0, Math.min((origParent.children || []).length, minIndex))
-      origParent.insertChild(slot, instance)
-      instance.x = minX
-      instance.y = minY
-      return legacyLayer(instance)
+      const created = host('sketchCreateSymbolFromLayers', {
+        layerIds: layerIds,
+        name: rawName == null ? '' : String(rawName),
+        sendToSymbolsPage: Boolean(sendToSymbolsPage),
+      })
+      return legacyLayer(wrap(created.instanceId))
     },
   })
 
@@ -2801,10 +2581,12 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
   const __wanted = figma.command
   const __selectionEvent = typeof __pluginMeta === 'object' && __pluginMeta && __pluginMeta.sketchSelection
   const __selectionHandler = ${JSON.stringify(selectionSpec)}
-  let __selected = __commands[0]
+  let __selected = __commands[0] || null
   if (__selectionEvent) {
     if (!__selectionHandler) throw new Error('unsupported_api: No local Sketch selection handler is available')
     __selected = __selectionHandler
+  } else if (!__selected) {
+    throw new Error('unsupported_api: Sketch SelectionChanged action handlers are not supported as commands')
   } else if (__wanted) {
     let matched = false
     for (let i = 0; i < __commands.length; i++) {
@@ -2976,7 +2758,7 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
     sketchAdapter: true,
     ...(selectionSpec ? {
       sketchSelectionFinished: parsed.commands.filter(c => c.script === selectionSpec.script).map(c => c.identifier),
-      ...(parsed.commands.length === 0 ? { sketchSelectionOnly: true } : {}),
+      ...(parsed.selectionActionOnly ? { sketchSelectionActionOnly: true as const } : {}),
     } : {}),
     ...(sketchResources.size ? { sketchResources } : {}),
     sketchBundleFiles,

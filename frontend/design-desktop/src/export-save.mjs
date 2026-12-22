@@ -62,11 +62,41 @@ export function validateExportFilename(raw) {
   return { name, ext }
 }
 
+function collapseRepeatedExtension(name, extension) {
+  const ext = String(extension || '').replace(/^\./, '').toLowerCase()
+  if (!ext) return name
+  const suffix = `.${ext}`
+  let next = name
+  while (next.toLowerCase().endsWith(`${suffix}${suffix}`)) {
+    next = next.slice(0, -suffix.length)
+  }
+  return next
+}
+
+function normalizeSvgFamilyName(name, defaultExt) {
+  const ext = String(defaultExt || '').replace(/^\./, '').toLowerCase()
+  if (ext !== 'svg' && ext !== 'svgz') return name
+  const match = /((?:\.svgz?)+)$/i.exec(name)
+  if (!match) return name
+  const parts = match[1].match(/\.svgz?/gi) || []
+  if (parts.length === 1 && parts[0].slice(1).toLowerCase() === ext) return name
+  const stem = name.slice(0, match.index)
+  return stem ? `${stem}.${ext}` : name
+}
+
+function normalizeExportBasename(name, defaultExt) {
+  if (typeof name !== 'string') return name
+  const currentExt = path.extname(name).slice(1).toLowerCase()
+  if (!currentExt) return name
+  return normalizeSvgFamilyName(collapseRepeatedExtension(name, currentExt), defaultExt)
+}
+
 export function sanitizeDefaultExportName(raw) {
   if (typeof raw !== 'string') reject('name')
   const trimmed = raw.trim()
   if (!trimmed || trimmed.includes('\0') || trimmed.includes('/') || trimmed.includes('\\')) reject('name')
-  return validateExportFilename(trimmed)
+  const ext = path.extname(trimmed).slice(1).toLowerCase()
+  return validateExportFilename(ext ? normalizeExportBasename(trimmed, ext) : trimmed)
 }
 
 /** Default filename shown by File > Export design copy (.fd)… (#3410).
@@ -138,6 +168,10 @@ export function normalizeSingleExportChoice(filePath, allowedExtensions, default
   if (!path.extname(selected)) {
     selected += `.${defaultExt}`
     appended = true
+  } else {
+    const directory = path.dirname(selected)
+    const basename = normalizeExportBasename(path.basename(selected), defaultExt)
+    if (basename !== path.basename(selected)) selected = path.join(directory, basename)
   }
   const actualExt = path.extname(selected).slice(1).toLowerCase()
   if (!actualExt || !ALLOWED_SET.has(actualExt) || !allowedExtensions.has(actualExt)) {

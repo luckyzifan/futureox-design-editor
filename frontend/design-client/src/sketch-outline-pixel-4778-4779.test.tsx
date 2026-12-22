@@ -149,7 +149,7 @@ test('#4778 Sketch mode binds Shift+O and exposes outline view in command search
   expect(entry?.shortcut).toBe('⇧O')
 })
 
-test('#4779 Sketch pixel preview badge renders with the active multiplier and frosted capsule CSS', async () => {
+test('#4779 Sketch pixel preview badge renders with the active multiplier and opaque capsule CSS', async () => {
   interfacePreference.set({ locale: 'zh-CN', uiMode: 'sketch' })
   const editor = new Editor(blank('Pixel preview badge'))
   editors.push(editor)
@@ -163,13 +163,14 @@ test('#4779 Sketch pixel preview badge renders with the active multiplier and fr
   expect(host?.querySelector('.pixel-preview-badge')).toBeNull()
 
   const sketchCss = postcss.parse(readFileSync(new FileURL('./sketch-workspace.css', import.meta.url), 'utf8'))
-  const frosted: string[] = []
+  const badgeRules: Array<{ selector: string; declarations: Record<string, string> }> = []
   sketchCss.walkRules(rule => {
     if (!rule.selector.includes('.pixel-preview-badge')) return
     const declarations = Object.fromEntries(rule.nodes.filter(item => item.type === 'decl').map(item => [(item as postcss.Declaration).prop, (item as postcss.Declaration).value]))
-    if (declarations.background && declarations['backdrop-filter']) frosted.push(rule.selector)
+    expect(declarations['backdrop-filter'] ?? 'none', rule.selector).not.toMatch(/blur/i)
+    badgeRules.push({ selector: rule.selector, declarations })
   })
-  expect(frosted.some(selector => selector.includes('.editor-header .sketch-window-zoom .pixel-preview-badge'))).toBe(true)
+  expect(badgeRules.some(rule => rule.selector.includes('.editor-header .sketch-window-zoom .pixel-preview-badge') && rule.declarations.background)).toBe(true)
   const darkBlock = readFileSync(new FileURL('./sketch-workspace.css', import.meta.url), 'utf8')
   expect(darkBlock).toMatch(/:root\[data-sketch-appearance="dark"\][\s\S]*?\.editor-header \.sketch-window-zoom \.pixel-preview-badge/)
 })

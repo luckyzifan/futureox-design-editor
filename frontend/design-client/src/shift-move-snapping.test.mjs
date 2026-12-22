@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import vm from 'node:vm'
 import { dragThresholdPassed } from './canvas-pointer-intent.ts'
-import { placedSmartGuides, smartGuideTargets } from './canvas-smart-guides.ts'
+import { layoutGridSnapTargets, placedSmartGuides, smartGuideTargets } from './canvas-smart-guides.ts'
 
 const read = path => readFileSync(new URL(path, import.meta.url), 'utf8')
 const canvas = read('./Canvas.tsx'), view = read('./canvas-view.ts')
@@ -31,9 +31,12 @@ const helpers = boundary(view, 'const EXTREME_ZOOM_PIXEL_SNAP_THRESHOLD', 'expor
   .replaceAll('export ', '')
 // Snapping lives in the production gesture helper. The move branch reaches it
 // only after the layout-reorder gate, so both slices stay the code under test.
+const indexSource = read('./canvas-guide-index.ts')
+const indexHelper = indexSource.slice(indexSource.indexOf('export function createCanvasGuideIndex(')).replace('export ', '')
 const gesture = boundary(canvas, 'function ensureGuideIndex(', 'function placeGestureFollow(')
 const moveGate = boundary(canvas, 'const remoteVisual = d.moveFromAnywhere', 'transform = visual.matrix')
 const script = stripTypeScriptTypes(`${helpers}
+${indexHelper}
 ${gesture}
 function movePointer() {
   const pointerScreen = screenPoint(e)
@@ -98,6 +101,7 @@ function drag({ delta = { x: 10, y: 2 }, shift = true, alt = false, ctrl = false
   let guides, pixelCalls = 0
   const guideIndex = { current: null }
   const context = vm.createContext({
+    space: { current: false },
     d: { kind: 'move', start: { x: 30, y: 40 }, ids: ['selected'], box,
       moved: true, duplicating: alt, view: { zoom }, screen: { x: 0, y: 0 } },
     p: { x: 30 + delta.x, y: 40 + delta.y },
@@ -109,7 +113,7 @@ function drag({ delta = { x: 10, y: 2 }, shift = true, alt = false, ctrl = false
     setGuides: value => { guides = { ...value } },
     translate: (x, y) => ({ x, y }),
     kernelSnapPoint: p => { pixelCalls++; return { x: Math.round(p.x), y: Math.round(p.y) } },
-    smartGuidesSnapWorld, placedSmartGuides, smartGuideTargets,
+    smartGuidesSnapWorld, placedSmartGuides, smartGuideTargets, layoutGridSnapTargets,
     releaseGuideIndex: () => { guideIndex.current = null },
     dropGestureFollow() {}, clearMoveGuides() {},
     // The native index is the only kernel call in this branch. Same contract

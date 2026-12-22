@@ -197,7 +197,9 @@ test('#3309 #3313 #3311 #3314 #3315 modifier hints follow the platform instead o
 test('#3308 #3361 operation habits copy wraps at CJK boundaries and has no English Sketch-like', async () => {
   const dialog = await mountSettings({ initialSection: 'input' })
   const text = dialog.textContent || ''
-  expect(text).toContain('位置、矢量节点与 Sketch 风格的尺寸快捷键共用设置')
+  const help = dialog.querySelector('.nudge-settings .settings-help')?.textContent || ''
+  expect(help).toContain('位置、矢量节点与尺寸快捷键共用设置')
+  expect(help).not.toContain('Sketch')
   expect(text).not.toContain('Sketch-like')
   expect(text).not.toContain('Figma-like')
   const profileTrigger = dialog.querySelector<HTMLButtonElement>('.keyboard-profile-settings [role="combobox"]')!
@@ -213,7 +215,9 @@ test('#3308 #3361 operation habits copy wraps at CJK boundaries and has no Engli
   await act(async () => { englishTrigger.click() })
   expect([...english.querySelectorAll<HTMLElement>('[data-testid="shortcut-profile-menu"] [role="option"]')].map(option => option.textContent))
     .toEqual(['Follow Layout (Figma)', 'Figma-like', 'Sketch-like'])
-  expect(english.textContent).toContain('Sketch-like size shortcuts')
+  const englishHelp = english.querySelector('.nudge-settings .settings-help')?.textContent || ''
+  expect(englishHelp).toContain('Position, vector points and size shortcuts share these settings')
+  expect(englishHelp).not.toContain('Sketch-like')
 })
 
 test('#3357 #3358 #3356 #3352 #3353 #3359 #3349 settings assistant zh copy is localized and uses non-breaking counts', async () => {

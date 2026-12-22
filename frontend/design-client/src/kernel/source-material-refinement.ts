@@ -42,11 +42,12 @@ export function orderMaterialTiles<T extends RasterTile>(missing:T[],regions:Reg
   const distance=(r:Region)=>Math.hypot(Math.max(r.world.x-focus.x,0,focus.x-r.world.x-r.world.width),
     Math.max(r.world.y-focus.y,0,focus.y-r.world.y-r.world.height))
   const result:T[]=[],seen=new Set<string>()
-  const ranked=regions.map(region=>({region,d:distance(region),tiles:missing.filter(t=>{
-    const g=t.gutter??1
-    return intersects({x:(t.x+g-(t.phaseX??0))/t.zoom,y:(t.y+g-(t.phaseY??0))/t.zoom,
-      width:(t.width-2*g)/t.zoom,height:(t.height-2*g)/t.zoom},region.world)
-  })})).filter(r=>r.tiles.length).sort((a,b)=>a.d-b.d||a.tiles.length-b.tiles.length)
+  const candidates=missing.map(tile=>{
+    const g=tile.gutter??1
+    return {tile,world:{x:(tile.x+g-(tile.phaseX??0))/tile.zoom,y:(tile.y+g-(tile.phaseY??0))/tile.zoom,
+      width:(tile.width-2*g)/tile.zoom,height:(tile.height-2*g)/tile.zoom}}
+  })
+  const ranked=regions.map(region=>({region,d:distance(region),tiles:candidates.filter(candidate=>intersects(candidate.world,region.world)).map(candidate=>candidate.tile)})).filter(r=>r.tiles.length).sort((a,b)=>a.d-b.d||a.tiles.length-b.tiles.length)
   for(const {tiles} of ranked)for(const tile of tiles)if(!seen.has(tile.key)){seen.add(tile.key);result.push(tile)}
   return [...result,...missing.filter(t=>!seen.has(t.key))]
 }

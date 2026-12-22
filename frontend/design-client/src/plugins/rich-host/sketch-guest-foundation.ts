@@ -410,10 +410,19 @@ function __createSketchFs(host) {
   function read(resource, encoding) {
     const result = host('sketchResourceRead', { name: String(resource) })
     const base64 = result && typeof result.base64 === 'string' ? result.base64 : ''
-    const binary = atob(base64)
-    if (encoding && encoding !== 'buffer' && encoding !== 'binary') return binary
-    const bytes = new Uint8Array(binary.length)
-    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i)
+    const bytes = base64 ? figma.base64Decode(base64) : new Uint8Array(0)
+    if (encoding && encoding !== 'buffer') {
+      const enc = String(encoding).toLowerCase()
+      if (enc === 'base64') return base64
+      if (enc === 'utf8' || enc === 'utf-8') {
+        return typeof Buffer !== 'undefined' && typeof Buffer.from === 'function'
+          ? Buffer.from(bytes).toString('utf8')
+          : Array.prototype.map.call(bytes, function (b) { return String.fromCharCode(b) }).join('')
+      }
+      let out = ''
+      for (let i = 0; i < bytes.length; i++) out += String.fromCharCode(bytes[i])
+      return out
+    }
     return bytes
   }
   return Object.freeze({

@@ -83,8 +83,10 @@ import { sketchSourceOverrideExtension } from './sketch-source-override-plugin'
 import { handleSketchOverrideHostOp, sketchInstanceOverrideExtension } from './sketch-instance-overrides'
 import { handleSketchMaskHostOp, sketchMaskExtension, sketchMaskWithShapeActionExtension } from './sketch-masking'
 import { handleSketchStyleValueHostOp } from './sketch-style-value'
+import { pluginStyleName } from './plugin-style-name'
 import { handleSketchFillHostOp } from './sketch-fills'
 import { handleSketchPathHostOp } from './sketch-path-compat'
+import { runSketchCreateSymbolFromLayers, sketchSymbolCreateExtension } from './sketch-symbol-creator'
 import { gridStyleView, handleGridStyleHostOp, legacyGridView } from './grid-style-host'
 import { figmaMaskType } from './figma-masks'
 import { fillBindingWrites, variableBindPath, attachFillBindings } from './figma-variable-bind'
@@ -117,6 +119,8 @@ export type PluginSessionOptions = {
   /** Manifest codegen language values. The first one becomes the event language. */
   codegenLanguages?: readonly string[]
   codegenPreferences?: readonly PluginCodegenPreference[]
+  /** Host-owned flag: true only for offline-only Dev codegen formatter plugins (#5136). */
+  offlineCodegenUi?: boolean
   isModeCurrent?: () => boolean
   uiHtml: string | null
   storage?: PluginStorage
@@ -197,7 +201,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   }
   const api = createEditorDesignAutomation(editor, undefined, [
     pluginDataExtension, figmaPluginGroupExtension, figmaPluginCloneExtension, figmaPluginExportSettingsExtension,
-    ...(options.sketchCompatibility ? [sketchOrdinaryGroupExtension, sketchTextSpacingExtension, sketchSourceOverrideExtension, sketchInstanceOverrideExtension, sketchMaskExtension, sketchMaskWithShapeActionExtension] : []),
+    ...(options.sketchCompatibility ? [sketchOrdinaryGroupExtension, sketchTextSpacingExtension, sketchSourceOverrideExtension, sketchInstanceOverrideExtension, sketchMaskExtension, sketchMaskWithShapeActionExtension, sketchSymbolCreateExtension] : []),
   ], {
     amendLast: amendLastForMutation,
     onMutationCommitted: noteMutationCommitted,
@@ -374,9 +378,11 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     const results: { method: string; result: unknown }[] = []
     for (let index = 0; index < operations.length; index += 400) {
       const chunk = operations.slice(index, index + 400)
+      findParentInDoc.invalidate(current.document)
       try {
         const applied = api.pluginDraftApply(current, chunk)
         current = { base: state.base, document: applied.document, pageId: applied.pageId, selection: applied.selection, dirty: true, newInstanceOverrides: state.newInstanceOverrides }
+        findParentInDoc.invalidate(current.document)
         results.push(...applied.results)
       } catch (error) {
         // The mutable draft may have been partially advanced by earlier hot
@@ -629,10 +635,15 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       const style = styleRecord(styleId)
       if (!style || style.kind !== 'paint') throw new PluginApiError('invalid_value', 'fillStyleId must reference a paint style')
     }
-    if (key === 'strokeStyleId' && styleId) {
-      const style = styleRecord(styleId)
-      if (!style || style.kind !== 'paint') throw new PluginApiError('invalid_value', 'strokeStyleId must reference a paint style')
-      // A Figma paint-only style replaces stroke paint in the kernel, not local geometry.
+    let materializeStrokes: Stroke[] | undefined
+    if (key === 'strokeStyleId') {
+      if (styleId) {
+        const style = styleRecord(styleId)
+        if (!style || style.kind !== 'paint') throw new PluginApiError('invalid_value', 'strokeStyleId must reference a paint style')
+      } else {
+        const resolved = stagedView().document.nodes[id]
+        if (resolved?.styleRefs?.strokes) materializeStrokes = structuredClone(resolved.strokes)
+      }
     }
     if (key === 'textStyleId' && styleId) {
       const style = styleRecord(styleId)
@@ -642,7 +653,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (metaSize !== undefined) write(id, 'fontSize', metaSize)
     }
     ensureRoom()
-    commands.push({ type: 'styleApply', nodeId: id, field, styleId })
+    commands.push({ type: 'styleApply', nodeId: id, field, styleId, ...(materializeStrokes ? { materializeStrokes } : {}) })
     markCommandsDirty()
   }
   function families() {
@@ -1108,7 +1119,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       return grid ? legacyGridView(grid, styleDescriptionGet(stored, id) || grid.description) : null
     }
     const description = styleDescriptionGet(stored, style.id)
-    if (style.kind === 'grid') return gridStyleView(style.id, style, description, figmaDocumentColorSpace(stagedView().document))
+    if (style.kind === 'grid') return gridStyleView(style.id, { ...style, name: pluginStyleName(style.name) }, description, figmaDocumentColorSpace(stagedView().document))
     const text = style.kind === 'text' ? { ...defaultTextStyle(), ...(style.value as TextStyle) } : null
     const family = text ? familyOf(text.fontId) : ''
     const paintList =
@@ -1123,7 +1134,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     return {
       id: style.id,
       type: style.kind === 'paint' ? 'PAINT' : style.kind === 'text' ? 'TEXT' : 'EFFECT',
-      name: style.name,
+      name: pluginStyleName(style.name),
       description,
       paints: paintList,
       effects: style.kind === 'effect' && Array.isArray(style.value) ? toFigmaEffects(style.value as Effect[], figmaDocumentColorSpace(stagedView().document)) : [],
@@ -1171,11 +1182,20 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     }
     if (current.kind === 'paint' && body.paints !== undefined) {
       const mapped = mapFills(body.paints, images, figmaDocumentColorSpace(stagedView().document))
-      const isStrokeStyle = Array.isArray(current.strokes) && current.strokes.length > 0
-      writeStyle(id, {
-        value: mapped,
-        ...(isStrokeStyle ? { strokes: mapped.map(item => ({ ...blankStroke(current.strokes?.[0]?.width ?? 1), paint: item })) } : {}),
-      })
+      const existing = Array.isArray(current.strokes) && current.strokes.length > 0 ? current.strokes : null
+      let strokes: Stroke[] | undefined
+      if (existing) {
+        // Full Sketch/Sketch-style stroke styles own their geometry; recoloring
+        // a palette updates paints per stroke without collapsing widths/align/dash.
+        strokes = mapped.length
+          ? existing.map((st, index) => ({ ...structuredClone(st), paint: structuredClone(mapped[Math.min(index, mapped.length - 1)]) }))
+          : []
+        const base = existing[existing.length - 1]
+        for (let index = existing.length; index < mapped.length; index++) {
+          strokes.push({ ...(base ? structuredClone(base) : blankStroke(1)), id: uid(), paint: structuredClone(mapped[index]) })
+        }
+      }
+      writeStyle(id, { value: mapped, ...(strokes ? { strokes } : {}) })
     }
     if (current.kind === 'effect' && body.effects !== undefined) writeStyle(id, { value: mapEffects(body.effects, figmaDocumentColorSpace(stagedView().document)) })
     if (current.kind === 'text') {
@@ -1471,6 +1491,23 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       storageBytes = 0
       storageWriter.clear()
     },
+    /** Drop every host-owned cache and handle after the controller released. */
+    release() {
+      api.dispose()
+      commands.splice(0)
+      draft = null; laidOutDraft = null; draftNeedsLayout = false; syncingDraft = false; flushing = false
+      images.clear(); imageUrls.clear()
+      networkJobs.length = 0; fontJobs.length = 0; fontCatalogJobs.length = 0; exportJobs.length = 0; promptJobs.length = 0
+      storageJobs.length = 0; storageBytes = 0; storageWriter.clear()
+      timers.clear(); systemFontAliases.clear(); systemFaceImports.clear(); pendingFonts.clear(); fontFamilies = null
+      workingPreview.clear(); pageSelections.clear(); committedStrokePrefs.clear(); committedHandleMirroring.clear()
+      modeAliases.clear(); pendingExpanded.clear(); flushedGroupPrecompensated.clear(); turnSelfLockedAdds.clear(); selfLockedIds.clear()
+      listeners.clear(); runListening = false; codegenListening = false
+      pluginStore = {}; pluginStoreDirty = false
+      suspendedPrompt = null; ui = null; uiShown = false
+      codegenRefresh = false; pendingNotifications.length = 0
+      permissions.length = 0
+    },
     hasStorageJobs: () => storageJobs.length > 0,
     takeStorageJob() {
       const job = storageJobs.shift()
@@ -1677,9 +1714,12 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (op === 'showUI') {
         const html = typeof body.html === 'string' ? body.html : options.uiHtml
         if (!html) throw new PluginApiError('missing_ui', 'showUI needs HTML or a manifest ui file')
+        const maxUiBytes = mode === 'codegen' && options.offlineCodegenUi === true
+          ? PLUGIN_LIMITS.codegenUiBytes
+          : PLUGIN_LIMITS.uiBytes
         const uiBytes = new TextEncoder().encode(html).byteLength
-        if (uiBytes > PLUGIN_LIMITS.uiBytes)
-          throw new PluginApiError('plugin_too_large', `Plugin UI is too large (${uiBytes} bytes; the local plugin UI panel limit is ${PLUGIN_LIMITS.uiBytes} bytes)`)
+        if (uiBytes > maxUiBytes)
+          throw new PluginApiError('plugin_too_large', `Plugin UI is too large (${uiBytes} bytes; the local plugin UI panel limit is ${maxUiBytes} bytes)`)
         const visible = body.visible === undefined ? true : boolean(body.visible, 'visible')
         const themeColors = body.themeColors === undefined ? false : boolean(body.themeColors, 'themeColors')
         publishUi({
@@ -1887,7 +1927,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         return found ? { ...found, isPreset: false } : null
       }
       if (op === 'annotationCategoryAdd') {
-        requireDesignWrite()
+        requireDesignWrite('Annotation categories are read-only in Inspect and Codegen. To add annotation categories, use a Design-mode plugin with edit access.')
         flushQueued()
         const input = body.category as { label?: unknown; color?: unknown } | undefined
         if (!input || typeof input !== 'object') throw new PluginApiError('invalid_value', 'annotation category must be an object')
@@ -2598,6 +2638,15 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         }
         markCommandsDirty()
         return null
+      }
+      if (op === 'sketchCreateSymbolFromLayers') {
+        return runSketchCreateSymbolFromLayers(body, {
+          sketchCompatibility: options.sketchCompatibility === true,
+          requireDesignWrite,
+          syncQueued,
+          stagedView,
+          batch,
+        })
       }
       if (op === 'setSketchSelection') {
         if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')

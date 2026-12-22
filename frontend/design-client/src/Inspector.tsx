@@ -223,6 +223,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     setSpatialOpen(null)
     setGlassToOpen(null)
   }, [selectionKey, editor.sessionGeneration])
+  useEffect(() => {
+    if (spatialOpen && !n?.spatial?.[spatialOpen]) setSpatialOpen(null)
+  }, [spatialOpen, n?.spatial])
   const blendMenuLabel = tr('混合模式')
   useEffect(() => {
     let previewingMenuBlend = false
@@ -707,7 +710,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
         if (constrained) node.constrainProportions = true
       }, '更改方向')
     }}><RectangleHorizontal size={14} aria-hidden /></button>
-  const proportion = sketchStyles && removeStacks
+  const proportion = sketchStyles && removeStacks && n.kind !== 'frame'
     ? orientationButton
     : <div className="geometry-proportion-pair">
       <label className="geometry-proportion" title={tr("锁定宽高比")}>
@@ -715,7 +718,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           onChange={event => update(node => { node.constrainProportions = event.target.checked }, '锁定宽高比')} />
         {sketchStyles ? (n.constrainProportions ? <LockKeyhole size={14} /> : <UnlockKeyhole size={14} />) : n.constrainProportions ? <Link2 size={14} aria-hidden /> : <Unlink2 size={14} aria-hidden />}
       </label>
-      {!sketchStyles && n.kind === 'frame' && orientationButton}
+      {n.kind === 'frame' && orientationButton}
     </div>
   const primitiveShape = n.kind === 'polygon' || n.kind === 'star'
   const primitiveCount = primitiveShape && <NumberField historyLabel="顶点数量" diagnosticFamily={2} unit="number"

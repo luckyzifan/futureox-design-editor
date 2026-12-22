@@ -1,5 +1,5 @@
 import { documentCapacity, pinDocumentCapacity } from '../document-capacity'
-import initKernel, { viewport_rectangle_programs, validate_document_json, configure_document_capacity, VectorEngine } from '../generated/design-kernel/design_kernel'
+import initKernel, { viewport_rectangle_programs, validate_document_json, configure_document_capacity } from '../generated/design-kernel/design_kernel'
 import { InitializationGate, compileKernelAssetStreaming, readKernelAsset } from './initialization'
 import { admissibleSharedKernelModule, type SharedKernelModule } from './module-sharing'
 
@@ -143,19 +143,6 @@ export function validateKernelDocument(json: string): void {
   validate_document_json(json)
 }
 
-/** One software-region PNG render through an owned engine realm. Shared by the
- * Home preview worker and its synchronous fallback without duplicating the
- * kernel binding import in either caller. */
-export function renderRegionPngSync(documentJson: string, requestJson: string): Uint8Array {
-  const engine = new VectorEngine()
-  try {
-    engine.load_document(documentJson)
-    const rendered = engine.render_region_png(requestJson)
-    return rendered instanceof Uint8Array ? rendered : new Uint8Array(rendered)
-  } finally {
-    engine.free()
-  }
-}
 export function compileViewportRectangles(world: Float64Array, view: Float64Array, extent: Int32Array) {
   if (!ready) return
   const values = viewport_rectangle_programs(world, view, extent)

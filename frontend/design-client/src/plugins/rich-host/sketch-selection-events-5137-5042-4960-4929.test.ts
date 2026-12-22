@@ -111,7 +111,7 @@ describe('Sketch local selection action lifecycle (#5137, #5042, #4960, #4929)',
       }
     `]]))
     expect(bundle.manifest.commands).toEqual([])
-    expect(bundle.sketchSelectionOnly).toBe(true)
+    expect(bundle.sketchSelectionActionOnly).toBe(true)
     expect(bundle.sketchSelectionFinished).toEqual([])
 
     const doc = blank('Selection action current document')
@@ -312,7 +312,7 @@ describe('Sketch local selection action lifecycle (#5137, #5042, #4960, #4929)',
     '#4960 runs the mixed tile plugin selection callback explicitly instead of falling back to its first menu command (%s)',
     async packaging => {
       const bundle = await installFixture('sketch/layers-as-tile-pattern/plugin.sketchplugin', packaging)
-      expect(bundle.sketchSelectionOnly).toBeUndefined()
+      expect(bundle.sketchSelectionActionOnly).toBeUndefined()
       expect(bundle.sketchSelectionFinished).toEqual(['fill-shape-with-layers'])
 
       const doc = blank('Tile mixed selection document')

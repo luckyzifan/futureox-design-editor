@@ -46,12 +46,19 @@ test('deep select is Command on Mac and Control elsewhere', () => {
   expect(deepSelectChord({ metaKey: true, ctrlKey: false }, 'linux')).toBe(false)
 })
 
-test('Enter edits only a selected text layer', () => {
+test('Enter edits only a selected text layer or connector label, never its routed network', () => {
   expect(enterKeyEditsText({ kind: 'text' }, false)).toBe(true)
   expect(enterKeyEditsText({ kind: 'text' }, true)).toBe(false)
   expect(enterKeyEditsText({ kind: 'rectangle' }, false)).toBe(false)
   expect(enterKeyEditsText({ kind: 'frame' }, false)).toBe(false)
   expect(enterKeyEditsText(null, false)).toBe(false)
+  const connector = { id: 'c', kind: 'vector', connector: { style: 'elbow' }, network: { vertices: [], edges: [] } }
+  expect(enterKeyEditsText(connector, false)).toBe(true)
+  expect(enterKeyEditsText(connector, true)).toBe(false)
+  expect(canEnterOutlineEdit(connector)).toBe(false)
+  expect(enterKeyEditsOutline(['c'], ['c'], connector)).toBe(false)
+  expect(doubleClickFollowUp({ id: 'c', changed: false }, connector, true)).toBe('edit-text')
+  expect(doubleClickFollowUp({ id: 'c', changed: true }, connector, true)).toBe('edit-text')
 })
 
 test('marquee commits only past the drag threshold and Figma Shift adds from either end', () => {

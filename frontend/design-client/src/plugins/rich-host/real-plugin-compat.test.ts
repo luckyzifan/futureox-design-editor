@@ -13,6 +13,7 @@ import { installDom } from '../../test-dom'
 import { pluginBundleFromFiles, type PluginFile } from './load-folder'
 import { pluginBundleFromZip } from './load-zip'
 import { openPlugin } from './runtime'
+import { createSketchSelectionListener } from './sketch-selection-listener'
 import { buildSketchPluginBundle } from './sketch-plugin'
 
 const fixtureRoot = fileURLToPath(new URL('../../../../../testing/fixtures/regression/plugin-compat-20261219/', import.meta.url))
@@ -228,23 +229,66 @@ describe('real Figma and Sketch plugin compatibility', () => {
     run.close()
   })
 
-  it('keeps SelectionChanged-only bundles out of the command runner until explicitly started', async () => {
+  it('admits SelectionChanged.finish-only bundles without auto-running, rejects ordinary command launch, and delivers selection events when explicitly started (#5137)', async () => {
     const source = 'sketch/selection-changed/plugin.sketchplugin'
     for (const load of [() => pluginBundleFromFiles(pluginFiles(source)), () => pluginBundleFromZip(fixtureZip(source))]) {
       const bundle = await Promise.resolve().then(load)
+      expect(bundle.sketchSelectionActionOnly).toBe(true)
       expect(bundle.manifest.commands).toEqual([])
-      expect(bundle.sketchSelectionFinished).toEqual([])
-      expect(bundle.sketchSelectionOnly).toBe(true)
       const current = editor()
-      const before = encodeDocumentBinary(current.authoredDocument)
+      const beforeFd = encodeDocumentBinary(current.authoredDocument)
       await expect(openPlugin(current, bundle)).rejects.toMatchObject({
         code: 'unsupported_api', message: expect.stringContaining('SelectionChanged'),
       })
-      await expect(openPlugin(current, bundle, { command: 'SelectionChanged.finish' })).rejects.toMatchObject({
-        code: 'unsupported_api', message: expect.stringContaining('SelectionChanged'),
-      })
-      expect(encodeDocumentBinary(current.authoredDocument)).toEqual(before)
+      expect(encodeDocumentBinary(current.authoredDocument)).toEqual(beforeFd)
       expect(current.canUndo).toBe(false)
+    }
+    const sourceBundle = buildSketchPluginBundle(
+      {
+        name: 'Selection Changed',
+        identifier: 'com.sketchapp.examples.selection-changed',
+        commands: [{
+          name: 'Selection Changed',
+          identifier: 'selection-changed',
+          script: 'selection-changed.js',
+          handlers: { actions: { 'SelectionChanged.finish': 'onSelectionChanged' } },
+        }],
+      },
+      new Map([['selection-changed.js', `
+        const sketch = require('sketch');
+        const { toArray } = require('util');
+        exports.onSelectionChanged = function (context) {
+          const doc = sketch.fromNative(context.actionContext.document);
+          const count = toArray(context.actionContext.newSelection).length;
+          sketch.UI.message(count === 0 ? 'No layers selected' : count === 1 ? '1 layer selected' : count + ' layers selected', doc);
+        };
+      `]]),
+    )
+    const doc = blank('Selection Changed Run')
+    const a = node('rectangle', 0, 0, 20, 20)
+    const b = node('ellipse', 40, 0, 20, 20)
+    doc.nodes = { [a.id]: a, [b.id]: b }
+    doc.pages[0].children = [a.id, b.id]
+    const current = new Editor(doc)
+    editors.push(current)
+    const beforeFd = encodeDocumentBinary(current.authoredDocument)
+    const notices: string[] = []
+    const listener = createSketchSelectionListener(current, sourceBundle, {
+      onNotify: message => notices.push(message),
+    })
+    listener.start()
+    try {
+      current.select([a.id])
+      await listener.whenIdle()
+      current.select([a.id, b.id])
+      await listener.whenIdle()
+      current.select([])
+      await listener.whenIdle()
+      expect(notices).toEqual(['1 layer selected', '2 layers selected', 'No layers selected'])
+      expect(encodeDocumentBinary(current.authoredDocument)).toEqual(beforeFd)
+      expect(current.canUndo).toBe(false)
+    } finally {
+      listener.stop('user')
     }
   })
 

@@ -145,7 +145,10 @@ export function SpatialEffectRow({ editor, layer, kind, open, onOpen }: {
             if (target) target.visible = !target.visible
           })}>{effect.visible ? <Eye size={13} /> : <EyeOff size={13} />}</button>
         <button type="button" aria-label={label(`移除 ${name}`, `Remove ${name}`)}
-          onClick={() => change('移除 3D 效果', spatial => { delete spatial[kind] })}><Trash2 size={13} /></button>
+          onClick={() => {
+            onOpen(false)
+            change('移除 3D 效果', spatial => { delete spatial[kind] })
+          }}><Trash2 size={13} /></button>
       </div>
     </div>
     <div ref={popup} id={id} popover="manual" hidden={!open} role="dialog" aria-label={settings}

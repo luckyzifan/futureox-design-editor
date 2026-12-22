@@ -44,3 +44,16 @@ export function updateCanvasGridSettings(patch: Partial<CanvasGridSettings>) {
   try { storage()?.setItem(KEY, JSON.stringify(snapshot)) } catch { /* memory-only session */ }
   notify()
 }
+export function resetCanvasGridSettings(): boolean {
+  snapshot = DEFAULT_CANVAS_GRID_SETTINGS
+  initialized = true
+  let persisted = true
+  try {
+    const target = storage()
+    if (target && typeof (target as Storage).removeItem === 'function') (target as Storage).removeItem(KEY)
+    else target?.setItem(KEY, JSON.stringify(snapshot))
+    persisted = !!target
+  } catch { persisted = false }
+  notify()
+  return persisted
+}

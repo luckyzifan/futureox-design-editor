@@ -42,10 +42,21 @@ describe('Sketch selection action-only declarations', () => {
     },
   )
 
-  it('admits an action-only SelectionChanged.finish listener without creating a menu command', () => {
+  it('admits SelectionChanged.finish action-only manifest without promoting it to an ordinary command (#5137)', async () => {
     const parsed = parseSketchManifest({ commands: [actionOnly] })
     expect(parsed.commands).toEqual([])
-    expect(parsed.selectionFinished).toMatchObject({ script: 'watch.js', handler: 'onSelectionChanged' })
+    expect(parsed.selectionActionOnly).toBe(true)
+    expect(parsed.selectionFinished).toMatchObject({ identifier: 'watch', script: 'watch.js', handler: 'onSelectionChanged' })
+    const bundle = buildSketchPluginBundle(
+      { name: 'Watch Only', identifier: 'sketch.watch.only', commands: [actionOnly] },
+      new Map([['watch.js', 'function onSelectionChanged() {}']]),
+    )
+    expect(bundle.manifest.commands).toEqual([])
+    expect(bundle.sketchSelectionActionOnly).toBe(true)
+    await expect(openPlugin(makeEditor(), bundle)).rejects.toMatchObject({
+      code: 'unsupported_api',
+      message: expect.stringContaining('SelectionChanged'),
+    })
   })
 
   it('keeps mixed packages runnable through their explicit commands', () => {

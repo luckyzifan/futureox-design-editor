@@ -5,8 +5,8 @@ import { closeCommandSearch, commandSearchReturnTarget, commandSearchScope, comm
 import { desktopBridge } from './desktop'
 import { acceptedDeclaredPlugins, PLUGIN_HOST_EDITOR_TYPES, type DeclaredPlugin } from './plugins/catalog'
 import type { Editor } from './engine'
-import { interfacePreference, useInterfacePreferences } from './interface-preference'
-import { useModalOwnership } from './modal-keyboard'
+import { useInterfacePreferences } from './interface-preference'
+import { useModalOwnership, wrapModalTabFocus } from './modal-keyboard'
 import { hasPendingEdits } from './pending-edits'
 import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
 import { useFigmaDrawMode } from './figma-toolbelt'
@@ -21,7 +21,7 @@ export function CommandSearch({ editor }: { editor: Editor }) {
 }
 
 function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: CommandSearchScope }) {
-  const { locale, uiMode } = useInterfacePreferences()
+  const { locale, uiMode, figmaSimplifyActionsFocus } = useInterfacePreferences()
   const figmaDraw = useFigmaDrawMode()
   const profile = useShortcutProfile()
   const profileMode = useShortcutProfileMode()
@@ -189,6 +189,10 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
           event.preventDefault(); if (!event.repeat) { if (filterOpen) closeFilter(); else closeCommandSearch() }
           return
         }
+        if (event.key === 'Tab') {
+          wrapModalTabFocus(event, dialog.current)
+          return
+        }
         if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
           event.preventDefault()
           moveActive(event.key === 'ArrowDown' ? 1 : -1)
@@ -207,17 +211,17 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
       <header>
         <h2 id={`${listId}-title`}>{text.title}</h2>
         {!inserting && group && <button type="button" className="command-search-parent"
-          tabIndex={interfacePreference.getSnapshot().figmaSimplifyActionsFocus ? -1 : undefined}
+          tabIndex={figmaSimplifyActionsFocus ? -1 : undefined}
           aria-label={text.allCommands} title={`${text.allCommands} (${formatShortcutCombo('Mod+ArrowUp', shortcutPlatform())})`}
           onClick={() => { setGroup(null); setActive(0); closeFilter() }}>
           ← {text.allCommands}
         </button>}
         {!inserting && <button ref={filterTrigger} type="button" className="command-search-filter" aria-haspopup="menu" aria-expanded={filterOpen}
-          tabIndex={interfacePreference.getSnapshot().figmaSimplifyActionsFocus ? -1 : undefined}
+          tabIndex={figmaSimplifyActionsFocus ? -1 : undefined}
           aria-label={text.filter} onClick={() => setFilterOpen(open => !open)}>
           {group ? commandSearchGroupLabel(group, locale) : text.filter}
         </button>}
-        <button type="button" aria-label={text.close} onClick={() => closeCommandSearch()}>×</button>
+        <button type="button" tabIndex={figmaSimplifyActionsFocus ? -1 : undefined} aria-label={text.close} onClick={() => closeCommandSearch()}>×</button>
       </header>
       {filterOpen && <div ref={filterMenu} className="command-search-filter-menu" role="menu" aria-label={text.resultGroup}
         onKeyDown={event => {

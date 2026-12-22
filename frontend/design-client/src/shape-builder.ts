@@ -6,6 +6,7 @@ import { imageUvTransform } from './image-crop'
 import { identity, node, type DesignDocument, type DesignNode, type Matrix, type Network, type Paint, type Point } from './model'
 import { registerMainThreadPickCache, shapeBuilderSegmentRegions } from './shape-builder-picking'
 import { resourceLimits } from './resource-budget'
+import { hasOpenSiblingMaskChain } from './shape-creation'
 
 export const MAX_SHAPE_BUILDER_INPUTS = resourceLimits().maxShapeBuilderSources
 
@@ -80,7 +81,22 @@ function inputs(doc: DesignDocument, ids: string[]) {
   const siblings: string[] =
     doc.nodes[parentId]?.children || doc.pages.find((p) => p.id === parentId)!.children
   const ordered = [...ids].sort((a, b) => siblings.indexOf(a) - siblings.indexOf(b))
-  if (siblings.some((id: string) => doc.nodes[id]?.mask)) {
+  const firstIndex = siblings.indexOf(ordered[0])
+  const lastIndex = siblings.indexOf(ordered[ordered.length - 1])
+  const activeMaskInRange = siblings.slice(firstIndex, lastIndex + 1).some((id: string) => {
+    const sibling = doc.nodes[id]
+    return !!sibling && sibling.mask && (sibling.maskType === 'shape' || sibling.visible)
+  })
+  const affectedByMask =
+    activeMaskInRange ||
+    ordered.some((id: string) => {
+      const item = doc.nodes[id]
+      if (!item) return false
+      if (item.mask || item.maskType) return true
+      if (item.maskChain === 'break') return false
+      return hasOpenSiblingMaskChain(doc, siblings, id)
+    })
+  if (affectedByMask) {
     fail('请先将蒙版内容转换为独立矢量')
   }
   for (const id of ordered) {
@@ -314,6 +330,10 @@ function buildReplacements(
 
   const siblings =
     doc.nodes[current.parent]?.children || doc.pages.find((p) => p.id === current.parent)!.children
+  if (replacements.length > 0 && hasOpenSiblingMaskChain(doc, siblings, siblings[current.position])) {
+    replacements[0].maskChain = 'break'
+    if (doc.schemaVersion < 4) doc.schemaVersion = 4
+  }
   const keep = siblings.filter((id) => !current.ids.includes(id))
   keep.splice(current.position, 0, ...replacements.map((n) => n.id))
   siblings.splice(0, siblings.length, ...keep)

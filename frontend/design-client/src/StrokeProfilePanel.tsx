@@ -50,11 +50,30 @@ export function syncSingleSideStrokeWeight(node: DesignNode, width: number) {
   else if (side === 'left') node.strokeWeights = [0, 0, 0, width]
 }
 
-export function clearIndividualStrokeBindings(node: DesignNode) {
+export function clearIndividualStrokeBindings(node: DesignNode, keepSides?: ReadonlySet<number>) {
   if (!node.bindings) return
-  const next = Object.fromEntries(Object.entries(node.bindings).filter(([key]) => !key.startsWith('strokeWeights.')))
+  const next = Object.fromEntries(
+    Object.entries(node.bindings).filter(([key]) => {
+      if (!key.startsWith('strokeWeights.')) return true
+      if (!keepSides) return false
+      const idx = Number(key.slice('strokeWeights.'.length))
+      return Number.isInteger(idx) && keepSides.has(idx)
+    }),
+  )
   if (Object.keys(next).length) node.bindings = next
   else delete node.bindings
+}
+
+export function clearZeroedIndividualStrokeBindings(node: DesignNode, weights: readonly number[] | undefined) {
+  if (!weights || weights.length !== 4) {
+    clearIndividualStrokeBindings(node)
+    return
+  }
+  const activeSides = new Set<number>()
+  for (let i = 0; i < 4; i++) {
+    if (weights[i] > 0) activeSides.add(i)
+  }
+  clearIndividualStrokeBindings(node, activeSides)
 }
 
 export function StrokeProfilePanel({
@@ -103,7 +122,10 @@ export function StrokeProfilePanel({
         clearIndividualStrokeBindings(target)
       } else {
         target.strokeWeights = individualStrokePresetWeights(nextSide, baseW, target.strokeWeights)
-        if (nextSide !== 'custom' && target.strokes[0]) target.strokes[0].width = baseW
+        if (nextSide !== 'custom') {
+          clearZeroedIndividualStrokeBindings(target, target.strokeWeights)
+          if (target.strokes[0]) target.strokes[0].width = baseW
+        }
       }
     }, '修改四边描边')
   }

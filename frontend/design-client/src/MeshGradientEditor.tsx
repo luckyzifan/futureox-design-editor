@@ -9,7 +9,7 @@ import {
   createMeshPreset,
   defaultMeshGradient,
   MAX_MESH_AXIS,
-  meshCssPreviewBackground,
+  meshCssPreviewStyle,
   resizeMeshGradient,
   type MeshGradient,
   type MeshPresetId,
@@ -441,10 +441,20 @@ export function MeshGradientEditor({
               borderRadius: 6,
               overflow: 'hidden',
               border: '1px solid rgba(128,128,128,0.35)',
-              background: meshCssPreviewBackground(displayMesh),
+              background: 'repeating-conic-gradient(#d8dbe2 0% 25%, #ffffff 0% 50%) 50% / 12px 12px',
               pointerEvents: 'none',
             }}
-          />
+          >
+            <div
+              data-testid="mesh-gradient-pad-preview"
+              style={{
+                position: 'absolute',
+                inset: 0,
+                ...meshCssPreviewStyle(displayMesh),
+                pointerEvents: 'none',
+              }}
+            />
+          </div>
           <svg
             viewBox="0 0 100 100"
             preserveAspectRatio="none"

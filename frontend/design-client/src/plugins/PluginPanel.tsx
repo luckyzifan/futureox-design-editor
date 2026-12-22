@@ -15,7 +15,7 @@ import type { PluginStorageRequest } from './rich-host/client-storage'
 import { pluginDocumentChanges } from './rich-host/document-changes'
 import { PLUGIN_LIMITS } from './rich-host/limits'
 import {
-  assertPluginSource, missingPluginSource, parsePluginManifest as parseRichManifest, pluginBundleFromSources, pluginEditorType, pluginLaunchContext, pluginParametersForCommand, pluginUiPaths,
+  assertPluginSource, missingPluginSource, parsePluginManifest as parseRichManifest, pluginBundleFromSources, pluginEditorType, pluginLaunchContext, pluginParametersForCommand, pluginUiLimitBytes, pluginUiPaths,
   type PluginBundle, type PluginEditorType, type PluginLaunchMode,
 } from './rich-host/manifest'
 import type { PluginFetch } from './rich-host/network'
@@ -23,6 +23,7 @@ import { openPlugin, openPluginParameterDiscovery, type PluginController } from 
 import { desktopSystemFontRead } from './rich-host/system-font-source'
 import type { PluginCodegenOutput, PluginPromptRequest, PluginPromptResult } from './rich-host/session'
 import { buildSketchPluginBundle, isSketchPluginManifest, parseSketchManifest } from './rich-host/sketch-plugin'
+import { createSketchSelectionListener, type SketchSelectionListener } from './rich-host/sketch-selection-listener'
 import { isNativePluginManifest, parseNativePluginManifest, type NativePluginManifest } from './rich-host/native-plugin'
 import { readNativeDocument, writeNativeDocument } from './native-plugin-rpc'
 import { pluginEditorEvents } from './rich-host/ui-document'
@@ -40,10 +41,10 @@ const copy = {
     stop: '停止插件',
     applySketchSelection: '对新选区运行插件动作',
     chooseSketchSelection: '请先在当前页面选择目标图层。',
-    startSketchSelection: '启动选区监听',
-    stopSketchSelection: '停止选区监听',
-    sketchSelectionOnly: '选区监听插件',
-    sketchSelectionListening: (name: string) => `选区监听中：${name}`,
+    startSelectionListener: '启用监听',
+    stopSelectionListener: '停止监听',
+    selectionListenerReady: (name: string) => `选区动作插件“${name}”已加载，点击“启用监听”开始响应选区变化。`,
+    selectionListenerActive: (name: string) => `正在监听选区变化：${name}`,
     intro: '示例会在当前页面创建三个带标签的矩形。桌面版会扫描本机 plugins 文件夹。也可以手动加载含 manifest.json 的文件夹（会安装到本机 plugins 文件夹）或 .zip / .figma 压缩包。',
     desktopUi: '插件界面在单独的沙箱窗口中打开。',
     webUi: '插件主程序已运行。插件界面窗口只在桌面版提供。',
@@ -157,10 +158,10 @@ const copy = {
     stop: 'Stop plugin',
     applySketchSelection: 'Run plugin action on the new selection',
     chooseSketchSelection: 'Select the target layers on the current page first.',
-    startSketchSelection: 'Start selection listener',
-    stopSketchSelection: 'Stop selection listener',
-    sketchSelectionOnly: 'Selection listener plugin',
-    sketchSelectionListening: (name: string) => `Listening for selection changes: ${name}`,
+    startSelectionListener: 'Start listening',
+    stopSelectionListener: 'Stop listening',
+    selectionListenerReady: (name: string) => `Selection plugin "${name}" is loaded. Click Start listening to enable.`,
+    selectionListenerActive: (name: string) => `Listening for selection changes: ${name}`,
     intro: 'The sample creates three labeled rectangles on the current page. The desktop app scans its local plugins folder. You can also load a folder with manifest.json (it is installed into the local plugins folder) or a .zip / .figma archive.',
     desktopUi: 'The plugin interface opens in its own sandboxed window.',
     webUi: 'The plugin main script ran. The plugin UI window is available in the desktop app.',
@@ -383,7 +384,8 @@ function formatPluginError(message: string, locale: 'zh-CN' | 'en'): string {
     'Plugin source compilation cancelled': '已取消插件源码编译',
   }
   if (zh[message]) return zh[message]
-  if (/^Plugin UI is too large\b/i.test(message) || /exceeds the \d+ KiB plugin UI limit/i.test(message) || /Plugin UI exceeds \d+ UTF-8 bytes/i.test(message)) {
+  if (/^Plugin UI is too large\b/i.test(message) || /exceeds the \d+ (?:KiB|MiB) (?:plugin|offline codegen plugin) UI limit/i.test(message) || /Plugin UI exceeds \d+ UTF-8 bytes/i.test(message) || /Offline codegen plugin UI exceeds/i.test(message)) {
+    if (/2097152|2 MiB/i.test(message)) return '离线代码生成插件界面文件超过 2 MiB 大小限制。'
     return '插件界面文件超过 512 KiB 大小限制。'
   }
   return message
@@ -403,16 +405,6 @@ function pluginApiIdentifier(api: string): ReactNode[] {
     nodes.push(part)
   })
   return nodes
-}
-
-type SketchSelectionListener = {
-  bundle: PluginBundle
-  documentId: string
-  session: number
-  pageId: string
-  storageScope?: string
-  abort: AbortController
-  activeController: PluginController | null
 }
 
 export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, open = true, onClose, returnFocus = null }: {
@@ -439,26 +431,18 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   const [sketchContinuation, setSketchContinuation] = useState<{
     bundle: PluginBundle; source?: PluginStorageOrigin; documentId: string; generation: number; pageId: string; oldIds: string[]
   } | null>(null)
-  const [sketchListener, setSketchListener] = useState<SketchSelectionListener | null>(null)
-  const [sketchListenerBusy, setSketchListenerBusy] = useState(false)
-  const sketchListenerRef = useRef<SketchSelectionListener | null>(null)
-  const sketchSelectionQueue = useRef<Promise<void>>(Promise.resolve())
   const panelOpen = useRef(open)
   panelOpen.current = open
-  useEffect(() => {
-    if (!open) {
-      setSketchContinuation(null)
-      stopSketchSelectionListener(true)
-    }
-  }, [open])
+  useEffect(() => { if (!open) setSketchContinuation(null) }, [open])
   const [warnings, setWarnings] = useState<string[]>([])
   const [running, setRunning] = useState(false)
+  const [activeSelectionGrant, setActiveSelectionGrant] = useState<string | null>(null)
   const [pending, setPending] = useState<{
     bundle: PluginBundle
     source?: PluginStorageOrigin
     launch?: PluginLaunchMode
     command?: string
-    step: 'commands' | 'parameters'
+    step: 'commands' | 'parameters' | 'selection-action'
   } | null>(null)
   const [paramValues, setParamValues] = useState<Record<string, PluginParameterValue>>({})
   const [paramLabels, setParamLabels] = useState<Record<string, string>>({})
@@ -649,6 +633,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   // FigJam, Slides, or Buzz manifest.
   const visible = enabled?.filter(plugin => plugin.editorType.includes(editorType)) ?? null
   const controller = useRef<PluginController | null>(null)
+  const selectionListener = useRef<SketchSelectionListener | null>(null)
   const runAbort = useRef<AbortController | null>(null)
   const endStorage = useRef<(() => void) | null>(null)
   const backdrop = useRef<HTMLDivElement>(null)
@@ -722,128 +707,8 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     } catch (error) { void error }
   }
 
-  function stopSketchSelectionListener(clearStatus = false) {
-    const listener = sketchListenerRef.current
-    if (!listener) return false
-    sketchListenerRef.current = null
-    setSketchListener(null)
-    setSketchListenerBusy(false)
-    try { listener.abort.abort() } catch (error) { void error }
-    try { listener.activeController?.close() } catch (error) { void error }
-    setRunning(false)
-    if (clearStatus) setStatus('')
-    return true
-  }
-
-  function startSketchSelectionListener(bundle: PluginBundle, source?: PluginStorageOrigin) {
-    stop()
-    setError('')
-    const listener: SketchSelectionListener = {
-      bundle,
-      documentId: editor.authoredDocument?.id ?? editor.state?.doc?.id ?? '',
-      session: editor.sessionGeneration,
-      pageId: editor.state?.page ?? '',
-      storageScope: source && 'sample' in source ? 'bundled:labeled-rectangles' : bundle.storageScope,
-      abort: new AbortController(),
-      activeController: null,
-    }
-    sketchListenerRef.current = listener
-    setSketchListener(listener)
-    setSketchListenerBusy(false)
-    setPending(null)
-    setRunning(true)
-    setStatus(bundle.manifest.name)
-  }
-
-  async function runSketchSelectionAction(listener: SketchSelectionListener, oldIds: readonly string[]) {
-    let active: PluginController | null = null
-    try {
-      active = await openPlugin(editor, listener.bundle, {
-        sketchSelection: {
-          documentId: listener.documentId,
-          generation: listener.session,
-          pageId: listener.pageId,
-          oldIds: [...oldIds],
-        },
-        locale: typeof navigator === 'undefined' ? undefined : navigator.language,
-        mode: 'default',
-        signal: listener.abort.signal,
-        ...(listener.storageScope ? { storageScope: listener.storageScope } : {}),
-        onNotify: message => { if (sketchListenerRef.current === listener) setStatus(message) },
-        onError: failure => {
-          if (sketchListenerRef.current !== listener) return
-          setError(failure instanceof Error ? failure.message : String(failure))
-          stopSketchSelectionListener(true)
-        },
-      })
-      listener.activeController = active
-      if (sketchListenerRef.current !== listener) active.close()
-    } catch (cause) {
-      if (sketchListenerRef.current === listener && !listener.abort.signal.aborted) {
-        setError(cause instanceof Error ? cause.message : String(cause))
-        stopSketchSelectionListener(true)
-      }
-    } finally {
-      if (listener.activeController === active) listener.activeController = null
-      try { active?.close() } catch (error) { void error }
-    }
-  }
-
-  function runSketchListenerCommand(listener: SketchSelectionListener, command: string) {
-    if (sketchListenerRef.current !== listener || sketchListenerBusy) return
-    setSketchListenerBusy(true)
-    sketchSelectionQueue.current = sketchSelectionQueue.current.then(async () => {
-      if (sketchListenerRef.current !== listener || listener.abort.signal.aborted) return
-      let active: PluginController | null = null
-      try {
-        active = await openPlugin(editor, listener.bundle, {
-          command,
-          locale: typeof navigator === 'undefined' ? undefined : navigator.language,
-          mode: 'default',
-          signal: listener.abort.signal,
-          ...(listener.storageScope ? { storageScope: listener.storageScope } : {}),
-          onNotify: message => { if (sketchListenerRef.current === listener) setStatus(message) },
-          onError: failure => {
-            if (sketchListenerRef.current !== listener) return
-            setError(failure instanceof Error ? failure.message : String(failure))
-          },
-        })
-        listener.activeController = active
-        if (sketchListenerRef.current !== listener) active.close()
-      } catch (cause) {
-        if (sketchListenerRef.current === listener && !listener.abort.signal.aborted) {
-          setError(cause instanceof Error ? cause.message : String(cause))
-        }
-      } finally {
-        if (listener.activeController === active) listener.activeController = null
-        try { active?.close() } catch (error) { void error }
-        if (sketchListenerRef.current === listener) setSketchListenerBusy(false)
-      }
-    })
-  }
-
-  function queueSketchSelectionEvent(listener: SketchSelectionListener, oldIds: readonly string[], newIds: readonly string[]) {
-    sketchSelectionQueue.current = sketchSelectionQueue.current.then(async () => {
-      if (sketchListenerRef.current !== listener || listener.abort.signal.aborted) return
-      if ((editor.authoredDocument?.id ?? editor.state?.doc?.id ?? '') !== listener.documentId ||
-          editor.sessionGeneration !== listener.session || editor.state?.page !== listener.pageId) {
-        stopSketchSelectionListener(true)
-        return
-      }
-      const current = editor.state?.selection ?? []
-      if (current.length !== newIds.length || current.some((id, index) => id !== newIds[index])) return
-      await runSketchSelectionAction(listener, oldIds)
-    }).catch(cause => {
-      if (sketchListenerRef.current === listener && !listener.abort.signal.aborted) {
-        setError(cause instanceof Error ? cause.message : String(cause))
-        stopSketchSelectionListener(true)
-      }
-    })
-  }
-
   function stop(clearStatus = false) {
     setSketchContinuation(null)
-    stopSketchSelectionListener(clearStatus)
     generation.current += 1
     // Capture and clear every ref before invoking cleanup so a failure in
     // QuickJS teardown or storage/drop cleanup can never leave the plugin
@@ -858,6 +723,9 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     unbindDrop.current = null
     const activeController = controller.current
     controller.current = null
+    const activeSelection = selectionListener.current
+    selectionListener.current = null
+    setActiveSelectionGrant(null)
     const releaseListeners = unlisten.current
     unlisten.current = null
     const releaseDiscovery = discoveryCleanup.current
@@ -872,6 +740,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     try { releaseStorage?.() } catch {}
     try { releaseDrop?.() } catch {}
     try { activeController?.close() } catch {}
+    try { activeSelection?.stop('user') } catch (error) { void error }
     try { releaseListeners?.() } catch {}
     try { releaseDiscovery?.() } catch (error) { void error }
     closeUiQuietly()
@@ -941,15 +810,13 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   useEffect(() => {
     if (typeof editor.subscribe !== 'function') return
     let watch = {
-      pageId: editor.state.page, selection: editor.state.selection.join('\0'),
-      selectionIds: [...editor.state.selection], revision: editor.state.version,
+      pageId: editor.state.page, selection: editor.state.selection.join('\0'), revision: editor.state.version,
       documentId: editor.state.doc.id, session: editor.sessionGeneration,
       authored: editor.authoredDocument,
     }
     return editor.subscribe(() => {
       const next = {
-        pageId: editor.state.page, selection: editor.state.selection.join('\0'),
-        selectionIds: [...editor.state.selection], revision: editor.state.version,
+        pageId: editor.state.page, selection: editor.state.selection.join('\0'), revision: editor.state.version,
         documentId: editor.state.doc.id, session: editor.sessionGeneration,
         authored: editor.authoredDocument,
       }
@@ -957,7 +824,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       watch = next
       const active = controller.current
       if (next.documentId !== previous.documentId || next.session !== previous.session) {
-        if (active || discovery.current || sketchListenerRef.current) stopRef.current()
+        if (active || discovery.current || selectionListener.current) stopRef.current()
         setError('')
         setStatus('')
         setWarnings([])
@@ -965,13 +832,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
         setSketchContinuation(null)
         return
       }
-      if (next.pageId !== previous.pageId) {
-        setSketchContinuation(null)
-        stopSketchSelectionListener(true)
-      }
-      const listener = sketchListenerRef.current
-      if (listener && next.selection !== previous.selection)
-        queueSketchSelectionEvent(listener, previous.selectionIds, next.selectionIds)
+      if (next.pageId !== previous.pageId) setSketchContinuation(null)
       if (!active || active.closed) return
       const events = pluginEditorEvents(previous, next, active.applying)
       const failed = (failure: unknown) => {
@@ -1117,6 +978,76 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     }
   }
 
+  async function startSelectionListener(bundle: PluginBundle, source?: PluginStorageOrigin) {
+    stop()
+    const token = generation.current
+    setError('')
+    setWarnings([])
+    try {
+      pluginLaunchContext(bundle.manifest, 'default')
+      const grant = source && 'folderGrant' in source ? source.folderGrant : undefined
+      const nativeStorage = desktop?.plugins?.storage
+      let storageRequest: PluginStorageRequest | undefined
+      if (nativeStorage) {
+        if (!source) throw new PluginApiError('storage_failed', 'Plugin storage needs an authorized package')
+        const opened = await nativeStorage.begin({ source })
+        if (opened.status !== 'ok') throw new PluginApiError('storage_failed', 'Could not open plugin storage')
+        const lease = opened.token
+        const end = () => { void nativeStorage.end({ token: lease }).catch(error => { void error }) }
+        if (token !== generation.current) { end(); return }
+        endStorage.current = end
+        storageRequest = async operation => {
+          const saved = await nativeStorage.call({ token: lease, operation })
+          if (saved.status === 'ok') return saved.value
+          if (saved.status === 'cancelled') throw new PluginApiError('storage_failed', 'Plugin storage request cancelled')
+          const code = saved.code === 'PLUGIN_STORAGE_LIMIT' ? 'plugin_limit' : 'storage_failed'
+          throw new PluginApiError(code, saved.message)
+        }
+      }
+      const execSketchCommand = desktop?.plugins?.execSync
+      const listener = createSketchSelectionListener(editor, bundle, {
+        locale: typeof navigator === 'undefined' ? undefined : navigator.language,
+        storageRequest,
+        storageScope: bundle.storageScope,
+        runSketchCommand: execSketchCommand && grant ? request => {
+          const reply = execSketchCommand({ grant, ...request })
+          if (reply.status !== 'ok') throw new PluginApiError(reply.code === 'PLUGIN_PROCESS_DENIED' ? 'process_denied' : 'process_failed', reply.message)
+          return reply.result
+        } : undefined,
+        isModeCurrent: () => mode === (interfacePreference.getSnapshot().uiMode === 'figma' && figmaDevMode() ? 'inspect' : 'default'),
+        onNotify: message => { if (token === generation.current) setStatus(message) },
+        onError: failure => {
+          if (token !== generation.current) return
+          setError(failure instanceof Error ? failure.message : String(failure))
+          stop()
+        },
+        onStop: reason => {
+          if (selectionListener.current === listener) {
+            selectionListener.current = null
+            setActiveSelectionGrant(null)
+            setRunning(false)
+            const releaseStorage = endStorage.current
+            endStorage.current = null
+            try { releaseStorage?.() } catch (releaseError) { void releaseError }
+            if (reason === 'document_changed' && token === generation.current) setStatus('')
+          }
+        },
+      })
+      listener.start()
+      if (token !== generation.current) { listener.stop('dispose'); return }
+      selectionListener.current = listener
+      setActiveSelectionGrant(grant ?? '__archive__')
+      setPending(null)
+      setRunning(true)
+      setStatus(text.selectionListenerActive(bundle.manifest.name))
+    } catch (cause) {
+      if (token === generation.current) {
+        setError(cause instanceof Error ? cause.message : String(cause))
+        stop()
+      }
+    }
+  }
+
   async function runBundle(
     bundle: PluginBundle,
     notes: string[],
@@ -1125,6 +1056,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     launch: PluginLaunchMode = mode,
     parameters?: Record<string, PluginParameterValue>,
     sketchSelection?: NonNullable<Parameters<typeof openPlugin>[2]>['sketchSelection'],
+    explicitStart = false,
   ) {
     stop()
     const token = generation.current
@@ -1138,11 +1070,22 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     setWarnings(initialWarnings)
     try { pluginLaunchContext(bundle.manifest, launch, command) }
     catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); return }
+    // Action-only Sketch SelectionChanged plugins NEVER auto-run on discovery,
+    // install, or archive load (#5137). Start only on explicit user action.
+    if (!sketchSelection && bundle.sketchSelectionActionOnly) {
+      if (explicitStart) {
+        await startSelectionListener(bundle, source)
+        return
+      }
+      setPending({ bundle, source, launch, step: 'selection-action' })
+      setStatus(text.selectionListenerReady(bundle.manifest.name))
+      setRunning(false)
+      return
+    }
     // A manifest menu is a choice. Loading the file must not run commands[0].
     // Dev Mode codegen launches the plugin's codegen handler directly rather than
     // presenting standard interactive menu commands.
-    if (!sketchSelection && command === undefined && launch !== 'codegen' &&
-        (bundle.manifest.commands.length > 0 || bundle.sketchSelectionOnly === true)) {
+    if (!sketchSelection && command === undefined && launch !== 'codegen' && bundle.manifest.commands.length > 0) {
       setPending({ bundle, source, launch, step: 'commands' })
       setStatus('')
       setRunning(false)
@@ -1183,7 +1126,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
         const opened = await nativeStorage.begin({ source })
         if (opened.status !== 'ok') throw new PluginApiError('storage_failed', 'Could not open plugin storage')
         const lease = opened.token
-        const end = () => { void nativeStorage.end({ token: lease }).catch(() => {}) }
+        const end = () => { void nativeStorage.end({ token: lease }).catch(error => { void error }) }
         if (token !== generation.current) { end(); return }
         endStorage.current = end
         storageRequest = async operation => {
@@ -1464,6 +1407,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     manifestPath?: string,
     command?: string,
     sketchResources?: string[],
+    explicitStart = false,
   ) {
     const plugins = desktop?.plugins
     if (!plugins) return
@@ -1510,13 +1454,13 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
         }
       }
       const bundle = buildSketchPluginBundle(rawManifest, files, resources)
-      await runBundle(bundle, [], { folderGrant: grant }, command, launch)
+      await runBundle(bundle, [], { folderGrant: grant }, command, launch, undefined, undefined, explicitStart)
       return
     }
     const manifest = parseRichManifest(rawManifest, { desktopFolder: true })
     const paths = [manifest.main, ...pluginUiPaths(manifest)]
     const files = new Map<string, string>()
-    let remaining = PLUGIN_LIMITS.uiBytes
+    let remaining = pluginUiLimitBytes(manifest)
     for (let first = 0; first < paths.length; first += 2) {
       const requested = paths.slice(first, first + 2)
       const read = await plugins.read({ grant, paths: requested })
@@ -1538,7 +1482,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
         await runNativeGrant(plugin.grant, parseNativePluginManifest(JSON.parse(plugin.manifestText)), command)
         return
       }
-      await runManifest(plugin.grant, plugin.manifestText, launch, plugin.sketchFiles, plugin.manifestPath, command, plugin.sketchResources)
+      await runManifest(plugin.grant, plugin.manifestText, launch, plugin.sketchFiles, plugin.manifestPath, command, plugin.sketchResources, true)
     }
     catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); stop() }
   }
@@ -1930,15 +1874,6 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
               <p role="status">{status}</p>
             </div>
           ) : null}
-          {sketchListener && <div className="dialog-card" data-testid="plugin-sketch-selection-listener">
-            <div className="dialog-row">
-              <p>{text.sketchSelectionListening(sketchListener.bundle.manifest.name)}</p>
-              <button type="button" data-testid="plugin-sketch-selection-stop" onClick={() => stopSketchSelectionListener(true)}>{text.stopSketchSelection}</button>
-            </div>
-            {sketchListener.bundle.manifest.commands.length > 0 ? <div className="dialog-row" style={{ flexWrap: 'wrap', gap: 6 }}>
-              {sketchListener.bundle.manifest.commands.map(item => <button key={item.command} type="button" disabled={sketchListenerBusy} data-testid={`plugin-sketch-selection-command-${item.command}`} onClick={() => runSketchListenerCommand(sketchListener, item.command)}>{item.name}</button>)}
-            </div> : null}
-          </div>}
           {sketchContinuation && <button type="button" disabled={running} onClick={() => {
             const { bundle, source, documentId, generation: session, pageId, oldIds } = sketchContinuation
             if ((editor.authoredDocument?.id ?? editor.state?.doc?.id ?? '') !== documentId || editor.sessionGeneration !== session || editor.state?.page !== pageId) {
@@ -1952,18 +1887,33 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
             }
             void runBundle(bundle, warnings, source, undefined, 'default', undefined, { documentId, generation: session, pageId, oldIds })
           }}>{text.applySketchSelection}</button>}
+          {pending?.step === 'selection-action' && <div className="dialog-card plugin-selection-action" data-testid="plugin-selection-action-card">
+            <div className="dialog-row" style={{ marginBottom: 6 }}>
+              <h3>{pending.bundle.manifest.name}</h3>
+              <button type="button" className="dialog-btn" onClick={() => setPending(null)}>{text.cancel}</button>
+            </div>
+            <p>{text.selectionListenerReady(pending.bundle.manifest.name)}</p>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button
+                type="button"
+                className="plugin-panel-primary"
+                data-testid="plugin-selection-action-start"
+                disabled={running}
+                onClick={() => void startSelectionListener(pending.bundle, pending.source)}
+              >
+                {text.startSelectionListener}
+              </button>
+            </div>
+          </div>}
           {pending?.step === 'commands' && <div className="dialog-card plugin-command-list">
             <div className="dialog-row" style={{ marginBottom: 6 }}>
-              <h3>{pending.bundle.manifest.commands.length === 0 ? text.sketchSelectionOnly : text.commands}</h3>
+              <h3>{text.commands}</h3>
               <button type="button" className="dialog-btn" onClick={() => setPending(null)}>{text.cancelCommands}</button>
             </div>
             <ul className="plugin-local-list" aria-label={text.commands}>
               {pending.bundle.manifest.commands.map((item, index) => <li key={`${index}:${item.command}`}>
                 <button type="button" style={{ width: '100%', textAlign: 'left', justifyContent: 'flex-start' }} disabled={running} onClick={() => void runBundle(pending.bundle, warnings, pending.source, item.command, pending.launch)}>{item.name}</button>
               </li>)}
-              {pending.bundle.sketchAdapter === true && pending.bundle.sketchSelectionFinished !== undefined ? <li>
-                <button type="button" data-testid="plugin-sketch-selection-start" style={{ width: '100%', textAlign: 'left', justifyContent: 'flex-start' }} disabled={running} onClick={() => startSketchSelectionListener(pending.bundle, pending.source)}>{text.startSketchSelection}</button>
-              </li> : null}
             </ul>
           </div>}
           {pending?.step === 'parameters' && <form
@@ -2102,7 +2052,29 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
                         ) : null}
                       </div>
                       <div className="plugin-local-actions">
-                        <button type="button" disabled={running || removingGrant !== null} onClick={() => void runListed(plugin)}>{text.run}</button>
+                        {plugin.sketchSelectionActionOnly ? (
+                          activeSelectionGrant === plugin.grant ? (
+                            <button
+                              type="button"
+                              data-testid={`plugin-selection-stop-${plugin.id}`}
+                              disabled={removingGrant !== null}
+                              onClick={() => stop(true)}
+                            >
+                              {text.stopSelectionListener}
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              data-testid={`plugin-selection-start-${plugin.id}`}
+                              disabled={running || removingGrant !== null}
+                              onClick={() => void runListed(plugin)}
+                            >
+                              {text.startSelectionListener}
+                            </button>
+                          )
+                        ) : (
+                          <button type="button" disabled={running || removingGrant !== null} onClick={() => void runListed(plugin)}>{text.run}</button>
+                        )}
                         {mode !== 'default' && plugin.capabilities.includes('codegen')
                           ? <button type="button" disabled={running || removingGrant !== null} onClick={() => void runListed(plugin, 'codegen')}>{text.generate}</button>
                           : null}

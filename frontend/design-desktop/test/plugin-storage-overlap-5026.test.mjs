@@ -68,3 +68,43 @@ test('a failed old cleanup is retried by the queued catalog scan', async () => {
     assert.deepEqual(reports, ['plugin-storage-reconcile'])
   } finally { await rm(root, { recursive: true, force: true }) }
 })
+
+test('queued catalog scans await LRU eviction cleanup before persisting the latest scope set', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'futureox-catalog-lru-'))
+  const registryPath = path.join(root, 'registry.json')
+  const requests = []
+  let release, started
+  const entered = new Promise(resolve => { started = resolve })
+  let block = true
+  const host = createPluginStorageHost({
+    folderScope: value => value, registryPath, maxScopes: 2,
+    async request(method, params) {
+      if (method === 'plugin.storage.read' && params.operation.kind === 'keys') {
+        requests.push(params.scope[0])
+        if (block && params.scope === scopes[0]) {
+          block = false
+          started()
+          await new Promise(resolve => { release = resolve })
+        }
+        return []
+      }
+      return null
+    },
+  })
+  try {
+    await host.reconcileDeclaredScopes([scopes[0]])
+    const adHoc = host.begin({ folderGrant: scopes[1] })
+    host.end(adHoc)
+    const old = host.reconcileDeclaredScopes([])
+    await entered
+    const recent = host.reconcileDeclaredScopes([scopes[2], scopes[3]])
+    await new Promise(resolve => setImmediate(resolve))
+    assert.deepEqual(requests, ['a'])
+    release()
+    await Promise.all([old, recent])
+    const saved = JSON.parse(await readFile(registryPath, 'utf8'))
+    assert.deepEqual(snapshot(saved.declared), snapshot([scopes[2], scopes[3]]))
+    assert.deepEqual(snapshot(saved.known), snapshot([scopes[2], scopes[3]]))
+    assert.deepEqual(requests, ['a', 'b'])
+  } finally { await rm(root, { recursive: true, force: true }) }
+})

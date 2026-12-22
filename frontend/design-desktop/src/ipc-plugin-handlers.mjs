@@ -4,7 +4,7 @@ import path from 'node:path'
 import { mkdir } from 'node:fs/promises'
 import { desktopText } from './native-locale.mjs'
 import { createPluginCatalog } from './plugin-catalog.mjs'
-import { PLUGIN_ZIP_BYTES, createPluginCatalogWatcher, createPluginDirectoryHost, installLocalPluginFolder, removeLocalPluginFolder, scanDeclaredPlugins } from './plugin-package.mjs'
+import { PLUGIN_UI_BYTES, PLUGIN_ZIP_BYTES, createPluginCatalogWatcher, createPluginDirectoryHost, installLocalPluginFolder, removeLocalPluginFolder, scanDeclaredPlugins } from './plugin-package.mjs'
 import { createPluginStorageHost } from './plugin-storage-host.mjs'
 import { compilePluginTypeScript } from './plugin-source.mjs'
 import { createPluginRuntimeNetwork, hasWildcardAllowedDomain } from './plugin-ui-network.mjs'
@@ -395,6 +395,9 @@ export function createDesktopPluginHost({
     const allowedDomains = value.grant !== undefined
       ? pluginDirectoryHost().allowedDomains(value.grant)
       : []
+    const maxUiBytes = value.grant !== undefined
+      ? pluginDirectoryHost().uiLimitBytes(value.grant)
+      : PLUGIN_UI_BYTES
     const wildcardNetwork = hasWildcardAllowedDomain(allowedDomains)
     try {
       await pluginUiHost().open({
@@ -407,6 +410,7 @@ export function createDesktopPluginHost({
         theme: getTheme?.() === 'dark' ? 'dark' : 'light',
         parent: getWindow(),
         allowedDomains,
+        maxUiBytes,
       })
       activeUiGrant = typeof value.grant === 'string' ? value.grant : null
     } catch (error) {

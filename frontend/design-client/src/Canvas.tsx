@@ -98,7 +98,7 @@ import { useCanvasColorPicker } from './canvas-color-picker'
 import { cancelPatternSourcePick, completePatternSourcePick, patternSourcePickSession } from './pattern-source-picker'
 import { captureContentPlane, previewContentCanvas } from './kernel/content-plane'
 import { useUtilityTools, translateVertices, type BoardPlacement } from './utility-tools'
-import { boardObjects, boardTextEntryTarget, nextStickyNoteBounds, stickyNoteRootForText } from './board-tools'
+import { boardTextEntryTarget, nextStickyNoteObjects, stickyNoteRootForText } from './board-tools'
 import { CommentDraftComposer, CommentThreadPopover } from './ReviewsPanel'
 import { formatShortcutCombo, shortcutLabel, shortcutPlatform } from './shortcut-profiles'
 import { getShortcutProfile, isShortcutProfileExplicit, useShortcutProfile, useShortcutProfileMode } from './shortcut-preference'
@@ -163,7 +163,7 @@ import { addAdjacentFigmaFrame, hoveredAdjacentFrame } from './figma-adjacent-fr
 import { insertKeyboardPlacedNode, keyboardPlacementPoint, keyboardPlacedNode, keyboardPlacesTool } from './keyboard-placement'
 import { sketchRadiiAfterDrag, cornerRadiiAfterDrag, glassLightAngle, gradientAngleFromLocal, gradientCenterPoint, gradientCrossRadiusFromLocal, gradientEllipseTransform, gradientOffsetAtLocal, gradientSupportsCrossAxis, maxCornerRadius as maxRectCornerRadius, rectangleCornerTarget, setGradientAngle, sketchGradientStopOffset, type CornerIndex } from './canvas-material-handles'
 import { endGradientCanvasEdit, gradientCanvasEdit, selectGradientCanvasStop, subscribeGradientCanvasEdit, tryDeleteActiveGradientStop } from './gradient-canvas-edit'
-import { clampMeshCoordinate } from './mesh-gradient'
+import { localToMeshPoint } from './mesh-gradient'
 import { beginArcDrag, cornerRadiusAfterDrag, dragEllipseArc, ellipseArcClosed, ellipseArcInnerRadius, ellipseHandleHit, shapeParameterCaption, starInnerRadiusAfterDrag } from './shape-control-handles'
 import { CanvasCreationGhostSvg } from './CanvasCreationGhostSvg'
 import { createDragSlot, previewVectorVertexDrag, vectorEdgeBendParameter, vectorEdgeBendPatch } from './vector-edit-gestures'
@@ -172,7 +172,7 @@ import { ArrangementPreview } from './ArrangementPreview'
 import { enclosedSketchFrameLayers } from './sketch-frame-creation'
 import { isAlignmentCommand } from './alignment-availability'
 import { editablePointNetwork } from './editable-network'
-import { selectAllVectorAnchors } from './figma-vector-edit'
+import { selectAllVectorAnchors, vectorEditChrome } from './figma-vector-edit'
 import { pointNetworkPatch } from './vector-point-corners'
 import { PEN_HIT_PX, constrainToAngles, penAffordance, penHandleMove, penHitsNetwork, penPointerDown, recordPenStep, redoPenDraft, translatePenAnchor, undoPenDraft, changeCurveModes, pruneCurveModes, SKETCH_CURVE_MODES } from './pen-geometry'
 
@@ -235,7 +235,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   // other cause lays out for the real view. `state.view` is then this view.
   const view = cameraFreeFlag ? editor.state.view : (shell.state as EditorState).view
   const state = cameraFreeFlag ? { ...shell.state, view } as EditorState : shell.state
-  const { locale, uiMode, interfaceScale, sketchOutlines, sketchHighlights, sketchGuides, sketchFrameOrder, figmaMaskOutlines } = useInterfacePreferences()
+  const { locale, uiMode, interfaceScale, sketchOutlines, sketchHighlights, sketchGuides, sketchFrameOrder, sketchMeasureColor, figmaMaskOutlines } = useInterfacePreferences()
   const shortcutProfile = useShortcutProfile(), shortcutProfileMode = useShortcutProfileMode()
   const outlineExitKey = shortcutLabel('toggle-outlines', { profile: shortcutProfile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode, profileExplicit: shortcutProfileMode !== 'follow-layout' })
   const { paper } = useSketchAppearance()
@@ -808,7 +808,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const editSelectedText = useCallback((id: string) => {
     if (!commitPendingEdits(editor) || editor.interactionActive || editor.state.busy) return
     const { doc, page, selection } = editor.state
-    if (selection.length !== 1 || selection[0] !== id || doc.nodes[id]?.kind !== 'text' ||
+    const editableText = doc.nodes[id]?.kind === 'text' || !!doc.nodes[id]?.connector
+    if (selection.length !== 1 || selection[0] !== id || !editableText ||
         !interactivePath(doc, page, id, false, editor.parentMap()).length) return
     setTextEdit(id)
   }, [editor, setTextEdit])
@@ -2061,8 +2062,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   /** Rotated frames measure in their own axes. The world AABB path stays for
    * page roots and unrelated layers where it is already exact. */
   const measurementSpace = useMemo(() => {
-    if (!measurementTarget || measurementDocument !== state.doc || state.selection.length !== 1) return null
-    return localMeasurementSpace(state.doc, editor.parentMap(state.doc), state.selection[0], measurementTarget)
+    if (!measurementTarget || measurementDocument !== state.doc || !state.selection.length) return null
+    return localMeasurementSpace(state.doc, editor.parentMap(state.doc), state.selection, measurementTarget)
   }, [editor, state.doc, state.selection, measurementTarget, measurementDocument])
   // Transform handles and guide intercepts share the exact selection chrome
   // corners used by both the SVG outline and GPU overlay vertices (#2964).
@@ -2360,7 +2361,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     const doc = editor.state.doc
     const root = stickyNoteRootForText(doc, textId)
     if (!root) return false
-    const created = boardObjects('sticky', nextStickyNoteBounds(root), locale)
+    const created = nextStickyNoteObjects(root, locale)
     const parentId = editor.parentMap(doc).get(root.id) ?? editor.state.page
     const committed = editor.change(
       locale === 'en' ? 'Create sticky note' : '创建便签',
@@ -2990,7 +2991,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           editor.set({ frameCrop: null })
           return
         }
-        if (mode === 'sketch' && editor.state.tool === 'vector' && !drag.current &&
+        if (editor.state.tool === 'vector' && !drag.current &&
             (editor.state.editingVertex || editor.state.editingVertices?.length) &&
             !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
           editor.set({ editingVertex: null, editingVertices: [] })
@@ -3043,12 +3044,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           editor.selectParent()
           return
         }
-        if (editor.state.tool === 'vector') {
-          editor.set({ tool: 'select', editingVertex: null, editingVertices: [] })
-          return
-        }
         if (penRef.current) {
           finishPen()
+          return
+        }
+        if (editor.state.tool === 'vector' || vectorEditChrome(editor.state.tool, editor.state.vectorEditLatched ?? false).active || ['bend', 'cut', 'paint-bucket'].includes(editor.state.tool)) {
+          editor.set({ tool: 'select', editingVertex: null, editingVertices: [] })
           return
         }
         // Figma layout: an armed frame, shape, or text tool places one
@@ -4966,8 +4967,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           }
         }
         if (fill?.mesh && d.parameter === 'meshPoint' && d.handle !== undefined && fill.mesh.points[d.handle] && d.node.width > 0 && d.node.height > 0) {
-          fill.mesh.points[d.handle].x = clampMeshCoordinate(local.x / d.node.width)
-          fill.mesh.points[d.handle].y = clampMeshCoordinate(local.y / d.node.height)
+          const nextPt = localToMeshPoint(local, d.node.width, d.node.height, fill.transform)
+          fill.mesh.points[d.handle].x = nextPt.x
+          fill.mesh.points[d.handle].y = nextPt.y
         }
         editor.preview({ [d.node.id]: isStroke ? { strokes } : { fills } }); return
       }
@@ -5803,16 +5805,18 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     }
   }
   const vectorNode = useMemo(() => {
-    const n = state.tool === 'vector' && state.selection.length === 1 ? state.doc.nodes[state.selection[0]] : null
+    const show = state.tool === 'vector' || (state.tool === 'pen' && !!state.vectorEditLatched && !pen)
+    const n = show && state.selection.length === 1 ? state.doc.nodes[state.selection[0]] : null
     try{return n && editor.topSelection().includes(n.id) && !['frame', 'section', 'group', 'text'].includes(n.kind) ? { ...n, network: editablePointNetwork(n,uiMode === 'sketch') } : null}catch{return null}
-  }, [state.tool, state.selection, state.doc, uiMode])
+  }, [state.tool, state.vectorEditLatched, pen, state.selection, state.doc, uiMode])
   const vectorVertices = useMemo(() => vectorNode?.network ? vertexIndex(vectorNode.network) : undefined, [vectorNode?.network])
   const vectorDegrees = useMemo(() => vectorNode?.network ? vectorVertexDegrees(vectorNode.network) : undefined, [vectorNode?.network])
   const vectorBarNode = useMemo(() => {
-    if (!['vector', 'bend', 'cut', 'paint-bucket'].includes(state.tool) || state.selection.length !== 1) return null
+    const active = ['vector', 'bend', 'cut', 'paint-bucket'].includes(state.tool) || (state.tool === 'pen' && !!state.vectorEditLatched)
+    if (!active || state.selection.length !== 1) return null
     const candidate = state.doc.nodes[state.selection[0]]
     return isVectorEditableNode(candidate) ? candidate : null
-  }, [state.tool, state.selection, state.doc])
+  }, [state.tool, state.vectorEditLatched, state.selection, state.doc])
   const hoverProbe = useRef<VectorHoverProbe>({
     zoom: 1,
     worldFromClient: () => null,
@@ -6999,7 +7003,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
                   if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
                   void dispatchEditorCommand(editor, 'unlock-selection')
                 }} />}
-              <MeasurementGuides measurements={measurements} labels={measurementLabels} zoom={zoom} hidden={!!gpuOverlay} crisp={overlay.commands.crispMeasurements} color={uiMode === 'sketch' ? SKETCH_MEASURE_RED : SPACING_RED} />
+              <MeasurementGuides measurements={measurements} labels={measurementLabels} zoom={zoom} hidden={!!gpuOverlay} crisp={overlay.commands.crispMeasurements} color={uiMode === 'sketch' ? sketchMeasureColor : SPACING_RED} />
               {zoom <= 16 && showTransformHandles && drawnHandles.map(h => <line key={`edge-${h.index}`} data-testid={`resize-edge-${h.index}`}
                 x1={h.point.x} y1={h.point.y} x2={h.next.x} y2={h.next.y}
                 stroke="transparent" strokeWidth={8/zoom} pointerEvents="stroke" style={{cursor:h.edgeCursor}}
@@ -7094,7 +7098,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             </g>
           )}
           {!selectionChromeOn && <MeasurementGuides measurements={measurements} labels={measurementLabels} zoom={zoom}
-            hidden={!!gpuOverlay} crisp={overlay.commands.crispMeasurements} color={uiMode === 'sketch' ? SKETCH_MEASURE_RED : SPACING_RED} />}
+            hidden={!!gpuOverlay} crisp={overlay.commands.crispMeasurements} color={uiMode === 'sketch' ? sketchMeasureColor : SPACING_RED} />}
         </g>
         <CanvasHighZoomSelectionChrome
           zoom={zoom}

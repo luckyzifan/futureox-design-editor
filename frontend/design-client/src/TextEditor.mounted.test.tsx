@@ -671,6 +671,106 @@ test('Enter in the text link field writes the link without replacing selected te
   )
 })
 
+test('#5191 collapsed caret inside an existing link echoes and updates only that linked range, and Escape cancels link input only', async () => {
+  editor.update([text.id], n => {
+    n.text = 'Hello World'
+    n.width = 220
+    n.textRuns = [
+      { start: 0, end: 5, weight: 700 },
+      { start: 6, end: 11, link: 'https://old.example.com' },
+    ]
+  }, 'link fixture')
+  await render([1, 0, 0, 1, 0, 0])
+  const area = input()
+  await act(async () => {
+    area.focus()
+    area.setSelectionRange(8, 8)
+    document.dispatchEvent(new Event('selectionchange', { bubbles: true }))
+  })
+  let linkInput = toolbar().querySelector<HTMLInputElement>('input[aria-label="文字链接"]')!
+  expect(linkInput.value).toBe('https://old.example.com')
+  const setValue = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!
+  await act(async () => {
+    linkInput.focus()
+    setValue.call(linkInput, 'https://new.example.com')
+    linkInput.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+  await act(async () => linkInput.dispatchEvent(enter))
+  expect(enter.defaultPrevented).toBe(true)
+  expect(document.activeElement).toBe(area)
+  const updatedRuns = preview.mock.calls.at(-1)![0].textRuns as { start: number; end: number; link?: string; weight?: number }[]
+  expect(updatedRuns).toEqual(expect.arrayContaining([
+    expect.objectContaining({ start: 6, end: 11, link: 'https://new.example.com' }),
+  ]))
+  expect(updatedRuns.find(run => run.start === 0 && run.end === 5)?.link).toBeUndefined()
+  expect(updatedRuns.find(run => run.start === 0 && run.end === 5)?.weight).toBe(700)
+
+  await act(async () => {
+    area.focus()
+    area.setSelectionRange(8, 8)
+    document.dispatchEvent(new Event('selectionchange', { bubbles: true }))
+  })
+  linkInput = toolbar().querySelector<HTMLInputElement>('input[aria-label="文字链接"]')!
+  expect(linkInput.value).toBe('https://new.example.com')
+  await act(async () => {
+    linkInput.focus()
+    setValue.call(linkInput, 'bad-url')
+    linkInput.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+  await act(async () => linkInput.dispatchEvent(escape))
+  expect(escape.defaultPrevented).toBe(true)
+  expect(close).not.toHaveBeenCalled()
+  expect(document.activeElement).toBe(area)
+  expect(linkInput.value).toBe('https://new.example.com')
+  expect(mount.querySelector('[role="alert"]')).toBeNull()
+  expect([area.selectionStart, area.selectionEnd]).toEqual([8, 8])
+
+  const complete = Array.from(toolbar().querySelectorAll<HTMLButtonElement>('button')).find(button => button.textContent === '完成')!
+  await act(async () => complete.click())
+  expect(editor.state.doc.nodes[text.id].text).toBe('Hello World')
+  expect(editor.state.doc.nodes[text.id].textRuns).toEqual(expect.arrayContaining([
+    expect.objectContaining({ start: 0, end: 5, weight: 700 }),
+    expect.objectContaining({ start: 6, end: 11, link: 'https://new.example.com' }),
+  ]))
+  expect(editor.state.doc.nodes[text.id].textRuns?.some(run => run.start === 0 && run.link)).toBe(false)
+})
+
+test('#5191 vertical CJK click selects the row under Y and renders a horizontal caret', async () => {
+  editor.update([text.id], n => {
+    n.text = '你好世界测试'
+    n.width = 48
+    n.height = 220
+    n.fontSize = 24
+    n.textStyle = { ...defaultTextStyle(), writingMode: 'vertical' }
+  }, 'vertical fixture')
+  const layout = kernelTextLayout(editor.state.doc.nodes[text.id])
+  const last = layout.glyphs.find(glyph => glyph.cluster === 5)!
+  expect(last).toBeDefined()
+  await render([1, 0, 0, 1, 0, 0])
+  const area = input()
+  const svg = mount.querySelector('svg')!
+  ;(svg as any).setPointerCapture = vi.fn()
+  ;(svg as any).getScreenCTM = () => null
+  vi.spyOn(mount.firstElementChild as HTMLElement, 'getBoundingClientRect').mockReturnValue({
+    x: 0, y: 0, left: 0, top: 0, right: 48, bottom: 220, width: 48, height: 220, toJSON() {},
+  })
+  const clickY = last.y - last.size / 2
+  await act(async () => {
+    svg.dispatchEvent(new MouseEvent('pointerdown', {
+      clientX: last.x + last.advance / 2, clientY: clickY, detail: 0, bubbles: true,
+    }))
+  })
+  expect([area.selectionStart, area.selectionEnd]).toEqual([5, 5])
+  const caretRect = mount.querySelector('svg rect[fill="#7755dd"]')!
+  expect(Number(caretRect.getAttribute('width'))).toBeGreaterThan(Number(caretRect.getAttribute('height')))
+  expect(Number(caretRect.getAttribute('width'))).toBeCloseTo(layout.lines[0].width, 3)
+  expect(Number(caretRect.getAttribute('height'))).toBeCloseTo(1, 3)
+  const caretCenterY = Number(caretRect.getAttribute('y')) + Number(caretRect.getAttribute('height')) / 2
+  expect(caretCenterY).toBeCloseTo(last.y - last.size, 3)
+})
+
 test('Done commits a typed text link after the link field blurs (#4918)', async () => {
   await render([1, 0, 0, 1, 0, 0])
   const area = input()
