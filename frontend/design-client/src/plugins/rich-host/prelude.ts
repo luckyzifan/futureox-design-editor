@@ -647,6 +647,10 @@ function wrap(id) {
         host('patch', { id: target.id, props: { fills: Array.isArray(value) ? marshalNodePaints(value) : value } })
         return true
       }
+      if (prop === 'layoutGrids') {
+        host('patch', { id: target.id, props: { layoutGrids: gridAutoCount(value, Infinity, 0) } })
+        return true
+      }
       host('patch', { id: target.id, props: { [prop]: prop === 'fills' && Array.isArray(value) ? marshalNodePaints(value) : value } })
       return true
     },

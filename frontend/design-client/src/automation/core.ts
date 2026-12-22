@@ -289,6 +289,9 @@ function patchNode(
     if (value === null && OPTIONAL_NODE_FIELDS.has(key)) delete (n as unknown as Record<string, unknown>)[key]
     else (n as unknown as Record<string, unknown>)[key] = structuredClone(value)
   }
+  if (doc.schemaVersion < 12 && ((Array.isArray(patch.layoutGrids) && patch.layoutGrids.length > 0) || patch.layoutGrid != null || patch.prototypeOverflow != null)) {
+    doc.schemaVersion = 12
+  }
 }
 function removeNodes(doc: DesignDocument, selected: string[], allowLockedIds?: ReadonlySet<string>): string[] {
   const parents = allParents(doc), top = roots(doc, selected, parents), removed = subtree(doc, top, parents)

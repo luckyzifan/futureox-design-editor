@@ -1,6 +1,61 @@
-import type { LayoutGrid } from '../../model'
+import { MAX_LAYOUT_GRIDS, type LayoutGrid } from '../../model'
 import { figmaColorToOpaqueColor, hexToFigmaColor, type FigmaColorSpace } from './colors'
+import { PluginApiError } from './errors'
 import type { StoredFigmaLayoutGrid } from './plugin-data'
+
+function gridRecord(value: unknown, label: string): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    throw new PluginApiError('invalid_value', `${label} must be an object`)
+  return value as Record<string, unknown>
+}
+
+function gridFinite(value: unknown, label: string, min: number, max: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max)
+    throw new PluginApiError('invalid_value', `${label} must be between ${min} and ${max}`)
+  return value
+}
+
+/** Validate a Figma plugin layoutGrids array (bounded, finite values; Auto
+ * counts are marshaled to 0 across the guest bridge by prelude.ts). */
+export function validateFigmaLayoutGrids(value: unknown, maxItems = MAX_LAYOUT_GRIDS): StoredFigmaLayoutGrid[] {
+  if (!Array.isArray(value) || value.length > maxItems)
+    throw new PluginApiError('invalid_value', `layoutGrids must be an array of at most ${maxItems} layout grids`)
+  return value.map(item => {
+    const grid = gridRecord(item, 'layoutGrid')
+    if (grid.pattern !== 'GRID' && grid.pattern !== 'COLUMNS' && grid.pattern !== 'ROWS')
+      throw new PluginApiError('invalid_value', `Unsupported layoutGrid pattern ${String(grid.pattern)}`)
+    const pattern = grid.pattern
+    const sectionSize = grid.sectionSize === undefined ? 10 : gridFinite(grid.sectionSize, 'sectionSize', 0.01, 1e5)
+    const out: StoredFigmaLayoutGrid = { pattern, sectionSize }
+    if (grid.visible !== undefined) {
+      if (typeof grid.visible !== 'boolean') throw new PluginApiError('invalid_value', 'visible must be a boolean')
+      out.visible = grid.visible
+    }
+    if (grid.alignment !== undefined) {
+      const alignment = String(grid.alignment)
+      if (!['MIN', 'MAX', 'CENTER', 'STRETCH'].includes(alignment))
+        throw new PluginApiError('invalid_value', `Unsupported layoutGrid alignment ${alignment}`)
+      out.alignment = alignment as StoredFigmaLayoutGrid['alignment']
+    }
+    if (grid.gutterSize !== undefined) out.gutterSize = gridFinite(grid.gutterSize, 'gutterSize', 0, 1e5)
+    if (grid.offset !== undefined) out.offset = gridFinite(grid.offset, 'offset', 0, 1e5)
+    if (grid.count !== undefined) {
+      const count = gridFinite(grid.count, 'count', 0, 64)
+      if (!Number.isInteger(count)) throw new PluginApiError('invalid_value', 'count must be an integer')
+      out.count = count
+    }
+    if (grid.color !== undefined) {
+      const c = gridRecord(grid.color, 'color')
+      out.color = {
+        r: gridFinite(c.r, 'color.r', 0, 1),
+        g: gridFinite(c.g, 'color.g', 0, 1),
+        b: gridFinite(c.b, 'color.b', 0, 1),
+        a: c.a === undefined ? 0.1 : gridFinite(c.a, 'color.a', 0, 1),
+      }
+    }
+    return out
+  })
+}
 
 const toDocumentAxis = (pattern: StoredFigmaLayoutGrid['pattern']): LayoutGrid['axis'] =>
   pattern === 'COLUMNS' ? 'column' : pattern === 'ROWS' ? 'row' : 'uniform'

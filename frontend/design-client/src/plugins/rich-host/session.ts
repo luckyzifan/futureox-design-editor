@@ -75,7 +75,7 @@ import {
   pluginDataExtension, type PluginDataScope, type PluginDataStore, type StoredFigmaLayoutGrid,
   recordVariableModeAlias, resolveVariableModeAlias,
 } from './plugin-data'
-import { documentLayoutGridsToFigma, figmaLayoutGridsToDocument } from './layout-grids'
+import { documentLayoutGridsToFigma, figmaLayoutGridsToDocument, validateFigmaLayoutGrids } from './layout-grids'
 import { appendPluginMoveManyOps, appendPluginRemoveOps, figmaPluginGroupExtension, runFigmaPluginGroupOp } from './figma-plugin-group'
 import { appendInsertChildMove, createFigmaChildOrder, validateQueuedInsertChild } from './figma-insert-child'
 import { figmaPluginCloneExtension, runPluginCloneOp } from './figma-clone'
@@ -1376,6 +1376,11 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (key === 'layoutSizingHorizontal') working.sizing.width = mode
       else working.sizing.height = mode
       patch.sizing = { ...working.sizing }
+    } else if (key === 'layoutGrids') {
+      if (working.kind !== 'frame') throw new PluginApiError('invalid_kind', 'layoutGrids is only available on frames')
+      const grids = value as LayoutGrid[]
+      patch.layoutGrid = null
+      patch.layoutGrids = grids.length ? structuredClone(grids) : null
     } else if (key === 'constraints') {
       const spec = record(value, 'constraints')
       const horizontal = FIGMA_TO_ALIGN[String(spec.horizontal)]
@@ -1858,7 +1863,9 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       ...(options.sketchCompatibility && type === 'FRAME' && readSketchNodeBinding(doc, node, sketchOrdinaryGroupBinding) === 'true'
         ? { sketchOrdinaryGroup: true } : {}),
       ...(type === 'FRAME' || type === 'COMPONENT' || type === 'INSTANCE'
-        ? { numberOfFixedChildren: fixedChildCount(node, doc), layoutGrids } : {}),
+        ? { numberOfFixedChildren: fixedChildCount(node, doc) } : {}),
+      ...(type === 'FRAME' || type === 'COMPONENT' || type === 'COMPONENT_SET' || type === 'INSTANCE'
+        ? { layoutGrids } : {}),
       width: node.width,
       height: node.kind === 'line' && node.height <= 0.01 ? 0 : node.height,
       rotation: rotationOf(node.transform),
@@ -1964,35 +1971,33 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     return 16
   }
   function validateLayoutGrids(value: unknown): StoredFigmaLayoutGrid[] {
-    if (!Array.isArray(value) || value.length > 32) throw new PluginApiError('invalid_value', 'layoutGrids must be an array of at most 32 layout grids')
-    return value.map(item => {
-      const grid = record(item, 'layoutGrid')
-      const pattern = String(grid.pattern || 'GRID')
-      if (pattern !== 'GRID' && pattern !== 'COLUMNS' && pattern !== 'ROWS')
-        throw new PluginApiError('invalid_value', `Unsupported layoutGrid pattern ${pattern}`)
-      const sectionSize = grid.sectionSize === undefined ? 10 : finite(grid.sectionSize, 'sectionSize', 0.01, 1e5)
-      const out: StoredFigmaLayoutGrid = { pattern, sectionSize }
-      if (grid.visible !== undefined) out.visible = boolean(grid.visible, 'visible')
-      if (grid.alignment !== undefined) {
-        const alignment = String(grid.alignment)
-        if (!['MIN', 'MAX', 'CENTER', 'STRETCH'].includes(alignment))
-          throw new PluginApiError('invalid_value', `Unsupported layoutGrid alignment ${alignment}`)
-        out.alignment = alignment as StoredFigmaLayoutGrid['alignment']
+    return validateFigmaLayoutGrids(value)
+  }
+  function applyNodeLayoutGrids(id: string, value: unknown) {
+    requireDesignWrite()
+    const current = workingForValidation(id)
+    if (current.kind !== 'frame') throw new PluginApiError('invalid_kind', 'layoutGrids is only available on frames')
+    const validated = validateLayoutGrids(value)
+    const mapped = figmaLayoutGridsToDocument(validated, figmaDocumentColorSpace(currentDoc()))
+    const doc = stagedView().document
+    if (!doc.nodes[id]) throw new PluginApiError('not_found', 'Node does not exist')
+    const parents = allParents(doc)
+    for (let at: string | undefined = id; at && doc.nodes[at]; at = parents.get(at)) {
+      if (doc.nodes[at].locked && !selfLockedIds.has(at) && !turnSelfLockedAdds.has(at)) {
+        throw new PluginApiError('locked_node', `Node ${at} is locked`)
       }
-      if (grid.gutterSize !== undefined) out.gutterSize = finite(grid.gutterSize, 'gutterSize', 0, 1e5)
-      if (grid.offset !== undefined) out.offset = finite(grid.offset, 'offset', 0, 1e5)
-      if (grid.count !== undefined) out.count = Math.round(finite(grid.count, 'count', 0, 64))
-      if (grid.color !== undefined) {
-        const c = record(grid.color, 'color')
-        out.color = {
-          r: finite(c.r, 'color.r', 0, 1),
-          g: finite(c.g, 'color.g', 0, 1),
-          b: finite(c.b, 'color.b', 0, 1),
-          a: c.a === undefined ? 0.1 : finite(c.a, 'color.a', 0, 1),
-        }
-      }
-      return out
-    })
+    }
+    const stored = pluginStoreDirty ? pluginStore : readPluginData(currentDoc())
+    if (doc.nodes[id].styleRefs?.layoutGrids) {
+      ensureRoom()
+      commands.push({ type: 'styleApply', nodeId: id, field: 'layoutGrids', styleId: null })
+    }
+    if (nodeGridStyleGet(stored, id)) {
+      loadPluginStore()
+      nodeGridStyleSet(pluginStore, id, null)
+      pluginStoreDirty = true
+    }
+    write(id, 'layoutGrids', mapped)
   }
   function styleView(id: string) {
     const style = styleRecord(id)
@@ -3124,6 +3129,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         for (const [key, value] of Object.entries(props)) {
           if (key === 'fillStyleId' || key === 'strokeStyleId' || key === 'textStyleId' || key === 'effectStyleId') {
             applyNodeStyleId(id, key, value)
+          } else if (key === 'layoutGrids') {
+            applyNodeLayoutGrids(id, value)
           } else if (key === 'gridStyleId') {
             assertDataTarget('node', id)
             const styleId = value === null || value === '' ? null : shortText(value, 'gridStyleId', 128)
