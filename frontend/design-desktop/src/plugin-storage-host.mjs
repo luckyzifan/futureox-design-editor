@@ -5,7 +5,7 @@ import { createHostErrorReporter } from './host-error-log.mjs'
 import { record } from './security.mjs'
 
 const LIMIT = 8 * 1024 * 1024
-export const MAX_PLUGIN_STORAGE_SCOPES = 32
+export const MAX_PLUGIN_STORAGE_SCOPES = 64
 const SCOPE_RE = /^[a-f0-9]{64}$/
 const digest = value => createHash('sha256').update(value).digest('hex')
 const reportDefaultStorageError = createHostErrorReporter()
