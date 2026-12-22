@@ -71,8 +71,8 @@ function classify(doc: DesignDocument, pageId: string, node: DesignNode, setting
   if (!RUNNABLE.has(setting.format)) return { executable: false, blockReason: `不支持的导出格式 ${setting.format}`, pixelCount: 0 }
   try {
     const rowOpts = readLayerExportOptions(doc, node, index)
-    const target = (!rowOpts.contentsOnly || rowOpts.useAbsoluteBounds)
-      ? layerExportTarget(doc, pageId, node, index)
+    const target = (node.kind === 'slice' || !rowOpts.contentsOnly || rowOpts.useAbsoluteBounds)
+      ? layerExportTarget(doc, pageId, node, index, figmaMode)
       : layerPresetTarget(doc, node, setting, figmaMode)
     const bounds = rasterExportBounds(doc, pageId, target, setting.format, sessionScenes)
     const scale = sketchExportScale(size, bounds)
@@ -156,6 +156,11 @@ function disambiguateDocumentPaths(tasks: AllAssetTask[]) {
       for (let number = 2; used.has(key(candidate)); number++) candidate = `${stem} (${number})${extension}`
       used.add(key(candidate))
       task.path = candidate
+      if (!task.hidden && !safeAssetRelativePath(candidate)) {
+        task.executable = false
+        task.blockReason = ALL_ASSETS_PATH_REASON
+        task.pixelCount = 0
+      }
     }
   }
 }

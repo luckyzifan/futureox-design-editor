@@ -2,7 +2,7 @@ import { utilityAction, runUtilityAction, ActionSource, CanvasAction, ActionReas
 import { sketchRulerInsetPx } from './sketch-layout-metrics'
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useEditorPanelSlice } from './editor-selectors'
-import {apply,segmentDistance,worldMatrix,type SceneEntry} from './geometry'
+import {apply,inverse,segmentDistance,worldMatrix,type SceneEntry} from './geometry'
 import type {Editor} from './engine'
 import type {CanvasCamera,CanvasSize} from './canvas-camera'
 import {screenToWorld} from './canvas-camera'
@@ -43,7 +43,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
   const pxPerUnit=rulerPxPerUnit(rulerUnit)
   const panel = useEditorPanelSlice(
     editor,
-    state => ({ doc: state.rulers ? state.doc : undefined, page: state.page, rulers: !!state.rulers, session: editor.sessionGeneration }),
+    state => ({ doc: state.rulers ? state.doc : undefined, page: state.page, rulers: !!state.rulers, selection: state.rulers ? state.selection : undefined, session: editor.sessionGeneration }),
   )
   const host=useRef<HTMLDivElement>(null),[selected,setSelected]=useState<GuideRef|null>(null)
   const [rulerMenu,setRulerMenu]=useState<{axis:'x'|'y';x:number;y:number;worldPoint:Point;page:string;session:number}|null>(null)
@@ -55,7 +55,8 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
   const rulerPalette = useRef<{ key: string; palette: RulerPalette } | null>(null)
   const originDrag=useRef<number|null>(null)
   const [hoverGuide,setHoverGuide]=useState<(GuideRef & { screen: Point })|null>(null)
-  const active=useRef<{action:UtilityAction;pointer:number;session:number;page:string;owner:string;id:string;axis:'x'|'y';view:CanvasCamera;created:boolean;start:{x:number;y:number};moved:boolean}|null>(null)
+  const active=useRef<{action:UtilityAction;pointer:number;session:number;page:string;owner:string;id:string;axis:'x'|'y';view:CanvasCamera;created:boolean;canReparent:boolean;start:{x:number;y:number};moved:boolean}|null>(null)
+  const selectGuide=(ref:GuideRef|null)=>{setSelected(ref);if(ref&&editor.state.selection.length)editor.select([])}
   const doc=panel.doc ?? editor.state.doc,page=panel.page,shown=panel.rulers
   const guides = useMemo(() => shown && !guidesHidden ? worldGuides(doc,page,entries) : [], [shown,guidesHidden,doc,page,entries])
   const selectedGuide=selected&&guideOwner(doc,selected.owner)?.guides?.find(g=>g.id===selected.id)
@@ -86,17 +87,17 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
   useEffect(()=>{
     const down=(e:PointerEvent)=>{if(!host.current?.contains(e.target as Node))setSelected(null)}
     const key=(e:KeyboardEvent)=>{
-      if(!selected||!shown||guidesHidden||guidesLocked||(e.target as Element)?.closest('input,textarea,[contenteditable],[role="menu"]'))return
+      if(!selected||!shown||guidesHidden||guidesLocked||(e.target instanceof Element&&e.target.closest('input,textarea,[contenteditable],[role="menu"]')))return
       if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();cancel();setSelected(null)}
       if(['Delete','Backspace'].includes(e.key)&&!active.current){e.preventDefault();e.stopImmediatePropagation();runUtilityAction(editor,CanvasAction.guide,ActionSource.keyboard,()=>editor.change('删除参考线',d=>{const owner=guideOwner(d,selected.owner);if(owner)owner.guides=owner.guides?.filter(g=>g.id!==selected.id)}));setSelected(null)}
       if(['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.key)&&!active.current){
         const guide=guideOwner(editor.state.doc,selected.owner)?.guides?.find(g=>g.id===selected.id)
         const axis=guide?.axis
         if(guide&&axis){
+          e.preventDefault();e.stopImmediatePropagation()
           const matches=axis==='x'?['ArrowLeft','ArrowRight'].includes(e.key):['ArrowUp','ArrowDown'].includes(e.key)
           if(matches){
             const forward=e.key==='ArrowRight'||e.key==='ArrowDown'
-            e.preventDefault();e.stopImmediatePropagation()
             const delta=(e.shiftKey?10:1)*(forward?1:-1)
             runUtilityAction(editor,CanvasAction.guide,ActionSource.keyboard,()=>editor.change('微调参考线',d=>{
               const target=guideOwner(d,selected.owner)?.guides?.find(g=>g.id===selected.id)
@@ -130,9 +131,23 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
       rulerPalette.current = { key: paletteKey, palette: { border, label, font: '9px ui-sans-serif, system-ui, sans-serif' } }
     }
     const palette = rulerPalette.current.palette
-    drawRulerCanvas(horizontalRulerCanvas.current, 'x', rulerTicks('x', view, size, rulerOrigin, pxPerUnit), size.width, palette)
-    drawRulerCanvas(verticalRulerCanvas.current, 'y', rulerTicks('y', view, size, rulerOrigin, pxPerUnit), size.height, palette)
-  }, [shown, view.x, view.y, view.zoom, size.width, size.height, rulerOrigin.x, rulerOrigin.y, pxPerUnit, uiMode, dark])
+    const selBounds = panel.selection?.length ? editor.selectionBounds() : null
+    const fmt = (worldPx: number, originPx: number) => String(Math.round((worldPx - originPx) / pxPerUnit))
+    const rangeX = selBounds && Number.isFinite(selBounds.width) && selBounds.width >= 0 ? {
+      start: selBounds.x * view.zoom + view.x,
+      end: (selBounds.x + selBounds.width) * view.zoom + view.x,
+      labelStart: fmt(selBounds.x, rulerOrigin.x),
+      labelEnd: fmt(selBounds.x + selBounds.width, rulerOrigin.x),
+    } : null
+    const rangeY = selBounds && Number.isFinite(selBounds.height) && selBounds.height >= 0 ? {
+      start: selBounds.y * view.zoom + view.y,
+      end: (selBounds.y + selBounds.height) * view.zoom + view.y,
+      labelStart: fmt(selBounds.y, rulerOrigin.y),
+      labelEnd: fmt(selBounds.y + selBounds.height, rulerOrigin.y),
+    } : null
+    drawRulerCanvas(horizontalRulerCanvas.current, 'x', rulerTicks('x', view, size, rulerOrigin, pxPerUnit), size.width, palette, rangeX)
+    drawRulerCanvas(verticalRulerCanvas.current, 'y', rulerTicks('y', view, size, rulerOrigin, pxPerUnit), size.height, palette, rangeY)
+  }, [shown, view.x, view.y, view.zoom, size.width, size.height, rulerOrigin.x, rulerOrigin.y, pxPerUnit, uiMode, dark, panel.selection, panel.doc])
   if(!shown)return null
   const screenPoint=(e:{clientX:number;clientY:number})=>{const b=host.current!.getBoundingClientRect();return {x:e.clientX-b.left,y:e.clientY-b.top}}
   const location=(e:{clientX:number;clientY:number},camera=view)=>screenToWorld(camera,screenPoint(e))
@@ -177,9 +192,12 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
     const action=utilityAction(editor,CanvasAction.guide)
     if(guidesLocked||e.button!==0||editor.state.busy||editor.interactionActive){action.block(ActionReason.busy);return}
     e.preventDefault();e.currentTarget.setPointerCapture(e.pointerId);host.current?.focus({preventScroll:true})
-    const id=existing&&!e.altKey?existing.id:uid();editor.begin(existing?(e.altKey?'复制参考线':'移动参考线'):'添加参考线')
+    const id=existing&&!e.altKey?existing.id:uid()
+    if(editor.state.selection.length)editor.select([])
+    editor.begin(existing?(e.altKey?'复制参考线':'移动参考线'):'添加参考线')
     if(!existing||e.altKey)editor.change('添加参考线',d=>{const target=guideOwner(d,owner);if(!target)throw Error('参考线容器已移除');(target.guides??=[]).push({id,axis,position:existing?.position??guidePosition(d,owner,axis,location(e))})})
-    active.current={action,pointer:e.pointerId,session:editor.sessionGeneration,page:editor.state.page,owner,id,axis,view:{...view},created:!existing||e.altKey,start:{x:e.clientX,y:e.clientY},moved:false};setSelected({owner,id})
+    const created=!existing||e.altKey
+    active.current={action,pointer:e.pointerId,session:editor.sessionGeneration,page:editor.state.page,owner,id,axis,view:{...view},created,canReparent:created||owner!==page,start:{x:e.clientX,y:e.clientY},moved:false};setSelected({owner,id})
   }
   const move=(e:React.PointerEvent)=>{
     e.stopPropagation()
@@ -197,8 +215,19 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
     a.moved ||= e.clientX!==a.start.x||e.clientY!==a.start.y
     if(!a.moved)return
     const world=location(e,a.view)
-    if(a.created){
-      const targetOwner=frameOwnerAt(world)
+    if(a.canReparent){
+      let targetOwner=a.owner
+      if(a.created||a.owner===page){
+        targetOwner=frameOwnerAt(world)
+      }else{
+        const ownerNode=editor.state.doc.nodes[a.owner]
+        if(!ownerNode){
+          targetOwner=frameOwnerAt(world)
+        }else{
+          const local=apply(inverse(worldMatrix(editor.state.doc,a.owner)),world)
+          if(local.x<0||local.y<0||local.x>ownerNode.width||local.y>ownerNode.height)targetOwner=frameOwnerAt(world)
+        }
+      }
       if(targetOwner!==a.owner){
         const fromOwner=a.owner
         editor.change('移动参考线',d=>{
@@ -236,8 +265,10 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
     // bottom edge (including the toolbar/status band) deletes it instead of
     // leaving a dead zone that the floating toolbar swallows.
     const inset=uiMode==='sketch' ? sketchRulerInsetPx(host.current) : 0
-    const rulerBand=e.clientX-b.left<=22||e.clientY-b.top<=Math.max(22,inset+22)
-    const inside=!rulerBand&&e.clientX-b.left>=20&&e.clientY-b.top>=20&&e.clientX<b.right&&e.clientY<b.bottom
+    const topRulerBottom=Math.max(22,inset+22)
+    const inside=a.axis==='y'
+      ? e.clientY-b.top>topRulerBottom&&e.clientY<b.bottom
+      : e.clientX-b.left>22&&e.clientX<b.right
     if(!inside&&a.created){editor.cancel();a.action.cancel();setSelected(null);return}
     if(!inside)editor.change('移除参考线',d=>{const target=guideOwner(d,a.owner);if(target)target.guides=target.guides?.filter(g=>g.id!==a.id)} )
     const resolved=guideOwner(editor.state.doc,a.owner)?.guides?.find(g=>g.id===a.id)?.position;editor.commit();const committed=guideOwner(editor.state.doc,a.owner)?.guides?.find(g=>g.id===a.id)?.position;a.action.finish(false,{motionObserved:a.moved,resolvedCommittedComparison:resolved===committed?1:2});if(!inside)setSelected(null);else setSelected({owner:a.owner,id:a.id})
@@ -281,7 +312,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
         if (target) (target.guides ??= []).push({ id, axis, position })
       }),
     )
-    setSelected({ owner, id })
+    selectGuide({ owner, id })
   }
   const openRulerMenu=(e:React.MouseEvent,axis:'x'|'y')=>{
     e.preventDefault();e.stopPropagation()
@@ -319,7 +350,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
           if(editor.state.busy||editor.interactionActive)return
           if(g.editable){
             setRulerMenu(null)
-            setSelected({owner:g.owner,id:g.guide.id})
+            selectGuide({owner:g.owner,id:g.guide.id})
             setGuideMenu({owner:g.owner,id:g.guide.id,axis:g.guide.axis,x:e.clientX,y:e.clientY,page,session:editor.sessionGeneration})
           }
         }}>
@@ -366,7 +397,7 @@ function CanvasGuidesImpl({editor,view,size,entries,intercept,guidesHidden=false
       const editGuidePosition = () => {
         const current = guideMenu
         setGuideMenu(null)
-        setSelected({ owner: current.owner, id: current.id })
+        selectGuide({ owner: current.owner, id: current.id })
         queueMicrotask(() => {
           const input = host.current?.querySelector<HTMLInputElement>('.guide-properties input')
           input?.focus()

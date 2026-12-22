@@ -12,7 +12,8 @@ export function FlipControls({ editor }: { editor: Editor }) {
   const { uiMode, figmaPropertyLabels } = useInterfacePreferences()
   const showLabels = uiMode === 'figma' && figmaPropertyLabels
   const ids = editor.topSelection()
-  const disabled = editor.state.busy || editor.interactionActive || !ids.length || editor.selectionSplitsLocked()
+  const disabled = editor.state.busy || editor.interactionActive || !ids.length || editor.selectionSplitsLocked() ||
+    editor.state.selection.some(id => editor.state.doc.nodes[id]?.kind === 'section')
   // The flip buttons are toggles: reflect each layer's own local mirror state
   // (not inherited parent mirrors) so children inside a flipped group stay accurate.
   const mirrors = ids.flatMap(id => {

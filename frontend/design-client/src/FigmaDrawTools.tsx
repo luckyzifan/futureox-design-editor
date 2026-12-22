@@ -12,8 +12,8 @@ export function FigmaToolbeltMode({ mode, disabled, onChange }: {
   const { locale } = useInterfacePreferences()
   const en = locale === 'en'
   const modes = [
-    ['draw', en ? 'Draw' : '绘制', PenLine],
     ['design', en ? 'Design' : '设计', Frame],
+    ['draw', en ? 'Draw' : '绘制', PenLine],
     ['motion', en ? 'Motion' : '动效', Clapperboard],
     ['dev', en ? 'Dev Mode' : '开发模式', CodeXml],
   ] as const
@@ -32,7 +32,7 @@ export function FigmaToolbeltMode({ mode, disabled, onChange }: {
         data-testid={value === 'dev' ? 'dev-mode-toggle' : undefined}
         aria-keyshortcuts={value === 'dev' ? 'Shift+D' : undefined}
         data-tooltip={value === 'dev' ? label + ' (Shift+D)' : label}
-        disabled={disabled} tabIndex={mode === value ? 0 : -1} onClick={() => onChange(value)}>
+        disabled={disabled} tabIndex={mode === value ? 0 : -1} onClick={() => onChange(value === 'motion' && mode === 'motion' ? 'design' : value)}>
         <Icon size={18} aria-hidden="true" />
       </button>
     ))}

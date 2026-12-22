@@ -1,4 +1,5 @@
 import { expect, test, vi } from 'vitest'
+import { ResidentImages } from './gpu/renderer-image-atlas'
 import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { stripTypeScriptTypes } from 'node:module'
@@ -630,4 +631,43 @@ test('only a matching requested mip can restore a large source from disk', async
     expect(cache.get(context.scope, 'f:L2:' + image)?.data).toBe(expected)
     expect(cache.get(context.scope, 'f:' + image)).toBeUndefined()
   } finally { engine.free() }
+})
+
+test('distinct requested large-image levels share a disk identity and respect exact uploaded hints', async () => {
+  const image = 'data:image/png;base64,' + Buffer.from(encode_png_rgba(64, 64, new Uint8Array(64 * 64 * 4).fill(255))).toString('base64')
+  const packet = scene([image, image, image], true)
+  for (const [i, size] of [16, 8, 16].entries()) Object.assign(packet.nodes[String(i)], { rect: packet.extent, size: [size, size] })
+  const s = setup({ limit: 8192, read: async key => {
+    const width = key.endsWith('/mip/2') ? 16 : 8
+    return { width, height: width, data: new Float32Array(width * width * 4) }
+  } })
+  s.context.imageMips = true
+  await s.hydration.hydrate(packet)
+  await s.hydration.hydrate(packet)
+  expect(s.persistence.key).toHaveBeenCalledTimes(1)
+  expect(s.persistence.read.mock.calls.map(([key]) => key.slice(-6))).toEqual(['/mip/2', '/mip/3'])
+  expect(s.cache.size).toBe(2)
+  expect(s.cache.bytes).toBeLessThanOrEqual(s.cache.limit)
+  s.cache.clear()
+  await new SceneImageHydration(s.cache, s.context, s.persistence, () => true).hydrate(packet, () => true, (_, level) => level === 2)
+  expect(s.cache.get(s.context.scope, 'f:L2:' + image)).toBeUndefined()
+  expect(s.cache.get(s.context.scope, 'f:L3:' + image)?.width).toBe(8)
+  expect(s.persistence.read).toHaveBeenCalledTimes(3)
+})
+
+test('uploaded hints distinguish source levels, aliases, atlas slots, adjustments and windows', () => {
+  const images = new ResidentImages()
+  const image = uri(7) + 'x'.repeat(1024)
+  const base = images.variantBase(image)
+  const surface = { imageUri: image } as Parameters<typeof images.set>[1]
+  images.set(base + '#window/0', surface)
+  images.set(base + '#2~adjusted', surface)
+  expect(images.hasLevel(image, 0)).toBe(false)
+  expect(images.hasLevel(image, 2)).toBe(false)
+  images.set(base + '#2@a', surface)
+  expect(images.hasLevel(image, 2)).toBe(true)
+  expect(images.hasLevel(image, 3)).toBe(false)
+  expect(images.hasLevel(image + 'other', 2)).toBe(false)
+  images.clear()
+  expect(images.hasLevel(image, 2)).toBe(false)
 })

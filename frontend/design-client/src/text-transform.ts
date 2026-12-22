@@ -1,7 +1,13 @@
 import { allParents, inverse, multiply, worldMatrix, type ParentMap } from './geometry'
-import { identity, type DesignDocument, type Matrix } from './model'
+import { identity, type DesignDocument, type DesignNode, type Matrix } from './model'
 
 export type WorldTransformTarget = { id: string; world: Matrix }
+export type UprightTransformOptions = { keepFramesUpright?: boolean }
+
+function shouldKeepUpright(node: DesignNode, keepFramesUpright: boolean): boolean {
+  if (node.kind === 'text') return true
+  return keepFramesUpright && node.kind === 'frame' && !node.instance && !node.instanceOrigin
+}
 
 /** Rotation magnitude in degrees, used to choose the upright equivalent of a
  * reflected text box. The two candidates differ by a half turn. */
@@ -33,31 +39,31 @@ export function uprightTextMatrix(matrix: Matrix, width: number, height: number)
   return rotationMagnitude(flipX) < rotationMagnitude(flipY) ? flipX : flipY
 }
 
-/** Compute local transform patches for transformed roots and their text
- * descendants. Non-text geometry keeps the ordinary affine reflection; any
- * text leaf that would receive a negative world determinant is rebased inside
- * the same world box so its glyphs remain upright and readable. */
+/** Compute local transform patches for transformed roots and their descendants.
+ * Non-text geometry keeps the ordinary affine reflection; any text leaf (and
+ * regular frames when `keepFramesUpright` is enabled in Figma mode) that would
+ * receive a negative world determinant is rebased inside the same world box so
+ * glyphs and frame coordinates stay upright while children mirror inside. */
 export function uprightTransformPatches(
   doc: DesignDocument,
   targets: readonly WorldTransformTarget[],
   parents: ParentMap = allParents(doc),
+  options?: UprightTransformOptions,
 ): Record<string, Matrix> {
+  const keepFramesUpright = Boolean(options?.keepFramesUpright)
   const patches: Record<string, Matrix> = {}
-  const visit = (nodeId: string, parentWorldAfter: Matrix, localBefore: Matrix) => {
+  const visit = (nodeId: string, parentWorldRaw: Matrix, parentWorldActual: Matrix) => {
     const node = doc.nodes[nodeId]
     if (!node) return
-    let worldAfter = multiply(parentWorldAfter, localBefore)
-    if (node.kind === 'text') {
-      const upright = uprightTextMatrix(worldAfter, node.width, node.height)
-      if (!sameMatrix(upright, worldAfter)) {
-        worldAfter = upright
-        const localAfter = multiply(inverse(parentWorldAfter), upright)
-        if (!sameMatrix(localAfter, node.transform)) patches[nodeId] = localAfter
-      }
+    const worldRaw = multiply(parentWorldRaw, node.transform)
+    const keepUpright = shouldKeepUpright(node, keepFramesUpright)
+    const worldActual = keepUpright ? uprightTextMatrix(worldRaw, node.width, node.height) : worldRaw
+    if (!sameMatrix(parentWorldRaw, parentWorldActual) || !sameMatrix(worldRaw, worldActual)) {
+      const localAfter = multiply(inverse(parentWorldActual), worldActual)
+      if (!sameMatrix(localAfter, node.transform)) patches[nodeId] = localAfter
     }
     for (const childId of node.children) {
-      const child = doc.nodes[childId]
-      if (child) visit(childId, worldAfter, child.transform)
+      if (doc.nodes[childId]) visit(childId, worldRaw, worldActual)
     }
   }
   for (const { id, world } of targets) {
@@ -65,15 +71,13 @@ export function uprightTransformPatches(
     if (!node) continue
     const parentId = parents.get(id)
     const parentWorld = parentId && doc.nodes[parentId] ? worldMatrix(doc, parentId, parents) : identity()
-    let worldAfter = world
-    if (node.kind === 'text') {
-      worldAfter = uprightTextMatrix(worldAfter, node.width, node.height)
-    }
-    const localAfter = multiply(inverse(parentWorld), worldAfter)
-    if (node.kind !== 'text' || !sameMatrix(localAfter, node.transform)) patches[id] = localAfter
+    const worldRaw = world
+    const keepUpright = shouldKeepUpright(node, keepFramesUpright)
+    const worldActual = keepUpright ? uprightTextMatrix(worldRaw, node.width, node.height) : worldRaw
+    const localAfter = multiply(inverse(parentWorld), worldActual)
+    if (!keepUpright || !sameMatrix(localAfter, node.transform)) patches[id] = localAfter
     for (const childId of node.children) {
-      const child = doc.nodes[childId]
-      if (child) visit(childId, worldAfter, child.transform)
+      if (doc.nodes[childId]) visit(childId, worldRaw, worldActual)
     }
   }
   return patches

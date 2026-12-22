@@ -178,3 +178,46 @@ export function layoutFigmaOverlayOffset(
     : (viewport.height / zoom - box.height) / 2
   return { x, y }
 }
+
+export interface TextLinkHotspot {
+  id: string
+  name: string
+  url: string
+  bounds: Bounds
+}
+
+export function collectTextLinkHotspots(
+  doc: DesignDocument,
+  entries: readonly { id: string; bounds: Bounds }[],
+  descendants: ReadonlySet<string>,
+  fixedIds: ReadonlySet<string>,
+  stickyIds: ReadonlySet<string>,
+  hasInteractions: (id: string) => boolean,
+  normalizeUrl: (raw: string) => string | null | undefined,
+): TextLinkHotspot[] {
+  const out: TextLinkHotspot[] = []
+  for (const e of entries) {
+    const n = doc.nodes[e.id]
+    if (!n || n.kind !== 'text' || n.visible === false || !descendants.has(e.id) || fixedIds.has(e.id) || stickyIds.has(e.id)) continue
+    if (hasInteractions(e.id)) continue
+    const safeUrl = n.textRuns?.map(run => run.link ? normalizeUrl(run.link) : null).find((u): u is string => !!u)
+    if (safeUrl) out.push({ id: e.id, name: n.name, url: safeUrl, bounds: e.bounds })
+  }
+  return out
+}
+
+export function sampleAnimationClipTimeMs(
+  clip: { delayMs: number; durationMs: number; repeat: 'once' | 'loop' | 'alternate' },
+  timeMs: number,
+): number {
+  const t = Math.max(0, Number.isFinite(timeMs) ? timeMs : 0)
+  if (t < clip.delayMs || clip.durationMs <= 0) return Math.min(t, clip.delayMs + Math.max(0, clip.durationMs))
+  const elapsed = t - clip.delayMs
+  const phase =
+    clip.repeat === 'once'
+      ? Math.min(elapsed, clip.durationMs)
+      : clip.repeat === 'alternate' && Math.floor(elapsed / clip.durationMs) % 2
+        ? clip.durationMs - (elapsed % clip.durationMs)
+        : elapsed % clip.durationMs
+  return clip.delayMs + phase
+}

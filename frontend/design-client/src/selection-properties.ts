@@ -1,4 +1,5 @@
 import { defaultSizing, defaultTextStyle, type Constraints, type DesignDocument, type DesignNode, type Matrix } from './model'
+import { translateRepeatPivot } from './repeat-transforms'
 import { localBounds, parentBounds, selectionLocalBounds, selectionParentBounds } from './canvas-view'
 import { figmaRotationDegrees } from './rotation-field'
 import { propertyUnits, type PropertyUnits } from './property-units'
@@ -40,7 +41,11 @@ export function selectionMetric(node: DesignNode, field: SelectionMetric, doc?: 
 export function setNodePosition(node: DesignNode, axis: 'x' | 'y', value: number, doc: DesignDocument, resolvedUnits?: PropertyUnits) {
   const units = resolvedUnits ?? propertyUnits(doc, node.id), scale = axis === 'x' ? units.parentX : units.parentY
   if (!Number.isFinite(value) || !Number.isFinite(scale) || scale <= 0) throw new Error('图层位置必须为有限数值')
-  node.transform[axis === 'x' ? 4 : 5] += value / scale - selectionParentBounds(doc, node.id, node.transform)[axis]
+  const delta = value / scale - selectionParentBounds(doc, node.id, node.transform)[axis]
+  node.transform[axis === 'x' ? 4 : 5] += delta
+  if (node.repeat) {
+    node.repeat = translateRepeatPivot(node.repeat, axis === 'x' ? delta : 0, axis === 'y' ? delta : 0)
+  }
 }
 export function resizeNodeDimension(node: DesignNode, axis: 'width' | 'height', value: number, doc?: DesignDocument, resolvedUnits?: PropertyUnits, anchor: SketchAnchor | Constraints = 0) {
   const nodeUnits = resolvedUnits ?? (doc ? propertyUnits(doc, node.id) : undefined)

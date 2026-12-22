@@ -71,7 +71,7 @@ export function pxToRulerUnit(px: number, unit: RulerUnit): number {
 
 export function convertDevLength(px: number, unit: DevUnit, rootFontSize = 16): number {
   if (!Number.isFinite(px)) return 0
-  if (unit === 'px' || unit === 'dp') return px
+  if (unit === 'px' || unit === 'dp' || unit === 'pt') return px
   if (unit === 'rem') return px / rootFontSize
   return pxToRulerUnit(px, 'pt')
 }

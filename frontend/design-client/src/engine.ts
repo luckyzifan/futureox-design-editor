@@ -1,3 +1,4 @@
+import { materializeGroupContent, applyInferredFrame, applyInferredHierarchyToFrame, autoLayoutWrapperName, type InferredHierarchyNode } from './inferred-frame-layout'
 import { freehandRecipe } from './freehand-placement'; import { resourceLimits } from './resource-budget'
 import { serializeDocumentJson } from './document-compact-json'
 import { pointNetworkPatch } from './vector-point-corners'
@@ -11,6 +12,7 @@ import { PoseTopology, TranslationPreviewPlan, translationOnlyChanges } from './
 import type { OperationStatus, MessagePresentation } from './operation-status-messages'
 import { selectionErrorNotice } from './selection-error-messages'
 import { prepareBooleanCreate, applyBooleanCreate, booleanOperationLabel } from './commands/boolean-command'
+import { collectFlattenTargets } from './shape-builder'
 import { copyFlattenStyleMetadata, flattenEditableNetworks, flattenMixedOperands, flattenOperandNode } from './commands/flatten-command'
 import { runOutlineCommand } from './commands/outline-command'
 import { bakePaintsForTarget, bakeStrokesForTarget } from './commands/paint-bake'
@@ -23,10 +25,9 @@ import { multiFramePasteTargets } from './multi-edit'
 import { restoreSketchContainerFit } from './sketch-container-sizing'
 import { prepareLayoutAdd, applyLayoutAdd, prepareLayoutRemove, applyLayoutRemove, layoutCommandAdmission } from './commands/layout-command'
 import { reportPostcommitSubscriberError } from './postcommit-subscriber-error'
-import { SelectionCommandError, containerContentBounds, directChildInParent, lowestCommonParent, prepareSelectionArrangement, prepareSelectionWrap, configureSelectionWrapper,
-  applySelectionWrap, prepareSelectionUnwrap, applySelectionUnwrap, type SelectionArrangement } from './commands/selection-command'
-import { frameCropPatches } from './selection-properties'
-import { clearNonLayoutSizing, restoreCanvasDropSizing } from './layout-sizing'
+import { SelectionCommandError, directChildInParent, lowestCommonParent, prepareSelectionArrangement, prepareSelectionWrap, configureSelectionWrapper, applySelectionWrap, prepareSelectionUnwrap, applySelectionUnwrap, type SelectionArrangement } from './commands/selection-command'
+
+import { absoluteSizing, clearNonLayoutSizing, restoreCanvasDropSizing } from './layout-sizing'
 import { uprightTransformPatches } from './text-transform'
 import type { SketchDistributionRequest } from './sketch-distribution'
 import { sketchLayerPreference } from './sketch-layer-preference'
@@ -36,6 +37,8 @@ export { strokeHasInk } from './stroke-ink'
 import { applyTransformPlan } from './commands/apply-plan'
 import { canvasActions } from './canvas-action-diagnostics'
 import { validColor } from './color'
+import { copyReferencedRasterAssets } from './raster-assets'
+import { sanitizeDocumentColorsForUnmanaged } from './unmanaged-colors'
 import { clearWholeTextRunColor } from './text'
 import type { PaintColorTarget, SolidFillDraft, PropertyPreviewLease, PropertyPreviewResult, PropertyPreviewBoundary } from './property-preview'
 import { beginEditorAction } from './editor-action-route'
@@ -43,7 +46,7 @@ import { CanvasAction, ActionSource, ActionOutcome, ActionReason, closeCanvasAct
 import { gestureCategory, patchCategory, type OperationCategory } from './canvas-operation-diagnostics'
 import { createCanvasOperationDiagnostics } from './canvas-operation-terminal'
 import { GRADIENT_SPREAD_SCHEMA, hasSchema15Features, hasSchema38Features, hasSchema41Features, hasSchema42Features, INDIVIDUAL_STROKE_SCHEMA, VERTEX_CORNER_SMOOTHING_SCHEMA } from './schema-features'
-import { bakeRepeatsInDocument, expandRepeats, repeatSourceId } from './repeat-transforms'
+import { bakeRepeatsInDocument, expandRepeats, repeatAfterLocalTransform, repeatSourceId, transformRepeatPivot } from './repeat-transforms'
 import * as ComponentSlots from './component-slots'
 import { previewLayoutSuggestion, applyLayoutSuggestion, type LayoutSuggestionPreview } from './layout-suggestions'
 import { syncCodeBlockHeight } from './board-tools'
@@ -73,7 +76,7 @@ import { inferred_hierarchy_json, inferred_layout_json } from './generated/desig
 import { ResidentGeometryWorker } from './kernel/geometry-worker-client'
 import { prepareSelectionScaleBake } from './selection-scale'
 import { autoLayoutInsertionParent, canvasDropFrame, canvasMoveKeepsContainer, containingFrame, createCanvasDropIndex, releaseDropIndex, type CanvasDropIndex } from './canvas-drop'
-import { duplicateGraph, numberFigmaSiblingCopies, type GraphCopy } from './duplicate-graph'
+import { duplicateGraph, liftGeneratedCopyRoots, numberFigmaSiblingCopies, type GraphCopy } from './duplicate-graph'
 import { readSketchNodeBinding, setSketchNodeBinding, sketchInheritedCopyBindings } from './sketch-node-bindings'
 import { appendDocument } from './append-document'
 import { commitPendingEdits } from './pending-edits'
@@ -98,26 +101,7 @@ import { breakOpenPageMaskChain, creationToolStaysArmed } from './shape-creation
 import { isEmptyLeafAlphaMask } from './mask-coverage'
 import { deeperSelectionHit, interactivePath, navigateSelection, shallowSelectionHit, sketchDeleteSuccessor } from './selection-hierarchy'
 import * as Components from './components'
-import {
-  allParents,
-  worldMatrix,
-  multiply,
-  inverse,
-  translate,
-  apply,
-  scene,
-  unionBounds,
-  boxPoints,
-  bounds,
-  contours,
-  contoursToNetwork,
-  toNetwork,
-  SpatialIndex,
-  type SceneEntry,
-  type ParentMap,
-  contains,
-  pointInContours,
-} from './geometry'
+import { allParents, worldMatrix, multiply, inverse, translate, apply, scene, unionBounds, boxPoints, bounds, contours, contoursToNetwork, SpatialIndex, type SceneEntry, type ParentMap, contains, pointInContours } from './geometry'
 import {
   kernelSpatialDocument,
   kernelBounds,
@@ -159,106 +143,6 @@ function disabledOverrideFields(doc: DesignDocument, id: string): Set<string> | 
   const sourceNodeId = node.instanceOrigin?.source ?? sourceRoot.id
   const fields = sketchSourceDisabledFields(doc, sourceRoot, sourceNodeId)
   return fields.size ? fields : null
-}
-
-function applyInferredFrame(doc: DesignDocument, id: string, inferred: {direction:string;gap:number|null;padding:[number,number,number,number];bannerChildren:string[];flowOrder:string[]}) {
-  if (inferred.direction !== 'horizontal' && inferred.direction !== 'vertical') return false
-  const n=doc.nodes[id]
-  n.layout={...defaultLayout(),...n.layout,mode:inferred.direction,gap:inferred.gap??0,padding:inferred.padding}
-  for(const child of inferred.bannerChildren) doc.nodes[child].sizing={...defaultSizing(),...doc.nodes[child].sizing,absolute:true}
-  const flow=new Set(inferred.flowOrder);let at=0
-  n.children=n.children.map(id=>flow.has(id)?inferred.flowOrder[at++]:id)
-  return true
-}
-
-/** A group's inspector size is its content union. Declared width/height can be
- * stale after import, so Shift+A / ⌘L must not turn that slack into padding. */
-function materializeGroupContent(doc: DesignDocument, id: string) {
-  const target = doc.nodes[id]
-  if (target.kind !== 'group' || !target.children.some(child => doc.nodes[child]?.visible)) return false
-  const box = containerContentBounds(doc, id, allParents(doc))
-  if (![box.x, box.y, box.width, box.height].every(Number.isFinite) || box.width <= 0 || box.height <= 0) return false
-  const patches = frameCropPatches(doc, id, {
-    transform: multiply(target.transform, translate(box.x, box.y)),
-    width: Math.max(0.01, box.width),
-    height: Math.max(0.01, box.height),
-  })
-  for (const [nodeId, patch] of Object.entries(patches)) Object.assign(doc.nodes[nodeId], patch)
-  return true
-}
-
-type InferredHierarchyNode =
-  | { kind: 'leaf'; id: string }
-  | {
-      kind: 'stack'
-      direction: 'horizontal' | 'vertical'
-      gap: number
-      padding: [number, number, number, number]
-      bounds: [number, number, number, number]
-      children: InferredHierarchyNode[]
-    }
-
-function collectHierarchyLeaves(h: InferredHierarchyNode, into: Set<string>) {
-  if (h.kind === 'leaf') into.add(h.id)
-  else for (const child of h.children) collectHierarchyLeaves(child, into)
-}
-
-const GENERIC_DEFAULT_SHAPE_NAME = /^(切片|画板|画框|分区|编组|矩形|椭圆|多边形|星形|直线|矢量|文字|自动布局|层叠|Slice|Frame|Artboard|Section|Group|Rectangle|Ellipse|Oval|Polygon|Star|Line|Vector|Text|Auto layout|Stack)(\s+\d+)?$/i
-
-function autoLayoutWrapperName(singleTarget: DesignNode | undefined, fallback: string): string {
-  const trimmed = singleTarget?.name?.trim() ?? ''
-  if (trimmed.length > 0 && trimmed.length <= 200 && !GENERIC_DEFAULT_SHAPE_NAME.test(trimmed)) return trimmed
-  return fallback
-}
-
-function applyInferredHierarchyToFrame(doc: DesignDocument, frameId: string, rootTree: InferredHierarchyNode | null) {
-  if (!rootTree || rootTree.kind !== 'stack') return false
-  const rootFrame = doc.nodes[frameId]
-  if (!rootFrame) return false
-  const participating = new Set<string>()
-  collectHierarchyLeaves(rootTree, participating)
-  const preserved = rootFrame.children.filter(cid => !participating.has(cid))
-
-  const materialize = (item: InferredHierarchyNode, originX: number, originY: number): string => {
-    if (item.kind === 'leaf') {
-      const leaf = doc.nodes[item.id]
-      if (leaf) {
-        leaf.transform = [
-          leaf.transform[0],
-          leaf.transform[1],
-          leaf.transform[2],
-          leaf.transform[3],
-          leaf.transform[4] - originX,
-          leaf.transform[5] - originY,
-        ]
-      }
-      return item.id
-    }
-    const [bx, by, bw, bh] = item.bounds
-    const sub = node('frame', bx - originX, by - originY, Math.max(1, bw), Math.max(1, bh))
-    const en = interfacePreference.getSnapshot().locale === 'en'
-    sub.name = item.direction === 'horizontal' ? (en ? 'Auto layout row' : '自动布局行') : (en ? 'Auto layout column' : '自动布局列')
-    sub.fills = []
-    sub.strokes = []
-    sub.effects = []
-    sub.clip = false
-    sub.layout = { ...defaultLayout(), mode: item.direction, gap: item.gap, padding: item.padding }
-    sub.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
-    sub.children = item.children.map(child => materialize(child, bx, by))
-    doc.nodes[sub.id] = sub
-    return sub.id
-  }
-
-  rootFrame.layout = {
-    ...defaultLayout(),
-    ...rootFrame.layout,
-    mode: rootTree.direction,
-    gap: rootTree.gap,
-    padding: rootTree.padding,
-  }
-  const flowChildren = rootTree.children.map(child => materialize(child, 0, 0))
-  rootFrame.children = [...flowChildren, ...preserved]
-  return true
 }
 
 export type Tool =
@@ -369,8 +253,8 @@ export class Editor {
   private mutationReasons=new Map<string,string>()
   private static readonly FIGMA_DEV_ALLOWED_LABELS = new Set([
     '标记待开发', '清除交付状态',
-    '添加标注', '回复标注', '解决标注', '重新打开标注', '删除标注',
-    '添加本地评论', '回复本地评论', '解决评论', '重新打开评论', '删除本地评论',
+    '添加标注', '回复标注', '解决标注', '重新打开标注', '删除标注', '更新标注分类', '更新锚定属性',
+    '添加本地评论', '编辑本地评论', '回复本地评论', '删除评论回复', '解决评论', '重新打开评论', '删除本地评论', '移动评论图钉',
   ])
   /** A navigation-only view may share camera/chrome without pretending that
    * its small UI document owns every cold source node. Reasons stack: a
@@ -2797,6 +2681,16 @@ export class Editor {
       .reverse()) {
       const n = d.nodes[e.id]
       if (((e.locked || liveLocked(e.id)) && !includeLocked) || n.kind === 'group' || !live(e.id) || (eligible&&!eligible(n))) continue
+      if (!deep && e.ancestors.some(ancId => {
+        const anc = d.nodes[ancId]
+        if (!anc?.booleanOperation) return false
+        const entered = this.state.selection.some(sid => {
+          if (sid === ancId) return false
+          for (let cur = parents.get(sid); cur; cur = parents.get(cur)) if (cur === ancId) return true
+          return false
+        })
+        return !entered
+      })) continue
       const renderedSelf = rendered.nodes[e.id] ?? n
       const shallowMaskGroup = !deep && !n.locked && !n.instanceOrigin && n.maskChain === undefined && d.nodes[parents.get(e.id) ?? '']?.kind === 'group'
       if (!shallowMaskGroup && renderedSelf.mask && renderedSelf.maskType !== 'shape' && renderedSelf.maskType !== 'outline' && (renderedSelf.opacity <= 0 || isEmptyLeafAlphaMask(renderedSelf))) continue
@@ -3201,7 +3095,7 @@ export class Editor {
       parents = this.parentMap(base), parent = parents.get(id),
       // Flow order comes from the live preview so dragging back still updates.
       p = this.state.doc.nodes[parent || ''] ?? base.nodes[parent || ''], n = base.nodes[id]
-    if (!p?.layout || p.layout.mode === 'none' || n.sizing?.absolute) return false
+    if (!p?.layout || p.layout.mode === 'none' || n.sizing?.absolute || n.kind === 'slice') return false
     const cursor = apply(inverse(worldMatrix(base, p.id, parents)), point),
       axis = p.layout.mode === 'vertical' ? 1 : 0
     if (p.layout.mode === 'grid') {
@@ -3212,7 +3106,7 @@ export class Editor {
       return true
     }
     const reverse = stackOrder(p.layout) === 'first-on-top'
-    const flow = p.children.filter(child => child !== id && base.nodes[child].visible && !base.nodes[child].sizing?.absolute)
+    const flow = p.children.filter(child => child !== id && base.nodes[child].visible && !base.nodes[child].sizing?.absolute && base.nodes[child].kind !== 'slice')
     if (reverse) flow.reverse()
     let before: string | undefined
     if (p.layout.wrap)
@@ -3301,25 +3195,31 @@ export class Editor {
     const v = this.state.view,
       p = position || { x: (160 - v.x) / v.zoom, y: (140 - v.y) / v.zoom }
     this.change('插入组件实例', (d) => {
-      id = Components.insertInstance(d, componentId, this.state.page, p, parent ?? autoLayoutInsertionParent(d, this.state.page, p, position ? undefined : this.state.selection))
-      if (interfacePreference.getSnapshot().uiMode === 'sketch') {
-        const set = Components.family(d, componentId)
-        if (set) d.nodes[id].name = set.name
-      }
+      let targetParent = parent ?? autoLayoutInsertionParent(d, this.state.page, p, position ? undefined : this.state.selection)
+      if (!targetParent && position) targetParent = Components.findComponentDropHost(d, this.state.page, p)
+      id = Components.insertInstance(d, componentId, this.state.page, p, targetParent)
+      const set = Components.family(d, componentId)
+      if (set) d.nodes[id].name = set.name
     })
     if (this.state.doc.nodes[id]?.instance) this.select([id])
     return id
   }
+  private isInstanceLocked(id: string | undefined, owner?: string, doc = this.state.doc) {
+    if (!id) return false
+    const parents = this.parentMap(doc), root = owner ?? Components.instanceOwner(doc, id)
+    return isEffectivelyLocked(doc, id, parents) || (!!root && isEffectivelyLocked(doc, root, parents))
+  }
   detachInstance(id = this.state.selection[0]) {
     const owner = Components.instanceOwner(this.state.doc, id)
-    if (owner) this.change('分离实例', (d) => Components.detach(d, owner))
+    if (owner && !this.isInstanceLocked(id, owner)) this.change('分离实例', (d) => Components.detach(d, owner))
   }
   resetInstance(id = this.state.selection[0]) {
-    this.change('重置实例覆盖', (d) => Components.resetInstance(d, id))
+    if (!this.isInstanceLocked(id)) this.change('重置实例覆盖', (d) => Components.resetInstance(d, id))
   }
   swapInstance(id: string, target: string, keepSize?:boolean) {
     const {uiMode,locale}=interfacePreference.getSnapshot()
     return this.change('替换组件实例', (d) => {
+      if (this.isInstanceLocked(id, undefined, d)) throw new Error('图层已锁定')
       if (uiMode === 'sketch') {
         const node = d.nodes[id]
         const owner = node?.instanceOrigin ? d.nodes[node.instanceOrigin.owner] : undefined
@@ -3340,9 +3240,10 @@ export class Editor {
     this.change('移除内容插槽', d => ComponentSlots.removeSlot(d, componentId, slotId))
   }
   assignComponentSlot(instanceId: string, slotId: string, roots: string[] | null) {
-    this.change('设置插槽内容', d => ComponentSlots.assignSlot(d, instanceId, slotId, roots))
+    if (!this.isInstanceLocked(instanceId)) this.change('设置插槽内容', d => ComponentSlots.assignSlot(d, instanceId, slotId, roots))
   }
   setComponentProperty(id: string, key: string, value: string | boolean) {
+    if (this.isInstanceLocked(id)) return
     this.change('修改组件属性', (d) => {
       const instance = d.nodes[id]?.instance
       const source = instance && d.nodes[instance.componentId]
@@ -3370,6 +3271,7 @@ export class Editor {
     )
   }
   setSketchTextOverride(childId: string, value: string, options?: { explicitBlank?: boolean }) {
+    if (this.isInstanceLocked(childId)) return
     const { uiMode, locale } = interfacePreference.getSnapshot()
     this.change(
       !options?.explicitBlank && value === '' ? '重置实例文字覆盖' : '覆盖实例文字',
@@ -3416,6 +3318,7 @@ export class Editor {
     if (this.state.doc.nodes[id]?.componentSet) this.select([id])
   }
   switchVariant(id: string, axis: string, value: string) {
+    if (this.isInstanceLocked(id)) return
     const { uiMode, locale, sketchPreserveInstanceSize } = interfacePreference.getSnapshot()
     this.change('切换组件变体', (d) => Components.switchVariant(d, id, axis, value,
       uiMode === 'sketch' ? locale : undefined, uiMode === 'sketch' ? sketchPreserveInstanceSize : undefined))
@@ -3433,7 +3336,8 @@ export class Editor {
         const variants = d.nodes[id].component!.variants
         if (Object.hasOwn(variants, name)) throw new Error('变体属性已存在')
         const { uiMode, locale } = interfacePreference.getSnapshot()
-        variants[name] = uiMode === 'sketch' ? (locale === 'en' ? 'Value 1' : '值 1') : '默认'
+        const defaultVal = { en: uiMode === 'sketch' ? 'Value 1' : 'Default', 'zh-CN': uiMode === 'sketch' ? '值 1' : '默认' }[locale]
+        variants[name] = defaultVal
         if (uiMode === 'sketch') d.nodes[id].name = Object.values(variants).join('/')
       }
     })
@@ -3816,7 +3720,8 @@ export class Editor {
       const targetNode = next.nodes[parent]
       const targetAutoLayout = !!targetNode?.layout && targetNode.layout.mode !== 'none'
       for (const id of roots) {
-        const moved = next.nodes[id]
+        const moved = next.nodes[id], old = parents.get(id)
+        if (moved.repeat && old && old !== parent) moved.repeat = transformRepeatPivot(moved.repeat, multiply(pm, worldMatrix(d, old)))
         moved.transform = multiply(pm, transforms.get(id)!)
         if (moved.constraints) moved.constraints = { ...moved.constraints, referenceWidth: null, referenceHeight: null }
         if (!targetNode && moved.mask) {
@@ -3824,7 +3729,8 @@ export class Editor {
           delete moved.maskType
           if (moved.maskChain === 'start') delete moved.maskChain
         }
-        if (!targetAutoLayout && moved.sizing) {
+        if (moved.kind === 'slice' && targetAutoLayout) moved.sizing = absoluteSizing(moved.sizing)
+        else if (!targetAutoLayout && moved.sizing) {
           const sizing = clearNonLayoutSizing(moved.sizing)
           if (sizing) moved.sizing = sizing
         }
@@ -3927,49 +3833,7 @@ export class Editor {
     roots.forEach((id) => {
       nodes[id].transform = worldMatrix(source, id)
     })
-    for (const root of roots) {
-      const original = nodes[root],
-        origin = original.instanceOrigin
-      if (!origin) continue
-      if (original.instance) {
-        // A generated nested root includes template/override modes. On lifting
-        // it to an authored root retain only its source placement selections;
-        // the instance specification and lifted overrides supply the defaults.
-        original.variableModes = cloneValue(source.nodes[origin.source]?.variableModes)
-        if (!original.variableModes) delete original.variableModes
-        const outer = source.nodes[origin.owner].instance!
-        for (const [k, v] of Object.entries(outer.overrides))
-          if (k === origin.key || k.startsWith(origin.key + '/'))
-            original.instance.overrides[
-              k === origin.key ? '$root' : k.slice(origin.key.length + 1)
-            ] = {
-              ...original.instance.overrides[
-                k === origin.key ? '$root' : k.slice(origin.key.length + 1)
-              ],
-              ...cloneValue(v),
-            }
-        delete original.instanceOrigin
-        for (const n of Object.values(nodes))
-          if (
-            n.instanceOrigin?.owner === origin.owner &&
-            n.instanceOrigin.key.startsWith(origin.key + '/')
-          )
-            n.instanceOrigin = {
-              ...n.instanceOrigin,
-              owner: root,
-              key: n.instanceOrigin.key.slice(origin.key.length + 1),
-            }
-      } else {
-        const clear = (id: string) => {
-          const n = nodes[id]
-          delete n.instanceOrigin
-          delete n.instance
-          delete n.componentKey
-          n.children.forEach(clear)
-        }
-        clear(root)
-      }
-    }
+    liftGeneratedCopyRoots(nodes, roots, source)
     return { nodes, roots, document: source }
   }
   copy() {
@@ -4009,6 +3873,7 @@ export class Editor {
     const includedIds = new Set(Object.keys(content.nodes))
     const ids = new Map(Object.keys(content.nodes).map(id => [id, id]))
     const dependencies = Components.importClipboardDependencies(document, content.document, clipboardDependencyNodes(Object.values(content.nodes), semantics), ids)
+    copyReferencedRasterAssets(document, content.document, Object.values(content.nodes))
     for (const [id, original] of Object.entries(content.nodes)) {
       const n = cloneValue(original)
       Components.remapReferences(n, dependencies.nodeIds, content.document)
@@ -4352,6 +4217,7 @@ export class Editor {
       let created = ''
       this.change('粘贴组件实例', (d) => {
         const componentId = Components.importDefinitions(d, content.document, source.id)
+        copyReferencedRasterAssets(d, content.document, Object.values(content.nodes))
         created = Components.insertInstance(d, componentId, this.state.page, {
           x: source.transform[4] + delta.x,
           y: source.transform[5] + delta.y,
@@ -4369,6 +4235,7 @@ export class Editor {
             breakOpenPageMaskChain(d, page.children, placedNode)
           }
         }
+        if (!d.colorManagement) sanitizeDocumentColorsForUnmanaged(d, false)
       })
       if (this.state.doc.nodes[created]?.instance) this.select([created])
       if (!inPlace && !position) this.duplicateOffset += 10
@@ -4387,6 +4254,7 @@ export class Editor {
           clipboardDependencyNodes(Object.values(content.nodes), semantics),
           ids,
         )
+        copyReferencedRasterAssets(d, content.document, Object.values(content.nodes))
         for (const [id, source] of Object.entries(content.nodes)) {
           const n = cloneValue(source)
           Components.remapReferences(n, dependencies.nodeIds, content.document)
@@ -4427,6 +4295,7 @@ export class Editor {
           }
         }
         if (nestInSelection && interfacePreference.getSnapshot().uiMode === 'figma') numberFigmaSiblingCopies(d, content.roots, roots)
+        if (!d.colorManagement) sanitizeDocumentColorsForUnmanaged(d, false)
       },
       pastedSelection,
     )
@@ -4569,7 +4438,7 @@ export class Editor {
       if(translation.accepts(patches))tx.movePreview={source:base,document:base,published:base,key:plan.key,
         parents:current,epoch:pickingGeometryEpoch(),translation}
     }
-    return {patches,retainsParents}
+    return {patches,retainsParents,moveTarget:plan.moving.length?{target:plan.target,moving:plan.moving}:undefined}
   }
   private movePlacement(source:DesignDocument,move:CanvasMoveIntent,index?:CanvasDropIndex,pruneClippedRoots=false, projectionBase?:DesignDocument){
     const { ids, point, force, preserveParent, allowOversize } = move
@@ -4688,6 +4557,8 @@ export class Editor {
         const old=parents.get(id)!,list=d.nodes[old]?.children || d.pages.find(p=>p.id===old)!.children
         list.splice(list.indexOf(id),1)
         const destination=d.nodes[target]?.children || d.pages.find(p=>p.id===target)!.children
+        const movedRepeat=d.nodes[id].repeat
+        if(movedRepeat)d.nodes[id].repeat=transformRepeatPivot(movedRepeat,multiply(basis,worldMatrix(source,old,parents)))
         destination.push(id);d.nodes[id].transform=multiply(basis,worlds.get(id)!)
         if(d.nodes[id].constraints)d.nodes[id].constraints={...d.nodes[id].constraints!,referenceWidth:null,referenceHeight:null}
         if(!d.nodes[target] && d.nodes[id].mask){ d.nodes[id].mask=false; delete d.nodes[id].maskType; if(d.nodes[id].maskChain==='start')delete d.nodes[id].maskChain }
@@ -4862,11 +4733,17 @@ export class Editor {
   transformSelection(m: Matrix, label = '变换图层') {
     if (this.selectionSplitsLocked()) return
     const doc = this.state.doc, ids = this.topSelection(), parents = this.parentMap()
-    const patches = uprightTransformPatches(doc, ids.map(id => ({ id, world: multiply(m, worldMatrix(doc, id, parents)) })), parents)
+    const keepFramesUpright = interfacePreference.getSnapshot().uiMode === 'figma' && (m[0] * m[3] - m[1] * m[2]) < 0
+    const patches = uprightTransformPatches(doc, ids.map(id => ({ id, world: multiply(m, worldMatrix(doc, id, parents)) })), parents, { keepFramesUpright })
     const targetIds = Object.keys(patches)
     if (!targetIds.length) return
     this.change(label, (d) => {
-      for (const id of targetIds) if (d.nodes[id]) d.nodes[id].transform = patches[id]
+      for (const id of targetIds) {
+        const target = d.nodes[id]
+        if (!target) continue
+        if (target.repeat) target.repeat = repeatAfterLocalTransform(target.transform, patches[id], target.repeat)
+        target.transform = patches[id]
+      }
     })
   }
   selectionAlignmentPlan(axis: 'x' | 'y', mode: 'start' | 'center' | 'end' | 'distribute', toTopLevelFrame = false, fitPixels = false) {
@@ -4976,29 +4853,7 @@ export class Editor {
     if (!siblings) return
     const ordered = [...ids].sort((a, b) => siblings.indexOf(a) - siblings.indexOf(b))
     const mixed = ordered.length > 1 && ordered.some(id => !!doc.nodes[id].booleanOperation)
-    const shapeLeaves = (id: string, into: string[], seen: Set<string>) => {
-      if (seen.has(id)) return
-      const n = doc.nodes[id]
-      if (!n || !n.visible || n.kind === 'slice' || n.instance || n.component) return
-      seen.add(id)
-      if ((n.kind === 'group' || n.kind === 'frame' || n.kind === 'section') && n.children.length && !n.booleanOperation) {
-        if ((n.kind === 'frame' || n.kind === 'section') && n.fills.some(fill => fill.visible && fill.opacity > 0)) into.push(id)
-        n.children.forEach(child => shapeLeaves(child, into, seen))
-        return
-      }
-      if (n.booleanOperation && n.children.length) {
-        n.children.forEach(child => shapeLeaves(child, into, seen))
-        return
-      }
-      into.push(id)
-    }
-    let operation: NonNullable<DesignNode['booleanOperation']> = 'union'
-    const sources: string[] = []
-    const only = ordered.length === 1 ? doc.nodes[ordered[0]] : undefined
-    if (only?.booleanOperation && only.children.length) {
-      operation = only.booleanOperation
-      only.children.forEach(child => shapeLeaves(child, sources, new Set()))
-    } else ordered.forEach(id => shapeLeaves(id, sources, new Set()))
+    const { sources, preserved, preservedSet, preservedTransforms, operation, only } = collectFlattenTargets(doc, ordered, parent, parents)
     if (!sources.length || sources.length > resourceLimits().maxShapeBuilderSources) {
       this.notify(sources.length > resourceLimits().maxShapeBuilderSources ? `一次最多展平 ${resourceLimits().maxShapeBuilderSources} 个形状` : '没有可展平的形状')
       return
@@ -5020,12 +4875,18 @@ export class Editor {
         const position = siblings.indexOf(stack === 'front' ? named.id : ordered[0])
         this.change('展平', next => {
           const removeTree = (id: string) => {
+            if (preservedSet.has(id)) return
             for (const child of [...(next.nodes[id]?.children || [])]) removeTree(child)
             delete next.nodes[id]
           }
           const list = next.nodes[parent]?.children || next.pages.find(page => page.id === parent)!.children
           next.nodes[vector.id] = vector
-          list.splice(Math.max(position, 0), 0, vector.id)
+          for (const pid of preserved) {
+            const pnode = next.nodes[pid]
+            const t = preservedTransforms.get(pid)
+            if (pnode && t) pnode.transform = t
+          }
+          list.splice(Math.max(position, 0), 0, vector.id, ...preserved)
           for (const id of ordered) {
             const at = list.indexOf(id)
             if (at >= 0) list.splice(at, 1)
@@ -5082,6 +4943,7 @@ export class Editor {
       const position = siblings.indexOf(stack === 'front' ? named.id : ordered[0])
       this.change('展平', next => {
         const removeTree = (id: string) => {
+          if (preservedSet.has(id)) return
           for (const child of [...(next.nodes[id]?.children || [])]) removeTree(child)
           delete next.nodes[id]
         }
@@ -5089,7 +4951,12 @@ export class Editor {
         // Insert at the original sibling slot before removing the selected
         // layers, as with a selection wrapper.
         next.nodes[vector.id] = vector
-        list.splice(Math.max(position, 0), 0, vector.id)
+        for (const pid of preserved) {
+          const pnode = next.nodes[pid]
+          const t = preservedTransforms.get(pid)
+          if (pnode && t) pnode.transform = t
+        }
+        list.splice(Math.max(position, 0), 0, vector.id, ...preserved)
         for (const id of ordered) {
           const at = list.indexOf(id)
           if (at >= 0) list.splice(at, 1)

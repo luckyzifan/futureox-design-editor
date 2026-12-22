@@ -1,7 +1,9 @@
 import type { AutomationExtension } from '../../automation'
-import { duplicationIntent, prepareDuplication } from '../../commands/duplication-command'
-import { duplicateGraph } from '../../duplicate-graph'
+import { copyForDuplication, duplicationIntent, prepareDuplication } from '../../commands/duplication-command'
+import { duplicateGraph, liftGeneratedCopyRoots } from '../../duplicate-graph'
 import type { DesignDocument } from '../../model'
+import { indexSelection } from '../../commands/selection-command'
+import { inverse, worldMatrix } from '../../geometry'
 import { PluginApiError } from './errors'
 
 /**
@@ -22,6 +24,20 @@ export const figmaPluginCloneExtension: AutomationExtension = {
   execute(doc: DesignDocument, params: Record<string, unknown>, context) {
     const id = String(params.id)
     if (!doc.nodes[id]) throw new PluginApiError('not_found', 'Node does not exist')
+    // A generated child cannot be inserted into its source instance. Lift a
+    // copy to the current page with its original local coordinates so the guest
+    // can append it to a new frame without changing the source structure.
+    if (doc.nodes[id].instanceOrigin) {
+      const index = indexSelection(doc, [id], false)
+      const parentId = index.parents.get(id)
+      if (!parentId) throw new PluginApiError('invalid_structure', 'Generated node has no parent')
+      const content = copyForDuplication(doc, [id], true, index.parents)
+      liftGeneratedCopyRoots(content.nodes, content.roots, content.document)
+      const transform = inverse(worldMatrix(content.document, parentId, index.parents))
+      const created = duplicateGraph(doc, content, { page: context.pageId, transforms: new Map([[id, transform]]), preserveComponents: true })
+      for (const copyId of created.ids.values()) context.createdIds.push(copyId)
+      return { id: created.roots[0] }
+    }
     const plan = prepareDuplication(doc, [id], duplicationIntent(0, 0), {
       fresh: true,
       singleStep: true,

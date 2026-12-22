@@ -1,3 +1,4 @@
+import { recordLocalError } from './local-diagnostics'
 import { assertDocumentJson, utf8Bytes } from './document-capacity'
 import { hydrateDocumentValue, parseDocumentJson, serializeDocumentJson } from './document-compact-json'
 import { truncateCodePoints } from './shared/encoding'
@@ -35,8 +36,7 @@ import { WorkspacePager, type WorkspacePageEntry, type WorkspacePageText } from 
 import type { DesktopBridge, DesktopFile, DesktopOpenDialogResult, DesktopResult, WorkspaceBridge, WorkspaceDocument, WorkspaceOpened } from './desktop'
 
 function localizedSessionText(zh: string, en: string) {
-  const english = interfacePreference.getSnapshot().locale === 'en'
-  return english ? en : zh
+  return interfacePreference.getSnapshot().locale === 'en' ? en : zh
 }
 
 export type LeaveDecision = 'save' | 'discard' | 'cancel'
@@ -244,7 +244,7 @@ export class DesktopSession {
         const decision = await this.promptLeave('tab', this.currentDocument.name)
         if (decision === 'cancel') return false
         if (this.disposed || this.generation !== confirmedSnapshot) {
-          this.editor.notify('确认期间设计有新修改，已保留当前画布；请重试')
+          this.editor.notify('确认期间设计有新修改，已保留当前画布；请重试', { key: 'confirmChanged' })
           return false
         }
         if (decision === 'save') {
@@ -372,7 +372,7 @@ export class DesktopSession {
     }
     this.localDrafts.delete(id)
     this.editedDocuments.delete(id)
-    this.editor.notify('已保存到本机文档库')
+    this.editor.notify('已保存到本机文档库', { key: 'librarySaved' })
     return true
   }
   private workspacePending?: { documentJson: string; encoding: DocumentText; committedDocument?: DesignDocument; expectedRevision: number | null; mutationId: string; generation: number; id: string }
@@ -667,7 +667,7 @@ export class DesktopSession {
       const result = await workspace.restore({ id, revision, expectedRevision: Math.max(expectedRevision, this.workspaceHeads.get(id) || 0), mutationId: crypto.randomUUID() })
       if (result.status !== 'ok') return result.status === 'cancelled' ? false : this.failed(result)
       if (!this.authorized(fence)) {
-        this.editor.notify('历史版本已恢复到本机库；当前画布新修改已保留，请重新打开查看')
+        this.editor.notify('历史版本已恢复到本机库；当前画布新修改已保留，请重新打开查看', { key: 'revisionRestoredWithChanges' })
         return false
       }
       const document = await this.parse(result.documentJson)
@@ -676,6 +676,10 @@ export class DesktopSession {
       if (!this.adoptWorkspace(document, result, false, true, true, undefined, false, false)) return false
       this.localDrafts.delete(id)
       this.editedDocuments.delete(id)
+      if (this.sourceBindings.has(id)) {
+        this.sourceDirtyDocuments.add(id)
+        this.publish()
+      }
       progress?.adopted()
       await this.updateRecovery()
       return { document: this.editor.state.doc, revision: result.revision }
@@ -1109,7 +1113,7 @@ export class DesktopSession {
           if (!current()) return
           if (head.status === 'ok' && !head.deleted && head.revision === revision &&
               head.hash === cachedEntry.hash && head.name === cachedEntry.name) return
-        } catch { /* Older or unavailable metadata falls back to the full open below. */ }
+        } catch { if (!current()) return } // Only the live tab may retry a full open.
       }
       const result = await this.bridge.workspace.open({ id })
       if (!current() || result.status !== 'ok' || result.revision < revision) return
@@ -1611,7 +1615,7 @@ export class DesktopSession {
       const historical = unwrap(await store.open({ id, revision: params.revision as number }))
       check(); await this.parse(historical.documentJson); check()
       const restored = unwrap(await store.restore({ id, revision: params.revision as number, expectedRevision: expected as number, mutationId: params.mutationId as string }))
-      try { check() } catch (error) { this.editor.notify('历史版本已恢复到本机库；当前画布已保留，请重新打开查看'); throw error }
+      try { check() } catch (error) { this.editor.notify('历史版本已恢复到本机库；当前画布已保留，请重新打开查看', { key: 'revisionRestoredCanvasKept' }); throw error }
       const document = await this.parse(restored.documentJson)
       check()
       this.editor.forgetDocumentHistory?.(id)
@@ -1632,7 +1636,7 @@ export class DesktopSession {
 
   duplicateDocument() {
     return this.run('new', async () => {
-      if (!this.bridge.workspace || !this.authorized(await this.leave('new'))) return false
+      if (!this.bridge.workspace || !this.authorized(await this.leave('open'))) return false
       return this.copyToWorkspace()
     })
   }
@@ -1664,7 +1668,7 @@ export class DesktopSession {
     desktopPet.event('save')
     this.workspaceHeads.set(result.id, result.revision)
     if (!current()) {
-      if (!this.disposed) this.editor.notify('本机副本已保存；当前新修改已保留')
+      if (!this.disposed) this.editor.notify('本机副本已保存；当前新修改已保留', { key: 'localCopySavedWithChanges' })
       return true
     }
     this.workspacePending = undefined
@@ -1758,7 +1762,7 @@ export class DesktopSession {
       this.assertFile(result)
       const decodingGeneration = this.generation
       let document = await this.parse(result.documentJson)
-      if(this.disposed||this.generation!==decodingGeneration){this.editor.notify('读取期间设计有新修改，当前画布已保留；请重试');return false}
+      if(this.disposed||this.generation!==decodingGeneration){this.editor.notify('读取期间设计有新修改，当前画布已保留；请重试', { key: 'readChanged' });return false}
       const approved = await this.leave('open')
       if (!this.authorized(approved)) return false
       let importedCopy = false
@@ -1801,7 +1805,7 @@ export class DesktopSession {
         this.setBaselineText(null)
         this.baselineDocument = undefined
         this.publish()
-        this.editor.notify('设计内容已打开，但文件句柄确认失败；请另存为设计文件')
+        this.editor.notify('设计内容已打开，但文件句柄确认失败；请另存为设计文件', { key: 'openHandleUnavailable' })
         return false
       }
       if (!importedCopy && this.bridge.source) {
@@ -1970,7 +1974,7 @@ export class DesktopSession {
       if (!(await this.restore(document, result, approved))) return false
       progress?.adopted()
       await this.updateRecovery()
-      this.editor.notify('已恢复未保存的设计副本；原文件未改动')
+      this.editor.notify('已恢复未保存的设计副本；原文件未改动', { key: 'copyRecovered' })
       return true
     })
   }
@@ -1994,7 +1998,7 @@ export class DesktopSession {
     }
     return this.run('close', async () => {
       if (this.editor.state.busy) {
-        this.editor.notify('设计计算尚未完成，暂未关闭窗口；请稍后重试')
+        this.editor.notify('设计计算尚未完成，暂未关闭窗口；请稍后重试', { key: 'closePendingCalculation' })
         return false
       }
       const otherDirty = this.tabsValue.filter(tab => tab.id !== this.currentDocument.id && this.tabNeedsConfirmation(tab.id))
@@ -2015,7 +2019,7 @@ export class DesktopSession {
       await this.updateRecovery(confirmedSnapshot)
       if (this.generation !== confirmedSnapshot || this.editor.state.busy) {
         await this.updateRecovery()
-        this.editor.notify('关闭期间设计有新修改，窗口已保留')
+        this.editor.notify('关闭期间设计有新修改，窗口已保留', { key: 'closeChanged' })
         return false
       }
       this.closeSnapshot = confirmedSnapshot
@@ -2126,7 +2130,7 @@ export class DesktopSession {
       trace.result(ActionOutcome.blocked, ActionReason.busy)
       trace.finish()
       if (this.active && !this.disposed && operation === 'open') {
-        this.editor.notify('另一个文件操作正在进行，请稍后重试')
+        this.editor.notify('另一个文件操作正在进行，请稍后重试', { key: 'fileOperationBusy' })
       }
       return Promise.resolve(false)
     }
@@ -2333,8 +2337,8 @@ export class DesktopSession {
     // snapshot survive adoption unless an explicit disk open/save/revert clears
     // them. Untouched source-bound documents simply have no dirty entry.
     if (!handle) {
-      if (sourceBinding) void this.bridge.acceptDocument?.({ handle: sourceBinding.handle }).catch(() => {})
-      else void this.bridge.clearRepresentedFile?.().catch(() => {})
+      if (sourceBinding) void this.bridge.acceptDocument?.({ handle: sourceBinding.handle }).catch(error => { recordLocalError('desktop', error) })
+      else void this.bridge.clearRepresentedFile?.().catch(error => { recordLocalError('desktop', error) })
     }
     this.publish()
     return true
@@ -2342,7 +2346,7 @@ export class DesktopSession {
 
   private async saveCurrent(saveAs = false) {
     if (this.editor.settleOwnedPropertyPreview?.('save') === false) return false
-    if (this.editor.interactionActive) { this.editor.notify('请先完成拖动，或按 Esc 取消后保存'); return false }
+    if (this.editor.interactionActive) { this.editor.notify('请先完成拖动，或按 Esc 取消后保存', { key: 'saveDuringDrag' }); return false }
     if (!commitPendingEdits(this.editor)) return false
     if (!saveAs && this.bridge.workspace && (this.workspaceWritable === false || this.workspaceWriteBlocked)) {
       this.editor.notify('另一个窗口正在编辑此设计。当前为只读，无法保存；请重新加载或接管编辑。', { key: 'saveBlockedObserver' })
@@ -2354,7 +2358,7 @@ export class DesktopSession {
       return false
     }
     if (diskBound && !saveAs && this.externalChange) {
-      this.editor.notify('磁盘文件已变更。请重新加载，或另存为副本。')
+      this.editor.notify('磁盘文件已变更。请重新加载，或另存为副本。', { key: 'diskFileChanged' })
       return false
     }
     // A document opened from disk keeps its working copy as the recovery layer,
@@ -2499,11 +2503,11 @@ export class DesktopSession {
       const id = this.currentDocument.id
       const binding = this.sourceBindings.get(id)
       if (!source?.open || !binding) {
-        this.editor.notify('当前设计未关联磁盘文件，没有可恢复的上次保存版本')
+        this.editor.notify('当前设计未关联磁盘文件，没有可恢复的上次保存版本', { key: 'noDiskVersion' })
         return false
       }
       if (this.editor.settleOwnedPropertyPreview?.('navigation') === false) return false
-      if (this.editor.interactionActive) { this.editor.notify('请先完成拖动，或按 Esc 取消后恢复'); return false }
+      if (this.editor.interactionActive) { this.editor.notify('请先完成拖动，或按 Esc 取消后恢复', { key: 'restoreDuringDrag' }); return false }
       if (!commitPendingEdits(this.editor)) return false
       const shown = this.generation
       if (this.dirty || this.sourceDirty) {
@@ -2543,7 +2547,7 @@ export class DesktopSession {
       this.sourceSavedText.set(id, savedText)
       if (this.bridge.workspace && !(await this.persistCurrentWorkspace())) return false
       await this.updateRecovery()
-      this.editor.notify('已恢复到上次保存的磁盘文件版本')
+      this.editor.notify('已恢复到上次保存的磁盘文件版本', { key: 'diskRestored' })
       return true
     })
   }
@@ -2734,7 +2738,7 @@ export class DesktopSession {
 
   private async leave(reason: LeaveReason): Promise<number | null> {
     if (this.editor.settleOwnedPropertyPreview?.('navigation') === false) return null
-    if (this.editor.interactionActive) { this.editor.notify('请先完成拖动，或按 Esc 取消后切换文档'); return null }
+    if (this.editor.interactionActive) { this.editor.notify('请先完成拖动，或按 Esc 取消后切换文档', { key: 'switchDuringDrag' }); return null }
     if (!commitPendingEdits(this.editor)) return null
     const reconcilingGeneration = this.generation
     await this.reconcileBaseline()
@@ -2765,7 +2769,7 @@ export class DesktopSession {
       const decision = await this.promptLeave(reason, this.currentDocument.name)
       if (decision === 'cancel') return null
       if (this.generation !== confirmedSnapshot) {
-        this.editor.notify('确认期间设计有新修改，已保留当前画布；请重试')
+        this.editor.notify('确认期间设计有新修改，已保留当前画布；请重试', { key: 'confirmChanged' })
         return null
       }
       if (decision === 'save') {
@@ -2787,7 +2791,7 @@ export class DesktopSession {
     const decision = await this.promptLeave(reason, this.currentDocument.name)
     if (decision === 'cancel') return null
     if (this.generation !== confirmedSnapshot) {
-      this.editor.notify('确认期间设计有新修改，已保留当前画布；请重试')
+      this.editor.notify('确认期间设计有新修改，已保留当前画布；请重试', { key: 'confirmChanged' })
       return null
     }
     if (decision === 'discard') this.workspacePending = undefined

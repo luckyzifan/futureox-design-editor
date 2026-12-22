@@ -307,6 +307,32 @@ type TimelineContextMenuState = {
  * playhead scrubbing, expandable per-property sub-tracks, hover badges,
  * right-click keyframe/track context menu, and Value/Speed Graph views.
  */
+const CONTEXT_MENU_ESTIMATED_WIDTH = 200
+const CONTEXT_MENU_KEYFRAME_HEIGHT = 320
+const CONTEXT_MENU_TRACK_HEIGHT = 80
+
+export function clampTimelineContextMenuPosition(
+  x: number,
+  y: number,
+  menuWidth: number,
+  menuHeight: number,
+  viewportWidth: number,
+  viewportHeight: number,
+  margin = 8,
+): { left: number; top: number } {
+  const maxLeft = Math.max(margin, viewportWidth - menuWidth - margin)
+  const left = x + menuWidth <= viewportWidth - margin
+    ? Math.max(margin, x)
+    : Math.max(margin, Math.min(x - menuWidth, maxLeft))
+  const maxTop = Math.max(margin, viewportHeight - menuHeight - margin)
+  const top = y + menuHeight <= viewportHeight - margin
+    ? Math.max(margin, y)
+    : y - menuHeight >= margin
+      ? y - menuHeight
+      : maxTop
+  return { left, top }
+}
+
 export function Timeline({
   clip,
   editor,
@@ -356,18 +382,39 @@ export function Timeline({
     laneWidth: number
   } | null>(null)
   const dragMoved = useRef(false)
+  const contextMenuRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     if (!contextMenu || typeof window === 'undefined') return
+    const el = contextMenuRef.current
+    if (el) {
+      const rect = el.getBoundingClientRect()
+      if (rect.width > 0 && rect.height > 0) {
+        const clamped = clampTimelineContextMenuPosition(
+          contextMenu.x,
+          contextMenu.y,
+          rect.width,
+          rect.height,
+          window.innerWidth,
+          window.innerHeight,
+        )
+        el.style.left = `${clamped.left}px`
+        el.style.top = `${clamped.top}px`
+      }
+    }
     const close = () => setContextMenu(null)
     const onKey = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape') setContextMenu(null)
+      if (ev.key !== 'Escape') return
+      ev.preventDefault()
+      ev.stopPropagation()
+      ev.stopImmediatePropagation?.()
+      setContextMenu(null)
     }
     window.addEventListener('pointerdown', close)
-    window.addEventListener('keydown', onKey)
+    window.addEventListener('keydown', onKey, true)
     return () => {
       window.removeEventListener('pointerdown', close)
-      window.removeEventListener('keydown', onKey)
+      window.removeEventListener('keydown', onKey, true)
     }
   }, [contextMenu])
 
@@ -529,6 +576,27 @@ export function Timeline({
               aria-valuemin={0}
               aria-valuemax={clip.durationMs}
               aria-valuenow={Math.round(playheadLocalMs ?? time)}
+              onKeyDown={(e) => {
+                if (e.key === 'Backspace' || e.key === 'Delete') {
+                  e.preventDefault()
+                  e.stopPropagation()
+                  return
+                }
+                const currentMs = Math.round(playheadLocalMs ?? time)
+                const delta = e.shiftKey ? Math.max(100, step) : 10
+                let nextMs: number | null = null
+                if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') nextMs = Math.max(0, currentMs - delta)
+                else if (e.key === 'ArrowRight' || e.key === 'ArrowUp') nextMs = Math.min(clip.durationMs, currentMs + delta)
+                else if (e.key === 'PageDown') nextMs = Math.max(0, currentMs - step)
+                else if (e.key === 'PageUp') nextMs = Math.min(clip.durationMs, currentMs + step)
+                else if (e.key === 'Home') nextMs = 0
+                else if (e.key === 'End') nextMs = clip.durationMs
+                if (nextMs === null) return
+                e.preventDefault()
+                e.stopPropagation()
+                onTime(nextMs)
+                onScrub?.(nextMs)
+              }}
               onPointerDown={(e) => {
                 if (e.button !== undefined && e.button !== 0) return
                 const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
@@ -711,6 +779,7 @@ export function Timeline({
                           onKeyDown={(e) => {
                             if (e.key !== 'Delete' && e.key !== 'Backspace') return
                             e.preventDefault()
+                            e.stopPropagation?.()
                             editor.change('删除关键帧', (d) => {
                               const c = d.animations?.find((x) => x.id === clip.id),
                                 target = c?.tracks.find((t) => t.nodeId === track.nodeId)
@@ -920,6 +989,7 @@ export function Timeline({
                                 onKeyDown={(e) => {
                                   if (e.key !== 'Delete' && e.key !== 'Backspace') return
                                   e.preventDefault()
+                                  e.stopPropagation?.()
                                   editor.change('删除属性关键帧', (d) => {
                                     const c = d.animations?.find((x) => x.id === clip.id)
                                     const target = c?.tracks.find((t) => t.nodeId === track.nodeId)
@@ -1007,13 +1077,19 @@ export function Timeline({
         </div>
       </div>
       )}
-      {contextMenu && (
+      {contextMenu && (() => {
+        const vw = typeof window !== 'undefined' ? window.innerWidth : 1280
+        const vh = typeof window !== 'undefined' ? window.innerHeight : 800
+        const estHeight = contextMenu.index !== undefined ? CONTEXT_MENU_KEYFRAME_HEIGHT : CONTEXT_MENU_TRACK_HEIGHT
+        const menuPos = clampTimelineContextMenuPosition(contextMenu.x, contextMenu.y, CONTEXT_MENU_ESTIMATED_WIDTH, estHeight, vw, vh)
+        return (
         <div
+          ref={contextMenuRef}
           className="animation-context-menu"
           data-testid="timeline-context-menu"
           role="menu"
           aria-label={tr('时间轴上下文菜单')}
-          style={{ left: Math.max(8, contextMenu.x), top: Math.max(8, contextMenu.y) }}
+          style={{ left: menuPos.left, top: menuPos.top }}
           onPointerDown={(e) => e.stopPropagation()}
         >
           {contextMenu.index !== undefined && (
@@ -1124,7 +1200,8 @@ export function Timeline({
             {tr('删除轨道')}
           </button>
         </div>
-      )}
+        )
+      })()}
     </div>
   )
 }
@@ -1846,6 +1923,11 @@ export function AnimationPanel({
   const handlePreviewTime = useCallback((ms: number) => {
     if (clip) emitPreviewRef.current(clip.id, ms)
   }, [clip])
+  const wasPreviewOpenRef = useRef(false)
+  useEffect(() => {
+    if (wasPreviewOpenRef.current && (!preview || !clip)) stopPreview()
+    wasPreviewOpenRef.current = Boolean(preview && clip)
+  }, [preview, clip?.id])
 
   useEffect(() => () => {
     panelExportClient.current?.dispose()
@@ -2114,14 +2196,17 @@ export function AnimationPanel({
           <div className="animation-properties">
             <label>
               {tr('名称')}
-              <input
+              <DraftInput
                 aria-label={tr('动画名称')}
                 value={clip.name}
-                onChange={(e) =>
+                editor={editor}
+                onCommit={(value) => {
+                  const next = value.trim()
+                  if (!next || next === clip.name) return
                   update('重命名动画', (c) => {
-                    c.name = e.target.value
+                    c.name = next
                   })
-                }
+                }}
               />
             </label>
             <label>
@@ -2626,7 +2711,10 @@ export function AnimationPanel({
           key={clip.id}
           document={s.doc}
           clip={clip}
-          onClose={() => setPreview(false)}
+          onClose={() => {
+            setPreview(false)
+            stopPreview()
+          }}
           onTime={handlePreviewTime}
         />
       )}

@@ -124,7 +124,10 @@ test('#1969 English stroke join renders Round instead of Corner radius in Inspec
 
 test('#1970 App and desktop main sync window title with locale', () => {
   const appSource = readFileSync(new URL('./App.tsx', import.meta.url), 'utf8')
-  expect(appSource).toContain("document.title = locale === 'en' ? 'Futureox Design · Design Studio' : 'Futureox Design · 设计工作室'")
+  expect(appSource).toContain('useDocumentWindowTitle(')
+  const titleHelperSource = readFileSync(new URL('./document-window-title.ts', import.meta.url), 'utf8')
+  expect(titleHelperSource).toContain("'Futureox Design · Design Studio'")
+  expect(titleHelperSource).toContain("'Futureox Design · 设计工作室'")
   const mainSource = readFileSync(new URL('../../design-desktop/src/main.mjs', import.meta.url), 'utf8')
   const apply = mainSource.match(/^function applyInterfaceLocale\([^)]*\) \{[\s\S]*?^\}/m)?.[0]
   expect(apply, 'desktop must provide a locale application function').toBeDefined()

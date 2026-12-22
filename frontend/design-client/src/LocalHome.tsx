@@ -19,6 +19,7 @@ import {
   visibleHomeEntries, type HomeFolder, type HomeOrganization, type HomeSection, type HomeSortDirection, type HomeSortKey,
 } from './home-organization'
 import { isSafeHomeThumbnail, isSupportedHomeDropFile, useLocalHomeMeta } from './local-home-meta'
+import { sketchLibraryRecords, sketchLibrarySourceFile, subscribeSketchLibraryRegistry, type SketchLibraryRecord } from './sketch-library-registry'
 import './local-home.css'
 
 /** Initial Home never mounts the renderer. Once entered, retain its component
@@ -46,7 +47,18 @@ function mergeHomeEntries(previous:HomeEntry[],next:HomeEntry[]):HomeEntry[]{
  return [...previous,...next.filter(entry=>!seen.has(entry.id))]
 }
 const NO_HOME_OPEN_IDS: readonly string[] = []
+const EMPTY_LIBRARY_RECORDS: readonly SketchLibraryRecord[] = []
 const subscribeNoHomeIds = () => () => {}
+
+export type HomeLibraryEntry = {
+  id: string
+  name: string
+  version?: number
+  sourceName?: string
+  enabled?: boolean
+  installed?: boolean
+  canOpen?: boolean
+}
 
 /** Clamp a floating menu box inside all four viewport edges, flipping above
  * an anchor when requested and capping height when the menu is taller than the viewport. */
@@ -82,14 +94,16 @@ export function clampFloatingMenuPosition(input: {
   return { left, top, ...(needsScroll ? { maxHeight: availableHeight } : {}) }
 }
 
-export function LocalHome({source,ready,busy=false,startupError,importError,currentName,chooseLayout=false,libraries=[],onResume,onContinue,onNew,onNewSpecification,onOpenFile,onDropFiles,onCreateTemplate,onSettings}: {
+export function LocalHome({source,ready,busy=false,startupError,importError,currentName,chooseLayout=false,libraries=[],onOpenLibrary,onManageLibraries,onResume,onContinue,onNew,onNewSpecification,onOpenFile,onDropFiles,onCreateTemplate,onSettings}: {
  source:HomeSource;ready:boolean;busy?:boolean;startupError?:string;importError?:string;currentName:string;chooseLayout?:boolean
- libraries?:readonly {id:string;name:string}[]
+ libraries?:readonly HomeLibraryEntry[]
+ onOpenLibrary?:(id:string)=>Promise<boolean>|void;onManageLibraries?:()=>void
  onResume:()=>void;onContinue?:(recentId?:string)=>Promise<boolean>;onNew:()=>Promise<boolean>;onNewSpecification?:()=>Promise<boolean>
  onCreateTemplate?:(id:string)=>Promise<boolean>;onOpenFile:()=>Promise<boolean|'pending'>;onDropFiles?:(files:File[])=>Promise<boolean|'pending'>|void;onSettings:()=>void
 }) {
  const { locale, uiMode } = useInterfacePreferences()
  const homeMeta = useLocalHomeMeta()
+ const persistedLibraries = useSyncExternalStore(subscribeSketchLibraryRegistry, sketchLibraryRecords, () => EMPTY_LIBRARY_RECORDS)
  const [dragOver,setDragOver]=useState(false)
  const text = useInterfaceText()
  const [layoutEntry] = useState(chooseLayout)
@@ -151,26 +165,31 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   const el=entryMenu.current
   if(el){
    const rect=el.getBoundingClientRect()
-   const vw=typeof window==='undefined'?0:window.innerWidth
-   const vh=typeof window==='undefined'?0:window.innerHeight
+   const rawScale=typeof getComputedStyle==='function'&&typeof document!=='undefined'
+    ? parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--workspace-ui-scale')) : 1
+   const uiScale=Number.isFinite(rawScale)&&rawScale>0?rawScale:1
+   const vw=(typeof window==='undefined'?0:window.innerWidth)/uiScale
+   const vh=(typeof window==='undefined'?0:window.innerHeight)/uiScale
+   const menuW=rect.width/uiScale
+   const menuH=rect.height/uiScale
    if(menu.anchor==='cursor'){
-    if(rect.width>0||rect.height>0){
+    if(menuW>0||menuH>0){
      const clamped=clampFloatingMenuPosition({
-      anchorX:menu.x,anchorY:menu.y,menuWidth:rect.width,menuHeight:rect.height,
+      anchorX:menu.x/uiScale,anchorY:menu.y/uiScale,menuWidth:menuW,menuHeight:menuH,
       viewportWidth:vw,viewportHeight:vh,pad:MENU_VIEWPORT_PAD,
      })
      el.style.left=`${clamped.left}px`
      el.style.top=`${clamped.top}px`
      if(clamped.maxHeight!==undefined){el.style.maxHeight=`${clamped.maxHeight}px`;el.style.overflowY='auto'}
     }
-   }else if(rect.width>0&&rect.height>0&&(rect.right>vw-MENU_VIEWPORT_PAD||rect.bottom>vh-MENU_VIEWPORT_PAD||rect.left<MENU_VIEWPORT_PAD||rect.top<MENU_VIEWPORT_PAD)){
+   }else if(menuW>0&&menuH>0&&(rect.right/uiScale>vw-MENU_VIEWPORT_PAD||rect.bottom/uiScale>vh-MENU_VIEWPORT_PAD||rect.left/uiScale<MENU_VIEWPORT_PAD||rect.top/uiScale<MENU_VIEWPORT_PAD)){
     const triggerRect=entryMenuTrigger.current?.getBoundingClientRect()
     const clamped=clampFloatingMenuPosition({
-     anchorX:triggerRect?triggerRect.right-rect.width:rect.left,
-     anchorY:triggerRect?triggerRect.bottom+4:rect.top,
-     menuWidth:rect.width,menuHeight:rect.height,
+     anchorX:triggerRect?triggerRect.right/uiScale-menuW:rect.left/uiScale,
+     anchorY:triggerRect?triggerRect.bottom/uiScale+4:rect.top/uiScale,
+     menuWidth:menuW,menuHeight:menuH,
      viewportWidth:vw,viewportHeight:vh,pad:MENU_VIEWPORT_PAD,
-     flipAboveY:triggerRect?triggerRect.top-4:undefined,
+     flipAboveY:triggerRect?triggerRect.top/uiScale-4:undefined,
     })
     el.style.position='fixed'
     el.style.left=`${clamped.left}px`
@@ -424,11 +443,11 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
   setFolderUndo(null);setNotice(text.homeFolderRestored)
  }
  function chooseSection(next:HomeSection){
-  setSection(next);setFolderId(null);setQuery('');setFolderDraft(null);folderCommit.current=false
+  setSection(next);setFolderId(null);setQuery('');setFormat('all');setFolderDraft(null);folderCommit.current=false
   setSelected([]);anchor.current=null;shift.current=false;setMenu(null);setRenaming(null);setFolderRenaming(null)
  }
  function openFolder(id:string|null){
-  setFolderId(id);setQuery('');setFolderDraft(null);folderCommit.current=false
+  setFolderId(id);setQuery('');setFormat('all');setFolderDraft(null);folderCommit.current=false
   setSelected([]);anchor.current=null;shift.current=false;setMenu(null);setRenaming(null);setFolderRenaming(null)
  }
  function toggleSelected(id:string,shiftKey:boolean){
@@ -472,7 +491,36 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
  const activeFolder=organization.folders.find(folder=>folder.id===folderId)
  const searchNeedle=query.trim().toLocaleLowerCase()
  const filteredTemplates=homeTemplates.filter(template=>template.name.toLocaleLowerCase().includes(searchNeedle)||text[templateLabel(template.id)].toLocaleLowerCase().includes(searchNeedle))
- const filteredLibraries=libraries.filter(library=>library.name.toLocaleLowerCase().includes(searchNeedle))
+ const mergedLibraries = useMemo<HomeLibraryEntry[]>(() => {
+  const byKey = new Map<string, HomeLibraryEntry>()
+  for (const record of persistedLibraries) {
+   const source = sketchLibrarySourceFile(record.id, record.digest)
+   byKey.set(record.id.toLowerCase(), {
+    id: record.id,
+    name: record.name,
+    version: record.version,
+    sourceName: record.sourceName,
+    enabled: record.enabled,
+    canOpen: Boolean(record.workingId || record.packageJson || source?.file || source?.workingId),
+   })
+  }
+  for (const library of libraries) {
+   const key = library.id.toLowerCase()
+   const existing = byKey.get(key)
+   byKey.set(key, {
+    ...existing,
+    ...library,
+    name: library.name || existing?.name || library.id,
+    version: library.version ?? existing?.version,
+    sourceName: library.sourceName ?? existing?.sourceName,
+    enabled: library.enabled ?? existing?.enabled,
+    installed: library.installed ?? true,
+    canOpen: library.canOpen ?? existing?.canOpen ?? false,
+   })
+  }
+  return [...byKey.values()].sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
+ }, [libraries, persistedLibraries])
+ const filteredLibraries=mergedLibraries.filter(library=>library.name.toLocaleLowerCase().includes(searchNeedle)||(library.sourceName?.toLocaleLowerCase().includes(searchNeedle)??false))
  async function trashIds(ids:string[],restore:boolean):Promise<boolean|'handled'>{
   const op=restore?latest.current.ops?.restore:latest.current.ops?.trash
   const targets=ids.filter(id=>orderedIdSet.has(id))
@@ -526,8 +574,10 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
     const current = source.currentId === entry.id
     const isOpen = openIdSet.has(entry.id)
     const entryFormat = homeFileFormat(entry.name, entry.format ?? homeMeta.formats[entry.id])
+    const starred=starredSet.has(entry.id)
+    const menuOpen=menu?.id===entry.id
     const previewUrl = previews[`${entry.id}:${entry.revision}`] ?? (isSafeHomeThumbnail(entry.thumbnail) ? entry.thumbnail : undefined) ?? homeMeta.thumbnails[entry.id]
-    const card = <><span className="local-home-placeholder" aria-hidden="true">{previewUrl?<img className="local-home-thumb" alt="" src={previewUrl}/>:<FileMark kind={entryFormat} size={40}/>}<span className="local-home-format-badge">.{entryFormat}</span></span>
+    const card = <><span className="local-home-placeholder" aria-hidden="true">{previewUrl?<img className="local-home-thumb" alt="" src={previewUrl}/>:<FileMark kind={entryFormat} size={40}/>}<span className="local-home-format-badge">.{entryFormat}</span>{starred&&<span className="local-home-star-badge" data-testid="home-entry-starred" title={text.homeStarred}><Star size={12} fill="currentColor" aria-hidden="true"/></span>}</span>
      <span className="local-home-file-meta">
       {editing
        ?<input className="local-home-rename" aria-label={text.renameDesignField} defaultValue={editing.name} autoFocus
@@ -540,13 +590,12 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
       <small>{meta}</small>
      </span></>
     const ops=latest.current.ops
-    const starred=starredSet.has(entry.id)
     const column=virtualIndex===undefined?0:virtualIndex%virtualColumnCount
     const row=virtualIndex===undefined?0:Math.floor(virtualIndex/virtualColumnCount)
     const virtualStyle=virtualIndex===undefined||!virtualized?undefined:layout==='list'
      ?{position:'absolute' as const,top:row*virtualRowHeight,left:0,width:'100%',height:virtualRowHeight-virtualGap}
      :{position:'absolute' as const,top:row*virtualRowHeight,left:`calc(${(column*100)/virtualColumnCount}% + ${(column*virtualGap)/virtualColumnCount}px)`,width:`calc(${100/virtualColumnCount}% - ${(virtualGap*(virtualColumnCount-1))/virtualColumnCount}px)`,height:virtualRowHeight-virtualGap}
-    return <div className="local-home-entry" key={entry.id} style={virtualStyle} data-selected={visibleSelectedSet.has(entry.id)||undefined} onContextMenu={e=>{
+    return <div className="local-home-entry" key={entry.id} style={virtualStyle} data-selected={visibleSelectedSet.has(entry.id)||undefined} data-starred={starred?'true':undefined} data-menu-open={menuOpen?'true':undefined} onContextMenu={e=>{
       if(disabled)return
       e.preventDefault()
       openEntryMenu(entry.id,'cursor',e.clientX,e.clientY,e.currentTarget.querySelector<HTMLButtonElement>('.local-home-entry-menu'))
@@ -561,7 +610,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
         onAuxClick={e=>{if(e.button!==1||disabled||entry.deleted)return;e.preventDefault();void run(()=>latest.current.open(entry.id))}}>{card}</button>}
     {!disabled&&<button type="button" className="local-home-entry-menu" aria-label={`${text.designEntryActions} · ${entry.name}`} aria-haspopup="menu" aria-expanded={menu?.id===entry.id}
       onClick={e=>{if(menu?.id===entry.id&&menu.anchor==='button')dismissEntryMenu(true);else openEntryMenu(entry.id,'button',0,0,e.currentTarget)}}><MoreVertical size={16}/></button>}
-    {menu?.id===entry.id&&<div ref={entryMenu} role="menu" className="local-home-entry-actions" data-anchor={menu.anchor} style={menu.anchor==='cursor'?{position:'fixed',left:menu.x,top:menu.y,right:'auto',bottom:'auto'}:undefined} aria-label={`${text.designEntryActions} · ${entry.name}`}
+    {menu?.id===entry.id&&<div ref={entryMenu} role="menu" className="local-home-entry-actions" data-anchor={menu.anchor} style={menu.anchor==='cursor'?(() => { const s = typeof getComputedStyle==='function'&&typeof document!=='undefined' ? parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--workspace-ui-scale')) : 1; const scale = Number.isFinite(s)&&s>0?s:1; return {position:'fixed',left:menu.x/scale,top:menu.y/scale,right:'auto',bottom:'auto'} })():undefined} aria-label={`${text.designEntryActions} · ${entry.name}`}
       onKeyDown={onMenuKeyDown} onBlur={e=>{
        if(e.relatedTarget instanceof Node&&e.relatedTarget!==entryMenuTrigger.current&&!e.currentTarget.contains(e.relatedTarget))dismissEntryMenu(false)
       }}>
@@ -589,7 +638,8 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
     </div>}
    </div>
  }
- return <section ref={root} className="local-home" data-local-drop-zone="true" data-ui-mode={uiMode} data-drop-active={dragOver ? 'true' : undefined} aria-label={text.localDesignHome} aria-busy={loading||working||!ready} onScroll={e=>{if(virtualized&&e.target===e.currentTarget)setHomeScrollTop(e.currentTarget.scrollTop)}} onKeyUp={e=>e.stopPropagation()} onClick={e=>{if(menu&&!(e.target instanceof Element&&e.target.closest('.local-home-entry-menu,.local-home-entry-actions')))dismissEntryMenu(false)}} onKeyDown={onHomeKeyDown} onDragOver={e=>{e.preventDefault();if(!disabled)setDragOver(true)}} onDragLeave={e=>{if(e.currentTarget===e.target)setDragOver(false)}} onDrop={handleDrop}>
+ const filtered=Boolean(query.trim())||format!=='all'
+ return <section ref={root} className="local-home" data-local-drop-zone="true" data-ui-mode={uiMode} data-drop-active={dragOver ? 'true' : undefined} aria-label={text.localDesignHome} aria-busy={loading||working||!ready} onKeyUp={e=>e.stopPropagation()} onClick={e=>{if(menu&&!(e.target instanceof Element&&e.target.closest('.local-home-entry-menu,.local-home-entry-actions')))dismissEntryMenu(false)}} onKeyDown={onHomeKeyDown} onDragOver={e=>{e.preventDefault();if(!disabled)setDragOver(true)}} onDragLeave={e=>{if(e.currentTarget===e.target)setDragOver(false)}} onDrop={handleDrop}>
   <aside className="local-home-sidebar"><div className="local-home-brand"><img className="brand-mark" src={webPath('/branding/futureox-desgin.svg')} width="28" height="28" alt="" /><strong>Futureox Design</strong></div><div className="local-home-identity"><span aria-hidden="true">a</span><div><strong>admin</strong><small>{text.localWorkspace}</small></div></div>
    <nav aria-label={text.homeSections}>{SECTIONS.map(id=>{const Icon=sectionIcon(id);return <button key={id} type="button" data-home-section={id} aria-current={section===id?'page':undefined} onClick={()=>chooseSection(id)}><Icon size={16}/>{id==='recent'?text.homeRecent:sectionTitle[id]}</button>})}</nav>
    <nav aria-label={text.settingsTitle}>
@@ -609,7 +659,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
     <button type="button" disabled={disabled} onClick={()=>void run(onOpenFile)}><FolderOpen size={17}/>{text.openDesignFile}</button>
    </div>
    {section==='trash'&&<div className="local-home-actions">
-    <button type="button" className="danger local-home-empty-trash" data-destructive="true" data-testid="home-empty-trash" disabled={disabled||!deletedEntries.length||!source.ops?.emptyTrash}
+    <button type="button" className="danger local-home-empty-trash" data-destructive="true" data-testid="home-empty-trash" disabled={disabled||!deletedEntries.length||!ordered.length||!source.ops?.emptyTrash}
       onClick={event=>{confirmTrashReturn.current=event.currentTarget;setConfirmTrash({kind:'empty'})}}>{text.homeEmptyTrashAction}</button>
    </div>}
    {confirmTrash&&<HomeTrashConfirm kind={confirmTrash.kind} count={confirmTrash.kind==='purge-selected'?confirmTrash.ids.length:undefined} locale={locale} returnFocus={confirmTrashReturn.current}
@@ -657,7 +707,22 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
    {!ready&&<p className="activity-line" role={startupError?"alert":"status"}>{shown(startupError||"正在读取本机设计…")} {shown("文档操作暂不可用，仍可调整本机设置。")}{!startupError&&<span className="activity-track" aria-hidden="true"><i/></span>}</p>}
    {showSearch&&<div className="local-home-filter"><label><Search size={16}/><input ref={search} aria-label={text.searchRecentDesigns} placeholder={text.searchDesignNames} value={query} onChange={e=>setQuery(e.target.value)}/></label>{showFiles&&<><button type="button" disabled={loading||disabled} onClick={()=>void (section==='trash'&&(source.listDeletedPage??source.listDeleted??source.listTrash)?reloadDeleted():refresh())}>{text.refresh}</button><AppSelect<'all'|'fd'|'fig'|'sketch'> ariaLabel={text.homeFormatFilter} value={format} onChange={setFormat} minMenuWidth={120} options={[{value:'all',label:text.homeFormatAll},{value:'fd',label:'.fd'},{value:'fig',label:'.fig'},{value:'sketch',label:'.sketch'}]}/><div role="group" aria-label={text.fileDisplay}><button type="button" aria-label={text.gridDisplay} aria-pressed={layout==='grid'} onClick={()=>setLayout('grid')}><Grid2X2 size={17}/></button><button type="button" aria-label={text.listDisplay} aria-pressed={layout==='list'} onClick={()=>setLayout('list')}><List size={17}/></button></div><div role="group" className="local-home-sort" aria-label={text.sortDesigns}><button type="button" aria-pressed={sort==='updated'} onClick={()=>chooseSort('updated')}>{text.sortByUpdated}</button><button type="button" aria-pressed={sort==='name'} onClick={()=>chooseSort('name')}>{text.sortByName}</button><button type="button" data-home-sort-direction={direction} aria-pressed={direction==='asc'} onClick={()=>setDirection(value=>value==='asc'?'desc':'asc')}>{direction==='asc'?text.homeSortAscending:text.homeSortDescending}</button></div></>}</div>}
    {section==='templates'&&<div className="local-home-templates" aria-label={text.homeTemplates}>{filteredTemplates.length?filteredTemplates.map(template=><button key={template.id} type="button" data-home-template={template.id} disabled={disabled||!onCreateTemplate} onClick={()=>void run(()=>onCreateTemplate!(template.id))}><span className="local-home-placeholder" aria-hidden="true"><LayoutTemplate size={28}/></span><span className="local-home-file-meta"><strong>{text[templateLabel(template.id)]}</strong><small>{'sizes' in template?template.sizes.join(' · '):`${template.width} × ${template.height}`}</small></span></button>):<p className="local-home-empty">{text.noMatchingDesigns}</p>}</div>}
-   {section==='libraries'&&<div className="local-home-libraries" aria-label={text.homeLibraries}>{!libraries.length?<p className="local-home-empty">{text.homeLibrariesEmpty}</p>:filteredLibraries.length?filteredLibraries.map(library=><div className="local-home-folder" key={library.id}><Library size={16}/><strong>{library.name}</strong></div>):<p className="local-home-empty">{text.noMatchingDesigns}</p>}</div>}
+   {section==='libraries'&&<div className="local-home-libraries" aria-label={text.homeLibraries}>
+    {onManageLibraries&&<div className="local-home-library-toolbar"><button type="button" data-home-library-action="manage-all" disabled={disabled} onClick={onManageLibraries}>{text.homeManageLibraries}</button></div>}
+    {!mergedLibraries.length?<p className="local-home-empty">{text.homeLibrariesEmpty}</p>:filteredLibraries.length?filteredLibraries.map(library=><div className="local-home-folder" key={library.id} data-home-library-id={library.id}>
+     <Library size={16}/>
+     <div className="local-home-library-meta">
+      <strong>{library.name}</strong>
+      <small>
+       {[library.version?`v${library.version}`:'',library.installed?text.homeLibraryInstalled:'',library.enabled?text.homeLibraryEnabled:'',library.sourceName||''].filter(Boolean).join(' · ')}
+      </small>
+     </div>
+     <div className="local-home-library-actions">
+      {onOpenLibrary&&<button type="button" data-home-library-action="open" disabled={disabled||!library.canOpen} onClick={()=>void run(async()=>(await onOpenLibrary(library.id))!==false)}>{text.homeOpenLibrary}</button>}
+      {onManageLibraries&&<button type="button" data-home-library-action="manage" disabled={disabled} onClick={onManageLibraries}>{text.homeManageLibraries}</button>}
+     </div>
+    </div>):<p className="local-home-empty">{text.noMatchingDesigns}</p>}
+   </div>}
    {section==='projects'&&!folderId&&<div className="local-home-folders" aria-label={text.homeProjects}>
     <div className="local-home-folder-create">{folderDraft===null?<button type="button" disabled={disabled} onClick={startNewFolder}>{text.homeNewFolder}</button>:<input aria-label={text.homeFolderName} value={folderDraft} autoFocus onChange={e=>setFolderDraft(e.target.value)} onKeyDown={e=>{if(e.nativeEvent.isComposing||e.nativeEvent.keyCode===229)return;if(e.key==='Enter'&&!e.repeat){e.preventDefault();submitNewFolder(e.currentTarget.value)}if(e.key==='Escape'){e.preventDefault();e.stopPropagation();cancelNewFolder()}}} onBlur={e=>submitNewFolder(e.currentTarget.value)}/>}</div>
     {organization.folders.map(folder=>{const renamingFolder=folderRenaming?.id===folder.id;return <div className="local-home-folder" key={folder.id}>
@@ -678,8 +743,8 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
     {ordered.slice(virtualStartIndex,virtualEndIndex).map((entry,offset)=>renderEntry(entry,virtualStartIndex+offset))}
    </div>
   :ordered.map(entry=>renderEntry(entry))}{!ordered.length&&!currentHasMore&&ready&&<div className="local-home-empty-state">
-    <p className="local-home-empty">{query?text.noMatchingDesigns:section==='trash'?text.homeEmptyTrash:section==='starred'?text.homeEmptyStarred:section==='drafts'?text.homeEmptyDrafts:section==='projects'?text.homeEmptyFolder:source.kind==='desktop-files'?text.desktopFilesEmpty:text.noSavedDesigns}</p>
-    {!query&&<div className="local-home-empty-actions">
+    <p className="local-home-empty">{filtered?text.noMatchingDesigns:section==='trash'?text.homeEmptyTrash:section==='starred'?text.homeEmptyStarred:section==='drafts'?text.homeEmptyDrafts:section==='projects'?text.homeEmptyFolder:source.kind==='desktop-files'?text.desktopFilesEmpty:text.noSavedDesigns}</p>
+    {!filtered&&<div className="local-home-empty-actions">
       {section==='trash'
         ? <button type="button" disabled={disabled} onClick={()=>chooseSection('recent')}>{text.homeRecent}</button>
         : <><button type="button" disabled={disabled} onClick={()=>void run(onNew)}>{text.newDesign}</button>

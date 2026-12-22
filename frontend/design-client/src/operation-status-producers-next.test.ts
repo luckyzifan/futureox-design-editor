@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs'
 import { expect, test } from 'vitest'
 import { operationStatusText, type OperationStatus } from './operation-status-messages'
 const app = readFileSync(new URL('./App.tsx', import.meta.url), 'utf8')
+const exportActions = readFileSync(new URL('./app-export-actions.ts', import.meta.url), 'utf8')
+const desktopSession = readFileSync(new URL('./desktop-session.ts', import.meta.url), 'utf8')
 const appStatus = readFileSync(new URL('./app-status-chrome.tsx', import.meta.url), 'utf8')
 const commands = readFileSync(new URL('./editor-commands.ts', import.meta.url), 'utf8')
 const fonts = readFileSync(new URL('./font-management.ts', import.meta.url), 'utf8')
@@ -10,8 +12,25 @@ const libraryWorkspace = readFileSync(new URL('./SketchLibraryWorkspace.tsx', im
 // Explicit producer allowlist. These checks are wiring contracts, not twenty
 // independently mounted workflows or twenty claimed Electron GUI operations.
 const sources: Record<OperationStatus['key'], string> = {
- exportPreviewGenerating: app, exportFileReady: app, sketchExportGenerating: app, sketchExportReadyCompatibility: app, sketchExportReadyStaticGrid: app,
- figExportGenerating: app, figExportFailed: app, sketchExportFailed: app, sketchExportReadyNotices: app, exportCancelled: app, exportDiscarded: app, exportBusy: app, exportBlocked: app, exportStaleRefusal: app,
+ confirmChanged: desktopSession,
+ librarySaved: desktopSession,
+ revisionRestoredWithChanges: desktopSession,
+ revisionRestoredCanvasKept: desktopSession,
+ localCopySavedWithChanges: desktopSession,
+ readChanged: desktopSession,
+ openHandleUnavailable: desktopSession,
+ copyRecovered: desktopSession,
+ closePendingCalculation: desktopSession,
+ closeChanged: desktopSession,
+ fileOperationBusy: desktopSession,
+ saveDuringDrag: desktopSession,
+ diskFileChanged: desktopSession,
+ noDiskVersion: desktopSession,
+ restoreDuringDrag: desktopSession,
+ diskRestored: desktopSession,
+ switchDuringDrag: desktopSession,
+ exportPreviewGenerating: exportActions, exportFileReady: exportActions, sketchExportGenerating: exportActions, sketchExportReadyCompatibility: exportActions, sketchExportReadyStaticGrid: exportActions,
+ figExportGenerating: exportActions, figExportFailed: exportActions, sketchExportFailed: exportActions, sketchExportReadyNotices: exportActions, exportCancelled: exportActions, exportDiscarded: exportActions, exportBusy: exportActions, exportBlocked: app, exportStaleRefusal: exportActions,
  openBlockedActiveOperation: app, imageImportBlockedActiveOperation: app, singleDesignFileRequired: app, importedGroupsAppended: app, designImportComplete: app,
  detachTabWindowUnavailable: app, detachTabWindowSaveBlocked: app, detachTabWindowOpenFailed: app, detachTabWindowClosePending: app, detachTabWindowFailed: app,
  mergeWindowsUnavailable: app, mergeWindowsBusy: app, mergeWindowsCancelled: app, mergeWindowsFailed: app, mergeWindowsTabsIncomplete: app, mergeWindowsMerged: app,

@@ -12,7 +12,7 @@ import {
 import { PendingEditContext } from './pending-edit-context'
 import { commitPendingEdits } from './pending-edits'
 import { requestCanvasColor, sampledColorValue } from './canvas-color-picker'
-type ColorInputProps = { value: string; opacity?: number; onChange: (value: string, opacity?: number) => void; label: string; target?: PaintColorTarget; editableHex?: boolean }
+type ColorInputProps = { value: string; opacity?: number; opacityMixed?: boolean; onChange: (value: string, opacity?: number) => void; label: string; target?: PaintColorTarget; editableHex?: boolean }
 export function ColorInput(props: ColorInputProps) {
   return props.target ? <SolidFillColorInput target={props.target} value={props.value} label={props.label} /> : <LegacyColorInput {...props} />
 }
@@ -120,12 +120,14 @@ export function ColorSwatchPicker({
 function LegacyColorInput({
   value,
   opacity,
+  opacityMixed = false,
   onChange,
   label,
   editableHex,
 }: {
   value: string
   opacity?: number
+  opacityMixed?: boolean
   onChange: (value: string, opacity?: number) => void
   label: string
   editableHex?: boolean
@@ -181,7 +183,7 @@ function LegacyColorInput({
           >
             <span className="sr-only">{editableHex ? (en ? `${label} picker` : `${label} 色板`) : label}</span>
           </button>
-          {pickerOpen && <InlineColorDialog trigger={swatch} color={shown.toLowerCase()} opacity={opacity}
+          {pickerOpen && <InlineColorDialog trigger={swatch} color={shown.toLowerCase()} opacity={opacity} opacityMixed={opacityMixed}
             onCommit={(next, nextOpacity) => { setPickerOpen(false); applyColor(/^#[0-9a-f]{6}$/i.test(next) ? next.toLowerCase() : next, nextOpacity) }}
             onCancel={() => setPickerOpen(false)}
             onSample={() => void sample()} />}
@@ -214,7 +216,7 @@ function LegacyColorInput({
           >
             <span className="sr-only">{editableHex ? (en ? `${label} picker` : `${label} 色板`) : label}</span>
           </button>
-          {pickerOpen && <InlineColorDialog trigger={swatch} color={value} opacity={opacity}
+          {pickerOpen && <InlineColorDialog trigger={swatch} color={value} opacity={opacity} opacityMixed={opacityMixed}
             onCommit={(next, nextOpacity) => { setPickerOpen(false); applyColor(next, nextOpacity) }}
             onCancel={() => setPickerOpen(false)}
             onSample={() => void sample()} />}
@@ -247,7 +249,7 @@ function LegacyColorInput({
               setPickerOpen(open => !open)
             }} />
           <GamutBadge color={value} />
-          {pickerOpen && <InlineColorDialog trigger={wideSwatch} color={value} opacity={opacity}
+          {pickerOpen && <InlineColorDialog trigger={wideSwatch} color={value} opacity={opacity} opacityMixed={opacityMixed}
             onCommit={(next, nextOpacity) => { setPickerOpen(false); applyColor(next, nextOpacity) }}
             onCancel={() => setPickerOpen(false)}
             onSample={() => void sample()} />}

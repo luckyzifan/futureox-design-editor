@@ -6,6 +6,9 @@ import type { ConnectorEndpoint, DesignNode } from './model'
 import { NumberField } from './fields'
 import { isEffectivelyLocked } from './layer-lock'
 import { boardToolLabel, boardToolNames, resizeTable, type BoardTool } from './board-tools'
+import { isSpecification, specificationText } from './specifications'
+import { download } from './persistence'
+import { filename } from './export-names'
 
 function ConnectorInspector({ editor, node }: { editor: Editor; node: DesignNode }) {
   const { locale } = useProfessionalDialogText()
@@ -183,9 +186,14 @@ function ConnectorInspector({ editor, node }: { editor: Editor; node: DesignNode
   )
 }
 
-export function BoardPanel({ editor, node }: { editor: Editor; node: DesignNode }) {
+export function BoardPanel({ editor, node, onEditSpecification }: {
+  editor: Editor
+  node: DesignNode
+  onEditSpecification?: (id: string) => void
+}) {
   const { locale, tr } = useProfessionalDialogText()
   const en = locale === 'en'
+  const specCopy = specificationText[locale]
   const board = node.board
   if (!board && !node.connector) return null
   if (node.connector && !board) return <ConnectorInspector editor={editor} node={node} />
@@ -265,6 +273,29 @@ export function BoardPanel({ editor, node }: { editor: Editor; node: DesignNode 
           {board.kind === 'code-block' && <label>{tr('代码语言')}<select aria-label={tr('代码语言')} disabled={locked} value={board.language || 'plain'} onChange={event => { if (locked) return; editor.updateProperties([node.id], n => { n.board!.language = event.target.value }, '设置代码语言') }}>
             {['plain', 'javascript', 'typescript', 'rust', 'python', 'json'].map(l => <option key={l} value={l}>{l}</option>)}
           </select></label>}
+          {board.kind === 'spec' && isSpecification(node) && (
+            <div className="field-grid" data-testid="spec-inspector-actions">
+              <button
+                type="button"
+                data-testid="spec-edit-button"
+                disabled={locked || !onEditSpecification}
+                onClick={() => { if (!locked) onEditSpecification?.(node.id) }}
+              >
+                {specCopy.edit}
+              </button>
+              <button
+                type="button"
+                data-testid="spec-export-markdown"
+                disabled={!node.text.length}
+                onClick={() => download(
+                  `${filename(node.name.trim() || specCopy.untitled)}.md`,
+                  new Blob([node.text], { type: 'text/markdown;charset=utf-8' }),
+                )}
+              >
+                {specCopy.export}
+              </button>
+            </div>
+          )}
           {text && !locked && <TextInput key={text.id} node={text} editor={editor} />}
         </section>
       )}

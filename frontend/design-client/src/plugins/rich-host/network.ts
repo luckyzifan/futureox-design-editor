@@ -221,6 +221,10 @@ function ruleMatches(rule: string, url: URL): boolean {
   return url.pathname === parsed.pathPrefix || url.pathname.startsWith(`${parsed.pathPrefix}/`)
 }
 
+export function hasWildcardAllowedDomain(allowed: readonly string[]): boolean {
+  return allowed.some(rule => rule.trim() === '*')
+}
+
 /** Allow only manifest origins. Loopback http is allowed only when explicitly listed with exact port.
  * All IPv6 private/loopback/mapped/link-local/ULA/metadata addresses, arbitrary non-standard ports
  * on public domains, private IPv4 ranges, and public-suffix wildcards are refused. */
@@ -244,7 +248,12 @@ export function matchNetworkAccess(urlString: string, allowed: readonly string[]
   if (decodedPath.includes('\\') || decodedPath.includes('\0') || decodedPath.split('/').includes('..')) {
     return { ok: false, reason: 'Plugin fetch URL path is invalid' }
   }
-  if (!allowed.some(rule => ruleMatches(rule, url))) return { ok: false, reason: 'Plugin fetch domain is not declared in networkAccess' }
+  if (!allowed.some(rule => ruleMatches(rule, url))) {
+    if (hasWildcardAllowedDomain(allowed)) {
+      return { ok: false, reason: 'Plugin fetch wildcard allowedDomains ["*"] is not supported by the local host policy' }
+    }
+    return { ok: false, reason: 'Plugin fetch domain is not declared in networkAccess' }
+  }
   return { ok: true, url }
 }
 

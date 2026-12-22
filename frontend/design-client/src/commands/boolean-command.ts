@@ -80,12 +80,40 @@ function commonAdmission(doc: DesignDocument, ids: readonly string[]) {
   }
   return index
 }
+function existingFillAdmission(doc: DesignDocument, ids: readonly string[]) {
+  const maxOperands = resourceLimits().maxBooleanOperands
+  if (ids.length < 2 || ids.length > maxOperands || new Set(ids).size !== ids.length)
+    reject('invalid_params', `Live boolean creation requires 2–${maxOperands} unique operands`)
+  const index = indexSelection(doc, ids)
+  if (index.ids.length < 2)
+    reject('invalid_params', 'Select distinct operands, not an operand and its descendant')
+  for (const id of index.ids) {
+    const n = doc.nodes[id]
+    assertUnlocked(doc, id, index.parents)
+    assertStructuralParent(doc, id, index.parents)
+    if (n.component || n.componentSet)
+      reject('instance_structure', 'Component operands require a dedicated boolean command')
+    if (
+      n.kind === 'frame' ||
+      n.kind === 'section' ||
+      n.kind === 'slice' ||
+      n.kind === 'text' ||
+      (n.kind === 'group' && !n.booleanOperation) ||
+      (n.children.length > 0 && !n.booleanOperation)
+    ) {
+      reject('unsupported_boolean_operand', 'Boolean operations support shapes, vectors, and nested live booleans; frames, sections, groups, slices, and text cannot be combined')
+    }
+    if (n.repeat)
+      reject('unsupported_boolean_operand', 'Boolean operations cannot include repeated layers before baking')
+  }
+  return index
+}
 /** Plan only: native normalization remains the sole owner of result geometry. */
 export function prepareBooleanCreate(doc: DesignDocument, ids: readonly string[], options: BooleanCreateOptions, state: SelectionGeometryState, policy: BooleanAdmissionPolicy): BooleanCreatePlan {
   if (!['existing-fill', 'verified-fill'].includes(policy) || !Object.hasOwn(booleanNames, options.operation) ||
       (policy === 'verified-fill' && options.operation.startsWith('compound')))
     reject('invalid_params', 'Invalid boolean operation or policy')
-  const index = policy === 'verified-fill' ? commonAdmission(doc, ids) : undefined
+  const index = policy === 'verified-fill' ? commonAdmission(doc, ids) : existingFillAdmission(doc, ids)
   // Figma places the boolean where the front-most selected sibling was, including
   // inside an auto-layout parent. Ordinary grouping keeps the back-most slot.
   const wrap = prepareSelectionWrap(doc, ids, state, index, { allowLayoutParent: true, stack: 'front' })
@@ -111,7 +139,14 @@ export function prepareBooleanCreate(doc: DesignDocument, ids: readonly string[]
   wrapper.opacity = source.opacity
   wrapper.blend = source.blend
   if (source.sketchFade !== undefined) wrapper.sketchFade = cloneValue(source.sketchFade)
-  if (source.bindings && Object.keys(source.bindings).length) wrapper.bindings = cloneValue(source.bindings)
+  if (source.bindings && Object.keys(source.bindings).length) {
+    const copied: Record<string, string> = {}
+    for (const [field, varId] of Object.entries(source.bindings)) {
+      if (field === 'width' || field === 'height' || field.startsWith('strokeWeights.')) continue
+      copied[field] = varId
+    }
+    if (Object.keys(copied).length) wrapper.bindings = copied
+  }
   if (source.styleRefs && Object.keys(source.styleRefs).length) wrapper.styleRefs = cloneValue(source.styleRefs)
   if (source.variableModes && Object.keys(source.variableModes).length) wrapper.variableModes = cloneValue(source.variableModes)
   if (source.sketchLayerStyleOverridden) wrapper.sketchLayerStyleOverridden = true

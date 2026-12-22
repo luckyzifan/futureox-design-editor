@@ -44,13 +44,19 @@ function residentGrid(view: Bounds, count: number, candidates: number) {
   return {words, column, row}
 }
 
+function outsideViewport(tile: RasterTile, viewport: Bounds) {
+  const g = tile.gutter ?? 1, x = tile.x - (tile.phaseX || 0), y = tile.y - (tile.phaseY || 0)
+  return (x + tile.width - g) / tile.zoom <= viewport.x || (y + tile.height - g) / tile.zoom <= viewport.y ||
+    (x + g) / tile.zoom >= viewport.x + viewport.width || (y + g) / tile.zoom >= viewport.y + viewport.height
+}
+
 /** Repair holes first, then visibly undersampled regions, then already-sharp
  * regions needing a new exact key. A whole-page overview supplies continuity,
  * not sharpness. Preserve distance order within each tier and retain every
  * original tile, density, and preparation/filter guard. */
 export function prioritizeUncoveredTiles(tiles: RasterTile[], residents: RasterTile[], viewport: Bounds,
   priorities?: Map<RasterTile, TileFillPriority>) {
-  if (!residents.length) {
+  if (!residents.length && !tiles.some(tile => outsideViewport(tile, viewport))) {
     if (priorities) for (const tile of tiles) priorities.set(tile, 0)
     return tiles
   }
@@ -65,6 +71,7 @@ export function prioritizeUncoveredTiles(tiles: RasterTile[], residents: RasterT
     residentBottom[i] = (tile.y + tile.height - g - phaseY) / tile.zoom
   }
   const uncovered: RasterTile[] = [], coarse: RasterTile[] = [], sharp: RasterTile[] = []
+  const outside: RasterTile[] = []
   const local: RasterTile[] = []
   const grid = residentGrid(viewport, residentCount, tiles.length)
   for (let index = 0; index < tiles.length; index++) {
@@ -75,7 +82,7 @@ export function prioritizeUncoveredTiles(tiles: RasterTile[], residents: RasterT
     const right = Math.min(viewport.x + viewport.width, (tile.x + tile.width - gutter - (tile.phaseX || 0)) / tile.zoom)
     const bottom = Math.min(viewport.y + viewport.height, (tile.y + tile.height - gutter - (tile.phaseY || 0)) / tile.zoom)
     const bounds = { x, y, width: right - x, height: bottom - y }
-    if (right <= x || bottom <= y) { sharp.push(tile); priorities?.set(tile, 2); continue }
+    if (right <= x || bottom <= y) { outside.push(tile); priorities?.set(tile, 2); continue }
     // Reject off-region residents before the union walk. The bounded history
     // can contain many tiles elsewhere on a large page; they cannot help this
     // candidate and must not multiply its coverage-sweep cost.
@@ -110,5 +117,5 @@ export function prioritizeUncoveredTiles(tiles: RasterTile[], residents: RasterT
   }
   // Keep the allocation-free, original-order path when all work has one tier.
   if (uncovered.length === tiles.length || coarse.length === tiles.length || sharp.length === tiles.length) return tiles
-  return [...uncovered, ...coarse, ...sharp]
+  return [...uncovered, ...coarse, ...sharp, ...outside]
 }

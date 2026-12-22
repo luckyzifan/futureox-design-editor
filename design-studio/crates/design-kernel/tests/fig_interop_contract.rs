@@ -1752,8 +1752,10 @@ fn figma_document_pages_styles_component_set_and_save_open() {
             .unwrap()
             .contains("collection/color")
     );
+    assert_eq!(system.styles["fig-2-12"].kind, "grid");
+    assert_eq!(system.styles["fig-2-12"].name, "Columns");
     assert!(
-        receipt["notes"]
+        !receipt["notes"]
             .as_array()
             .unwrap()
             .iter()

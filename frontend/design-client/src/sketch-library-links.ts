@@ -97,7 +97,7 @@ export function bindLibraryActions(editor: Editor, next: LibraryActions) {
 }
 
 export function editLibrary(editor: Editor, link: LinkedAsset) {
-  if (interfacePreference.getSnapshot().uiMode === 'sketch') actions.get(editor)?.edit(link)
+  actions.get(editor)?.edit(link)
 }
 
 export function visitSketchSource(editor: Editor, source: string, instance: string) {

@@ -1,3 +1,4 @@
+import { useRef } from 'react'
 import { usePropertyText } from './property-interface-messages'
 import { InputFamily } from './input-diagnostics'
 import { isRelativeNumericExpression, propertyExpression, propertyUnit, type NumericUnit } from './numeric-expression'
@@ -25,6 +26,7 @@ export function MixedNumberField({ label, value, onChange, min = -1e6, max = 1e6
   onExpression?: (expression: string) => void
 }) {
   const { tr } = usePropertyText()
+  const resetDraft = useRef<(() => void) | null>(null)
   if (value !== undefined) return <NumberField unitDescription={unitDescription} historyLabel={historyLabel} unit={unit} unitSuffix={unitSuffix} diagnosticFamily={diagnosticFamily} label={label} caption={caption} formatValue={formatValue} value={value} min={min} max={max} step={step} clampMinimum={clampMinimum} clampRelative={clampRelative} onChange={onChange} />
   const parsed = (text: string, base = 0) => { try { return propertyExpression(text, base, unit) } catch { return NaN } }
   const valid = (text: string) => {
@@ -38,7 +40,7 @@ export function MixedNumberField({ label, value, onChange, min = -1e6, max = 1e6
   const stepDelta = (shiftKey: boolean, altKey: boolean) => fieldStepDelta(unit, step, shiftKey, altKey)
   const shownCaption = caption === undefined ? label : tr(caption)
   const resolvedSuffix = unitSuffix ?? (unit === 'percent' ? '%' : unit === 'angle' ? '°' : undefined)
-  return <label className="number-field mixed-field"><span title={label}>{shownCaption}{unitDescription && <small title={unitDescription}>＊</small>}</span><DraftInput key="mixed" diagnosticFamily={InputFamily.mixed}
+  return <label className="number-field mixed-field"><span title={label}>{shownCaption}{unitDescription && <small title={unitDescription}>＊</small>}</span><DraftInput key="mixed" diagnosticFamily={InputFamily.mixed} resetRef={resetDraft}
     aria-label={label} aria-description={[tr("所选图层的数值不同；输入数值可同时修改"), unitDescription].filter(Boolean).join("；")} title={unitDescription} value="" placeholder={tr("混合")}
     inputMode="decimal" normalize={(text) => text.trim()} validate={(text) => text === '' || valid(text)}
     onKeyDown={(event) => {
@@ -68,13 +70,17 @@ export function MixedNumberField({ label, value, onChange, min = -1e6, max = 1e6
         } else {
           expr = `(${current})${sign}${delta}`
         }
-        if (valid(expr)) onExpression(expr)
+        if (valid(expr)) {
+          onExpression(expr)
+          resetDraft.current?.()
+        }
         return
       }
       const base = parsed(current, 0)
       if (!Number.isFinite(base)) return
       const next = Math.max(min, Math.min(max, base + (event.key === 'ArrowUp' ? delta : -delta)))
       onChange(next)
+      resetDraft.current?.()
     }}
     onCommit={(text) => {
       if (text.trim()) {
