@@ -1,4 +1,5 @@
 import { expect, test, vi } from 'vitest'
+import { ResidentImages } from './gpu/renderer-image-atlas'
 import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { stripTypeScriptTypes } from 'node:module'
@@ -652,4 +653,21 @@ test('distinct requested large-image levels share a disk identity and respect ex
   expect(s.cache.get(s.context.scope, 'f:L2:' + image)).toBeUndefined()
   expect(s.cache.get(s.context.scope, 'f:L3:' + image)?.width).toBe(8)
   expect(s.persistence.read).toHaveBeenCalledTimes(3)
+})
+
+test('uploaded hints distinguish source levels, aliases, atlas slots, adjustments and windows', () => {
+  const images = new ResidentImages()
+  const image = uri(7) + 'x'.repeat(1024)
+  const base = images.variantBase(image)
+  const surface = { imageUri: image } as Parameters<typeof images.set>[1]
+  images.set(base + '#window/0', surface)
+  images.set(base + '#2~adjusted', surface)
+  expect(images.hasLevel(image, 0)).toBe(false)
+  expect(images.hasLevel(image, 2)).toBe(false)
+  images.set(base + '#2@a', surface)
+  expect(images.hasLevel(image, 2)).toBe(true)
+  expect(images.hasLevel(image, 3)).toBe(false)
+  expect(images.hasLevel(image + 'other', 2)).toBe(false)
+  images.clear()
+  expect(images.hasLevel(image, 2)).toBe(false)
 })

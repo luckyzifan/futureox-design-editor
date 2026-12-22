@@ -428,6 +428,10 @@ export class SceneImageHydration {
     for (const uri of images) {
       check()
       if (!persistentCandidate(uri)) continue
+      // A resident full plane already fits, so no oversized mip discovery
+      // is needed. Avoid reparsing the source header on every warm packet.
+      const baseKey = planeKey(uri, byte, 0)
+      if (this.cache.get(scope, baseKey) || this.attempted.has(baseKey)) continue
       const size = sourceBitmapDimensions(uri)
       let levels: Iterable<number> = [0]
       if (size && size[0] * size[1] * bytesPerPixel + (uri.length + 2) * 2 + 128 > this.cache.limit) {
@@ -465,8 +469,9 @@ export class SceneImageHydration {
       }
       let persistentKey: string | undefined
       for (const level of levels) {
-        const key = planeKey(uri, byte, level)
-        if (this.cache.get(scope, key) || this.attempted.has(key) || uploaded?.(uri, level)) continue
+        const key = level ? planeKey(uri, byte, level) : baseKey
+        if (level && (this.cache.get(scope, key) || this.attempted.has(key))) continue
+        if (uploaded?.(uri, level)) continue
         const bytes = key.length * 2 + 128
         if (this.attempted.size >= this.limits.entries || this.readBytes >= this.limits.readBytes) return
         if (bytes > this.limits.keyBytes - this.keyBytes) continue
