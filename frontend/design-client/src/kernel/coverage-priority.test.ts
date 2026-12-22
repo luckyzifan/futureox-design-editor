@@ -65,3 +65,15 @@ test('tiny degenerate tile bounds retain the sweep semantics instead of the empt
   expect(ordered.map(t=>t.key)).toEqual(['tiny-width','uncovered','tiny-height'])
   expect(ordered.map(t=>priorities.get(t))).toEqual([0,0,2])
 })
+
+test('grid repair matches the unindexed scan for fractional phases and mixed densities', () => {
+  const view = {x: -173.5, y: -227.75, width: 2749, height: 1537}
+  const tiles = planTiles(view, 1.5).map(t => ({ ...t, phaseX: .125, phaseY: .75 }))
+  const residents = [...tiles.filter((_, i) => i % 3 === 1), ...planTiles(view, .75).slice(0, 3)]
+  const far = Array.from({length: 97}, (_, i) => ({...tiles[0], x: i * 512 - 60000, key: 'far' + i}))
+  const expected = new Map(), actual = new Map()
+  const order = prioritizeUncoveredTiles(tiles, residents, view, expected)
+  const indexed = prioritizeUncoveredTiles(tiles, [...far.slice(0,31), ...residents, ...far.slice(31)], view, actual)
+  expect(indexed).toEqual(order)
+  expect(actual).toEqual(expected)
+})
