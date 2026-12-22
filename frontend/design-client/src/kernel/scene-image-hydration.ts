@@ -1,8 +1,8 @@
 import {KERNEL_ERROR_CODES} from './error-codes'
 import {sourceBitmapPayload} from './source-bitmap-loader'
-import { decodeSourceJpeg, decodeSrgbBand } from './image-codecs'
+import { decodeSourceJpeg, decodeSrgbBand, sampledImageLevel } from './image-codecs'
 import { DecodedImageCache, decodedImageScope, validDecodedImage, type DecodedImage, type DecodedImageOwner } from './decoded-image-cache'
-import { sceneIndex } from './gpu/scene-index'
+import { imageUsesFor, sceneIndex } from './gpu/scene-index'
 import type { GpuScene } from './gpu/types'
 import { largePngRowCandidate, nativeImageRows, sourceBitmapDimensions } from './image-row-source'
 import { EMBEDDED_RASTER_URI_PREFIX } from '../embedded-raster'
@@ -22,7 +22,7 @@ export type ImageDecoder = {
   image_linear(uri: string): Float32Array
   image_linear_at_level(uri: string, level: number): Float32Array
 }
-export type ImageContext = { kernel: ImageDecoder; scope: string; settings: string; current?: () => boolean;
+export type ImageContext = { imageMips?: boolean; kernel: ImageDecoder; scope: string; settings: string; current?: () => boolean;
   /** Worker-issued after exact snapshot/derivation admission, never a file ID. */
   resourceOwner?: DecodedImageOwner;
   /** Worker-owned document/resource/kernel fence, independent of one request. */
@@ -49,6 +49,18 @@ export function imageLoaderResidencyOwner(loader: unknown): ImageResidencyOwner 
   return typeof loader === 'function' ? loaderResidency.get(loader)?.() : undefined
 }
 
+const persistentCandidate = (uri: string) => uri.length < 2_000_000 && EMBEDDED_RASTER_URI_PREFIX.test(uri)
+const persistentLevelKey = (key: string, level: number) => level ? key + '/mip/' + level : key
+const planeKey = (uri: string, byte: boolean, level: number) =>
+  (byte ? 'b:' : 'f:') + (level ? 'L' + level + ':' : '') + uri
+
+/** Routing hints never authorize a texture. Only decoded, exact requested
+ * levels use these keys. Keep oversized base planes out of the disk LRU. */
+function largeBase(uri: string, byte: boolean, budget: number) {
+  const dims = sourceBitmapDimensions(uri)
+  if (dims && dims[0] * dims[1] * (byte ? 4 : 16) + uri.length * 2 + 132 > budget) return dims
+}
+
 const PNG_ROW_FALLBACK_RE = /unrotated|orientation|noninterlaced still image|expanded 8-bit or 16-bit|Invalid PNG signature|do not match the declared|High-precision bitmap requires a color-managed document/i
 function isPngRowFallbackError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : String(error)
@@ -69,16 +81,17 @@ export function managedSceneImageLoader(cache: DecodedImageCache, context: () =>
     }
     if (!current) throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
   }
-  const load = (uri: string, byte = false, level = 0) => {
+  const load = (uri: string, byte = false, level = 0, dimensionsOnly = false) => {
     const next = context()
     checkRequest(next)
     if (next.ownerCurrent && !next.ownerCurrent()) {
       revokeOwner(retained?.owner); retained = undefined; throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
     }
+    const source = uri
     uri=sourceBitmapPayload(uri)
     const { kernel, scope, settings } = next
     cache.begin(scope)
-    const key = level > 0 ? `${byte ? 'b' : 'f'}:L${level}:${uri}` : `${byte ? 'b' : 'f'}:${uri}`
+    const key = planeKey(uri, byte, level)
     const hit = cache.get(scope, key)
     if (hit) return byte
       ? { width: hit.width, height: hit.height, pixels: new Float32Array(0), bytes: hit.data as Uint8Array }
@@ -103,6 +116,7 @@ export function managedSceneImageLoader(cache: DecodedImageCache, context: () =>
     let width:number,height:number,data:Uint8Array|Float32Array
     try {
       [width,height] = JSON.parse(level > 0 ? kernel.image_info_at_level(uri, level) : kernel.image_info(uri)) as [number,number]
+      if (dimensionsOnly) return {width, height, pixels: new Float32Array(0)}
       data = byte
         ? level > 0 ? kernel.image_rgba8_at_level(uri, level) : kernel.image_rgba8(uri)
         : level > 0 ? kernel.image_linear_at_level(uri, level) : kernel.image_linear(uri)
@@ -121,12 +135,13 @@ export function managedSceneImageLoader(cache: DecodedImageCache, context: () =>
       throw error
     }
     const image = { width, height, data }
-    cache.set(scope, key, image)
-    if (level === 0) {
+    const admitted = cache.set(scope, key, image)
+    if (admitted && source === uri && persistentCandidate(uri) &&
+        (level === 0 || largeBase(uri, byte, cache.limit))) {
       // The captured settings and immutable pixels still certify a persistent
       // write after a lane change; it must never mutate the new lane's residency.
       void persistence.key(uri, byte ? 'byte' : 'linear', settings).then(key => {
-        if (key) persistence.write(key, image)
+        if (key) persistence.write(persistentLevelKey(key, level), image)
       }).catch(() => { /* Optional persistence never fails a render. */ })
     }
     return byte ? { width, height, pixels: new Float32Array(0), bytes: data as Uint8Array }
@@ -213,7 +228,12 @@ export function managedSceneImageLoader(cache: DecodedImageCache, context: () =>
     cache.set(next.scope, key, { width: output.w, height: output.h, data })
     return data
   }
-  return Object.assign(load,{projectGaussian,straightSrgb8:(uri:string)=>{
+  const dimensions = (uri: string, byte: boolean): [number, number] => {
+    const image = load(uri, byte, 0, true)
+    try { return [image.width, image.height] }
+    finally { if ('dispose' in image) image.dispose?.() }
+  }
+  return Object.assign(load,{dimensions,projectGaussian,straightSrgb8:(uri:string)=>{
     const next=context(),current=()=>{checkRequest(next);if(next.ownerCurrent&&!next.ownerCurrent())throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)}
     current();cache.begin(next.scope);uri=sourceBitmapPayload(uri)
     const key='straight-srgb8:'+uri,hit=cache.get(next.scope,key)
@@ -401,30 +421,56 @@ export class SceneImageHydration {
     this.cache.begin(scope)
     if (this.unavailable) return
     const variant = scene.floatCompositing || scene.colorManagement ? 'linear' : 'byte'
-    for (const uri of sceneIndex(scene).images) {
+    const byte = variant === 'byte'
+    const images = sceneIndex(scene).images
+    let largeMips: Map<string, number> | undefined
+    for (const uri of images) {
       check()
-      const key = `${variant === 'byte' ? 'b' : 'f'}:${uri}`
+      if (!persistentCandidate(uri)) continue
+      let key = planeKey(uri, byte, 0)
       if (this.cache.get(scope, key) || this.attempted.has(key) || uploaded?.(uri)) continue
-      // Long/invalid sources are still validated by the renderer. Skipping
-      // optional acceleration must not become a different source-error policy.
-      if (uri.length >= 2_000_000 || !EMBEDDED_RASTER_URI_PREFIX.test(uri)) continue
+      const size = sourceBitmapDimensions(uri)
+      const bytesPerPixel = byte ? 4 : 16
+      let level = 0
+      if (size && size[0] * size[1] * bytesPerPixel + key.length * 2 + 128 > this.cache.limit) {
+        // Only consider mips actually requested by this packet. An uncertain
+        // hint is a disk miss; authoritative sampling still uses baseDims.
+        if (!largeMips) {
+          largeMips = new Map()
+          for (const [id, kind, i] of imageUsesFor(images)) {
+            const node = scene.nodes[id]
+            const paint = kind === 0 ? node?.fills[i] : node?.strokes[i]?.paint
+            if (!paint?.image || !persistentCandidate(paint.image) || largeMips.has(paint.image) ||
+                !(this.context.imageMips || paint.sketchBitmapSampling)) continue
+            if (largeMips.size >= this.limits.entries) break
+            const dims = paint.image === uri ? size : largeBase(paint.image, byte, this.cache.limit)
+            if (!dims) continue
+            try {
+              const mip = sampledImageLevel(node, paint, dims, !!this.context.imageMips)
+              if (mip > 0) largeMips.set(paint.image, mip)
+            } catch { continue } // Renderer still validates every required sample.
+          }
+        }
+        level = largeMips.get(uri) ?? 0
+        if (!level) continue
+        key = planeKey(uri, byte, level)
+        if (this.cache.get(scope, key) || this.attempted.has(key)) continue
+      }
       const bytes = key.length * 2 + 128
       if (this.attempted.size >= this.limits.entries || bytes > this.limits.keyBytes - this.keyBytes ||
           this.readBytes >= this.limits.readBytes) return
-      this.attempted.add(key); this.keyBytes += bytes
-      // A full decoded plane that cannot fit either allowance cannot be
-      // restored. Native decoding still validates the actual stream.
-      if (scene.sourceImageDisplay) {
-        const size = sourceBitmapDimensions(uri)
-        if (size && size[0] * size[1] * (variant === 'linear' ? 16 : 4) >
-            Math.min(this.cache.limit, this.limits.readBytes - this.readBytes)) continue
+      if (size) {
+        const area = Math.ceil(size[0] / 2 ** level) * Math.ceil(size[1] / 2 ** level)
+        if (area * bytesPerPixel + bytes > this.cache.limit ||
+            area * bytesPerPixel > this.limits.readBytes - this.readBytes) continue
       }
+      this.attempted.add(key); this.keyBytes += bytes
       let persistentKey: string | undefined
       try { persistentKey = await this.persistence.key(uri, variant, settings) } catch { /* Cache miss. */ }
       check()
       if (!persistentKey) { this.unavailable = true; return }
       let record: DecodedImage | undefined
-      try { record = await this.persistence.read(persistentKey) } catch { /* Cache miss. */ }
+      try { record = await this.persistence.read(persistentLevelKey(persistentKey, level)) } catch { /* Cache miss. */ }
       check()
       // Charge every returned typed payload, including wrong-variant records,
       // before admission. Malformed records rejected inside persistence remain
@@ -436,6 +482,8 @@ export class SceneImageHydration {
         this.readBytes += readBytes
       }
       if (!validDecodedImage(record) || !(variant === 'byte' ? record.data instanceof Uint8Array : record.data instanceof Float32Array)) continue
+      if (level && size && (record.width !== Math.ceil(size[0] / 2 ** level) ||
+          record.height !== Math.ceil(size[1] / 2 ** level))) continue
       this.cache.set(scope, key, record)
     }
   }

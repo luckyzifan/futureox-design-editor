@@ -67,6 +67,16 @@ fn image_at_generates_a_lazy_deterministic_chain() {
 }
 
 #[test]
+fn one_texel_mip_clamps_to_the_pinned_base() {
+    let uri = gradient_png(1, 1);
+    let mut images = Images::default();
+    images.set_mip_enabled(true);
+    let base = images.image(&uri).unwrap();
+    assert!(Arc::ptr_eq(&base, &images.image_at(&uri, 9).unwrap()));
+    assert_eq!(images.resident_pixels(), 1);
+}
+
+#[test]
 fn image_at_requires_the_mip_switch() {
     let uri = gradient_png(4, 4);
     let mut images = Images::default();

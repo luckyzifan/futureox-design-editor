@@ -447,7 +447,8 @@ test('a decoded plane that cannot fit the source cache skips the persistent key 
   expect(s.persistence.read).not.toHaveBeenCalled()
   const ordinary=setup({limit:2048})
   await ordinary.hydration.hydrate(scene([source],true))
-  expect(ordinary.persistence.key).toHaveBeenCalledOnce()
+  expect(ordinary.persistence.key).not.toHaveBeenCalled()
+  expect(ordinary.persistence.read).not.toHaveBeenCalled()
 })
 
 test('sampleWindow caches compact PNG straight-sRGB8 bands and declines ICC-profiled PNGs safely', () => {
@@ -568,4 +569,65 @@ test('sampleWindow caches compact PNG straight-sRGB8 bands and declines ICC-prof
   } finally {
     engine.free()
   }
+})
+
+test('cold dimension probes omit pixel extraction and writeback', () => {
+  const s = setup()
+  expect(s.load.dimensions?.(uri(10), false)).toEqual([2,2])
+  expect(s.kernel.image_info).toHaveBeenCalledOnce()
+  expect(s.kernel.image_linear).not.toHaveBeenCalled()
+  expect(s.persistence.key).not.toHaveBeenCalled()
+  expect(s.cache.size).toBe(0)
+  s.load(uri(10), false)
+  expect(s.kernel.image_linear).toHaveBeenCalledOnce()
+  expect(s.load.dimensions?.(uri(10), false)).toEqual([2,2])
+  expect(s.kernel.image_info).toHaveBeenCalledTimes(2)
+})
+
+test('oversized planes and long embedded URIs cannot schedule unusable persistent writes', () => {
+  const s = setup({limit: 512})
+  s.kernel.image_info.mockReturnValue('[16,16]')
+  s.kernel.image_rgba8.mockReturnValue(new Uint8Array(1024))
+  s.load(uri(42), true)
+  expect(s.persistence.key).not.toHaveBeenCalled()
+  const large = setup()
+  large.load(uri(1) + 'A'.repeat(2_000_000), true)
+  expect(large.persistence.key).not.toHaveBeenCalled()
+})
+
+test('long image aliases stay distinct for mips, atlas slots and adjustment variants', () => {
+  const renderer = new GpuRenderer({ scratchBytes: 0 } as any, true) as any
+  const a = uri(1) + 'A'.repeat(1024), b = a + 'B'
+  const keys = [renderer.imageKey(a, 1, false), renderer.imageKey(b, 1, false),
+    renderer.imageKey(a, 2, false), renderer.imageKey(a, 1, true), renderer.imageKey(a, 1, false, { exposure: 0.5 })]
+  expect(new Set(keys).size).toBe(keys.length)
+  expect(keys.every(k => k.length < 256)).toBe(true)
+  expect(renderer.imageKey(a, 1, false)).toBe(keys[0])
+  renderer.images.clear()
+  expect(renderer.imageKey(a, 1, false)).not.toBe(keys[0])
+})
+
+test('only a matching requested mip can restore a large source from disk', async () => {
+  const rgba = new Uint8Array(64 * 64 * 4).fill(255)
+  const image = 'data:image/png;base64,' + Buffer.from(encode_png_rgba(64,64,rgba)).toString('base64')
+  const engine = new VectorEngine()
+  try {
+    engine.load_document(JSON.stringify(blank()))
+    engine.set_image_mips(true)
+    const cache = new DecodedImageCache(8192)
+    const context = {kernel: engine, scope: 'scope', settings: engine.color_settings(), imageMips: true}
+    const disk = new Map<string,DecodedImage>()
+    const persistence = { key: async () => 'asset', read: async (key:string) => disk.get(key),
+      write: (key:string, value:DecodedImage) => { disk.set(key, value) } }
+    const load = managedSceneImageLoader(cache, () => context, persistence)
+    const packet = scene([image], true)
+    Object.assign(packet.nodes['0'], { rect: packet.extent, size: [16,16] })
+    const expected = load(image, false, 2).pixels
+    await Promise.resolve()
+    expect([...disk.keys()]).toEqual(['asset/mip/2'])
+    cache.clear()
+    await new SceneImageHydration(cache, context, persistence, () => true).hydrate(packet)
+    expect(cache.get(context.scope, 'f:L2:' + image)?.data).toBe(expected)
+    expect(cache.get(context.scope, 'f:' + image)).toBeUndefined()
+  } finally { engine.free() }
 })

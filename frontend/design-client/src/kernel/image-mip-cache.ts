@@ -134,6 +134,16 @@ export async function readCachedImage(key: string): Promise<CachedImage | undefi
       request.onerror = () => reject(request.error ?? new Error('image cache read failed'))
     })
     if (!validDecodedImage(record) || record.data.buffer.byteLength > MAX_STORE_BYTES) return undefined
+    // Refresh only metadata, at most once a minute per record. Do not
+    // reinsert an entry deleted while this read was in flight.
+    void modifyCache((_, metadata) => {
+      const get = metadata.get(key)
+      get.onsuccess = () => {
+        const entry = get.result
+        const now = Date.now()
+        if (entry && now - entry.lastUsed >= 60_000) metadata.put({ ...entry, lastUsed: now })
+      }
+    }).catch(() => undefined)
     return record
   } catch {
     return undefined
