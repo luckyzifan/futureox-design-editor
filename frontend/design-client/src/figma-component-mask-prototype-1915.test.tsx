@@ -165,6 +165,11 @@ test('play prototype opens a device frame, flow list, zoom controls, and the var
   const player = document.querySelector<HTMLElement>('.prototype-player')!
   expect(player.getAttribute('data-presentation')).toBe('true')
   expect(player.getAttribute('data-presented-frame')).toBe(variant.id)
+  // Hotspot hints stay off while idle and flash when clicking non-hotspot stage area (#5057).
+  expect(player.getAttribute('data-hotspot-hints')).toBeNull()
+  await act(async () => {
+    document.querySelector<HTMLElement>('[data-testid="prototype-viewport"]')?.click()
+  })
   expect(player.getAttribute('data-hotspot-hints')).toBe('true')
   expect(document.querySelector('[data-testid="prototype-device-select"]')).not.toBeNull()
   const sidebarToggle = document.querySelector<HTMLButtonElement>('[data-testid="prototype-sidebar-toggle"]')

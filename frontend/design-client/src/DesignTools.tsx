@@ -799,7 +799,6 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                         ? undefined
                                         : n.id,
                                   ...(selected === 'media' ? { mediaAction: 'toggle' as const } : {}),
-                                  ...(selected === 'swap-overlay' ? { overlayPosition: { origin: 'center' as const, padding: 24, background: true } } : {}),
                                   value:
                                     selected === 'set-variable' &&
                                     Object.keys(system.variables).length
@@ -1153,13 +1152,18 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                           {(a.kind === 'overlay' || a.kind === 'swap-overlay') && (
                             <div className="overlay-position-editor">
                               <label className="prototype-inline-field">
-                                <span>{locale === 'en' ? 'Position' : '浮层位置'}</span>
+                                <span>{tr('浮层位置')}</span>
                                 <select
                                   aria-label={tr('浮层位置')}
-                                  value={a.overlayPosition?.origin || 'center'}
+                                  value={a.overlayPosition?.origin || (a.kind === 'swap-overlay' ? '' : 'center')}
                                   onChange={(ev) =>
                                     interaction(i, (e) => {
-                                      const origin = ev.target.value as NonNullable<
+                                      const raw = ev.target.value
+                                      if (a.kind === 'swap-overlay' && raw === '') {
+                                        delete e.actions[j].overlayPosition
+                                        return
+                                      }
+                                      const origin = raw as NonNullable<
                                         NonNullable<PrototypeAction['overlayPosition']>['origin']
                                       >
                                       const previous = a.overlayPosition
@@ -1168,12 +1172,13 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                         origin,
                                         x: origin === 'manual' ? (previous?.x ?? 0) : undefined,
                                         y: origin === 'manual' ? (previous?.y ?? 0) : undefined,
-                                        padding: previous?.padding ?? 24,
+                                        padding: previous?.padding ?? 0,
                                         background: previous?.background ?? true,
                                       }
                                     })
                                   }
                                 >
+                                  {a.kind === 'swap-overlay' && <option value="">{tr('继承当前浮层')}</option>}
                                   {[
                                     ['center', '居中'],
                                     ['top-left', '左上'],
@@ -1192,81 +1197,115 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                   ))}
                                 </select>
                               </label>
-                              {a.overlayPosition?.origin === 'manual' && (
-                                <>
-                                  <input
-                                    aria-label={tr('浮层 X 偏移')}
-                                    type="number"
-                                    value={a.overlayPosition.x ?? 0}
-                                    onChange={(ev) =>
-                                      interaction(i, (e) => {
-                                        e.actions[j].overlayPosition!.x = Number(ev.target.value)
-                                      })
-                                    }
-                                  />
-                                  <input
-                                    aria-label={tr('浮层 Y 偏移')}
-                                    type="number"
-                                    value={a.overlayPosition.y ?? 0}
-                                    onChange={(ev) =>
-                                      interaction(i, (e) => {
-                                        e.actions[j].overlayPosition!.y = Number(ev.target.value)
-                                      })
-                                    }
-                                  />
-                                </>
-                              )}
-                              <label className="check-row">
-                                <input
-                                  type="checkbox"
-                                  aria-label={tr('浮层背景遮罩')}
-                                  checked={a.overlayPosition?.background ?? true}
-                                  onChange={(ev) =>
-                                    interaction(i, (e) => {
-                                      e.actions[j].overlayPosition ??= {
-                                        origin: 'center',
-                                        padding: 24,
-                                        background: true,
-                                      }
-                                      e.actions[j].overlayPosition!.background = ev.target.checked
-                                    })
-                                  }
-                                />
-                                {tr('背景遮罩')}
-                              </label>
-                              {(a.overlayPosition?.background ?? true) && <div className="overlay-backdrop-row">
-                                <label>
-                                  {locale === 'en' ? 'Backdrop' : '遮罩色'}
-                                  <ColorSwatchPicker
-                                    label={locale === 'en' ? 'Overlay backdrop color' : '浮层遮罩颜色'}
-                                    value={a.overlayPosition?.backgroundColor ?? '#000000'}
-                                    onChange={color => interaction(i, e => {
-                                      e.actions[j].overlayPosition ??= { origin: 'center', padding: 24, background: true }
-                                      e.actions[j].overlayPosition.backgroundColor = color
-                                      if (e.actions[j].overlayPosition.backgroundOpacity === undefined) e.actions[j].overlayPosition.backgroundOpacity = 0.333
-                                    })}
-                                  />
-                                </label>
-                                <label>
-                                  {locale === 'en' ? 'Opacity %' : '透明度 %'}
-                                  <input type="number" min={0} max={100} step={1} aria-label={locale === 'en' ? 'Overlay backdrop opacity' : '浮层遮罩透明度'}
-                                    value={Math.round((a.overlayPosition?.backgroundOpacity ?? 0.333) * 100)}
-                                    onChange={ev => interaction(i, e => {
-                                      e.actions[j].overlayPosition ??= { origin: 'center', padding: 24, background: true }
-                                      const opacity = Number(ev.target.value) / 100
-                                      e.actions[j].overlayPosition.backgroundOpacity = Number.isFinite(opacity) ? Math.max(0, Math.min(1, opacity)) : 0.333
-                                    })} />
-                                </label>
-                              </div>}
-                              <label className="check-row">
-                                <input type="checkbox" aria-label={locale === 'en' ? 'Close when clicking outside' : '点击外部关闭浮层'}
-                                  checked={a.overlayPosition?.closeOnOutsideClick !== false}
-                                  onChange={ev => interaction(i, e => {
-                                    e.actions[j].overlayPosition ??= { origin: 'center', padding: 24, background: true }
-                                    e.actions[j].overlayPosition.closeOnOutsideClick = ev.target.checked
-                                  })} />
-                                {locale === 'en' ? 'Close when clicking outside' : '点击外部关闭'}
-                              </label>
+                              {(a.kind === 'overlay' || !!a.overlayPosition) && (() => {
+                                const origin = a.overlayPosition?.origin || 'center'
+                                return (
+                                  <>
+                                    {origin !== 'center' && origin !== 'manual' && (
+                                      <label className="prototype-inline-field">
+                                        <span>{tr('浮层边距')}</span>
+                                        <input
+                                          data-testid="overlay-padding-input"
+                                          aria-label={tr('浮层边距')}
+                                          type="number"
+                                          min={0}
+                                          max={200}
+                                          value={a.overlayPosition?.padding ?? 0}
+                                          onChange={(ev) =>
+                                            interaction(i, (e) => {
+                                              const parsed = Number(ev.target.value)
+                                              const nextPad = Number.isFinite(parsed) ? Math.max(0, Math.min(200, parsed)) : 0
+                                              e.actions[j].overlayPosition ??= {
+                                                origin,
+                                                padding: 0,
+                                                background: true,
+                                              }
+                                              e.actions[j].overlayPosition.padding = nextPad
+                                            })
+                                          }
+                                        />
+                                      </label>
+                                    )}
+                                    {origin === 'manual' && (
+                                      <>
+                                        <input
+                                          aria-label={tr('浮层 X 偏移')}
+                                          type="number"
+                                          value={a.overlayPosition?.x ?? 0}
+                                          onChange={(ev) =>
+                                            interaction(i, (e) => {
+                                              e.actions[j].overlayPosition ??= { origin: 'manual', x: 0, y: 0, padding: 0, background: true }
+                                              e.actions[j].overlayPosition.x = Number(ev.target.value)
+                                            })
+                                          }
+                                        />
+                                        <input
+                                          aria-label={tr('浮层 Y 偏移')}
+                                          type="number"
+                                          value={a.overlayPosition?.y ?? 0}
+                                          onChange={(ev) =>
+                                            interaction(i, (e) => {
+                                              e.actions[j].overlayPosition ??= { origin: 'manual', x: 0, y: 0, padding: 0, background: true }
+                                              e.actions[j].overlayPosition.y = Number(ev.target.value)
+                                            })
+                                          }
+                                        />
+                                      </>
+                                    )}
+                                    <label className="check-row">
+                                      <input
+                                        type="checkbox"
+                                        aria-label={tr('浮层背景遮罩')}
+                                        checked={a.overlayPosition?.background ?? true}
+                                        onChange={(ev) =>
+                                          interaction(i, (e) => {
+                                            e.actions[j].overlayPosition ??= {
+                                              origin: 'center',
+                                              padding: 0,
+                                              background: true,
+                                            }
+                                            e.actions[j].overlayPosition.background = ev.target.checked
+                                          })
+                                        }
+                                      />
+                                      {tr('背景遮罩')}
+                                    </label>
+                                    {(a.overlayPosition?.background ?? true) && <div className="overlay-backdrop-row">
+                                      <label>
+                                        {locale === 'en' ? 'Backdrop' : '遮罩色'}
+                                        <ColorSwatchPicker
+                                          label={locale === 'en' ? 'Overlay backdrop color' : '浮层遮罩颜色'}
+                                          value={a.overlayPosition?.backgroundColor ?? '#000000'}
+                                          onChange={color => interaction(i, e => {
+                                            e.actions[j].overlayPosition ??= { origin: 'center', padding: 0, background: true }
+                                            e.actions[j].overlayPosition.backgroundColor = color
+                                            if (e.actions[j].overlayPosition.backgroundOpacity === undefined) e.actions[j].overlayPosition.backgroundOpacity = 0.333
+                                          })}
+                                        />
+                                      </label>
+                                      <label>
+                                        {locale === 'en' ? 'Opacity %' : '透明度 %'}
+                                        <input type="number" min={0} max={100} step={1} aria-label={locale === 'en' ? 'Overlay backdrop opacity' : '浮层遮罩透明度'}
+                                          value={Math.round((a.overlayPosition?.backgroundOpacity ?? 0.333) * 100)}
+                                          onChange={ev => interaction(i, e => {
+                                            e.actions[j].overlayPosition ??= { origin: 'center', padding: 0, background: true }
+                                            const opacity = Number(ev.target.value) / 100
+                                            e.actions[j].overlayPosition.backgroundOpacity = Number.isFinite(opacity) ? Math.max(0, Math.min(1, opacity)) : 0.333
+                                          })} />
+                                      </label>
+                                    </div>}
+                                    <label className="check-row">
+                                      <input type="checkbox" aria-label={locale === 'en' ? 'Close when clicking outside' : '点击外部关闭浮层'}
+                                        checked={a.overlayPosition?.closeOnOutsideClick !== false}
+                                        onChange={ev => interaction(i, e => {
+                                          e.actions[j].overlayPosition ??= { origin: 'center', padding: 0, background: true }
+                                          e.actions[j].overlayPosition.closeOnOutsideClick = ev.target.checked
+                                        })} />
+                                      {locale === 'en' ? 'Close when clicking outside' : '点击外部关闭'}
+                                    </label>
+                                  </>
+                                )
+                              })()}
                             </div>
                           )}
                           <details className="action-advanced">
