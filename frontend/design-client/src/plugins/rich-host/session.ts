@@ -374,9 +374,11 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     const results: { method: string; result: unknown }[] = []
     for (let index = 0; index < operations.length; index += 400) {
       const chunk = operations.slice(index, index + 400)
+      findParentInDoc.invalidate(current.document)
       try {
         const applied = api.pluginDraftApply(current, chunk)
         current = { base: state.base, document: applied.document, pageId: applied.pageId, selection: applied.selection, dirty: true, newInstanceOverrides: state.newInstanceOverrides }
+        findParentInDoc.invalidate(current.document)
         results.push(...applied.results)
       } catch (error) {
         // The mutable draft may have been partially advanced by earlier hot
