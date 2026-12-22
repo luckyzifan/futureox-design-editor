@@ -5,6 +5,7 @@ import { framePlacementRight } from './frame-presets'
 import { apply, bounds, boxPoints } from './geometry'
 import type { DesignDocument, DesignNode } from './model'
 import { commitPendingEdits } from './pending-edits'
+import { sketchFrameAdjustsContent, sketchFrameContentPatches } from './sketch-frame-resize'
 import { sketchTemplateSection, tileSketchSection } from './sketch-sections'
 
 /** Library records remain source definitions. Placing a template always
@@ -18,7 +19,7 @@ export function sketchTemplates(doc:DesignDocument,graphic:boolean) {
       ? [{node,library:byId.get(node.id)}] : [])
 }
 
-export function placeSketchTemplate(editor:Editor,templateId:string) {
+export function placeSketchTemplate(editor:Editor,templateId:string,options?:{swap?:boolean}) {
   const pageId=editor.state.page, generation=editor.sessionGeneration
   if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor) ||
       editor.state.page!==pageId || editor.sessionGeneration!==generation) return
@@ -71,6 +72,21 @@ export function placeSketchTemplate(editor:Editor,templateId:string) {
     const placed=draft.nodes[placedId]
     placed.locked=false
     placed.visible=true
+    if (options?.swap && Number.isFinite(placed.width + placed.height) && placed.width > 0 && placed.height > 0 && placed.width !== placed.height) {
+      const nextWidth = placed.height
+      const nextHeight = placed.width
+      const contentPatches = !sketchFrameAdjustsContent(draft, placed)
+        ? sketchFrameContentPatches(draft, placedId, { width: nextWidth, height: nextHeight })
+        : undefined
+      placed.width = nextWidth
+      placed.height = nextHeight
+      if (contentPatches) {
+        for (const [childId, patch] of Object.entries(contentPatches)) {
+          const child = draft.nodes[childId]
+          if (child) Object.assign(child, patch)
+        }
+      }
+    }
     const [a,b,c,d]=source.transform
     if(section){
       const page=draft.pages.find(p=>p.id===pageId)!

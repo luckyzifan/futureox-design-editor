@@ -9,7 +9,7 @@ import { createShapeSeed } from './shape-creation'
 import { canvasActions, CanvasAction, ActionSource, ActionOutcome, ActionReason } from './canvas-action-diagnostics'
 import { sketchFrameAdjustsContent, sketchFrameContentPatches } from './sketch-frame-resize'
 
-export const sketchFrameCategories = { phone: '手机', tablet: '平板', desktop: '桌面', presentation: '演示文稿', watch: '手表', paper: '纸张', social: '社交媒体', plugin: '插件' } as const
+export const sketchFrameCategories = { phone: '手机', tablet: '平板', desktop: '桌面', presentation: '演示文稿', watch: '手表', paper: '纸张', social: '社交媒体' } as const
 export const frameCategories = {
   phone: '手机', tablet: '平板', desktop: '桌面', presentation: '演示文稿', watch: '手表',
   paper: '纸张', social: '社交媒体', plugin: 'Figma 社区', archive: '归档',
@@ -23,7 +23,6 @@ const sketchSlug = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, '
 // phone list, and give newer rows stable name-based IDs instead.
 const legacySketchPhoneIds: Readonly<Record<string, string>> = Object.freeze({
   'iPhone 13 mini': 'phone-0',
-  'iPhone SE': 'phone-1',
   'iPhone 13 Pro Max': 'phone-2',
   'iPhone 13 / 13 Pro': 'phone-3',
   'iPhone 11 Pro Max': 'phone-4',
@@ -32,12 +31,45 @@ const legacySketchPhoneIds: Readonly<Record<string, string>> = Object.freeze({
   'iPhone 8': 'phone-7',
   'Android Small': 'phone-8',
   'Android Large': 'phone-9',
-  'Google Pixel 2': 'phone-10',
-  'Google Pixel 2 XL': 'phone-11',
   'iPhone 17': 'phone-12',
   'iPhone 17 Air': 'phone-13',
   'iPhone 17 Pro': 'phone-14',
   'iPhone 17 Pro Max': 'phone-15',
+})
+// Legacy preset IDs retained for Figma archive & non-phone catalogues even after
+// Sketch modernized its device presets (#5153).
+const legacyFigmaPresetIds: Readonly<Record<string, string>> = Object.freeze({
+  ...legacySketchPhoneIds,
+  'iPhone SE': 'phone-1',
+  'Google Pixel 2': 'phone-10',
+  'Google Pixel 2 XL': 'phone-11',
+  'iPad mini 5': 'tablet-0',
+  'Surface Pro 4': 'tablet-1',
+  MacBook: 'desktop-0',
+  'MacBook Pro': 'desktop-1',
+  'Surface Book': 'desktop-2',
+  iMac: 'desktop-3',
+  'Macintosh 128k': 'desktop-4',
+  'Slide 16:9': 'presentation-0',
+  'Slide 4:3': 'presentation-1',
+  'Apple Watch 42mm': 'watch-0',
+  'Apple Watch 38mm': 'watch-1',
+  A4: 'paper-0',
+  A5: 'paper-1',
+  A6: 'paper-2',
+  Letter: 'paper-3',
+  Tabloid: 'paper-4',
+  'Twitter header': 'social-0',
+  'Facebook post': 'social-1',
+  'Facebook cover': 'social-2',
+  'Instagram post': 'social-3',
+  'Instagram story': 'social-4',
+  'Dribbble shot': 'social-5',
+  'Dribbble shot HD': 'social-6',
+  'LinkedIn cover': 'social-7',
+  'Plugin icon': 'plugin-0',
+  'Profile banner': 'plugin-1',
+  'Plugin / file cover': 'plugin-2',
 })
 const sketchGroups: PresetGroups = [
   ['phone', [
@@ -45,23 +77,36 @@ const sketchGroups: PresetGroups = [
     ['iPhone 16',393,852],['iPhone 16 Plus',430,932],['iPhone 16 Pro',402,874],['iPhone 16 Pro Max',440,956],
     ['iPhone 15',393,852],['iPhone 15 Plus',430,932],['iPhone 15 Pro',393,852],['iPhone 15 Pro Max',430,932],
     ['iPhone 14',390,844],['iPhone 14 Plus',428,926],['iPhone 14 Pro',393,852],['iPhone 14 Pro Max',430,932],
-    ['iPhone 13 mini',375,812],['iPhone SE',320,568],['iPhone 13 Pro Max',428,926],['iPhone 13 / 13 Pro',390,844],
+    ['iPhone SE',375,667],
+    ['Pixel 9',412,915],['Pixel 9 Pro',427,952],['Galaxy S25',412,915],['Android Compact',412,917],
+    ['iPhone 13 mini',375,812],['iPhone 13 Pro Max',428,926],['iPhone 13 / 13 Pro',390,844],
     ['iPhone 11 Pro Max',414,896],['iPhone 11 Pro / X',375,812],['iPhone 8 Plus',414,736],['iPhone 8',375,667],
-    ['Android Small',360,640],['Android Large',360,800],['Google Pixel 2',411,731],['Google Pixel 2 XL',411,823],
+    ['Android Small',360,640],['Android Large',360,800],
   ]],
-  ['tablet', [['iPad mini 5',768,1024],['Surface Pro 4',1368,912]]],
-  ['desktop', [['MacBook',1152,700],['MacBook Pro',1440,900],['Surface Book',1500,1000],['iMac',1280,720],['Macintosh 128k',512,342]]],
+  ['tablet', [
+    ['iPad mini 8.3"',744,1133],['iPad Air 11"',820,1180],['iPad Pro 11"',834,1194],
+    ['iPad Pro 13"',1032,1376],['Surface Pro 8',1440,960],
+  ]],
+  ['desktop', [
+    ['MacBook Air 13"',1280,832],['MacBook Air 15"',1440,932],['MacBook Pro 14"',1512,982],
+    ['MacBook Pro 16"',1728,1117],['Desktop 1440',1440,1024],['Desktop 1920',1920,1080],
+  ]],
   ['presentation', [['Slide 16:9',1920,1080],['Slide 4:3',1024,768]]],
-  ['watch', [['Apple Watch 42mm',156,195],['Apple Watch 38mm',136,170]]],
+  ['watch', [
+    ['Apple Watch Series 10 42mm',187,223],['Apple Watch Series 10 46mm',208,248],
+    ['Apple Watch Ultra 49mm',205,251],['Apple Watch 41mm',176,215],['Apple Watch 45mm',198,242],
+  ]],
   ['paper', [['A4',595,842],['A5',420,595],['A6',297,420],['Letter',612,792],['Tabloid',792,1224]]],
   ['social', [['Twitter header',1500,500],['Facebook post',1200,630],['Facebook cover',820,312],['Instagram post',1080,1350],['Instagram story',1080,1920],['Dribbble shot',400,300],['Dribbble shot HD',800,600],['LinkedIn cover',1584,396]]],
-  ['plugin', [['Plugin icon',128,128],['Profile banner',1680,240],['Plugin / file cover',1920,1080]]],
 ]
+const sketchModernizedCategories = new Set<FrameCategory>(['tablet', 'desktop', 'watch'])
 export const sketchFramePresets: readonly FramePreset[] = sketchGroups.flatMap(([category, entries]) =>
   entries.map(([name, width, height], index) => ({
     id: category === 'phone'
       ? legacySketchPhoneIds[name] ?? `sketch-phone-${sketchSlug(name)}`
-      : `${category}-${index}`,
+      : sketchModernizedCategories.has(category)
+        ? `sketch-${category}-${sketchSlug(name)}`
+        : `${category}-${index}`,
     category, name, width, height,
   })))
 
@@ -165,7 +210,7 @@ const previousPresetNames: Readonly<Record<string, string>> = {
   'iPhone Air': 'iPhone 17 Air',
   'X (Twitter) header': 'Twitter header',
 }
-const existingPresetIds = new Map(sketchFramePresets.filter(preset => !preset.id.startsWith('sketch-')).map(preset => [preset.name, preset.id]))
+const existingPresetIds = new Map(Object.entries(legacyFigmaPresetIds))
 export const framePresets: readonly FramePreset[] = figmaGroups.flatMap(([category, entries]) =>
   entries.map(([name, width, height]) => {
     const previousName = previousPresetNames[name] ?? name

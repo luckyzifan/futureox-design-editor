@@ -256,17 +256,236 @@ const BUILTIN_DATASETS_EN: SketchDataset[] = [
   },
 ]
 
+export const SKETCH_DATA_REGISTRY_KEY = 'forma.sketch-data-registry.v1'
+const MAX_GLOBAL_DATASETS = 64
+const MAX_GLOBAL_STORAGE_BYTES = 4 * 1024 * 1024
+
+type SketchDataRegistryState = Readonly<{
+  datasets: readonly SketchDataset[]
+  disabledIds: readonly string[]
+}>
+
+type PersistedSketchDataRegistry = {
+  version: 1
+  datasets?: unknown[]
+  disabledIds?: unknown[]
+}
+
+const EMPTY_DATA_REGISTRY: SketchDataRegistryState = Object.freeze({
+  datasets: Object.freeze([]),
+  disabledIds: Object.freeze([]),
+})
+
+let globalDataLoaded = false
+let globalDataRaw: string | null | undefined
+let globalDataState: SketchDataRegistryState = EMPTY_DATA_REGISTRY
+const globalDataListeners = new Set<() => void>()
+
+function globalDataStorage(): Pick<Storage, 'getItem' | 'setItem' | 'removeItem'> | undefined {
+  try {
+    return typeof localStorage === 'undefined' ? undefined : localStorage
+  } catch {
+    return undefined
+  }
+}
+
+function sanitizeStoredDataset(raw: unknown): SketchDataset | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const value = raw as Partial<SketchDataset>
+  if (
+    typeof value.id !== 'string' || !value.id || FORBIDDEN_KEYS.has(value.id) || value.id.startsWith('builtin-') ||
+    typeof value.name !== 'string' || !value.name.trim() ||
+    (value.kind !== 'text' && value.kind !== 'json' && value.kind !== 'images') ||
+    !Array.isArray(value.items)
+  ) return undefined
+  const items = value.items.filter((item): item is string => typeof item === 'string')
+  if (!items.length || items.length > MAX_DATASET_RECORDS) return undefined
+  const dataset: SketchDataset = {
+    id: value.id,
+    name: value.name.trim(),
+    kind: value.kind,
+    items,
+  }
+  if (value.kind === 'json' && Array.isArray(value.records) && value.records.length) {
+    const records: Record<string, string>[] = []
+    for (const row of value.records.slice(0, MAX_DATASET_RECORDS)) {
+      if (!row || typeof row !== 'object' || Array.isArray(row)) continue
+      const clean: Record<string, string> = {}
+      for (const [k, v] of Object.entries(row as Record<string, unknown>)) {
+        if (!k || FORBIDDEN_KEYS.has(k) || typeof v !== 'string') continue
+        clean[k] = v
+      }
+      if (Object.keys(clean).length) records.push(clean)
+    }
+    if (records.length) {
+      dataset.records = records
+      dataset.fields = Array.isArray(value.fields)
+        ? value.fields.filter((f): f is string => typeof f === 'string' && !FORBIDDEN_KEYS.has(f))
+        : [...new Set(records.flatMap(r => Object.keys(r)))]
+    }
+  }
+  return dataset
+}
+
+function loadGlobalDataRegistry() {
+  const store = globalDataStorage()
+  let raw: string | null = null
+  try { raw = store?.getItem(SKETCH_DATA_REGISTRY_KEY) ?? null } catch { raw = null }
+  if (globalDataLoaded && raw === globalDataRaw) return
+  globalDataLoaded = true
+  globalDataRaw = raw
+  if (!raw) {
+    globalDataState = EMPTY_DATA_REGISTRY
+    return
+  }
+  try {
+    const parsed = JSON.parse(raw) as Partial<PersistedSketchDataRegistry>
+    const seen = new Set<string>()
+    const datasets: SketchDataset[] = []
+    for (const entry of Array.isArray(parsed.datasets) ? parsed.datasets : []) {
+      const ds = sanitizeStoredDataset(entry)
+      if (!ds || seen.has(ds.id)) continue
+      seen.add(ds.id)
+      datasets.push(ds)
+      if (datasets.length >= MAX_GLOBAL_DATASETS) break
+    }
+    const disabledSet = new Set<string>()
+    for (const id of Array.isArray(parsed.disabledIds) ? parsed.disabledIds : []) {
+      if (typeof id === 'string' && id && !FORBIDDEN_KEYS.has(id)) disabledSet.add(id)
+    }
+    globalDataState = Object.freeze({
+      datasets: Object.freeze(datasets),
+      disabledIds: Object.freeze([...disabledSet]),
+    })
+  } catch {
+    globalDataState = EMPTY_DATA_REGISTRY
+  }
+}
+
+function notifyGlobalData() {
+  for (const listener of [...globalDataListeners]) listener()
+}
+
+function persistGlobalDataRegistry(next: SketchDataRegistryState): boolean {
+  globalDataLoaded = true
+  globalDataState = Object.freeze({
+    datasets: Object.freeze([...next.datasets]),
+    disabledIds: Object.freeze([...next.disabledIds]),
+  })
+  let saved = false
+  const store = globalDataStorage()
+  if (store) {
+    try {
+      const payload = JSON.stringify({ version: 1, datasets: globalDataState.datasets, disabledIds: globalDataState.disabledIds })
+      if (payload.length <= MAX_GLOBAL_STORAGE_BYTES) {
+        store.setItem(SKETCH_DATA_REGISTRY_KEY, payload)
+        globalDataRaw = payload
+        saved = true
+      }
+    } catch {
+      saved = false
+    }
+  }
+  notifyGlobalData()
+  return saved
+}
+
+export function sketchDataRegistrySnapshot(): SketchDataRegistryState {
+  loadGlobalDataRegistry()
+  return globalDataState
+}
+
+function onGlobalDataStorage(event: StorageEvent) {
+  if (event.key !== SKETCH_DATA_REGISTRY_KEY && event.key !== null) return
+  loadGlobalDataRegistry()
+  notifyGlobalData()
+}
+
+export function subscribeSketchDataRegistry(listener: () => void): () => void {
+  loadGlobalDataRegistry()
+  globalDataListeners.add(listener)
+  if (globalDataListeners.size === 1 && typeof window !== 'undefined') {
+    window.addEventListener('storage', onGlobalDataStorage)
+  }
+  return () => {
+    globalDataListeners.delete(listener)
+    if (!globalDataListeners.size && typeof window !== 'undefined') {
+      window.removeEventListener('storage', onGlobalDataStorage)
+    }
+  }
+}
+
+export function isSketchDatasetEnabled(id: string): boolean {
+  return !sketchDataRegistrySnapshot().disabledIds.includes(id)
+}
+
+export function setSketchDatasetEnabled(id: string, enabled: boolean): boolean {
+  if (!id || FORBIDDEN_KEYS.has(id)) return false
+  const current = sketchDataRegistrySnapshot()
+  const nextDisabled = enabled
+    ? current.disabledIds.filter(item => item !== id)
+    : current.disabledIds.includes(id) ? current.disabledIds : [...current.disabledIds, id]
+  return persistGlobalDataRegistry({ datasets: current.datasets, disabledIds: nextDisabled })
+}
+
+export function registerGlobalSketchDataset(dataset: SketchDataset): { saved: boolean; dataset: SketchDataset } {
+  if (!dataset.id || FORBIDDEN_KEYS.has(dataset.id) || dataset.id.startsWith('builtin-')) {
+    throw new Error('数据集 ID 无效或已存在')
+  }
+  const current = sketchDataRegistrySnapshot()
+  const copy = cloneValue(dataset)
+  const filtered = current.datasets.filter(item => item.id !== copy.id)
+  if (filtered.length >= MAX_GLOBAL_DATASETS) {
+    throw new Error(`全局数据集数量已达上限 (${MAX_GLOBAL_DATASETS})`)
+  }
+  const saved = persistGlobalDataRegistry({
+    datasets: [...filtered, copy],
+    disabledIds: current.disabledIds.filter(id => id !== copy.id),
+  })
+  return { saved, dataset: copy }
+}
+
+export function removeGlobalSketchDataset(id: string): boolean {
+  const current = sketchDataRegistrySnapshot()
+  const nextDatasets = current.datasets.filter(item => item.id !== id)
+  const nextDisabled = current.disabledIds.filter(item => item !== id)
+  if (nextDatasets.length === current.datasets.length && nextDisabled.length === current.disabledIds.length) {
+    return true
+  }
+  return persistGlobalDataRegistry({ datasets: nextDatasets, disabledIds: nextDisabled })
+}
+
+export function resetSketchDataDisabled(): boolean {
+  const current = sketchDataRegistrySnapshot()
+  if (!current.disabledIds.length) return !!globalDataStorage()
+  return persistGlobalDataRegistry({ datasets: current.datasets, disabledIds: [] })
+}
+
 function builtinDatasetsForLocale(locale?: 'zh-CN' | 'en'): SketchDataset[] {
   return locale === 'en' ? BUILTIN_DATASETS_EN : BUILTIN_DATASETS
 }
 
-export function listSketchDatasets(doc: DesignDocument, locale?: 'zh-CN' | 'en'): SketchDataset[] {
-  return [...builtinDatasetsForLocale(locale), ...Object.values(doc.designSystem?.sketchDatasets ?? {})]
+export function listSketchDatasets(
+  doc: DesignDocument,
+  locale?: 'zh-CN' | 'en',
+  options?: { includeDisabled?: boolean },
+): SketchDataset[] {
+  const registry = sketchDataRegistrySnapshot()
+  const disabled = options?.includeDisabled ? undefined : new Set(registry.disabledIds)
+  const byId = new Map<string, SketchDataset>()
+  for (const dataset of builtinDatasetsForLocale(locale)) byId.set(dataset.id, dataset)
+  for (const dataset of registry.datasets) byId.set(dataset.id, dataset)
+  for (const dataset of Object.values(doc.designSystem?.sketchDatasets ?? {})) byId.set(dataset.id, dataset)
+  const list = [...byId.values()]
+  return disabled ? list.filter(dataset => !disabled.has(dataset.id)) : list
 }
 
 function getSketchDataset(doc: DesignDocument, id: string, locale?: 'zh-CN' | 'en'): SketchDataset | undefined {
   const catalog = doc.designSystem?.sketchDatasets
-  return builtinDatasetsForLocale(locale).find(dataset => dataset.id === id) ?? (catalog && Object.hasOwn(catalog, id) ? catalog[id] : undefined)
+  if (catalog && Object.hasOwn(catalog, id)) return catalog[id]
+  const globalMatch = sketchDataRegistrySnapshot().datasets.find(dataset => dataset.id === id)
+  if (globalMatch) return globalMatch
+  return builtinDatasetsForLocale(locale).find(dataset => dataset.id === id)
 }
 
 function changeDataset(editor: Editor, label: string, edit: (draft: DesignDocument) => void) {
@@ -288,6 +507,7 @@ export function registerSketchDataset(editor: Editor, dataset: SketchDataset): S
 }
 
 export function removeSketchDataset(editor: Editor, id: string): void {
+  removeGlobalSketchDataset(id)
   if (!Object.hasOwn(editor.state.doc.designSystem?.sketchDatasets ?? {}, id)) return
   changeDataset(editor, '移除 Sketch Data 数据集', doc => {
     const library = doc.designSystem!.sketchDatasets!

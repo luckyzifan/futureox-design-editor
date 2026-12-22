@@ -85,7 +85,7 @@ export function assetLink(doc: DesignDocument, category: Category, id: string): 
 }
 
 export type LibraryActions = {
-  edit: (link: LinkedAsset) => void
+  edit: (link: LinkedAsset, options?: { fromHome?: boolean }) => void
   visit: (source: string, instance: string) => void
 }
 const actions = new WeakMap<Editor, LibraryActions>()
@@ -96,8 +96,8 @@ export function bindLibraryActions(editor: Editor, next: LibraryActions) {
   }
 }
 
-export function editLibrary(editor: Editor, link: LinkedAsset) {
-  actions.get(editor)?.edit(link)
+export function editLibrary(editor: Editor, link: LinkedAsset, options?: { fromHome?: boolean }) {
+  actions.get(editor)?.edit(link, options)
 }
 
 export function visitSketchSource(editor: Editor, source: string, instance: string) {

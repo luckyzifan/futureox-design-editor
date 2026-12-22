@@ -18,6 +18,13 @@ function preferences(): PrototypePreferences {
     return { follow: value?.follow !== false, floating: value?.floating === true }
   } catch { return { follow: true, floating: false } }
 }
+export function resetSketchPreviewPreferences(): boolean {
+  try {
+    if (typeof localStorage === 'undefined') return false
+    localStorage.removeItem(preferencesKey)
+    return true
+  } catch { return false }
+}
 
 /** Keep the independent window bound to one editor session. Selection
  * updates send an ID only. Never serialize a gesture or property preview. */
