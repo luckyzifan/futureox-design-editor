@@ -19,7 +19,7 @@ import {
 import { alignSelection, type alignmentAvailability } from './alignment-availability'
 import { figmaCommandTools, figmaDrawDocksFreehandOptions, figmaDrawUtilityTools, figmaToolbarTools } from './app-tool-catalog'
 import { boardShortcutContext, boardToolNames, type BoardTool } from './board-tools'
-import type { canvasText } from './canvas-interface-messages'
+import { canvasPhrase, type canvasText } from './canvas-interface-messages'
 import { toolGlyph, type GlyphIcon } from './chrome-icons'
 import { requestCommandSearch } from './command-search-session'
 import type { DesignToolsTab } from './DesignTools'
@@ -194,7 +194,7 @@ export function AppDesignToolbar({
         {ready && !showHome && !source?.nativeCanvas && !source?.openingPreview && !editor.interactionActive && ['rectangle', 'ellipse', 'polygon', 'star', 'frame', 'section', 'slice', 'line', 'arrow', 'pen', 'eraser'].includes(s.tool) && (
           <div className="creation-tool-hint" role="status">
             <b>{localizedToolLabel(s.tool, locale)}</b>
-            <span>{s.tool === 'pen' ? toolbarText.penToolHint : s.tool === 'eraser' ? toolbarText.eraserToolHint : s.tool === 'line' || s.tool === 'arrow' ? toolbarText.creationHintLine : toolbarText.creationHint}</span>
+            <span>{s.tool === 'pen' ? canvasPhrase('penToolHint', locale, shortcutContext.uiMode ?? 'figma', shortcutContext.platform) : s.tool === 'eraser' ? toolbarText.eraserToolHint : s.tool === 'line' || s.tool === 'arrow' ? toolbarText.creationHintLine : toolbarText.creationHint}</span>
           </div>
         )}
         <div className="tool-group">
