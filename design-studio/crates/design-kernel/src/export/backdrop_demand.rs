@@ -281,7 +281,7 @@ fn demand(
             else {
                 return Ok(None);
             };
-            if n.passes_backdrop() {
+            if doc.node_passes_backdrop(n) {
                 needed = needed.union(child_needed);
             }
             if let Some(fx) = backdrop {

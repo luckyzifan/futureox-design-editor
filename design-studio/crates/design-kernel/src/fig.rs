@@ -135,32 +135,9 @@ type FigArchive = (
     Vec<Vec<u8>>,
     Option<String>,
     Option<String>,
-    BTreeMap<String, String>,
+    retention::FigRetention,
 );
 
-/// Sketch-only line boxes a Futureox archive retained per node guid key
-/// (`sessionID:localID`). Bounded and allow-listed: an unknown value or an
-/// oversized map is ignored rather than trusted.
-fn retained_line_box_baselines(meta: &Value) -> BTreeMap<String, String> {
-    let Some(map) = meta
-        .get("futureox_text_line_box_baselines")
-        .and_then(Value::as_object)
-    else {
-        return BTreeMap::new();
-    };
-    map.iter()
-        .filter(|(key, _)| key.len() <= 40 && key.contains(':'))
-        .filter_map(|(key, value)| {
-            let value = value.as_str()?;
-            matches!(
-                value,
-                "nearest-point" | "sketch-font-leading" | "sketch-fixed-advance"
-            )
-            .then(|| (key.clone(), value.to_owned()))
-        })
-        .take(512)
-        .collect()
-}
 fn strip_image_ext(name: &str) -> &str {
     for ext in [".png", ".jpg", ".jpeg", ".webp", ".gif", ".tif", ".tiff"] {
         if name.len() > ext.len() && name[name.len() - ext.len()..].eq_ignore_ascii_case(ext) {
@@ -201,7 +178,7 @@ fn parse_fig_archive(bytes: &[u8]) -> Result<FigArchive, Error> {
             BTreeMap::new(),
             None,
             None,
-            BTreeMap::new(),
+            retention::FigRetention::default(),
         ));
     }
     let files = crate::interop::read_fig_zip_public(bytes).map_err(|e| Error::Io(e.to_string()))?;
@@ -218,7 +195,7 @@ type FigContainer = (
     BTreeMap<String, Vec<u8>>,
     Option<String>,
     Option<String>,
-    BTreeMap<String, String>,
+    retention::FigRetention,
 );
 
 fn parse_fig_files(files: BTreeMap<String, Vec<u8>>) -> Result<FigContainer, Error> {
@@ -237,12 +214,12 @@ fn parse_fig_files(files: BTreeMap<String, Vec<u8>>) -> Result<FigContainer, Err
     let generator = meta
         .as_ref()
         .and_then(|meta| meta["generator"].as_str().map(str::to_owned));
-    let baselines = if generator.as_deref() == Some("futureox-design") {
+    let retention = if generator.as_deref() == Some("futureox-design") {
         meta.as_ref()
-            .map(retained_line_box_baselines)
+            .map(retention::parse_fig_retention)
             .unwrap_or_default()
     } else {
-        BTreeMap::new()
+        retention::FigRetention::default()
     };
     let canvas = files
         .iter()
@@ -254,12 +231,12 @@ fn parse_fig_files(files: BTreeMap<String, Vec<u8>>) -> Result<FigContainer, Err
         take_archive_images(files),
         name,
         generator,
-        baselines,
+        retention,
     ))
 }
 
 fn finish_fig_archive(
-    (tree, images, name, generator, baselines): FigContainer,
+    (tree, images, name, generator, retention): FigContainer,
 ) -> Result<FigArchive, Error> {
     // kiwi blobs: {bytes: [u8]} entries carrying vector networks etc.
     let mut kiwi_blobs = Vec::new();
@@ -274,7 +251,7 @@ fn finish_fig_archive(
             }
         }
     }
-    Ok((tree, images, kiwi_blobs, name, generator, baselines))
+    Ok((tree, images, kiwi_blobs, name, generator, retention))
 }
 
 // ---------------------------------------------------------------------------
@@ -301,6 +278,7 @@ pub(crate) use paints_and_typography::{
 mod rich_text_and_grids;
 use rich_text_and_grids::*;
 pub(crate) use rich_text_and_grids::{apply_fig_text_lists, styled_text_runs};
+mod retention;
 mod canvas_assembly;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use canvas_assembly::import_fig_native_files;
@@ -3893,8 +3871,19 @@ impl FigImporter<'_> {
         if sizing.min_width > sizing.max_width || sizing.min_height > sizing.max_height {
             return Err(layout_unsupported("minSize/maxSize", "inverted bounds"));
         }
+        let bounded_auto_width = node.kind == "text"
+            && str_of(record, "textAutoResize") == Some("WIDTH_AND_HEIGHT")
+            && sizing.max_width > 0.
+            && sizing.max_width < 1e7;
         if has_sizing {
             node.sizing = Some(sizing);
+        }
+        if bounded_auto_width
+            && let Some(style) = node.text_style.as_deref_mut()
+        {
+            // Figma auto-width text with a finite max width wraps at that
+            // bound; the textAutoResize enum alone cannot express both.
+            style.wrap = true;
         }
 
         if record.get("horizontalConstraint").is_some()

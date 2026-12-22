@@ -1500,6 +1500,7 @@ pub fn document_from_canvas_generated(
     let mut paint_slots: document::PaintSlotMap = BTreeMap::new();
     // Source receipts are inert metadata, never executable variable bindings.
     let mut metadata = serde_json::Map::new();
+    let mut source_fonts = BTreeMap::new();
     for node in doc.nodes.values_mut() {
         // Mirror TS import-fig.ts Futureox roundtrip hints so native Rust FIG
         // import preserves Sketch scale-symbol containers and default-font
@@ -1594,6 +1595,18 @@ pub fn document_from_canvas_generated(
         ) {
             version = version.max(16);
         }
+        if let Some(names) = crate::fig::weight::WeightSlots::retained_source_names(node)
+            && (names.style.is_some() || !names.runs.is_empty())
+        {
+            source_fonts.insert(
+                node.id.clone(),
+                crate::design_system::FontSource {
+                    style: names.style,
+                    runs: names.runs,
+                    ..Default::default()
+                },
+            );
+        }
         if !node.bindings.is_empty() {
             metadata.insert(
                 node.id.clone(),
@@ -1606,6 +1619,13 @@ pub fn document_from_canvas_generated(
             .get_or_insert_with(Default::default)
             .sketch_containers
             .insert("nodeMetadata".into(), Value::Object(metadata));
+        version = version.max(4);
+    }
+    if !source_fonts.is_empty() {
+        doc.design_system
+            .get_or_insert_with(Default::default)
+            .font_sources
+            .extend(source_fonts);
         version = version.max(4);
     }
     // Receipts above stay inert. import_variables then adds only bindings
@@ -1726,23 +1746,10 @@ pub(crate) fn import_fig_native_files(files: BTreeMap<String, Vec<u8>>) -> Resul
 }
 
 fn finish_fig_import(
-    (tree, images, kiwi_blobs, name, generator, baselines): super::FigArchive,
+    (tree, images, kiwi_blobs, name, generator, retention): super::FigArchive,
 ) -> Result<Document, Error> {
     let mut doc = document_from_canvas_generated(&tree, images, kiwi_blobs, generator.as_deref())?;
-    // A Futureox archive retains the source line box of a text layer that FIG
-    // cannot express. Restoring it keeps the first baseline where the source
-    // had it without touching the editable text or the layer position.
-    for (key, baseline) in &baselines {
-        let Some((session, local)) = key.split_once(':') else {
-            continue;
-        };
-        let id = format!("fig-{session}-{local}");
-        if let Some(node) = doc.nodes.get_mut(&id)
-            && let Some(style) = node.text_style.as_deref_mut()
-        {
-            style.line_box_baseline = baseline.clone();
-        }
-    }
+    super::retention::apply_fig_retention(&mut doc, retention);
     if doc.name == "Document"
         && let Some(name) = name
     {

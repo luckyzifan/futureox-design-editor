@@ -4,7 +4,7 @@ import type { UiMode } from '../../interface-preference'
 import { apply, bounds, multiply } from '../../geometry'
 import { selectionSizePillLayout } from '../../selection-size-label'
 import { measurementTicks, SPACING_RED, type MeasurementAxis } from '../../canvas-measurements'
-import { COMPONENT_PURPLE, SELECTION_BLUE, SKETCH_SELECTION, SKETCH_HANDLE_BORDER, SELECTION_HANDLE_PX, SELECTION_UNION_STROKE_PX, srgbUnit } from '../../selection-blue'
+import { COMPONENT_PURPLE, SELECTION_BLUE, SKETCH_SELECTION, SKETCH_HANDLE_BORDER, SELECTION_UNION_STROKE_PX, selectionHandleBorder, selectionHandleSize, srgbUnit } from '../../selection-blue'
 import { MASK_OUTLINE_GREEN } from '../../page-frame-chrome'
 import { CanvasLabels, type CanvasLabel } from './canvas-labels'
 
@@ -336,6 +336,15 @@ function writeOverlayVertices(sink: VertexSink, overlay: CanvasOverlay, view: Ca
   }
   if (overlay.selection) {
     const points = overlay.selection.corners.map(p => ({ x: p.x * view.zoom + view.x, y: p.y * view.zoom + view.y }))
+    let smallerEdge = Infinity
+    for (let i = 0; i < points.length && points.length > 1; i++) {
+      const a = points[i], b = points[(i + 1) % points.length]
+      const edge = Math.hypot(b.x - a.x, b.y - a.y)
+      if (Number.isFinite(edge)) smallerEdge = Math.min(smallerEdge, edge)
+    }
+    const handleSize = selectionHandleSize(smallerEdge)
+    const handleHalf = handleSize / 2
+    const innerHalf = Math.max(0, handleHalf - selectionHandleBorder(handleHalf))
     const sketch = overlay.selection.uiMode === 'sketch'
     const chrome = overlay.selection.chrome
     const component = overlay.selection.accent === 'component'
@@ -354,19 +363,21 @@ function writeOverlayVertices(sink: VertexSink, overlay: CanvasOverlay, view: Ca
       dashedSegment(a, b, 10, 6, SELECTION_UNION_STROKE_PX, stroke, true)
     }
     for (let i = 0; i < points.length; i++) strokeEdge(points[i], points[(i + 1) % points.length])
-    if (overlay.selection.handles && sketch) {
-      const half = SELECTION_HANDLE_PX / 2
-      const inView = (p: Point) => !(width > 0 && height > 0) || (p.x >= -half - 8 && p.x <= width + half + 8 && p.y >= -half - 8 && p.y <= height + half + 8)
-      const paint = (point: Point) => { if (!inView(point)) return; disc(point, half, white); disc(point, half - 1, sketchAccent) }
+    if (overlay.selection.handles && handleHalf > 0 && sketch) {
+      const inView = (p: Point) => !(width > 0 && height > 0) || (p.x >= -handleHalf - 8 && p.x <= width + handleHalf + 8 && p.y >= -handleHalf - 8 && p.y <= height + handleHalf + 8)
+      const paint = (point: Point) => {
+        if (!inView(point)) return
+        disc(point, handleHalf, white)
+        if (innerHalf > 0) disc(point, innerHalf, sketchAccent)
+      }
       for (let i = 0; i < points.length; i++) paint(points[i])
       if (points.length === 4) for (let i = 0; i < points.length; i++) {
         const next = points[(i + 1) % points.length]
         paint({ x: (points[i].x + next.x) / 2, y: (points[i].y + next.y) / 2 })
       }
-    } else if (overlay.selection.handles) for (let i = 0; i < points.length; i++) {
+    } else if (overlay.selection.handles && handleHalf > 0) for (let i = 0; i < points.length; i++) {
       const point = points[i], next = points[(i + 1) % points.length], previous = points[(i + points.length - 1) % points.length]
-      const half = SELECTION_HANDLE_PX / 2
-      if (width > 0 && height > 0 && (point.x < -half - 8 || point.x > width + half + 8 || point.y < -half - 8 || point.y > height + half + 8)) continue
+      if (width > 0 && height > 0 && (point.x < -handleHalf - 8 || point.x > width + handleHalf + 8 || point.y < -handleHalf - 8 || point.y > height + handleHalf + 8)) continue
       const unit = (p: Point) => { const length = Math.hypot(p.x-point.x,p.y-point.y); return length > 1e-10 ? {x:(p.x-point.x)/length,y:(p.y-point.y)/length} : undefined }
       const u = unit(next) || {x:1,y:0}, v = unit(previous) || {x:-u.y,y:u.x}
       const square = (r: number) => [
@@ -375,7 +386,8 @@ function writeOverlayVertices(sink: VertexSink, overlay: CanvasOverlay, view: Ca
         { x: point.x + u.x * r + v.x * r, y: point.y + u.y * r + v.y * r },
         { x: point.x - u.x * r + v.x * r, y: point.y - u.y * r + v.y * r },
       ]
-      quad(square(half), handleStroke); quad(square(half - 1), white)
+      quad(square(handleHalf), handleStroke)
+      if (innerHalf > 0) quad(square(innerHalf), white)
     }
   }
   const project = (point: Point) => ({ x: point.x * view.zoom + view.x, y: point.y * view.zoom + view.y })

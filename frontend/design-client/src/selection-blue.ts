@@ -14,6 +14,17 @@ export const HOVER_STROKE_PX = 1
 export const SELECTION_UNION_STROKE_PX = 1
 export const SELECTION_MEMBER_STROKE_PX = 1
 export const SELECTION_HANDLE_PX = 8
+/** Small selections shrink fixed-screen handles so the outline never hides
+ * the selected content (e.g. a 32px icon at overview zoom). */
+export const SELECTION_HANDLE_MIN_PX = 2
+export const SELECTION_HANDLE_MIN_EDGE_PX = 5
+export function selectionHandleSize(smallerEdgePx: number): number {
+  if (!Number.isFinite(smallerEdgePx) || smallerEdgePx < SELECTION_HANDLE_MIN_EDGE_PX) return 0
+  return Math.min(SELECTION_HANDLE_PX, Math.max(SELECTION_HANDLE_MIN_PX, smallerEdgePx * 0.4))
+}
+export function selectionHandleBorder(halfPx: number): number {
+  return Math.min(1, Math.max(0, halfPx * 0.25))
+}
 /** White type on the selection-blue size chip under the box. */
 export const SIZE_PILL_TEXT = '#ffffff'
 /** Marquee wash measured on the Mac desktop drag. The border is the selection blue. */

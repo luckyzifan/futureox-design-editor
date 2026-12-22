@@ -536,7 +536,7 @@ impl CachedLatticeGradient {
     };
 }
 
-const LATTICE_CACHE_SLOTS: usize = 1024;
+const LATTICE_CACHE_SLOTS: usize = 8192;
 // Adjacent device samples usually remain in one lattice cell for many
 // pixels. Keep its four exact gradients and their quality contributions as
 // one entry per channel/octave. Publish only a complete, successful cell.

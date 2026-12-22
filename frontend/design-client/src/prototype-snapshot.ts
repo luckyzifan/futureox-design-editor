@@ -108,6 +108,7 @@ export function sketchPreviewSnapshot(doc: DesignDocument, start: string): Desig
         nodeMetadata: subset(meta.nodeMetadata as Record<string, unknown>, nodes),
         textSourceLayouts: subset(meta.textSourceLayouts as Record<string, unknown>, nodes),
         sharedStyleFidelity: subset(meta.sharedStyleFidelity as Record<string, unknown>, styles),
+        sharedStyleFades: subset(meta.sharedStyleFades as Record<string, unknown>, styles),
       },
     }
   }

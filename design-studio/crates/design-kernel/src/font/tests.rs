@@ -3,6 +3,10 @@
 mod tests;
 
 #[cfg(test)]
+#[path = "tests/builtin_emoji_fallback.rs"]
+mod builtin_emoji_fallback;
+
+#[cfg(test)]
 mod glyph_quantization_tests {
     use super::super::*;
 

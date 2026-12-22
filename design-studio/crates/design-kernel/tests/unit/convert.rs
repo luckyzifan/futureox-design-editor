@@ -2192,7 +2192,7 @@ fn symbol_master_and_instance_round_trip() {
         (crate::components::Component {
             slots: Default::default(),
             variants: [("Size".into(), "M".into())].into_iter().collect(),
-            properties: BTreeMap::new(),
+            properties: Default::default(),
             ..Default::default()
         })
         .into(),

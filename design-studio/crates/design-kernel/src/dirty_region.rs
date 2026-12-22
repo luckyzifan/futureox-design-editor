@@ -232,7 +232,7 @@ pub(crate) fn analytic_display_damage(
             .all(|effect| effect.kind == "background-blur");
         // A pass-through filter can consume the incoming painter even without
         // an explicit backdrop effect. It has no certificate in this lane.
-        if node.passes_backdrop() && !local {
+        if doc.node_passes_backdrop(node) && !local {
             return None;
         }
         if let Some(effect) = node.backdrop_effect() {
@@ -240,7 +240,7 @@ pub(crate) fn analytic_display_damage(
             if !pointwise
                 || !local
                 || node.mask
-                || node.passes_backdrop()
+                || doc.node_passes_backdrop(node)
                 || node.clip
                 || node.kind == "text"
                 || effect.glass.is_some()
@@ -741,7 +741,7 @@ pub(crate) fn resolved_leaf_pose_damage(
         let mut root = id.as_str();
         let mut scope = None;
         for parent in parents.ancestors(id) {
-            if !doc.nodes.get(parent)?.passes_backdrop() {
+            if !doc.node_passes_backdrop(doc.nodes.get(parent)?) {
                 scope = Some(parent);
                 break;
             }
@@ -1075,7 +1075,7 @@ pub(crate) fn resolved_leaf_pose_damage_indexed(
             }
             let mut scope = None;
             for anc in parents.ancestors(blur_id) {
-                if !doc.nodes.get(anc)?.passes_backdrop() {
+                if !doc.node_passes_backdrop(doc.nodes.get(anc)?) {
                     scope = Some(anc);
                     break;
                 }
@@ -1169,7 +1169,7 @@ fn backdrop_reads_edited_scope(
     let mut root = backdrop;
     let scope = loop {
         if let Some(parent) = parents.get(root).copied() {
-            if doc.nodes.get(parent).is_none_or(|n| !n.passes_backdrop()) {
+            if doc.nodes.get(parent).is_none_or(|n| !doc.node_passes_backdrop(n)) {
                 break Some(parent);
             }
             root = parent;

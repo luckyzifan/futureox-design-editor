@@ -668,11 +668,15 @@ fn prepare_node_geometry_supported<const FRAME: bool, const SKIP_CULLED: bool>(
             return Ok(Rect::default());
         }
     }
-    if !paths.contains_key(id) {
+    let is_group_backdrop =
+        n.kind == "group" && n.boolean_operation.is_none() && n.backdrop_effect().is_some();
+    if is_group_backdrop || !paths.contains_key(id) {
         let p = if let Some(local) = neutral_local_paths {
             local
         } else if n.kind == "text" {
             crate::path::LocalPaths::Text(fonts.node_path_shared(n)?)
+        } else if is_group_backdrop {
+            crate::curve_boolean::group_backdrop_silhouette(doc, fonts, n)?
         } else {
             n.local_paths()?
         };

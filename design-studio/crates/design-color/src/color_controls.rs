@@ -132,12 +132,8 @@ impl ColorControls {
         }
         result
     }
-    fn uses_sketch_glass_tone(&self, managed: bool, sketch_glass: bool) -> bool {
-        sketch_glass
-            && !managed
-            && self.space != Some(ColorSpace::DisplayP3)
-            && self.contrast == 1.
-            && self.hue == 0.
+    fn uses_sketch_glass_tone(&self, sketch_glass: bool) -> bool {
+        sketch_glass && self.contrast == 1. && self.hue == 0.
     }
     fn sketch_glass_adjustment(&self) -> ([f32; 12], f32) {
         // Sketch 2026.4.2 custom glass clamps half of the authored brightness
@@ -157,7 +153,7 @@ impl ColorControls {
         encoded_p3: bool,
         sketch_glass: bool,
     ) -> [f32; 40] {
-        if !self.uses_sketch_glass_tone(managed, sketch_glass) {
+        if !self.uses_sketch_glass_tone(sketch_glass) {
             return self.uniforms(managed, encoded_p3);
         }
         let (matrix, brightness) = self.sketch_glass_adjustment();
@@ -165,6 +161,43 @@ impl ColorControls {
         result[..12].copy_from_slice(&matrix);
         result[14] = 1.; // Clamp the adjusted SDR sample.
         result[15] = brightness; // Offset and clamp before the saturation matrix.
+        if !managed {
+            return result;
+        }
+        let target_space = self.space.unwrap_or(if encoded_p3 {
+            ColorSpace::DisplayP3
+        } else {
+            ColorSpace::Srgb
+        });
+        if encoded_p3 && target_space == ColorSpace::DisplayP3 {
+            return result;
+        }
+        result[12] = 1.;
+        result[13] = f32::from(encoded_p3);
+        let settings = ColorSettings::default();
+        let working = if encoded_p3 {
+            ColorSpace::LinearP3
+        } else {
+            ColorSpace::LinearSrgb
+        };
+        let control = if target_space == ColorSpace::DisplayP3 {
+            ColorSpace::LinearP3
+        } else {
+            ColorSpace::LinearSrgb
+        };
+        let to_working = settings.prepare_to_working(working);
+        let from_control = settings.prepare_from_working(control);
+        let to_control = settings.prepare_to_working(control);
+        let from_working = settings.prepare_from_working(working);
+        for col in 0..3 {
+            let basis = std::array::from_fn(|i| f64::from(i == col));
+            let pre = from_control.apply(to_working.apply(basis));
+            let post = from_working.apply(to_control.apply(basis));
+            for row in 0..3 {
+                result[16 + row * 4 + col] = pre[row] as f32;
+                result[28 + row * 4 + col] = post[row] as f32;
+            }
+        }
         result
     }
     pub fn apply_backdrop(
@@ -173,13 +206,56 @@ impl ColorControls {
         settings: Option<ColorSettings>,
         sketch_glass: bool,
     ) {
-        if !self.uses_sketch_glass_tone(settings.is_some(), sketch_glass) {
+        if !self.uses_sketch_glass_tone(sketch_glass) {
             return self.apply(surface, settings);
         }
         if self.is_identity() {
             return;
         }
         let (matrix, brightness) = self.sketch_glass_adjustment();
+        let conversion = settings.and_then(|settings| {
+            let target_space = self.space.unwrap_or(settings.document_space);
+            (settings.compositing_space != Some(target_space)).then(|| {
+                (
+                    settings.prepare_from_working(target_space),
+                    settings.prepare_to_working(target_space),
+                )
+            })
+        });
+        if let Some((from_working, to_working)) = &conversion {
+            for pixel in &mut surface.pixels {
+                let alpha = pixel.0[3];
+                if alpha == 0. {
+                    continue;
+                }
+                let mut straight =
+                    from_working.apply([0, 1, 2].map(|i| f64::from(pixel.0[i]) / f64::from(alpha)));
+                if brightness != 0. {
+                    for channel in &mut straight {
+                        *channel = (*channel + f64::from(brightness)).clamp(0., 1.);
+                    }
+                }
+                let encoded = apply_matrix(
+                    Pixel([
+                        straight[0] as f32,
+                        straight[1] as f32,
+                        straight[2] as f32,
+                        1.,
+                    ]),
+                    &matrix,
+                );
+                let clamped = [0, 1, 2].map(|i| f64::from(encoded.0[i].clamp(0., 1.)));
+                let output = to_working.apply(clamped);
+                let out_alpha = alpha.clamp(0., 1.);
+                *pixel = Pixel([
+                    output[0] as f32 * out_alpha,
+                    output[1] as f32 * out_alpha,
+                    output[2] as f32 * out_alpha,
+                    out_alpha,
+                ]);
+            }
+            return;
+        }
         for pixel in &mut surface.pixels {
             let alpha = pixel.0[3];
             if alpha == 0. {

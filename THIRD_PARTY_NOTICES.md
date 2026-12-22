@@ -43,6 +43,12 @@ package source revision remains a release-verification task.
 - Noto Sans SC 2.004-H2: SIL OFL-1.1; `public/fonts/OFL.txt`, `public/fonts/source.json`, and
   `licenses/NotoSansSC-OFL.txt`. Copyright 2014-2021 Adobe; Reserved Font Name Source.
   Preserve the OFL and copyright notice, including with embedded or bundled fonts.
+- Noto Emoji variable (`wght` 300–700, SHA-256
+  `de6c18832938afc99caf132b39d6a30a19bac7f2e812e28db2535b4608d27551`, retrieved
+  2026-12-22 from `google/fonts/ofl/notoemoji`): Copyright 2013 Google LLC; SIL
+  Open Font License 1.1 (`design-studio/crates/design-kernel/src/font/assets/NotoEmoji-OFL.txt`).
+  Embedded unmodified as the renderer's bounded monochrome emoji fallback; preserve
+  the OFL and copyright notice with the kernel binaries.
 - Noto Sans TC, HK, JP, and KR (variable `wght` 100–900, retrieved 2026-12-10 from
   `google/fonts/ofl/notosans{tc,hk,jp,kr}`): SIL OFL-1.1. Each face has its own full
   license beside it at `public/fonts/notosans{tc,hk,jp,kr}/OFL.txt`; the exact bytes,

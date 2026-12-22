@@ -273,7 +273,7 @@ pub(super) fn solid_shadow(
     let support = |n: &Node| -> Option<Rect> {
         if n.mask
             || n.clip
-            || n.passes_backdrop()
+            || doc.node_passes_backdrop(n)
             || n.tint_paint().is_some()
             || n.composite_blend() != "normal"
             || n.strokes
@@ -637,7 +637,7 @@ impl Walk<'_> {
         proof_work: &mut usize,
     ) -> Option<Option<NodeRegion>> {
         if n.mask
-            || n.passes_backdrop()
+            || self.doc.node_passes_backdrop(n)
             || n.tint_paint().is_some()
             || self.doc.mask_child(n).is_some()
             || !n.background_fills().all(bounded_paint)

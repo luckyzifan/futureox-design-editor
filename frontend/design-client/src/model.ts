@@ -930,6 +930,8 @@ export type ComponentProperty = {
   preferredValues?: string[]
   /** Per-variant target keys for component-set-level properties (`variantId -> [componentKey, ...]`). */
   variantTargets?: Record<string, string[]>
+  /** Authored per-variant starting values, preserved when a property is created across variants. */
+  variantValues?: Record<string, string | boolean>
   defaultValue: string | boolean
 }
 export type ComponentInstance = {
@@ -2292,7 +2294,9 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
       throw localizedRuntimeError('组件集数据无效')
     if (
       n.componentSetProperties !== undefined &&
-      (!n.componentSet || !isObject(n.componentSetProperties))
+      (!n.componentSet || !isObject(n.componentSetProperties) ||
+        Object.values(n.componentSetProperties).some(prop =>
+          prop?.variantValues !== undefined && !isObject(prop.variantValues)))
     )
       throw localizedRuntimeError('组件集属性无效')
     if (
