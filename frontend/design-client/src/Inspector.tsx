@@ -26,6 +26,7 @@ import { propertyUnits, dashInUnits, styleUnitDescription } from './property-uni
 import { UnitNumberField } from './UnitNumberField'
 import { ScaleInspector } from './ScaleInspector'
 import { NodeExportPanel } from './NodeExportPanel'
+import { ErrorBoundary } from './ErrorBoundary'
 import { resourceLimits } from './resource-budget'
 import { nodeRelaunchActions, pageRelaunchActions } from './plugins/rich-host/plugin-data'
 import { setMaskMode } from './mask-mode'
@@ -2353,7 +2354,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             </div>
           </section>
         )}
-        <NodeExportPanel key={n.id} editor={editor} node={n} figmaMode={uiMode === 'figma'} />
+        <ErrorBoundary variant="panel" label="图层导出">
+          <NodeExportPanel key={n.id} editor={editor} node={n} figmaMode={uiMode === 'figma'} />
+        </ErrorBoundary>
         {n.kind !== 'slice' && extraLayerControls}
         </fieldset>
       </div>

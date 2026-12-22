@@ -688,12 +688,17 @@ export function withSketchMaskCoverage(doc: DesignDocument) {
     const cached = sketchMaskCoverage.get(doc)
     if (cached) return cached
   }
-  const hidden = Object.values(doc.nodes).filter(
-    n => !n.visible && !!n.sketchFade?.enabled && n.maskType === 'alpha' && orderedSketchMask(n),
-  )
-  if (!hidden.length) return doc
-  const nodes = {...doc.nodes}
-  for (const n of hidden) nodes[n.id] = {...n, visible:true}
+  let nodes: Record<string, DesignNode> | undefined
+  for (const id in doc.nodes) {
+    const n = doc.nodes[id]
+    if (n.visible || !n.sketchFade?.enabled || n.maskType !== 'alpha' || !orderedSketchMask(n)) continue
+    nodes ??= {...doc.nodes}
+    nodes[id] = {...n, visible:true}
+  }
+  if (!nodes) {
+    if (cacheable) sketchMaskCoverage.set(doc, doc)
+    return doc
+  }
   const wrapped = {...doc, nodes}
   if (cacheable) sketchMaskCoverage.set(doc, wrapped)
   return wrapped
@@ -775,8 +780,32 @@ const pdfSupportedBlends = new Set([
   'hue', 'saturation', 'color', 'luminosity',
 ])
 
+/** Page-root-first path from a selected node to the active page. Uses the
+ * snapshot parent index, never a full scene or spatial projection. */
+function selectionParentChain(
+  doc: DesignDocument,
+  pageId: string,
+  id: string,
+  parents: ReadonlyMap<string, string>,
+): string[] | undefined {
+  if (!doc.nodes[id]) return
+  const chain = [id]
+  const seen = new Set(chain)
+  let current = id
+  for (let depth = 0; depth < 512; depth++) {
+    const parent = parents.get(current)
+    if (!parent) return
+    if (parent === pageId) return chain
+    if (!doc.nodes[parent] || seen.has(parent)) return
+    seen.add(parent)
+    chain.push(parent)
+    current = parent
+  }
+}
+
 export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: ExportTarget = { kind: 'page' }, scopePageRoots = false) {
   if (target.kind === 'selection' && target.nodeIds.length === 0) return []
+  const topology = doc
   doc = withSketchMaskCoverage(doc)
   const issues = new Set<string>()
   const selected = target.kind === 'selection' ? new Set(target.nodeIds) : undefined
@@ -862,18 +891,17 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
     if ([...n.fills, ...n.strokes.map(s => s.paint)].some(p => p.kind === 'angular' || p.kind === 'diamond'))
       issues.add('角向/菱形渐变')
   }
-  if (roots) {
-    // The Figma inspector only asks about visible authored effects. Walk
-    // the same kernel-resolved branches in scene order without building bounds.
-    const spatial = kernelSpatialDocument(doc)
-    const visit = (id: string) => {
-      const node = spatial.nodes[id]
-      if (!node?.visible) return
-      inspect(doc.nodes[id])
-      node.children.forEach(visit)
-    }
-    spatial.pages.find(page => page.id === pageId)?.children.forEach(id => { if (roots.has(id)) visit(id) })
-  } else {
+  const baseIssues = new Set(issues)
+  const resetInspection = () => {
+    issues.clear()
+    for (const issue of baseIssues) issues.add(issue)
+    opacityGroup = dependentBlend = transparentRamp = premultipliedTransparentRamp = gradientStroke = false
+    rectangularBorder = maskOrFade = false
+  }
+  // Whole-page and slice checks still need the complete scene. Selection
+  // checks walk only the selected subtrees (and their ancestor path), so a
+  // small layer in a large page never serializes or projects the document.
+  const legacyScene = () => {
     for (const entry of scene(doc, pageId)) {
       if (selected && !selected.has(entry.id) && !entry.ancestors.some(id => selected.has(id))) continue
       // A slice only owns the pixels inside its bounds; unrelated page layers
@@ -888,6 +916,83 @@ export function pdfVectorIssues(doc: DesignDocument, pageId: string, target: Exp
       }
       inspect(n)
     }
+  }
+  const legacyRoots = (selectedRoots: ReadonlySet<string>) => {
+    // The Figma inspector only asks about visible authored effects. Walk
+    // the same kernel-resolved branches in scene order without building bounds.
+    const spatial = kernelSpatialDocument(doc)
+    const visit = (id: string) => {
+      const node = spatial.nodes[id]
+      if (!node?.visible) return
+      inspect(doc.nodes[id])
+      node.children.forEach(visit)
+    }
+    spatial.pages.find(page => page.id === pageId)?.children.forEach(id => { if (selectedRoots.has(id)) visit(id) })
+  }
+  if (roots) {
+    let spatialNeeded = false
+    const visit = (id: string) => {
+      if (spatialNeeded) return
+      const n = doc.nodes[id]
+      if (!n) return
+      if (n.spatial !== undefined) { spatialNeeded = true; return }
+      if (!n.visible) return
+      inspect(n)
+      for (const child of n.children) visit(child)
+    }
+    const page = doc.pages.find(entry => entry.id === pageId)
+    if (page) for (const id of page.children) if (roots.has(id)) visit(id)
+    if (spatialNeeded) {
+      resetInspection()
+      legacyRoots(roots)
+    }
+  } else if (selected) {
+    const activePage = doc.pages.find(entry => entry.id === pageId)
+    const parents = activePage ? snapshotParents(topology) : undefined
+    const marked = new Set<string>()
+    if (parents) for (const id of selected) {
+      const chain = selectionParentChain(doc, pageId, id, parents)
+      if (chain) for (const nodeId of chain) marked.add(nodeId)
+    }
+    let spatialNeeded = false
+    const path: string[] = []
+    const visitSelected = (id: string) => {
+      if (spatialNeeded) return
+      const n = doc.nodes[id]
+      if (!n) return
+      if (n.spatial !== undefined) { spatialNeeded = true; return }
+      if (!n.visible) return
+      if (n.strokes.some(s => s.visible && s.paint.visible && s.paint.colorInterpolation)) {
+        const start = path.findIndex(entry => selected.has(entry))
+        if (start >= 0 && path.slice(start).some(entry => doc.nodes[entry].opacity < 1))
+          issues.add('渐变描边')
+      }
+      inspect(n)
+      path.push(id)
+      for (const child of n.children) visitSelected(child)
+      path.pop()
+    }
+    const walkToSelected = (id: string) => {
+      if (spatialNeeded || !marked.has(id)) return
+      const n = doc.nodes[id]
+      if (!n) return
+      if (n.spatial !== undefined) { spatialNeeded = true; return }
+      if (!n.visible) return
+      if (selected.has(id)) {
+        visitSelected(id)
+        return
+      }
+      path.push(id)
+      for (const child of n.children) walkToSelected(child)
+      path.pop()
+    }
+    if (activePage) for (const id of activePage.children) walkToSelected(id)
+    if (spatialNeeded) {
+      resetInspection()
+      legacyScene()
+    }
+  } else {
+    legacyScene()
   }
   if (((opacityGroup || encodedP3) && gradientStroke) || (rectangularBorder && maskOrFade)) issues.add('渐变描边')
   if (premultipliedTransparentRamp || ((opacityGroup || encodedP3) && transparentRamp)) issues.add('透明渐变')
