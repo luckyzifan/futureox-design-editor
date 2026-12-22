@@ -8,7 +8,10 @@ description = "Extended-range linear/Display-P3/HDR color spaces, ICC/cICP decod
 
 [features]
 default = []
-# Validated release experiment on Apple silicon. Other targets keep the scalar row.
+# Selects the Rust `rgba8_rows` encoder for `Surface::rgba8` on macOS aarch64 only
+# (the cfg lives in blend.rs). It writes the same bytes as the C++ kernel and spent
+# less CPU on translucent rows when measured on an Apple M4. The desktop build
+# enables it for the aarch64-apple-darwin target; every other target keeps C++.
 fast-rgba8 = []
 extra-raster-formats = ["image/webp", "image/gif", "image/tiff"]
 # Exposes the ICC-preparation test counter to dependent crates' test builds.
