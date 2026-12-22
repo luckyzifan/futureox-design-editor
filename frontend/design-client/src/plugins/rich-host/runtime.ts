@@ -209,7 +209,7 @@ export class PluginController {
     if (!selection && bundle.sketchSelectionActionOnly)
       throw new PluginApiError('unsupported_api', 'Sketch SelectionChanged action handlers are not supported as commands')
     if (!selection && bundle.sketchSelectionFinished && hooks?.command === 'SelectionChanged.finish')
-      throw new PluginApiError('unsupported_api', 'A Sketch selection action is not a menu command')
+      throw new PluginApiError('unsupported_api', 'Sketch SelectionChanged.finish requires an explicit local selection action start; it is not a menu command')
     const launch = pluginLaunchContext(bundle.manifest, hooks?.mode ?? 'default', hooks?.command)
     const offlineCodegenUi = launch.mode === 'codegen' && isOfflineCodegenPluginManifest(bundle.manifest)
     hooks?.signal?.throwIfAborted()
