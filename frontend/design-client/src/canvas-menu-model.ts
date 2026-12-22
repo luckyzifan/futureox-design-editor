@@ -30,7 +30,7 @@ import { canChangeSketchContainer } from './sketch-sections'
 import { isVectorEditableNode } from './vector-editing-depth'
 import { splitVectorPaths } from './vector-split-paths'
 import { sketchActionCommandLabel } from './tool-registry'
-import { instanceHasChanges } from './components'
+import { definitionOwner, instanceHasChanges } from './components'
 import { sketchSelectivePasteCommandIds, sketchSelectivePasteSpecs } from './sketch-selective-paste'
 import { canSizeToFill } from './sketch-sizing-commands'
 import { canSetSketchThumbnail, isSelectionSketchThumbnail } from './sketch-thumbnail'
@@ -135,7 +135,12 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
   if (nodes.length) items.push({ command: 'auto-layout', label: '添加自动布局', group: 'layout', disabled: !mutable })
   if (nodes.length === 1 && nodes[0].layout?.mode && nodes[0].layout.mode !== 'none') items.push({ command: 'remove-auto-layout', label: '移除自动布局', group: 'layout', disabled: !mutable })
   if (nodes.length) items.push(
-    { command: 'create-component', label: '创建组件', group: 'component', disabled: !mutable },
+    {
+      command: 'create-component',
+      label: '创建组件',
+      group: 'component',
+      disabled: !mutable || nodes.some(n => n.kind === 'section' || !!n.instanceOrigin || !!definitionOwner(doc, n.id, parents)),
+    },
     { command: 'detach-instance', label: '分离实例', group: 'component', disabled: !mutable || !canDetachFigmaMenuNodes(nodes) },
     locks.length ? { command: 'unlock-selection', label: locks.some((id) => !selection.includes(id)) ? '解锁图层及父级' : '解锁图层', group: 'visibility', disabled: busy }
       : { command: 'lock-selection', label: '锁定图层', group: 'visibility', disabled: busy },

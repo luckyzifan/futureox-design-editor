@@ -13,6 +13,7 @@ import { jumpListCommandFromArgv, windowBackgroundColor, windowsJumpListTasks } 
 import { createDesignAiHost } from './design-ai.mjs'
 import { createDesignAgentHost, resolveDesignAgentBinary } from './design-agent-host.mjs'
 import { createExternalMcpHost } from './external-mcp-host.mjs'
+import { formatDesktopWindowTitle, sanitizeWindowDocumentTitle } from './window-title.mjs'
 import { createDesignSkillsHost } from './skills-host.mjs'
 import { createDesignMemoryHost } from './memory-host.mjs'
 import { createDesignKnowledgeHost } from './knowledge-host.mjs'
@@ -1045,14 +1046,21 @@ const designKnowledge = createDesignKnowledgeHost({
   storePath: () => path.join(app.getPath('userData'), 'design-knowledge.json'),
 })
 registerMethods('design-knowledge', designKnowledge, [['list', 'list', true], 'add', 'update', 'remove', 'search'])
+let activeDocumentTitle = ''
 function applyInterfaceLocale(locale) {
   interfaceLocale = locale
   if (window && !window.isDestroyed?.()) {
-    window.setTitle?.(locale === 'en' ? 'Futureox Design · Design Studio' : 'Futureox Design · 设计工作室')
+    const base = locale === 'en' ? 'Futureox Design · Design Studio' : 'Futureox Design · 设计工作室'
+    window.setTitle?.(typeof activeDocumentTitle === 'string' && activeDocumentTitle ? `${activeDocumentTitle} — ${base}` : base)
   }
   refreshWindowsJumpList()
   rebuildApplicationMenu()
 }
+register('set-window-title', value => {
+  activeDocumentTitle = sanitizeWindowDocumentTitle(value)
+  if (window && !window.isDestroyed?.()) window.setTitle?.(formatDesktopWindowTitle(interfaceLocale, activeDocumentTitle))
+  return { status: 'ok' }
+}, false)
 register('set-interface-locale', async value => {
   if (value !== 'en' && value !== 'zh-CN') throw new TypeError('Unsupported interface locale')
   explicitInterfaceLocale = true

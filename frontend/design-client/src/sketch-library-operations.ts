@@ -256,16 +256,47 @@ function stripForeignMap(record: { bindings?: Record<string, string>; styleRefs?
   if (foreign(record.swapComponent)) delete record.swapComponent
 }
 
+/** Read a local library file (.sketch, .fig, .fd, or .fdlib) for opening its
+ * source document into an editable library workspace copy. */
+export async function loadLibraryDocumentForEdit(
+  file: File,
+  fallbackName: string,
+  target: DesignDocument,
+  signal: AbortSignal,
+): Promise<{ document: DesignDocument; package: LibraryPackage; format: 'sketch' | 'fig' | 'fd' | 'fdlib' }> {
+  const lower = file.name.toLowerCase()
+  if (lower.endsWith('.sketch')) {
+    const imported = await importFileInWorker(file, fallbackName || file.name.replace(/\.sketch$/i, ''), 'sketch-library', signal)
+    const pkg = await prepareSketchLibrary(imported.document, target)
+    return { document: imported.document, package: pkg, format: 'sketch' }
+  }
+  const sourceFormat = /\.(fig|fd)$/i.exec(file.name)?.[1]?.toLowerCase() as 'fig' | 'fd' | undefined
+  if (sourceFormat === 'fig' || sourceFormat === 'fd') {
+    const bytes = await file.arrayBuffer()
+    const id = await librarySourceId(file.name)
+    const imported = await importFileInWorker(bytes, fallbackName || file.name.replace(/\.(fig|fd)$/i, ''), sourceFormat, signal)
+    const pkg = await prepareDesignLibrary({ ...imported.document, id }, target)
+    return { document: pkg.document, package: pkg, format: sourceFormat }
+  }
+  const source = await file.text()
+  const pkg = await verifyLibrary(JSON.parse(source))
+  return { document: pkg.document, package: pkg, format: 'fdlib' }
+}
+
 /** Unbind every reference to an installed library and remove it atomically.
  * Useful when a document still links instances, styles or color variables. */
 export function detachAndUninstallLibrary(editor: Editor, base: DesignDocument, id: string, locale: InterfaceLocale) {
   if (
     editor.authoredDocument !== base ||
     editor.interactionActive ||
-    editor.state.busy ||
-    interfacePreference.getSnapshot().uiMode !== 'sketch'
+    editor.state.busy
   )
     return false
+  const libraryPageId = base.designSystem?.libraries[id]?.pageId
+  if (libraryPageId && libraryPageId === editor.state.page) {
+    const fallback = editor.state.doc.pages.find(page => page.id !== libraryPageId)
+    if (fallback) editor.switchPage(fallback.id)
+  }
   const en = locale === 'en'
   let committed = false
   try {

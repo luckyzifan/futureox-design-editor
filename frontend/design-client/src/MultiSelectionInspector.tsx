@@ -42,6 +42,7 @@ import { commitPendingEdits } from './pending-edits'
 import { useSketchStyleOptions } from './StylePropertyRow'
 import { SketchSourceOverrideSettings } from './SketchSourceOverrideSettings'
 import { isEffectivelyLocked } from './layer-lock'
+import { definitionOwner } from './components'
 import { dispatchEditorCommand } from './editor-commands'
 import { Crosshair, Eye, EyeOff, LayoutTemplate, Link2, LockKeyhole, RotateCw, Unlink2, UnlockKeyhole } from 'lucide-react'
 import { LayerVariableModes } from './LayerVariableModes'
@@ -313,6 +314,9 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
   const cornerRadii = roundedLayers ? nodes.map(node => node.radii.map(radius => radius * readUnits(node.id).style)) : []
   const cornerRadius = roundedLayers ? commonValue(cornerRadii.map(values => commonValue(values))) : undefined
   const fillRuleState = selectionFillRuleState(editor.state.doc, ids, parents)
+  const quickCreateComponentDisabled = structureDisabled || nodes.some(node =>
+    node.kind === 'section' || !!node.component || !!node.componentSet || !!node.instanceOrigin ||
+    !!definitionOwner(editor.state.doc, node.id, parents))
   const componentOptionsControl = showComponentOptions && <>
     <button type="button" aria-label={componentOptionsLabel} title={componentOptionsLabel}
       aria-haspopup="menu" aria-expanded={!!componentMenu} disabled={structureDisabled}
@@ -322,7 +326,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
       }}>⌄</button>
     {componentMenu && <ActionContextMenu point={componentMenu} label={componentOptionsLabel}
       returnFocus={componentMenu.trigger} onClose={() => setComponentMenu(null)}>
-      <button type="button" role="menuitem" disabled={structureDisabled} onClick={() => {
+      <button type="button" role="menuitem" disabled={quickCreateComponentDisabled} onClick={() => {
         setComponentMenu(null)
         void dispatchEditorCommand(editor, 'create-component')
       }}>{tr('创建组件')}</button>
@@ -430,7 +434,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
           <button
             type="button"
             data-testid="figma-quick-create-component"
-            disabled={structureDisabled}
+            disabled={quickCreateComponentDisabled}
             aria-label={tr('创建组件')}
             title={tr('创建组件')}
             onClick={() => void dispatchEditorCommand(editor, 'create-component')}

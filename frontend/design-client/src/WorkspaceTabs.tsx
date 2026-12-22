@@ -526,7 +526,7 @@ export const WorkspaceTabs = memo(function WorkspaceTabs({ session, activeId, si
                     event.stopPropagation(); rename(undefined)
                   }
                 }}>
-                <DraftInput editor={editor} autoFocus onFocus={event => event.currentTarget.select()}
+                <DraftInput editor={editor} autoFocus revertOnInvalid onFocus={event => event.currentTarget.select()}
                   aria-label={en ? 'Document name' : '文档名称'} value={editor.state.doc.name} maxLength={200}
                   normalize={value => value.trim().replace(/[\u0000-\u001f\u007f]/g, '')}
                   validate={value => { const name = value.trim(); return !!name && Array.from(name).length <= 200 && !/[\u0000-\u001f\u007f]/.test(name) && editor.state.doc.id === tab.id }}

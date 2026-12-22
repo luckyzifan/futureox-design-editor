@@ -463,7 +463,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                           })()
                     request.assertCurrent()
                     const result=editor.change('安装组件库', (d) => installLibrary(d, p, sourceFormat === 'fig' || sourceFormat === 'fd'))
-                    if(f.name.toLowerCase().endsWith('.sketch') && result.status!=='rejected' &&
+                    if(result.status!=='rejected' &&
                       request.isCurrent() && editor.state.doc.designSystem?.libraries[p.id]?.digest===p.digest){
                       registerLibrarySource(editor,p.id,f,undefined,p)
                       editor.notify(tr('安装组件库'), { key: 'sketchLibraryImported' })

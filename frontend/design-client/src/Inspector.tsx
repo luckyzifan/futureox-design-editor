@@ -54,6 +54,7 @@ import { canAutoPinChild, figmaGroupConstraintMembers, nextConstraint } from './
 import { isEffectivelyLocked } from './layer-lock'
 import { SketchPinControls } from './SketchPinControls'
 import { ComponentPanel } from './ComponentPanel'
+import { definitionOwner, instanceOwner } from './components'
 import { dormantVariantSet } from './sketch-variants'
 import { CornerRadiusFields } from './corner-radius-fields'
 import { SketchCornerControls } from './SketchCornerControls'
@@ -806,7 +807,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       ? kind === 'blur' || kind === 'background-blur' || kind === 'gaussian-blur' || kind === 'motion-blur' || kind === 'zoom-blur'
       : isMotionZoomBlur(kind) || isSketchProgressiveBlur(kind)
   const dormant = uiMode === 'sketch' && dormantVariantSet(s.doc,n)
-  const activeComponent = n.component || n.componentSet || n.instance || dormant
+  const inDefinition = definitionOwner(s.doc, n.id, parents)
+  const activeComponent = Boolean(n.component || n.componentSet || n.instance || dormant || inDefinition || instanceOwner(s.doc, n.id))
   const canRepeat = !n.mask && n.kind !== 'slice'
   const extraLayerControls = <>
     <VectorBrushPanel editor={editor} node={n} />
@@ -970,7 +972,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             <button
               type="button"
               data-testid="figma-quick-create-component"
-              disabled={s.busy || editor.interactionActive || !!n.component || !!n.componentSet || !!n.instanceOrigin || layerLocked}
+              disabled={s.busy || editor.interactionActive || !!n.component || !!n.componentSet || !!n.instanceOrigin || n.kind === 'section' || !!inDefinition || layerLocked}
               aria-label={tr('创建组件')}
               title={tr('创建组件')}
               onClick={() => void dispatchEditorCommand(editor, 'create-component')}
