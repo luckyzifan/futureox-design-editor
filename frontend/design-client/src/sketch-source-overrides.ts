@@ -44,9 +44,12 @@ function addresses(document: DesignDocument) {
   }
 }
 
-export function sketchSourceOverrideInventory(document: DesignDocument, source: DesignNode) {
+function sketchSourceOverrideInventoryResolved(
+  document: DesignDocument,
+  source: DesignNode,
+  resolve: ReturnType<typeof addresses>,
+) {
   if (!source.component) return
-  const resolve = addresses(document)
   const archived = readSketchNodeBinding(document, source, binding)
   const entries: InventoryEntry[] = []
   if (archived !== undefined) {
@@ -112,6 +115,32 @@ export function sketchSourceOverrideInventory(document: DesignDocument, source: 
   return { entries, rows }
 }
 
+export function sketchSourceOverrideInventory(document: DesignDocument, source: DesignNode) {
+  return sketchSourceOverrideInventoryResolved(document, source, addresses(document))
+}
+
+const ALL_NATIVE_OVERRIDE_FIELDS = ['stringValue', 'image', 'symbolID', 'isVisible'] as const
+
+/** Resolve the inventory and disabled native override fields once for every
+ * source layer of a component. The inspector reuses this map instead of
+ * rebuilding the resolver and reparsing component metadata for each child. */
+export function sketchSourceDisabledFieldIndex(document: DesignDocument, source: DesignNode) {
+  const resolve = addresses(document)
+  const inventory = sketchSourceOverrideInventoryResolved(document, source, resolve)
+  const bySourceNode = new Map<string, Set<string>>()
+  for (const row of inventory?.rows ?? []) {
+    if (row.enabled) continue
+    const target = resolve(source, row.targetKey)?.node
+    if (!target) continue
+    let fields = bySourceNode.get(target.id)
+    if (!fields) bySourceNode.set(target.id, fields = new Set())
+    fields.add(row.field)
+  }
+  const all = !inventory && readSketchNodeBinding(document, source, binding) !== undefined
+    ? new Set<string>(ALL_NATIVE_OVERRIDE_FIELDS) : undefined
+  return { inventory, bySourceNode, all }
+}
+
 export function writeSketchSourceOverrides(document: DesignDocument, source: DesignNode, entries: InventoryEntry[]) {
   setSketchNodeBinding(document, source, binding, JSON.stringify(entries))
 }
@@ -124,17 +153,8 @@ export function sketchSourceDisabledFields(
   source: DesignNode,
   sourceNodeId: string,
 ): Set<string> {
-  const resolve = addresses(document)
-  const inventory = sketchSourceOverrideInventory(document, source)
-  const disabled = new Set<string>()
-  for (const row of inventory?.rows ?? []) {
-    if (row.enabled) continue
-    if (resolve(source, row.targetKey)?.node.id === sourceNodeId) disabled.add(row.field)
-  }
-  if (!inventory && readSketchNodeBinding(document, source, binding) !== undefined) {
-    for (const field of ['stringValue', 'image', 'symbolID', 'isVisible']) disabled.add(field)
-  }
-  return disabled
+  const index = sketchSourceDisabledFieldIndex(document, source)
+  return index.all ?? index.bySourceNode.get(sourceNodeId) ?? new Set<string>()
 }
 
 export function sketchSourcePropertyFilter(document: DesignDocument, source: DesignNode) {

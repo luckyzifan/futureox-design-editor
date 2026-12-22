@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import { apply } from './geometry'
 import { worldToScreen } from './canvas-camera'
 import type { DesignNode, Matrix } from './model'
@@ -8,7 +9,7 @@ import { normalizeSafePrototypeUrl } from './prototype'
 import { formatShortcutCombo, shortcutLabel, shortcutPlatform } from './shortcut-profiles'
 import { sketchComponentAction } from './sketch-variants'
 
-export function CanvasSelectionFloatingActions({
+export const CanvasSelectionFloatingActions = memo(function CanvasSelectionFloatingActions({
   editor,
   node,
   matrix,
@@ -99,4 +100,4 @@ export function CanvasSelectionFloatingActions({
       <path d="M3.5 6.5h6M6.5 3.5v6" />
     </svg>
   </button>
-}
+})

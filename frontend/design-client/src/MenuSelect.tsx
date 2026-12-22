@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useEffect, useRef, useState, type KeyboardEvent, type MouseEventHandler } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { AnchoredMenu } from './anchored-menu'
 
@@ -22,6 +22,9 @@ export function MenuSelect<T extends string>({
   disabled = false,
   testId,
   className,
+  onOpenChange,
+  onMenuMouseOver,
+  onMenuMouseOut,
 }: {
   label: string
   value: T
@@ -30,8 +33,13 @@ export function MenuSelect<T extends string>({
   disabled?: boolean
   testId?: string
   className?: string
+  onOpenChange?: (open: boolean) => void
+  onMenuMouseOver?: MouseEventHandler<HTMLDivElement>
+  onMenuMouseOut?: MouseEventHandler<HTMLDivElement>
 }) {
   const trigger = useRef<HTMLButtonElement>(null)
+  const openChange = useRef(onOpenChange)
+  openChange.current = onOpenChange
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null)
   const [open, setOpen] = useState(false)
   const [active, setActive] = useState(0)
@@ -60,10 +68,12 @@ export function MenuSelect<T extends string>({
     setActive(Math.max(0, index))
     setAnchor(trigger.current)
     setOpen(true)
+    openChange.current?.(true)
   }
   const close = (restoreFocus = false) => {
     setOpen(false)
     setAnchor(null)
+    openChange.current?.(false)
     if (restoreFocus) trigger.current?.focus({ preventScroll: true })
   }
   const choose = (option: MenuSelectOption<T> | undefined) => {
@@ -80,6 +90,7 @@ export function MenuSelect<T extends string>({
       if (target.closest('.menu-select-menu') || trigger.current?.contains(target)) return
       setOpen(false)
       setAnchor(null)
+      openChange.current?.(false)
     }
     document.addEventListener('pointerdown', outside, true)
     return () => document.removeEventListener('pointerdown', outside, true)
@@ -151,7 +162,7 @@ export function MenuSelect<T extends string>({
       <ChevronDown size={12} aria-hidden="true" className="menu-select-chevron" />
     </button>
     {open && anchor && <AnchoredMenu anchor={anchor} className="menu-select-menu" prefer="below" avoidTrigger
-      role="listbox" label={label} onKeyDown={onMenuKeyDown}>
+      role="listbox" label={label} onKeyDown={onMenuKeyDown} onMouseOver={onMenuMouseOver} onMouseOut={onMenuMouseOut}>
       {options.map((option, index) => <button
         key={option.value}
         type="button"
