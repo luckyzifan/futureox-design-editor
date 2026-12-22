@@ -4,7 +4,7 @@ import { requestFindColor } from './sketch-find-color'
 import { resourceLimits } from './resource-budget'
 import { alignSelection } from './alignment-availability'
 import { canvasCommandEnglish, canvasCommandLabel, canvasPhrase, canvasText } from './canvas-interface-messages'
-import { canvasMenuItems, lockedSelectionIds, sketchCommandLabel } from './canvas-menu-model'
+import { canvasMenuItems, lockedSelectionIds, sketchCommandLabel, sketchSelectionCommands } from './canvas-menu-model'
 import { SelectionCommandError, selectionCommandAdmission } from './commands/selection-command'
 import { prepareLayoutRemove } from './commands/layout-command'
 import { localizeSelectionError } from './selection-error-messages'
@@ -404,7 +404,7 @@ const catalog: readonly Spec[] = [
   { command: 'toggle-pixel-preview', layout: 'sketch', zh: '缩放时显示像素', en: 'Show Pixels on Zoom', group: 'view', aliases: ['pixel preview', '像素预览'] },
   { command: 'sketch-grid-settings', layout: 'sketch', zh: '网格设置…', en: 'Grid Settings…', group: 'view', aliases: ['grid settings', '网格设置'] },
   { command: 'sketch-layout-settings', layout: 'sketch', zh: '布局设置…', en: 'Layout Settings…', group: 'view', aliases: ['layout settings', '布局设置'] },
-  { command: 'toggle-overview', layout: 'sketch', zh: '显示迷你地图', en: 'Show Minimap', group: 'view', aliases: ['minimap', 'overview', '迷你地图'] },
+  { command: 'toggle-overview', zh: '显示迷你地图', en: 'Show Minimap', group: 'view', aliases: ['minimap', 'overview', '迷你地图', '小地图'] },
   { command: 'eraser-or-prototype', layout: 'figma', zh: '切换橡皮或原型', en: 'Toggle eraser or prototype', group: 'view', aliases: ['原型', 'prototype', '橡皮', 'eraser'] },
 ]
 
@@ -955,10 +955,21 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     if (owned) return owned
     return editor.topSelection().length >= 3 ? undefined : phrase(locale, '至少选择三个图层', 'Select at least three layers')
   }
+  if (command === 'bring-to-front' || command === 'bring-forward') {
+    const owned = mutable()
+    if (owned) return owned
+    return sketchSelectionCommands(editor).canBringForward ? undefined
+      : phrase(locale, '所选图层已经在最前面', 'The selected layers are already at the front')
+  }
+  if (command === 'send-backward' || command === 'send-to-back') {
+    const owned = mutable()
+    if (owned) return owned
+    return sketchSelectionCommands(editor).canSendBackward ? undefined
+      : phrase(locale, '所选图层已经在最后面', 'The selected layers are already at the back')
+  }
   if (command === 'group' || command === 'frame-selection' || command === 'create-component' || command === 'auto-layout'
     || command === 'convert-frame' || command === 'convert-group' || command === 'toggle-aspect-ratio-lock'
     || command === 'cut' || command === 'delete' || command === 'duplicate' || command === 'paste-to-replace' || command === 'paste-properties'
-    || command === 'bring-to-front' || command === 'bring-forward' || command === 'send-backward' || command === 'send-to-back'
     || command === 'flip-horizontal' || command === 'flip-vertical'
     || command === 'rotate-180' || command === 'rotate-90-left' || command === 'rotate-90-right'
     || command === 'sketch-clip-content' || command === 'pin-left' || command === 'pin-right' || command === 'pin-top'

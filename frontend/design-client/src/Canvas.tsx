@@ -98,7 +98,7 @@ import { useCanvasColorPicker } from './canvas-color-picker'
 import { cancelPatternSourcePick, completePatternSourcePick, patternSourcePickSession } from './pattern-source-picker'
 import { captureContentPlane, previewContentCanvas } from './kernel/content-plane'
 import { useUtilityTools, translateVertices, type BoardPlacement } from './utility-tools'
-import { boardObjects, boardTextEntryTarget, nextStickyNoteBounds, stickyNoteRootForText } from './board-tools'
+import { boardTextEntryTarget, nextStickyNoteObjects, stickyNoteRootForText } from './board-tools'
 import { CommentDraftComposer, CommentThreadPopover } from './ReviewsPanel'
 import { formatShortcutCombo, shortcutLabel, shortcutPlatform } from './shortcut-profiles'
 import { getShortcutProfile, isShortcutProfileExplicit, useShortcutProfile, useShortcutProfileMode } from './shortcut-preference'
@@ -2360,7 +2360,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     const doc = editor.state.doc
     const root = stickyNoteRootForText(doc, textId)
     if (!root) return false
-    const created = boardObjects('sticky', nextStickyNoteBounds(root), locale)
+    const created = nextStickyNoteObjects(root, locale)
     const parentId = editor.parentMap(doc).get(root.id) ?? editor.state.page
     const committed = editor.change(
       locale === 'en' ? 'Create sticky note' : '创建便签',
