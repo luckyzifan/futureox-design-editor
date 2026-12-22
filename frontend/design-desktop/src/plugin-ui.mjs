@@ -878,7 +878,7 @@ export function createPluginUiHost({
           return
         }
         navigatedAway.add(opened)
-        scope.close()
+        try { scope.close() } catch {}
       })
       opened.webContents.on('did-navigate-in-page', (_event, nextUrl, isMainFrame) => {
         if (isMainFrame === false) return
@@ -906,24 +906,29 @@ export function createPluginUiHost({
       })
       opened.on('closed', () => {
         const restoreFocus = restoreFocusWindows.has(opened) || focusedWindows.has(opened)
-        const cancelLoad = loadCancels.get(opened)
-        loadCancels.delete(opened)
-        cancelLoad?.(new Error('Plugin UI closed before loading finished'))
-        scope.close()
-        pendingPosts.delete(opened)
-        closingDownloads.delete(opened)
-        const timer = deferredTimers.get(opened)
-        if (timer) {
-          clearTimeout(timer)
-          deferredTimers.delete(opened)
+        try {
+          const cancelLoad = loadCancels.get(opened)
+          loadCancels.delete(opened)
+          try { cancelLoad?.(new Error('Plugin UI closed before loading finished')) } catch {}
+          try { scope.close() } catch {}
+          pendingPosts.delete(opened)
+          closingDownloads.delete(opened)
+          const timer = deferredTimers.get(opened)
+          if (timer) {
+            clearTimeout(timer)
+            deferredTimers.delete(opened)
+          }
+        } finally {
+          if (child === opened) {
+            child = null
+            activeUrl = null
+          }
+          if (restoreFocus && !child) restoreOwnerFocus(opened)
+          else { focusedWindows.delete(opened); restoreFocusWindows.delete(opened); owners.delete(opened) }
+          if (!silent.has(opened)) {
+            try { send('design-desktop:plugin-ui-closed', { closed: true }) } catch {}
+          }
         }
-        if (child === opened) {
-          child = null
-          activeUrl = null
-        }
-        if (restoreFocus && !child) restoreOwnerFocus(opened)
-        else { focusedWindows.delete(opened); restoreFocusWindows.delete(opened); owners.delete(opened) }
-        if (!silent.has(opened)) send('design-desktop:plugin-ui-closed', { closed: true })
       })
       return new Promise((resolve, reject) => {
         let settled = false
@@ -1006,7 +1011,7 @@ export function createPluginUiHost({
       child = null
       activeUrl = null
       pendingPosts.delete(closing)
-      scopes.get(closing)?.close()
+      try { scopes.get(closing)?.close() } catch {}
       if ((activeDownloads.get(closing) ?? 0) > 0) {
         // Defer destroying the window briefly while a staged export finishes
         // writing to disk (e.g. Export .zip calling figma.closePlugin right

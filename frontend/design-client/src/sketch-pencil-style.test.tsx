@@ -83,8 +83,13 @@ afterEach(async () => {
 })
 
 const host = () => mount.querySelector<HTMLElement>('[data-testid="canvas"]')!
-async function render(nodes: DesignNode[] = []) {
+async function render(nodes: DesignNode[] = [], managed = false) {
   const doc = blank('Pencil style')
+  if (managed) {
+    doc.schemaVersion = 10
+    doc.rasterProfile = 'figma'
+    doc.colorManagement = { documentSpace: 'display-p3', compositingSpace: 'display-p3', referenceWhiteNits: 203, peakLuminanceNits: 1000 }
+  }
   doc.nodes = Object.fromEntries(nodes.map(item => [item.id, item]))
   doc.pages[0].children = nodes.map(item => item.id)
   editor.load(doc)
@@ -263,6 +268,30 @@ test('a hand-set pencil color and width, and a sampled stroke, survive the next 
     recolored: { width: 6, color: '#00aa00', cap: 'square', join: 'bevel' },
   })
   expect(editor.state.doc.nodes[source.id].strokes[0]).toMatchObject({ width: 6, cap: 'square', join: 'bevel', paint: { color: '#e11d48' } })
+})
+
+test('Cmd sampling accepts a semi-transparent stroke without rejecting the next stroke', async () => {
+  const source = node('rectangle', 420, 300, 120, 80)
+  source.strokes = [{ ...stroke('color(srgb 1 0 0 / 0.5)', 6), cap: 'butt', join: 'miter' }]
+  await render([source])
+  await pressPencil()
+  await act(async () => pointer('pointerdown', 480, 340, { metaKey: true }))
+  expect(editor.state.message).toBe('已取样描边颜色、宽度、端点与连接')
+  expect(editor.state.pencil.color).toBe('color(srgb 1 0 0 / 0.5)')
+  const drawn = await draw([[30, 40], [90, 40], [150, 40]], { shiftKey: true })
+  expect(styleOf(drawn)).toMatchObject({ color: 'color(srgb 1 0 0 / 0.5)', width: 6 })
+})
+
+test('Cmd sampling accepts a Display P3 stroke without rejecting the next stroke', async () => {
+  const source = node('rectangle', 420, 300, 120, 80)
+  source.strokes = [{ ...stroke('color(display-p3 1 0 0)', 6), cap: 'square', join: 'bevel' }]
+  await render([source], true)
+  await pressPencil()
+  await act(async () => pointer('pointerdown', 480, 340, { metaKey: true }))
+  expect(editor.state.message).toBe('已取样描边颜色、宽度、端点与连接')
+  expect(editor.state.pencil.color).toBe('color(display-p3 1 0 0)')
+  const drawn = await draw([[30, 40], [90, 40], [150, 40]], { shiftKey: true })
+  expect(styleOf(drawn)).toMatchObject({ color: 'color(display-p3 1 0 0)', width: 6, cap: 'square', join: 'bevel' })
 })
 
 test('figma pencil starts at 3px, sketch at 1px, and edited appearance is not replaced by the layout default', async () => {

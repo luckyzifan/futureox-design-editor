@@ -70,11 +70,12 @@ impl CornerSource {
                 .vertices
                 .iter()
                 .any(|v| !v.x.is_finite() || !v.y.is_finite() || v.x.abs() > 1e7 || v.y.abs() > 1e7)
-            || self
-                .network
-                .edges
-                .iter()
-                .any(|e| e.c1.is_some() || e.c2.is_some())
+            || self.network.edges.iter().any(|e| {
+                [e.c1, e.c2]
+                    .into_iter()
+                    .flatten()
+                    .any(|p| !p.x.is_finite() || !p.y.is_finite())
+            })
             || self
                 .network
                 .filled_faces
@@ -91,6 +92,11 @@ impl CornerSource {
     pub(crate) fn rectangle_radii(&self, width: f64, height: f64) -> Option<[f64; 4]> {
         if self.network.vertices.len() != 4
             || self.scale[0] != self.scale[1]
+            || self
+                .network
+                .edges
+                .iter()
+                .any(|edge| edge.c1.is_some() || edge.c2.is_some())
             || self.smoothing != 0.
             || self
                 .smoothings
@@ -376,7 +382,7 @@ impl VectorGeometry {
         source.validate()?;
         let mut geometry =
             crate::fig_geometry::corner_geometry(&source.network, &source.radii, smoothings)?
-                .ok_or("Vector corner source is not a closed straight contour")?;
+                .ok_or("Vector corner source is not a closed editable contour")?;
         geometry.scale(source.scale[0], source.scale[1]);
         geometry.corner_source = Some(source.into());
         geometry.validate()?;

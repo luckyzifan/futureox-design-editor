@@ -744,6 +744,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   const runListedRef = useRef<(plugin: DeclaredPlugin, launch?: PluginLaunchMode, command?: string) => Promise<void>>(async () => {})
   const generation = useRef(0)
   const uiOpen = useRef(false)
+  const uiRequest = useRef(0)
   const uiState = useRef<{ html: string; width: number; height: number; visible: boolean; closed?: boolean } | null>(null)
   const unlisten = useRef<(() => void) | null>(null)
   const unbindDrop = useRef<(() => void) | null>(null)
@@ -1314,6 +1315,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           // sandbox window so its script loads and can exchange postMessages.
           // Allowed network domains are strictly host-derived from the grant.
           uiOpen.current = true
+          const requestId = ++uiRequest.current
           void desktop.plugins.openUi({
             html: ui.html,
             width: ui.width,
@@ -1323,7 +1325,12 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
             ...(ui.themeColors ? { themeColors: true } : {}),
             ...(grant ? { grant } : {}),
           }).then(opened => {
-            if (token !== generation.current) return
+            if (token !== generation.current) {
+              // The run was stopped while Electron was opening the sandbox
+              // window. Close a late window so it cannot outlive its run.
+              if (uiRequest.current === requestId) closeUiQuietly()
+              return
+            }
             if (opened.status === 'cancelled') { stop(true); return }
             if (opened.status !== 'ok') {
               failed(new PluginApiError('plugin_failed', opened.message))

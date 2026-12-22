@@ -283,6 +283,19 @@ test('a late source-history reply cannot discard edits made after the clean snap
  expect(document.querySelector('[role=alert]')!.textContent).toContain('当前画布已保留')
 })
 
+test('source undo clears the previous artboard before returning to overview',async()=>{
+ const f=sourceFixture(),page=f.doc.pages[0]
+ const item={key:'1:4',id:page.id,name:'Full page',kind:'page',pageId:page.id,pageName:'Full page',source:{x:0,y:0,width:140,height:140},placed:{x:0,y:0,width:140,height:140},bytes:1}
+ const canvasLayout=vi.fn(async()=>({status:'ok',items:[item],total:1,hasMore:false}))
+ const canvasSnapshot=vi.fn(async()=>({status:'ok',owner:f.live.owner,revision:f.live.revision,token:'undo-overview',bytes:1,nodes:1,roots:1,pageId:page.id,stageId:'s',bounds:{x:0,y:0,width:140,height:140},warnings:[],rasterProfile:'analytic',colorManaged:false}))
+ const editor=await loadFixture(f)
+ Object.assign(f.bridge,{canvasLayout,canvasSnapshot})
+ await act(async()=>button('撤销已保存修改').click())
+ expect(canvasSnapshot).toHaveBeenCalled()
+ expect(editor.authoredDocument.nodes[f.layer.id]).toBeUndefined()
+ expect(editor.authoredDocument.pages[0].children).toEqual([])
+})
+
 test('source undo and redo invalidate active ordinals without reloading a different object',async()=>{
  const f=sourceFixture();await loadFixture(f)
  await act(async()=>button('页面 / 画板').click())

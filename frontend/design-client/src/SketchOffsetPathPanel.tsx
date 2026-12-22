@@ -4,6 +4,7 @@ import { NumberField } from './fields'
 import { useInterfacePreferences } from './interface-preference'
 import { kernelSvgPaths } from './kernel/picking'
 import type { DesignNode } from './model'
+import { isOffsetPathSupportedNode } from './offset-path-support'
 import { PendingEditContext } from './pending-edit-context'
 
 /** Sketch Layer > Path > Offset inspector. The slider and number field preview
@@ -54,12 +55,17 @@ export function SketchOffsetPathPanel({ editor, node, activeTool = false }: {
       setFailure(label('开放路径仅支持正偏移距离。', 'Open paths require a positive offset.'))
       return
     }
-    if (!previewing.current) {
+    const beganHere = !previewing.current
+    if (beganHere) {
       editor.begin('路径偏移距离')
       previewing.current = true
     }
     const patch: Partial<DesignNode> = { pathOffset: value }
     if (!editor.preview({ [node.id]: patch })) {
+      if (beganHere) {
+        previewing.current = false
+        editor.cancel()
+      }
       setFailure(label('无法预览当前偏移距离。', 'Could not preview this offset amount.'))
       return
     }
@@ -76,8 +82,8 @@ export function SketchOffsetPathPanel({ editor, node, activeTool = false }: {
     if (!baked) {
       if (hadPreview) {
         editor.begin('路径偏移距离')
-        previewing.current = true
-        editor.preview({ [node.id]: { pathOffset: offset } })
+        if (editor.preview({ [node.id]: { pathOffset: offset } })) previewing.current = true
+        else editor.cancel()
       }
       setFailure(label('无法烘焙路径偏移，原图层已保留。', 'Could not bake the offset. The layer is unchanged.'))
     }
@@ -96,6 +102,7 @@ export function SketchOffsetPathPanel({ editor, node, activeTool = false }: {
     setOffset(original ?? 0)
     editor.set({ tool: 'select' })
   }
+  if (!isOffsetPathSupportedNode(node)) return null
   return (
     <fieldset ref={panelRef} className="sketch-offset-path-panel" data-testid="sketch-offset-path-panel"
       data-active-tool={activeTool ? 'true' : undefined} disabled={disabled}>

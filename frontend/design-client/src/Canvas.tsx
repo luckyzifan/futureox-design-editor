@@ -152,7 +152,7 @@ import {
   requestBitmapEdit,
   subscribeBitmapEdit,
 } from './bitmap-pixel-edit'
-import { PencilInput, freehandNode, freehandToolActionLabel, type PencilSettings, type FreehandTool } from './freehand'
+import { PencilInput, freehandNode, freehandToolActionLabel, isFreehandColor, type PencilSettings, type FreehandTool } from './freehand'
 import { FreehandPreview, type FreehandPreviewHandle } from './FreehandPreview'
 import { brushPreviewSettings } from './draw-brush-style'
 import { figmaDrawDocksFreehandOptions } from './app-tool-catalog'
@@ -3219,8 +3219,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         }
         return
       }
-      if (shortcut?.command === 'select-all' && mode === 'figma' && editor.state.tool === 'vector' && editor.state.selection.length === 1) {
-        const anchors = selectAllVectorAnchors(editor.state.doc.nodes[editor.state.selection[0]])
+      if (shortcut?.command === 'select-all' && (mode === 'figma' || mode === 'sketch') && editor.state.tool === 'vector' && editor.state.selection.length === 1) {
+        const anchors = selectAllVectorAnchors(editor.state.doc.nodes[editor.state.selection[0]], mode === 'sketch')
         if (anchors) {
           e.preventDefault()
           if (editor.state.busy || editor.interactionActive) return
@@ -3829,13 +3829,14 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       if (e.metaKey || e.ctrlKey) {
         const hit = displayedHit(p, true)
         const stroke = hit && displayedSnapshot?.document.nodes[hit]?.strokes.find(stroke => stroke.paint.visible)
-        if (stroke && stroke.paint.kind === 'solid' && /^#[0-9a-f]{6}$/i.test(stroke.paint.color)) {
+        if (stroke && stroke.paint.kind === 'solid' && isFreehandColor(stroke.paint.color)) {
           const width = Math.max(0.5, Math.min(200, stroke.width))
+          const color = stroke.paint.color
           if (tool === 'pencil' && uiMode === 'sketch') {
-            editor.set({ pencil: { ...s.pencil, width, color: stroke.paint.color, cap: stroke.cap, join: stroke.join } })
+            editor.set({ pencil: { ...s.pencil, width, color, cap: stroke.cap, join: stroke.join } })
             editor.notify('已取样描边颜色、宽度、端点与连接')
           } else {
-            editor.set({ [tool]: { ...s[tool], width, color: stroke.paint.color } })
+            editor.set({ [tool]: { ...s[tool], width, color } })
             editor.notify('已取样描边颜色与宽度')
           }
         } else editor.notify('请点击带有纯色描边的图层取样')

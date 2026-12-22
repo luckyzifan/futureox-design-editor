@@ -52,17 +52,16 @@ function snapNetwork(network: Network): { network: Network; changed: boolean } {
 function snappedVectorGeometry(geometry: VectorGeometry): { geometry: VectorGeometry; changed: boolean } {
   const fill = snapCurveCommands(geometry.fill)
   const stroke = geometry.stroke ? snapCurveCommands(geometry.stroke) : undefined
-  const source = geometry.cornerSource ? snapNetwork(geometry.cornerSource.network) : undefined
-  if (!fill.changed && !stroke?.changed && !source?.changed) return { geometry, changed: false }
+  if (!fill.changed && !stroke?.changed) return { geometry, changed: false }
   return {
     changed: true,
     geometry: {
       ...geometry,
       fill: fill.commands,
       ...(stroke ? { stroke: stroke.commands } : {}),
-      ...(geometry.cornerSource && source
-        ? { cornerSource: { ...geometry.cornerSource, network: source.network } }
-        : {}),
+      // cornerSource is the source corner recipe, not a second render contour;
+      // snapping its points would silently detach radii from the rendered curves.
+      ...(geometry.cornerSource ? { cornerSource: geometry.cornerSource } : {}),
     },
   }
 }
@@ -83,9 +82,18 @@ type PixelPatch = { transform: Matrix; patch?: Partial<DesignNode> }
 
 function applyPixelTransform(editor: Editor, label: string,
   transformLayer: (doc: DesignDocument, id: string, matrix: Matrix) => Matrix | PixelPatch | undefined) {
-  const { doc, page, tool } = editor.state
+  const { doc, page, tool, selection } = editor.state
   if (editor.interactionActive || editor.state.busy || !['select', 'scale', 'vector'].includes(tool)) return
   const parents = editor.parentMap(doc)
+  // Validate the complete explicit selection before editing anything: a mixed
+  // locked/unlocked selection must reject as one unit rather than partially move.
+  for (const id of selection) {
+    let at: string | undefined = id
+    while (at && doc.nodes[at]) {
+      if (doc.nodes[at].locked) return
+      at = parents.get(at)
+    }
+  }
   const patches = new Map<string, Partial<DesignNode>>()
   let controlledByLayout = false
   for (const id of editor.topSelection()) {
@@ -190,10 +198,12 @@ export function roundSelectionToPixels(editor: Editor) {
       const transform = moved ? multiply([1, 0, 0, 1, dx, dy], matrix) : matrix
       return geometry ? { transform, patch: geometry } : { transform }
     }
-    // A group/frame must never gain a fractional scale just to round its
-    // bounds: that turns integer children into subpixels and makes Sketch
-    // export reject the container. Snap its origin and leave descendants.
-    if (layer && layer.children.length && ['group', 'frame', 'section', 'graphic'].includes(layer.kind)) {
+    // A group must never gain a fractional scale just to round its bounds:
+    // that turns integer children into subpixels and makes Sketch export
+    // reject the container. Snap its origin and leave descendants. Frames,
+    // sections, graphics and instances carry authored width/height and use the
+    // exact-pixel path below so their dimensions round without scaling children.
+    if (layer && layer.kind === 'group' && layer.children.length) {
       const box = selectionParentBounds(doc, id, matrix)
       const targetX = nearestPixel(box.x), targetY = nearestPixel(box.y)
       if (targetX === stableEdge(box.x) && targetY === stableEdge(box.y)) return

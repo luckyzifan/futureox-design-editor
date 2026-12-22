@@ -269,11 +269,13 @@ export function splitEdge(g: Network, id: string, t = 0.5): string {
     bcd = lerp(bc, cd, t),
     middle = lerp(abc, bcd, t)
   const v = { ...middle, id: uid() }
-  g.vertices.push(v)
+  const edgeIndex = g.edges.findIndex(e => e.id === id)
+  const vertexIndex = g.vertices.findIndex(vertex => vertex.id === edge.to)
+  if (vertexIndex >= 0) g.vertices.splice(vertexIndex, 0, v)
+  else g.vertices.push(v)
   const curved = !!(edge.c1 || edge.c2)
   const first = uid(), second = uid()
-  g.edges = g.edges.filter((e) => e.id !== id)
-  g.edges.push(
+  g.edges.splice(edgeIndex, 1,
     { id: first, from: a.id, to: v.id, ...(curved ? { c1: ab, c2: abc } : {}) },
     { id: second, from: v.id, to: d.id, ...(curved ? { c1: bcd, c2: cd } : {}) },
   )

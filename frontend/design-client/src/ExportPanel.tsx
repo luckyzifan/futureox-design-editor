@@ -408,7 +408,10 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     () => (chosenArtboards ?? artboards.map(board => board.id)).filter(id => Boolean(s.doc.nodes[id])),
     [chosenArtboards, artboards, s.doc],
   )
-  const separateArtboardsActive = exportArtboards && uiMode === 'sketch' && format === 'png'
+  const separateArtboardsActive = exportArtboards && uiMode === 'sketch' && format === 'png' && kind === 'page'
+  const effectiveJpegMatteColor = format === 'jpeg' && kind === 'slice' && sliceUseBg
+    ? normalizeMatteHex(sliceBgColor)
+    : normalizeMatteHex(jpegMatteColor)
   const producedKey = useRef('')
   const requestKey = exportRequestKey({
     kind,
@@ -423,7 +426,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
     sliceTransform: selectedSliceTransform,
     gamut,
     jpegQuality,
-    jpegMatteColor: normalizeMatteHex(jpegMatteColor),
+    jpegMatteColor: effectiveJpegMatteColor,
     webpLossless,
     webpQuality,
     sliceGroupOnly,
@@ -593,7 +596,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       sliceTransform: selectedSliceTransform,
       gamut,
       jpegQuality,
-      jpegMatteColor: normalizeMatteHex(jpegMatteColor),
+      jpegMatteColor: effectiveJpegMatteColor,
       webpLossless,
       webpQuality,
       sliceGroupOnly,
@@ -832,7 +835,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       const reference = format === 'png' && !document.colorManagement && figmaTarget !== 'document' ? figmaTarget : undefined
       const depth = format === 'png' && !reference && typeof pngDepth === 'number' ? pngDepth : undefined
       const sortedScales = [...scales].sort((a, b) => a - b)
-      const separateArtboards = typeof exportArtboards === 'boolean' && exportArtboards && uiMode === 'sketch' && format === 'png'
+      const separateArtboards = typeof exportArtboards === 'boolean' && exportArtboards && uiMode === 'sketch' && format === 'png' && kind === 'page'
       const artboardIds = separateArtboards
         ? (chosenArtboards ?? sketchExportArtboards(document, page).map(board => board.id)).filter(id => document.nodes[id])
         : []
@@ -879,7 +882,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         }
         return
       }
-      const rasterOpts = { jpegQuality, jpegMatteColor, webpLossless, webpQuality }
+      const rasterOpts = { jpegQuality, jpegMatteColor: effectiveJpegMatteColor, webpLossless, webpQuality }
       const customJpeg = format === 'jpeg' && needsCustomJpegTranscode(rasterOpts)
       const customWebp = format === 'webp' && needsLossyWebpTranscode(rasterOpts)
       const needsPngIntermediary = customJpeg || customWebp
@@ -1423,32 +1426,30 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                       <span>{tx('仅导出组内内容', 'Export group contents only')}</span>
                     </label>
                   )}
-                  {format !== 'jpeg' && (
-                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
-                      <input
-                        type="checkbox"
-                        aria-label={tx('使用切片背景色', 'Use slice background color')}
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+                    <input
+                      type="checkbox"
+                      aria-label={tx('使用切片背景色', 'Use slice background color')}
+                      disabled={busy}
+                      checked={sliceUseBg}
+                      onChange={(event) => {
+                        setSliceUseBg(event.target.checked)
+                        release(); setAssets([]); setStatus('')
+                      }}
+                    />
+                    <span>{tx('切片背景色', 'Slice background')}</span>
+                    {sliceUseBg && (
+                      <ColorSwatchPicker
+                        label={tx('切片背景色选择器', 'Slice background color')}
+                        value={normalizeMatteHex(sliceBgColor)}
                         disabled={busy}
-                        checked={sliceUseBg}
-                        onChange={(event) => {
-                          setSliceUseBg(event.target.checked)
+                        onChange={(value) => {
+                          setSliceBgColor(normalizeMatteHex(value))
                           release(); setAssets([]); setStatus('')
                         }}
                       />
-                      <span>{tx('切片背景色', 'Slice background')}</span>
-                      {sliceUseBg && (
-                        <ColorSwatchPicker
-                          label={tx('切片背景色选择器', 'Slice background color')}
-                          value={normalizeMatteHex(sliceBgColor)}
-                          disabled={busy}
-                          onChange={(value) => {
-                            setSliceBgColor(normalizeMatteHex(value))
-                            release(); setAssets([]); setStatus('')
-                          }}
-                        />
-                      )}
-                    </label>
-                  )}
+                    )}
+                  </label>
                 </div>
               </div>
             )}
@@ -1465,7 +1466,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                   format={format}
                   colorOutput={previewColorOutput}
                   quality={format === 'jpeg' ? jpegQuality : format === 'webp' ? webpQuality : undefined}
-                  jpegMatteColor={normalizeMatteHex(jpegMatteColor)}
+                  jpegMatteColor={effectiveJpegMatteColor}
                   webpLossless={webpLossless}
                   webpQuality={webpQuality}
                   sliceGroupOnly={sliceGroupOnly}
@@ -1480,7 +1481,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                   <figcaption>{tx('请勾选至少一个画板', 'Choose at least one artboard')}</figcaption>
                 </figure>
               )}
-              {uiMode === 'sketch' && format === 'png' && !!artboards.length && (
+              {uiMode === 'sketch' && format === 'png' && kind === 'page' && !!artboards.length && (
                 <fieldset className="export-artboard-grid" disabled={busy}>
                   <legend>{tx('画板', 'Artboards')}</legend>
                   <label className="check-row">
@@ -2042,7 +2043,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                 'The default is sRGB: 8-bit PNG writes an sRGB chunk and an sRGB ICC profile. Display P3 converts those sRGB samples and writes an ICC profile plus cICP. JPEG, lossless WebP, TIFF, HEIC and bitmap PDF carry the same profile. This does not change canvas compositing, and it is not the default PNG. Lossy WebP and AVIF use browser Canvas encoding and cannot retain Display P3 gamut or ICC; choosing Display P3 fails closed instead of silently falling back to sRGB. Other color spaces still use PNG. Gzip SVG export is .svgz. On the desktop, when the bundled FFmpeg is installed, the current page animation can be baked to frames and encoded to MP4 or WebM by Rust invoking that binary, not a PATH lookup. Without that binary, including on the web, export stays a still image.',
               )}</p>}
               {format === 'svg' && <p>{tx('倍率仅改变矢量视口尺寸，不是像素分辨率。精度舍入会改变几何形状；无损 gzip 不改变解压后的 SVG。FD 和 Sketch 原生文件不使用这些矢量选项。', 'Scale changes the vector viewport, not pixel resolution. Precision rounding changes geometry; lossless gzip does not change the decompressed SVG. FD and Sketch files do not use these vector options.')}</p>}
-              {format === 'jpeg' && <p>{tx(`JPEG 为有损格式，当前质量 ${jpegQuality}%，透明区域填充底色 ${normalizeMatteHex(jpegMatteColor)}，并写入 ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} ICC 描述文件。`, `JPEG is lossy, uses quality ${jpegQuality}%, composites transparent areas over matte ${normalizeMatteHex(jpegMatteColor)}, and embeds a ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} ICC profile.`)}</p>}
+              {format === 'jpeg' && <p>{tx(`JPEG 为有损格式，当前质量 ${jpegQuality}%，透明区域填充底色 ${effectiveJpegMatteColor}，并写入 ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} ICC 描述文件。`, `JPEG is lossy, uses quality ${jpegQuality}%, composites transparent areas over matte ${effectiveJpegMatteColor}, and embeds a ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} ICC profile.`)}</p>}
               {format === 'webp' && <p>{webpLossless
                 ? tx(`WebP 当前为无损 VP8L 编码，保留完整透明度与 ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} ICC。`, `WebP is using lossless VP8L encoding with full transparency and a ${gamut === 'display-p3' ? 'Display P3' : 'sRGB'} ICC profile.`)
                 : tx(`WebP 当前为有损编码（质量 ${webpQuality}%，由浏览器 Canvas 编码；若运行环境不支持有损 WebP 将自动回退至 Rust 无损 VP8L）。有损 WebP 仅支持 sRGB；选择 Display P3 时会明确拒绝导出。`, `WebP is using lossy encoding (quality ${webpQuality}%, via browser canvas; automatically falls back to lossless Rust VP8L if unavailable). Lossy WebP supports sRGB only; Display P3 is rejected explicitly.`)}</p>}
