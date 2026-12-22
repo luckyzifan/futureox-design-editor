@@ -75,7 +75,10 @@ export const SKETCH_RECTANGLE_SOURCE = `  function Rectangle(x, y, width, height
     const cached = frameProxies.get(node)
     if (cached) return cached
     let frame
-    frame = new Proxy(new Rectangle(node.x, node.y, node.width, node.height), {
+    // Construct lazily: every property read below is served from the live node,
+    // and assigning frame.x/y must not force a host readNode (and derived layout
+    // solve) on a freshly created text layer (#5306).
+    frame = new Proxy(new Rectangle(0, 0, 0, 0), {
       get: function (_t, prop) {
         if (prop === 'x') return node.x
         if (prop === 'y') return node.y
