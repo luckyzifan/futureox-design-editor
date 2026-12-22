@@ -192,7 +192,7 @@ function utf16StyleIds(text: string, ids: readonly number[]) {
 
 /** Index the style table once. The text and grapheme boundaries stay intact. */
 export function importFigTextRuns(node: DesignNode, record: any, warnings: ImportWarningSink, colorSpace: 'srgb' | 'display-p3' = 'srgb',
-  slots?: WeightSlots) {
+  slots?: WeightSlots, restoreSketchParagraphs = false) {
   const styles = new Map<number, any>((record.textData?.styleOverrideTable || []).map((s: any)=>[s.styleID,s]))
   const ids = utf16StyleIds(node.text ?? '', record.textData?.characterStyleIDs || [])
   const runs: TextRun[] = [], fonts: Record<string,string> = {}, runDigests: Record<string, string> = {}
@@ -202,6 +202,8 @@ export function importFigTextRuns(node: DesignNode, record: any, warnings: Impor
   const names:NativeFaces = {layer:nativeFace(record.fontName),ranges:[]}
   if (node.textStyle) node.textStyle.weight = layer?.weight ?? named
   if (slots && layer?.slot !== undefined) slots.layer = layer.slot
+  const canRestoreSketchParagraphs = restoreSketchParagraphs &&
+    (!Array.isArray(record.textData?.lines) || record.textData.lines.every((line: any) => (line?.lineType ?? 'PLAIN') === 'PLAIN'))
   let previous: unknown
   if (ids.length && styles.size && node.text) {
     const applyStyleRange = (start: number, end: number) => {
@@ -244,7 +246,23 @@ export function importFigTextRuns(node: DesignNode, record: any, warnings: Impor
       if (style.textDecorationOffset !== undefined && style.textDecorationOffset !== null) warnings.add('textDecorationOffset 尚需核对')
       const metricSize = Number.isFinite(style.fontSize) ? style.fontSize : node.fontSize
       const lineHeight = lineHeightMultiplier(style.lineHeight, metricSize)
-      if (style.lineHeight !== undefined && (lineHeight === undefined || lineHeight < 0.1 || lineHeight > 10)) warnings.add('文字片段 lineHeight 尚需核对')
+      // Our writer emits RAW for segment lineHeight and PIXELS for the
+      // re-expressed fixed Sketch paragraph. Only restore the latter for
+      // our own archive carrying a retained Sketch line box; ordinary FIG
+      // segment units and list formatting keep their existing semantics.
+      const pixels = style.lineHeight?.value
+      const align = style.textAlignHorizontal === undefined ? node.textStyle?.align
+        : style.textAlignHorizontal === 'CENTER' ? 'center'
+        : style.textAlignHorizontal === 'RIGHT' ? 'end'
+        : style.textAlignHorizontal === 'JUSTIFIED' ? 'justify'
+        : style.textAlignHorizontal === 'LEFT' ? 'start' : undefined
+      const spacing = style.paragraphSpacing ?? 0, indent = style.paragraphIndent ?? 0
+      if (canRestoreSketchParagraphs && style.lineHeight?.units === 'PIXELS' &&
+          Number.isFinite(pixels) && pixels > 0 && pixels <= 10000 &&
+          align && Number.isFinite(spacing) && spacing >= 0 && spacing <= 10000 &&
+          Number.isFinite(indent) && Math.abs(indent) <= 10000) {
+        run.paragraph = { align, minimumLineHeight: pixels, maximumLineHeight: pixels, spacing, indent }
+      } else if (style.lineHeight !== undefined && (lineHeight === undefined || lineHeight < 0.1 || lineHeight > 10)) warnings.add('文字片段 lineHeight 尚需核对')
       else if (lineHeight !== undefined) run.lineHeight = lineHeight
       const tracking = letterSpacingPixels(style.letterSpacing, metricSize)
       if (style.letterSpacing !== undefined && (tracking === undefined || Math.abs(tracking) > 1000)) warnings.add('文字片段 letterSpacing 尚需核对')
@@ -256,7 +274,7 @@ export function importFigTextRuns(node: DesignNode, record: any, warnings: Impor
         const digest = digests.get(fontKey(style.fontName))
         if (digest) runDigests[index] = digest
       }
-      if (style.textAlignHorizontal !== undefined) warnings.add('文字片段 textAlignHorizontal 尚需核对')
+      if (style.textAlignHorizontal !== undefined && !run.paragraph) warnings.add('文字片段 textAlignHorizontal 尚需核对')
       runs.push(run); previous=id
     }
     if (isPrintableAscii(node.text)) {
