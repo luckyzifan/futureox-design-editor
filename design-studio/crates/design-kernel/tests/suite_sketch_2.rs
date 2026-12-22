@@ -109,3 +109,6 @@ mod sketch_r9_4686_4689_4690_4691;
 
 #[path = "issue_5150_sketch_roundtrip.rs"]
 mod issue_5150_sketch_roundtrip;
+
+#[path = "issue_5261_text_style_roundtrip.rs"]
+mod issue_5261_text_style_roundtrip;

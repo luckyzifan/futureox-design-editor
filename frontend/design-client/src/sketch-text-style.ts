@@ -19,6 +19,8 @@ import { inheritSketchTypography } from './sketch-library-resources'
 import { defaultSharedCorners } from './sketch-shared-corners'
 import { applyAssetTextStyle, editAssetStyles, type Typography } from './sketch-shared-style'
 import { pageOfNode } from './canvas-navigation'
+import { equalValue } from './document-patch'
+import { wholeTextRunValues } from './text'
 
 export const sketchSharedStyleCommandIds = [
   'sketch-style-create',
@@ -52,10 +54,14 @@ export function captureTextStyle(node: DesignNode, name: string, existing?: Typo
     ...typography
   } = { ...defaultTextStyle(), ...cloneValue(node.textStyle) }
   const solid = node.fills.find(f => f.kind === 'solid' && f.visible) ?? node.fills[0]
+  const hasWhole = (field: 'underline' | 'strikethrough') =>
+    node.text.length > 0 && wholeTextRunValues(node, run => !!run?.[field]).every(Boolean)
   const value: Typography = {
     ...typography,
     wrap: false,
     fontSize: node.fontSize,
+    ...(hasWhole('underline') ? { underline: true } : {}),
+    ...(hasWhole('strikethrough') ? { strikethrough: true } : {}),
     ...(solid?.kind === 'solid' ? { color: solid.color } : existing?.color ? { color: existing.color } : {}),
     ...(existing?.includeColor === false ? { includeColor: false } : {}),
     ...(existing?.includeAlignment === false ? { includeAlignment: false } : {}),
@@ -66,7 +72,22 @@ export function captureTextStyle(node: DesignNode, name: string, existing?: Typo
 export function applySketchTextStyle(doc: DesignDocument, node: DesignNode, id: string, style: LayerStyle) {
   if (style.kind !== 'text' || node.kind !== 'text') return
   applyAssetTextStyle(doc, node, id, style.value as Typography)
+  delete node.sketchTextStyleOverridden
   node.styleRefs = { ...node.styleRefs, textStyle: id }
+}
+
+/** Sketch keeps the shared text style link while local typography is edited. */
+export function keepSketchTextStyleEdit(doc: DesignDocument, node: DesignNode, before: DesignNode | undefined) {
+  if (!before || node.kind !== 'text' || node.sketchTextStyleOverridden || node.instance || node.instanceOrigin) return
+  const linked = linkedTextStyle(doc, node)
+  if (!linked) return
+  const shared = linked.style.value as Typography
+  const colorChanged = shared.includeColor !== false && shared.color !== undefined && !equalValue(node.fills, before.fills)
+  const changed = before.fontSize !== node.fontSize || colorChanged ||
+    !equalValue(node.textStyle, before.textStyle) || !equalValue(node.textRuns, before.textRuns)
+  if (!changed) return
+  node.sketchTextStyleOverridden = true
+  if (doc.schemaVersion < 26) doc.schemaVersion = 26
 }
 
 export function linkedTextStyle(doc: DesignDocument, node: DesignNode) {
@@ -82,9 +103,12 @@ export function isSketchTextStyleOverridden(doc: DesignDocument, node: DesignNod
   if (!linked) return false
   const shared = linked.style.value as Typography
   const current = { ...defaultTextStyle(), ...node.textStyle }
+  if (node.sketchTextStyleOverridden) return true
   if (shared.fontSize !== undefined && Math.abs(node.fontSize - shared.fontSize) > 1e-6) return true
   if (shared.fontId !== undefined && current.fontId !== shared.fontId) return true
   if (shared.weight !== undefined && current.weight !== shared.weight) return true
+  if (shared.italic !== undefined && (current.italic ?? false) !== shared.italic) return true
+  if (shared.textCase !== undefined && (current.textCase ?? 'original') !== shared.textCase) return true
   if (shared.letterSpacing !== undefined && Math.abs(current.letterSpacing - shared.letterSpacing) > 1e-6) return true
   if (shared.lineHeightPixels !== undefined) {
     if (current.lineHeightPixels === undefined || Math.abs(current.lineHeightPixels - shared.lineHeightPixels) > 1e-6) return true
@@ -94,9 +118,17 @@ export function isSketchTextStyleOverridden(doc: DesignDocument, node: DesignNod
   if (shared.paragraphSpacing !== undefined && (current.paragraphSpacing ?? 0) !== shared.paragraphSpacing) return true
   if (shared.paragraphIndent !== undefined && (current.paragraphIndent ?? 0) !== shared.paragraphIndent) return true
   if (shared.includeAlignment !== false && shared.align !== undefined && current.align !== shared.align) return true
+  if (shared.includeAlignment !== false && shared.verticalAlign !== undefined &&
+      (current.verticalAlign ?? 'top') !== shared.verticalAlign) return true
   if (shared.includeColor !== false && shared.color !== undefined) {
     const primaryColor = node.fills[0]?.kind === 'solid' ? node.fills[0].color : undefined
     if (primaryColor?.toLowerCase() !== shared.color.toLowerCase()) return true
+  }
+  if (node.text.length > 0) {
+    const whole = (field: 'underline' | 'strikethrough') =>
+      wholeTextRunValues(node, run => !!run?.[field]).every(Boolean)
+    if (!!shared.underline !== whole('underline')) return true
+    if (!!shared.strikethrough !== whole('strikethrough')) return true
   }
   return false
 }
@@ -118,6 +150,7 @@ export function detachSketchTextStyle(editor: Editor): boolean {
     const selected = draft.nodes[node.id]
     if (!selected || selected.kind !== 'text' || !selected.styleRefs?.textStyle) return
     delete selected.styleRefs.textStyle
+    delete selected.sketchTextStyleOverridden
     if (!Object.keys(selected.styleRefs).length) delete selected.styleRefs
   })
   return res.status === 'committed'
@@ -133,6 +166,7 @@ export function resetSketchTextStyle(editor: Editor): boolean {
     const style = draft.designSystem?.styles[linked.id]
     if (!selected || selected.kind !== 'text' || style?.kind !== 'text') return
     applyAssetTextStyle(draft, selected, linked.id, style.value as Typography)
+    delete selected.sketchTextStyleOverridden
   })
   return res.status === 'committed' || res.status === 'unchanged'
 }
@@ -154,9 +188,10 @@ export function updateSketchTextStyle(editor: Editor, styleId?: string): boolean
     Object.assign(current, next)
     if (draft.schemaVersion < 4) draft.schemaVersion = 4
     source.styleRefs = { ...source.styleRefs, textStyle: targetId }
+    delete source.sketchTextStyleOverridden
     for (const candidate of Object.values(draft.nodes)) {
       if (candidate.kind !== 'text' || candidate.instanceOrigin || candidate.styleRefs?.textStyle !== targetId) continue
-      if (candidate.id === source.id) continue
+      if (candidate.id === source.id || candidate.sketchTextStyleOverridden) continue
       inheritSketchTypography(candidate, previousValue, next.value as Typography)
     }
   })
@@ -176,6 +211,7 @@ export function createSketchTextStyle(editor: Editor, name: string): string | nu
     const id = uid()
     system.styles[id] = captureTextStyle(selected, title)
     selected.styleRefs = { ...selected.styleRefs, textStyle: id }
+    delete selected.sketchTextStyleOverridden
     if (draft.schemaVersion < 4) draft.schemaVersion = 4
     createdId = id
   })

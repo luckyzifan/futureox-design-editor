@@ -84,6 +84,7 @@ import { commitPendingEdits } from './pending-edits'
 import { cloneValue, produceDraft } from './draft'
 import { rebasePausedSmartLayouts } from './sketch-smart-layout-baseline'
 import { keepSketchLayerStyleEdit } from './sketch-layer-style'
+import { keepSketchTextStyleEdit } from './sketch-text-style'
 import { validStroke, validProfiles } from './stroke-profile'
 import { isMotionVariable, MOTION_VARIABLE_SCHEMA, remapDesignDependencies } from './design-system'
 import { pruneAnimations, promoteLayoutSpacingSchema } from './animation'
@@ -1386,7 +1387,7 @@ export class Editor {
         if(draft.schemaVersion < 23 && featureNodesOf(authored).some(n => n.graphic)) draft.schemaVersion = 23
         if(draft.schemaVersion < 24 && (featureNodesOf(authored).some(n => n.spatial) || hasAnimatedSpatialPose(draft))) draft.schemaVersion = 24
         if(draft.schemaVersion < 25 && featureNodesOf(authored).some(n => n.spatial?.preserve3d)) draft.schemaVersion = 25
-        if(draft.schemaVersion < 26 && featureNodesOf(authored).some(n => n.sketchLayerStyleOverridden)) draft.schemaVersion = 26
+        if(draft.schemaVersion < 26 && featureNodesOf(authored).some(n => n.sketchLayerStyleOverridden || n.sketchTextStyleOverridden)) draft.schemaVersion = 26
         if(draft.schemaVersion < 27 && hasSchema27Features(featureDocOf(authored), featureNodesOf(authored))) draft.schemaVersion = 27
         if (draft.schemaVersion < 28 && featureNodesOf(authored).some(n => n.network?.curveModes || n.vectorGeometry?.cornerSource?.network.curveModes)) draft.schemaVersion = 28
         if (draft.schemaVersion < 29 && featureNodesOf(authored).some(n =>
@@ -1750,8 +1751,10 @@ export class Editor {
             if (target.kind === 'solid-fill') clearWholeTextRunColor(n)
           }
           if (draft.opacity !== undefined) p.opacity = draft.opacity
-          if (interfacePreference.getSnapshot().uiMode === 'sketch')
+          if (interfacePreference.getSnapshot().uiMode === 'sketch') {
             keepSketchLayerStyleEdit(document,n,owner.history.doc.nodes[n.id])
+            keepSketchTextStyleEdit(document,n,owner.history.doc.nodes[n.id])
+          }
         }
       })
       if (this.propertyPreview !== owner || !this.isPropertyPreviewCurrent(lease)) return 'stale'
@@ -2843,6 +2846,8 @@ export class Editor {
             }
             if (drawBrush) reconcileDrawBrush(n, drawBrush)
             if (sketchProperties) keepSketchLayerStyleEdit(d, n, this.state.doc.nodes[id])
+            if (interfacePreference.getSnapshot().uiMode === 'sketch')
+              keepSketchTextStyleEdit(d, n, this.state.doc.nodes[id])
             if (!n.strokes.every(validStroke) || !validProfiles(n))
               throw new Error('描边参数无效，请检查宽度控制点、虚线或闭合接缝')
           }

@@ -335,6 +335,7 @@ impl DocumentPatch {
             || new_node.corner_styles.is_some()
             || new_node.stroke_weights.is_some()
             || new_node.sketch_layer_style_overridden
+            || new_node.sketch_text_style_overridden
             || new_node.graphic
             || new_node.sketch_template
             || new_node.fixed_to_viewport.is_some()

@@ -2373,6 +2373,9 @@ pub(crate) fn resolve_node_with_cache(
         if field == "fills" && n.sketch_layer_style_overridden {
             continue;
         }
+        if field == "textStyle" && n.sketch_text_style_overridden {
+            continue;
+        }
         if !overridden(field) {
             let shared = &s.styles[id.as_str()];
             // Stroke styles are paint styles whose payload is `strokes`, not fills.
@@ -2487,15 +2490,7 @@ pub(crate) fn resolve_node_with_cache(
                         {
                             style.line_height_auto = local.line_height_auto;
                         }
-                        if exclude_alignment
-                            || shared.value.get("verticalAlign").is_none()
-                            || ((has_sketch_fidelity || sketch_local_baseline)
-                                && shared
-                                    .value
-                                    .get("verticalAlign")
-                                    .and_then(Value::as_str)
-                                    .is_none_or(|v| v == "top"))
-                        {
+                        if exclude_alignment || shared.value.get("verticalAlign").is_none() {
                             style.vertical_align = local.vertical_align.clone();
                         }
                     }
@@ -2513,15 +2508,23 @@ pub(crate) fn resolve_node_with_cache(
                     {
                         n.font_size = size;
                     }
-                    let shared_color = shared
+                    let include_color = shared
                         .value
-                        .get("color")
-                        .and_then(Value::as_str)
-                        .filter(|c| !c.is_empty());
+                        .get("includeColor")
+                        .and_then(Value::as_bool)
+                        != Some(false);
+                    let shared_color = include_color
+                        .then(|| {
+                            shared
+                                .value
+                                .get("color")
+                                .and_then(Value::as_str)
+                                .filter(|c| !c.is_empty())
+                        })
+                        .flatten();
                     let style_ref_overridden = overridden("styleRefs");
                     if !overridden("fills")
                         && let Some(color) = shared_color
-                        && (style_ref_overridden || n.fills.is_empty())
                     {
                         let mut paint = crate::scene::Paint::blank("solid");
                         paint.color = color.to_owned();

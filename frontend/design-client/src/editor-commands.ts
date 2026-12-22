@@ -90,6 +90,7 @@ import { setSelectionFillRule } from './vector-fill-rule'
 import { cloneValue } from './draft'
 import { clearStyleStack } from './style-stack'
 import { lockedSelectionIds, sketchSelectionCommands } from './canvas-menu-model'
+import { isEffectivelyLocked } from './layer-lock'
 import { setMaskMode } from './mask-mode'
 import { deleteAndHealSelection, joinFigmaVectorEndpoints, requestFigmaVectorOperation, smoothJoinSelection, splitVectorSelection } from './figma-vector-menu'
 import { moveSketchLayersToFrame, promoteSketchLayers } from './sketch-hierarchy-commands'
@@ -144,10 +145,11 @@ import { componentSourceId, containingSymbolId } from './component-navigation'
 import { applyCanvasTextFormatShortcut, isCanvasRichTextToggle } from './editor-shortcuts'
 import { applyFigmaTextShortcut, figmaTextCommands, isFigmaTextCommand, type FigmaTextCommand } from './figma-text-shortcuts'
 import {
-  editSketchTypography, isSketchTypographyCommand, isTypographyCommand, requestInlineTypography,
-  requestTypographyInspector, sketchTypographyCommands, type SketchTypographyCommand,
+  editSketchTypography, isSketchTypographyCommand, isTypographyCommand, requestInlineRichTextPaste,
+  requestInlineTypography, requestTypographyInspector, sketchTypographyCommands, type SketchTypographyCommand,
 } from './sketch-typography'
 import { applyWholeTextStyle, styleTextRange } from './text'
+import { parseClipboardRichText, richTextRunPatch } from './rich-text-paste'
 import { sourceFonts, storeRemappedSourceFonts } from './font-matching'
 import { shortcutPlatform, type ShortcutProfile } from './shortcut-profiles'
 
@@ -515,6 +517,28 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
   try {
   const active = typeof document === 'undefined' ? null : document.activeElement
   const editable = editableOwnsKeyboard(active)
+  if (editable && !modalOwnsKeyboard(active) && command === 'paste-as-rich-text') {
+    const beforeDoc = editor.state.doc, beforePage = editor.state.page, beforeGeneration = editor.sessionGeneration
+    const beforeSelection = editor.state.selection.join('\n')
+    const content = await readClipboard({ richText: true })
+    if (editor.sessionGeneration !== beforeGeneration || editor.state.doc !== beforeDoc ||
+        editor.state.page !== beforePage || editor.state.selection.join('\n') !== beforeSelection)
+      throw Error('读取剪贴板期间设计已变化，请重新粘贴')
+    if (!content) throw Error('剪贴板为空')
+    const parsed = parseClipboardRichText(content)
+    if (parsed) {
+      const applied = requestInlineRichTextPaste(editor, active, parsed)
+      if (applied !== undefined) {
+        action.result(applied ? ActionOutcome.observed : ActionOutcome.blocked, ActionReason.editingText)
+        return
+      }
+    }
+    const native = desktopBridge()?.performTextCommand
+    if (native) await native('paste')
+    else if (typeof document !== 'undefined') document.execCommand('paste')
+    action.result(ActionOutcome.observed, ActionReason.editingText)
+    return
+  }
   if (editable && !modalOwnsKeyboard(active) && isTypographyCommand(command)) {
     const applied = requestInlineTypography(editor, command, active)
     if (applied !== undefined) {
@@ -955,12 +979,12 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         : '粘贴属性'
       editor.change(undoLabel, d => pasteProperties(d, ids, value, { includeCorners }))
     }
-    const readAfterCopy = () => {
+    const readAfterCopy = (richText = false) => {
       const pending = pendingClipboardWrites.get(editor)
-      if (!pending) return readClipboard()
+      if (!pending) return readClipboard(richText ? { richText: true } : undefined)
       return pending.then(() => {
         if (!current()) throw Error('读取剪贴板期间设计已变化，请重新粘贴')
-        return readClipboard()
+        return readClipboard(richText ? { richText: true } : undefined)
       })
     }
     const readClipboardPropertyPacket = (content: Awaited<ReturnType<typeof readClipboard>>): PropertyClipboardPacket | null => {
@@ -1049,7 +1073,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       return
     }
     if (command === 'paste-as-rich-text') {
-      const content = await readAfterCopy()
+      const content = await readAfterCopy(true)
       if (!current()) throw Error('读取剪贴板期间设计已变化，请重新粘贴')
       if (!content) throw Error('剪贴板为空')
       const encoded = content.forma !== undefined ? content.forma : (content.text?.startsWith(TEXT_PREFIX) ? content.text.slice(TEXT_PREFIX.length) : undefined)
@@ -1059,12 +1083,15 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         editor.pasteToSelection(false)
         return
       }
-      if (!content.text) throw Error('剪贴板中没有可粘贴的文本')
-      assertSize(content.text)
+      const parsed = parseClipboardRichText(content)
+      if (!parsed || !parsed.text) throw Error('剪贴板中没有可粘贴的文本')
+      assertSize(parsed.text)
       const doc = blank('粘贴的富文本')
+      doc.schemaVersion = (parsed.runs.some(run => run.italic) ? 27 : parsed.runs.length ? Math.max(doc.schemaVersion, 4) : doc.schemaVersion) as DesignDocument['schemaVersion']
       const n = node('text', 0, 0, 240, 32)
-      n.text = content.text
+      n.text = parsed.text
       n.textStyle = { ...defaultTextStyle(), wrap: true }
+      if (parsed.runs.length) n.textRuns = parsed.runs.map(run => ({ start: run.start, end: run.end, ...richTextRunPatch(run) }))
       doc.nodes[n.id] = n
       doc.pages[0].children.push(n.id)
       editor.importClipboard(packet(doc))
@@ -1743,9 +1770,10 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       case 'text-underline':
       case 'text-strikethrough': {
         const mark = command === 'text-underline' ? 'underline' : 'strikethrough'
+        const parents = editor.parentMap(editor.state.doc)
         const textIds = editor.state.selection.filter(id => {
           const n = editor.state.doc.nodes[id]
-          return n?.kind === 'text' && n.text.length > 0
+          return n?.kind === 'text' && n.text.length > 0 && !isEffectivelyLocked(editor.state.doc, id, parents)
         })
         if (!textIds.length) break
         const allMarked = textIds.every(id => {
@@ -1762,9 +1790,10 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
           if (!allMarked) {
             if (draft.schemaVersion < 4) draft.schemaVersion = 4
           }
+          const draftParents = editor.parentMap(draft)
           for (const id of textIds) {
             const n = draft.nodes[id]
-            if (!n || n.kind !== 'text' || !n.text.length || n.locked) continue
+            if (!n || n.kind !== 'text' || !n.text.length || isEffectivelyLocked(draft, id, draftParents)) continue
             const fonts = styleTextRange(n, 0, n.text.length, { [mark]: allMarked ? undefined : true }, sourceFonts(draft, n))
             storeRemappedSourceFonts(draft, n.id, fonts)
             if (n.textRuns) {

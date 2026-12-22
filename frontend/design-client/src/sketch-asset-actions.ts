@@ -175,6 +175,7 @@ export function removeAssets(editor: Editor, doc: DesignDocument, category: Cate
             if (removing.has(id)) {
               delete refs[path]
               if (path === 'fills') delete n.sketchLayerStyleOverridden
+              if (path === 'textStyle') delete n.sketchTextStyleOverridden
             }
         }
       }

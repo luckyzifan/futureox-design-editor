@@ -754,6 +754,7 @@ export type DesignNode = {
   bindings?: Record<string, string>
   styleRefs?: Record<string, string>
   sketchLayerStyleOverridden?: boolean
+  sketchTextStyleOverridden?: boolean
   /** Local collection selections, inherited by descendants. Instance roots keep authored placement only. */
   variableModes?: Record<string, string>
   maskType?: 'alpha' | 'luminance' | 'outline' | 'shape'
@@ -1852,6 +1853,8 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     if (n.sketchData !== undefined) validateSketchDataBinding(n.sketchData, d.designSystem?.sketchDatasets, d.schemaVersion)
     if (n.sketchLayerStyleOverridden !== undefined && (typeof n.sketchLayerStyleOverridden !== 'boolean' ||
         n.sketchLayerStyleOverridden && d.schemaVersion < 26)) throw new Error('图层样式覆盖需要设计文件版本 26')
+    if (n.sketchTextStyleOverridden !== undefined && (typeof n.sketchTextStyleOverridden !== 'boolean' ||
+        n.sketchTextStyleOverridden && d.schemaVersion < 26)) throw new Error('文字样式覆盖需要设计文件版本 26')
     if (n.guides !== undefined) validateGuides(n.guides, n.kind === 'frame' || n.kind === 'section')
     if (n.spatial !== undefined) {
       const spatial = n.spatial

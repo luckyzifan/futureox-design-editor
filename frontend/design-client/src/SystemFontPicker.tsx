@@ -140,7 +140,11 @@ export function SystemFontPicker({ editor, ids, detachSharedStyle = false }: { e
       const resource = await importStep(request, () => read(font))
       const id = await importStep(request, () => resourceId(resource))
       request.assertCurrent()
-      const result = applySelectionFont(editor, ids, id, { detachSharedStyle }, resource)
+      const result = applySelectionFont(editor, ids, id, {
+        detachSharedStyle,
+        ...(font.weight !== undefined ? { weight: font.weight } : {}),
+        ...(font.italic !== undefined ? { italic: font.italic } : {}),
+      }, resource)
       setMessage(fontEditStatus(result, 'apply'))
       if (result.status === 'committed' || result.status === 'unchanged') setOpen(false)
     } catch (e) { if (request.isCurrent()) setMessage(fontAccessStatus(e)) }

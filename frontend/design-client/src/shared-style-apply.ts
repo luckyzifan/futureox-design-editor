@@ -72,6 +72,7 @@ export function detachSharedStyleFieldInDraft(target: DesignNode, field: SharedS
   }
   delete target.styleRefs![field]
   if (field === 'fills') delete target.sketchLayerStyleOverridden
+  if (field === 'textStyle') delete target.sketchTextStyleOverridden
   if (!Object.keys(target.styleRefs!).length) delete target.styleRefs
   if (doc) {
     const ownerId = target.instanceOrigin?.owner ?? (target.instance && !target.instanceOrigin ? target.id : undefined)
@@ -150,6 +151,7 @@ export function applySharedStyleInDraft(
   }
   target.styleRefs = { ...target.styleRefs, [field]: styleId }
   if (field === 'fills') delete target.sketchLayerStyleOverridden
+  if (field === 'textStyle') delete target.sketchTextStyleOverridden
   if (field === 'layoutGrids') delete target.layoutGrid
 
   const ownerId = target.instanceOrigin?.owner ?? (target.instance && !target.instanceOrigin ? target.id : undefined)

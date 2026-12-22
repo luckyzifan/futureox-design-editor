@@ -4321,9 +4321,8 @@ pub(super) fn export_prepared_layer(
                     };
                     if !embedded_static
                         && (explicit
-                            || requested_font.is_some()
-                                && (run.is_some_and(|r| r.weight.is_some())
-                                    || default_weight != 400.))
+                            || default_weight != 400.
+                            || run.is_some_and(|r| r.weight.is_some()))
                     {
                         let number = weight
                             .to_string()
@@ -4434,6 +4433,12 @@ pub(super) fn export_prepared_layer(
                     {
                         para.insert("lineSpacing".into(), json!(ls));
                     }
+                    super::sketch_styles::apply_native_text_lists(
+                        &mut para,
+                        style.map(|s| s.list.as_str()).unwrap_or(""),
+                        style.and_then(|s| s.list_level),
+                        paragraph,
+                    );
                     attrs.insert("paragraphStyle".into(), Value::Object(para));
                     Ok(
                         json!({"_class": "stringAttribute", "attributes": Value::Object(attrs),
@@ -4582,6 +4587,12 @@ pub(super) fn export_prepared_layer(
                         }
                         text_style["encodedAttributes"] =
                             json!({"MSAttributedStringFontAttribute":descriptor});
+                    }
+                    if let Some(style) = n.text_style.as_deref()
+                        && (style.has_fixed_line_height() || !style.list.is_empty() || style.paragraph_spacing != 0. || style.paragraph_indent != 0. || !style.vertical_align.eq("top"))
+                    {
+                        let para = super::sketch_styles::native_paragraph_style(style, n.font_size);
+                        text_style["encodedAttributes"]["paragraphStyle"] = Value::Object(para);
                     }
                     text_features::export(n, &mut attributes, &mut text_style, &mut lossy);
                     native_style.insert("textStyle".into(), text_style);
@@ -5182,6 +5193,7 @@ pub(super) fn export_prepared_layer(
         if n.sketch_layer_style_overridden {
             user_info.insert("sketchLayerStyleOverridden".into(), json!(true));
         }
+        if n.sketch_text_style_overridden { user_info.insert("sketchTextStyleOverridden".into(), json!(true)); }
         // Admission scales shapePath points only when this marker is set.
         // Native Sketch ignores the namespace; the coordinates themselves are
         // already frame-normalized strings.
@@ -6799,88 +6811,9 @@ fn encode_sketch(
                     attach_shared_style_lossy(&mut object, &style_lossy);
                     object
                 }
-                "text" => {
-                    let style: Option<crate::font::TextStyle> =
-                        serde_json::from_value(shared.value.clone()).ok();
-                    let font_size = shared
-                        .value
-                        .get("fontSize")
-                        .and_then(Value::as_f64)
-                        .filter(|size| (1. ..=4096.).contains(size))
-                        .unwrap_or(16.);
-                    let original_face = system
-                        .sketch_containers
-                        .get("sharedStyleFidelity")
-                        .and_then(|styles| styles.get(style_id))
-                        .and_then(|f| f.pointer("/model/value/fontId"))
-                        .and_then(Value::as_str)
-                        .filter(|name| {
-                            *name != "default"
-                                && !name.is_empty()
-                                && name.len() <= 128
-                                && !name.chars().any(char::is_control)
-                        });
-                    let mut encoded = style.as_ref().map(|s| {
-                        let mut descriptor = sketch_font_descriptor(doc, &mut images.font_weight_axes,
-                            &s.font_id, font_size, s.weight, original_face);
-                        let embedded_static = doc.fonts.contains_key(&s.font_id)
-                            && !images.font_weight_axes.get(&s.font_id).copied().unwrap_or(false);
-                        if !embedded_static && s.weight != 400. {
-                            descriptor["attributes"]["variation"]["2003265652"] =
-                                json!(s.weight.to_string().parse::<f64>().unwrap_or(f64::from(s.weight)));
-                        }
-                        for axis in &s.variations {
-                            if let Ok(bytes) = axis.tag.as_bytes().try_into() {
-                                descriptor["attributes"]["variation"][u32::from_be_bytes(bytes).to_string()] = json!(axis.value);
-                            }
-                        }
-                        json!({
-                            "_class": "textStyle",
-                            "verticalAlignment":match s.vertical_align.as_str() { "center"=>1,"bottom"=>2,_=>0 },
-                            "encodedAttributes": {
-                                "MSAttributedStringFontAttribute": descriptor,
-                                "kerning": s.letter_spacing,
-                                "paragraphStyle": {"_class": "paragraphStyle",
-                                    "alignment": paragraph_alignment(&s.align),
-                                    "minimumLineHeight": if s.line_height_auto { 0. } else { s.line_height_at(font_size) },
-                                    "maximumLineHeight": if s.line_height_auto { 0. } else { s.line_height_at(font_size) },
-                                    "paragraphSpacing": s.paragraph_spacing,
-                                    "firstLineHeadIndent": s.paragraph_indent,
-                                    "allowsDefaultTighteningForTruncation": 0}
-                            }
-                        })
-                    });
-                    if let (Some(text), Some(color)) = (
-                        encoded.as_mut(),
-                        shared.value.get("color").and_then(Value::as_str),
-                    ) {
-                        text["encodedAttributes"]["MSAttributedStringColorAttribute"] =
-                            hex_to_rgba(color, 1., images.color_settings.unwrap_or_default())?;
-                    }
-                    if let Some(text) = encoded.as_mut() {
-                        if shared.value.get("underline").and_then(Value::as_bool) == Some(true) {
-                            text["encodedAttributes"]["underlineStyle"] = json!(1);
-                        }
-                        if shared.value.get("strikethrough").and_then(Value::as_bool) == Some(true)
-                        {
-                            text["encodedAttributes"]["strikethroughStyle"] = json!(1);
-                        }
-                        match style.as_ref().map(|s| s.text_case) {
-                            Some(crate::font::TextCase::Upper) => {
-                                text["encodedAttributes"]["MSAttributedStringTextTransformAttribute"] =
-                                    json!(1);
-                            }
-                            Some(crate::font::TextCase::Lower) => {
-                                text["encodedAttributes"]["MSAttributedStringTextTransformAttribute"] =
-                                    json!(2);
-                            }
-                            _ => {}
-                        }
-                    }
-                    json!({"_class":"sharedStyle", "do_objectID": sketch_shared_style_id(style_id), "name": shared.name,
-                           "value": {"_class":"style", "do_objectID": sketch_id(&format!("{style_id}-value")),
-                               "textStyle": encoded.unwrap_or(Value::Null)}})
-                }
+                "text" => super::sketch_styles::export_sketch_shared_text_style(
+                    doc, style_id, shared, system, &mut images,
+                )?,
                 _ => continue,
             };
             // P0-4 container side: splice the style's preserved color
