@@ -183,5 +183,17 @@ try {
 } catch (error) {
   failure = error
 } finally {
-  await closeTestElectron(scratch, app, undefined, { priorError: failure })
+  // The newly drawn design is an unsaved local draft. Only the scratch
+  // profile's own window may receive this response to its close request.
+  const window = app?.windows()[0]
+  const discard = window?.locator('[data-desktop-dialog] [aria-labelledby="desktop-unsaved-title"]')
+    .getByRole('button', { name: /^(不保存|Don[’']t save)$/i })
+  const closing = closeTestElectron(scratch, app, undefined, { priorError: failure })
+  const answer = discard?.click({ timeout: 15000 }).catch(error => {
+    // The process may close directly if the check failed before the first edit.
+    if (!window.isClosed() && !failure) throw error
+  })
+  const [closed, answered] = await Promise.allSettled([closing, answer])
+  if (closed.status === 'rejected') throw closed.reason
+  if (answered.status === 'rejected') throw answered.reason
 }
