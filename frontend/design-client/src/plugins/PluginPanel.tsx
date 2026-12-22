@@ -38,6 +38,8 @@ const copy = {
     load: '加载插件文件夹…',
     archive: '加载插件压缩包…',
     stop: '停止插件',
+    applySketchSelection: '对新选区运行插件动作',
+    chooseSketchSelection: '请先在当前页面选择目标图层。',
     intro: '示例会在当前页面创建三个带标签的矩形。桌面版会扫描本机 plugins 文件夹。也可以手动加载含 manifest.json 的文件夹（会安装到本机 plugins 文件夹）或 .zip / .figma 压缩包。',
     desktopUi: '插件界面在单独的沙箱窗口中打开。',
     webUi: '插件主程序已运行。插件界面窗口只在桌面版提供。',
@@ -133,6 +135,8 @@ const copy = {
     load: 'Load plugin folder…',
     archive: 'Load plugin archive…',
     stop: 'Stop plugin',
+    applySketchSelection: 'Run plugin action on the new selection',
+    chooseSketchSelection: 'Select the target layers on the current page first.',
     intro: 'The sample creates three labeled rectangles on the current page. The desktop app scans its local plugins folder. You can also load a folder with manifest.json (it is installed into the local plugins folder) or a .zip / .figma archive.',
     desktopUi: 'The plugin interface opens in its own sandboxed window.',
     webUi: 'The plugin main script ran. The plugin UI window is available in the desktop app.',
@@ -363,6 +367,12 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   }
   const [status, setStatus] = useState('')
   const [error, setError] = useState('')
+  const [sketchContinuation, setSketchContinuation] = useState<{
+    bundle: PluginBundle; source?: PluginStorageOrigin; documentId: string; generation: number; pageId: string; oldIds: string[]
+  } | null>(null)
+  const panelOpen = useRef(open)
+  panelOpen.current = open
+  useEffect(() => { if (!open) setSketchContinuation(null) }, [open])
   const [warnings, setWarnings] = useState<string[]>([])
   const [running, setRunning] = useState(false)
   const [pending, setPending] = useState<{
@@ -538,6 +548,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   }
 
   function stop(clearStatus = false) {
+    setSketchContinuation(null)
     generation.current += 1
     // Capture and clear every ref before invoking cleanup so a failure in
     // QuickJS teardown or storage/drop cleanup can never leave the plugin
@@ -643,8 +654,10 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
         setStatus('')
         setWarnings([])
         setPending(null)
+        setSketchContinuation(null)
         return
       }
+      if (next.pageId !== previous.pageId) setSketchContinuation(null)
       if (!active || active.closed) return
       const events = pluginEditorEvents(previous, next, active.applying)
       const failed = (failure: unknown) => {
@@ -797,9 +810,12 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     command?: string,
     launch: PluginLaunchMode = mode,
     parameters?: Record<string, PluginParameterValue>,
+    sketchSelection?: NonNullable<Parameters<typeof openPlugin>[2]>['sketchSelection'],
   ) {
     stop()
     const token = generation.current
+    const initialSelection = { documentId: editor.authoredDocument?.id ?? editor.state?.doc?.id ?? '', generation: editor.sessionGeneration,
+      pageId: editor.state?.page ?? '', oldIds: [...(editor.state?.selection ?? [])] }
     setError('')
     setWarnings(notes)
     try { pluginLaunchContext(bundle.manifest, launch, command) }
@@ -807,7 +823,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     // A manifest menu is a choice. Loading the file must not run commands[0].
     // Dev Mode codegen launches the plugin's codegen handler directly rather than
     // presenting standard interactive menu commands.
-    if (command === undefined && launch !== 'codegen' && bundle.manifest.commands.length > 0) {
+    if (!sketchSelection && command === undefined && launch !== 'codegen' && bundle.manifest.commands.length > 0) {
       setPending({ bundle, source, launch, step: 'commands' })
       setStatus('')
       setRunning(false)
@@ -941,6 +957,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       setStatus(manifest.name)
       const next = await openPlugin(editor, bundle, {
         command,
+        sketchSelection,
         locale: typeof navigator === 'undefined' ? undefined : navigator.language,
         parameters,
         mode: launch,
@@ -1022,6 +1039,13 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
             if (token !== generation.current) return
             stop()
             if (message) setStatus(message)
+            const associated = bundle.sketchSelectionFinished
+            if (!sketchSelection && launch === 'default' && panelOpen.current &&
+                (editor.authoredDocument?.id ?? editor.state?.doc?.id ?? '') === initialSelection.documentId &&
+                editor.sessionGeneration === initialSelection.generation && editor.state?.page === initialSelection.pageId &&
+                associated && (command !== undefined ? associated.includes(command) : associated.length === 1 && !bundle.manifest.commands.length)) {
+              setSketchContinuation({ bundle, source, ...initialSelection })
+            }
           }, 0)
         },
       })
@@ -1542,6 +1566,19 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
               <p role="status">{status}</p>
             </div>
           ) : null}
+          {sketchContinuation && <button type="button" disabled={running} onClick={() => {
+            const { bundle, source, documentId, generation: session, pageId, oldIds } = sketchContinuation
+            if ((editor.authoredDocument?.id ?? editor.state?.doc?.id ?? '') !== documentId || editor.sessionGeneration !== session || editor.state?.page !== pageId) {
+              setSketchContinuation(null)
+              return
+            }
+            const current = editor.state.selection
+            if (!current.length || (current.length === oldIds.length && current.every((id, i) => id === oldIds[i]))) {
+              setError(text.chooseSketchSelection)
+              return
+            }
+            void runBundle(bundle, warnings, source, undefined, 'default', undefined, { documentId, generation: session, pageId, oldIds })
+          }}>{text.applySketchSelection}</button>}
           {pending?.step === 'commands' && <div className="dialog-card plugin-command-list">
             <div className="dialog-row" style={{ marginBottom: 6 }}>
               <h3>{text.commands}</h3>

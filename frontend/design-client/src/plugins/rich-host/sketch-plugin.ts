@@ -64,6 +64,7 @@ export function parseSketchManifest(raw: unknown): {
   id: string
   version: string
   commands: SketchCommandSpec[]
+  selectionFinished?: SketchCommandSpec
 } {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new PluginApiError('invalid_manifest', 'Sketch manifest.json must be an object')
@@ -80,6 +81,7 @@ export function parseSketchManifest(raw: unknown): {
   let unsupportedSupplier = false
   let unsupportedSelectionAction = false
   const commands: SketchCommandSpec[] = []
+  const selectionHandlers: SketchCommandSpec[] = []
   const seenIds = new Set<string>()
   for (let i = 0; i < obj.commands.length; i++) {
     const item = obj.commands[i]
@@ -105,6 +107,10 @@ export function parseSketchManifest(raw: unknown): {
         // Selection listeners do not have a regular command context.
         if (actions.length && actions.every(([action]) => /^SelectionChanged(?:[.](?:begin|finish))?$/.test(action))) {
           unsupportedSelectionAction = true
+          const finish = actions.find(([key]) => key === 'SelectionChanged.finish')?.[1]
+          if (typeof finish === 'string' && /^[A-Za-z_$][A-Za-z0-9_$]{0,79}$/.test(finish)) {
+            selectionHandlers.push({ identifier, name: cmdName, script, handler: finish })
+          }
           continue
         }
         const firstAction = actions[0]?.[1]
@@ -146,7 +152,9 @@ export function parseSketchManifest(raw: unknown): {
     }
     throw new PluginApiError('invalid_manifest', 'Sketch manifest has no runnable script commands')
   }
-  return { name, id, version, commands }
+  return { name, id, version, commands,
+    ...(!obj.suppliesData && selectionHandlers.length === 1 ? { selectionFinished: selectionHandlers[0] } : {}),
+  }
 }
 
 const SKETCH_TEXT_SUPPLIER_SHIM = String.raw`
@@ -2843,8 +2851,13 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
   const __sketchMeta = ${JSON.stringify({ name: parsed.name, id: parsed.id, version: parsed.version })}
   const __commands = ${commandsJson}
   const __wanted = figma.command
+  const __selectionEvent = typeof __pluginMeta === 'object' && __pluginMeta && __pluginMeta.sketchSelection
+  const __selectionHandler = ${JSON.stringify(parsed.selectionFinished && scriptFiles.has(parsed.selectionFinished.script) ? parsed.selectionFinished : null)}
   let __selected = __commands[0]
-  if (__wanted) {
+  if (__selectionEvent) {
+    if (!__selectionHandler) throw new Error('unsupported_api: No local Sketch selection handler is available')
+    __selected = __selectionHandler
+  } else if (__wanted) {
     let matched = false
     for (let i = 0; i < __commands.length; i++) {
       if (__commands[i].identifier === __wanted) { __selected = __commands[i]; matched = true; break }
@@ -2863,6 +2876,11 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
   const __actionContext = (function () {
     const raw = typeof __pluginMeta === 'object' && __pluginMeta && __pluginMeta.actionContext && typeof __pluginMeta.actionContext === 'object'
       ? Object.assign({}, __pluginMeta.actionContext) : null
+    if (__selectionEvent) return {
+      document: __doc,
+      oldSelection: __selectionEvent.oldIds.map(id => __doc.getLayerWithID(id)).filter(Boolean),
+      newSelection: __doc.selectedLayers.layers,
+    }
     if (!raw) return { document: __doc, oldSelection: [], newSelection: __doc.selectedLayers.layers }
     if (Array.isArray(raw.exports)) {
       raw.exports = raw.exports.map(function (item) {
@@ -2920,10 +2938,10 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
   ${supplier ? 'return __invokeSupplier(__exported, __context, __wanted)' : ''}
   let __fn = null
   let __fnReceiver
-  if (typeof __exported === 'function') __fn = __exported
+  if (!__selectionEvent && typeof __exported === 'function') __fn = __exported
   else if (__exported && typeof __exported[__selected.handler] === 'function') __fn = __exported[__selected.handler]
-  else if (__exported && typeof __exported.default === 'function') __fn = __exported.default
-  else if (__exported && typeof __exported.onRun === 'function') __fn = __exported.onRun
+  else if (!__selectionEvent && __exported && typeof __exported.default === 'function') __fn = __exported.default
+  else if (!__selectionEvent && __exported && typeof __exported.onRun === 'function') __fn = __exported.onRun
   if (!__fn) {
     // Consult only the selected script's own declared handler. Accessors and
     // prototype handlers do not participate, and require() still returns exports.
@@ -2976,6 +2994,7 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
     main,
     ui: null,
     sketchAdapter: true,
+    ...(parsed.selectionFinished && scriptFiles.has(parsed.selectionFinished.script) ? { sketchSelectionFinished: parsed.commands.filter(c => c.script === parsed.selectionFinished?.script).map(c => c.identifier) } : {}),
     ...(sketchResources.size ? { sketchResources } : {}),
   }
 }
