@@ -1,5 +1,5 @@
 import type { ColorSettings } from './color'
-import { apply, inverse } from './geometry'
+import { apply, inverse } from './commands/affine'
 import type { Matrix, Point } from './model'
 import { resize_mesh_gradient_json } from './generated/design-kernel/design_kernel'
 import { resourceLimits } from './resource-budget'
