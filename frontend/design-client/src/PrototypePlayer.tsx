@@ -70,7 +70,7 @@ import {
 import { PlaybackClock, type AnimationSample } from './animation'
 import { animatePrototypeScroll } from './prototype-scroll'
 import { computeStickyScreenTop, offsetStickyDocument, prototypeStickySplit } from './prototype-sticky'
-import { isAxisAlignedHotspotMatrix, layoutFigmaOverlayOffset, nestedPrototypeLocalClip, planNestedScrollTo, prototypeHotspotStyle, stickyAnchorOffset } from './prototype-player-helpers'
+import { isAxisAlignedHotspotMatrix, layoutFigmaOverlayOffset, nestedPrototypeLocalClip, planNestedScrollTo, prototypeHotspotStyle, sampleAnimationClipTimeMs, stickyAnchorOffset } from './prototype-player-helpers'
 import {
   DEVICE_FRAME_PRESETS,
   DEVICE_SHELL_COLORS,
@@ -364,7 +364,7 @@ export function PrototypePlayer({
     }
   }, [responsiveStage, source, state.current])
   exportingRef.current = exporting
-  useModalOwnership(backdrop, closeButton)
+  useModalOwnership(backdrop, closeButton, undefined, !inline)
   useLayoutEffect(() => {
     if (!inline) return
     const opener = document.activeElement
@@ -585,14 +585,23 @@ export function PrototypePlayer({
     [activeAnimationEntry, doc.animations],
   )
   const animationClockRef = useRef(new PlaybackClock())
+  const activeAnimationRef = useRef<{ entry: typeof activeAnimationEntry; clip: typeof activeAnimationClip }>({ entry: undefined, clip: undefined })
+  activeAnimationRef.current = { entry: activeAnimationEntry, clip: activeAnimationClip }
+  const readAnimationInput = (): { animationTimeMs: Record<string, number> } | undefined => {
+    const { entry, clip } = activeAnimationRef.current
+    if (!entry || !clip || entry.status !== 'playing') return undefined
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
+    return { animationTimeMs: { [clip.id]: sampleAnimationClipTimeMs(clip, animationClockRef.current.value(now)) } }
+  }
   const [animationSample, setAnimationSample] = useState<AnimationSample | null>(null)
   useEffect(() => {
+    const clock = animationClockRef.current
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
     if (!activeAnimationEntry || !activeAnimationClip) {
+      clock.pause(now)
       setAnimationSample(null)
       return
     }
-    const clock = animationClockRef.current
-    const now = typeof performance !== 'undefined' ? performance.now() : Date.now()
     if (activeAnimationEntry.status === 'paused') {
       clock.seek(activeAnimationEntry.timeMs, now)
       clock.pause(now)
@@ -609,15 +618,7 @@ export function PrototypePlayer({
     if (!rafFn) return
     const tickAnim = (ts: number) => {
       const t = clock.value(ts)
-      const elapsed = Math.max(0, t - activeAnimationClip.delayMs)
-      const phase =
-        activeAnimationClip.repeat === 'once'
-          ? Math.min(elapsed, activeAnimationClip.durationMs)
-          : activeAnimationClip.repeat === 'alternate' && Math.floor(elapsed / activeAnimationClip.durationMs) % 2
-            ? activeAnimationClip.durationMs - (elapsed % activeAnimationClip.durationMs)
-            : elapsed % activeAnimationClip.durationMs
-      const sampleTime = t < activeAnimationClip.delayMs ? t : activeAnimationClip.delayMs + phase
-      setAnimationSample({ clipId: activeAnimationClip.id, timeMs: sampleTime })
+      setAnimationSample({ clipId: activeAnimationClip.id, timeMs: sampleAnimationClipTimeMs(activeAnimationClip, t) })
       if (activeAnimationClip.repeat === 'once' && t >= total) {
         clock.pause(ts)
         return
@@ -664,8 +665,8 @@ export function PrototypePlayer({
   const deviceFrameCrop = device.id !== 'none'
   const deviceFrameLeft = deviceFrameCrop ? clampFrameOffset(width, frameScaledWidth) : 0
   const deviceFrameTop = deviceFrameCrop ? clampFrameOffset(height, frameScaledHeight) : 0
-  const contentRenderWidth = deviceFrameCrop ? frameScaledWidth : width
-  const contentRenderHeight = deviceFrameCrop ? frameScaledHeight : height
+  const contentRenderWidth = deviceFrameCrop ? (scrollX ? Math.min(frameScaledWidth, width) : frameScaledWidth) : width
+  const contentRenderHeight = deviceFrameCrop ? (scrollY ? Math.min(frameScaledHeight, height) : frameScaledHeight) : height
   const frameRadiiCss = previewFrameRadiiCss(n?.radii ?? [], zoom)
   const scaledDevice = useMemo(() => scaleDeviceMetrics(device, zoom), [device, zoom])
   // Keep the renderer viewport-sized. Only the scroll spacer grows with
@@ -945,7 +946,7 @@ export function PrototypePlayer({
       if (dragInteraction) {
         try {
           const sourceState = stateRef.current
-          const targetState = prototypeEvent(settledRef.current, sourceState, event.id, 'drag', dragInteraction)
+          const targetState = prototypeEvent(settledRef.current, sourceState, event.id, 'drag', dragInteraction, readAnimationInput())
           if (targetState !== sourceState) {
             const firstTransitionAction = dragInteraction.actions.find((a) =>
               ['navigate', 'swap-with', 'back', 'change-to'].includes(a.kind),
@@ -1013,7 +1014,7 @@ export function PrototypePlayer({
         finishDragScrub(commit)
         pointer.current = { gesture: null, suppressClick: true }
         suppressClickIdRef.current = event.id
-        publish(current => endPrototypeMaintainedTrigger(settledRef.current, current, event.id, 'while-pressing'))
+        publish(current => endPrototypeMaintainedTrigger(settledRef.current, current, event.id, 'while-pressing', readAnimationInput()))
         return
       }
       dragScrubRef.current = null
@@ -1026,10 +1027,11 @@ export function PrototypePlayer({
     const synthesizeClick = event.type === 'up' && !!pressedRecord && !draggedBeforeUp &&
       !pressedRecord.element.isConnected && !pressedRecord.suppressClick && pressedRecord.clickInteractions.length > 0
     publish(current => {
+      const animInput = readAnimationInput()
       for (const cue of next.cues) {
         if (cue.phase === 'end') {
-          current = endPrototypeMaintainedTrigger(settledRef.current, current, cue.id, cue.trigger as 'while-hovering' | 'while-pressing')
-        } else current = prototypeEvent(settledRef.current, current, cue.id, cue.trigger)
+          current = endPrototypeMaintainedTrigger(settledRef.current, current, cue.id, cue.trigger as 'while-hovering' | 'while-pressing', animInput)
+        } else current = prototypeEvent(settledRef.current, current, cue.id, cue.trigger, undefined, animInput)
       }
       if (synthesizeClick && pressedRecord) {
         // A variant switch during the press remounts the hotspot, so the
@@ -1037,7 +1039,7 @@ export function PrototypePlayer({
         // captured click interaction against the live owning instance.
         const execId = prototypeOwnerNodeId(settledRef.current, pressedRecord.ownerKey) ?? event.id
         for (const clickInteraction of pressedRecord.clickInteractions) {
-          current = prototypeEvent(settledRef.current, current, execId, 'click', clickInteraction)
+          current = prototypeEvent(settledRef.current, current, execId, 'click', clickInteraction, animInput)
         }
         suppressSyntheticClickRef.current = { id: event.id, ownerKey: pressedRecord.ownerKey }
         setTimeout(() => {
@@ -1059,7 +1061,7 @@ export function PrototypePlayer({
       const targetOwner = (event.target as HTMLElement | null)?.closest?.<HTMLElement>('[data-prototype-owner]')?.dataset.prototypeOwner
       const targetKey = targetOwner ? prototypeNodeOwnerKey(settledRef.current, targetOwner) : undefined
       for (const [hoveredId, record] of [...activeHoveredRef.current.entries()]) {
-        if (record.element.isConnected) continue
+        if (record.element.isConnected && !(record.element as HTMLButtonElement).disabled) continue
         const hasBox = record.rect.width > 0 && record.rect.height > 0
         const insideRect = hasBox && event.clientX >= record.rect.left && event.clientX <= record.rect.right &&
           event.clientY >= record.rect.top && event.clientY <= record.rect.bottom
@@ -1156,8 +1158,9 @@ export function PrototypePlayer({
     })
     if (hitMatches.length) {
       publish(current => {
+        const animInput = readAnimationInput()
         for (const match of hitMatches) {
-          current = prototypeEvent(settledRef.current, current, nodeId, 'on-media-hit', match)
+          current = prototypeEvent(settledRef.current, current, nodeId, 'on-media-hit', match, animInput)
         }
         return current
       })
@@ -1166,8 +1169,9 @@ export function PrototypePlayer({
       const endMatches = interactions.filter((item) => item.trigger === 'on-media-end')
       if (endMatches.length) {
         publish(current => {
+          const animInput = readAnimationInput()
           for (const match of endMatches) {
-            current = prototypeEvent(settledRef.current, current, nodeId, 'on-media-end', match)
+            current = prototypeEvent(settledRef.current, current, nodeId, 'on-media-end', match, animInput)
           }
           return current
         })
@@ -1197,7 +1201,8 @@ export function PrototypePlayer({
           matches.push({ id, interaction })
     if (!matches.length) return false
     publish(current => {
-      for (const match of matches) current = prototypeEvent(settled, current, match.id, 'key', match.interaction)
+      const animInput = readAnimationInput()
+      for (const match of matches) current = prototypeEvent(settled, current, match.id, 'key', match.interaction, animInput)
       return current
     })
     return true
@@ -1307,7 +1312,7 @@ export function PrototypePlayer({
     try {
       captureScrollSnapshot()
       const previous = stateRef.current
-      const next = prototypeEvent(settledRef.current, previous, id, trigger, only)
+      const next = prototypeEvent(settledRef.current, previous, id, trigger, only, readAnimationInput())
       if (next !== previous) cancelDragRevert()
       setState(next)
       setError('')
@@ -1335,11 +1340,12 @@ export function PrototypePlayer({
     setScrollPosition(applied)
   }, [state.navigation?.serial, overflow, scrollX, scrollY])
   const afterDelayTimersRef = useRef<Map<string, number>>(new Map())
+  const afterDelayFiredRef = useRef<Set<string>>(new Set())
   const afterDelayEpochRef = useRef('')
   const variantSignature = useMemo(() => Object.entries(state.instanceStates ?? {}).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${k}=${v}`).join('|'), [state.instanceStates])
   useEffect(() => {
-    const epoch = `${current}:${state.navigation?.serial ?? 0}:${restartEpoch}`, map = afterDelayTimersRef.current
-    if (afterDelayEpochRef.current !== epoch) { map.forEach(clearTimeout); map.clear(); afterDelayEpochRef.current = epoch }
+    const epoch = `${current}:${state.navigation?.serial ?? 0}:${restartEpoch}`, map = afterDelayTimersRef.current, fired = afterDelayFiredRef.current
+    if (afterDelayEpochRef.current !== epoch) { map.forEach(clearTimeout); map.clear(); fired.clear(); afterDelayEpochRef.current = epoch }
     const activeKeys = new Set<string>()
     for (const id of descendants) {
       const node = doc.nodes[id]
@@ -1348,12 +1354,12 @@ export function PrototypePlayer({
         if (e.trigger !== 'after-delay') return
         const key = `${id}:${ownerComp}:${idx}:${e.delayMs || 0}`
         activeKeys.add(key)
-        if (!map.has(key)) map.set(key, window.setTimeout(() => { map.delete(key); dispatchRef.current(id, e.trigger, e) }, e.delayMs || 0))
+        if (!map.has(key) && !fired.has(key)) map.set(key, window.setTimeout(() => { map.delete(key); fired.add(key); dispatchRef.current(id, e.trigger, e) }, e.delayMs || 0))
       })
     }
     for (const [key, timer] of [...map.entries()]) if (!activeKeys.has(key)) { clearTimeout(timer); map.delete(key) }
   }, [current, state.navigation?.serial, restartEpoch, variantSignature, descendants, doc])
-  useEffect(() => () => { afterDelayTimersRef.current.forEach(clearTimeout); afterDelayTimersRef.current.clear() }, [])
+  useEffect(() => () => { afterDelayTimersRef.current.forEach(clearTimeout); afterDelayTimersRef.current.clear(); afterDelayFiredRef.current.clear(); afterDelayEpochRef.current = '' }, [])
   useEffect(() => {
     if (!state.scrollTarget) return
     const target = entries.find((e) => e.id === state.scrollTarget)
@@ -2082,6 +2088,7 @@ export function PrototypePlayer({
     </details>
   )
 
+  const allowViewportOverflow = !deviceFrameCrop || (sketch ? displayMode !== 'fit' : figmaScaleMode !== 'fit')
   const stageContent = (
     <div
       className={device.id === 'none' ? 'prototype-frame-stage' : `prototype-device-shell prototype-device-${device.category}`}
@@ -2157,15 +2164,15 @@ export function PrototypePlayer({
           data-testid="prototype-scroll"
           data-overflow={overflow ?? 'legacy'}
           data-zoom-percent={String(zoomPercent)}
-          tabIndex={scrollX || scrollY ? 0 : undefined}
+          tabIndex={scrollX || scrollY || (allowViewportOverflow && (contentWidth > width || contentHeight > height)) ? 0 : undefined}
           onScroll={event => {
             const position = { left: event.currentTarget.scrollLeft, top: event.currentTarget.scrollTop }
             scrollSnapshotRef.current = position
             setScrollPosition(position)
           }}
           style={{
-            overflowX: scrollX || !deviceFrameCrop && contentWidth > width ? 'auto' : 'hidden',
-            overflowY: scrollY || !deviceFrameCrop && contentHeight > height ? 'auto' : 'hidden',
+            overflowX: scrollX || (allowViewportOverflow && contentWidth > width) ? 'auto' : 'hidden',
+            overflowY: scrollY || (allowViewportOverflow && contentHeight > height) ? 'auto' : 'hidden',
             width,
             height,
             clipPath: deviceFrameCrop && (deviceFrameLeft > 0 || deviceFrameTop > 0 || frameViewportWidth < width || frameViewportHeight < height)
@@ -2189,7 +2196,7 @@ export function PrototypePlayer({
               width: contentWidth,
               height: contentHeight,
               borderRadius: frameRadiiCss || undefined,
-              overflow: frameRadiiCss ? 'hidden' : undefined,
+              overflow: 'hidden',
               transform: `translate(${slideOffset})`,
               opacity: screenTransitionOpacity,
               background: 'transparent',
@@ -2502,7 +2509,7 @@ export function PrototypePlayer({
         data-present-mode={presentMode ? 'true' : undefined}
         data-presentation={presentMode ? 'true' : undefined}
         data-presented-frame={presentMode ? current : undefined}
-        data-hotspot-hints={presentMode && showHotspotHints ? 'true' : undefined}
+        data-hotspot-hints={presentMode && showHotspotHints && !!hint ? 'true' : undefined}
         data-inline-preview={inline ? 'true' : undefined}
         data-responsive={inline && responsive ? 'true' : undefined}
         data-follow-prototype={inline && followPrototype ? 'true' : undefined}
