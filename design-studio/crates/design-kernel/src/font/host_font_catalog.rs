@@ -29,7 +29,8 @@ impl Fonts {
         self.local_source_fonts
     }
     pub(crate) fn is_host_face(&self, id: &str) -> bool {
-        id != "default" && !self.named.contains_key(id) && self.local.faces.contains_key(id)
+        id == super::builtin_fallback::BUILTIN_EMOJI_ID
+            || (id != "default" && !self.named.contains_key(id) && self.local.faces.contains_key(id))
     }
     pub(super) fn local_sketch_ui(&self, id: &str) -> Option<&'static FontData> {
         self.local_sketch_ui
@@ -37,6 +38,9 @@ impl Fonts {
             .flatten()
     }
     pub(super) fn shaping_face_data(&self, id: &str) -> Option<&FontData> {
+        if id == super::builtin_fallback::BUILTIN_EMOJI_ID {
+            return Some(super::builtin_fallback::emoji_fallback_face());
+        }
         self.named
             .get(id)
             .or_else(|| self.local.faces.get(id))
@@ -70,6 +74,10 @@ impl Fonts {
     }
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn owned_face_bytes(&self, font_id: &str) -> Option<(Arc<Vec<u8>>, u32, [u8; 32])> {
+        if font_id == super::builtin_fallback::BUILTIN_EMOJI_ID {
+            let data = super::builtin_fallback::emoji_fallback_face();
+            return Some((Arc::clone(&data.bytes), data.index, data.digest));
+        }
         if font_id.is_empty() || font_id == "default" {
             if self.data.is_empty() {
                 return None;
@@ -1267,7 +1275,11 @@ impl Fonts {
     /// Raw font file bytes of one resource, shared with the vector PDF
     /// exporter's whole-file embedding.
     pub(crate) fn bytes(&self, id: &str) -> Result<&[u8], String> {
-        if id == "default" {
+        if id == super::builtin_fallback::BUILTIN_EMOJI_ID {
+            Ok(super::builtin_fallback::emoji_fallback_face()
+                .bytes
+                .as_slice())
+        } else if id == "default" {
             Ok(&self.data)
         } else if let Some(font) = self.local.faces.get(id) {
             Ok(font.bytes.as_slice())

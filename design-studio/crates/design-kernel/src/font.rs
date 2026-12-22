@@ -18,6 +18,7 @@ use std::{
     sync::{Arc, RwLock},
 };
 use unicode_segmentation::UnicodeSegmentation;
+mod builtin_fallback;
 mod fallback;
 mod list_decorations;
 pub(crate) use crate::text_model::validate_node_with_color;
