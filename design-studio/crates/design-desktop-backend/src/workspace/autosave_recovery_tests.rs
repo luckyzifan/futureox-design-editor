@@ -620,10 +620,8 @@ fn doc_with_image(name: &str, payload: &str) -> Value {
 
 #[tokio::test]
 async fn delta_reinserts_pruned_asset_when_it_returns() {
-    let root =
-        std::env::temp_dir().join(format!("futureox-returning-asset-{}", std::process::id()));
-    fs::create_dir(&root).unwrap();
-    let store = WorkspaceStore::open(&root.canonicalize().unwrap().join("workspace.sqlite3"))
+    let root = tempfile::tempdir().unwrap();
+    let store = WorkspaceStore::open(&root.path().canonicalize().unwrap().join("workspace.sqlite3"))
         .await
         .unwrap();
     store
@@ -632,9 +630,15 @@ async fn delta_reinserts_pruned_asset_when_it_returns() {
             max_milestone_revisions: 1,
         })
         .unwrap();
-    let first = doc_with_image("image", "a");
-    let other = doc_with_image("image", "b");
+    // A one-byte seed compresses below the extraction threshold. Use the
+    // same distinct, externally stored textures as the pruning test above.
+    let first = doc_with_image("image", "QTMzMzMzMzMzMzMz");
+    let other = doc_with_image("image", "QTQ0NDQ0NDQ0NDQ0");
     store.commit(&first, None, "initial").await.unwrap();
+    let initial_hash: String = sqlx::query_scalar("SELECT hash FROM assets")
+        .fetch_one(&store.sqlite().await)
+        .await
+        .unwrap();
     for (revision, doc) in [(1, &other), (2, &first)] {
         let delta =
             serde_json::from_value(json!({"nodes": {}, "upsertedNodes": doc["nodes"]})).unwrap();
@@ -643,12 +647,12 @@ async fn delta_reinserts_pruned_asset_when_it_returns() {
             .await
             .unwrap();
         assert_eq!(&store.read(ID, None).await.unwrap().document, doc);
-        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM assets")
-            .fetch_one(&store.sqlite().await)
+        let hashes: Vec<String> = sqlx::query_scalar("SELECT hash FROM assets")
+            .fetch_all(&store.sqlite().await)
             .await
             .unwrap();
-        assert_eq!(count, 1);
+        assert_eq!(hashes.len(), 1);
+        assert_eq!(hashes[0] == initial_hash, revision == 2);
     }
     store.close().await;
-    fs::remove_dir_all(root).unwrap();
 }
