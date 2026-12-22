@@ -194,8 +194,15 @@ test('linux declares trusted font directories and family order', () => {
   ])
 })
 
-test('darwin and missing or non-rooted windows roots produce no host policy', () => {
-  assert.equal(platformFontFallbackSpec({ platform: 'darwin', env: {} }), undefined)
+test('darwin declares macOS Arabic/symbol/script fallback policy and missing/non-rooted windows roots produce no host policy', () => {
+  const mac = JSON.parse(platformFontFallbackSpec({ platform: 'darwin', env: {} }))
+  assert.deepEqual(mac.dirs, [
+    '/System/Library/Fonts',
+    '/System/Library/Fonts/Supplemental',
+    '/Library/Fonts',
+  ])
+  assert.ok(mac.families.includes('Geeza Pro'))
+  assert.ok(mac.families.includes('Apple Symbols'))
   assert.equal(platformFontFallbackSpec({ platform: 'win32', env: {}, registryValues: [] }), undefined)
   assert.equal(
     platformFontFallbackSpec({ platform: 'win32', env: { WINDIR: 'relative\\Windows' }, registryValues: [] }),

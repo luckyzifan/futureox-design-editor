@@ -23,7 +23,7 @@ export function createCanvasDropIndex(doc: DesignDocument, page: string, parents
     seen.add(id)
     // Store paths for drop targets. Ordinary descendants can use the same
     // traversal stack, even in documents with many nested instance layers.
-    if (node.kind === 'frame' || node.kind === 'section') frames.push({ id, ancestors: [...ancestors] })
+    if ((node.kind === 'frame' && !node.componentSet) || node.kind === 'section') frames.push({ id, ancestors: [...ancestors] })
     if (!node.children.length) return
     ancestors.push(id)
     for (const child of node.children) visit(child)
@@ -99,7 +99,7 @@ export function canvasDropFrame(doc: DesignDocument, page: string, roots: readon
       if (outsideRoot) continue
     }
     const n=doc.nodes[entry.id]
-    if(!n || moving.has(n.id) || entry.ancestors.some(id=>moving.has(id)))continue
+    if(!n || n.componentSet || moving.has(n.id) || entry.ancestors.some(id=>moving.has(id)))continue
     if (figmaSections && n.kind !== 'section') continue
     if (sketchRoots && !canNestSketchRoots(n, sketchRoots)) continue
     const geometry = dropFrameGeometry(doc, page, n, parents, gesture ? entry : undefined)

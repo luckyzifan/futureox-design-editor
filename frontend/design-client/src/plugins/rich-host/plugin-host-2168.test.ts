@@ -257,7 +257,7 @@ describe('Plugin rich host fixes (#2168)', () => {
     deleted.close()
   })
 
-  it('supports SceneNode.strokeStyleId get/set/clear and populates shared paint style strokes', async () => {
+  it('supports SceneNode.strokeStyleId get/set/clear with a paint-only shared style', async () => {
     const current = makeEditor()
     const run = await openPlugin(current, makeBundle('Stroke Style', `
       const style = figma.createPaintStyle()
@@ -280,7 +280,9 @@ describe('Plugin rich host fixes (#2168)', () => {
     const shared = current.state.doc.designSystem?.styles?.[out.styleId]
     expect(shared?.kind).toBe('paint')
     if (shared?.kind === 'paint') {
-      expect(shared.strokes?.length).toBeGreaterThan(0)
+      expect(shared.strokes?.length ?? 0).toBe(0)
+      expect(docNode.strokes).toHaveLength(1)
+      expect(docNode.strokes[0].width).toBe(1)
     }
     run.close()
   })

@@ -61,6 +61,7 @@ async function bundleFor(format: 'zip' | 'folder' | 'direct', main: string, edit
 function membershipFixture() {
   const doc = blank('Group backgrounds membership #4522')
   const page = doc.pages[0]
+  page.background = '#336699'
   const emptyGroup = node('group', 10, 10, 60, 50)
   emptyGroup.name = 'Empty Group'
   emptyGroup.blend = 'pass-through'
@@ -246,7 +247,7 @@ const cleanDocumentMain = `
 `
 
 describe('Figma GroupNode.backgrounds compatibility (#4522)', () => {
-  it('exposes deprecated backgrounds on container nodes only and keeps reads side-effect free', async () => {
+  it('exposes scene-container backgrounds and the PageNode canvas paint without writes', async () => {
     const { doc, ids } = membershipFixture()
     const editor = makeEditor(doc)
     const before = editor.authoredDocument
@@ -282,6 +283,7 @@ describe('Figma GroupNode.backgrounds compatibility (#4522)', () => {
         figma.ui.postMessage({
           report: report,
           pageHasBackgrounds: 'backgrounds' in figma.currentPage,
+          pageBackgrounds: figma.currentPage.backgrounds,
         })
         figma.closePlugin('done')
       })()
@@ -292,9 +294,13 @@ describe('Figma GroupNode.backgrounds compatibility (#4522)', () => {
     const report = posted[0] as {
       report: Record<string, { type: string; has: boolean; value: Array<{ type: string; color: number[] | null; opacity: number }> | null }>
       pageHasBackgrounds: boolean
+      pageBackgrounds: Array<{ type: string; color: {r:number;g:number;b:number}; opacity: number }>
     }
 
-    expect(report.pageHasBackgrounds).toBe(false)
+    // PageNode has its own single solid canvas paint; it is not a SceneNode.
+    expect(report.pageHasBackgrounds).toBe(true)
+    expect(report.pageBackgrounds).toHaveLength(1)
+    expect(report.pageBackgrounds[0]).toMatchObject({ type: 'SOLID', color: { r: 0.2, g: 0.4, b: 0.6 }, opacity: 1 })
     expect(report.report['Empty Group']).toEqual({ type: 'GROUP', has: true, value: [] })
     expect(report.report['Filled Group']).toMatchObject({
       type: 'GROUP', has: true,

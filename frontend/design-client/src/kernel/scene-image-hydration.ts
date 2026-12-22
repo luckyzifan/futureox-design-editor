@@ -405,14 +405,14 @@ export class SceneImageHydration {
     private requestCurrent: () => boolean = () => true,
     private limits = { entries: 1024, keyBytes: 4 * 1024 * 1024, readBytes: cache.limit }) {}
 
-  hydrate(scene: GpuScene, current = this.requestCurrent, uploaded?: (uri: string) => boolean): Promise<void> {
+  hydrate(scene: GpuScene, current = this.requestCurrent, uploaded?: (uri: string, level: number) => boolean): Promise<void> {
     // A request can have multiple consumers, but never duplicates an in-flight
     // read or holds more than one persisted payload at a time.
     const task = this.pending.then(() => this.run(scene, current, uploaded))
     this.pending = task.catch(() => {})
     return task
   }
-  private async run(scene: GpuScene, current: () => boolean, uploaded?: (uri: string) => boolean) {
+  private async run(scene: GpuScene, current: () => boolean, uploaded?: (uri: string, level: number) => boolean) {
     const check = () => {
       if (!this.ownerCurrent() || !current()) throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
     }
@@ -423,68 +423,86 @@ export class SceneImageHydration {
     const variant = scene.floatCompositing || scene.colorManagement ? 'linear' : 'byte'
     const byte = variant === 'byte'
     const images = sceneIndex(scene).images
-    let largeMips: Map<string, number> | undefined
+    let largeMips: Map<string, Set<number>> | undefined
+    const bytesPerPixel = byte ? 4 : 16
     for (const uri of images) {
       check()
       if (!persistentCandidate(uri)) continue
-      let key = planeKey(uri, byte, 0)
-      if (this.cache.get(scope, key) || this.attempted.has(key) || uploaded?.(uri)) continue
+      // A resident full plane already fits, so no oversized mip discovery
+      // is needed. Avoid reparsing the source header on every warm packet.
+      const baseKey = planeKey(uri, byte, 0)
+      if (this.cache.get(scope, baseKey) || this.attempted.has(baseKey)) continue
       const size = sourceBitmapDimensions(uri)
-      const bytesPerPixel = byte ? 4 : 16
-      let level = 0
-      if (size && size[0] * size[1] * bytesPerPixel + key.length * 2 + 128 > this.cache.limit) {
-        // Only consider mips actually requested by this packet. An uncertain
-        // hint is a disk miss; authoritative sampling still uses baseDims.
+      let levels: Iterable<number> = [0]
+      if (size && size[0] * size[1] * bytesPerPixel + (uri.length + 2) * 2 + 128 > this.cache.limit) {
+        // One image can be used by a thumbnail and a full-size layer. Only
+        // hydrate levels specified by this packet, never an inferred neighbour.
         if (!largeMips) {
           largeMips = new Map()
+          let count = 0
+          const dimensions = new Map<string, [number, number] | undefined>()
           for (const [id, kind, i] of imageUsesFor(images)) {
+            if (count >= this.limits.entries) break
             const node = scene.nodes[id]
             const paint = kind === 0 ? node?.fills[i] : node?.strokes[i]?.paint
-            if (!paint?.image || !persistentCandidate(paint.image) || largeMips.has(paint.image) ||
+            if (!paint?.image || !persistentCandidate(paint.image) ||
                 !(this.context.imageMips || paint.sketchBitmapSampling)) continue
-            if (largeMips.size >= this.limits.entries) break
-            const dims = paint.image === uri ? size : largeBase(paint.image, byte, this.cache.limit)
+            const source = paint.image
+            if (!dimensions.has(source)) {
+              if (dimensions.size >= this.limits.entries) continue
+              dimensions.set(source, source === uri ? size : largeBase(source, byte, this.cache.limit))
+            }
+            const dims = dimensions.get(source)
             if (!dims) continue
             try {
               const mip = sampledImageLevel(node, paint, dims, !!this.context.imageMips)
-              if (mip > 0) largeMips.set(paint.image, mip)
-            } catch { continue } // Renderer still validates every required sample.
+              if (mip <= 0) continue
+              let requested = largeMips.get(source)
+              if (!requested) largeMips.set(source, requested = new Set())
+              if (!requested.has(mip)) { requested.add(mip); count++ }
+            } catch { continue } // Authoritative sampling still validates the image.
           }
         }
-        level = largeMips.get(uri) ?? 0
-        if (!level) continue
-        key = planeKey(uri, byte, level)
-        if (this.cache.get(scope, key) || this.attempted.has(key)) continue
+        const requested = largeMips.get(uri)
+        if (!requested) continue
+        levels = requested
       }
-      const bytes = key.length * 2 + 128
-      if (this.attempted.size >= this.limits.entries || bytes > this.limits.keyBytes - this.keyBytes ||
-          this.readBytes >= this.limits.readBytes) return
-      if (size) {
-        const area = Math.ceil(size[0] / 2 ** level) * Math.ceil(size[1] / 2 ** level)
-        if (area * bytesPerPixel + bytes > this.cache.limit ||
-            area * bytesPerPixel > this.limits.readBytes - this.readBytes) continue
-      }
-      this.attempted.add(key); this.keyBytes += bytes
       let persistentKey: string | undefined
-      try { persistentKey = await this.persistence.key(uri, variant, settings) } catch { /* Cache miss. */ }
-      check()
-      if (!persistentKey) { this.unavailable = true; return }
-      let record: DecodedImage | undefined
-      try { record = await this.persistence.read(persistentLevelKey(persistentKey, level)) } catch { /* Cache miss. */ }
-      check()
-      // Charge every returned typed payload, including wrong-variant records,
-      // before admission. Malformed records rejected inside persistence remain
-      // bounded by the separate request-count cap. This is not a guarantee on
-      // IndexedDB's internal clone allocation, which precedes our validation.
-      if (record?.data instanceof Uint8Array || record?.data instanceof Float32Array) {
-        const readBytes = record.data.buffer.byteLength
-        if (readBytes > this.limits.readBytes - this.readBytes) { this.readBytes = this.limits.readBytes; return }
-        this.readBytes += readBytes
+      for (const level of levels) {
+        const key = level ? planeKey(uri, byte, level) : baseKey
+        if (level && (this.cache.get(scope, key) || this.attempted.has(key))) continue
+        if (uploaded?.(uri, level)) continue
+        const bytes = key.length * 2 + 128
+        if (this.attempted.size >= this.limits.entries || this.readBytes >= this.limits.readBytes) return
+        if (bytes > this.limits.keyBytes - this.keyBytes) continue
+        if (size) {
+          const area = Math.ceil(size[0] / 2 ** level) * Math.ceil(size[1] / 2 ** level)
+          if (area * bytesPerPixel + bytes > this.cache.limit ||
+              area * bytesPerPixel > this.limits.readBytes - this.readBytes) continue
+        }
+        this.attempted.add(key); this.keyBytes += bytes
+        if (!persistentKey) {
+          try { persistentKey = await this.persistence.key(uri, variant, settings) } catch { /* Cache miss. */ }
+          check()
+          if (!persistentKey) { this.unavailable = true; return }
+        }
+        let record: DecodedImage | undefined
+        try { record = await this.persistence.read(persistentLevelKey(persistentKey, level)) } catch { /* Cache miss. */ }
+        check()
+        // Charge every returned typed payload, including wrong-variant records,
+        // before admission. Malformed records rejected inside persistence remain
+        // bounded by the separate request-count cap. This is not a guarantee on
+        // IndexedDB's internal clone allocation, which precedes our validation.
+        if (record?.data instanceof Uint8Array || record?.data instanceof Float32Array) {
+          const readBytes = record.data.buffer.byteLength
+          if (readBytes > this.limits.readBytes - this.readBytes) { this.readBytes = this.limits.readBytes; return }
+          this.readBytes += readBytes
+        }
+        if (!validDecodedImage(record) || !(variant === 'byte' ? record.data instanceof Uint8Array : record.data instanceof Float32Array)) continue
+        if (level && size && (record.width !== Math.ceil(size[0] / 2 ** level) ||
+            record.height !== Math.ceil(size[1] / 2 ** level))) continue
+        this.cache.set(scope, key, record)
       }
-      if (!validDecodedImage(record) || !(variant === 'byte' ? record.data instanceof Uint8Array : record.data instanceof Float32Array)) continue
-      if (level && size && (record.width !== Math.ceil(size[0] / 2 ** level) ||
-          record.height !== Math.ceil(size[1] / 2 ** level))) continue
-      this.cache.set(scope, key, record)
     }
   }
 }

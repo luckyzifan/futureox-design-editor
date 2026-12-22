@@ -1,3 +1,4 @@
+import { recordLocalError } from './local-diagnostics'
 import {SOURCE_DETAIL_SAMPLE_MS,useSourceOpening,visibleMaterialDetail,type OpeningView} from './source-opening-preview'
 import {isDocumentCapacityError} from './kernel/error-codes'
 import {renderExecutionPolicy} from './kernel/client'
@@ -128,7 +129,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
       // The user has panned past the detail scope. Releasing its conversion
       // lets a returning viewport recall its displayed scope immediately.
       if(fromViewport&&previousViewportDemand&&detailRunning.current&&preparingKeys.current.length)
-        void bridge.cancel().catch(()=>{})
+        void bridge.cancel().catch(error => { recordLocalError('desktop', error) })
       return
     }
     if(detailRunning.current && preparingKeys.current.length){
@@ -143,7 +144,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
         cancel=smallerMaterialRequest(items,preparingKeys.current,next)
       }
       if(cancel)
-        void bridge.cancel().catch(()=>{})
+        void bridge.cancel().catch(error => { recordLocalError('desktop', error) })
     }
   },[bridge,editor])
   const requestViewportDetail=useCallback((indices:number[])=>{
@@ -302,7 +303,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
     }
     navigationIntent.current++
     queuedLoad.current={...row,pageId:row.kind==='page'?row.id:row.pageId??parents.find(parent=>parent.kind==='page')?.id}
-    if(preparingSource.current||preparingOverview.current||detailRunning.current){abort.current?.abort();void bridge.cancel().catch(()=>{})}
+    if(preparingSource.current||preparingOverview.current||detailRunning.current){abort.current?.abort();void bridge.cancel().catch(error => { recordLocalError('desktop', error) })}
     void drainLoads()
   }
   const save=async(automatic=false)=>{
@@ -845,14 +846,14 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
           closeAfterRead.current=finish
           if(preparingOverview.current || detailRunning.current){
             abort.current?.abort()
-            void bridge.cancel().catch(()=>{})
+            void bridge.cancel().catch(error => { recordLocalError('desktop', error) })
           }
         })
         if(!ready || !alive.current || queuedLoad.current){await rejectClose();return}
       }
       let handedOff=false
       await afterAutosave(async()=>{
-        void desktop.acknowledgeClose?.({requestId,state:'saving'}).catch(()=>{})
+        void desktop.acknowledgeClose?.({requestId,state:'saving'}).catch(error => { recordLocalError('desktop', error) })
         await save()
         if(onPrepareWindowClose){
           suspendingParentEdit.current=true;pendingEditsChanged(parentEditor)
@@ -936,7 +937,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
   const navigate=(pageId:string,item?:SourceCanvasItem)=>{
     const host=canvas.current
     navigationIntent.current++;pageDetailIntent.current=undefined;declinedDemand.current='';pendingMaterial.current=null;queuedLoad.current=null;setSourcePage(pageId)
-    if(preparingSource.current){abort.current?.abort();void bridge.cancel().catch(()=>{})}
+    if(preparingSource.current){abort.current?.abort();void bridge.cancel().catch(error => { recordLocalError('desktop', error) })}
     const index=item?materialRows.indexOf(item):-1
     const earlyFocus=!statusRef.current&&index>=0?index:undefined
     setSelectedMaterialId(item?.id);setFocusedMaterial(earlyFocus)

@@ -10,6 +10,8 @@ pub enum Marker {
     None,
     Arrow,
     Triangle,
+    #[serde(rename = "reversed-triangle")]
+    ReversedTriangle,
     Circle,
     Diamond,
     Square,
@@ -105,6 +107,12 @@ pub(super) fn expand(
                     tip,
                     p(-1., 0.577_350_269_189_625_8),
                     p(-1., -0.577_350_269_189_625_8),
+                ]),
+                // REVERSED_TRIANGLE: equilateral 60° triangle with flat base at tip and apex pointing back.
+                Marker::ReversedTriangle => polygon(vec![
+                    p(-1., 0.),
+                    p(0., -0.577_350_269_189_625_8),
+                    p(0., 0.577_350_269_189_625_8),
                 ]),
                 Marker::Diamond => polygon(vec![p(0.5, 0.), p(0., 0.5), p(-0.5, 0.), p(0., -0.5)]),
                 Marker::Square => {
@@ -206,5 +214,31 @@ mod tests {
         );
         let height = p.iter().map(|q| tip.x - q.x).fold(0_f64, f64::max);
         assert!((sides[0] - height / 0.866_025_403_784_438_6).abs() < 1e-9);
+    }
+
+    #[test]
+    fn reversed_triangle_is_equilateral_with_base_at_tip() {
+        let s = stroke(Marker::ReversedTriangle);
+        assert_eq!(
+            serde_json::to_value(Marker::ReversedTriangle).unwrap(),
+            serde_json::json!("reversed-triangle")
+        );
+        let out = expand(&[line()], &s, 0.01, 0., &mut 0).unwrap();
+        assert_eq!(out.len(), 1);
+        let p = &out[0].points;
+        assert_eq!(p.len(), 3);
+        let apex = p
+            .iter()
+            .copied()
+            .reduce(|a, b| if a.x < b.x { a } else { b })
+            .unwrap();
+        assert_eq!(apex, Point::new(88., 0.));
+        let max_x = p.iter().map(|q| q.x).fold(f64::NEG_INFINITY, f64::max);
+        assert!((max_x - 100.).abs() < 1e-12);
+        let sides: Vec<f64> = (0..3).map(|i| (p[i] - p[(i + 1) % 3]).length()).collect();
+        assert!(
+            (sides[0] - sides[1]).abs() < 1e-12 && (sides[1] - sides[2]).abs() < 1e-12,
+            "{sides:?}"
+        );
     }
 }

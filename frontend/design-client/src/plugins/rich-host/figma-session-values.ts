@@ -49,6 +49,7 @@ export const FIGMA_ARROW_STROKE_CAPS: Record<string, { cap: Stroke['cap']; endMa
   ARROW_LINES: { cap: 'butt', endMarker: 'arrow', figmaCap: 'ARROW_LINES' },
   ARROW_EQUILATERAL: { cap: 'butt', endMarker: 'triangle', figmaCap: 'ARROW_EQUILATERAL' },
   TRIANGLE_FILLED: { cap: 'butt', endMarker: 'triangle', figmaCap: 'TRIANGLE_FILLED' },
+  REVERSED_TRIANGLE: { cap: 'butt', endMarker: 'reversed-triangle', figmaCap: 'REVERSED_TRIANGLE' },
   DIAMOND_FILLED: { cap: 'butt', endMarker: 'diamond', figmaCap: 'DIAMOND_FILLED' },
   CIRCLE_FILLED: { cap: 'butt', endMarker: 'circle', figmaCap: 'CIRCLE_FILLED' },
 }
@@ -58,6 +59,7 @@ export function toFigmaStrokeCap(stroke: Stroke | undefined, prefs: StrokeStyleP
   if (marker && marker !== 'none') {
     if (marker === 'arrow') return 'ARROW_LINES'
     if (marker === 'triangle') return prefs?.figmaCap === 'TRIANGLE_FILLED' ? 'TRIANGLE_FILLED' : 'ARROW_EQUILATERAL'
+    if (marker === 'reversed-triangle') return 'REVERSED_TRIANGLE'
     if (marker === 'diamond') return 'DIAMOND_FILLED'
     if (marker === 'circle') return 'CIRCLE_FILLED'
   }

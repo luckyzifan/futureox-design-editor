@@ -141,6 +141,7 @@ function pageProxy(id) {
     set documentColorProfile(value) { rejectDocumentColorProfileWrite() },
     get children() { return pageRecord(id).childIds.map(wrap) },
     get backgrounds() { return host('readPageBackgrounds', { id: id }) },
+    set backgrounds(_paints) { throw new Error('unsupported_api: PageNode.backgrounds is read-only') },
     // Local pages already reside in the document; validate the page without switching it.
     loadAsync: async function () { pageRecord(id) },
     get selection() {
@@ -362,6 +363,12 @@ function wrap(id) {
       if (key === 'clipsContent') {
         const snap = read(id)
         return Boolean(CLIPS_TYPES[snap.type]) && typeof snap.clipsContent === 'boolean'
+      }
+      // rotation is part of Figma's LayoutMixin for these exposed scene types
+      // (not SectionNode). Libraries use membership to avoid temporary grouping.
+      if (key === 'rotation') {
+        const snap = read(id)
+        return (Boolean(BLEND_TYPES[snap.type]) || snap.type === 'SLICE') && typeof snap.rotation === 'number'
       }
       if (key === 'x' || key === 'y' || key === 'width' || key === 'height') {
         const snap = read(id)

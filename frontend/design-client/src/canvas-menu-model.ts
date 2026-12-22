@@ -122,18 +122,24 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
     { command: 'copy-as-tailwind', label: '复制 Tailwind CSS', group: 'copy-as', disabled: busy || editor.interactionActive },
     { command: 'copy-as-swiftui', label: '复制 SwiftUI 代码', group: 'copy-as', disabled: busy || editor.interactionActive },
     { command: 'copy-as-compose', label: '复制 Compose 代码', group: 'copy-as', disabled: busy || editor.interactionActive },
-    { command: 'bring-to-front', label: '置于顶层', group: 'order', disabled: !mutable },
-    { command: 'bring-forward', label: '向上一层', group: 'order', disabled: !mutable },
-    { command: 'send-backward', label: '向下一层', group: 'order', disabled: !mutable },
-    { command: 'send-to-back', label: '置于底层', group: 'order', disabled: !mutable },
+    ...(() => {
+      const orderState = sketchSelectionCommands(editor)
+      return [
+        { command: 'bring-to-front' as const, label: '置于顶层', group: 'order', disabled: !orderState.canBringForward },
+        { command: 'bring-forward' as const, label: '向上一层', group: 'order', disabled: !orderState.canBringForward },
+        { command: 'send-backward' as const, label: '向下一层', group: 'order', disabled: !orderState.canSendBackward },
+        { command: 'send-to-back' as const, label: '置于底层', group: 'order', disabled: !orderState.canSendBackward },
+      ]
+    })(),
     { command: 'group', label: '编组', group: 'structure', disabled: !mutable },
     { command: 'frame-selection', label: '创建选区画板', group: 'structure', disabled: !mutable },
   )
   if (canUngroupMenuNodes(nodes))
     items.push({ command: 'ungroup', label: '解除编组', group: 'structure', disabled: !mutable })
   if (nodes.length) items.push({ command: 'flatten', label: '展平', group: 'structure', disabled: !mutable || nodes.some(n => (n.kind === 'text' && !n.text.trim().length) || n.kind === 'slice' || !!n.instance || !!n.component || !!n.componentSet) })
-  if (nodes.length) items.push({ command: 'auto-layout', label: '添加自动布局', group: 'layout', disabled: !mutable })
-  if (nodes.length === 1 && nodes[0].layout?.mode && nodes[0].layout.mode !== 'none') items.push({ command: 'remove-auto-layout', label: '移除自动布局', group: 'layout', disabled: !mutable })
+  const allAutoLayout = nodes.length > 0 && nodes.every(n => n.layout?.mode && n.layout.mode !== 'none')
+  if (nodes.length && !allAutoLayout) items.push({ command: 'auto-layout', label: '添加自动布局', group: 'layout', disabled: !mutable })
+  if (allAutoLayout) items.push({ command: 'remove-auto-layout', label: '移除自动布局', group: 'layout', disabled: !mutable })
   if (nodes.length) items.push(
     { command: 'create-component', label: '创建组件', group: 'component', disabled: !mutable },
     { command: 'detach-instance', label: '分离实例', group: 'component', disabled: !mutable || !canDetachFigmaMenuNodes(nodes) },
@@ -292,7 +298,7 @@ export function sketchSelectionCommands(editor: Editor) {
  * Plugins are appended after this list. */
 const contextOrder: EditorCommand[] = [
   'copy', 'paste', 'paste-here', 'paste-to-replace', 'paste-over-selection',
-  'copy-as-svg', 'copy-as-png', 'copy-as-css', 'copy-as-html', 'copy-as-tailwind', 'copy-as-swiftui', 'copy-as-compose', 'copy-link', 'copy-properties', 'paste-properties', 'copy-fills', 'copy-strokes', 'copy-effects',
+  'copy-as-svg', 'copy-as-png', 'copy-as-css', 'copy-as-text', 'copy-as-html', 'copy-as-tailwind', 'copy-as-swiftui', 'copy-as-compose', 'copy-link', 'copy-properties', 'paste-properties', 'copy-fills', 'copy-strokes', 'copy-effects',
   'bring-to-front', 'bring-forward', 'send-backward', 'send-to-back',
   'group', 'frame-selection', 'section-selection', 'ungroup', 'rename', 'convert-section', 'sketch-set-thumbnail',
   'auto-layout', 'remove-auto-layout', 'suggest-auto-layout',
@@ -608,9 +614,17 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
       disabled: (command === 'paste' || command === 'copy-link' || command === 'copy-as-css' ? disabled : !editable) || !allowed,
     })
   }
+  const hasTextNode = (id: string): boolean => {
+    const node = editor.state.doc.nodes[id]
+    if (!node) return false
+    return node.kind === 'text' || node.children.some(hasTextNode)
+  }
   addFigma('paste', '粘贴', 'Paste', true, 'clipboard')
   addFigma('copy-link', '复制链接', 'Copy link', roots.length > 0, 'copy-as')
   addFigma('copy-as-css', '复制为 CSS', 'Copy as CSS', roots.length > 0 && !editor.interactionActive, 'copy-as')
+  if (roots.some(node => hasTextNode(node.id))) {
+    addFigma('copy-as-text', '复制为纯文本', 'Copy as text', !editor.interactionActive, 'copy-as')
+  }
   addFigma('copy-as-html', '复制为 HTML', 'Copy as HTML', roots.length > 0 && !editor.interactionActive, 'copy-as')
   addFigma('copy-as-tailwind', '复制 Tailwind CSS', 'Copy Tailwind CSS', roots.length > 0 && !editor.interactionActive, 'copy-as')
   addFigma('copy-as-swiftui', '复制 SwiftUI 代码', 'Copy SwiftUI Code', roots.length > 0 && !editor.interactionActive, 'copy-as')

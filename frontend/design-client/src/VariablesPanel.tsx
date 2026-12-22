@@ -29,6 +29,7 @@ import {
 import {
   MODE_PAGE_SIZE, VARIABLE_PAGE_SIZE, addVariableMode, collectionReferences, createVariable,
   createVariableCollection, deleteVariable, deleteVariableCollection, deleteVariableMode, duplicateVariables,
+  forceDeleteVariable, forceDeleteVariableCollection, forceDeleteVariableMode,
   bindingKindsForProperty, materializeVariableCell, modeReferences, parseVariableLiteral, renameVariable, renameVariableCollection,
   renameVariableMode, scopesForKind, setVariableCell, setVariableCodeSyntax, setVariableDefaultMode, setVariableDescription, setVariableScopes,
   validVariableCode, validVariableDescription, validVariableName, variableGroup,
@@ -134,7 +135,10 @@ const VariableCell = memo(function VariableCell({
         if (e.target.value && run('设置变量别名', doc => writeValue(doc, { alias: e.target.value }))) setChoosing(false)
       }}>
         {!alias && <option value="">{tr('选择同类型变量…')}</option>}
-        {options.map(([key, v]) => <option key={key} value={key}>{v.name}</option>)}
+        {options.map(([key, v]) => {
+          const colLabel = editor.state.doc.designSystem?.collections[v.collection]?.name
+          return <option key={key} value={key}>{colLabel ? `${colLabel} / ${v.name}` : v.name}</option>
+        })}
       </select>
       {matches.length > 60 && <small>{tr('显示前 60 项，请搜索缩小范围')}</small>}
     </> : variable.kind === 'boolean' ?
@@ -152,10 +156,20 @@ const VariableCell = memo(function VariableCell({
           aria-label={locale === 'en' ? `${variable.name} ${mode} curve` : `${variable.name} ${mode} 曲线`}
           value={String(value)} normalize={text => text.trim()} validate={literalValid}
           onCommit={text => change('修改变量值', doc => writeValue(doc, text))} />}
-      </> : <DraftInput editor={editor} aria-label={`${variable.name} ${mode}`} value={variable.kind === 'timing' ? `${value}ms` : variable.kind === 'color' && typeof value === 'string' && !gamutMark(value) && /^color\(/i.test(value.trim()) ? `#${paintReadout(value).toLowerCase()}` : String(value ?? '')} validate={literalValid}
-        normalize={text => { if (variable.kind !== 'number') return text; try { return String(parseVariableLiteral('number', text)) } catch { return text } }}
-        title={tr(variable.kind === 'number' ? '支持有限小数与科学计数法；Enter 或失焦保存，Esc 取消' : variable.kind === 'color' ? '#RRGGBB 或受支持的 color()；Enter 或失焦保存，Esc 取消' : 'Enter 或失焦保存，Esc 取消')}
-        onCommit={text => change('修改变量值', doc => writeValue(doc, parseVariableLiteral(variable.kind, text, managed)))} />}
+      </> : <div className="variable-literal-wrap" style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+        {variable.kind === 'color' && (() => {
+          const hex = typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value.trim()) ? value.trim()
+            : typeof value === 'string' && /^color\(/i.test(value.trim()) ? `#${paintReadout(value).slice(0, 6).toLowerCase()}` : '#000000'
+          return <input type="color" className="variable-color-swatch" data-testid={`variable-color-swatch-${id}-${mode}`}
+            aria-label={`${variable.name} ${mode} color`} value={/^#[0-9a-f]{6}$/i.test(hex) ? hex : '#000000'}
+            style={{ width: 18, height: 18, padding: 0, border: '1px solid var(--workspace-border, #ccc)', borderRadius: 3, cursor: 'pointer', flex: 'none' }}
+            onChange={e => change('修改变量值', doc => writeValue(doc, e.currentTarget.value))} />
+        })()}
+        <DraftInput editor={editor} aria-label={`${variable.name} ${mode}`} value={variable.kind === 'timing' ? `${value}ms` : variable.kind === 'color' && typeof value === 'string' && !gamutMark(value) && /^color\(/i.test(value.trim()) ? `#${paintReadout(value).toLowerCase()}` : String(value ?? '')} validate={literalValid}
+          normalize={text => { if (variable.kind !== 'number') return text; try { return String(parseVariableLiteral('number', text)) } catch { return text } }}
+          title={tr(variable.kind === 'number' ? '支持有限小数与科学计数法；Enter 或失焦保存，Esc 取消' : variable.kind === 'color' ? '#RRGGBB 或受支持的 color()；Enter 或失焦保存，Esc 取消' : 'Enter 或失焦保存，Esc 取消')}
+          onCommit={text => change('修改变量值', doc => writeValue(doc, parseVariableLiteral(variable.kind, text, managed)))} />
+      </div>}
     {inherited && overrideState === 'override' && (
       <button
         type="button"
@@ -504,6 +518,18 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
       if (!event.repeat) duplicate()
       return
     }
+    if ((event.key === 'Delete' || event.key === 'Backspace') && !event.metaKey && !event.ctrlKey && !event.altKey &&
+        !event.nativeEvent.isComposing && !(event.target as Element).closest('input,textarea,select,[contenteditable=true]') &&
+        selectedRows.size) {
+      event.preventDefault()
+      event.stopPropagation()
+      const idsToDelete = [...selectedRows].filter(vid => !effectiveMap?.get(vid)?.inherited)
+      if (idsToDelete.length) {
+        run('批量删除变量', d => { for (const vid of idsToDelete) forceDeleteVariable(d, vid) })
+        setRows({ collection: collectionId, ids: [], anchor: '' })
+      }
+      return
+    }
     if (event.key !== 'Escape') return
     if (event.nativeEvent.isComposing || event.keyCode === 229) return
     if (contextMenu) {
@@ -588,6 +614,15 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
           }
         })) setRemoval(null)
       }}>{tr('确认删除')}</button>
+      {references.length > 0 && (removal.kind !== 'mode' || (collection && collection.modes.length > 1)) && (
+        <button type="button" data-testid="variables-force-delete" onClick={() => {
+          if (run('解除引用并删除变量资源', d => {
+            if (removal.kind === 'variable') forceDeleteVariable(d, removal.id)
+            else if (removal.kind === 'collection') forceDeleteVariableCollection(d, removal.id)
+            else if (removal.mode) forceDeleteVariableMode(d, removal.id, removal.mode)
+          })) setRemoval(null)
+        }}>{{ en: 'Unbind & delete', 'zh-CN': '解除引用并删除' }[locale]}</button>
+      )}
     </section>}
     <div className="variables-layout">
       <aside aria-label={tr('变量集合')}>
@@ -604,6 +639,17 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
             <span>{c.extendsCollectionId ? `↳ ${c.name}` : c.name}</span><small>{count}</small>
           </button>
         })}</div>
+        {groups.size > 0 && <div className="variables-group-sidebar" data-testid="variables-group-sidebar" style={{ marginTop: 8, borderTop: '1px solid var(--workspace-border, #e5e5e5)', paddingTop: 6 }}>
+          <div style={{ fontSize: 10, fontWeight: 600, opacity: 0.7, padding: '2px 6px' }}>{{ en: 'Groups', 'zh-CN': '分组' }[locale]}</div>
+          <button type="button" aria-pressed={!query} onClick={() => { setQuery(''); setRowPage(0) }}>
+            <span>{{ en: 'All', 'zh-CN': '全部' }[locale]}</span><small>{variables.length}</small>
+          </button>
+          {[...groups.entries()].filter(([g]) => g !== '未分组').map(([g, list]) => (
+            <button type="button" key={g} aria-pressed={query === `${g}/`} onClick={() => { setQuery(`${g}/`); setRowPage(0) }}>
+              <span>{g}</span><small>{list.length}</small>
+            </button>
+          ))}
+        </div>}
       </aside>
       <div className="variables-main">
         {!collection ? <div className="variables-empty"><strong>{tr('用变量统一颜色、尺寸与文案')}</strong><p>{tr('新建集合后，可为不同模式设置值，并绑定到图层。')}</p></div> : <>
@@ -982,7 +1028,15 @@ export function VariablesPanel({ editor, onReturnToCanvas, floating, toggleFloat
             disabled={isInherited}
             onClick={() => {
               setContextMenu(null)
-              requestRemoval({ kind: 'variable', id: contextMenu.id })
+              const idsToDelete = selectedRows.has(contextMenu.id) && selectedRows.size > 1
+                ? [...selectedRows].filter(vid => !effectiveMap?.get(vid)?.inherited)
+                : []
+              if (idsToDelete.length > 1) {
+                run('批量删除变量', d => { for (const vid of idsToDelete) forceDeleteVariable(d, vid) })
+                setRows({ collection: collectionId, ids: [], anchor: '' })
+              } else {
+                requestRemoval({ kind: 'variable', id: contextMenu.id })
+              }
             }}
           >
             {locale === 'en' ? 'Delete' : '删除'}

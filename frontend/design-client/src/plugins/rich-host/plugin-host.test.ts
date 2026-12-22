@@ -2320,7 +2320,10 @@ describe('Figma Plugin API surface', () => {
       { name: 'manifest.json', method: 0, data: manifestBytes, declaredOrig: manifestBytes.length, crc: manifestCrc },
       { name: 'code.js', method: 8, data: deflate50M, declaredOrig: 0, crc: 0 },
     ])
-    expect(() => pluginBundleFromZip(deflateBomb)).toThrow(/expands too far|too large|size mismatch/i)
+    expect(() => pluginBundleFromZip(deflateBomb)).toThrow(expect.objectContaining({
+      code: expect.stringMatching(/^(invalid_plugin|plugin_too_large)$/),
+      message: expect.stringMatching(/expands too far|too large|size mismatch|header size or checksum mismatch/i),
+    }))
   })
 
   it('#2677 runtime fetch blocks 307/308 POST redirect SSRF before hitting target, strips cross-origin Authorization, and streams 1 MiB cap', async () => {

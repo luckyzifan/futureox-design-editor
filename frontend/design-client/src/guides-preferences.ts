@@ -1,3 +1,4 @@
+import { recordLocalError } from './local-diagnostics'
 import { useSyncExternalStore } from 'react'
 import { desktopBridge } from './desktop'
 import type { Editor } from './engine'
@@ -16,7 +17,7 @@ export function createGuidesLockedPreference(storage: () => PreferenceStorage | 
   }
 
   const syncDesktop = (next: boolean) => {
-    void desktopBridge()?.setGuidesLocked?.(next).catch(() => {})
+    void desktopBridge()?.setGuidesLocked?.(next).catch(error => { recordLocalError('desktop', error) })
   }
 
   const read = () => {

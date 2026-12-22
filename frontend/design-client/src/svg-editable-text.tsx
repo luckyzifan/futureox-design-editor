@@ -85,7 +85,7 @@ export function readEditableSvgText(el: Element, target: DesignNode, fonts: Desi
   }
   const embeddedDefault = !!fonts?.__svg_bundled_default && fonts.__svg_bundled_default.family === value.fontFamilies?.default
   if (!probe.textStyle && embeddedDefault) probe.textStyle = defaultTextStyle()
-  if (probe.textStyle) { probe.textStyle = {...probe.textStyle, fontId: resolve(probe.textStyle.fontId), fallbacks: Array.isArray(probe.textStyle.fallbacks) ? probe.textStyle.fallbacks.map(resolve) : probe.textStyle.fallbacks} }
+  if (probe.textStyle) { probe.textStyle = {...probe.textStyle, fontId: resolve(probe.textStyle.fontId ?? 'default'), fallbacks: Array.isArray(probe.textStyle.fallbacks) ? probe.textStyle.fallbacks.map(resolve) : probe.textStyle.fallbacks} }
   if (embeddedDefault && probe.textStyle && probe.textStyle.fontId !== '__svg_bundled_default' && !probe.textStyle.fallbacks.includes('__svg_bundled_default')) probe.textStyle.fallbacks = [...probe.textStyle.fallbacks, '__svg_bundled_default']
   if (Array.isArray(probe.textRuns)) probe.textRuns = probe.textRuns.map(r=>({...r,...(r.fontId ? {fontId:resolve(r.fontId)} : {})}))
   // The reader must validate its own exported italic (27), list (33) and
