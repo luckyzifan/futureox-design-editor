@@ -3567,10 +3567,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           if (!editor.settleOwnedPropertyPreview('outside')) { e.preventDefault(); e.stopPropagation(); return }
         }
         const cropChrome = target.closest('[data-testid="interactive-crop-bar"],[data-testid="image-fill-mode"],[data-testid="image-adjust-controls"],[data-testid="pattern-tile-controls"]')
-        // Page navigation stays reachable so switching can finish/cancel a
-        // transient canvas operation instead of being swallowed before the row click.
-        const pageSwitch = !!target.closest('.layers-pages .page-row button.page, .source-page-list button.source-page-item')
-        if (!cropChrome && !pageSwitch && editor.interactionActive && (!target.closest('[data-testid="canvas"]') || target.closest('button,input,select,textarea,.canvas-controls'))) {
+        // Keep page switches reachable so they can settle transient canvas operations.
+        if (!cropChrome && !target.closest('.layers-pages .page-row button.page, .source-page-list button.source-page-item') && editor.interactionActive && (!target.closest('[data-testid="canvas"]') || target.closest('button,input,select,textarea,.canvas-controls'))) {
           e.preventDefault(); e.stopPropagation(); return
         }
         if (showHome && target.closest('.local-home,.settings-backdrop')) return
