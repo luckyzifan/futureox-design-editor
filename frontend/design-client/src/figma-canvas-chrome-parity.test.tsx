@@ -103,6 +103,22 @@ async function marquee(from: number[], to: number[], options: MouseEventInit = {
   await act(async () => pointer('pointerup', to[0], to[1], options))
 }
 
+test('Figma defers collapsing a multi-selection until click release and never sets a hidden alignment reference', async () => {
+  interfacePreference.set({ uiMode: 'figma' })
+  const first = node('rectangle', 50, 100, 50, 40)
+  const second = node('rectangle', 140, 108, 60, 45)
+  await render([first, second])
+  await act(async () => editor.select([first.id, second.id]))
+  const before = editor.authoredDocument, revision = editor.state.version
+  await act(async () => pointer('pointerdown', 158, 125))
+  expect(editor.state.selection).toEqual([first.id, second.id])
+  await act(async () => pointer('pointerup', 158, 125))
+  expect(editor.state.selection).toEqual([second.id])
+  expect(editor.state.alignmentReference).toBeUndefined()
+  expect(editor.authoredDocument).toBe(before)
+  expect(editor.state.version).toBe(revision)
+})
+
 test('Sketch uses the clicked member of a multi-selection as the alignment reference', async () => {
   interfacePreference.set({ uiMode: 'sketch' })
   const first = node('rectangle', 50, 100, 50, 40)

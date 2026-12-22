@@ -4081,7 +4081,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         resolvedCommittedComparison: editor.state.selection.length === intent.selection.length && editor.state.selection.every((id,i) => id === intent.selection[i]) ? 1 : 2,
       })
       clickSelection = intent.clickSelection
-      if (s.tool === 'select' && ids.length > 1 &&
+      if (uiMode === 'sketch' && s.tool === 'select' && ids.length > 1 &&
           clickSelection?.length === 1 && clickSelection[0] === hit && ids.includes(clickSelection[0]) &&
           !selectionFeedback.readOnly && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey)
         alignmentReferenceClick = clickSelection[0]

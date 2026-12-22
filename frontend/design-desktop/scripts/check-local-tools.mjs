@@ -13,6 +13,7 @@ import { sha256File as hash } from './lib/hash-file.mjs'
 import { requirePlatform } from './lib/runner-platform.mjs'
 import { buildInputs } from './build-inputs.mjs'
 import { Sidecar } from '../src/sidecar.mjs'
+import { stopTestTree } from '../../../scripts/lib/test-scratch.mjs'
 
 const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const core = path.resolve(desktop, '../..')
@@ -77,17 +78,10 @@ async function closeOwned() {
   let timer
   try {
     await Promise.race([app.close(), new Promise((_, reject) => { timer = setTimeout(() => reject(Error('Owned Electron did not close within 30 seconds')), 30000) })])
-    closed = true
   } finally {
     clearTimeout(timer)
-    // Only the process handle created by this runner is eligible for cleanup.
-    if (!closed && child && child.exitCode === null && child.signalCode === null) {
-      child.kill('SIGTERM')
-      const force = setTimeout(() => {
-        if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL')
-      }, 3000)
-      force.unref()
-    }
+    await stopTestTree(child)
+    closed = true
   }
 }
 try {
@@ -190,7 +184,8 @@ try {
   await savedWhen(d=>Math.abs(d?.nodes[rectangle.id]?.width-rectangle.width-40)<1e-8&&Math.abs(d?.nodes[rectangle.id]?.height-rectangle.height)<1e-8)
   await key('Meta+z');await savedWhen(d=>JSON.stringify(d?.nodes[rectangle.id])===JSON.stringify(rectangle))
   checked('dragging a selection edge resizes only its local axis and restores exact geometry with Undo')
-  await canvas.focus();await key('i');const samplePoint=await at(50,50);await mouse('move',samplePoint);
+  // Outside the 52px edge clamp, the loupe centre follows the pointer exactly.
+  await canvas.focus();await key('i');const samplePoint=await at(70,70);await mouse('move',samplePoint);
   // GPU pixel sampling completes asynchronously through the render worker.
   // Wait for each published marker, without relaxing the device-pixel delta.
   await expect.poll(async()=>{const b=await page.getByTestId('color-sample-point').boundingBox();return b&&Math.abs(b.x+b.width/2-samplePoint.x)}).toBeLessThan(0.02)
@@ -364,4 +359,15 @@ try {
   await page.screenshot({path:path.join(output,'failure.png')}).catch(()=>{});
   await page.evaluate(()=>({inputs:window.__nativeInputEvidence,canvas:document.querySelector('[data-testid="canvas"]')?.className,active:{tag:document.activeElement?.tagName,aria:document.activeElement?.getAttribute('aria-label')},status:[...document.querySelectorAll('[role="status"],.canvas-status,.kernel-status')].map(e=>e.textContent)})).then(value=>writeFile(path.join(output,'failure-inputs.json'),JSON.stringify(value,null,2))).catch(()=>{});
 }process.exitCode=1}
-finally{if(peerApp)await peerApp.close().catch(()=>{});if(probe)await probe.stop();await closeOwned();await writeFile(path.join(output,'results.json'),JSON.stringify(report,null,2));console.log(JSON.stringify({output,status:report.status,checks:checks.length,inputs:inputs.length}));}
+finally {
+  if (peerApp) await peerApp.close().catch(() => {})
+  if (probe) await probe.stop()
+  try { await closeOwned() }
+  catch (error) {
+    errors.push(String(error.stack || error))
+    report.status = 'failed'
+    process.exitCode = 1
+  }
+  await writeFile(path.join(output,'results.json'),JSON.stringify(report,null,2))
+  console.log(JSON.stringify({output,status:report.status,checks:checks.length,inputs:inputs.length}))
+}
