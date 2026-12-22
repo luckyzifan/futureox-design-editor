@@ -1,6 +1,9 @@
 // @vitest-environment node
-import { expect, test } from 'vitest'
-import { localDiagnostics, recordLocalError } from './local-diagnostics'
+import { expect, test, vi } from 'vitest'
+import {
+  localDiagnostics, recordLocalError, reportAutomationBootstrapFailure, reportEditingHistoryWarmFailure,
+  reportStartupPreviewReadError, reportStartupPreviewSaveError,
+} from './local-diagnostics'
 
 test('local diagnostics dedupe one Error instance and ignore cancelled previews', async () => {
   await localDiagnostics.ready
@@ -18,4 +21,27 @@ test('local diagnostics dedupe one Error instance and ignore cancelled previews'
   expect(typeof recordLocalError('runtime', new Error('chunk load failed'), 'PANEL_MODULE_LOAD_FAILED')).toBe('string')
   records = localDiagnostics.snapshot().records
   expect(records.at(-1)?.code).toBe('PANEL_MODULE_LOAD_FAILED')
+})
+
+test('startup and background reporters emit one bounded line and one local diagnostic', async () => {
+  await localDiagnostics.ready
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+  try {
+    const before = localDiagnostics.snapshot().records.length
+    reportStartupPreviewReadError(new Error('read failed\n/Users/alice/private.fd'))
+    reportStartupPreviewSaveError(new Error('save failed /home/bob/file.fd'))
+    reportAutomationBootstrapFailure(new Error('bootstrap unavailable'))
+    reportEditingHistoryWarmFailure(new Error('warm failed'))
+    const lines = warn.mock.calls.map(call => String(call[0]))
+    expect(lines).toHaveLength(4)
+    expect(lines[0]).toBe('[startup-preview] 读取预览失败: read failed <path>')
+    expect(lines.every(line => !line.includes('\n') && !line.includes('/Users/') && !line.includes('/home/'))).toBe(true)
+    const records = localDiagnostics.snapshot().records.slice(before)
+    expect(records.map(row => row.component)).toEqual(['storage', 'storage', 'automation', 'workspace'])
+    expect(records.map(row => row.code)).toEqual(['STORAGE_ERROR', 'STORAGE_ERROR', 'OPERATION_FAILED', 'OPERATION_FAILED'])
+    reportStartupPreviewReadError(new Error('again'))
+    expect(warn).toHaveBeenCalledTimes(4)
+  } finally {
+    warn.mockRestore()
+  }
 })

@@ -4,10 +4,12 @@
 
 use futureox_design_mobile_ffi::{
     FUTUREOX_MOBILE_ERR_INVALID_ARGUMENT, FUTUREOX_MOBILE_OK, FUTUREOX_TOUCH_MOVED,
-    FutureoxMobileCamera, FutureoxMobileHostPolicy, FutureoxTouchSample,
+    FutureoxMobileCamera, FutureoxMobileHostPolicy, FutureoxMobileSession, FutureoxTouchSample,
     futureox_mobile_pinch_camera, futureox_mobile_session_create,
     futureox_mobile_session_destroy, futureox_mobile_session_ingest_touches,
-    futureox_mobile_session_set_camera, futureox_mobile_snap_guides_f64,
+    futureox_mobile_session_load_document, futureox_mobile_session_node_count,
+    futureox_mobile_session_render_rgba8, futureox_mobile_session_set_camera,
+    futureox_mobile_snap_guides_f64,
 };
 
 #[test]
@@ -57,6 +59,54 @@ fn misaligned_ptr<T>(buf: &mut [u8]) -> *mut T {
     assert!(offset + core::mem::size_of::<T>() <= buf.len());
     // SAFETY: `offset` stays inside `buf`; the pointer is never dereferenced.
     unsafe { buf.as_mut_ptr().add(offset).cast::<T>() }
+}
+
+#[test]
+fn misaligned_session_handles_fail_closed_before_dereference() {
+    unsafe {
+        let mut session_buf = [0_u8; 64];
+        let align = core::mem::align_of::<FutureoxMobileSession>();
+        assert!(align > 1);
+        let base = session_buf.as_mut_ptr() as usize;
+        let offset = (1..align)
+            .find(|&offset| (base + offset) % align != 0)
+            .expect("buffer contains a misaligned address");
+        let bad_session = session_buf.as_mut_ptr().add(offset).cast::<FutureoxMobileSession>();
+
+        assert_eq!(
+            futureox_mobile_session_load_document(bad_session, b"{}".as_ptr(), 2),
+            FUTUREOX_MOBILE_ERR_INVALID_ARGUMENT
+        );
+        assert_eq!(futureox_mobile_session_node_count(bad_session), 0);
+        let camera = FutureoxMobileCamera {
+            x: 0.0,
+            y: 0.0,
+            zoom: 1.0,
+            viewport_width: 16,
+            viewport_height: 16,
+        };
+        assert_eq!(
+            futureox_mobile_session_set_camera(bad_session, &camera),
+            FUTUREOX_MOBILE_ERR_INVALID_ARGUMENT
+        );
+        assert_eq!(
+            futureox_mobile_session_ingest_touches(
+                bad_session,
+                core::ptr::null(),
+                0,
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+            ),
+            FUTUREOX_MOBILE_ERR_INVALID_ARGUMENT
+        );
+        let mut frame = [0_u8; 16 * 16 * 4];
+        assert_eq!(
+            futureox_mobile_session_render_rgba8(bad_session, frame.as_mut_ptr(), frame.len()),
+            FUTUREOX_MOBILE_ERR_INVALID_ARGUMENT
+        );
+        // Misaligned handles are ignored instead of dereferenced or freed.
+        futureox_mobile_session_destroy(bad_session);
+    }
 }
 
 #[test]

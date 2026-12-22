@@ -103,8 +103,10 @@ test('expanded host error vocabulary and preparation error sanitizer reject host
   const f = await fixture(t)
   const report = createHostErrorReporter({ ...f, enabled: true, now: () => 500 })
   const expanded = [
-    'native-render-shm-cleanup', 'preparation-fatal', 'automation-error-dialog',
-    'plugin-storage-registry', 'recent-documents-read', 'recent-documents-persist', 'skills-scan',
+    'native-render-shm-cleanup', 'native-render-transport', 'native-render-binary',
+    'preparation-fatal', 'automation-error-dialog', 'plugin-storage-registry',
+    'plugin-storage-evict', 'recent-documents-read', 'recent-documents-persist',
+    'skills-scan', 'peer-merge-commit',
   ]
   for (const op of expanded) report(op)
   assert.equal(f.calls.length, expanded.length)
@@ -121,6 +123,29 @@ test('expanded host error vocabulary and preparation error sanitizer reject host
     sanitizePreparationError(new Error('DOCUMENT_TOO_LARGE: limit reached')),
     'DOCUMENT_TOO_LARGE: limit reached',
   )
+})
+
+test('every literal desktop host report operation belongs to the shared vocabulary', async t => {
+  const f = await fixture(t)
+  const report = createHostErrorReporter({ ...f, enabled: false, now: () => 500 })
+  const sources = await Promise.all([
+    'main.mjs', 'ipc-plugin-handlers.mjs', 'native-render.mjs', 'native-render-shm.mjs',
+    'automation-bridge.mjs', 'preparation.mjs', 'plugin-storage-host.mjs',
+    'recent-documents.mjs', 'skills-host.mjs', 'figma-mcp-host.mjs',
+  ].map(async file => [file, await readFile(new URL(`../src/${file}`, import.meta.url), 'utf8')]))
+  const operations = new Set()
+  for (const [, source] of sources) {
+    for (const match of source.matchAll(/\b(?:hostErrors|report[A-Za-z0-9_]*Error|reportError)\(\s*['"]([a-z0-9-]+)['"]/g))
+      operations.add(match[1])
+  }
+  assert.ok(operations.size > 20)
+  const unknown = []
+  for (const operation of operations) {
+    const before = f.calls.length
+    report(operation)
+    if (f.calls.length === before) unknown.push(operation)
+  }
+  assert.deepEqual(unknown, [])
 })
 
 test('configured host log receives reports from module-default reporters in one bounded snapshot', async t => {

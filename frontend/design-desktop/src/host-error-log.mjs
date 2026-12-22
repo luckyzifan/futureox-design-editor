@@ -27,6 +27,7 @@ const operations = new Map([
   ['plugin-refresh', ['warn', 'Local plugin refresh skipped']],
   ['plugin-ui-message', ['warn', 'A plugin UI message was dropped because it was malformed']],
   ['plugin-storage-reconcile', ['warn', 'Local plugin storage scope cleanup skipped']],
+  ['plugin-storage-evict', ['warn', 'Local plugin storage scope cleanup failed']],
   ['plugin-storage-registry', ['warn', 'Local plugin storage registry could not be saved']],
   ['recent-documents-read', ['warn', 'Saved recent documents could not be read']],
   ['recent-documents-persist', ['warn', 'Could not save recent documents']],
@@ -40,8 +41,11 @@ const operations = new Map([
   ['workspace-leave', ['warn', 'Local presence lease will expire']],
   ['shutdown', ['error', 'Backend termination did not complete within the timeout']],
   ['native-render-shm-cleanup', ['warn', 'Native render temporary frame slot cleanup failed']],
+  ['native-render-transport', ['warn', 'Native render shared-memory transport requires the frb1 protocol and was ignored']],
+  ['native-render-binary', ['warn', 'Native render helper is not installed']],
   ['preparation-fatal', ['error', 'Native preparation session failed']],
   ['automation-error-dialog', ['warn', 'Local automation activation failed']],
+  ['peer-merge-commit', ['error', 'Peer workspace merge commit failed']],
 ])
 
 /** Diagnostic host switch; default off and only an explicit host value enables it. */

@@ -2051,6 +2051,7 @@ export class DesktopSession {
     this.unsubscribeEdits?.()
     this.unsubscribeFile?.()
     this.sourceSavedText.clear()
+    this.sourceBindings.clear(); this.sourceReadonly.clear(); this.sourceSavedGeneration.clear(); this.sourceDirtyDocuments.clear(); this.externalChangedDocuments.clear(); this.editedDocuments.clear(); this.localDrafts.clear(); this.discardedDrafts.clear()
   }
 
   private observe() {
