@@ -1,8 +1,8 @@
 import type { GpuScene, PathMesh } from './types'
 import { rebindSceneIndex } from './scene-index'
 import { sameCompiledSource, sameSourceSemantics } from './source-identity'
+import { exactKeyString } from './renderer-surface-math'
 
-const encode = (value: unknown) => JSON.stringify(value, (_key, v) => Object.is(v, -0) ? '-0' : v)
 const bits = (input: number[] | Float32Array) => {
   const array = input instanceof Float32Array ? input : new Float32Array(input)
   return new Uint32Array(array.buffer, array.byteOffset, array.length)
@@ -28,7 +28,7 @@ export function reuseExactSceneSources(previous: GpuScene, next: GpuScene, trans
     const sourceDemand = import.meta.env.VITE_DESIGN_ANALYTIC_POSE_DEMAND !== '0' && s.coherentSamples === false &&
       s.nativeInteraction && s.interactionRetained && s.interactionLocalFootprint
     if (!sourceDemand) Object.assign(rest, { interactionContentWindow, queuedClippedMotion })
-    return encode(Object.keys(rest).sort().flatMap(key => {
+    return exactKeyString(Object.keys(rest).sort().flatMap(key => {
       const value = rest[key as keyof typeof rest]
       return value === undefined ? [] : [[key, value]]
     }))

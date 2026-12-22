@@ -1,4 +1,5 @@
 import { cloneValue } from './draft'
+import { utf8ByteLength } from './shared/encoding'
 import { node as createSceneNode, uid, type DesignDocument, type DesignNode, type Matrix, type Point } from './model'
 import { scenePoseSource } from './pose-document'
 /** Total appearances includes the source. Transform = (T(delta) T(pivot)
@@ -36,7 +37,7 @@ export function validateRepeatDocument(d:DesignDocument) {
   const nextM=m*(n.repeat?.count??1)
   if(n.repeat||m>1){
    nodes+=nextM;if(nodes>REPEAT_MAX_NODES)throw Error('重复场景超过 16384 个节点')
-   bytes+=(new TextEncoder().encode(JSON.stringify(n)).length+512)*nextM;if(bytes>REPEAT_MAX_BYTES)throw Error('重复场景超过 16 MiB')
+   bytes+=(utf8ByteLength(JSON.stringify(n))+512)*nextM;if(bytes>REPEAT_MAX_BYTES)throw Error('重复场景超过 16 MiB')
   }
   for(const c of n.children)walk(c,nextM,depth+1)
  }

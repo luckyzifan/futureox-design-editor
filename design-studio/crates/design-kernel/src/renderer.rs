@@ -5686,6 +5686,11 @@ impl Engine {
             } else {
                 self.render_linear(options)?
             };
+            if !settings.uses_encoded_p3() {
+                let mut bytes = vec![0_u8; linear.len() * 4];
+                crate::encode_srgb_rgba8_pixels(&linear, &mut bytes);
+                return Ok(bytes);
+            }
             let transform = settings.prepare_output(Default::default());
             return Ok(linear
                 .into_iter()
@@ -6862,6 +6867,11 @@ impl Engine {
         // produces, so tile residency and full frames stay byte-identical.
         if let Some(settings) = self.color_settings() {
             let pixels = self.linear_rect_pixels(options, x, y, w, h)?;
+            if !settings.uses_encoded_p3() {
+                let mut bytes = vec![0_u8; pixels.len() * 4];
+                crate::encode_srgb_rgba8_pixels(&pixels, &mut bytes);
+                return Ok(bytes);
+            }
             let transform = settings.prepare_output(Default::default());
             return Ok(pixels
                 .into_iter()

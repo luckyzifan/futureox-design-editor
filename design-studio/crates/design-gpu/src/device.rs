@@ -4410,8 +4410,14 @@ pub(crate) fn present_bytes(
         return Err("Non-finite GPU float output".into());
     }
     if let Some(settings) = color {
-        let transform = settings.prepare_output(Default::default());
         let owned = values.to_vec();
+        if !settings.uses_encoded_p3() {
+            let len = values.len() / 4 * 4;
+            let mut bytes = vec![0_u8; len];
+            futureox_design_kernel::encode_srgb_rgba8_f32(values, &mut bytes);
+            return Ok((bytes, Some(owned)));
+        }
+        let transform = settings.prepare_output(Default::default());
         let bytes = owned
             .chunks_exact(4)
             .flat_map(|p| {

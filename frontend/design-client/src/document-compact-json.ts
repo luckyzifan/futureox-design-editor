@@ -35,8 +35,9 @@ export function serializeDocumentJson(value: unknown): string {
     if (body) parts.push(body)
     fields = Object.create(null)
   }
-  for (const key of Object.keys(doc) as (keyof DesignDocument)[]) {
-    if (key !== 'nodes') { fields[key] = doc[key]; continue }
+  for (const key in doc) {
+    if (!Object.hasOwn(doc, key)) continue
+    if (key !== 'nodes') { fields[key] = (doc as RecordValue)[key]; continue }
     flush()
     const members:string[] = []
     for (const page of projection.pages()) {
@@ -263,8 +264,11 @@ function hydrateAnimations(animations: unknown): void {
         }
       }
       if (isRecord(record.properties)) {
-        for (const [channel, rows] of Object.entries(record.properties as RecordValue)) {
-          if ((channel !== 'fills' && channel !== 'strokes') || !Array.isArray(rows)) continue
+        const properties = record.properties as RecordValue
+        for (const channel in properties) {
+          if (!Object.hasOwn(properties, channel) || (channel !== 'fills' && channel !== 'strokes')) continue
+          const rows = properties[channel]
+          if (!Array.isArray(rows)) continue
           for (const row of rows) {
             if (!isRecord(row)) continue
             const value = (row as RecordValue).value
@@ -288,7 +292,10 @@ function hydrateTextSourceLayoutEntry(entry: RecordValue, figImported = false): 
   }
   if (isRecord(entry.base)) hydrateTextSourceLayoutEntry(entry.base as RecordValue, figImported)
   if (isRecord(entry.instances)) {
-    for (const child of Object.values(entry.instances as RecordValue)) {
+    const instances = entry.instances as RecordValue
+    for (const id in instances) {
+      if (!Object.hasOwn(instances, id)) continue
+      const child = instances[id]
       if (isRecord(child)) hydrateTextSourceLayoutEntry(child as RecordValue, figImported)
     }
   }
@@ -299,22 +306,28 @@ function hydrateDocumentExtras(doc: RecordValue): void {
   if (isRecord(system)) {
     const styles = (system as RecordValue).styles
     if (isRecord(styles)) {
-      for (const [styleId, rawStyle] of Object.entries(styles as RecordValue)) {
+      const styleMap = styles as RecordValue
+      for (const styleId in styleMap) {
+        if (!Object.hasOwn(styleMap, styleId)) continue
+        const rawStyle = styleMap[styleId]
         if (!isRecord(rawStyle)) continue
         const style = rawStyle as RecordValue
         if (style.kind === 'paint' && Array.isArray(style.value)) style.value = style.value.map(hydratePaint)
         else if (style.kind === 'text' && isRecord(style.value)) style.value = hydrateSharedTextStyle(style.value)
         if (Array.isArray(style.strokes)) style.strokes = style.strokes.map(hydrateStroke)
-        ;(styles as RecordValue)[styleId] = style
+        styleMap[styleId] = style
       }
     }
     const fontSources = (system as RecordValue).fontSources
     if (isRecord(fontSources)) {
-      for (const [fontId, raw] of Object.entries(fontSources as RecordValue)) {
+      const sourceMap = fontSources as RecordValue
+      for (const fontId in sourceMap) {
+        if (!Object.hasOwn(sourceMap, fontId)) continue
+        const raw = sourceMap[fontId]
         if (!isRecord(raw)) continue
         const source = raw as RecordValue
         if (!('runs' in source)) source.runs = {}
-        ;(fontSources as RecordValue)[fontId] = source
+        sourceMap[fontId] = source
       }
     }
     const containers = (system as RecordValue).sketchContainers
@@ -323,7 +336,9 @@ function hydrateDocumentExtras(doc: RecordValue): void {
       const figImported = isRecord(containerRecord.figDocument) && (containerRecord.figDocument as RecordValue).source === 'figma'
       if (isRecord(containerRecord.textSourceLayouts)) {
         const layouts = containerRecord.textSourceLayouts as RecordValue
-        for (const [id, raw] of Object.entries(layouts)) {
+        for (const id in layouts) {
+          if (!Object.hasOwn(layouts, id)) continue
+          const raw = layouts[id]
           if (!isRecord(raw)) continue
           const entry = raw as RecordValue
           hydrateTextSourceLayoutEntry(entry, figImported)
@@ -331,11 +346,14 @@ function hydrateDocumentExtras(doc: RecordValue): void {
         }
       }
       if (figImported && isRecord(containerRecord.nodeMetadata)) {
-        for (const [id, raw] of Object.entries(containerRecord.nodeMetadata as RecordValue)) {
+        const nodeMetadata = containerRecord.nodeMetadata as RecordValue
+        for (const id in nodeMetadata) {
+          if (!Object.hasOwn(nodeMetadata, id)) continue
+          const raw = nodeMetadata[id]
           if (!isRecord(raw)) continue
           const entry = raw as RecordValue
           if (!('format' in entry)) entry.format = 'fig'
-          ;(containerRecord.nodeMetadata as RecordValue)[id] = entry
+          nodeMetadata[id] = entry
         }
       }
     }
@@ -369,5 +387,7 @@ export function parseDocumentJson<T = any>(source: string): T {
 }
 
 export function hydrateNodePatches(patches: Record<string, unknown>): void {
-  for (const [id, patch] of Object.entries(patches)) patches[id] = hydratePatch(patch) as unknown
+  for (const id in patches) {
+    if (Object.hasOwn(patches, id)) patches[id] = hydratePatch(patches[id]) as unknown
+  }
 }
