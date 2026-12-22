@@ -1,5 +1,4 @@
 import { bundledCjkFaceForFamily, bundledCjkFontId } from './bundled-cjk-fonts'
-import { matchFont, type FontIdentity } from './font-matching'
 
 export type FontScript = 'latin' | 'sc' | 'tc' | 'jp' | 'kr'
 export type CatalogFamily = {
@@ -358,26 +357,104 @@ export function catalogEntryFor(name: string): { entry: CatalogFamily; style: st
   return result
 }
 
-function findExact<T extends FontFaceInfo>(name: string, fonts: readonly T[]): T | undefined {
-  const wrapped = fonts.map((face, index) => ({ family: face.family, style: face.style || '', postscript: face.postscript || '', index }))
-  const hit = matchFont(name, wrapped as Array<FontIdentity & { index: number }>)
-  return hit ? fonts[hit.index] : undefined
+type DescribedFace = ParsedStyle & { variable: boolean; axes?: FontFaceInfo['axes'] }
+type IndexedFace<T> = { face: T; index: number; familyNorm: string; described: DescribedFace }
+type FamilyRow = { family: string; folded: string; compact: string; length: number; first: number }
+type FontIndex<T> = {
+  byPostscript: Map<string, IndexedFace<T>[]>
+  byFull: Map<string, IndexedFace<T>[]>
+  byFamily: Map<string, IndexedFace<T>[]>
+  defaultFace?: IndexedFace<T>
+  familyBuckets: Map<string, FamilyRow[]>
+  shortFamilies: FamilyRow[]
+  matchCache: Map<string, StyleMatch<T> | null>
+}
+const FONT_INDEXES = new WeakMap<readonly FontFaceInfo[], FontIndex<FontFaceInfo>>()
+const MAX_INDEX_MATCH_CACHE = 512
+
+function pushFace<T>(map: Map<string, IndexedFace<T>[]>, key: string, item: IndexedFace<T>) {
+  let list = map.get(key)
+  if (!list) {
+    list = []
+    map.set(key, list)
+  }
+  list.push(item)
 }
 
-function splitRequest<T extends FontFaceInfo>(name: string, fonts: readonly T[]): Split | undefined {
+function fontIndex<T extends FontFaceInfo>(fonts: readonly T[]): FontIndex<T> {
+  const cached = FONT_INDEXES.get(fonts)
+  if (cached) return cached as unknown as FontIndex<T>
+  const byPostscript = new Map<string, IndexedFace<T>[]>()
+  const byFull = new Map<string, IndexedFace<T>[]>()
+  const byFamily = new Map<string, IndexedFace<T>[]>()
+  const families = new Map<string, FamilyRow>()
+  let defaultFace: IndexedFace<T> | undefined
+  for (let index = 0; index < fonts.length; index++) {
+    const face = fonts[index]
+    if (!face) continue
+    const familyNorm = norm(face.family || '')
+    const item: IndexedFace<T> = { face, index, familyNorm, described: describeFace(face) }
+    const style = face.style || ''
+    if (face.postscript) pushFace(byPostscript, norm(face.postscript), item)
+    const full = norm(`${face.family} ${style}`)
+    pushFace(byFull, full, item)
+    if (/^(regular|normal|roman)$/i.test(style) && familyNorm !== full) pushFace(byFull, familyNorm, item)
+    pushFace(byFamily, familyNorm, item)
+    if (!families.has(face.family)) {
+      const folded = face.family.normalize('NFKC').toLowerCase()
+      const compact = folded.replace(/[\s_-]+/g, '')
+      families.set(face.family, { family: face.family, folded, compact, length: familyNorm.length, first: index })
+    }
+    if (!defaultFace && (face as { id?: string }).id === 'default') defaultFace = item
+  }
+  const byLength = (a: FamilyRow, b: FamilyRow) => b.length - a.length || a.first - b.first
+  const shortFamilies = [...families.values()].filter(row => row.compact.length < 2).sort(byLength)
+  const familyBuckets = new Map<string, FamilyRow[]>()
+  for (const row of families.values()) {
+    if (row.compact.length < 2) continue
+    const key = row.compact.slice(0, 2)
+    let list = familyBuckets.get(key)
+    if (!list) {
+      list = []
+      familyBuckets.set(key, list)
+    }
+    list.push(row)
+  }
+  for (const list of familyBuckets.values()) list.sort(byLength)
+  const index: FontIndex<T> = {
+    byPostscript, byFull, byFamily, defaultFace, familyBuckets, shortFamilies,
+    matchCache: new Map(),
+  }
+  FONT_INDEXES.set(fonts, index as unknown as FontIndex<FontFaceInfo>)
+  return index
+}
+
+function exactFace<T extends FontFaceInfo>(index: FontIndex<T>, name: string): T | undefined {
+  const key = norm(name)
+  const postscript = index.byPostscript.get(key)
+  if (postscript) return postscript.length === 1 ? postscript[0].face : undefined
+  const full = index.byFull.get(key)
+  return full && full.length === 1 ? full[0].face : undefined
+}
+
+function splitRequest<T extends FontFaceInfo>(name: string, index: FontIndex<T>): Split | undefined {
   const catalog = catalogEntryFor(name)
   if (catalog) {
     const rewritten = catalog.style ? `${catalog.entry.family} ${catalog.style}` : catalog.entry.family
     return { family: catalog.entry.family, style: catalog.style, entry: catalog.entry, rewritten, recognized: recognizedFontStyle(catalog.style) }
   }
-  let best: { family: string; style: string; length: number } | undefined
-  for (const face of fonts) {
-    const tail = styleTail(name, face.family)
+  const foldedName = name.normalize('NFKC').toLowerCase()
+  const compactName = foldedName.replace(/[\s_-]+/g, '')
+  const bucket = compactName.length >= 2 ? index.familyBuckets.get(compactName.slice(0, 2)) : undefined
+  const rows: readonly FamilyRow[] = bucket
+    ? (index.shortFamilies.length ? [...bucket, ...index.shortFamilies] : bucket)
+    : index.shortFamilies
+  for (const row of rows) {
+    if (row.length > compactName.length || !compactName.startsWith(row.compact)) continue
+    const tail = styleTailFolded(name, foldedName, row.folded)
     if (tail === undefined || !recognizedFontStyle(tail)) continue
-    const length = norm(face.family).length
-    if (!best || length > best.length) best = { family: face.family, style: tail, length }
+    return { family: row.family, style: tail, recognized: true }
   }
-  return best ? { ...best, recognized: true } : undefined
 }
 
 function familyKeys(split: Split): Set<string> {
@@ -404,7 +481,7 @@ function postscriptStyle(face: FontFaceInfo): string {
   return dash >= 0 ? postscript.slice(dash + 1) : ''
 }
 
-function describeFace(face: FontFaceInfo): ParsedStyle & { variable: boolean; axes?: FontFaceInfo['axes'] } {
+function describeFace(face: FontFaceInfo): DescribedFace {
   const fromStyle = parseFontStyle(face.style || '')
   const fromPostscript = parseFontStyle(postscriptStyle(face))
   return {
@@ -416,48 +493,64 @@ function describeFace(face: FontFaceInfo): ParsedStyle & { variable: boolean; ax
   }
 }
 
-function weightDistance(face: ReturnType<typeof describeFace>, weight: number): number | undefined {
+function weightDistance(face: DescribedFace, weight: number): number | undefined {
   const axis = face.axes?.find(item => item.tag === 'wght')
   if (face.variable && axis && Number.isFinite(axis.min) && Number.isFinite(axis.max) && weight >= axis.min && weight <= axis.max) return 0
   if (face.weight === undefined || !Number.isFinite(face.weight)) return undefined
   return Math.abs(face.weight - weight)
 }
 
-/** Exact identity first. Alias spellings (微软雅黑 → Microsoft YaHei) count as
- * exact. A variable face whose wght axis covers a named style is the next
- * choice. Nearest static weight is reported but is not an automatic match. */
-export function matchFontStyle<T extends FontFaceInfo>(name: string, fonts: readonly T[]): StyleMatch<T> | undefined {
-  const direct = findExact(name, fonts)
+function matchFontStyleUncached<T extends FontFaceInfo>(name: string, index: FontIndex<T>): StyleMatch<T> | undefined {
+  const direct = exactFace(index, name)
   if (direct) return { face: direct, kind: 'exact', distance: 0 }
-  const split = splitRequest(name, fonts)
+  const split = splitRequest(name, index)
   if (!split) return undefined
   if (split.rewritten && norm(split.rewritten) !== norm(name)) {
-    const aliased = findExact(split.rewritten, fonts)
+    const aliased = exactFace(index, split.rewritten)
     if (aliased) return { face: aliased, kind: 'alias', distance: 0 }
   }
   if (!split.recognized) return undefined
   const keys = familyKeys(split)
   const want = parseFontStyle(split.style)
   const weight = want.weight ?? 400
-  let candidates = fonts.filter(face => keys.has(norm(face.family))).map(face => ({ face, described: describeFace(face) }))
+  const matched = new Map<number, IndexedFace<T>>()
+  for (const key of keys) {
+    for (const item of index.byFamily.get(key) ?? []) matched.set(item.index, item)
+  }
+  if (!matched.size) return undefined
+  let candidates = [...matched.values()].sort((a, b) => a.index - b.index)
   candidates = candidates.filter(item => item.described.italic === want.italic)
   if (!candidates.length) return undefined
   const stretched = candidates.filter(item => item.described.stretch === want.stretch)
   if (!stretched.length) return undefined
   candidates = stretched
-  const scored = candidates.flatMap(item => {
+  const scored: { item: IndexedFace<T>; distance: number }[] = []
+  for (const item of candidates) {
     const distance = weightDistance(item.described, weight)
-    return distance === undefined ? [] : [{ ...item, distance }]
-  })
+    if (distance !== undefined) scored.push({ item, distance })
+  }
   if (!scored.length) return undefined
-  const best = Math.min(...scored.map(item => item.distance))
+  let best = Infinity
+  for (const entry of scored) if (entry.distance < best) best = entry.distance
   const winners = scored.filter(item => item.distance === best)
-  const staticWeight = winners.filter(item => item.distance === 0 && !item.described.variable && item.described.weight === weight)
-  const chosen = staticWeight.length === 1 ? staticWeight : winners.length === 1 ? winners : winners.filter(item => item.described.variable && item.distance === 0)
+  const staticWeight = winners.filter(item => item.distance === 0 && !item.item.described.variable && item.item.described.weight === weight)
+  const chosen = staticWeight.length === 1 ? staticWeight : winners.length === 1 ? winners : winners.filter(item => item.item.described.variable && item.distance === 0)
   if (chosen.length !== 1) return undefined
   const winner = chosen[0]!
-  const covered = winner.distance === 0 && winner.described.variable && !!winner.described.axes?.some(axis => axis.tag === 'wght' && weight >= axis.min && weight <= axis.max)
-  return { face: winner.face, distance: winner.distance, kind: covered && split.style ? 'variable' : 'nearest' }
+  const covered = winner.distance === 0 && winner.item.described.variable && !!winner.item.described.axes?.some(axis => axis.tag === 'wght' && weight >= axis.min && weight <= axis.max)
+  return { face: winner.item.face, distance: winner.distance, kind: covered && split.style ? 'variable' : 'nearest' }
+}
+
+/** Exact identity first. Alias spellings (微软雅黑 → Microsoft YaHei) count as
+ * exact. A variable face whose wght axis covers a named style is the next
+ * choice. Nearest static weight is reported but is not an automatic match. */
+export function matchFontStyle<T extends FontFaceInfo>(name: string, fonts: readonly T[]): StyleMatch<T> | undefined {
+  const index = fontIndex(fonts)
+  if (index.matchCache.has(name)) return index.matchCache.get(name) ?? undefined
+  const result = matchFontStyleUncached(name, index)
+  if (index.matchCache.size >= MAX_INDEX_MATCH_CACHE) index.matchCache.clear()
+  index.matchCache.set(name, result ?? null)
+  return result
 }
 
 /** Installed-face resolution used when matching a document's original names.
@@ -498,6 +591,7 @@ export function suggestFontFace<T extends FontFaceInfo & { id?: string }>(name: 
   if (hit && !unshippedAbeezeeFace(name) && (hit.kind !== 'nearest' || hit.distance < 1000)) {
     return { face: hit.face, fontId: hit.face.id, kind: hit.kind, distance: hit.distance, scripts }
   }
+  const index = fontIndex(fonts)
   const substitutes = entry?.substitutes ?? []
   const labelsFor = (substitute: string) => {
     const substituteEntry = FONT_CATALOG.find(item => item.family === substitute)
@@ -510,7 +604,7 @@ export function suggestFontFace<T extends FontFaceInfo & { id?: string }>(name: 
   for (const substitute of substitutes) {
     if (norm(substitute) === builtinFamily) continue
     for (const label of labelsFor(substitute)) {
-      const face = findExact(label, fonts) ?? fonts.find(item => norm(item.family) === norm(label))
+      const face = exactFace(index, label) ?? index.byFamily.get(norm(label))?.[0]?.face
       if (face) return { face, fontId: face.id, kind: 'substitute', distance: 1000, scripts }
     }
   }
@@ -524,10 +618,10 @@ export function suggestFontFace<T extends FontFaceInfo & { id?: string }>(name: 
   for (const substitute of substitutes) {
     if (norm(substitute) !== builtinFamily) continue
     for (const label of labelsFor(substitute)) {
-      const face = findExact(label, fonts) ?? fonts.find(item => norm(item.family) === norm(label))
+      const face = exactFace(index, label) ?? index.byFamily.get(norm(label))?.[0]?.face
       if (face) return { face, fontId: face.id, kind: 'substitute', distance: 1000, scripts }
     }
   }
-  const builtin = fonts.find(face => face.id === 'default') ?? fonts.find(face => norm(face.family) === norm(BUNDLED_NOTO_SANS_SC.family))
+  const builtin = index.defaultFace?.face ?? index.byFamily.get(builtinFamily)?.[0]?.face
   return { face: builtin, fontId: builtin?.id ?? 'default', kind: 'builtin', distance: 1000, scripts }
 }

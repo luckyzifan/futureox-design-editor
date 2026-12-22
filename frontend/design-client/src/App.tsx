@@ -73,7 +73,7 @@ import type { SourceWorkspace } from './LargeDocumentWorkspace'
 const LargeDocumentWorkspace = lazy(() => import('./LargeDocumentWorkspace').then(m => ({ default: m.LargeDocumentWorkspace })))
 import { SketchLibraryLocate } from './SketchLibraryLocate'
 import { sketchOpenBlock } from './sketch-library-locate'
-import { unmatchedEditableSourceFontRequests } from './font-management'
+import { unmatchedEditableSourceFontUsage } from './font-management'
 import { exportFdInWorker, importSketchWithLibraries, preparedImportFormat } from './import-file-worker'
 import { SourcePageInspector } from './SourcePageInspector'
 import { nativeSketchCapabilities } from './native-sketch-capabilities'
@@ -138,6 +138,7 @@ import { SketchDesktopPreview } from './SketchDesktopPreview'
 import { loadPrototypePlayer } from './design-tools-loaders'
 import { WorkspaceLibrary } from './WorkspaceLibrary'
 import { DeferredPanel } from './deferred-panel'
+import { ExportDialogFallback } from './export-dialog-fallback'
 import { BackgroundLocalSave } from './background-local-save'
 import { BufferedAutosave } from './buffered-autosave'
 const DocumentHistoryDialog = lazy(() => import('./DocumentHistoryDialog').then(m => ({ default: m.DocumentHistoryDialog })))
@@ -3142,11 +3143,9 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     designCheck.pageId === s.page
   useEffect(() => { if (designCheck && !showDesignCheck) closeDesignCheck() }, [designCheck, showDesignCheck, closeDesignCheck])
   const missingFontCount = useMemo(() => {
-    if (showHome || source || largeDocument) return 0
-    const names = new Set<string>()
-    for (const req of unmatchedEditableSourceFontRequests(s.doc)) names.add(req.name)
-    return names.size
-  }, [showHome, source, largeDocument, s.doc])
+    if (showHome || source) return 0
+    return unmatchedEditableSourceFontUsage(s.doc).length
+  }, [showHome, source, s.doc])
   if (largeDocument && desktop?.largeDocument) return <><ErrorBoundary variant="panel" label="大文档工作区" onClose={() => { closeOrphanLargeResult(largeDocument.initialResult); setLargeDocument(null) }}><Suspense fallback={null}><LargeDocumentWorkspace bridge={desktop.largeDocument} parentEditor={editor} initialFile={largeDocument.file} initialResult={largeDocument.initialResult}
     onInitialOpening={largeOpeningToken !== undefined ? onLargeOpening : undefined}
     outerOpeningOverlayActive={documentOpeningSuppressesCanvasLoading(openingActivity)}
@@ -3913,8 +3912,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       )}
       {showExport && <DeferredPanel key={`export:${editor.sessionGeneration}`} load={loadExportPanel} locale={locale} component="export-panel"
         panelProps={{ editor, exportSelectedSketch: source?.exportSelectedSketch, initialTarget: exportEntry === 'merged' ? undefined : exportEntry, onOpenFramesPdf: () => setShowFramesPdf(true), onSketchImageAppearanceRefusal: setSketchImageAppearance, onClose: () => { setShowExport(false); setExportEntry('merged') } }}
-        fallback={<div className="feature-backdrop"><section className="design-tools export-panel" role="dialog" aria-modal="true" aria-label={locale === 'en' ? 'Export' : '导出图像'}><p className="dialog-status-note" role="status">{locale === 'en' ? 'Loading panel…' : '正在加载面板…'}</p></section></div>}
-        renderFailure={failure => <div className="feature-backdrop"><section className="design-tools export-panel" role="dialog" aria-modal="true" aria-label={locale === 'en' ? 'Export' : '导出图像'}>{failure}</section></div>} />}
+        fallback={<ExportDialogFallback locale={locale} onClose={() => { setShowExport(false); setExportEntry('merged') }} />}
+        renderFailure={failure => <ExportDialogFallback locale={locale} onClose={() => { setShowExport(false); setExportEntry('merged') }} failure={failure} />} />}
       {showFramesPdf && <Suspense fallback={null}><ExportFramesPdfDialog key={`frames-pdf:${editor.sessionGeneration}`} editor={editor} onClose={() => setShowFramesPdf(false)} /></Suspense>}
       {pendingTiffImports.length > 0 && (
         <TiffPagePickerDialog

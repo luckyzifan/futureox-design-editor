@@ -103,22 +103,6 @@ async function marquee(from: number[], to: number[], options: MouseEventInit = {
   await act(async () => pointer('pointerup', to[0], to[1], options))
 }
 
-test('Figma defers collapsing a multi-selection until click release and never sets a hidden alignment reference', async () => {
-  interfacePreference.set({ uiMode: 'figma' })
-  const first = node('rectangle', 50, 100, 50, 40)
-  const second = node('rectangle', 140, 108, 60, 45)
-  await render([first, second])
-  await act(async () => editor.select([first.id, second.id]))
-  const before = editor.authoredDocument, revision = editor.state.version
-  await act(async () => pointer('pointerdown', 158, 125))
-  expect(editor.state.selection).toEqual([first.id, second.id])
-  await act(async () => pointer('pointerup', 158, 125))
-  expect(editor.state.selection).toEqual([second.id])
-  expect(editor.state.alignmentReference).toBeUndefined()
-  expect(editor.authoredDocument).toBe(before)
-  expect(editor.state.version).toBe(revision)
-})
-
 test('Sketch uses the clicked member of a multi-selection as the alignment reference', async () => {
   interfacePreference.set({ uiMode: 'sketch' })
   const first = node('rectangle', 50, 100, 50, 40)
@@ -154,6 +138,91 @@ test('Sketch uses the clicked member of a multi-selection as the alignment refer
   await act(async () => editor.select([first.id, reference.id]))
   await act(async () => editor.align('x', 'start'))
   expect([xOf(first.id), xOf(reference.id)]).toEqual([50, 50])
+})
+
+test('Figma plain click narrows a Shift multi-selection on release without setting an alignment reference', async () => {
+  interfacePreference.set({ uiMode: 'figma' })
+  const first = node('rectangle', 80, 100, 80, 80)
+  const second = node('rectangle', 220, 100, 80, 80)
+  const doc = await render([first, second])
+  const click = async (x: number, y: number, options: MouseEventInit = {}) => {
+    await act(async () => pointer('pointerdown', x, y, options))
+    await act(async () => pointer('pointerup', x, y, options))
+  }
+  await click(100, 120)
+  await click(240, 120, { shiftKey: true })
+  expect(editor.state.selection).toEqual([first.id, second.id])
+  const before = editor.authoredDocument, revision = editor.state.version
+  await act(async () => pointer('pointerdown', 100, 120))
+  expect(editor.state.selection).toEqual([first.id, second.id])
+  expect(editor.state.alignmentReference).toBeUndefined()
+  await act(async () => pointer('pointerup', 100, 120))
+  expect(editor.state.selection).toEqual([first.id])
+  expect(editor.state.alignmentReference).toBeUndefined()
+  expect(host().querySelector('[data-alignment-reference]')).toBeNull()
+  expect(editor.state.doc).toBe(doc)
+  expect(editor.authoredDocument).toBe(before)
+  expect(editor.state.version).toBe(revision)
+  expect(editor.canUndo).toBe(false)
+})
+
+test('Figma dragging from a selected member moves the whole multi-selection', async () => {
+  interfacePreference.set({ uiMode: 'figma' })
+  const first = node('rectangle', 80, 100, 80, 80)
+  const second = node('rectangle', 220, 100, 80, 80)
+  await render([first, second])
+  await act(async () => editor.select([first.id, second.id]))
+  await act(async () => pointer('pointerdown', 100, 120))
+  expect(editor.state.selection).toEqual([first.id, second.id])
+  await act(async () => pointer('pointermove', 130, 140))
+  await act(async () => pointer('pointerup', 150, 150))
+  expect(editor.state.selection).toEqual([first.id, second.id])
+  expect(editor.state.alignmentReference).toBeUndefined()
+  expect(editor.state.doc.nodes[first.id].transform).toEqual([1, 0, 0, 1, 130, 130])
+  expect(editor.state.doc.nodes[second.id].transform).toEqual([1, 0, 0, 1, 270, 130])
+  expect(editor.interactionActive).toBe(false)
+  expect(editor.canUndo).toBe(true)
+})
+
+test('Figma Shift click adds and removes members without collapsing the multi-selection', async () => {
+  interfacePreference.set({ uiMode: 'figma' })
+  const first = node('rectangle', 80, 100, 80, 80)
+  const second = node('rectangle', 220, 100, 80, 80)
+  const third = node('rectangle', 360, 100, 80, 80)
+  const doc = await render([first, second, third])
+  const click = async (x: number, y: number, options: MouseEventInit = {}) => {
+    await act(async () => pointer('pointerdown', x, y, options))
+    await act(async () => pointer('pointerup', x, y, options))
+  }
+  await click(100, 120)
+  await click(240, 120, { shiftKey: true })
+  expect(editor.state.selection).toEqual([first.id, second.id])
+  await click(380, 120, { shiftKey: true })
+  expect(editor.state.selection).toEqual([first.id, second.id, third.id])
+  await act(async () => pointer('pointerdown', 240, 120, { shiftKey: true }))
+  expect(editor.state.selection).toEqual([first.id, second.id, third.id])
+  await act(async () => pointer('pointerup', 240, 120, { shiftKey: true }))
+  expect(editor.state.selection).toEqual([first.id, third.id])
+  expect(editor.state.alignmentReference).toBeUndefined()
+  expect(editor.state.doc).toBe(doc)
+  expect(editor.canUndo).toBe(false)
+})
+
+test('Sketch click still keeps a multi-selection and sets the visible alignment reference', async () => {
+  interfacePreference.set({ uiMode: 'sketch' })
+  const first = node('rectangle', 80, 100, 80, 80)
+  const second = node('rectangle', 220, 100, 80, 80)
+  await render([first, second])
+  await act(async () => editor.select([first.id, second.id]))
+  await act(async () => pointer('pointerdown', 100, 120))
+  expect(editor.state.selection).toEqual([first.id, second.id])
+  await act(async () => pointer('pointerup', 100, 120))
+  expect(editor.state.selection).toEqual([first.id, second.id])
+  expect(editor.state.alignmentReference).toBe(first.id)
+  expect(host().querySelector('[data-alignment-reference]')?.getAttribute('data-node-id')).toBe(first.id)
+  await act(async () => editor.align('x', 'start'))
+  expect(editor.state.doc.nodes[first.id].transform[4]).toBe(80)
+  expect(editor.state.doc.nodes[second.id].transform[4]).toBe(80)
 })
 
 test('Sketch Option+Command drags the existing selection from elsewhere with one undo', async () => {

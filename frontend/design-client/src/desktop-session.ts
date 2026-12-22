@@ -1265,17 +1265,17 @@ export class DesktopSession {
   private residentEncoder?: ResidentDocumentEncoder
   private codecReset: Promise<unknown> = Promise.resolve()
   private resetResidentCodec() {
+    const previous = this.residentEncoder
     this.residentEncoder = undefined
-    // Cleanup must not invoke custom accessors a second time. Only an
-    // installed data-property codec can own a resident mirror.
+    // Only an installed data-property codec can own a resident mirror; order its reset after pending sends.
     const codec = Object.getOwnPropertyDescriptor(this.bridge, 'documentCodec')?.value
     const reset = codec && Object.getOwnPropertyDescriptor(codec, 'reset')?.value
-    this.codecReset = typeof reset === 'function'
-      ? Promise.resolve(reset.call(codec)).catch(() => undefined) : Promise.resolve()
+    const run = () => typeof reset === 'function' ? Promise.resolve(reset.call(codec)).catch(() => undefined) : Promise.resolve()
+    this.codecReset = previous?.hasPending() ? previous.settled().then(run) : run()
   }
   /** Drop the incremental codec mirror after leaving a large document. */
   releaseRetainedDocumentMemory() {
-    if (this.disposed || this.active || this.workspacePending || this.workspaceDeltaPending) return false
+    if (this.disposed || this.active || this.workspacePending || this.workspaceDeltaPending || this.serializing !== undefined) return false
     this.resetResidentCodec()
     this.releaseInactiveTabMemory()
     return true
@@ -2072,7 +2072,7 @@ export class DesktopSession {
       return
     }
     // A versioned in-place replacement has no immutable delta baseline.
-    if (authored === this.currentDocument) this.residentEncoder = undefined
+    if (authored === this.currentDocument) this.resetResidentCodec()
     this.currentDocument = authored
     this.currentVersion = this.editor.state.version
     this.editedDocuments.add(this.currentDocument.id)

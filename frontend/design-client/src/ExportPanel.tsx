@@ -1,12 +1,12 @@
 import { ExportLivePreview } from './ExportLivePreview'
-import { modalKeyDown, modalPopoverOwnsNode, useModalOwnership, wrapModalTabFocus } from './modal-keyboard'
+import { dismissModalBackdrop, modalKeyDown, modalPopoverOwnsNode, useModalEscape, useModalOwnership, wrapModalTabFocus } from './modal-keyboard'
 import { ExportRegionPicker } from './ExportRegionPicker'
 import { defaultExportRegion, exportPixelSize, sketchExportArtboards } from './export-pixel-size'
 import { beginEditorAction } from './editor-action-route'
 import { CanvasAction, ActionSource, ActionOutcome, ActionReason } from './canvas-action-diagnostics'
 import { desktopPet } from './desktop-pet'
 import { validateSvgOptions, svgFileBytes } from './export-options'
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useEditorPanelSlice } from './editor-selectors'
 import { useInterfacePreferences } from './interface-preference'
 import type { Editor } from './engine'
@@ -350,12 +350,17 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
   const closeButton = useRef<HTMLButtonElement>(null)
   const returnFocusRef = useRef<HTMLElement | null>(null)
   const capturedReturnFocus = useRef(false)
-  if (!capturedReturnFocus.current) {
+  const backdropPointerDismissed = useRef(false)
+  useLayoutEffect(() => {
+    if (capturedReturnFocus.current) return
     capturedReturnFocus.current = true
+    // Capture after the placeholder/opener handoff commits so a loading
+    // placeholder's close button is never mistaken for the real opener.
     const active = typeof document !== 'undefined' ? document.activeElement : null
     if (active instanceof HTMLElement && active !== document.body) returnFocusRef.current = active
-  }
+  }, [])
   useModalOwnership(dialog, closeButton, returnFocusRef.current, !pickCanvas)
+  useModalEscape(!pickCanvas, onClose)
   const videoReady = useVideoEncodeAvailable()
   const pageClips = (s.doc.animations || []).filter(clip => clip.pageId === s.page)
   const [selectedClipId, setSelectedClipId] = useState('')
@@ -366,8 +371,6 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
   useEffect(() => {
     setMotionFps(current => resolveMotionFpsForClip(current, pageClipExportMs, fpsChosenByUser.current))
   }, [pageClip?.id, pageClipExportMs])
-  const close = useRef(onClose)
-  close.current = onClose
   const release = useCallback(() => {
     for (const url of urls.current) URL.revokeObjectURL(url)
     urls.current = []
@@ -504,24 +507,12 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         wrapModalTabFocus(event, root)
       }
     }
-    // Escape runs in the bubble phase so an open child dropdown/popover
-    // consumes the first Escape itself; this fallback covers focus on body.
-    const escape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented || picking.current) return
-      if (event.isComposing || event.keyCode === 229) return
-      if (!dialog.current) return
-      event.preventDefault()
-      event.stopPropagation()
-      if (!event.repeat) close.current()
-    }
     window.addEventListener('keydown', keydown, true)
-    window.addEventListener('keydown', escape)
     return () => {
       request.current?.abort()
       request.current = null
       release()
       window.removeEventListener('keydown', keydown, true)
-      window.removeEventListener('keydown', escape)
     }
   }, [release])
   async function saveGeneratedAssets(list: readonly Asset[]) {
@@ -1260,7 +1251,9 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       setSelectedSliceId('');setSliceGroupOnly(false);setSliceUseBg(false)
       setKind('slice');stopPicking();release();setAssets([]);setStatus('')
     }}/>}
-    <div className="feature-backdrop" style={pickCanvas ? { visibility: 'hidden' } : undefined} onPointerDown={e => { if (e.target === e.currentTarget && !busy) onClose() }}>
+    <div className="feature-backdrop" style={pickCanvas ? { visibility: 'hidden' } : undefined}
+      onPointerDown={event => dismissModalBackdrop(event, onClose, backdropPointerDismissed, busy)}
+      onClick={event => dismissModalBackdrop(event, onClose, backdropPointerDismissed, busy)}>
       {figReview.dialog}
       {sketchReview.dialog}
       {refusalChoice && <ExportRefusalChoiceDialog prompt={refusalChoice} busy={refusalChoiceBusy}

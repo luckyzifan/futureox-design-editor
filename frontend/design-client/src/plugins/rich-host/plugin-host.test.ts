@@ -957,6 +957,48 @@ describe('Figma plugin host', () => {
     expect(compile).toHaveBeenCalledTimes(1)
   })
 
+  it('#5307 resolves Dominant Color-like build manifest paths from bounded nested sources', async () => {
+    const manifest = JSON.stringify({
+      api: '1.0.0', name: 'Dominant Color Toolkit 🎨', main: 'build/code.js', ui: 'build/ui.html',
+      id: '744725347356614754', editorType: ['figma'],
+    })
+    const source = "const label: string = 'Dominant Color'; figma.closePlugin(label)"
+    const files = [
+      { name: 'manifest.json', size: manifest.length, text: async () => manifest },
+      { name: 'src/plugin.ts', size: source.length, text: async () => source },
+      { name: 'src/ui.html', size: 26, text: async () => '<p>Dominant Color UI</p>' },
+      { name: 'src/other.ts', size: 24, text: async () => 'figma.closePlugin("other")' },
+      { name: 'lib/plugin.ts', size: 26, text: async () => 'figma.closePlugin("outside")' },
+    ]
+    const compile = vi.fn(async (text: string) => text.replace(/: string/g, ''))
+    const folder = await pluginBundleFromFiles(files, compile)
+    expect(folder.main).toContain("const label = 'Dominant Color'")
+    expect(folder.ui).toBe('<p>Dominant Color UI</p>')
+    expect(compile).toHaveBeenCalledTimes(1)
+
+    const archive = zipSync({
+      'manifest.json': strToU8(manifest),
+      'src/plugin.ts': strToU8(source),
+      'src/ui.html': strToU8('<p>Dominant Color UI</p>'),
+      'src/other.ts': strToU8('figma.closePlugin("other")'),
+      'lib/plugin.ts': strToU8('figma.closePlugin("outside")'),
+    })
+    const fromZip = await pluginBundleFromZip(archive, compile)
+    expect(fromZip.main).toContain("const label = 'Dominant Color'")
+    expect(fromZip.ui).toBe('<p>Dominant Color UI</p>')
+    expect(compile).toHaveBeenCalledTimes(2)
+
+    await expect(pluginBundleFromFiles(files.filter(file =>
+      file.name === 'manifest.json' || file.name === 'src/ui.html' || file.name === 'src/other.ts' || file.name === 'lib/plugin.ts'
+    ))).rejects.toThrow(/Missing built plugin entry build\/code\.js/)
+    expect(() => pluginBundleFromZip(zipSync({
+      'manifest.json': strToU8(manifest),
+      'src/ui.html': strToU8('<p>Dominant Color UI</p>'),
+      'src/other.ts': strToU8('figma.closePlugin("other")'),
+      'lib/plugin.ts': strToU8('figma.closePlugin("outside")'),
+    }))).toThrow(/Missing built plugin entry build\/code\.js/)
+  })
+
   it('accepts a TypeScript main and reports JSX as unsupported', async () => {
     expect(parsePluginManifest({ name: 'Typed main', id: 'typed.main', api: '1.0.0', main: 'src/code.ts' }).main).toBe('src/code.ts')
     expect(parsePluginManifest({ name: 'Typed entry', id: 'typed.entry', api: '1.0.0', main: 'src/code.tsx' }).main).toBe('src/code.tsx')

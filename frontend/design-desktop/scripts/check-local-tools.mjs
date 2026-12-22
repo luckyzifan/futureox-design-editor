@@ -12,8 +12,8 @@ import { createCanvasE2eDriver, installNativeInputObserver, verifyPackagedHostSe
 import { sha256File as hash } from './lib/hash-file.mjs'
 import { requirePlatform } from './lib/runner-platform.mjs'
 import { buildInputs } from './build-inputs.mjs'
+import { closeTestElectron, createTestScratch, preserveAcceptanceError } from '../../../scripts/lib/test-scratch.mjs'
 import { Sidecar } from '../src/sidecar.mjs'
-import { stopTestTree } from '../../../scripts/lib/test-scratch.mjs'
 
 const desktop = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const core = path.resolve(desktop, '../..')
@@ -55,10 +55,10 @@ if (requestedOutput) assert.ok(path.isAbsolute(requestedOutput), '--output must 
 const output = requestedOutput
   ? (await mkdir(requestedOutput, { mode: 0o700 }), await realpath(requestedOutput))
   : await realpath(await mkdtemp(path.join(tmpdir(), `forma-electron-interaction-${runId}-`)))
-const profileRoot = path.join(output, `profiles-${runId}`)
-await mkdir(profileRoot, { mode: 0o700 })
+const scratch = await createTestScratch('desktop-local-tools-')
+const profileRoot = scratch.tmp
 const inputs = [], checks = [], errors = [], logs = []
-let app, page, probe, peerApp, profile, saved, kernelSaved, closed = false
+let app, child, page, probe, peerApp, peerChild, profile, failure
 const recordInput = async (type, detail) => {
   inputs.push({ sequence: inputs.length + 1, at: new Date().toISOString(), type, ...detail })
   await writeFile(path.join(output, 'inputs.json'), JSON.stringify(inputs, null, 2))
@@ -72,17 +72,9 @@ const report = {
   scope: `Fresh packaged Electron window using ${hdrFixturePath ? 'the production GPU renderer with a real pending HDR frame' : softwareFixturePath ? 'the production GPU renderer with software-profile menu and persistence checks' : 'the production renderer without an HDR workload'}, real Playwright renderer mouse/keyboard, unmodified preload/host and real bundled Rust/SQLite. Not physical stylus/trackpad, Finder or frame-rate acceptance.`,
   status: 'running', checks, inputs, errors,
 }
-async function closeOwned() {
-  if (!app || closed) return
-  const child = app.process()
-  let timer
-  try {
-    await Promise.race([app.close(), new Promise((_, reject) => { timer = setTimeout(() => reject(Error('Owned Electron did not close within 30 seconds')), 30000) })])
-  } finally {
-    clearTimeout(timer)
-    await stopTestTree(child)
-    closed = true
-  }
+const noteFailure = error => {
+  failure = preserveAcceptanceError(failure, error)
+  if (error) errors.push(String(error.stack || error))
 }
 try {
   const verification = JSON.parse(await readFile(verificationPath, 'utf8'))
@@ -110,11 +102,12 @@ try {
   // Its UUID parent ensures this test cannot reuse a user's profile/window.
   app = await _electron.launch({
     executablePath: executable, args: ['--desktop-gui-test'], cwd: path.dirname(executable),
-    env: { ...env, TMPDIR: profileRoot, ELECTRON_ENABLE_SECURITY_WARNINGS: 'true' },
+    env: scratch.environment({ ...env, ELECTRON_ENABLE_SECURITY_WARNINGS: 'true' }),
     chromiumSandbox: true, timeout: 45000,
   })
-  app.process().stdout?.on('data', chunk => { logs.push(String(chunk)); if (logs.length > 1000) logs.shift() })
-  app.process().stderr?.on('data', chunk => { logs.push(String(chunk)); if (logs.length > 1000) logs.shift() })
+  child = app.process()
+  child.stdout?.on('data', chunk => { logs.push(String(chunk)); if (logs.length > 1000) logs.shift() })
+  child.stderr?.on('data', chunk => { logs.push(String(chunk)); if (logs.length > 1000) logs.shift() })
   page = await app.firstWindow({ timeout: 30000 })
   page.on('pageerror', error => errors.push(String(error)))
   await page.waitForURL(/^design-app:/, { waitUntil: 'domcontentloaded', timeout: 30000 })
@@ -132,10 +125,23 @@ try {
   const { settle, key, mouse, click, modifier, stored, saveCount, selection, point, center, draw } = createCanvasE2eDriver({
     page, expect, canvas, recordInput, getDefaultName: () => activeName,
   })
-  const home = page.locator('.local-home')
-  await home.getByRole('button', { name: 'Figma', exact: true }).click()
-  await page.getByTestId('home-new-design').click()
-  await expect(canvas).toBeVisible()
+  // Fresh profiles open on LocalHome (#5248). Enter through the real Home
+  // action instead of changing the host's startup bootstrap.
+  const leaveHome = async reopenName => {
+    const home = page.locator('.local-home')
+    if (!await home.isVisible().catch(() => false)) return
+    if (reopenName) {
+      const entry = home.locator('.local-home-file').filter({ hasText: reopenName }).first()
+      await expect(entry).toBeVisible({ timeout: 30000 })
+      await click('reopen saved design from home', entry)
+    } else {
+      const newDesign = page.getByTestId('home-new-design')
+      await expect(newDesign).toBeEnabled({ timeout: 30000 })
+      await click('new design from home', newDesign)
+    }
+    await expect(home).toHaveCount(0, { timeout: 45000 })
+  }
+  await leaveHome()
   await settle()
   await click('document name',title);await key('Meta+A');await page.keyboard.type(authoredName);await key('Enter');await canvas.focus();await key('Meta+A');await key('Backspace');await saveCount(0)
   const savedWhen=async check=>{await expect.poll(async()=>check((await stored())?.document),{timeout:20000}).toBe(true);await settle();return (await stored()).document}
@@ -184,10 +190,10 @@ try {
   await savedWhen(d=>Math.abs(d?.nodes[rectangle.id]?.width-rectangle.width-40)<1e-8&&Math.abs(d?.nodes[rectangle.id]?.height-rectangle.height)<1e-8)
   await key('Meta+z');await savedWhen(d=>JSON.stringify(d?.nodes[rectangle.id])===JSON.stringify(rectangle))
   checked('dragging a selection edge resizes only its local axis and restores exact geometry with Undo')
-  // Outside the 52px edge clamp, the loupe centre follows the pointer exactly.
-  await canvas.focus();await key('i');const samplePoint=await at(70,70);await mouse('move',samplePoint);
+  await canvas.focus();await key('i');const samplePoint=await at(100,100);await mouse('move',samplePoint);
   // GPU pixel sampling completes asynchronously through the render worker.
-  // Wait for each published marker, without relaxing the device-pixel delta.
+  // Stay clear of the loupe's 52px edge clamp so the published marker tracks
+  // the pointer; keep the original 0.02 CSS px tolerance for one device pixel.
   await expect.poll(async()=>{const b=await page.getByTestId('color-sample-point').boundingBox();return b&&Math.abs(b.x+b.width/2-samplePoint.x)}).toBeLessThan(0.02)
   const sampleBefore=await page.getByTestId('color-sample-point').boundingBox();await key('ArrowRight');
   const sampleDpr=await page.evaluate(()=>devicePixelRatio)
@@ -209,12 +215,12 @@ try {
   await key('Escape');await selection();const noSelection=(await stored()).document
   const oldClipboard=await page.evaluate(()=>window.coreDesktop.clipboard.read())
   try{
-    await key('i');await mouse('move',await at(50,50));await expect(page.getByTestId('color-sample-label')).toContainText('#F5F5F5')
+    await key('i');await mouse('move',samplePoint);await expect(page.getByTestId('color-sample-label')).toContainText('#F5F5F5')
     await key('Tab');await expect(page.getByTestId('color-sample-label')).toContainText('rgb(245, 245, 245)')
-    await mouse('click',await at(50,50));await expect(canvas).toHaveClass(/canvas-select/)
+    await mouse('click',samplePoint);await expect(canvas).toHaveClass(/canvas-select/)
     await expect.poll(()=>page.evaluate(async()=>(await window.coreDesktop.clipboard.read()).text)).toBe('rgb(245, 245, 245)')
     assert.deepEqual((await stored()).document,noSelection)
-    await key('i');await mouse('move',await at(50,50));await key('Tab');await expect(page.getByTestId('color-sample-label')).toContainText('hsl(0, 0%, 96%)')
+    await key('i');await mouse('move',samplePoint);await key('Tab');await expect(page.getByTestId('color-sample-label')).toContainText('hsl(0, 0%, 96%)')
     await key('Tab');await expect(page.getByTestId('color-sample-label')).toContainText('hsb(0, 0%, 96%)')
     await key('Tab');await expect(page.getByTestId('color-sample-label')).toContainText('#F5F5F5');await key('Escape')
     checked('unselected eyedropper copies the sampled value to the real clipboard; Tab cycles HEX/RGB/HSL/HSB without document edits')
@@ -312,7 +318,8 @@ try {
   await canvas.focus();await key('Meta+s');await settle()
   const cameraBefore=await page.locator('.kernel-presentation').evaluate(e=>({x:e.dataset.cameraX,y:e.dataset.cameraY,zoom:e.dataset.cameraZoom}))
   const beforePeer=(await stored()).document,peerNonce=randomUUID()
-  peerApp=await _electron.launch({executablePath:executable,args:[`--local-peer=${peerNonce}`],env:{...env,TMPDIR:profileRoot,FORMA_LOCAL_WORKSPACE_ROOT:profile,FORMA_LOCAL_DOCUMENT_ID:beforePeer.id},chromiumSandbox:true,timeout:45000})
+  peerApp=await _electron.launch({executablePath:executable,args:[`--local-peer=${peerNonce}`],env:scratch.environment({...env,FORMA_LOCAL_WORKSPACE_ROOT:profile,FORMA_LOCAL_DOCUMENT_ID:beforePeer.id}),chromiumSandbox:true,timeout:45000})
+  peerChild = peerApp.process()
   const peerPage=await peerApp.firstWindow();peerPage.on('pageerror',e=>errors.push(String(e)));await expect(peerPage.locator('.app-shell')).toHaveAttribute('data-desktop-ready','true',{timeout:45000});await expect(peerPage.getByLabel('文档名称',{exact:true})).toHaveValue(authoredName)
   const peerHost=await peerApp.evaluate(({app,BrowserWindow})=>({profile:app.getPath('userData'),preferences:BrowserWindow.getAllWindows()[0].webContents.getLastWebPreferences()}));assert.ok(path.relative(profile,await realpath(peerHost.profile)).startsWith('local-window-'));for(const k of ['sandbox','contextIsolation','webSecurity'])assert.equal(peerHost.preferences[k],true)
   await expect(page.locator('[data-local-peers]')).toHaveAttribute('data-local-peers','1',{timeout:15000});await expect(peerPage.locator('[data-local-peers]')).toHaveAttribute('data-local-peers','1',{timeout:15000})
@@ -320,7 +327,7 @@ try {
   const remoteX=beforePeer.nodes[b.id].transform[4]+10;await savedWhen(d=>d?.nodes[b.id]?.transform[4]===remoteX)
   await expect.poll(async()=>Number(await page.getByLabel('X',{exact:true}).inputValue()),{timeout:15000}).toBe(remoteX);await settle();assert.deepEqual(await page.locator('.kernel-presentation').evaluate(e=>({x:e.dataset.cameraX,y:e.dataset.cameraY,zoom:e.dataset.cameraZoom})),cameraBefore)
   const peerBox=await peerPage.getByTestId('canvas').boundingBox();await peerPage.mouse.move(peerBox.x+100,peerBox.y+100);await expect(page.locator('[data-peer-id]')).toHaveCount(1,{timeout:15000});await expect(page.locator(`[data-peer-selection="${b.id}"]`)).toHaveCount(1,{timeout:15000});await page.screenshot({path:path.join(output,'04-local-windows.png')});checked('two real sandboxed windows share Rust SQLite, refresh a clean edit and retain the camera; peer cursor and selection are visible')
-  await peerApp.close();peerApp=null;await expect(page.locator('[data-local-peers]')).toHaveAttribute('data-local-peers','0',{timeout:15000});checked('closing the owned peer removes its local presence')
+  const closedPeer=peerApp;peerApp=null;await closeTestElectron({remove:async()=>{}},closedPeer,peerChild);await expect(page.locator('[data-local-peers]')).toHaveAttribute('data-local-peers','0',{timeout:15000});checked('closing the owned peer removes its local presence')
   await expect(page.locator('.kernel-presentation')).toHaveAttribute('data-presentation-backend','gpu');await expect(page.locator('.kernel-tiles')).toHaveAttribute('data-renderer','webgpu');await expect(page.locator('.kernel-tiles')).toHaveAttribute('data-detail-ready','true');const density=await page.locator('.kernel-presentation').getAttribute('data-pixel-ratio');assert.equal(Number(density),await page.evaluate(()=>devicePixelRatio));checked('actual WebGPU preview retains the complete device pixel density')
   // Exercise the new canvas surface in a separate FD document through its real
   // import control. Persistence still goes through the bundled Rust/SQLite host.
@@ -359,24 +366,41 @@ try {
   await dragTool({x:viewport.x+200,y:viewport.y+10},{x:viewport.x+200,y:viewport.y+280})
   await savedWhen(d=>d?.nodes[frame.id]?.guides?.length===1&&d.schemaVersion===11)
   await page.screenshot({path:path.join(output,'06-alignment-rulers.fd.png')});checked('frame-owned ruler guide is created by native input and reaches SQLite schema 11')
-  const final=await stored();await page.reload();await expect(page.locator('.app-shell')).toHaveAttribute('data-desktop-ready','true',{timeout:45000});await settle();assert.deepEqual((await stored()).document,final.document);checked('all new properties survive real renderer reload')
-  report.documentId=final.id;await closeOwned()
+  const final=await stored();await page.reload();await expect(page.locator('.app-shell')).toHaveAttribute('data-desktop-ready','true',{timeout:45000});await leaveHome(final.name);await expect(title).toHaveValue(final.name,{timeout:30000});await settle();assert.deepEqual((await stored()).document,final.document);checked('all new properties survive real renderer reload')
+  report.documentId=final.id
+  const ownedApp=app;app=null;await closeTestElectron({remove:async()=>{}},ownedApp,child)
   probe=new Sidecar(sidecarBinary,path.join(output,'independent-recovery'),{workspaceDb:path.join(profile,'workspace-v1.sqlite3')});const opened=await probe.request('workspace.open',{id:final.id});assert.deepEqual(opened.document,final.document)
   const portable=path.join(output,'portable.fd');await probe.request('save',{path:portable,document:opened.document,expectedHash:null});assert.equal((await readFile(portable)).subarray(0,4).toString(),'FXDK');assert.deepEqual((await probe.request('open',{path:portable})).document,final.document);checked('independent Rust reopens SQLite and binary FD without field loss')
   assert.deepEqual(errors,[]);report.status='passed'
-}catch(error){errors.push(String(error.stack||error));report.status='failed';if(page){
+}catch(error){failure=error;errors.push(String(error.stack||error));report.status='failed';report.error=String(error.message||error);if(page){
   await page.screenshot({path:path.join(output,'failure.png')}).catch(()=>{});
   await page.evaluate(()=>({inputs:window.__nativeInputEvidence,canvas:document.querySelector('[data-testid="canvas"]')?.className,active:{tag:document.activeElement?.tagName,aria:document.activeElement?.getAttribute('aria-label')},status:[...document.querySelectorAll('[role="status"],.canvas-status,.kernel-status')].map(e=>e.textContent)})).then(value=>writeFile(path.join(output,'failure-inputs.json'),JSON.stringify(value,null,2))).catch(()=>{});
-}process.exitCode=1}
-finally {
-  if (peerApp) await peerApp.close().catch(() => {})
-  if (probe) await probe.stop()
-  try { await closeOwned() }
-  catch (error) {
-    errors.push(String(error.stack || error))
-    report.status = 'failed'
-    process.exitCode = 1
+}}
+finally{
+  if(peerApp){
+    const peer=peerApp;peerApp=null
+    try{await closeTestElectron({remove:async()=>{}},peer,peerChild)}catch(error){noteFailure(error)}
   }
-  await writeFile(path.join(output,'results.json'),JSON.stringify(report,null,2))
-  console.log(JSON.stringify({output,status:report.status,checks:checks.length,inputs:inputs.length}))
+  if(probe){
+    const current=probe;probe=null
+    try{await current.stop()}catch(error){noteFailure(error)}
+  }
+  let scratchRemoved=false
+  if(app){
+    const owned=app;app=null
+    try{
+      await closeTestElectron(scratch,owned,child,{priorError:failure})
+      scratchRemoved=true
+    }catch(error){
+      // With a prior assertion, closeTestElectron throws that preserved error
+      // after reaping the owned tree and removing the owned profile.
+      scratchRemoved=true
+      if(error!==failure){errors.push(String(error.stack||error));failure=error}
+    }
+  }
+  if(!scratchRemoved)try{await scratch.remove()}catch(error){noteFailure(error)}
+  if(failure){report.status='failed';report.error??=String(failure.message||failure)}
+  try{await writeFile(path.join(output,'results.json'),JSON.stringify(report,null,2))}catch(error){noteFailure(error)}
+  console.log(JSON.stringify({output,status:report.status,checks:checks.length,inputs:inputs.length,...(failure?{error:String(failure.message||failure)}:{})}))
+  if(failure)throw failure
 }

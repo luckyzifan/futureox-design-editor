@@ -1,6 +1,6 @@
-import { allParents, type ParentMap } from './geometry'
+import { allParents, pointInContours, type ParentMap } from './geometry'
 import { projectedNode } from './immutable-document'
-import type { DesignDocument } from './model'
+import type { DesignDocument, Point } from './model'
 import type { UiMode } from './interface-preference'
 import type { ShortcutPlatform } from './shortcut-profiles'
 
@@ -53,6 +53,31 @@ export function hasHiddenAncestor(doc: DesignDocument, id: string, parents?: Par
 export function isEffectivelyHidden(doc: DesignDocument, id: string, parents?: ParentMap): boolean {
   const node = projectedNode(doc, id)
   return !!node && (!node.visible || hasHiddenAncestor(doc, id, parents))
+}
+
+/** A pointer press on selected locked geometry must not fall through to the
+ * unlocked parent frame behind it and start a layout/reparent interaction. */
+export function blocksLockedSelectionPointer(
+  doc: DesignDocument,
+  selection: readonly string[],
+  point: Point,
+  corners: readonly Point[],
+  hit: string | null,
+  parents: ParentMap = allParents(doc),
+): boolean {
+  const locked = selection.filter(id => !!projectedNode(doc, id) && isEffectivelyLocked(doc, id, parents))
+  if (!locked.length) return false
+  // Picking includes device-pixel tolerance, so a thin locked divider can own
+  // the press even slightly outside its exact mathematical bounds.
+  if (hit && locked.includes(hit)) return true
+  if (corners.length < 3 || !pointInContours(point, [corners as Point[]])) return false
+  if (!hit) return true
+  for (let at: string | undefined = hit; at && projectedNode(doc, at); at = parents.get(at))
+    if (locked.includes(at)) return true
+  for (const id of locked)
+    for (let at = parents.get(id); at && projectedNode(doc, at); at = parents.get(at))
+      if (at === hit) return true
+  return false
 }
 
 /** Sketch Shift+right-click, and Figma ⌘/Ctrl+right-click, open Select layer directly. */
