@@ -260,7 +260,7 @@ function hasValidEmbeddedRasterHeader(mime: 'png' | 'jpeg' | 'webp' | 'gif', b64
 }
 
 function futureoxBuiltinMarker(markerEl: Element): StrokeMarker | null {
-  const match = /^fx-marker-(arrow|triangle|circle|diamond|square|bar)$/.exec(markerEl.getAttribute('id') || '')
+  const match = /^fx-marker-(arrow|triangle|reversed-triangle|circle|diamond|square|bar)$/.exec(markerEl.getAttribute('id') || '')
   return match ? (match[1] as StrokeMarker) : null
 }
 

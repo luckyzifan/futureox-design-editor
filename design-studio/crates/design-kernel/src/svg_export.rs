@@ -378,6 +378,7 @@ impl Writer<'_> {
             Marker::None => return None,
             Marker::Arrow => "fx-marker-arrow",
             Marker::Triangle => "fx-marker-triangle",
+            Marker::ReversedTriangle => "fx-marker-reversed-triangle",
             Marker::Circle => "fx-marker-circle",
             Marker::Diamond => "fx-marker-diamond",
             Marker::Square => "fx-marker-square",
@@ -401,6 +402,10 @@ impl Writer<'_> {
         let _ = writeln!(
             self.defs,
             "  <marker id=\"fx-marker-triangle\" {common}><path d=\"M 0 0 L -3 1.732 L -3 -1.732 Z\" fill=\"context-stroke\"/></marker>"
+        );
+        let _ = writeln!(
+            self.defs,
+            "  <marker id=\"fx-marker-reversed-triangle\" {common}><path d=\"M -3 0 L 0 -1.732 L 0 1.732 Z\" fill=\"context-stroke\"/></marker>"
         );
         let _ = writeln!(
             self.defs,

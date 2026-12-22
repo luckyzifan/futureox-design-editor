@@ -1,7 +1,7 @@
 use super::{
     border_inset_sides, border_outset_sides, enforce_node_layout_invariants, fit_axis,
-    line_envelope, metrics, place, resize, Align, Document, GridTrack, GridTrackBase, Layout, Node,
-    SizeMode, Sizing,
+    is_out_of_flow_child, line_envelope, metrics, place, resize, Align, Document, GridTrack,
+    GridTrackBase, Layout, Node, SizeMode, Sizing,
 };
 use std::collections::BTreeMap;
 
@@ -20,10 +20,9 @@ pub(super) fn placed_row_count(doc: &Document, id: &str) -> usize {
         .children
         .iter()
         .filter(|cid| {
-            doc.nodes.get(*cid).is_some_and(|n| {
-                let out_of_flow_mask = n.mask && n.mask_type.as_deref() != Some("shape");
-                n.visible && !n.sizing_ref().absolute && !out_of_flow_mask
-            })
+            doc.nodes
+                .get(*cid)
+                .is_some_and(|n| n.visible && !is_out_of_flow_child(n))
         })
         .map(String::as_str)
         .collect();
@@ -175,8 +174,7 @@ pub(super) fn grid_node_tracks(
         .iter()
         .filter(|id| {
             let n = &nodes[*id];
-            let out_of_flow_mask = n.mask && n.mask_type.as_deref() != Some("shape");
-            n.visible && !n.sizing_ref().absolute && !out_of_flow_mask
+            n.visible && !is_out_of_flow_child(n)
         })
         .cloned()
         .collect();
@@ -709,8 +707,7 @@ fn uniform_grid_tracks(
         .iter()
         .filter(|id| {
             let n = &nodes[*id];
-            let out_of_flow_mask = n.mask && n.mask_type.as_deref() != Some("shape");
-            n.visible && !n.sizing_value().absolute && !out_of_flow_mask
+            n.visible && !is_out_of_flow_child(n)
         })
         .cloned()
         .collect();

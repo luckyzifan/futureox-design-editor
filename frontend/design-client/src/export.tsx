@@ -20,7 +20,7 @@ import { scene, unionBounds, boxPoints, apply, bounds as pointBounds, intersectB
 import { individualStrokeWeights } from './stroke-profile'
 import { maskChild, container, isIdentityImageAdjust, node as createDesignNode, paint as createPaint, stroke as createStroke, defaultTextStyle, type DesignDocument, type DesignNode, type Bounds, type Matrix, type Paint } from './model'
 import { KernelClient } from './kernel/client'
-import { clippedSiblingBounds, isSketchFrameFillIncludedInExport, orderedSketchMask, outwardDocumentEdge, pdfVectorIssues, readLayerExportOptions, rotatedFrameViewport, selectionViewport, sketchGroupPngBounds, sketchSiblingClip, sketchTrimsExport, sliceExportTarget, supportsLayerRasterRegion, unsupportedMaskBlend, vectorFadeIssue, withSketchMaskCoverage, type ExportTarget } from './export-metadata'
+import { clippedSiblingBounds, figmaSliceIncludesPageBackground, isSketchFrameFillIncludedInExport, orderedSketchMask, outwardDocumentEdge, pdfVectorIssues, readLayerExportOptions, rotatedFrameViewport, selectionViewport, sketchGroupPngBounds, sketchSiblingClip, sketchTrimsExport, sliceExportTarget, supportsLayerRasterRegion, unsupportedMaskBlend, vectorFadeIssue, withSketchMaskCoverage, type ExportTarget } from './export-metadata'
 // Keep the existing synchronous public exports; UI-only metadata callers can
 // use the light module without pulling React's SVG serializer into startup.
 export { pdfVectorIssues, sliceExportTarget, type ExportTarget } from './export-metadata'
@@ -787,8 +787,15 @@ export function rasterExportBounds(doc: DesignDocument, pageId: string, target: 
 }
 
 /** Keep the selection isolated unless the raster preset opts into a page crop. */
-export function layerExportTarget(doc: DesignDocument, pageId: string, layer: DesignNode, index: number): ExportTarget {
-  if (layer.kind === 'slice') return sliceExportTarget(doc, layer.id)
+export function layerExportTarget(doc: DesignDocument, pageId: string, layer: DesignNode, index: number, figmaMode = false): ExportTarget {
+  if (layer.kind === 'slice') {
+    const slice = sliceExportTarget(doc, layer.id)
+    const options = readLayerExportOptions(doc, layer, index)
+    if (figmaSliceIncludesPageBackground(doc, layer, figmaMode) && options.includePageBackground) {
+      return { ...slice, includePageBackground: true }
+    }
+    return slice
+  }
   const target = { kind: 'selection' as const, nodeIds: [layer.id] }
   const setting = layer.exportSettings?.[index]
   if (!setting || !supportsLayerRasterRegion(setting.format)) return target

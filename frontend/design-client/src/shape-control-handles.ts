@@ -1,4 +1,5 @@
 import type { InterfaceLocale } from './interface-preference'
+import { regularShapeCornerRadiusLimit } from './geometry'
 import type { EllipseArc, Point } from './model'
 
 /** Full turn. A closed ellipse is this sweep with no inner hole. */
@@ -91,6 +92,50 @@ export function ellipseHandleHit(
 export function cornerRadiusAfterDrag(radius: number, localDeltaY: number, limit: number): number {
   if (!Number.isFinite(radius) || !Number.isFinite(localDeltaY) || !Number.isFinite(limit) || limit < 0) return radius
   return Math.max(0, Math.min(limit, radius + localDeltaY))
+}
+
+/** Polygon/star corner-radius handle point. Scales the base inset and travel
+ * proportionally on small shapes (<=36px) so the handle moves with
+ * `cornerRadius` instead of remaining frozen at `height / 3` (#5024). */
+export function polygonCornerRadiusHandlePoint(
+  width: number,
+  height: number,
+  points: number,
+  kind: 'polygon' | 'star',
+  innerRadius = 0,
+  cornerRadius = 0,
+  smoothing = 0,
+): Point {
+  const safeW = Number.isFinite(width) && width > 0 ? width : 0
+  const safeH = Number.isFinite(height) && height > 0 ? height : 0
+  const r = Number.isFinite(cornerRadius) && cornerRadius > 0 ? cornerRadius : 0
+  const base = Math.min(12, safeH * 0.15)
+  const maxY = Math.max(base, safeH * 0.45)
+  const span = Math.max(0, maxY - base)
+  const limit = regularShapeCornerRadiusLimit(safeW, safeH, points, kind, innerRadius, smoothing)
+  const clamped = limit > 1e-6 ? Math.min(r, limit) : r
+  const offset = limit > 1e-6 && limit > span ? (clamped / limit) * span : Math.min(span, clamped)
+  return { x: safeW / 2, y: base + offset }
+}
+
+/** Star inner-radius drag: signed projection along the authored inner-vertex
+ * radial axis (`Math.PI / points - Math.PI / 2`) in normalized ellipse space,
+ * so dragging past the center clamps monotonically at 0 instead of bouncing
+ * back upward (#5024). */
+export function starInnerRadiusAfterDrag(
+  width: number,
+  height: number,
+  points: number,
+  local: Point,
+): number {
+  const rx = Math.max(1e-6, width / 2)
+  const ry = Math.max(1e-6, height / 2)
+  const count = Number.isFinite(points) && points >= 3 ? points : 5
+  const angle = Math.PI / count - Math.PI / 2
+  const dx = (local.x - rx) / rx
+  const dy = (local.y - ry) / ry
+  const proj = dx * Math.cos(angle) + dy * Math.sin(angle)
+  return Number.isFinite(proj) ? Math.max(0, Math.min(1, proj)) : 0
 }
 
 function ellipsePointerAngle(width: number, height: number, point: Point): number {

@@ -11,7 +11,7 @@ import {
   type ExportTarget,
   type SketchExportSize,
 } from './export-metadata'
-import { layerExportEncoder } from './layer-export-choices'
+import { layerExportEncoder, layerExportNamingSetting } from './layer-export-choices'
 import {
   needsCustomJpegTranscode,
   needsCustomPngTranscode,
@@ -74,8 +74,8 @@ export async function buildMultiSelectionExportFiles(
       const size = readSketchExportSize(doc, node, index)
       if (size.value === 0) throw new Error('包含仅用于 Sketch 往返的格式或零倍率设置；请改用可执行格式和正倍率')
       const rowOpts = readLayerExportOptions(doc, node, index)
-      const target = (!rowOpts.contentsOnly || rowOpts.useAbsoluteBounds) && layerExportTarget
-        ? layerExportTarget(doc, pageId, node, index)
+      const target = (node.kind === 'slice' || !rowOpts.contentsOnly || rowOpts.useAbsoluteBounds) && layerExportTarget
+        ? layerExportTarget(doc, pageId, node, index, options.figmaMode)
         : layerPresetTarget(doc, node, setting, options.figmaMode)
       const box = rasterExportBounds
         ? rasterExportBounds(doc, pageId, target, encoded)
@@ -130,7 +130,7 @@ export async function buildMultiSelectionExportFiles(
     }
     if (asset.width && asset.height) remaining = Math.max(0, remaining - asset.width * asset.height)
     const affixMode = readSketchExportAffixMode(doc, node, row.index)
-    const naming = row.size.unit === 'x' ? row.setting : { ...row.setting, scale: 1 }
+    const naming = layerExportNamingSetting(row.setting, row.size, options.figmaMode, row.encoded)
     const name = formatLayerExportPath(node.name, naming, affixMode)
     const key = name.normalize('NFC').toLowerCase()
     if (names.has(key)) throw new Error('导出设置生成了同名文件，请填写不同后缀')

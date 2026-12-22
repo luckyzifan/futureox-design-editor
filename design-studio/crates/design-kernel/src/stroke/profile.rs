@@ -312,6 +312,8 @@ fn marker_back(marker: crate::stroke::Marker, width: f64) -> f64 {
     match marker {
         // Triangle base lies at -3w (narrows to shaft width at -0.866w): -2.5w seats flush inside.
         Marker::Triangle => width * 2.5,
+        // ReversedTriangle flat base lies at tip 0 (apex at -3w): -1.0w seats flush inside without poking past base.
+        Marker::ReversedTriangle => width * 1.0,
         // Arrow is an open 45° chevron meeting at tip (inner miter at -0.707w): -0.5w joins seamlessly.
         Marker::Arrow => width * 0.5,
         // Diamond, Square, and Circle extend to -1.5w behind tip: -1.0w seats flush without seams.
@@ -1242,7 +1244,7 @@ mod r5_marker_tests {
 
     #[test]
     fn r5_4584_arrow_diamond_square_markers_connect_continuously_without_air_gap() {
-        for marker in [Marker::Arrow, Marker::Diamond, Marker::Square, Marker::Circle, Marker::Triangle] {
+        for marker in [Marker::Arrow, Marker::Diamond, Marker::Square, Marker::Circle, Marker::Triangle, Marker::ReversedTriangle] {
             let cs = stroked_line(120., 10., Marker::None, marker);
             // Sample every 1 px from x=10 to x=119 along the centerline y=0: zero air gap!
             for x in 10..=119 {

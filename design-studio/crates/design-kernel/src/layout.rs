@@ -1102,6 +1102,13 @@ fn enforce_node_layout_invariants(
     Ok(())
 }
 
+/// Slices, absolute-positioned layers, and non-shape masks never participate in
+/// auto-layout flow or grid tracks (#5038).
+pub(super) fn is_out_of_flow_child(node: &Node) -> bool {
+    let out_of_flow_mask = node.mask && node.mask_type.as_deref() != Some("shape");
+    node.kind == "slice" || node.sizing_ref().absolute || out_of_flow_mask
+}
+
 /// First text baseline midpoint `(x, y)` in a layer's own coordinate space,
 /// including text nested in ordinary frames/groups (buttons). Out-of-flow
 /// absolute children and non-text layers return None.
@@ -1129,8 +1136,7 @@ fn first_text_baseline_local<F: TextMetrics>(
         let Some(child_node) = doc.nodes.get(child) else {
             continue;
         };
-        let out_of_flow_mask = child_node.mask && child_node.mask_type.as_deref() != Some("shape");
-        if !child_node.visible || child_node.sizing_ref().absolute || out_of_flow_mask {
+        if !child_node.visible || is_out_of_flow_child(child_node) {
             continue;
         }
         if let Some((bx, by)) = first_text_baseline_local(fonts, doc, child, depth + 1)? {
@@ -1166,8 +1172,7 @@ fn flex<F: TextMetrics>(
         .filter(|id| {
             let c = &doc.nodes[*id];
             let sizing = c.sizing_value();
-            let out_of_flow_mask = c.mask && c.mask_type.as_deref() != Some("shape");
-            let eligible = !sizing.absolute && !out_of_flow_mask;
+            let eligible = !is_out_of_flow_child(c);
             let included = eligible && (c.visible || crate::interop::sketch_reserves_space(doc, c));
             if eligible && !included {
                 has_hidden_flow_children = true;
@@ -2369,9 +2374,7 @@ fn constrain(
         }
         let (in_flow, is_transparent_group) = {
             let child_ref = &doc.nodes[&id];
-            let out_of_flow_mask =
-                child_ref.mask && child_ref.mask_type.as_deref() != Some("shape");
-            let in_flow = flow && !child_ref.sizing_value().absolute && !out_of_flow_mask;
+            let in_flow = flow && !is_out_of_flow_child(child_ref);
             let is_transparent_group =
                 parent_is_frame && !in_flow && is_transparent_constraint_group(doc, child_ref);
             (in_flow, is_transparent_group)

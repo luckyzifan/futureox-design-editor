@@ -26,7 +26,7 @@ import { reportPostcommitSubscriberError } from './postcommit-subscriber-error'
 import { SelectionCommandError, containerContentBounds, directChildInParent, lowestCommonParent, prepareSelectionArrangement, prepareSelectionWrap, configureSelectionWrapper,
   applySelectionWrap, prepareSelectionUnwrap, applySelectionUnwrap, type SelectionArrangement } from './commands/selection-command'
 import { frameCropPatches } from './selection-properties'
-import { clearNonLayoutSizing, restoreCanvasDropSizing } from './layout-sizing'
+import { absoluteSizing, clearNonLayoutSizing, restoreCanvasDropSizing } from './layout-sizing'
 import { uprightTransformPatches } from './text-transform'
 import type { SketchDistributionRequest } from './sketch-distribution'
 import { sketchLayerPreference } from './sketch-layer-preference'
@@ -43,7 +43,7 @@ import { CanvasAction, ActionSource, ActionOutcome, ActionReason, closeCanvasAct
 import { gestureCategory, patchCategory, type OperationCategory } from './canvas-operation-diagnostics'
 import { createCanvasOperationDiagnostics } from './canvas-operation-terminal'
 import { GRADIENT_SPREAD_SCHEMA, hasSchema15Features, hasSchema38Features, hasSchema41Features, hasSchema42Features, INDIVIDUAL_STROKE_SCHEMA, VERTEX_CORNER_SMOOTHING_SCHEMA } from './schema-features'
-import { bakeRepeatsInDocument, expandRepeats, repeatSourceId } from './repeat-transforms'
+import { bakeRepeatsInDocument, expandRepeats, repeatAfterLocalTransform, repeatSourceId, transformRepeatPivot } from './repeat-transforms'
 import * as ComponentSlots from './component-slots'
 import { previewLayoutSuggestion, applyLayoutSuggestion, type LayoutSuggestionPreview } from './layout-suggestions'
 import { syncCodeBlockHeight } from './board-tools'
@@ -3197,7 +3197,7 @@ export class Editor {
       parents = this.parentMap(base), parent = parents.get(id),
       // Flow order comes from the live preview so dragging back still updates.
       p = this.state.doc.nodes[parent || ''] ?? base.nodes[parent || ''], n = base.nodes[id]
-    if (!p?.layout || p.layout.mode === 'none' || n.sizing?.absolute) return false
+    if (!p?.layout || p.layout.mode === 'none' || n.sizing?.absolute || n.kind === 'slice') return false
     const cursor = apply(inverse(worldMatrix(base, p.id, parents)), point),
       axis = p.layout.mode === 'vertical' ? 1 : 0
     if (p.layout.mode === 'grid') {
@@ -3208,7 +3208,7 @@ export class Editor {
       return true
     }
     const reverse = stackOrder(p.layout) === 'first-on-top'
-    const flow = p.children.filter(child => child !== id && base.nodes[child].visible && !base.nodes[child].sizing?.absolute)
+    const flow = p.children.filter(child => child !== id && base.nodes[child].visible && !base.nodes[child].sizing?.absolute && base.nodes[child].kind !== 'slice')
     if (reverse) flow.reverse()
     let before: string | undefined
     if (p.layout.wrap)
@@ -3807,7 +3807,8 @@ export class Editor {
       const targetNode = next.nodes[parent]
       const targetAutoLayout = !!targetNode?.layout && targetNode.layout.mode !== 'none'
       for (const id of roots) {
-        const moved = next.nodes[id]
+        const moved = next.nodes[id], old = parents.get(id)
+        if (moved.repeat && old && old !== parent) moved.repeat = transformRepeatPivot(moved.repeat, multiply(pm, worldMatrix(d, old)))
         moved.transform = multiply(pm, transforms.get(id)!)
         if (moved.constraints) moved.constraints = { ...moved.constraints, referenceWidth: null, referenceHeight: null }
         if (!targetNode && moved.mask) {
@@ -3815,7 +3816,8 @@ export class Editor {
           delete moved.maskType
           if (moved.maskChain === 'start') delete moved.maskChain
         }
-        if (!targetAutoLayout && moved.sizing) {
+        if (moved.kind === 'slice' && targetAutoLayout) moved.sizing = absoluteSizing(moved.sizing)
+        else if (!targetAutoLayout && moved.sizing) {
           const sizing = clearNonLayoutSizing(moved.sizing)
           if (sizing) moved.sizing = sizing
         }
@@ -4679,6 +4681,8 @@ export class Editor {
         const old=parents.get(id)!,list=d.nodes[old]?.children || d.pages.find(p=>p.id===old)!.children
         list.splice(list.indexOf(id),1)
         const destination=d.nodes[target]?.children || d.pages.find(p=>p.id===target)!.children
+        const movedRepeat=d.nodes[id].repeat
+        if(movedRepeat)d.nodes[id].repeat=transformRepeatPivot(movedRepeat,multiply(basis,worldMatrix(source,old,parents)))
         destination.push(id);d.nodes[id].transform=multiply(basis,worlds.get(id)!)
         if(d.nodes[id].constraints)d.nodes[id].constraints={...d.nodes[id].constraints!,referenceWidth:null,referenceHeight:null}
         if(!d.nodes[target] && d.nodes[id].mask){ d.nodes[id].mask=false; delete d.nodes[id].maskType; if(d.nodes[id].maskChain==='start')delete d.nodes[id].maskChain }
@@ -4857,7 +4861,12 @@ export class Editor {
     const targetIds = Object.keys(patches)
     if (!targetIds.length) return
     this.change(label, (d) => {
-      for (const id of targetIds) if (d.nodes[id]) d.nodes[id].transform = patches[id]
+      for (const id of targetIds) {
+        const target = d.nodes[id]
+        if (!target) continue
+        if (target.repeat) target.repeat = repeatAfterLocalTransform(target.transform, patches[id], target.repeat)
+        target.transform = patches[id]
+      }
     })
   }
   selectionAlignmentPlan(axis: 'x' | 'y', mode: 'start' | 'center' | 'end' | 'distribute', toTopLevelFrame = false, fitPixels = false) {

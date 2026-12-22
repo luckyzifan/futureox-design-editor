@@ -338,7 +338,7 @@ pub(crate) const STROKE_CAPS: &[(&str, &str, Marker)] = &[
     ("TRIANGLE_FILLED", "butt", Marker::Triangle),
     ("TRIANGLE_ARROW", "butt", Marker::Triangle),
     ("TRIANGLE_OPEN", "butt", Marker::Triangle),
-    ("REVERSED_TRIANGLE", "butt", Marker::Triangle),
+    ("REVERSED_TRIANGLE", "butt", Marker::ReversedTriangle),
     ("DIAMOND_FILLED", "butt", Marker::Diamond),
     ("DIAMOND_OPEN", "butt", Marker::Diamond),
     ("DIAMOND_EMPTY", "butt", Marker::Diamond),

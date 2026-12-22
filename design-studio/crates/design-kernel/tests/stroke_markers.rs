@@ -61,7 +61,15 @@ fn markers_ignore_closed_and_zero_length_paths_and_keep_width_zero_empty() {
 }
 #[test]
 fn all_marker_kinds_preserve_native_roundtrip_and_exact_cpu_render() {
-    for marker in ["arrow", "triangle", "circle", "diamond", "square", "bar"] {
+    for marker in [
+        "arrow",
+        "triangle",
+        "reversed-triangle",
+        "circle",
+        "diamond",
+        "square",
+        "bar",
+    ] {
         let raw = json!({"schemaVersion":8,"id":"d","name":"markers","pages":[{"id":"p","name":"p","background":"#ffffff","children":["n"]}],"nodes":{"n":{"id":"n","kind":"line","width":60,"height":20,"transform":[1,0.125,-0.25,1,15.125,15.375],"strokes":[{"paint":{"kind":"solid","color":"#426bdf"},"width":3.5,"startMarker":marker,"endMarker":marker}]}}});
         let d: Document = serde_json::from_value(raw).unwrap();
         d.validate().unwrap();
@@ -122,4 +130,90 @@ fn native_export_presets_validate_roundtrip_and_cannot_be_dropped_by_old_schema(
     d.validate().unwrap();
     d.nodes.get_mut("n").unwrap().export_settings[0].scale = 0.;
     assert!(d.validate().is_err());
+}
+
+#[test]
+fn reversed_triangle_svg_and_fig_roundtrip() {
+    let raw = json!({
+        "schemaVersion": 8,
+        "id": "d",
+        "name": "rev-tri",
+        "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": ["n"]}],
+        "nodes": {
+            "n": {
+                "id": "n",
+                "kind": "line",
+                "width": 80,
+                "height": 0.01,
+                "transform": [1, 0, 0, 1, 10, 20],
+                "strokes": [{
+                    "paint": {"kind": "solid", "color": "#112233"},
+                    "width": 3,
+                    "cap": "butt",
+                    "join": "miter",
+                    "startMarker": "reversed-triangle",
+                    "endMarker": "reversed-triangle"
+                }]
+            }
+        }
+    });
+    let doc: Document = serde_json::from_value(raw).unwrap();
+    let svg = futureox_design_kernel::svg_export::export_svg(&doc, "p").unwrap();
+    assert!(svg.contains("id=\"fx-marker-reversed-triangle\""));
+    assert!(svg.contains("marker-start=\"url(#fx-marker-reversed-triangle)\""));
+    assert!(svg.contains("marker-end=\"url(#fx-marker-reversed-triangle)\""));
+
+    let exported = futureox_design_kernel::fig::export_fig(&doc).unwrap();
+    let imported = futureox_design_kernel::fig::import_fig_native(&exported).unwrap();
+    let imported_line = imported
+        .nodes
+        .values()
+        .find(|n| !n.strokes.is_empty())
+        .expect("imported vector line");
+    assert_eq!(imported_line.strokes[0].start_marker, Marker::ReversedTriangle);
+    assert_eq!(imported_line.strokes[0].end_marker, Marker::ReversedTriangle);
+}
+
+#[test]
+fn slice_is_exempt_from_flex_and_grid_auto_layout_flow() {
+    let raw = json!({
+        "schemaVersion": 10,
+        "id": "d",
+        "name": "slice-al",
+        "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": ["flex", "grid"]}],
+        "nodes": {
+            "flex": {
+                "id": "flex",
+                "kind": "frame",
+                "width": 200,
+                "height": 100,
+                "transform": [1, 0, 0, 1, 0, 0],
+                "layout": {"mode": "horizontal", "gap": 10, "padding": [10, 10, 10, 10]},
+                "children": ["a", "b", "sl_flex"]
+            },
+            "a": {"id": "a", "kind": "rectangle", "width": 50, "height": 40, "transform": [1, 0, 0, 1, 0, 0]},
+            "b": {"id": "b", "kind": "rectangle", "width": 50, "height": 40, "transform": [1, 0, 0, 1, 0, 0]},
+            "sl_flex": {"id": "sl_flex", "kind": "slice", "width": 50, "height": 40, "transform": [1, 0, 0, 1, 55, 12]},
+            "grid": {
+                "id": "grid",
+                "kind": "frame",
+                "width": 200,
+                "height": 100,
+                "transform": [1, 0, 0, 1, 0, 120],
+                "layout": {"mode": "grid", "columns": 2, "gap": 10, "padding": [10, 10, 10, 10]},
+                "children": ["g1", "sl_grid"]
+            },
+            "g1": {"id": "g1", "kind": "rectangle", "width": 60, "height": 30, "transform": [1, 0, 0, 1, 0, 0]},
+            "sl_grid": {"id": "sl_grid", "kind": "slice", "width": 40, "height": 25, "transform": [1, 0, 0, 1, 22, 18]}
+        }
+    });
+    let mut doc: Document = serde_json::from_value(raw).unwrap();
+    futureox_design_kernel::layout::resolve(&mut doc, &futureox_design_kernel::font::Fonts::new())
+        .unwrap();
+    assert!((doc.nodes["sl_flex"].transform.0[4] - 55.).abs() < 1e-6);
+    assert!((doc.nodes["sl_flex"].transform.0[5] - 12.).abs() < 1e-6);
+    assert!((doc.nodes["a"].transform.0[4] - 10.).abs() < 1e-6);
+    assert!((doc.nodes["b"].transform.0[4] - 70.).abs() < 1e-6);
+    assert!((doc.nodes["sl_grid"].transform.0[4] - 22.).abs() < 1e-6);
+    assert!((doc.nodes["sl_grid"].transform.0[5] - 18.).abs() < 1e-6);
 }
