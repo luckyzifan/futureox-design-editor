@@ -4,7 +4,7 @@ import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { crc32 as nodeCrc32, inflateRawSync } from 'node:zlib'
 import { renameWithRetry } from './atomic-replace.mjs'
-import { compilePluginTypeScript, PLUGIN_SOURCE_BYTES } from './plugin-source.mjs'
+import { compilePluginTypeScript, PLUGIN_SOURCE_BYTES, validatePluginJavaScript } from './plugin-source.mjs'
 import {
   NATIVE_PLUGIN_EXECUTABLE_BYTES, isNativePluginManifestObject, nativePlatformKey, parseNativePluginManifestValue,
   resolveNativeFolderExecutable, runNativePlugin,
@@ -1180,7 +1180,8 @@ async function readPluginEntry(rootReal, main, compile) {
         if (!compile) return source
         throw Object.assign(new Error(`${candidate} uses TSX/JSX, which the bounded type stripper cannot load`), { code: 'PLUGIN_SOURCE_UNSUPPORTED' })
       }
-      return compile && entryFlavor(candidate) === 'typescript' ? compilePluginTypeScript(source) : source
+      if (!compile) return source
+      return entryFlavor(candidate) === 'typescript' ? compilePluginTypeScript(source) : validatePluginJavaScript(source)
     }
     throw error
   }
@@ -1709,14 +1710,14 @@ async function readArchiveEntry(entry, relative) {
       const content = archiveFiles.get(relative)
       const flavor = entryFlavor(relative)
       if (flavor === 'tsx') throw Object.assign(new Error(`${relative} uses TSX/JSX, which the bounded type stripper cannot load`), { code: 'PLUGIN_SOURCE_UNSUPPORTED' })
-      return flavor === 'typescript' ? compilePluginTypeScript(content) : content
+      return flavor === 'typescript' ? compilePluginTypeScript(content) : validatePluginJavaScript(content)
     }
     for (const candidate of pluginEntrySourcePaths(relative)) {
       if (!archiveFiles.has(candidate)) continue
       const content = archiveFiles.get(candidate)
       const flavor = entryFlavor(candidate)
       if (flavor === 'tsx') throw Object.assign(new Error(`${candidate} uses TSX/JSX, which the bounded type stripper cannot load`), { code: 'PLUGIN_SOURCE_UNSUPPORTED' })
-      return flavor === 'typescript' ? compilePluginTypeScript(content) : content
+      return flavor === 'typescript' ? compilePluginTypeScript(content) : validatePluginJavaScript(content)
     }
     throw Object.assign(new Error(`Missing built plugin entry ${relative}. Build the plugin to generate the JavaScript named by main.`), { code: 'PLUGIN_FILE_MISSING' })
   }
