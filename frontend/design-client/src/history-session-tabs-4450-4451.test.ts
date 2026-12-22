@@ -256,3 +256,33 @@ describe('#4862 home write protection for background open tabs', () => {
     expect(f.session.activeDocumentId).toBe(baseId)
   })
 })
+
+
+describe('#5139 close all persisted local documents', () => {
+  it('closes all three real session tabs, creates one fresh blank, and reopens the last document without changing saved revisions', async () => {
+    const f = fixture()
+    await f.session.start()
+    f.rename('Alpha saved')
+    expect(await f.session.save()).toBe(true)
+    const alpha = f.editor.state.doc.id
+    const beta = blank('Beta saved'), gamma = blank('Gamma saved')
+    f.record(beta); f.record(gamma)
+    expect(f.session.addWorkspaceTab(beta.id, beta.name)).toBe(true)
+    expect(f.session.addWorkspaceTab(gamma.id, gamma.name)).toBe(true)
+    const ids = [alpha, beta.id, gamma.id]
+    const saved = ids.map(id => f.rows.get(id)?.documentJson)
+    expect(f.session.tabsSnapshot().map(t => t.id)).toEqual(ids)
+    for (const id of ids) expect(await f.session.closeWorkspaceTab(id)).toBe(true)
+    const fresh = f.editor.state.doc.id
+    expect(ids).not.toContain(fresh)
+    expect(f.session.tabsSnapshot().map(t => t.id)).toEqual([fresh])
+    expect(f.editor.canUndo).toBe(false)
+    expect(f.confirm).not.toHaveBeenCalled()
+    expect(await f.session.requestWorkspaceTab(gamma.id)).toBe(true)
+    expect(f.editor.state.doc.id).toBe(gamma.id)
+    expect(f.editor.state.doc.name).toBe(gamma.name)
+    expect(ids.map(id => f.rows.get(id)?.documentJson)).toEqual(saved)
+    expect(ids.map(id => f.rows.get(id)?.revision)).toEqual([1, 1, 1])
+    expect(f.trash).not.toHaveBeenCalled()
+  })
+})
