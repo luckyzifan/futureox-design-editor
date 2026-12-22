@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import fs from 'node:fs'
-import { mkdtemp, mkdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { mkdtemp, mkdir, rm, stat, symlink, writeFile, readFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { buildApplicationMenuTemplate, linuxCommandMenu } from '../src/app-menu-template.mjs'
 import { buildViewMenu } from '../src/application-menu.mjs'
 import { createDesktopPluginHost } from '../src/ipc-plugin-handlers.mjs'
+import { configureHostErrorLog, HOST_ERROR_LOG_FILENAME } from '../src/host-error-log.mjs'
 import { removeLocalPluginFolder } from '../src/plugin-package.mjs'
 import { createPluginRuntimeNetwork, createPluginUiNetwork, hasWildcardAllowedDomain } from '../src/plugin-ui-network.mjs'
 import { createPluginUiHost } from '../src/plugin-ui.mjs'
@@ -27,7 +28,7 @@ async function writeLocalPlugin(folder, manifest, files = { 'code.js': 'figma.cl
   }
 }
 
-function makeMockDesktopEnv(root, { storageStore = new Map() } = {}) {
+function makeMockDesktopEnv(root, { storageStore = new Map(), storageFailure = () => false } = {}) {
   const handlers = new Map()
   const sentToMain = []
   let menuRebuilds = 0
@@ -70,6 +71,7 @@ function makeMockDesktopEnv(root, { storageStore = new Map() } = {}) {
     sqliteCodec: null,
     getBackend: () => ({
       request: async (method, params) => {
+        if (storageFailure(method, params)) throw new Error('synthetic storage outage, private plugin contents')
         const scope = params.scope
         if (!storageStore.has(scope)) storageStore.set(scope, new Map())
         const bucket = storageStore.get(scope)
@@ -345,4 +347,36 @@ test('#5018 Figma native & Linux plugin menus expose Show Plugins Folder and pre
   assert.ok(preloadSource.includes("remove: value => invoke('plugins-remove', value)"), 'preload must expose plugins.remove')
   assert.ok(preloadSource.includes("'figma-show-plugins-folder'"), 'preload must allowlist figma-show-plugins-folder')
   assert.ok(preloadSource.includes("'network-wildcard-unsupported'"), 'preload must allowlist network-wildcard-unsupported')
+})
+
+
+test('#5144 actual plugin removal handler reports a storage purge outage without recording private data', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'futureox-purge-report-'))
+  const logs = path.join(root, 'diagnostics')
+  let fail = false, desktopHost
+  const calls = []
+  const sink = { warn: value => calls.push(value), error: value => calls.push(value) }
+  configureHostErrorLog({ enabled: true, directory: logs, sink, now: () => 100 })
+  try {
+    const folder = path.join(root, 'plugins', 'local-test')
+    await writeLocalPlugin(folder, { name: 'Local Test', id: 'local.purge-report', api: '1.0.0', main: 'code.js' })
+    const host = makeMockDesktopEnv(root, { storageFailure: (method, params) => fail && method === 'plugin.storage.read' && params.operation.kind === 'keys' })
+    desktopHost = host.desktopHost
+    const listed = await host.handlers.get('plugins-list')(undefined)
+    assert.equal(listed.plugins.length, 1)
+    fail = true
+    const removed = await host.handlers.get('plugins-remove')({ grant: listed.plugins[0].grant })
+    assert.equal(removed.status, 'ok')
+    assert.equal(removed.id, 'local.purge-report')
+    await assert.rejects(() => stat(folder), { code: 'ENOENT' })
+    assert.ok(calls.includes('[design-desktop] Local plugin storage purge failed'))
+    const bytes = await readFile(path.join(logs, HOST_ERROR_LOG_FILENAME), 'utf8')
+    assert.ok(JSON.parse(bytes).entries.some(entry => entry.operation === 'plugin-storage-purge' && entry.severity === 'warn'))
+    assert.equal(bytes.includes('private plugin contents'), false)
+  } finally {
+    desktopHost?.onWindowClosed()
+    desktopHost?.closeWatcher()
+    configureHostErrorLog({ enabled: false, sink: { warn() {}, error() {} } })
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 })
+  }
 })
