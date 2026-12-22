@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as picking from '../../kernel/picking'
 import { Editor } from '../../engine'
@@ -134,6 +136,63 @@ describe('plugin draft layout and large-document mutations (#5268, #5269, #5271)
       expect(run.closeMessage).toBe('draft-chart-created')
       expect(Object.values(editor.authoredDocument.nodes).some(node => node.name === 'Draft Bar Chart')).toBe(true)
       expect(Object.values(editor.authoredDocument.nodes).filter(node => node.kind === 'rectangle' && node.name.startsWith('Draft Bar '))).toHaveLength(3)
+    } finally {
+      run.close()
+    }
+  })
+
+  it('#5281 Labeled rectangles command run, Create message, and UI Close stay incremental on a layout-heavy document', async () => {
+    const editor = new Editor(layoutHeavyDocument('Labeled rectangles draft'))
+    editors.push(editor)
+    const pluginRoot = resolve(process.cwd(), 'plugins/labeled-rectangles')
+    const manifest = parsePluginManifest(JSON.parse(readFileSync(resolve(pluginRoot, 'manifest.json'), 'utf8')))
+    const bundle: PluginBundle = {
+      manifest,
+      main: readFileSync(resolve(pluginRoot, 'code.js'), 'utf8'),
+      ui: readFileSync(resolve(pluginRoot, 'ui.html'), 'utf8'),
+    }
+    const layout = vi.spyOn(picking, 'kernelLayout')
+    const initialRectangles = Object.values(editor.authoredDocument.nodes).filter(node => node.kind === 'rectangle').length
+    const run = await openPlugin(editor, bundle, { command: 'run' })
+    try {
+      expect(Object.values(editor.authoredDocument.nodes).filter(node => node.kind === 'rectangle')).toHaveLength(initialRectangles + 3)
+      await run.deliver({ type: 'create', label: 'Note', count: 3 })
+      expect(Object.values(editor.authoredDocument.nodes).filter(node => node.kind === 'rectangle')).toHaveLength(initialRectangles + 6)
+      expect(run.notifications).toContain('Created 3 labels')
+      await run.deliver({ type: 'cancel' })
+      expect(run.closed).toBe(true)
+      expect(run.closeMessage).toBe('Closed')
+      expect(layout.mock.calls.length).toBeGreaterThan(0)
+      expect(layout.mock.calls.every(call => call[1] !== undefined)).toBe(true)
+    } finally {
+      run.close()
+    }
+  })
+
+  it('#5283 Sort It command run sorts selected layers and closes cleanly on a layout-heavy document', async () => {
+    const doc = layoutHeavyDocument('Sort It draft')
+    const ids = doc.pages[0].children.slice(0, 3)
+    doc.nodes[ids[0]].name = 'Layer 3'
+    doc.nodes[ids[1]].name = 'Layer 1'
+    doc.nodes[ids[2]].name = 'Layer 2'
+    const editor = new Editor(doc)
+    editors.push(editor)
+    editor.select(ids)
+    const sortRoot = resolve(process.cwd(), '../../testing/fixtures/regression/plugin-compat-20261219/community/figma-sort-it')
+    const manifest = parsePluginManifest(JSON.parse(readFileSync(resolve(sortRoot, 'manifest.json'), 'utf8')))
+    const bundle: PluginBundle = {
+      manifest,
+      main: readFileSync(resolve(sortRoot, 'code.ts'), 'utf8'),
+      ui: null,
+    }
+    const layout = vi.spyOn(picking, 'kernelLayout')
+    const run = await openPlugin(editor, bundle, { command: 'asc' })
+    try {
+      expect(run.closed).toBe(true)
+      expect(run.closeMessage).toBe('Successfully sorted!')
+      expect(editor.authoredDocument.pages[0].children.slice(0, 3).map(id => editor.authoredDocument.nodes[id].name))
+        .toEqual(['Layer 3', 'Layer 2', 'Layer 1'])
+      expect(layout.mock.calls.every(call => call[1] !== undefined)).toBe(true)
     } finally {
       run.close()
     }
