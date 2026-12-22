@@ -282,12 +282,18 @@ try {
   await click('layer export suffix',page.getByLabel('导出后缀 1',{exact:true}))
   await recordInput('keyboard.type',{value:'-native'});await page.keyboard.type('-native');await key('Enter')
   await expect.poll(async()=>(await stored()).document.nodes[rectangle.id].exportSettings?.[0]?.suffix).toBe('-native')
-  await click('generate native layer preview',page.getByRole('button',{name:'预览并导出此图层',exact:true}))
-  await expect(page.getByAltText('图层导出预览 1')).toBeVisible({timeout:30000})
+  const livePreview = page.locator('details.node-export-live-preview')
+  await click('show layer preview', livePreview.locator('summary'))
+  const previewImage = livePreview.getByRole('img')
+  await expect(previewImage).toBeVisible({ timeout: 30000 })
   current=await saveCount(2)
   const rectangleSource=current.document.nodes[rectangle.id]
-  const previewSize=await page.getByAltText('图层导出预览 1').evaluate(el=>[el.naturalWidth,el.naturalHeight])
-  assert.deepEqual(previewSize,[Math.ceil(rectangleSource.width),Math.ceil(rectangleSource.height)])
+  const previewSize = await previewImage.evaluate(el => [el.naturalWidth, el.naturalHeight])
+  const dimensions = [rectangleSource.width, rectangleSource.height]
+  await expect(livePreview).toContainText(dimensions.map(Math.ceil).join(' × '))
+  // The Figma inspector caps the thumbnail without changing the export dimensions.
+  const previewScale = Math.max(0.05, Math.min(1, 240 / Math.max(...dimensions)))
+  assert.deepEqual(previewSize, dimensions.map(edge => Math.ceil(edge * previewScale)))
   await page.screenshot({path:path.join(output,'07-layer-export-preview.png')})
   checked('native per-layer export setting reaches SQLite and generates actual PNG preview', {previewSize})
   await click('rectangle selection before PNG copy',page.getByTestId(`layer-${rectangle.id}`))
