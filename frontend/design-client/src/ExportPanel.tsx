@@ -31,6 +31,7 @@ import { useFigExportReview } from './FigExportReview'
 import { DEFAULT_SKETCH_MESH_RASTER_SIZE, sketchExportMeshPresent, useSketchExportReview } from './SketchExportReview'
 import { figPresetOmissionMessage } from './file-menu-messages'
 import { sketchExportBlockedLayers, sketchExportFailureNotice, sketchExportFailureText, sketchExportFallbackKind, sketchExportNoticeText } from './sketch-export-failure-text'
+import { sketchSelectionDedupedFontsReadyText } from './sketch-compat-messages'
 import { kernelBudgetFailureText } from './canvas-status-label'
 import { figExportDiscardableRefusal, figExportFailureText } from './fig-export-failure-text'
 import { supportsAvifEncode } from './export'
@@ -1042,6 +1043,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         let meshRasterSize = DEFAULT_SKETCH_MESH_RASTER_SIZE
         let report = await workers.exportSketchBakedInWorker(prompt.document, controller.signal, { meshRasterSize })
         if (!current()) return
+        setRefusalChoice(null)
         if (report.notices.length || hasMesh) {
           const choice = await sketchReview.approve(report.notices, controller.signal, { hasMesh })
           if (!current()) return
@@ -1060,9 +1062,10 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         if (saved.status === 'cancelled') { setStatus(tx('已取消导出', 'Export cancelled')); return }
         if (saved.status !== 'ok') throw new Error(saved.message)
         setRevealToken(saved.revealToken ?? null)
-        setRefusalChoice(null)
-        const base = tx(`已导出 ${saved.displayName}，并把 ${baked} 处几何烘焙为可编辑矢量；可编辑源文档保持不变。`,
-          `Exported ${saved.displayName} with ${baked} geometry item(s) baked into editable vectors; the editable source document is unchanged.`)
+        const base = prompt.fallback === 'dedupe-fonts'
+          ? sketchSelectionDedupedFontsReadyText(saved.displayName, baked, locale)
+          : tx(`已导出 ${saved.displayName}，并把 ${baked} 处几何烘焙为可编辑矢量；可编辑源文档保持不变。`,
+            `Exported ${saved.displayName} with ${baked} geometry item(s) baked into editable vectors; the editable source document is unchanged.`)
         setStatus(base + (notices.length ? ' ' + notices.map(notice => sketchExportNoticeText(notice, locale)).join(' ') : ''))
       }
     } catch (error) {

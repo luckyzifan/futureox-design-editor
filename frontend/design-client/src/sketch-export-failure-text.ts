@@ -302,11 +302,14 @@ export function sketchExportBlockedLayers(
   return labels
 }
 
-/** Fallback the refusal dialog can offer: explicit vector baking for geometry,
+export type SketchExportFallbackKind = 'bake' | 'rasterize-png' | 'dedupe-fonts'
+
+/** Fallback the refusal dialog can offer: explicit font deduplication for
+ * conflicting PostScript names (#5142), explicit vector baking for geometry,
  * or rasterized PNG export for unsupported features that have no editable
  * Sketch carrier. */
-export function sketchExportFallbackKind(error: unknown): 'bake' | 'rasterize-png' | undefined {
-  if (sketchFontConflict(error)) return undefined
+export function sketchExportFallbackKind(error: unknown): SketchExportFallbackKind | undefined {
+  if (sketchFontConflict(error)) return 'dedupe-fonts'
   const text = errorText(error)
   // Worker/timeout/validation failures are not refusal classes; they keep the
   // persistent toast path instead of opening an export-decision dialog.
@@ -387,6 +390,11 @@ const NOTICES: readonly { match: RegExp; zh: (m: RegExpExecArray) => string; en:
     match: /^(?:Sketch:\s*)?document-variable-modes-projected$/,
     zh: () => '多模式变量绑定仅按当前模式投影到 Sketch 色板，其他模式不会在 Sketch 中保留。',
     en: () => 'Multi-mode variable bindings were projected to the active mode in Sketch swatches; other modes are not preserved in Sketch.',
+  },
+  {
+    match: /^(?:Sketch:\s*)?duplicate-embedded-font-dropped:(.+)$/,
+    zh: m => `文档中重复的内嵌字体「${cleanLabel(m[1], 80)}」已在 Sketch 副本中自动合并去重；可编辑源文档保持不变。`,
+    en: m => `Duplicate embedded font “${cleanLabel(m[1], 80)}” was deduplicated in the Sketch copy; the editable source document is unchanged.`,
   },
 ]
 

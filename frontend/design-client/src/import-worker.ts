@@ -24,6 +24,21 @@ type FileJob = { name: string; format: PreparedImportFormat | 'sketch-library'; 
   | { name: string; format: 'sketch-with-libraries'; project: ArrayBuffer | File; libraries: Array<ArrayBuffer | File> }
 
 const SKETCH_LIBRARY_COUNT_MESSAGE = '打开前请附上 1 到 8 个本地 .sketch 库'
+// Keep aligned with Rust `fig::export::archive::page_thumbnail` (100_000 nodes, #5054 / #5143).
+const FIG_PREVIEW_BYTE_LIMIT = 32 * 1024 * 1024
+const FIG_PREVIEW_NODE_LIMIT = 100_000
+
+async function resolveFigPreviewFont(doc: DesignDocument, sourceLength: number): Promise<Uint8Array | undefined> {
+  if (sourceLength > FIG_PREVIEW_BYTE_LIMIT || Object.keys(doc.nodes).length > FIG_PREVIEW_NODE_LIMIT ||
+      (doc.colorManagement && doc.colorManagement.documentSpace !== 'srgb')) {
+    return undefined
+  }
+  // A thumbnail may use the same local fallback as the editor.
+  // No preview resource is required for the actual FIG document.
+  return Object.values(doc.nodes).some(n => n.kind === 'text')
+    ? readKernelAsset('/fonts/NotoSansSC.ttf', FIG_PREVIEW_BYTE_LIMIT, AbortSignal.timeout(5000)).catch(() => undefined)
+    : new Uint8Array()
+}
 
 function ownedArrayBuffer(view: Uint8Array): ArrayBuffer {
   return view.byteOffset === 0 && view.byteLength === view.buffer.byteLength && view.buffer instanceof ArrayBuffer
@@ -155,16 +170,7 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
       const kernel = await import('./generated/design-kernel/design_kernel')
       const doc = event.data.document
       const source = serializeDocumentJson(doc)
-      const limit = 32 * 1024 * 1024
-      let font: Uint8Array | undefined
-      if (source.length <= limit && Object.keys(doc.nodes).length <= 1024 &&
-          (!doc.colorManagement || doc.colorManagement.documentSpace === 'srgb')) {
-        // A thumbnail may use the same local fallback as the editor.
-        // No preview resource is required for the actual FIG document.
-        font = Object.values(doc.nodes).some(n => n.kind === 'text')
-          ? await readKernelAsset('/fonts/NotoSansSC.ttf', limit, AbortSignal.timeout(5000)).catch(() => undefined)
-          : new Uint8Array()
-      }
+      const font = await resolveFigPreviewFont(doc, source.length)
       const probe = cancellationProbe(event.data.cancellation)
       const cancellable = kernel as typeof kernel & {
         export_fig_report_json_cancellable?: (json: string, pageId: string | undefined, font: Uint8Array | undefined, probe: () => boolean) => [Uint8Array, string[], string[]]
@@ -181,14 +187,7 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
       const kernel = await import('./generated/design-kernel/design_kernel')
       const doc = event.data.document
       const source = serializeDocumentJson(doc)
-      const limit = 32 * 1024 * 1024
-      let font: Uint8Array | undefined
-      if (source.length <= limit && Object.keys(doc.nodes).length <= 1024 &&
-          (!doc.colorManagement || doc.colorManagement.documentSpace === 'srgb')) {
-        font = Object.values(doc.nodes).some(n => n.kind === 'text')
-          ? await readKernelAsset('/fonts/NotoSansSC.ttf', limit, AbortSignal.timeout(5000)).catch(() => undefined)
-          : new Uint8Array()
-      }
+      const font = await resolveFigPreviewFont(doc, source.length)
       const probe = cancellationProbe(event.data.cancellation)
       const cancellable = kernel as typeof kernel & {
         export_fig_relaxed_report_json_cancellable?: (json: string, pageId: string | undefined, font: Uint8Array | undefined, probe: () => boolean) => [Uint8Array, string[], string[], string[]]
