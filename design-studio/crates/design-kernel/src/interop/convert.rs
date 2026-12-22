@@ -1402,7 +1402,7 @@ impl<'a> Importer<'a> {
         if rotation != 0. || flip.iter().any(|v| *v) {
             node.transform = layer_transform([x, y, node.width, node.height], rotation, flip);
             node.bindings.insert(
-                "sketchSourceTransform".into(),
+                crate::sketch_keys::SOURCE_TRANSFORM.into(),
                 json!({
                     "frame": [x,y,node.width,node.height], "rotation":rotation,
                     "flip":flip, "matrix":node.transform.0,
@@ -1483,7 +1483,7 @@ impl<'a> Importer<'a> {
                 .collect();
             if !source_gradients.is_empty() {
                 node.bindings.insert(
-                    "sketchSourceGradients".into(),
+                    crate::sketch_keys::SOURCE_GRADIENTS.into(),
                     json!(source_gradients).to_string(),
                 );
             }
@@ -1516,7 +1516,7 @@ impl<'a> Importer<'a> {
                 .collect();
             if !border_gradients.is_empty() {
                 node.bindings.insert(
-                    "sketchSourceStrokeGradients".into(),
+                    crate::sketch_keys::SOURCE_STROKE_GRADIENTS.into(),
                     json!(border_gradients).to_string(),
                 );
             }
@@ -1575,7 +1575,7 @@ impl<'a> Importer<'a> {
                 .any(|b| sketch_blur_enabled(b) || f64_at(b, "radius") > 0. || b["type"] == 4)
             {
                 node.bindings.insert(
-                    "sketchSourceBlur".into(),
+                    crate::sketch_keys::SOURCE_BLUR.into(),
                     json!({
                         "blur":source_blurs.first(), "blurs":style.get("blurs"),
                         "effects":blur_projection(&node.effects),
@@ -2223,7 +2223,7 @@ impl<'a> Importer<'a> {
                     node.network = Some((network).into());
                     if any_corner_radius {
                         node.bindings.insert(
-                            "sketchPointCornerRadii".into(),
+                            crate::sketch_keys::POINT_CORNER_RADII.into(),
                             serde_json::to_string(&corner_radii).unwrap_or_default(),
                         );
                         if !corners_modeled {
@@ -3032,7 +3032,8 @@ impl<'a> Importer<'a> {
                     // Sketch composites style.fills (tints / gradient overlays)
                     // ON TOP OF the bitmap pixels, so the bitmap sits at index 0.
                     node.fills.insert(0, p);
-                    if let Some(raw_gradients) = node.bindings.get("sketchSourceGradients")
+                    if let Some(raw_gradients) =
+                        node.bindings.get(crate::sketch_keys::SOURCE_GRADIENTS)
                         && let Ok(Value::Object(map)) = serde_json::from_str::<Value>(raw_gradients)
                     {
                         let mut shifted = Map::new();
@@ -3041,7 +3042,7 @@ impl<'a> Importer<'a> {
                             shifted.insert(key, v);
                         }
                         node.bindings.insert(
-                            "sketchSourceGradients".into(),
+                            crate::sketch_keys::SOURCE_GRADIENTS.into(),
                             Value::Object(shifted).to_string(),
                         );
                     }
@@ -3065,7 +3066,7 @@ impl<'a> Importer<'a> {
                 }
                 if self.legacy_transparent_artboards {
                     node.fills.clear();
-                    node.bindings.remove("sketchSourceGradients");
+                    node.bindings.remove(crate::sketch_keys::SOURCE_GRADIENTS);
                 }
                 if bool_at(layer, "hasBackgroundColor")
                     && let Some(background) = layer.get("backgroundColor")
@@ -3141,7 +3142,7 @@ impl<'a> Importer<'a> {
                             for ov in values {
                                 let Some(map) = ov.as_object() else {
                                     node.bindings.insert(
-                                        "sketchMalformedOverrides".into(),
+                                        crate::sketch_keys::MALFORMED_OVERRIDES.into(),
                                         "overrideValue entry must be an object".into(),
                                     );
                                     continue;
@@ -3151,7 +3152,7 @@ impl<'a> Importer<'a> {
                                     && cls.as_str() != Some("overrideValue")
                                 {
                                     node.bindings.insert(
-                                        "sketchMalformedOverrides".into(),
+                                        crate::sketch_keys::MALFORMED_OVERRIDES.into(),
                                         "overrideValue entry has an invalid _class".into(),
                                     );
                                     continue;
@@ -3162,7 +3163,7 @@ impl<'a> Importer<'a> {
                                     .filter(|name| !name.is_empty())
                                 else {
                                     node.bindings.insert(
-                                        "sketchMalformedOverrides".into(),
+                                        crate::sketch_keys::MALFORMED_OVERRIDES.into(),
                                         "overrideValue entry is missing a non-empty overrideName"
                                             .into(),
                                     );
@@ -3170,7 +3171,7 @@ impl<'a> Importer<'a> {
                                 };
                                 if !map.contains_key("value") {
                                     node.bindings.insert(
-                                        "sketchMalformedOverrides".into(),
+                                        crate::sketch_keys::MALFORMED_OVERRIDES.into(),
                                         format!(
                                             "overrideValue `{}` is missing value",
                                             clip_id(ov_name)
@@ -3180,7 +3181,7 @@ impl<'a> Importer<'a> {
                                 }
                                 if !seen_override_names.insert(ov_name.to_owned()) {
                                     node.bindings.insert(
-                                        "sketchMalformedOverrides".into(),
+                                        crate::sketch_keys::MALFORMED_OVERRIDES.into(),
                                         format!("duplicate overrideName `{}`", clip_id(ov_name)),
                                     );
                                     continue;
@@ -3223,7 +3224,7 @@ impl<'a> Importer<'a> {
                         }
                         Some(_) => {
                             node.bindings.insert(
-                                "sketchMalformedOverrides".into(),
+                                crate::sketch_keys::MALFORMED_OVERRIDES.into(),
                                 "overrideValues must be an array".into(),
                             );
                         }
@@ -3275,7 +3276,7 @@ impl<'a> Importer<'a> {
                 // rendering only hasBackgroundColor + backgroundColor.
                 if class == "artboard" && self.legacy_transparent_artboards {
                     node.fills.clear();
-                    node.bindings.remove("sketchSourceGradients");
+                    node.bindings.remove(crate::sketch_keys::SOURCE_GRADIENTS);
                 }
                 if bool_at(layer, "hasBackgroundColor")
                     && let Some(bg) = layer.get("backgroundColor")
@@ -4248,12 +4249,10 @@ pub use sketch_symbols::{
 };
 #[path = "sketch_export.rs"]
 mod sketch_export;
-#[path = "sketch_export_compat.rs"]
-mod sketch_export_compat;
 #[path = "sketch_export_bake.rs"]
 mod sketch_export_bake;
-pub(crate) use sketch_export_compat::SketchExportRefusal;
-pub use sketch_export_compat::SketchExportOptions;
+#[path = "sketch_export_compat.rs"]
+mod sketch_export_compat;
 pub(crate) use sketch_export::text_layout_signature;
 #[allow(unused_imports)]
 use sketch_export::*;
@@ -4270,6 +4269,8 @@ pub use sketch_export::{
     export_fig, export_sketch, export_sketch_baked, export_sketch_baked_report,
     export_sketch_report, export_sketch_report_with_options, export_sketch_with_options,
 };
+pub use sketch_export_compat::SketchExportOptions;
+pub(crate) use sketch_export_compat::SketchExportRefusal;
 #[path = "sketch_image_appearance.rs"]
 mod sketch_image_appearance;
 pub use sketch_image_appearance::{

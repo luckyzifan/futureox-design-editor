@@ -26,6 +26,7 @@ export const LOCAL_PLUGIN_INSTALL_BYTES = 128 * 1024 * 1024
 const LOCAL_PLUGIN_WATCH_LIMIT = 128
 const LOCAL_PLUGIN_INSTALL_TEMP_PREFIX = '.plugin-install-'
 const LOCAL_PLUGIN_INSTALL_BACKUP_PREFIX = '.plugin-install-backup-'
+const LOCAL_PLUGIN_REMOVE_TEMP_PREFIX = '.plugin-remove-'
 const LOCAL_PLUGIN_INSTALL_COPY_CHUNK = 64 * 1024
 // A folder whose watch failed is watched again by the first scan after this long.
 const LOCAL_PLUGIN_WATCH_RETRY_MS = 5_000
@@ -790,6 +791,78 @@ export async function installLocalPluginFolder(sourcePath, { profileRoot } = {})
   }
 }
 
+const PLUGIN_REMOVE_INVALID_MESSAGE = 'The selected plugin cannot be removed.'
+const PLUGIN_REMOVE_NOT_FOUND_MESSAGE = 'The plugin is no longer installed.'
+const PLUGIN_REMOVE_FAILED_MESSAGE = 'Could not remove the local plugin.'
+
+function pluginRemoveError(code, message) {
+  return Object.assign(new Error(message), { code })
+}
+
+function isPluginRemoveError(error) {
+  return typeof error?.code === 'string' && error.code.startsWith('PLUGIN_REMOVE_')
+}
+
+/**
+ * Atomically remove one installed local plugin folder inside `<profileRoot>/plugins`.
+ * Verifies canonical containment, rejects symlinks/path traversal, and checks manifest
+ * identity before moving the folder out of the active plugins directory and deleting it.
+ */
+export async function removeLocalPluginFolder(targetRoot, { profileRoot, expectedId } = {}) {
+  if (typeof targetRoot !== 'string' || !targetRoot || typeof profileRoot !== 'string' || !profileRoot.trim()) {
+    throw pluginRemoveError('PLUGIN_REMOVE_INVALID', PLUGIN_REMOVE_INVALID_MESSAGE)
+  }
+  const pluginsDir = path.join(path.resolve(profileRoot), 'plugins')
+  let pluginsDirReal
+  try {
+    const dirStat = await lstat(pluginsDir)
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+      throw pluginRemoveError('PLUGIN_REMOVE_INVALID', PLUGIN_REMOVE_INVALID_MESSAGE)
+    }
+    pluginsDirReal = await realpath(pluginsDir)
+  } catch (error) {
+    if (isPluginRemoveError(error)) throw error
+    if (error?.code === 'ENOENT') throw pluginRemoveError('PLUGIN_REMOVE_NOT_FOUND', PLUGIN_REMOVE_NOT_FOUND_MESSAGE)
+    throw pluginRemoveError('PLUGIN_REMOVE_FAILED', PLUGIN_REMOVE_FAILED_MESSAGE)
+  }
+  const rel = path.relative(pluginsDirReal, targetRoot)
+  if (!rel || path.isAbsolute(rel) || path.basename(rel) !== rel || !pluginFolderName(rel)) {
+    throw pluginRemoveError('PLUGIN_REMOVE_INVALID', PLUGIN_REMOVE_INVALID_MESSAGE)
+  }
+  const targetPath = path.join(pluginsDirReal, rel)
+  let targetReal
+  try {
+    const targetStat = await lstat(targetPath)
+    if (targetStat.isSymbolicLink() || !targetStat.isDirectory()) {
+      throw pluginRemoveError('PLUGIN_REMOVE_INVALID', PLUGIN_REMOVE_INVALID_MESSAGE)
+    }
+    targetReal = await realpath(targetPath)
+  } catch (error) {
+    if (isPluginRemoveError(error)) throw error
+    if (error?.code === 'ENOENT') throw pluginRemoveError('PLUGIN_REMOVE_NOT_FOUND', PLUGIN_REMOVE_NOT_FOUND_MESSAGE)
+    throw pluginRemoveError('PLUGIN_REMOVE_FAILED', PLUGIN_REMOVE_FAILED_MESSAGE)
+  }
+  if (targetReal !== targetRoot || path.dirname(targetReal) !== pluginsDirReal) {
+    throw pluginRemoveError('PLUGIN_REMOVE_INVALID', PLUGIN_REMOVE_INVALID_MESSAGE)
+  }
+  if (typeof expectedId === 'string' && expectedId) {
+    let info
+    try { info = await readPluginFolderManifestIdentity(targetReal) } catch { info = null }
+    if (!info || info.parsed.id !== expectedId) {
+      throw pluginRemoveError('PLUGIN_REMOVE_NOT_FOUND', PLUGIN_REMOVE_NOT_FOUND_MESSAGE)
+    }
+  }
+  const trashPath = path.join(pluginsDirReal, `${LOCAL_PLUGIN_REMOVE_TEMP_PREFIX}${randomUUID()}`)
+  try {
+    await renameWithRetry(targetPath, trashPath)
+  } catch (error) {
+    if (error?.code === 'ENOENT') throw pluginRemoveError('PLUGIN_REMOVE_NOT_FOUND', PLUGIN_REMOVE_NOT_FOUND_MESSAGE)
+    throw pluginRemoveError('PLUGIN_REMOVE_FAILED', PLUGIN_REMOVE_FAILED_MESSAGE)
+  }
+  await rm(trashPath, { recursive: true, force: true }).catch(() => {})
+  return { folderName: rel }
+}
+
 async function watchSourceParent(folder, relative, folders, typeSource = false) {
   if (folders.size >= LOCAL_PLUGIN_WATCH_LIMIT) return
   let parent = path.dirname(path.resolve(folder, ...pluginRelativeParts(relative, typeSource)))
@@ -1520,6 +1593,22 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
       const entry = grants.get(id)
       if (!entry) throw Object.assign(new Error('Plugin folder is no longer authorized'), { code: 'PLUGIN_GRANT' })
       return [...entry.allowedDomains]
+    },
+    declaredRemovalTarget(id) {
+      const entry = grants.get(id)
+      if (!entry || entry.kind !== 'folder') {
+        throw pluginRemoveError('PLUGIN_REMOVE_NOT_FOUND', PLUGIN_REMOVE_NOT_FOUND_MESSAGE)
+      }
+      const activeDeclared = declared.get(entry.parsed.id)
+      if (!activeDeclared || activeDeclared.grant !== id || activeDeclared.root !== entry.root) {
+        throw pluginRemoveError('PLUGIN_REMOVE_NOT_FOUND', PLUGIN_REMOVE_NOT_FOUND_MESSAGE)
+      }
+      return {
+        id: entry.parsed.id,
+        name: entry.parsed.name,
+        root: entry.root,
+        storageScope: this.storageScope(id),
+      }
     },
     storageScope(id) {
       const entry = grants.get(id)

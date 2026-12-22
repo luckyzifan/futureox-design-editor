@@ -332,6 +332,9 @@ function __installSketchNativeTask(host) {
     contentsOfDirectoryAtPath_error: function () { return [] },
     createDirectoryAtPath_withIntermediateDirectories_attributes_error: function () { return false },
   } } }
+  if (typeof __installSketchBundleDataApis === 'function') {
+    __installSketchBundleDataApis(host, textOf, makeData)
+  }
   globalThis.NSProcessInfo = { processInfo: function () { return {
     environment: function () { return {} }, arguments: function () { return [] }, processIdentifier: function () { return 0 },
   } } }

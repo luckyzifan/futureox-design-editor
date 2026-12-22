@@ -187,6 +187,8 @@ export function supportsLayerRasterRegion(format: string) {
 
 export type LayerExportFormatOptions = {
   contentsOnly: boolean
+  /** Figma slice per-row option: include page background behind overlapping layers. Default true. */
+  includePageBackground: boolean
   useAbsoluteBounds: boolean
   colorProfile: LayerExportColorProfile
   svgIncludeId: boolean
@@ -227,7 +229,8 @@ export function readLayerExportOptions(doc: DesignDocument, node: DesignNode, in
     ? Math.max(1, Math.min(100, Math.round(rawCompression <= 1 ? rawCompression * 100 : rawCompression)))
     : 100
   return {
-    ...layerExportRegionFlags(fields),
+    ...layerExportRegionFlags(fields, node.exportSettings?.[index]?.includeBoundingBox === true),
+    includePageBackground: fields?.includePageBackground !== false,
     colorProfile: profile,
     svgIncludeId: fields?.svgIncludeId === true,
     svgOutlineText: fields?.svgOutlineText !== false,
@@ -254,6 +257,10 @@ export function setLayerExportOptions(
   if (patch.contentsOnly !== undefined) {
     if (patch.contentsOnly) delete entry.fields.contentsOnly
     else entry.fields.contentsOnly = false
+  }
+  if (patch.includePageBackground !== undefined) {
+    if (patch.includePageBackground) delete entry.fields.includePageBackground
+    else entry.fields.includePageBackground = false
   }
   if (patch.useAbsoluteBounds !== undefined) {
     if (patch.useAbsoluteBounds) entry.fields.useAbsoluteBounds = true

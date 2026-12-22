@@ -65,7 +65,7 @@ export async function copySelectionAsset(editor: Editor, format: 'png'|'svg'|'cs
     if (format === 'css') {
       const current = () => request.isCurrent() && interfacePreference.getSnapshot().uiMode === uiMode
       if (!current()) return
-      const {text,warnings} = sketchCssAttributes(request.document,request.page,[...request.selection])
+      const {text,warnings} = sketchCssAttributes(request.document,request.page,[...request.selection],{ includeLayoutDimensions: uiMode === 'figma' })
       assertClipboardSize(text)
       if (!current()) return
       const native = desktopBridge()?.clipboard

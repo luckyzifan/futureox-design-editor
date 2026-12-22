@@ -1397,7 +1397,12 @@ export function nodeInspectorCss(document: DesignDocument, pageId: string, nodeI
 
 /** Sketch copies appearance attributes for each selected layer. Scene CSS,
  * generated elements and HTML are unnecessary for clipboard declarations. */
-export function sketchCssAttributes(document:DesignDocument,pageId:string,nodeIds:string[]) {
+export function sketchCssAttributes(
+  document:DesignDocument,
+  pageId:string,
+  nodeIds:string[],
+  options?: { includeLayoutDimensions?: boolean },
+) {
   if (!nodeIds.length) throw new Error('Select at least one layer')
   const blocks: string[] = []
   const result = generateDesignCode(document,{pageId,nodeIds},(node,declarations,border) => {
@@ -1412,7 +1417,10 @@ export function sketchCssAttributes(document:DesignDocument,pageId:string,nodeId
         }
         continue
       }
-      if (/^(width|height|position|overflow|outline|border-radius|z-index):/.test(declaration) ||
+      const skipPattern = options?.includeLayoutDimensions
+        ? /^(position|outline|border-radius|z-index):/
+        : /^(width|height|position|overflow|outline|border-radius|z-index):/
+      if (skipPattern.test(declaration) ||
           declaration === 'opacity:1') continue
       lines.push(declaration.replace(/^([a-z-]+):/, '$1: ') + ';')
     }

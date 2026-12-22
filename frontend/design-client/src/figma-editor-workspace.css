@@ -992,6 +992,19 @@
   opacity: 1;
 }
 
+.editor-shell[data-ui-mode="figma"] .paint-color-row {
+  background: var(--workspace-field);
+  border-color: var(--workspace-border);
+  color: var(--workspace-text);
+}
+.editor-shell[data-ui-mode="figma"] .paint-color-row:has([aria-expanded="true"]) {
+  border-color: var(--workspace-accent);
+  background: var(--workspace-selected);
+}
+.editor-shell[data-ui-mode="figma"] .paint-color-row .paint-hex,
+.editor-shell[data-ui-mode="figma"] .paint-color-row .paint-opacity-trigger {
+  color: var(--workspace-text);
+}
 .editor-shell[data-ui-mode="figma"] .paint-color-row[data-inline-solid] {
   display: grid;
   grid-template-columns: auto minmax(54px, 1fr) 48px;
@@ -2631,12 +2644,12 @@
 .node-export-panel[data-ui-mode="figma"] .figma-export-scale-combo {
   display: inline-flex;
   align-items: center;
-  flex: 0 0 58px;
-  min-width: 54px;
+  flex: 0 0 74px;
+  min-width: 70px;
 }
 .node-export-panel[data-ui-mode="figma"] .figma-export-scale-combo > .number-field {
-  flex: 1 1 38px;
-  min-width: 34px;
+  flex: 1 1 54px;
+  min-width: 50px;
   border-top-right-radius: 0;
   border-bottom-right-radius: 0;
 }
@@ -2813,6 +2826,43 @@
   background: var(--workspace-panel);
   border-bottom-color: var(--workspace-border);
 }
+/* #5025: non-solid (gradient/image/pattern/video/mesh) paint rows share dark
+   field contrast instead of falling back to styles.css's light #f3f3f3 strip. */
+:root[data-figma-appearance="dark"] .editor-shell[data-ui-mode="figma"] .paint-color-row {
+  background: #383838;
+  border-color: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}
+:root[data-figma-appearance="dark"] .editor-shell[data-ui-mode="figma"] .paint-color-row:has([aria-expanded="true"]) {
+  background: rgba(12, 140, 233, 0.24);
+  border-color: var(--workspace-accent);
+}
+:root[data-figma-appearance="dark"] .editor-shell[data-ui-mode="figma"] .paint-color-row .paint-hex,
+:root[data-figma-appearance="dark"] .editor-shell[data-ui-mode="figma"] .paint-color-row .paint-opacity-trigger {
+  color: #ffffff;
+}
+:root[data-figma-appearance="dark"] .editor-shell[data-ui-mode="figma"] .paint-color-row .color-swatch-trigger {
+  border-color: rgba(255, 255, 255, 0.22);
+}
+/* #5019: dark-mode image adjust range tracks and thumbs keep clear contrast. */
+:root[data-figma-appearance="dark"] .property-color-popover input[type="range"]:not(.property-color-hue):not(.property-color-opacity),
+:root[data-figma-appearance="dark"] .image-adjust-sliders input[type="range"] {
+  appearance: none;
+  height: 12px;
+  border-radius: 999px;
+  background: #46464a;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+:root[data-figma-appearance="dark"] .property-color-popover input[type="range"]::-webkit-slider-thumb,
+:root[data-figma-appearance="dark"] .image-adjust-sliders input[type="range"]::-webkit-slider-thumb {
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 1px solid #1e1e1e;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
+}
 :root[data-figma-appearance="dark"] .property-color-popover[data-ui-mode="figma"] {
   background: #2c2c2c;
   color: #ffffff;
@@ -2915,18 +2965,75 @@
   opacity: 1;
 }
 
-.page-row.page-divider {
+:root[data-figma-appearance="dark"] .editor-shell[data-ui-mode="figma"] .layer-row[data-figma-component="true"].selected {
+  --figma-component-purple: #c49bff;
+  background: rgba(151, 71, 255, 0.28);
+  color: #ffffff;
+  box-shadow: inset 2px 0 0 #c49bff;
+}
+:root[data-figma-appearance="dark"] .editor-shell[data-ui-mode="figma"] .canvas-workspace > .figma-workspace-tools
+  :is(.tool-group > button, .tool-popover > button, .figma-toolbelt-mode > button):is(.active, [aria-pressed="true"], [aria-expanded="true"], [aria-checked="true"]):hover:not(:disabled) {
+  background: rgba(12, 140, 233, 0.42);
+  color: #ffffff;
+  box-shadow: inset 0 0 0 1px rgba(12, 140, 233, 0.65);
+}
+:root[data-figma-appearance="dark"] .editor-shell[data-ui-mode="figma"][data-dev-mode="on"] .canvas-workspace > .figma-workspace-tools [data-testid="figma-dev-tools"] > button[aria-pressed="true"] {
+  background: rgba(20, 174, 92, 0.24);
+  color: #6ee7a8;
+  box-shadow: inset 0 0 0 1px #14ae5c;
+}
+:root[data-figma-appearance="dark"] .editor-shell[data-ui-mode="figma"] .component-variant-badge {
+  background: rgba(151, 71, 255, 0.24);
+  color: #d8b4fe;
+}
+.file-menu .figma-menu-group {
+  border-top: 1px solid var(--workspace-border, rgba(0, 0, 0, 0.08));
+  margin-top: 2px;
+  padding-top: 2px;
+}
+.file-menu .figma-menu-group > summary {
+  cursor: pointer;
+  padding: 6px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--workspace-text);
+  border-radius: 5px;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.file-menu .figma-menu-group > summary:hover {
+  background: var(--workspace-hover);
+}
+.file-menu .figma-menu-group > summary::after {
+  content: '▸';
+  font-size: 10px;
+  color: var(--workspace-muted);
+}
+.file-menu .figma-menu-group[open] > summary::after {
+  content: '▾';
+}
+.file-menu .figma-menu-group-items {
+  display: flex;
+  flex-direction: column;
+  padding-left: 6px;
+}
+
+.page-row.page-divider-row {
   display: flex;
   align-items: center;
   min-height: 18px;
   padding-inline: 8px;
+  cursor: grab;
 }
 
-.page-row.page-divider .page-divider-line {
+.page-row.page-divider-row button.page-divider {
   flex: 1;
   border: 0;
   border-top: 1px solid var(--workspace-border, #e6e6e6);
   margin: 0;
+  cursor: inherit;
 }
 
 /* #4718: the effect card title truncated long English names ("Background …").

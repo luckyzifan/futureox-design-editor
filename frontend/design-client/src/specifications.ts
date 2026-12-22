@@ -12,6 +12,10 @@ export const specificationText = {
     tooLong: 'Markdown must fit in a 100,000-character text layer.',
     nameTooLong: 'Name must be at most 200 characters.',
     missingLayer: 'Layer not found or removed.',
+    discardTitle: 'Discard unsaved specification changes',
+    discardPrompt: 'You have unsaved changes. Discard them and close?',
+    keepEditing: 'Keep editing',
+    discard: 'Discard changes',
   },
   'zh-CN': {
     untitled: '未命名规格文档', create: '新建规格文档', insert: '插入规格文档',
@@ -21,6 +25,10 @@ export const specificationText = {
     tooLong: 'Markdown 需要放入最多 100,000 字符的文本图层。',
     nameTooLong: '名称最多 200 个字符。',
     missingLayer: '图层不存在或已移除。',
+    discardTitle: '放弃未保存的规格文档更改',
+    discardPrompt: '当前有未保存的 Markdown 内容，确定放弃更改并关闭吗？',
+    keepEditing: '继续编辑',
+    discard: '放弃更改',
   },
 } as const
 

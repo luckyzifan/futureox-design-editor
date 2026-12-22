@@ -496,6 +496,9 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "无": "None",
   "线条箭头": "Line arrow",
   "实心三角": "Filled triangle",
+  "反向三角": "Reversed triangle",
+  "形状": "Shape",
+  "包含背景色": "Include background",
   "实心圆": "Filled circle",
   "实心菱形": "Filled diamond",
   "实心方形": "Filled square",
@@ -1069,7 +1072,7 @@ export function stylePropertyLabel(field: 'fills' | 'strokes' | 'effects', index
   if (locale !== 'en') return detailSuffix ? `${titles[field]} ${index + 1} ${detailSuffix}` : `${titles[field]} ${index + 1}`
   const details: Record<string, string> = {
     '颜色': 'color', '不透明度 %': 'opacity %', '混合模式': 'blend mode', '渐变角度': 'gradient angle',
-    '图片适配': 'image fit', '粗细': 'width', '四边': 'sides', '上边粗细': 'top width', '右边粗细': 'right width', '下边粗细': 'bottom width', '左边粗细': 'left width', '位置': 'position', '端点': 'cap', '连接': 'join',
+    '图片适配': 'image fit', '粗细': 'width', '四边': 'sides', '上边粗细': 'top width', '右边粗细': 'right width', '下边粗细': 'bottom width', '左边粗细': 'left width', '位置': 'position', '端点': 'cap', '连接': 'join', '起点箭头': 'start marker', '终点箭头': 'end marker',
     '模糊': 'blur', '阴影颜色': 'shadow color', '偏移 X': 'offset X', '偏移 Y': 'offset Y', '扩展': 'spread',
     '强度 %': 'intensity %', '幅度': 'amount', '深度': 'depth', '倒角宽度': 'bevel width',
     '磨砂': 'frost', '折射 %': 'refraction %', '色散 %': 'dispersion %', '光线角度': 'light angle', '照明 %': 'light intensity',

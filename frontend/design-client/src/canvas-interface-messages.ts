@@ -1,4 +1,5 @@
 import { interfacePreference, type InterfaceLocale, type UiMode } from './interface-preference'
+import { shortcutPlatform, type ShortcutPlatform } from './shortcut-profiles'
 /** UI presentation only; identifiers, authored names and history labels stay unchanged. */
 const phrases = {
   devicePresets: ['设备与尺寸预设…', 'Device and size presets…'], editVector: ['编辑矢量', 'Edit vector'],
@@ -60,8 +61,25 @@ const phrases = {
   lineEndpointStart: ['拖动调整直线起点', 'Drag to move the line start'],
   lineEndpointEnd: ['拖动调整直线终点', 'Drag to move the line end'],
 } as const
-const catalog = (column: 0 | 1) => Object.fromEntries(Object.entries(phrases).map(([key, pair]) => [key, pair[column]])) as { readonly [K in keyof typeof phrases]: string }
-export const canvasText = { 'zh-CN': catalog(0), en: catalog(1) } as const
+const nonMacPhrases = {
+  penHint: ['单击角点，拖出曲线。Shift 45°，Alt 单侧手柄。Esc 保留开放路径。', 'Click corners, drag curves. Shift 45°, Alt for one handle. Esc keeps the open path.'],
+  penToolHint: ['单击角点 · 拖出曲线 · Shift 45° · Alt 单侧 · Esc 完成', 'Click corners · Drag curves · Shift 45° · Alt one side · Esc finishes'],
+  rotateOrigin: ['拖动旋转中心 · 双击复位 · Alt+R 显示/隐藏', 'Drag the rotation origin · Double-click to reset · Alt+R show/hide'],
+} as const
+type PlatformSensitiveKey = keyof typeof nonMacPhrases
+const catalog = (locale: InterfaceLocale) => {
+  const column: 0 | 1 = locale === 'en' ? 1 : 0
+  const entries = Object.fromEntries(Object.entries(phrases).map(([key, pair]) => [key, pair[column]])) as Record<keyof typeof phrases, string>
+  for (const key of Object.keys(nonMacPhrases) as PlatformSensitiveKey[]) {
+    Object.defineProperty(entries, key, {
+      enumerable: true,
+      configurable: true,
+      get: () => canvasPhrase(key, locale),
+    })
+  }
+  return entries as { readonly [K in keyof typeof phrases]: string }
+}
+export const canvasText = { 'zh-CN': catalog('zh-CN'), en: catalog('en') } as const
 
 const sketchCanvasEnglish = {
   subtract: 'Subtract',
@@ -70,7 +88,16 @@ const sketchCanvasEnglish = {
 } as const
 
 /** Mode-specific canvas chrome. The shared English catalog follows Figma UI3. */
-export function canvasPhrase<K extends keyof typeof phrases>(key: K, locale: InterfaceLocale, uiMode: UiMode = 'figma'): string {
+export function canvasPhrase<K extends keyof typeof phrases>(
+  key: K,
+  locale: InterfaceLocale,
+  uiMode: UiMode = 'figma',
+  platform: ShortcutPlatform = shortcutPlatform(),
+): string {
+  const column: 0 | 1 = locale === 'en' ? 1 : 0
+  if (platform !== 'mac' && Object.prototype.hasOwnProperty.call(nonMacPhrases, key)) {
+    return nonMacPhrases[key as PlatformSensitiveKey][column]
+  }
   if (locale !== 'en') return phrases[key][0]
   if (uiMode === 'sketch' && Object.prototype.hasOwnProperty.call(sketchCanvasEnglish, key))
     return sketchCanvasEnglish[key as keyof typeof sketchCanvasEnglish]

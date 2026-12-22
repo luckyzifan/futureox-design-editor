@@ -167,7 +167,7 @@ export type Paint = {
 export type WidthPoint = { position: number; left: number; right: number }
 export type DynamicStroke = { frequency: number; wiggle: number; smoothen: number; seed?: number }
 export type CornerStyle = 'angled' | 'inside-square' | 'inside-arc'
-export type StrokeMarker = 'none' | 'arrow' | 'triangle' | 'circle' | 'diamond' | 'square' | 'bar'
+export type StrokeMarker = 'none' | 'arrow' | 'triangle' | 'reversed-triangle' | 'circle' | 'diamond' | 'square' | 'bar'
 export type Stroke = {
   /** Sketch widths per border, clockwise from the top. */
   sideWeights?: [number, number, number, number]
@@ -962,6 +962,16 @@ export const stroke = (color = '#303344', width = 2): Stroke => ({
   align: 'center',
   cap: 'round',
   join: 'round',
+  dash: '',
+  visible: true,
+})
+export const figmaDefaultStroke = (): Stroke => ({
+  id: uid(),
+  paint: paint('#000000'),
+  width: 1,
+  align: 'inside',
+  cap: 'butt',
+  join: 'miter',
   dash: '',
   visible: true,
 })

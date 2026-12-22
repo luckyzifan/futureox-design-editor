@@ -153,6 +153,18 @@ export function ExportFramesPdfDialog({ editor, onClose }: { editor: Editor; onC
     return row && list.current?.contains(row) ? row.dataset.pdfFrameId : undefined
   }
 
+  function dragScrollContainer(element: HTMLElement): HTMLElement {
+    let current: HTMLElement | null = element
+    while (current && current !== element.ownerDocument.body) {
+      const overflowY = current.ownerDocument.defaultView?.getComputedStyle(current).overflowY
+      if ((overflowY === 'auto' || overflowY === 'scroll') && current.scrollHeight > current.clientHeight + 1) {
+        return current
+      }
+      current = current.parentElement
+    }
+    return element.closest<HTMLElement>('.dialog-body') ?? element
+  }
+
   function finishDrag(event: PointerEvent, drop = false) {
     const active = drag.current
     if (active?.pointerId !== event.pointerId) return
@@ -445,10 +457,11 @@ export function ExportFramesPdfDialog({ editor, onClose }: { editor: Editor; onC
                 onPointerMove={event => {
                   const active = drag.current
                   if (active?.pointerId !== event.pointerId) return
-                  const bounds = event.currentTarget.getBoundingClientRect()
+                  const scroller = dragScrollContainer(event.currentTarget)
+                  const bounds = scroller.getBoundingClientRect()
                   if (event.clientX >= bounds.left && event.clientX <= bounds.right) {
-                    if (event.clientY < bounds.top + 16) event.currentTarget.scrollTop -= 12
-                    else if (event.clientY > bounds.bottom - 16) event.currentTarget.scrollTop += 12
+                    if (event.clientY < bounds.top + 16) scroller.scrollTop -= 12
+                    else if (event.clientY > bounds.bottom - 16) scroller.scrollTop += 12
                   }
                   const target = frameAtPoint(event)
                   setDropTarget(target === active.frameId ? undefined : target)

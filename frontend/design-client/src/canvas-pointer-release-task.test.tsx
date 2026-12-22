@@ -84,9 +84,9 @@ type ReleaseCounters = {
   reactCommits: ProfilerRow[]
 }
 
-async function renderScene(count = 40) {
+async function renderScene(count = 40, initialView: { x: number; y: number; zoom: number } = { x: 0, y: 0, zoom: 1 }) {
   const parts = scene(count)
-  editor.load(parts.doc); editor.set({ view: { x: 0, y: 0, zoom: 1 }, snap: false, snapPixels: false })
+  editor.load(parts.doc); editor.set({ view: initialView, snap: false, snapPixels: false })
   // Tag every subscriber (React and non-React) with an invocation counter.
   let listenerSerial = 0
   let notificationsTotal = 0
@@ -237,13 +237,16 @@ function expectReleaseCeiling(attribution: ReleaseCounters) {
 }
 
 test('plain page-level move release: task attribution', async () => {
-  const scene = await renderScene(40); currentScene = scene
-  await beginMove({ x: 1560, y: 440 })
-  for (let i = 1; i <= 8; i++) { await act(async () => pointer('pointermove', 1560 + i * 6, 440 + i * 3)); await flushFrames() }
+  // Pan camera so mover (world 1500..1620) starts well inside the 1000px viewport (clientX 560..616),
+  // avoiding unintended right-edge autoscroll during normal drag attribution (#5055).
+  const scene = await renderScene(40, { x: -1000, y: 0, zoom: 1 }); currentScene = scene
+  await beginMove({ x: 560, y: 440 })
+  for (let i = 1; i <= 8; i++) { await act(async () => pointer('pointermove', 560 + i * 6, 440 + i * 3)); await flushFrames() }
   const notificationsBeforeRelease = scene.notificationsTotal()
-  const attribution = await attributeRelease(() => pointer('pointerup', 1616, 464))
+  const attribution = await attributeRelease(() => pointer('pointerup', 616, 464))
   expect(editor.interactionActive).toBe(false)
   expect(editor.state.doc).not.toBe(scene.authoredBase)
+  expect(editor.state.view.x).toBe(-1000)
   expect(editor.state.doc.nodes[scene.mover.id].transform).toEqual([1, 0, 0, 1, 1556, 424])
   report('plain-move', { ...attribution, listeners: scene.listenerTotal(), notificationsDuringDrag: notificationsBeforeRelease })
   expectReleaseCeiling(attribution)
@@ -251,27 +254,30 @@ test('plain page-level move release: task attribution', async () => {
 })
 
 test('release with changed modifiers (receipt mismatch): task attribution', async () => {
-  const scene = await renderScene(40); currentScene = scene
-  await beginMove({ x: 1560, y: 440 })
-  for (let i = 1; i <= 8; i++) { await act(async () => pointer('pointermove', 1560 + i * 6, 440 + i * 3)); await flushFrames() }
+  const scene = await renderScene(40, { x: -1000, y: 0, zoom: 1 }); currentScene = scene
+  await beginMove({ x: 560, y: 440 })
+  for (let i = 1; i <= 8; i++) { await act(async () => pointer('pointermove', 560 + i * 6, 440 + i * 3)); await flushFrames() }
   const notificationsBeforeRelease = scene.notificationsTotal()
-  const attribution = await attributeRelease(() => pointer('pointerup', 1616, 464, { metaKey: true }))
+  const attribution = await attributeRelease(() => pointer('pointerup', 616, 464, { metaKey: true }))
   expect(editor.interactionActive).toBe(false)
   expect(editor.state.doc).not.toBe(scene.authoredBase)
+  expect(editor.state.view.x).toBe(-1000)
   report('modifier-move', { ...attribution, listeners: scene.listenerTotal(), notificationsDuringDrag: notificationsBeforeRelease })
   expectReleaseCeiling(attribution)
   await expectUndoRestores(scene.authoredBase)
 })
 
 test('move into a frame release: task attribution', async () => {
-  const scene = await renderScene(40); currentScene = scene
-  await beginMove({ x: 1560, y: 440 })
-  // Move the rectangle from the page root into the board frame area.
-  for (let i = 1; i <= 10; i++) { await act(async () => pointer('pointermove', 1560 - i * 120, 440)); await flushFrames() }
+  const scene = await renderScene(40, { x: -650, y: 0, zoom: 1 }); currentScene = scene
+  await beginMove({ x: 910, y: 440 })
+  // Move the rectangle from the page root into the board frame area while staying inside the 1000px viewport.
+  for (let i = 1; i <= 8; i++) { await act(async () => pointer('pointermove', 910 - i * 90, 440)); await flushFrames() }
   const notificationsBeforeRelease = scene.notificationsTotal()
-  const attribution = await attributeRelease(() => pointer('pointerup', 360, 440))
+  const attribution = await attributeRelease(() => pointer('pointerup', 190, 440))
   expect(editor.interactionActive).toBe(false)
   expect(editor.state.doc).not.toBe(scene.authoredBase)
+  expect(editor.state.view.x).toBe(-650)
+  expect(editor.state.doc.pages[0].children).not.toContain(scene.mover.id)
   report('frame-move', {
     ...attribution, listeners: scene.listenerTotal(), notificationsDuringDrag: notificationsBeforeRelease,
     moverReparented: !editor.state.doc.pages[0].children.includes(scene.mover.id),
@@ -285,15 +291,16 @@ test('move into a frame release: task attribution', async () => {
  * runs finish placement + commit (+ notice). Pins the broadcast count a
  * release task is allowed to produce. */
 test('alt-drag duplication release: task attribution', async () => {
-  const scene = await renderScene(40); currentScene = scene
-  await beginMove({ x: 1560, y: 440 })
-  for (let i = 1; i <= 4; i++) { await act(async () => pointer('pointermove', 1560 + i * 6, 440 + i * 3)); await flushFrames() }
+  const scene = await renderScene(40, { x: -1000, y: 0, zoom: 1 }); currentScene = scene
+  await beginMove({ x: 560, y: 440 })
+  for (let i = 1; i <= 4; i++) { await act(async () => pointer('pointermove', 560 + i * 6, 440 + i * 3)); await flushFrames() }
   // Hold Option mid-gesture: the duplication restart publishes the copy set.
-  await act(async () => pointer('pointermove', 1600, 470, { altKey: true })); await flushFrames()
-  await act(async () => pointer('pointermove', 1606, 473, { altKey: true })); await flushFrames()
+  await act(async () => pointer('pointermove', 600, 470, { altKey: true })); await flushFrames()
+  await act(async () => pointer('pointermove', 606, 473, { altKey: true })); await flushFrames()
   const notificationsBeforeRelease = scene.notificationsTotal()
-  const attribution = await attributeRelease(() => pointer('pointerup', 1612, 476, { altKey: true }))
+  const attribution = await attributeRelease(() => pointer('pointerup', 612, 476, { altKey: true }))
   expect(editor.interactionActive).toBe(false)
+  expect(editor.state.view.x).toBe(-1000)
   // The committed gesture keeps originals and adds one duplicated root.
   const pageChildren = editor.state.doc.pages[0].children
   expect(pageChildren.length).toBe(scene.doc.pages[0].children.length + 1)
@@ -304,5 +311,22 @@ test('alt-drag duplication release: task attribution', async () => {
   expect(attribution.notifications).toBe(2)
   report('duplication-move', { ...attribution, listeners: scene.listenerTotal(), notificationsDuringDrag: notificationsBeforeRelease })
   expectReleaseCeiling(attribution)
+  await expectUndoRestores(scene.authoredBase)
+})
+
+test('edge-autoscroll move release pans the camera and composes committed world position with viewport screen coordinates (#5055)', async () => {
+  const scene = await renderScene(40, { x: -1000, y: 0, zoom: 1 }); currentScene = scene
+  await beginMove({ x: 560, y: 440 })
+  // Hold pointer near the right edge (> 1000 - 28) across several frames to drive edge autoscroll.
+  await act(async () => pointer('pointermove', 995, 440))
+  for (let i = 1; i <= 5; i++) await flushFrames(i * 16)
+  await act(async () => pointer('pointerup', 995, 440))
+  expect(editor.interactionActive).toBe(false)
+  expect(editor.state.view.x).toBeLessThan(-1000)
+  const mover = editor.state.doc.nodes[scene.mover.id]
+  const screenCenterX = mover.transform[4] + mover.width / 2 + editor.state.view.x
+  const screenCenterY = mover.transform[5] + mover.height / 2 + editor.state.view.y
+  expect(screenCenterX).toBeCloseTo(995, 6)
+  expect(screenCenterY).toBeCloseTo(440, 6)
   await expectUndoRestores(scene.authoredBase)
 })

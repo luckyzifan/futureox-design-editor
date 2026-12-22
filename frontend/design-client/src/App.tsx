@@ -1,3 +1,4 @@
+import { createExportActions } from './app-export-actions'
 import { serializeDocumentJson } from './document-compact-json'
 import { webPath } from './web-path'
 import { pageDivider } from './fig-document'
@@ -14,7 +15,7 @@ import { localizeEditHistoryLabel, translateProfessional } from './professional-
 import { FramePresetPanel } from './FramePresetPanel'
 import { SketchInsertionDialog, type SketchInsertionAnchor } from './SketchInsertionDialog'
 import { SketchDetachDialog } from './SketchDetachDialog'
-import { SketchImageAppearanceDialog, isSketchImageAppearanceRefusal, type SketchImageAppearancePrompt } from './SketchImageAppearanceDialog'
+import { SketchImageAppearanceDialog, type SketchImageAppearancePrompt } from './SketchImageAppearanceDialog'
 import { ExportRefusalChoiceDialog, type ExportRefusalChoicePrompt } from './ExportRefusalChoiceDialog'
 import { SketchSymbolDialog, type SketchSymbolTarget } from './SketchSymbolDialog'
 import { SketchMakeGridDialog } from './SketchMakeGridDialog'
@@ -74,6 +75,7 @@ import type { SourceWorkspace } from './LargeDocumentWorkspace'
 const LargeDocumentWorkspace = lazy(() => import('./LargeDocumentWorkspace').then(m => ({ default: m.LargeDocumentWorkspace })))
 import { SketchLibraryLocate } from './SketchLibraryLocate'
 import { sketchOpenBlock } from './sketch-library-locate'
+import { unmatchedEditableSourceFontRequests } from './font-management'
 import { exportFdInWorker, importSketchWithLibraries, preparedImportFormat } from './import-file-worker'
 import { SourcePageInspector } from './SourcePageInspector'
 import { nativeSketchCapabilities } from './native-sketch-capabilities'
@@ -123,7 +125,7 @@ import { ReviewsPanel } from './ReviewsPanel'
 import { WorkspaceTabs } from './WorkspaceTabs'
 import { PendingEditContext } from './pending-edit-context'
 import { isTextEditorKeepAliveTarget } from './TextEditor'
-import { cancelPendingOperations, commitPendingEdits, hasPendingEdits, subscribePendingEdits } from './pending-edits'
+import { cancelPendingOperations, commitPendingEdits, hasPendingEdits, pendingEditOwnsTarget, subscribePendingEdits } from './pending-edits'
 import { registerChromeCommands } from './chrome-commands'
 import { modalOwnsKeyboard } from './modal-keyboard'
 import type { DesignToolsTab } from './DesignTools'
@@ -148,11 +150,10 @@ import { dispatchEditorCommand, resolveDesktopEditorCommand, type EditorCommand 
 import { localizedToolLabel } from './tool-registry'
 import { canvasText } from './canvas-interface-messages'
 import { useFigExportReview } from './FigExportReview'
-import { figPresetOmissionMessage, fileMenuText } from './file-menu-messages'
-import { sketchExportBlockedLayers, sketchExportFailureNotice, sketchExportFailureText, sketchExportFallbackKind, sketchExportNoticeText } from './sketch-export-failure-text'
-import { bilingual, sketchBakedReadyText, sketchExportPathsReadyText, sketchExportReadyBaseText, sketchImageAppearanceReadyText, sketchNoPageRasterizeError, sketchRasterizedPngText } from './sketch-compat-messages'
-import { DEFAULT_SKETCH_MESH_RASTER_SIZE, sketchExportMeshPresent, useSketchExportReview } from './SketchExportReview'
-import { figExportDiscardableRefusal, figExportFailureNotice, figExportFailureText } from './fig-export-failure-text'
+import { fileMenuText } from './file-menu-messages'
+
+import { useSketchExportReview } from './SketchExportReview'
+
 import { canvasMenuItems } from './canvas-menu-model'
 import { ActivityBanner, EmptyCanvas } from './ActivityBanner'
 import { DocumentOpening, documentOpeningSuppressesCanvasLoading, openingMatches, useDocumentOpening, type DocumentOpeningStage } from './document-opening'
@@ -235,11 +236,12 @@ import { reportDesktopProgress } from './desktop-progress'
 import { guidesLockedPreference } from './guides-preferences'
 import { refreshSketchData } from './sketch-data'
 import { exportDocument, exportDocumentAsync, readDesignFile } from './persistence'
-import { saveSingleExportBytes } from './export-delivery'
+
 import { createImportedCopy } from './import-identity'
-import { exportFigInWorker, exportFigRelaxedInWorker, exportSketchBakedInWorker, exportSketchImageAppearanceInWorker, exportSketchReportInWorker } from './import-file-worker'
+
 import { ImportOwner, importStep, type ImportRequest } from './import-ownership'
 import { AppDesignToolbar } from './AppDesignToolbar'
+import { FigmaMainMenuSections, figmaFileSectionLabel } from './FigmaMainMenuSections'
 import {
   figmaDrawExtraTools,
   figmaDrawPaintTools,
@@ -252,7 +254,7 @@ import {
   utilityToolItems,
 } from './app-tool-catalog'
 import { useSketchWorkspaceActions } from './useSketchWorkspaceActions'
-import { ExportOwner, commitExportEdits, type ExportRequest } from './export-ownership'
+import { ExportOwner } from './export-ownership'
 export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWorkspace}={}) {
   const workspaceCanvas = useRef<HTMLDivElement>(null)
   const previewCanvas = source?.canvas ?? workspaceCanvas
@@ -643,10 +645,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   const [sketchImageAppearanceBusy, setSketchImageAppearanceBusy] = useState(false)
   const exportAsset = useSyncExternalStore(exports.subscribe, exports.getSnapshot)
   useEffect(() => {
-    void desktop?.setGuidesLocked?.(guidesLockedPreference.getSnapshot()).catch(() => {})
+    void desktop?.setGuidesLocked?.(guidesLockedPreference.getSnapshot()).catch(error => { recordLocalError('desktop', error) })
   }, [desktop])
   useEffect(() => {
-    if (showHome) void desktop?.clearRepresentedFile?.().catch(() => {})
+    if (showHome) void desktop?.clearRepresentedFile?.().catch(error => { recordLocalError('desktop', error) })
   }, [desktop, showHome])
   useLayoutEffect(() => {
     exports.activate(editor)
@@ -685,308 +687,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     setMenu(false)
     setPrintDialogMode(mode)
   }), [editor])
-  async function generateExport(format: 'svg' | 'png' | 'visual-svg') {
-    const trace = beginEditorAction(editor, CanvasAction.export, ActionSource.menu, 310)
-    try {
-    let request: ExportRequest | null = null
-    try {
-      if (!commitExportEdits(editor)) { trace.result(ActionOutcome.blocked, ActionReason.validation); return }
-      request = exports.begin(editor, `menu:${format}`)
-      if (!request) { trace.result(ActionOutcome.blocked, ActionReason.busy); editor.notify('已有导出任务正在进行，请等待完成后再导出', { key: 'exportBusy' }); return }
-      editor.notify('正在生成导出预览…', { key: 'exportPreviewGenerating' })
-      const module = await import('./export')
-      if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
-      const result = format === 'visual-svg'
-        ? await module.exportVisualSvg(request.document, request.page)
-        : await module.exportImage(request.document, request.page, format, format === 'svg' ? 1 : 2, undefined, request.signal)
-      if (exports.publish(request, result)) { trace.result(ActionOutcome.observed); editor.notify('导出文件已生成', { key: 'exportFileReady' }) } else trace.result(ActionOutcome.cancelled, ActionReason.superseded)
-    } catch (error) { trace.result(ActionOutcome.rejected, ActionReason.validation);
-      if (!request || request.isCurrent()) { desktopPet.event('error'); editor.notify(String(error)) }
-    } finally { if (request) exports.finish(request) }
-    } finally { trace.finish() }
-  }
-  async function generateSketchExport() {
-    const trace = beginEditorAction(editor, CanvasAction.export, ActionSource.menu, 311)
-    try {
-    if (!commitExportEdits(editor)) { trace.result(ActionOutcome.blocked, ActionReason.validation); return }
-    const request = exports.begin(editor, 'menu:sketch')
-    if (!request) { trace.result(ActionOutcome.blocked, ActionReason.busy); editor.notify('已有导出任务正在进行，请等待完成后再导出', { key: 'exportBusy' }); return }
-    setMenu(false)
-    const library = libraryWorkspace.library
-    const sketchDocument = library ? {...request.document,id:library.id} : request.document
-    try {
-      editor.notify('正在生成 Sketch 兼容文件…', { key: 'sketchExportGenerating' })
-      const hasMesh = sketchExportMeshPresent(sketchDocument)
-      let meshRasterSize = DEFAULT_SKETCH_MESH_RASTER_SIZE
-      let report = await exportSketchReportInWorker(sketchDocument, request.signal, { meshRasterSize })
-      if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
-      if (report.notices.length || hasMesh) {
-        const choice = await sketchReview.approve(report.notices, request.signal, { hasMesh })
-        if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
-        if (!choice.approved) { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
-        if (hasMesh && choice.meshRasterSize !== meshRasterSize) {
-          meshRasterSize = choice.meshRasterSize
-          report = await exportSketchReportInWorker(sketchDocument, request.signal, { meshRasterSize })
-          if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
-        }
-      }
-      const { bytes, notices } = report
-      const saved = await saveSingleExportBytes(`${request.document.name}.sketch`, bytes, { locale })
-      if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
-      if (saved.status === 'cancelled') { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
-      if (saved.status !== 'ok') { trace.result(ActionOutcome.rejected, ActionReason.validation); desktopPet.event('error'); editor.notify(saved.message); return }
-      trace.result(ActionOutcome.observed)
-      desktopPet.event('export')
-      const nodes=Object.values(request.document.nodes)
-      const grid=nodes.some(node=>node.layout?.mode==='grid')
-      const paths=nodes.some(node=>node.instance && Object.values(node.instance.overrides)
-        .some(fields=>fields.network || fields.vectorGeometry))
-      const noticesText = notices.length ? ' ' + notices.map(notice => sketchExportNoticeText(notice, locale)).join(' ') : ''
-      if (paths) {
-        notifySketchReady(sketchExportPathsReadyText(grid, locale) + noticesText)
-      } else if (grid) {
-        const message = sketchExportReadyBaseText('grid', locale) + noticesText
-        if (notices.length) notifySketchReady(message)
-        else editor.notify(message, { key: 'sketchExportReadyStaticGrid' })
-      } else if (notices.length) {
-        notifySketchReady(sketchExportReadyBaseText('notices', locale) + noticesText)
-      } else {
-        editor.notify(sketchExportReadyBaseText('plain', locale), { key: 'sketchExportReadyCompatibility' })
-      }
-    } catch (error) {
-      trace.result(ActionOutcome.rejected, ActionReason.validation)
-      if (request.isCurrent()) {
-        if (isSketchImageAppearanceRefusal(error)) {
-          desktopPet.event('error')
-          setSketchImageAppearance({
-            document: sketchDocument,
-            session: editor.sessionGeneration,
-            version: editor.state.version,
-          })
-        } else {
-          const localized = sketchExportFailureText(error, locale, id => request.document.nodes[id]?.name)
-          const fallback = sketchExportFallbackKind(error)
-          if (fallback) {
-            desktopPet.event('error')
-            setExportRefusalChoice({
-              kind: 'sketch',
-              fallback,
-              document: sketchDocument,
-              pageId: request.document.pages.some(page => page.id === editor.state.page) ? editor.state.page : request.document.pages[0]?.id,
-              label: request.document.name,
-              session: editor.sessionGeneration,
-              version: editor.state.version,
-              reason: localized ?? sketchExportFailureNotice(error, locale),
-              blockedLayers: sketchExportBlockedLayers(error, request.document, locale),
-            })
-            return
-          }
-          notifySketchExportFailure(error)
-        }
-      } else notifyDiscardedExport(request.signal.aborted)
-    }
-    finally { exports.finish(request) }
-    } finally { trace.finish() }
-  }
-  async function generateSketchImageAppearanceExport(prompt: SketchImageAppearancePrompt) {
-    if (prompt.completed) return
-    if (sketchImageAppearanceBusy) { editor.notify('已有导出任务正在进行，请等待完成后再导出', { key: 'exportBusy' }); return }
-    if (editor.sessionGeneration !== prompt.session || editor.state.version !== prompt.version) {
-      setSketchImageAppearance(null)
-      editor.notify('文档在导出拒绝后已修改，请检查当前图层并重新导出。', { key: 'exportStaleRefusal' })
-      return
-    }
-    const trace = beginEditorAction(editor, CanvasAction.export, ActionSource.menu, 3646)
-    let request: ExportRequest | null = null
-    setSketchImageAppearanceBusy(true)
-    try {
-      request = exports.begin(editor, 'menu:sketch-image-appearance')
-      if (!request) { trace.result(ActionOutcome.blocked, ActionReason.busy); editor.notify('已有导出任务正在进行，请等待完成后再导出', { key: 'exportBusy' }); return }
-      const {bytes, affectedLayers} = await exportSketchImageAppearanceInWorker(prompt.document, request.signal)
-      if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
-      const saved = await saveSingleExportBytes(`${prompt.document.name}.sketch`, bytes, { locale })
-      if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
-      if (saved.status === 'cancelled') { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
-      if (saved.status !== 'ok') { trace.result(ActionOutcome.rejected, ActionReason.validation); desktopPet.event('error'); editor.notify(saved.message); return }
-      setSketchImageAppearance(current => current === prompt ? {...current, completed: affectedLayers} : current)
-      notifySketchReady(sketchImageAppearanceReadyText(affectedLayers.length, locale))
-      desktopPet.event('export')
-      trace.result(ActionOutcome.observed)
-    } catch (error) {
-      trace.result(ActionOutcome.rejected, ActionReason.validation)
-      if (request?.isCurrent()) await notifySketchExportFailure(error)
-      else if (request) notifyDiscardedExport(request.signal.aborted)
-    } finally {
-      if (request) exports.finish(request)
-      setSketchImageAppearanceBusy(false)
-      trace.finish()
-    }
-  }
-  /** Successful Sketch flows carry their full localized sentence (including
-   * per-layer notices) so the English status presentation never drops details. */
-  function notifySketchReady(message: string) {
-    editor.notify(message, { key: 'sketchExportReadyNotices', error: message })
-  }
-  /** A failed Sketch export must remain visible until the user acts, even when
-   * the worker/kernel error is not a known refusal token. */
-  async function notifySketchExportFailure(error: unknown, notifyPet = true) {
-    if (notifyPet) desktopPet.event('error')
-    editor.notify(sketchExportFailureNotice(error, 'zh-CN'), {
-      key: 'sketchExportFailed', error: sketchExportFailureNotice(error, 'en'),
-    })
-  }
-  /** A failed native `.fig` export must remain visible until the user acts. */
-  function notifyFigExportFailure(error: unknown, notifyPet = true) {
-    if (notifyPet) desktopPet.event('error')
-    editor.notify(figExportFailureNotice(error, 'zh-CN'), {
-      key: 'figExportFailed', error: figExportFailureNotice(error, 'en'),
-    })
-  }
-  function notifyExportBusy() {
-    editor.notify('已有导出任务正在进行，请等待完成后再导出', { key: 'exportBusy' })
-  }
-  /** A finished or failed export whose request is no longer current must never
-   * end silently: the progress note disappears and no file is written. */
-  function notifyDiscardedExport(aborted: boolean) {
-    editor.notify(
-      aborted ? '导出已取消' : '导出期间文档或选区发生变化，本次结果已丢弃，未写出任何文件。请重新导出。',
-      aborted ? { key: 'exportCancelled' } : { key: 'exportDiscarded' },
-    )
-  }
-  async function generateFigExport() {
-    const trace = beginEditorAction(editor, CanvasAction.export, ActionSource.menu, 315)
-    let request: ExportRequest | null = null
-    try {
-      if (!commitExportEdits(editor)) { trace.result(ActionOutcome.blocked, ActionReason.validation); return }
-      request = exports.begin(editor, 'menu:fig')
-      if (!request) { trace.result(ActionOutcome.blocked, ActionReason.busy); notifyExportBusy(); return }
-      setMenu(false)
-      editor.notify('正在生成原生 .fig 文件…', { key: 'figExportGenerating' })
-      const { bytes, omittedPresetFormats, fidelityNotes } = await exportFigInWorker(request.document, request.signal)
-      if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
-      if (fidelityNotes?.length) {
-        const approved = await figReview.approve(fidelityNotes, request.signal)
-        if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
-        if (!approved) { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
-      }
-      const saved = await saveSingleExportBytes(`${request.document.name || 'design'}.fig`, bytes, { locale })
-      if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
-      if (saved.status === 'cancelled') { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
-      if (saved.status !== 'ok') { trace.result(ActionOutcome.rejected, ActionReason.validation); desktopPet.event('error'); editor.notify(saved.message); return }
-      trace.result(ActionOutcome.observed)
-      desktopPet.event('export')
-      editor.notify(omittedPresetFormats.length
-        ? figPresetOmissionMessage(omittedPresetFormats, locale)
-        : locale === 'en' ? 'Native .fig archive exported.' : '原生 .fig 文件已生成')
-    } catch (error) {
-      trace.result(ActionOutcome.rejected, ActionReason.validation)
-      if (!request || request.isCurrent()) {
-        desktopPet.event('error')
-        const localized = figExportFailureText(error, locale)
-        if (figExportDiscardableRefusal(error)) {
-          const document = request?.document ?? editor.state.doc
-          setExportRefusalChoice({
-            kind: 'fig',
-            document,
-            label: document.name || 'design',
-            session: editor.sessionGeneration,
-            version: editor.state.version,
-            reason: localized ?? figExportFailureNotice(error, locale),
-          })
-        }
-        notifyFigExportFailure(error, false)
-      }
-      else notifyDiscardedExport(request.signal.aborted)
-    }
-    finally {
-      if (request) exports.finish(request)
-      trace.finish()
-    }
-  }
-  async function generateRefusalChoiceExport(prompt: ExportRefusalChoicePrompt) {
-    if (exportRefusalChoiceBusy) { notifyExportBusy(); return }
-    if (editor.sessionGeneration !== prompt.session || editor.state.version !== prompt.version) {
-      setExportRefusalChoice(null)
-      editor.notify('文档在导出拒绝后已修改，请检查当前图层并重新导出。', { key: 'exportStaleRefusal' })
-      return
-    }
-    const trace = beginEditorAction(editor, CanvasAction.export, ActionSource.menu, 3646)
-    let request: ExportRequest | null = null
-    setExportRefusalChoiceBusy(true)
-    try {
-      request = exports.begin(editor, 'menu:export-refusal-choice')
-      if (!request) { trace.result(ActionOutcome.blocked, ActionReason.busy); notifyExportBusy(); return }
-      if (prompt.kind === 'fig') {
-        const { bytes, discardedFeatures, fidelityNotes, omittedPresetFormats } = await exportFigRelaxedInWorker(prompt.document, request.signal, prompt.pageId)
-        if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
-        // The strict encoder reports its first refusal. Review the entire
-        // compatibility copy before writing, including any additional losses.
-        setExportRefusalChoice(null)
-        const approved = await figReview.approve([...discardedFeatures, ...(fidelityNotes ?? [])], request.signal)
-        if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
-        if (!approved) { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
-        const saved = await saveSingleExportBytes(`${prompt.label || 'design'}.fig`, bytes, { locale })
-        if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
-        if (saved.status === 'cancelled') { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
-        if (saved.status !== 'ok') { trace.result(ActionOutcome.rejected, ActionReason.validation); desktopPet.event('error'); editor.notify(saved.message); return }
-        trace.result(ActionOutcome.observed)
-        desktopPet.event('export')
-        const summary = locale === 'en' ? 'Compatibility .fig copy exported.' : '已导出兼容 .fig 副本。'
-        editor.notify(omittedPresetFormats.length ? figPresetOmissionMessage(omittedPresetFormats, locale) : summary)
-      } else if (prompt.fallback === 'rasterize-png') {
-        const pageId = prompt.pageId && prompt.document.pages.some(page => page.id === prompt.pageId)
-          ? prompt.pageId : prompt.document.pages[0]?.id
-        if (!pageId) throw new Error(sketchNoPageRasterizeError(locale))
-        const { exportImage } = await import('./export')
-        const asset = await exportImage(prompt.document, pageId, 'png', 1, undefined, request.signal)
-        if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
-        const png = new Uint8Array(await asset.blob.arrayBuffer())
-        const saved = await saveSingleExportBytes(`${prompt.label || 'design'}.png`, png, { locale, mimeType: 'image/png' })
-        if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
-        if (saved.status === 'cancelled') { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
-        if (saved.status !== 'ok') { trace.result(ActionOutcome.rejected, ActionReason.validation); desktopPet.event('error'); editor.notify(saved.message); return }
-        trace.result(ActionOutcome.observed)
-        desktopPet.event('export')
-        setExportRefusalChoice(null)
-        notifySketchReady(sketchRasterizedPngText(saved.displayName || 'PNG', locale))
-      } else {
-        const hasMesh = sketchExportMeshPresent(prompt.document)
-        let meshRasterSize = DEFAULT_SKETCH_MESH_RASTER_SIZE
-        let report = await exportSketchBakedInWorker(prompt.document, request.signal, { meshRasterSize })
-        if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
-        if (report.notices.length || hasMesh) {
-          const choice = await sketchReview.approve(report.notices, request.signal, { hasMesh })
-          if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
-          if (!choice.approved) { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
-          if (hasMesh && choice.meshRasterSize !== meshRasterSize) {
-            meshRasterSize = choice.meshRasterSize
-            report = await exportSketchBakedInWorker(prompt.document, request.signal, { meshRasterSize })
-            if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
-          }
-        }
-        const { bytes, baked, notices } = report
-        const saved = await saveSingleExportBytes(`${prompt.label || 'design'}.sketch`, bytes, { locale })
-        if (!request.isCurrent()) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); notifyDiscardedExport(request.signal.aborted); return }
-        if (saved.status === 'cancelled') { trace.result(ActionOutcome.cancelled); notifyDiscardedExport(true); return }
-        if (saved.status !== 'ok') { trace.result(ActionOutcome.rejected, ActionReason.validation); desktopPet.event('error'); editor.notify(saved.message); return }
-        trace.result(ActionOutcome.observed)
-        desktopPet.event('export')
-        setExportRefusalChoice(null)
-        const noticesText = notices.length ? ' ' + notices.map(notice => sketchExportNoticeText(notice, locale)).join(' ') : ''
-        notifySketchReady(sketchBakedReadyText(baked, locale) + noticesText)
-      }
-    } catch (error) {
-      trace.result(ActionOutcome.rejected, ActionReason.validation)
-      if (!request || request.isCurrent()) {
-        if (prompt.kind === 'fig') notifyFigExportFailure(error)
-        else await notifySketchExportFailure(error)
-      } else notifyDiscardedExport(request.signal.aborted)
-    } finally {
-      if (request) exports.finish(request)
-      setExportRefusalChoiceBusy(false)
-      trace.finish()
-    }
-  }
+  const { generateExport, generateSketchExport, generateFigExport, generateSketchImageAppearanceExport, generateRefusalChoiceExport } = createExportActions({
+    editor, locale, exports, setSketchImageAppearance, setExportRefusalChoice, exportRefusalChoiceBusy, setExportRefusalChoiceBusy,
+    figReview, sketchReview, sketchImageAppearanceBusy, setSketchImageAppearanceBusy,
+    setMenu: open => setMenu(open), currentLibrary: () => libraryWorkspace.library,
+  })
   function handleRefreshSketchData() {
     if (!commitPendingEdits(editor)) return
     try {
@@ -1395,7 +1100,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     setShowAnimation(false)
     publishLiveAnimationSample(editor, null)
     setShowHistory(false)
-    setHistoryCreateMilestone(false)
+    setHistoryCreateMilestone(false); setSpecification(null)
   }, [editor.sessionGeneration])
   // Body-portaled backdrops read the shell's mode attributes through <body>
   // instead of document-wide body:has(...) selectors.
@@ -2984,7 +2689,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       flushSync(() => setShowSettings(false))
       // Pause the host's 20s unresponsive-renderer watchdog while the user
       // reads the save-confirmation dialog or waits for a large save to finish.
-      void desktop.acknowledgeClose?.({ requestId, state: 'awaiting-user' }).catch(() => {})
+      void desktop.acknowledgeClose?.({ requestId, state: 'awaiting-user' }).catch(error => { recordLocalError('desktop', error) })
       void (ready && desktopSession ? desktopSession.requestClose() : Promise.resolve(false))
         .then(async (approved) => {
           const allow = approved && !!desktopSession?.closeReady
@@ -3121,7 +2826,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   }
   function closeOrphanLargeResult(result: DesktopResult<LargeDocumentStatus> | undefined) {
     if (desktop?.largeDocument && result?.status === 'ok') {
-      void desktop.largeDocument.close({ owner: result.owner, expectedRevision: result.revision }).catch(() => {})
+      void desktop.largeDocument.close({ owner: result.owner, expectedRevision: result.revision }).catch(error => { recordLocalError('desktop', error) })
     }
   }
   async function handleDelegatedNativeOpen(
@@ -3429,7 +3134,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     renderWorkbench={workspace=><App sourceWorkspace={workspace}/>}
     onExit={file=>{onLargeOpening('failed');setLargeDocument(null);if(file)queueMicrotask(()=>void importDesignFile(file))}}
     onPrepareWindowClose={async requestId=>{
-      void desktop.acknowledgeClose?.({ requestId, state: 'awaiting-user' }).catch(() => {})
+      void desktop.acknowledgeClose?.({ requestId, state: 'awaiting-user' }).catch(error => { recordLocalError('desktop', error) })
       const approved=!!desktopSession&&await desktopSession.requestClose()
       const allow=approved&&!!desktopSession?.closeReady
       if(!allow){
@@ -3548,7 +3253,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     { label: english ? 'Document' : '文档', items: [
       { label: english ? 'Styles' : '样式', icon: Palette, active: false, activate: () => setShowTools('styles') },
       { label: english ? 'Libraries' : '资源库', icon: LibraryBig, active: false, activate: openLibraries },
-      { label: english ? 'Motion' : '动效', icon: Clapperboard, active: false, activate: () => { setFigmaDrawMode(false); setShowAnimation(true) } },
+      { label: english ? 'Motion' : '动效', icon: Clapperboard, active: showAnimation, activate: () => { setFigmaDrawMode(false); setShowAnimation(v => !v) } },
       { label: english ? 'Plugins' : '插件', icon: Puzzle, active: false, disabled: !!source || !!largeDocument, activate: () => setPluginPanelView('plugins') },
     ] },
   ] : []
@@ -3576,11 +3281,11 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               onSelectBlurStop={selectBlurStop} onEditBlur={editBlur}
               onPreviewSketchStart={sketchDocumentInspector ? requestSketchPreview : undefined}
               onOpenDocumentColors={(sketchDocumentInspector || (uiMode === 'figma' && !sourceBrowsing && !s.selection.length)) ? handleOpenDocumentColors : undefined}
-              onOpenDocumentFonts={sketchDocumentInspector ? handleOpenDocumentFonts : undefined}
+              onOpenDocumentFonts={(sketchDocumentInspector || uiMode === 'figma') ? handleOpenDocumentFonts : undefined}
               onOpenPageVariables={uiMode === 'figma' && !sourceBrowsing ? openVariablesWorkspace : undefined}
               onOpenPageStyles={uiMode === 'figma' && !sourceBrowsing ? handleOpenPageStyles : undefined}
               onOpenPageExport={uiMode === 'figma' && !sourceBrowsing ? handleOpenPageExport : undefined}
-              onRelaunchPlugin={handleRelaunchPlugin} /></Suspense>
+              onEditSpecification={openSpecification} onRelaunchPlugin={handleRelaunchPlugin} /></Suspense>
       </PendingEditContext.Provider>
   const exitVectorEdit = () => {
     void activateTool(editor, 'select').then(() => {
@@ -3655,7 +3360,24 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
   )
   const hideLeftChrome = figmaChromeHidden || !showLayers || uiMinimized
   const hideRightChrome = figmaChromeHidden || (!agentDockDocked && !selectionShowsInspector)
+  const missingFontCount = useMemo(() => {
+    if (showHome || source) return 0
+    const names = new Set<string>()
+    for (const req of unmatchedEditableSourceFontRequests(s.doc)) names.add(req.name)
+    return names.size
+  }, [showHome, source, s.doc])
   const workspaceStatus = <>
+    {missingFontCount > 0 && uiMode === 'figma' && (
+      <button
+        type="button"
+        className="header-missing-fonts-badge"
+        data-testid="header-missing-fonts-badge"
+        title={({ en: `${missingFontCount} missing font(s) — click to replace`, 'zh-CN': `${missingFontCount} 个缺失字体 — 点击替换` } as const)[locale]}
+        onClick={handleOpenDocumentFonts}
+      >
+        {({ en: `Missing fonts (${missingFontCount})`, 'zh-CN': `缺失字体 (${missingFontCount})` } as const)[locale]}
+      </button>
+    )}
     <span
       className={`save-status ${saveStatusDetail ? 'error' : ''}`}
       title={saveStatusTitle}
@@ -3767,7 +3489,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         if (showHome && target.closest('.local-home,.settings-backdrop')) return
         const penCanvas = editor.state.tool === 'pen' && target.closest('[data-testid="canvas"]') && !target.closest('button,input,select,textarea')
         const richTextInspector = !!globalThis.document?.querySelector('.rich-text-editor') && isTextEditorKeepAliveTarget(target)
-        if (!(e.button === 0 && (panelRecoveryEntry(target) || canRefocusPendingPanelInput(target))) && !penCanvas && target !== document.activeElement && !target.closest('.rich-text-editor') && !richTextInspector && !commitPendingEdits(editor)) {
+        if (!(e.button === 0 && (panelRecoveryEntry(target) || canRefocusPendingPanelInput(target))) && !penCanvas && target !== document.activeElement && !pendingEditOwnsTarget(editor, target) && !target.closest('.rich-text-editor') && !richTextInspector && !commitPendingEdits(editor)) {
           e.preventDefault(); e.stopPropagation(); return
         }
         if (!ready || switching || (transitionBlocksInput && !target.closest('[data-desktop-dialog],[data-workspace-tabs],[data-locale-switch]') && !openingNavigation(target,true))) {
@@ -3782,7 +3504,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         const penCanvas = editor.state.tool === 'pen' && (e.target as Element).closest('[data-testid="canvas"]')
         const nudgeKey = keyboardNudgeOwnsKey(editor, e.nativeEvent) && !shortcutTargetOwnsKeyboard(e.target)
         const richTextInspector = !!globalThis.document?.querySelector('.rich-text-editor') && isTextEditorKeepAliveTarget(e.target as Element)
-        if (!((e.key === 'Enter' || e.key === ' ') && panelRecoveryEntry(e.target as Element)) && !penCanvas && !nudgeKey && !(e.target as Element).closest('input,textarea,select,.rich-text-editor') && !richTextInspector && !commitPendingEdits(editor)) {
+        if (!((e.key === 'Enter' || e.key === ' ') && panelRecoveryEntry(e.target as Element)) && !penCanvas && !nudgeKey && !(e.target as Element).closest('input,textarea,select,.rich-text-editor') && !pendingEditOwnsTarget(editor, e.target as Element) && !richTextInspector && !commitPendingEdits(editor)) {
           e.preventDefault(); e.stopPropagation(); return
         }
         if (!ready || switching || (transitionBlocksInput && !(e.target as Element).closest('[data-desktop-dialog],[data-workspace-tabs],[data-locale-switch]') && !openingNavigation(e.target as Element))) {
@@ -4026,179 +3748,75 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
               <Search size={15} />{commandSearchLabels.title}
               <kbd>{shortcutLabels('open-command-search', shortcutContext)}</kbd>
             </button>
-            <button type="button" onClick={() => { setMenu(false); openSketchAgentsToggle() }}>
-              {locale === 'en' ? 'Show or Hide Agents' : '显示或隐藏代理'}
-              <kbd>{shortcutLabels('sketch-toggle-agents', shortcutContext)}</kbd>
-            </button>
-            <button type="button" onClick={() => { setMenu(false); openSketchAgentsSession() }}>
-              {locale === 'en' ? 'Start or Resume Session' : '开始或恢复会话'}
-              <kbd>{shortcutLabels('sketch-start-agent-session', shortcutContext)}</kbd>
-            </button>
-            <button
-              onClick={() => {
-                void createNewDocument(blankForLocale(interfacePreference.getSnapshot().locale))
-              }}
-            >
-              <Plus size={15} />
-              {panelText.newDesign}
-            </button>
-            {desktopSession ? <>
-              <button type="button" disabled={!ready || desktopStatus.busy} onClick={() => { fileImports.invalidate(); setMenu(false); setShowCatalog(true) }}>
-                <FolderOpen size={15} />{menuText.projectFolder}
+            {uiMode === 'sketch' && <>
+              <button type="button" onClick={() => { setMenu(false); openSketchAgentsToggle() }}>
+                {locale === 'en' ? 'Show or Hide Agents' : '显示或隐藏代理'}
+                <kbd>{shortcutLabels('sketch-toggle-agents', shortcutContext)}</kbd>
               </button>
-              <button type="button" disabled={!ready || desktopStatus.busy} onClick={() => { setMenu(false); void openLocalDesign().catch(error => editor.notify(error instanceof Error ? error.message : String(error))) }}>
-                <FolderOpen size={15} />{menuText.openLocalDesign} <kbd>{formatShortcutCombo(uiMode === 'sketch' && shortcutContext.platform === 'mac' && desktopSession?.supportsWorkspace ? 'Mod+Shift+O' : 'Mod+O', shortcutContext.platform)}</kbd>
+              <button type="button" onClick={() => { setMenu(false); openSketchAgentsSession() }}>
+                {locale === 'en' ? 'Start or Resume Session' : '开始或恢复会话'}
+                <kbd>{shortcutLabels('sketch-start-agent-session', shortcutContext)}</kbd>
               </button>
-              <button type="button" disabled={!ready || desktopStatus.busy} onClick={() => { fileImports.invalidate(); setMenu(false); void desktopSession.recover() }}>
-                {menuText.recover}
-              </button>
-            </> : <button onClick={() => void openLocalFiles()}>
-              <FolderOpen size={15} />{menuText.localFilesTrash}
-            </button>}
-            <div className="render-quality" role="group" aria-label={menuText.renderQuality}>
-              <span>{menuText.renderQualityShort}</span>
-              <button
-                aria-pressed={(s.doc.rasterProfile || 'analytic') === 'analytic'}
-                disabled={!!s.doc.colorManagement}
-                title={s.doc.colorManagement ? menuText.wideGamutTitle : undefined}
-                onClick={() =>
-                  editor.change('标准渲染质量', (d) => {
-                    d.rasterProfile = 'analytic'
-                  })
-                }
-              >
-                {menuText.standardQuality}
-              </button>
-              <button
-                aria-pressed={s.doc.rasterProfile === 'figma'}
-                onClick={() =>
-                  editor.change('精细渲染质量', (d) => {
-                    d.rasterProfile = 'figma'
-                  })
-                }
-              >
-                {menuText.fineQuality}
-              </button>
-              <button
-                aria-pressed={s.doc.rasterProfile === 'figmaSoftware'}
-                aria-label={menuText.figmaExportQuality}
-                title={menuText.figmaQualityTitle}
-                onClick={() =>
-                  editor.change('Figma 软件光栅渲染', (d) => {
-                    d.rasterProfile = 'figmaSoftware'
-                  })
-                }
-              >
-                {menuText.figmaExportQuality}
-              </button>
-            </div>
-            <button type="button"
-              disabled={!ready || switching || desktopStatus.busy || !!source?.busy || !!source?.locked}
-              onClick={() => { setMenu(false); saveCurrentDesign() }}>
-              {source ? menuText.saveChanges : menuText.saveDesign} <kbd>{formatShortcutCombo('Mod+S', shortcutContext.platform)}</kbd>
-            </button>
-            {desktopSession?.supportsWorkspace && !source && <button type="button"
-              disabled={!ready || switching || desktopStatus.busy} onClick={() => { setMenu(false); void desktopSession.duplicateDocument() }}>
-              {menuText.duplicateDocument} {uiMode === 'sketch' && <kbd>{formatShortcutCombo('Mod+Shift+S', shortcutContext.platform)}</kbd>}
-            </button>}
-            {desktopSession && desktopStatus.sourceName && !source && <button type="button"
-              disabled={!ready || switching || desktopStatus.busy} onClick={() => { setMenu(false); void desktopSession.revert() }}>
-              {menuText.revertToSaved}
-            </button>}
-            <button
-              disabled={!ready || desktopStatus.busy}
-              onClick={() => {
-                if(source){setMenu(false);void source.exportFile()}
-                else if (desktopSession) { setMenu(false); void desktopSession.save(true) }
-                else void switchDocument(
-                  { ...structuredClone(s.doc), id: uid(), name: duplicateName(s.doc.name, locale === 'en' ? 'en' : 'zh-CN') },
-                  undefined, false,
-                )
-              }}
-            >
-              <Plus size={15} />
-              {source ? menuText.exportFull : menuText.exportCopy}
-              {desktopSession?.supportsWorkspace && !source &&
-                <kbd>{formatShortcutCombo(uiMode === 'sketch' ? 'Mod+Alt+Shift+S' : 'Mod+Shift+S', shortcutContext.platform)}</kbd>}
-            </button>
-            <button
-              onClick={() => {
-                fileImports.invalidate()
-                importMode.current = 'open'
-                file.current?.click()
-                setMenu(false)
-              }}
-            >
-              <FolderOpen size={15} />
-              {menuText.importFormats}
-            </button>
-            <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => {
-              setMenu(false)
-              void dispatchEditorCommand(editor, 'place-image')
-            }}>
-              <ImagePlus size={15} />
-              {menuText.placeImage}
-              <kbd>{formatShortcutCombo('Mod+Shift+K', shortcutContext.platform)}</kbd>
-            </button>
-            {!source&&desktop?.largeDocument&&<button type="button" disabled={!ready||switching||desktopStatus.busy||editor.interactionActive} onClick={()=>{if(!commitPendingEdits(editor))return;setMenu(false);setLargeDocument({ openingToken: beginOpening('open') })}}>{menuText.openLarge}</button>}
-            {uiMode === 'sketch' && (['inspect', 'edit'] as const).map(mode => <button type="button" key={mode}
-              disabled={!ready || switching || desktopStatus.busy || s.busy || editor.interactionActive || !sketchCapabilities[mode]}
-              title={sketchCapabilities[mode] ? (mode === 'inspect' ? menuText.sketchInspectTitle : menuText.sketchEditTitle) : menuText.sketchUnavailable}
-              onClick={() => { if (!commitPendingEdits(editor)) return; fileImports.invalidate(); setMenu(false); setSketchMode(mode) }}>
-              {mode === 'inspect' ? menuText.inspectSketch : menuText.editSketch}
-            </button>)}
-            <button disabled={!ready || switching || desktopStatus.busy} onClick={() => {
-              fileImports.invalidate()
-              importMode.current = 'append'
-              file.current?.click()
-              setMenu(false)
-            }}><Plus size={15} />{menuText.appendCanvas}</button>
-            <hr />
-            <button
-              onClick={() => {
-                void switchDocument(demo())
-              }}
-            >
-              {menuText.openSample}
-            </button>
-            {uiMode === 'sketch' && <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => {
-              if (!commitPendingEdits(editor)) return
-              setMenu(false)
-              setShowSketchData(true)
-            }}>{menuText.sketchData}</button>}
-            <button type="button" disabled={!ready || exportAsset !== null}
-              title={menuText.exportFigTitle}
-              onClick={() => void generateFigExport()}>{menuText.exportFig}</button>
-            <button type="button" disabled={!ready || exportAsset !== null}
-              title={menuText.exportSketchTitle}
-              onClick={() => void generateSketchExport()}>{menuText.exportSketch}</button>
-            <button type="button" disabled={!s.selection.length} onClick={() => { openExportPanel('selection-presets'); setMenu(false) }}>
-              {menuText.exportSelectedLayers}
-            </button>
-            <button type="button" onClick={() => { void generateExport('visual-svg'); setMenu(false) }}>{menuText.exportVisualSvg}</button>
-            <button type="button" onClick={() => { openExportPanel('assets'); setMenu(false) }}>
-              {menuText.exportAllAssets}
-              <kbd>{formatShortcutCombo('Mod+Shift+E', shortcutContext.platform)}</kbd>
-            </button>
-            <button onClick={() => { openExportPanel(); setMenu(false) }}>{menuText.exportImages}</button>
-            <button type="button" onClick={() => { setShowFramesPdf(true); setMenu(false) }}>{menuText.exportFramesPdf}</button>
-            <button type="button" onClick={() => { setPrintDialogMode('page-setup'); setMenu(false) }}>{menuText.pageSetup}</button>
-            <button type="button" onClick={() => { setPrintDialogMode('print'); setMenu(false) }}>
-              {menuText.printDocument}
-              {uiMode !== 'sketch' && <kbd>{formatShortcutCombo('Mod+P', shortcutContext.platform)}</kbd>}
-            </button>
-            {(['svg', 'png'] as const).map((format) => (
-              <button
-                key={format}
-                onClick={() => {
-                  void generateExport(format)
-                  setMenu(false)
-                }}
-              >
-                {locale === 'en' ? 'Export' : '导出'} {format.toUpperCase()}
-                {format === 'png' ? ' @2x' : ''}
-              </button>
-            ))}
+            </>}
+            {(() => {
+              const fileActions = <>
+                <button onClick={() => { void createNewDocument(blankForLocale(interfacePreference.getSnapshot().locale)) }}>
+                  <Plus size={15} />{panelText.newDesign}
+                </button>
+                {desktopSession ? <>
+                  <button type="button" disabled={!ready || desktopStatus.busy} onClick={() => { fileImports.invalidate(); setMenu(false); setShowCatalog(true) }}>
+                    <FolderOpen size={15} />{menuText.projectFolder}
+                  </button>
+                  <button type="button" disabled={!ready || desktopStatus.busy} onClick={() => { setMenu(false); void openLocalDesign().catch(error => editor.notify(error instanceof Error ? error.message : String(error))) }}>
+                    <FolderOpen size={15} />{menuText.openLocalDesign} <kbd>{formatShortcutCombo(uiMode === 'sketch' && shortcutContext.platform === 'mac' && desktopSession?.supportsWorkspace ? 'Mod+Shift+O' : 'Mod+O', shortcutContext.platform)}</kbd>
+                  </button>
+                  <button type="button" disabled={!ready || desktopStatus.busy} onClick={() => { fileImports.invalidate(); setMenu(false); void desktopSession.recover() }}>{menuText.recover}</button>
+                </> : <button onClick={() => void openLocalFiles()}><FolderOpen size={15} />{menuText.localFilesTrash}</button>}
+                {uiMode === 'sketch' && <div className="render-quality" role="group" aria-label={menuText.renderQuality}>
+                  <span>{menuText.renderQualityShort}</span>
+                  <button aria-pressed={(s.doc.rasterProfile || 'analytic') === 'analytic'} disabled={!!s.doc.colorManagement} title={s.doc.colorManagement ? menuText.wideGamutTitle : undefined} onClick={() => editor.change('标准渲染质量', (d) => { d.rasterProfile = 'analytic' })}>{menuText.standardQuality}</button>
+                  <button aria-pressed={s.doc.rasterProfile === 'figma'} onClick={() => editor.change('精细渲染质量', (d) => { d.rasterProfile = 'figma' })}>{menuText.fineQuality}</button>
+                  <button aria-pressed={s.doc.rasterProfile === 'figmaSoftware'} aria-label={menuText.figmaExportQuality} title={menuText.figmaQualityTitle} onClick={() => editor.change('Figma 软件光栅渲染', (d) => { d.rasterProfile = 'figmaSoftware' })}>{menuText.figmaExportQuality}</button>
+                </div>}
+                <button type="button" disabled={!ready || switching || desktopStatus.busy || !!source?.busy || !!source?.locked} onClick={() => { setMenu(false); saveCurrentDesign() }}>
+                  {source ? menuText.saveChanges : menuText.saveDesign} <kbd>{formatShortcutCombo('Mod+S', shortcutContext.platform)}</kbd>
+                </button>
+                {desktopSession?.supportsWorkspace && !source && <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => { setMenu(false); void desktopSession.duplicateDocument() }}>
+                  {menuText.duplicateDocument} {uiMode === 'sketch' && <kbd>{formatShortcutCombo('Mod+Shift+S', shortcutContext.platform)}</kbd>}
+                </button>}
+                {desktopSession && desktopStatus.sourceName && !source && <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => { setMenu(false); void desktopSession.revert() }}>{menuText.revertToSaved}</button>}
+                <button disabled={!ready || desktopStatus.busy} onClick={() => {
+                  if (source) { setMenu(false); void source.exportFile() }
+                  else if (desktopSession) { setMenu(false); void desktopSession.save(true) }
+                  else void switchDocument({ ...structuredClone(s.doc), id: uid(), name: duplicateName(s.doc.name, locale === 'en' ? 'en' : 'zh-CN') }, undefined, false)
+                }}>
+                  <Plus size={15} />{source ? menuText.exportFull : menuText.exportCopy}
+                  {desktopSession?.supportsWorkspace && !source && <kbd>{formatShortcutCombo(uiMode === 'sketch' ? 'Mod+Alt+Shift+S' : 'Mod+Shift+S', shortcutContext.platform)}</kbd>}
+                </button>
+                <button onClick={() => { fileImports.invalidate(); importMode.current = 'open'; file.current?.click(); setMenu(false) }}><FolderOpen size={15} />{menuText.importFormats}</button>
+                <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => { setMenu(false); void dispatchEditorCommand(editor, 'place-image') }}><ImagePlus size={15} />{menuText.placeImage}<kbd>{formatShortcutCombo('Mod+Shift+K', shortcutContext.platform)}</kbd></button>
+                {!source && desktop?.largeDocument && <button type="button" disabled={!ready || switching || desktopStatus.busy || editor.interactionActive} onClick={() => { if (!commitPendingEdits(editor)) return; setMenu(false); setLargeDocument({ openingToken: beginOpening('open') }) }}>{menuText.openLarge}</button>}
+                {uiMode === 'sketch' && (['inspect', 'edit'] as const).map(mode => <button type="button" key={mode} disabled={!ready || switching || desktopStatus.busy || s.busy || editor.interactionActive || !sketchCapabilities[mode]} title={sketchCapabilities[mode] ? (mode === 'inspect' ? menuText.sketchInspectTitle : menuText.sketchEditTitle) : menuText.sketchUnavailable} onClick={() => { if (!commitPendingEdits(editor)) return; fileImports.invalidate(); setMenu(false); setSketchMode(mode) }}>{mode === 'inspect' ? menuText.inspectSketch : menuText.editSketch}</button>)}
+                <button disabled={!ready || switching || desktopStatus.busy} onClick={() => { fileImports.invalidate(); importMode.current = 'append'; file.current?.click(); setMenu(false) }}><Plus size={15} />{menuText.appendCanvas}</button>
+                <hr />
+                <button onClick={() => { void switchDocument(demo()) }}>{menuText.openSample}</button>
+                {uiMode === 'sketch' && <button type="button" disabled={!ready || switching || desktopStatus.busy} onClick={() => { if (!commitPendingEdits(editor)) return; setMenu(false); setShowSketchData(true) }}>{menuText.sketchData}</button>}
+                <button type="button" disabled={!ready || exportAsset !== null} title={menuText.exportFigTitle} onClick={() => void generateFigExport()}>{menuText.exportFig}</button>
+                <button type="button" disabled={!ready || exportAsset !== null} title={menuText.exportSketchTitle} onClick={() => void generateSketchExport()}>{menuText.exportSketch}</button>
+                <button type="button" disabled={!s.selection.length} onClick={() => { openExportPanel('selection-presets'); setMenu(false) }}>{menuText.exportSelectedLayers}</button>
+                <button type="button" onClick={() => { void generateExport('visual-svg'); setMenu(false) }}>{menuText.exportVisualSvg}</button>
+                <button type="button" onClick={() => { openExportPanel('assets'); setMenu(false) }}>{menuText.exportAllAssets}<kbd>{formatShortcutCombo('Mod+Shift+E', shortcutContext.platform)}</kbd></button>
+                <button onClick={() => { openExportPanel(); setMenu(false) }}>{menuText.exportImages}</button>
+                <button type="button" onClick={() => { setShowFramesPdf(true); setMenu(false) }}>{menuText.exportFramesPdf}</button>
+                <button type="button" onClick={() => { setPrintDialogMode('page-setup'); setMenu(false) }}>{menuText.pageSetup}</button>
+                <button type="button" onClick={() => { setPrintDialogMode('print'); setMenu(false) }}>{menuText.printDocument}{uiMode !== 'sketch' && <kbd>{formatShortcutCombo('Mod+P', shortcutContext.platform)}</kbd>}</button>
+                {(['svg', 'png'] as const).map((format) => <button key={format} onClick={() => { void generateExport(format); setMenu(false) }}>{locale === 'en' ? 'Export' : '导出'} {format.toUpperCase()}{format === 'png' ? ' @2x' : ''}</button>)}
+              </>
+              return uiMode === 'figma' ? <>
+                <details className="figma-menu-group" data-figma-menu-section="file" open><summary>{figmaFileSectionLabel(locale)}</summary><div className="figma-menu-group-items">{fileActions}</div></details>
+                <FigmaMainMenuSections editor={editor} locale={locale} shortcutContext={shortcutContext} close={() => setMenu(false)} openSettings={openSettings} />
+              </> : fileActions
+            })()}
       </WorkspaceFileMenu>}
       <input
         ref={file}
@@ -4548,7 +4166,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
             returnFocus={fileMenuTrigger.current} onClose={() => { setPluginPanelView(null); setPluginLaunch(null) }} />
         </Suspense>
       </ErrorBoundary>}
-      {specification && <ErrorBoundary variant="panel" label={specificationText[locale].edit} onClose={() => setSpecification(null)}>
+      {specification && !showHome && specification.session === editor.sessionGeneration && specification.documentId === s.doc.id && <ErrorBoundary variant="panel" label={specificationText[locale].edit} onClose={() => setSpecification(null)}>
         <Suspense fallback={null}><SpecificationDialog key={specification.node.id} editor={editor} session={specification}
           onClose={() => setSpecification(null)} /></Suspense>
       </ErrorBoundary>}

@@ -1,4 +1,4 @@
-import { useCallback, useDeferredValue, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { X } from 'lucide-react'
 import { pageOfNode } from './canvas-navigation'
 import type { Editor } from './engine'
@@ -30,10 +30,38 @@ export function SpecificationDialog({ editor, session, onClose }: {
   const [name, setName] = useState(session.node.name)
   const [markdown, setMarkdown] = useState(session.node.text)
   const [failure, setFailure] = useState('')
+  const [confirmDiscard, setConfirmDiscard] = useState(false)
   const preview = useDeferredValue(markdown)
   const titleId = useId(), source = useRef<HTMLTextAreaElement>(null), backdrop = useRef<HTMLDivElement>(null)
+  const keepEditingBtn = useRef<HTMLButtonElement>(null)
   useModalOwnership(backdrop, source)
   const isInsert = session.mode === 'insert'
+  const isDirty = name !== session.node.name || markdown !== session.node.text
+  const closeRef = useRef(onClose)
+  closeRef.current = onClose
+  useEffect(() => {
+    if (editor.sessionGeneration !== session.session || snapshot.doc.id !== session.documentId) {
+      closeRef.current()
+    }
+  }, [editor.sessionGeneration, snapshot.doc.id, session.session, session.documentId])
+  useEffect(() => {
+    if (confirmDiscard) keepEditingBtn.current?.focus({ preventScroll: true })
+  }, [confirmDiscard])
+  const requestClose = useCallback(() => {
+    if (isDirty) {
+      setConfirmDiscard(true)
+      return
+    }
+    onClose()
+  }, [isDirty, onClose])
+  const handleEscape = useCallback(() => {
+    if (confirmDiscard) {
+      setConfirmDiscard(false)
+      source.current?.focus({ preventScroll: true })
+      return
+    }
+    requestClose()
+  }, [confirmDiscard, requestClose])
   const knownNodeIds = useMemo(() => new Set(Object.keys(snapshot.doc.nodes)), [snapshot.doc])
   const selectCanvasNode = useCallback((nodeId: string) => {
     const doc = editor.state.doc
@@ -91,18 +119,18 @@ export function SpecificationDialog({ editor, session, onClose }: {
     else setFailure(outcome.status === 'rejected' ? outcome.message : copy.stale)
   }
   return <div className="specification-backdrop" ref={backdrop}
-    onPointerDown={event => { if (event.target === event.currentTarget) onClose() }}>
+    onPointerDown={event => { if (event.target === event.currentTarget) requestClose() }}>
     <section role="dialog" aria-modal="true" aria-labelledby={titleId} className="specification-editor"
-      tabIndex={-1} onKeyDown={event => modalKeyDown(event, onClose)}>
+      tabIndex={-1} onKeyDown={event => modalKeyDown(event, handleEscape)}>
       <header>
         <h2 id={titleId}>{isInsert ? copy.insert : copy.edit}</h2>
-        <button type="button" className="dialog-close-btn" aria-label={copy.cancel} onClick={onClose}><X size={15} /></button>
+        <button type="button" className="dialog-close-btn" aria-label={copy.cancel} onClick={requestClose}><X size={15} /></button>
         <label>{copy.name}<input maxLength={MAX_SPECIFICATION_NAME_LENGTH} value={name}
-          onChange={event => { setName(event.currentTarget.value); setFailure('') }} /></label>
+          onChange={event => { setName(event.currentTarget.value); setFailure(''); setConfirmDiscard(false) }} /></label>
       </header>
       <div className="specification-panes">
         <label>{copy.source}<textarea ref={source} aria-label={copy.source} value={markdown}
-          onChange={event => { setMarkdown(event.currentTarget.value); setFailure('') }} /></label>
+          onChange={event => { setMarkdown(event.currentTarget.value); setFailure(''); setConfirmDiscard(false) }} /></label>
         <section aria-label={copy.preview}><h3>{copy.preview}</h3>
           <div className="specification-preview">
             <MarkdownView text={preview} knownNodeIds={knownNodeIds} onSelectNode={selectCanvasNode} />
@@ -112,10 +140,19 @@ export function SpecificationDialog({ editor, session, onClose }: {
       {(failure || tooLong || nameTooLong) && (
         <p role="alert">{tooLong ? copy.tooLong : nameTooLong ? copy.nameTooLong : failure}</p>
       )}
+      {confirmDiscard && (
+        <div className="specification-discard-confirm" role="alertdialog" aria-label={copy.discardTitle} data-testid="specification-discard-confirm">
+          <span>{copy.discardPrompt}</span>
+          <div className="specification-discard-actions">
+            <button ref={keepEditingBtn} type="button" onClick={() => { setConfirmDiscard(false); source.current?.focus({ preventScroll: true }) }}>{copy.keepEditing}</button>
+            <button type="button" className="danger" onClick={onClose}>{copy.discard}</button>
+          </div>
+        </div>
+      )}
       <footer>
         <button type="button" disabled={!markdown.length} onClick={() => download(`${filename(name.trim() || copy.untitled)}.md`,
           new Blob([markdown], { type: 'text/markdown;charset=utf-8' }))}>{copy.export}</button>
-        <button type="button" onClick={onClose}>{copy.cancel}</button>
+        <button type="button" onClick={requestClose}>{copy.cancel}</button>
         <button type="button" className="primary" disabled={tooLong || nameTooLong} onClick={save}>{copy.save}</button>
       </footer>
     </section>

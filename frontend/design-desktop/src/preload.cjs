@@ -346,6 +346,7 @@ contextBridge.exposeInMainWorld(
       pick: () => invoke('plugins-pick'),
       pickArchive: () => invoke('plugins-pick-archive'),
       list: () => invoke('plugins-list'),
+      remove: value => invoke('plugins-remove', value),
       showFolder: () => invoke('plugins-show-folder'),
       read: value => invoke('plugins-read', value),
       readResources: value => invoke('plugins-read-resources', value),
@@ -381,7 +382,7 @@ contextBridge.exposeInMainWorld(
       onUiNotice: callback => subscribe('design-desktop:plugin-ui-notice', callback,
         value => !!value && typeof value === 'object' && !Array.isArray(value) &&
           typeof value.kind === 'string' &&
-          ['network-blocked', 'message-rejected', 'download-saved', 'download-cancelled', 'download-rejected', 'dismiss-host'].includes(value.kind) &&
+          ['network-blocked', 'network-wildcard-unsupported', 'message-rejected', 'download-saved', 'download-cancelled', 'download-rejected', 'dismiss-host'].includes(value.kind) &&
           (value.filename === undefined || (typeof value.filename === 'string' && value.filename.length <= 200))),
       onLaunch: callback => subscribe('design-desktop:plugin-launch', callback,
         value => !!value && typeof value === 'object' && !Array.isArray(value) && typeof value.grant === 'string' &&
@@ -716,7 +717,7 @@ contextBridge.exposeInMainWorld(
           'sketch-send-to', 'sketch-send-new-page', 'sketch-send-components',
           'sketch-choose-smart-layout', 'sketch-toggle-smart-layout-pause', 'sketch-toggle-template', 'sketch-set-thumbnail', 'sketch-container-frame', 'sketch-container-graphic', 'sketch-container-group',
           'sketch-copy-css','sketch-open-workspace','sketch-document-settings','sketch-replace-library','sketch-replace-selected-library','sketch-find-color','sketch-collapse-layers', 'sketch-show-canvas', 'sketch-show-assets', 'sketch-show-selection',
-          'figma-show-comments', 'figma-show-annotations', 'figma-run-last-plugin',
+          'figma-show-comments', 'figma-show-annotations', 'figma-run-last-plugin', 'figma-show-plugins-folder',
           'toggle-grid', 'sketch-grid-settings', 'sketch-layout-settings', 'sketch-toggle-minimap', 'sketch-hide-grids',
           'sketch-show-comments', 'sketch-include-resolved', 'sketch-show-prototyping', 'sketch-show-guides', 'sketch-show-highlight', 'sketch-select-next', 'sketch-select-previous', 'sketch-deselect',
           'sketch-assets-symbols', 'sketch-assets-text', 'sketch-assets-layer', 'sketch-assets-color', 'sketch-assets-frames', 'sketch-assets-graphics',

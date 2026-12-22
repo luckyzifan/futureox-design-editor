@@ -6,7 +6,8 @@ import { reviewPoint } from './ReviewsPanel'
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import type { Editor, Tool } from './engine'
 import { type Point, type Matrix, type DesignNode, type DesignDocument, type ConnectorEndpoint, paint, node, stroke, uid } from './model'
-import { apply, inverse, multiply, worldMatrix, allParents, scene } from './geometry'
+import { apply, authoredContours, inverse, multiply, worldMatrix, allParents, scene } from './geometry'
+import { booleanContours, type BooleanOp } from './vector'
 import { applyEditableNetwork, editableNetwork, materializeEditableNetwork } from './editable-network'
 import { interactivePath } from './selection-hierarchy'
 import {
@@ -330,8 +331,59 @@ export function useUtilityTools(
       if (tool === 'text-path') {
         const selectedId = editor.state.selection.length === 1 ? editor.state.selection[0] : undefined
         const selectedNode = selectedId ? editor.state.doc.nodes[selectedId] : undefined
-        const clickedId = hit(p, true)
+        const rawClickedId = hit(p, true)
+        const resolveBooleanAncestor = (id: string | null): string | null => {
+          if (!id) return null
+          const pMap = allParents(editor.state.doc)
+          let cur: string | undefined = id
+          let outerBool: string | undefined
+          while (cur) {
+            const candidate = editor.state.doc.nodes[cur]
+            if (candidate?.booleanOperation) outerBool = cur
+            cur = pMap.get(cur)
+          }
+          return outerBool ?? id
+        }
+        const clickedId = resolveBooleanAncestor(rawClickedId)
         const clickedNode = clickedId ? editor.state.doc.nodes[clickedId] : undefined
+        const resolvePathNetworkForNode = (sourceNode: DesignNode) => {
+          if (sourceNode.booleanOperation && sourceNode.children.length > 0) {
+            const op = sourceNode.booleanOperation.replace(/^compound-/, '') as BooleanOp
+            if (['union', 'subtract', 'intersect', 'exclude'].includes(op)) {
+              const pMap = allParents(editor.state.doc)
+              const invSource = inverse(worldMatrix(editor.state.doc, sourceNode.id, pMap))
+              const childInputs: Point[][][] = []
+              for (const childId of sourceNode.children) {
+                const child = editor.state.doc.nodes[childId]
+                if (!child || !child.visible) continue
+                const rel = multiply(invSource, worldMatrix(editor.state.doc, childId, pMap))
+                const contours = authoredContours(child).map(loop => loop.map(pt => apply(rel, pt)))
+                if (contours.length) childInputs.push(contours)
+              }
+              if (childInputs.length) {
+                try {
+                  const merged = booleanContours(childInputs, op)
+                  if (merged.length) {
+                    const vertices: { id: string; x: number; y: number }[] = []
+                    const edges: { id: string; from: string; to: string }[] = []
+                    for (const loop of merged) {
+                      if (loop.length < 3) continue
+                      const vs = loop.map(pt => ({ id: uid(), x: pt.x, y: pt.y }))
+                      vertices.push(...vs)
+                      for (let i = 0; i < vs.length; i++) {
+                        edges.push({ id: uid(), from: vs[i].id, to: vs[(i + 1) % vs.length].id })
+                      }
+                    }
+                    if (edges.length) return { vertices, edges, fillRule: 'nonzero' as const }
+                  }
+                } catch {
+                  // Fall back to editableNetwork below if contour discretization hits limit.
+                }
+              }
+            }
+          }
+          return editableNetwork(sourceNode)
+        }
         const isPathCandidate = (candidate: DesignNode | undefined): candidate is DesignNode =>
           !!candidate && !['text', 'frame', 'section', 'group', 'slice'].includes(candidate.kind)
         // #3141: If an existing text layer is selected and the user clicks a vector/shape path,
@@ -345,7 +397,7 @@ export function useUtilityTools(
                 worldMatrix(editor.state.doc, clickedNode.id, parents),
               )
             : worldMatrix(editor.state.doc, clickedNode.id, parents)
-          const network = editableNetwork(clickedNode)
+          const network = resolvePathNetworkForNode(clickedNode)
           editor.change(
             '附加路径文本',
             (draft) => {
@@ -397,7 +449,7 @@ export function useUtilityTools(
         if (figmaMode && source.effects.length) {
           text.effects = structuredClone(source.effects)
         }
-        text.textPath = { network: editableNetwork(source), offset: 0, normal: 0, reverse: false }
+        text.textPath = { network: resolvePathNetworkForNode(source), offset: 0, normal: 0, reverse: false }
         editor.change(
           '创建路径文本',
           (doc) => {
@@ -533,6 +585,7 @@ export function useUtilityTools(
     try {
       if (g.points.length >= 10000) throw new Error('手势超过10000个采样点，请分段操作')
       if (g.board?.nodes[0].connector) {
+        if (Math.hypot(p.x - g.start.x, p.y - g.start.y) * g.scale >= 3) g.moved = true
         const toEnd = connectorEnd(p)
         g.preview = structuredClone(g.board)
         g.preview.nodes[0].connector!.to = toEnd
@@ -636,19 +689,29 @@ export function useUtilityTools(
       }
       if (g.board) {
         const result = g.preview || g.board
-        const committed = editor.change(
-          `创建${boardToolNames[g.tool as BoardTool]}`,
-          (doc) => {
-            if(result.fonts){for(const [id,font] of Object.entries(result.fonts)){if(doc.fonts?.[id]&&doc.fonts[id].data!==font.data)throw new Error('等宽字体标识冲突');if(!doc.fonts?.[id])(doc.fonts??={})[id]=font}}
-          for (const n of result.nodes) doc.nodes[n.id] = n
-            doc.pages.find((p) => p.id === editor.state.page)!.children.push(result.root)
-          },
-          [result.root],
-        )
-        if (!creationToolStaysArmed(g.tool, interfacePreference.getSnapshot().uiMode)) editor.set({ tool: 'select' })
-        setPreview(null)
-        if (committed.status === 'committed' && g.tool in boardToolNames)
-          onBoardPlaced?.({ tool: g.tool as BoardTool, created: result })
+        const conn = g.tool.startsWith('connector-') ? result.nodes[0]?.connector : undefined
+        const distinctConnectorNodes = !!conn?.from.nodeId && !!conn?.to.nodeId && conn.from.nodeId !== conn.to.nodeId
+        const screenDrag = Math.hypot(p.x - g.start.x, p.y - g.start.y) * g.scale
+        const connectorSpan = conn ? Math.hypot(conn.to.point.x - conn.from.point.x, conn.to.point.y - conn.from.point.y) : Infinity
+        const degenerateConnector = !!conn && !distinctConnectorNodes && !g.moved && screenDrag < 3 && connectorSpan < 3
+        if (degenerateConnector) {
+          setPreview(null)
+          updateConnectorSnap(null)
+        } else {
+          const committed = editor.change(
+            `创建${boardToolNames[g.tool as BoardTool]}`,
+            (doc) => {
+              if(result.fonts){for(const [id,font] of Object.entries(result.fonts)){if(doc.fonts?.[id]&&doc.fonts[id].data!==font.data)throw new Error('等宽字体标识冲突');if(!doc.fonts?.[id])(doc.fonts??={})[id]=font}}
+            for (const n of result.nodes) doc.nodes[n.id] = n
+              doc.pages.find((p) => p.id === editor.state.page)!.children.push(result.root)
+            },
+            [result.root],
+          )
+          if (!creationToolStaysArmed(g.tool, interfacePreference.getSnapshot().uiMode)) editor.set({ tool: 'select' })
+          setPreview(null)
+          if (committed.status === 'committed' && g.tool in boardToolNames)
+            onBoardPlaced?.({ tool: g.tool as BoardTool, created: result })
+        }
       }
       if (g.tool === 'eraser' && g.eraserEdits?.length) {
         const keep = g.eraserEdits.flatMap(edit => edit.kind === 'update' ? [edit.id] : [])
@@ -754,6 +817,7 @@ export function useUtilityTools(
               tabIndex={0}
               style={{ cursor: pinDrag?.id === r.id ? 'grabbing' : 'grab' }}
               onPointerDown={(e) => {
+                if (e.button !== 0 || editor.state.tool === 'hand') return
                 e.stopPropagation()
                 if (!commitPendingEdits(editor)) return
                 const startX = e.clientX
@@ -814,7 +878,8 @@ export function useUtilityTools(
             >
               <circle
                 r={12}
-                fill={r.kind === 'annotation' ? '#c46fe6' : uiMode === 'sketch' ? r.resolved ? '#717179' : '#595bff' : '#0d99ff'}
+                fill={r.kind === 'annotation' ? (r.resolved ? '#9b8ca8' : '#c46fe6') : uiMode === 'sketch' ? (r.resolved ? '#717179' : '#595bff') : (r.resolved ? '#8e8e93' : '#0d99ff')}
+                fillOpacity={r.resolved ? 0.78 : 1}
                 stroke="white"
                 strokeWidth={2}
               />

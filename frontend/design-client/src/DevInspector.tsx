@@ -23,6 +23,8 @@ import {
   PINNABLE_ANNOTATION_PROPERTIES,
   annotationCategoryLabel,
   annotationPropertyLabel,
+  formatReviewCategoryLabel,
+  resolveAnnotationCategory,
 } from './annotation-constants'
 import { propertyUnits } from './property-units'
 import { convertDevLength, DEV_UNITS, devUnitPreference, useDevUnit, type DevUnit } from './ruler-units'
@@ -335,7 +337,7 @@ function DevAnnotationsSection({ editor, document, page, selection, locale, unit
         resolved: false,
         messages: [{ id: uid(), author: defaultReviewAuthor(en ? 'en' : 'zh-CN'), text: trimmed, createdAt: Date.now() }],
         ...(category ? { category } : {}),
-        ...(properties.length ? { properties } : {}),
+        ...(properties.length ? { properties, pinnedProperties: properties.slice(0, 16) } : {}),
       })
     })
     if (result.status !== 'rejected') {
@@ -371,22 +373,22 @@ function DevAnnotationsSection({ editor, document, page, selection, locale, unit
       <ul className="dev-annotation-list">
         {annotations.map(ann => {
           const ownerNode = ann.nodeId ? document.nodes[ann.nodeId] : undefined
+          const resolvedCategory = resolveAnnotationCategory(ann.category, categories)
+          const pinnedPropsList = ann.pinnedProperties ?? ann.properties ?? []
           return <li key={ann.id} data-testid="dev-annotation-item" data-annotation-id={ann.id} data-resolved={ann.resolved || undefined}>
             <div className="dev-annotation-meta">
               {ann.category && (
                 <span className="annotation-category-badge" data-testid="annotation-category-badge"
-                  style={{ borderColor: typeof ann.category === 'string' ? undefined : ann.category.color }}>
-                  {typeof ann.category !== 'string' && <i style={{ background: ann.category.color }} aria-hidden="true" />}
-                  {typeof ann.category === 'string'
-                    ? ann.category
-                    : annotationCategoryLabel(ann.category, en)}
+                  style={{ borderColor: resolvedCategory?.color }}>
+                  {resolvedCategory && <i style={{ background: resolvedCategory.color }} aria-hidden="true" />}
+                  {formatReviewCategoryLabel(ann.category, en, categories)}
                 </span>
               )}
               {ann.resolved && <span className="muted">{en ? 'Resolved' : '已解决'}</span>}
             </div>
-            {ann.properties && ann.properties.length > 0 && (
+            {pinnedPropsList.length > 0 && (
               <div className="annotation-pinned-properties" data-testid="annotation-pinned-properties">
-                {ann.properties.map(prop => (
+                {pinnedPropsList.map(prop => (
                   <span key={prop} className="annotation-property-chip">
                     {pinnedPropertySummary(document, ownerNode, prop, unit, locale, parents)}
                   </span>
@@ -516,19 +518,19 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
       return
     }
     try {
-      if (language === 'css' && manual) {
-        const generated = generateDevCode(document, {
-          pageId: page,
-          nodeIds: selection,
-          platform: 'css',
-          unit: codeUnit,
-          unitScale,
-        })
-        setCode(generated)
-        setMessage('')
-        return
-      }
       if (language === 'css') {
+        if (manual || codeUnit !== 'px' || unitScale !== 1) {
+          const generated = generateDevCode(document, {
+            pageId: page,
+            nodeIds: selection,
+            platform: 'css',
+            unit: codeUnit,
+            unitScale,
+          })
+          setCode(generated)
+          setMessage('')
+          return
+        }
         const result = devHandoffCode(document, page, selection, 'css', devUnit)
         setCode(result.text)
         setMessage(result.error ?? '')
@@ -544,7 +546,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
         return
       }
       if (language === 'scss') {
-        const scss = generateDevCode(document, { pageId: page, nodeIds: selection, platform: 'scss', unit: devUnit, unitScale: 1 })
+        const scss = generateDevCode(document, { pageId: page, nodeIds: selection, platform: 'scss', unit: codeUnit, unitScale })
         setCode(scss)
         setPreviewDoc(prev => (prev
           ? sandboxedCodePreview(exportDesignCode(document, { pageId: page, nodeIds: selection, maxNodes: EXPORT_LIMITS.nodes, keepBoxPaint: true }))

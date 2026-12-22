@@ -652,10 +652,10 @@ it.each(['group', 'frame'] as const)('MCP node.group keeps the established back 
 })
 
 it.each([
-  { shape: 'partial overlap', intervals: [[0, 40], [5, 40], [30, 40]], middle: 15, gap: -25 },
-  { shape: 'contained middle interval', intervals: [[0, 100], [10, 20], [150, 20]], middle: 115, gap: 15 },
-  { shape: 'contained trailing interval', intervals: [[0, 40], [20, 100], [80, 10]], middle: 10, gap: -30 },
-])('node.distribute equalizes signed gaps for $shape through NDJSON', async ({ intervals, middle, gap }) => {
+  { shape: 'partial overlap', intervals: [[0, 40], [5, 40], [30, 40]], middle: 15, lastX: 30, gap: -25 },
+  { shape: 'contained middle interval', intervals: [[0, 100], [10, 20], [150, 20]], middle: 115, lastX: 150, gap: 15 },
+  { shape: 'contained trailing interval', intervals: [[0, 40], [20, 100], [80, 10]], middle: 20, lastX: 100, gap: -20 },
+])('node.distribute equalizes signed gaps for $shape through NDJSON', async ({ intervals, middle, lastX, gap }) => {
   const doc = blank()
   const nodes = intervals.map(([x, width]) => node('rectangle', x, 0, width, 20))
   const ids = nodes.map(n => n.id)
@@ -668,7 +668,8 @@ it.each([
   const after = f.editor.state.doc
   const [first, moved, last] = ids.map(id => after.nodes[id])
   expect(first).toEqual(before.nodes[first.id])
-  expect(last).toEqual(before.nodes[last.id])
+  expect(last).toEqual({...before.nodes[last.id],transform:[...before.nodes[last.id].transform.slice(0,4),lastX,before.nodes[last.id].transform[5]]})
+  expect(Math.max(...ids.map(id=>after.nodes[id].transform[4]+after.nodes[id].width))).toBe(Math.max(...intervals.map(([x,w])=>x+w)))
   expect(moved.transform[4]).toBe(middle)
   expect(middle - (first.transform[4] + first.width)).toBe(gap)
   expect(last.transform[4] - (middle + moved.width)).toBe(gap)

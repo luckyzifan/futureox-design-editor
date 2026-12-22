@@ -20,11 +20,87 @@ export type DeclaredPlugin = {
 
 const grantPattern = /^[0-9a-f-]{36}$/
 
+/** Client-side acceptance cap aligned with desktop LOCAL_PLUGIN_ENABLE_LIMIT (64). */
+export const LOCAL_PLUGIN_ACCEPT_LIMIT = 64
+
 /** Editor types this host can enable. */
 export const PLUGIN_HOST_EDITOR_TYPES: readonly PluginEditorType[] = ['figma', 'figjam', 'dev', 'slides', 'buzz']
 
+function parseDeclaredPluginRecord(
+  item: unknown,
+  seen: Set<string>,
+  wanted: readonly PluginEditorType[],
+): DeclaredPlugin | null {
+  if (!item || typeof item !== 'object') return null
+  const record = item as Record<string, unknown>
+  const grant = record.grant
+  const manifestText = record.manifestText
+  const manifestPath = typeof record.manifestPath === 'string' ? record.manifestPath : ''
+  const sketchFiles = Array.isArray(record.sketchFiles)
+    ? record.sketchFiles.filter((file): file is string => typeof file === 'string')
+    : undefined
+  const sketchResources = Array.isArray(record.sketchResources)
+    ? record.sketchResources.filter((file): file is string => typeof file === 'string')
+    : undefined
+  if (typeof grant !== 'string' || !grantPattern.test(grant) || seen.has(grant)) return null
+  if (typeof manifestText !== 'string' || utf8ByteLength(manifestText) > 64 * 1024) return null
+  let raw: unknown
+  try { raw = JSON.parse(manifestText) } catch { return null }
+  if (isNativePluginManifest(raw)) {
+    let native: ReturnType<typeof parseNativePluginManifest>
+    try { native = parseNativePluginManifest(raw) } catch { return null }
+    if (!wanted.includes('figma') && !wanted.includes('dev')) return null
+    seen.add(grant)
+    return {
+      grant,
+      id: native.id,
+      name: native.name,
+      displayName: native.name,
+      manifestText,
+      editorType: ['figma', 'dev'],
+      capabilities: [],
+      native: true,
+      nativePlatforms: Object.keys(native.executables),
+      ...(manifestPath ? { manifestPath } : {}),
+    }
+  }
+  if (isSketchPluginManifest(raw, manifestPath)) {
+    let sketch: ReturnType<typeof parseSketchManifest>
+    try { sketch = parseSketchManifest(raw) } catch { return null }
+    if (!wanted.includes('figma')) return null
+    seen.add(grant)
+    return {
+      grant,
+      id: sketch.id,
+      name: sketch.name,
+      displayName: sketch.name,
+      manifestText,
+      editorType: ['figma'],
+      capabilities: [],
+      ...(sketchFiles ? { sketchFiles } : {}),
+      ...(sketchResources ? { sketchResources } : {}),
+      ...(manifestPath ? { manifestPath } : {}),
+    }
+  }
+  let manifest: PluginManifest
+  try { manifest = parsePluginManifest(raw, { desktopFolder: true }) } catch { return null }
+  if (!manifest.editorType.some(type => wanted.includes(type))) return null
+  seen.add(grant)
+  return {
+    grant,
+    id: manifest.id,
+    name: manifest.name,
+    displayName: manifest.name,
+    manifestText,
+    editorType: manifest.editorType,
+    capabilities: manifest.capabilities,
+  }
+}
+
 /** Keep the plugins the desktop grants. Derive their names and identities from the manifest.
- * Pass one or more editor types to filter; omitted keeps design manifests only. */
+ * Pass one or more editor types to filter; omitted keeps design manifests only.
+ * Editor-type filtering runs before enforcing LOCAL_PLUGIN_ACCEPT_LIMIT so plugins
+ * for other surfaces never displace entries for the active layout. */
 export function acceptedDeclaredPlugins(
   value: unknown,
   editorType: PluginEditorType | readonly PluginEditorType[] = 'figma',
@@ -34,73 +110,39 @@ export function acceptedDeclaredPlugins(
   const plugins: DeclaredPlugin[] = []
   const seen = new Set<string>()
   for (const item of value) {
-    if (plugins.length >= 32) break
-    if (!item || typeof item !== 'object') continue
-    const record = item as Record<string, unknown>
-    const grant = record.grant
-    const manifestText = record.manifestText
-    const manifestPath = typeof record.manifestPath === 'string' ? record.manifestPath : ''
-    const sketchFiles = Array.isArray(record.sketchFiles)
-      ? record.sketchFiles.filter((file): file is string => typeof file === 'string')
-      : undefined
-    const sketchResources = Array.isArray(record.sketchResources)
-      ? record.sketchResources.filter((file): file is string => typeof file === 'string')
-      : undefined
-    if (typeof grant !== 'string' || !grantPattern.test(grant) || seen.has(grant)) continue
-    if (typeof manifestText !== 'string' || utf8ByteLength(manifestText) > 64 * 1024) continue
-    let raw: unknown
-    try { raw = JSON.parse(manifestText) } catch { continue }
-    if (isNativePluginManifest(raw)) {
-      let native: ReturnType<typeof parseNativePluginManifest>
-      try { native = parseNativePluginManifest(raw) } catch { continue }
-      if (!wanted.includes('figma') && !wanted.includes('dev')) continue
-      seen.add(grant)
-      plugins.push({
-        grant,
-        id: native.id,
-        name: native.name,
-        displayName: native.name,
-        manifestText,
-        editorType: ['figma', 'dev'],
-        capabilities: [],
-        native: true,
-        nativePlatforms: Object.keys(native.executables),
-        ...(manifestPath ? { manifestPath } : {}),
-      })
-      continue
+    const parsed = parseDeclaredPluginRecord(item, seen, wanted)
+    if (!parsed) continue
+    plugins.push(parsed)
+    if (plugins.length >= LOCAL_PLUGIN_ACCEPT_LIMIT) break
+  }
+  return plugins
+}
+
+/** Accept declared plugins for the plugin host panel while guaranteeing up to
+ * LOCAL_PLUGIN_ACCEPT_LIMIT entries for the active editor layout before any
+ * truncation, and preserving non-active surface declarations in scan order. */
+export function acceptedDeclaredPluginsForHost(
+  value: unknown,
+  activeEditorType: PluginEditorType,
+): DeclaredPlugin[] {
+  if (!Array.isArray(value)) return []
+  const plugins: DeclaredPlugin[] = []
+  const seen = new Set<string>()
+  let activeCount = 0
+  let inactiveCount = 0
+  for (const item of value) {
+    if (activeCount >= LOCAL_PLUGIN_ACCEPT_LIMIT && inactiveCount >= LOCAL_PLUGIN_ACCEPT_LIMIT) break
+    const parsed = parseDeclaredPluginRecord(item, seen, PLUGIN_HOST_EDITOR_TYPES)
+    if (!parsed) continue
+    if (parsed.editorType.includes(activeEditorType)) {
+      if (activeCount >= LOCAL_PLUGIN_ACCEPT_LIMIT) continue
+      activeCount += 1
+      plugins.push(parsed)
+    } else {
+      if (inactiveCount >= LOCAL_PLUGIN_ACCEPT_LIMIT) continue
+      inactiveCount += 1
+      plugins.push(parsed)
     }
-    if (isSketchPluginManifest(raw, manifestPath)) {
-      let sketch: ReturnType<typeof parseSketchManifest>
-      try { sketch = parseSketchManifest(raw) } catch { continue }
-      if (!wanted.includes('figma')) continue
-      seen.add(grant)
-      plugins.push({
-        grant,
-        id: sketch.id,
-        name: sketch.name,
-        displayName: sketch.name,
-        manifestText,
-        editorType: ['figma'],
-        capabilities: [],
-        ...(sketchFiles ? { sketchFiles } : {}),
-        ...(sketchResources ? { sketchResources } : {}),
-        ...(manifestPath ? { manifestPath } : {}),
-      })
-      continue
-    }
-    let manifest: PluginManifest
-    try { manifest = parsePluginManifest(raw, { desktopFolder: true }) } catch { continue }
-    if (!manifest.editorType.some(type => wanted.includes(type))) continue
-    seen.add(grant)
-    plugins.push({
-      grant,
-      id: manifest.id,
-      name: manifest.name,
-      displayName: manifest.name,
-      manifestText,
-      editorType: manifest.editorType,
-      capabilities: manifest.capabilities,
-    })
   }
   return plugins
 }

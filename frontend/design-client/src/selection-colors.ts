@@ -51,9 +51,11 @@ function canonicalSelectionColor(color: string): string {
 }
 
 export type ColorUse = { id: string; path: string; field: string; linked: boolean; paintOpacity?: number }
-export type SelectionColor = { color: string; uses: ColorUse[]; variable?: string; opacityKey?: string }
+export type SelectionColor = { color: string; uses: ColorUse[]; variable?: string; styleId?: string; opacityKey?: string }
 export type SelectionColorsOptions = {
   separateVariables?: boolean
+  /** Keep shared Paint Style rows separate from local colors of the same hex. */
+  separateStyles?: boolean
   /** Split non-variable solid/gradient/effect rows by paint-level opacity (Sketch default). */
   splitOpacity?: boolean
   /** Keep Color Variable rows split by paint-level opacity even when Combine Opacity is enabled
@@ -84,6 +86,7 @@ export function selectionColors(
     ? { separateVariables: separateVariablesOrOptions }
     : separateVariablesOrOptions
   const separateVariables = !!opts.separateVariables
+  const separateStyles = !!opts.separateStyles
   const splitOpacity = !!opts.splitOpacity
   const splitVariableOpacity = !!opts.splitVariableOpacity
   const seen = new Set<string>(), colors = new Map<string, SelectionColor>()
@@ -108,12 +111,14 @@ export function selectionColors(
       const canonical = canonicalColor(color)
       const binding = n.bindings?.[path]
       const variable = separateVariables && binding && document.designSystem?.variables[binding]?.kind === 'color' ? binding : undefined
+      const rawStyleId = !variable && separateStyles ? (field === 'textRuns' ? n.styleRefs?.text : n.styleRefs?.[field]) : undefined
+      const styleId = rawStyleId && document.designSystem?.styles[rawStyleId] ? rawStyleId : undefined
       const finiteOpacity = paintOpacity !== undefined && Number.isFinite(paintOpacity)
       const normOpacity = finiteOpacity ? Number(paintOpacity!.toFixed(4)) : 1
       const useOpacityBucket = variable ? splitVariableOpacity : splitOpacity
       const opacityKey = useOpacityBucket ? normOpacity.toFixed(4) : undefined
-      const key = variable !== undefined || opacityKey !== undefined
-        ? `${canonical.length}:${canonical}|${variable === undefined ? 'v' : `V${variable.length}:${variable}`}|${opacityKey === undefined ? 'o' : `O${opacityKey.length}:${opacityKey}`}`
+      const key = variable !== undefined || styleId !== undefined || opacityKey !== undefined
+        ? `${canonical.length}:${canonical}|${variable === undefined ? 'v' : `V${variable.length}:${variable}`}|${styleId === undefined ? 's' : `S${styleId.length}:${styleId}`}|${opacityKey === undefined ? 'o' : `O${opacityKey.length}:${opacityKey}`}`
         : canonical
       let group = colors.get(key)
       if (!group) {
@@ -121,6 +126,7 @@ export function selectionColors(
           color,
           uses: [],
           ...(variable ? { variable } : {}),
+          ...(styleId ? { styleId } : {}),
           ...(opacityKey !== undefined ? { opacityKey } : {}),
         }
         colors.set(key, group)
@@ -134,13 +140,15 @@ export function selectionColors(
       })
     }
     const paint = (p: DesignNode['fills'][number], path: string, field: string) => {
+      if (p.visible === false) return
       if (p.kind === 'solid') add(p.color, `${path}.color`, field, p.opacity)
       if (['linear', 'radial', 'angular', 'diamond'].includes(p.kind)) p.stops.forEach((stop, i) => add(stop.color, `${path}.stops.${i}.color`, field, p.opacity))
       if (p.kind === 'mesh' && p.mesh) p.mesh.points.forEach((pt, i) => add(pt.color, `${path}.mesh.points.${i}.color`, field, pt.opacity))
     }
     n.fills.forEach((p, i) => paint(p, `fills.${i}`, 'fills'))
-    n.strokes.forEach((s, i) => paint(s.paint, `strokes.${i}.paint`, 'strokes'))
+    n.strokes.forEach((s, i) => { if (s.visible !== false) paint(s.paint, `strokes.${i}.paint`, 'strokes') })
     n.effects.forEach((effect, i) => {
+      if (effect.visible === false) return
       // Multitone noise ignores color/secondaryColor (uses opacity only); do not expose dead swatches (#3162).
       if (effect.kind === 'shadow' || effect.kind === 'inner-shadow' || (effect.kind === 'noise' && effect.noise?.mode !== 'multitone')) {
         add(effect.color, `effects.${i}.color`, 'effects', effect.opacity)
@@ -206,8 +214,10 @@ function useMatchesGroupColor(node: DesignNode, use: ColorUse, groupColor: strin
 export function selectionColorOpacity(doc: DesignDocument, group: SelectionColor, includeGradients = false): number | 'mixed' | undefined {
   let value: number | 'mixed' | undefined
   for (const use of group.uses) {
-    const target = opacityTarget(doc.nodes[use.id], use, includeGradients)
-    if (!target) return
+    const node = doc.nodes[use.id]
+    if (!node) continue
+    const target = opacityTarget(node, use, includeGradients)
+    if (!target) continue
     value = value === undefined || (typeof value === 'number' && Math.abs(value - target.opacity) <= 1e-6) ? target.opacity : 'mixed'
   }
   return value
