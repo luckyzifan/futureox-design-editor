@@ -50,6 +50,7 @@ function clipboardMock() {
   ;(window as ClipboardWindow).coreDesktop = {
     version: 1,
     clipboard: {
+      read: async () => ({ status: 'ok' as const, value: {} }),
       write: async value => {
         written.push(value)
         return { status: 'ok' as const }
