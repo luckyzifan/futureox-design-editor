@@ -919,7 +919,20 @@ function convertedColorString(value: string, from: PickerSpace, to: PickerSpace,
   }
   const parsed = parsePickerColor(trimmed)
   if (!parsed || parsed.space === to) return value
-  const converted = convertEncoded(parsed.rgb, parsed.space, to)
+  const rawConverted = convertEncoded(parsed.rgb, parsed.space, to)
+  // Clean up sub-1e-6 matrix roundtrip noise on [0, 1] boundaries when
+  // converting back to sRGB so an sRGB -> Display P3 -> sRGB toggle roundtrips
+  // cleanly to 8-bit hex and remains valid in unmanaged sRGB documents (#5025).
+  const converted = to === 'srgb'
+    ? rawConverted.map(channel =>
+        Math.abs(channel) <= 1e-6 ? 0 : Math.abs(channel - 1) <= 1e-6 ? 1 : channel,
+      ) as [number, number, number]
+    : rawConverted
+  if (to === 'srgb' && parsed.alpha === undefined &&
+      !converted.some(channel => channel < -1e-4 || channel > 1 + 1e-4) &&
+      inferChannelDepth(converted) === 8) {
+    return formatPickerColor('srgb', converted, 8)
+  }
   return formatExtendedPickerColor(to, converted, parsed.alpha)
 }
 
@@ -974,6 +987,51 @@ export function rewriteDocumentColorsForSpace(
     }
   }
   visit(root)
+}
+
+/** Returns true when every authored color string in `root` is valid in an
+ * unmanaged (bounded sRGB) document, allowing reversible P3 -> sRGB toggle. */
+export function documentFitsUnmanagedSrgb(root: unknown): boolean {
+  const colorKeys = new Set(['color', 'background', 'secondaryColor', 'tintColor'])
+  const check = (value: unknown): boolean =>
+    typeof value !== 'string' ||
+    !(HEX_COLOR.test(value.trim()) || /^color\(/i.test(value.trim())) ||
+    validColor(value, false)
+  const visit = (node: unknown): boolean => {
+    if (!node || typeof node !== 'object') return true
+    if (Array.isArray(node)) return node.every(visit)
+    const record = node as Record<string, unknown>
+    if (record.kind === 'color' && record.values && typeof record.values === 'object' && !Array.isArray(record.values)) {
+      for (const value of Object.values(record.values as Record<string, unknown>)) {
+        if (!check(value)) return false
+      }
+    }
+    if (record.variables && record.collections && typeof record.variables === 'object' && typeof record.collections === 'object') {
+      const variables = record.variables as Record<string, unknown>
+      const colorVariables = new Set(Object.entries(variables)
+        .filter(([, variable]) => isRecord(variable) && variable.kind === 'color')
+        .map(([variableId]) => variableId))
+      for (const collection of Object.values(record.collections as Record<string, unknown>)) {
+        if (!isRecord(collection) || !isRecord(collection.overrides)) continue
+        for (const [variableId, modes] of Object.entries(collection.overrides)) {
+          if (!colorVariables.has(variableId) || !isRecord(modes)) continue
+          for (const value of Object.values(modes)) {
+            if (!check(value)) return false
+          }
+        }
+      }
+    }
+    for (const [key, value] of Object.entries(record)) {
+      if (key === 'values' && record.kind === 'color') continue
+      if (typeof value === 'string' && colorKeys.has(key)) {
+        if (!check(value)) return false
+      } else if (value && typeof value === 'object') {
+        if (!visit(value)) return false
+      }
+    }
+    return true
+  }
+  return visit(root)
 }
 
 /** Backwards-compatible convert entry point for untagged hex + explicit tags. */

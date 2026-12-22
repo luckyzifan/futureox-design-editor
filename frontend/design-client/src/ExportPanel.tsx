@@ -1,5 +1,5 @@
 import { ExportLivePreview } from './ExportLivePreview'
-import { modalKeyDown, useModalOwnership, wrapModalTabFocus } from './modal-keyboard'
+import { modalKeyDown, modalPopoverOwnsNode, useModalOwnership, wrapModalTabFocus } from './modal-keyboard'
 import { ExportRegionPicker } from './ExportRegionPicker'
 import { defaultExportRegion, exportPixelSize, sketchExportArtboards } from './export-pixel-size'
 import { beginEditorAction } from './editor-action-route'
@@ -496,6 +496,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
       const root = dialog.current
       if (!root) return
       if (event.key === 'Tab') {
+        if (modalPopoverOwnsNode(event.target) || modalPopoverOwnsNode(document.activeElement)) return
         wrapModalTabFocus(event, root)
       }
     }

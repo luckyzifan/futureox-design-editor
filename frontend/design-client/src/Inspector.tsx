@@ -40,7 +40,7 @@ import { SketchStartPoints } from './SketchStartPoints'
 import { SolidFillColorInput } from './ColorPickerPopover'
 import { PaintEditor, PAINT_BLENDS as blends, PencilCapSection } from './PaintEditor'
 import { colorSpaceName, defaultColorSettings } from './color'
-import { rewriteDocumentColorsForSpace, type PickerSpace } from './color-field'
+import { documentFitsUnmanagedSrgb, rewriteDocumentColorsForSpace, type PickerSpace } from './color-field'
 import { FigmaSharedStylePicker } from './FigmaSharedStylePicker'
 import { beginSharedStyleEdit, detachEditedSharedStyles } from './inspector-style-edit'
 import { SketchBorderControls, setSketchBorderWidth } from './SketchBorderControls'
@@ -144,9 +144,16 @@ function formatArcDegrees(value: number) {
   return String(Number((Math.round(value * 100) / 100).toFixed(2)))
 }
 
+type UnmanagedColorProfileOrigin = {
+  session: number
+  documentId: string
+  rasterProfile: import('./model').DesignDocument['rasterProfile']
+}
+const unmanagedColorProfileOrigin = new WeakMap<Editor, UnmanagedColorProfileOrigin>()
+
 // Camera presentation updates re-render the parent shell. The controls consume
 // the editor's independent panel snapshot and must not rebuild for those frames.
-export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blurStopIndex, onSelectBlurStop, onEditBlur, allowSpatial = true, allowSourceCanvasColor = false, onOpenDocumentColors, onOpenDocumentFonts, onPreviewSketchStart, onOpenPageVariables, onOpenPageStyles, onOpenPageExport, onRelaunchPlugin }: {
+export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blurStopIndex, onSelectBlurStop, onEditBlur, allowSpatial = true, allowSourceCanvasColor = false, onOpenDocumentColors, onOpenDocumentFonts, onPreviewSketchStart, onOpenPageVariables, onOpenPageStyles, onOpenPageExport, onEditSpecification, onRelaunchPlugin }: {
   editor: Editor
   blurEffectIndex?: number
   blurStopIndex?: number
@@ -160,6 +167,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   onOpenPageVariables?: () => void
   onOpenPageStyles?: () => void
   onOpenPageExport?: () => void
+  onEditSpecification?: (id: string) => void
   onRelaunchPlugin?: (request: { pluginId: string; command: string }) => void
 }) {
   const { uiMode, figmaPropertyLabels } = useInterfacePreferences()
@@ -416,16 +424,46 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               title={tr('在 sRGB 与 Display P3 之间切换')}
               disabled={s.busy || editor.interactionActive}
               onClick={() => {
+                const wasUnmanaged = !s.doc.colorManagement
+                const priorRasterProfile = s.doc.rasterProfile
                 const current = (s.doc.colorManagement || defaultColorSettings()).documentSpace
                 const next = current === 'display-p3' ? 'srgb' : 'display-p3'
-                editor.change('切换文档色彩配置文件', doc => {
+                const savedOrigin = unmanagedColorProfileOrigin.get(editor)
+                const canRestoreUnmanaged =
+                  next === 'srgb' &&
+                  !!savedOrigin &&
+                  savedOrigin.session === editor.sessionGeneration &&
+                  savedOrigin.documentId === s.doc.id &&
+                  !!s.doc.colorManagement &&
+                  s.doc.colorManagement.referenceWhiteNits === defaultColorSettings().referenceWhiteNits &&
+                  s.doc.colorManagement.peakLuminanceNits === defaultColorSettings().peakLuminanceNits
+                let restoredUnmanaged = false
+                const outcome = editor.change('切换文档色彩配置文件', doc => {
                   if ((current === 'srgb' || current === 'display-p3') && (next === 'srgb' || next === 'display-p3'))
                     rewriteDocumentColorsForSpace(doc, current as PickerSpace, next, 'convert')
+                  if (canRestoreUnmanaged && documentFitsUnmanagedSrgb(doc)) {
+                    delete doc.colorManagement
+                    if (savedOrigin.rasterProfile === undefined) delete doc.rasterProfile
+                    else doc.rasterProfile = savedOrigin.rasterProfile
+                    restoredUnmanaged = true
+                    return
+                  }
                   if (!doc.colorManagement && doc.rasterProfile === 'analytic') doc.rasterProfile = 'figma'
                   doc.colorManagement = { ...(doc.colorManagement || defaultColorSettings()), documentSpace: next }
                   if (next !== 'display-p3') delete doc.colorManagement.compositingSpace
                   doc.schemaVersion = Math.max(doc.schemaVersion, 3) as 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10
                 })
+                if (outcome.status === 'committed') {
+                  if (wasUnmanaged && next === 'display-p3') {
+                    unmanagedColorProfileOrigin.set(editor, {
+                      session: editor.sessionGeneration,
+                      documentId: s.doc.id,
+                      rasterProfile: priorRasterProfile,
+                    })
+                  } else if (restoredUnmanaged || next === 'srgb') {
+                    unmanagedColorProfileOrigin.delete(editor)
+                  }
+                }
               }}>⇄</button>
           </h3>
         </section>}
@@ -857,7 +895,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     <VectorBrushPanel editor={editor} node={n} />
     {n.pathOffset !== undefined && s.tool !== 'offset-path' &&
       <SketchOffsetPathPanel key={`offset-${n.id}`} editor={editor} node={n} />}
-    <BoardPanel editor={editor} node={n} />
+    <BoardPanel editor={editor} node={n} onEditSpecification={onEditSpecification} />
     {(canRepeat || !!n.repeat) && <details className="figma-extra-layer-controls" open={!!n.repeat || undefined}>
       <summary>{locale === 'en' ? 'Repeat' : '重复变换'}</summary>
       <RepeatPanel editor={editor} node={n} />

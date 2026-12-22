@@ -226,10 +226,12 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
         </> : allLocked ? <fieldset className="sketch-locked-fieldset" disabled>
           <ColorInput editableHex label={`${tr("选区颜色")} ${index + 1}`} value={group.color}
             opacity={typeof opacity === 'number' ? opacity : undefined}
+            opacityMixed={opacity === 'mixed'}
             onChange={() => {}} />
         </fieldset> :
           <ColorInput editableHex label={`${tr("选区颜色")} ${index + 1}`} value={group.color}
             opacity={typeof opacity === 'number' ? opacity : undefined}
+            opacityMixed={opacity === 'mixed'}
             onChange={(color, nextOpacity) => {
               if (!editableIds.length) return
               editor.updateProperties(editableIds, node => {

@@ -225,7 +225,9 @@ test('production wiring shares the owner and synchronously handles preview/panel
   assert.match(app, /on(?:Click|Close)=\{\(\) => exports\.close\(\)\}/)
   assert.doesNotMatch(app + color, /setExportAsset|URL\.createObjectURL/)
   assert.match(color, /useLayoutEffect\(\(\) =>[\s\S]*exports\.cancel\(exportRequest\.current\)[\s\S]*exportRequest\.current = null/)
-  assert.match(color, /modalKeyDown\(e,\s*closePanel\)|if \(e\.key === 'Escape'\) closePanel\(\)/)
+  // Escape dismisses the pending color-space choice first. With no
+  // pending choice it must still synchronously close the owning panel.
+  assert.match(color, /onKeyDown=\{\(e\) => modalKeyDown\(e, \(\) => \{\s*if \(tab === 'color' && pendingSpace\) \{\s*setPendingSpace\(null\)\s*spaceSelect\.current\?\.focus\([^\n]+\)\s*return\s*\}\s*closePanel\(\)\s*\}\)\}/)
   assert.match(color, /onClick=\{closePanel\}/)
 })
 

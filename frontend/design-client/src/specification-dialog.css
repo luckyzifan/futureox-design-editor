@@ -38,6 +38,21 @@
 .specification-editor footer button.primary:not(:disabled) {
   background: var(--workspace-accent); border-color: var(--workspace-accent); color: #ffffff;
 }
+.specification-discard-confirm {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 10px 12px; border: 1px solid var(--workspace-border); border-radius: 8px;
+  background: var(--workspace-field); color: var(--workspace-text); font-size: 12px;
+}
+.specification-discard-actions {
+  display: flex; gap: 8px; flex-shrink: 0;
+}
+.specification-discard-actions button {
+  padding: 6px 10px; border-radius: 6px; border: 1px solid var(--workspace-border);
+  background: var(--workspace-panel); color: inherit; cursor: pointer; font-size: 12px;
+}
+.specification-discard-actions button.danger {
+  background: var(--workspace-danger, #d92d20); border-color: var(--workspace-danger, #d92d20); color: #ffffff;
+}
 @media (max-width: 620px) {
   .specification-panes { grid-template-columns: 1fr; }
   .specification-panes textarea, .specification-preview { height: 250px; }

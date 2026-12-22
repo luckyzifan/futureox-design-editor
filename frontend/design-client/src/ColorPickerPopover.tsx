@@ -143,7 +143,13 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
   const editor = useContext(PendingEditContext), trigger = useRef<HTMLButtonElement>(null)
   const [session, setSession] = useState<ColorEditSession | null>(null), [error, setError] = useState('')
   const [errorAnchor, setErrorAnchor] = useState<{ left: number; top: number; maxWidth: number } | null>(null)
-  const [boundDraft, setBoundDraft] = useState<ColorDraft | null>(null)
+  const [boundDraft, setBoundDraftState] = useState<ColorDraft | null>(null)
+  const boundDraftRef = useRef<ColorDraft | null>(null)
+  const setBoundDraft = (next: ColorDraft | null | ((cur: ColorDraft | null) => ColorDraft | null)) => {
+    const resolved = typeof next === 'function' ? next(boundDraftRef.current) : next
+    boundDraftRef.current = resolved
+    setBoundDraftState(resolved)
+  }
   useEffect(() => () => { session?.dispose() }, [session])
   const clearError = () => { setError(''); setErrorAnchor(null) }
   const showError = (message: string) => {
@@ -294,9 +300,11 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
       }}
       onUpdate={patch => { setError(''); setBoundDraft(cur => cur ? { ...cur, ...patch } : cur) }}
       onComposition={() => {}}
-      onCommit={() => {
-        if (!boundValid) { setError('请输入有效颜色和 0–100 的填充不透明度'); return false }
-        const nextColor = boundDraft.color, nextOpacity = Number(boundDraft.opacity) / 100
+      onCommit={patch => {
+        const current = boundDraftRef.current ? { ...boundDraftRef.current, ...patch } : null
+        const currentValid = !!current && validColor(current.color, managed) && /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(current.opacity.trim()) && Number(current.opacity) >= 0 && Number(current.opacity) <= 100
+        if (!current || !currentValid) { setError('请输入有效颜色和 0–100 的填充不透明度'); return false }
+        const nextColor = current.color, nextOpacity = Number(current.opacity) / 100
         recentColorsStore.record(nextColor)
         editor.change('解绑并修改颜色', document => {
           executeDesignSystemOperation(document, 'variable.unbind', { nodeId: target.nodeId, path: bindingPath }, { pageId: editor.state.page, selection: editor.state.selection })
@@ -409,7 +417,13 @@ export function LoosePaintColor({ label, color, opacity, hex, kind, paint: paint
   const editor = useContext(PendingEditContext)
   const swatch = useRef<HTMLButtonElement>(null), alpha = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState<null | { focusOpacity: boolean }>(null)
-  const [draft, setDraft] = useState<ColorDraft>({ color, opacity: String(opacity * 100) })
+  const [draft, setDraftState] = useState<ColorDraft>({ color, opacity: String(opacity * 100) })
+  const draftRef = useRef<ColorDraft>(draft)
+  const setDraft = (next: ColorDraft | ((value: ColorDraft) => ColorDraft)) => {
+    const resolved = typeof next === 'function' ? next(draftRef.current) : next
+    draftRef.current = resolved
+    setDraftState(resolved)
+  }
   const [error, setError] = useState('')
   const opacityNow = useRef(draft.opacity)
   opacityNow.current = draft.opacity
@@ -459,12 +473,16 @@ export function LoosePaintColor({ label, color, opacity, hex, kind, paint: paint
       }) : undefined}
       onUpdate={patch => { setError(''); setDraft(value => ({ ...value, ...patch })) }}
       onComposition={() => {}}
-      onCommit={() => {
-        if (!valid) { setError('请输入有效颜色和 0–100 的填充不透明度'); return false }
-        const nextOpacity = Number(draft.opacity) / 100
-        if (draft.color !== color || Math.abs(nextOpacity - opacity) > 1e-6) {
-          recentColorsStore.record(draft.color)
-          onChange({ color: draft.color, opacity: nextOpacity })
+      onCommit={patch => {
+        const current = { ...draftRef.current, ...patch }
+        if (!validColor(current.color, managed) || !opacityOk(current.opacity)) {
+          setError('请输入有效颜色和 0–100 的填充不透明度')
+          return false
+        }
+        const nextOpacity = Number(current.opacity) / 100
+        if (current.color !== color || Math.abs(nextOpacity - opacity) > 1e-6) {
+          recentColorsStore.record(current.color)
+          onChange({ color: current.color, opacity: nextOpacity })
         }
         setOpen(null)
         return true
@@ -770,7 +788,13 @@ export function InlineColorDialog({ trigger, color, opacity, opacityMixed = fals
     : hasOpacitySupport
       ? opacityDraft(numericOpacity)
       : pickerOpacityPercent(color, documentSpace)
-  const [draft, setDraft] = useState<ColorDraft>(() => ({ color, opacity: initialOpacity }))
+  const [draft, setDraftState] = useState<ColorDraft>(() => ({ color, opacity: initialOpacity }))
+  const draftRef = useRef<ColorDraft>(draft)
+  const setDraft = (next: ColorDraft | ((value: ColorDraft) => ColorDraft)) => {
+    const resolved = typeof next === 'function' ? next(draftRef.current) : next
+    draftRef.current = resolved
+    setDraftState(resolved)
+  }
   const [error, setError] = useState('')
   const managed = !!editor?.state.doc.colorManagement
   const opacityOk = (value: string) => /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(value.trim()) && Number(value) >= 0 && Number(value) <= 100
@@ -782,13 +806,18 @@ export function InlineColorDialog({ trigger, color, opacity, opacityMixed = fals
     valid={valid} error={error}
     onUpdate={patch => { setError(''); setDraft(value => ({ ...value, ...patch })) }}
     onComposition={() => {}}
-    onCommit={() => {
-      if (!valid) { setError('请输入有效颜色和 0–100 的不透明度'); return false }
-      recentColorsStore.record(draft.color)
+    onCommit={patch => {
+      const current = { ...draftRef.current, ...patch }
+      const currentOpacityValid = opacityMixed && current.opacity.trim() === '' ? true : opacityOk(current.opacity)
+      if (!validColor(current.color, managed) || !currentOpacityValid) {
+        setError('请输入有效颜色和 0–100 的不透明度')
+        return false
+      }
+      recentColorsStore.record(current.color)
       if (hasOpacitySupport) {
-        if (opacityMixed && draft.opacity.trim() === '') onCommit(draft.color)
-        else onCommit(draft.color, Number(draft.opacity) / 100)
-      } else onCommit(withPickerOpacity(draft.color, draft.opacity, documentSpace))
+        if (opacityMixed && current.opacity.trim() === '') onCommit(current.color)
+        else onCommit(current.color, Number(current.opacity) / 100)
+      } else onCommit(withPickerOpacity(current.color, current.opacity, documentSpace))
       return true
     }}
     onCancel={onCancel}
@@ -822,7 +851,7 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
   onPreviewVariable?: (variableId: string | null) => void
   onUpdate: (patch: Partial<ColorDraft>) => void
   onComposition: (composing: boolean) => void
-  onCommit: () => boolean
+  onCommit: (patch?: Partial<ColorDraft>) => boolean
   onCancel: () => void
   onUndo?: () => void
   onRedo?: () => void
@@ -891,8 +920,18 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
     return () => clearTimeout(timer)
   }, [menu])
   const [displayMode, setDisplayMode] = useState<'native' | 'hex'>('native')
-  const [cssDraft, setCssDraft] = useState<string | null>(null)
-  const [hexDraft, setHexDraft] = useState<string | null>(null)
+  const [cssDraft, setCssDraftState] = useState<string | null>(null)
+  const [hexDraft, setHexDraftState] = useState<string | null>(null)
+  const cssDraftRef = useRef<string | null>(null)
+  const hexDraftRef = useRef<string | null>(null)
+  const setCssDraft = (next: string | null) => {
+    cssDraftRef.current = next
+    setCssDraftState(next)
+  }
+  const setHexDraft = (next: string | null) => {
+    hexDraftRef.current = next
+    setHexDraftState(next)
+  }
   const lastColor = useRef(colorValue)
   useEffect(() => {
     if (lastColor.current === colorValue) return
@@ -1004,22 +1043,6 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
     document.addEventListener('pointerdown', dismiss, true)
     return () => document.removeEventListener('pointerdown', dismiss, true)
   }, [menu])
-  useEffect(() => {
-    const outside = (event: PointerEvent) => {
-      const target = event.target as Element | null
-      if (panel.current?.contains(target) || trigger.current?.contains(target) || target?.closest('[data-property-preview-undo]')) return
-      if (liveGradient && target?.closest('[data-canvas-gradient-handles]')) return
-      if ((preview || liveGradient) && editor && hasCanvasColorPicker(editor) && target?.closest('[data-testid="canvas"]')) return
-      if (cssDraft !== null) flushCssDraft()
-      else if (hexDraft !== null) flushHexDraft()
-      if (!onCommit()) {
-        event.preventDefault(); event.stopImmediatePropagation()
-        ;(valid ? color : opacity).current?.focus({ preventScroll: true })
-      }
-    }
-    document.addEventListener('pointerdown', outside, true)
-    return () => document.removeEventListener('pointerdown', outside, true)
-  }, [editor, preview, liveGradient, valid, onCommit])
   const update = (next: Partial<ColorDraft>) => onUpdate(next)
   /** Figma and Sketch both accept `#`-less hex, 1–4/6/8 digit shorthand and CSS
    * names. An `#rrggbbaa` entry also writes the trailing byte into opacity. */
@@ -1029,22 +1052,59 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
     update(entry.opacity === undefined ? { color: entry.color } : { color: entry.color, opacity: entry.opacity })
   }
   /** Text fields keep a local draft while typing; parse/canonicalize only on
-   * blur or Enter so typing "blue" / "rgb(...)" never rewrites the live input. */
-  const flushCssDraft = () => {
-    if (cssDraft === null) return
-    const next = parseCssColorEntry(cssDraft, draft.color, depth, documentSpace)
-    if (next && (next.color !== draft.color || (next.opacity !== undefined && next.opacity !== draft.opacity))) update(next)
+   * blur or Enter so typing "blue" / "rgb(...)" never rewrites the live input.
+   * Returning the computed patch synchronously lets Enter and outside-click
+   * commit 1/2/3/4-digit hex (e.g. `f00`) and CSS entries without stale closures (#5037). */
+  const flushCssDraft = (): Partial<ColorDraft> | undefined => {
+    const pending = cssDraftRef.current
+    if (pending === null) return undefined
     setCssDraft(null)
+    const next = parseCssColorEntry(pending, draft.color, depth, documentSpace)
+    if (next && (next.color !== draft.color || (next.opacity !== undefined && next.opacity !== draft.opacity))) {
+      update(next)
+      return next
+    }
+    return undefined
   }
-  const flushHexDraft = () => {
-    if (hexDraft === null) return
-    const entry = parseColorInput(hexDraft)
-    const next = entry
-      ? (entry.opacity === undefined ? { color: entry.color } : { color: entry.color, opacity: entry.opacity })
-      : { color: hexDraft }
-    if (next.color !== draft.color || (next.opacity !== undefined && next.opacity !== draft.opacity)) update(next)
+  const flushHexDraft = (): Partial<ColorDraft> | undefined => {
+    const pending = hexDraftRef.current
+    if (pending === null) return undefined
     setHexDraft(null)
+    const entry = parseColorInput(pending)
+    const next: Partial<ColorDraft> = entry
+      ? (entry.opacity === undefined ? { color: entry.color } : { color: entry.color, opacity: entry.opacity })
+      : { color: pending }
+    if (next.color !== draft.color || (next.opacity !== undefined && next.opacity !== draft.opacity)) {
+      update(next)
+      return next
+    }
+    return undefined
   }
+  const flushPendingDraft = (): Partial<ColorDraft> | undefined => {
+    if (cssDraftRef.current !== null) return flushCssDraft()
+    if (hexDraftRef.current !== null) return flushHexDraft()
+    return undefined
+  }
+  const flushPendingRef = useRef(flushPendingDraft)
+  flushPendingRef.current = flushPendingDraft
+  const onCommitRef = useRef(onCommit)
+  onCommitRef.current = onCommit
+  useEffect(() => {
+    const outside = (event: PointerEvent) => {
+      const target = event.target as Element | null
+      if (panel.current?.contains(target) || trigger.current?.contains(target) || target?.closest('[data-property-preview-undo]')) return
+      if (liveGradient && target?.closest('[data-canvas-gradient-handles]')) return
+      if ((preview || liveGradient) && editor && hasCanvasColorPicker(editor) && target?.closest('[data-testid="canvas"]')) return
+      const flushed = flushPendingRef.current()
+      if (!onCommitRef.current(flushed)) {
+        event.preventDefault(); event.stopImmediatePropagation()
+        const mergedColor = flushed?.color ?? draft.color
+        ;(validColor(mergedColor, managedDocument) ? opacity : color).current?.focus({ preventScroll: true })
+      }
+    }
+    document.addEventListener('pointerdown', outside, true)
+    return () => document.removeEventListener('pointerdown', outside, true)
+  }, [editor, preview, liveGradient, managedDocument, draft.color])
   const cancelDrag = () => {
     const previous = drag.current; drag.current = null
     if (previous) update({ color: previous.color, opacity: previous.opacity })
@@ -1157,7 +1217,9 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
         return
       }
       if (event.key === 'Enter' && !(event.target as Element).closest('button,select')) {
-        event.preventDefault(); event.stopPropagation(); onCommit(); return
+        event.preventDefault(); event.stopPropagation()
+        onCommit(flushPendingDraft())
+        return
       }
       if (event.key === 'Tab') {
         // The picker can be portaled out of a parent modal. Stop the native
@@ -1630,6 +1692,13 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
   useEffect(() => {
     if (document.activeElement !== angleInput.current) setAngleDraft(null)
   }, [source.angle])
+  const [stopOffsetDraft, setStopOffsetDraftState] = useState<{ index: number; value: string } | null>(null)
+  const stopOffsetDraftRef = useRef<{ index: number; value: string } | null>(null)
+  const setStopOffsetDraft = (next: { index: number; value: string } | null) => {
+    stopOffsetDraftRef.current = next
+    setStopOffsetDraftState(next)
+  }
+  useEffect(() => { setStopOffsetDraft(null) }, [stopsLength, source.id])
   const [draft, setDraft] = useState<{ color?: string; opacity?: string }>({})
   const stopDrag = useRef<{ index: number; pointer: number; origin: number; moved: boolean } | null>(null)
   const [stopMenu, setStopMenu] = useState<{ index: number; stop: Paint['stops'][number]; x: number; y: number } | null>(null)
@@ -1735,6 +1804,15 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
     setStopAt(Math.max(0, next.indexOf(moved)))
     setDraft({})
     write({ ...paintRef.current, stops: next, color: next[0]?.color ?? paintRef.current.color })
+  }
+  const commitStopOffsetDraft = (expectedIndex?: number) => {
+    const current = stopOffsetDraftRef.current
+    if (!current || (expectedIndex !== undefined && current.index !== expectedIndex)) return
+    setStopOffsetDraft(null)
+    const cleaned = current.value.trim().replace(/%$/, '').trim()
+    if (!cleaned) return
+    const parsed = Number(cleaned)
+    if (Number.isFinite(parsed)) setStopOffset(current.index, parsed)
   }
   const setStopOpacity = (index: number, percent: number) => {
     if (!Number.isFinite(percent)) return
@@ -1891,9 +1969,9 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
       }
     }}
     onComposition={() => {}}
-    onCommit={() => { onClose(); return true }}
+    onCommit={() => { commitStopOffsetDraft(); onClose(); return true }}
     onCancel={onClose}
-    onUndo={editor ? () => { setDraft({}); editor.undo() } : undefined}
+    onUndo={editor ? () => { setStopOffsetDraft(null); setDraft({}); editor.undo() } : undefined}
     onSample={() => {
       if (!editor) return
       const index = selected
@@ -2131,9 +2209,24 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
       {source.stops.map((item, index) => <div key={index} className="popover-gradient-stop-row" data-testid="gradient-stop-row"
         data-selected={index === selected ? 'true' : undefined} role="listitem" onPointerDown={() => setStopAt(index)}>
         <input type="number" className="popover-gradient-stop-offset" aria-label={`${tr('偏移 %')} ${index + 1}`} title={tr('偏移 %')}
-          min={0} max={100} step={1} value={Math.round(item.offset * 1000) / 10}
-          onChange={event => setStopOffset(index, Number(event.target.value))}
-          onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); event.stopPropagation(); event.currentTarget.blur() } }} />
+          min={0} max={100} step={1}
+          value={stopOffsetDraft?.index === index ? stopOffsetDraft.value : Math.round(item.offset * 1000) / 10}
+          onChange={event => setStopOffsetDraft({ index, value: event.target.value })}
+          onBlur={() => commitStopOffsetDraft(index)}
+          onKeyDown={event => {
+            if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+            if (event.key === 'Enter') {
+              event.preventDefault()
+              event.stopPropagation()
+              commitStopOffsetDraft(index)
+              event.currentTarget.blur()
+            } else if (event.key === 'Escape' && stopOffsetDraftRef.current?.index === index) {
+              event.preventDefault()
+              event.stopPropagation()
+              setStopOffsetDraft(null)
+              event.currentTarget.blur()
+            }
+          }} />
         <button type="button" className="popover-gradient-stop-color" aria-label={`${tr('色标')} ${index + 1}`} title={item.color}
           aria-pressed={index === selected} style={{ background: item.color }} onClick={() => setStopAt(index)} />
         <input type="number" className="popover-gradient-stop-opacity" aria-label={`${tr('不透明度 %')} ${index + 1}`} title={tr('不透明度 %')}
