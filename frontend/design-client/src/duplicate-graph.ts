@@ -20,6 +20,55 @@ function owningComponentSet(doc: DesignDocument, parentId: string | undefined, p
 export type GraphCopy = { nodes: Record<string, DesignNode>; roots: string[]; document: DesignDocument }
 export type Duplication = { roots: string[]; ids: Map<string, string>; sourceRoots: string[]; reference: Map<string, Matrix> }
 
+/** Lift generated instance children in a detached copy graph, never the source.
+ * Plain descendants become independent layers; an extracted nested instance
+ * retains its component and inherits the outer instance's relative overrides. */
+export function liftGeneratedCopyRoots(nodes: Record<string, DesignNode>, roots: readonly string[], source: DesignDocument) {
+  for (const root of roots) {
+    const original = nodes[root],
+      origin = original.instanceOrigin
+    if (!origin) continue
+    if (original.instance) {
+      // A generated nested root includes template/override modes. On lifting
+      // it to an authored root retain only its source placement selections;
+      // the instance specification and lifted overrides supply the defaults.
+      original.variableModes = cloneValue(source.nodes[origin.source]?.variableModes)
+      if (!original.variableModes) delete original.variableModes
+      const outer = source.nodes[origin.owner].instance!
+      for (const [k, v] of Object.entries(outer.overrides))
+        if (k === origin.key || k.startsWith(origin.key + '/'))
+          original.instance.overrides[
+            k === origin.key ? '$root' : k.slice(origin.key.length + 1)
+          ] = {
+            ...original.instance.overrides[
+              k === origin.key ? '$root' : k.slice(origin.key.length + 1)
+            ],
+            ...cloneValue(v),
+          }
+      delete original.instanceOrigin
+      for (const n of Object.values(nodes))
+        if (
+          n.instanceOrigin?.owner === origin.owner &&
+          n.instanceOrigin.key.startsWith(origin.key + '/')
+        )
+          n.instanceOrigin = {
+            ...n.instanceOrigin,
+            owner: root,
+            key: n.instanceOrigin.key.slice(origin.key.length + 1),
+          }
+    } else {
+      const clear = (id: string) => {
+        const n = nodes[id]
+        delete n.instanceOrigin
+        delete n.instance
+        delete n.componentKey
+        n.children.forEach(clear)
+      }
+      clear(root)
+    }
+  }
+}
+
 function numberedLayer(node: DesignNode) {
   if (node.instance || node.component || node.componentSet || node.instanceOrigin) return
   const match = /^(.+) ([1-9]\d*)$/.exec(node.name)

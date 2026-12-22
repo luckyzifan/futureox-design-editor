@@ -126,7 +126,7 @@ export function repeatMatches(repeat: DuplicationRepeat | null | undefined, ids:
 /** Borrow immutable UI roots. A mutable automation draft needs only a shallow
  * source graph plus the containers/behavior arrays changed by duplicateGraph;
  * do not clone image/font resources or introduce another whole-doc layout. */
-function copyForDuplication(doc: DesignDocument, roots: string[], mutable: boolean, parents: ParentMap): GraphCopy {
+export function copyForDuplication(doc: DesignDocument, roots: string[], mutable: boolean, parents: ParentMap): GraphCopy {
   const nodes: Record<string, DesignNode> = {}, stack = [...roots]
   while (stack.length) {
     const id = stack.pop()!, n = doc.nodes[id]
