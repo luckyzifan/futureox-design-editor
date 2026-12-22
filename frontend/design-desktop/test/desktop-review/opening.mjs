@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
+import { dismissImportNotice, layer } from './gestures.mjs'
+import { enterImageBoard } from './views.mjs'
 import { exactFrame, importLocal, certifiedPixels } from './window.mjs'
 
 export async function openingTransition(window, fixture, entry = 'fig') {
@@ -54,12 +56,16 @@ export async function openingTransition(window, fixture, entry = 'fig') {
   assert.deepEqual(trace.phases, ['reading', 'canvas', 'ready'], 'OPENING_PHASE_HANDOFF_INCOMPLETE')
   assert.equal(trace.replacements, 0, 'OPENING_OVERLAY_REMOUNTED')
   assert.equal(trace.duplicateActivity, false, 'OPENING_DISPLAYED_DUPLICATE_ACTIVITY')
-  return { observations: { ...trace, elapsedMs: Math.round(performance.now() - start) } }
+  const observations = { ...trace, elapsedMs: Math.round(performance.now() - start) }
+  if (entry === 'source-menu') await verifyLargeSourceWorkspace(window)
+  return { observations }
 }
 
-async function openLargeFromMenu({ page, app, staged }, fixture) {
+async function openLargeFromMenu({ page, app, expect, staged }, fixture) {
   const file = await staged(fixture, 'menu-opening.sketch')
   await page.locator('button[aria-label="文件菜单"],button[aria-label="更多工作区操作"],.editor-header button.brand').first().click()
+  const openLarge = page.getByRole('menuitem', { name: /^打开大型 JSON \/ Sketch/ })
+  await expect(openLarge).toBeVisible()
   // The picker selects a local copy. The app indexes and renders it through the production native process.
   await app.evaluate(({ dialog }, selected) => {
     const original = dialog.showOpenDialog
@@ -69,8 +75,45 @@ async function openLargeFromMenu({ page, app, staged }, fixture) {
     }
   }, file)
   const start = performance.now()
-  await page.getByRole('button', { name: /^打开大型 JSON \/ Sketch/ }).click()
+  await openLarge.click()
   return start
+}
+
+async function verifyLargeSourceWorkspace({ page, expect }) {
+  const shell = page.locator('.editor-shell')
+  const navigation = page.locator('.source-board-navigation')
+  const rootFailure = page.getByTestId('root-error-boundary')
+  const panelFailure = page.getByTestId('panel-error-boundary')
+  await expect(rootFailure).toHaveCount(0)
+  await expect(panelFailure).toHaveCount(0)
+  await expect(navigation).toBeVisible({ timeout: 40_000 })
+  await expect(page.locator('.source-page-entry[data-source-material-id]').first()).toBeVisible({ timeout: 40_000 })
+  await expect(page.locator('.source-picture-state')).toHaveAttribute('data-sharp', 'true', { timeout: 45_000 })
+  await page.locator('.ui-mode-switch').getByRole('button', { name: 'Sketch', exact: true }).click()
+  await expect(shell).toHaveAttribute('data-ui-mode', 'sketch')
+  await expect(navigation).toBeVisible()
+  await expect(rootFailure).toHaveCount(0)
+  await page.locator('.ui-mode-switch').getByRole('button', { name: 'Figma', exact: true }).click()
+  await expect(shell).toHaveAttribute('data-ui-mode', 'figma')
+  await expect(navigation).toBeVisible()
+  await expect(page.locator('.source-picture-state')).toHaveAttribute('data-sharp', 'true', { timeout: 45_000 })
+  await enterImageBoard(page, 'S7 Dual Plus')
+  const board = layer(page, 'S7 Dual Plus')
+  await expect(board).toBeVisible({ timeout: 30_000 })
+  await dismissImportNotice(page)
+  await board.click()
+  await expect(board).toHaveAttribute('aria-selected', 'true')
+  const revision = () => page.evaluate(async () => {
+    const status = await window.coreDesktop.largeDocument.status()
+    return status?.status === 'ok' ? status.revision : -1
+  })
+  const before = await revision()
+  const canvas = page.getByTestId('canvas').first()
+  await canvas.focus()
+  await page.keyboard.press('ArrowRight')
+  await expect.poll(revision, { timeout: 30_000 }).toBeGreaterThan(before)
+  await expect(rootFailure).toHaveCount(0)
+  await expect(panelFailure).toHaveCount(0)
 }
 
 export async function workspaceOpening(window, mode, repeats = 1) {
