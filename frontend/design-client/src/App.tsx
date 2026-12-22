@@ -62,6 +62,7 @@ const ShapeBuilderDialog = lazy(() => import('./ShapeBuilderDialog').then(m => (
 import { recordLocalError, reportAutomationBootstrapFailure, reportStartupPreviewReadError } from './local-diagnostics'
 import { keyboardNudgeActive, keyboardNudgeOwnsKey } from './keyboard-nudge-gesture'
 import { BatchRenameDialog } from './BatchRenameDialog'
+import { TextLinkDialog } from './TextLinkDialog'
 import { batchRenameFormatRevision, lastBatchRenameFormat, subscribeBatchRenameFormat } from './batch-rename-session'
 import { commandSearchCopy } from './command-search-copy'
 import { closeCommandSearch, commandSearchSnapshot, requestCommandSearch, subscribeCommandSearch } from './command-search-session'
@@ -84,7 +85,7 @@ import { interfaceText, interfacePreference, useInterfacePreferences } from './i
 import { applyInterfaceLayoutShortcut } from './layout-shortcut'
 import { bindEditorSettings } from './settings-preference'
 import { WorkspaceRootControls, chooseWorkspaceRoot } from './WorkspaceRootControls'
-import { useShortcutProfile, useShortcutProfileMode } from './shortcut-preference'
+import { getShortcutProfile, isShortcutProfileExplicit, useShortcutProfile, useShortcutProfileMode } from './shortcut-preference'
 import { getPrototypeTab, setPrototypeTab, subscribePrototypeTab } from './prototype-chrome'
 import { inlinePrototypePreviewChord, pageHasFrame, presentPrototypeChord, prototypePlaybackReady } from './prototype-playback-shortcut'
 import { resolveInitialFigmaStartNode } from './prototype-preview-layout'
@@ -256,7 +257,7 @@ import { ExportOwner, commitExportEdits, type ExportRequest } from './export-own
 export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWorkspace}={}) {
   const workspaceCanvas = useRef<HTMLDivElement>(null)
   const previewCanvas = source?.canvas ?? workspaceCanvas
-  const { locale, uiMode, figmaKeyboardLayout, figmaPropertyLabels, figmaComments, figmaAnnotations, figmaEnhancedContrast, figmaScreenReader } = useInterfacePreferences()
+  const { locale, uiMode, figmaKeyboardLayout, figmaPropertyLabels, figmaComments, figmaAnnotations, figmaEnhancedContrast, figmaScreenReader, shortcutOverrides } = useInterfacePreferences()
   const figmaDev = useFigmaDevMode()
   const [devSyntax, setDevSyntax] = useState<DevSyntax>('css')
   const germanFigmaKeyboard = uiMode === 'figma' && figmaKeyboardLayout === 'de-qwertz'
@@ -602,6 +603,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     return () => { active = false }
   }, [desktop, editor, figmaKeyboardLayout])
   useEffect(() => {
+    if (!desktop?.setShortcutOverrides) return
+    let active = true
+    void desktop.setShortcutOverrides(shortcutOverrides).then(result => {
+      if (active && result.status === 'error') editor.notify(result.message)
+    }).catch(error => { if (active) editor.notify(String(error)) })
+    return () => { active = false }
+  }, [desktop, editor, shortcutOverrides])
+  useEffect(() => {
     if (!desktop?.setFigmaPropertyLabels) return
     let active = true
     void desktop.setFigmaPropertyLabels(figmaPropertyLabels).then(result => {
@@ -827,7 +836,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
    * the worker/kernel error is not a known refusal token. */
   async function notifySketchExportFailure(error: unknown, notifyPet = true) {
     if (notifyPet) desktopPet.event('error')
-    const { sketchExportFailureNotice } = await import('./sketch-export-failure-text')
     editor.notify(sketchExportFailureNotice(error, 'zh-CN'), {
       key: 'sketchExportFailed', error: sketchExportFailureNotice(error, 'en'),
     })
@@ -2327,6 +2335,21 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     const shortcut = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.repeat ||
           event.isComposing || event.keyCode === 229 || event.getModifierState('AltGraph')) return
+      // Honor independent Figma shortcut profile and custom shortcut overrides
+      // when using Sketch layout (#4983).
+      const activeProfile = getShortcutProfile()
+      if (activeProfile === 'figma-like') return
+      const overrides = interfacePreference.getSnapshot().shortcutOverrides
+      if (Object.keys(overrides).length > 0) {
+        const matched = resolveShortcut(event, {
+          profile: activeProfile,
+          platform: shortcutPlatform(),
+          uiMode,
+          keyboardLayout: interfacePreference.getSnapshot().figmaKeyboardLayout,
+          profileExplicit: isShortcutProfileExplicit(),
+        })
+        if (matched && Object.prototype.hasOwnProperty.call(overrides, matched.command)) return
+      }
       const editable = shortcutTargetOwnsKeyboard(event.target)
       if (event.code === 'KeyN' && event.ctrlKey && !event.metaKey && !event.altKey &&
           shortcutPlatform() === 'mac' && !editable && canUseSketchSelectionCommand() && !hasPendingEdits(editor)) {
@@ -4400,6 +4423,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       {uiMode === 'sketch' && <SketchDistributionDialog editor={editor} />}
       {uiMode === 'sketch' && <SketchImageDialogs editor={editor} />}
       <Suspense fallback={null}><CommandSearch editor={editor} /></Suspense>
+      <TextLinkDialog editor={editor} />
       {!showHome && <><Suspense fallback={null}><ShortcutReference /></Suspense><Suspense fallback={null}><SketchRunScriptDialog editor={editor} /></Suspense></>}
       {showShapeBuilder && <ErrorBoundary variant="panel" label="形状生成器" onClose={() => setShowShapeBuilder(false)}><Suspense fallback={null}><ShapeBuilderDialog editor={editor} onClose={() => setShowShapeBuilder(false)} /></Suspense></ErrorBoundary>}
       {sketchMode && desktop && <NativeSketchDialog bridge={desktop} mode={sketchMode} suspended={!!desktopPrompt} onClose={() => setSketchMode(null)} returnFocus={fileMenuTrigger.current} onImportCompatibility={() => {

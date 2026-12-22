@@ -75,6 +75,7 @@ import { ColorSwatchPicker } from './ColorInput'
 import { useSketchStyleOptions } from './StylePropertyRow'
 import { desktopBridge } from './desktop'
 import { exportLeafName } from './export-names'
+import { exportPixelSize } from './export-pixel-size'
 import { revealSavedExport, saveMultipleExports, saveSingleExport } from './export-delivery'
 import {
   DEFAULT_JPEG_MATTE,
@@ -112,7 +113,7 @@ export function layerPreviewPixelSize(
     const localHeight = local.height * Math.hypot(basis[2], basis[3])
     if (localWidth > 0 && localHeight > 0) { width = localWidth; height = localHeight }
   }
-  return { width: Math.max(1, Math.round(width * scale)), height: Math.max(1, Math.round(height * scale)) }
+  return exportPixelSize({ x: 0, y: 0, width, height }, scale)
 }
 
 /** The live preview caption for one export target. A plain single-layer preset
@@ -129,7 +130,7 @@ export function layerPreviewCaptionSize(
   const plainLayer = target.kind === 'selection' && target.nodeIds.length === 1 &&
     target.nodeIds[0] === node.id && !target.bounds && !target.boundsMode && node.kind !== 'slice'
   if (plainLayer) return layerPreviewPixelSize(doc, node, box, scale)
-  return { width: Math.max(1, Math.round(box.width * scale)), height: Math.max(1, Math.round(box.height * scale)) }
+  return exportPixelSize(box, scale)
 }
 
 export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Editor;node:DesignNode;figmaMode?:boolean}) {

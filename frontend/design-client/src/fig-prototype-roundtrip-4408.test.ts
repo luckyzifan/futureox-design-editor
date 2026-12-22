@@ -19,18 +19,18 @@ const TRANSITIONS = [
   ['slide-out-right', 'SLIDE_OUT_TO_RIGHT'],
   ['slide-out-top', 'SLIDE_OUT_TO_TOP'],
   ['slide-out-bottom', 'SLIDE_OUT_TO_BOTTOM'],
-  ['move-in-left', 'MOVE_FROM_LEFT'],
-  ['move-in-right', 'MOVE_FROM_RIGHT'],
-  ['move-in-top', 'MOVE_FROM_TOP'],
-  ['move-in-bottom', 'MOVE_FROM_BOTTOM'],
+  ['move-in-left', 'MOVE_FROM_RIGHT'],
+  ['move-in-right', 'MOVE_FROM_LEFT'],
+  ['move-in-top', 'MOVE_FROM_BOTTOM'],
+  ['move-in-bottom', 'MOVE_FROM_TOP'],
   ['move-out-left', 'MOVE_OUT_TO_LEFT'],
   ['move-out-right', 'MOVE_OUT_TO_RIGHT'],
   ['move-out-top', 'MOVE_OUT_TO_TOP'],
   ['move-out-bottom', 'MOVE_OUT_TO_BOTTOM'],
-  ['push-left', 'PUSH_FROM_LEFT'],
-  ['push-right', 'PUSH_FROM_RIGHT'],
-  ['push-top', 'PUSH_FROM_TOP'],
-  ['push-bottom', 'PUSH_FROM_BOTTOM'],
+  ['push-left', 'PUSH_FROM_RIGHT'],
+  ['push-right', 'PUSH_FROM_LEFT'],
+  ['push-top', 'PUSH_FROM_BOTTOM'],
+  ['push-bottom', 'PUSH_FROM_TOP'],
 ] as const
 
 const EASINGS = [
@@ -132,7 +132,7 @@ test('#4408 import maps official directions, spring presets and large after-dela
   doc.nodes = { [start.id]: start, [target.id]: target, [button.id]: button }
   doc.pages[0].children = [start.id, target.id]
   const rawTransitions = [
-    ['SLIDE_FROM_LEFT', 'slide-left'], ['PUSH_FROM_RIGHT', 'push-right'], ['MOVE_FROM_TOP', 'move-in-top'],
+    ['SLIDE_FROM_LEFT', 'slide-left'], ['PUSH_FROM_RIGHT', 'push-left'], ['MOVE_FROM_TOP', 'move-in-bottom'],
     ['SLIDE_OUT_TO_LEFT', 'slide-out-left'], ['MOVE_OUT_TO_BOTTOM', 'move-out-bottom'],
   ]
   const rawEasings = [

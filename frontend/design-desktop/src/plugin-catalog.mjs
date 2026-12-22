@@ -47,6 +47,7 @@ const SOURCES = Object.freeze({
 
 const CATALOG_MESSAGES = Object.freeze({
   PLUGIN_CATALOG_NETWORK: 'The official plugin catalog could not be reached.',
+  PLUGIN_CATALOG_NETWORK_DENIED: 'The plugin catalog request was blocked by host network policy.',
   PLUGIN_CATALOG_INVALID: 'The plugin catalog request or response was invalid.',
   PLUGIN_CATALOG_UNAVAILABLE: 'That plugin is not available in the official catalog.',
   PLUGIN_CATALOG_DOWNLOAD: 'The plugin download failed or exceeded the allowed size limit.',
@@ -597,6 +598,7 @@ export function createPluginCatalog({
       result = await network.fetch({ url, method: 'GET' }, CATALOG_ORIGINS)
     } catch (error) {
       if (isCatalogError(error)) throw error
+      if (error?.code === 'PLUGIN_NETWORK_DENIED') throw catalogError('PLUGIN_CATALOG_NETWORK_DENIED')
       throw catalogError(failureCode)
     }
     if (!result || typeof result !== 'object' || !Number.isInteger(result.status) ||

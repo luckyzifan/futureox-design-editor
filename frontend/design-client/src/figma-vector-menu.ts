@@ -807,9 +807,10 @@ function simplifyNetwork(network: Network, tolerance: number): boolean {
     const pa = points.get(a), pb = points.get(b)
     if (!pa || !pb) continue
     const dx = pb.vertex.x - pa.vertex.x, dy = pb.vertex.y - pa.vertex.y
-    const length = Math.hypot(dx, dy)
-    if (length <= 1e-9) continue
-    const distance = Math.abs(dy * (vertex.x - pa.vertex.x) - dx * (vertex.y - pa.vertex.y)) / length
+    const lenSq = dx * dx + dy * dy
+    if (lenSq <= 1e-18) continue
+    const t = Math.max(0, Math.min(1, ((vertex.x - pa.vertex.x) * dx + (vertex.y - pa.vertex.y) * dy) / lenSq))
+    const distance = Math.hypot(vertex.x - (pa.vertex.x + t * dx), vertex.y - (pa.vertex.y + t * dy))
     if (distance > limit) continue
     const outgoing = first.from === vertex.id ? first : second.from === vertex.id ? second : undefined
     if (!outgoing) continue

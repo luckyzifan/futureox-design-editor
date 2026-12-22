@@ -217,9 +217,9 @@ export function prototypeVariableModeReferences(doc: DesignDocument, id: string,
   const result: string[] = []
   const belongs = (target: string | undefined) => !!target && doc.designSystem!.variables[target]?.collection === id
   for (const { action: a, label } of actions(doc, locale))
-    if ((a.targetVariableModeId === mode && belongs(actionVariable(a))) ||
+    if ((a.targetVariableModeId === mode && (belongs(actionVariable(a)) || a.targetVariableSetId === id || a.targetVariableSetKey === id)) ||
       (a.targetVariableData?.modeId === mode && belongs(actionDataVariable(a))) ||
-      (a.kind === 'set-variable' && belongs(actionVariable(a)) && (a.targetVariableModeId || a.targetVariableData?.modeId) === mode)) result.push(label)
+      (a.kind === 'set-variable' && (belongs(actionVariable(a)) || a.targetVariableSetId === id || a.targetVariableSetKey === id) && (a.targetVariableModeId || a.targetVariableData?.modeId) === mode)) result.push(label)
   return result
 }
 function unreferenced(references: string[]) {
@@ -332,9 +332,10 @@ export function remapVariableModeReferences(doc: DesignDocument, id: string, mod
   for (const { action: a } of actions(doc)) {
     const target = actionVariable(a), dataTarget = actionDataVariable(a)
     const targetHere = !!target && s.variables[target]?.collection === id
+    const setHere = a.targetVariableSetId === id || a.targetVariableSetKey === id
     const dataHere = !!dataTarget && s.variables[dataTarget]?.collection === id
     if (a.kind === 'set-variable' && !mode &&
-      ((targetHere && a.targetVariableModeId === mode) || (!a.targetVariableModeId && dataHere && a.targetVariableData?.modeId === mode)))
+      (((targetHere || setHere) && a.targetVariableModeId === mode) || (!a.targetVariableModeId && dataHere && a.targetVariableData?.modeId === mode)))
       throw new Error('原型使用空模式回退；请先为动作指定明确的变量模式')
     // Playback takes targetVariable first, but falls back independently to
     // VariableData.modeId. When their collections differ, preserve both the
@@ -343,7 +344,7 @@ export function remapVariableModeReferences(doc: DesignDocument, id: string, mod
       if (!mode) throw new Error('原型使用空模式回退；请先为动作指定明确的变量模式')
       a.targetVariableModeId = targetHere ? next : mode
     }
-    if (targetHere && a.targetVariableModeId === mode) a.targetVariableModeId = next
+    if ((targetHere || setHere) && a.targetVariableModeId === mode) a.targetVariableModeId = next
     if (dataHere && a.targetVariableData?.modeId === mode) a.targetVariableData.modeId = next
   }
 }

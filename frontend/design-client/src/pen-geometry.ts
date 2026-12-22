@@ -445,12 +445,20 @@ export function penHandleMove<T extends PenDraft>(draft: T, vertexId: string, st
   if (incident.length <= 2) {
     const outgoingEdges = incident.filter(edge => edge.from === vertexId)
     const incomingEdges = incident.filter(edge => edge.to === vertexId)
-    if (outgoingEdges.length === 1) outgoingEdges[0].c1 = { ...placed }
-    if (incomingEdges.length === 1 && !alt) incomingEdges[0].c2 = mirrorAcross(vertex, placed)
-    // Record the authored handle relationship so both inspectors report the
-    // smooth point as mirrored rather than inferring `independent`.
-    if (incomingEdges.length === 1)
-      next.network.curveModes = { ...next.network.curveModes, [vertexId]: alt ? 'independent' : 'mirrored' }
+    const closingWithAlt = alt && !!next.closed && vertexId === next.first && incomingEdges.length === 1
+    if (closingWithAlt) {
+      // Alt-dragging while closing onto the start anchor bends only the new
+      // closing incoming segment without overwriting the initial segment's c1 (#4968).
+      incomingEdges[0].c2 = mirrorAcross(vertex, placed)
+      next.network.curveModes = { ...next.network.curveModes, [vertexId]: 'independent' }
+    } else {
+      if (outgoingEdges.length === 1) outgoingEdges[0].c1 = { ...placed }
+      if (incomingEdges.length === 1 && !alt) incomingEdges[0].c2 = mirrorAcross(vertex, placed)
+      // Record the authored handle relationship so both inspectors report the
+      // smooth point as mirrored rather than inferring `independent`.
+      if (incomingEdges.length === 1)
+        next.network.curveModes = { ...next.network.curveModes, [vertexId]: alt ? 'independent' : 'mirrored' }
+    }
   }
   return next
 }

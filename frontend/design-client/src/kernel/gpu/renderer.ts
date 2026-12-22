@@ -606,7 +606,7 @@ export class GpuRenderer {
     return this.run(25, output, [source, target, clip ?? coverage, coverage], u => {
       u.set([25, shaderBlendIndex(n.blend), n.opacity, Number(!!clip)], 16)
       if (n.sketchBackdropBase) u.set(n.sketchBackdropBase, 36)
-      u[40] = Number(!this.scene.coherentSamples)
+      u[40] = Number(!this.scene.coherentSamples && !!n.rotatedBackdropBounds)
       u.set([coverage.rect.x, coverage.rect.y, coverage.rect.w, coverage.rect.h], 188)
     })
   }
@@ -4104,7 +4104,7 @@ export class GpuRenderer {
     if (n.passthrough) {
       next = this.interpolate(source, target, n.opacity, clip)
       this.release(target)
-    } else if (n.rotatedBackdropBounds) {
+    } else if (n.rotatedBackdropBounds || backdropEffect(n.effects)) {
       const coverage = await this.fillMask(n)
       next = this.replaceBackdrop(source, target, n, clip, coverage)
       this.release(target)
@@ -5776,7 +5776,7 @@ export class GpuRenderer {
       targets[i] = this.run(25, output, [layer, old, boundary || mask, mask], (u) => {
         u.set([25, shaderBlendIndex(n.blend), n.opacity, boundary ? 1 : 0], 16)
         if (n.sketchBackdropBase) u.set(n.sketchBackdropBase, 36)
-        u[40] = Number(!this.scene.coherentSamples)
+        u[40] = Number(!this.scene.coherentSamples && !!n.rotatedBackdropBounds)
         u.set([mask.rect.x, mask.rect.y, mask.rect.w, mask.rect.h], 188)
       })
       this.release(old, layer)
@@ -8435,8 +8435,13 @@ export class GpuRenderer {
             [...this.color(scene.background), scene.transparent ? 0 : this.alpha(scene.background)],
             48,
           )
+          const gridSpacing = 32 * scene.view.zoom
+          const gridViewX = gridSpacing > 0 && Number.isFinite(gridSpacing)
+            ? ((scene.view.x % gridSpacing) + gridSpacing) % gridSpacing : scene.view.x
+          const gridViewY = gridSpacing > 0 && Number.isFinite(gridSpacing)
+            ? ((scene.view.y % gridSpacing) + gridSpacing) % gridSpacing : scene.view.y
           u.set(
-            [scene.view.x, scene.view.y, scene.view.zoom, scene.grid && !scene.transparent ? 1 : 0],
+            [gridViewX, gridViewY, scene.view.zoom, scene.grid && !scene.transparent ? 1 : 0],
             44,
           )
         }, 15, undefined, false, undefined, uniformBackground)

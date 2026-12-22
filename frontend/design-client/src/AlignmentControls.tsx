@@ -5,7 +5,7 @@ import type { Editor } from './engine'
 import { alignmentAvailability, alignSelection, canTidySelection, previewAlignment, previewTidy, tidySelection } from './alignment-availability'
 import { useInterfacePreferences } from './interface-preference'
 import { dispatchEditorCommand } from './editor-commands'
-import { decomposeLayerMatrix } from './rotation-field'
+import { decomposeLayerMatrix, preferredNodeFlipAxis } from './rotation-field'
 
 export function FlipControls({ editor }: { editor: Editor }) {
   const { tr } = usePropertyText()
@@ -17,7 +17,7 @@ export function FlipControls({ editor }: { editor: Editor }) {
   // (not inherited parent mirrors) so children inside a flipped group stay accurate.
   const mirrors = ids.flatMap(id => {
     const n = editor.state.doc.nodes[id]
-    return n ? [decomposeLayerMatrix(n.transform)] : []
+    return n ? [decomposeLayerMatrix(n.transform, preferredNodeFlipAxis(n.id, n.transform))] : []
   })
   const pressed = {
     'flip-horizontal': mirrors.length > 0 && mirrors.every(mirror => mirror.flipH),

@@ -170,3 +170,20 @@ test('#2688: Win/Linux Sketch Ctrl+Shift+A is not hijacked as select-inverse and
     }
   }
 })
+
+test('#4983: custom shortcut overrides defer native interception for both rebound sources and target chords', () => {
+  for (const platform of ['darwin', 'win32', 'linux']) {
+    const mod = platform === 'darwin' ? { meta: true } : { control: true }
+    const overrides = { duplicate: 'Mod+Shift+D', 'toggle-lock': 'Mod+G' }
+    // Default duplicate chord (Mod+D) is overridden -> defer to renderer.
+    const dupRoute = nativeShortcutRoute(input('d', mod), platform, 'figma', 'us-qwerty', false, overrides)
+    assert.deepEqual(dupRoute, { suppressMenu: true, consume: false })
+    // Mod+G is claimed by toggle-lock override -> do not fire native group.
+    const groupRoute = nativeShortcutRoute(input('g', mod), platform, 'figma', 'us-qwerty', false, overrides)
+    assert.deepEqual(groupRoute, { suppressMenu: true, consume: false })
+    // Unrelated Mod+C still routes natively.
+    const copyRoute = nativeShortcutRoute(input('c', mod), platform, 'figma', 'us-qwerty', false, overrides)
+    assert.equal(copyRoute.command, 'copy')
+    assert.equal(copyRoute.consume, true)
+  }
+})

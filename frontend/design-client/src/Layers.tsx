@@ -92,7 +92,8 @@ import { commitPendingEdits, hasPendingEdits } from './pending-edits'
 import { DraftInput } from './DraftInput'
 import { layerSelection } from './layer-selection'
 import { selectionFamilyIds } from './selection-hierarchy'
-import { layerDropPlan, layerDropPosition, orderedLayerRoots, pageMoveRoots, type LayerDropPosition } from './layer-drop'
+import { layerDropPlan, layerDropPosition, orderedLayerRoots, orderedLayerRootsForTarget, pageMoveRoots, type LayerDropPosition } from './layer-drop'
+import { usesFigmaLayerFlow } from './layer-order'
 import type { WorkspaceSection } from './EditorChrome'
 import { interfacePreference, type UiMode, useInterfacePreferences, useInterfaceText } from './interface-preference'
 import { useFigmaDevMode } from './figma-dev-mode'
@@ -727,7 +728,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
       if (active.range) selectionAnchor.current = active.id
       else if (active.targetPage && payload.pageSelection) editor.moveLayersToPage(active.targetPage, payload.pageSelection)
       else if (!devMode && plan && payload.session === editor.sessionGeneration && payload.page === editor.state.page && commitPendingEdits(editor))
-        editor.reparentMany(payload.ids, plan.parent, plan.before)
+        editor.reparentMany(orderedLayerRootsForTarget(editor.state.doc, editor.state.page, payload.ids, plan.parent, usesFigmaLayerFlow(editor.state.doc, uiMode === 'figma')), plan.parent, plan.before)
       else if (!active.range) notifyLockedDrag(payload.ids)
       armTrailingClickSuppression()
     }
@@ -1497,7 +1498,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
           event.preventDefault()
           if (!commitPendingEdits(editor)) return
           const plan = dropPlan(null, 'below'), payload = dragged.current
-          if (plan && payload) editor.reparentMany(payload.ids, plan.parent, plan.before)
+          if (plan && payload) editor.reparentMany(orderedLayerRootsForTarget(editor.state.doc, editor.state.page, payload.ids, plan.parent, usesFigmaLayerFlow(editor.state.doc, uiMode === 'figma')), plan.parent, plan.before)
           dragged.current = null; setDrop(null)
         }}
       >
@@ -1529,6 +1530,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
               <div
                 key={id}
                 role="treeitem"
+                draggable={uiMode === 'sketch' && !devMode && !renaming ? true : undefined}
                 tabIndex={tabbableRowId === id ? 0 : -1}
                 aria-label={n.name}
                 aria-selected={selected}
@@ -1632,6 +1634,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                 }}
                 onDragStart={(e) => {
                   if (devMode || renaming || !commitPendingEdits(editor)) { e.preventDefault(); return }
+                  if (pointerDrag.current && !(uiMode === 'sketch' && (e.altKey || optionActive))) { e.preventDefault(); return }
                   if (!editor.state.selection.includes(id)) editor.select([id])
                   const rootIds = orderedLayerRoots(editor.state.doc, editor.state.page, layerReorderIds(id))
                   // Sketch external drag-out (#3145): ⌥ drag exports PDF; dragging an
@@ -1673,7 +1676,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                   if (devMode || !commitPendingEdits(editor)) return
                   const source = e.dataTransfer.getData('application/x-forma-layer'), payload = dragged.current
                   const bounds = e.currentTarget.getBoundingClientRect(), position = layerDropPosition(!activeTypeFilters && container(n), (e.clientY - bounds.top) / bounds.height, !activeTypeFilters && (expanded || !!layerQuery.trim())), plan = dropPlan(id, position)
-                  if (source && payload && plan) editor.reparentMany(payload.ids, plan.parent, plan.before)
+                  if (source && payload && plan) editor.reparentMany(orderedLayerRootsForTarget(editor.state.doc, editor.state.page, payload.ids, plan.parent, usesFigmaLayerFlow(editor.state.doc, uiMode === 'figma')), plan.parent, plan.before)
                   else if (payload && !plan) notifyLockedDrag(payload.ids)
                   dragged.current = null; setDrop(null)
                 }}

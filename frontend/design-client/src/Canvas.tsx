@@ -1,4 +1,5 @@
 import type { CanvasProps } from './canvas-props'
+import { createCanvasEdgeAutoScroll, edgeAutoScrollDelta, EDGE_SCROLL_DRAG_KINDS, panCameraByDelta } from './canvas-edge-autoscroll'
 import { prototypeCanvasInteractions, removePrototypeCanvasAction, normalizeSafePrototypeUrl } from './prototype'
 import { prepareCanvasWidthStrokePick } from './width-tool-hit'
 import { useLazyRef } from './use-lazy-ref'
@@ -44,7 +45,7 @@ import { referenceOverlayCamera } from './kernel/reference-zoom-frame'
 import { canvasOverlayCommands, canvasGpuOverlayOwnsUi } from './canvas-overlay-commands'
 import { devUnitPreference, useDevUnit } from './ruler-units'
 import { anchorPlacementBox, diagramFromLines, guidePositionReadout, guideSpacingAvailable, measureAnchors, measureGuideSpacing, measurementHoverTarget, readoutAtPoint, spacingInteraction, SPACING_RED, textMeasurementBounds, type Measurement, type SpacingPill } from './canvas-measurements'
-import { localMeasurementSpace } from './canvas-measurement-space'
+import { clippedEntryBounds, localMeasurementSpace } from './canvas-measurement-space'
 import { canvasText } from './canvas-interface-messages'
 import { sketchSectionCoversViewport } from './sketch-sections'
 import { sketchRevealTopMargin, sketchStatusOffset } from './sketch-layout-metrics'
@@ -481,8 +482,18 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const panSettleArmedAt = useRef(0)
   const applyStagePan = (dx: number, dy: number) => {
     appliedPan.current = { dx, dy }
-    for (const group of stage.current?.querySelectorAll<SVGGElement>('[data-canvas-camera-pan]') ?? [])
-      group.setAttribute('transform', pannedGroupTransform(group.dataset.canvasCameraPan === 'screen' ? 'screen' : 'world', renderedDisplay.current, dx, dy))
+    for (const group of stage.current?.querySelectorAll<SVGGElement>('[data-canvas-camera-pan]') ?? []) {
+      const ox = Number(group.dataset.canvasPanOx || 0)
+      const oy = Number(group.dataset.canvasPanOy || 0)
+      const camera = ox || oy
+        ? {
+            x: renderedDisplay.current.x + ox * renderedDisplay.current.zoom,
+            y: renderedDisplay.current.y + oy * renderedDisplay.current.zoom,
+            zoom: renderedDisplay.current.zoom,
+          }
+        : renderedDisplay.current
+      group.setAttribute('transform', pannedGroupTransform(group.dataset.canvasCameraPan === 'screen' ? 'screen' : 'world', camera, dx, dy))
+    }
   }
   const syncCamera = () => {
     panPublications.current++
@@ -781,7 +792,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   editSpecification.current = onEditSpecification
   const ownsTextEntry = useCallback((entry: TextEditEntry | null) => {
     return !!entry && textEntryOwner.current === entry &&
-      entry.session === editor.sessionGeneration && entry.page === editor.state.page
+      entry.session === editor.sessionGeneration && entry.page === editor.state.page &&
+      !!editor.state.doc.nodes[entry.id]
   }, [editor])
   const setTextEdit = useCallback((id: string | null) => {
     if (id && isSpecification(editor.state.doc.nodes[id])) {
@@ -812,8 +824,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const textAction = useRef<{ token: number; revision: number } | null>(null)
   useEffect(() => {
     const entry = textEntryOwner.current
-    if (entry && !ownsTextEntry(entry)) setTextEdit(null)
-  }, [editor.sessionGeneration, state.page])
+    if (entry && !ownsTextEntry(entry)) {
+      textCreatedFor.current = null; boardTextCreatedFor.current = null; setTextEdit(null)
+    }
+  }, [editor.sessionGeneration, state.page, state.doc, ownsTextEntry, setTextEdit])
   // Any path that drops the active editor (page switch, session replacement,
   // undo removing the node) must also drop the "newly placed note" history
   // amendment, or a later edit of the same note could amend an unrelated undo.
@@ -1437,6 +1451,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     setActiveTransformKind(null)
     dropGestureFollow()
     if (host.current?.hasPointerCapture(previous.pointerId)) host.current.releasePointerCapture(previous.pointerId)
+    edgeAutoScroll.current.stop()
     setRubber(null)
     clearMoveGuides()
     setShapePreview(null)
@@ -1466,7 +1481,6 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const hover = uiMode === 'sketch' && !sketchHighlights ? null : contextMenu ? layerMenuPreview : state.hover
   useEffect(() => setContextMenu(null), [state.page, editor.sessionGeneration])
   const [pen, setPen] = useState<Pen | null>(null)
-  const [, setPenShift] = useState(false)
   const sketchInteraction = uiMode === 'sketch' && (sketchPrototype || state.sketchWire || state.tool === 'hotspot' ||
     state.selection.length === 1 && isSketchHotspot(state.doc, state.doc.nodes[state.selection[0]]))
   const penRef = useRef(pen)
@@ -2046,32 +2060,24 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     ? measurementDocument?.nodes[measurementEntry.id] : undefined
   const measurementFonts = measurementDocument?.fonts
   const selectionMeasurementBounds = useMemo(() => {
-    if (!(uiMode === 'sketch' && measureKeys.text && state.selection.length === 1)) return selectionBox
+    const sceneRef = getDisplayedScene()
+    const base = selectionBox && state.selection.length === 1
+      ? clippedEntryBounds(measurementDocument, sceneRef?.entry(state.selection[0]), id => sceneRef?.entry(id)) ?? selectionBox
+      : selectionBox
+    if (!base || !(uiMode === 'sketch' && measureKeys.text && state.selection.length === 1)) return base
     const node = state.doc.nodes[state.selection[0]]
-    if (!node || node.kind !== 'text' || !geometryReady) return selectionBox
+    if (!node || node.kind !== 'text' || !geometryReady) return base
     const metrics = kernelTextVerticalMeasurement(node, state.doc.fonts)
-    return metrics ? textMeasurementBounds(selectionBox, node.width, worldMatrix(state.doc, node.id), metrics) : selectionBox
-  }, [uiMode, measureKeys.text, state.selection, state.doc, selectionBox, geometryReady])
+    return metrics ? textMeasurementBounds(base, node.width, worldMatrix(state.doc, node.id), metrics) : base
+  }, [uiMode, measureKeys.text, state.selection, state.doc, selectionBox, measurementDocument, geometryReady])
   const measurementEpoch = pickingGeometryEpoch()
   const measurementBounds = useMemo(() => {
-    if (!measurementEntry) return null
-    // Redlines use the visible clipped silhouette, not the overflowing box a
-    // child would have outside its clipping frame.
-    let box = measurementEntry.bounds
-    for (const ancestor of measurementEntry.ancestors) {
-      const clip = measurementDocument?.nodes[ancestor]
-      if (!clip?.clip) continue
-      const entryClip = getDisplayedScene()?.entry(ancestor)?.bounds
-      if (!entryClip) continue
-      const x = Math.max(box.x, entryClip.x), y = Math.max(box.y, entryClip.y)
-      const right = Math.min(box.x + box.width, entryClip.x + entryClip.width)
-      const bottom = Math.min(box.y + box.height, entryClip.y + entryClip.height)
-      if (right <= x || bottom <= y) return null
-      box = { x, y, width: right - x, height: bottom - y }
-    }
+    const sceneRef = getDisplayedScene()
+    const box = clippedEntryBounds(measurementDocument, measurementEntry, id => sceneRef?.entry(id))
+    if (!box) return null
     if (measurementText?.kind !== 'text' || !geometryReady) return box
     const metrics = kernelTextVerticalMeasurement(measurementText, measurementFonts)
-    return metrics ? textMeasurementBounds(box, measurementText.width, measurementEntry.matrix, metrics) : box
+    return metrics ? textMeasurementBounds(box, measurementText.width, measurementEntry!.matrix, metrics) : box
   }, [measurementEntry, measurementText, measurementFonts, measurementDocument, measurementEpoch, geometryReady])
   /** Rotated frames measure in their own axes. The world AABB path stays for
    * page roots and unrelated layers where it is already exact. */
@@ -2680,7 +2686,6 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     const down = (e: KeyboardEvent) => {
       if (marqueeHeld.current) marqueeTapCommand.current = null
       if (document.querySelector('.editor-shell[data-sketch-assets]')) return
-      if (e.key === 'Shift') setPenShift(true)
       if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.getModifierState?.('AltGraph')) { nudge.finish(); return }
       if (e.key === 'Escape' && !drag.current && editor.state.sketchFadeEdit &&
           !shortcutTargetOwnsKeyboard(e.target)) {
@@ -2933,7 +2938,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         cancelPencil()
         return
       }
-      if (e.code === 'Space' && !mod && (!e.altKey || drag.current?.kind === 'create')) {
+      if (e.code === 'Space' && !mod && (!e.altKey || drag.current?.kind === 'create' || drag.current?.kind === 'move')) {
         space.current = true
         if (!e.altKey) setSpaceHeld(true)
         // Space before the drag is the hand tool. Space after a shape drag
@@ -3016,6 +3021,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         const cancelOnly = !!drag.current || !!pencil.current || !!penRef.current || editor.state.tool !== 'select'
           || blurEditActive.current
         const cancelledPencilPointerId = pencil.current?.input.pointerId
+        edgeAutoScroll.current.stop()
         flushView()
         cancelPencil(true, ActionReason.escape)
         if (cancelledPencilPointerId !== undefined && host.current?.hasPointerCapture(cancelledPencilPointerId))
@@ -3348,7 +3354,6 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       if (zoomToolHold.current && zoomToolHold.current.code === (e.code || e.key)) {
         releaseZoomToolHold()
       }
-      if (e.key === 'Shift') setPenShift(false)
       nudge.release(e.key)
       if (e.code === 'KeyX' || e.key.toLowerCase() === 'x') {
         const tapCommand = marqueeHeld.current ? marqueeTapCommand.current : null
@@ -3376,6 +3381,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     }
     const blur = () => {
       clearMouseCaptureRecovery()
+      edgeAutoScroll.current.stop()
       closeKeyboardBox()
       releaseTemporaryZoom()
       releaseZoomToolHold()
@@ -3386,25 +3392,28 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       cancelQueuedMove()
       wheelModifiers.reset()
       setMeasureKeys({alt:false,deep:false,text:false})
-      setPenShift(false)
+      rememberPenKeys(false, false)
       // A window that lost focus reports no pointer releases: forget every
       // contact so the next finger draws instead of pairing with a phantom.
       touchContacts.current?.clear(); pinch.current = null; penContact.current = null; penPriority.current?.reset()
-      if(drag.current?.kind==='pivot'&&drag.current.originalPivot)setOrigin(drag.current.originalPivot)
+      const cancelledDraft = drag.current
+      if(cancelledDraft?.kind==='pivot'&&cancelledDraft.originalPivot)setOrigin(cancelledDraft.originalPivot)
+      if (cancelledDraft && host.current?.hasPointerCapture(cancelledDraft.pointerId)) host.current.releasePointerCapture(cancelledDraft.pointerId)
       flushView()
       cancelPencil()
-      setShapePreview(null)
+      setShapePreview(null); setCropRect(null)
       space.current = false
       marqueeHeld.current = false; setMarqueeKeyHeld(false)
       setSpaceHeld(false); setPanning(false)
       editor.cancel()
-      finishDragTrace(drag.current, ActionOutcome.cancelled, ActionReason.sessionEnd)
-      if (drag.current?.gestureCursor && host.current?.style) host.current.style.cursor = ''
+      finishDragTrace(cancelledDraft, ActionOutcome.cancelled, ActionReason.sessionEnd)
+      if (cancelledDraft?.gestureCursor && host.current?.style) host.current.style.cursor = ''
       drag.current = null
-      setRubber(null)
+      setRubber(null); clearMoveGuides()
       hoverPoint.current = null
       setGradientKeyboardTarget(null)
       editor.hoverLayer(null, 'canvas')
+      restoreCancelledMarqueeSelection(cancelledDraft)
     }
     window.addEventListener('keydown', down)
     window.addEventListener('keyup', up)
@@ -3786,6 +3795,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     cancelQueuedMove()
     if (heldGpuRelease.current) restoreGpuOverlays()
     host.current!.setPointerCapture(e.pointerId)
+    const releaseCapture = () => { if (host.current?.hasPointerCapture(e.pointerId)) host.current.releasePointerCapture(e.pointerId) }
     actionTrace.event(CanvasAction.grab, ActionSource.pointer, ActionOutcome.observed, ActionReason.none, { modifiers: modifierBits(e), lockedCount: actionTrace.enabled ? editor.state.selection.filter(id => editor.state.doc.nodes[id]?.locked).length : 0 })
     const capturedView = { ...displayViewRef.current }
     const screen = screenPoint(e),
@@ -3848,6 +3858,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             editor.notify('已取样描边颜色与宽度')
           }
         } else editor.notify('请点击带有纯色描边的图层取样')
+        releaseCapture()
         return
       }
       const rect = host.current!.getBoundingClientRect(),
@@ -3874,6 +3885,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       let draft = penRef.current
       if (draft?.closed) {
         finishPen('select')
+        releaseCapture()
         return
       }
       const continuingDraft = !!draft
@@ -3907,16 +3919,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       if (placed.healed && draft.id) {
         const source = editor.state.doc.nodes[draft.id]
         if (source && !placed.draft.network.edges.length) editor.removeNodes([draft.id], '删除矢量节点')
-        else if (source) editor.update([draft.id], (n) => {
-          n.kind = 'vector'
-          n.network = structuredClone(placed.draft.network)
-          delete n.vectorGeometry
-          delete n.arc
-          delete n.cornerRadius
-        }, '删除并愈合节点')
+        else if (source) editor.update([draft.id], n => Object.assign(n, pointNetworkPatch(n, placed.draft.network)), '删除并愈合节点')
         penRef.current = null
         setPen(null)
         pendingEditsChanged(editor)
+        releaseCapture()
         return
       }
       const next: Pen = recordPenStep(draft, { ...draft, ...placed.draft })
@@ -3925,6 +3932,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       pendingEditsChanged(editor)
       if (!placed.dragVertex) {
         if (next.closed) finishPen('select')
+        releaseCapture()
         return
       }
       drag.current = {
@@ -3966,10 +3974,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       const target = top.length === 1 ? editor.state.doc.nodes[top[0]] : null
       if (!target || !target.fills.some((f) => f.kind === 'image' && f.visible && f.image)) {
         editor.notify('裁切需要选中一个包含图片填充的图层')
+        releaseCapture()
         return
       }
       if (target.network) {
         editor.notify('矢量图层请先转换为矩形图片后再裁切')
+        releaseCapture()
         return
       }
       drag.current = {
@@ -4178,7 +4188,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       kind: dragKind,
       moveFromAnywhere,
       cropFrame: explicitCrop ? croppable : undefined,
-      commandCropFrame: commandCrop ? (croppable ?? null) : undefined,
+      commandCropFrame: commandCrop ? croppable : undefined,
       creationTool: s.tool,
       start: p,
       screen,
@@ -4826,8 +4836,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     d.lastScreen = pointerScreen
     d.lastModifiers = { shift: e.shiftKey, alt: e.altKey, ctrl: e.ctrlKey, meta: e.metaKey }
     d.sampledMovement ||= d.lastScreen.x !== d.screen.x || d.lastScreen.y !== d.screen.y
+    edgeAutoScroll.current.sync(EDGE_SCROLL_DRAG_KINDS.has(d.kind) && !!edgeAutoScrollDelta(pointerScreen, size))
     if (d.actionToken) actionTrace.sample(d.actionToken, { inputSamples: d.actionSamples = (d.actionSamples || 0) + 1, motionObserved: !!d.sampledMovement, modifiers: modifierBits(e) })
-    const commandCropFrame = e.metaKey || e.ctrlKey ? d.commandCropFrame : undefined
+    const commandCropFrame = (shortcutPlatform() === 'mac' ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey) ? d.commandCropFrame : undefined
     const cropFrame = d.cropFrame ?? commandCropFrame
     if (commandCropFrame !== undefined && !d.cropFrame && d.followPlan !== null) {
       // A bitmap of the original subtree would resize the children as well.
@@ -5035,10 +5046,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         const local = apply(inverseMatrix, p), origin = apply(inverseMatrix, d.start)
         editor.preview({ [d.node.id]: { points: creationPointCount(d.node.points, Math.round((origin.y - local.y) * d.view.zoom / 12)) } })
       } else {
-        const local = apply(inverse(d.matrices[d.node.id]), p)
-        const dx = (local.x - d.node.width / 2) / (d.node.width / 2)
-        const dy = (local.y - d.node.height / 2) / (d.node.height / 2)
-        editor.preview({ [d.node.id]: { innerRadius: Math.max(0, Math.min(1, Math.hypot(dx, dy))) } })
+        const inv = inverse(d.matrices[d.node.id]), local = apply(inv, p), origin = apply(inv, d.start)
+        const rx = Math.max(1e-6, d.node.width / 2), ry = Math.max(1e-6, d.node.height / 2)
+        const ux = (origin.x - rx) / rx, uy = (origin.y - ry) / ry, ulen = Math.hypot(ux, uy)
+        const dx = (local.x - rx) / rx, dy = (local.y - ry) / ry
+        const proj = ulen > 1e-6 ? (dx * ux + dy * uy) / ulen : Math.hypot(dx, dy)
+        editor.preview({ [d.node.id]: { innerRadius: Math.max(0, Math.min(1, proj)) } })
       }
       return
     }
@@ -5091,11 +5104,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         return
       }
       const vertex = pen.network.vertices.find(item => item.id === d.vertex)
+      const movedPast = distance(local, d.start) > 2 / zoom
       if (e.shiftKey && vertex) local = apply(inverse(matrix), constrainToAngles(apply(matrix, vertex), p))
       // Releasing Alt inside the same gesture must not re-mirror the handle
       // that Alt just broke.
       if (e.altKey) d.penAltBreak = true
-      const next = penHandleMove(pen, d.vertex!, d.start, local, e.altKey || !!d.penAltBreak, false, 2 / zoom)
+      const next = movedPast ? penHandleMove(pen, d.vertex!, e.shiftKey && vertex ? vertex : d.start, local, e.altKey || !!d.penAltBreak, false, 0) : pen
       d.pointer = local
       if (next !== pen) { setPen(next); penRef.current = next }
       rememberPenKeys(e.shiftKey, e.altKey)
@@ -5211,7 +5225,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       } : placementPoint
       const free = !insideParentFrame(d.sourceDocument || editor.state.doc, d.ids, placementPoint, d.sourceParents)
       if (!d.duplicating) editor.previewFreeMove(d.ids, free, uiMode === 'figma')
-      if (!free && !d.duplicating && d.ids.length === 1 && editor.previewLayoutOrder(d.ids[0], layoutPointer)) {
+      if (!space.current && !free && !d.duplicating && d.ids.length === 1 && editor.previewLayoutOrder(d.ids[0], layoutPointer)) {
         dropGestureFollow()
         clearMoveGuides()
         return
@@ -5231,10 +5245,13 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       transform = traced ? resizeWithTrace(d, ...traced) : visual.matrix
       if (d.kind === 'scale' && traced) {
         const det = transform[0] * transform[3] - transform[1] * transform[2]
-        const factor = Math.sqrt(Math.abs(det))
-        if (det > 0 && factor >= .01 && factor <= 1e4) {
+        const rawFactor = Math.sqrt(Math.abs(det))
+        if (Number.isFinite(rawFactor) && rawFactor > 0) {
+          const factor = Math.max(.01, Math.min(1e4, rawFactor))
+          const anchorWorld = apply(traced[0], resizeAnchorPoint(traced[1], traced[4], traced[6]))
           d.scaleFactor = factor
-          d.scaleAnchorWorld = apply(traced[0], resizeAnchorPoint(traced[1], traced[4], traced[6]))
+          d.scaleAnchorWorld = anchorWorld
+          if (det < 0) transform = around(anchorWorld, [factor, 0, 0, factor, 0, 0])
         } else { d.scaleFactor = undefined; d.scaleAnchorWorld = undefined }
       }
       if (d.kind === 'resize' || d.kind === 'scale') moveGuides = visual.guides
@@ -5382,10 +5399,16 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   }
   moveCallback.current = move
   endCallback.current = end
+  const edgeAutoScroll = useRef(createCanvasEdgeAutoScroll(() => {
+    const active = drag.current, delta = active && EDGE_SCROLL_DRAG_KINDS.has(active.kind) && active.lastScreen && active.lastInput ? edgeAutoScrollDelta(active.lastScreen, sizeRef.current) : null
+    if (!active || !delta || !active.lastInput) return false
+    const nextView = panCameraByDelta(displayViewRef.current, delta), i = active.lastInput
+    active.view = nextView; displayViewRef.current = nextView; scheduleView(nextView)
+    moveCallback.current({ pointerId: i.pointerId, clientX: i.clientX, clientY: i.clientY, button: i.button, buttons: i.buttons, pointerType: i.pointerType, shiftKey: i.shiftKey, altKey: i.altKey, ctrlKey: i.ctrlKey, metaKey: i.metaKey } as React.PointerEvent); return true
+  }))
+  useEffect(() => () => edgeAutoScroll.current.stop(), [])
   function cancelCapturedDrag(draft: Drag, reason: ActionReasonCode) {
-    clearMouseCaptureRecovery()
-    desktopPet.stopNavigation()
-    cancelQueuedMove()
+    clearMouseCaptureRecovery(); edgeAutoScroll.current.stop(); desktopPet.stopNavigation(); cancelQueuedMove()
     if (draft.kind === 'pivot' && draft.originalPivot) setOrigin(draft.originalPivot)
     flushView()
     editor.cancel()
@@ -5824,6 +5847,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         previousTitleTap.page === d.page && previousTitleTap.revision === revision
       titleTap.current = { id, session: d.session, page: d.page, revision, screen: release, paired }
     }
+    edgeAutoScroll.current.stop()
     setRubber(null)
     clearMoveGuides()
   }
@@ -5849,7 +5873,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           const target = n.fills.find(f => f.id === fill.id)
           if (target) {
             target.transform = result.fillTransform
-            if (paintId !== undefined) delete target.tile
+            delete target.tile
           }
         },
         '裁切图片',
@@ -6029,13 +6053,13 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   )
   function replayDragModifiers(event: KeyboardEvent) {
     const active = drag.current
-    if (!active || !['move', 'resize', 'scale', 'rotate', 'parameter', 'width', 'handle', 'vertex', 'bend', 'zoom'].includes(active.kind)) return false
+    if (!active || !['move', 'resize', 'scale', 'rotate', 'parameter', 'width', 'handle', 'vertex', 'bend', 'zoom', 'marquee'].includes(active.kind)) return false
     // A key can arrive before the first animation frame. Consume that latest
     // owner sample now, so an older queued modifier state cannot overwrite it.
     const input = queuedMove.current?.event || active.lastInput
     if (!input || input.pointerId !== active.pointerId) return false
     cancelQueuedMove()
-    move({ ...input, shiftKey: event.shiftKey, altKey: event.altKey, ctrlKey: event.ctrlKey, metaKey: event.metaKey })
+    move({ pointerId: input.pointerId, clientX: input.clientX, clientY: input.clientY, button: input.button, buttons: input.buttons, pointerType: input.pointerType, shiftKey: event.shiftKey, altKey: event.altKey, ctrlKey: event.ctrlKey, metaKey: event.metaKey } as React.PointerEvent)
     return true
   }
   function startWidth(e: React.PointerEvent, h: StrokeHandle, side: 'left' | 'right') {
@@ -6046,6 +6070,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     e.stopPropagation()
     e.preventDefault()
     host.current!.setPointerCapture(e.pointerId)
+    const releaseCapture = () => { if (host.current?.hasPointerCapture(e.pointerId)) host.current.releasePointerCapture(e.pointerId) }
     actionTrace.event(CanvasAction.grab, ActionSource.pointer, ActionOutcome.observed, ActionReason.none, { modifiers: modifierBits(e) })
     editor.begin('调整描边宽度')
     drag.current = {

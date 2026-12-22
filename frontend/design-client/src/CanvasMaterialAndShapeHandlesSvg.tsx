@@ -21,7 +21,7 @@ import {
 } from './canvas-material-handles'
 import { shapeParameters, type Drag, type GradientStopKeyboardTarget } from './canvas-types'
 import type { Editor, EditorState } from './engine'
-import { apply, inverse, regularShapeCountHandlePoint } from './geometry'
+import { apply, inverse, matrixString, regularShapeCountHandlePoint } from './geometry'
 import { gradientCanvasEditing, selectGradientCanvasMeshPoint, selectGradientCanvasStop, type gradientCanvasEdit } from './gradient-canvas-edit'
 import type { DesignDocument, DesignNode, Matrix, Point } from './model'
 import {
@@ -122,12 +122,10 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
 }) {
   const concentricReference = (entry: { id: string; matrix: Matrix }, node: DesignNode, keyPrefix = '') => {
     const radius = Math.min(concentricParentRadius(chromeDocument, node.id) ?? 0, Math.min(node.width, node.height) / 2)
-    const topLeft = apply(entry.matrix, { x: 0, y: 0 })
-    const width = Math.max(1, node.width * zoom)
-    const height = Math.max(1, node.height * zoom)
-    return <g key={`${keyPrefix}concentric-parent-reference-${node.id}`} data-testid="concentric-parent-reference" data-node-id={node.id} data-parent-radius={radius}>
-      <rect x={topLeft.x} y={topLeft.y} width={width} height={height}
-        rx={radius * zoom} ry={radius * zoom} fill="none" stroke={selectionColor} strokeWidth={1 / zoom}
+    return <g key={`${keyPrefix}concentric-parent-reference-${node.id}`} data-testid="concentric-parent-reference" data-node-id={node.id} data-parent-radius={radius}
+      transform={matrixString(entry.matrix)}>
+      <rect x={0} y={0} width={Math.max(1, node.width)} height={Math.max(1, node.height)}
+        rx={radius} ry={radius} fill="none" stroke={selectionColor} strokeWidth={1 / zoom}
         strokeDasharray={`${4 / zoom} ${3 / zoom}`} opacity={0.72} pointerEvents="none" />
       <title>{presentChrome('同心圆角跟随父级圆角', locale)}</title>
     </g>

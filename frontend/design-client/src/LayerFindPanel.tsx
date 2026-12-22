@@ -119,8 +119,11 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
     [mode, results, s.doc, parents, exclusions],
   )
   const [replaceNotice, setReplaceNotice] = useState('')
+  const replaceCursorRef = useRef<{ nodeId: string; offset: number } | null>(null)
   useEffect(() => { setReplaceNotice('') }, [query, replacement, mode, selectedIndex, s.doc])
+  useEffect(() => { replaceCursorRef.current = null }, [query, replacement, matchCase, wholeWords, mode, selectedResult?.id])
   function move(direction: 1 | -1) {
+    replaceCursorRef.current = null
     const result = adjacentLayerFindResult(results, selectedIndex >= 0 ? results[selectedIndex] : null, direction)
     if (result) locateLayerFindResult(editor, result)
   }
@@ -129,7 +132,10 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
     const targets = which === 'all' ? results : selected?.type === 'text' ? [selected] : []
     if (!targets.length || editor.state.busy || editor.interactionActive) return
     const next = which === 'one' ? adjacentLayerFindResult(results, selected, 1) : null
-    const outcome = replaceLayerFindTextDetailed(editor, targets, deferredQuery, replacement, matchCase, wholeWords, which)
+    const fromOffset = which === 'one' && selected && replaceCursorRef.current?.nodeId === selected.id
+      ? replaceCursorRef.current.offset
+      : 0
+    const outcome = replaceLayerFindTextDetailed(editor, targets, deferredQuery, replacement, matchCase, wholeWords, which, fromOffset)
     if (outcome.rejection) {
       // A transaction rejected by grapheme protection is not a lock. Keep the
       // editor's structured reason instead of mislabeling it as locked.
@@ -138,10 +144,24 @@ export function LayerFindPanel({ editor, generation, refocus }: { editor: Editor
       setReplaceNotice(en ? 'Locked or read-only text layers cannot be replaced.' : '锁定或只读文字图层无法替换。')
     } else {
       setReplaceNotice('')
-      if (which === 'one' && outcome.changed > 0) {
-        const target = selected ? editor.state.doc.nodes[selected.id] : null
-        const remaining = target?.kind === 'text' && layerFindTextSpans(target.text, query, matchCase, wholeWords).length > 0
-        if (!remaining && next) locateLayerFindResult(editor, next)
+      if (which === 'one' && selected) {
+        if (outcome.changed > 0 && outcome.nextOffset !== undefined) {
+          const target = editor.state.doc.nodes[selected.id]
+          const remainingAfter = target?.kind === 'text'
+            ? layerFindTextSpans(target.text, deferredQuery, matchCase, wholeWords).some(([start]) => start >= outcome.nextOffset!)
+            : false
+          if (remainingAfter) {
+            replaceCursorRef.current = { nodeId: selected.id, offset: outcome.nextOffset }
+          } else {
+            replaceCursorRef.current = null
+            if (next && next.id !== selected.id) locateLayerFindResult(editor, next)
+          }
+        } else {
+          replaceCursorRef.current = null
+          if (next && next.id !== selected.id) locateLayerFindResult(editor, next)
+        }
+      } else {
+        replaceCursorRef.current = null
       }
     }
   }

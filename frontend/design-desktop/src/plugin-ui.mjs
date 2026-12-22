@@ -331,7 +331,20 @@ function matchStartTagAt(html, pos, tagName) {
   return readTagEnd(html, nameEnd)
 }
 
-export function wrapPluginUiDocument(html, { themeColors = false, theme = 'light' } = {}) {
+const LINUX_PLUGIN_TITLEBAR_HEIGHT = 28
+
+function linuxPluginChromeHead(title, dark) {
+  const bg = dark ? '#262626' : '#f4f4f5'
+  const fg = dark ? '#e5e5e5' : '#27272a'
+  const border = dark ? '#3f3f46' : '#e4e4e7'
+  const safeTitle = JSON.stringify(String(title || 'Plugin')).replaceAll('<', '\\u003c').replaceAll('>', '\\u003e')
+  // App-owned draggable header for frameless Linux plugin UI windows (#4977):
+  // keeps `frame: false` (#3986) while letting users drag the window away from
+  // the host panel and close it directly without modifying plugin scripts.
+  return `<style id="futureox-linux-plugin-chrome">html{padding-top:${LINUX_PLUGIN_TITLEBAR_HEIGHT}px !important;box-sizing:border-box !important;}#futureox-linux-plugin-bar{position:fixed;top:0;left:0;right:0;height:${LINUX_PLUGIN_TITLEBAR_HEIGHT}px;display:flex;align-items:center;justify-content:space-between;padding:0 8px 0 10px;background:${bg};color:${fg};border-bottom:1px solid ${border};font:500 12px/${LINUX_PLUGIN_TITLEBAR_HEIGHT}px system-ui,-apple-system,sans-serif;box-sizing:border-box;z-index:2147483647;-webkit-app-region:drag;user-select:none;}#futureox-linux-plugin-bar button{-webkit-app-region:no-drag;border:0;background:transparent;color:inherit;width:22px;height:22px;border-radius:4px;cursor:pointer;font-size:14px;line-height:1;display:grid;place-items:center;padding:0;}#futureox-linux-plugin-bar button:hover{background:rgba(128,128,128,.2);}</style><script>(function(){function mount(){if(document.getElementById('futureox-linux-plugin-bar')||!document.documentElement)return;var bar=document.createElement('div');bar.id='futureox-linux-plugin-bar';bar.setAttribute('data-plugin-drag-bar','true');var label=document.createElement('span');label.textContent=${safeTitle};label.style.cssText='overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';var btn=document.createElement('button');btn.type='button';btn.setAttribute('aria-label','Close plugin window');btn.textContent='\\u00d7';btn.addEventListener('click',function(){window.close();});bar.appendChild(label);bar.appendChild(btn);document.documentElement.appendChild(bar);}if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',mount,{once:true});else mount();})();</script>`
+}
+
+export function wrapPluginUiDocument(html, { themeColors = false, theme = 'light', linuxChrome = false, title = 'Plugin' } = {}) {
   if (typeof html !== 'string') throw new TypeError('Plugin UI must be a string')
   if (Buffer.byteLength(html, 'utf8') > PLUGIN_UI_BYTES) {
     const error = new Error(`Plugin UI exceeds ${PLUGIN_UI_BYTES} UTF-8 bytes`)
@@ -343,7 +356,8 @@ export function wrapPluginUiDocument(html, { themeColors = false, theme = 'light
   const themeInjection = themeColors === true
     ? `<style id="figma-style">${FIGMA_THEME_COLORS_CSS}</style><script>document.documentElement.classList.add(${JSON.stringify(themeClass)});</script>`
     : ''
-  const injected = `${csp}${themeInjection}`
+  const chromeInjection = linuxChrome ? linuxPluginChromeHead(title, theme === 'dark') : ''
+  const injected = `${csp}${themeInjection}${chromeInjection}`
   let pos = skipHtmlPrologueNoise(html, 0)
   let doctypeEnd = -1
   const dt = matchDoctypeAt(html, pos)
@@ -663,21 +677,39 @@ export function createPluginUiHost({
       if (!isTrustedSender(event, child, true)) return
       try {
         const drop = value?.pluginDrop
-        if (!drop || typeof drop !== 'object' || !Array.isArray(drop.items) || drop.items.length === 0 || drop.items.length > 8) return
+        if (!drop || typeof drop !== 'object') return
+        const hasItems = Array.isArray(drop.items)
+        const hasFiles = !hasItems && Array.isArray(drop.files)
+        if (!hasItems && !hasFiles) return
+        const entries = hasItems ? drop.items : drop.files
+        if (entries.length === 0 || entries.length > 8) return
         const clientX = Number.isFinite(drop.clientX) ? drop.clientX : 0
         const clientY = Number.isFinite(drop.clientY) ? drop.clientY : 0
         const allowed = new Set(['image/svg+xml', 'text/plain'])
+        const maxBytes = 512 * 1024
+        const maxBase64Chars = 4 * Math.ceil(maxBytes / 3)
         const items = []
+        const files = []
         let bytes = 0
-        for (const entry of drop.items) {
-          if (!entry || typeof entry.type !== 'string' || typeof entry.data !== 'string' || !allowed.has(entry.type)) return
-          bytes += Buffer.byteLength(entry.data, 'utf8')
-          if (bytes > 512 * 1024) return
-          items.push({ type: entry.type, data: entry.data })
+        for (const entry of entries) {
+          if (!entry || typeof entry.type !== 'string' || !allowed.has(entry.type)) return
+          if (hasFiles) {
+            if (typeof entry.name !== 'string' || entry.name.length > 255 || typeof entry.base64 !== 'string' || entry.base64.length > maxBase64Chars) return
+            const data = Buffer.from(entry.base64, 'base64')
+            if (data.toString('base64') !== entry.base64) return
+            bytes += data.byteLength
+            if (bytes > maxBytes) return
+            files.push({ name: entry.name, type: entry.type, base64: entry.base64 })
+          } else {
+            if (typeof entry.data !== 'string') return
+            bytes += Buffer.byteLength(entry.data, 'utf8')
+            if (bytes > maxBytes) return
+            items.push({ type: entry.type, data: entry.data })
+          }
         }
         const dropMetadata = drop.dropMetadata === undefined ? undefined : jsonPluginMessage(drop.dropMetadata)
         send('design-desktop:plugin-ui-drop', {
-          pluginDrop: { clientX, clientY, items, ...(dropMetadata === undefined ? {} : { dropMetadata }) },
+          pluginDrop: { clientX, clientY, ...(hasItems ? { items } : { files }), ...(dropMetadata === undefined ? {} : { dropMetadata }) },
         })
       } catch { /* Drop malformed pluginDrop payloads. */ }
     })
@@ -702,9 +734,12 @@ export function createPluginUiHost({
       ensure()
       this.close()
       const size = pluginUiSize(width, height)
+      const safeTitle = typeof title === 'string' ? title.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 80) || 'Plugin' : 'Plugin'
+      const linuxChrome = platform === 'linux'
+      const windowHeight = linuxChrome ? size.height + LINUX_PLUGIN_TITLEBAR_HEIGHT : size.height
       let document
       try {
-        document = wrapPluginUiDocument(html, { themeColors: themeColors === true, theme })
+        document = wrapPluginUiDocument(html, { themeColors: themeColors === true, theme, linuxChrome, title: safeTitle })
       } catch (error) {
         if (error && typeof error === 'object' && !error.code) error.code = 'PLUGIN_UI_LOAD_FAILED'
         throw error
@@ -712,17 +747,31 @@ export function createPluginUiHost({
       const scope = network(allowedDomains)
       const navigation = createPluginUiNavigationPolicy(allowedDomains)
       const url = `data:text/html;charset=utf-8;base64,${Buffer.from(document, 'utf8').toString('base64')}`
+      // On Linux, offset the frameless plugin window toward the left/lower area
+      // of the parent window so large (e.g. 600x600) windows do not cover the
+      // centered PluginPanel's top-right Close button (#4977).
+      let position = {}
+      if (linuxChrome && parent && !parent.isDestroyed() && typeof parent.getBounds === 'function') {
+        const pb = parent.getBounds()
+        if (pb && Number.isFinite(pb.x) && Number.isFinite(pb.y) && Number.isFinite(pb.width) && Number.isFinite(pb.height)) {
+          const margin = 24
+          const x = Math.round(pb.x + margin)
+          const y = Math.round(pb.y + Math.max(margin, Math.min(pb.height - windowHeight - margin, Math.floor((pb.height - windowHeight) * 0.7))))
+          position = { x, y }
+        }
+      }
       const opened = new BrowserWindow({
         parent: parent && !parent.isDestroyed() ? parent : undefined,
         width: size.width,
-        height: size.height,
+        height: windowHeight,
+        ...position,
         show: visible !== false,
-        title: typeof title === 'string' ? title.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 80) || 'Plugin' : 'Plugin',
+        title: safeTitle,
         autoHideMenuBar: true,
         // #3986: Plugin UI is app-owned content; avoid stacking a system native
         // titlebar and OS window buttons on Linux, matching the other app-owned
         // frameless windows (prototype preview and Linux file dialog).
-        ...(platform === 'linux' ? { frame: false } : {}),
+        ...(linuxChrome ? { frame: false } : {}),
         backgroundColor: themeColors === true && theme === 'dark' ? '#2c2c2c' : '#ffffff',
         webPreferences: {
           sandbox: true,
@@ -746,21 +795,33 @@ export function createPluginUiHost({
       navigationPolicies.set(opened, navigation)
       pendingPosts.set(opened, [])
       opened.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+      let pendingAuthorizedNavigation = false
+      let settleLoad = null
+      let failLoad = null
       opened.webContents.on('will-navigate', (event, legacyUrl) => {
         const { url: nextUrl, isMainFrame } = frameEventInfo(event, legacyUrl)
-        if (isMainFrame && navigation.allows(nextUrl)) return
+        if (isMainFrame && navigation.allows(nextUrl)) {
+          pendingAuthorizedNavigation = true
+          return
+        }
         if (isMainFrame) blockedNavigations.add(opened)
         event.preventDefault()
       })
       opened.webContents.on('will-frame-navigate', (event, legacyUrl) => {
         const { url: nextUrl, isMainFrame } = frameEventInfo(event, legacyUrl)
-        if (isMainFrame && navigation.allows(nextUrl)) return
+        if (isMainFrame && navigation.allows(nextUrl)) {
+          pendingAuthorizedNavigation = true
+          return
+        }
         if (isMainFrame) blockedNavigations.add(opened)
         event.preventDefault()
       })
       opened.webContents.on('will-redirect', (event, legacyUrl) => {
         const { url: nextUrl, isMainFrame } = frameEventInfo(event, legacyUrl)
-        if (isMainFrame && navigation.allows(nextUrl)) return
+        if (isMainFrame && navigation.allows(nextUrl)) {
+          pendingAuthorizedNavigation = true
+          return
+        }
         if (isMainFrame) blockedNavigations.add(opened)
         event.preventDefault()
       })
@@ -779,7 +840,26 @@ export function createPluginUiHost({
         if (isMainFrame === false) return
         if (navigation.allows(nextUrl)) urls.set(opened, nextUrl)
       })
-      opened.webContents.on('did-finish-load', () => flushPending(opened))
+      opened.webContents.on('before-input-event', (_event, input) => {
+        // Forwarding bare Escape lets the user dismiss the modal PluginPanel
+        // host to return to the canvas while keeping the plugin UI running (#4977).
+        if (input?.type === 'keyDown' && input.key === 'Escape' && !input.control && !input.meta && !input.alt && !input.shift && !input.isAutoRepeat && !input.isComposing) {
+          send('design-desktop:plugin-ui-notice', { kind: 'dismiss-host' })
+        }
+      })
+      opened.webContents.on('did-finish-load', () => {
+        pendingAuthorizedNavigation = false
+        flushPending(opened)
+        settleLoad?.()
+      })
+      opened.webContents.on('did-fail-load', (_event, errorCode, _description, _validatedUrl, isMainFrame) => {
+        if (isMainFrame === false) return
+        // Chromium aborts (-3) the superseded initial data: load when an
+        // authorized main-frame navigation starts before load completion (#4957).
+        if (errorCode === -3 && pendingAuthorizedNavigation && !blockedNavigations.has(opened)) return
+        pendingAuthorizedNavigation = false
+        failLoad?.()
+      })
       opened.on('closed', () => {
         const cancelLoad = loadCancels.get(opened)
         loadCancels.delete(opened)
@@ -816,6 +896,16 @@ export function createPluginUiHost({
         const fail = error => {
           if (finish(error)) reportError?.('plugin-ui-load')
         }
+        settleLoad = () => finish(null)
+        failLoad = () => {
+          if (settled) return
+          const blocked = blockedNavigations.has(opened)
+          fail(pluginUiLoadError(
+            blocked ? 'PLUGIN_UI_NAVIGATION_BLOCKED' : 'PLUGIN_UI_LOAD_FAILED',
+            blocked ? 'Plugin UI navigation was blocked by host policy' : 'Plugin UI failed to load',
+          ))
+          if (!opened.isDestroyed()) forceCloseWindow(opened)
+        }
         loadCancels.set(opened, error => finish(error))
         timer = setTimeout(() => {
           fail(pluginUiLoadError('PLUGIN_UI_LOAD_TIMEOUT', 'Plugin UI failed to load within the host timeout'))
@@ -832,13 +922,10 @@ export function createPluginUiHost({
           .then(() => {
             flushPending(opened)
             finish(null)
-          }, () => {
-            const blocked = blockedNavigations.has(opened)
-            fail(pluginUiLoadError(
-              blocked ? 'PLUGIN_UI_NAVIGATION_BLOCKED' : 'PLUGIN_UI_LOAD_FAILED',
-              blocked ? 'Plugin UI navigation was blocked by host policy' : 'Plugin UI failed to load',
-            ))
-            if (!opened.isDestroyed()) forceCloseWindow(opened)
+          }, error => {
+            const isAborted = error?.code === 'ERR_ABORTED' || error?.errno === -3 || /\bERR_ABORTED\b|\(-3\)/.test(String(error?.message ?? ''))
+            if (isAborted && pendingAuthorizedNavigation && !blockedNavigations.has(opened)) return
+            failLoad()
           })
       })
     },
@@ -858,7 +945,7 @@ export function createPluginUiHost({
     resize(width, height) {
       if (!child || child.isDestroyed()) return
       const size = pluginUiSize(width, height)
-      child.setSize?.(size.width, size.height)
+      child.setSize?.(size.width, platform === 'linux' ? size.height + LINUX_PLUGIN_TITLEBAR_HEIGHT : size.height)
     },
     setVisible(visible) {
       if (!child || child.isDestroyed()) return

@@ -127,14 +127,20 @@ test('a tilted guide uses the same perpendicular gap as an axis-aligned guide', 
   expect(above[0]).toMatchObject({ from: { x: 20, y: 4 }, to: { x: 20, y: 10 }, axis: 'vertical' })
   const edge = measureGuideSpacing(box, { axis: null, position: 0, from: { x: 0, y: 0 }, to: { x: 0, y: 5 } })
   expect(edge.map(item => item.distance)).toEqual(measureToGuide(box, { axis: 'x', position: 0 }).map(item => item.distance))
+  // Box [80,120]x[0,20] to line x+y=0: closest corner is (80,0) at 80/sqrt(2) = 40*sqrt(2) (#4944).
   const tilted = measureGuideSpacing({ x: 80, y: 0, width: 40, height: 20 }, { axis: null, position: 0, from: { x: 0, y: 0 }, to: { x: -1, y: 1 } })
   expect(tilted).toHaveLength(1)
-  expect(tilted[0].distance).toBeCloseTo(45 * Math.SQRT2, 8)
+  expect(tilted[0].distance).toBeCloseTo(40 * Math.SQRT2, 8)
   expect(tilted[0]).toMatchObject({ tick: false, role: 'gap' })
+  // Corner-touching 45° guide through (0,10) has 0 outside gap and splits only into interior support extent (#4944).
+  const cornerTouch = measureGuideSpacing({ x: 0, y: 10, width: 40, height: 20 }, { axis: null, position: 0, from: { x: 0, y: 10 }, to: { x: -1, y: 11 } })
+  expect(cornerTouch).toHaveLength(1)
+  expect(cornerTouch[0].distance).toBeCloseTo(30 * Math.SQRT2, 8)
+  // Box [0,40]x[10,30] split through center (20,20) by x-y=0: farthest corners (40,10) & (0,30) at 15*sqrt(2).
   const through = measureGuideSpacing(box, { axis: null, position: 0, from: { x: 20, y: 20 }, to: { x: 21, y: 21 } })
   expect(through).toHaveLength(2)
-  expect(through[0].distance).toBeCloseTo(10 * Math.SQRT2, 8)
-  expect(through[1].distance).toBeCloseTo(10 * Math.SQRT2, 8)
+  expect(through[0].distance).toBeCloseTo(15 * Math.SQRT2, 8)
+  expect(through[1].distance).toBeCloseTo(15 * Math.SQRT2, 8)
   expect(measureGuideSpacing(box, { axis: null, position: 0, from: { x: 1, y: 1 }, to: { x: 1, y: 1 } })).toEqual([])
   expect(measureGuideSpacing({ x: Number.NaN, y: 0, width: 1, height: 1 }, { axis: null, position: 0, from: { x: 0, y: 0 }, to: { x: 1, y: 1 } })).toEqual([])
   expect(guideSpacingAvailable(null)).toBe(false)

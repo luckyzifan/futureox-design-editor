@@ -373,8 +373,15 @@ function Filter({ id, effects, x = 0, y = 0, width, height, matrix }: { id: stri
   // A percentage filter region is relative to the bounding box: on a 1px line
   // `-100% .. 300%` is only 3px tall and clips ordinary offset shadows. Use an
   // explicit user-space box padded by the largest offset/blur/spread.
-  const padding = Math.max(16, ...effects.filter(e => e.visible).map(e =>
-    Math.abs(e.x) + Math.abs(e.y) + e.radius * 3 + Math.abs(e.spread) * 3 + 16))
+  const sx = Math.hypot(matrix[0], matrix[1])
+  const sy = Math.hypot(matrix[2], matrix[3])
+  const invScale = Math.min(sx, sy) > 1e-6 ? Math.max(1, 1 / Math.min(sx, sy)) : 1
+  const padding = Math.max(16, ...effects.filter(e => e.visible).map(e => {
+    const off = e.kind === 'shadow' || e.kind === 'inner-shadow'
+      ? shadowFilterOffset(matrix, e)
+      : { x: e.x, y: e.y }
+    return Math.abs(off.x) + Math.abs(off.y) + (e.radius * 3 + Math.abs(e.spread) * 3) * invScale + 16
+  }))
   return (
     <filter id={id} filterUnits="userSpaceOnUse"
       x={x - padding} y={y - padding} width={width + padding * 2} height={height + padding * 2}
@@ -663,17 +670,33 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
             ? bounds(boxPoints(exportViewport).map(p => apply(inverse(matrix), p))) : undefined
           const hasFilterEffect = n.effects.some(e => e.visible && !BACKDROP_EFFECT_KINDS.has(e.kind))
           const filterBox = (() => {
-            if (!hasFilterEffect || n.clip || n.booleanOperation || !n.children.length) return undefined
-            const worldSubtree = subtreeBounds.get(id)
-            if (!worldSubtree) return undefined
-            const inv = inverse(matrix)
-            if (!inv.every(Number.isFinite)) return undefined
-            const localSub = bounds(boxPoints(worldSubtree).map(p => apply(inv, p)))
-            const selfBox: Bounds = { x: 0, y: 0, width: n.width, height: n.height }
-            const merged = unionBounds([selfBox, localSub])
+            if (!hasFilterEffect) return undefined
+            const strokePad = n.strokes.filter(s => s.visible && s.paint.visible).reduce((max, s) => {
+              const weights = individualStrokeWeights(n, s)
+              const w = weights ? Math.max(...weights) : s.width
+              const mult = s.align === 'outside' ? 1 : s.align === 'inside' ? 0 : 0.5
+              return Math.max(max, Math.max(0, w) * mult * Math.max(1, s.miterLimit ?? 4) / 2 + Math.max(0, w) * mult)
+            }, 0)
+            let merged: Bounds = {
+              x: -strokePad,
+              y: -strokePad,
+              width: n.width + strokePad * 2,
+              height: n.height + strokePad * 2,
+            }
+            if (!n.clip && !n.booleanOperation && n.children.length) {
+              const worldSubtree = subtreeBounds.get(id)
+              if (worldSubtree) {
+                const inv = inverse(matrix)
+                if (inv.every(Number.isFinite)) {
+                  const localSub = bounds(boxPoints(worldSubtree).map(p => apply(inv, p)))
+                  merged = unionBounds([merged, localSub])
+                }
+              }
+            }
             return merged.x < 0 || merged.y < 0 || merged.width > n.width || merged.height > n.height ? merged : undefined
           })()
           const fillPath = shapeD(n, true)
+          const clipFillRule = n.kind === 'text' || n.vectorBrush ? 'nonzero' : (n.vectorGeometry?.fillRule || n.network?.fillRule || 'evenodd')
           const openPath = isOpenStrokePath(n, fillPath)
           const outsideStrokes = openPath ? [] : n.strokes.filter(s => s.visible && s.align === 'outside')
           const outsidePad = outsideStrokes.length
@@ -697,7 +720,7 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
                     compatible={exporting ? svgRamps?.get(`stroke-${id}-${i}`) : undefined} />
                 ))}
               {(n.clip || background || (!openPath && n.strokes.some(s => s.visible && s.align === 'inside'))) && <clipPath id={`clip-${id}`}>
-                <path d={fillPath} clipRule={n.vectorGeometry?.fillRule || n.network?.fillRule || 'evenodd'} />
+                <path d={fillPath} clipRule={clipFillRule} />
               </clipPath>}
               {outsideStrokes.length > 0 && <mask id={`outside-${id}`} maskUnits="userSpaceOnUse" x={-outsidePad} y={-outsidePad} width={n.width + outsidePad * 2} height={n.height + outsidePad * 2}>
                 <rect
@@ -710,7 +733,7 @@ export function Scene({ doc, pageId, viewport, exportViewport, exporting = false
                 <path
                   d={fillPath}
                   fill="black"
-                  fillRule={n.vectorGeometry?.fillRule || n.network?.fillRule || 'evenodd'}
+                  fillRule={clipFillRule}
                 />
               </mask>}
               {mask && (

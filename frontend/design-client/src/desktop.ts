@@ -45,6 +45,13 @@ export type NativePluginHostResponse = { token: string; id: string; ok: boolean;
 export type NativePluginHostEvent = { token: string; event: string; payload: unknown }
 export type PluginProcessReply = { status: 'ok'; result: { status: number; stdout: string; stderr: string } } | { status: 'error' | 'conflict'; code: string; message: string }
 export type PluginCatalogSource = 'figma' | 'sketch'
+export type PluginUiDrop = {
+  clientX: number
+  clientY: number
+  items?: Array<{ type: string; data: string }>
+  files?: Array<{ name: string; type: string; base64: string }>
+  dropMetadata?: unknown
+}
 export type PluginCatalogItem = { id: string; source: PluginCatalogSource; title: string; description: string; author?: string; version?: string; updated?: string; license?: string; homepage?: string; communityUrl?: string; downloadable: boolean }
 export type PluginStorageOrigin = { folderGrant: string } | { archiveDigest: string } | { sample: true }
 export interface PluginBridge {
@@ -76,9 +83,9 @@ export interface PluginBridge {
   resizeUi(request: { width: number; height: number }): Promise<DesktopResult>
   setUiVisible(request: { visible: boolean }): Promise<DesktopResult>
   onUiMessage(callback: (message: { pluginMessage: unknown }) => void): () => void
-  onUiDrop?(callback: (message: { pluginDrop: { clientX: number; clientY: number; items: Array<{ type: string; data: string }>; dropMetadata?: unknown } }) => void): () => void
+  onUiDrop?(callback: (message: { pluginDrop: PluginUiDrop }) => void): () => void
   onUiClosed(callback: () => void): () => void
-  onUiNotice?(callback: (notice: { kind: 'network-blocked' | 'message-rejected' | 'download-saved' | 'download-cancelled' | 'download-rejected'; filename?: string }) => void): () => void
+  onUiNotice?(callback: (notice: { kind: 'network-blocked' | 'message-rejected' | 'download-saved' | 'download-cancelled' | 'download-rejected' | 'dismiss-host'; filename?: string }) => void): () => void
   onLaunch(callback: (message: { grant: string }) => void): () => void
   /** Catalog rescans rotate grants; refresh cached plugin lists. */
   onChanged?(callback: () => void): () => void
@@ -594,6 +601,7 @@ export interface DesktopBridge {
   setFigmaKeyboardLayout?(layout: import('./interface-preference').FigmaKeyboardLayout): Promise<DesktopResult>
   setFigmaPropertyLabels?(visible: boolean): Promise<DesktopResult>
   setShortcutRecording?(recording: boolean): Promise<DesktopResult>
+  setShortcutOverrides?(overrides: Readonly<Record<string, string>>): Promise<DesktopResult>
   setGuidesLocked?(locked: boolean): Promise<DesktopResult>
   setProgressBar?(progress: number): Promise<DesktopResult>
   clearRepresentedFile?(): Promise<DesktopResult>

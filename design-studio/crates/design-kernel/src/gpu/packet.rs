@@ -991,7 +991,7 @@ pub(crate) struct FrameSceneContext {
     image_transfer_sources: rustc_hash::FxHashMap<u32, u32>,
     curve_transfer_keys: rustc_hash::FxHashMap<u32, Key>,
     node_transfer_keys: rustc_hash::FxHashMap<u32, Key>,
-    last_curve_ids: Vec<u32>,
+    last_curve_ids: Arc<[u32]>,
     clipped_pose_transport: bool,
     image_allocation_hits: u64,
     image_transfer_hits: u64,
@@ -1626,7 +1626,7 @@ impl FrameSceneContext {
         #[serde(rename_all = "camelCase")]
         struct CurveResources {
             words: usize,
-            ids: Vec<u32>,
+            ids: Arc<[u32]>,
         }
         let mut curve_ids = rustc_hash::FxHashMap::default();
         let curve_resources = if let Some(spans) = curve_spans {
@@ -1643,7 +1643,7 @@ impl FrameSceneContext {
             }
             Some(CurveResources {
                 words: curves.len(),
-                ids,
+                ids: ids.into(),
             })
         } else {
             None
@@ -2258,7 +2258,7 @@ impl crate::Engine {
         // A different camera, invalidation or failure cannot revive an old
         // frame sequence, and no ACK dictionary participates in compilation.
         let previous = self.frame_scene.cached.take();
-        let previous_curves: Vec<_> = if curve_programs {
+        let previous_curves: Arc<[u32]> = if curve_programs {
             if let Some(frame) = &previous {
                 frame
                     .resources
@@ -2270,7 +2270,7 @@ impl crate::Engine {
                 self.frame_scene.last_curve_ids.clone()
             }
         } else {
-            Vec::new()
+            Arc::default()
         };
         let previous_plan = previous.and_then(|frame| frame.flat_plan);
         self.frame_scene.compilations += 1;

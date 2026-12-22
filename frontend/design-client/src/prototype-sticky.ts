@@ -97,11 +97,32 @@ export function prototypeStickySplit(doc: DesignDocument, baseMain: DesignDocume
       parent = entryMap.get(parent)?.parent
     }
   }
+  const freezeAutoLayout = (nodes: Record<string, DesignNode>) => {
+    for (const id of Object.keys(nodes)) {
+      const node = nodes[id]
+      if (!node) continue
+      const hasLayout = !!node.layout
+      const hasNonTextHug = node.kind !== 'text' && (node.sizing?.width === 'hug' || node.sizing?.height === 'hug')
+      if (!hasLayout && !hasNonTextHug) continue
+      const copy: DesignNode = { ...node }
+      if (hasLayout) delete copy.layout
+      if (hasNonTextHug && copy.sizing) {
+        copy.sizing = {
+          ...copy.sizing,
+          width: copy.sizing.width === 'hug' ? 'fixed' : copy.sizing.width,
+          height: copy.sizing.height === 'hug' ? 'fixed' : copy.sizing.height,
+        }
+      }
+      nodes[id] = copy
+    }
+  }
   const stickyNodes = { ...base.document.nodes }
   for (const id of Object.keys(stickyNodes)) {
     if (!keep.has(id)) stickyNodes[id] = { ...stickyNodes[id], visible: false }
     else if (!pinned.has(id)) stickyNodes[id] = { ...stickyNodes[id], fills: [], strokes: [], effects: [], clip: false }
   }
+  freezeAutoLayout(mainNodes)
+  freezeAutoLayout(stickyNodes)
   const pages = base.document.pages.map(page => page.id === base.pageId ? { ...page, background: 'color(srgb 0 0 0 / 0)' } : page)
   return {
     main: { ...baseMain, nodes: mainNodes },

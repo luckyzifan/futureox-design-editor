@@ -10,3 +10,6 @@ mod component_slots;
 
 #[path = "variable_modes.rs"]
 mod variable_modes;
+
+#[path = "open_issues_regression_1222.rs"]
+mod open_issues_regression_1222;

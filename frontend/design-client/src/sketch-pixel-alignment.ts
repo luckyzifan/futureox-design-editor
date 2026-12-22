@@ -121,13 +121,28 @@ function applyPixelTransform(editor: Editor, label: string,
 
 export function fitSelectionToPixelBounds(editor: Editor) {
   applyPixelTransform(editor, '贴合像素边界', (doc, id, matrix) => {
+    const layer = doc.nodes[id]
     const box = selectionParentBounds(doc, id, matrix)
     const left = stableEdge(box.x), top = stableEdge(box.y)
     const right = stableEdge(box.x + box.width), bottom = stableEdge(box.y + box.height)
     const x = Math.floor(left), y = Math.floor(top), r = Math.ceil(right), b = Math.ceil(bottom)
     if (x === left && y === top && r === right && b === bottom) return
+    // Never write a non-unit scale matrix onto a group container (#4944).
+    if (layer?.kind === 'group') {
+      if (x === left && y === top) return
+      return multiply([1, 0, 0, 1, x - box.x, y - box.y], matrix)
+    }
     const sx = box.width > 0 && right > left ? (r - x) / box.width : 1
     const sy = box.height > 0 && bottom > top ? (b - y) / box.height : 1
+    // Non-axis-aligned rotated layers cannot accept unequal parent-axis scale
+    // without introducing permanent parallelogram shear (#4944, #4948).
+    const rotated = Math.abs(matrix[0]) > 1e-9 && Math.abs(matrix[1]) > 1e-9
+    if (rotated && Math.abs(sx - sy) > 1e-9) {
+      const uniform = Math.sqrt(sx * sy)
+      const cx = box.x + box.width / 2, cy = box.y + box.height / 2
+      const targetCx = (x + r) / 2, targetCy = (y + b) / 2
+      return multiply([uniform, 0, 0, uniform, targetCx - cx * uniform, targetCy - cy * uniform], matrix)
+    }
     return multiply([sx, 0, 0, sy, x - box.x * sx, y - box.y * sy], matrix)
   })
 }
@@ -163,11 +178,13 @@ export function roundSelectionToPixels(editor: Editor) {
     // fractional after Sketch's ⇧⌘P.
     if (layer && (layer.vectorGeometry || layer.network)) {
       const geometry = snapVectorLayer(layer)
-      const box = selectionParentBounds(doc, id, matrix)
+      // Measure the tight parent-space bounds after any local point snapping
+      // instead of mapping localMin through the transform (which teleports
+      // rotated/flipped vectors by -W/-H and shifts on off-curve handles, #4944/#4948).
+      const measuredDoc = geometry ? { ...doc, nodes: { ...doc.nodes, [id]: { ...layer, ...geometry } } } : doc
+      const box = selectionParentBounds(measuredDoc, id, matrix)
       const targetX = nearestPixel(box.x), targetY = nearestPixel(box.y)
-      const min = geometryMin(geometry ? { ...layer, ...geometry } : layer)
-      const placed = apply(matrix, min)
-      const dx = targetX - placed.x, dy = targetY - placed.y
+      const dx = targetX - box.x, dy = targetY - box.y
       const moved = Math.abs(dx) > 1e-10 || Math.abs(dy) > 1e-10
       if (!geometry && !moved) return
       const transform = moved ? multiply([1, 0, 0, 1, dx, dy], matrix) : matrix

@@ -126,13 +126,12 @@ pub(crate) const SKETCH_FUTUREOX_SYMBOL_PLACEMENT: &str = "sketchFutureoxSymbolP
 pub(crate) const SKETCH_MATERIALIZED_INSTANCE_GEOMETRY: &str = "sketchMaterializedInstanceGeometry";
 
 pub(crate) fn has_standard_sketch_resize_geometry(node: &Node) -> bool {
-    !node.constrain_proportions && node.transform.0[..4] == [1., 0., 0., 1.]
+    node.transform.0[..4] == [1., 0., 0., 1.]
 }
 
 pub(crate) fn sketch_fixed_unpinned_axes(doc: &Document, node: &Node, source: &Node) -> [bool; 2] {
     let geometry_ok = has_standard_sketch_resize_geometry(node)
-        || (!node.constrain_proportions
-            && node.transform.0[..4] != [1., 0., 0., 1.]
+        || (node.transform.0[..4] != [1., 0., 0., 1.]
             && crate::sketch::geometry::frame_placement(node.transform, node.width, node.height)
                 .is_some());
     let Some(constraints) = node.constraints.as_ref().filter(|_| geometry_ok) else {
@@ -167,7 +166,6 @@ pub(crate) fn sketch_resize_axes(
     // through to whole-axis scale of the baked translation.
     let standard = has_standard_sketch_resize_geometry(node);
     let rigid = !standard
-        && !node.constrain_proportions
         && node.transform.0[..4] != [1., 0., 0., 1.]
         && crate::sketch::geometry::frame_placement(node.transform, node.width, node.height)
             .is_some();

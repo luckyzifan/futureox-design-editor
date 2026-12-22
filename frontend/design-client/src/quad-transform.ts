@@ -22,8 +22,24 @@ export function quadAffine(width: number, height: number, quad: Quad): Matrix | 
   return [(u.x - o.x) / width, (u.y - o.y) / width, (q3.x - o.x) / height, (q3.y - o.y) / height, o.x, o.y]
 }
 
-/** Unit-square homography. Returns null for a degenerate quadrilateral. */
+/** Strict convexity check: rejects self-intersecting (bowtie), collinear, or concave quads (#4944). */
+function isStrictlyConvexQuad(quad: Quad): boolean {
+  if (!quad.every(point => Number.isFinite(point.x) && Number.isFinite(point.y))) return false
+  let sign = 0
+  for (let i = 0; i < 4; i++) {
+    const a = quad[i], b = quad[(i + 1) % 4], c = quad[(i + 2) % 4]
+    const cross = (b.x - a.x) * (c.y - b.y) - (b.y - a.y) * (c.x - b.x)
+    if (Math.abs(cross) <= EPS) return false
+    const current = cross > 0 ? 1 : -1
+    if (sign === 0) sign = current
+    else if (current !== sign) return false
+  }
+  return true
+}
+
+/** Unit-square homography. Returns null for a degenerate, concave, or self-intersecting quadrilateral. */
 export function unitQuadHomography(quad: Quad): number[] | null {
+  if (!isStrictlyConvexQuad(quad)) return null
   const [p0, p1, p2, p3] = quad
   const dx1 = p1.x - p2.x, dx2 = p3.x - p2.x, dx3 = p0.x - p1.x + p2.x - p3.x
   const dy1 = p1.y - p2.y, dy2 = p3.y - p2.y, dy3 = p0.y - p1.y + p2.y - p3.y
@@ -45,11 +61,19 @@ export function unitQuadHomography(quad: Quad): number[] | null {
     ]
   }
   if (![a, b, c, d, e, f, g, h].every(Number.isFinite)) return null
+  // Projective denominator g*u + h*v + 1 is affine on [0,1]^2; verifying all
+  // four corners stay strictly positive guarantees finite projection everywhere.
+  for (const [u, v] of [[0, 0], [1, 0], [1, 1], [0, 1]] as const) {
+    if (!(g * u + h * v + 1 > 1e-6)) return null
+  }
   return [a, b, c, d, e, f, g, h]
 }
 
 export function projectUnit(h: readonly number[], u: number, v: number): Point {
   const denominator = h[6] * u + h[7] * v + 1
+  if (!Number.isFinite(denominator) || Math.abs(denominator) <= 1e-9) {
+    throw new Error('透视变换出现奇异投影')
+  }
   return {
     x: (h[0] * u + h[1] * v + h[2]) / denominator,
     y: (h[3] * u + h[4] * v + h[5]) / denominator,

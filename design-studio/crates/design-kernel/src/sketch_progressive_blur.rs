@@ -1521,11 +1521,60 @@ fn apply_with_boxes(
     uniform_sigma: Option<f32>,
     suppress_sharp: bool,
 ) -> Result<Surface, String> {
-    if !sigma.is_finite() || !(0. ..=512.).contains(&sigma) {
+    if !sigma.is_finite() || sigma < 0. || sigma > 8192. {
         return Err("Sketch progressive blur sigma must be in [0,512]".into());
     }
     if source.rect.empty() || sigma == 0. {
         return Ok(source);
+    }
+    if sigma > 512. && uniform_sigma.is_none() && boxes_override.is_none() {
+        let mut factor = 1.0_f64;
+        let mut down = source.try_clone()?;
+        while sigma / factor > 512. && down.rect.w > 1 && down.rect.h > 1 {
+            down = crate::image_mipmap::downsample_linear(&down)?;
+            factor *= 2.;
+        }
+        let scaled_sigma = (sigma / factor).min(512.);
+        let scaled_matrix = Transform([
+            1. / factor,
+            0.,
+            0.,
+            1. / factor,
+            (-f64::from(source.rect.x) - origin.x) / factor,
+            (-f64::from(source.rect.y) - origin.y) / factor,
+        ])
+        .concat(matrix);
+        let filtered = apply_with_boxes(
+            down,
+            params,
+            scaled_matrix,
+            Point::default(),
+            scaled_sigma,
+            clamp_edges,
+            byte,
+            sharp_layer,
+            None,
+            None,
+            suppress_sharp,
+        )?;
+        let mut upsampled = source.new_like(source.rect)?;
+        let dst_w = source.rect.w as usize;
+        let dst_h = source.rect.h as usize;
+        let src_w = f64::from(filtered.rect.w);
+        let src_h = f64::from(filtered.rect.h);
+        for y in 0..dst_h {
+            crate::render_cancellation::checkpoint()?;
+            let sy = ((y as f64 + 0.5) / factor).clamp(0.5, (src_h - 0.5).max(0.5));
+            for x in 0..dst_w {
+                let sx = ((x as f64 + 0.5) / factor).clamp(0.5, (src_w - 0.5).max(0.5));
+                let px = filtered.sample_linear(sx, sy);
+                upsampled.pixels[y * dst_w + x] = if byte { px.rgba8_quantized() } else { px };
+            }
+        }
+        return Ok(upsampled);
+    }
+    if sigma > 512. {
+        return Err("Sketch progressive blur sigma must be in [0,512]".into());
     }
     let guard = Rect::new(
         source.rect.x + origin.x.floor() as i32,

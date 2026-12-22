@@ -1545,8 +1545,10 @@ function ChannelInput({ label, value, onCommit, inputMode, min = 0, max = 360, s
       if (event.key === 'Enter') {
         event.preventDefault()
         event.stopPropagation()
-        const parsed = Number(text.trim())
-        if (text.trim() !== '' && Number.isFinite(parsed)) onCommit(parsed)
+        if (draft !== null && draft.trim() !== String(value).trim()) {
+          const parsed = Number(draft.trim())
+          if (draft.trim() !== '' && Number.isFinite(parsed)) onCommit(parsed)
+        }
         setDraft(null)
         event.currentTarget.blur()
         return

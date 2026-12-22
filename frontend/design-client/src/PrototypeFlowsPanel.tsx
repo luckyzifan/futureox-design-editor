@@ -27,7 +27,20 @@ export function PrototypeFlowsPanel({ editor, doc, pageId, selection, onPreview 
     outerPrototypeFrame(doc, selected.id, editor.parentMap()) === selected.id
   const occupied = new Set(flows.map(flow => flow.startNode))
   const page = doc.pages.find(page => page.id === pageId)
-  const freeFrames = page?.children.filter(id => doc.nodes[id]?.kind === 'frame' && !doc.nodes[id].locked && !occupied.has(id)) ?? []
+  const parents = editor.parentMap()
+  const freeFrames: string[] = []
+  const collectFreeFrames = (ids: readonly string[]) => {
+    for (const childId of ids) {
+      const node = doc.nodes[childId]
+      if (!node || node.locked) continue
+      if (node.kind === 'section' && !node.componentSet) {
+        collectFreeFrames(node.children)
+      } else if (node.kind === 'frame' && !node.componentSet && !occupied.has(childId) && outerPrototypeFrame(doc, childId, parents) === childId) {
+        freeFrames.push(childId)
+      }
+    }
+  }
+  collectFreeFrames(page?.children ?? [])
   const run = (next: () => void) => {
     if (!editor.state.busy && !editor.interactionActive && commitPendingEdits(editor)) next()
   }

@@ -297,6 +297,33 @@ impl SmartLayoutCache {
             declared,
         )
     }
+
+    /// True when any descendant Smart Layout group/instance inside `id` has
+    /// pending child edits that must reflow bottom-up before `id` runs legacy
+    /// constraints (#4947).
+    pub(crate) fn descendant_changed(&self, doc: &Document, id: &str) -> bool {
+        if self.by_node.is_empty() {
+            return false;
+        }
+        let Some(root) = doc.nodes.get(id) else {
+            return false;
+        };
+        let mut stack: Vec<&str> = root.children.iter().map(String::as_str).collect();
+        let mut visited = 0usize;
+        while let Some(child_id) = stack.pop() {
+            visited += 1;
+            if visited > 4096 {
+                break;
+            }
+            if self.by_node.contains_key(child_id) && self.children_changed(doc, child_id) {
+                return true;
+            }
+            if let Some(child) = doc.nodes.get(child_id) {
+                stack.extend(child.children.iter().map(String::as_str));
+            }
+        }
+        false
+    }
 }
 
 /// True only when `reflow` can actually own this node. Callers use it to keep
@@ -745,7 +772,11 @@ fn try_collapsed(
             continue;
         };
         let child = doc.nodes.get(child_id)?;
-        if child.visible && !identity_rows(child) {
+        if child.visible
+            && !identity_rows(child)
+            && crate::sketch::geometry::frame_placement(child.transform, child.width, child.height)
+                .is_none()
+        {
             return None;
         }
         ids.push(Some(child_id.clone()));
@@ -1034,10 +1065,25 @@ fn reflow_with_plan(
                     .then(|| (index, id.clone(), main_size(child, axis)))
             })
             .collect();
+        let mut baseline_order: std::collections::HashMap<&str, (f64, usize)> =
+            std::collections::HashMap::new();
+        for (b_idx, slot) in baseline_to_child.iter().enumerate() {
+            if let Some(cid) = slot.as_deref() {
+                baseline_order.insert(cid, (archived_span(&model.baseline[b_idx], axis, declared).0, b_idx));
+            }
+        }
         items.sort_by(|a, b| {
-            main_position(&doc.nodes[&a.1], axis)
-                .total_cmp(&main_position(&doc.nodes[&b.1], axis))
-                .then(a.0.cmp(&b.0))
+            let pos_a = baseline_order
+                .get(a.1.as_str())
+                .map(|&(p, _)| p)
+                .unwrap_or_else(|| main_position(&doc.nodes[&a.1], axis));
+            let pos_b = baseline_order
+                .get(b.1.as_str())
+                .map(|&(p, _)| p)
+                .unwrap_or_else(|| main_position(&doc.nodes[&b.1], axis));
+            let ord_a = baseline_order.get(a.1.as_str()).map_or(usize::MAX, |&(_, i)| i);
+            let ord_b = baseline_order.get(b.1.as_str()).map_or(usize::MAX, |&(_, i)| i);
+            pos_a.total_cmp(&pos_b).then(ord_a.cmp(&ord_b)).then(a.0.cmp(&b.0))
         });
         let content = items.iter().map(|(_, _, size)| *size).sum::<f64>()
             + plan.gap * items.len().saturating_sub(1) as f64;

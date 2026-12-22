@@ -170,7 +170,7 @@ fn materialGlass(p:vec2<f32>)->vec4<f32>{
   let su:f32=divideRN(inside,width);
   if(su<1.){
    let poly:f32=addRN(addRN(mulRN(2.0815,su),mulRN(5.1511,mulRN(su,su))),-mulRN(0.1975,mulRN(su,mulRN(su,su))));
-   shift=mulRN(mulRN(u(9).y,58.17),exp(-poly));
+   shift=mulRN(mulRN(mulRN(u(9).y,58.17),unit),exp(-poly));
   }
  }else{
   let t:f32=clamp(divideRN(addRN(addRN(depth,bevel),-dIn),depth),0.,1.);

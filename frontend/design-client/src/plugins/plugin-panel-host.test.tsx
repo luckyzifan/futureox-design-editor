@@ -4,7 +4,7 @@ import { zipSync, strToU8 } from 'fflate'
 import { act } from 'react'
 import type { Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import type { DesktopBridge } from '../desktop'
+import type { DesktopBridge, PluginUiDrop } from '../desktop'
 import type { Editor } from '../engine'
 import { interfacePreference } from '../interface-preference'
 import { blank } from '../model'
@@ -17,7 +17,7 @@ const editors: Editor[] = []
 
 beforeEach(async () => {
   dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://design.invalid/' })
-  for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'Element', 'Event', 'KeyboardEvent', 'MouseEvent', 'File']) {
+  for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'Node', 'Element', 'Event', 'KeyboardEvent', 'MouseEvent', 'File', 'DOMParser']) {
     vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name as 'document'])
   }
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -209,6 +209,26 @@ test('command schema overrides defaults, sends entered values only to the chosen
   await act(async()=>{await vi.waitFor(()=>expect(Object.values(editor.state.doc.nodes).some(n=>n.name==='skip::undefined')).toBe(true))})
 })
 
+test('a parameter suggestion rejection is visible in the parameter form', async () => {
+  await renderPanel()
+  await loadZip(pluginZip({
+    name: 'Suggestion failure', id: 'qa.panel.suggestion-failure', api: '1.0.0', main: 'code.js', editorType: ['figma'],
+    parameters: [{ name: 'Label', key: 'label' }],
+  }, `
+    figma.parameters.on('input', function () {
+      throw new Error('QA controlled suggestion failure')
+    })
+  `))
+  const input = document.querySelector<HTMLInputElement>('[data-testid="plugin-param-label"]')!
+  await act(async () => { input.focus() })
+  await act(async () => {
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="plugin-parameters-form"] [role="status"]')?.textContent)
+        .toContain('QA controlled suggestion failure')
+    }, { timeout: 20_000 })
+  })
+})
+
 test('a one-shot plugin without closePlugin releases the panel, keeps its notification, and allows the next plugin', async () => {
   await renderPanel()
   await loadZip(pluginZip({
@@ -300,6 +320,95 @@ test('UI messages posted while a plugin is still starting are buffered and deliv
       expect(document.querySelector('[role="status"]')?.textContent).toBe('QA early handled')
     }, { timeout: 20_000 })
   })
+})
+
+test('#4932 files-only UI drops are buffered and create SVG nodes while items remain supported', async () => {
+  interfacePreference.set({ locale: 'en' })
+  const grant = '00000000-0000-4000-8000-000000004932'
+  const manifest = JSON.stringify({
+    name: 'Official drop', id: 'local.official.drop', api: '1.0.0', main: 'code.js', ui: 'ui.html', editorType: ['figma'],
+  })
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><path d="M0 0h24v24z" fill="#3459d4"/></svg>'
+  let uiDrop: ((message: { pluginDrop: PluginUiDrop }) => void) | null = null
+  const desktop = {
+    plugins: {
+      list: async () => ({ status: 'ok' as const, plugins: [{ grant, manifestText: manifest }] }),
+      read: async () => ({
+        status: 'ok' as const,
+        files: {
+          'code.js': `
+            figma.showUI(__html__)
+            figma.on('drop', event => {
+              if (event.files.length === 1) {
+                const file = event.files[0]
+                if (event.items.length || file.type !== 'image/svg+xml') throw new Error('wrong files event')
+                file.getTextAsync().then(text => {
+                  const icon = figma.createNodeFromSvg(text)
+                  icon.name = 'PanelFile:' + file.name + ':' + event.dropMetadata.parentingStrategy
+                  icon.x = event.absoluteX
+                  icon.y = event.absoluteY
+                })
+                return false
+              }
+              if (event.items.length === 1) {
+                const rect = figma.createRectangle()
+                rect.name = 'PanelItem:' + event.items[0].data
+                return false
+              }
+            })
+          `,
+          'ui.html': '<!doctype html><p>Official drop UI</p>',
+        },
+      }),
+      openUi: async () => {
+        uiDrop?.({
+          pluginDrop: {
+            clientX: 40,
+            clientY: 56,
+            files: [{ name: 'content.svg', type: 'image/svg+xml', base64: btoa(svg) }],
+            dropMetadata: { parentingStrategy: 'page' },
+          },
+        })
+        return { status: 'ok' as const }
+      },
+      closeUi: async () => ({ status: 'ok' as const }),
+      postUi: async () => ({ status: 'ok' as const }),
+      onUiMessage: () => () => {},
+      onUiDrop: (callback: (message: { pluginDrop: PluginUiDrop }) => void) => {
+        uiDrop = callback
+        return () => { if (uiDrop === callback) uiDrop = null }
+      },
+      onUiClosed: () => () => {},
+      onLaunch: () => () => {},
+    },
+  } as unknown as DesktopBridge
+  await act(async () => {
+    root.render(<PluginPanel editor={editor} desktop={desktop} launch={{ grant, token: 1 }} onClose={() => {}} />)
+  })
+  await act(async () => {
+    await vi.waitFor(() => {
+      expect(Object.values(editor.state.doc.nodes).some(node => node.name === 'PanelFile:content.svg:page')).toBe(true)
+    }, { timeout: 20_000 })
+  })
+  const dropped = Object.values(editor.state.doc.nodes).find(node => node.name === 'PanelFile:content.svg:page')!
+  expect(dropped.transform[4]).toBe(40)
+  expect(dropped.transform[5]).toBe(56)
+
+  await act(async () => {
+    uiDrop?.({
+      pluginDrop: {
+        clientX: 0,
+        clientY: 0,
+        items: [{ type: 'text/plain', data: 'legacy' }],
+        files: [{ name: 'ignored.svg', type: 'image/svg+xml', base64: btoa(svg) }],
+        dropMetadata: { parentingStrategy: 'immediate' },
+      },
+    })
+    await vi.waitFor(() => {
+      expect(Object.values(editor.state.doc.nodes).some(node => node.name === 'PanelItem:legacy')).toBe(true)
+    }, { timeout: 20_000 })
+  })
+  expect(Object.values(editor.state.doc.nodes).some(node => node.name === 'PanelFile:ignored.svg:immediate')).toBe(false)
 })
 
 test('closing the plugin UI during async startup stops the run and releases listeners and storage', async () => {
@@ -471,4 +580,55 @@ test('#4879 folder install errors and success status use localized copy', async 
       expect(document.body.textContent).toContain('已安装插件：本地文件夹插件')
     })
   })
+})
+
+test('the original Sketch tile command waits for explicit local selection confirmation', async () => {
+  const { readFileSync } = await import('node:fs')
+  const { initializeKernelModule } = await import('../kernel/module')
+  const { node, paint } = await import('../model')
+  const { encodeDocumentBinary } = await import('../kernel/binfmt')
+  await initializeKernelModule(readFileSync(new URL('../../public/kernel/design_kernel_bg.wasm', import.meta.url)))
+  const doc=blank('Original Sketch tile panel')
+  const tile=node('rectangle',10,20,10,8); tile.name='Tile source'
+  const target=node('ellipse',45,25,23,17); target.name='Target'; target.fills=[paint('#336699')]
+  doc.nodes[tile.id]=tile;doc.nodes[target.id]=target;doc.pages[0].children=[tile.id,target.id]
+  const { Editor: EditorClass }=await import('../engine')
+  editor=new EditorClass(doc); editors.push(editor)
+  editor.select([tile.id])
+  const initial=encodeDocumentBinary(editor.authoredDocument)
+  await renderPanel()
+  const fixture = new URL('../../../../testing/fixtures/regression/plugin-compat-20261219/sketch/layers-as-tile-pattern/plugin.sketchplugin/Contents/', import.meta.url)
+  const files=['Sketch/manifest.json','Sketch/fill-shape-with-layers.js','Sketch/fill-shapes-with-symbol.js','Resources/icon.png']
+  const archive=zipSync(Object.fromEntries(files.map(file=>['plugin.sketchplugin/Contents/'+file,
+    new Uint8Array(readFileSync(new URL(file,fixture)))])))
+  await loadZip(archive)
+  const getButton=(name:string)=>[...document.querySelectorAll('button')].find(b=>b.textContent===name)
+  const apply='Run plugin action on the new selection'
+  const begin = async () => {
+    await act(async () => { getButton('Fill Shape with Selected Layers')!.click() })
+    await vi.waitFor(async () => {
+      await act(async () => { await new Promise(resolve => setTimeout(resolve, 20)) })
+      if (!getButton(apply)) throw new Error('Selection continuation unavailable: ' +
+        (document.querySelector('[role=alert]')?.textContent ?? document.querySelector('[role=status]')?.textContent))
+    }, { timeout: 15000 })
+  }
+  await begin()
+  await act(async () => { root.render(<PluginPanel editor={editor} open={false} onClose={() => {}} />) })
+  await renderPanel()
+  expect(getButton(apply)).toBeUndefined()
+  expect(encodeDocumentBinary(editor.authoredDocument)).toEqual(initial)
+  await loadZip(archive)
+  await begin()
+  await act(async()=>{getButton(apply)!.click()})
+  expect(document.body.textContent).toContain('Select the target layers on the current page first.')
+  expect(encodeDocumentBinary(editor.authoredDocument)).toEqual(initial)
+  await act(async()=>{editor.select([target.id])})
+  expect(encodeDocumentBinary(editor.authoredDocument)).toEqual(initial)
+  await act(async()=>{getButton(apply)!.click()})
+  await act(async()=>{await vi.waitFor(()=>{expect(editor.authoredDocument.nodes[target.id].mask).toBe(true)}, {timeout:15000})})
+  expect(getButton(apply)).toBeUndefined()
+  const parent=Object.values(editor.authoredDocument.nodes).find(n=>n.children[0]===target.id)
+  expect(parent?.children).toHaveLength(10)
+  await act(async()=>{editor.undo()})
+  expect(encodeDocumentBinary(editor.authoredDocument)).toEqual(initial)
 })

@@ -584,6 +584,192 @@ pub(crate) fn round_network_contours(
     )?))
 }
 
+/// Round straight-to-straight corners on a `Path` (used by compound and dense
+/// Boolean operations whose resolved geometry is stored as `VectorGeometry`).
+pub(crate) fn round_path_uniform(path: &Path, radius: f64) -> Option<Path> {
+    if !radius.is_finite() || radius <= 1e-6 || path.commands.is_empty() {
+        return None;
+    }
+    #[derive(Clone, Copy)]
+    enum SubSeg {
+        Line(Point, Point),
+        Cubic(Point, Point, Point, Point),
+    }
+    impl SubSeg {
+        fn start(self) -> Point {
+            match self {
+                Self::Line(a, _) | Self::Cubic(a, _, _, _) => a,
+            }
+        }
+        fn end(self) -> Point {
+            match self {
+                Self::Line(_, b) | Self::Cubic(_, _, _, b) => b,
+            }
+        }
+        fn straight(self) -> bool {
+            matches!(self, Self::Line(_, _))
+        }
+    }
+    let mut subpaths: Vec<(Vec<SubSeg>, bool)> = Vec::new();
+    let mut cur_segs: Vec<SubSeg> = Vec::new();
+    let mut start = Point::new(0., 0.);
+    let mut pen = Point::new(0., 0.);
+    let mut has_pen = false;
+    for cmd in &path.commands {
+        match *cmd {
+            Command::Move(p) => {
+                if !cur_segs.is_empty() {
+                    subpaths.push((std::mem::take(&mut cur_segs), false));
+                }
+                start = p;
+                pen = p;
+                has_pen = true;
+            }
+            Command::Line(p) if has_pen => {
+                if (p - pen).length() > 1e-7 {
+                    cur_segs.push(SubSeg::Line(pen, p));
+                    pen = p;
+                }
+            }
+            Command::Quad(q, p) if has_pen => {
+                let c1 = pen + (q - pen) * (2. / 3.);
+                let c2 = p + (q - p) * (2. / 3.);
+                cur_segs.push(SubSeg::Cubic(pen, c1, c2, p));
+                pen = p;
+            }
+            Command::Cubic(c1, c2, p) if has_pen => {
+                cur_segs.push(SubSeg::Cubic(pen, c1, c2, p));
+                pen = p;
+            }
+            Command::Close if has_pen => {
+                if (start - pen).length() > 1e-7 {
+                    cur_segs.push(SubSeg::Line(pen, start));
+                }
+                if !cur_segs.is_empty() {
+                    subpaths.push((std::mem::take(&mut cur_segs), true));
+                }
+                pen = start;
+            }
+            _ => {}
+        }
+    }
+    if !cur_segs.is_empty() {
+        subpaths.push((cur_segs, false));
+    }
+    let mut any_rounded = false;
+    let mut out = Path::default();
+    for (segs, closed) in subpaths {
+        let m = segs.len();
+        if m == 0 {
+            continue;
+        }
+        let edge_len: Vec<f64> = segs
+            .iter()
+            .map(|s| {
+                if s.straight() {
+                    (s.end() - s.start()).length()
+                } else {
+                    0.
+                }
+            })
+            .collect();
+        let mut desired_d = vec![0.0_f64; m];
+        let mut corner_geom: Vec<Option<(Point, Point, Point, f64)>> = vec![None; m];
+        let mut fillet: Vec<Option<(Point, Point, Point, Point)>> = vec![None; m];
+        let start_corner = if closed { 0 } else { 1 };
+        for i in start_corner..m {
+            let prev = if i == 0 { m - 1 } else { i - 1 };
+            if !segs[prev].straight() || !segs[i].straight() {
+                continue;
+            }
+            let len_in = edge_len[prev];
+            let len_out = edge_len[i];
+            if len_in <= 1e-6 || len_out <= 1e-6 {
+                continue;
+            }
+            let pv = segs[i].start();
+            let u_in = (segs[prev].start() - pv) * (1. / len_in);
+            let u_out = (segs[i].end() - pv) * (1. / len_out);
+            let dot = (u_in.x * u_out.x + u_in.y * u_out.y).clamp(-1., 1.);
+            let theta = dot.acos();
+            if theta < 1e-3 || (std::f64::consts::PI - theta) < 1e-3 {
+                continue;
+            }
+            let half_tan = (theta * 0.5).tan();
+            if half_tan <= 1e-6 {
+                continue;
+            }
+            desired_d[i] = radius / half_tan;
+            corner_geom[i] = Some((pv, u_in, u_out, theta));
+        }
+        let mut edge_start_cap = edge_len.clone();
+        let mut edge_end_cap = edge_len.clone();
+        for e in 0..m {
+            let c_start = (closed || e > 0)
+                .then_some(e)
+                .filter(|&ci| corner_geom[ci].is_some());
+            let c_end = if e + 1 < m {
+                Some(e + 1).filter(|&ci| corner_geom[ci].is_some())
+            } else if closed {
+                Some(0).filter(|&ci| corner_geom[ci].is_some())
+            } else {
+                None
+            };
+            if let (Some(a), Some(b)) = (c_start, c_end) {
+                let sum = desired_d[a] + desired_d[b];
+                if sum > edge_len[e] && sum > 1e-12 {
+                    let scale = edge_len[e] / sum;
+                    edge_start_cap[e] = desired_d[a] * scale;
+                    edge_end_cap[e] = desired_d[b] * scale;
+                }
+            }
+        }
+        for i in start_corner..m {
+            let Some((pv, u_in, u_out, theta)) = corner_geom[i] else {
+                continue;
+            };
+            let prev = if i == 0 { m - 1 } else { i - 1 };
+            let d = desired_d[i].min(edge_end_cap[prev]).min(edge_start_cap[i]);
+            if d <= 1e-6 {
+                continue;
+            }
+            let r_eff = d * (theta * 0.5).tan();
+            let p_in = pv + u_in * d;
+            let p_out = pv + u_out * d;
+            let sweep = std::f64::consts::PI - theta;
+            let k = r_eff * (4.0 / 3.0) * (sweep * 0.25).tan();
+            fillet[i] = Some((p_in, p_in - u_in * k, p_out - u_out * k, p_out));
+            any_rounded = true;
+        }
+        let start_pt = fillet[0].map_or_else(|| segs[0].start(), |(_, _, _, p_out)| p_out);
+        out.commands.push(Command::Move(start_pt));
+        for (i, s) in segs.iter().enumerate() {
+            let next_corner = if i + 1 < m {
+                Some(i + 1)
+            } else if closed {
+                Some(0)
+            } else {
+                None
+            };
+            if let Some(ci) = next_corner
+                && let Some((p_in, c1, c2, p_out)) = fillet[ci]
+            {
+                out.commands.push(Command::Line(p_in));
+                out.commands.push(Command::Cubic(c1, c2, p_out));
+            } else {
+                match *s {
+                    SubSeg::Line(_, pb) => out.commands.push(Command::Line(pb)),
+                    SubSeg::Cubic(_, c1, c2, pb) => out.commands.push(Command::Cubic(c1, c2, pb)),
+                }
+            }
+        }
+        if closed {
+            out.commands.push(Command::Close);
+        }
+    }
+    any_rounded.then_some(out)
+}
+
 /// Round straight-to-straight corners of a resolved `Network` (such as a live Boolean
 /// operation result) back into a `Network` so any document schema version renders it.
 pub(crate) fn round_network_to_network(

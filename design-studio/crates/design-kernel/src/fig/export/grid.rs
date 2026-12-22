@@ -32,10 +32,13 @@ pub(super) fn track_size_json(track: GridTrack) -> Value {
                     GridTrackBase::Hug => json!({ "type": "HUG", "value": 0.0 }),
                 },
             };
-            json!({
-                "minSizing": min_sizing,
-                "maxSizing": max_sizing,
-            })
+            let mut obj = serde_json::Map::new();
+            obj.insert("minSizing".into(), min_sizing);
+            obj.insert("maxSizing".into(), max_sizing);
+            if let (GridTrackBase::Flex(flex_v), Some(_), Some(_)) = (base, min, max) {
+                obj.insert("futureoxFlexWeight".into(), json!(flex_v));
+            }
+            Value::Object(obj)
         }
     }
 }

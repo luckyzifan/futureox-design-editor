@@ -82,3 +82,65 @@ test('#3986 macOS and Windows plugin UI windows keep their existing platform fra
     host.close()
   }
 })
+
+test('#4977 Linux frameless plugin UI injects draggable header, offsets away from centered host close button, and forwards bare Escape as dismiss-host', async () => {
+  const windows = []
+  const sent = []
+  const parent = {
+    isDestroyed: () => false,
+    getBounds: () => ({ x: 100, y: 50, width: 1280, height: 800 }),
+  }
+  const host = createPluginUiHost({
+    platform: 'linux',
+    parent,
+    BrowserWindow: class extends EventEmitter {
+      constructor(options) {
+        super()
+        this.options = options
+        this.menuBarHidden = false
+        this.closed = false
+        this.webContents = Object.assign(new EventEmitter(), {
+          mainFrame: {},
+          setWindowOpenHandler() {},
+          send: (...args) => sent.push(args),
+        })
+        windows.push(this)
+      }
+      isDestroyed() { return this.closed }
+      loadURL(url) { this.url = url; return Promise.resolve() }
+      setMenuBarVisibility(visible) { this.menuBarHidden = visible === false }
+      show() {}
+      hide() {}
+      close() { this.closed = true; this.emit('closed') }
+    },
+    session: {
+      fromPartition() {
+        return {
+          setPermissionRequestHandler() {},
+          webRequest: { onBeforeRequest() {}, onHeadersReceived() {} },
+        }
+      },
+    },
+    ipcMain: { on() {}, handle() {} },
+    preloadPath: '/plugin-ui-preload.cjs',
+    send: (channel, value) => sent.push([channel, value]),
+  })
+  await host.open({ html: '<main>Document Change Sample</main>', width: 600, height: 600, title: 'Document Change Sample', parent })
+  const win = windows[0]
+  assert.equal(win.options.frame, false)
+  assert.equal(win.options.height, 628)
+  assert.equal(win.options.x, 124)
+  assert.ok(win.options.y >= 74)
+  const docHtml = Buffer.from(win.url.split(',')[1], 'base64').toString('utf8')
+  assert.match(docHtml, /-webkit-app-region:drag/)
+  assert.match(docHtml, /data-plugin-drag-bar/)
+  // Bare Escape notifies host to dismiss modal panel without closing the plugin window.
+  let prevented = false
+  win.webContents.emit('before-input-event', { preventDefault() { prevented = true } }, {
+    type: 'keyDown', key: 'Escape', control: false, meta: false, alt: false, shift: false, isComposing: false,
+  })
+  assert.equal(prevented, false)
+  assert.equal(win.closed, false)
+  assert.deepEqual(sent.at(-1), ['design-desktop:plugin-ui-notice', { kind: 'dismiss-host' }])
+  host.close()
+})

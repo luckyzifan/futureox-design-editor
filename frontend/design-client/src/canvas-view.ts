@@ -4,7 +4,7 @@ import { allParents, apply, around, inverse, multiply, rotate, boxPoints, bounds
 import { identity } from './model'
 import { kernelSnapPoint, kernelBounds, kernelTextInkBounds } from './kernel/picking'
 import { pixelGridVisible } from './pixel-grid'
-import { figmaRotationDegrees } from './rotation-field'
+import { decomposeLayerMatrix, figmaRotationDegrees, preferredNodeFlipAxis, rememberNodeFlipAxis } from './rotation-field'
 import { normalizeDegrees } from './selection-handles'
 export { zoomAt } from './canvas-camera'
 
@@ -119,7 +119,7 @@ export function clockwiseDegrees(matrix: Matrix) {
 export function rotationDegrees(n: DesignNode) {
   // The panel angle is decoupled from the mirror state: a flipped layer keeps
   // its authored rotation instead of reading a half turn.
-  return figmaRotationDegrees(n.transform)
+  return figmaRotationDegrees(n.transform, n.id)
 }
 /** Local clockwise angle after `delta` is applied in world space. Null when
  * the parent cannot be inverted. The canvas hint and the inspector both use it. */
@@ -140,14 +140,20 @@ export function snapLocalClockwise(parent: Matrix, worldStart: Matrix, delta: Ma
   return multiply(around(center, rotate(worldTurn)), delta)
 }
 export function rotateNode(n: DesignNode, degrees: number, b = localBounds(n)) {
-  const delta = normalizeDegrees(degrees - rotationDegrees(n))
+  const current = decomposeLayerMatrix(n.transform, preferredNodeFlipAxis(n.id, n.transform))
+  if (current.flipH || current.flipV) rememberNodeFlipAxis(n.id, current.flipH ? 'h' : 'v')
+  else rememberNodeFlipAxis(n.id, null)
+  const delta = normalizeDegrees(degrees - current.rotation)
   if (Math.abs(delta) < 1e-9) return
   const center = apply(n.transform, { x: b.x + b.width / 2, y: b.y + b.height / 2 })
   n.transform = multiply(around(center, rotate(delta)), n.transform)
 }
 /** Set the panel angle while turning around a pivot in parent coordinates. */
 export function rotateNodeAround(n: DesignNode, degrees: number, pivot: Point) {
-  const delta = normalizeDegrees(degrees - rotationDegrees(n))
+  const current = decomposeLayerMatrix(n.transform, preferredNodeFlipAxis(n.id, n.transform))
+  if (current.flipH || current.flipV) rememberNodeFlipAxis(n.id, current.flipH ? 'h' : 'v')
+  else rememberNodeFlipAxis(n.id, null)
+  const delta = normalizeDegrees(degrees - current.rotation)
   if (Math.abs(delta) < 1e-9) return
   n.transform = multiply(around(pivot, rotate(delta)), n.transform)
 }
@@ -241,6 +247,7 @@ export function resizeInBasis(
   sx = sx < 0 ? Math.min(-0.01, sx) : Math.max(0.01, sx)
   sy = sy < 0 ? Math.min(-0.01, sy) : Math.max(0.01, sy)
   if (aspect) {
+    const hasW = box.width > 1e-10, hasH = box.height > 1e-10
     if (edge >= 0) {
       const primary = horizontal ? sx : sy
       if (primary >= 0) sx = sy = primary
@@ -249,6 +256,13 @@ export function resizeInBasis(
         sx = horizontal ? primary : magnitude
         sy = vertical ? primary : magnitude
       }
+    } else if (hasW !== hasH) {
+      // Degenerate zero-height or zero-width line: derive uniform scale from
+      // the non-zero axis so aspect lock never pins scale >= 1 (#4949).
+      const primary = hasW ? sx : sy
+      const magnitude = Math.abs(primary)
+      sx = hasW ? primary : magnitude
+      sy = hasH ? primary : magnitude
     } else if (sx < 0 || sy < 0) {
       const magnitude = Math.max(Math.abs(sx), Math.abs(sy))
       sx = (sx < 0 ? -1 : 1) * magnitude

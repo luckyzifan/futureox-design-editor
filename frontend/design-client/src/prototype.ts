@@ -361,6 +361,8 @@ export function prunePrototypeReferences(before: DesignDocument, after: DesignDo
   const p = after.prototype
   if (!p) return
   const removed = new Set(Object.keys(before.nodes).filter((id) => !after.nodes[id]))
+  const afterClips = new Set((after.animations ?? []).map((c) => c.id))
+  const removedClips = new Set((before.animations ?? []).map((c) => c.id).filter((id) => !afterClips.has(id)))
   const invalidated = new Set(invalidatedFlowStarts(before, after))
   for (const id of unlink) {
     removed.add(id)
@@ -370,7 +372,7 @@ export function prunePrototypeReferences(before: DesignDocument, after: DesignDo
     p.flows = p.flows.filter(flow => !invalidated.has(flow.startNode))
     if (!p.flows.length) delete p.flows
   }
-  if (!removed.size) return
+  if (!removed.size && !removedClips.size) return
   if (p.startNode && removed.has(p.startNode)) delete p.startNode
   for (const [id, events] of Object.entries(p.interactions)) {
     if (removed.has(id)) {
@@ -383,7 +385,9 @@ export function prunePrototypeReferences(before: DesignDocument, after: DesignDo
           !(
             (['navigate', 'swap-with', 'overlay', 'swap-overlay', 'change-to', 'scroll-to', 'set-visibility'].includes(action.kind) &&
               removed.has(action.target!)) ||
-            (action.kind === 'media' && !!action.target && removed.has(action.target))
+            (action.kind === 'media' && !!action.target && removed.has(action.target)) ||
+            (['play-animation', 'pause-animation', 'stop-animation'].includes(action.kind) &&
+              !!action.clipId && removedClips.has(action.clipId))
           ),
       )
       const actions = prune(event.actions)
@@ -456,7 +460,7 @@ export type PrototypeState = {
   /** Controlled external URL awaiting explicit user confirmation in PrototypePlayer. */
   pendingLink?: PrototypePendingLink
   overlayPositions?: ((OverlayPosition & { sketchSource?: string; sketchAnchor?: Bounds; motion?: SketchOverlayMotion
-    sketchHold?: 'while-hovering' | 'while-pressing'; toggle?: boolean; triggerId?: string; triggerAnchor?: Bounds }) | undefined)[]
+    sketchHold?: 'while-hovering' | 'while-pressing'; figmaHold?: 'while-hovering' | 'while-pressing'; toggle?: boolean; triggerId?: string; triggerAnchor?: Bounds }) | undefined)[]
   navigation?: { serial: number; preserveScroll: boolean }
   scrollTarget?: string
   scrollRequest?: number
@@ -634,6 +638,27 @@ export function prototypeFixedViews(doc: DesignDocument, root: string, allowOver
   }
   pinFixedToViewport(base.document, root, top, fixedNodes, parents)
   for (const id of top) mainNodes[id] = { ...mainNodes[id], visible: false }
+  const freezeAutoLayout = (nodes: Record<string, DesignNode>) => {
+    for (const id of Object.keys(nodes)) {
+      const node = nodes[id]
+      if (!node) continue
+      const hasLayout = !!node.layout
+      const hasNonTextHug = node.kind !== 'text' && (node.sizing?.width === 'hug' || node.sizing?.height === 'hug')
+      if (!hasLayout && !hasNonTextHug) continue
+      const copy: DesignNode = { ...node }
+      if (hasLayout) delete copy.layout
+      if (hasNonTextHug && copy.sizing) {
+        copy.sizing = {
+          ...copy.sizing,
+          width: copy.sizing.width === 'hug' ? 'fixed' : copy.sizing.width,
+          height: copy.sizing.height === 'hug' ? 'fixed' : copy.sizing.height,
+        }
+      }
+      nodes[id] = copy
+    }
+  }
+  freezeAutoLayout(mainNodes)
+  freezeAutoLayout(fixedNodes)
   const fixedPages = base.document.pages.map(page => page.id === base.pageId
     ? { ...page, background: 'color(srgb 0 0 0 / 0)' } : page)
   return {
@@ -1719,11 +1744,11 @@ export function prototypeEvent(
               'push-left': 'push-right', 'push-right': 'push-left', 'push-top': 'push-bottom', 'push-bottom': 'push-top',
               none: 'none', dissolve: 'dissolve',
             }
-            if (previous && a.durationMs === undefined) next.transitionMs=previous.duration
-            if (previous && a.easingCurve === undefined) next.transitionEasing=previous.easing
+            if (previous && a.durationMs === undefined && !a.transitionDurationVar) next.transitionMs=previous.duration
+            if (previous && a.easingCurve === undefined && !a.transitionEasingVar) next.transitionEasing=previous.easing
             // Back is a return, not a fresh screen: keep the prior scroll.
             navigate(target,a.transitionStyle ?? (previous?.style ? reverse[previous.style] : undefined), true)
-            if (previous && a.springParams === undefined && a.springPreset === undefined)
+            if (previous && a.springParams === undefined && a.springPreset === undefined && !a.transitionEasingVar)
               next.transitionSpringParams = previous.springParams
           }
           next.overlays = []
@@ -1747,16 +1772,17 @@ export function prototypeEvent(
           const triggerRoot = next.overlays.at(-1) ?? next.current
           const triggerAnchor = boundsRelativeToFrame(initialLiveDoc, id, triggerRoot) ??
             boundsRelativeToFrame(initialLiveDoc, id, next.current)
+          const figmaHold = !only && (trigger === 'while-hovering' || trigger === 'while-pressing') ? trigger : undefined
           next.overlays.push(a.target!)
           const position = resolveFigOverlayPosition(doc, a.target!, a.overlayPosition)
           const placedPosition = position
-            ? { ...position, triggerId: id, ...(triggerAnchor ? { triggerAnchor } : {}) }
+            ? { ...position, triggerId: id, ...(triggerAnchor ? { triggerAnchor } : {}), ...(figmaHold ? { figmaHold } : {}) }
             : undefined
           ;(next.overlayPositions ??= []).push(
             placedPosition
               ? (motion ? { ...placedPosition, motion } : placedPosition)
-              : motion
-                ? { origin: 'center', padding: 0, background: true, motion, triggerId: id, ...(triggerAnchor ? { triggerAnchor } : {}) }
+              : (motion || figmaHold)
+                ? { origin: 'center', padding: 0, background: true, ...(motion ? { motion } : {}), triggerId: id, ...(triggerAnchor ? { triggerAnchor } : {}), ...(figmaHold ? { figmaHold } : {}) }
                 : undefined,
           )
           next.transitionTarget = 'overlay'
@@ -1793,22 +1819,29 @@ export function prototypeEvent(
               : motion
                 ? { origin: 'center' as const, padding: 0, background: true, motion }
                 : undefined
-          const swapAnchor = boundsRelativeToFrame(initialLiveDoc, id, next.overlays.at(-1) ?? next.current) ??
-            boundsRelativeToFrame(initialLiveDoc, id, next.current)
-          const withTrigger = (base: Parameters<typeof withMotion>[0]) => {
-            const placed = withMotion(base)
-            return placed ? { ...placed, triggerId: id, ...(swapAnchor ? { triggerAnchor: swapAnchor } : {}) } : placed
-          }
           if (next.overlays.length > 0) {
             const topIndex = next.overlays.length - 1
             const inheritedPosition = next.overlayPositions?.[topIndex]
             next.overlays[topIndex] = a.target!
             const positions = (next.overlayPositions ??= Array.from({ length: next.overlays.length }, () => undefined))
             while (positions.length < next.overlays.length) positions.push(undefined)
-            positions[topIndex] = withTrigger(a.overlayPosition ?? inheritedPosition)
+            const resolvedOverride = a.overlayPosition ? resolveFigOverlayPosition(doc, a.target!, a.overlayPosition) : undefined
+            const mergedBase = resolvedOverride
+              ? {
+                  ...resolvedOverride,
+                  ...(inheritedPosition?.triggerId ? { triggerId: inheritedPosition.triggerId } : {}),
+                  ...(inheritedPosition?.triggerAnchor ? { triggerAnchor: inheritedPosition.triggerAnchor } : {}),
+                  ...(inheritedPosition?.figmaHold ? { figmaHold: inheritedPosition.figmaHold } : {}),
+                }
+              : inheritedPosition
+            positions[topIndex] = withMotion(mergedBase)
           } else {
+            const swapAnchor = boundsRelativeToFrame(initialLiveDoc, id, next.current)
+            const placed = withMotion(a.overlayPosition ? resolveFigOverlayPosition(doc, a.target!, a.overlayPosition) : undefined)
             next.overlays.push(a.target!)
-            ;(next.overlayPositions ??= []).push(withTrigger(a.overlayPosition))
+            ;(next.overlayPositions ??= []).push(
+              placed ? { ...placed, triggerId: id, ...(swapAnchor ? { triggerAnchor: swapAnchor } : {}) } : placed,
+            )
           }
           // Scope swap-overlay animation strictly to the overlay, never the base screen.
           next.transitionTarget = 'overlay'
@@ -1871,7 +1904,19 @@ export function prototypeEvent(
           if (style === 'none') next.transitionMs = 0
           next.transitionSerial = (next.transitionSerial ?? 0) + 1
           next.transitionFallback = undefined
-          const activeRoot = next.overlays[next.overlays.length - 1] ?? next.current
+          const topOverlay = next.overlays[next.overlays.length - 1]
+          let insideOverlay = !!topOverlay && id === topOverlay
+          if (topOverlay && !insideOverlay) {
+            const stack = [...(doc.nodes[topOverlay]?.children ?? [])]
+            while (stack.length) {
+              const cur = stack.pop()!
+              if (cur === id) { insideOverlay = true; break }
+              const curNode = doc.nodes[cur]
+              if (curNode?.children.length) stack.push(...curNode.children)
+            }
+          }
+          const activeRoot = insideOverlay ? topOverlay : next.current
+          next.transitionTarget = insideOverlay ? 'overlay' : 'screen'
           if (resolved.previousVariantId !== a.target! && next.transitionMs > 0) {
             next.changeToTransition = { root: activeRoot, fromStates: beforeStates, serial: next.transitionSerial }
             if (!style && a.transitionShouldSmartAnimate !== false) {
@@ -2127,7 +2172,16 @@ export function prototypeDocument(doc: DesignDocument, state: PrototypeState): D
     for (const [nodeId, visible] of visibilityEntries) {
       const node = nodes[nodeId]
       if (!node) continue
-      if (!state.sketchSelfVisibility?.[nodeId]) { nodes[nodeId] = { ...node, visible }; continue }
+      if (!state.sketchSelfVisibility?.[nodeId]) {
+        nodes[nodeId] = { ...node, visible }
+        const owner = node.instanceOrigin?.owner
+        if (owner && nodes[owner]?.instance) {
+          const instance = nodes[owner].instance!, key = node.instanceOrigin!.key
+          const fields = { ...instance.overrides[key], visible }
+          nodes[owner] = { ...nodes[owner], instance: { ...instance, overrides: { ...instance.overrides, [key]: fields } } }
+        }
+        continue
+      }
       const opacity = visible ? node.opacity : 0
       nodes[nodeId] = { ...node, visible: true, opacity }
       // The layout kernel rematerializes instances from their source. Carry

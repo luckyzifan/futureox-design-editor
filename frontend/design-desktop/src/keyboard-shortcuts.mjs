@@ -21,7 +21,41 @@ export function crossPlatformAccelerator(mac, other, platform = process.platform
   return platform === 'darwin' ? mac : other
 }
 
-export function nativeShortcutRoute(input, platform, interfaceMode = 'figma', figmaKeyboardLayout = 'us-qwerty', recordingShortcut = false) {
+function nativeCommandIdForOverrides(command) {
+  if (command === 'zoomIn') return 'zoom-in'
+  if (command === 'zoomOut') return 'zoom-out'
+  if (command === 'zoom100') return 'zoom-100'
+  return command
+}
+
+function inputModCombo(input, key) {
+  const mods = ['Mod']
+  if (input.alt) mods.push('Alt')
+  if (input.shift) mods.push('Shift')
+  const code = String(input.code || '')
+  let normalizedKey = key.length === 1 ? key.toUpperCase() : key
+  if (/^Key([A-Z])$/.test(code)) normalizedKey = code.slice(3)
+  else if (/^Digit([0-9])$/.test(code)) normalizedKey = code.slice(5)
+  else if (code === 'Comma') normalizedKey = ','
+  else if (code === 'Equal') normalizedKey = input.shift ? '+' : '='
+  else if (code === 'Minus') normalizedKey = '-'
+  return `${mods.join('+')}+${normalizedKey}`
+}
+
+function shortcutOverridesAffectRoute(shortcutOverrides, command, input, key) {
+  if (!shortcutOverrides || typeof shortcutOverrides !== 'object') return false
+  const mappedCommand = command ? nativeCommandIdForOverrides(command) : undefined
+  if (mappedCommand && (Object.hasOwn(shortcutOverrides, mappedCommand) || (command && Object.hasOwn(shortcutOverrides, command)))) {
+    return true
+  }
+  const pressed = inputModCombo(input, key).toUpperCase()
+  for (const combo of Object.values(shortcutOverrides)) {
+    if (typeof combo === 'string' && combo.toUpperCase() === pressed) return true
+  }
+  return false
+}
+
+export function nativeShortcutRoute(input, platform, interfaceMode = 'figma', figmaKeyboardLayout = 'us-qwerty', recordingShortcut = false, shortcutOverrides = null) {
   if (recordingShortcut) return { suppressMenu: true, consume: false }
   const key = String(input.key || '').toLowerCase()
   const composing = input.isComposing || input.keyCode === 229 || key === 'dead' || key === 'process'
@@ -58,6 +92,11 @@ export function nativeShortcutRoute(input, platform, interfaceMode = 'figma', fi
   else if (input.shift) command = { z: 'redo', r: 'paste-to-replace', v: 'paste-over-selection',
     a: 'select-inverse', g: 'ungroup' }[key]
   else command = { ',': 'settings', '0': 'zoom100', z: 'undo', c: 'copy', x: 'cut', v: 'paste', a: 'select-all', d: 'duplicate', g: 'group' }[key]
+  // Honor user shortcut overrides: if the default command was rebound or
+  // another command was rebound onto this chord, defer to the renderer (#4983).
+  if (shortcutOverridesAffectRoute(shortcutOverrides, command, input, key)) {
+    return { suppressMenu: true, consume: false }
+  }
   return { suppressMenu, consume: !!command, command: suppressMenu ? undefined : command }
 }
 /** Sketch 2026.4 Show Pixels on Zoom is Control+P. On Linux and Windows that
@@ -69,8 +108,8 @@ export function sketchPixelPreviewShortcut(input, interfaceMode) {
   const key = String(input.key || '').toLowerCase()
   return key === 'p' || key === '\u0010' || input.code === 'KeyP'
 }
-export function forwardNativeEditorShortcut(event, input, { platform, interfaceMode, figmaKeyboardLayout, recordingShortcut = false, sendCommand, setIgnoreMenuShortcuts }) {
-  const route = nativeShortcutRoute(input, platform, interfaceMode, figmaKeyboardLayout, recordingShortcut)
+export function forwardNativeEditorShortcut(event, input, { platform, interfaceMode, figmaKeyboardLayout, recordingShortcut = false, shortcutOverrides = null, sendCommand, setIgnoreMenuShortcuts }) {
+  const route = nativeShortcutRoute(input, platform, interfaceMode, figmaKeyboardLayout, recordingShortcut, shortcutOverrides)
   setIgnoreMenuShortcuts(route.suppressMenu)
   if (route.consume) event.preventDefault()
   if (route.command) sendCommand(route.command)

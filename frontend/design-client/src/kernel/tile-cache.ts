@@ -108,6 +108,12 @@ export function exactBucketScale(scale: number): number {
   while (bucket < scale) bucket *= 2
   return bucket
 }
+export function sortTilesByDistance<T>(tiles: readonly T[], distance: (tile: T) => number): T[] {
+  return tiles.map((tile, index) => ({ tile, index, distance: distance(tile) }))
+    .sort((a, b) => a.distance - b.distance || a.index - b.index)
+    .map(entry => entry.tile)
+}
+
 /** Mirror of the kernel's `raster_addresses`. Whole-pixel pans retain the
  * sampling phase and reuse world addresses. Fractional phases shift the grid
  * and remain in the key; edge tiles must cover that shifted footprint. */
@@ -156,10 +162,7 @@ export function planTiles(
   const cx = (bounds.x + bounds.width / 2) * zoom,
     cy = (bounds.y + bounds.height / 2) * zoom
   const half = TILE_SIDE / 2
-  return tiles.sort(
-    (a, b) =>
-      Math.hypot(a.x + half - cx, a.y + half - cy) - Math.hypot(b.x + half - cx, b.y + half - cy),
-  )
+  return sortTilesByDistance(tiles, tile => Math.hypot(tile.x + half - cx, tile.y + half - cy))
 }
 export class TileCache<T> {
   private values = new Map<string, { value: T; bytes: number }>()

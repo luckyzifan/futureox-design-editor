@@ -321,24 +321,77 @@ export function primitivePoints(n: DesignNode): Point[] {
       { x: 0, y: 0 },
       { x: w, y: h },
     ]
-  const r = n.radii.map((v) => Math.max(0, Math.min(v, w / 2, h / 2)))
-  const power = 2 + n.smoothing * 3
-  const centers = [
-    { x: w - r[1], y: r[1] },
-    { x: w - r[2], y: h - r[2] },
-    { x: r[3], y: h - r[3] },
-    { x: r[0], y: r[0] },
-  ]
-  const radii = [r[1], r[2], r[3], r[0]]
-  return centers.flatMap((p, i) =>
-    Array.from({ length: radii[i] > 0 ? 13 : 1 }, (_, j) => {
-      const a = (-0.5 + i * 0.5 + (j / 12) * 0.5) * Math.PI
-      return {
-        x: p.x + radii[i] * Math.sign(Math.cos(a)) * Math.abs(Math.cos(a)) ** (2 / power),
-        y: p.y + radii[i] * Math.sign(Math.sin(a)) * Math.abs(Math.sin(a)) ** (2 / power),
+  const rawRadii = n.radii.map((v) => Math.max(0, v))
+  const smoothing = Math.max(0, Math.min(1, n.smoothing ?? 0))
+  const out: Point[] = []
+  const sampleCubic = (p0: Point, p1: Point, p2: Point, p3: Point, steps: number) => {
+    for (let k = 1; k <= steps; k++) {
+      const t = k / steps, u = 1 - t
+      out.push({
+        x: u * u * u * p0.x + 3 * u * u * t * p1.x + 3 * u * t * t * p2.x + t * t * t * p3.x,
+        y: u * u * u * p0.y + 3 * u * u * t * p1.y + 3 * u * t * t * p2.y + t * t * t * p3.y,
+      })
+    }
+  }
+  // Match Rust design-geometry/src/rounded.rs proportional corner fitting and
+  // Apple/Figma continuous corner shoulder curve (TL -> TR -> BR -> BL).
+  for (let i = 0; i < 4; i++) {
+    const raw = rawRadii[i]
+    const orient = (px: number, py: number): Point =>
+      i === 0 ? { x: px, y: py }
+        : i === 1 ? { x: w - py, y: px }
+          : i === 2 ? { x: w - px, y: h - py }
+            : { x: py, y: h - px }
+    if (raw === 0) {
+      out.push(orient(0, 0))
+      continue
+    }
+    const horizontal = i === 0 ? 1 : i === 1 ? 0 : i === 2 ? 3 : 2
+    const vertical = 3 - i
+    const limit = Math.min((w * raw) / (raw + rawRadii[horizontal]), (h * raw) / (raw + rawRadii[vertical]))
+    const r = Math.min(raw, limit)
+    if (!(r > 0)) {
+      out.push(orient(0, 0))
+      continue
+    }
+    if (smoothing === 0) {
+      const cx = i === 0 || i === 3 ? r : w - r
+      const cy = i === 0 || i === 1 ? r : h - r
+      const start = Math.PI + i * (Math.PI / 2)
+      for (let j = 0; j <= 12; j++) {
+        const a = start + (j / 12) * (Math.PI / 2)
+        out.push({ x: cx + r * Math.cos(a), y: cy + r * Math.sin(a) })
       }
-    }),
-  )
+      continue
+    }
+    const s = Math.min(smoothing, Math.max(0, limit / r - 1))
+    const consumed = (1 + s) * r
+    const theta = s * (Math.PI / 4)
+    const sin = Math.sin(theta), cos = Math.cos(theta)
+    const d = (r * sin * sin) / (1 + cos)
+    const c = (r * sin * cos) / (1 + cos)
+    const end = r * (1 - sin)
+    const b = (consumed - end - c) / 3
+    const a = 2 * b
+    const k = (4 / 3) * Math.tan((Math.PI / 2 - 2 * theta) / 4) * r
+    const p = [
+      orient(0, consumed),
+      orient(0, consumed - a),
+      orient(0, end + c),
+      orient(d, end),
+      orient(d + k * sin, end - k * cos),
+      orient(end - k * cos, d + k * sin),
+      orient(end, d),
+      orient(end + c, 0),
+      orient(consumed - a, 0),
+      orient(consumed, 0),
+    ]
+    out.push(p[0])
+    if (s > 0) sampleCubic(p[0], p[1], p[2], p[3], 6)
+    if (s < 1) sampleCubic(p[3], p[4], p[5], p[6], 8)
+    if (s > 0) sampleCubic(p[6], p[7], p[8], p[9], 6)
+  }
+  return out
 }
 export function shapeD(n: DesignNode, fill = false): string {
   if (n.vectorGeometry || n.cornerStyle || n.cornerStyles) {
@@ -499,17 +552,18 @@ function sceneEntry(id: string, parent: string, wm: Matrix, lineage: SceneLineag
 // bounds helpers so every transformed corner and resulting bound is bit-identical.
 function transformedBoxBounds(m: Matrix, width: number, height: number): Bounds {
   const x0 = 0, y0 = 0
-  const x1 = 0 + width, y1 = 0 + height
+  const x1 = width, y1 = height
   const p0x = m[0] * x0 + m[2] * y0 + m[4], p0y = m[1] * x0 + m[3] * y0 + m[5]
   const p1x = m[0] * x1 + m[2] * y0 + m[4], p1y = m[1] * x1 + m[3] * y0 + m[5]
   const p2x = m[0] * x1 + m[2] * y1 + m[4], p2y = m[1] * x1 + m[3] * y1 + m[5]
   const p3x = m[0] * x0 + m[2] * y1 + m[4], p3y = m[1] * x0 + m[3] * y1 + m[5]
-  let x = Math.min(Infinity, p0x), y = Math.min(Infinity, p0y)
-  let right = Math.max(-Infinity, p0x), bottom = Math.max(-Infinity, p0y)
-  x = Math.min(x, p1x); y = Math.min(y, p1y); right = Math.max(right, p1x); bottom = Math.max(bottom, p1y)
-  x = Math.min(x, p2x); y = Math.min(y, p2y); right = Math.max(right, p2x); bottom = Math.max(bottom, p2y)
-  x = Math.min(x, p3x); y = Math.min(y, p3y); right = Math.max(right, p3x); bottom = Math.max(bottom, p3y)
-  return { x, y, width: right - x, height: bottom - y }
+  const x = Math.min(p0x, p1x, p2x, p3x)
+  const y = Math.min(p0y, p1y, p2y, p3y)
+  // Compute span directly from the linear terms to avoid catastrophic
+  // cancellation in (x + width) - x at large world coordinates (#4942).
+  const spanX = Math.abs(m[0] * width) + Math.abs(m[2] * height)
+  const spanY = Math.abs(m[1] * width) + Math.abs(m[3] * height)
+  return { x, y, width: spanX, height: spanY }
 }
 
 function sceneVisitor(d: DesignDocument, result: SceneEntry[], includeHidden: boolean) {

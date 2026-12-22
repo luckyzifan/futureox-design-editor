@@ -306,10 +306,24 @@ function CommandSearchOptions({ listId, label, entries, activeIndex, onActivate,
     return Math.min(lo, entries.length - 1)
   }
   useLayoutEffect(() => {
-    if (!virtualized || !entries.length) return
+    const list = listRef.current
+    if (!entries.length) return
+    if (!virtualized) {
+      if (!list) return
+      const activeEl = list.children[activeIndex] as HTMLElement | undefined
+      if (!activeEl) return
+      if (typeof activeEl.scrollIntoView === 'function') activeEl.scrollIntoView({ block: 'nearest' })
+      const top = activeEl.offsetTop
+      const bottom = top + activeEl.offsetHeight
+      if (top < list.scrollTop) list.scrollTop = top
+      else if (list.clientHeight > 0 && bottom > list.scrollTop + list.clientHeight) {
+        list.scrollTop = bottom - list.clientHeight + 8
+      }
+      return
+    }
     const top = offsets[activeIndex] ?? 0
     const height = rowHeightAt(activeIndex)
-    const visible = listRef.current?.clientHeight || viewport
+    const visible = list?.clientHeight || viewport
     setScrollTop(previous => {
       let next = previous
       if (top < previous) next = top

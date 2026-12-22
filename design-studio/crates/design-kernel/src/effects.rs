@@ -255,6 +255,52 @@ pub(crate) fn variable_endpoint_gaussian(
     end_sigma: f64,
     origin: crate::math::Point,
 ) -> Result<Surface, String> {
+    if !start_sigma.is_finite()
+        || !end_sigma.is_finite()
+        || start_sigma < 0.
+        || end_sigma < 0.
+        || start_sigma > 8192.
+        || end_sigma > 8192.
+    {
+        return Err("Progressive background blur sigma must be in [0, 512]".into());
+    }
+    let max_sigma = start_sigma.max(end_sigma);
+    if max_sigma > 512. && !source.rect.empty() {
+        let mut factor = 1.0_f64;
+        let mut down = source.try_clone()?;
+        while max_sigma / factor > 512. && down.rect.w > 1 && down.rect.h > 1 {
+            down = crate::image_mipmap::downsample_linear(&down)?;
+            factor *= 2.;
+        }
+        let scaled_proj = [
+            projection[0] * factor,
+            projection[1] * factor,
+            projection[0] * (f64::from(source.rect.x) + origin.x)
+                + projection[1] * (f64::from(source.rect.y) + origin.y)
+                + projection[2],
+        ];
+        let filtered = variable_endpoint_gaussian(
+            &down,
+            scaled_proj,
+            (start_sigma / factor).min(512.),
+            (end_sigma / factor).min(512.),
+            crate::math::Point::default(),
+        )?;
+        let mut upsampled = source.new_like(source.rect)?;
+        let dst_w = source.rect.w as usize;
+        let dst_h = source.rect.h as usize;
+        let src_w = f64::from(filtered.rect.w);
+        let src_h = f64::from(filtered.rect.h);
+        for y in 0..dst_h {
+            crate::render_cancellation::checkpoint()?;
+            let sy = ((y as f64 + 0.5) / factor).clamp(0.5, (src_h - 0.5).max(0.5));
+            for x in 0..dst_w {
+                let sx = ((x as f64 + 0.5) / factor).clamp(0.5, (src_w - 0.5).max(0.5));
+                upsampled.pixels[y * dst_w + x] = filtered.sample_linear(sx, sy);
+            }
+        }
+        return Ok(upsampled);
+    }
     if !(0. ..=512.).contains(&start_sigma) || !(0. ..=512.).contains(&end_sigma) {
         return Err("Progressive background blur sigma must be in [0, 512]".into());
     }

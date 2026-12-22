@@ -860,8 +860,9 @@ struct ListItem {
 /// One painted list marker: the byte where its paragraph starts, the marker
 /// text and where its first glyph was placed. Tests read it; the glyph table
 /// keeps the authored text alone.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ListMarker {
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListMarker {
     pub start: usize,
     pub text: String,
     pub x: f64,
@@ -931,9 +932,8 @@ pub struct TextLayout {
     first_baseline: Option<f64>,
     #[serde(skip)]
     measurement: Option<TextVerticalMeasurement>,
-    #[serde(skip)]
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    pub(crate) list_markers: Vec<ListMarker>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty", rename = "listMarkers")]
+    pub list_markers: Vec<ListMarker>,
     #[serde(skip)]
     pub(crate) list_marker_glyphs: Vec<Glyph>,
 }
@@ -4159,7 +4159,7 @@ impl Fonts {
                             Some(effective_cap_height_px(face.borrow_face(), size))
                         })
                         .unwrap_or(size * 0.72);
-                    cap_top_trim = Some((baseline_y - cap_px).max(0.));
+                    cap_top_trim = Some(baseline_y - cap_px);
                 }
                 // Figma snaps the ink baseline in text-local points. Keep
                 // fractional layout, diacritic offsets and line advances.
@@ -4487,7 +4487,7 @@ impl Fonts {
             let top_trim = cap_top_trim.unwrap_or(0.);
             let last_baseline = *line_baselines.last().unwrap_or(&y);
             let bottom_trim = (y - last_baseline).max(0.);
-            if top_trim > 0. {
+            if top_trim != 0. {
                 for glyph in &mut glyphs {
                     glyph.y -= top_trim;
                     if snap_figma_ink && glyph.ink_offset.y != 0. {

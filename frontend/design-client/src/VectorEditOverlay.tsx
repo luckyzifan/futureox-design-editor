@@ -232,7 +232,8 @@ export function VectorPathHover({
         const anchor = interfacePreference.getSnapshot().uiMode === 'figma'
           ? findScissorsAnchor(editor, world, probe.zoom, probe.cutMatrix) : null
         if (anchor) { publish(anchor.hit, null, null); return }
-        const id = probe.hit(world)
+        const chosen = editor.state.selection.length === 1 ? probe.node(editor.state.selection[0]) : undefined
+        const id = chosen && isVectorEditableNode(chosen) ? chosen.id : probe.hit(world)
         const node = id ? probe.node(id) : undefined
         const matrix = id ? probe.matrix(id) : null
         publish(node && matrix ? findScissorsHoverSegment(node, matrix, world, probe.zoom) : null, null, null)

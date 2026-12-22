@@ -15,12 +15,18 @@ type DropItem =
   | { kind: 'image'; name: string; uri: string; width: number; height: number }
   | { kind: 'svg'; document: DesignDocument }
 
-/** World point of a canvas drop, using the same camera projection as the canvas. */
+/** World point of a canvas drop, using the same camera projection as the canvas.
+ * Drops landing outside the canvas (e.g. on sidebars/inspectors) land at the
+ * visible canvas center instead of off-screen negative coordinates (#4982). */
 export function dropWorldPoint(editor: Editor, clientX: number, clientY: number): Point {
   const canvas = typeof document === 'undefined' ? null : document.querySelector<HTMLElement>('[data-testid=canvas]')
   if (!canvas) throw new Error('画布尚未显示，请显示画布后再导入')
   const rect = canvas.getBoundingClientRect()
-  const point = screenToWorld(editor.flushPendingView(), { x: clientX - rect.left, y: clientY - rect.top })
+  const inside = rect.width > 0 && rect.height > 0 &&
+    clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom
+  const screenX = inside ? clientX - rect.left : rect.width / 2
+  const screenY = inside ? clientY - rect.top : rect.height / 2
+  const point = screenToWorld(editor.flushPendingView(), { x: screenX, y: screenY })
   if (![point.x, point.y].every(Number.isFinite)) throw new Error('画布视图无效，请重试')
   return point
 }
@@ -116,10 +122,11 @@ export async function appendDroppedFiles(
   const spacing = 20
   activeIndex = -1
   for (const diagnostic of diagnostics) diagnostic?.stage(ImportStage.commit)
+  const createdIds: string[] = []
   const result = editor.change('导入图层', doc => {
     const currentPage = doc.pages.find(p => p.id === page)
     if (!currentPage) return
-    const targetContainerId = canvasDropFrame(doc, page, [], start, true)
+    const targetContainerId = canvasDropFrame(doc, page, [], start, true) ?? null
     let cursorX = start.x, cursorY = start.y
     for (const item of items) {
       if (item.kind === 'image') {
@@ -128,6 +135,7 @@ export async function appendDroppedFiles(
         imageNode.fills = [{ ...paint('#ffffff'), kind: 'image', image: item.uri, fit: 'cover' }]
         doc.nodes[imageNode.id] = imageNode
         nestDroppedLayer(doc, page, imageNode.id, start, targetContainerId)
+        createdIds.push(imageNode.id)
         cursorY += item.height + spacing
       } else {
         const groups = appendDocument(doc, item.document, page, { x: cursorX, y: cursorY })
@@ -136,13 +144,14 @@ export async function appendDroppedFiles(
           const group = doc.nodes[id]
           if (!group) continue
           nestDroppedLayer(doc, page, id, start, targetContainerId)
+          createdIds.push(id)
           atX += group.width + 120
         }
         const first = groups.length ? doc.nodes[groups[0]] : undefined
         cursorY += (first?.height ?? 0) + spacing
       }
     }
-  })
+  }, createdIds)
   const gif = files.some(isGifImportFile)
   const skippedSuffix = skippedCount > 0 ? `；已跳过 ${skippedCount} 个不支持的文件` : ''
   const firstFrameRules = [

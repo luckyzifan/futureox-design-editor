@@ -21,6 +21,7 @@ import { clearWholeTextRunColor, importFonts } from './text'
 import { allParents } from './geometry'
 import { isEmbeddedRasterUri } from './embedded-raster'
 import { hasExtendedPrototypeTriggers, PROTOTYPE_TRIGGER_SCHEMA } from './prototype-triggers'
+import { profileTopology, syncProfileSeamAt } from './stroke-profile'
 import { prototypeInteractionNeedsSchema38 } from './schema-features'
 import { hasLogic } from './prototype-logic'
 import type { PrototypeAction } from './prototype'
@@ -186,6 +187,17 @@ export function copyProperties(source: DesignDocument, id: string, kind: Propert
   carrier.text = text ? 'X' : ''
   const allowed = fields(kind, text)
   for (const key of allowed) (carrier as any)[key] = cloneValue((original as any)[key])
+  if (original.kind === 'ellipse') {
+    if (original.arc) carrier.arc = cloneValue(original.arc)
+    else delete carrier.cornerRadius
+  }
+  if (original.kind === 'vector' && original.strokes.some(s => s.widthProfile?.length) && !profileTopology(original).closed) {
+    carrier.network = {
+      vertices: [{ id: 'v0', x: 0, y: 0 }, { id: 'v1', x: 100, y: 0 }],
+      edges: [{ id: 'e0', from: 'v0', to: 'v1' }],
+      fillRule: 'evenodd',
+    }
+  }
   if (kind === 'strokes' || kind === 'effects') carrier.fills = []
   carrier.bindings = cloneValue(original.bindings)
   carrier.styleRefs = cloneValue(original.styleRefs)
@@ -435,6 +447,20 @@ function filterValidEvents(doc: DesignDocument, events: PrototypeEvent[]): Proto
   return out
 }
 
+function sanitizePastedStrokeProfiles(n: DesignNode) {
+  if (!n.strokes.some(s => s.widthProfile?.length)) return
+  const { branched, closed } = profileTopology(n)
+  if (branched || n.kind === 'text') {
+    for (const stroke of n.strokes) delete stroke.widthProfile
+    return
+  }
+  if (closed) {
+    for (const stroke of n.strokes) {
+      if (stroke.widthProfile?.length) syncProfileSeamAt(stroke.widthProfile, 0)
+    }
+  }
+}
+
 /** Called inside Editor.change so dependencies, overrides and all targets share
  * a single validated undo entry. Geometry and textual content remain authored. */
 export function pasteProperties(
@@ -485,6 +511,7 @@ export function pasteProperties(
       else (n as any)[key] = cloneValue((source as any)[key])
     }
     if (keys.includes('layoutGrids') && n.layoutGrids?.length) delete n.layoutGrid
+    if (keys.includes('strokes')) sanitizePastedStrokeProfiles(n)
     // Bridge single-radius primitives (polygon/star) <-> 4-corner boxes (rectangle/frame/section).
     if (copyCorners && sourceIsPrimitive && targetIsBox) {
       const r = source.cornerRadius ?? 0
@@ -766,6 +793,7 @@ export function pasteSelectiveProperties(
           delete n.styleRefs.strokes
         }
       }
+      sanitizePastedStrokeProfiles(n)
       if (source.variableModes) n.variableModes = { ...n.variableModes, ...cloneValue(source.variableModes) }
       promoteSchemaForNode(target, n, ['strokes', 'strokeWeights'])
     }

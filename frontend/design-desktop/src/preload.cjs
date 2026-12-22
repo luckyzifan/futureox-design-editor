@@ -374,13 +374,14 @@ contextBridge.exposeInMainWorld(
       onUiMessage: callback => subscribe('design-desktop:plugin-ui-message', callback,
         value => !!value && typeof value === 'object' && Object.hasOwn(value, 'pluginMessage')),
       onUiDrop: callback => subscribe('design-desktop:plugin-ui-drop', callback,
-        value => !!value && typeof value === 'object' && !!value.pluginDrop && Array.isArray(value.pluginDrop.items)),
+        value => !!value && typeof value === 'object' && !!value.pluginDrop &&
+          (Array.isArray(value.pluginDrop.items) || Array.isArray(value.pluginDrop.files))),
       onUiClosed: callback => subscribe('design-desktop:plugin-ui-closed', callback,
         value => !!value && value.closed === true),
       onUiNotice: callback => subscribe('design-desktop:plugin-ui-notice', callback,
         value => !!value && typeof value === 'object' && !Array.isArray(value) &&
           typeof value.kind === 'string' &&
-          ['network-blocked', 'message-rejected', 'download-saved', 'download-cancelled', 'download-rejected'].includes(value.kind) &&
+          ['network-blocked', 'message-rejected', 'download-saved', 'download-cancelled', 'download-rejected', 'dismiss-host'].includes(value.kind) &&
           (value.filename === undefined || (typeof value.filename === 'string' && value.filename.length <= 200))),
       onLaunch: callback => subscribe('design-desktop:plugin-launch', callback,
         value => !!value && typeof value === 'object' && !Array.isArray(value) && typeof value.grant === 'string' &&
@@ -443,6 +444,7 @@ contextBridge.exposeInMainWorld(
     setFigmaKeyboardLayout: layout => invoke('set-figma-keyboard-layout', layout),
     setFigmaPropertyLabels: visible => invoke('set-figma-property-labels', visible),
     setShortcutRecording: recording => invoke('set-shortcut-recording', recording),
+    setShortcutOverrides: overrides => invoke('set-shortcut-overrides', overrides),
     setGuidesLocked: value => invoke('set-guides-locked', value),
     setProgressBar: value => invoke('set-progress-bar', value),
     clearRepresentedFile: () => invoke('clear-represented-file'),

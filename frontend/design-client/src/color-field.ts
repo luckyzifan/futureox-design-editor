@@ -331,8 +331,9 @@ export function opaqueHexColor(value: string): string | null {
   if (entry) return entry.color
   const parsed = parsePickerColor(value)
   if (!parsed) return null
+  const srgb = parsed.space === 'srgb' ? parsed.rgb : convertEncoded(parsed.rgb, parsed.space, 'srgb')
   // Picker channels are normalized 0..1; formatHex expects 0..255 bytes.
-  return formatHex(parsed.rgb.map(channel => Math.max(0, Math.min(1, Number.isFinite(channel) ? channel : 0)) * 255) as [number, number, number])
+  return formatHex(srgb.map(channel => Math.max(0, Math.min(1, Number.isFinite(channel) ? channel : 0)) * 255) as [number, number, number])
 }
 
 export function inferChannelDepth(rgb: readonly [number, number, number]): ChannelDepth {
@@ -415,7 +416,10 @@ export function commitPaintReadout(text: string, previous: string, documentSpace
   const prior = documentPickerColor(previous, documentSpace)
   if (hexRgb) {
     if (prior && /^color\(/i.test(previous.trim()) && (prior.space === 'srgb' || prior.alpha !== undefined)) {
-      return formatPickerColor(prior.space, [hexRgb[0] / 255, hexRgb[1] / 255, hexRgb[2] / 255], 8, prior.alpha, documentSpace)
+      const srgb: [number, number, number] = [hexRgb[0] / 255, hexRgb[1] / 255, hexRgb[2] / 255]
+      const encoded = prior.space === 'srgb' ? srgb : convertEncoded(srgb, 'srgb', prior.space)
+      const depth = prior.space === 'srgb' ? 8 : 'full'
+      return formatPickerColor(prior.space, encoded, depth, prior.alpha, documentSpace)
     }
     return entry!.color
   }

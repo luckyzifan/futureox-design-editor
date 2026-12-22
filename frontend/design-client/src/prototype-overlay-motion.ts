@@ -49,7 +49,7 @@ export function overlayMotionFrames(input: {
   const opposite = direction === 'left' ? 'right'
     : direction === 'right' ? 'left'
     : direction === 'top' ? 'bottom' : 'top'
-  const from = style.startsWith('slide-out-') || style.startsWith('move-out-') ? opposite : direction
+  const from = style.startsWith('slide-') && !style.startsWith('slide-out-') ? direction : opposite
   const x = from === 'left' ? offsets.left : from === 'right' ? offsets.right : 0
   const y = from === 'top' ? offsets.top : from === 'bottom' ? offsets.bottom : 0
   return Array.from({ length: samples + 1 }, (_, index) => {

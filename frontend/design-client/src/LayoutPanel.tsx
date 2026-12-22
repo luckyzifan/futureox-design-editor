@@ -30,6 +30,7 @@ import {
   container,
 } from './model'
 import { NumberField } from './fields'
+import { propertyExpression } from './numeric-expression'
 import { PropertyVariableSlot } from './PropertyVariableSlot'
 import { LayoutGuidePanel } from './LayoutGuidePanel'
 import { SketchSmartLayoutEditor } from './SketchSmartLayoutEditor'
@@ -306,15 +307,26 @@ export function LayoutPanel({
             const scale = i ? units.y : units.x
             const maxVal = i ? sizing.maxHeight : sizing.maxWidth
             const labelText = tr(i ? '最小高度' : '最小宽度')
+            const baseVal = sizing[key] <= 0.01 ? 0 : sizing[key] * scale
+            const parseMin = (text: string) => {
+              try { return propertyExpression(text, baseVal, 'length') } catch { return NaN }
+            }
             const field = (
               <label className="number-field" key={key}>
                 <span title={labelText}>{uiMode === 'figma' ? (locale === 'en' ? (i ? 'Min H' : 'Min W') : (i ? '最小高' : '最小宽')) : labelText}</span>
-                <DraftInput aria-label={labelText} type="number"
+                <DraftInput aria-label={labelText} type="text" inputMode="decimal"
                   value={sizing[key] <= 0.01 ? '' : String(Number((sizing[key] * scale).toFixed(2)))}
                   placeholder="—"
-                  min={0.01 * scale} max={maxVal * scale}
-                  validate={(text) => text === '' || (Number.isFinite(Number(text)) && Number(text) / scale >= 0.01 && Number(text) / scale <= maxVal)}
-                  onCommit={(text) => updateSize({ [key]: text === '' ? 0.01 : Number(text) / scale })} />
+                  validate={(text) => {
+                    const trimmed = text.trim()
+                    if (trimmed === '') return true
+                    const parsed = parseMin(trimmed)
+                    return Number.isFinite(parsed) && parsed / scale >= 0.01 && parsed / scale <= maxVal
+                  }}
+                  onCommit={(text) => {
+                    const trimmed = text.trim()
+                    updateSize({ [key]: trimmed === '' ? 0.01 : parseMin(trimmed) / scale })
+                  }} />
               </label>
             )
             return uiMode === 'figma' ? (
@@ -328,14 +340,27 @@ export function LayoutPanel({
             ) : field
           })}
           {(['maxWidth', 'maxHeight'] as const).map((key, i) => {
+            const scale = i ? units.y : units.x
+            const minVal = i ? sizing.minHeight : sizing.minWidth
+            const baseVal = sizing[key] >= 1e7 ? (i ? n.height : n.width) * scale : sizing[key] * scale
+            const parseMax = (text: string) => {
+              try { return propertyExpression(text, baseVal, 'length') } catch { return NaN }
+            }
             const field = (
               <label className="number-field" key={key}>
                 <span title={tr(i ? '最大高度' : '最大宽度')}>{uiMode === 'figma' ? (locale === 'en' ? (i ? 'Max H' : 'Max W') : (i ? '最大高' : '最大宽')) : tr(i ? '最大高度' : '最大宽度')}</span>
-                <DraftInput aria-label={tr(i ? '最大高度' : '最大宽度')} type="number"
-                  value={sizing[key] >= 1e7 ? '' : String(Number((sizing[key] * (i ? units.y : units.x)).toFixed(2)))} placeholder="—"
-                  min={(i ? sizing.minHeight : sizing.minWidth) * (i ? units.y : units.x)} max={1e7 * (i ? units.y : units.x)}
-                  validate={(text) => text === '' || (Number.isFinite(Number(text)) && Number(text) / (i ? units.y : units.x) >= (i ? sizing.minHeight : sizing.minWidth) && Number(text) / (i ? units.y : units.x) <= 1e7)}
-                  onCommit={(text) => updateSize({ [key]: text === '' ? 1e7 : Number(text) / (i ? units.y : units.x) })} />
+                <DraftInput aria-label={tr(i ? '最大高度' : '最大宽度')} type="text" inputMode="decimal"
+                  value={sizing[key] >= 1e7 ? '' : String(Number((sizing[key] * scale).toFixed(2)))} placeholder="—"
+                  validate={(text) => {
+                    const trimmed = text.trim()
+                    if (trimmed === '') return true
+                    const parsed = parseMax(trimmed)
+                    return Number.isFinite(parsed) && parsed / scale >= minVal && parsed / scale <= 1e7
+                  }}
+                  onCommit={(text) => {
+                    const trimmed = text.trim()
+                    updateSize({ [key]: trimmed === '' ? 1e7 : parseMax(trimmed) / scale })
+                  }} />
               </label>
             )
             return uiMode === 'figma' ? (

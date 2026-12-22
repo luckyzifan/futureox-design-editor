@@ -699,6 +699,11 @@ pub(crate) fn styled_band_path(
                         }
                     }
                 }
+                Some(CornerStyle::Angled) => {
+                    let k = 2. - std::f64::consts::SQRT_2;
+                    let d = (ox + oy) * 0.5;
+                    out_radii[c] = (base_r[c] + k * d, base_r[c] + k * d);
+                }
                 _ => {
                     out_radii[c] = (base_r[c] + ox, base_r[c] + oy);
                 }
@@ -734,16 +739,45 @@ pub(crate) fn styled_band_path(
     let outer_matches_fill = align == "inside" && dil == 0. && smoothing > 0.;
 
     // When the inner opening collapses along either axis, the entire outer
-    // silhouette is covered by border ink.
+    // silhouette is covered by border ink. For center/outside strokes, a thick
+    // single side can extend past the opposite edge of the shape, so expand
+    // the collapsed box to cover that overhang instead of clipping it (#4942).
     if in_box[0] >= in_box[2] - 1e-9 || in_box[1] >= in_box[3] - 1e-9 {
+        let collapsed_outer = if align != "inside" {
+            let expanded = [
+                out_box[0].min(if active[1] { width - inn[1] } else { out_box[0] }),
+                out_box[1].min(if active[2] { height - inn[2] } else { out_box[1] }),
+                out_box[2].max(if active[3] { inn[3] } else { out_box[2] }),
+                out_box[3].max(if active[0] { inn[0] } else { out_box[3] }),
+            ];
+            if expanded != out_box {
+                let mut rebuilt =
+                    build_box_corners(expanded, out_radii, smoothing, bevel_sharp, out_styles);
+                for c in 0..4 {
+                    if let Some((ox, oy, rx, ry)) = outer_inside_arcs[c] {
+                        rebuilt[c] = outer_inside_arc_piece(c, width, height, ox, oy, rx, ry);
+                    }
+                }
+                rebuilt
+            } else {
+                outer
+            }
+        } else {
+            outer
+        };
         let mut path = Path::default();
         let mut biases = Vec::new();
-        for (idx, corner) in outer.iter().enumerate() {
+        for (idx, corner) in collapsed_outer.iter().enumerate() {
             if idx == 0 {
                 path.commands.push(Command::Move(corner.entry));
                 biases.push(None);
             } else {
-                push_line_if_distinct(&mut path, &mut biases, outer[idx - 1].exit, corner.entry);
+                push_line_if_distinct(
+                    &mut path,
+                    &mut biases,
+                    collapsed_outer[idx - 1].exit,
+                    corner.entry,
+                );
             }
             corner.emit_forward(&mut path, &mut biases, outer_matches_fill);
         }
@@ -774,6 +808,12 @@ pub(crate) fn styled_band_path(
             Some(CornerStyle::InsideArc) if base_r[c] > 0. => {
                 inner_inside_arcs[c] = Some((ix, iy, base_r[c] + ix, base_r[c] + iy));
                 in_styles[c] = None;
+            }
+            Some(CornerStyle::Angled) if base_r[c] > 0. => {
+                let k = 2. - std::f64::consts::SQRT_2;
+                let d = (ix + iy) * 0.5;
+                let r = (base_r[c] - k * d).max(0.);
+                in_radii[c] = if r <= 1e-9 { (0., 0.) } else { (r, r) };
             }
             _ => {
                 let rx = (base_r[c] - ix).max(0.);
@@ -961,6 +1001,12 @@ fn dashed_band_contours(
                 (base_r[c] - mid_shift[v_side]).max(0.),
                 (base_r[c] - mid_shift[h_side]).max(0.),
             ),
+            Some(CornerStyle::Angled) if base_r[c] > 0. => {
+                let k = 2. - std::f64::consts::SQRT_2;
+                let d = (mid_shift[v_side] + mid_shift[h_side]) * 0.5;
+                let r = (base_r[c] + k * d).max(0.);
+                (r, r)
+            }
             _ => (
                 (base_r[c] + mid_shift[v_side]).max(0.),
                 (base_r[c] + mid_shift[h_side]).max(0.),
@@ -1056,19 +1102,114 @@ fn dashed_band_contours(
             }
         }
     }
+    // Expand each dash contour using the weight of the side(s) it actually
+    // touches and clip per-side so a thick top dash never bleeds across the
+    // interior into a thin opposite border's dash gaps (#4942).
+    let side_at = |pt: Point| -> usize {
+        let mut best_dist = f64::INFINITY;
+        let mut best_side = 0usize;
+        let edges = [
+            (0usize, (pt.y - mid_box[1]).abs()),
+            (1usize, (pt.x - mid_box[2]).abs()),
+            (2usize, (pt.y - mid_box[3]).abs()),
+            (3usize, (pt.x - mid_box[0]).abs()),
+        ];
+        for (side, dist) in edges {
+            if active[side] && dist < best_dist {
+                best_dist = dist;
+                best_side = side;
+            }
+        }
+        best_side
+    };
     let mut carrier = stroke.clone();
     carrier.align = "center".into();
     carrier.cap = "butt".into();
     carrier.dash.clear();
-    carrier.width = (max_w * 2. + 2.).min(10000.);
     carrier.width_profile.clear();
     carrier.start_marker = crate::stroke::Marker::None;
     carrier.end_marker = crate::stroke::Marker::None;
-    let mut dash_mask = if dashed.is_empty() {
-        Vec::new()
-    } else {
-        crate::stroke::expand(&dashed, &carrier, tolerance.max(1e-4), dilation)?
-    };
+    let mut dash_mask = Vec::new();
+    for contour in &dashed {
+        if contour.points.len() < 2 {
+            continue;
+        }
+        let mut mask_w = 0.0_f64;
+        let mut only_side: Option<usize> = None;
+        let mut single_side = true;
+        for &pt in &contour.points {
+            let s = side_at(pt);
+            mask_w = mask_w.max(weights[s].max(0.));
+            match only_side {
+                None => only_side = Some(s),
+                Some(prev) if prev != s => single_side = false,
+                _ => {}
+            }
+        }
+        let w = (mask_w + 1.).clamp(0.01, 10000.);
+        carrier.width = w;
+        let mut expanded = crate::stroke::expand(
+            std::slice::from_ref(contour),
+            &carrier,
+            tolerance.max(1e-4),
+            dilation,
+        )?;
+        // When a single-side inside dash is thicker than the opposite border's
+        // clearance (e.g. 40px top on 30px-tall box with 2px bottom), clip the
+        // dash strip before the opposite border's band so its gaps stay clear.
+        if single_side
+            && stroke.align == "inside"
+            && let Some(side) = only_side
+            && active[(side + 2) % 4]
+        {
+            let opp = weights[(side + 2) % 4].max(0.);
+            let pad = max_w + dilation + 4.;
+            let clip_rect = match side {
+                0 if weights[0] + opp > height - 1e-6 && height > opp => Some([
+                    -pad,
+                    -pad,
+                    width + pad,
+                    (height - opp).max(0.),
+                ]),
+                2 if weights[2] + opp > height - 1e-6 && height > opp => Some([
+                    -pad,
+                    opp.min(height),
+                    width + pad,
+                    height + pad,
+                ]),
+                3 if weights[3] + opp > width - 1e-6 && width > opp => Some([
+                    -pad,
+                    -pad,
+                    (width - opp).max(0.),
+                    height + pad,
+                ]),
+                1 if weights[1] + opp > width - 1e-6 && width > opp => Some([
+                    opp.min(width),
+                    -pad,
+                    width + pad,
+                    height + pad,
+                ]),
+                _ => None,
+            };
+            if let Some([x0, y0, x1, y1]) = clip_rect
+                && x1 > x0
+                && y1 > y0
+            {
+                let clip_poly = vec![crate::stroke::polygon(vec![
+                    Point::new(x0, y0),
+                    Point::new(x1, y0),
+                    Point::new(x1, y1),
+                    Point::new(x0, y1),
+                ])];
+                expanded = boolean::boolean_with_rules(
+                    &[expanded, clip_poly],
+                    Operation::Intersect,
+                    &[false, false],
+                )?;
+            }
+        }
+        dash_mask.extend(expanded);
+    }
     if stroke.cap == "round" {
         let cap_tol = tolerance.max(1e-4);
         for c in &dashed {

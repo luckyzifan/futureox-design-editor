@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { ActionContextMenu } from './ActionContextMenu'
+import { selectionLocalBounds } from './canvas-view'
 import { dispatchEditorCommand } from './editor-commands'
 import type { Editor } from './engine'
 import { allParents } from './geometry'
@@ -63,7 +64,8 @@ export function SketchPinControls({ editor, node, disabled }: { editor: Editor; 
     {/* Sketch pins toggle fixed ↔ relative sizing on each axis in the free
         corners of the pin box, clear of edge pins and Auto Pin (#2933, #4619, #4620). */}
     {(['width', 'height'] as const).map(axis => {
-      const isFixed = (node.sizing?.[axis] ?? 'fixed') === 'fixed'
+      const cAxis = axis === 'width' ? 'horizontal' : 'vertical'
+      const isFixed = (node.sizing?.[axis] ?? 'fixed') === 'fixed' && node.constraints?.[cAxis] !== 'stretch'
       const ratioKey = axis === 'width' ? 'widthRatio' : 'heightRatio'
       return <button type="button" key={axis}
         className={`pin-sizing-toggle pin-sizing-${axis}`}
@@ -74,7 +76,9 @@ export function SketchPinControls({ editor, node, disabled }: { editor: Editor; 
           const current = target.sizing?.[axis] ?? 'fixed'
           if (current === 'fixed') {
             const parent = doc.nodes[allParents(doc).get(target.id) || '']
-            const parentSpan = parent?.[axis] ?? 0
+            const parentSpan = parent
+              ? (parent.kind === 'group' ? selectionLocalBounds(doc, parent.id)[axis] : parent[axis])
+              : 0
             const ratio = parentSpan > 0 ? target[axis] / parentSpan : NaN
             if (!Number.isFinite(ratio) || ratio < 0 || ratio > 100) return
             applyNodeSizing(doc, target, { [axis]: 'relative', [ratioKey]: ratio })

@@ -80,6 +80,7 @@ test('preload exposes a frozen narrow API and no Node, raw IPC, filesystem, or s
       'setFigmaReviewVisibility',
       'setFigmaKeyboardLayout',
       'setFigmaPropertyLabels',
+      'setShortcutOverrides',
       'setShortcutRecording',
       'setGuidesLocked',
       'setProgressBar',
@@ -871,6 +872,25 @@ test('power state subscription accepts only fixed host snapshots and unsubscribe
   unsubscribe(); assert.equal(events.listenerCount('design-desktop:power-state'), 0)
   assert.deepEqual(await api.powerState(), { status: 'ok' })
   assert.deepEqual(calls.at(-1), ['design-desktop:power-state', undefined])
+})
+
+test('plugin UI drop subscription forwards items and official files while rejecting malformed payloads', () => {
+  const { api, events } = load()
+  const received = []
+  const unsubscribe = api.plugins.onUiDrop(value => received.push(value))
+  const event = { sender: { secret: 'never exposed' } }
+  const items = { clientX: 1, clientY: 2, items: [{ type: 'text/plain', data: 'a' }] }
+  const files = { clientX: 3, clientY: 4, files: [{ name: 'content.svg', type: 'image/svg+xml', base64: 'PHN2Zz4=' }] }
+  events.emit('design-desktop:plugin-ui-drop', event, { pluginDrop: items })
+  events.emit('design-desktop:plugin-ui-drop', event, { pluginDrop: files })
+  for (const value of [null, {}, { pluginDrop: {} }, { pluginDrop: { files: 'not-an-array' } }]) {
+    events.emit('design-desktop:plugin-ui-drop', event, value)
+  }
+  assert.deepEqual(received, [{ pluginDrop: items }, { pluginDrop: files }])
+  unsubscribe()
+  events.emit('design-desktop:plugin-ui-drop', event, { pluginDrop: files })
+  assert.equal(received.length, 2)
+  assert.equal(events.listenerCount('design-desktop:plugin-ui-drop'), 0)
 })
 
 test('local plugin preload lists startup plugins and accepts only a grant launch', async () => {

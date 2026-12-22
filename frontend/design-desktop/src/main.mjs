@@ -155,6 +155,7 @@ let figmaReview = { comments: true, annotations: true }
 let figmaKeyboardLayout = 'us-qwerty'
 let figmaPropertyLabels = false
 let shortcutRecording = false
+let shortcutOverrides = {}
 let guidesLocked = false
 let rebuildApplicationMenu = () => {}
 let editorMenuState
@@ -183,6 +184,7 @@ function refreshEditorMenu(focused = window?.isFocused?.() === true) {
 function clearEditorMenuState() {
   editorMenuState = undefined
   shortcutRecording = false
+  shortcutOverrides = {}
   refreshEditorMenu(false)
 }
 const renderDiagnosticsEnabled = !app.isPackaged && ['1','detail'].includes(process.env.CORE_RENDER_DIAGNOSTICS)
@@ -571,7 +573,7 @@ const memoryCleaner = createElectronMemoryCleaner({
   disposeLargeDocuments: () => largeDocuments.dispose(),
   disposeSketchSessions: () => sketchSessions.dispose(),
   notifyRenderer: () => sendCommand('reclaim-memory'),
-  powerMonitor,
+  powerMonitor, reportError: hostErrors,
 })
 let dirty = true
 let permitClose = false
@@ -1270,6 +1272,20 @@ register('set-guides-locked', value => {
 register('set-shortcut-recording', value => {
   if (typeof value !== 'boolean') throw new TypeError('Unsupported shortcut recording state')
   shortcutRecording = value
+  return { status: 'ok' }
+}, false)
+register('set-shortcut-overrides', value => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new TypeError('Unsupported shortcut overrides')
+  const entries = Object.entries(value)
+  if (entries.length > 128) throw new RangeError('Too many shortcut overrides')
+  const next = {}
+  for (const [command, combo] of entries) {
+    if (!/^[a-z][a-z0-9-]{1,64}$/.test(command) || typeof combo !== 'string' || combo.length === 0 || combo.length > 64) {
+      throw new TypeError('Invalid shortcut override entry')
+    }
+    next[command] = combo
+  }
+  shortcutOverrides = next
   return { status: 'ok' }
 }, false)
 register('set-progress-bar', value => {
@@ -3127,7 +3143,7 @@ async function buildWindow() {
   })
   window.webContents.on('before-input-event', (event, input) => {
     forwardNativeEditorShortcut(event, input, {
-      platform: process.platform, interfaceMode, figmaKeyboardLayout, recordingShortcut: shortcutRecording, sendCommand,
+      platform: process.platform, interfaceMode, figmaKeyboardLayout, recordingShortcut: shortcutRecording, shortcutOverrides, sendCommand,
       setIgnoreMenuShortcuts: (ignore) => ownedWindow.webContents.setIgnoreMenuShortcuts(ignore),
     })
   })

@@ -359,7 +359,8 @@ pub fn hit_test(node: &scene::Node, point: math::Point, tolerance: f64) -> Resul
             continue;
         }
         if node.clips_separate_stroke_to_fill() && !fill.is_empty() && s.align != "center" {
-            if if s.align == "inside" { inside } else { !inside } {
+            let on_side = if s.align == "inside" { inside } else { !inside };
+            if on_side || (tolerance > 0. && near_contours(point, &fill, tolerance)) {
                 let outline = stroke::expand_clipped_to_fill(&lines, s, 0.02, tolerance)?;
                 if path::winding(point, &outline) != 0 {
                     return Ok(true);
@@ -382,7 +383,10 @@ pub fn hit_test(node: &scene::Node, point: math::Point, tolerance: f64) -> Resul
                 return Ok(true);
             }
         }
-        if !closed_lines.is_empty() && if s.align == "inside" { inside } else { !inside } {
+        let on_side = if s.align == "inside" { inside } else { !inside };
+        if !closed_lines.is_empty()
+            && (on_side || (tolerance > 0. && near_contours(point, &fill, tolerance)))
+        {
             let closed_outline = stroke::expand(&closed_lines, s, 0.02, tolerance)?;
             if path::winding(point, &closed_outline) != 0 {
                 return Ok(true);
@@ -504,11 +508,12 @@ pub fn hit_test_device(
             continue;
         }
         if node.clips_separate_stroke_to_fill() && !fill.is_empty() && stroke.align != "center" {
-            if if stroke.align == "inside" {
+            let on_side = if stroke.align == "inside" {
                 inside
             } else {
                 !inside
-            } {
+            };
+            if on_side || (tolerance > 0. && near_contours(point, &fill, tolerance)) {
                 let mut outline = stroke::expand_clipped_to_fill(&lines, stroke, local_error, 0.)?;
                 for contour in &mut outline {
                     for p in &mut contour.points {
@@ -552,12 +557,13 @@ pub fn hit_test_device(
                 return Ok(true);
             }
         }
+        let on_side = if stroke.align == "inside" {
+            inside
+        } else {
+            !inside
+        };
         if !closed_lines.is_empty()
-            && if stroke.align == "inside" {
-                inside
-            } else {
-                !inside
-            }
+            && (on_side || (tolerance > 0. && near_contours(point, &fill, tolerance)))
         {
             let mut closed_outline = stroke::expand(&closed_lines, stroke, local_error, 0.)?;
             for contour in &mut closed_outline {

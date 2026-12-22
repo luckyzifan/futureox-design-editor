@@ -6,6 +6,9 @@ import { detectCocoaScriptObjCSyntax } from './sketch-syntax'
 import type { PluginBundle, PluginCommand, PluginManifest } from './manifest'
 import { expandSketchCocoaImports } from './sketch-cocoa-imports'
 import { SKETCH_EVENTS_SHIM } from './sketch-events'
+import { SKETCH_TEXT_SUPPLIER_SHIM } from './sketch-text-supplier'
+import { SKETCH_BUFFER_SHIM } from './sketch-buffer'
+import { SKETCH_BLENDING_SOURCE } from './sketch-style-blending'
 import { SKETCH_COCOA_BRIDGE_SHIM } from './sketch-cocoa-bridge'
 import { SKETCH_PATH_SHIM } from './sketch-path-shim'
 import { SKETCH_LEGACY_FRAME_RESIZE_SOURCE } from './sketch-legacy-frame-resize'
@@ -64,6 +67,7 @@ export function parseSketchManifest(raw: unknown): {
   id: string
   version: string
   commands: SketchCommandSpec[]
+  selectionFinished?: SketchCommandSpec
 } {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new PluginApiError('invalid_manifest', 'Sketch manifest.json must be an object')
@@ -80,6 +84,7 @@ export function parseSketchManifest(raw: unknown): {
   let unsupportedSupplier = false
   let unsupportedSelectionAction = false
   const commands: SketchCommandSpec[] = []
+  const selectionHandlers: SketchCommandSpec[] = []
   const seenIds = new Set<string>()
   for (let i = 0; i < obj.commands.length; i++) {
     const item = obj.commands[i]
@@ -105,6 +110,10 @@ export function parseSketchManifest(raw: unknown): {
         // Selection listeners do not have a regular command context.
         if (actions.length && actions.every(([action]) => /^SelectionChanged(?:[.](?:begin|finish))?$/.test(action))) {
           unsupportedSelectionAction = true
+          const finish = actions.find(([key]) => key === 'SelectionChanged.finish')?.[1]
+          if (typeof finish === 'string' && /^[A-Za-z_$][A-Za-z0-9_$]{0,79}$/.test(finish)) {
+            selectionHandlers.push({ identifier, name: cmdName, script, handler: finish })
+          }
           continue
         }
         const firstAction = actions[0]?.[1]
@@ -146,106 +155,10 @@ export function parseSketchManifest(raw: unknown): {
     }
     throw new PluginApiError('invalid_manifest', 'Sketch manifest has no runnable script commands')
   }
-  return { name, id, version, commands }
-}
-
-const SKETCH_TEXT_SUPPLIER_SHIM = String.raw`
-  const registered = new Map()
-  let pending = null
-  const dataSupplier = Object.freeze({
-    registerDataSupplier: function (kind, name, action) {
-      if (!Object.hasOwn(__supplier, action) || action === 'Startup' || action === 'Shutdown' ||
-          typeof name !== 'string' || name.length > 80) throw new Error('Invalid Sketch supplier registration')
-      if (kind === 'public.text' || kind === 'public.image') registered.set(action, { kind: kind === 'public.text' ? 'text' : 'image', name })
-    },
-    deregisterDataSuppliers: function () { registered.clear() },
-    supplyData: function (key, values) {
-      if (!pending || key !== pending.key || !Array.isArray(values) ||
-          values.length !== pending.count || pending.values.some(value => value !== undefined))
-        throw new Error('Invalid Sketch text supplier batch')
-      pending.values = Array.from(values)
-    },
-    supplyDataAtIndex: function (key, value, index) {
-      if (!pending || key !== pending.key || !Number.isInteger(index) ||
-          index < 0 || index >= pending.count || pending.values[index] !== undefined)
-        throw new Error('Invalid Sketch text supplier index')
-      pending.values[index] = value
-    },
-  })
-  __builtins.sketch = Object.freeze(Object.assign({}, __rt.sketch, { DataSupplier: dataSupplier }))
-  __builtins['sketch/data-supplier'] = dataSupplier
-  // Local plain arrays only; never resolve the Node builtin module.
-  __builtins.util = Object.freeze({ toArray: value => Array.isArray(value) ? value.slice() : [] })
-
-  async function __invokeSupplier(exports, context, action) {
-    const resolved = new Map()
-    const findHandler = name => {
-      const key = __hasOwn(__supplier, name) && __supplier[name]
-      if (!key) throw new Error('Sketch supplier action is not exported: ' + name)
-      if (resolved.has(key)) return resolved.get(key)
-      const receiver = __cache[__selected.script].receiver
-      const owner = __hasOwn(exports, key) ? exports : receiver
-      const descriptor = __ownDescriptor(owner, key)
-      let value
-      if (descriptor && __hasOwn(descriptor, 'value')) {
-        value = descriptor.value
-      } else if (descriptor && descriptor.enumerable === true && typeof descriptor.get === 'function') {
-        try {
-          value = owner[key]
-        } catch (error) {
-          const reason = error && typeof error.message === 'string' ? error.message : String(error)
-          throw new Error('plugin_error: Sketch data supplier ' + name + ' export getter failed: ' + reason.slice(0, 200))
-        }
-      } else if (descriptor) {
-        throw new Error('unsupported_api: Sketch data supplier ' + name + ' must be exported as a direct function')
-      } else {
-        throw new Error('Sketch supplier action is not exported: ' + name)
-      }
-      if (typeof value !== 'function') throw new Error('Sketch supplier action is not exported: ' + name)
-      const handler = owner === receiver ? arg => __apply(value, receiver, [arg]) : value
-      resolved.set(key, handler)
-      return handler
-    }
-    await findHandler('Startup')(context)
-    // A direct launch with no requested action runs registration only.
-    // Close after deregistration, without issuing any document mutation.
-    if (!action) {
-      if (Object.hasOwn(__supplier, 'Shutdown')) await findHandler('Shutdown')(context)
-      figma.closePlugin()
-      return
-    }
-    try {
-      const registration = registered.get(action)
-      if (!registration) throw new Error('Only registered Sketch text and package image actions are supported')
-      const count = host('sketchTextSupplyPrepare', { kind: registration.kind })
-      const key = 'current'
-      const items = Array.from({ length: count }, () => Object.freeze({ type: registration.kind === 'text' ? 'Text' : 'Shape' }))
-      Object.defineProperty(items, 'count', { value: () => count })
-      pending = { count: count, key: key, values: new Array(count) }
-      const resourceNamed = name => {
-        const token = host('sketchResourceUrl', { name: String(name) })
-        if (!token) throw new Error('Sketch package resource is missing')
-        return Object.freeze({ path: () => token })
-      }
-      const packagedImages = Object.freeze({ resourceNamed })
-      await findHandler(action)(Object.assign({}, context, {
-        plugin: { urlForResourceNamed: resourceNamed },
-        ...(registration.kind === 'image' ? { api: () => packagedImages } : {}),
-        data: {
-        key: key, description: registration.name, requestedCount: count,
-        items: Object.freeze(items), isSymbolInstanceOverride: false,
-      } }))
-      await __rt.waitUntilDone()
-    } finally {
-      if (Object.hasOwn(__supplier, 'Shutdown')) await findHandler('Shutdown')(context)
-    }
-    if (!pending) throw new Error('Sketch text supplier did not run')
-    const result = pending.values
-    pending = null
-    host('sketchTextSupplyApply', { values: result })
-    figma.closePlugin()
+  return { name, id, version, commands,
+    ...(!obj.suppliesData && selectionHandlers.length === 1 ? { selectionFinished: selectionHandlers[0] } : {}),
   }
-`
+}
 
 const SKETCH_RUNTIME_SHIM = String.raw`${SKETCH_GUEST_FOUNDATION}
 function __createSketchRuntime(figma) {
@@ -315,6 +228,7 @@ function __createSketchRuntime(figma) {
   globalThis.COScript = { currentCOScript: function () { return { setShouldKeepAround: function () {}, shouldKeepAround: true } } }
   globalThis.AppController = { sharedInstance: function () { return {
     pluginManager: function () { return { plugins: function () { return { objectForKey: function () { return null } } } } },
+    librariesController: function () { return { userLibraries: function () { host('readSketchLegacyTextStyles', {}); return legacyList([]) } } },
   } } }
   globalThis.MSApplicationMetadata = { metadata: function () { return { appVersion: '101.0' } } }
   globalThis.NSOnState = 1
@@ -770,9 +684,10 @@ function __createSketchRuntime(figma) {
     })
   }
 
-${SKETCH_RECTANGLE_SOURCE}  function applyStyleObject(node, styleObj) {
+${SKETCH_RECTANGLE_SOURCE}${SKETCH_BLENDING_SOURCE}  function applyStyleObject(node, styleObj) {
     if (!styleObj || typeof styleObj !== 'object') return
     if (typeof styleObj.opacity === 'number') node.opacity = Math.max(0, Math.min(1, styleObj.opacity))
+    if (styleObj.blendingMode !== undefined) node.blendMode = resolveSketchBlendingMode(styleObj.blendingMode)
     if (Array.isArray(styleObj.fills)) {
       node.fills = styleObj.fills.map(sketchFillToFigma)
     }
@@ -894,6 +809,7 @@ ${SKETCH_RECTANGLE_SOURCE}  function applyStyleObject(node, styleObj) {
     return new Proxy({}, {
       get: function (_t, prop) {
         if (prop === 'opacity') return node.opacity
+        if (prop === 'blendingMode') return FIGMA_TO_SKETCH_BLENDING[node.blendMode] || 'Normal'
         if (prop === 'fills') return makeLiveSketchFills(node)
         if (prop === 'borders') {
           return figmaFillsToSketch(node.strokes).map(function (border, index) {
@@ -1093,6 +1009,14 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       set parent(p) {
         const target = unwrapParent(p)
         if (target && typeof target.appendChild === 'function') target.appendChild(node)
+      },
+      getParentArtboard: function () {
+        for (let cur = node; cur && cur.type !== 'PAGE' && cur.type !== 'DOCUMENT'; cur = cur.parent) {
+          if (sketchTypeOf(cur) === 'Artboard' || sketchTypeOf(cur) === 'SymbolMaster') return wrapLayer(cur)
+        }
+      },
+      getParentPage: function () {
+        for (let cur = node; cur && cur.type !== 'DOCUMENT'; cur = cur.parent) if (cur.type === 'PAGE') return wrapPage(cur)
       },
       get index() { return host('readSketchLayerIndex', { id: node.id }) },
       set index(index) { host('setSketchLayerIndex', { id: node.id, index: index }) },
@@ -1741,6 +1665,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
         }
       },
       isVisible: function () { return node.visible !== false },
+      sharedStyleID: function () { return node.type === 'TEXT' ? host('readSketchTextSharedStyle', { id: node.id })?.id || null : null },
       stringValue: function () { return node.type === 'TEXT' ? node.characters : '' },
       insertLayer_atIndex: function (child, index) {
         if (!child || child.__transient) return
@@ -2077,6 +2002,11 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       documentData: function () {
         return {
           objectID: function () { return figma.root.id || 'local-document' },
+          layerTextStyles: function () { return { sharedStyles: function () { return legacyList(host('readSketchLegacyTextStyles', {}).map(function (style) {
+            // Legacy Cocoa NSString is object-valued; modern Sketch style names stay strings.
+            return Object.freeze({ objectID: function () { return style.id }, name: function () { return Object.freeze(new String(style.name)) } })
+          })) } } },
+          foreignTextStyles: function () { host('readSketchLegacyTextStyles', {}); return legacyList([]) },
           layerWithID: function (id) {
             const found = figma.getNodeById(String(id))
             return found ? wrapLayer(found) : undefined
@@ -2130,7 +2060,6 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
     if (typeof opts.name === 'string') node.name = opts.name
     if (opts.frame) applyFrame(node, opts.frame)
     if (typeof opts.hidden === 'boolean') node.visible = !opts.hidden
-    if (typeof opts.locked === 'boolean') node.locked = opts.locked
     if (opts.style) applyStyleObject(node, opts.style)
     if (opts.masksSiblings !== undefined || opts.maskMode !== undefined || opts.breaksMaskChain !== undefined) {
       const maskPayload = { id: node.id }
@@ -2147,6 +2076,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
         }
       }
     }
+    if (typeof opts.locked === 'boolean') node.locked = opts.locked
     if (opts.selected) {
       const cur = (figma.currentPage.selection || []).slice()
       cur.push(node)
@@ -2350,6 +2280,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
     FillType: { Color: 'Color', Gradient: 'Gradient', Pattern: 'Pattern' },
     GradientType: { Linear: 'Linear', Radial: 'Radial', Angular: 'Angular' },
     PatternFillType: { Fill: 'Fill', Fit: 'Fit', Stretch: 'Stretch', Tile: 'Tile' },
+    BlendingMode: SKETCH_BLENDING_MODE_ENUM,
   }
 
   const ScaleOrigin = {
@@ -2741,7 +2672,7 @@ export function buildSketchPluginBundle(
     } else {
       const objc = detectCocoaScriptObjCSyntax(source)
       if (objc) {
-        const reason = `unsupported_api: Sketch script "${relPath}" uses CocoaScript Objective-C selector syntax (${objc.snippet} at line ${objc.line}), which is not supported in this isolated JavaScript host`
+        const reason = `unsupported_api: Original Sketch CocoaScript package is not compatible with this isolated JavaScript host: script "${relPath}" uses CocoaScript Objective-C selector syntax (${objc.snippet} at line ${objc.line})`
         moduleEntries.push(
           `${JSON.stringify(relPath)}: function() { throw new Error(${JSON.stringify(reason)}); }`,
         )
@@ -2767,6 +2698,7 @@ export function buildSketchPluginBundle(
   const supplier = parsed.commands[0].supplierActions
   const commandsJson = JSON.stringify(parsed.commands)
   const main = `${SKETCH_EVENTS_SHIM}
+${SKETCH_BUFFER_SHIM}
 ${SKETCH_COCOA_BRIDGE_SHIM}
 ${SKETCH_RUNTIME_SHIM}
 ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
@@ -2776,6 +2708,8 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
   const __childProcess = __createSketchChildProcess(host)
   const __fs = __createSketchFs(host)
   const __events = __createSketchEvents()
+  const __buffer = __createSketchBuffer()
+  if (typeof globalThis.Buffer === 'undefined') globalThis.Buffer = __buffer.Buffer
   const __builtins = Object.assign(Object.create(null), {
     'sketch': __rt.sketch,
     'sketch/dom': __rt.dom,
@@ -2784,6 +2718,8 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
     'sketch/async': __rt.async,
     'events': __events,
     'node:events': __events,
+    'buffer': __buffer,
+    'node:buffer': __buffer,
     'util': __createSketchUtil(),
     'path': __createSketchPath(),
     '@skpm/child_process': __childProcess,
@@ -2843,8 +2779,13 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
   const __sketchMeta = ${JSON.stringify({ name: parsed.name, id: parsed.id, version: parsed.version })}
   const __commands = ${commandsJson}
   const __wanted = figma.command
+  const __selectionEvent = typeof __pluginMeta === 'object' && __pluginMeta && __pluginMeta.sketchSelection
+  const __selectionHandler = ${JSON.stringify(parsed.selectionFinished && scriptFiles.has(parsed.selectionFinished.script) ? parsed.selectionFinished : null)}
   let __selected = __commands[0]
-  if (__wanted) {
+  if (__selectionEvent) {
+    if (!__selectionHandler) throw new Error('unsupported_api: No local Sketch selection handler is available')
+    __selected = __selectionHandler
+  } else if (__wanted) {
     let matched = false
     for (let i = 0; i < __commands.length; i++) {
       if (__commands[i].identifier === __wanted) { __selected = __commands[i]; matched = true; break }
@@ -2863,6 +2804,11 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
   const __actionContext = (function () {
     const raw = typeof __pluginMeta === 'object' && __pluginMeta && __pluginMeta.actionContext && typeof __pluginMeta.actionContext === 'object'
       ? Object.assign({}, __pluginMeta.actionContext) : null
+    if (__selectionEvent) return {
+      document: __doc,
+      oldSelection: __selectionEvent.oldIds.map(id => __doc.getLayerWithID(id)).filter(Boolean),
+      newSelection: __doc.selectedLayers.layers,
+    }
     if (!raw) return { document: __doc, oldSelection: [], newSelection: __doc.selectedLayers.layers }
     if (Array.isArray(raw.exports)) {
       raw.exports = raw.exports.map(function (item) {
@@ -2920,10 +2866,10 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
   ${supplier ? 'return __invokeSupplier(__exported, __context, __wanted)' : ''}
   let __fn = null
   let __fnReceiver
-  if (typeof __exported === 'function') __fn = __exported
+  if (!__selectionEvent && typeof __exported === 'function') __fn = __exported
   else if (__exported && typeof __exported[__selected.handler] === 'function') __fn = __exported[__selected.handler]
-  else if (__exported && typeof __exported.default === 'function') __fn = __exported.default
-  else if (__exported && typeof __exported.onRun === 'function') __fn = __exported.onRun
+  else if (!__selectionEvent && __exported && typeof __exported.default === 'function') __fn = __exported.default
+  else if (!__selectionEvent && __exported && typeof __exported.onRun === 'function') __fn = __exported.onRun
   if (!__fn) {
     // Consult only the selected script's own declared handler. Accessors and
     // prototype handlers do not participate, and require() still returns exports.
@@ -2976,6 +2922,7 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
     main,
     ui: null,
     sketchAdapter: true,
+    ...(parsed.selectionFinished && scriptFiles.has(parsed.selectionFinished.script) ? { sketchSelectionFinished: parsed.commands.filter(c => c.script === parsed.selectionFinished?.script).map(c => c.identifier) } : {}),
     ...(sketchResources.size ? { sketchResources } : {}),
   }
 }

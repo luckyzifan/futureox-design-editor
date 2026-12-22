@@ -73,6 +73,7 @@ type Gesture = {
   local?: Point
   edge?: string
   parameter?: number
+  moved?: boolean
   erased: Set<string>
   eraserSource?: DesignDocument
   eraserPlan?: EraserPlanCache
@@ -505,7 +506,7 @@ export function useUtilityTools(
         if (tool === 'cut' && uiMode === 'figma' && cutMatrix) {
           const anchor = findScissorsAnchor(editor, p, zoom, cutMatrix)
           if (anchor) {
-            if (replaceVectorPaths(editor, anchor.node, anchor.paths, '裁切路径', true)) action.finish()
+            if (replaceVectorPaths(editor, anchor.node, anchor.paths, '裁切路径', anchor.paths.length === 1)) action.finish()
             else action.block(ActionReason.validation)
             return true
           }
@@ -559,7 +560,7 @@ export function useUtilityTools(
       editor.begin(utilityToolNames[tool] || '画布操作')
       drag.current = g
       setDrawing({ tool, points: [p] })
-      move(e, p)
+      if (tool !== 'bend' && tool !== 'offset-path') move(e, p)
       return true
     } catch (error) {
       action.cancel(ActionReason.validation)
@@ -601,17 +602,25 @@ export function useUtilityTools(
         setPreview(g.preview)
       }
       if (g.tool === 'offset-path' && g.node) {
-        if(!editor.preview({ [g.node.id]: { pathOffset: (g.node.pathOffset || 0) + (p.x - g.start.x) } })){
+        const dx = p.x - g.start.x
+        if (!g.moved && Math.abs(dx) <= 1e-6) return true
+        g.moved = true
+        if(!editor.preview({ [g.node.id]: { pathOffset: (g.node.pathOffset || 0) + dx } })){
           // A failed final sample must not commit a previous intermediate
           // offset, nor leave later samples outside the undo transaction.
           cancel();return true
         }
       } else if (g.tool === 'bend' && g.node && g.local) {
         const local = apply(inverse(worldMatrix(editor.state.doc, g.node.id)), p)
+        const dx = local.x - g.local.x, dy = local.y - g.local.y
+        // Wait for non-zero drag displacement before materializing parametric
+        // shapes so a motionless Bend click never destroys arc/cornerRadius (#4968).
+        if (!g.moved && Math.hypot(dx, dy) <= 1e-6) return true
+        g.moved = true
         const out = vectorTool(g.node, 'bend', g.local, {
           edge: g.edge,
           parameter: g.parameter,
-          delta: { x: local.x - g.local.x, y: local.y - g.local.y },
+          delta: { x: dx, y: dy },
         })
         editor.preview({
           [g.node.id]: {
@@ -656,7 +665,7 @@ export function useUtilityTools(
     move(e, p)
     if (drag.current !== g) return true
     drag.current = null
-    if (g.tool === 'bend' || g.tool === 'offset-path') editor.commit()
+    if ((g.tool === 'bend' || g.tool === 'offset-path') && g.moved) editor.commit()
     else {
       editor.cancel()
       if (g.tool === 'vector-lasso' && g.points.length > 2) {

@@ -109,6 +109,7 @@ const opacityDigits = new WeakMap<Editor, {
   session: number
   page: string
   time: number
+  committed: boolean
 }>()
 const OPACITY_DIGIT_INTERVAL_MS = 500
 
@@ -121,9 +122,13 @@ export function applyOpacityDigit(editor: Editor, digit: number) {
   const pair = previous && previous.selection === selection && previous.version === version &&
     previous.session === session && previous.page === page && now - previous.time <= OPACITY_DIGIT_INTERVAL_MS
   const percent = pair ? previous.digit * 10 + digit : digit === 0 ? 100 : digit * 10
-  editor.update(ids, { opacity: percent / 100 }, '设置图层不透明度', undefined, Boolean(pair))
+  // Only amend when the first digit actually pushed its own opacity undo entry.
+  // Otherwise typing `0` `0` on a 100% layer would overwrite the prior unrelated edit (#4983).
+  const amend = Boolean(pair && previous.committed)
+  editor.update(ids, { opacity: percent / 100 }, '设置图层不透明度', undefined, amend)
+  const committed = editor.state.version !== version
   if (pair) opacityDigits.delete(editor)
-  else opacityDigits.set(editor, { digit, selection: editor.state.selection, version: editor.state.version, session, page, time: now })
+  else opacityDigits.set(editor, { digit, selection: editor.state.selection, version: editor.state.version, session, page, time: now, committed })
   return true
 }
 

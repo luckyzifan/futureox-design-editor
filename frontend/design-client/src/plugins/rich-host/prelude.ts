@@ -1736,14 +1736,25 @@ globalThis.__deliverPluginPngDrop = function (name, base64, x, y) {
   for (const callback of list) if (callback(event) === false) handled = true
   return handled
 }
-// Bounded pluginDrop items (e.g. SVG / plain text dragged from the plugin UI).
-globalThis.__deliverPluginItemDrop = function (items, x, y, dropMetadata) {
+// Bounded pluginDrop items or files dragged from the plugin UI.
+globalThis.__deliverPluginUiDrop = function (items, files, x, y, dropMetadata) {
   const list = listeners.drop.slice()
   if (!list.length) return false
   cache.clear()
   documentCache = null
   const safeItems = Array.isArray(items)
     ? items.map(function (item) { return { type: String(item.type), data: String(item.data) } })
+    : []
+  const safeFiles = Array.isArray(files)
+    ? files.map(function (file) {
+        const base64 = String(file.base64)
+        return {
+          name: String(file.name),
+          type: String(file.type),
+          getBytesAsync: async function () { return base64DecodeLocal(base64) },
+          getTextAsync: async function () { return utf8DecodeBytes(base64DecodeLocal(base64)) },
+        }
+      })
     : []
   const event = {
     node: figma.currentPage,
@@ -1752,7 +1763,7 @@ globalThis.__deliverPluginItemDrop = function (items, x, y, dropMetadata) {
     absoluteX: x,
     absoluteY: y,
     items: safeItems,
-    files: [],
+    files: safeFiles,
     ...(dropMetadata === undefined ? {} : { dropMetadata: dropMetadata }),
   }
   let handled = false
