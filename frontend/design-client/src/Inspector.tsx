@@ -556,7 +556,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     enclosingParent = s.doc.nodes[parents.get(enclosingParent.id) || '']
   }
   const constraintFlow = !!enclosingParent?.layout && enclosingParent.layout.mode !== 'none'
-  const figmaConstraintFrame = uiMode === 'figma' && enclosingParent?.kind === 'frame' && !enclosingParent.graphic && (!constraintFlow || !!figmaConstraintAnchor.sizing?.absolute)
+  const figmaConstraintFrame = uiMode === 'figma' && enclosingParent?.kind === 'frame' && !enclosingParent.graphic && (!constraintFlow || !!figmaConstraintAnchor.sizing?.absolute || n.kind === 'slice')
     ? enclosingParent
     : undefined
   const figmaGroupMembers = uiMode === 'figma' && n.kind === 'group' && !n.graphic && !n.instance && !n.booleanOperation
@@ -567,7 +567,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   // individual members inside transparent groups expose frame-scoped constraints directly.
   const directFrameConstraints = !!enclosingParent && !enclosingParent.graphic
     && enclosingParent.kind === 'frame'
-    && (!constraintFlow || !!figmaConstraintAnchor.sizing?.absolute)
+    && (!constraintFlow || !!figmaConstraintAnchor.sizing?.absolute || n.kind === 'slice')
     && (uiMode === 'figma' || !insideTransparentGroup)
     && (uiMode !== 'figma' || n.kind !== 'group' || !figmaGroupMembers || figmaGroupMembers.length > 0)
   const showConstraints = directFrameConstraints || (uiMode === 'sketch' && (sketchNestedFramePins(s.doc, n.id, parents) ||
@@ -637,7 +637,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const booleanParentId = parents.get(n.id)
   const booleanParent = booleanParentId ? s.doc.nodes[booleanParentId] : undefined
   const insideBooleanParent = booleanParent?.booleanOperation ? booleanParent : undefined
-  const positionFixedByStack = constraintFlow && !n.sizing?.absolute
+  const positionFixedByStack = n.kind !== 'slice' && constraintFlow && !n.sizing?.absolute
   const frameEdgeFields = frameDistance && frameNode ? <LiveFrameEdgeFields
     editor={editor} node={n} doc={s.doc} page={s.page} activeNodeId={activeNodeId} parents={parents}
     frameDistance={frameDistance} frameNode={frameNode} disabled={positionFixedByStack} writeFrameEdge={writeFrameEdge} /> : null
@@ -1253,6 +1253,12 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           {sketchStyles && n.kind === 'text' && !constraintParent?.graphic && <TextSizingControls editor={editor} nodes={[n]} sketch />}
           {uiMode === 'figma' && framePresetButton}
           {n.kind==='slice' && uiMode === 'figma' && dimensions}
+          {n.kind==='slice' && constraintFlow && (
+            <label className="check-row" data-testid="slice-auto-layout-exempt">
+              <input type="checkbox" checked disabled readOnly aria-label={tr('忽略自动布局')} />
+              {tr('忽略自动布局（绝对定位）')}
+            </label>
+          )}
           {n.kind === 'ellipse' && !n.network && (
             <div className="ellipse-arc-fields">
               <NumberField historyLabel="圆弧起始 °" caption="⌒" formatValue={formatArcDegrees} diagnosticFamily={2} unit="angle" label={tr("圆弧起始 °")} value={(n.arc?.startAngle ?? 0) * 180 / Math.PI}
@@ -1762,7 +1768,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   <AppSelect<NonNullable<Stroke[typeof field]>>
                     ariaLabel={tr(field === 'startMarker' ? '起点箭头' : '终点箭头')}
                     value={st[field] ?? 'none'}
-                    options={([['none','无'],['arrow','线条箭头'],['triangle','实心三角'],['circle','实心圆'],['diamond','实心菱形'],['square','实心方形'],['bar','垂线']] as const).map(([value, label]) => ({ value, label: tr(label) }))}
+                    options={([['none','无'],['arrow','线条箭头'],['triangle','实心三角'],['reversed-triangle','反向三角'],['circle','实心圆'],['diamond','实心菱形'],['square','实心方形'],['bar','垂线']] as const).map(([value, label]) => ({ value, label: tr(label) }))}
                     onChange={marker => update(n => { if (n.strokes[i]) n.strokes[i][field] = marker })}
                   />
                 </label>)}

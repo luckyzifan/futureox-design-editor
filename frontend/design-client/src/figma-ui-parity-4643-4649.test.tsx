@@ -389,7 +389,7 @@ describe('#4645 Figma slicing, multi-selection export, SVG Simplify stroke, and 
     expect(outlinedText).toContain('fill="#112233"')
   })
 
-  test('Figma Slice NodeExportPanel hides Sketch slice checkboxes & duplicate Output encoding, shows Ignore overlapping layers in popover, and preserves Sketch mode', async () => {
+  test('Figma Slice NodeExportPanel hides Sketch slice checkboxes & duplicate Output encoding, shows Include background (not Ignore overlapping layers) in popover, and preserves Sketch mode', async () => {
     interfacePreference.set({ uiMode: 'figma', locale: 'en' })
     const doc = blank('SlicePanel')
     const sl = node('slice', 0, 0, 100, 100)
@@ -412,7 +412,9 @@ describe('#4645 Figma slicing, multi-selection export, SVG Simplify stroke, and 
 
     const optsBtn = mount.querySelector<HTMLButtonElement>('button[aria-label="Export options 1"]')!
     await act(async () => { optsBtn.click() })
-    expect(mount.querySelector('[aria-label="Export options panel 1"]')?.textContent).toContain('Ignore overlapping layers')
+    const popoverText = mount.querySelector('[aria-label="Export options panel 1"]')?.textContent ?? ''
+    expect(popoverText).toContain('Include background')
+    expect(popoverText).not.toContain('Ignore overlapping layers')
 
     // Sketch non-conflict negative control: Sketch mode retains both slice checkboxes.
     await act(async () => {

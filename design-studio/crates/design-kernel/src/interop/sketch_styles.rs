@@ -453,6 +453,10 @@ pub(super) fn marker_code(marker: crate::stroke::Marker, lossy: &mut Vec<String>
         Marker::None => 0,
         Marker::Arrow => 1,
         Marker::Triangle => 2,
+        Marker::ReversedTriangle => {
+            note_lossy(lossy, "marker-reversed-triangle->filled-arrow");
+            2
+        }
         Marker::Bar => 3,
         Marker::Circle => 5,
         Marker::Square => 7,

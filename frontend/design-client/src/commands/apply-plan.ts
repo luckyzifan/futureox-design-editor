@@ -1,4 +1,5 @@
 import type { DesignDocument } from '../model'
+import { repeatAfterLocalTransform } from '../repeat-transforms'
 import type { ChildListPlan, TransformPatch } from './structure-plan'
 
 /** Apply only to an adapter-owned isolated draft. This is not a public write API
@@ -22,5 +23,9 @@ export function applyChildListPlan(doc: DesignDocument, plan: ChildListPlan): vo
   }
 }
 export function applyTransformPlan(doc: DesignDocument, patches: readonly TransformPatch[]): void {
-  for (const patch of patches) doc.nodes[patch.id].transform = patch.transform
+  for (const patch of patches) {
+    const node = doc.nodes[patch.id]
+    if (node.repeat) node.repeat = repeatAfterLocalTransform(node.transform, patch.transform, node.repeat)
+    node.transform = patch.transform
+  }
 }

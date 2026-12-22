@@ -2,6 +2,7 @@ import type { Drag } from './canvas-types'
 import { inverse, multiply } from './commands/affine'
 import { worldMatrix, type ParentMap } from './geometry'
 import { identity, type DesignDocument, type DesignNode, type Matrix } from './model'
+import { repeatAfterLocalTransform } from './repeat-transforms'
 import { resizedNode, resizeGestureAxes } from './selection-properties'
 
 type Capture = Pick<Drag, 'kind' | 'ids' | 'matrices' | 'parentMatrices' | 'sourceDocument' |
@@ -107,7 +108,10 @@ export function selectionGesturePatches(drag: Capture, transform: Matrix, docume
       const axes = resizeGestureAxes(drag.handle ?? 0, proportional, drag.basis ? undefined : drag.matrices[id])
       patches[id] = resizedNode(original, local, axes)
     } else {
-      patches[id] = { transform: local }
+      const sourceNode = drag.sourceDocument?.nodes[id] ?? document.nodes[id]
+      patches[id] = sourceNode?.repeat && drag.kind === 'move'
+        ? { transform: local, repeat: repeatAfterLocalTransform(sourceNode.transform, local, sourceNode.repeat) }
+        : { transform: local }
     }
   }
   return patches

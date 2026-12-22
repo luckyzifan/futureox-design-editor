@@ -2631,12 +2631,12 @@
 .node-export-panel[data-ui-mode="figma"] .figma-export-scale-combo {
   display: inline-flex;
   align-items: center;
-  flex: 0 0 58px;
-  min-width: 54px;
+  flex: 0 0 74px;
+  min-width: 70px;
 }
 .node-export-panel[data-ui-mode="figma"] .figma-export-scale-combo > .number-field {
-  flex: 1 1 38px;
-  min-width: 34px;
+  flex: 1 1 54px;
+  min-width: 50px;
   border-top-right-radius: 0;
   border-bottom-right-radius: 0;
 }

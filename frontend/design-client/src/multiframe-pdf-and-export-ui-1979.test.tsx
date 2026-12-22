@@ -16,6 +16,7 @@ import { interfacePreference } from './interface-preference'
 import { kernelTranscodeExportPngWithQuality } from './kernel/picking'
 import { blank, node, paint } from './model'
 import * as persistence from './persistence'
+import * as exportApi from './export'
 
 let dom: JSDOM, root: Root, mount: HTMLElement, editor: Editor
 
@@ -117,6 +118,7 @@ test('collectExportablePdfFrames orders frames by reading order and exports a si
 })
 
 test('ExportPanel separates image/vector vs design archive groups, hides Figma MCP debug option, and exposes JPEG quality (#1979)', async () => {
+  vi.spyOn(exportApi, 'supportsAvifEncode').mockReturnValue(true)
   let openedFramesPdf = 0
   await act(async () => {
     root.render(

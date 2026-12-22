@@ -98,3 +98,22 @@ export function nextFigmaExportSuffix(current: string, previous: SketchExportSiz
   if (current === '' || automatic) return auto
   return current
 }
+
+/** Resolve the effective naming setting for an export row. Absolute width/height
+ * presets (e.g. `512w` vs `512h`) keep an empty authored suffix in Figma mode
+ * and synthesize `@512w`/`@512h` in output paths so they never collide (#5024). */
+export function layerExportNamingSetting<T extends Pick<ExportSetting, 'format' | 'scale' | 'suffix'>>(
+  setting: T,
+  size: SketchExportSize,
+  figmaMode: boolean,
+  encodedFormat: string = setting.format,
+): T {
+  if (size.unit !== 'x') {
+    const suffix = setting.suffix || `@${size.value}${size.unit}`
+    return { ...setting, scale: 1, suffix }
+  }
+  if (figmaMode && (encodedFormat === 'svg' || encodedFormat === 'pdf-vector')) {
+    return { ...setting, scale: 1 }
+  }
+  return setting
+}

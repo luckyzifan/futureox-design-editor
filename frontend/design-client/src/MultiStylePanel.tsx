@@ -31,6 +31,16 @@ import {
 } from './StrokeProfilePanel'
 
 const effectNames: Record<Effect['kind'], string> = { shadow: '投影', 'inner-shadow': '内阴影', blur: '图层模糊', 'background-blur': '背景模糊', glass: '玻璃', noise: '噪声', texture: '纹理', 'color-controls': '颜色调整', 'gaussian-blur': '高斯模糊', 'motion-blur': '运动模糊', 'zoom-blur':'缩放模糊' }
+const strokeMarkerOptions = [
+  ['none', '无'],
+  ['arrow', '线条箭头'],
+  ['triangle', '实心三角'],
+  ['reversed-triangle', '反向三角'],
+  ['circle', '实心圆'],
+  ['diamond', '实心菱形'],
+  ['square', '实心方形'],
+  ['bar', '垂线'],
+] as const
 const names = { fills: '填充', strokes: '描边', effects: '效果' }
 const sketchNames = { fills: '填充', strokes: '边框', effects: '效果' }
 function supportsStyleField(node: DesignNode, field: StyleField): boolean {
@@ -381,6 +391,43 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
         {!sketch && choice('align', `${title}位置`, [['inside', '内部'], ['center', '居中'], ['outside', '外部']])}
         {choice('cap', `${title}端点`, [['butt', '平头'], ['round', '圆头'], ['square', '方头']])}
         {choice('join', `${title}连接`, [['miter', '尖角'], ['round', '圆角连接'], ['bevel', '斜角']])}
+        {selected.every(n => n.kind === 'line' || n.kind === 'vector') && (
+          <div className="field-grid stroke-marker-fields" data-testid="multi-stroke-marker-fields">
+            {(['startMarker', 'endMarker'] as const).map(markerField => {
+              const markerValue = commonValue(items.map(item => (item as Stroke)[markerField] ?? 'none'))
+              const markerLabel = tr(markerField === 'startMarker' ? '起点箭头' : '终点箭头')
+              return (
+                <label className="labeled-select" key={markerField}>
+                  <span>{markerLabel}</span>
+                  <select
+                    aria-label={markerLabel}
+                    data-testid={`multi-stroke-${markerField}`}
+                    value={typeof markerValue === 'string' ? markerValue : ''}
+                    onChange={e => update(markerField, e.target.value)}
+                  >
+                    <option value="" disabled>{tr('混合')}</option>
+                    {strokeMarkerOptions.map(([v, text]) => <option key={v} value={v}>{tr(text)}</option>)}
+                  </select>
+                </label>
+              )
+            })}
+            <button
+              type="button"
+              className="stroke-marker-swap"
+              aria-label={tr('交换起点终点箭头')}
+              title={tr('交换起点终点箭头')}
+              onClick={() => editTargets(slot.ids, n => editStyleSlot(n, field, slot, item => {
+                const st = item as Stroke
+                const start = st.startMarker
+                const end = st.endMarker
+                if (end && end !== 'none') st.startMarker = end
+                else delete st.startMarker
+                if (start && start !== 'none') st.endMarker = start
+                else delete st.endMarker
+              }), `交换${title}箭头`)}
+            >⇄</button>
+          </div>
+        )}
       </>}
       {field === 'effects' && <>
         {slot.kind === 'glass' && number('radius', `${title}磨砂`, 0, 1000, true)}
