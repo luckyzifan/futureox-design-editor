@@ -1,5 +1,26 @@
 /* Ghent on macOS. The canvas extends under the floating controls. Figma's
    title bar, tool belt, sidebar density and inspector use their own styles. */
+/* Linux app-owned menu bar belongs to the Sketch chrome, not the legacy
+   blue shell chrome inherited from chrome-polish.css. */
+.editor-shell[data-ui-mode="sketch"] .app-menu-bar {
+  --chrome-surface: var(--editor-chrome-fill);
+  --chrome-raised: var(--workspace-hover);
+  --chrome-line: var(--workspace-border);
+  --chrome-text: var(--workspace-text);
+  --chrome-muted: var(--workspace-muted);
+  --chrome-focus: var(--workspace-accent);
+  background: var(--chrome-surface);
+  color: var(--chrome-text);
+  border-bottom-color: var(--chrome-line);
+}
+:root[data-sketch-appearance="dark"] .editor-shell[data-ui-mode="sketch"] .app-menu-bar {
+  --chrome-surface: var(--sketch-panel);
+  --chrome-raised: var(--sketch-hover);
+  --chrome-line: var(--sketch-line);
+  --chrome-text: var(--sketch-ink);
+  --chrome-muted: var(--sketch-secondary);
+  --chrome-focus: var(--sketch-link);
+}
 .editor-shell[data-ui-mode="sketch"] {
   --workspace-panel: #fff;
   --workspace-text: #252527;

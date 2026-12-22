@@ -1,0 +1,177 @@
+// Pure validation/merge helpers for interface and menu state IPC (#5258).
+// Complete payloads are validated before main.mjs mutates state or rebuilds a
+// menu, so a rejected field can never leave a half-applied layout switch.
+import { isSketchCommandBarShortcut } from './keyboard-shortcuts.mjs'
+
+export const DEFAULT_FIGMA_VIEW = Object.freeze({
+  pixelGrid: false, layoutGrids: false, rulers: false, outlines: false, pixelPreview: false,
+})
+export const DEFAULT_FIGMA_REVIEW = Object.freeze({
+  comments: true, annotations: true, maskOutlines: false, frameOutlines: false, showSlices: true,
+})
+
+export function parseSketchViewOptions(value, current) {
+  const requiredBooleans = ['selection', 'highlight', 'guides', 'comments', 'resolved']
+  const optionalBooleans = ['prototyping', 'renameFormat', 'grid', 'rulers', 'layout', 'minimap', 'pixelPreview']
+  if (!value || typeof value !== 'object' || typeof value.commandBar !== 'string' ||
+      !isSketchCommandBarShortcut(value.commandBar) ||
+      !requiredBooleans.every(key => typeof value[key] === 'boolean') ||
+      !optionalBooleans.every(key => value[key] === undefined || typeof value[key] === 'boolean'))
+    throw new TypeError('Unsupported Sketch view options')
+  if (value.pixelFitting !== undefined && typeof value.pixelFitting !== 'boolean')
+    throw new TypeError('Unsupported Sketch pixel fitting state')
+  if (value.thumbnail !== undefined && typeof value.thumbnail !== 'boolean')
+    throw new TypeError('Unsupported Sketch thumbnail state')
+  if (value.stack !== undefined && value.stack !== null && (typeof value.stack !== 'object' || typeof value.stack.active !== 'boolean'))
+    throw new TypeError('Unsupported Sketch stack state')
+  if (value.sharedStyle !== undefined && value.sharedStyle !== null &&
+      (typeof value.sharedStyle !== 'object' || !['none', 'layer', 'text'].includes(value.sharedStyle.kind)))
+    throw new TypeError('Unsupported Sketch shared style state')
+  const librarySwap = value.librarySwap ?? 'none'
+  if (!['none', 'all', 'selection'].includes(librarySwap)) throw new TypeError('Unsupported library scope')
+  const libraryEdit = value.libraryEdit ?? 'none'
+  if (!['none', 'available', 'unavailable'].includes(libraryEdit)) throw new TypeError('Unsupported library state')
+  const sketchFrameOrder = value.frameOrder === undefined ? 'ltr' : value.frameOrder
+  if (!['ltr', 'rtl'].includes(sketchFrameOrder)) throw new TypeError('Unsupported Sketch frame order')
+  const previous = current.sketchView
+  const prototyping = value.prototyping ?? previous.prototyping
+  const sketchThumbnailChecked = value.thumbnail === undefined ? current.sketchThumbnailChecked : value.thumbnail
+  const sketchStackState = value.stack === undefined ? current.sketchStackState : value.stack
+  const sketchSharedStyleState = value.sharedStyle === undefined ? current.sketchSharedStyleState : value.sharedStyle
+  const sketchView = {
+    renameFormat: value.renameFormat ?? previous.renameFormat,
+    commandBar: value.commandBar,
+    selection: value.selection,
+    highlight: value.highlight,
+    guides: value.guides,
+    comments: value.comments,
+    resolved: value.resolved,
+    prototyping,
+    grid: value.grid ?? previous.grid,
+    rulers: value.rulers ?? previous.rulers,
+    layout: value.layout ?? previous.layout,
+    minimap: value.minimap ?? previous.minimap,
+    pixelFitting: value.pixelFitting === undefined ? previous.pixelFitting : value.pixelFitting,
+    pixelPreview: value.pixelPreview ?? previous.pixelPreview,
+  }
+  const changed =
+    current.sketchFrameOrder !== sketchFrameOrder ||
+    current.sketchLibraryEdit !== libraryEdit ||
+    current.sketchLibrarySwap !== librarySwap ||
+    current.sketchThumbnailChecked !== sketchThumbnailChecked ||
+    Object.keys(sketchView).some(key => sketchView[key] !== previous[key]) ||
+    JSON.stringify(current.sketchStackState) !== JSON.stringify(sketchStackState) ||
+    JSON.stringify(current.sketchSharedStyleState) !== JSON.stringify(sketchSharedStyleState)
+  return {
+    changed,
+    pixelPreviewSpecified: value.pixelPreview !== undefined,
+    state: {
+      sketchView, sketchThumbnailChecked, sketchStackState, sketchSharedStyleState,
+      sketchFrameOrder, sketchLibrarySwap: librarySwap, sketchLibraryEdit: libraryEdit,
+    },
+  }
+}
+
+export function parseFigmaViewOptions(value, current = DEFAULT_FIGMA_VIEW) {
+  if (!value || typeof value !== 'object' || Array.isArray(value))
+    throw new TypeError('Unsupported Figma view options')
+  const keys = ['pixelGrid', 'layoutGrids', 'rulers', 'outlines', 'pixelPreview']
+  if (Object.keys(value).some(key => !keys.includes(key)) ||
+      !keys.every(key => value[key] === undefined || typeof value[key] === 'boolean'))
+    throw new TypeError('Unsupported Figma view options')
+  const next = { ...current }
+  let changed = false
+  for (const key of keys) {
+    if (value[key] === undefined) continue
+    if (next[key] !== value[key]) changed = true
+    next[key] = value[key]
+  }
+  return { changed, state: next }
+}
+
+export function parseFigmaReviewVisibility(value, current = DEFAULT_FIGMA_REVIEW) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      typeof value.comments !== 'boolean' || typeof value.annotations !== 'boolean' ||
+      Object.keys(value).some(key => !['comments', 'annotations', 'maskOutlines', 'frameOutlines', 'showSlices'].includes(key)) ||
+      ['maskOutlines', 'frameOutlines', 'showSlices'].some(key => value[key] !== undefined && typeof value[key] !== 'boolean'))
+    throw new TypeError('Unsupported Figma review visibility')
+  const next = {
+    ...current,
+    comments: value.comments,
+    annotations: value.annotations,
+    ...(value.maskOutlines !== undefined ? { maskOutlines: value.maskOutlines } : {}),
+    ...(value.frameOutlines !== undefined ? { frameOutlines: value.frameOutlines } : {}),
+    ...(value.showSlices !== undefined ? { showSlices: value.showSlices } : {}),
+  }
+  const changed = Object.keys(next).some(key => next[key] !== current[key])
+  return { changed, state: next }
+}
+
+export function parseSmartLayoutPause(value) {
+  if (value !== null && typeof value !== 'boolean') throw new TypeError('Invalid Smart Layout pause state')
+  return value
+}
+
+export function parseEditHistory(value) {
+  if (!value || typeof value.canUndo !== 'boolean' || typeof value.canRedo !== 'boolean' ||
+      (value.undoLabel !== undefined && (typeof value.undoLabel !== 'string' || value.undoLabel.length > 200)) ||
+      (value.redoLabel !== undefined && (typeof value.redoLabel !== 'string' || value.redoLabel.length > 200)))
+    throw new TypeError('Unsupported edit history state')
+  return {
+    canUndo: value.canUndo,
+    canRedo: value.canRedo,
+    undoLabel: value.undoLabel || undefined,
+    redoLabel: value.redoLabel || undefined,
+  }
+}
+
+export function sameEditHistory(a, b) {
+  return a.canUndo === b.canUndo && a.canRedo === b.canRedo &&
+    a.undoLabel === b.undoLabel && a.redoLabel === b.redoLabel
+}
+
+export function parseInterfaceModeUpdate(value, current) {
+  if (typeof value === 'string') {
+    if (value !== 'figma' && value !== 'sketch') throw new TypeError('Unsupported interface mode')
+    return { mode: value, changed: false }
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      (value.mode !== 'figma' && value.mode !== 'sketch') ||
+      Object.keys(value).some(key => !['mode', 'sketchView', 'sketchPause', 'figmaView', 'figmaReview', 'editHistory'].includes(key)))
+    throw new TypeError('Unsupported interface mode')
+  const update = { mode: value.mode, changed: false }
+  if (value.sketchView !== undefined) {
+    const parsed = parseSketchViewOptions(value.sketchView, {
+      sketchView: current.sketchView,
+      sketchThumbnailChecked: current.sketchThumbnailChecked,
+      sketchStackState: current.sketchStackState,
+      sketchSharedStyleState: current.sketchSharedStyleState,
+      sketchFrameOrder: current.sketchFrameOrder,
+      sketchLibrarySwap: current.sketchLibrarySwap,
+      sketchLibraryEdit: current.sketchLibraryEdit,
+    })
+    update.sketch = parsed.state
+    if (parsed.changed) update.changed = true
+  }
+  if (value.sketchPause !== undefined) {
+    const sketchPause = parseSmartLayoutPause(value.sketchPause)
+    update.sketchPause = sketchPause
+    if (sketchPause !== current.sketchPause) update.changed = true
+  }
+  if (value.figmaView !== undefined) {
+    const parsed = parseFigmaViewOptions(value.figmaView, current.figmaView)
+    update.figmaView = parsed.state
+    if (parsed.changed) update.changed = true
+  }
+  if (value.figmaReview !== undefined) {
+    const parsed = parseFigmaReviewVisibility(value.figmaReview, current.figmaReview)
+    update.figmaReview = parsed.state
+    if (parsed.changed) update.changed = true
+  }
+  if (value.editHistory !== undefined) {
+    const editHistory = parseEditHistory(value.editHistory)
+    update.editHistory = editHistory
+    if (!sameEditHistory(editHistory, current.editHistory)) update.changed = true
+  }
+  return update
+}

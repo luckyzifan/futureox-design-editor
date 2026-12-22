@@ -32,6 +32,16 @@ export function createShortcutPreference(storage: () => Pick<Storage, 'getItem' 
       try { const target = storage(); target?.setItem(SHORTCUT_PROFILE_KEY, profile); persisted = !!target } catch { /* Keep the session usable when storage is full/disabled. */ }
       volatile = !persisted; changed(); return persisted
     },
+    /** Follow-layout updates ride the interface preference's single notification
+     * so one layout switch renders once instead of notifying two stores. */
+    syncFollowLayout(profile: ShortcutProfile) {
+      if (!valid(profile)) return false
+      fallback = profile
+      let persisted = false
+      try { const target = storage(); target?.setItem(SHORTCUT_PROFILE_KEY, profile); persisted = !!target } catch { /* Keep the session usable when storage is full/disabled. */ }
+      volatile = !persisted
+      return persisted
+    },
     setMode(mode: ShortcutProfileMode) {
       if (!validMode(mode)) return false
       fallbackMode = mode

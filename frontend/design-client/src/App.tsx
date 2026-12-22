@@ -11,7 +11,7 @@ import { importFailureText } from './import-failure-text'
 import { documentCapacity, useFileBackedSource } from './document-capacity'
 import { bindImportWarnings } from './import-warnings-bus'
 import { beginImportDiagnostic, ImportStage, ImportFailure, type ImportDiagnostic } from './import-diagnostics'
-import { localizeEditHistoryLabel, translateProfessional } from './professional-dialog-messages'
+import { translateProfessional } from './professional-dialog-messages'
 import { FramePresetPanel } from './FramePresetPanel'
 import { SketchInsertionDialog, type SketchInsertionAnchor } from './SketchInsertionDialog'
 import { SketchDetachDialog } from './SketchDetachDialog'
@@ -65,12 +65,10 @@ import { recordLocalError, reportAutomationBootstrapFailure, reportStartupPrevie
 import { keyboardNudgeActive, keyboardNudgeOwnsKey } from './keyboard-nudge-gesture'
 import { BatchRenameDialog } from './BatchRenameDialog'
 import { TextLinkDialog } from './TextLinkDialog'
-import { batchRenameFormatRevision, lastBatchRenameFormat, subscribeBatchRenameFormat } from './batch-rename-session'
 import { commandSearchCopy } from './command-search-copy'
 import { closeCommandSearch, commandSearchSnapshot, requestCommandSearch, subscribeCommandSearch } from './command-search-session'
 import { NativeSketchDialog } from './NativeSketchDialog'
 import { SketchGridSettingsDialog } from './SketchGridSettingsDialog'
-import { sketchLayoutShown } from './sketch-canvas-grids'
 import type { SourceWorkspace } from './LargeDocumentWorkspace'
 const LargeDocumentWorkspace = lazy(() => import('./LargeDocumentWorkspace').then(m => ({ default: m.LargeDocumentWorkspace })))
 import { SketchLibraryLocate } from './SketchLibraryLocate'
@@ -83,8 +81,10 @@ import { alignmentAvailability } from './alignment-availability'
 import { subscribeSettingsSection, type SettingsSection } from './settings-section'
 import { PanelResizeHandle, useAdaptivePanels } from './AdaptivePanels'
 import { useBodyWorkspaceState } from './workspace-body-state'
-import { interfaceText, interfacePreference, sketchCommandBarCombo, useInterfacePreferences } from './interface-preference'
+import { interfaceText, interfacePreference, useInterfacePreferences } from './interface-preference'
 import { applyInterfaceLayoutShortcut } from './layout-shortcut'
+import { useDesktopInterfaceSync } from './desktop-interface-sync'
+import { useLayoutTransition } from './layout-transition'
 import { bindEditorSettings } from './settings-preference'
 import { WorkspaceRootControls, chooseWorkspaceRoot } from './WorkspaceRootControls'
 import { getShortcutProfile, isShortcutProfileExplicit, useShortcutProfile, useShortcutProfileMode } from './shortcut-preference'
@@ -110,9 +110,7 @@ import { type ReplaceSelection } from './sketch-replace-selection'
 import { SketchReplacementDialog, SketchSelectionReplacementDialog, sketchReplacementTarget, type SketchReplacementTarget } from './SketchReplacementDialog'
 import { resetSketchLayerStyle } from './sketch-layer-style'
 import { SketchImageDialogs } from './SketchImageDialogs'
-import { resetSketchTextStyle, sketchSharedStyleMenuState, subscribeOpenAssetInView } from './sketch-text-style'
-import { sketchStackMenuState } from './sketch-stack-commands'
-import { isSelectionSketchThumbnail } from './sketch-thumbnail'
+import { resetSketchTextStyle, subscribeOpenAssetInView } from './sketch-text-style'
 import { matchesTypefaceShortcut } from './typeface-shortcut'
 import { AppStatusFooter, ExportAssetPreviewModal } from './app-status-chrome'
 export { ExportAssetPreviewModal } from './app-status-chrome'
@@ -259,7 +257,8 @@ import { ExportOwner } from './export-ownership'
 export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWorkspace}={}) {
   const workspaceCanvas = useRef<HTMLDivElement>(null)
   const previewCanvas = source?.canvas ?? workspaceCanvas
-  const { locale, uiMode, figmaKeyboardLayout, figmaPropertyLabels, figmaComments, figmaAnnotations, figmaEnhancedContrast, figmaScreenReader, shortcutOverrides } = useInterfacePreferences()
+  const { locale, uiMode, figmaKeyboardLayout, figmaPropertyLabels, figmaComments, figmaAnnotations, figmaMaskOutlines, figmaFrameOutlines, figmaShowSlices, figmaEnhancedContrast, figmaScreenReader, shortcutOverrides } = useInterfacePreferences()
+  useLayoutTransition(uiMode)
   const figmaDev = useFigmaDevMode()
   const [devSyntax, setDevSyntax] = useState<DevSyntax>('css')
   const germanFigmaKeyboard = uiMode === 'figma' && figmaKeyboardLayout === 'de-qwertz'
@@ -576,38 +575,10 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     return () => { disposed = true; unsubscribe() }
   }, [desktop, editor])
   useEffect(() => {
-    if (!desktop?.setInterfaceMode) return
-    let active = true
-    void desktop.setInterfaceMode(uiMode).then(result => {
-      if (active && result.status === 'error') editor.notify(result.message)
-    }).catch(error => { if (active) editor.notify(String(error)) })
-    return () => { active = false }
-  }, [desktop, editor, uiMode])
-  useEffect(() => {
     if (figmaEnhancedContrast) document.documentElement.setAttribute('data-enhanced-contrast', 'true')
     else document.documentElement.removeAttribute('data-enhanced-contrast')
     return () => { document.documentElement.removeAttribute('data-enhanced-contrast') }
   }, [figmaEnhancedContrast])
-  useEffect(() => {
-    if (!desktop?.setEditHistory) return
-    let last = ''
-    const publish = () => {
-      const next = {
-        canUndo: editor.canUndo,
-        canRedo: editor.canRedo,
-        undoLabel: localizeEditHistoryLabel(editor.undoLabel, locale, uiMode),
-        redoLabel: localizeEditHistoryLabel(editor.redoLabel, locale, uiMode),
-      }
-      const key = JSON.stringify(next)
-      if (key === last) return
-      last = key
-      void desktop.setEditHistory!(next).then(result => {
-        if (result.status === 'error') editor.notify(result.message)
-      }).catch(error => editor.notify(String(error)))
-    }
-    publish()
-    return editor.subscribe(publish)
-  }, [desktop, editor, locale, uiMode])
   useEffect(() => {
     if (!desktop?.setFigmaKeyboardLayout) return
     let active = true
@@ -632,14 +603,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     }).catch(error => { if (active) editor.notify(String(error)) })
     return () => { active = false }
   }, [desktop, editor, figmaPropertyLabels])
-  useEffect(() => {
-    if (uiMode !== 'figma' || !desktop?.setFigmaReviewVisibility) return
-    let active = true
-    void desktop.setFigmaReviewVisibility({ comments: figmaComments, annotations: figmaAnnotations }).then(result => {
-      if (active && result.status === 'error') editor.notify(result.message)
-    }).catch(error => { if (active) editor.notify(String(error)) })
-    return () => { active = false }
-  }, [desktop, editor, uiMode, figmaComments, figmaAnnotations])
   useEffect(() => desktopPet.bind(editor), [editor])
   useEffect(() => bindEditorSettings(editor), [editor])
   const [exports] = useState(() => new ExportOwner())
@@ -1091,6 +1054,13 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         a.showOverview === b.showOverview && a.pixelPreview === b.pixelPreview &&
         a.sketchSmartLayoutPaused === b.sketchSmartLayoutPaused
       )) &&
+      (uiMode !== 'figma' || (
+        a.pixelGrid === b.pixelGrid &&
+        a.showAuthoredLayout === b.showAuthoredLayout &&
+        a.rulers === b.rulers &&
+        a.outlines === b.outlines &&
+        a.pixelPreview === b.pixelPreview
+      )) &&
       (!(figmaDraw && !figmaDev) || (
         a.pencil === b.pencil &&
         a.brush === b.brush &&
@@ -1304,30 +1274,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     return bindFindColor(editor,()=>setFindColor(editor.state.doc))
   },[ready,showHome,source,uiMode,editor])
   const { sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchPrototyping, sketchCommandBar, sketchFrameOrder } = adaptivePanels.preferences
-  const renameFormatRevision = useSyncExternalStore(subscribeBatchRenameFormat, batchRenameFormatRevision, () => 0)
-  const sketchLayoutVisibility = uiMode === 'sketch' && sketchLayoutShown(editor)
-  const sketchDynamicOptions = useMemo(() => {
-    if (uiMode !== 'sketch') return ''
-    return JSON.stringify({
-      pixelFitting: !!s.snapPixels,
-      thumbnail: isSelectionSketchThumbnail(editor),
-      stack: sketchStackMenuState(editor),
-      sharedStyle: sketchSharedStyleMenuState(editor),
-    })
-  }, [uiMode, editor, s.snapPixels, s.doc, s.selection])
-  useEffect(() => {
-    if (uiMode !== 'sketch' || !desktop?.setSketchViewOptions) return
-    let current = true
-    const extra = sketchDynamicOptions ? JSON.parse(sketchDynamicOptions) : {}
-    const commandBar = sketchCommandBarCombo(shortcutOverrides['open-command-search'] ?? sketchCommandBar)
-    void desktop.setSketchViewOptions({ librarySwap, libraryEdit, selection: sketchOutlines, highlight: sketchHighlights,
-      guides: sketchGuides, comments: sketchComments, resolved: sketchResolved, prototyping: sketchPrototyping, commandBar,
-      grid: s.grid, rulers: !!s.rulers, layout: sketchLayoutVisibility, minimap: !!s.showOverview, pixelPreview: s.pixelPreview > 0,
-      frameOrder: sketchFrameOrder, renameFormat: !!lastBatchRenameFormat(editor), ...extra }).then(result => {
-      if (current && result.status === 'error') editor.notify(result.message)
-    }).catch(error => { if (current) editor.notify(String(error)) })
-    return () => { current = false }
-  }, [editor, desktop, uiMode, sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchPrototyping, sketchCommandBar, sketchFrameOrder, librarySwap, libraryEdit, s.grid, s.rulers, sketchLayoutVisibility, s.showOverview, s.pixelPreview, renameFormatRevision, sketchDynamicOptions, shortcutOverrides])
   const [sketchInitialAssetId, setSketchInitialAssetId] = useState<string | undefined>(undefined)
   useEffect(() => {
     if (uiMode !== 'sketch') return
@@ -1342,14 +1288,15 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     })
   }, [uiMode])
   const sketchPause = uiMode === 'sketch' && ready && !showHome && !sourceBrowsing ? !!s.sketchSmartLayoutPaused : null
-  useEffect(() => {
-    if (!desktop?.setSketchSmartLayoutPause) return
-    let active = true
-    void desktop.setSketchSmartLayoutPause(sketchPause).then(result => {
-      if (active && result.status === 'error') editor.notify(result.message)
-    }).catch(error => { if (active) editor.notify(String(error)) })
-    return () => { active = false }
-  }, [desktop, editor, sketchPause])
+  useDesktopInterfaceSync({
+    desktop, editor, uiMode, locale,
+    sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchPrototyping,
+    sketchCommandBar, sketchFrameOrder, sketchPause, librarySwap, libraryEdit, shortcutOverrides,
+    snapPixels: !!s.snapPixels, grid: s.grid, rulers: !!s.rulers, showOverview: !!s.showOverview,
+    pixelPreview: s.pixelPreview > 0, pixelGrid: !!s.pixelGrid, showAuthoredLayout: !!s.showAuthoredLayout,
+    outlines: !!s.outlines, doc: s.doc, selection: s.selection,
+    figmaComments, figmaAnnotations, figmaMaskOutlines, figmaFrameOutlines, figmaShowSlices,
+  })
   const chromeMode = useRef(uiMode)
   useLayoutEffect(() => {
     if (chromeMode.current === uiMode) return
@@ -3648,7 +3595,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
         libraries={Object.entries(s.doc.designSystem?.libraries ?? {}).flatMap(([id, library]) => typeof library?.name === 'string' ? [{ id, name: library.name }] : [])}
         onOpenLibrary={desktopSession?.supportsWorkspace ? id => libraryWorkspace.openLibrary(id) : undefined}
         onManageLibraries={() => { resumeEditor(); openLibraries() }}
-        chooseLayout={!!desktop && uiMode === 'figma'}
+        chooseLayout={!!desktop}
         onDropFiles={files => openDroppedHomeFiles(files, openDroppedDesign, () => Boolean(largeDocumentRef.current))}
         onOpenFile={openLocalDesign} onSettings={() => {
           homeSettingsFocus.current = document.activeElement instanceof HTMLElement ? document.activeElement : null

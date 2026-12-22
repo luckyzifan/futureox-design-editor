@@ -11,13 +11,15 @@ export function useBodyWorkspaceState(
 ) {
   useLayoutEffect(() => {
     if (!ownsEditorShell || typeof document === 'undefined') return
-    const body = document.body
+    const body = document.body, root = document.documentElement
     body.dataset.uiMode = state.uiMode
+    if (root) root.dataset.uiMode = state.uiMode
     if (state.insetWindowControls) body.dataset.windowControls = 'inset'
     else delete body.dataset.windowControls
     body.dataset.colorPicking = state.colorPicking ? 'true' : 'false'
     return () => {
       delete body.dataset.uiMode
+      if (root) delete root.dataset.uiMode
       delete body.dataset.windowControls
       delete body.dataset.colorPicking
     }

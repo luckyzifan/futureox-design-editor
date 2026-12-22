@@ -106,7 +106,6 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
  const persistedLibraries = useSyncExternalStore(subscribeSketchLibraryRegistry, sketchLibraryRecords, () => EMPTY_LIBRARY_RECORDS)
  const [dragOver,setDragOver]=useState(false)
  const text = useInterfaceText()
- const [layoutEntry] = useState(chooseLayout)
  const [entries,setEntries]=useState<HomeEntry[]>([]),[deletedEntries,setDeletedEntries]=useState<HomeEntry[]>([])
  const [query,setQuery]=useState(''),[layout,setLayout]=useState<'grid'|'list'>('grid')
  const [sort,setSort]=useState<HomeSortKey>('updated'),[direction,setDirection]=useState<HomeSortDirection>('desc')
@@ -661,7 +660,7 @@ export function LocalHome({source,ready,busy=false,startupError,importError,curr
    <p>{text.localIdentityNote}</p>
   </aside>
   <div className="local-home-content"><header><div><h1>{sectionTitle[section]}</h1><p>{section==='recent'?savedWhere:section==='projects'?text.homeProjectsNote:section==='templates'?text.homeTemplatesNote:section==='libraries'?text.homeLibrariesNote:section==='drafts'?text.homeEmptyDrafts:section==='trash'?text.homeTrashNote:savedWhere}</p></div><button type="button" disabled={disabled} title={continueLabel} onClick={continueEditing}><span>{continueLabel}</span></button></header>
-   {layoutEntry && <div className="local-home-layout-choice">
+   {chooseLayout && <div className="local-home-layout-choice">
     <span>{locale === 'en' ? 'Workspace layout' : '工作区布局'}</span>
     <UiModeSwitch disabled={busy || working} />
    </div>}

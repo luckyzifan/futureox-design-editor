@@ -229,15 +229,30 @@ body > * *::-webkit-scrollbar-button {
 .canvas-scrollbar:active { --canvas-scrollbar-thumb-color: #3c4658d0; }
 .prototype-player[data-transition-kind="smart"] .prototype-hotspot { opacity: 0; transition: opacity 180ms var(--workspace-ease, ease); }
 .prototype-player[data-transition-progress="1"] .prototype-hotspot { opacity: 1; }
+/* Controlled layout-switch entrance (#5258). layout-transition.ts sets
+   data-layout-transition only after the complete mode/store/menu/theme switch
+   commits, so every surface enters the same final state together. */
+@keyframes layout-switch-enter {
+  from { opacity: .78; transform: translateY(3px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.editor-shell[data-layout-transition] > :is(.editor-header, nav[data-workspace-tabs], .app-menu-bar, .local-home),
+.editor-shell[data-layout-transition] .editor-workspace > :is(.adaptive-layers-shell, .canvas-workspace, .properties-workspace) {
+  animation: layout-switch-enter 180ms var(--workspace-ease, ease-out);
+}
 @media (prefers-reduced-motion: reduce) {
   .activity-track i, .canvas-empty, .local-home[aria-busy="true"]::before { animation: none; }
   .canvas-scrollbar-thumb, .prototype-hotspot { transition: none; }
+  .editor-shell[data-layout-transition] > :is(.editor-header, nav[data-workspace-tabs], .app-menu-bar, .local-home),
+  .editor-shell[data-layout-transition] .editor-workspace > :is(.adaptive-layers-shell, .canvas-workspace, .properties-workspace) { animation: none; }
 }
 html[data-reduced-motion="true"] .activity-track i,
 html[data-reduced-motion="true"] .canvas-empty,
 html[data-reduced-motion="true"] .local-home[aria-busy="true"]::before { animation: none; }
 html[data-reduced-motion="true"] .canvas-scrollbar-thumb,
 html[data-reduced-motion="true"] .prototype-hotspot { transition: none; }
+html[data-reduced-motion="true"] .editor-shell[data-layout-transition] > :is(.editor-header, nav[data-workspace-tabs], .app-menu-bar, .local-home),
+html[data-reduced-motion="true"] .editor-shell[data-layout-transition] .editor-workspace > :is(.adaptive-layers-shell, .canvas-workspace, .properties-workspace) { animation: none; }
 
 /* Workspace context actions share the command tray palette. */
 .canvas-context-menu {
