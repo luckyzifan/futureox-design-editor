@@ -160,7 +160,7 @@ export function restoreCanvasDropSizing(
       else delete node.sizing
       continue
     }
-    if (absoluteIds?.has(id)) {
+    if (absoluteIds?.has(id) || node.kind === 'slice') {
       node.sizing = absoluteSizing(saved ?? node.sizing)
       continue
     }

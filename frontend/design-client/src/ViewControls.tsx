@@ -436,7 +436,7 @@ export function ViewControls({
                 if (event.key !== 'ArrowRight' && event.key !== 'ArrowDown') return
                 event.preventDefault()
                 setPixelOpen(true)
-              }}>{text.pixelPreview}<ChevronRight size={14} aria-hidden="true" /></button>
+              }}>{text.pixelPreview}{viewState.pixelPreview > 0 && <small className="pixel-preview-badge">{viewState.pixelPreview}×</small>}{pixelPreviewKey && <kbd>{pixelPreviewKey}</kbd>}<ChevronRight size={14} aria-hidden="true" /></button>
             {pixelOpen && <div ref={pixelList} id={pixelId} popover="manual" role="menu" aria-label={text.pixelPreview}
               onKeyDown={event => {
                 if (event.key === 'Escape' || event.key === 'ArrowLeft') {
@@ -500,7 +500,7 @@ export function ViewControls({
           {!sketch && <>
             <label><input type="checkbox" checked={preferences.figmaComments}
               onChange={event => interfacePreference.set({ figmaComments: event.currentTarget.checked })} />
-              {label('评论', 'Comments')}
+              {label('评论', 'Comments')}<kbd>{shortcutLabel('figma-show-comments', shortcut) || '⇧C'}</kbd>
             </label>
             <label><input type="checkbox" checked={preferences.figmaAnnotations}
               onChange={event => interfacePreference.set({ figmaAnnotations: event.currentTarget.checked })} />
@@ -509,6 +509,14 @@ export function ViewControls({
             <label><input type="checkbox" data-testid="view-toggle-mask-outlines" checked={preferences.figmaMaskOutlines}
               onChange={event => interfacePreference.set({ figmaMaskOutlines: event.currentTarget.checked })} />
               {label('蒙版轮廓', 'Mask outlines')}
+            </label>
+            <label><input type="checkbox" data-testid="view-toggle-frame-outlines" checked={preferences.figmaFrameOutlines}
+              onChange={event => interfacePreference.set({ figmaFrameOutlines: event.currentTarget.checked })} />
+              {label('画框轮廓', 'Frame outlines')}
+            </label>
+            <label><input type="checkbox" data-testid="view-toggle-slices" checked={preferences.figmaShowSlices}
+              onChange={event => interfacePreference.set({ figmaShowSlices: event.currentTarget.checked })} />
+              {label('显示切片', 'Slices')}
             </label>
           </>}
           {!sketch && <label><input type="checkbox" checked={figmaPropertyLabels}

@@ -86,11 +86,14 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
   const selectionLocked = sketch && selection.some(id => isEffectivelyLocked(doc, id, parents))
   const pathOf = (group: SelectionColor) => {
     const variable = group.variable && doc.designSystem?.variables[group.variable]
-    return variable ? [doc.designSystem?.collections[variable.collection]?.name, variable.name].filter(Boolean).join(' / ') : ''
+    if (variable) return [doc.designSystem?.collections[variable.collection]?.name, variable.name].filter(Boolean).join(' / ')
+    const style = group.styleId ? doc.designSystem?.styles[group.styleId] : undefined
+    return style?.name || ''
   }
   const groups = useMemo(() => {
     const colors = selectionColors(doc, selection, {
       separateVariables: true,
+      separateStyles: true,
       splitOpacity: sketch && !sketchSelectionColorsCombineOpacity,
       splitVariableOpacity: sketch,
     })
@@ -190,7 +193,7 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
       </span>
     </h3>
     {!expanded && <div className="sketch-selection-color-previews" aria-label={en ? 'Selection color previews' : '选区色板'}>
-      {groups.slice(0, 15).map(group => <span key={`${group.color}\0${group.variable ?? ''}\0${group.opacityKey ?? ''}`}
+      {groups.slice(0, 15).map(group => <span key={`${group.color}\0${group.variable ?? ''}\0${group.styleId ?? ''}\0${group.opacityKey ?? ''}`}
         title={pathOf(group) || paintReadout(group.color)} style={{ backgroundColor: swatchPaint(group.color, doc.colorManagement?.documentSpace) ?? group.color }} />)}
     </div>}
     {expanded && shown.map((group, index) => {
@@ -207,7 +210,7 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
       const includeGradients = combineOpacity
       const opacity = !linked ? selectionColorOpacity(doc, editableUses.length ? editableGroup : group, includeGradients) : undefined
       const avgOpacity = !linked && opacity === 'mixed' ? selectionColorOpacityAverage(doc, editableUses.length ? editableGroup : group, includeGradients) : undefined
-      const rowKey = `${group.color}\0${group.variable ?? ''}\0${group.opacityKey ?? ''}`
+      const rowKey = `${group.color}\0${group.variable ?? ''}\0${group.styleId ?? ''}\0${group.opacityKey ?? ''}`
       const count = group.uses.length
       const references = locale === 'en' ? `${count} ${count === 1 ? 'reference' : 'references'}` : `${count} 处`
       return <div className="selection-color-row" data-selection-color={group.color} data-selection-opacity={group.opacityKey} key={rowKey}
@@ -223,10 +226,12 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
         </> : allLocked ? <fieldset className="sketch-locked-fieldset" disabled>
           <ColorInput editableHex label={`${tr("选区颜色")} ${index + 1}`} value={group.color}
             opacity={typeof opacity === 'number' ? opacity : undefined}
+            opacityMixed={opacity === 'mixed'}
             onChange={() => {}} />
         </fieldset> :
           <ColorInput editableHex label={`${tr("选区颜色")} ${index + 1}`} value={group.color}
             opacity={typeof opacity === 'number' ? opacity : undefined}
+            opacityMixed={opacity === 'mixed'}
             onChange={(color, nextOpacity) => {
               if (!editableIds.length) return
               editor.updateProperties(editableIds, node => {

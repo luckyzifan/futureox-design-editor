@@ -154,6 +154,12 @@
 .local-home-folder > button:not(:first-child) { min-height: 36px; padding: 6px 12px; border: 1px solid var(--workspace-border); border-radius: 10px; background: var(--workspace-panel); color: var(--workspace-text); white-space: nowrap; }
 .local-home-folder > button:not(:disabled):hover, .local-home-folder-path > button:not(:disabled):hover, .local-home-folder-create > button:not(:disabled):hover, .local-home-batch > button:not(:disabled):hover { background: var(--workspace-hover); }
 .local-home-libraries .local-home-folder { min-height: 40px; padding: 8px 12px; border: 1px solid var(--workspace-border); border-radius: 10px; background: var(--workspace-panel); color: var(--workspace-text); }
+.local-home-library-toolbar { display: flex; gap: 8px; align-items: center; }
+.local-home-library-toolbar > button, .local-home-library-actions > button { min-height: 32px; padding: 5px 10px; border: 1px solid var(--workspace-border); border-radius: 8px; background: var(--workspace-panel); color: var(--workspace-text); white-space: nowrap; }
+.local-home-library-toolbar > button:not(:disabled):hover, .local-home-library-actions > button:not(:disabled):hover { background: var(--workspace-hover); }
+.local-home-library-meta { display: flex; flex-direction: column; flex: 1; min-width: 0; gap: 2px; }
+.local-home-library-meta small { color: var(--workspace-muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.local-home-library-actions { display: flex; gap: 6px; align-items: center; flex: none; }
 .local-home-folder-path > button, .local-home-folder-create > button, .local-home-batch > button { min-height: 32px; padding: 6px 10px; border: 1px solid var(--workspace-border); border-radius: 8px; background: var(--workspace-panel); color: inherit; }
 .local-home-batch .app-select > .app-select-trigger { min-height: 32px; padding: 0 8px; border: 1px solid var(--workspace-border); border-radius: 8px; background: var(--workspace-panel); color: var(--workspace-text); font: inherit; }
 .local-home-folder-create input, .local-home-folder > .local-home-folder-rename { min-height: 32px; padding: 4px 10px; border: 1px solid var(--workspace-accent); border-radius: 8px; background: var(--workspace-panel); color: var(--workspace-text); font: inherit; }

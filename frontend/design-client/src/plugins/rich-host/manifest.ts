@@ -66,6 +66,8 @@ export type PluginBundle = {
   sketchSelectionFinished?: readonly string[]
   /** Bytes admitted by the selected Sketch plugin package loader. */
   sketchResources?: ReadonlyMap<string, Uint8Array>
+  /** Read-only in-memory Contents/Sketch bundle files (manifest + audited scripts/JSON) (#5053). */
+  sketchBundleFiles?: ReadonlyMap<string, Uint8Array>
   manifest: PluginManifest
   main: string
   ui: string | null

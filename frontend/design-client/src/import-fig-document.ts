@@ -1,6 +1,7 @@
 import type { DesignDocument, Effect, Paint, RulerGuide, Stroke, TextStyle } from './model'
 import { defaultTextStyle } from './model'
 import { applyFigTextLayout, figTextCase, parseFigFontStyle } from './import-fig-text'
+import { figLayoutGrids } from './import-fig-properties'
 import { isFigCodeLayerRecord, isFigShaderPaint } from './import-fig-nodes'
 import type { UnsupportedFeatureDiagnostic } from './import-svg'
 import { validVariableCode, validVariableDescription, type Variable } from './variable-editing'
@@ -196,7 +197,7 @@ export function applyFigDocumentSemantics(
         ? record.sharedStyleMasterData.styleKey
         : ''
     if (assetKey) keyToStyleId.set(assetKey, id)
-    if (record.styleType === 'GRID' || record.styleType === 'EXPORT') {
+    if (record.styleType === 'EXPORT') {
       remember(notes, `shared style ${record.name || id} (${record.styleType}) is retained as source metadata, not an executable style`)
       const retained = (system(doc).sketchContainers!.figRetainedStyles as FigRecord[] | undefined) ?? []
       retained.push({ id, name: record.name || '', styleType: record.styleType })
@@ -205,6 +206,12 @@ export function applyFigDocumentSemantics(
     }
     const name = typeof record.name === 'string' && record.name.trim() ? record.name : 'Style'
     if (name.length > 512) throw new Error(`FIG 共享样式 ${name.slice(0, 32)} 的名称过长；原文件未修改`)
+    if (record.styleType === 'GRID') {
+      const { grids } = figLayoutGrids(record.layoutGrids)
+      styles[id] = { name, kind: 'grid', value: grids }
+      if (doc.schemaVersion < 4) doc.schemaVersion = 4
+      continue
+    }
     if (record.styleType === 'FILL') styles[id] = { name, kind: 'paint', value: (record.fillPaints || []).flatMap((p: FigRecord) => { const mapped = tools.toPaint(p, message => remember(notes, `shared style ${name}: ${message}`)); return mapped ? [mapped] : [] }) }
     else if (record.styleType === 'STROKE') styles[id] = { name, kind: 'paint', value: [], strokes: tools.strokesOf(record) }
     else if (record.styleType === 'EFFECT') {
@@ -238,7 +245,7 @@ export function applyFigDocumentSemantics(
       }
       return {}
     }
-    const use = (field: 'fills' | 'strokes' | 'textStyle' | 'effects', legacy: string, modern: string) => {
+    const use = (field: 'fills' | 'strokes' | 'textStyle' | 'effects' | 'layoutGrids', legacy: string, modern: string) => {
       const resolved = resolveStyleRef(legacy, modern)
       if (!resolved.raw) return
       if (resolved.id && styles[resolved.id]) node.styleRefs = { ...node.styleRefs, [field]: resolved.id }
@@ -259,10 +266,16 @@ export function applyFigDocumentSemantics(
         receipt.bindings.figInheritFillStyleIDForStroke = guid(record.inheritFillStyleIDForStroke)
       }
     }
-    if (record.inheritGridStyleID) {
-      const metadata = (system(doc).sketchContainers!.nodeMetadata ??= {}) as FigRecord
-      const receipt = (metadata[node.id] ??= { format: 'fig', bindings: {} })
-      receipt.bindings.figInheritGridStyleID = guid(record.inheritGridStyleID)
+    if (record.inheritGridStyleID || record.styleIdForGrid) {
+      const resolvedGrid = resolveStyleRef('inheritGridStyleID', 'styleIdForGrid')
+      if (resolvedGrid.id && styles[resolvedGrid.id]?.kind === 'grid') {
+        node.styleRefs = { ...node.styleRefs, layoutGrids: resolvedGrid.id }
+        if (doc.schemaVersion < 4) doc.schemaVersion = 4
+      } else if (record.inheritGridStyleID) {
+        const metadata = (system(doc).sketchContainers!.nodeMetadata ??= {}) as FigRecord
+        const receipt = (metadata[node.id] ??= { format: 'fig', bindings: {} })
+        receipt.bindings.figInheritGridStyleID = guid(record.inheritGridStyleID)
+      }
     }
     if (record.boundVariables) {
       const metadata = (system(doc).sketchContainers!.nodeMetadata ??= {}) as FigRecord
@@ -437,6 +450,7 @@ const VARIABLE_FIELDS: Record<string, string> = {
   LINE_HEIGHT: 'textStyle.lineHeight', LETTER_SPACING: 'textStyle.letterSpacing',
   PARAGRAPH_SPACING: 'textStyle.paragraphSpacing', PARAGRAPH_INDENT: 'textStyle.paragraphIndent',
   FONT_WEIGHT: 'textStyle.weight',
+  FONT_FAMILY: 'textStyle.fontId',
   MIN_WIDTH: 'sizing.minWidth', MAX_WIDTH: 'sizing.maxWidth',
   MIN_HEIGHT: 'sizing.minHeight', MAX_HEIGHT: 'sizing.maxHeight',
   BORDER_TOP_WEIGHT: 'strokeWeights.0', BORDER_RIGHT_WEIGHT: 'strokeWeights.1',
@@ -507,6 +521,7 @@ function aliasTarget(value: any, keyToId: Map<string, string>, known: Set<string
 
 export function figBindingAccepts(path: string, kind: string) {
   if (path === 'text') return kind === 'string' || kind === 'number'
+  if (path === 'textStyle.fontId') return kind === 'string'
   if (path === 'visible') return kind === 'boolean'
   if (path.endsWith('color')) return kind === 'color'
   return kind === 'number'
@@ -994,7 +1009,7 @@ export function importFigVariableNodes(doc: DesignDocument, records: Map<string,
             const varKind = targetVar?.kind
             const fontValuesOk = path !== 'textStyle.fontId' || (
               !!targetVar?.values && Object.keys(targetVar.values).length > 0 &&
-              Object.values(targetVar.values).every(val => typeof val === 'string' && !!(doc.fonts && doc.fonts[val]))
+              Object.values(targetVar.values).every(val => typeof val === 'string' && val.trim().length > 0)
             )
             if (target && varKind && fontValuesOk && figBindingAccepts(path, varKind)) {
               bindStyle(path, target)

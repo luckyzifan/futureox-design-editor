@@ -8,6 +8,7 @@ import type { Editor } from '../engine'
 import { interfacePreference } from '../interface-preference'
 import { resetFigmaDevMode, setFigmaDevMode } from '../figma-dev-mode'
 import { acceptedDeclaredPlugins } from './catalog'
+import { modalOwnsKeyboard } from '../modal-keyboard'
 import { PluginPanel } from './PluginPanel'
 
 const manifestText = JSON.stringify({
@@ -47,11 +48,12 @@ test('declared plugin records keep the manifest identity and drop paths', () => 
     grant, id: 'local.declared', name: 'Declared', displayName: 'Declared', manifestText,
     editorType: ['figma'], capabilities: [],
   }])
-  const many = Array.from({ length: 40 }, (_, index) => ({
+  const many = Array.from({ length: 70 }, (_, index) => ({
     grant: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
     manifestText: JSON.stringify({ name: `N${index}`, id: `local.n${index}`, api: '1.0.0', main: 'code.js' }),
   }))
-  expect(acceptedDeclaredPlugins(many)).toHaveLength(32)
+  expect(acceptedDeclaredPlugins(many.slice(0, 40))).toHaveLength(40)
+  expect(acceptedDeclaredPlugins(many)).toHaveLength(64)
   expect(acceptedDeclaredPlugins(many).some(plugin => JSON.stringify(plugin).includes('root'))).toBe(false)
   const onlyDev = JSON.stringify({ ...JSON.parse(manifestText), editorType: ['dev'] })
   expect(acceptedDeclaredPlugins([{ grant, manifestText: onlyDev }])).toEqual([])
@@ -62,13 +64,22 @@ test('declared plugin records keep the manifest identity and drop paths', () => 
   expect(acceptedDeclaredPlugins([{ grant, manifestText: figjam }], ['figma', 'figjam', 'dev', 'slides', 'buzz'])).toHaveLength(1)
 })
 
-test('the plugin manager owns keyboard modality without inerting the canvas', async () => {
+test('the modeless floating plugin manager lets canvas shortcuts work while owning keyboard focus inside itself (#5064)', async () => {
   const desktop = { plugins: { list: async () => ({ status: 'ok' as const, plugins: [] }) } } as unknown as DesktopBridge
   await act(async () => { root.render(<PluginPanel editor={editor} desktop={desktop} onClose={() => {}} />) })
-  expect(document.querySelector('.plugin-panel')?.getAttribute('aria-modal')).toBe('true')
-  expect(document.querySelector('[aria-modal="true"]')).not.toBeNull()
+  const panel = document.querySelector<HTMLElement>('.plugin-panel')
+  expect(panel?.getAttribute('aria-modal')).toBe('false')
+  expect(document.querySelector('[aria-modal="true"]')).toBeNull()
   expect(document.querySelector('[inert]')).toBeNull()
   expect(document.body.style.overflow).not.toBe('hidden')
+  const canvas = document.createElement('div')
+  document.body.append(canvas)
+  try {
+    expect(modalOwnsKeyboard(panel?.querySelector('button') ?? null)).toBe(true)
+    expect(modalOwnsKeyboard(canvas)).toBe(false)
+  } finally {
+    canvas.remove()
+  }
 })
 
 test('the live Dev toggle changes the plugin catalog and launches its inspection context', async () => {

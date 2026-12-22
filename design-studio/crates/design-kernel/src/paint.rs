@@ -1492,7 +1492,7 @@ pub fn image_mip_level(
 
 pub(crate) fn sketch_motion_phase_axis(doc: &Document, n: &Node) -> Option<u8> {
     if doc.color_management.is_some()
-        || crate::interop::sketch_binding(doc, n, "sketchSourceBlur").is_none()
+        || crate::interop::sketch_binding(doc, n, crate::sketch_keys::SOURCE_BLUR).is_none()
     {
         return None;
     }

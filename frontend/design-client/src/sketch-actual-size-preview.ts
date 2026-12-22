@@ -9,7 +9,7 @@ const previews = new WeakMap<Editor, Preview>()
 
 /** Sketch holds ` (Backquote) to flash the canvas at 100% actual size and
  * restores the previous camera when the key is released. */
-export function beginSketchActualSizePreview(editor: Editor): boolean {
+export function beginSketchActualSizePreview(editor: Editor, trigger?: Pick<KeyboardEvent, 'code' | 'key'>): boolean {
   if (previews.has(editor)) return true
   if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return false
   const size = editor.viewportSize()
@@ -20,7 +20,13 @@ export function beginSketchActualSizePreview(editor: Editor): boolean {
   if (!editor.beginTemporaryZoom(anchor)) return false
   const end = () => endSketchActualSizePreview(editor)
   const keyup = (event: KeyboardEvent) => {
-    if (event.code === 'Backquote' || event.key === '`' || event.key === '§') end()
+    // Match the physical key captured at keydown. Modifier keys may have
+    // been released first, changing the character reported on keyup.
+    const matching = trigger?.code && event.code
+      ? trigger.code === event.code
+      : trigger ? trigger.key.toLowerCase() === event.key.toLowerCase()
+        : event.code === 'Backquote' || event.key === '`' || event.key === '§'
+    if (matching) end()
   }
   const keydown = (event: KeyboardEvent) => {
     if (event.key === 'Escape') { event.preventDefault(); end() }

@@ -258,6 +258,11 @@ const englishMessages = {
   PLUGIN_INSTALL_INVALID: 'The selected folder is not a valid plugin. No plugin was installed and existing plugins were kept.',
   PLUGIN_INSTALL_LIMIT: 'The local plugin limit has been reached. Remove a plugin before loading another.',
   PLUGIN_INSTALL_FAILED: 'Could not install the local plugin. Existing plugins were kept.',
+  PLUGIN_REMOVE_INVALID: 'The selected plugin cannot be removed.',
+  PLUGIN_REMOVE_NOT_FOUND: 'The plugin is no longer installed.',
+  PLUGIN_REMOVE_BUSY: 'Stop the running plugin before removing it.',
+  PLUGIN_REMOVE_FAILED: 'Could not remove the local plugin.',
+  PLUGIN_NETWORK_WILDCARD_UNSUPPORTED: 'This plugin declares wildcard network access allowedDomains ["*"], which is not supported by the local host policy.',
 }
 
 const HOST_PATH_OR_OS_ERROR_RE = /(?:^|[\s"'(:=])(?:\/[^\s"'`<>|:,;)]+\/[^\s"'`<>|:,;)]*|[A-Za-z]:[\\/][^\s"'`<>|:,;)]*|\\\\[^\\\s"'`<>|]+\\[^\s"'`<>|:,;)]*|file:\/\/[^\s"'`<>|]+)|\(os error \d+\)|\b(?:ENOENT|EACCES|EPERM|EROFS|ENOSPC|EIO|EISDIR|ENOTDIR|ELOOP)\b|permission denied|no such file or directory/i
@@ -361,11 +366,19 @@ const zhMessages = {
   PLUGIN_INSTALL_INVALID: '所选文件夹不是有效的插件，未安装插件，已有插件保持不变。',
   PLUGIN_INSTALL_LIMIT: '已达到本机插件数量上限，请先移除插件后再加载。',
   PLUGIN_INSTALL_FAILED: '安装本机插件失败，已有插件保持不变。',
+  PLUGIN_REMOVE_INVALID: '无法移除所选插件。',
+  PLUGIN_REMOVE_NOT_FOUND: '该插件未安装或已被移除。',
+  PLUGIN_REMOVE_BUSY: '请先停止正在运行的插件，再执行移除。',
+  PLUGIN_REMOVE_FAILED: '移除本机插件失败。',
+  PLUGIN_NETWORK_WILDCARD_UNSUPPORTED: '此插件声明了通配网络权限 allowedDomains ["*"]，本机宿主安全策略不支持通配域名。',
 }
 
 export function resultError(error, locale = 'zh-CN') {
   const code = typeof error?.code === 'string' ? error.code : 'INVALID_REQUEST'
-  const localized = locale === 'en' ? englishMessages[code] : zhMessages[code]
+  const messageKey = code === 'PLUGIN_NETWORK_DENIED' && error?.reason === 'wildcard-unsupported'
+    ? 'PLUGIN_NETWORK_WILDCARD_UNSUPPORTED'
+    : code
+  const localized = locale === 'en' ? englishMessages[messageKey] : zhMessages[messageKey]
   const unknownOutcomeMessage = locale === 'en'
     ? 'The backend stopped before confirming this change. It may have been applied. Verify the file or session state before trying again.'
     : '后端在确认本次更改前已停止，更改可能已生效。请先核对文件或会话状态后再试。'

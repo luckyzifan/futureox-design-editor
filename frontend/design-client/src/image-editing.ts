@@ -36,12 +36,28 @@ export const IMAGE_ADJUST_FIELDS: readonly { key: keyof ImageAdjust; zh: string;
   { key: 'shadows', zh: '阴影', en: 'Shadows' },
 ]
 
+/** Detect a pure centered 90°/180°/270° rotation transform (as produced by
+ * Rotate 90° on an uncropped Fill/Fit image) so it does not falsely downgrade
+ * the image fill mode to Crop or lock the Fit selector. */
+export function isPureRotatedImageTransform(m: Paint['transform'] | undefined): boolean {
+  if (!m || m.length !== 6 || !m.every(Number.isFinite)) return false
+  const [a, b, c, d, e, f] = m
+  const axisAligned = (Math.abs(b) < 1e-4 && Math.abs(c) < 1e-4) || (Math.abs(a) < 1e-4 && Math.abs(d) < 1e-4)
+  if (!axisAligned) return false
+  const cx = a * 0.5 + c * 0.5 + e
+  const cy = b * 0.5 + d * 0.5 + f
+  if (Math.abs(cx - 0.5) > 1e-3 || Math.abs(cy - 0.5) > 1e-3) return false
+  const sx = Math.hypot(a, b)
+  const sy = Math.hypot(c, d)
+  return Math.abs(Math.max(sx, sy) - 1) < 1e-3 || Math.abs(Math.min(sx, sy) - 1) < 1e-3
+}
+
 /** Infer canonical 4-state image fill mode from an authored Paint.
  * Stretch is Sketch's extra placement and is not one of the four modes. */
 export function imageFillMode(p: Pick<Paint, 'fit' | 'tile' | 'transform'>, cropping = false): ImageFillMode | 'stretch' {
   if (cropping) return 'crop'
   if (p.tile && p.tile.mode !== 'none') return 'tile'
-  if (p.transform) return 'crop'
+  if (p.transform && !isPureRotatedImageTransform(p.transform)) return 'crop'
   if (p.fit === 'contain') return 'fit'
   if (p.fit === 'stretch') return 'stretch'
   return 'fill'

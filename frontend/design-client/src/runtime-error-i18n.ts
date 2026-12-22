@@ -30,6 +30,8 @@ const EXACT_EN: Readonly<Record<string, string>> = Object.freeze({
   '实例文字区间的可变字体轴无效': 'Invalid variable font axes on instance text run.',
   '实例图层来源无效': 'Invalid instance layer origin.',
   'FIG 归档预算无效': 'Invalid FIG archive budget.',
+  '分区不能转换为组件': 'Sections cannot be converted to components.',
+  '图层已锁定': 'Layer is locked.',
 })
 
 const FIG_REASON_EN: Readonly<Record<string, string>> = Object.freeze({

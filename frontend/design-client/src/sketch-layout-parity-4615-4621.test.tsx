@@ -379,6 +379,14 @@ describe('Sketch 2026.4.2 layout, sizing, pinning and UI parity (#4618-#4621)', 
       expect(document.activeElement).toBe(document.body)
       expect(details.open).toBe(true)
 
+      // A closed workspace actions menu is still present in the desktop DOM.
+      const workspace = document.createElement('details')
+      workspace.innerHTML = '<summary>Actions</summary><div role="menu"></div>'
+      host!.append(workspace)
+      workspace.open = true
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))
+      expect(details.open).toBe(true)
+      workspace.open = false
       // Pressing Escape must close the popover and return focus to <summary>.
       await act(async () => {
         window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))

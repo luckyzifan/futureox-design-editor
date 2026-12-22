@@ -27,16 +27,24 @@ export type AssetPreviewShape = {
 const PREVIEW_SHAPES = 32
 const PREVIEW_DEPTH = 8
 
-function solidFill(node: DesignNode): { color: string; opacity: number } | undefined {
-  const fill = [...node.fills].reverse().find(paint => paint.visible && paint.opacity > 0 && paint.kind === 'solid' && paint.color)
-  if (!fill || fill.kind !== 'solid') return
-  return { color: fill.color, opacity: Math.max(0, Math.min(1, fill.opacity * node.opacity)) }
+function previewFill(node: DesignNode): { color: string; opacity: number } | undefined {
+  const fill = [...node.fills].reverse().find(paint => paint.visible && paint.opacity > 0)
+  if (!fill) return
+  const opacity = Math.max(0, Math.min(1, fill.opacity * node.opacity))
+  if (fill.kind === 'solid' && fill.color) return { color: fill.color, opacity }
+  if ((fill.kind === 'linear' || fill.kind === 'radial' || fill.kind === 'angular' || fill.kind === 'diamond') && fill.stops?.length) {
+    return { color: fill.stops[0].color || '#888888', opacity }
+  }
+  if (fill.kind === 'image' || fill.kind === 'pattern') return { color: '#9ca3af', opacity }
+  return undefined
 }
 
-function solidStroke(node: DesignNode): { color: string; width: number } | undefined {
-  const stroke = [...node.strokes].reverse().find(item => item.visible && item.width > 0 && item.paint.visible && item.paint.kind === 'solid' && item.paint.color)
-  if (!stroke || stroke.paint.kind !== 'solid') return
-  return { color: stroke.paint.color, width: stroke.width }
+function previewStroke(node: DesignNode): { color: string; width: number } | undefined {
+  const stroke = [...node.strokes].reverse().find(item => item.visible && item.width > 0 && item.paint.visible)
+  if (!stroke) return
+  const color = stroke.paint.kind === 'solid' ? stroke.paint.color : stroke.paint.stops?.[0]?.color
+  if (!color) return
+  return { color, width: stroke.width }
 }
 
 /** Local-space paints of a component subtree. This is a bounded miniature of
@@ -55,8 +63,8 @@ export function componentPreviewShapes(doc: DesignDocument, rootId: string): Ass
     let matrix: Matrix
     try { matrix = multiply(inverseRoot, worldMatrix(doc, id)) } catch { return }
     if (!matrix.every(Number.isFinite) || !(node.width > 0) || !(node.height > 0)) return
-    const fill = solidFill(node)
-    const stroke = solidStroke(node)
+    const fill = previewFill(node)
+    const stroke = previewStroke(node)
     if ((fill || stroke) && node.kind !== 'group' && node.kind !== 'slice') {
       const text = node.kind === 'text'
       shapes.push({
@@ -70,7 +78,7 @@ export function componentPreviewShapes(doc: DesignDocument, rootId: string): Ass
         ...(stroke ? { stroke: stroke.color, strokeWidth: stroke.width } : {}),
       })
     }
-    if (!node.instance) for (const child of node.children) visit(child, depth + 1)
+    for (const child of node.children) visit(child, depth + 1)
   }
   visit(rootId, 0)
   return shapes

@@ -2,6 +2,9 @@ import { appendDocument } from './append-document'
 import { readImportImage, StaleImageImport, type DecodeImportImage } from './append-image-files'
 import { screenToWorld } from './canvas-camera'
 import { canvasDropFrame } from './canvas-drop'
+import { defaultColorSettings } from './color'
+import { rewriteDocumentColorsForSpace } from './color-field'
+import { cloneValue } from './draft'
 import { VECTOR_DROP_EXTENSION } from './editor-drop'
 import type { Editor } from './engine'
 import { inverse, multiply, worldMatrix } from './geometry'
@@ -34,6 +37,34 @@ export function dropWorldPoint(editor: Editor, clientX: number, clientY: number)
 function droppedLayerName(fileName: string): string {
   const base = fileName.replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '').trim()
   return (base || '导入图层').slice(0, 200)
+}
+
+function alignSvgColorSpace(source: DesignDocument, target: DesignDocument): DesignDocument {
+  const targetEmpty = !Object.keys(target.nodes).length
+  if (targetEmpty && !target.colorManagement) return source
+  const targetColor = target.colorManagement ?? defaultColorSettings()
+  const sourceColor = source.colorManagement ?? defaultColorSettings()
+  if (
+    sourceColor.documentSpace === targetColor.documentSpace &&
+    sourceColor.referenceWhiteNits === targetColor.referenceWhiteNits &&
+    sourceColor.peakLuminanceNits === targetColor.peakLuminanceNits
+  ) return source
+  // Keep unmanaged SDR targets strict against wide-gamut P3 SVGs so out-of-gamut colors are never silently corrupted.
+  if (!target.colorManagement && sourceColor.documentSpace !== 'srgb') return source
+  const aligned = cloneValue(source)
+  const from = sourceColor.documentSpace
+  const to = targetColor.documentSpace
+  if (from === 'srgb' && to === 'display-p3') {
+    rewriteDocumentColorsForSpace(aligned, 'srgb', 'display-p3', 'convert')
+  } else if (from === 'display-p3' && to === 'srgb' && target.colorManagement) {
+    rewriteDocumentColorsForSpace(aligned, 'display-p3', 'srgb', 'convert')
+  }
+  aligned.colorManagement = cloneValue(target.colorManagement)
+  if (aligned.colorManagement) {
+    aligned.schemaVersion = Math.max(aligned.schemaVersion, 3) as DesignDocument['schemaVersion']
+    if (target.rasterProfile) aligned.rasterProfile = target.rasterProfile
+  }
+  return aligned
 }
 
 /** Parent one newly created page child into the resolved frame (or the frame
@@ -138,7 +169,8 @@ export async function appendDroppedFiles(
         createdIds.push(imageNode.id)
         cursorY += item.height + spacing
       } else {
-        const groups = appendDocument(doc, item.document, page, { x: cursorX, y: cursorY })
+        const aligned = alignSvgColorSpace(item.document, doc)
+        const groups = appendDocument(doc, aligned, page, { x: cursorX, y: cursorY })
         let atX = cursorX
         for (const id of groups) {
           const group = doc.nodes[id]

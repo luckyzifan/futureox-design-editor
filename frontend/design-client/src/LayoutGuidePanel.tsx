@@ -31,38 +31,34 @@ function GridFields({ grid, update, unitScale }: {
       ]}
       onChange={axis => {
         // Uniform grids need a fixed square block size and never stretch across
-        // unequal axes; initializing alignment + sectionSize keeps square cells.
+        // unequal axes; initializing alignment + sectionSize + zero gutter/count keeps crisp square grid lines.
         update(axis === 'uniform'
-          ? { axis, alignment: grid.alignment === 'stretch' ? 'start' : (grid.alignment ?? 'start'), sectionSize: grid.sectionSize ?? 32 }
+          ? { axis, alignment: grid.alignment === 'stretch' ? 'start' : (grid.alignment ?? 'start'), sectionSize: grid.sectionSize ?? 10, count: 0, gutter: 0 }
           : { axis })
       }} /></label>
-    <label className="labeled-select">{tr('网格对齐')}<MenuSelect
+    {grid.axis !== 'uniform' && <label className="labeled-select">{tr('网格对齐')}<MenuSelect
       label={tr('网格对齐')}
       value={alignmentValue}
       options={[
         { value: 'start' as const, label: tr('起点') },
         { value: 'center' as const, label: tr('居中') },
         { value: 'end' as const, label: tr('终点') },
-        { value: 'stretch' as const, label: tr('拉伸'), disabled: grid.axis === 'uniform' },
+        { value: 'stretch' as const, label: tr('拉伸') },
       ]}
       onChange={alignment => {
-        if (grid.axis === 'uniform') {
-          update({ alignment: alignment === 'stretch' ? 'start' : alignment, sectionSize: grid.sectionSize ?? 32 })
-          return
-        }
         update(alignment === 'stretch'
           ? { alignment, sectionSize: undefined, count: grid.count || 12 }
           : { alignment, sectionSize: grid.sectionSize ?? 32 })
-      }} /></label>
+      }} /></label>}
     <div className="field-grid">
-      <NumberField historyLabel="数量" diagnosticFamily={2} unit="number"
+      {grid.axis !== 'uniform' && <NumberField historyLabel="数量" diagnosticFamily={2} unit="number"
         label={tr(grid.sectionSize === undefined ? '数量' : '数量（0 为自动）')} value={grid.count}
-        min={grid.sectionSize === undefined ? 1 : 0} max={64} onChange={count => update({ count: Math.round(count) })} />
+        min={grid.sectionSize === undefined ? 1 : 0} max={64} onChange={count => update({ count: Math.round(count) })} />}
       {grid.sectionSize !== undefined && <UnitNumberField unitScale={unitScale}
         label={tr('区块尺寸')} value={grid.sectionSize} min={0.01} onChange={sectionSize => update({ sectionSize })} />}
-      <UnitNumberField historyLabel="间距" unit="length" diagnosticFamily={2} unitScale={unitScale}
-        label={tr('间距')} value={grid.gutter} min={0} max={1e5} onChange={gutter => update({ gutter })} />
-      {alignmentValue !== 'center' && <UnitNumberField historyLabel="边距" unit="length" diagnosticFamily={2} unitScale={unitScale}
+      {grid.axis !== 'uniform' && <UnitNumberField historyLabel="间距" unit="length" diagnosticFamily={2} unitScale={unitScale}
+        label={tr('间距')} value={grid.gutter} min={0} max={1e5} onChange={gutter => update({ gutter })} />}
+      {grid.axis !== 'uniform' && alignmentValue !== 'center' && <UnitNumberField historyLabel="边距" unit="length" diagnosticFamily={2} unitScale={unitScale}
         label={tr('边距')} value={grid.margin} min={0} max={1e5} onChange={margin => update({ margin })} />}
       <NumberField historyLabel="不透明度 %" diagnosticFamily={11} unit="percent" label={tr('不透明度 %')}
         caption="不透明度"

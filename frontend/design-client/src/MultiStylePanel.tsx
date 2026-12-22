@@ -31,6 +31,16 @@ import {
 } from './StrokeProfilePanel'
 
 const effectNames: Record<Effect['kind'], string> = { shadow: '投影', 'inner-shadow': '内阴影', blur: '图层模糊', 'background-blur': '背景模糊', glass: '玻璃', noise: '噪声', texture: '纹理', 'color-controls': '颜色调整', 'gaussian-blur': '高斯模糊', 'motion-blur': '运动模糊', 'zoom-blur':'缩放模糊' }
+const strokeMarkerOptions = [
+  ['none', '无'],
+  ['arrow', '线条箭头'],
+  ['triangle', '实心三角'],
+  ['reversed-triangle', '反向三角'],
+  ['circle', '实心圆'],
+  ['diamond', '实心菱形'],
+  ['square', '实心方形'],
+  ['bar', '垂线'],
+] as const
 const names = { fills: '填充', strokes: '描边', effects: '效果' }
 const sketchNames = { fills: '填充', strokes: '边框', effects: '效果' }
 function supportsStyleField(node: DesignNode, field: StyleField): boolean {
@@ -96,7 +106,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
       ]}
       onChange={next => { if (next) add(next as Effect['kind']) }}
     /> : <button type="button" aria-label={locale === 'en' ? `Add ${tr(fieldNames[field]).toLowerCase()} to selection` : `批量添加${fieldNames[field]}`} onClick={() => add()}>{tr("＋ 添加")}</button>}
-  </h3>{styleSlots(nodes, field).map(slot => {
+  </h3>{(() => { const slots = styleSlots(nodes, field); return slots.map(slot => {
     const slotIds = new Set(slot.ids), selected = nodes.filter(n => slotIds.has(n.id)), items = selected.map(n => n[field][slot.index])
     const title = `${fieldNames[field]} ${slot.index + 1}`, displayTitle = `${tr(fieldNames[field])} ${slot.index + 1}`, prefix = field === 'strokes' ? 'paint.' : ''
     const displayLabel = (label: string) => stylePropertyLabel(field, slot.index, label.slice(title.length), locale, uiMode)
@@ -232,7 +242,31 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
     const gradientSource = isEditableGradient(slot.kind) ? styleValue(items[0], `${prefix}stops`) : undefined
     const hideLabel = locale === 'en' ? `${visible ? 'Hide' : 'Show'} ${displayTitle}` : `${tr(visible ? '隐藏' : '显示')}${title}`
     const removeLabel = locale === 'en' ? `Remove ${displayTitle}` : `删除${title}`
-    return <div className="property-card" key={`${slot.index}:${slot.kind}`}>
+    return <div className="property-card" key={`${slot.index}:${slot.kind}`}
+      draggable={slots.length > 1}
+      onDragStart={event => {
+        event.dataTransfer.setData('application/x-forma-multi-style', `${field}:${slot.index}`)
+        event.dataTransfer.effectAllowed = 'move'
+      }}
+      onDragOver={event => {
+        if (event.dataTransfer.types.includes('application/x-forma-multi-style')) {
+          event.preventDefault()
+          event.dataTransfer.dropEffect = 'move'
+        }
+      }}
+      onDrop={event => {
+        const raw = event.dataTransfer.getData('application/x-forma-multi-style')
+        const [dragField, fromStr] = raw.split(':')
+        const from = Number(fromStr)
+        if (dragField !== field || !Number.isInteger(from) || from === slot.index) return
+        event.preventDefault()
+        editTargets(slot.ids, n => {
+          const list = n[field] as unknown[]
+          if (from < 0 || from >= list.length || slot.index < 0 || slot.index >= list.length) return
+          const [moved] = list.splice(from, 1)
+          list.splice(slot.index, 0, moved)
+        }, `拖拽调整${title}顺序`)
+      }}>
       <div className="property-title"><b>{displayTitle} · {tr(field === 'effects' ? effectNames[slot.kind as Effect['kind']] : paintNames[slot.kind])}</b><small>{locale === 'en' ? `${slot.ids.length}/${nodes.length} layers` : `${slot.ids.length}/${nodes.length} 层`}</small></div>
       {fillRow && <div className="selection-actions multi-fill-order">
         <button type="button" aria-label={locale === 'en' ? `Move up ${displayTitle}` : `上移${title}`} disabled={slot.index === 0} onClick={() => reorder(-1)}>↑</button>
@@ -357,6 +391,43 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
         {!sketch && choice('align', `${title}位置`, [['inside', '内部'], ['center', '居中'], ['outside', '外部']])}
         {choice('cap', `${title}端点`, [['butt', '平头'], ['round', '圆头'], ['square', '方头']])}
         {choice('join', `${title}连接`, [['miter', '尖角'], ['round', '圆角连接'], ['bevel', '斜角']])}
+        {selected.every(n => n.kind === 'line' || n.kind === 'vector') && (
+          <div className="field-grid stroke-marker-fields" data-testid="multi-stroke-marker-fields">
+            {(['startMarker', 'endMarker'] as const).map(markerField => {
+              const markerValue = commonValue(items.map(item => (item as Stroke)[markerField] ?? 'none'))
+              const markerLabel = tr(markerField === 'startMarker' ? '起点箭头' : '终点箭头')
+              return (
+                <label className="labeled-select" key={markerField}>
+                  <span>{markerLabel}</span>
+                  <select
+                    aria-label={markerLabel}
+                    data-testid={`multi-stroke-${markerField}`}
+                    value={typeof markerValue === 'string' ? markerValue : ''}
+                    onChange={e => update(markerField, e.target.value)}
+                  >
+                    <option value="" disabled>{tr('混合')}</option>
+                    {strokeMarkerOptions.map(([v, text]) => <option key={v} value={v}>{tr(text)}</option>)}
+                  </select>
+                </label>
+              )
+            })}
+            <button
+              type="button"
+              className="stroke-marker-swap"
+              aria-label={tr('交换起点终点箭头')}
+              title={tr('交换起点终点箭头')}
+              onClick={() => editTargets(slot.ids, n => editStyleSlot(n, field, slot, item => {
+                const st = item as Stroke
+                const start = st.startMarker
+                const end = st.endMarker
+                if (end && end !== 'none') st.startMarker = end
+                else delete st.startMarker
+                if (start && start !== 'none') st.endMarker = start
+                else delete st.endMarker
+              }), `交换${title}箭头`)}
+            >⇄</button>
+          </div>
+        )}
       </>}
       {field === 'effects' && <>
         {slot.kind === 'glass' && number('radius', `${title}磨砂`, 0, 1000, true)}
@@ -377,7 +448,7 @@ export function MultiStylePanel({ editor, nodes: inputNodes, field, readUnits = 
         {number('texture.noiseSize.0', `${title}纹理宽`, .001, 10000, true)}{number('texture.noiseSize.1', `${title}纹理高`, .001, 10000, true)}
       </>}
     </div>
-  })}
+  })})()}
   {field === 'effects' && nodes.some(n => n.spatial?.pose) && (() => {
     const withPose = nodes.filter(n => n.spatial?.pose)
     const keys = [

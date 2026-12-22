@@ -541,11 +541,13 @@ function __installSketchCocoaBridge(options) {
 
   // Native macOS AppKit / WebKit panels and controls fail closed with an
   // explicit unsupported_api error instead of silently confirming modal
-  // dialogs or faking unsupported webview bridges.
+  // dialogs or faking unsupported webview bridges. Bounded local config dialog
+  // controls (NSView, NSComboBox, NSMatrix, NSTextField, NSButton) are bridged
+  // separately via sketch-cocoa-dialog.ts through the host prompt callback.
   for (const name of ['NSPanel', 'NSWindow', 'WKWebView', 'WKWebViewConfiguration', 'WKUserContentController']) {
     globalThis[name] = __makeUnsupportedCocoaClass(name, 'AppKit/WebKit panel class')
   }
-  for (const name of ['NSTextField', 'NSPopUpButton', 'NSMenuItem', 'NSView', 'NSButton', 'NSComboBox', 'NSSlider', 'NSTextView']) {
+  for (const name of ['NSPopUpButton', 'NSMenuItem', 'NSSlider', 'NSTextView']) {
     globalThis[name] = __makeUnsupportedCocoaClass(name, 'AppKit dialog control')
   }
 

@@ -211,17 +211,20 @@ export function SharedTooltipHost() {
       hide()
     }
     const focus = (event: FocusEvent) => {
-      const anchor = eligible(event.target as Element | null)
+      const target = event.target as Element | null
+      if (target?.matches?.('input:not([type="hidden"]),textarea,[contenteditable]:not([contenteditable="false"])')) {
+        if (hintRef.current?.anchor !== target) hide()
+      }
+      const anchor = eligible(target)
       if (!anchor?.matches(':focus-visible')) return
       present(anchor, true)
     }
     const down = () => hide()
-    // Editing the anchored field makes a value bubble like "0" stale the moment
-    // the first keystroke lands; dismiss it with the edit instead of leaving it
-    // floating over the field while the user types.
+    // Editing any text field makes floating hover tips stale and risks covering
+    // the active input (e.g., sibling button tooltip over document title input).
     const typed = (event: Event) => {
-      const anchor = hintRef.current?.anchor
-      if (!anchor || !(event.target instanceof Node) || !anchor.contains(event.target)) return
+      if (!hintRef.current && timer.current === null) return
+      if (!(event.target instanceof Node)) return
       hide()
     }
     const key = (event: KeyboardEvent) => { if (event.key === 'Escape') hide() }
@@ -286,6 +289,11 @@ export function SharedTooltipHost() {
       const viewportH = window.innerHeight || 768
       const obstacles = [...document.querySelectorAll<HTMLElement>(TOOLTIP_OBSTACLES)]
         .map(element => element.getBoundingClientRect())
+      const activeEl = document.activeElement
+      if (activeEl instanceof HTMLElement && activeEl !== anchor &&
+          activeEl.matches('input:not([type="hidden"]),textarea,[contenteditable]:not([contenteditable="false"])')) {
+        obstacles.push(activeEl.getBoundingClientRect())
+      }
       const next = sharedTooltipPosition({
         anchor: box, bubbleWidth: bubble.width, bubbleHeight: bubble.height,
         viewportWidth: viewportW, viewportHeight: viewportH, obstacles,

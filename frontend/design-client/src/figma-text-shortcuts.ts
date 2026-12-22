@@ -62,7 +62,7 @@ function ensureStyle(node: DesignNode): TextStyle {
 function coversWholeText(node: DesignNode, range: readonly [number, number]) {
   return range[0] === 0 && range[1] === node.text.length
 }
-function paragraphSpans(text: string) {
+export function paragraphSpans(text: string) {
   const spans: { start: number; end: number }[] = []
   const breaks = /\r\n|[\n\r\u2028\u2029]/g
   let start = 0
@@ -85,7 +85,7 @@ function paragraphsOverlapping(node: DesignNode, range: readonly [number, number
 function runAt(node: DesignNode, index: number) {
   return (node.textRuns ?? []).find(run => run.start <= index && (index < run.end || index === node.text.length && run.end === index))
 }
-function listKindAt(node: DesignNode, index: number): TextListStyle | undefined {
+export function listKindAt(node: DesignNode, index: number): TextListStyle | undefined {
   const own = runAt(node, index)?.paragraph?.list
   if (own === 'none') return undefined
   if (own === 'bullet' || own === 'ordered') return own
@@ -94,10 +94,10 @@ function listKindAt(node: DesignNode, index: number): TextListStyle | undefined 
 export function textSelectionIsList(node: DesignNode, range: readonly [number, number]) {
   return node.kind === 'text' && paragraphsOverlapping(node, range).some(span => listKindAt(node, span.start) !== undefined)
 }
-function levelAt(node: DesignNode, index: number) {
+export function levelAt(node: DesignNode, index: number) {
   return runAt(node, index)?.paragraph?.listLevel ?? node.textStyle?.listLevel ?? 0
 }
-function paragraphBase(node: DesignNode, existing?: TextParagraph): TextParagraph {
+export function paragraphBase(node: DesignNode, existing?: TextParagraph): TextParagraph {
   return {
     align: existing?.align ?? node.textStyle?.align ?? 'start',
     minimumLineHeight: existing?.minimumLineHeight ?? 0,
@@ -133,15 +133,20 @@ function clearNodeList(node: DesignNode) {
 function setNodeList(node: DesignNode, kind: TextListStyle | 'none') {
   if (kind === 'none') return clearNodeList(node)
   const style = ensureStyle(node)
-  const dirty = paragraphOverride(node)
+  const spans = paragraphSpans(node.text)
+  const nonEmptySpans = spans.filter(span => span.start < span.end)
+  const checkSpans = nonEmptySpans.length ? nonEmptySpans : spans
+  const allSameKind = checkSpans.every(span => listKindAt(node, span.start) === kind)
   // A second press of the same list shortcut removes the whole-layer list,
   // matching Figma/Sketch toggles instead of silently keeping the list.
-  if (style.list === kind && !dirty) return clearNodeList(node)
+  if (allSameKind && (style.list === kind || nonEmptySpans.length > 0)) return clearNodeList(node)
   style.list = kind
-  delete style.listLevel
   for (const run of node.textRuns ?? []) if (run.paragraph) {
-    delete run.paragraph.list
-    delete run.paragraph.listLevel
+    // Switching between bullet and ordered preserves nested indentation levels.
+    if (run.paragraph.list !== undefined) {
+      if (run.paragraph.listLevel !== undefined && run.paragraph.listLevel > 0) run.paragraph.list = kind
+      else delete run.paragraph.list
+    }
   }
   return true
 }
@@ -154,12 +159,43 @@ function setList(node: DesignNode, kind: TextListStyle | 'none', range: 'all' | 
   for (const span of spans) {
     if (kind === 'none' && !listKindAt(node, span.start)) continue
     const existing = runAt(node, span.start)?.paragraph
-    if (!remove && existing?.list === kind && existing.listLevel === undefined) continue
+    if (!remove && existing?.list === kind) continue
+    const keptLevel = existing?.listLevel
     changed = writeParagraph(node, span, remove
       ? { ...paragraphBase(node, existing), list: 'none' }
-      : { ...paragraphBase(node, existing), list: kind }) || changed
+      : { ...paragraphBase(node, existing), list: kind, ...(keptLevel !== undefined && keptLevel > 0 ? { listLevel: keptLevel } : {}) }) || changed
   }
   return changed
+}
+export function exitListOnEmptyParagraph(node: DesignNode, offset: number): boolean {
+  if (node.kind !== 'text' || node.locked) return false
+  const spans = paragraphSpans(node.text)
+  const target = [...spans].reverse().find(span => span.start <= offset && offset <= span.end)
+  if (!target || target.start !== target.end) return false
+  const kind = listKindAt(node, target.start)
+  if (!kind) return false
+  if (spans.length === 1) return clearNodeList(node)
+  const inheritedList = node.textStyle?.list
+  const inheritedLevel = node.textStyle?.listLevel
+  if (inheritedList) {
+    for (const span of spans) {
+      if (span === target || span.start >= span.end) continue
+      const existing = runAt(node, span.start)?.paragraph
+      const spanKind = listKindAt(node, span.start)
+      if (!spanKind) continue
+      const spanLevel = existing?.listLevel ?? inheritedLevel ?? 0
+      writeParagraph(node, span, {
+        ...paragraphBase(node, existing),
+        list: spanKind,
+        ...(spanLevel > 0 ? { listLevel: spanLevel } : {}),
+      })
+    }
+    if (node.textStyle) {
+      delete node.textStyle.list
+      delete node.textStyle.listLevel
+    }
+  }
+  return true
 }
 
 export function setTextAlignment(node: DesignNode, align: TextStyle['align'], range: 'all' | readonly [number, number]) {

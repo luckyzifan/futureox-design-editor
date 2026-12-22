@@ -1847,7 +1847,7 @@ export function encodeAnimatedGif(input: {
   const { palette, hasTransparency } = quantizeRgbaPalette(frames)
   const transparentIndex = 255
   const opaqueCount = hasTransparency ? 255 : 256
-  const loopCount = Math.max(0, Math.min(65535, Math.round(input.repeat ?? 0)))
+  const repeat = Math.max(0, Math.min(65535, Math.round(input.repeat ?? 0)))
 
   const parts: Uint8Array[] = []
   // Header "GIF89a"
@@ -1862,13 +1862,17 @@ export function encodeAnimatedGif(input: {
   ]))
   // Global Color Table (256 * 3 bytes)
   parts.push(palette)
-  // NETSCAPE2.0 Application Extension for animation looping
-  parts.push(new Uint8Array([
-    0x21, 0xff, 0x0b,
-    0x4e, 0x45, 0x54, 0x53, 0x43, 0x41, 0x50, 0x45, 0x32, 0x2e, 0x30,
-    0x03, 0x01, loopCount & 0xff, (loopCount >> 8) & 0xff,
-    0x00,
-  ]))
+  // GIF89a NETSCAPE2.0 looping extension: omit entirely when playing once
+  // (repeat === 1), write 0 for infinite loop, or (repeat - 1) extra repeats.
+  if (repeat !== 1) {
+    const loopCount = repeat === 0 ? 0 : repeat - 1
+    parts.push(new Uint8Array([
+      0x21, 0xff, 0x0b,
+      0x4e, 0x45, 0x54, 0x53, 0x43, 0x41, 0x50, 0x45, 0x32, 0x2e, 0x30,
+      0x03, 0x01, loopCount & 0xff, (loopCount >> 8) & 0xff,
+      0x00,
+    ]))
+  }
 
   for (const frame of frames) {
     const delayCs = Math.max(2, Math.min(65535, Math.round((Number.isFinite(frame.delayMs) ? frame.delayMs : 42) / 10)))

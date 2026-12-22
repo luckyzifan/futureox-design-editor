@@ -39,6 +39,7 @@ export function ColorPanel({
   const [exportDepth, setExportDepth] = useState<'8' | '16'>('16')
   const [pendingSpace, setPendingSpace] = useState<ColorSpace | null>(null)
   const dialog = useRef<HTMLElement>(null)
+  const spaceSelect = useRef<HTMLSelectElement>(null)
   const exportRequest = useRef<ExportRequest | null>(null)
   useLayoutEffect(() => {
     const previous = document.activeElement
@@ -53,7 +54,7 @@ export function ColorPanel({
     if (dialog.current && !dialog.current.contains(document.activeElement)) {
       dialog.current.focus()
     }
-  }, [Boolean(settings), busy])
+  }, [Boolean(settings), busy, pendingSpace])
   const change = (
     key: 'referenceWhiteNits' | 'peakLuminanceNits',
     value: number,
@@ -156,7 +157,14 @@ export function ColorPanel({
         aria-label={tr('文档设置')}
         tabIndex={-1}
         className="remote-modal dialog-structured color-modal"
-        onKeyDown={(e) => modalKeyDown(e, closePanel)}
+        onKeyDown={(e) => modalKeyDown(e, () => {
+          if (tab === 'color' && pendingSpace) {
+            setPendingSpace(null)
+            spaceSelect.current?.focus({ preventScroll: true })
+            return
+          }
+          closePanel()
+        })}
       >
         <div className="dialog-header">
           <div className="dialog-header-title">
@@ -169,7 +177,7 @@ export function ColorPanel({
               </button>
               <button type="button" role="tab" id="document-settings-fonts-tab"
                 aria-selected={tab === 'fonts'} aria-controls="document-settings-fonts-panel"
-                className={tab === 'fonts' ? 'active' : undefined} onClick={() => setTab('fonts')}>
+                className={tab === 'fonts' ? 'active' : undefined} onClick={() => { setPendingSpace(null); setTab('fonts') }}>
                 {tr('字体')}
               </button>
             </div>
@@ -214,11 +222,13 @@ export function ColorPanel({
                   <label>
                     {tr('默认颜色空间')}{' '}
                     <select
+                      ref={spaceSelect}
                       aria-label={tr('默认颜色空间')}
-                      value={settings.documentSpace}
+                      value={pendingSpace ?? settings.documentSpace}
                       onChange={(e) => {
                         const next = e.target.value as ColorSpace
-                        if (colorSpaces.includes(next) && next !== settings.documentSpace) setPendingSpace(next)
+                        if (!colorSpaces.includes(next)) return
+                        setPendingSpace(next === settings.documentSpace ? null : next)
                       }}
                     >
                       {colorSpaces.map((space) => (

@@ -175,7 +175,7 @@ describe('issue #2170: ExportPanel fail-closed vectorIssues & extended fig strok
     expect(figStrokeCap('LINE_ARROW', warnings)).toEqual({ cap: 'butt', endMarker: 'arrow' })
     expect(figStrokeCap('TRIANGLE_ARROW', warnings)).toEqual({ cap: 'butt', endMarker: 'triangle' })
     expect(figStrokeCap('TRIANGLE_OPEN', warnings)).toEqual({ cap: 'butt', endMarker: 'triangle' })
-    expect(figStrokeCap('REVERSED_TRIANGLE', warnings)).toEqual({ cap: 'butt', endMarker: 'triangle' })
+    expect(figStrokeCap('REVERSED_TRIANGLE', warnings)).toEqual({ cap: 'butt', endMarker: 'reversed-triangle' })
     expect(figStrokeCap('DIAMOND_OPEN', warnings)).toEqual({ cap: 'butt', endMarker: 'diamond' })
     expect(figStrokeCap('CIRCLE_OPEN', warnings)).toEqual({ cap: 'butt', endMarker: 'circle' })
     expect(figStrokeCap('SQUARE_FILLED', warnings)).toEqual({ cap: 'butt', endMarker: 'square' })
