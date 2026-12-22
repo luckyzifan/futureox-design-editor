@@ -287,6 +287,7 @@ Supported source forms are type annotations, interfaces, type-only imports, `as`
 | `SceneNode.strokeStyleId` | partial | Local paint style id bound to strokes, or null. No team-library styles. |
 | `SceneNode.textStyleId` | partial | Local text style id on text nodes, or null. |
 | `SceneNode.effectStyleId` | partial | Local effect style id, or null. |
+| `FrameNode.layoutGrids` | partial | Reads and replaces local square, row and column grids on frames and components, including automatic counts. Identical values preserve the shared style binding. Variable-bound grids are unsupported. |
 | `FrameNode.gridStyleId` | partial | Local document grid style id bound through `styleRefs.layoutGrids`, or null. Frames only; legacy plugin-data bindings are still readable. |
 | `TextNode.insertCharacters` | supported | Inserts UTF-16 characters on grapheme boundaries with optional `BEFORE` / `AFTER` style inheritance. |
 | `TextNode.deleteCharacters` | supported | Deletes UTF-16 characters on grapheme boundaries while shifting subsequent `TextRun` offsets. |
