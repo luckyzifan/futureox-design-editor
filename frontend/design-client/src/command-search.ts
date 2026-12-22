@@ -404,7 +404,7 @@ const catalog: readonly Spec[] = [
   { command: 'toggle-pixel-preview', layout: 'sketch', zh: '缩放时显示像素', en: 'Show Pixels on Zoom', group: 'view', aliases: ['pixel preview', '像素预览'] },
   { command: 'sketch-grid-settings', layout: 'sketch', zh: '网格设置…', en: 'Grid Settings…', group: 'view', aliases: ['grid settings', '网格设置'] },
   { command: 'sketch-layout-settings', layout: 'sketch', zh: '布局设置…', en: 'Layout Settings…', group: 'view', aliases: ['layout settings', '布局设置'] },
-  { command: 'toggle-overview', layout: 'sketch', zh: '显示迷你地图', en: 'Show Minimap', group: 'view', aliases: ['minimap', 'overview', '迷你地图'] },
+  { command: 'toggle-overview', zh: '显示迷你地图', en: 'Show Minimap', group: 'view', aliases: ['minimap', 'overview', '迷你地图'] },
   { command: 'eraser-or-prototype', layout: 'figma', zh: '切换橡皮或原型', en: 'Toggle eraser or prototype', group: 'view', aliases: ['原型', 'prototype', '橡皮', 'eraser'] },
 ]
 

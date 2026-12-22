@@ -1781,6 +1781,11 @@ export function CanvasTextEditor({
             return
           }
           if (!sketch && (shortcut === 'bring-forward' || shortcut === 'send-backward')) {
+            if (snapshot.figmaIgnoreTextShortcuts) {
+              e.preventDefault()
+              e.stopPropagation()
+              return
+            }
             e.preventDefault()
             if (e.repeat || done.current || (isCurrent && !isCurrent())) return
             const range: [number, number] = [e.currentTarget.selectionStart, e.currentTarget.selectionEnd]

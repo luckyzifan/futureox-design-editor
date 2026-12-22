@@ -217,7 +217,9 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
           aria-label={text.filter} onClick={() => setFilterOpen(open => !open)}>
           {group ? commandSearchGroupLabel(group, locale) : text.filter}
         </button>}
-        <button type="button" aria-label={text.close} onClick={() => closeCommandSearch()}>×</button>
+        <button type="button" aria-label={text.close}
+          tabIndex={interfacePreference.getSnapshot().figmaSimplifyActionsFocus ? -1 : undefined}
+          onClick={() => closeCommandSearch()}>×</button>
       </header>
       {filterOpen && <div ref={filterMenu} className="command-search-filter-menu" role="menu" aria-label={text.resultGroup}
         onKeyDown={event => {

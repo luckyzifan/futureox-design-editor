@@ -530,14 +530,18 @@ export function pasteProperties(
     const bindingKeys = new Set(keys)
     if (copyCorners && sourceIsPrimitive && targetIsBox) bindingKeys.add('radii')
     if (copyCorners && sourceIsBox && targetIsPrimitive) bindingKeys.add('cornerRadius')
-    n.bindings = {
+    const nextBindings = {
       ...Object.fromEntries(Object.entries(n.bindings || {}).filter(([key]) => !bindingKeys.has(key.split('.')[0]))),
       ...Object.fromEntries(Object.entries(source.bindings || {}).filter(([key]) => keys.includes(key.split('.')[0]))),
     }
-    n.styleRefs = {
+    if (Object.keys(nextBindings).length) n.bindings = nextBindings
+    else delete n.bindings
+    const nextStyleRefs = {
       ...Object.fromEntries(Object.entries(n.styleRefs || {}).filter(([key]) => !keys.includes(key))),
       ...Object.fromEntries(Object.entries(source.styleRefs || {}).filter(([key]) => keys.includes(key))),
     }
+    if (Object.keys(nextStyleRefs).length) n.styleRefs = nextStyleRefs
+    else delete n.styleRefs
     if (target.schemaVersion < 7 && (n.cornerRadius ?? 0) !== 0) target.schemaVersion = 7
     if (keys.includes('fills')) {
       if (source.sketchLayerStyleOverridden) {

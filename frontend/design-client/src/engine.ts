@@ -4020,9 +4020,35 @@ export class Editor {
           const targetBounds=replace?bounds(boxPoints({x:0,y:0,width:box.width,height:box.height}).map(p=>apply(box.transform,p))):null
           const outsideX=content.roots.some(id=>content.placements?.[id]?.outsideX),outsideY=content.roots.some(id=>content.placements?.[id]?.outsideY)
           const { dx, dy } = pastePlacementOffset({ centerBox, replace, targetBounds, outsideX, outsideY, localBounds, box })
+          const destAutoLayout = !!d.nodes[destination]?.layout && d.nodes[destination].layout.mode !== 'none'
           for(const id of roots) {
             const n=d.nodes[id];n.transform[4]+=dx;n.transform[5]+=dy
-            if(replace){ n.constraints=cloneValue(box.constraints); const ns=cloneValue(box.sizing); if(ns&&n.kind!=='text'&&!(n.layout&&n.layout.mode!=='none')){if(ns.width==='hug')ns.width='fixed';if(ns.height==='hug')ns.height='fixed'} n.sizing=ns; if(n.kind==='text')n.textStyle={...defaultTextStyle(),...n.textStyle,wrap:(n.sizing?.width??'fixed')!=='hug'} }
+            if(replace){
+              n.constraints=cloneValue(box.constraints)
+              const canHug = n.kind === 'text' || !!(n.layout && n.layout.mode !== 'none')
+              const own = n.sizing ? cloneValue(n.sizing) : undefined
+              const targetSizing = box.sizing ? cloneValue(box.sizing) : undefined
+              let nextSizing = own ?? targetSizing
+              if (own && targetSizing && destAutoLayout) {
+                if (targetSizing.width === 'fill') nextSizing!.width = 'fill'
+                if (targetSizing.height === 'fill') nextSizing!.height = 'fill'
+              }
+              if (nextSizing) {
+                if (!canHug) {
+                  if (nextSizing.width === 'hug') nextSizing.width = 'fixed'
+                  if (nextSizing.height === 'hug') nextSizing.height = 'fixed'
+                }
+                if (!destAutoLayout) {
+                  if (nextSizing.width === 'fill') nextSizing.width = 'fixed'
+                  if (nextSizing.height === 'fill') nextSizing.height = 'fixed'
+                }
+              }
+              n.sizing = nextSizing
+              if (n.kind === 'text') {
+                const wantsAutoWidth = nextSizing?.width === 'hug'
+                n.textStyle = { ...defaultTextStyle(), ...n.textStyle, wrap: !wantsAutoWidth }
+              }
+            }
           }
           if (sketch && !replace && !inPlace) tileSketchSection(d, destination, roots, parents)
           if (!replace && !sketch) numberFigmaSiblingCopies(d, content.roots, roots)

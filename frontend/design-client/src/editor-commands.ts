@@ -968,9 +968,14 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         assertSize(content.text)
         return readProperties(content.text)
       }
+      const hasExternalClipboardContent = !!(content && (content.text || content.image || content.svg || content.figma))
       const encoded = content?.forma !== undefined
         ? content.forma
-        : (content?.text?.startsWith(TEXT_PREFIX) ? content.text.slice(TEXT_PREFIX.length) : copiedPackets.get(editor))
+        : content?.text?.startsWith(TEXT_PREFIX)
+          ? content.text.slice(TEXT_PREFIX.length)
+          : !hasExternalClipboardContent
+            ? copiedPackets.get(editor)
+            : undefined
       if (encoded) {
         assertSize(encoded)
         return readSelectiveSourceFromGraph(encoded)
@@ -1000,6 +1005,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       if(native){const result=await native.write({text});if(result.status!=='ok')throw Error(result.status==='cancelled'?'复制已取消':result.message)}
       else if(navigator.clipboard?.writeText)await navigator.clipboard.writeText(text)
       else throw Error('系统剪贴板不可用')
+      copiedPackets.delete(editor)
       action.result(ActionOutcome.observed);editor.notify('已复制属性', { key: 'propertiesCopied' });return
     }
     if (command === 'paste-properties' || command === 'paste-properties-no-corners') {
@@ -1156,6 +1162,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       const versionBeforePaste = editor.state.version
       if (content) {
         if(content.text?.startsWith(PROPERTY_PREFIX)){
+          if (command === 'paste-to-replace') throw Error('粘贴替换需要图层、图片或文字内容，不支持属性剪贴板')
           if (command === 'paste-over-selection') throw Error('覆盖粘贴需要图层、图片或文字内容，不支持属性剪贴板')
           if (command === 'paste-here') throw Error('粘贴到此处需要图层、图片或文字内容')
           applyProperties(content.text);return

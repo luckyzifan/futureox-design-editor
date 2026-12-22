@@ -2,10 +2,10 @@ import { DraftInput } from './DraftInput'
 import { TextInput } from './TextEditor'
 import type { Editor } from './engine'
 import { useProfessionalDialogText } from './professional-dialog-messages'
-import type { ConnectorEndpoint, DesignNode } from './model'
+import { paint, type ConnectorEndpoint, type DesignNode } from './model'
 import { NumberField } from './fields'
 import { isEffectivelyLocked } from './layer-lock'
-import { boardToolLabel, boardToolNames, resizeTable, type BoardTool } from './board-tools'
+import { boardToolLabel, boardToolNames, figjamStickyPalette, resizeTable, type BoardTool } from './board-tools'
 import { isSpecification, specificationText } from './specifications'
 import { download } from './persistence'
 import { filename } from './export-names'
@@ -208,6 +208,46 @@ export function BoardPanel({ editor, node, onEditSpecification }: {
       {board && (
         <section aria-label={tr('白板内容')}>
           <h3>{defaultTitle}</h3>
+          {board.kind === 'sticky' && (
+            <div
+              className="sticky-color-palette"
+              data-testid="sticky-color-palette"
+              role="group"
+              aria-label={en ? 'Sticky color' : '便签颜色'}
+              style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}
+            >
+              {figjamStickyPalette.map((hex) => {
+                const activeColor = node.fills.find(f => f.visible && f.kind === 'solid')?.color?.toUpperCase()
+                const active = activeColor === hex.toUpperCase()
+                return (
+                  <button
+                    key={hex}
+                    type="button"
+                    data-testid="sticky-color-swatch"
+                    data-color={hex}
+                    aria-label={en ? `Sticky color ${hex}` : `便签颜色 ${hex}`}
+                    aria-pressed={active}
+                    disabled={locked}
+                    style={{
+                      width: 22,
+                      height: 22,
+                      padding: 0,
+                      borderRadius: '50%',
+                      background: hex,
+                      border: active ? '2px solid var(--workspace-accent, #0d99ff)' : '1px solid rgba(0, 0, 0, 0.16)',
+                      cursor: locked ? 'default' : 'pointer',
+                    }}
+                    onClick={() => {
+                      if (locked) return
+                      editor.updateProperties([node.id], draft => {
+                        draft.fills = [paint(hex)]
+                      }, '修改便签颜色')
+                    }}
+                  />
+                )
+              })}
+            </div>
+          )}
           {board.kind === 'table' && (
             <>
               <div className="field-grid">

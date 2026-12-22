@@ -2361,6 +2361,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     const root = stickyNoteRootForText(doc, textId)
     if (!root) return false
     const created = boardObjects('sticky', nextStickyNoteBounds(root), locale)
+    const sourceFill = root.fills.find(fill => fill.visible)
+    if (sourceFill && created.nodes[0]) created.nodes[0].fills = [structuredClone(sourceFill)]
     const parentId = editor.parentMap(doc).get(root.id) ?? editor.state.page
     const committed = editor.change(
       locale === 'en' ? 'Create sticky note' : '创建便签',
