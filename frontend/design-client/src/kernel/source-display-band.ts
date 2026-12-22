@@ -1,4 +1,4 @@
-import type {RasterTile} from './tile-cache'
+import {sortTilesByDistance, type RasterTile} from './tile-cache'
 
 export const MATERIAL_BAND=960
 export const MOVING_DETAIL_CORE=160
@@ -52,8 +52,7 @@ export function fixedMaterialTiles(b:Bounds,zoom:number,phase:Phase,grid:Materia
     key:[zoom,phase.x,phase.y,'source-band',x.start,y.start,x.end,y.end].join(':'),
     x:x.start-1,y:y.start-1,width:x.end-x.start+2,height:y.end-y.start+2,zoom,gutter:1,phaseX:phase.x,phaseY:phase.y,
   })
-  const distance=(t:RasterTile)=>Math.hypot(t.x+t.width/2-cx,t.y+t.height/2-cy)
-  return tiles.sort((a,b)=>distance(a)-distance(b))
+  return sortTilesByDistance(tiles,t=>Math.hypot(t.x+t.width/2-cx,t.y+t.height/2-cy))
 }
 
 /** Keep full device coordinates and the one-texel gutter. Settled bands can
@@ -74,8 +73,7 @@ export function materialTiles(bounds:{x:number;y:number;width:number;height:numb
         width:side+2,height:side+2,zoom,gutter:1,phaseX:phase.x,phaseY:phase.y})
     }
   }
-  const distance=(t:RasterTile)=>Math.hypot(t.x+1+side/2-centerX,t.y+1+side/2-centerY)
-  return tiles.sort((a,b)=>distance(a)-distance(b))
+  return sortTilesByDistance(tiles,t=>Math.hypot(t.x+1+side/2-centerX,t.y+1+side/2-centerY))
 }
 
 /** A source-detail capture wider than an ordinary tile used to take the

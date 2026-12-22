@@ -1,5 +1,5 @@
 import { planTilesAligned } from './tile-plan-aligned'
-import type { RasterTile } from './tile-cache'
+import { sortTilesByDistance, type RasterTile } from './tile-cache'
 import type { Bounds } from '../model'
 import type { CanvasCamera } from '../canvas-camera'
 
@@ -26,10 +26,9 @@ export function navigationOverview(bounds: Bounds, maxScale: number, nodes = 0) 
 /** Schedule a useful neighborhood first in a very large document. */
 export function nearOverviewTiles(tiles: readonly RasterTile[], view: CanvasCamera, width: number, height: number) {
   const x=(width/2-view.x)/view.zoom, y=(height/2-view.y)/view.zoom
-  const distance = (tile: RasterTile) => Math.hypot(
+  return sortTilesByDistance(tiles, tile => Math.hypot(
     (tile.x + tile.width/2 - (tile.phaseX ?? 0))/tile.zoom-x,
-    (tile.y + tile.height/2 - (tile.phaseY ?? 0))/tile.zoom-y)
-  return [...tiles].sort((a,b)=>distance(a)-distance(b))
+    (tile.y + tile.height/2 - (tile.phaseY ?? 0))/tile.zoom-y))
 }
 
 /** The live viewport is larger than the page, so pasteboard is on screen. */
