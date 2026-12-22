@@ -13,12 +13,15 @@ import { SKETCH_COCOA_BRIDGE_SHIM } from './sketch-cocoa-bridge'
 import { SKETCH_COCOA_DIALOG_SHIM } from './sketch-cocoa-dialog'
 import { SKETCH_PATH_SHIM } from './sketch-path-shim'
 import { SKETCH_LEGACY_FRAME_RESIZE_SOURCE } from './sketch-legacy-frame-resize'
+import { buildSketchBundleFileMap, SKETCH_BUNDLE_DATA_SHIM } from './sketch-bundle-files'
+import { SKETCH_LEGACY_TOP_LEVEL_HELPER } from './sketch-legacy-entry'
 
 type SketchCommandSpec = {
   identifier: string
   name: string
   script: string
   handler: string
+  defaultRunHandler?: boolean
   actions?: Record<string, string>
   supplierActions?: Record<string, string>
 }
@@ -100,13 +103,17 @@ export function parseSketchManifest(raw: unknown): {
     seenIds.add(identifier)
     const cmdName = cleanText(entry.name, identifier, 80)
     let handler = 'onRun'
+    let defaultRunHandler = true
     if (typeof entry.handler === 'string' && entry.handler.trim()) {
       handler = cleanText(entry.handler, 'onRun', 80)
+      defaultRunHandler = handler === 'onRun'
     } else if (entry.handlers && typeof entry.handlers === 'object' && !Array.isArray(entry.handlers)) {
       const h = entry.handlers as Record<string, unknown>
       if (typeof h.run === 'string' && h.run.trim()) {
         handler = cleanText(h.run, 'onRun', 80)
+        defaultRunHandler = handler === 'onRun'
       } else if (h.actions && typeof h.actions === 'object' && !Array.isArray(h.actions)) {
+        defaultRunHandler = false
         const actions = Object.entries(h.actions).filter(([, value]) => typeof value === 'string')
         // Selection listeners do not have a regular command context.
         if (actions.length && actions.every(([action]) => /^SelectionChanged(?:[.](?:begin|finish))?$/.test(action))) {
@@ -146,6 +153,7 @@ export function parseSketchManifest(raw: unknown): {
       continue
     }
     commands.push({ identifier, name: cmdName, script, handler,
+      ...(defaultRunHandler && !obj.suppliesData ? { defaultRunHandler: true } : {}),
       ...(!manual && !obj.suppliesData && parsedActions && Object.keys(parsedActions).length ? { actions: parsedActions } : {}),
       ...(supplierActions?.Startup ? { supplierActions } : {}) })
   }
@@ -162,7 +170,8 @@ export function parseSketchManifest(raw: unknown): {
 }
 
 const SKETCH_RUNTIME_SHIM = String.raw`${SKETCH_GUEST_FOUNDATION}
-function __createSketchRuntime(figma) {
+function __createSketchRuntime(figma, onApiActivity) {
+  const __touchApi = typeof onApiActivity === 'function' ? onApiActivity : function () {}
   __installSketchNativeTask(host)
   if (typeof Intl === 'undefined') {
     const prototype = Date.prototype
@@ -1847,8 +1856,9 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
   }
 
   globalThis.MSShapeGroup = __makeClassToken('MSShapeGroup', {
-    layerWithPath: function (path) { return __sketchShapeGroupWithPath(path) },
+    layerWithPath: function (path) { __touchApi(); return __sketchShapeGroupWithPath(path) },
     shapeWithRect: function (rect) {
+      __touchApi()
       const r = figma.createRectangle()
       r.name = 'Shape'
       if (rect) {
@@ -1865,16 +1875,18 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
   })
   globalThis.MSLayerGroup = __makeClassToken('MSLayerGroup', {
     new: function () {
+      __touchApi()
       const g = Group({ name: 'Group' })
       return legacyLayer(g._figmaNode)
     },
   })
   globalThis.MSLayer = __makeClassToken('MSLayer', {
     alloc: function () { return { init: makeTransientLegacyLayer } },
-    layerWithPath: function (path) { return __sketchLayerWithPath(path) },
+    layerWithPath: function (path) { __touchApi(); return __sketchLayerWithPath(path) },
   })
   globalThis.MSSymbolCreator = Object.freeze({
     createSymbolFromLayers_withName_onSymbolsPage: function (rawLayers, rawName, sendToSymbolsPage) {
+      __touchApi()
       const items = __sketchToArray(rawLayers)
       if (!items.length) throw new Error('invalid_value: MSSymbolCreator requires at least one layer')
       const nodes = items.map(function (item) {
@@ -1953,19 +1965,18 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
     },
   })
 
-  function legacySelection() {
-    return legacyList((figma.currentPage.selection || []).map(legacyLayer))
-  }
+  function legacySelection() { __touchApi(); return legacyList((figma.currentPage.selection || []).map(legacyLayer)) }
 
   function makeCanvasView() {
     return {
-      get zoomValue() { return figma.viewport.zoom },
-      set zoomValue(value) { host('sketchCanvasZoom', { zoom: value }) },
-      setZoomValue: function (value) { host('sketchCanvasZoom', { zoom: value }) },
+      get zoomValue() { __touchApi(); return figma.viewport.zoom },
+      set zoomValue(value) { __touchApi(); host('sketchCanvasZoom', { zoom: value }) },
+      setZoomValue: function (value) { __touchApi(); host('sketchCanvasZoom', { zoom: value }) },
     }
   }
 
   function makeActionsController() {
+    __touchApi()
     return {
       actionForID: function (actionId) {
         const id = String(actionId == null ? '' : actionId)
@@ -1990,6 +2001,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
   }
 
   function makeDocumentData() {
+    __touchApi()
     return {
       objectID: function () { return figma.root.id || 'local-document' },
       layerTextStyles: function () { return { sharedStyles: function () { return legacyList(host('readSketchLegacyTextStyles', {}).map(function (style) {
@@ -2011,45 +2023,32 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       get id() { return figma.root.id || 'local-document' },
       get type() { return 'Document' },
       hash: function () { return figma.root.id || 'local-document' },
-      showMessage: function (message) { figma.notify(String(message == null ? '' : message)); return true },
+      showMessage: function (message) { __touchApi(); figma.notify(String(message == null ? '' : message)); return true },
       reloadInspector: function () {},
       canvasView: makeCanvasView,
       actionsController: makeActionsController,
-      currentPage: function () { return legacyLayer(figma.currentPage) },
+      currentPage: function () { __touchApi(); return legacyLayer(figma.currentPage) },
       get sketchObject() {
         return {
           reloadInspector: function () {},
           canvasView: makeCanvasView,
-          pages: function () { return legacyList((figma.root.children || []).map(legacyLayer)) },
+          pages: function () { __touchApi(); return legacyList((figma.root.children || []).map(legacyLayer)) },
           documentData: makeDocumentData,
           actionsController: makeActionsController,
         }
       },
-      get pages() { return (figma.root.children || []).map(wrapPage) },
-      get selectedPage() { return wrapPage(figma.currentPage) },
-      set selectedPage(p) { if (p && p._figmaNode) figma.currentPage = p._figmaNode },
-      get selectedLayers() { return makeSelection(figma.currentPage) },
-      set selectedLayers(value) {
-        makeSelection(figma.currentPage).layers = Array.isArray(value) ? value : value && value.layers
-      },
-      askForUserInput_initialValue: function () {
-        throw new Error('unsupported_api: Document.askForUserInput_initialValue is a synchronous CocoaScript prompt; use sketch/ui UI.getInputFromUser in this host')
-      },
-      askForUserInput: function () {
-        throw new Error('unsupported_api: Document.askForUserInput is a synchronous CocoaScript prompt; use sketch/ui UI.getInputFromUser in this host')
-      },
-      centerOnLayer: function (layer) {
-        const node = selectionLayerNodes.get(layer)
-        if (!node || node.removed) return
-        const box = node.absoluteBoundingBox
-        if (box) figma.viewport.center = { x: box.x + box.width / 2, y: box.y + box.height / 2 }
-      },
-      getLayerWithID: function (id) {
-        const found = figma.getNodeById(String(id))
-        return found ? wrapLayer(found) : undefined
-      },
+      get pages() { __touchApi(); return (figma.root.children || []).map(wrapPage) },
+      get selectedPage() { __touchApi(); return wrapPage(figma.currentPage) },
+      set selectedPage(p) { __touchApi(); if (p && p._figmaNode) figma.currentPage = p._figmaNode },
+      get selectedLayers() { __touchApi(); return makeSelection(figma.currentPage) },
+      set selectedLayers(value) { __touchApi(); makeSelection(figma.currentPage).layers = Array.isArray(value) ? value : value && value.layers },
+      askForUserInput_initialValue: function () { __touchApi(); throw new Error('unsupported_api: Document.askForUserInput_initialValue is a synchronous CocoaScript prompt; use sketch/ui UI.getInputFromUser in this host') },
+      askForUserInput: function () { __touchApi(); throw new Error('unsupported_api: Document.askForUserInput is a synchronous CocoaScript prompt; use sketch/ui UI.getInputFromUser in this host') },
+      centerOnLayer: function (layer) { __touchApi(); const node = selectionLayerNodes.get(layer); if (!node || node.removed) return; const box = node.absoluteBoundingBox; if (box) figma.viewport.center = { x: box.x + box.width / 2, y: box.y + box.height / 2 } },
+      getLayerWithID: function (id) { __touchApi(); const found = figma.getNodeById(String(id)); return found ? wrapLayer(found) : undefined },
       documentData: makeDocumentData,
       getLayersNamed: function (name) {
+        __touchApi()
         const targetName = String(name)
         const out = []
         const pages = figma.root.children || []
@@ -2060,6 +2059,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
         return out
       },
       getSymbols: function () {
+        __touchApi()
         const out = []
         const pages = figma.root.children || []
         for (let i = 0; i < pages.length; i++) {
@@ -2081,6 +2081,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       configurable: true,
       enumerable: true,
       value: function () {
+        __touchApi()
         return legacyList((figma.root.children || []).map(legacyLayer))
       },
     })
@@ -2121,8 +2122,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
     return wrapLayer(node)
   }
 
-  function Page(opts) {
-    const p = figma.createPage()
+  function Page(opts) { __touchApi(); const p = figma.createPage()
     if (opts && typeof opts.name === 'string') p.name = opts.name
     if (opts && opts.selected) figma.currentPage = p
     return wrapPage(p)
@@ -2136,8 +2136,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       : undefined
   }
 
-  function Artboard(opts) {
-    const f = figma.createFrame()
+  function Artboard(opts) { __touchApi(); const f = figma.createFrame()
     sketchArtboardIds[f.id] = true
     f.name = opts && opts.name ? String(opts.name) : 'Artboard'
     if (opts && opts.background && opts.background.color) {
@@ -2146,7 +2145,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
     return attachCommon(f, opts)
   }
 
-  function Group(opts) {
+  function Group(opts) { __touchApi()
     // Admit image descriptors before staging the group so an unsupported
     // bundled image cannot leave a blank group in the document.
     const descriptors = Array.isArray(opts && opts.layers) ? opts.layers.map(function (child) {
@@ -2169,8 +2168,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
     return group
   }
 
-  Group.Frame = function Frame(opts) {
-    const frame = figma.createFrame()
+  Group.Frame = function Frame(opts) { __touchApi(); const frame = figma.createFrame()
     frame.name = 'Frame'
     frame.fills = []
     frame.clipsContent = !!(opts && opts.clipsContents === true)
@@ -2209,8 +2207,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
     return result
   }
 
-  function ShapePath(opts) {
-    const st = opts && opts.shapeType ? String(opts.shapeType) : 'Rectangle'
+  function ShapePath(opts) { __touchApi(); const st = opts && opts.shapeType ? String(opts.shapeType) : 'Rectangle'
     let n
     if (st === 'Oval') n = figma.createEllipse()
     else if (st === 'Triangle' || st === 'Polygon') {
@@ -2238,8 +2235,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
 
   function Shape(opts) { return ShapePath(opts) }
 
-  function Text(opts) {
-    const t = figma.createText()
+  function Text(opts) { __touchApi(); const t = figma.createText()
     figma.loadFontAsync({ family: 'Noto Sans SC', style: 'Regular' })
     t.characters = opts && opts.text !== undefined ? String(opts.text) : 'Type something'
     if (opts && opts.alignment) {
@@ -2255,8 +2251,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
   Text.LineSpacing = { variable: 'variable', constantBaseline: 'constantBaseline' }
   Text.Alignment = { left: 'left', center: 'center', right: 'right', justify: 'justify' }
 
-  function Slice(opts) {
-    const s = figma.createSlice()
+  function Slice(opts) { __touchApi(); const s = figma.createSlice()
     s.name = opts && opts.name ? String(opts.name) : 'Slice'
     return attachCommon(s, opts)
   }
@@ -2268,9 +2263,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
     return hash
   }
 
-  function Image(opts) {
-    return makeSketchImage(opts, requiredImageHash(opts && opts.image))
-  }
+  function Image(opts) { __touchApi(); return makeSketchImage(opts, requiredImageHash(opts && opts.image)) }
 
   function makeSketchImage(opts, hash) {
     const r = figma.createRectangle()
@@ -2279,14 +2272,12 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
     return attachCommon(r, opts)
   }
 
-  function SymbolMaster(opts) {
-    const c = figma.createComponent()
+  function SymbolMaster(opts) { __touchApi(); const c = figma.createComponent()
     c.name = opts && opts.name ? String(opts.name) : 'Symbol'
     return attachCommon(c, opts)
   }
 
-  SymbolMaster.fromArtboard = function (artboard) {
-    const source = artboard && artboard._figmaNode ? artboard._figmaNode : artboard
+  SymbolMaster.fromArtboard = function (artboard) { __touchApi(); const source = artboard && artboard._figmaNode ? artboard._figmaNode : artboard
     if (!source || source.type !== 'FRAME' || typeof source.clone !== 'function' || !Array.isArray(source.children)) {
       throw new Error('invalid_value: SymbolMaster.fromArtboard requires an Artboard')
     }
@@ -2302,8 +2293,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
     return wrapLayer(master)
   }
 
-  function SymbolInstance(opts) {
-    const master = opts && (opts.master || (opts.symbolId ? figma.getNodeById(opts.symbolId) : null))
+  function SymbolInstance(opts) { __touchApi(); const master = opts && (opts.master || (opts.symbolId ? figma.getNodeById(opts.symbolId) : null))
     const rawMaster = master && master._figmaNode ? master._figmaNode : master
     if (!rawMaster || typeof rawMaster.createInstance !== 'function') {
       throw new Error('SymbolInstance requires a master SymbolMaster')
@@ -2336,14 +2326,16 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       throw new Error('unsupported_api: synchronous Sketch getStringFromUser prompts are unavailable; use UI.getInputFromUser')
     },
     INPUT_TYPE: { string: 'string', selection: 'selection' },
-    getTheme: function () { return 'light' },
-    message: function (msg) { figma.notify(String(msg ?? '')) },
+    getTheme: function () { __touchApi(); return 'light' },
+    message: function (msg) { __touchApi(); figma.notify(String(msg ?? '')) },
     alert: function (title, msg) {
+      __touchApi()
       const text = msg !== undefined ? String(title) + ': ' + String(msg) : String(title)
       console.log('[Sketch Alert] ' + text)
       figma.notify(text)
     },
     getInputFromUser: function (msg, opts, cb) {
+      __touchApi()
       const callback = typeof opts === 'function' ? opts : cb
       const options = opts && typeof opts === 'object' ? opts : {}
       const message = String(msg ?? '')
@@ -2408,60 +2400,15 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
   }
 
   const Settings = {
-    setLayerSettingForKey: function (layer, key, value) {
-      const raw = layer && layer._figmaNode ? layer._figmaNode : layer
-      if (raw && typeof raw.setPluginData === 'function') {
-        raw.setPluginData('sketch:' + String(key), value === undefined ? '' : JSON.stringify(value))
-      }
-    },
-    layerSettingForKey: function (layer, key) {
-      const raw = layer && layer._figmaNode ? layer._figmaNode : layer
-      if (!raw || typeof raw.getPluginData !== 'function') return undefined
-      const stored = raw.getPluginData('sketch:' + String(key))
-      if (!stored) return undefined
-      try { return JSON.parse(stored) } catch (_e) { return stored }
-    },
-    setDocumentSettingForKey: function (_doc, key, value) {
-      figma.root.setPluginData('sketchDoc:' + String(key), value === undefined ? '' : JSON.stringify(value))
-    },
-    documentSettingForKey: function (_doc, key) {
-      const stored = figma.root.getPluginData('sketchDoc:' + String(key))
-      if (!stored) return undefined
-      try { return JSON.parse(stored) } catch (_e) { return stored }
-    },
-    setSettingForKey: function (key, value) {
-      const k = String(key)
-      if (value === undefined) {
-        delete appSettings[k]
-        if (figma.clientStorage && typeof figma.clientStorage.deleteAsync === 'function') {
-          pendingSettingWrites.push(figma.clientStorage.deleteAsync(SETTING_PREFIX + k))
-        }
-      } else {
-        appSettings[k] = value
-        if (figma.clientStorage && typeof figma.clientStorage.setAsync === 'function') {
-          pendingSettingWrites.push(figma.clientStorage.setAsync(SETTING_PREFIX + k, value))
-        }
-      }
-    },
-    settingForKey: function (key) {
-      return appSettings[String(key)]
-    },
-    setSessionVariable: function (key, value) {
-      const k = String(key)
-      if (value === undefined) {
-        host('sketchSessionVariableDelete', { key: k })
-      } else {
-        host('sketchSessionVariableSet', { key: k, value: value })
-      }
-    },
-    sessionVariable: function (key) {
-      const stored = host('sketchSessionVariableGet', { key: String(key) })
-      return stored && stored.found ? stored.value : undefined
-    },
-    getSessionVariable: function (key) {
-      const stored = host('sketchSessionVariableGet', { key: String(key) })
-      return stored && stored.found ? stored.value : undefined
-    },
+    setLayerSettingForKey: function (layer, key, value) { __touchApi(); const raw = layer && layer._figmaNode ? layer._figmaNode : layer; if (raw && typeof raw.setPluginData === 'function') raw.setPluginData('sketch:' + String(key), value === undefined ? '' : JSON.stringify(value)) },
+    layerSettingForKey: function (layer, key) { __touchApi(); const raw = layer && layer._figmaNode ? layer._figmaNode : layer; if (!raw || typeof raw.getPluginData !== 'function') return undefined; const stored = raw.getPluginData('sketch:' + String(key)); if (!stored) return undefined; try { return JSON.parse(stored) } catch (_e) { return stored } },
+    setDocumentSettingForKey: function (_doc, key, value) { __touchApi(); figma.root.setPluginData('sketchDoc:' + String(key), value === undefined ? '' : JSON.stringify(value)) },
+    documentSettingForKey: function (_doc, key) { __touchApi(); const stored = figma.root.getPluginData('sketchDoc:' + String(key)); if (!stored) return undefined; try { return JSON.parse(stored) } catch (_e) { return stored } },
+    setSettingForKey: function (key, value) { __touchApi(); const k = String(key); if (value === undefined) { delete appSettings[k]; if (figma.clientStorage && typeof figma.clientStorage.deleteAsync === 'function') pendingSettingWrites.push(figma.clientStorage.deleteAsync(SETTING_PREFIX + k)) } else { appSettings[k] = value; if (figma.clientStorage && typeof figma.clientStorage.setAsync === 'function') pendingSettingWrites.push(figma.clientStorage.setAsync(SETTING_PREFIX + k, value)) } },
+    settingForKey: function (key) { __touchApi(); return appSettings[String(key)] },
+    setSessionVariable: function (key, value) { __touchApi(); const k = String(key); if (value === undefined) host('sketchSessionVariableDelete', { key: k }); else host('sketchSessionVariableSet', { key: k, value: value }) },
+    sessionVariable: function (key) { __touchApi(); const stored = host('sketchSessionVariableGet', { key: String(key) }); return stored && stored.found ? stored.value : undefined },
+    getSessionVariable: function (key) { __touchApi(); const stored = host('sketchSessionVariableGet', { key: String(key) }); return stored && stored.found ? stored.value : undefined },
   }
 
   let keepAliveCount = 0
@@ -2480,6 +2427,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
   }
 
   function findLayers(query, container) {
+    __touchApi()
     const q = String(query || '').trim()
     const root = container && container._figmaNode ? container._figmaNode : figma.currentPage
     const pages = root.type === 'DOCUMENT' ? (figma.root.children || []) : [root]
@@ -2499,6 +2447,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
   }
 
   function exportLayers(layers, opts) {
+    __touchApi()
     const options = opts == null ? {} : opts
     if (typeof options !== 'object' || Array.isArray(options)) throw new Error('invalid_value: sketch.export options must be an object')
     if (options.output !== false) throw new Error('unsupported_api: sketch.export requires output: false; file export is unavailable')
@@ -2733,7 +2682,7 @@ export function buildSketchPluginBundle(
         .filter((h, idx, arr) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(h) && arr.indexOf(h) === idx)
         .map(h => {
           const key = JSON.stringify(h)
-          return `{ const __pluginExportDescriptor = __ownDescriptor(exports, ${key}); if (typeof ${h} === 'function' && (__pluginExportDescriptor === undefined || (__hasOwn(__pluginExportDescriptor, 'value') && __pluginExportDescriptor.value === undefined))) { exports[${key}] = ${h}; } }`
+          return `{ const __pluginExportDescriptor = __ownDescriptor(exports, ${key}); if (typeof ${h} === 'function' && (__pluginExportDescriptor === undefined || (__hasOwn(__pluginExportDescriptor, 'value') && __pluginExportDescriptor.value === undefined))) { exports[${key}] = ${h}; } else if (typeof ${h} !== 'undefined' && typeof ${h} !== 'function' && __selected.handler === ${key}) { __nonFunctionHandler = true; } }`
         })
         .join('\n')
       moduleEntries.push(
@@ -2742,16 +2691,20 @@ export function buildSketchPluginBundle(
     }
   }
 
+  const sketchBundleFiles = buildSketchBundleFileMap(manifestRaw, scriptFiles)
   const supplier = parsed.commands[0].supplierActions
   const commandsJson = JSON.stringify(parsed.commands)
   const main = `${SKETCH_EVENTS_SHIM}
 ${SKETCH_BUFFER_SHIM}
 ${SKETCH_COCOA_BRIDGE_SHIM}
 ${SKETCH_COCOA_DIALOG_SHIM}
+${SKETCH_BUNDLE_DATA_SHIM}
+${SKETCH_LEGACY_TOP_LEVEL_HELPER}
 ${SKETCH_RUNTIME_SHIM}
 ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
 (async function() {
-  const __rt = __createSketchRuntime(figma)
+  let __entryTracker = null
+  const __rt = __createSketchRuntime(figma, function () { if (__entryTracker) __entryTracker.markApiActivity() })
   await __rt.hydrateSettings()
   const __childProcess = __createSketchChildProcess(host)
   const __fs = __createSketchFs(host)
@@ -2812,14 +2765,20 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
       if (!resolved) throw new Error('Cannot find Sketch module "' + key + '"')
       if (Object.prototype.hasOwnProperty.call(__cache, resolved)) return __cache[resolved].module.exports
       const mod = { exports: {} }
+      const initialExports = mod.exports
       // skpm uses the script's top-level receiver for declared entry points.
       // Do not give a command or dependency the shared module table as "this".
       const receiver = Object.create(null)
-      __cache[resolved] = { module: mod, receiver }
+      __cache[resolved] = { module: mod, receiver, initialExports }
       const logFn = function() { console.log.apply(console, arguments) }
       const requireFn = __makeRequire(resolved, context)
       Object.assign(receiver, { exports: mod.exports, module: mod, require: requireFn, context })
-      __apply(__modules[resolved], receiver, [mod, mod.exports, requireFn, context, logFn, logFn])
+      if (__entryTracker) __entryTracker.enterModule(resolved)
+      try {
+        __apply(__modules[resolved], receiver, [mod, mod.exports, requireFn, context, logFn, logFn])
+      } finally {
+        if (__entryTracker) __entryTracker.leaveModule()
+      }
       return mod.exports
     }
   }
@@ -2842,7 +2801,7 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
       for (let i = 0; i < __commands.length; i++) {
         const actions = __commands[i].actions
         if (actions && typeof actions === 'object' && __hasOwn(actions, __wanted) && typeof actions[__wanted] === 'string') {
-          __selected = Object.assign({}, __commands[i], { handler: actions[__wanted] })
+          __selected = Object.assign({}, __commands[i], { handler: actions[__wanted], defaultRunHandler: false })
           break
         }
       }
@@ -2892,9 +2851,10 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
     method.isEqualToString = function(other) { return boxed.isEqualToString(other) }
     return method
   }
+  const __initialSelection = __rt.legacySelection()
   const __context = {
     document: __doc,
-    selection: __rt.legacySelection(),
+    get selection() { if (__entryTracker) __entryTracker.markApiActivity(); return __initialSelection },
     command: {
       identifier: __legacyCommandValue(__selected.identifier),
       name: __legacyCommandValue(__selected.name),
@@ -2921,6 +2881,8 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
     throw new Error('unsupported_api: Native macOS Cocoa class "' + name + '" via NSClassFromString is not supported in Futureox Design')
   }
 
+  __entryTracker = __createSketchEntryActivityTracker(__selected.script)
+  let __nonFunctionHandler = false
   const __exported = __makeRequire('', __context)(__selected.script)
   ${supplier ? 'return __invokeSupplier(__exported, __context, __wanted)' : ''}
   let __fn = null
@@ -2939,11 +2901,27 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
       __fnReceiver = receiver
     }
   }
-  if (!__fn) throw new Error('Sketch command handler "' + __selected.handler + '" was not exported by ' + __selected.script)
-
-  const __ret = __fnReceiver ? __apply(__fn, __fnReceiver, [__context]) : __fn(__context)
-  if (__ret && typeof __ret.then === 'function') {
-    await __ret
+  let __ranTopLevel = false
+  if (!__fn) {
+    const entry = __cache[__selected.script]
+    if (__entryTracker.canCompleteTopLevel({
+      selected: __selected,
+      selectionEvent: __selectionEvent,
+      exported: __exported,
+      initialExports: entry.initialExports,
+      receiver: entry.receiver,
+      nonFunctionHandlerDefined: __nonFunctionHandler,
+    })) {
+      __ranTopLevel = true
+    } else {
+      throw new Error('Sketch command handler "' + __selected.handler + '" was not exported by ' + __selected.script)
+    }
+  }
+  if (!__ranTopLevel) {
+    const __ret = __fnReceiver ? __apply(__fn, __fnReceiver, [__context]) : __fn(__context)
+    if (__ret && typeof __ret.then === 'function') {
+      await __ret
+    }
   }
   await __rt.waitUntilDone()
   __rt.flushDetachedLegacyNodes()
@@ -2983,5 +2961,6 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
     sketchAdapter: true,
     ...(parsed.selectionFinished && scriptFiles.has(parsed.selectionFinished.script) ? { sketchSelectionFinished: parsed.commands.filter(c => c.script === parsed.selectionFinished?.script).map(c => c.identifier) } : {}),
     ...(sketchResources.size ? { sketchResources } : {}),
+    sketchBundleFiles,
   }
 }

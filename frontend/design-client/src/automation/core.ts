@@ -1020,7 +1020,15 @@ export class DesignAutomationApi {
             ? (result as { id: string }).id : undefined
           const parentId = typeof params.parentId === 'string' ? params.parentId
             : typeof params.pageId === 'string' ? params.pageId : ctx.pageId
-          if (id) parents.set(id, parentId)
+          if (id) {
+            parents.set(id, parentId)
+            const stack = [id]
+            while (stack.length) {
+              const owner = stack.pop()
+              const children = owner ? candidate.nodes[owner]?.children : undefined
+              if (owner && children) for (const child of children) { parents.set(child, owner); stack.push(child) }
+            }
+          }
         } else if (item.method === 'plugin.figma.group') {
           const groupId = String(params.id)
           const parentId = String(params.parentId)

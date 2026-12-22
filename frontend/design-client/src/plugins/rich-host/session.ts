@@ -109,7 +109,7 @@ export type PluginSessionOptions = {
   name: string
   pluginId: string
   sketchCompatibility?: boolean
-  sketchResources?: ReadonlyMap<string, Uint8Array>
+  sketchResources?: ReadonlyMap<string, Uint8Array>; sketchBundleFiles?: ReadonlyMap<string, Uint8Array>
   /** Isolated storage namespace for Web clientStorage (host-derived, never raw manifest.id alone). */
   storageScope?: string
   command?: string
@@ -273,7 +273,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   let applying = 0
   const sketchHost = createSketchHostSupport({
     editor, mode, command: options.command, sketchCompatibility: options.sketchCompatibility === true,
-    sketchResources: options.sketchResources, hostLimits,
+    sketchResources: options.sketchResources, sketchBundleFiles: options.sketchBundleFiles, hostLimits,
     commandCount: () => pendingOpCount() + Number(pluginStoreDirty),
     apply: work => { applying += 1; try { work() } finally { applying -= 1 } },
     hasImage: hash => images.has(hash),
@@ -389,7 +389,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         throw error
       }
     }
-    draft = current
+    draft = current; findParentInDoc.invalidate(state.document); findParentInDoc.invalidate(current.document)
     if (draftNeedsLayout) laidOutDraft = null
     return { operations: results }
   }
