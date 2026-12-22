@@ -2,7 +2,7 @@ use super::{Document, Error, FigFiles, Point};
 use serde_json::json;
 
 pub(super) fn page_thumbnail(doc: Document, font: &[u8]) -> Option<Vec<u8>> {
-    if doc.nodes.len() > 1024 {
+    if doc.nodes.len() > 100_000 {
         return None;
     }
     let page = doc.pages.first()?;

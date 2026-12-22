@@ -136,7 +136,11 @@ fn merge_property_values(entry: &mut BTreeMap<String, Value>, incoming: Value) {
     }
 }
 fn descendants(doc: &Document, root: &str) -> Result<Vec<String>, Error> {
-    let mut pending: Vec<&str> = doc.nodes[root].children.iter().map(String::as_str).collect();
+    let mut pending: Vec<&str> = doc.nodes[root]
+        .children
+        .iter()
+        .map(String::as_str)
+        .collect();
     let mut seen: HashSet<&str> = HashSet::with_capacity(pending.len() * 2);
     let mut out = Vec::with_capacity(pending.len());
     while let Some(id) = pending.pop() {
@@ -1327,296 +1331,8 @@ fn apply_layout(
     }
 }
 
-fn set_feature(features: &mut Vec<String>, tag: &str, enabled: bool) {
-    let disabled = format!("-{tag}");
-    features.retain(|feature| feature != tag && feature != &disabled);
-    features.push(if enabled { tag.into() } else { disabled });
-}
-
-fn clear_features(features: &mut Vec<String>, tags: &[&str]) {
-    features.retain(|feature| {
-        !tags
-            .iter()
-            .any(|tag| feature == *tag || feature == &format!("-{tag}"))
-    });
-}
-
-fn set_choice(features: &mut Vec<String>, tags: &[&str], selected: Option<&str>) {
-    clear_features(features, tags);
-    if let Some(tag) = selected {
-        set_feature(features, tag, true);
-    }
-}
-
-fn axis_tag(variation: &Value) -> Option<String> {
-    variation
-        .get("axisTag")
-        .and_then(Value::as_u64)
-        .map(|bits| String::from_utf8_lossy(&(bits as u32).to_be_bytes()).into_owned())
-        .or_else(|| {
-            variation
-                .get("axisName")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        })
-        .filter(|tag| tag.len() == 4 && tag.chars().all(|c| c.is_ascii_alphanumeric()))
-}
-
-fn apply_open_type(
-    style: &mut crate::font::TextStyle,
-    ov: &Value,
-    unsupported: &mut BTreeSet<String>,
-) -> bool {
-    let mut changed = false;
-    let flag = |features: &mut Vec<String>,
-                key: &str,
-                tags: &[&str],
-                unsupported: &mut BTreeSet<String>| {
-        let Some(value) = ov.get(key) else { return };
-        match value.as_bool() {
-            Some(enabled) => {
-                for tag in tags {
-                    set_feature(features, tag, enabled);
-                }
-            }
-            None => {
-                unsupported.insert(key.into());
-            }
-        }
-    };
-    flag(
-        &mut style.features,
-        "fontVariantCommonLigatures",
-        &["liga", "clig"],
-        unsupported,
-    );
-    flag(
-        &mut style.features,
-        "fontVariantContextualLigatures",
-        &["calt"],
-        unsupported,
-    );
-    flag(
-        &mut style.features,
-        "fontVariantDiscretionaryLigatures",
-        &["dlig"],
-        unsupported,
-    );
-    flag(
-        &mut style.features,
-        "fontVariantHistoricalLigatures",
-        &["hlig"],
-        unsupported,
-    );
-    flag(
-        &mut style.features,
-        "fontVariantOrdinal",
-        &["ordn"],
-        unsupported,
-    );
-    flag(
-        &mut style.features,
-        "fontVariantSlashedZero",
-        &["zero"],
-        unsupported,
-    );
-    if ov
-        .get("fontVariantCommonLigatures")
-        .and_then(Value::as_bool)
-        .is_some()
-        || ov
-            .get("fontVariantContextualLigatures")
-            .and_then(Value::as_bool)
-            .is_some()
-        || ov
-            .get("fontVariantDiscretionaryLigatures")
-            .and_then(Value::as_bool)
-            .is_some()
-        || ov
-            .get("fontVariantHistoricalLigatures")
-            .and_then(Value::as_bool)
-            .is_some()
-        || ov
-            .get("fontVariantOrdinal")
-            .and_then(Value::as_bool)
-            .is_some()
-        || ov
-            .get("fontVariantSlashedZero")
-            .and_then(Value::as_bool)
-            .is_some()
-    {
-        changed = true;
-    }
-    if let Some(value) = ov.get("fontVariantNumericFigure") {
-        match value.as_str() {
-            Some("NORMAL") => set_choice(&mut style.features, &["lnum", "onum"], None),
-            Some("LINING") => set_choice(&mut style.features, &["lnum", "onum"], Some("lnum")),
-            Some("OLDSTYLE") => set_choice(&mut style.features, &["lnum", "onum"], Some("onum")),
-            _ => {
-                unsupported.insert("fontVariantNumericFigure".into());
-            }
-        }
-        if value
-            .as_str()
-            .is_some_and(|name| matches!(name, "NORMAL" | "LINING" | "OLDSTYLE"))
-        {
-            changed = true;
-        }
-    }
-    if let Some(value) = ov.get("fontVariantNumericSpacing") {
-        match value.as_str() {
-            Some("NORMAL") => set_choice(&mut style.features, &["pnum", "tnum"], None),
-            Some("PROPORTIONAL") => {
-                set_choice(&mut style.features, &["pnum", "tnum"], Some("pnum"))
-            }
-            Some("TABULAR") => set_choice(&mut style.features, &["pnum", "tnum"], Some("tnum")),
-            _ => {
-                unsupported.insert("fontVariantNumericSpacing".into());
-            }
-        }
-        if value
-            .as_str()
-            .is_some_and(|name| matches!(name, "NORMAL" | "PROPORTIONAL" | "TABULAR"))
-        {
-            changed = true;
-        }
-    }
-    if let Some(value) = ov.get("fontVariantNumericFraction") {
-        match value.as_str() {
-            Some("NORMAL") => set_choice(&mut style.features, &["frac", "afrc"], None),
-            Some("DIAGONAL") => set_choice(&mut style.features, &["frac", "afrc"], Some("frac")),
-            Some("STACKED") => set_choice(&mut style.features, &["frac", "afrc"], Some("afrc")),
-            _ => {
-                unsupported.insert("fontVariantNumericFraction".into());
-            }
-        }
-        if value
-            .as_str()
-            .is_some_and(|name| matches!(name, "NORMAL" | "DIAGONAL" | "STACKED"))
-        {
-            changed = true;
-        }
-    }
-    if let Some(value) = ov.get("fontVariantCaps") {
-        let caps = ["smcp", "c2sc", "pcap", "c2pc", "unic", "titl"];
-        match value.as_str() {
-            Some("NORMAL") => clear_features(&mut style.features, &caps),
-            Some("SMALL") => {
-                clear_features(&mut style.features, &caps);
-                set_feature(&mut style.features, "smcp", true);
-            }
-            Some("ALL_SMALL") => {
-                clear_features(&mut style.features, &caps);
-                set_feature(&mut style.features, "smcp", true);
-                set_feature(&mut style.features, "c2sc", true);
-            }
-            Some("PETITE") => {
-                clear_features(&mut style.features, &caps);
-                set_feature(&mut style.features, "pcap", true);
-            }
-            Some("ALL_PETITE") => {
-                clear_features(&mut style.features, &caps);
-                set_feature(&mut style.features, "pcap", true);
-                set_feature(&mut style.features, "c2pc", true);
-            }
-            Some("UNICASE") => {
-                clear_features(&mut style.features, &caps);
-                set_feature(&mut style.features, "unic", true);
-            }
-            Some("TITLING") => {
-                clear_features(&mut style.features, &caps);
-                set_feature(&mut style.features, "titl", true);
-            }
-            _ => {
-                unsupported.insert("fontVariantCaps".into());
-            }
-        }
-        if value.as_str().is_some_and(|name| {
-            matches!(
-                name,
-                "NORMAL" | "SMALL" | "ALL_SMALL" | "PETITE" | "ALL_PETITE" | "UNICASE" | "TITLING"
-            )
-        }) {
-            changed = true;
-        }
-    }
-    if let Some(value) = ov.get("fontVariantPosition") {
-        match value.as_str() {
-            Some("NORMAL") => clear_features(&mut style.features, &["subs", "sups"]),
-            Some("SUB") => set_choice(&mut style.features, &["subs", "sups"], Some("subs")),
-            Some("SUPER") => set_choice(&mut style.features, &["subs", "sups"], Some("sups")),
-            _ => {
-                unsupported.insert("fontVariantPosition".into());
-            }
-        }
-        if value
-            .as_str()
-            .is_some_and(|name| matches!(name, "NORMAL" | "SUB" | "SUPER"))
-        {
-            changed = true;
-        }
-    }
-    for (key, enabled) in [
-        ("toggledOnOTFeatures", true),
-        ("toggledOffOTFeatures", false),
-    ] {
-        let Some(tags) = ov.get(key) else { continue };
-        let Some(tags) = tags.as_array() else {
-            unsupported.insert(key.into());
-            continue;
-        };
-        let mut applied = false;
-        for tag in tags {
-            let Some(tag) = tag.as_str() else {
-                unsupported.insert(key.into());
-                continue;
-            };
-            let tag = tag.to_ascii_lowercase();
-            if tag.len() == 4 && tag.chars().all(|c| c.is_ascii_alphanumeric()) {
-                set_feature(&mut style.features, &tag, enabled);
-                applied = true;
-            } else {
-                unsupported.insert(key.into());
-            }
-        }
-        changed |= applied;
-    }
-    if let Some(variations) = ov.get("fontVariations") {
-        let Some(variations) = variations.as_array() else {
-            unsupported.insert("fontVariations".into());
-            return changed;
-        };
-        for variation in variations {
-            let Some(value) = variation.get("value").and_then(Value::as_f64) else {
-                unsupported.insert("fontVariations".into());
-                continue;
-            };
-            let Some(tag) = axis_tag(variation) else {
-                unsupported.insert("fontVariations".into());
-                continue;
-            };
-            if tag.eq_ignore_ascii_case("wght") {
-                if (1. ..=1000.).contains(&value) {
-                    style.weight = value as f32;
-                    changed = true;
-                } else {
-                    unsupported.insert("fontVariations".into());
-                }
-                continue;
-            }
-            if value.is_finite() && value.abs() <= 10_000. {
-                style.variations.retain(|axis| axis.tag != tag);
-                style
-                    .variations
-                    .push(crate::font::TextVariation { tag, value });
-                changed = true;
-            } else {
-                unsupported.insert("fontVariations".into());
-            }
-        }
-    }
-    changed
-}
+mod open_type;
+use open_type::apply_open_type;
 
 fn apply_text(
     fields: &mut BTreeMap<String, Value>,
@@ -2687,24 +2403,28 @@ pub(super) fn import(
                     .get("id")
                     .map(guid_string)
                     .ok_or_else(|| Error::Malformed("component slot id missing".into()))?;
-                let slot_target = prop_refs
-                    .as_ref()
-                    .and_then(|refs| refs.get(&key))
-                    .and_then(|entries| {
-                        entries.iter().find_map(|&(target, field)| {
-                            if !matches!(field, Some("SLOT_CONTENT_ID" | "COMPONENT_PROP_SLOT") | None) {
-                                return None;
-                            }
-                            let node = doc.nodes.get(target)?;
-                            if !matches!(node.kind.as_str(), "frame" | "group" | "section")
-                                || node.instance.is_some()
-                                || target == id.as_str()
-                            {
-                                return None;
-                            }
-                            Some(target)
-                        })
-                    });
+                let slot_target =
+                    prop_refs
+                        .as_ref()
+                        .and_then(|refs| refs.get(&key))
+                        .and_then(|entries| {
+                            entries.iter().find_map(|&(target, field)| {
+                                if !matches!(
+                                    field,
+                                    Some("SLOT_CONTENT_ID" | "COMPONENT_PROP_SLOT") | None
+                                ) {
+                                    return None;
+                                }
+                                let node = doc.nodes.get(target)?;
+                                if !matches!(node.kind.as_str(), "frame" | "group" | "section")
+                                    || node.instance.is_some()
+                                    || target == id.as_str()
+                                {
+                                    return None;
+                                }
+                                Some(target)
+                            })
+                        });
                 let nested_with_existing_slot = |candidate: &str, existing: &BTreeSet<String>| {
                     let mut cur = parent_of_all.get(candidate).map(String::as_str);
                     let mut hops = 0usize;
@@ -2950,7 +2670,13 @@ pub(super) fn import(
             .into(),
         );
     }
-    import_component_set_properties_indexed(doc, records, &parent_of_all, &symbol_descendants, notes)?;
+    import_component_set_properties_indexed(
+        doc,
+        records,
+        &parent_of_all,
+        &symbol_descendants,
+        notes,
+    )?;
     let variables = variables_from(records);
     let targets = OverrideTargets::build(doc, records, &symbol_descendants);
     let mut unsupported = BTreeSet::new();
@@ -3107,75 +2833,76 @@ pub(super) fn import(
                 || ov.get("componentPropAssignments").is_some()
         });
         if may_swap {
-        for _pass in 0..8 {
-            let before_len = swapped_by_path.len();
-            for ov in &raw_overrides {
-                let mut orig = ov
-                    .get("guidPath")
-                    .and_then(|v| v.get("guids"))
-                    .and_then(Value::as_array)
-                    .map(|gs| gs.iter().map(guid_string).collect::<Vec<_>>().join("/"))
-                    .or_else(|| ov.get("overrideKey").map(guid_string))
-                    .unwrap_or_else(|| "$root".into());
-                if orig.is_empty() {
-                    orig = "$root".into();
-                }
-                let Some(resolved_path) =
-                    targets.resolve(doc, records, &component_id, &orig, &swapped_by_path)
-                else {
-                    continue;
-                };
-                for swap_key in ["overriddenSymbolID", "symbolID"] {
-                    if let Some(val) = ov.get(swap_key) {
-                        let swapped = guid_string(val);
-                        if doc
-                            .nodes
-                            .get(&swapped)
-                            .is_some_and(|n| n.component.is_some())
-                        {
-                            swapped_by_path.insert(resolved_path.clone(), swapped);
+            for _pass in 0..8 {
+                let before_len = swapped_by_path.len();
+                for ov in &raw_overrides {
+                    let mut orig = ov
+                        .get("guidPath")
+                        .and_then(|v| v.get("guids"))
+                        .and_then(Value::as_array)
+                        .map(|gs| gs.iter().map(guid_string).collect::<Vec<_>>().join("/"))
+                        .or_else(|| ov.get("overrideKey").map(guid_string))
+                        .unwrap_or_else(|| "$root".into());
+                    if orig.is_empty() {
+                        orig = "$root".into();
+                    }
+                    let Some(resolved_path) =
+                        targets.resolve(doc, records, &component_id, &orig, &swapped_by_path)
+                    else {
+                        continue;
+                    };
+                    for swap_key in ["overriddenSymbolID", "symbolID"] {
+                        if let Some(val) = ov.get(swap_key) {
+                            let swapped = guid_string(val);
+                            if doc
+                                .nodes
+                                .get(&swapped)
+                                .is_some_and(|n| n.component.is_some())
+                            {
+                                swapped_by_path.insert(resolved_path.clone(), swapped);
+                            }
                         }
                     }
-                }
-                if let Some(raw_assigns) = ov.get("componentPropAssignments") {
-                    let tid = target_id(&resolved_path, &component_id);
-                    if let Some(nested_props) = override_property_map(
-                        doc,
-                        records,
-                        &properties,
-                        &resolved_path,
-                        true,
-                        &tid,
-                        &swapped_by_path,
-                    ) {
-                        for assignment in raw_assigns.as_array().into_iter().flatten() {
-                            if let Some(k) = assignment.get("defID").map(guid_string)
-                                && let Some(prop) = nested_props.get(&k)
-                                && prop.kind == PropertyKind::InstanceSwap
-                                && let Some(val) = accepted_assignment(doc, &prop.kind, assignment)
-                                && let Some(swapped) = val.as_str()
-                            {
-                                for tk in
-                                    std::iter::once(&prop.target_key).chain(&prop.also_targets)
+                    if let Some(raw_assigns) = ov.get("componentPropAssignments") {
+                        let tid = target_id(&resolved_path, &component_id);
+                        if let Some(nested_props) = override_property_map(
+                            doc,
+                            records,
+                            &properties,
+                            &resolved_path,
+                            true,
+                            &tid,
+                            &swapped_by_path,
+                        ) {
+                            for assignment in raw_assigns.as_array().into_iter().flatten() {
+                                if let Some(k) = assignment.get("defID").map(guid_string)
+                                    && let Some(prop) = nested_props.get(&k)
+                                    && prop.kind == PropertyKind::InstanceSwap
+                                    && let Some(val) =
+                                        accepted_assignment(doc, &prop.kind, assignment)
+                                    && let Some(swapped) = val.as_str()
                                 {
-                                    if !tk.is_empty() {
-                                        let full = if resolved_path == "$root" {
-                                            tk.clone()
-                                        } else {
-                                            format!("{resolved_path}/{tk}")
-                                        };
-                                        swapped_by_path.insert(full, swapped.to_string());
+                                    for tk in
+                                        std::iter::once(&prop.target_key).chain(&prop.also_targets)
+                                    {
+                                        if !tk.is_empty() {
+                                            let full = if resolved_path == "$root" {
+                                                tk.clone()
+                                            } else {
+                                                format!("{resolved_path}/{tk}")
+                                            };
+                                            swapped_by_path.insert(full, swapped.to_string());
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
+                if swapped_by_path.len() == before_len {
+                    break;
+                }
             }
-            if swapped_by_path.len() == before_len {
-                break;
-            }
-        }
         }
 
         let mut overrides: Overrides = BTreeMap::new();
@@ -3489,8 +3216,12 @@ pub(super) fn import(
                             unsupported.insert("arcData".into());
                         }
                     }
-                    "prototypeInteractions" if value.is_array() => { fields.insert(key.clone(), value.clone()); }
-                    "prototypeInteractions" => { unsupported.insert(key.clone()); }
+                    "prototypeInteractions" if value.is_array() => {
+                        fields.insert(key.clone(), value.clone());
+                    }
+                    "prototypeInteractions" => {
+                        unsupported.insert(key.clone());
+                    }
                     "name" | "visible" | "locked" | "mask" => {
                         unsupported.insert(key.clone());
                     }
@@ -3954,7 +3685,10 @@ fn apply_uniform_scale_overrides(
                 changed = true;
             }
             if changed {
-                entry.insert("sizing".into(), crate::layout::override_sizing_value(Some(&s)).expect("validated sizing"));
+                entry.insert(
+                    "sizing".into(),
+                    crate::layout::override_sizing_value(Some(&s)).expect("validated sizing"),
+                );
             }
         }
         if !entry.contains_key("effects") && !tpl.effects.is_empty() {

@@ -27,6 +27,7 @@ import type { DesignDocument, DesignNode, Matrix, Point } from './model'
 import {
   ellipseArcClosed,
   ellipseHandlePoints,
+  polygonCornerRadiusHandlePoint,
   rectangleCornerIndices,
   showEllipseHandles,
   showPolygonStarHandles,
@@ -193,7 +194,15 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
             handles.push(
               {
                 field: 'cornerRadius',
-                point: { x: n.width / 2, y: Math.min(n.height / 3, 12 + (n.cornerRadius ?? 0)) },
+                point: polygonCornerRadiusHandlePoint(
+                  n.width,
+                  n.height,
+                  n.points,
+                  n.kind === 'star' ? 'star' : 'polygon',
+                  n.innerRadius,
+                  n.cornerRadius ?? 0,
+                  n.smoothing,
+                ),
                 history: '拖动调整顶点圆角',
                 title: chromeCopy.cornerRadiusHandle,
               },

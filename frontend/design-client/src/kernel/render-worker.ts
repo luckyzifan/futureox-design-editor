@@ -605,7 +605,7 @@ function sceneImageHydration(kernel: RenderKernel, current: () => boolean) {
     // before consulting the optional upload hint; a previous lane's owner must
     // never suppress this lane's resource preparation.
     renderingImages = { ...context, current: requestCurrent }
-    await failureAttempt(6, () => hydration.hydrate(scene, requestCurrent, uri => gpu?.hasUploadedImageSource(scene, uri) === true))
+    await failureAttempt(6, () => hydration.hydrate(scene, requestCurrent, (uri, level) => gpu?.hasUploadedImageSource(scene, uri, level) === true))
     terminalDiagnostics.record('hydrate',{requestId:diagnosticRequestId,durationMs:performance.now()-hydrationStarted})
     // RenderWorkQueue owns the entire gpu.render promise. Its only priority
     // yield is after completed tile delivery, so another lane cannot rebind

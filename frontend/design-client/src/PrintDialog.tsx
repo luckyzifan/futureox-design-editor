@@ -217,13 +217,15 @@ export function PrintDialog({
         if (signal.aborted) throw new Error(tx('打印已取消', 'Printing cancelled'))
         if (!asset.blob.size) throw new Error(tx(`无法渲染「${plan.title}」`, `Could not render "${plan.title}".`))
         const dataUrl = await blobToDataUrl(asset.blob)
+        const logicalWidth = asset.width && scale > 0 ? asset.width / scale : plan.width
+        const logicalHeight = asset.height && scale > 0 ? asset.height / scale : plan.height
         deliver({
           id: plan.id,
           title: plan.title,
           pageName: plan.pageName,
           dataUrl,
-          width: asset.width ?? plan.width,
-          height: asset.height ?? plan.height,
+          width: logicalWidth,
+          height: logicalHeight,
         }, index)
       }
       return rendered

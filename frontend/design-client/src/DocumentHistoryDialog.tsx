@@ -387,43 +387,47 @@ export function DocumentHistoryDialog({
               </div>
             </form>
           )}
-          {page && page.entries.length >= 2 && (
+          {page && (
             <div className="dialog-card" aria-label={tx('任意两版对比', 'Compare any two versions')}>
               <div className="dialog-row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12 }}>
-                  <span>{tx('基线 A', 'Base A')}</span>
-                  <AppSelect
-                    ariaLabel={tx('比较基线版本 A', 'Compare base revision A')}
-                    disabled={busy}
-                    value={compareFrom === '' ? '' : String(compareFrom)}
-                    options={compareOptions}
-                    onChange={next => setCompareFrom(next ? Number(next) : '')}
-                  />
-                </label>
-                <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12 }}>
-                  <span>{tx('目标 B', 'Target B')}</span>
-                  <AppSelect
-                    ariaLabel={tx('比较目标版本 B', 'Compare target revision B')}
-                    disabled={busy}
-                    value={compareTo === '' ? '' : String(compareTo)}
-                    options={compareOptions}
-                    onChange={next => setCompareTo(next ? Number(next) : '')}
-                  />
-                </label>
-                <button
-                  type="button"
-                  className="dialog-btn"
-                  disabled={busy || compareFrom === '' || compareTo === '' || compareFrom === compareTo}
-                  onClick={() => void guarded(() => compareRevisions(Number(compareFrom), Number(compareTo)))}
-                >
-                  {tx('对比所选版本', 'Compare A vs B')}
-                </button>
-                {history.loadNodes && selection.length > 0 && selection.length <= resourceLimits().maxHistorySelectionLayers && (
-                  <button type="button" className="dialog-btn"
-                    disabled={busy || !compareFrom || !compareTo || compareFrom === compareTo}
-                    onClick={() => void guarded(compareSelection)}>
-                    {tx('只对比所选图层属性', 'Compare selected layer properties')}
-                  </button>
+                {page.entries.length >= 2 && (
+                  <>
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12 }}>
+                      <span>{tx('基线 A', 'Base A')}</span>
+                      <AppSelect
+                        ariaLabel={tx('比较基线版本 A', 'Compare base revision A')}
+                        disabled={busy}
+                        value={compareFrom === '' ? '' : String(compareFrom)}
+                        options={compareOptions}
+                        onChange={next => setCompareFrom(next ? Number(next) : '')}
+                      />
+                    </label>
+                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12 }}>
+                      <span>{tx('目标 B', 'Target B')}</span>
+                      <AppSelect
+                        ariaLabel={tx('比较目标版本 B', 'Compare target revision B')}
+                        disabled={busy}
+                        value={compareTo === '' ? '' : String(compareTo)}
+                        options={compareOptions}
+                        onChange={next => setCompareTo(next ? Number(next) : '')}
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      className="dialog-btn"
+                      disabled={busy || compareFrom === '' || compareTo === '' || compareFrom === compareTo}
+                      onClick={() => void guarded(() => compareRevisions(Number(compareFrom), Number(compareTo)))}
+                    >
+                      {tx('对比所选版本', 'Compare A vs B')}
+                    </button>
+                    {history.loadNodes && selection.length > 0 && selection.length <= resourceLimits().maxHistorySelectionLayers && (
+                      <button type="button" className="dialog-btn"
+                        disabled={busy || !compareFrom || !compareTo || compareFrom === compareTo}
+                        onClick={() => void guarded(compareSelection)}>
+                        {tx('只对比所选图层属性', 'Compare selected layer properties')}
+                      </button>
+                    )}
+                  </>
                 )}
                 <label style={{ marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 12 }}>
                   <input

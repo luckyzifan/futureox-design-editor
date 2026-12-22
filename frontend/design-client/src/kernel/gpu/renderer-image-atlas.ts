@@ -15,6 +15,11 @@ import { compactSourceAxes, hostedDenseByteFrame, readDenseSourceGrid, readDense
 import { copySourceWindow, sourceImageWindow } from './source-image-window'
 import {ATLAS_MAX_IMAGE, ATLAS_PAD, ATLAS_SIDE, isLevelKey, type AtlasPage, type Surface, type GpuRendererHost } from './renderer-surface-math'
 import { rect, type GpuNode, type GpuScene, type GpuPaint, type Rect, type Texture } from './types'
+function traceImageCache(fields: Record<string, number>) {
+  // Optional tracing cannot change texture ownership or a failed transfer.
+  try { recordGpuDiagnostic('cache', fields) } catch { /* isolated sink */ }
+}
+
 export function staticImageSourceDescriptor(this: GpuRendererHost, uri: string, level: number, intoAtlas: boolean, adjust?: ImageAdjust) {
     if (import.meta.env.VITE_DESIGN_STATIC_IMAGE_BLUR_CACHE !== '1' || level !== 0 || intoAtlas ||
       this.driver.name !== 'webgpu' || !this.driver.managed || this.driver.displayMath) return
@@ -79,9 +84,9 @@ export function uploadImage(this: GpuRendererHost, uri: string, level: number, i
           chunks++;pixels+=values.length/4;maximum=Math.max(maximum,values.byteLength)
         }}
         try {const texture=this.driver.uploadLinearRows(image.width,image.height,adjusted());complete=true;return texture}
-        finally {if(gpuDiagnosticsEnabled())try{recordGpuDiagnostic('cache',{width:image.width,height:image.height,
+        finally {if(gpuDiagnosticsEnabled()) traceImageCache({width:image.width,height:image.height,
           imageRowChunks:chunks,imageRowPixels:pixels,imageRowMaxBytes:maximum,imageRowReason:image.linearRowReason??0,
-          imageRowOutcome:complete?1:2,durationMs:performance.now()-started})}catch{/* diagnostics never change upload ownership */}}
+          imageRowOutcome:complete?1:2,durationMs:performance.now()-started})}
       })() : this.driver.uploadLinear(bakeFloats(image.pixels), image.width, image.height)
       const descriptor = this.staticImageSourceDescriptor(uri, level, intoAtlas, adjust), proof = this.driver.imageTableRange?.(texture)
       if (descriptor && proof) this.staticImageBlurs.registerUpload(texture, proof, descriptor.uri, descriptor.policy)
@@ -238,7 +243,10 @@ export function imageFor(this: GpuRendererHost, uri: string, level = 0, intoAtla
     const key = this.imageKey(uri, level, intoAtlas, adjust)
     let surface = this.images.get(key)
     if (!surface) {
+      const trace = gpuDiagnosticsEnabled(), start = trace ? performance.now() : 0
       surface = this.uploadImage(uri, level, intoAtlas, adjust)
+      // Includes decode, adjustments and driver enqueue, not GPU completion.
+      if (trace) traceImageCache({ imageUploadCount: 1, imageMipLevel: level, imageUploadWallMs: performance.now() - start })
       surface.imageUri=uri
       this.images.set(key, surface)
       this.imageAssetCounters.uploads++
@@ -576,6 +584,15 @@ export class ResidentImages extends ReverseIndexMap<string, Surface, string> {
     const id = '@image/' + ++this.next
     this.ids.set(uri, id)
     return id
+  }
+  // A window or an adjacent mip cannot stand in for this decoded plane.
+  // A miss must not mint a long-lived alias just to probe the cache.
+  hasLevel(uri: string, level: number) {
+    if (!level && this.has(uri)) return true
+    const base = uri.length < 256 ? uri : this.ids.get(uri)
+    if (!base) return false
+    const key = base + '#' + level
+    return this.has(key) || this.has(key + '@a')
   }
   pruneIds(needed: ReadonlySet<string>) {
     for (const uri of this.ids.keys()) {

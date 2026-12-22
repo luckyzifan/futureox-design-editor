@@ -13,7 +13,8 @@ import {
   requiresSpatialRaster,
   type KernelPdfBookPageSpec,
 } from './kernel/picking'
-import type { DesignDocument, Matrix } from './model'
+import { displayedLayerChildren } from './layer-order'
+import type { DesignDocument, DesignNode, Matrix } from './model'
 import { expandRepeats } from './repeat-transforms'
 
 export type FramePdfOrder =
@@ -119,9 +120,6 @@ export function sortExportablePdfFrames(
   if (order === 'layer-order') {
     return list.sort((a, b) => a.layerIndex - b.layerIndex || a.id.localeCompare(b.id))
   }
-  if (order === 'reverse-layer-order') {
-    return list.sort((a, b) => b.layerIndex - a.layerIndex || a.id.localeCompare(b.id))
-  }
   const byPage = new Map<string, { minLayer: number; frames: ExportablePdfFrame[] }>()
   for (const frame of list) {
     const group = byPage.get(frame.pageId)
@@ -132,10 +130,14 @@ export function sortExportablePdfFrames(
       byPage.set(frame.pageId, { minLayer: frame.layerIndex, frames: [frame] })
     }
   }
+  const pageGroups = [...byPage.values()].sort((a, b) => a.minLayer - b.minLayer)
+  if (order === 'reverse-layer-order') {
+    return pageGroups.flatMap(group =>
+      [...group.frames].sort((a, b) => b.layerIndex - a.layerIndex || a.id.localeCompare(b.id)),
+    )
+  }
   const axis = order === 'reading-column' ? 'column' : 'row'
-  return [...byPage.values()]
-    .sort((a, b) => a.minLayer - b.minLayer)
-    .flatMap(group => sortPageReadingOrder(group.frames, axis))
+  return pageGroups.flatMap(group => sortPageReadingOrder(group.frames, axis))
 }
 
 export function collectExportablePdfFrames(
@@ -149,15 +151,15 @@ export function collectExportablePdfFrames(
   let layerIndex = 0
   for (const page of pages) {
     const entries = new Map(scene(doc, page.id).map(entry => [entry.id, entry]))
-    const visitRoots = (children: readonly string[]) => {
-      for (const id of children) {
+    const visitRoots = (children: readonly string[], container?: DesignNode) => {
+      for (const id of displayedLayerChildren(container, children)) {
         const current = doc.nodes[id]
         if (!current || !current.visible) continue
         if (current.kind === 'section') {
-          visitRoots(current.children)
+          visitRoots(current.children, current)
           continue
         }
-        if (current.kind !== 'frame') continue
+        if (current.kind !== 'frame' || current.componentSet) continue
         const entry = entries.get(id)
         const bounds = entry?.bounds ?? {
           x: current.transform[4],

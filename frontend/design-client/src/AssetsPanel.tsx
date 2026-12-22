@@ -1,5 +1,5 @@
 import { memo, useMemo, useState } from 'react'
-import { ChevronDown, ChevronRight, LibraryBig, Search } from 'lucide-react'
+import { ChevronDown, ChevronRight, Folder, LayoutGrid, LibraryBig, List, Search } from 'lucide-react'
 import { ActionContextMenu } from './ActionContextMenu'
 import type { Editor } from './engine'
 import { componentSources, family } from './components'
@@ -16,6 +16,7 @@ import type { DesignDocument, DesignNode } from './model'
 type AssetGroup = {
   key: string
   name: string
+  kind: 'set' | 'folder'
   items: DesignNode[]
 }
 
@@ -41,6 +42,7 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
   const { tr } = usePropertyText()
   const { locale } = useInterfacePreferences()
   const [search, setSearch] = useState('')
+  const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid')
   const [collapsedSets, setCollapsedSets] = useState<Record<string, boolean>>({})
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
@@ -65,10 +67,10 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
     () => new Map(indexedSources.map(entry => [entry.node.id, entry.setNode])),
     [indexedSources],
   )
-  const { groups, singles } = useMemo(() => {
+  const { setCards, folders, singles } = useMemo(() => {
     const needle = search.toLowerCase()
     const bySet = new Map<string, AssetGroup>()
-    const prefixBuckets = new Map<string, DesignNode[]>()
+    const folderBuckets = new Map<string, DesignNode[]>()
     const ungrouped: DesignNode[] = []
     for (const entry of indexedSources) {
       if (needle && !entry.searchText.includes(needle)) continue
@@ -77,24 +79,27 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
         const key = `set:${setNode.id}`
         const existing = bySet.get(key)
         if (existing) existing.items.push(item)
-        else bySet.set(key, { key, name: setNode.name, items: [item] })
+        else bySet.set(key, { key, name: setNode.name, kind: 'set', items: [item] })
         continue
       }
-      const slash = item.name.indexOf('/')
-      const prefix = slash > 0 ? item.name.slice(0, slash).trim() : ''
-      if (prefix) {
-        const bucket = prefixBuckets.get(prefix)
+      const lastSlash = item.name.lastIndexOf('/')
+      const folderPath = lastSlash > 0
+        ? item.name.slice(0, lastSlash).split('/').map(s => s.trim()).filter(Boolean).join(' / ')
+        : ''
+      if (folderPath) {
+        const bucket = folderBuckets.get(folderPath)
         if (bucket) bucket.push(item)
-        else prefixBuckets.set(prefix, [item])
+        else folderBuckets.set(folderPath, [item])
       } else {
         ungrouped.push(item)
       }
     }
-    for (const [prefix, bucket] of prefixBuckets) {
-      if (bucket.length >= 2) bySet.set(`prefix:${prefix}`, { key: `prefix:${prefix}`, name: prefix, items: bucket })
+    const folderGroups: AssetGroup[] = []
+    for (const [folderPath, bucket] of folderBuckets) {
+      if (bucket.length >= 2) folderGroups.push({ key: `folder:${folderPath}`, name: folderPath, kind: 'folder', items: bucket })
       else ungrouped.push(...bucket)
     }
-    return { groups: [...bySet.values()], singles: ungrouped }
+    return { setCards: [...bySet.values()], folders: folderGroups, singles: ungrouped }
   }, [indexedSources, search])
   const currentMenu = menu && editor.sessionGeneration === menu.session &&
     doc.id === menu.document && editor.state.page === menu.page && doc.nodes[menu.id]?.component ? menu : null
@@ -244,6 +249,12 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
         {onOpenLibraries && <Search size={15} aria-hidden="true" />}
         <input aria-label={tr('搜索组件')} placeholder={tr('搜索本地组件…')} value={search}
           onChange={event => setSearch(event.currentTarget.value)} />
+        <button type="button" className="icon-btn" data-testid="assets-view-toggle"
+          aria-label={({ en: viewMode === 'grid' ? 'Switch to list view' : 'Switch to grid view', 'zh-CN': viewMode === 'grid' ? '切换列表视图' : '切换网格视图' })[locale]}
+          aria-pressed={viewMode === 'list'}
+          onClick={() => setViewMode(prev => prev === 'grid' ? 'list' : 'grid')}>
+          {viewMode === 'grid' ? <List size={14} aria-hidden="true" /> : <LayoutGrid size={14} aria-hidden="true" />}
+        </button>
       </div>
       {onOpenLibraries && <button type="button" className="assets-library-entry" onClick={onOpenLibraries}>
         <LibraryBig size={15} aria-hidden="true" />{locale === 'en' ? 'Libraries' : '资源库'}
@@ -256,10 +267,45 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
         {tr('◇ 从选择创建组件')}
       </button>
       {!onOpenLibraries && <p className="muted">{tr('点击插入，或拖入画布')}</p>}
-      {groups.map(group => {
-        const expanded = !collapsedSets[group.key]
+      <div className={`assets-collection assets-view-${viewMode}`} data-assets-view={viewMode}>
+      {setCards.map(group => {
+        const representative = group.items[0]
+        if (!representative) return null
+        const badgeText = ({ en: `${group.items.length} ${group.items.length === 1 ? 'variant' : 'variants'}`, 'zh-CN': `${group.items.length} 个变体` })[locale]
         return (
-          <div key={group.key} className="component-set-group" data-testid="component-set-group">
+          <div key={group.key} className="component-set-group" data-testid="component-set-group" data-asset-kind="component-set">
+            <button
+              type="button"
+              className="component-asset has-preview"
+              draggable
+              aria-label={group.name}
+              onContextMenu={event => {
+                event.preventDefault()
+                event.stopPropagation()
+                openMenu(representative.id, event.currentTarget, event.clientX, event.clientY)
+              }}
+              onDragStart={e => {
+                beginComponentDrag(editor, representative.id)
+                e.dataTransfer.setData('application/x-forma-component', representative.id)
+                e.dataTransfer.effectAllowed = 'copy'
+              }}
+              onDragEnd={() => endComponentDrag()}
+              onClick={() => editor.insertComponent(representative.id)}
+            >
+              <ComponentMiniPreview doc={doc} item={representative} />
+              <span className="component-asset-meta">
+                <strong title={group.name} data-component-icon="main"><span aria-hidden="true">❖</span> {group.name}</strong>
+                <span className="component-variant-badge" data-testid="component-variant-badge">{badgeText}</span>
+              </span>
+            </button>
+          </div>
+        )
+      })}
+      {folders.map(group => {
+        const expanded = !collapsedSets[group.key]
+        const countText = ({ en: `${group.items.length}`, 'zh-CN': `${group.items.length} 个组件` })[locale]
+        return (
+          <div key={group.key} className="component-folder-group" data-testid="component-folder-group" data-asset-kind="folder">
             <button
               type="button"
               className="component-set-header"
@@ -267,22 +313,24 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
               onClick={() => setCollapsedSets(prev => ({ ...prev, [group.key]: !prev[group.key] }))}
             >
               {expanded ? <ChevronDown size={13} aria-hidden="true" /> : <ChevronRight size={13} aria-hidden="true" />}
-              <span className="component-set-title" title={group.name}>❖ {group.name}</span>
-              <span className="component-variant-badge" data-testid="component-variant-badge">
-                {locale === 'en'
-                  ? `${group.items.length} ${group.items.length === 1 ? 'variant' : 'variants'}`
-                  : `${group.items.length} 个变体`}
-              </span>
+              <Folder size={13} aria-hidden="true" />
+              <span className="component-set-title" title={group.name}>{group.name}</span>
+              <span className="component-folder-count">{countText}</span>
             </button>
             {expanded && (
               <div className="component-set-variants">
-                {group.items.map(item => renderCard(item, group.key.startsWith('prefix:') ? group.name : undefined))}
+                {group.items.map(item => {
+                  const lastSlash = item.name.lastIndexOf('/')
+                  const leafPrefix = lastSlash > 0 ? item.name.slice(0, lastSlash) : undefined
+                  return renderCard(item, leafPrefix)
+                })}
               </div>
             )}
           </div>
         )
       })}
       {singles.map(item => renderCard(item))}
+      </div>
       {currentMenu && (() => {
         const assetNode = doc.nodes[currentMenu.id]
         const assetLocked = !assetNode || assetNode.locked || editor.state.busy || editor.interactionActive
@@ -303,7 +351,7 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
           </button>
         </ActionContextMenu>
       })()}
-      {!groups.length && !singles.length && <div className="assets-empty">
+      {!setCards.length && !folders.length && !singles.length && <div className="assets-empty">
         <p className="muted">{tr('暂无匹配的组件')}</p>
         <div className="assets-empty-actions">
           {onOpenLibraries && <button type="button" onClick={onOpenLibraries}>{locale === 'en' ? 'Browse libraries' : '浏览资源库'}</button>}

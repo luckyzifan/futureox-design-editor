@@ -43,6 +43,8 @@ import { useSketchStyleOptions } from './StylePropertyRow'
 import { SketchSourceOverrideSettings } from './SketchSourceOverrideSettings'
 import { isEffectivelyLocked } from './layer-lock'
 import { dispatchEditorCommand } from './editor-commands'
+import { sketchSelectionCommands } from './canvas-menu-model'
+import { MultiSelectionCornerControls, MultiSelectionPrimitiveFields } from './MultiSelectionShapeControls'
 import { Crosshair, Eye, EyeOff, LayoutTemplate, Link2, LockKeyhole, RotateCw, Unlink2, UnlockKeyhole } from 'lucide-react'
 import { LayerVariableModes } from './LayerVariableModes'
 import { selectionFillRuleState, setSelectionFillRule, type VectorFillRule } from './vector-fill-rule'
@@ -67,10 +69,9 @@ function SharedTextFontControl({ editor, nodes }: { editor: Editor; nodes: Desig
   const missing = [...new Set(requests
     .filter(request => request.digest || !resolveListedFace(request.name, localFonts))
     .map(request => request.name))]
-  if (fontId === undefined) return <p className="figma-type-mixed">{tr('混合字体')}</p>
   const apply = (selection: ResolvedFontSelection) => {
     const result = applySelectionFont(editor, ids, selection.fontId,
-      { weight: selection.weight, italic: selection.italic }, selection.resource)
+      { weight: selection.weight, italic: selection.italic, detachSharedStyle: true }, selection.resource)
     if (result.status === 'blocked' || result.status === 'rejected') editor.notify(result.message)
   }
   const importFiles = async (selectedFiles: FileList | File[]) => {
@@ -92,7 +93,8 @@ function SharedTextFontControl({ editor, nodes }: { editor: Editor; nodes: Desig
     } finally { request.finish() }
   }
   return <>
-    <FigmaFontPicker editor={editor} docFonts={doc.fonts} activeFontId={fontId}
+    <FigmaFontPicker editor={editor} docFonts={doc.fonts} activeFontId={fontId ?? 'default'}
+      mixed={fontId === undefined}
       activeWeight={weights.size === 1 ? [...weights][0] : 400}
       activeItalic={italicSet.size === 1 ? [...italicSet][0] : false}
       onSelectResolved={apply} onImportFiles={importFiles} />
@@ -221,6 +223,10 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
   })
   const anyLocked = useMemo(() => nodes.some(node => isEffectivelyLocked(baseDoc, node.id, parents)), [baseDoc, nodes, parents])
   const structureDisabled = editor.state.busy || editor.interactionActive || anyLocked
+  const canCombine = useMemo(() => sketchSelectionCommands(editor).canCombine, [editor, baseDoc, nodes, structureDisabled])
+  useEffect(() => {
+    if (!canCombine && booleanOpen) setBooleanMenu(null)
+  }, [canCombine, booleanOpen])
   const showComponentOptions = nodes.length > 1 && editor.topSelection(true).length === nodes.length &&
     nodes.every(n => n.kind !== 'section' && !n.component && !n.componentSet && !n.instance && !n.instanceOrigin)
   const componentOptionsLabel = locale === 'en' ? 'Create component options' : '创建组件选项'
@@ -310,8 +316,10 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
   }, [sharedTextValue, textIds.join(',')])
   const textSizing = textNodes.length === nodes.length && <TextSizingControls editor={editor} nodes={textNodes} sketch={sketch} />
   const roundedLayers = nodes.every(node => ROUNDED_RADIUS_KINDS.has(node.kind))
-  const cornerRadii = roundedLayers ? nodes.map(node => node.radii.map(radius => radius * readUnits(node.id).style)) : []
-  const cornerRadius = roundedLayers ? commonValue(cornerRadii.map(values => commonValue(values))) : undefined
+  const primitiveShapeLayers = nodes.every(node => node.kind === 'polygon' || node.kind === 'star')
+  const primitiveShapeControls = primitiveShapeLayers && (
+    <MultiSelectionPrimitiveFields nodes={nodes} readUnits={readUnits} tr={tr} update={update} />
+  )
   const fillRuleState = selectionFillRuleState(editor.state.doc, ids, parents)
   const componentOptionsControl = showComponentOptions && <>
     <button type="button" aria-label={componentOptionsLabel} title={componentOptionsLabel}
@@ -340,12 +348,13 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
         ref={booleanTriggerRef}
         type="button"
         data-testid="figma-quick-boolean"
-        disabled={structureDisabled}
+        disabled={structureDisabled || !canCombine}
         aria-label={locale === 'en' ? 'Boolean groups' : '布尔组合'}
         title={locale === 'en' ? 'Boolean groups' : '布尔组合'}
         aria-haspopup="menu"
         aria-expanded={booleanOpen}
         onClick={event => {
+          if (structureDisabled || !canCombine) return
           if (booleanOpen) { setBooleanMenu(null); return }
           const box = event.currentTarget.getBoundingClientRect()
           // The body portal scales the menu visually; reserve the scaled size
@@ -461,13 +470,13 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
         {!sketch && <><h3>{tr('位置')}</h3><AlignmentControls editor={editor} compact /></>}
         {position}
         {rotationControls}
-        {sketch && <>{dimensions}{textSizing}</>}
+        {sketch && <>{dimensions}{primitiveShapeControls}{textSizing}</>}
       </section>
       {!sketch && <section className="layout-panel" data-property-section="layout">
         <h3>{tr('布局')}<span className="inspector-heading-actions">{nodes.some(node => node.kind === 'frame') && <FigmaMultiSharedStylePicker editor={editor} nodes={nodes.filter(node => node.kind === 'frame')} field="layoutGrids" />}<button type="button" disabled={structureDisabled}
           aria-label={tr('添加自动布局')} title={tr('添加自动布局')}
           onClick={() => void dispatchEditorCommand(editor, 'auto-layout')}><LayoutTemplate size={15} /></button></span></h3>
-        {dimensions}<MultiSelectionLayoutControls editor={editor} nodes={nodes} />{textSizing}
+        {dimensions}{primitiveShapeControls}<MultiSelectionLayoutControls editor={editor} nodes={nodes} />{textSizing}
       </section>}
       </fieldset>
       </fieldset>
@@ -476,19 +485,20 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
         <h3>{tr('外观')}</h3>
         <fieldset className="sketch-locked-fieldset" disabled={sketch && (anyLocked || sketchLocked)}>
         {!sketch && <LayerVariableModes editor={editor} ids={ids} />}
-        <div className={sketch ? undefined : 'multi-appearance-row'}>
-          {metricField('opacity', '透明度 %')}
-          {roundedLayers && <MixedNumberField label={tr('圆角')} caption="⌜" historyLabel="圆角" unit="length" diagnosticFamily={2}
-            value={cornerRadius} bases={cornerRadii.flat()} min={0}
-            onExpression={expr => update('修改所选图层圆角', (node, units) => {
-              const scale = units(node.id).style
-              node.radii = node.radii.map(radius => Math.max(0, propertyExpression(expr, radius * scale, 'length') / scale)) as DesignNode['radii']
-            })}
-            onChange={radius => update('修改所选图层圆角', (node, units) => {
-              const value = radius / units(node.id).style
-              node.radii = [value, value, value, value]
-            })} />}
-        </div>
+        {roundedLayers ? (
+          <MultiSelectionCornerControls
+            nodes={nodes}
+            readUnits={readUnits}
+            sketch={sketch}
+            tr={tr}
+            update={update}
+            leadingField={metricField('opacity', '透明度 %')}
+          />
+        ) : (
+          <div className={sketch ? undefined : 'multi-appearance-row'}>
+            {metricField('opacity', '透明度 %')}
+          </div>
+        )}
         <label className="labeled-select">{tr("混合模式")}<AppSelect<NodeBlend | 'mixed'>
           ariaLabel={tr("混合模式")}
           value={blend ?? 'mixed'}
@@ -601,6 +611,18 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
                 weight: Math.max(1, Math.min(1000, propertyExpression(expr, n.textStyle?.weight ?? 400, 'number'))),
               }), textIds)}
               onChange={weight => update('批量修改字重', n => applyWholeTextStyle(n, { weight }), textIds)}/>
+            {(() => {
+              const lineHeights = textNodes.map(n => n.textStyle?.lineHeight ?? 1.35)
+              const letterSpacings = textNodes.map(n => n.textStyle?.letterSpacing ?? 0)
+              return <div className="field-grid">
+                <MixedNumberField historyLabel="行高" diagnosticFamily={2} unit="number" label={tr('行高')} min={0.5} max={10} step={0.05}
+                  value={commonValue(lineHeights)} bases={lineHeights}
+                  onChange={lineHeight => update('批量修改行高', n => applyWholeTextStyle(n, { lineHeight, lineHeightAuto: false }), textIds)} />
+                <MixedNumberField historyLabel="字距" diagnosticFamily={2} unit="length" label={tr('字距')} min={-200} max={200} step={0.1}
+                  value={commonValue(letterSpacings)} bases={letterSpacings}
+                  onChange={letterSpacing => update('批量修改字距', n => applyWholeTextStyle(n, { letterSpacing }), textIds)} />
+              </div>
+            })()}
           </>
         })()}
         <label className="labeled-select">{tr("文字对齐")}<AppSelect
