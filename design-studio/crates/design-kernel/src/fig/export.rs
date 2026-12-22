@@ -20,6 +20,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 mod bindings;
 mod gradients;
 mod grid;
+mod retention;
 use bindings::{
     attach_color_binding, attach_effect_bindings, attach_paint_bindings,
     has_unrepresentable_paint_binding,
@@ -1209,6 +1210,7 @@ struct FigExporter<'a> {
     fidelity_notes: BTreeSet<String>,
     /// Source line boxes retained per node guid key (`sessionID:localID`).
     retained_line_box_baselines: BTreeMap<String, String>,
+    retention: retention::ExportRetention,
     /// Sketch re-export keeps the historical LINE records byte-for-byte; the
     /// legacy 117 fixture is a wire-compatibility oracle for that path.
     legacy_sketch_lines: bool,
@@ -1273,6 +1275,7 @@ impl<'a> FigExporter<'a> {
             omitted_preset_formats: BTreeSet::new(),
             fidelity_notes: BTreeSet::new(),
             retained_line_box_baselines: BTreeMap::new(),
+            retention: Default::default(),
             legacy_sketch_lines: doc.design_system.as_ref().is_some_and(|system| {
                 system
                     .sketch_containers
@@ -3109,6 +3112,9 @@ impl<'a> FigExporter<'a> {
                 }
                 m.insert("futureoxCutCorners".into(), Value::Object(cut));
             } else if let Some(net) = n.network.as_deref().or(synthetic_line.as_ref()) {
+                if n.network.is_some() {
+                    self.retain_network_handles(gid, net);
+                }
                 if let Some(first) = n.strokes.first()
                     && (!first.start_marker.is_none()
                         || matches!(
@@ -3193,6 +3199,7 @@ impl<'a> FigExporter<'a> {
             if !effects.is_empty() {
                 m.insert("effects".into(), Value::Array(effects));
             }
+            self.retain_effect_flags(gid, &n.effects);
         }
 
         // Layout Grids
@@ -3842,6 +3849,10 @@ impl<'a> FigExporter<'a> {
 
     fn encode_text_fields(&mut self, n: &Node, m: &mut Map<String, Value>) -> Result<(), Error> {
         let style = n.text_style.as_deref().cloned().unwrap_or_default();
+        let node_key = self
+            .node_guids
+            .get(&n.id)
+            .map(|&(session, local)| format!("{session}:{local}"));
         let weights = super::weight::WeightSlots::read(self.doc, n);
         let retained_source = crate::interop::sketch_binding(self.doc, n, "sketchSourceFonts")
             .and_then(|s| serde_json::from_str::<crate::design_system::FontSource>(s).ok());
@@ -3963,6 +3974,7 @@ impl<'a> FigExporter<'a> {
         let mut td = Map::new();
         td.insert("characters".into(), json!(n.text));
         let utf16_len = n.text.encode_utf16().count();
+        let mut predicted_run_weights = vec![None; n.text_runs.len()];
         if !n.text_runs.is_empty() && utf16_len > 0 {
             let mut char_ids = vec![0u64; utf16_len];
             let mut table = Vec::new();
@@ -4117,6 +4129,7 @@ impl<'a> FigExporter<'a> {
                         }
                         None => {}
                     }
+                    self.retain_paragraph(node_key.as_deref(), ri, paragraph, run.line_height);
                     if paragraph.spacing != 0. {
                         entry.insert("paragraphSpacing".into(), json!(paragraph.spacing));
                     }
@@ -4174,7 +4187,9 @@ impl<'a> FigExporter<'a> {
                         }
                     }
                 }
-                table.push(Value::Object(entry));
+                let entry_value = Value::Object(entry);
+                predicted_run_weights[ri] = retention::predicted_entry_weight(&entry_value);
+                table.push(entry_value);
             }
             if !table.is_empty() {
                 td.insert(
@@ -4184,6 +4199,14 @@ impl<'a> FigExporter<'a> {
                 td.insert("styleOverrideTable".into(), Value::Array(table));
             }
         }
+        self.retain_text_fields_meta(
+            node_key.as_deref(),
+            n,
+            &style,
+            &base,
+            m,
+            &predicted_run_weights,
+        );
         if let Some(lines) = overlay::encode_text_lines(n, &style) {
             td.insert("lines".into(), Value::Array(lines));
         }
@@ -6411,6 +6434,7 @@ struct FigFiles {
     omitted_preset_formats: BTreeSet<String>,
     fidelity_notes: BTreeSet<String>,
     retained_line_box_baselines: BTreeMap<String, String>,
+    retention: retention::ExportRetention,
 }
 
 fn fig_hidden_sketch_outline(node: &Node) -> bool {
@@ -6779,6 +6803,7 @@ fn encode_canvas_checked(doc: &Document, needs_validation: bool) -> Result<FigFi
         omitted_preset_formats: exporter.omitted_preset_formats,
         fidelity_notes: exporter.fidelity_notes,
         retained_line_box_baselines: exporter.retained_line_box_baselines,
+        retention: exporter.retention,
     })
 }
 
