@@ -16,7 +16,7 @@ import { ActionContextMenu } from './ActionContextMenu'
 import { PageList, type PageLinkResolver } from './PageList'
 import { usePageNameDialog } from './PageNameDialog'
 import { AssetsPanel } from './AssetsPanel'
-import { memo, useCallback, useDeferredValue, useMemo, useState, useSyncExternalStore, useRef, useEffect, useId, useLayoutEffect, type ReactNode, type SVGProps } from 'react'
+import { Fragment, memo, useCallback, useDeferredValue, useMemo, useState, useSyncExternalStore, useRef, useEffect, useId, useLayoutEffect, type ReactNode, type SVGProps } from 'react'
 import { layerScrollWindow, sameLayerScrollWindow } from './layer-scroll-window'
 import {
   ChevronsDownUp, List, ListFilter,
@@ -148,6 +148,8 @@ const FIGMA_LAYER_FILTERS: readonly [SketchLayerFilter, string, string][] = [
   ['symbol', '组件', 'Components'],
   ['shape', '形状', 'Shapes'],
 ]
+const SKETCH_LAYER_INDENT_STEP = 8
+const SKETCH_LAYER_INDENT_MAX_DEPTH = 6
 
 function renderHighlightedLayerName(name: string, query: string, lower = name.toLocaleLowerCase()): ReactNode {
   const needle = query.trim()
@@ -944,6 +946,24 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     return relatedLayerRows(s.doc, allRows, s.selection, editor.parentMap(s.doc), activeTypeFilters)
   }, [activeTypeFilters, allRows, editor, filterRelated, s.doc, s.selection])
   rowsRef.current = rows
+  const maxLayerDepth = useMemo(() => rows.reduce((max, row) => Math.max(max, row.depth), 0), [rows])
+  const sketchBreadcrumb = useMemo(() => {
+    if (uiMode !== 'sketch' || s.selection.length !== 1) return []
+    const selectedId = s.selection[0]
+    if (!s.doc.nodes[selectedId]) return []
+    const parents = editor.parentMap(s.doc)
+    const path: { id: string; name: string }[] = []
+    const seen = new Set<string>()
+    let current: string | undefined = selectedId
+    while (current && s.doc.nodes[current] && !seen.has(current)) {
+      seen.add(current)
+      path.unshift({ id: current, name: s.doc.nodes[current].name || (enLocale ? 'Untitled' : '未命名') })
+      const parent = parents.get(current)
+      if (!parent || parent === s.page || !s.doc.nodes[parent]) break
+      current = parent
+    }
+    return path
+  }, [editor, enLocale, s.doc, s.page, s.selection, uiMode])
   const sections = useMemo(() => {
     const result: {id: string; name: string}[] = []
     const visit = (ids: string[], path: string) => {
@@ -1578,7 +1598,11 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
           dragged.current = null; setDrop(null)
         }}
       >
-        <div ref={innerList} style={{ height: rows.length * rowHeight, position: 'relative' }}>
+        <div ref={innerList} style={{
+          height: rows.length * rowHeight,
+          position: 'relative',
+          minWidth: uiMode === 'sketch' ? 200 + Math.min(maxLayerDepth, 16) * 10 : undefined,
+        }}>
           {drop?.id === null && <div className="layer-drop-bottom" style={{ top: rows.length * rowHeight - 2 }} aria-hidden="true" />}
           {(() => {
             const layerParents = editor.parentMap(s.doc)
@@ -1599,9 +1623,11 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
               crop = maskCrops?.get(id),
               // Figma rows stay compact inside the 240px panel so the name keeps
               // readable width at deep levels alongside the crop cue and actions.
-              padLeft = (uiMode === 'sketch' ? 1 + Math.min(depth, 8) * 15 : 10 + Math.min(depth, 8) * 8) + (crop ? 18 : 0),
+              padLeft = (uiMode === 'sketch'
+                ? 1 + Math.min(depth, SKETCH_LAYER_INDENT_MAX_DEPTH) * SKETCH_LAYER_INDENT_STEP
+                : 10 + Math.min(depth, 8) * 8) + (crop ? 18 : 0),
               firstChildDrop = drop?.id === id && drop.position === 'first-child',
-              childLineIndent = padLeft + (uiMode === 'sketch' ? 15 : 8)
+              childLineIndent = padLeft + (uiMode === 'sketch' ? SKETCH_LAYER_INDENT_STEP : 8)
             return (
               <div
                 key={id}
@@ -1909,6 +1935,17 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
         </div>
       </div>}
       </div>
+      {uiMode === 'sketch' && sketchBreadcrumb.length > 0 && <nav
+        className="sketch-layer-breadcrumb"
+        data-testid="sketch-layer-breadcrumb"
+        aria-label={enLocale ? 'Layer path' : '图层路径'}
+        title={sketchBreadcrumb.map(item => item.name).join(' / ')}
+      >
+        {sketchBreadcrumb.map((item, index) => <Fragment key={item.id}>
+          {index > 0 && <span className="sketch-layer-breadcrumb-sep" aria-hidden="true">/</span>}
+          <span data-layer-path-id={item.id} aria-current={index === sketchBreadcrumb.length - 1 ? 'true' : undefined}>{item.name}</span>
+        </Fragment>)}
+      </nav>}
       {uiMode === 'sketch' && <div className="sketch-layer-search" role="search" aria-label={text.searchLayers}>
         <div className="layer-search">
           <details ref={filterDetailsRef} className="sketch-layer-filters" onToggle={event => {

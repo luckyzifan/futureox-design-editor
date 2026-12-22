@@ -12,6 +12,7 @@ import { canManageAssets, copyAssets, removeAssets } from './sketch-asset-action
 import { AssetField, SketchAssetInspector } from './SketchAssetInspector'
 import { assetPage, SketchAssetPreview } from './SketchAssetPreview'
 import type { SketchComponentCategory } from './SketchComponentsView'
+import type { SketchComponentsViewMode } from './sketch-component-categories'
 import {
   collator,
   describeAssets,
@@ -31,6 +32,7 @@ export type AssetCommandRef = RefObject<((command: string) => boolean) | null>
 const ASSET_VIRTUAL_THRESHOLD = 30
 const ASSET_SECTION_HEADER_HEIGHT = 44
 const ASSET_ITEM_ROW_HEIGHT = 340
+const ASSET_COMPACT_ITEM_ROW_HEIGHT = 190
 const ASSET_VIRTUAL_OVERSCAN_PX = 320
 const ASSET_DEFAULT_COLUMNS = 3
 
@@ -69,6 +71,7 @@ export function SketchAssetBrowser({
   returnToCanvas,
   initialAssetId,
   sourceFilter,
+  viewMode,
 }: {
   editor?: Editor
   doc: DesignDocument
@@ -86,6 +89,7 @@ export function SketchAssetBrowser({
   returnToCanvas: () => void
   initialAssetId?: string
   sourceFilter?: ReactNode
+  viewMode?: SketchComponentsViewMode
 }) {
   const t = (zh: string, english: string) => (en ? english : zh)
   const list = useRef<HTMLDivElement>(null)
@@ -93,6 +97,8 @@ export function SketchAssetBrowser({
   const [scrollTop, setScrollTop] = useState(0)
   const [columns, setColumns] = useState(ASSET_DEFAULT_COLUMNS)
   const [viewportHeight, setViewportHeight] = useState(480)
+  const [fallbackCompact, setFallbackCompact] = useState(false)
+  const compact = viewMode ? viewMode === 'list' : fallbackCompact
   const [revealRequest, setRevealRequest] = useState<{ id: string } | null>(null)
   const pendingFocus = useRef<string | null>(null)
   const folderName = useRef<HTMLInputElement>(null)
@@ -257,28 +263,45 @@ export function SketchAssetBrowser({
   useLayoutEffect(() => {
     const host = list.current
     if (!host) return
-    const update = (width: number, height: number) => {
-      const compact = host.closest('[data-view-mode="list"]') !== null
-      const nextColumns = assetColumnCount(width, compact)
+    const viewRoot = host.closest<HTMLElement>('[data-view-mode], .sketch-components-view')
+    let width = 0
+    let height = 0
+    const update = (nextWidth: number, nextHeight: number) => {
+      width = nextWidth
+      height = nextHeight
+      const nextCompact = viewMode ? viewMode === 'list' : host.closest('[data-view-mode="list"]') !== null
+      if (!viewMode) setFallbackCompact(previous => (previous === nextCompact ? previous : nextCompact))
+      const nextColumns = assetColumnCount(nextWidth, nextCompact)
       setColumns(previous => (previous === nextColumns ? previous : nextColumns))
-      if (height > 0) setViewportHeight(previous => (previous === height ? previous : height))
+      if (nextHeight > 0) setViewportHeight(previous => (previous === nextHeight ? previous : nextHeight))
     }
     const rect = host.clientWidth > 0 && host.clientHeight > 0 ? undefined : host.getBoundingClientRect()
     update(host.clientWidth || rect?.width || 0, host.clientHeight || rect?.height || 0)
-    if (typeof ResizeObserver !== 'function') return
-    const observer = new ResizeObserver(entries => {
-      const entry = entries[0]
-      if (!entry) return
-      update(entry.contentRect.width, entry.contentRect.height)
-    })
-    observer.observe(host)
-    return () => observer.disconnect()
-  }, [visible.length, needle, folder])
+    const observers: Array<{ disconnect(): void }> = []
+    if (typeof ResizeObserver === 'function') {
+      const observer = new ResizeObserver(entries => {
+        const entry = entries[0]
+        if (!entry) return
+        update(entry.contentRect.width, entry.contentRect.height)
+      })
+      observer.observe(host)
+      observers.push(observer)
+    }
+    if (!viewMode && viewRoot && typeof MutationObserver === 'function') {
+      const observer = new MutationObserver(() => update(width, height))
+      observer.observe(viewRoot, { attributes: true, attributeFilter: ['data-view-mode'] })
+      observers.push(observer)
+    }
+    return () => {
+      for (const observer of observers) observer.disconnect()
+    }
+  }, [viewMode, visible.length, needle, folder])
   const virtualRows = useMemo(() => {
     type VirtualRow =
       | { kind: 'header'; key: string; path: string; height: number }
       | { kind: 'items'; key: string; height: number; entries: { item: Asset; index: number }[] }
     const rows: VirtualRow[] = []
+    const itemRowHeight = compact ? ASSET_COMPACT_ITEM_ROW_HEIGHT : ASSET_ITEM_ROW_HEIGHT
     let index = 0
     for (const [path, sectionRows] of sections) {
       rows.push({ kind: 'header', key: `header:${path}`, path, height: ASSET_SECTION_HEADER_HEIGHT })
@@ -287,13 +310,13 @@ export function SketchAssetBrowser({
         rows.push({
           kind: 'items',
           key: `items:${path}:${start}`,
-          height: ASSET_ITEM_ROW_HEIGHT,
+          height: itemRowHeight,
           entries: chunk.map(item => ({ item, index: index++ })),
         })
       }
     }
     return rows
-  }, [sections, columns])
+  }, [sections, columns, compact])
   const rowOffsets = useMemo(() => {
     const offsets = new Array<number>(virtualRows.length + 1)
     let offset = 0

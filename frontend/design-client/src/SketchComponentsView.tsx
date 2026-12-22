@@ -489,7 +489,7 @@ export function SketchComponentsView({ document: sourceDocument, editor: propEdi
     {handoffNotice && <p className="muted" role="status" style={{ padding: '4px 12px', margin: 0 }}>{handoffNotice}</p>}
     <SketchAssetBrowser key={document.id+':'+category} id={id} doc={document} items={items}
       editor={activeEditor ?? undefined} commandRef={commandRef} category={category} en={en}
-      initialAssetId={initialAssetId}
+      initialAssetId={initialAssetId} viewMode={viewMode}
       sourceFilter={
         <label className="asset-source-filter" title={en ? 'Component source' : '资源来源'}>
           <AppSelect<SketchComponentsSourceFilter>
