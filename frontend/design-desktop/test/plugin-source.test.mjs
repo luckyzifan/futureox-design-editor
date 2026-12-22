@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { Script } from 'node:vm'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -8,6 +9,7 @@ import {
   PLUGIN_SOURCE_BYTES,
   PLUGIN_SOURCE_CACHE_BYTES,
   PLUGIN_SOURCE_CACHE_ENTRIES,
+  bundlePluginSource,
   compilePluginTypeScript,
   validatePluginJavaScript,
 } from '../src/plugin-source.mjs'
@@ -69,6 +71,54 @@ test('plugin JavaScript fallback validation keeps classic scripts and rejects mo
     await assert.rejects(validatePluginJavaScript(invalid), error => error.code === 'PLUGIN_SOURCE_UNSUPPORTED')
   }
   await assert.rejects(validatePluginJavaScript(' '.repeat(PLUGIN_SOURCE_BYTES + 1)), error => error.code === 'PLUGIN_SOURCE_LIMIT')
+})
+
+test('plugin source bundler resolves bounded relative modules and rejects unsafe or missing imports', async () => {
+  const script = await bundlePluginSource({
+    entry: 'src/plugin.ts',
+    files: {
+      'tsconfig.json': JSON.stringify({ compilerOptions: { baseUrl: '.', paths: { '@/*': ['src/*'] } } }),
+      'src/plugin.ts': "import { label } from './colors'; import { isArray } from 'util'; import { tag } from '@/tag'; figma.closePlugin(isArray([label]) ? label + tag : 'bad')",
+      'src/colors.ts': "export interface Palette { name: string }\nexport const label: string = 'Dominant Color';",
+      'src/tag.ts': "export const tag = '!';",
+    },
+    maxBytes: 1024 * 1024,
+  })
+  assert.match(script, /Dominant Color/)
+  assert.doesNotMatch(script, /\bimport\s+.*from\s+['"]/)
+  assert.doesNotThrow(() => new Script(script))
+  await assert.rejects(
+    () => bundlePluginSource({
+      entry: 'src/plugin.ts',
+      files: { 'src/plugin.ts': "import { label } from './missing'; label" },
+      maxBytes: 1024 * 1024,
+    }),
+    error => error.code === 'PLUGIN_SOURCE_UNSUPPORTED' && error.reason === 'unresolved' && /built JavaScript bundle/.test(error.message),
+  )
+  await assert.rejects(
+    () => bundlePluginSource({
+      entry: 'src/plugin.ts',
+      files: { 'src/plugin.ts': "import { secret } from '../../outside'; secret" },
+      maxBytes: 1024 * 1024,
+    }),
+    error => error.code === 'PLUGIN_SOURCE_UNSUPPORTED' && error.reason === 'path',
+  )
+  await assert.rejects(
+    () => bundlePluginSource({
+      entry: 'src/plugin.ts',
+      files: { 'src/plugin.ts': 'function broken( {' },
+      maxBytes: 1024 * 1024,
+    }),
+    error => error.code === 'PLUGIN_SOURCE_UNSUPPORTED' && error.reason === 'syntax',
+  )
+  await assert.rejects(
+    () => bundlePluginSource({
+      entry: 'src/plugin.ts',
+      files: { 'src/plugin.ts': "import { a } from './a'; figma.closePlugin(a)", 'src/a.ts': 'export const a = 1' },
+      maxBytes: 16,
+    }),
+    error => error.code === 'PLUGIN_SOURCE_LIMIT',
+  )
 })
 
 test('plugin TypeScript compilation caches successful scripts and hits without spawning a worker', async () => {

@@ -4,7 +4,14 @@ import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { crc32 as nodeCrc32, inflateRawSync } from 'node:zlib'
 import { renameWithRetry } from './atomic-replace.mjs'
-import { compilePluginTypeScript, PLUGIN_SOURCE_BYTES, validatePluginJavaScript } from './plugin-source.mjs'
+import {
+  bundlePluginSource,
+  compilePluginTypeScript,
+  PLUGIN_BUNDLE_INPUT_BYTES,
+  PLUGIN_BUNDLE_MAX_FILES,
+  PLUGIN_SOURCE_BYTES,
+  validatePluginJavaScript,
+} from './plugin-source.mjs'
 import {
   NATIVE_PLUGIN_EXECUTABLE_BYTES, isNativePluginManifestObject, nativePlatformKey, parseNativePluginManifestValue,
   resolveNativeFolderExecutable, runNativePlugin,
@@ -1194,11 +1201,10 @@ async function readFirstPluginFile(rootReal, paths, typeSource, uiLimit = PLUGIN
 async function readPluginEntry(rootReal, main, compile) {
   if (entryFlavor(main) !== 'javascript') {
     const source = await readResolvedPackageFile(rootReal, main, true, false)
-    if (entryFlavor(main) === 'tsx') {
-      if (!compile) return source
-      throw Object.assign(new Error(`${main} uses TSX/JSX, which the bounded type stripper cannot load`), { code: 'PLUGIN_SOURCE_UNSUPPORTED' })
-    }
-    return compile ? compilePluginTypeScript(source) : source
+    return resolveCompiledSourceEntry({
+      sourcePath: main, source, compile,
+      bundleFiles: () => collectBoundedFolderSourceFiles(rootReal),
+    })
   }
   try { return await readResolvedPackageFile(rootReal, main, false, false) }
   catch (error) {
@@ -1208,19 +1214,301 @@ async function readPluginEntry(rootReal, main, compile) {
       let source
       try { source = await readResolvedPackageFile(rootReal, candidate, entryFlavor(candidate) !== 'javascript', false) }
       catch (candidateError) { if (candidateError?.code !== 'PLUGIN_FILE_MISSING') throw candidateError; continue }
-      if (entryFlavor(candidate) === 'tsx') {
-        if (!compile) return source
-        throw Object.assign(new Error(`${candidate} uses TSX/JSX, which the bounded type stripper cannot load`), { code: 'PLUGIN_SOURCE_UNSUPPORTED' })
-      }
-      if (!compile) return source
-      return entryFlavor(candidate) === 'typescript' ? compilePluginTypeScript(source) : validatePluginJavaScript(source)
+      return resolveCompiledSourceEntry({
+        sourcePath: candidate, source, compile,
+        bundleFiles: () => collectBoundedFolderSourceFiles(rootReal),
+      })
     }
     throw error
   }
 }
 
+const BUNDLE_SOURCE_FILE = /\.(?:ts|tsx|js|mjs|json|css)$/i
+const LOCK_SOURCE_FILE = /(?:^|\/)(?:package-lock|pnpm-lock)\.json$/i
+
+function bundleSourceFileName(name) {
+  if (typeof name !== 'string' || !BUNDLE_SOURCE_FILE.test(name) || LOCK_SOURCE_FILE.test(name) || name.includes('node_modules/')) return false
+  if (name.length > 180 || name.includes('\\') || name.startsWith('/') || name.includes(':')) return false
+  const parts = name.split('/').filter(part => part !== '.')
+  return parts.length > 0 && !parts.some(part => !part || part === '..' || /[\u0000-\u001f\u007f]/.test(part))
+}
+
+function bundleFilesFromMap(contentMap) {
+  const files = {}
+  for (const [rawName, value] of contentMap) {
+    if (typeof rawName !== 'string') continue
+    let name
+    try { name = pluginRelativeParts(rawName, true).join('/') } catch { continue }
+    if (!bundleSourceFileName(name)) continue
+    let text
+    if (typeof value === 'string') {
+      if (value.includes('\0')) continue
+      text = value
+    } else if (Buffer.isBuffer(value) || value instanceof Uint8Array) {
+      const bytes = Buffer.from(value)
+      if (bytes.includes(0)) continue
+      text = bytes.toString('utf8')
+    } else continue
+    files[name] = text
+  }
+  return files
+}
+
+async function readBoundedBundleText(rootReal, relative, limit) {
+  const { fileReal, stat } = await resolvePackageFile(rootReal, relative, true, false, limit)
+  if (stat.size > limit) throw Object.assign(new Error('Plugin source file exceeds the size limit'), { code: 'PLUGIN_SOURCE_LIMIT' })
+  const file = await open(fileReal, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+  try {
+    const admitted = await file.stat()
+    if (!admitted.isFile() || admitted.dev !== stat.dev || admitted.ino !== stat.ino || admitted.size > limit)
+      throw new Error('Plugin file changed while being read')
+    const data = Buffer.allocUnsafe(admitted.size + 1)
+    let size = 0
+    while (size < data.length) {
+      const read = await file.read(data, size, data.length - size, size)
+      if (!read.bytesRead) break
+      size += read.bytesRead
+    }
+    if (size > admitted.size) throw new Error('Plugin file changed while being read')
+    return data.toString('utf8', 0, size)
+  } finally { await file.close() }
+}
+
+async function collectBoundedFolderSourceFiles(rootReal) {
+  const files = {}
+  let count = 0
+  let total = 0
+  async function walk(directory, prefix, depth) {
+    if (depth > 8) return
+    const entries = await readdir(directory, { withFileTypes: true })
+    entries.sort((left, right) => left.name.localeCompare(right.name, 'en'))
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue
+      if (entry.name.startsWith('.') || entry.name === 'node_modules' || entry.name === '__MACOSX') continue
+      const relative = prefix ? `${prefix}/${entry.name}` : entry.name
+      const full = path.join(directory, entry.name)
+      if (entry.isDirectory()) {
+        await walk(full, relative, depth + 1)
+        continue
+      }
+      if (!entry.isFile() || !bundleSourceFileName(relative)) continue
+      if (count >= PLUGIN_BUNDLE_MAX_FILES) {
+        throw Object.assign(new Error('Plugin source bundle exceeds the file count limit'), { code: 'PLUGIN_SOURCE_LIMIT' })
+      }
+      const stat = await lstat(full)
+      if (!stat.isFile() || stat.isSymbolicLink()) continue
+      if (stat.size > PLUGIN_BUNDLE_INPUT_BYTES) {
+        throw Object.assign(new Error('Plugin source file exceeds the size limit'), { code: 'PLUGIN_SOURCE_LIMIT' })
+      }
+      const text = await readBoundedBundleText(rootReal, relative, PLUGIN_BUNDLE_INPUT_BYTES)
+      if (text.includes('\0')) continue
+      total += stat.size
+      if (total > PLUGIN_BUNDLE_INPUT_BYTES) {
+        throw Object.assign(new Error('Plugin source bundle exceeds the input size limit'), { code: 'PLUGIN_SOURCE_LIMIT' })
+      }
+      files[relative] = text
+      count++
+    }
+  }
+  await walk(rootReal, '', 0)
+  return files
+}
+
+function htmlAttribute(attributes, name) {
+  const match = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'=<>` + '`' + `]+))`, 'i').exec(attributes)
+  return match ? match[1] ?? match[2] ?? match[3] ?? '' : null
+}
+
+function resolveHtmlScriptPath(htmlPath, source) {
+  if (typeof source !== 'string' || !source.trim()) return null
+  const trimmed = source.trim()
+  if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(trimmed)) return null
+  const clean = trimmed.split(/[?#]/)[0]
+  if (!clean || clean.includes('\\') || clean.includes(':')) {
+    throw Object.assign(new Error('Plugin UI script must stay inside the package'), { code: 'PLUGIN_SOURCE_UNSUPPORTED', reason: 'path' })
+  }
+  const parts = htmlPath.split('/').slice(0, -1)
+  for (const segment of clean.split('/')) {
+    if (!segment || segment === '.') continue
+    if (segment === '..') {
+      if (!parts.length) throw Object.assign(new Error('Plugin UI script escapes its package'), { code: 'PLUGIN_SOURCE_UNSUPPORTED', reason: 'path' })
+      parts.pop()
+    } else {
+      if (/[\u0000-\u001f\u007f]/.test(segment)) {
+        throw Object.assign(new Error('Plugin UI script path contains control characters'), { code: 'PLUGIN_SOURCE_UNSUPPORTED', reason: 'path' })
+      }
+      parts.push(segment)
+    }
+  }
+  if (!parts.length) throw Object.assign(new Error('Plugin UI script path is empty'), { code: 'PLUGIN_SOURCE_UNSUPPORTED', reason: 'path' })
+  return parts.join('/')
+}
+
+function probeUiScriptPath(files, candidate) {
+  const options = [candidate]
+  if (!/\.[a-z0-9]+$/i.test(candidate)) {
+    for (const ext of ['.ts', '.tsx', '.js', '.mjs']) options.push(`${candidate}${ext}`)
+    for (const ext of ['.ts', '.tsx', '.js', '.mjs']) options.push(`${candidate}/index${ext}`)
+  }
+  return options.find(option => Object.hasOwn(files, option)) ?? null
+}
+
+function escapeInlineScript(script) {
+  return script.replace(/<\/script/gi, '<\\/script')
+}
+
+function siblingUiScriptPaths(htmlPath) {
+  const index = htmlPath.lastIndexOf('/')
+  const dir = index < 0 ? '' : htmlPath.slice(0, index + 1)
+  const base = htmlPath.slice(index + 1)
+  const stem = base.replace(/\.html?$/i, '')
+  const paths = []
+  if (stem && stem !== 'index') {
+    for (const ext of ['.ts', '.tsx', '.js', '.mjs']) paths.push(`${dir}${stem}${ext}`)
+  }
+  for (const ext of ['.ts', '.tsx', '.js', '.mjs']) paths.push(`${dir}index${ext}`)
+  return paths
+}
+
+async function processPluginUiHtml({ html, htmlPath, files, uiLimit }) {
+  if (typeof html !== 'string' || Buffer.byteLength(html, 'utf8') > uiLimit) {
+    throw packageSizeLimitError(htmlPath, false, uiLimit)
+  }
+  if (html.trim() === '') {
+    const sibling = siblingUiScriptPaths(htmlPath).find(candidate => Object.hasOwn(files, candidate))
+    if (!sibling) return html
+    try {
+      const script = await bundlePluginSource({ entry: sibling, files, maxBytes: uiLimit })
+      return `<!doctype html>\n<html>\n<head>\n<meta charset="utf-8">\n</head>\n<body>\n<script>${escapeInlineScript(script)}</script>\n</body>\n</html>\n`
+    } catch (error) {
+      if (error?.reason === 'path' || error?.code === 'PLUGIN_SOURCE_LIMIT') throw error
+      return html
+    }
+  }
+  const tagRe = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi
+  const matches = []
+  let match
+  while ((match = tagRe.exec(html))) {
+    const source = htmlAttribute(match[1], 'src')
+    if (!source) continue
+    const scriptPath = resolveHtmlScriptPath(htmlPath, source)
+    if (!scriptPath) continue
+    const found = probeUiScriptPath(files, scriptPath)
+    if (!found) continue
+    try {
+      const script = await bundlePluginSource({ entry: found, files, maxBytes: uiLimit })
+      matches.push({ start: match.index, end: match.index + match[0].length, replacement: `<script>${escapeInlineScript(script)}</script>` })
+    } catch (error) {
+      if (error?.reason === 'path' || error?.code === 'PLUGIN_SOURCE_LIMIT') throw error
+    }
+  }
+  if (!matches.length) return html
+  let output = ''
+  let cursor = 0
+  for (const entry of matches) {
+    output += html.slice(cursor, entry.start) + entry.replacement
+    cursor = entry.end
+  }
+  output += html.slice(cursor)
+  if (Buffer.byteLength(output, 'utf8') > uiLimit) throw packageSizeLimitError(htmlPath, false, uiLimit)
+  return output
+}
+
+async function resolveCompiledSourceEntry({ sourcePath, source, compile, bundleFiles }) {
+  const flavor = entryFlavor(sourcePath)
+  if (flavor === 'tsx') {
+    if (!compile) return source
+    throw Object.assign(new Error(`${sourcePath} uses TSX/JSX, which the bounded type stripper cannot load`), { code: 'PLUGIN_SOURCE_UNSUPPORTED' })
+  }
+  if (!compile) return source
+  try {
+    return flavor === 'typescript' ? await compilePluginTypeScript(source) : await validatePluginJavaScript(source)
+  } catch (error) {
+    if (error?.code !== 'PLUGIN_SOURCE_UNSUPPORTED') throw error
+  }
+  const files = typeof bundleFiles === 'function' ? await bundleFiles() : bundleFiles
+  try {
+    return await bundlePluginSource({ entry: sourcePath, files, maxBytes: PLUGIN_FILE_BYTES })
+  } catch (error) {
+    if (error?.code === 'PLUGIN_SOURCE_LIMIT') throw error
+    throw Object.assign(
+      new Error('Plugin source entry needs a built JavaScript bundle; its runtime modules cannot be resolved in the bounded package'),
+      { code: 'PLUGIN_SOURCE_UNSUPPORTED', reason: error?.reason || 'unresolved' },
+    )
+  }
+}
+
+/**
+ * Materialize declared build outputs into a catalog package's file map before
+ * staging/scanning. Source fallback files stay in place; only requested build
+ * paths are added. Fail-closed malformed/path-escaping main sources throw so
+ * the catalog installer rejects the package. Unresolvable external main
+ * dependencies keep the bounded source fallback behavior.
+ */
+export async function materializePluginSourceFallback(parsed, files) {
+  if (!parsed || parsed.sketch || parsed.native || !(files instanceof Map)) return
+  if (!files.has(parsed.main)) {
+    const sourceEntry = pluginEntrySourcePaths(parsed.main).find(candidate => files.has(candidate))
+    if (sourceEntry && entryFlavor(sourceEntry) === 'javascript') {
+      const value = files.get(sourceEntry)
+      const source = typeof value === 'string' ? value : Buffer.isBuffer(value) || value instanceof Uint8Array ? Buffer.from(value).toString('utf8') : null
+      if (source !== null && !source.includes('\0')) {
+        try {
+          // A bounded classic JavaScript fallback already runs directly; leave
+          // the source archive untouched like the existing loader did.
+          await validatePluginJavaScript(source)
+          return
+        } catch { /* Runtime modules still need the bounded bundle below. */ }
+      }
+    }
+    if (sourceEntry && entryFlavor(sourceEntry) !== 'tsx') {
+      const sourceFiles = bundleFilesFromMap(files)
+      try {
+        const script = await bundlePluginSource({ entry: sourceEntry, files: sourceFiles, maxBytes: PLUGIN_FILE_BYTES })
+        files.set(parsed.main, Buffer.from(script, 'utf8'))
+      } catch (error) {
+        if (error?.reason === 'syntax' || error?.reason === 'path' || error?.code === 'PLUGIN_SOURCE_LIMIT') throw error
+      }
+    }
+  }
+  if (parsed.uiFiles || parsed.ui) {
+    const uiLimit = declaredPluginUiLimitBytes(parsed)
+    const uiPaths = parsed.uiFiles ? [...new Set(Object.values(parsed.uiFiles))] : [parsed.ui]
+    for (const uiPath of uiPaths) {
+      if (files.has(uiPath)) continue
+      const sourceUi = pluginUiSourcePaths(uiPath).find(candidate => files.has(candidate))
+      if (!sourceUi) continue
+      const value = files.get(sourceUi)
+      const html = typeof value === 'string' ? value : Buffer.isBuffer(value) || value instanceof Uint8Array ? Buffer.from(value).toString('utf8') : null
+      if (html === null || html.includes('\0')) continue
+      const processed = await processPluginUiHtml({ html, htmlPath: sourceUi, files: bundleFilesFromMap(files), uiLimit })
+      if (processed.trim() !== '') files.set(uiPath, Buffer.from(processed, 'utf8'))
+    }
+  }
+}
+
 async function readPluginUiEntry(rootReal, ui, uiLimit = PLUGIN_UI_BYTES) {
-  return readFirstPluginFile(rootReal, pluginUiSourcePaths(ui), false, uiLimit)
+  const paths = pluginUiSourcePaths(ui)
+  let missing
+  for (const candidate of paths) {
+    let content
+    try {
+      content = await readResolvedPackageFile(rootReal, candidate, false, false, uiLimit)
+    } catch (error) {
+      if (error?.code !== 'PLUGIN_FILE_MISSING') throw error
+      missing ??= error
+      continue
+    }
+    if (candidate === ui) return content
+    try {
+      const files = await collectBoundedFolderSourceFiles(rootReal)
+      return await processPluginUiHtml({ html: content, htmlPath: candidate, files, uiLimit })
+    } catch (error) {
+      if (error?.reason === 'path' || error?.code === 'PLUGIN_SOURCE_LIMIT' || error?.code === 'PLUGIN_UI_TOO_LARGE') throw error
+      return content
+    }
+  }
+  throw missing
 }
 
 export function readPluginFile(root, relative) {
@@ -1747,9 +2035,10 @@ async function readArchiveEntry(entry, relative) {
     for (const candidate of pluginEntrySourcePaths(relative)) {
       if (!archiveFiles.has(candidate)) continue
       const content = archiveFiles.get(candidate)
-      const flavor = entryFlavor(candidate)
-      if (flavor === 'tsx') throw Object.assign(new Error(`${candidate} uses TSX/JSX, which the bounded type stripper cannot load`), { code: 'PLUGIN_SOURCE_UNSUPPORTED' })
-      return flavor === 'typescript' ? compilePluginTypeScript(content) : validatePluginJavaScript(content)
+      return resolveCompiledSourceEntry({
+        sourcePath: candidate, source: content, compile: true,
+        bundleFiles: () => bundleFilesFromMap(archiveFiles),
+      })
     }
     throw Object.assign(new Error(`Missing built plugin entry ${relative}. Build the plugin to generate the JavaScript named by main.`), { code: 'PLUGIN_FILE_MISSING' })
   }
@@ -1761,7 +2050,13 @@ async function readArchiveEntry(entry, relative) {
         if (Buffer.byteLength(content, 'utf8') > uiLimit) {
           throw packageSizeLimitError(candidate, false, uiLimit)
         }
-        return content
+        if (candidate === relative) return content
+        try {
+          return await processPluginUiHtml({ html: content, htmlPath: candidate, files: bundleFilesFromMap(archiveFiles), uiLimit })
+        } catch (error) {
+          if (error?.reason === 'path' || error?.code === 'PLUGIN_SOURCE_LIMIT' || error?.code === 'PLUGIN_UI_TOO_LARGE') throw error
+          return content
+        }
       }
     }
     throw Object.assign(new Error(`Missing plugin file ${relative}`), { code: 'PLUGIN_FILE_MISSING' })
