@@ -29,7 +29,7 @@ import { readSketchNodeBinding, sketchOrdinaryGroupBinding } from '../../sketch-
 import { sketchGroupFitPatches, sketchOrdinaryGroupExtension } from './sketch-ordinary-group'
 import { prepareSelectionScaleBake, SelectionScaleError } from '../../selection-scale'
 import type { CommittedEditReceipt, Editor } from '../../engine'
-import { hasSchema38Features } from '../../schema-features'
+import { hasSchema38Features, hasSchema43Features, TEXT_BASELINE_OFFSET_SCHEMA } from '../../schema-features'
 import { kernelLayout } from '../../kernel/picking'
 import { defaultTextStyle, stroke, uid, type Constraints, type DesignDocument, type DesignNode, type Effect, type Kind, type LayoutGrid, type Matrix, type Paint, type Stroke, type TextStyle } from '../../model'
 import { applyLineHeightStyle, clampSize, figmaLineHeight, letterSpacingOf, lineHeightOf, parseFigmaTextCase, solveConstrainedAxis, toFigmaGridTracks, toFigmaStrokeCap, toFigmaTextCase, type StrokeStylePrefs } from './figma-session-values'
@@ -90,6 +90,8 @@ import { handleSketchFillHostOp } from './sketch-fills'
 import { handleSketchPathHostOp } from './sketch-path-compat'
 import { readNodeSummaryBatch } from './node-summary-batch'
 import { runSketchCreateSymbolFromLayers, sketchSymbolCreateExtension } from './sketch-symbol-creator'
+import { handleSketchTextBaselineHostOp } from './sketch-text-baseline'
+import { handleSketchModelArchiveHostOp } from './sketch-model-archive'
 import { gridStyleView, handleGridStyleHostOp, legacyGridView } from './grid-style-host'
 import { figmaMaskType } from './figma-masks'
 import { fillBindingWrites, variableBindPath, attachFillBindings } from './figma-variable-bind'
@@ -364,6 +366,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       })
       if (staged.schemaVersion < 38 && hasSchema38Features(staged))
         staged = { ...staged, schemaVersion: 38 as const }
+      if (staged.schemaVersion < TEXT_BASELINE_OFFSET_SCHEMA && hasSchema43Features(staged)) staged = { ...staged, schemaVersion: TEXT_BASELINE_OFFSET_SCHEMA }
       const resolved = kernelLayout(staged, laidOutDraft ?? draft.base)
       laidOutDraft = resolved
       draft = { ...draft, document: resolved }
@@ -383,8 +386,9 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       findParentInDoc.invalidate(current.document)
       try {
         const applied = api.pluginDraftApply(current, chunk)
-        draftLayout.markOperations(chunk, applied.results, current.document, applied.document)
-        current = { base: state.base, document: applied.document, pageId: applied.pageId, selection: applied.selection, dirty: true, newInstanceOverrides: state.newInstanceOverrides }
+        const appliedDocument = applied.document.schemaVersion < TEXT_BASELINE_OFFSET_SCHEMA && hasSchema43Features(applied.document) ? { ...applied.document, schemaVersion: TEXT_BASELINE_OFFSET_SCHEMA } : applied.document
+        draftLayout.markOperations(chunk, applied.results, current.document, appliedDocument)
+        current = { base: state.base, document: appliedDocument, pageId: applied.pageId, selection: applied.selection, dirty: true, newInstanceOverrides: state.newInstanceOverrides }
         findParentInDoc.invalidate(current.document)
         results.push(...applied.results)
       } catch (error) {
@@ -2387,23 +2391,11 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         queueMask: params => { ensureRoom(); const command: Command = { type: 'sketchMask', params }; previewDraftOps(compile([...commands, command], currentPageId())); commands.push(command); markCommandsDirty() },
       })
       if (sketchMask.handled) return sketchMask.value
-      const sketchFill = handleSketchFillHostOp(op, body, {
-        sketchCompatibility: options.sketchCompatibility === true,
-        stagedDocument: () => stagedView().document,
-        requireDesignWrite,
-        write: (id, key, value) => write(id, key, value),
-      })
+      const sketchFill = handleSketchFillHostOp(op, body, { sketchCompatibility: options.sketchCompatibility === true, stagedDocument: () => stagedView().document, requireDesignWrite, write: (id, key, value) => write(id, key, value) })
       if (sketchFill.handled) return sketchFill.value
-      if (op === 'setSketchStyleValue') {
-        return handleSketchStyleValueHostOp(body, {
-          sketchCompatibility: options.sketchCompatibility === true,
-          write: (id, key, value) => write(id, key, value),
-        })
-      }
+      if (op === 'setSketchStyleValue') return handleSketchStyleValueHostOp(body, { sketchCompatibility: options.sketchCompatibility === true, write: (id, key, value) => write(id, key, value) })
       const sketchOverride = handleSketchOverrideHostOp(op, body, {
-        sketchCompatibility: options.sketchCompatibility === true,
-        stagedView,
-        requireDesignWrite,
+        sketchCompatibility: options.sketchCompatibility === true, stagedView, requireDesignWrite,
         queueSourceOverride: params => { ensureRoom(); const command: Command = { type: 'sketchSourceOverride', params }; previewDraftOps(compile([...commands, command], currentPageId())); commands.push(command); markCommandsDirty() },
         queueInstanceOverride: params => { ensureRoom(); const command: Command = { type: 'sketchInstanceOverride', params }; previewDraftOps(compile([...commands, command], currentPageId())); commands.push(command); markCommandsDirty() },
       })
@@ -2413,6 +2405,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         const doc = stagedView().document
         return op === 'readSketchLegacyTextStyles' ? readSketchLegacyTextStyles(doc) : readSketchBoundTextStyle(doc, shortText(body.id, 'id', 80))
       }
+      const sketchTextBaseline = handleSketchTextBaselineHostOp(op, body, { sketchCompatibility: options.sketchCompatibility === true, stagedDocument: () => stagedView().document, requireDesignWrite, ensureRoom, queueTextResult })
+      if (sketchTextBaseline.handled) return sketchTextBaseline.value
+      const sketchModelArchive = handleSketchModelArchiveHostOp(op, body, { sketchCompatibility: options.sketchCompatibility === true, stagedDocument: () => stagedView().document })
+      if (sketchModelArchive.handled) return sketchModelArchive.value
       const sketchPath = handleSketchPathHostOp(op, body, { sketchCompatibility: options.sketchCompatibility === true, stagedDocument: () => stagedView().document })
       if (sketchPath.handled) return sketchPath.value
       if (op === 'readSketchTextFragments') {

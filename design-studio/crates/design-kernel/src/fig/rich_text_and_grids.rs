@@ -122,6 +122,7 @@ pub(crate) fn styled_text_runs(
             weight: None,
             letter_spacing: None,
             line_height: None,
+            baseline_offset: None,
         };
         if let Some(size) = entry.get("fontSize").and_then(Value::as_f64) {
             run.font_size = Some(size.max(1.));

@@ -286,6 +286,9 @@ pub struct TextRun {
     /// Line-box multiplier for this run's font size.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line_height: Option<f64>,
+    /// Schema 43. Design-pixel baseline shift; positive raises the glyphs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub baseline_offset: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
