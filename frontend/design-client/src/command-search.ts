@@ -158,7 +158,7 @@ const catalog: readonly Spec[] = [
   { command: 'fill-rule-nonzero', zh: '填充规则：非零', en: 'Fill Rule: Non-Zero', group: 'path', aliases: ['nonzero', 'non-zero', '非零', '非零环绕', '填充规则', 'fill rule', 'winding rule'] },
   { command: 'convert-groups-to-frames', layout: 'sketch', zh: '将编组转换为画框…', en: 'Convert Groups to Frames…', group: 'structure', aliases: ['convert groups to frames', '转换为画框', '批量转换画框'] },
   { command: 'style-add-tint', layout: 'sketch', zh: '添加色调', en: 'Add Tint', group: 'style', aliases: ['色调', 'tint', 'add tint'] },
-  { command: 'style-add-border', layout: 'sketch', zh: '添加描边', en: 'Add Border', group: 'style', aliases: ['描边', 'border', 'add border'] },
+  { command: 'style-add-border', layout: 'sketch', zh: '添加边框', en: 'Add Border', group: 'style', aliases: ['描边', '边框', 'border', 'add border'] },
   { command: 'style-add-shadow', layout: 'sketch', zh: '添加阴影', en: 'Add Shadow', group: 'style', aliases: ['阴影', '投影', 'shadow', 'drop shadow'] },
   { command: 'style-add-inner-shadow', layout: 'sketch', zh: '添加内阴影', en: 'Add Inner Shadow', group: 'style', aliases: ['内阴影', 'inner shadow'] },
   { command: 'toggle-sketch-fills', layout: 'sketch', zh: '切换填充', en: 'Toggle Fills', group: 'style', aliases: ['toggle fills', '⇧F'] },
@@ -399,6 +399,9 @@ const catalog: readonly Spec[] = [
   { command: 'toggle-pixel-snapping', zh: '对齐像素网格', en: 'Snap to Pixel Grid', group: 'view', aliases: ['snap to pixel', '像素对齐', 'fit layers to pixel bounds', 'pixel fitting', '将图层对齐到像素边缘'] },
   { command: 'toggle-left-sidebar', zh: '切换左侧图层栏', en: 'Toggle Left Sidebar', group: 'view', aliases: ['显示/隐藏左侧边栏', 'Show/Hide Left Sidebar', 'left sidebar', '左侧边栏', 'layers panel', '图层面板'] },
   { command: 'toggle-right-inspector', zh: '切换右侧检查器', en: 'Toggle Right Inspector', group: 'view', aliases: ['显示/隐藏右侧检查器', 'Show/Hide Right Inspector', 'right sidebar', 'right inspector', 'inspector', '检查器', '右侧检查器'] },
+  { command: 'toggle-both-sidebars', layout: 'sketch', zh: '切换左右侧栏', en: 'Toggle Both Sidebars', group: 'view', aliases: ['both sidebars', 'show/hide both sidebars', '左右侧栏', '同时切换左右侧栏'] },
+  { command: 'sketch-design-tab', layout: 'sketch', zh: '切换到设计面板', en: 'Switch to Design Tab', group: 'view', aliases: ['design tab', '设计面板', '设计'] },
+  { command: 'sketch-prototype-tab', layout: 'sketch', zh: '切换到原型面板', en: 'Switch to Prototype Tab', group: 'view', aliases: ['prototype tab', '原型面板', '原型'] },
   { command: 'minimize-ui', layout: 'figma', zh: '最小化界面', en: 'Minimize UI', group: 'view', aliases: ['minimize ui', '最小化界面', '最小化'] },
   { command: 'toggle-ui', layout: 'figma', zh: '显示/隐藏界面', en: 'Show/Hide UI', group: 'view', aliases: ['show ui', 'hide ui', '显示/隐藏界面', '隐藏界面'] },
   { command: 'toggle-pixel-preview', layout: 'sketch', zh: '缩放时显示像素', en: 'Show Pixels on Zoom', group: 'view', aliases: ['pixel preview', '像素预览'] },
@@ -1303,6 +1306,9 @@ export function commandSearchEntries(
     { id: 'style-clear-strokes', target: 'stroke', op: 'clear', zh: '清除描边', en: 'Remove strokes', aliases: ['删除描边', 'remove strokes', 'clear strokes'] },
   ]
   for (const item of quickPaints) {
+    // Sketch's native Style > Add Border row (style-add-border) already owns
+    // this action; keeping the generic paint row duplicates 添加边框/添加描边.
+    if (mode === 'sketch' && item.id === 'style-add-stroke') continue
     push({ id: item.id, label: phrase(locale, item.zh, item.en), aliases: [item.zh, item.en, ...item.aliases], group: 'style', action: { kind: 'paint', target: item.target, op: item.op } })
   }
   push({

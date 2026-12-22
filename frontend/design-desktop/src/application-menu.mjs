@@ -130,7 +130,7 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
           click: item => { if (item) item.checked = sketchView.prototyping; sendCommand('sketch-show-prototyping') } },
         { label: 'Sidebar', submenu: [
           { label: 'Show/Hide Sidebar', accelerator: crossPlatformAccelerator('Alt+Command+1', 'CmdOrCtrl+Alt+1', platform), registerAccelerator: false, click: () => sendCommand('toggle-left-sidebar') },
-          { label: 'Focus Layer List', accelerator: 'Control+F', registerAccelerator: false, click: () => sendCommand('sketch-focus-layers') },
+          { label: 'Focus Layer List', ...(platform === 'darwin' ? { accelerator: 'Control+F' } : {}), registerAccelerator: false, click: () => sendCommand('sketch-focus-layers') },
           { label: 'Collapse All Groups', ...(platform === 'darwin' ? { accelerator: 'Control+Command+C' } : {}), registerAccelerator: false, click: () => sendCommand('sketch-collapse-layers') },
           { label: 'Reveal Selection in Layer List', accelerator: crossPlatformAccelerator('Shift+Command+J', 'CmdOrCtrl+Shift+J', platform), registerAccelerator: false, click: () => sendCommand('sketch-reveal-layer') },
         ] },
@@ -141,27 +141,22 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
           { label: 'Lock Guides', type: 'checkbox', checked: guidesLocked, click: item => { if (item) item.checked = guidesLocked; sendCommand('toggle-lock-guides') } },
           { label: 'Reset Ruler Origin', click: () => sendCommand('reset-ruler-origin') },
           { type: 'separator' },
-          { label: 'Rulers', type: 'checkbox', checked: !!sketchView.rulers, accelerator: 'Control+R', registerAccelerator: false,
+          { label: 'Rulers', type: 'checkbox', checked: !!sketchView.rulers, ...(platform === 'darwin' ? { accelerator: 'Control+R' } : {}), registerAccelerator: false,
             click: item => { if (item) item.checked = !!sketchView.rulers; sendCommand('toggle-rulers') } },
-          { label: 'Show Grid', type: 'checkbox', checked: !!sketchView.grid, accelerator: 'Control+G', registerAccelerator: false,
+          { label: 'Show Grid', type: 'checkbox', checked: !!sketchView.grid, ...(platform === 'darwin' ? { accelerator: 'Control+G' } : {}), registerAccelerator: false,
             click: item => { if (item) item.checked = !!sketchView.grid; sendCommand('toggle-grid') } },
           { label: 'Grid Settings…', ...(platform === 'darwin' ? { accelerator: 'Control+Command+G' } : {}), registerAccelerator: false, click: () => sendCommand('sketch-grid-settings') },
-          { label: 'Show Layout', type: 'checkbox', checked: !!sketchView.layout, accelerator: 'Control+L', registerAccelerator: false,
+          { label: 'Show Layout', type: 'checkbox', checked: !!sketchView.layout, ...(platform === 'darwin' ? { accelerator: 'Control+L' } : {}), registerAccelerator: false,
             click: item => { if (item) item.checked = !!sketchView.layout; sendCommand('toggle-layout-guides') } },
           { label: 'Layout Settings…', ...(platform === 'darwin' ? { accelerator: 'Control+Command+L' } : {}), registerAccelerator: false, click: () => sendCommand('sketch-layout-settings') },
           { label: 'Hide All Grids and Layouts', click: () => sendCommand('sketch-hide-grids') },
-          { label: 'Show Minimap', type: 'checkbox', checked: !!sketchView.minimap, accelerator: 'Control+M', registerAccelerator: false,
+          { label: 'Show Minimap', type: 'checkbox', checked: !!sketchView.minimap, ...(platform === 'darwin' ? { accelerator: 'Control+M' } : {}), registerAccelerator: false,
             click: item => { if (item) item.checked = !!sketchView.minimap; sendCommand('toggle-overview') } },
         ] },
         { label: 'Comments', submenu: [
-          { label: 'Show Comments', type: 'checkbox', checked: sketchView.comments, accelerator: 'Control+N', registerAccelerator: false,
+          { label: 'Show Comments', type: 'checkbox', checked: sketchView.comments, ...(platform === 'darwin' ? { accelerator: 'Control+N' } : {}), registerAccelerator: false,
             click: item => { if (item) item.checked = sketchView.comments; sendCommand('sketch-show-comments') } },
-          // Chromium views menus right-align accelerators to one column, but the
-          // widest label+accelerator row keeps only its 8px inter-column gap.
-          // Reserve a little extra space on Linux so this shortcut separates
-          // from the label like Show Comments (#3333).
-          { label: 'Include Resolved', type: 'checkbox', checked: sketchView.resolved, accelerator: 'Control+Shift+N', registerAccelerator: false,
-            ...(platform === 'linux' ? { shortcutGap: true } : {}),
+          { label: 'Include Resolved', type: 'checkbox', checked: sketchView.resolved, ...(platform === 'darwin' ? { accelerator: 'Control+Shift+N' } : {}), registerAccelerator: false,
             click: item => { if (item) item.checked = sketchView.resolved; sendCommand('sketch-include-resolved') } },
         ] },
         { label: 'Show/Hide Inspector', accelerator: crossPlatformAccelerator('Alt+Command+2', 'CmdOrCtrl+Alt+2', platform), registerAccelerator: false, click: () => sendCommand('toggle-right-inspector') },
@@ -353,14 +348,14 @@ export function buildSketchMenus({
         { label: 'Toggle Fills', accelerator: 'Shift+F', registerAccelerator: false, click: () => sendCommand('toggle-sketch-fills') },
         { label: 'Toggle Borders', accelerator: 'Shift+B', registerAccelerator: false, click: () => sendCommand('toggle-sketch-borders') },
         { label: 'Swap Fills and Borders', accelerator: 'Shift+X', registerAccelerator: false, click: () => sendCommand('swap-fills-and-strokes') },
-        { label: 'Pick Color', accelerator: 'Control+C', registerAccelerator: false, click: () => sendCommand('set-tool-eyedropper') },
+        { label: 'Pick Color', accelerator: crossPlatformAccelerator('Control+C', 'Shift+I', platform), registerAccelerator: false, click: () => sendCommand('set-tool-eyedropper') },
         { label: 'Remove Unused Styles', click: () => sendCommand('sketch-remove-unused-styles') },
       ] },
       { label: 'Shared Style', submenu: [
         { label: 'Create Style', click: () => sendCommand('sketch-style-create') },
         { label: 'Detach from Style', click: () => sendCommand('sketch-style-detach') },
         { label: 'Update Style', click: () => sendCommand('sketch-style-update') },
-        { label: 'Reset Overrides', accelerator: 'Control+Alt+S', registerAccelerator: false, click: () => sendCommand('sketch-style-reset') },
+        { label: 'Reset Overrides', accelerator: crossPlatformAccelerator('Control+Alt+S', 'CmdOrCtrl+Alt+Shift+R', platform), registerAccelerator: false, click: () => sendCommand('sketch-style-reset') },
         { label: 'Unlink from Library', click: () => sendCommand('sketch-style-unlink') },
         { label: 'Unlink and Update Style', click: () => sendCommand('sketch-style-unlink-update') },
         { type: 'separator' },
@@ -498,8 +493,8 @@ export function buildSketchMenus({
       { label: 'Kern', submenu: [
         { label: 'Use Default', click: () => sendCommand('text-kern-default') },
         { label: 'Use None', click: () => sendCommand('text-kern-none') },
-        { label: 'Tighten', accelerator: 'Control+Alt+T', registerAccelerator: false, click: () => sendCommand('decrease-letter-spacing') },
-        { label: 'Loosen', accelerator: 'Control+Alt+L', registerAccelerator: false, click: () => sendCommand('increase-letter-spacing') },
+        { label: 'Tighten', accelerator: crossPlatformAccelerator('Control+Alt+T', 'CmdOrCtrl+Shift+Alt+T', platform), registerAccelerator: false, click: () => sendCommand('decrease-letter-spacing') },
+        { label: 'Loosen', accelerator: crossPlatformAccelerator('Control+Alt+L', 'CmdOrCtrl+Shift+Alt+L', platform), registerAccelerator: false, click: () => sendCommand('increase-letter-spacing') },
       ] },
       { label: 'Ligature', submenu: [
         { label: 'Use Default', click: () => sendCommand('text-ligature-default') },
@@ -662,7 +657,7 @@ export function buildSketchMenus({
       { type: 'separator' },
       { label: 'Hide/Show Layers', accelerator: 'CmdOrCtrl+Shift+H', registerAccelerator: false, click: () => sendCommand('toggle-visibility') },
       { label: 'Lock/Unlock Layers', accelerator: 'CmdOrCtrl+Shift+L', registerAccelerator: false, click: () => sendCommand('toggle-lock') },
-      { label: 'Ignore Stack', accelerator: 'CmdOrCtrl+Shift+I', registerAccelerator: false, click: () => sendCommand('sketch-ignore-stack') },
+      { label: 'Ignore Stack', ...(platform === 'darwin' ? { accelerator: 'CmdOrCtrl+Shift+I' } : {}), registerAccelerator: false, click: () => sendCommand('sketch-ignore-stack') },
       { label: 'Container', submenu: [
         { label: 'Frame', click: () => sendCommand('sketch-container-frame') },
         { label: 'Graphic', click: () => sendCommand('sketch-container-graphic') },
@@ -680,7 +675,7 @@ export function buildSketchMenus({
       { id: 'editor-group', label: 'Group', accelerator: 'CmdOrCtrl+G', registerAccelerator: false, click: sendIfEnabled(sendCommand, 'group') },
       { label: 'Group as Frame', accelerator: 'CmdOrCtrl+F', registerAccelerator: false, click: () => sendCommand('frame-selection') },
       { label: 'Group as Graphic', click: () => sendCommand('graphic-selection') },
-      { label: 'Group as Section', accelerator: 'Control+S', registerAccelerator: false, click: () => sendCommand('section-selection') },
+      { label: 'Group as Section', ...(platform === 'darwin' ? { accelerator: 'Control+S' } : {}), registerAccelerator: false, click: () => sendCommand('section-selection') },
       { id: 'editor-ungroup', label: 'Ungroup', accelerator: 'CmdOrCtrl+Shift+G', registerAccelerator: false, click: sendIfEnabled(sendCommand, 'ungroup') },
     ],
   }]

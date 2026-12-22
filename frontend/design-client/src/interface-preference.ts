@@ -70,6 +70,7 @@ function readVisibility(value: Record<string, unknown>, active: UiMode): PanelVi
 export const DEFAULT_SKETCH_COMMAND_BAR = 'Mod+K'
 export const RESERVED_SKETCH_COMMAND_BAR_KEYS: ReadonlySet<string> = new Set(['Q', 'W', 'H', 'M', 'N', 'O', 'S', 'T'])
 export const RESERVED_SKETCH_COMMAND_BAR_COMBOS: ReadonlySet<string> = new Set([
+  'Mod+.',
   'Mod+A', 'Mod+B', 'Mod+C', 'Mod+D', 'Mod+E', 'Mod+F', 'Mod+G', 'Mod+I', 'Mod+J', 'Mod+L', 'Mod+P', 'Mod+R', 'Mod+U', 'Mod+V', 'Mod+X', 'Mod+Y', 'Mod+Z',
   'Mod+Shift+A', 'Mod+Shift+C', 'Mod+Shift+D', 'Mod+Shift+F', 'Mod+Shift+G', 'Mod+Shift+H', 'Mod+Shift+I', 'Mod+Shift+J', 'Mod+Shift+K', 'Mod+Shift+L', 'Mod+Shift+M', 'Mod+Shift+O', 'Mod+Shift+P', 'Mod+Shift+R', 'Mod+Shift+V', 'Mod+Shift+X', 'Mod+Shift+Y', 'Mod+Shift+Z',
   'Mod+Alt+A', 'Mod+Alt+B', 'Mod+Alt+C', 'Mod+Alt+F', 'Mod+Alt+J', 'Mod+Alt+L', 'Mod+Alt+O', 'Mod+Alt+P', 'Mod+Alt+R', 'Mod+Alt+T', 'Mod+Alt+V', 'Mod+Alt+Y',
@@ -86,12 +87,20 @@ export function isShortcutCombo(value: unknown): value is string {
   if (!parts.length || parts.some(part => !SHORTCUT_MODIFIERS.has(part)) || new Set(parts).size !== parts.length) return false
   return SHORTCUT_KEY_PATTERN.test(key)
 }
-function isSketchCommandBarCombo(value: string) {
+const SKETCH_COMMAND_BAR_MODIFIERS = ['Mod', 'Ctrl', 'Alt', 'Shift'] as const
+/** Canonical Electron-compatible command bar chord: Mod[+Ctrl][+Alt][+Shift]+key. */
+export function isSketchCommandBarCombo(value: string) {
   if (!isShortcutCombo(value)) return false
   const parts = value.split('+')
-  const key = parts.pop()!
+  const key = parts.pop() ?? ''
   if (!/^[A-Z0-9]$/.test(key) && !['/', '.', ',', '[', ']', '\\', "'", '-', '=', 'Space'].includes(key)) return false
-  if (!parts.includes('Mod') || parts.some(part => !['Mod', 'Ctrl', 'Alt', 'Shift'].includes(part))) return false
+  let last = -1
+  for (const part of parts) {
+    const index = SKETCH_COMMAND_BAR_MODIFIERS.indexOf(part as typeof SKETCH_COMMAND_BAR_MODIFIERS[number])
+    if (index <= last) return false
+    last = index
+  }
+  if (last < 0 || parts[0] !== 'Mod') return false
   return !isReservedSketchCommandBarCombo(value)
 }
 export function isReservedSketchCommandBarCombo(combo: string): boolean {

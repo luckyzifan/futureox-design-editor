@@ -61,7 +61,7 @@ for (const platform of ['darwin', 'win32', 'linux']) {
     assert.equal(sent.at(-1), 'edit-parent-component')
     const sharedStyle = layer.find(item => item.label === 'Shared Style').submenu
     const reset = sharedStyle.find(item => item.label === 'Reset Overrides')
-    assert.equal(reset.accelerator, 'Control+Alt+S')
+    assert.equal(reset.accelerator, platform === 'darwin' ? 'Control+Alt+S' : 'CmdOrCtrl+Alt+Shift+R')
     assert.equal(reset.registerAccelerator, false)
     reset.click()
     assert.equal(sent.at(-1), 'sketch-style-reset')

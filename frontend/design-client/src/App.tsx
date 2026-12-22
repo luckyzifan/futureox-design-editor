@@ -83,7 +83,7 @@ import { alignmentAvailability } from './alignment-availability'
 import { subscribeSettingsSection, type SettingsSection } from './settings-section'
 import { PanelResizeHandle, useAdaptivePanels } from './AdaptivePanels'
 import { useBodyWorkspaceState } from './workspace-body-state'
-import { interfaceText, interfacePreference, useInterfacePreferences } from './interface-preference'
+import { interfaceText, interfacePreference, sketchCommandBarCombo, useInterfacePreferences } from './interface-preference'
 import { applyInterfaceLayoutShortcut } from './layout-shortcut'
 import { bindEditorSettings } from './settings-preference'
 import { WorkspaceRootControls, chooseWorkspaceRoot } from './WorkspaceRootControls'
@@ -126,7 +126,7 @@ import { WorkspaceTabs } from './WorkspaceTabs'
 import { PendingEditContext } from './pending-edit-context'
 import { isTextEditorKeepAliveTarget } from './TextEditor'
 import { cancelPendingOperations, commitPendingEdits, hasPendingEdits, pendingEditOwnsTarget, subscribePendingEdits } from './pending-edits'
-import { registerChromeCommands } from './chrome-commands'
+import { createSidebarChromeCommands, registerChromeCommands } from './chrome-commands'
 import { modalOwnsKeyboard } from './modal-keyboard'
 import type { DesignToolsTab } from './DesignTools'
 import { sketchPreviewStart } from './sketch-prototype-actions'
@@ -146,7 +146,7 @@ const DocumentHistoryDialog = lazy(() => import('./DocumentHistoryDialog').then(
 import { actionableImportWarnings } from './import-warning-policy'
 import { TiffPagePickerDialog, type MultiPageTiffImportRequest } from './TiffPagePickerDialog'
 import { requestLayerFind } from './layer-find-session'
-import { dispatchEditorCommand, resolveDesktopEditorCommand, type EditorCommand } from './editor-commands'
+import { armSketchShapeTool, dispatchEditorCommand, resolveDesktopEditorCommand, type EditorCommand } from './editor-commands'
 import { localizedToolLabel } from './tool-registry'
 import { canvasText } from './canvas-interface-messages'
 import { useFigExportReview } from './FigExportReview'
@@ -1299,14 +1299,15 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     if (uiMode !== 'sketch' || !desktop?.setSketchViewOptions) return
     let current = true
     const extra = sketchDynamicOptions ? JSON.parse(sketchDynamicOptions) : {}
+    const commandBar = sketchCommandBarCombo(shortcutOverrides['open-command-search'] ?? sketchCommandBar)
     void desktop.setSketchViewOptions({ librarySwap, libraryEdit, selection: sketchOutlines, highlight: sketchHighlights,
-      guides: sketchGuides, comments: sketchComments, resolved: sketchResolved, prototyping: sketchPrototyping, commandBar: sketchCommandBar,
+      guides: sketchGuides, comments: sketchComments, resolved: sketchResolved, prototyping: sketchPrototyping, commandBar,
       grid: s.grid, rulers: !!s.rulers, layout: sketchLayoutVisibility, minimap: !!s.showOverview, pixelPreview: s.pixelPreview > 0,
       frameOrder: sketchFrameOrder, renameFormat: !!lastBatchRenameFormat(editor), ...extra }).then(result => {
       if (current && result.status === 'error') editor.notify(result.message)
     }).catch(error => { if (current) editor.notify(String(error)) })
     return () => { current = false }
-  }, [editor, desktop, uiMode, sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchPrototyping, sketchCommandBar, sketchFrameOrder, librarySwap, libraryEdit, s.grid, s.rulers, sketchLayoutVisibility, s.showOverview, s.pixelPreview, renameFormatRevision, sketchDynamicOptions])
+  }, [editor, desktop, uiMode, sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchPrototyping, sketchCommandBar, sketchFrameOrder, librarySwap, libraryEdit, s.grid, s.rulers, sketchLayoutVisibility, s.showOverview, s.pixelPreview, renameFormatRevision, sketchDynamicOptions, shortcutOverrides])
   const [sketchInitialAssetId, setSketchInitialAssetId] = useState<string | undefined>(undefined)
   useEffect(() => {
     if (uiMode !== 'sketch') return
@@ -1433,9 +1434,24 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       '9': () => showRightPanel('prototype'),
       '0': () => showRightPanel('inspect'),
     }
+    const sidebarCommands = createSidebarChromeCommands({
+      uiMode, uiHidden, uiMinimized, showLayers, showInspector,
+      ready: () => ready && !showHome && !switching && !desktopStatus.transitioning && !largeDocument && !source &&
+        !editor.interactionActive && !editor.state.busy && !modalOwnsKeyboard(document.activeElement) &&
+        !shortcutTargetOwnsKeyboard(document.activeElement),
+      propertyPreviewActive: () => editor.propertyPreviewActive,
+      commitPendingEdits: () => commitPendingEdits(editor),
+      setUiHidden, setUiMinimized, setShowLayers, setShowInspector, togglePanel,
+      onShowSketchTab: tab => {
+        if (tab === 'design' && editor.state.sketchWire) editor.set({ sketchWire: false })
+        if (tab === 'design' && editor.state.tool === 'hotspot') void activateTool(editor, 'select')
+        setSketchPropertiesTab(tab)
+      },
+    })
     registerChromeCommands({
       'toggle-ui': () => uiMode === 'figma' ? toggleFigmaChrome() : toggleUi(),
       'minimize-ui': () => toggleUi(),
+      ...sidebarCommands,
       'show-layers-panel': () => showLeftPanel('layers'),
       'show-assets-panel': () => showLeftPanel('assets'),
       'show-libraries-panel': () => showLibrariesPanel(),
@@ -1486,7 +1502,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       window.removeEventListener('keydown', onKey, true)
       registerChromeCommands(undefined)
     }
-  }, [uiMode, editor, desktop, showHome, ready, switching, desktopStatus.transitioning, largeDocument, source, menu, shortcutContext, germanFigmaKeyboard, toggleUi, toggleFigmaChrome, changeInterfaceScale, openLibraries])
+  }, [uiMode, editor, desktop, showHome, ready, switching, desktopStatus.transitioning, largeDocument, source, menu, shortcutContext, germanFigmaKeyboard, toggleUi, toggleFigmaChrome, changeInterfaceScale, openLibraries, showLayers, showInspector, uiMinimized, uiHidden])
   useEffect(() => {
     // Shift+Space previews beside the canvas. Option-Command-Return presents.
     if (uiMode !== 'figma' || showHome || !ready || largeDocument) return
@@ -2131,9 +2147,13 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           return
         }
       }
-      if (!editable && primary && event.altKey && (event.code === 'Digit1' || event.code === 'Digit2')) {
+      if (!editable && primary && event.altKey && (event.code === 'Digit1' || event.code === 'Digit2' || event.code === 'Digit3')) {
         if (!canUseSketchSelectionCommand() || editor.propertyPreviewActive) return
-        if (event.code === 'Digit1') {
+        if (event.code === 'Digit3') {
+          if (!commitPendingEdits(editor)) return
+          if (uiMinimized) { setUiMinimized(false); setShowLayers(true); setShowInspector(true) }
+          else { const show = !(showLayers && showInspector); setShowLayers(show); setShowInspector(show) }
+        } else if (event.code === 'Digit1') {
           if (uiMinimized) { if (!commitPendingEdits(editor)) return; setUiMinimized(false); setShowLayers(true) }
           else togglePanel('left')
         } else {
@@ -2535,6 +2555,13 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       else if (name === 'sketch-show-canvas' || name === 'sketch-show-assets') {
         if (uiMode === 'sketch' && !modalOwnsKeyboard(document.activeElement)) switchSketchWorkspace(name === 'sketch-show-assets')
       }
+      else if (name === 'insert-rounded-rectangle' || name === 'insert-triangle') {
+        if (uiMode !== 'sketch' || modalOwnsKeyboard(document.activeElement) || editor.state.busy ||
+            editor.interactionActive || !commitPendingEdits(editor)) return
+        if (sketchComponentsVisible && !switchSketchWorkspace(false)) return
+        document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
+        void armSketchShapeTool(editor, name === 'insert-rounded-rectangle' ? 'rounded-rectangle' : 'triangle')
+      }
       else if (name === 'sketch-insert-frame-template' || name === 'sketch-insert-graphic-template') {
         if (uiMode === 'sketch') openSketchInsertion(name === 'sketch-insert-frame-template' ? 'frame-template' : 'graphic-template')
       }
@@ -2740,7 +2767,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       })().catch(error => editor.notify(error instanceof Error ? error.message : String(error)))
     })
     return () => { window.removeEventListener('keydown', allAssetsShortcut, true); window.removeEventListener('keydown', layout); window.removeEventListener('keydown', shortcut); offCommand?.(); offLaunch?.(); offClose?.(); offDeepLink?.() }
-  }, [editor, desktopSession, desktop, ready, fileImports, openSettings, showHome, switching, desktopStatus.busy, desktopStatus.transitioning, largeDocument, source, uiMode, menu, saveCurrentDesign, germanFigmaKeyboard, canUseSketchSelectionCommand, openSketchAssetCategory, openSketchAgentsToggle, openSketchAgentsSession, openSketchInsertion, showSelectedInAssetsView, unlinkSelectedFromLibrary, openLibraries, switchSketchWorkspace, changeInterfaceScale, requestSketchPreview])
+  }, [editor, desktopSession, desktop, ready, fileImports, openSettings, showHome, switching, desktopStatus.busy, desktopStatus.transitioning, largeDocument, source, uiMode, menu, saveCurrentDesign, germanFigmaKeyboard, canUseSketchSelectionCommand, openSketchAssetCategory, openSketchAgentsToggle, openSketchAgentsSession, openSketchInsertion, showSelectedInAssetsView, unlinkSelectedFromLibrary, openLibraries, switchSketchWorkspace, changeInterfaceScale, requestSketchPreview, sketchComponentsVisible])
   useEffect(() => {
     const live = desktop?.live
     const respondMerge = live?.respondMerge

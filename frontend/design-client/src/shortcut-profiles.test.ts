@@ -842,7 +842,8 @@ test('#4825 Sketch command bar recorder accepts extra-modifier chords and punctu
     expect(recordSketchCommandBar(key('w', { code: 'KeyW', metaKey: true, ctrlKey: true }))).toBe('Mod+Ctrl+W')
     expect(recordSketchCommandBar(key('s', { code: 'KeyS', metaKey: true, altKey: true }))).toBe('Mod+Alt+S')
     expect(recordSketchCommandBar(key('/', { code: 'Slash', metaKey: true }))).toBe('Mod+/')
-    expect(recordSketchCommandBar(key('.', { code: 'Period', metaKey: true }))).toBe('Mod+.')
+    // Presentation mode owns Mod+. and cannot be assigned to the command bar.
+    expect(recordSketchCommandBar(key('.', { code: 'Period', metaKey: true }))).toBeUndefined()
     expect(recordSketchCommandBar(key(' ', { code: 'Space', metaKey: true }))).toBe('Mod+Space')
     // Existing registered commands and native accelerators stay protected.
     expect(recordSketchCommandBar(key('r', { code: 'KeyR', metaKey: true, altKey: true }))).toBeUndefined()
@@ -850,6 +851,7 @@ test('#4825 Sketch command bar recorder accepts extra-modifier chords and punctu
     expect(sketchCommandBarCombo('Mod+Alt+S')).toBe('Mod+Alt+S')
     expect(sketchCommandBarCombo('Mod+Ctrl+W')).toBe('Mod+Ctrl+W')
     expect(sketchCommandBarCombo('Mod+/')).toBe('Mod+/')
+    expect(sketchCommandBarCombo('Mod+.')).toBe('Mod+K')
     expect(sketchCommandBarCombo('Mod+Alt+P')).toBe('Mod+K')
     interfacePreference.set({ sketchCommandBar: 'Mod+Alt+S' })
     const mac: ShortcutContext = { profile: 'sketch-like', platform: 'mac', uiMode: 'sketch', desktop: true }
