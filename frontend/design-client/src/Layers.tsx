@@ -1537,17 +1537,6 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
           onClick={() => { setTypeFilters(new Set()); setScroll(0); if (list.current) list.current.scrollTop = 0 }}>×</button>}
       </div>}
       {devMode && <ReadyForDevelopment editor={editor} document={s.doc} page={s.page} locale={locale} />}
-      {uiMode === 'sketch' && sketchBreadcrumb.length > 0 && <nav
-        className="sketch-layer-breadcrumb"
-        data-testid="sketch-layer-breadcrumb"
-        aria-label={enLocale ? 'Layer path' : '图层路径'}
-        title={sketchBreadcrumb.map(item => item.name).join(' / ')}
-      >
-        {sketchBreadcrumb.map((item, index) => <Fragment key={item.id}>
-          {index > 0 && <span className="sketch-layer-breadcrumb-sep" aria-hidden="true">/</span>}
-          <span data-layer-path-id={item.id} aria-current={index === sketchBreadcrumb.length - 1 ? 'true' : undefined}>{item.name}</span>
-        </Fragment>)}
-      </nav>}
       {findOpen ? <LayerFindPanel editor={editor} generation={findGeneration} refocus={findRefocus} /> : <div
         className="layer-list"
         role="tree" aria-label={text.layerTree} aria-multiselectable="true"
@@ -1946,6 +1935,17 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
         </div>
       </div>}
       </div>
+      {uiMode === 'sketch' && sketchBreadcrumb.length > 0 && <nav
+        className="sketch-layer-breadcrumb"
+        data-testid="sketch-layer-breadcrumb"
+        aria-label={enLocale ? 'Layer path' : '图层路径'}
+        title={sketchBreadcrumb.map(item => item.name).join(' / ')}
+      >
+        {sketchBreadcrumb.map((item, index) => <Fragment key={item.id}>
+          {index > 0 && <span className="sketch-layer-breadcrumb-sep" aria-hidden="true">/</span>}
+          <span data-layer-path-id={item.id} aria-current={index === sketchBreadcrumb.length - 1 ? 'true' : undefined}>{item.name}</span>
+        </Fragment>)}
+      </nav>}
       {uiMode === 'sketch' && <div className="sketch-layer-search" role="search" aria-label={text.searchLayers}>
         <div className="layer-search">
           <details ref={filterDetailsRef} className="sketch-layer-filters" onToggle={event => {
