@@ -405,6 +405,67 @@ export type DesktopPrintRequest = {
   filename?: string
   requestId?: string
 }
+export type DesktopSketchViewOptions = {
+  frameOrder?: 'ltr' | 'rtl'
+  libraryEdit?: 'none' | 'available' | 'unavailable'
+  librarySwap?: 'none' | 'all' | 'selection'
+  commandBar: string
+  selection: boolean
+  highlight: boolean
+  guides: boolean
+  comments: boolean
+  resolved: boolean
+  prototyping?: boolean
+  renameFormat?: boolean
+  grid?: boolean
+  rulers?: boolean
+  layout?: boolean
+  minimap?: boolean
+  pixelFitting?: boolean
+  pixelPreview?: boolean
+  thumbnail?: boolean
+  stack?: {
+    active: boolean
+    direction?: 'horizontal' | 'vertical'
+    justify?: string
+    align?: string
+    wrap?: boolean
+    wrapAlignment?: string
+    includeBorders?: boolean
+    layering?: 'first-on-top' | 'last-on-top'
+  } | null
+  sharedStyle?: {
+    kind: 'none' | 'layer' | 'text'
+    linked: boolean
+    library: boolean
+    overridden: boolean
+    includeCorners: boolean
+    includeColor: boolean
+    includeAlignment: boolean
+  } | null
+}
+export type DesktopFigmaViewOptions = {
+  pixelGrid: boolean
+  layoutGrids: boolean
+  rulers: boolean
+  outlines: boolean
+  pixelPreview: boolean
+}
+export type DesktopFigmaReviewVisibility = {
+  comments: boolean
+  annotations: boolean
+  maskOutlines?: boolean
+  frameOutlines?: boolean
+  showSlices?: boolean
+}
+export type DesktopInterfaceLayoutState = {
+  sketchView?: DesktopSketchViewOptions
+  sketchPause?: boolean | null
+  figmaView?: DesktopFigmaViewOptions
+  figmaReview?: DesktopFigmaReviewVisibility
+  editHistory?: { canUndo: boolean; canRedo: boolean; undoLabel?: string; redoLabel?: string }
+}
+
 export interface DesktopBridge {
   /** Host platform for app-owned chrome (for example the Linux top menu bar). */
   readonly platform?: 'darwin' | 'win32' | 'linux'
@@ -537,7 +598,7 @@ export interface DesktopBridge {
   readonly initialInterfaceLocale?: 'zh-CN' | 'en'
   setInterfaceLocale?(locale: 'zh-CN' | 'en'): Promise<DesktopResult>
   setWindowTitle?(title: string): Promise<DesktopResult>
-  setInterfaceMode?(mode: 'figma' | 'sketch'): Promise<DesktopResult>
+  setInterfaceMode?(mode: 'figma' | 'sketch', layout?: DesktopInterfaceLayoutState): Promise<DesktopResult>
   linuxMenuModel?(): Promise<DesktopResult<{
     mode: 'figma' | 'sketch'
     locale: 'zh-CN' | 'en'
@@ -553,48 +614,11 @@ export interface DesktopBridge {
   linuxMenuPopup?(index: number): Promise<DesktopResult>
   setEditorMenuState?(state: DesktopEditorMenuState): Promise<DesktopResult>
   setEditHistory?(state: { canUndo: boolean; canRedo: boolean; undoLabel?: string; redoLabel?: string }): Promise<DesktopResult>
-  setSketchViewOptions?(options: {
-    frameOrder?: 'ltr' | 'rtl'
-    libraryEdit?: 'none' | 'available' | 'unavailable'
-    librarySwap?: 'none' | 'all' | 'selection'
-    commandBar: string
-    selection: boolean
-    highlight: boolean
-    guides: boolean
-    comments: boolean
-    resolved: boolean
-    prototyping?: boolean
-    renameFormat?: boolean
-    grid?: boolean
-    rulers?: boolean
-    layout?: boolean
-    minimap?: boolean
-    pixelFitting?: boolean
-    pixelPreview?: boolean
-    thumbnail?: boolean
-    stack?: {
-      active: boolean
-      direction?: 'horizontal' | 'vertical'
-      justify?: string
-      align?: string
-      wrap?: boolean
-      wrapAlignment?: string
-      includeBorders?: boolean
-      layering?: 'first-on-top' | 'last-on-top'
-    } | null
-    sharedStyle?: {
-      kind: 'none' | 'layer' | 'text'
-      linked: boolean
-      library: boolean
-      overridden: boolean
-      includeCorners: boolean
-      includeColor: boolean
-      includeAlignment: boolean
-    } | null
-  }): Promise<DesktopResult>
+  setSketchViewOptions?(options: DesktopSketchViewOptions): Promise<DesktopResult>
   setPixelPreview?(active: boolean): Promise<DesktopResult>
   setSketchSmartLayoutPause?(paused: boolean | null): Promise<DesktopResult>
-  setFigmaReviewVisibility?(options: { comments: boolean; annotations: boolean }): Promise<DesktopResult>
+  setFigmaReviewVisibility?(options: DesktopFigmaReviewVisibility): Promise<DesktopResult>
+  setFigmaViewOptions?(options: DesktopFigmaViewOptions): Promise<DesktopResult>
   /** Host-policy-gated local vision background removal (never uploads to network). */
   readonly imageSegmentation?: {
     status(): Promise<DesktopResult<{ available: boolean; provider?: string; modes?: ('people' | 'object')[]; reason?: string }>>

@@ -18,29 +18,47 @@ export const AppMenuBar = memo(function AppMenuBar({ uiMode, locale, desktop, on
   disabled?: boolean
 }) {
   const defaults = useMemo(() => buildAppMenuBarModel(uiMode), [uiMode])
-  const [openId, setOpenId] = useState<string | null>(null)
+  const [openState, setOpenState] = useState<{ id: string; mode: UiMode; locale: AppMenuLocale } | null>(null)
+  const openId = openState?.mode === uiMode && openState.locale === locale ? openState.id : null
+  const setOpenId = (id: string | null) => setOpenState(id === null ? null : { id, mode: uiMode, locale })
   const [snapshot, setSnapshot] = useState<{ mode: UiMode; locale: AppMenuLocale; menus: AppMenu[] }>()
   const menus = snapshot?.mode === uiMode && snapshot.locale === locale ? snapshot.menus : defaults
   useEffect(() => {
-    if (!desktop?.linuxMenuModel) return
+    if (openState && (openState.mode !== uiMode || openState.locale !== locale)) setOpenState(null)
+  }, [openState, uiMode, locale])
+  useEffect(() => {
+    const loadModel = desktop?.linuxMenuModel
+    if (!loadModel) return
     let live = true
-    void desktop.linuxMenuModel().then(result => {
-      if (!live || result.status !== 'ok' || result.mode !== uiMode || result.locale !== locale ||
-          result.groups.length !== defaults.length) return
-      const items = defaults.map((menu, i): AppMenu => {
-        const rows = result.groups[i]
-        if (!rows.length) return menu
-        return {
-          ...menu,
-          items: rows.map(row => ({
-            type: 'command', id: row.command, command: row.command,
-            label: { en: row.label, 'zh-CN': row.label }, group: row.group ? { en: row.group, 'zh-CN': row.group } : undefined, shortcut: row.shortcut,
-            checked: row.checked, disabled: row.disabled,
-          })),
+    let attempts = 0
+    const load = () => {
+      if (!live) return
+      void loadModel.call(desktop).then(result => {
+        if (!live || result.status !== 'ok') return
+        // The renderer's setInterfaceMode IPC may still be in flight when the
+        // menu refresh starts; retry the stale host snapshot instead of
+        // dropping the live disabled/checked rows and keeping old dropdowns.
+        if (result.mode !== uiMode || result.locale !== locale) {
+          if (attempts++ < 4) queueMicrotask(load)
+          return
         }
-      })
-      setSnapshot({ mode: uiMode, locale, menus: items })
-    }).catch(() => { if (live) setSnapshot(undefined) })
+        if (result.groups.length !== defaults.length) return
+        const items = defaults.map((menu, i): AppMenu => {
+          const rows = result.groups[i]
+          if (!rows.length) return menu
+          return {
+            ...menu,
+            items: rows.map(row => ({
+              type: 'command', id: row.command, command: row.command,
+              label: { en: row.label, 'zh-CN': row.label }, group: row.group ? { en: row.group, 'zh-CN': row.group } : undefined, shortcut: row.shortcut,
+              checked: row.checked, disabled: row.disabled,
+            })),
+          }
+        })
+        setSnapshot({ mode: uiMode, locale, menus: items })
+      }).catch(() => { if (live) setSnapshot(undefined) })
+    }
+    load()
     return () => { live = false }
   }, [desktop, defaults, locale, uiMode, openId])
   const root = useRef<HTMLDivElement>(null)

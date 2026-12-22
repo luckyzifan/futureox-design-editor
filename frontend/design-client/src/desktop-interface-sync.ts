@@ -1,0 +1,203 @@
+import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import type {
+  DesktopBridge,
+  DesktopFigmaReviewVisibility,
+  DesktopFigmaViewOptions,
+  DesktopInterfaceLayoutState,
+  DesktopResult,
+  DesktopSketchViewOptions,
+} from './desktop'
+import type { Editor } from './engine'
+import type { InterfaceLocale, SketchFrameOrder, UiMode } from './interface-preference'
+import { sketchCommandBarCombo } from './interface-preference'
+import { batchRenameFormatRevision, lastBatchRenameFormat, subscribeBatchRenameFormat } from './batch-rename-session'
+import { localizeEditHistoryLabel } from './professional-dialog-messages'
+import { sketchLayoutShown } from './sketch-canvas-grids'
+import { sketchSharedStyleMenuState } from './sketch-text-style'
+import { sketchStackMenuState } from './sketch-stack-commands'
+import { isSelectionSketchThumbnail } from './sketch-thumbnail'
+
+type DesktopEditHistory = NonNullable<DesktopInterfaceLayoutState['editHistory']>
+
+export type DesktopInterfaceSyncInput = {
+  desktop?: DesktopBridge | null
+  editor: Editor
+  uiMode: UiMode
+  locale: InterfaceLocale
+  sketchOutlines: boolean
+  sketchHighlights: boolean
+  sketchGuides: boolean
+  sketchComments: boolean
+  sketchResolved: boolean
+  sketchPrototyping: boolean
+  sketchCommandBar: string
+  sketchFrameOrder: SketchFrameOrder
+  sketchPause: boolean | null
+  librarySwap: 'none' | 'all' | 'selection'
+  libraryEdit: 'none' | 'available' | 'unavailable'
+  shortcutOverrides: Readonly<Record<string, string>>
+  snapPixels: boolean
+  grid: boolean
+  rulers: boolean
+  showOverview: boolean
+  pixelPreview: boolean
+  pixelGrid: boolean
+  showAuthoredLayout: boolean
+  outlines: boolean
+  doc: Editor['state']['doc']
+  selection: string[]
+  figmaComments: boolean
+  figmaAnnotations: boolean
+  figmaMaskOutlines: boolean
+  figmaFrameOutlines: boolean
+  figmaShowSlices: boolean
+}
+
+function readEditHistory(editor: Editor, locale: InterfaceLocale, uiMode: UiMode): DesktopEditHistory {
+  return {
+    canUndo: editor.canUndo,
+    canRedo: editor.canRedo,
+    undoLabel: localizeEditHistoryLabel(editor.undoLabel, locale, uiMode),
+    redoLabel: localizeEditHistoryLabel(editor.redoLabel, locale, uiMode),
+  }
+}
+
+/** Keeps every host menu/interface state synchronized (#5258). Initial mount
+ * and ordinary edits use the focused individual channels; a mode switch sends
+ * one atomic setInterfaceMode payload so the host applies all state and rebuilds
+ * the native menu once. */
+export function useDesktopInterfaceSync(input: DesktopInterfaceSyncInput) {
+  const {
+    desktop, editor, uiMode, locale,
+    sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchPrototyping, sketchCommandBar, sketchFrameOrder,
+    sketchPause, librarySwap, libraryEdit, shortcutOverrides,
+    snapPixels, grid, rulers, showOverview, pixelPreview, pixelGrid, showAuthoredLayout, outlines, doc, selection,
+    figmaComments, figmaAnnotations, figmaMaskOutlines, figmaFrameOutlines, figmaShowSlices,
+  } = input
+  const renameFormatRevision = useSyncExternalStore(subscribeBatchRenameFormat, batchRenameFormatRevision, () => 0)
+  const sketchDynamicOptions = useMemo(() => {
+    if (uiMode !== 'sketch') return ''
+    return JSON.stringify({
+      pixelFitting: snapPixels,
+      thumbnail: isSelectionSketchThumbnail(editor),
+      stack: sketchStackMenuState(editor),
+      sharedStyle: sketchSharedStyleMenuState(editor),
+    })
+  }, [uiMode, editor, snapPixels, doc, selection])
+  const sketchLayoutVisibility = uiMode === 'sketch' && sketchLayoutShown(editor)
+  const sketchView = useMemo<DesktopSketchViewOptions>(() => {
+    const extra = sketchDynamicOptions ? JSON.parse(sketchDynamicOptions) as Partial<DesktopSketchViewOptions> : {}
+    return {
+      librarySwap, libraryEdit,
+      selection: sketchOutlines, highlight: sketchHighlights, guides: sketchGuides,
+      comments: sketchComments, resolved: sketchResolved, prototyping: sketchPrototyping,
+      commandBar: sketchCommandBarCombo(shortcutOverrides['open-command-search'] ?? sketchCommandBar),
+      grid, rulers, layout: sketchLayoutVisibility, minimap: showOverview, pixelPreview,
+      frameOrder: sketchFrameOrder, renameFormat: !!lastBatchRenameFormat(editor), ...extra,
+    }
+  }, [
+    librarySwap, libraryEdit, sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved,
+    sketchPrototyping, shortcutOverrides, sketchCommandBar, grid, rulers, sketchLayoutVisibility, showOverview,
+    pixelPreview, sketchFrameOrder, editor, renameFormatRevision, sketchDynamicOptions,
+  ])
+  const figmaView = useMemo<DesktopFigmaViewOptions>(() => ({
+    pixelGrid, layoutGrids: showAuthoredLayout, rulers, outlines, pixelPreview,
+  }), [pixelGrid, showAuthoredLayout, rulers, outlines, pixelPreview])
+  const figmaReview = useMemo<DesktopFigmaReviewVisibility>(() => ({
+    comments: figmaComments,
+    annotations: figmaAnnotations,
+    maskOutlines: figmaMaskOutlines,
+    frameOutlines: figmaFrameOutlines,
+    showSlices: figmaShowSlices,
+  }), [figmaComments, figmaAnnotations, figmaMaskOutlines, figmaFrameOutlines, figmaShowSlices])
+  const editHistory = readEditHistory(editor, locale, uiMode)
+  const sketchViewKey = JSON.stringify(sketchView)
+  const figmaViewKey = JSON.stringify(figmaView)
+  const figmaReviewKey = JSON.stringify(figmaReview)
+  const editHistoryKey = JSON.stringify(editHistory)
+  const latest = useRef({ sketchView, sketchPause, figmaView, figmaReview, editHistory })
+  latest.current = { sketchView, sketchPause, figmaView, figmaReview, editHistory }
+  const synced = useRef({
+    mode: null as UiMode | null,
+    sketchKey: '', sketchPause: null as boolean | null, figmaViewKey: '', figmaReviewKey: '', editHistoryKey: '',
+  })
+
+  useLayoutEffect(() => {
+    if (!desktop) return
+    let active = true
+    const { sketchView, sketchPause, figmaView, figmaReview, editHistory } = latest.current
+    const notify = (result: DesktopResult | undefined) => {
+      if (active && result?.status === 'error') editor.notify(result.message)
+    }
+    const fail = (error: unknown) => {
+      if (active) editor.notify(error instanceof Error ? error.message : String(error))
+    }
+    const send = (request?: Promise<DesktopResult>) => { if (request) void request.then(notify).catch(fail) }
+    const sendModeState = () => {
+      if (uiMode === 'sketch') {
+        if (desktop.setSketchViewOptions) send(desktop.setSketchViewOptions(sketchView))
+      } else {
+        if (desktop.setFigmaReviewVisibility) send(desktop.setFigmaReviewVisibility(figmaReview))
+        if (desktop.setFigmaViewOptions) send(desktop.setFigmaViewOptions(figmaView))
+      }
+      if (desktop.setSketchSmartLayoutPause) send(desktop.setSketchSmartLayoutPause(sketchPause))
+    }
+    const previous = synced.current
+    if (previous.mode === null) {
+      synced.current = { mode: uiMode, sketchKey: sketchViewKey, sketchPause, figmaViewKey, figmaReviewKey, editHistoryKey }
+      if (desktop.setInterfaceMode) send(desktop.setInterfaceMode(uiMode))
+      if (desktop.setEditHistory) send(desktop.setEditHistory(editHistory))
+      sendModeState()
+      return () => { active = false }
+    }
+    if (previous.mode !== uiMode) {
+      synced.current = { mode: uiMode, sketchKey: sketchViewKey, sketchPause, figmaViewKey, figmaReviewKey, editHistoryKey }
+      if (desktop.setInterfaceMode) {
+        send(desktop.setInterfaceMode(uiMode, { sketchView, sketchPause, figmaView, figmaReview, editHistory }))
+      } else {
+        if (desktop.setEditHistory) send(desktop.setEditHistory(editHistory))
+        sendModeState()
+      }
+      return () => { active = false }
+    }
+    if (editHistoryKey !== previous.editHistoryKey) {
+      previous.editHistoryKey = editHistoryKey
+      if (desktop.setEditHistory) send(desktop.setEditHistory(editHistory))
+    }
+    if (sketchViewKey !== previous.sketchKey) {
+      previous.sketchKey = sketchViewKey
+      if (uiMode === 'sketch' && desktop.setSketchViewOptions) send(desktop.setSketchViewOptions(sketchView))
+    }
+    if (sketchPause !== previous.sketchPause) {
+      previous.sketchPause = sketchPause
+      if (desktop.setSketchSmartLayoutPause) send(desktop.setSketchSmartLayoutPause(sketchPause))
+    }
+    if (figmaReviewKey !== previous.figmaReviewKey) {
+      previous.figmaReviewKey = figmaReviewKey
+      if (uiMode === 'figma' && desktop.setFigmaReviewVisibility) send(desktop.setFigmaReviewVisibility(figmaReview))
+    }
+    if (figmaViewKey !== previous.figmaViewKey) {
+      previous.figmaViewKey = figmaViewKey
+      if (uiMode === 'figma' && desktop.setFigmaViewOptions) send(desktop.setFigmaViewOptions(figmaView))
+    }
+    return () => { active = false }
+  }, [desktop, editor, uiMode, locale, sketchViewKey, sketchPause, figmaViewKey, figmaReviewKey, editHistoryKey])
+
+  useEffect(() => {
+    const setEditHistory = desktop?.setEditHistory
+    if (!setEditHistory) return
+    let disposed = false
+    const publish = () => {
+      if (disposed) return
+      const next = readEditHistory(editor, locale, uiMode)
+      const key = JSON.stringify(next)
+      if (key === synced.current.editHistoryKey) return
+      synced.current.editHistoryKey = key
+      void setEditHistory(next).then(result => {
+        if (!disposed && result.status === 'error') editor.notify(result.message)
+      }).catch(error => { if (!disposed) editor.notify(String(error)) })
+    }
+    const unsubscribe = editor.subscribe(publish)
+    return () => { disposed = true; unsubscribe() }
+  }, [desktop, editor, locale, uiMode])
+}

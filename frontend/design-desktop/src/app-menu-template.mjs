@@ -381,7 +381,7 @@ export function buildApplicationMenuTemplate({
  * recent file names, window handles, or the real automation menu.
  */
 export function linuxCommandMenu({
-  interfaceMode, interfaceLocale, figmaKeyboardLayout, sketchView, figmaPropertyLabels,
+  interfaceMode, interfaceLocale, figmaKeyboardLayout, sketchView, figmaView, figmaPropertyLabels,
   figmaReview, guidesLocked, editHistory, sketchLibrarySwap, sketchPrototypeMenu,
   sketchLibraryEdit, sketchFrameOrder, sketchSmartLayoutPause, sketchPathAction,
   sketchThumbnailChecked, sketchStackState, sketchSharedStyleState, enabled,
@@ -391,7 +391,7 @@ export function linuxCommandMenu({
   let command
   const sendCommand = value => { command = value }
   const viewMenu = buildViewMenu({
-    platform, guiTest: false, figmaMenu, sketchMenu, sketchView,
+    platform, guiTest: false, figmaMenu, sketchMenu, sketchView, figmaView,
     figmaPropertyLabels, figmaReview, guidesLocked, sendCommand,
   })
   const menus = buildApplicationMenuTemplate({
