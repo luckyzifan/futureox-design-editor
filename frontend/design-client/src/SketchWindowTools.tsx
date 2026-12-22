@@ -220,13 +220,8 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
       armSketchShape('rounded-rectangle')
     }
     window.addEventListener('keydown', onKeyDown)
-    const offCommand = desktopBridge()?.onCommand(command => {
-      if (command === 'insert-rounded-rectangle') armSketchShape('rounded-rectangle')
-      else if (command === 'insert-triangle') armSketchShape('triangle')
-    })
     return () => {
       window.removeEventListener('keydown', onKeyDown)
-      offCommand?.()
     }
   }, [disabled, armSketchShape])
   const editLabel = label('编辑', 'Edit')

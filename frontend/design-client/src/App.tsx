@@ -83,7 +83,7 @@ import { alignmentAvailability } from './alignment-availability'
 import { subscribeSettingsSection, type SettingsSection } from './settings-section'
 import { PanelResizeHandle, useAdaptivePanels } from './AdaptivePanels'
 import { useBodyWorkspaceState } from './workspace-body-state'
-import { interfaceText, interfacePreference, useInterfacePreferences } from './interface-preference'
+import { interfaceText, interfacePreference, isSketchCommandBarCombo, useInterfacePreferences } from './interface-preference'
 import { applyInterfaceLayoutShortcut } from './layout-shortcut'
 import { bindEditorSettings } from './settings-preference'
 import { WorkspaceRootControls, chooseWorkspaceRoot } from './WorkspaceRootControls'
@@ -146,7 +146,7 @@ const DocumentHistoryDialog = lazy(() => import('./DocumentHistoryDialog').then(
 import { actionableImportWarnings } from './import-warning-policy'
 import { TiffPagePickerDialog, type MultiPageTiffImportRequest } from './TiffPagePickerDialog'
 import { requestLayerFind } from './layer-find-session'
-import { dispatchEditorCommand, resolveDesktopEditorCommand, type EditorCommand } from './editor-commands'
+import { armSketchShapeTool, dispatchEditorCommand, resolveDesktopEditorCommand, type EditorCommand } from './editor-commands'
 import { localizedToolLabel } from './tool-registry'
 import { canvasText } from './canvas-interface-messages'
 import { useFigExportReview } from './FigExportReview'
@@ -1282,6 +1282,8 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     return bindFindColor(editor,()=>setFindColor(editor.state.doc))
   },[ready,showHome,source,uiMode,editor])
   const { sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchPrototyping, sketchCommandBar, sketchFrameOrder } = adaptivePanels.preferences
+  const commandBarOverride = shortcutOverrides['open-command-search']
+  const effectiveSketchCommandBar = commandBarOverride && isSketchCommandBarCombo(commandBarOverride) ? commandBarOverride : sketchCommandBar
   const renameFormatRevision = useSyncExternalStore(subscribeBatchRenameFormat, batchRenameFormatRevision, () => 0)
   const sketchLayoutVisibility = uiMode === 'sketch' && sketchLayoutShown(editor)
   const sketchDynamicOptions = useMemo(() => {
@@ -1298,13 +1300,13 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     let current = true
     const extra = sketchDynamicOptions ? JSON.parse(sketchDynamicOptions) : {}
     void desktop.setSketchViewOptions({ librarySwap, libraryEdit, selection: sketchOutlines, highlight: sketchHighlights,
-      guides: sketchGuides, comments: sketchComments, resolved: sketchResolved, prototyping: sketchPrototyping, commandBar: sketchCommandBar,
+      guides: sketchGuides, comments: sketchComments, resolved: sketchResolved, prototyping: sketchPrototyping, commandBar: effectiveSketchCommandBar,
       grid: s.grid, rulers: !!s.rulers, layout: sketchLayoutVisibility, minimap: !!s.showOverview, pixelPreview: s.pixelPreview > 0,
       frameOrder: sketchFrameOrder, renameFormat: !!lastBatchRenameFormat(editor), ...extra }).then(result => {
       if (current && result.status === 'error') editor.notify(result.message)
     }).catch(error => { if (current) editor.notify(String(error)) })
     return () => { current = false }
-  }, [editor, desktop, uiMode, sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchPrototyping, sketchCommandBar, sketchFrameOrder, librarySwap, libraryEdit, s.grid, s.rulers, sketchLayoutVisibility, s.showOverview, s.pixelPreview, renameFormatRevision, sketchDynamicOptions])
+  }, [editor, desktop, uiMode, sketchOutlines, sketchHighlights, sketchGuides, sketchComments, sketchResolved, sketchPrototyping, effectiveSketchCommandBar, sketchFrameOrder, librarySwap, libraryEdit, s.grid, s.rulers, sketchLayoutVisibility, s.showOverview, s.pixelPreview, renameFormatRevision, sketchDynamicOptions])
   const [sketchInitialAssetId, setSketchInitialAssetId] = useState<string | undefined>(undefined)
   useEffect(() => {
     if (uiMode !== 'sketch') return
@@ -1431,9 +1433,47 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       '9': () => showRightPanel('prototype'),
       '0': () => showRightPanel('inspect'),
     }
+    const toggleChromeSide = (side: 'left' | 'right') => {
+      if (showHome || !ready || switching || desktopStatus.transitioning || editor.interactionActive || editor.state.busy || editor.propertyPreviewActive) return false
+      if (uiMode === 'figma' && uiHidden) setUiHidden(false)
+      if (uiMinimized) {
+        if (!commitPendingEdits(editor)) return false
+        setUiMinimized(false)
+        ;(side === 'left' ? setShowLayers : setShowInspector)(true)
+        return true
+      }
+      togglePanel(side)
+      return true
+    }
+    const toggleChromeBothSidebars = () => {
+      if (showHome || !ready || switching || desktopStatus.transitioning || editor.interactionActive || editor.state.busy || editor.propertyPreviewActive) return false
+      if (!commitPendingEdits(editor)) return false
+      if (uiMinimized) {
+        setUiMinimized(false)
+        setShowLayers(true)
+        setShowInspector(true)
+        return true
+      }
+      const next = !(showLayers || showInspector)
+      setShowLayers(next)
+      setShowInspector(next)
+      return true
+    }
+    const switchSketchInspectorTab = (tab: 'design' | 'prototype') => {
+      if (uiMode !== 'sketch' || showHome || !ready || switching || desktopStatus.transitioning || editor.interactionActive || editor.state.busy) return false
+      if (switchSketchProperties(tab) === false) return false
+      setShowInspector(true)
+      setUiMinimized(false)
+      return true
+    }
     registerChromeCommands({
       'toggle-ui': () => uiMode === 'figma' ? toggleFigmaChrome() : toggleUi(),
       'minimize-ui': () => toggleUi(),
+      'toggle-left-sidebar': () => toggleChromeSide('left'),
+      'toggle-right-inspector': () => toggleChromeSide('right'),
+      'toggle-both-sidebars': () => toggleChromeBothSidebars(),
+      'sketch-design-tab': () => switchSketchInspectorTab('design'),
+      'sketch-prototype-tab': () => switchSketchInspectorTab('prototype'),
       'show-layers-panel': () => showLeftPanel('layers'),
       'show-assets-panel': () => showLeftPanel('assets'),
       'show-libraries-panel': () => showLibrariesPanel(),
@@ -1484,7 +1524,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       window.removeEventListener('keydown', onKey, true)
       registerChromeCommands(undefined)
     }
-  }, [uiMode, editor, desktop, showHome, ready, switching, desktopStatus.transitioning, largeDocument, source, menu, shortcutContext, germanFigmaKeyboard, toggleUi, toggleFigmaChrome, changeInterfaceScale, openLibraries])
+  }, [uiMode, editor, desktop, showHome, ready, switching, desktopStatus.transitioning, largeDocument, source, menu, shortcutContext, germanFigmaKeyboard, toggleUi, toggleFigmaChrome, changeInterfaceScale, openLibraries, showLayers, showInspector, uiMinimized, uiHidden])
   useEffect(() => {
     // Shift+Space previews beside the canvas. Option-Command-Return presents.
     if (uiMode !== 'figma' || showHome || !ready || largeDocument) return
@@ -2129,14 +2169,22 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           return
         }
       }
-      if (!editable && primary && event.altKey && (event.code === 'Digit1' || event.code === 'Digit2')) {
+      if (!editable && primary && event.altKey && (event.code === 'Digit1' || event.code === 'Digit2' || event.code === 'Digit3')) {
         if (!canUseSketchSelectionCommand() || editor.propertyPreviewActive) return
         if (event.code === 'Digit1') {
           if (uiMinimized) { if (!commitPendingEdits(editor)) return; setUiMinimized(false); setShowLayers(true) }
           else togglePanel('left')
-        } else {
+        } else if (event.code === 'Digit2') {
           if (uiMinimized) { if (!commitPendingEdits(editor)) return; setUiMinimized(false); setShowInspector(true) }
           else togglePanel('right')
+        } else {
+          if (!commitPendingEdits(editor)) return
+          if (uiMinimized) { setUiMinimized(false); setShowLayers(true); setShowInspector(true) }
+          else {
+            const next = !(showLayers || showInspector)
+            setShowLayers(next)
+            setShowInspector(next)
+          }
         }
         event.preventDefault()
         event.stopPropagation()
@@ -2532,6 +2580,14 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       }
       else if (name === 'sketch-show-canvas' || name === 'sketch-show-assets') {
         if (uiMode === 'sketch' && !modalOwnsKeyboard(document.activeElement)) switchSketchWorkspace(name === 'sketch-show-assets')
+      }
+      else if (name === 'insert-rounded-rectangle' || name === 'insert-triangle') {
+        if (uiMode === 'sketch' && !source && !largeDocument && !editor.state.busy && !editor.interactionActive &&
+            !modalOwnsKeyboard(document.activeElement) && commitPendingEdits(editor)) {
+          if (sketchComponentsVisible) switchSketchWorkspace(false)
+          void armSketchShapeTool(editor, name === 'insert-rounded-rectangle' ? 'rounded-rectangle' : 'triangle')
+          document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
+        }
       }
       else if (name === 'sketch-insert-frame-template' || name === 'sketch-insert-graphic-template') {
         if (uiMode === 'sketch') openSketchInsertion(name === 'sketch-insert-frame-template' ? 'frame-template' : 'graphic-template')

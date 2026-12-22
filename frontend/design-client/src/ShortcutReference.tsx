@@ -18,21 +18,47 @@ const copy = {
 } as const
 
 type ExtraRow = { command: string; zh: string; en: string; combos: readonly string[] }
-const extraRows: Partial<Record<Exclude<Tab, 'layout'>, readonly ExtraRow[]>> = {
-  file: [
-    { command: 'new', zh: '新建', en: 'New', combos: ['Mod+N'] },
-    { command: 'open', zh: '打开…', en: 'Open…', combos: ['Mod+O'] },
-    { command: 'save', zh: '保存', en: 'Save', combos: ['Mod+S'] },
-    { command: 'close-tab', zh: '关闭标签页', en: 'Close tab', combos: ['Mod+W'] },
-    { command: 'print-document', zh: '打印…', en: 'Print…', combos: ['Mod+P'] },
-    { command: 'reopen-closed-tab', zh: '重新打开关闭的标签页', en: 'Reopen closed tab', combos: ['Mod+Shift+T'] },
-    { command: 'settings', zh: '设置…', en: 'Settings…', combos: ['Mod+,'] },
-  ],
-  edit: [
-    { command: 'nudge-small', zh: '微调（小步长）', en: 'Nudge (small step)', combos: ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'] },
-    { command: 'nudge-large', zh: '微调（大步长）', en: 'Nudge (large step)', combos: ['Shift+ArrowLeft', 'Shift+ArrowRight', 'Shift+ArrowUp', 'Shift+ArrowDown'] },
-    { command: 'collapse-layers', zh: '折叠所有图层', en: 'Collapse layers', combos: ['Alt+L'] },
-  ],
+function extraRowsFor(uiMode: UiMode, platform: ReturnType<typeof shortcutPlatform>): Partial<Record<Exclude<Tab, 'layout'>, readonly ExtraRow[]>> {
+  if (uiMode === 'sketch') {
+    return {
+      file: [
+        { command: 'new', zh: '新建', en: 'New', combos: ['Mod+N'] },
+        { command: 'open-workspace', zh: '打开工作区文档…', en: 'Open Workspace Document…', combos: ['Mod+O'] },
+        { command: 'open', zh: '打开本机文件…', en: 'Open…', combos: ['Mod+Shift+O'] },
+        { command: 'save', zh: '保存', en: 'Save', combos: ['Mod+S'] },
+        { command: 'close-tab', zh: '关闭标签页', en: 'Close tab', combos: ['Mod+W'] },
+        { command: 'reopen-closed-tab', zh: '重新打开关闭的标签页', en: 'Reopen closed tab', combos: ['Mod+Shift+T'] },
+        { command: 'settings', zh: '设置…', en: 'Settings…', combos: ['Mod+,'] },
+      ],
+      edit: [
+        { command: 'nudge-small', zh: '微调（小步长）', en: 'Nudge (small step)', combos: ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'] },
+        { command: 'nudge-large', zh: '微调（大步长）', en: 'Nudge (large step)', combos: ['Shift+ArrowLeft', 'Shift+ArrowRight', 'Shift+ArrowUp', 'Shift+ArrowDown'] },
+        ...(platform === 'mac' ? [{ command: 'collapse-layers', zh: '折叠所有编组', en: 'Collapse All Groups', combos: ['Ctrl+Mod+C'] }] : []),
+      ],
+      view: [
+        { command: 'toggle-ui', zh: '演示模式（显示/隐藏界面）', en: 'Presentation Mode (Show/Hide UI)', combos: ['Mod+.'] },
+        { command: 'preview-prototype', zh: '预览原型', en: 'Preview Prototype', combos: ['Mod+P'] },
+        { command: 'sketch-show-canvas', zh: '画布视图', en: 'Canvas View', combos: ['Ctrl+1'] },
+        { command: 'sketch-show-assets', zh: '资源视图', en: 'Assets View', combos: ['Ctrl+2'] },
+      ],
+    }
+  }
+  return {
+    file: [
+      { command: 'new', zh: '新建', en: 'New', combos: ['Mod+N'] },
+      { command: 'open', zh: '打开…', en: 'Open…', combos: ['Mod+O'] },
+      { command: 'save', zh: '保存', en: 'Save', combos: ['Mod+S'] },
+      { command: 'close-tab', zh: '关闭标签页', en: 'Close tab', combos: ['Mod+W'] },
+      { command: 'print-document', zh: '打印…', en: 'Print…', combos: ['Mod+P'] },
+      { command: 'reopen-closed-tab', zh: '重新打开关闭的标签页', en: 'Reopen closed tab', combos: ['Mod+Shift+T'] },
+      { command: 'settings', zh: '设置…', en: 'Settings…', combos: ['Mod+,'] },
+    ],
+    edit: [
+      { command: 'nudge-small', zh: '微调（小步长）', en: 'Nudge (small step)', combos: ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'] },
+      { command: 'nudge-large', zh: '微调（大步长）', en: 'Nudge (large step)', combos: ['Shift+ArrowLeft', 'Shift+ArrowRight', 'Shift+ArrowUp', 'Shift+ArrowDown'] },
+      { command: 'collapse-layers', zh: '折叠所有图层', en: 'Collapse layers', combos: ['Alt+L'] },
+    ],
+  }
 }
 const titles: Partial<Record<ShortcutAction, readonly [string, string]>> = {
   'open-shortcut-reference': ['键盘快捷键', 'Keyboard shortcuts'],
@@ -53,6 +79,7 @@ const titles: Partial<Record<ShortcutAction, readonly [string, string]>> = {
   'toggle-overview': ['显示或隐藏小地图', 'Toggle minimap'],
   'toggle-left-sidebar': ['显示或隐藏左侧图层栏', 'Toggle left sidebar'],
   'toggle-right-inspector': ['显示或隐藏右侧检查器', 'Toggle right inspector'],
+  'toggle-both-sidebars': ['同时切换左右侧栏', 'Toggle both sidebars'],
   'show-layers-panel': ['打开图层面板', 'Open Layers panel'],
   'show-assets-panel': ['打开资源面板', 'Open Assets panel'],
   'show-libraries-panel': ['打开资源库面板', 'Open Libraries panel'],
@@ -133,6 +160,7 @@ const titles: Partial<Record<ShortcutAction, readonly [string, string]>> = {
   'sketch-toggle-agents': ['显示或隐藏智能助手', 'Toggle Agents panel'],
   'sketch-start-agent-session': ['开始智能助手会话', 'Start Agent session'],
   'edit-selection': ['编辑所选图层', 'Edit selection'],
+  'edit-parent-component': ['编辑父组件', 'Edit parent component'],
   'fit-frame-content': ['调整画板以适应内容', 'Resize frame to fit'],
   'fit-pixel-bounds': ['对齐到像素边界', 'Fit to pixel bounds'],
   'round-to-pixel': ['取整到像素', 'Round to pixel'],
@@ -180,6 +208,7 @@ const VIEW_COMMANDS = new Set<string>([
   'toggle-pixel-snapping',
   'toggle-left-sidebar',
   'toggle-right-inspector',
+  'toggle-both-sidebars',
   'show-layers-panel',
   'show-assets-panel',
   'show-libraries-panel',
@@ -274,8 +303,9 @@ function ShortcutDock() {
   const bindings = shortcutBindings({ profile, uiMode, platform,
     desktop: !!desktopBridge(), keyboardLayout: figmaKeyboardLayout, figmaDraw: uiMode === 'figma' && figmaDraw,
     profileExplicit: profileMode !== 'follow-layout' })
-  const extraTitle = new Map(visibleTabs.flatMap(value =>
-    value === 'layout' ? [] : (extraRows[value] ?? []).map(row => [row.command, en ? row.en : row.zh] as const)))
+  const layoutExtras = useMemo(() => extraRowsFor(uiMode, platform), [uiMode, platform])
+  const extraTitle = useMemo(() => new Map(visibleTabs.flatMap(value =>
+    value === 'layout' ? [] : (layoutExtras[value] ?? []).map(row => [row.command, en ? row.en : row.zh] as const))), [visibleTabs, layoutExtras, en])
   const needle = query.trim().toLocaleLowerCase(locale)
   const rows = useMemo(() => {
     const tabs = needle ? visibleTabs.filter(value => value !== 'layout') : [activeTab]
@@ -291,7 +321,7 @@ function ShortcutDock() {
     }
     for (const tab of tabs) {
       if (tab === 'layout') continue
-      for (const row of extraRows[tab] ?? []) {
+      for (const row of layoutExtras[tab] ?? []) {
         const keys = row.combos.map(combo => ({ label: formatShortcutCombo(combo, platform), bindings: [] as ShortcutBinding[] }))
         result.set(row.command, keys)
       }
@@ -302,7 +332,7 @@ function ShortcutDock() {
       return title.toLocaleLowerCase(locale).includes(needle) ||
         keys.some(item => item.label.toLocaleLowerCase(locale).includes(needle))
     })
-  }, [bindings, activeTab, platform, extraTitle, needle, locale, tools, uiMode, visibleTabs])
+  }, [bindings, activeTab, platform, layoutExtras, extraTitle, needle, locale, tools, uiMode, visibleTabs])
   const layoutName = uiMode === 'sketch' ? 'Sketch' : 'Figma'
 
   return <section ref={dock} role="dialog" className="shortcut-reference" data-ui-mode={uiMode} data-shortcut-profile={profile} aria-label={text.title} onKeyDown={event => {

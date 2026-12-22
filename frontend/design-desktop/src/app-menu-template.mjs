@@ -147,7 +147,7 @@ export function buildApplicationMenuTemplate({
         ...(interfaceMode === 'sketch' ? [
           { label: 'Reduce File Size…', click: () => sendCommand('sketch-reduce-file-size') },
           { label: 'Command Bar', registerAccelerator: false,
-            accelerator: sketchView.commandBar.replace('Mod+', 'CmdOrCtrl+'), click: () => sendCommand('command-search') },
+            accelerator: sketchView.commandBar.replace('Ctrl+', 'Control+').replace('Mod+', 'CmdOrCtrl+'), click: () => sendCommand('command-search') },
           ...(sketchMenu ? [
             { label: 'Show or Hide Agents', accelerator: crossPlatformAccelerator('Control+J', 'Control+Alt+J', platform), registerAccelerator: false, click: () => sendCommand('sketch-toggle-agents') },
             { label: 'Start or Resume Session', accelerator: crossPlatformAccelerator('Command+J', 'CmdOrCtrl+J', platform), registerAccelerator: false, click: () => sendCommand('sketch-start-agent-session') },

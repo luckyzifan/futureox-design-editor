@@ -1136,7 +1136,7 @@ register('set-sketch-view-options', value => {
   const requiredBooleans = ['selection', 'highlight', 'guides', 'comments', 'resolved']
   const optionalBooleans = ['prototyping', 'renameFormat', 'grid', 'rulers', 'layout', 'minimap', 'pixelPreview']
   if (!value || typeof value.commandBar !== 'string' ||
-      !/^Mod[+](?:Ctrl[+])?(?:Alt[+])?(?:Shift[+])?[A-Z]$/.test(value.commandBar) ||
+      !/^Mod[+](?:Ctrl[+])?(?:Alt[+])?(?:Shift[+])?(?:[A-Z0-9]|Space|[\/.,\[\]\\'\-=])$/.test(value.commandBar) ||
       !requiredBooleans.every(key => typeof value[key] === 'boolean') ||
       !optionalBooleans.every(key => value[key] === undefined || typeof value[key] === 'boolean'))
     throw new TypeError('Unsupported Sketch view options')

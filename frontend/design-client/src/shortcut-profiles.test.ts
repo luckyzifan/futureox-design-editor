@@ -842,7 +842,9 @@ test('#4825 Sketch command bar recorder accepts extra-modifier chords and punctu
     expect(recordSketchCommandBar(key('w', { code: 'KeyW', metaKey: true, ctrlKey: true }))).toBe('Mod+Ctrl+W')
     expect(recordSketchCommandBar(key('s', { code: 'KeyS', metaKey: true, altKey: true }))).toBe('Mod+Alt+S')
     expect(recordSketchCommandBar(key('/', { code: 'Slash', metaKey: true }))).toBe('Mod+/')
-    expect(recordSketchCommandBar(key('.', { code: 'Period', metaKey: true }))).toBe('Mod+.')
+    // Mod+. is reserved for Sketch presentation mode (View > Show/Hide UI, #5155).
+    expect(recordSketchCommandBar(key('.', { code: 'Period', metaKey: true }))).toBeUndefined()
+    expect(recordSketchCommandBar(key("'", { code: 'Quote', metaKey: true }))).toBe("Mod+'")
     expect(recordSketchCommandBar(key(' ', { code: 'Space', metaKey: true }))).toBe('Mod+Space')
     // Existing registered commands and native accelerators stay protected.
     expect(recordSketchCommandBar(key('r', { code: 'KeyR', metaKey: true, altKey: true }))).toBeUndefined()

@@ -1,4 +1,4 @@
-import { interfacePreference, isShortcutCombo, type InterfaceLocale } from './interface-preference'
+import { DEFAULT_SKETCH_COMMAND_BAR, interfacePreference, isShortcutCombo, isSketchCommandBarCombo, type InterfaceLocale } from './interface-preference'
 import {
   shortcutBindings, shortcutKeyFromKeyEvent, shortcutPlatform, type ShortcutContext, type ShortcutKey, type ShortcutPlatform,
 } from './shortcut-profiles'
@@ -70,6 +70,7 @@ const NATIVE_RESERVED_SHORTCUTS: readonly ReservedShortcutRule[] = [
   { combo: 'Mod+Alt+S', command: 'save-version-history', uiMode: 'figma' },
   { combo: 'Mod+T', command: 'new-tab', uiMode: 'figma', desktopOnly: true },
   { combo: 'Mod+Alt+Shift+S', command: 'export-document', uiMode: 'sketch', desktopOnly: true },
+  { combo: 'Mod+.', command: 'toggle-ui', uiMode: 'sketch' },
 ]
 
 const RESERVED_SHORTCUT_LABELS: Readonly<Record<string, Readonly<Record<InterfaceLocale, string>>>> = {
@@ -89,6 +90,7 @@ const RESERVED_SHORTCUT_LABELS: Readonly<Record<string, Readonly<Record<Interfac
   'save-version-history': { 'zh-CN': '保存到版本历史', en: 'Save to version history' },
   'new-tab': { 'zh-CN': '新建标签页', en: 'New tab' },
   'export-document': { 'zh-CN': '导出文档', en: 'Export document' },
+  'toggle-ui': { 'zh-CN': '演示模式', en: 'Presentation mode' },
 }
 
 export function reservedShortcutLabel(command: string, locale: InterfaceLocale): string | undefined {
@@ -123,16 +125,25 @@ export function applyShortcutOverride(command: string, combo: string, context: S
   const conflict = shortcutConflictCommand(combo, commandId, context)
   if (conflict) return { ok: false, reason: 'conflict', command: conflict }
   const current = interfacePreference.getSnapshot().shortcutOverrides
-  const persisted = interfacePreference.set({ shortcutOverrides: { ...current, [commandId]: combo } })
+  const persisted = interfacePreference.set({
+    shortcutOverrides: { ...current, [commandId]: combo },
+    ...(commandId === 'open-command-search' && isSketchCommandBarCombo(combo) ? { sketchCommandBar: combo } : {}),
+  })
   return persisted ? { ok: true } : { ok: false, reason: 'storage' }
 }
 
 export function resetShortcutOverride(command: string): boolean {
-  const current = interfacePreference.getSnapshot().shortcutOverrides
-  if (!Object.prototype.hasOwnProperty.call(current, command)) return true
+  const snapshot = interfacePreference.getSnapshot()
+  const current = snapshot.shortcutOverrides
+  const hasOverride = Object.prototype.hasOwnProperty.call(current, command)
+  const resetBar = command === 'open-command-search' && snapshot.sketchCommandBar !== DEFAULT_SKETCH_COMMAND_BAR
+  if (!hasOverride && !resetBar) return true
   const next = { ...current }
   delete next[command]
-  return interfacePreference.set({ shortcutOverrides: next })
+  return interfacePreference.set({
+    ...(hasOverride ? { shortcutOverrides: next } : {}),
+    ...(resetBar ? { sketchCommandBar: DEFAULT_SKETCH_COMMAND_BAR } : {}),
+  })
 }
 
 export function resetAllShortcutOverrides(): boolean {

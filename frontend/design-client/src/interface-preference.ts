@@ -76,6 +76,7 @@ export const RESERVED_SKETCH_COMMAND_BAR_COMBOS: ReadonlySet<string> = new Set([
   'Mod+Alt+Shift+F', 'Mod+Alt+Shift+Y',
   'Mod+Ctrl+A', 'Mod+Ctrl+C', 'Mod+Ctrl+F', 'Mod+Ctrl+G', 'Mod+Ctrl+H', 'Mod+Ctrl+L', 'Mod+Ctrl+R', 'Mod+Ctrl+V', 'Mod+Ctrl+X',
   'Mod+Ctrl+Alt+V',
+  'Mod+.',
 ])
 const SHORTCUT_MODIFIERS = new Set(['Mod', 'Ctrl', 'Alt', 'Shift', 'Meta'])
 const SHORTCUT_KEY_PATTERN = /^(?:[A-Z0-9]|Space|Arrow(?:Up|Down|Left|Right)|F(?:[1-9]|1[0-2])|[\/.,\[\]\\;'`\-=])$/
@@ -86,7 +87,7 @@ export function isShortcutCombo(value: unknown): value is string {
   if (!parts.length || parts.some(part => !SHORTCUT_MODIFIERS.has(part)) || new Set(parts).size !== parts.length) return false
   return SHORTCUT_KEY_PATTERN.test(key)
 }
-function isSketchCommandBarCombo(value: string) {
+export function isSketchCommandBarCombo(value: string) {
   if (!isShortcutCombo(value)) return false
   const parts = value.split('+')
   const key = parts.pop()!

@@ -629,11 +629,16 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
       onClick={() => { onCollapseOtherLayers(); restoreFocus.current = true; close.current() }}>
       <span className="context-label">{locale === 'en' ? 'Collapse other layers' : '折叠其他图层'}</span>
     </button>}
-    {onCollapseLayers && <button type="button" role="menuitem" data-menu-command="collapse-layers"
-      onClick={() => { onCollapseLayers(); restoreFocus.current = true; close.current() }}>
-      <span className="context-label">{locale === 'en' ? 'Collapse layers' : '折叠图层'}</span>
-      <kbd>{shortcutPlatform() === 'mac' ? '⌥ L' : 'Alt+L'}</kbd>
-    </button>}
+    {onCollapseLayers && (() => {
+      const collapseShortcut = figma
+        ? (shortcutPlatform() === 'mac' ? '⌥ L' : 'Alt+L')
+        : (shortcutPlatform() === 'mac' ? '⌃⌘C' : null)
+      return <button type="button" role="menuitem" data-menu-command="collapse-layers"
+        onClick={() => { onCollapseLayers(); restoreFocus.current = true; close.current() }}>
+        <span className="context-label">{locale === 'en' ? 'Collapse layers' : '折叠图层'}</span>
+        {collapseShortcut && <kbd>{collapseShortcut}</kbd>}
+      </button>
+    })()}
   </>
   let previousGroup = ''
   return createPortal(<>

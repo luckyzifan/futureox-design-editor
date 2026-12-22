@@ -294,6 +294,11 @@ test('Issues #2240, #2245, #2246: Sketch 2026.4.1 File/View/Insert/Layer menus, 
     assert.deepEqual(await state.invoke('set-sketch-view-options', { ...baseViewOptions, prototyping: false }), { status: 'ok' })
     assert.equal(showProto().checked, false)
     assert.equal((await state.invoke('set-sketch-view-options', { ...baseViewOptions, prototyping: 'yes' })).status, 'error')
+    // #5155: commandBar IPC accepts punctuation, digits, and Space matching recordSketchCommandBar
+    for (const chord of ['Mod+/', 'Mod+Space', 'Mod+Ctrl+W', 'Mod+0', 'Mod+K']) {
+      assert.deepEqual(await state.invoke('set-sketch-view-options', { ...baseViewOptions, commandBar: chord }), { status: 'ok' })
+    }
+    assert.equal((await state.invoke('set-sketch-view-options', { ...baseViewOptions, commandBar: 'Mod+Invalid' })).status, 'error')
 
     // #2245: Insert > Frame Template… / Graphic Template…
     const insertSub = top('Insert').submenu

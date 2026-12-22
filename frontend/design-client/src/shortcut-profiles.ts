@@ -182,8 +182,10 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
   const symbols = uiMode === 'sketch' && layoutSymbols.toggleUi.physicalCode === 'Backquote'
     ? { ...layoutSymbols, toggleUi: US_LAYOUT_SYMBOLS.toggleUi } : layoutSymbols
   const preferences = interfacePreference.getSnapshot()
-  const commandBar = profile === 'sketch-like' && platform === 'mac'
-    ? preferences.sketchCommandBar : 'Mod+K'
+  const commandBarOverride = Object.prototype.hasOwnProperty.call(preferences.shortcutOverrides, 'open-command-search')
+    ? preferences.shortcutOverrides['open-command-search'] : undefined
+  const commandBar = commandBarOverride ?? (profile === 'sketch-like' && platform === 'mac'
+    ? preferences.sketchCommandBar : 'Mod+K')
   const overrideSignature = Object.entries(preferences.shortcutOverrides).sort(([a], [b]) => a.localeCompare(b))
     .map(([command, combo]) => `${command}=${combo}`).join(',')
   const cacheKey = `${commandBar}:${profile}:${platform}:${desktop}:${uiMode ?? ''}:${keyboardLayout}:${figmaDraw ? 'draw' : 'design'}:${layout.vectorEdit ? 'vector-edit' : 'design'}:${layout.figjam ? 'figjam' : 'design'}:${layout.profileExplicit ? 'explicit' : 'layout'}:${overrideSignature}`
@@ -207,7 +209,7 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
       !(platform === 'mac' && binding.command === 'create-component'))))
     .map(binding => ({ ...binding }))
   if (useSketchProfile) {
-    for (const command of ['set-tool-brush', 'set-tool-annotate']) tools.delete(command)
+    for (const command of ['set-tool-brush', 'set-tool-annotate', 'set-tool-vector-lasso']) tools.delete(command)
   } else bindings.push(...figmaBindings, {
     command: 'go-to-main-component',
     combo: platform === 'mac' ? 'Mod+Ctrl+Alt+K' : 'Mod+Alt+Shift+K',
@@ -292,6 +294,7 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
       bindings.push(
         { command: 'toggle-left-sidebar', combo: 'Mod+Alt+1', physicalCode: 'Digit1' },
         { command: 'toggle-right-inspector', combo: 'Mod+Alt+2', physicalCode: 'Digit2' },
+        { command: 'toggle-both-sidebars', combo: 'Mod+Alt+3', physicalCode: 'Digit3' },
         { command: 'sketch-design-tab', combo: 'Mod+Shift+1', physicalCode: 'Digit1' },
         { command: 'sketch-prototype-tab', combo: 'Mod+Shift+2', physicalCode: 'Digit2' },
         { command: 'sketch-toggle-agents', combo: platform === 'mac' ? 'Ctrl+J' : 'Ctrl+Alt+J', physicalCode: 'KeyJ' },
@@ -341,12 +344,13 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
     )
     if (uiMode === 'sketch') {
       bindings.push({ command: 'edit-parent-component', combo: 'Mod+Shift+Enter' })
-      const resetStyle: ShortcutBinding = { command: 'sketch-style-reset', combo: 'Ctrl+Alt+S', physicalCode: 'KeyS' }
       // On macOS Control+Alt+S is distinct from Subtract (Option+Command+S).
-      // On Windows/Linux both display Ctrl+Alt+S; prefer Reset Overrides for the
-      // menu-it-emitted chord instead of letting the earlier boolean binding win.
-      if (platform === 'mac') bindings.push(resetStyle)
-      else bindings.unshift(resetStyle)
+      // On Windows/Linux Mod+Alt+S is Ctrl+Alt+S (boolean-subtract), so Reset
+      // Overrides moves to Mod+Alt+Shift+R to avoid shadowing boolean-subtract (#5155).
+      const resetStyle: ShortcutBinding = platform === 'mac'
+        ? { command: 'sketch-style-reset', combo: 'Ctrl+Alt+S', physicalCode: 'KeyS' }
+        : { command: 'sketch-style-reset', combo: 'Mod+Alt+Shift+R', physicalCode: 'KeyR' }
+      bindings.push(resetStyle)
     }
     // Sketch 2026.4 Show Pixels on Zoom is Control+P, separate from Control+X.
     bindings.push({ command: 'toggle-pixel-preview', combo: 'Ctrl+P', physicalCode: 'KeyP' })
@@ -501,12 +505,9 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
         if (binding.command === 'send-to-back') binding.physicalCode = 'BracketLeft'
       }
     } else {
-      for (const binding of bindings) {
-        if (binding.command === 'bring-forward') binding.combo = 'Alt+Mod+ArrowUp'
-        if (binding.command === 'send-backward') binding.combo = 'Alt+Mod+ArrowDown'
-        if (binding.command === 'bring-to-front') binding.combo = 'Alt+Shift+Mod+ArrowUp'
-        if (binding.command === 'send-to-back') binding.combo = 'Alt+Shift+Mod+ArrowDown'
-      }
+      // Keep common Mod+]/[ and Mod+Alt+]/[ for z-order (matching Arrange menu)
+      // so Mod+Alt+Shift+ArrowUp stays free for Move to Parent (#5155).
+      bindings.push({ command: 'sketch-move-up', combo: 'Mod+Alt+Shift+ArrowUp', physicalCode: 'ArrowUp' })
     }
   }
   if (platform !== 'mac' && profile === 'sketch-like') bindings.push({ command: 'redo', combo: 'Mod+Y' })
@@ -565,13 +566,14 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
     )
   }
   // Sketch 2026 text menu chords: Option+Command+=/- step the font size and
-  // Control+Option+T/L tighten or loosen tracking. They stay renderer-owned
-  // so the native menu can show the chord without swallowing focus.
+  // Control+Option+T/L tighten or loosen tracking on macOS. On Windows/Linux
+  // Ctrl+Alt+T/L collide with Transform and Remove Stack, so tracking uses Shift (#5155).
   if (profile === 'sketch-like') {
     const step = (command: ShortcutAction, combo: string, physicalCode: string): ShortcutBinding => ({ command, combo, physicalCode, repeat: true })
     bindings.push(
       step('increase-font-size', 'Alt+Mod+=', 'Equal'), step('decrease-font-size', 'Alt+Mod+-', 'Minus'),
-      step('decrease-letter-spacing', 'Ctrl+Alt+T', 'KeyT'), step('increase-letter-spacing', 'Ctrl+Alt+L', 'KeyL'),
+      step('decrease-letter-spacing', platform === 'mac' ? 'Ctrl+Alt+T' : 'Mod+Alt+Shift+T', 'KeyT'),
+      step('increase-letter-spacing', platform === 'mac' ? 'Ctrl+Alt+L' : 'Mod+Alt+Shift+L', 'KeyL'),
     )
     if (platform === 'mac' || uiMode === 'sketch') bindings.push(
       { command: 'text-change-typeface', combo: 'Mod+T', physicalCode: 'KeyT' },
@@ -761,7 +763,7 @@ function matchesResolved(event: ShortcutKey, { binding, key, meta, ctrl, alt, sh
   return false
 }
 const NATIVE_SKETCH_MENU_COMBOS: ReadonlySet<string> = new Set([
-  'Mod+,', 'Mod+Shift+,', 'Mod+Shift+O', 'Mod+Shift+S', 'Mod+Alt+Shift+S', 'Mod+Shift+W',
+  'Mod+,', 'Mod+.', 'Mod+Shift+,', 'Mod+Shift+O', 'Mod+Shift+S', 'Mod+Alt+Shift+S', 'Mod+Shift+W',
 ])
 const CODE_KEYS: Readonly<Record<string, string>> = Object.freeze({
   Slash: '/', Period: '.', Comma: ',', BracketLeft: '[', BracketRight: ']', Backslash: '\\',
