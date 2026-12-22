@@ -35,6 +35,7 @@ import { gradientCanvasEdit, selectGradientCanvasStop, subscribeGradientCanvasEd
 import { desktopBridge } from './desktop'
 import { bodyPortalScale, menuPlacementScale } from './menu-placement-scale'
 import { createSketchSwatch } from './sketch-swatch'
+import { bitmapEditSnapshot, subscribeBitmapEdit } from './bitmap-pixel-edit'
 
 function libraryVariableReadOnly(variableId: string | undefined) {
   return !!variableId && variableId.includes('/')
@@ -271,7 +272,7 @@ export function SolidFillColorInput({ target, value, label, opacity = false, kin
       onKind={onKind ? kindName => {
         const current = boundDraft
         if (!current) return
-        const keepOpen = isEditableGradient(kindName)
+        const keepOpen = isEditableGradient(kindName) || kindName === 'mesh'
         setBoundDraft(null)
         onKind(kindName, {
           color: current.color,
@@ -403,15 +404,16 @@ export function paintSummaryLabel(kind: Paint['kind'] | undefined, isVideo: bool
 }
 
 /** Stroke and other paints have no preview lease. The same popover commits once. */
-export function LoosePaintColor({ label, color, opacity, hex, kind, paint: paintValue, onChange, onKind, onVideo, isVideo, imageControls, leading, channel = 'stroke', blend, onBlend }: {
+export function LoosePaintColor({ label, color, opacity, hex, kind, paint: paintValue, onChange, onKind, onVideo, isVideo, imageControls, leading, channel = 'stroke', blend, onBlend, openSignal }: {
   label: string; color: string; opacity: number; hex: string; kind?: Paint['kind']; paint?: Paint
   onChange: (patch: { color: string; opacity: number }) => void
   onKind?: (kind: KindChoice, patch?: KindPatch) => void; channel?: PaintChannel
   onVideo?: () => void; isVideo?: boolean
-  imageControls?: ReactNode
+  imageControls?: ReactNode | ((close: () => void) => ReactNode)
   leading?: ReactNode
   blend?: Blend
   onBlend?: (blend: Blend) => void
+  openSignal?: number
 }) {
   const { tr } = usePropertyText()
   const editor = useContext(PendingEditContext)
@@ -427,6 +429,7 @@ export function LoosePaintColor({ label, color, opacity, hex, kind, paint: paint
   const [error, setError] = useState('')
   const opacityNow = useRef(draft.opacity)
   opacityNow.current = draft.opacity
+  const handledOpenSignal = useRef<number>(0)
   useEffect(() => {
     if (open) setDraft(value => ({ ...value, color }))
   }, [color, open])
@@ -435,6 +438,15 @@ export function LoosePaintColor({ label, color, opacity, hex, kind, paint: paint
     setDraft({ color, opacity: String(opacity * 100) })
     setError(''); setOpen({ focusOpacity })
   }
+  useEffect(() => {
+    if (openSignal && openSignal !== handledOpenSignal.current) {
+      handledOpenSignal.current = openSignal
+      show(false)
+    }
+  }, [openSignal])
+  useEffect(() => subscribeBitmapEdit(() => {
+    if (bitmapEditSnapshot()) setOpen(null)
+  }), [])
   const managed = !!editor?.state.doc.colorManagement
   const opacityOk = (value: string) => /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(value.trim()) && Number(value) >= 0 && Number(value) <= 100
   const valid = validColor(draft.color, managed) && opacityOk(draft.opacity)
@@ -452,7 +464,8 @@ export function LoosePaintColor({ label, color, opacity, hex, kind, paint: paint
     <button ref={alpha} type="button" className="paint-opacity-trigger" aria-label={tr('填充不透明度')} aria-haspopup="dialog" aria-expanded={!!open?.focusOpacity}
       onClick={() => { if (open?.focusOpacity) setOpen(null); else show(true) }}>{Math.round(opacity * 100)}%</button>
     {open && <MacColorDialog trigger={open.focusOpacity ? alpha : swatch} focusOpacity={open.focusOpacity} preview={false}
-      color={draft.color} opacity={draft.opacity} valid={valid} error={error} kind={kind} isVideo={isVideo} imageControls={imageControls}
+      color={draft.color} opacity={draft.opacity} valid={valid} error={error} kind={kind} isVideo={isVideo}
+      imageControls={typeof imageControls === 'function' ? imageControls(() => setOpen(null)) : imageControls}
       leading={leading} blend={blend} onBlend={onBlend}
       onBlendHover={editor && paintValue?.id ? (hovered => {
         if (!hovered) { editor.clearTransientPreview(); return }
@@ -508,7 +521,7 @@ export function LoosePaintColor({ label, color, opacity, hex, kind, paint: paint
         }).catch(reason => { if ((reason as Error).name !== 'AbortError') setError(String(reason)) })
       } : undefined}
       onKind={kindName => {
-        const keepOpen = isEditableGradient(kindName)
+        const keepOpen = isEditableGradient(kindName) || kindName === 'mesh'
         setOpen(null)
         onKind?.(kindName, { color: draft.color, opacity: Number(draft.opacity) / 100, ...(keepOpen ? { keepOpen: true } : {}) })
       }}
@@ -712,7 +725,7 @@ export function ColorPickerPopover({ session, trigger, focusOpacity = false, onC
     onSample={() => void session.sample((signal, lease, callbacks) => requestCanvasColor(session.editor, signal, lease, callbacks))}
     onScreenSample={supportsScreenEyeDropper() ? () => void session.sample((signal) => requestScreenColor(signal)) : undefined}
     onKind={onKind ? kindName => {
-      const keepOpen = isEditableGradient(kindName)
+      const keepOpen = isEditableGradient(kindName) || kindName === 'mesh'
       if (!session.commit()) return
       onKind(kindName, keepOpen ? { keepOpen: true } : undefined)
     } : undefined}
@@ -2029,7 +2042,7 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
     }}
     onKind={kindName => {
       if (kindName === source.kind && isEditableGradient(kindName)) return
-      onKind(kindName, isEditableGradient(kindName) ? { keepOpen: true } : undefined)
+      onKind(kindName, isEditableGradient(kindName) || kindName === 'mesh' ? { keepOpen: true } : undefined)
     }}
     onVideo={onVideo ? () => { onClose(); onVideo() } : undefined}
     leading={<>

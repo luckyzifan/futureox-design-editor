@@ -57,6 +57,22 @@ export function clearIndividualStrokeBindings(node: DesignNode) {
   else delete node.bindings
 }
 
+export function clearZeroedIndividualStrokeBindings(
+  node: DesignNode,
+  weights: readonly [number, number, number, number] | undefined,
+) {
+  if (!node.bindings || !weights) return
+  const next = Object.fromEntries(
+    Object.entries(node.bindings).filter(([key]) => {
+      if (!key.startsWith('strokeWeights.')) return true
+      const idx = Number(key.slice('strokeWeights.'.length))
+      return !Number.isInteger(idx) || idx < 0 || idx > 3 || weights[idx] !== 0
+    }),
+  )
+  if (Object.keys(next).length) node.bindings = next
+  else delete node.bindings
+}
+
 export function StrokeProfilePanel({
   n,
   index,
@@ -79,7 +95,12 @@ export function StrokeProfilePanel({
     topology = profileTopology(n)
   const canUseIndividual = uiMode === 'figma' && index === 0 && supportsIndividualStrokes(n)
   const detectedSide = individualStrokeSideOf(n.strokeWeights)
-  const hasSideBindings = Object.keys(n.bindings || {}).some(k => k.startsWith('strokeWeights.'))
+  const detectedSideIdx = detectedSide === 'top' ? 0 : detectedSide === 'right' ? 1 : detectedSide === 'bottom' ? 2 : detectedSide === 'left' ? 3 : -1
+  const hasSideBindings = Object.keys(n.bindings || {}).some(k => {
+    if (!k.startsWith('strokeWeights.')) return false
+    const idx = Number(k.slice('strokeWeights.'.length))
+    return detectedSideIdx < 0 || idx !== detectedSideIdx
+  })
   const customOpen = customExpandedId === n.id || detectedSide === 'custom' || (hasSideBindings && n.strokeWeights !== undefined)
   const activeSide: IndividualStrokeSide = sideSelection
     ?? (customOpen && n.strokeWeights !== undefined ? 'custom' : detectedSide)
@@ -102,8 +123,12 @@ export function StrokeProfilePanel({
         delete target.strokeWeights
         clearIndividualStrokeBindings(target)
       } else {
-        target.strokeWeights = individualStrokePresetWeights(nextSide, baseW, target.strokeWeights)
-        if (nextSide !== 'custom' && target.strokes[0]) target.strokes[0].width = baseW
+        const nextWeights = individualStrokePresetWeights(nextSide, baseW, target.strokeWeights)
+        target.strokeWeights = nextWeights
+        if (nextSide !== 'custom') {
+          clearZeroedIndividualStrokeBindings(target, nextWeights)
+          if (target.strokes[0]) target.strokes[0].width = baseW
+        }
       }
     }, '修改四边描边')
   }

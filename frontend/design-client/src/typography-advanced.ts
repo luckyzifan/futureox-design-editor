@@ -149,6 +149,25 @@ export type TextPathPolyline = {
   points: Point[]
   distances: number[]
   totalLength: number
+  closed: boolean
+}
+
+/** Matches kernel `text_path::Baseline::new`: requires one continuous non-branching path. */
+export function isSingleContinuousTextPath(network: Network | undefined): boolean {
+  if (!network || network.vertices.length < 2 || network.edges.length < 1) return false
+  const verts = vertexIndex(network)
+  const degree = new Map<string, number>()
+  for (const edge of network.edges) {
+    if (edge.from === edge.to || !verts.has(edge.from) || !verts.has(edge.to)) return false
+    const df = (degree.get(edge.from) ?? 0) + 1
+    const dt = (degree.get(edge.to) ?? 0) + 1
+    if (df > 2 || dt > 2) return false
+    degree.set(edge.from, df)
+    degree.set(edge.to, dt)
+  }
+  const walks = strokeWalks(network)
+  if (walks.length !== 1) return false
+  return buildTextPathPolyline(network, false).totalLength > 1e-6
 }
 
 export function buildTextPathPolyline(
@@ -159,8 +178,9 @@ export function buildTextPathPolyline(
   const verts = vertexIndex(network)
   const walks = strokeWalks(network)
   const points: Point[] = []
-  if (walks.length !== 1) return { points, distances: [], totalLength: 0 }
+  if (walks.length !== 1) return { points, distances: [], totalLength: 0, closed: false }
   const chain = walks[0].edges
+  const closed = walks[0].closed
   // The kernel orients the stroke so the first authored edge runs forward.
   if (chain.find(step => step.edge === network.edges[0])?.reverse) {
     chain.reverse()
@@ -169,7 +189,7 @@ export function buildTextPathPolyline(
   for (const { edge, reverse: reversed } of chain) {
     const start = verts.get(reversed ? edge.to : edge.from)
     const end = verts.get(reversed ? edge.from : edge.to)
-    if (!start || !end) return { points: [], distances: [], totalLength: 0 }
+    if (!start || !end) return { points: [], distances: [], totalLength: 0, closed: false }
     if (!points.length) points.push(start)
     if (!edge.c1 && !edge.c2) {
       if (start.x !== end.x || start.y !== end.y) points.push(end)
@@ -186,7 +206,7 @@ export function buildTextPathPolyline(
     total += Math.hypot(points[i].x - points[i - 1].x, points[i].y - points[i - 1].y)
     distances.push(total)
   }
-  return { points, distances, totalLength: total }
+  return { points, distances, totalLength: total, closed }
 }
 
 export type TextPathSample = {
@@ -207,7 +227,10 @@ export function sampleTextPathAtDistance(
   poly = buildTextPathPolyline(network, reverse),
 ): TextPathSample | null {
   if (poly.points.length < 2 || poly.totalLength <= 1e-6) return null
-  const clamped = Math.max(0, Math.min(poly.totalLength, Number.isFinite(offset) ? offset : 0))
+  const rawOffset = Number.isFinite(offset) ? offset : 0
+  const clamped = poly.closed
+    ? ((rawOffset % poly.totalLength) + poly.totalLength) % poly.totalLength
+    : Math.max(0, Math.min(poly.totalLength, rawOffset))
   let idx = 0
   while (idx < poly.distances.length - 2 && poly.distances[idx + 1] < clamped) idx++
   const d0 = poly.distances[idx]

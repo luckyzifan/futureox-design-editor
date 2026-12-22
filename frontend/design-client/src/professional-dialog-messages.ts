@@ -15,6 +15,7 @@ const english: Readonly<Record<string, string>> = Object.freeze({
   "形状构建器": "Shape builder",
   "形状生成器": "Shape builder",
   "界面渲染出现异常": "Interface rendering error",
+  "带透视的 3D 倾斜/挤出仅支持未启用其他效果的纯色矢量图层": "Tilt with perspective requires solid vector layers without other enabled effects",
   "当前视图未能完成渲染，未保存的更改仍可尝试恢复。请点击重试或重新加载界面。": "The current view could not finish rendering. Unsaved changes may still be recoverable. Retry or reload the interface.",
   "动画面板": "Animation panel",
   "大文档工作区": "Large document workspace",

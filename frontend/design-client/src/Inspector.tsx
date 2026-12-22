@@ -200,6 +200,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   }))
   const ids = s.selection
   const n = s.doc.nodes[ids[0]]
+  useEffect(() => {
+    if (spatialOpen && !n?.spatial?.[spatialOpen]) setSpatialOpen(null)
+  }, [spatialOpen, n?.id, n?.spatial?.pose, n?.spatial?.perspective])
   const activeNodeId = ids.length === 1 ? ids[0] : undefined
   const editTargets = (targets: string[], fn: Parameters<Editor['updateProperties']>[1], label: string) =>
     editor.updateProperties(targets, (node, doc) => {

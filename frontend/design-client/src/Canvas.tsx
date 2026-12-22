@@ -2990,7 +2990,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           editor.set({ frameCrop: null })
           return
         }
-        if (mode === 'sketch' && editor.state.tool === 'vector' && !drag.current &&
+        if (editor.state.tool === 'vector' && !drag.current &&
             (editor.state.editingVertex || editor.state.editingVertices?.length) &&
             !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
           editor.set({ editingVertex: null, editingVertices: [] })
@@ -3043,7 +3043,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           editor.selectParent()
           return
         }
-        if (editor.state.tool === 'vector') {
+        if (['vector', 'bend', 'cut', 'paint-bucket'].includes(editor.state.tool) || (editor.state.vectorEditLatched && editor.state.tool === 'pen' && !penRef.current)) {
           editor.set({ tool: 'select', editingVertex: null, editingVertices: [] })
           return
         }
@@ -4966,8 +4966,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           }
         }
         if (fill?.mesh && d.parameter === 'meshPoint' && d.handle !== undefined && fill.mesh.points[d.handle] && d.node.width > 0 && d.node.height > 0) {
-          fill.mesh.points[d.handle].x = clampMeshCoordinate(local.x / d.node.width)
-          fill.mesh.points[d.handle].y = clampMeshCoordinate(local.y / d.node.height)
+          const uv = { x: local.x / d.node.width, y: local.y / d.node.height }
+          let meshUv = uv
+          if (fill.transform) { try { meshUv = apply(inverse(fill.transform), uv) } catch { meshUv = uv } }
+          fill.mesh.points[d.handle].x = clampMeshCoordinate(meshUv.x)
+          fill.mesh.points[d.handle].y = clampMeshCoordinate(meshUv.y)
         }
         editor.preview({ [d.node.id]: isStroke ? { strokes } : { fills } }); return
       }
@@ -5803,16 +5806,16 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     }
   }
   const vectorNode = useMemo(() => {
-    const n = state.tool === 'vector' && state.selection.length === 1 ? state.doc.nodes[state.selection[0]] : null
+    const n = (state.tool === 'vector' || (state.vectorEditLatched && state.tool === 'pen' && !pen)) && state.selection.length === 1 ? state.doc.nodes[state.selection[0]] : null
     try{return n && editor.topSelection().includes(n.id) && !['frame', 'section', 'group', 'text'].includes(n.kind) ? { ...n, network: editablePointNetwork(n,uiMode === 'sketch') } : null}catch{return null}
-  }, [state.tool, state.selection, state.doc, uiMode])
+  }, [state.tool, state.vectorEditLatched, state.selection, state.doc, uiMode, pen])
   const vectorVertices = useMemo(() => vectorNode?.network ? vertexIndex(vectorNode.network) : undefined, [vectorNode?.network])
   const vectorDegrees = useMemo(() => vectorNode?.network ? vectorVertexDegrees(vectorNode.network) : undefined, [vectorNode?.network])
   const vectorBarNode = useMemo(() => {
-    if (!['vector', 'bend', 'cut', 'paint-bucket'].includes(state.tool) || state.selection.length !== 1) return null
+    if ((!['vector', 'bend', 'cut', 'paint-bucket'].includes(state.tool) && !(state.vectorEditLatched && state.tool === 'pen')) || state.selection.length !== 1) return null
     const candidate = state.doc.nodes[state.selection[0]]
     return isVectorEditableNode(candidate) ? candidate : null
-  }, [state.tool, state.selection, state.doc])
+  }, [state.tool, state.vectorEditLatched, state.selection, state.doc])
   const hoverProbe = useRef<VectorHoverProbe>({
     zoom: 1,
     worldFromClient: () => null,

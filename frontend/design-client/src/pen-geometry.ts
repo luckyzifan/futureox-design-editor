@@ -317,12 +317,18 @@ export function deleteAndHealVertex(network: Network, vertexId: string): Network
     const c = second.from === vertexId ? second.to : second.from
     next.edges = next.edges.filter(edge => edge !== first && edge !== second)
     if (a !== c && a !== vertexId && c !== vertexId) {
-      const c1 = handleAt(first, a) || handleAt(second, a)
-      const c2 = handleAt(first, c) || handleAt(second, c)
-      const id = uid()
-      next.edges.push({ id, from: a, to: c, ...(c1 ? { c1: { ...c1 } } : {}), ...(c2 ? { c2: { ...c2 } } : {}) })
-      replaced.set(first.id, id)
-      replaced.set(second.id, id)
+      const existing = next.edges.find(edge => (edge.from === a && edge.to === c) || (edge.from === c && edge.to === a))
+      if (existing) {
+        replaced.set(first.id, null)
+        replaced.set(second.id, null)
+      } else {
+        const c1 = handleAt(first, a) || handleAt(second, a)
+        const c2 = handleAt(first, c) || handleAt(second, c)
+        const id = uid()
+        next.edges.push({ id, from: a, to: c, ...(c1 ? { c1: { ...c1 } } : {}), ...(c2 ? { c2: { ...c2 } } : {}) })
+        replaced.set(first.id, id)
+        replaced.set(second.id, id)
+      }
     } else {
       replaced.set(first.id, null)
       replaced.set(second.id, null)

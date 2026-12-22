@@ -488,7 +488,12 @@ export const CanvasMaterialAndShapeHandlesSvg = memo(function CanvasMaterialAndS
               : null
           if (gradient?.paint.kind === 'mesh' && gradient.paint.mesh) {
             const mesh = gradient.paint.mesh
-            const meshPoint = (index: number) => worldPoint({ x: mesh.points[index].x * n.width, y: mesh.points[index].y * n.height })
+            const paintTransform = gradient.paint.transform
+            const meshPoint = (index: number) => {
+              const raw = { x: mesh.points[index].x, y: mesh.points[index].y }
+              const uv = paintTransform ? apply(paintTransform, raw) : raw
+              return worldPoint({ x: uv.x * n.width, y: uv.y * n.height })
+            }
             const meshLines: React.ReactNode[] = []
             for (let row = 0; row < mesh.rows; row++)
               for (let column = 0; column < mesh.columns; column++) {

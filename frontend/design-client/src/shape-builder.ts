@@ -67,6 +67,22 @@ function fail(message: string): never {
   throw new Error(message)
 }
 
+function isMaskedBySiblingChain(doc: DesignDocument, siblings: readonly string[], id: string): boolean {
+  const layer = doc.nodes[id]
+  if (!layer) return false
+  if (layer.mask || layer.maskType) return true
+  if (layer.maskChain === 'break') return false
+  const idx = siblings.indexOf(id)
+  if (idx <= 0) return false
+  for (let i = idx - 1; i >= 0; i--) {
+    const prev = doc.nodes[siblings[i]]
+    if (!prev) continue
+    if (prev.mask) return true
+    if (prev.maskChain === 'break') return false
+  }
+  return false
+}
+
 function inputs(doc: DesignDocument, ids: string[]) {
   if (!ids.length || ids.length > MAX_SHAPE_BUILDER_INPUTS || new Set(ids).size !== ids.length) {
     fail(`请选择 1–${MAX_SHAPE_BUILDER_INPUTS} 个不重复的形状`)
@@ -80,7 +96,7 @@ function inputs(doc: DesignDocument, ids: string[]) {
   const siblings: string[] =
     doc.nodes[parentId]?.children || doc.pages.find((p) => p.id === parentId)!.children
   const ordered = [...ids].sort((a, b) => siblings.indexOf(a) - siblings.indexOf(b))
-  if (siblings.some((id: string) => doc.nodes[id]?.mask)) {
+  if (ordered.some((id) => isMaskedBySiblingChain(doc, siblings, id))) {
     fail('请先将蒙版内容转换为独立矢量')
   }
   for (const id of ordered) {
@@ -107,6 +123,13 @@ function inputs(doc: DesignDocument, ids: string[]) {
     let at: string | undefined = id
     while (at && doc.nodes[at]) {
       const ancestor: DesignNode = doc.nodes[at]
+      const ancestorParent = parents.get(at)
+      const ancestorSiblings = ancestorParent
+        ? (doc.nodes[ancestorParent]?.children || doc.pages.find((p) => p.id === ancestorParent)?.children)
+        : undefined
+      if (at !== id && ancestorSiblings && isMaskedBySiblingChain(doc, ancestorSiblings, at)) {
+        fail('请先将蒙版内容转换为独立矢量')
+      }
       if (
         ancestor.locked ||
         !ancestor.visible ||
@@ -115,7 +138,7 @@ function inputs(doc: DesignDocument, ids: string[]) {
       ) {
         fail('锁定、隐藏、蒙版或实例内容无法直接构建')
       }
-      at = parents.get(at)
+      at = ancestorParent
     }
   }
   const nodes = ordered.map((id) => ({ ...doc.nodes[id], transform: worldMatrix(doc, id, parents) }))
@@ -314,8 +337,18 @@ function buildReplacements(
 
   const siblings =
     doc.nodes[current.parent]?.children || doc.pages.find((p) => p.id === current.parent)!.children
+  const hadLeadingBreak = doc.nodes[current.ids[0]]?.maskChain === 'break'
+  if (hadLeadingBreak && replacements.length > 0) {
+    replacements[0].maskChain = 'break'
+  }
   const keep = siblings.filter((id) => !current.ids.includes(id))
   keep.splice(current.position, 0, ...replacements.map((n) => n.id))
+  if (hadLeadingBreak && replacements.length === 0) {
+    const nextSibling = keep[current.position] ? doc.nodes[keep[current.position]] : undefined
+    if (nextSibling && !nextSibling.mask && nextSibling.maskChain !== 'break') {
+      nextSibling.maskChain = 'break'
+    }
+  }
   siblings.splice(0, siblings.length, ...keep)
   for (const id of current.ids) delete doc.nodes[id]
   for (const n of replacements) doc.nodes[n.id] = n

@@ -3293,7 +3293,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
     })
   }
-  const vectorCandidate = figmaVectorEdit && s.tool !== 'pen' && s.selection.length === 1 ? s.doc.nodes[s.selection[0]] : null
+  const vectorCandidate = figmaVectorEdit && s.selection.length === 1 ? s.doc.nodes[s.selection[0]] : null
   const dockedVector = isVectorEditableNode(vectorCandidate) ? vectorCandidate : null
   const designToolbar = (
     <AppDesignToolbar

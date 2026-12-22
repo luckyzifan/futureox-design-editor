@@ -213,12 +213,14 @@ export function PaintEditor({
   useEffect(() => { setStopAtState(index => Math.min(index, Math.max(0, stopsLength - 1))) }, [stopsLength])
   const hex = paintReadout(p.color)
   const [gradientPicker, setGradientPicker] = useState<null | { focusOpacity: boolean }>(null)
+  const [looseOpenSignal, setLooseOpenSignal] = useState(0)
   const gradientTrigger = useRef<HTMLButtonElement>(null)
   const gradientOpacityTrigger = useRef<HTMLButtonElement>(null)
   const { kind, angle, stops, transform } = p
   const gradientKind = isEditableGradient(kind) ? kind : undefined
   const swatch = useMemo(() => gradientKind && gradientPreview({ kind: gradientKind, angle, transform, stops }),
     [gradientKind, angle, transform, stops])
+  const editNodeId = nodeId ?? ownerNode?.id
   const changeKind = (next: Paint['kind'] | 'none', patch?: { color?: string; opacity?: number; keepOpen?: boolean }) => {
     const base = { ...latestPaint.current }
     if (typeof patch?.color === 'string') base.color = patch.color
@@ -226,7 +228,12 @@ export function PaintEditor({
     if (next === 'none') onChange({ ...base, visible: false })
     else onChange({ ...preparePaintForKind(base, next), visible: true })
     const keepOpen = patch?.keepOpen && isEditableGradient(next)
-    if (keepOpen && nodeId && editor) beginGradientCanvasEdit(editor, nodeId, base.id)
+    if (next === 'mesh') {
+      if (editNodeId && editor) beginGradientCanvasEdit(editor, editNodeId, base.id)
+      if (patch?.keepOpen) setLooseOpenSignal(signal => signal + 1)
+    } else if (keepOpen && editNodeId && editor) {
+      beginGradientCanvasEdit(editor, editNodeId, base.id)
+    }
     setGradientPicker(keepOpen ? { focusOpacity: false } : null)
   }
   const figma = interfacePreference.getSnapshot().uiMode === 'figma'
@@ -286,6 +293,7 @@ export function PaintEditor({
               onChange({ ...kernelNoiseFillPreset(), id: p.id, visible: p.visible })
             } else {
               onChange(preparePaintForKind(p, kind as Paint['kind']))
+              if (kind === 'mesh' && editNodeId && editor) beginGradientCanvasEdit(editor, editNodeId, p.id)
             }
           }}
         /></label>
@@ -400,7 +408,7 @@ export function PaintEditor({
               ))}
             </div>
           ) : undefined
-          const popoverImageControls = p.kind === 'image' ? (
+          const popoverImageControls = p.kind === 'image' ? (closePopover: () => void) => (
             <div className="popover-image-controls" data-testid="popover-image-controls" style={{ gridColumn: '1 / -1', display: 'grid', gap: 6 }}>
               <button type="button" className="wide-button" title={GIF_FIRST_FRAME_RULE} onClick={() => file.current?.click()}>
                 <ImagePlus size={14} />{p.image ? tr('替换图片') : tr('选择图片')}
@@ -424,6 +432,7 @@ export function PaintEditor({
                     className="wide-button"
                     onClick={() => {
                       const id = editor.state.selection.length === 1 ? editor.state.selection[0] : undefined
+                      closePopover()
                       if (id && !requestBitmapEdit(editor, id, p.id)) {
                         editor.notify(tr('请选择可编辑的位图图层'))
                       }
@@ -448,6 +457,7 @@ export function PaintEditor({
             onVideo={chooseVideo} isVideo={!!p.video}
             imageControls={popoverImageControls}
             leading={meshLeading}
+            openSignal={p.kind === 'mesh' ? looseOpenSignal : undefined}
             onChange={patch => {
               if (p.kind === 'mesh' && mesh) {
                 const points = mesh.points.map((pt, idx) => idx === selectedMeshIdx ? { ...pt, color: patch.color } : pt)

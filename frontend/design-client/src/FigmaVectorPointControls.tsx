@@ -3,8 +3,9 @@ import type { Editor } from './engine'
 import type { CurveMode, DesignNode, Network } from './model'
 import { applyEditableNetwork, editablePointNetwork } from './editable-network'
 import { pointNetworkPatch } from './vector-point-corners'
-import { editablePointCorner, setEditablePointCorner } from './vector-point-corners'
+import { editablePointCorners, setEditablePointCorners } from './vector-point-corners'
 import { changeCurveModes, explicitCurveMode } from './pen-geometry'
+import { MixedNumberField } from './MixedNumberField'
 import { UnitNumberField } from './UnitNumberField'
 import { commitPendingEdits } from './pending-edits'
 import { usePropertyText } from './property-interface-messages'
@@ -33,10 +34,14 @@ export function FigmaVectorPointControls({ editor, node, styleScale }: {
   const points = network.vertices.filter(point => ids.includes(point.id))
   const enabled = editor.topSelection()[0] === node.id && !editor.state.busy && !editor.interactionActive
     && editor.state.tool === 'vector'
-  // A sharp rectangle anchor and a closed straight contour anchor both expose
-  // a per-vertex radius. Curved/open anchors have no authored corner radius.
-  const corner = points.length === 1 ? editablePointCorner(node, network, points[0].id) : undefined
-  const cornerValue = corner ? (corner.kind === 'rectangle' ? corner.radius : corner.radius * corner.scale) : 0
+  // Sharp rectangle anchors and closed straight contour anchors expose
+  // per-vertex radii (both single and multi-anchor batch editing).
+  const corners = editablePointCorners(node, network, ids)
+  const firstCorner = corners?.[0]
+  const cornerScale = firstCorner ? (firstCorner.kind === 'rectangle' ? 1 : firstCorner.scale) : 1
+  const sharedRadius = corners && corners.length > 0 && corners.every(c => c.radius === firstCorner!.radius)
+    ? (firstCorner!.kind === 'rectangle' ? firstCorner!.radius : firstCorner!.radius * firstCorner!.scale)
+    : undefined
   const session = editor.sessionGeneration
   const radiusLabel = en ? 'Radius' : '顶点圆角'
   function edit(label: string, applyEdit: (net: Network) => Network | undefined) {
@@ -56,15 +61,24 @@ export function FigmaVectorPointControls({ editor, node, styleScale }: {
     {points.length === 0 ? <p className="vector-point-empty">{en ? 'Select an anchor' : '选择一个锚点'}</p>
       : points.length > 1 ? <p className="vector-point-empty">{en ? `${points.length} anchors selected` : `已选择 ${points.length} 个锚点`}</p>
       : null}
-    {corner === undefined ? <label className="number-field">
+    {!corners?.length ? <label className="number-field">
       <span>{radiusLabel}</span>
-      <input aria-label={radiusLabel} disabled value="" placeholder={points.length === 1 ? (en ? 'No corner' : '无圆角') : points.length > 1 ? (en ? 'Multiple anchors' : '多个锚点') : (en ? 'Select an anchor' : '选择锚点')} />
-    </label> : <UnitNumberField historyLabel="顶点圆角" diagnosticFamily={2} unit="length" unitScale={styleScale}
-      label={radiusLabel} value={cornerValue} min={0} max={1e7}
+      <input aria-label={radiusLabel} disabled value="" placeholder={points.length >= 1 ? (en ? 'No corner' : '无圆角') : (en ? 'Select an anchor' : '选择锚点')} />
+    </label> : sharedRadius !== undefined ? <UnitNumberField historyLabel="顶点圆角" diagnosticFamily={2} unit="length" unitScale={styleScale}
+      label={radiusLabel} value={sharedRadius} min={0} max={1e7}
       onChange={value => {
         if (!enabled || editor.sessionGeneration !== session || editor.state.tool !== 'vector') return
         editor.update([node.id], draft => {
-          setEditablePointCorner(draft, corner, corner.kind === 'rectangle' ? value : value / corner.scale)
+          setEditablePointCorners(draft, corners, firstCorner!.kind === 'rectangle' ? value : value / cornerScale)
+        }, '修改顶点圆角')
+      }} /> : <MixedNumberField historyLabel="顶点圆角" diagnosticFamily={2} unit="length"
+      label={radiusLabel} value={undefined} min={0} max={1e7 * styleScale}
+      bases={corners.map(c => (c.kind === 'rectangle' ? c.radius : c.radius * c.scale) * styleScale)}
+      onChange={value => {
+        if (!enabled || editor.sessionGeneration !== session || editor.state.tool !== 'vector') return
+        const nativeValue = value / styleScale
+        editor.update([node.id], draft => {
+          setEditablePointCorners(draft, corners, firstCorner!.kind === 'rectangle' ? nativeValue : nativeValue / cornerScale)
         }, '修改顶点圆角')
       }} />}
     <div className="vector-point-modes" role="group" aria-label={en ? 'Anchor handles' : '锚点手柄'}>

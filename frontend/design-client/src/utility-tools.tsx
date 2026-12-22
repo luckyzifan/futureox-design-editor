@@ -31,6 +31,7 @@ import { PEN_BLUE } from './pen-geometry'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import { findScissorsAnchor } from './vector-editing-depth'
 import { replaceVectorPaths } from './figma-vector-menu'
+import { isSingleContinuousTextPath } from './typography-advanced'
 
 export const utilityToolNames: Partial<Record<Tool, string>> = {
   multiselect: '多选',
@@ -398,6 +399,11 @@ export function useUtilityTools(
               )
             : worldMatrix(editor.state.doc, clickedNode.id, parents)
           const network = resolvePathNetworkForNode(clickedNode)
+          if (!isSingleContinuousTextPath(network)) {
+            action.block(ActionReason.noTarget)
+            editor.notify(locale === 'en' ? 'Text on path requires a single continuous, non-branching path' : '路径文本仅支持单条连续且无分支的路径')
+            return true
+          }
           editor.change(
             '附加路径文本',
             (draft) => {
@@ -419,6 +425,12 @@ export function useUtilityTools(
         if (!isPathCandidate(source)) {
           action.block(ActionReason.noTarget)
           editor.notify(locale === 'en' ? 'Select a continuous path first' : '请先选择一条连续路径')
+          return true
+        }
+        const sourceNetwork = resolvePathNetworkForNode(source)
+        if (!isSingleContinuousTextPath(sourceNetwork)) {
+          action.block(ActionReason.noTarget)
+          editor.notify(locale === 'en' ? 'Text on path requires a single continuous, non-branching path' : '路径文本仅支持单条连续且无分支的路径')
           return true
         }
         const parents = allParents(editor.state.doc)
@@ -449,7 +461,7 @@ export function useUtilityTools(
         if (figmaMode && source.effects.length) {
           text.effects = structuredClone(source.effects)
         }
-        text.textPath = { network: resolvePathNetworkForNode(source), offset: 0, normal: 0, reverse: false }
+        text.textPath = { network: sourceNetwork, offset: 0, normal: 0, reverse: false }
         editor.change(
           '创建路径文本',
           (doc) => {

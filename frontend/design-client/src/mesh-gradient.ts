@@ -129,12 +129,27 @@ export function resizeMeshGradient(
   return JSON.parse(resize_mesh_gradient_json(JSON.stringify(mesh), rows, columns, JSON.stringify(settings)))
 }
 
+function meshPointCssColor(pt: MeshPoint): string {
+  const alpha = Number.isFinite(pt.opacity) ? Math.max(0, Math.min(1, pt.opacity)) : 1
+  if (alpha >= 0.999) return pt.color
+  if (alpha <= 0.001) return 'transparent'
+  const hex = /^#([0-9a-f]{6})$/i.exec(pt.color.trim())
+  if (hex) {
+    const r = parseInt(hex[1].slice(0, 2), 16)
+    const g = parseInt(hex[1].slice(2, 4), 16)
+    const b = parseInt(hex[1].slice(4, 6), 16)
+    return `rgba(${r}, ${g}, ${b}, ${Number(alpha.toFixed(3))})`
+  }
+  const pct = Number((alpha * 100).toFixed(1))
+  return `color-mix(in srgb, ${pt.color} ${pct}%, transparent)`
+}
+
 export function meshCssPreviewBackground(mesh: MeshGradient): string {
   const layers = mesh.points.map(pt => {
     const x = Math.round(Math.max(0, Math.min(1, pt.x)) * 100)
     const y = Math.round(Math.max(0, Math.min(1, pt.y)) * 100)
-    return `radial-gradient(circle at ${x}% ${y}%, ${pt.color} 0%, transparent 68%)`
+    return `radial-gradient(circle at ${x}% ${y}%, ${meshPointCssColor(pt)} 0%, transparent 68%)`
   })
-  const base = mesh.points[0]?.color || '#4f46e5'
+  const base = mesh.points[0] ? meshPointCssColor(mesh.points[0]) : '#4f46e5'
   return `${layers.join(', ')}, ${base}`
 }

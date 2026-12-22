@@ -2,6 +2,7 @@ import { base64ToBytes, bytesToDataUrl } from './shared/encoding'
 import type { Editor } from './engine'
 import { multiply, translate } from './geometry'
 import { imageNaturalSize } from './image-crop'
+import { interfacePreference } from './interface-preference'
 import { isEffectivelyLocked } from './layer-lock'
 import { container, type DesignNode, type Paint } from './model'
 import { commitPendingEdits } from './pending-edits'
@@ -691,7 +692,11 @@ export function commitEditedBitmapToLayer(
         layer.transform = multiply(layer.transform, translate(dx, dy))
         layer.width = Math.max(1, Number((crop.rect.width * sx).toFixed(4)))
         layer.height = Math.max(1, Number((crop.rect.height * sy).toFixed(4)))
-        fill.fit = 'stretch'
+        if (interfacePreference.getSnapshot().uiMode === 'figma') {
+          fill.fit = fill.fit === 'cover' || fill.fit === 'contain' ? fill.fit : 'cover'
+        } else {
+          fill.fit = 'stretch'
+        }
       }
     },
     undefined,

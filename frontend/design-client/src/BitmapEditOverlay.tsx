@@ -60,6 +60,7 @@ export function BitmapEditOverlay({
   const overlayCanvas = useRef<HTMLCanvasElement>(null)
   const overlayRef = useRef<HTMLDivElement>(null)
   const doneRef = useRef<HTMLButtonElement>(null)
+  const colorPickerOpenRef = useRef(false)
   useModalOwnership(overlayRef, doneRef)
 
   const dismiss = () => {
@@ -147,7 +148,7 @@ export function BitmapEditOverlay({
     const onKey = (event: KeyboardEvent) => {
       const field = (event.target as Element | null)?.closest?.('input,select,textarea')
       if (event.key === 'Escape') {
-        if (field) return
+        if (field || colorPickerOpenRef.current || document.querySelector('.property-color-popover')) return
         event.preventDefault()
         event.stopPropagation()
         dismiss()
@@ -288,6 +289,7 @@ export function BitmapEditOverlay({
       tabIndex={-1}
       onKeyDown={event => {
         const field = (event.target as Element | null)?.closest?.('input,select,textarea')
+        if (event.key === 'Escape' && (colorPickerOpenRef.current || document.querySelector('.property-color-popover'))) return
         modalKeyDown(event, () => { if (!field) dismiss() })
       }}
       onPointerDown={e => e.stopPropagation()}
@@ -344,6 +346,8 @@ export function BitmapEditOverlay({
             label={tx('填充选区颜色', 'Fill selection color')}
             value={fillColor}
             onChange={setFillColor}
+            portalContainer={overlayRef.current}
+            onOpenChange={open => { colorPickerOpenRef.current = open }}
           />
           <button type="button" disabled={!selectionBox} onClick={handleFill}>
             {tx('填充选区', 'Fill Selection')}

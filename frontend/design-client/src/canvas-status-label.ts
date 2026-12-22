@@ -34,6 +34,8 @@ export function kernelBudgetFailureText(message: string, locale: InterfaceLocale
 export function canvasStatusLabel(message: string): string {
   if (sourceErrorKind(message) === 'window') return sourceErrorSummary(message)
   if (isPreviewCancelledError(message)) return '预览已取消'
+  if (message === 'Tilt with perspective requires solid vector layers without other enabled effects')
+    return '带透视的 3D 倾斜/挤出仅支持未启用其他效果的纯色矢量图层'
   const budget = kernelBudgetFailureText(message, 'zh-CN')
   if (budget) return budget
   if (isDocumentCapacityError(message) || /memory allowance|working-memory|wasm memory|out of memory/i.test(message))
@@ -49,6 +51,8 @@ export function presentKernelStatus(message: string, locale: InterfaceLocale = '
   if (locale !== 'en') return labeled
   if (labeled === '内存不足，当前画面已保留') return 'Insufficient memory. The current canvas has been retained.'
   if (labeled === '预览已取消') return 'Preview cancelled.'
+  if (labeled === '带透视的 3D 倾斜/挤出仅支持未启用其他效果的纯色矢量图层')
+    return 'Tilt with perspective requires solid vector layers without other enabled effects'
   if (labeled === '图片解码超出像素预算，当前画面已保留') return 'Decoded image budget exceeded. The current picture is retained.'
   if (labeled === 'GPU 浮点图片内存预算超限，已保留可用预览') return 'GPU float-image memory budget exceeded. The usable preview is kept.'
   if (labeled === '当前视口超出渲染限制，暂时无法显示画面') return 'Rendering limits prevent this viewport from being displayed.'
