@@ -569,7 +569,7 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                           })()
                     request.assertCurrent()
                     const result=editor.change('安装组件库', (d) => installLibrary(d, p, sourceFormat === 'fig' || sourceFormat === 'fd'))
-                    if(f.name.toLowerCase().endsWith('.sketch') && result.status!=='rejected' &&
+                    if(result.status!=='rejected' &&
                       request.isCurrent() && editor.state.doc.designSystem?.libraries[p.id]?.digest===p.digest){
                       registerLibrarySource(editor,p.id,f,undefined,p)
                       editor.notify(tr('安装组件库'), { key: 'sketchLibraryImported' })
@@ -878,10 +878,34 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                   }
                                   return
                                 }
-                                if (selected === 'navigate') {
+                                if (selected === 'navigate' || selected === 'overlay' || selected === 'swap-with' || selected === 'swap-overlay') {
                                   const target = defaultPrototypeNavigateTarget(doc, page, n.id)
                                   e.actions[j] = {
-                                    kind: 'navigate',
+                                    kind: selected,
+                                    ...(target ? { target } : {}),
+                                    ...(selected === 'overlay'
+                                      ? { overlayPosition: { origin: 'center' as const, padding: 0, background: true } }
+                                      : {}),
+                                  }
+                                  return
+                                }
+                                if (selected === 'scroll-to') {
+                                  const scrollFrameId = outerPrototypeFrame(doc, n.id)
+                                  const scrollCandidates: string[] = []
+                                  const collectScroll = (id: string) => {
+                                    const cur = doc.nodes[id]
+                                    if (!cur) return
+                                    for (const childId of cur.children) {
+                                      if (doc.nodes[childId]) {
+                                        if (childId !== n.id) scrollCandidates.push(childId)
+                                        collectScroll(childId)
+                                      }
+                                    }
+                                  }
+                                  if (scrollFrameId) collectScroll(scrollFrameId)
+                                  const target = scrollCandidates[0] ?? nonInstanceNodes.find((x) => x.id !== n.id && !x.componentSet)?.id
+                                  e.actions[j] = {
+                                    kind: 'scroll-to',
                                     ...(target ? { target } : {}),
                                   }
                                   return
@@ -915,7 +939,6 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                         ? undefined
                                         : n.id,
                                   ...(selected === 'media' ? { mediaAction: 'toggle' as const } : {}),
-                                  ...(selected === 'swap-overlay' ? { overlayPosition: { origin: 'center' as const, padding: 24, background: true } } : {}),
                                   value:
                                     selected === 'set-variable' &&
                                     Object.keys(system.variables).length
@@ -1028,12 +1051,17 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                               value={a.target || ''}
                               onChange={(ev) =>
                                 interaction(i, (e) => {
-                                  e.actions[j].target = ev.target.value
-                                  if (a.kind === 'set-variable')
-                                    e.actions[j].value = variableValue(system, ev.target.value)
+                                  const nextTarget = ev.target.value
+                                  if (nextTarget) e.actions[j].target = nextTarget
+                                  else delete e.actions[j].target
+                                  if (a.kind === 'set-variable' && nextTarget)
+                                    e.actions[j].value = variableValue(system, nextTarget)
                                 })
                               }
                             >
+                              {!a.target && ['navigate', 'overlay', 'swap-with', 'swap-overlay', 'scroll-to'].includes(a.kind) && (
+                                <option value="">{tr('无')}</option>
+                              )}
                               {a.kind === 'set-variable'
                                 ? Object.entries(system.variables).map(([id, v]) => (
                                     <option key={id} value={id}>
@@ -1052,10 +1080,11 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                         ? topLevelTargets
                                         : nonInstanceNodes.filter(
                                             (x) =>
-                                              x.kind === 'frame' ||
-                                              (a.kind === 'swap-with' && x.kind === 'section') ||
-                                              x.id === n.id ||
-                                              ['scroll-to', 'set-visibility', 'media'].includes(a.kind),
+                                              !x.componentSet &&
+                                              ((x.kind === 'frame' && x.id !== n.id) ||
+                                                (a.kind === 'swap-with' && x.kind === 'section') ||
+                                                (a.kind === 'scroll-to' && x.id !== n.id) ||
+                                                ['set-visibility', 'media'].includes(a.kind)),
                                           ),
                                       a.target,
                                     ).map((x) => (
@@ -1269,13 +1298,18 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                           {(a.kind === 'overlay' || a.kind === 'swap-overlay') && (
                             <div className="overlay-position-editor">
                               <label className="prototype-inline-field">
-                                <span>{locale === 'en' ? 'Position' : '浮层位置'}</span>
+                                <span>{tr('浮层位置')}</span>
                                 <select
                                   aria-label={tr('浮层位置')}
-                                  value={a.overlayPosition?.origin || 'center'}
+                                  value={a.overlayPosition?.origin || (a.kind === 'swap-overlay' ? '' : 'center')}
                                   onChange={(ev) =>
                                     interaction(i, (e) => {
-                                      const origin = ev.target.value as NonNullable<
+                                      const raw = ev.target.value
+                                      if (a.kind === 'swap-overlay' && raw === '') {
+                                        delete e.actions[j].overlayPosition
+                                        return
+                                      }
+                                      const origin = raw as NonNullable<
                                         NonNullable<PrototypeAction['overlayPosition']>['origin']
                                       >
                                       const previous = a.overlayPosition
@@ -1284,12 +1318,13 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                         origin,
                                         x: origin === 'manual' ? (previous?.x ?? 0) : undefined,
                                         y: origin === 'manual' ? (previous?.y ?? 0) : undefined,
-                                        padding: previous?.padding ?? 24,
+                                        padding: previous?.padding ?? 0,
                                         background: previous?.background ?? true,
                                       }
                                     })
                                   }
                                 >
+                                  {a.kind === 'swap-overlay' && <option value="">{tr('继承当前浮层')}</option>}
                                   {[
                                     ['center', '居中'],
                                     ['top-left', '左上'],
@@ -1308,81 +1343,115 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                                   ))}
                                 </select>
                               </label>
-                              {a.overlayPosition?.origin === 'manual' && (
-                                <>
-                                  <input
-                                    aria-label={tr('浮层 X 偏移')}
-                                    type="number"
-                                    value={a.overlayPosition.x ?? 0}
-                                    onChange={(ev) =>
-                                      interaction(i, (e) => {
-                                        e.actions[j].overlayPosition!.x = Number(ev.target.value)
-                                      })
-                                    }
-                                  />
-                                  <input
-                                    aria-label={tr('浮层 Y 偏移')}
-                                    type="number"
-                                    value={a.overlayPosition.y ?? 0}
-                                    onChange={(ev) =>
-                                      interaction(i, (e) => {
-                                        e.actions[j].overlayPosition!.y = Number(ev.target.value)
-                                      })
-                                    }
-                                  />
-                                </>
-                              )}
-                              <label className="check-row">
-                                <input
-                                  type="checkbox"
-                                  aria-label={tr('浮层背景遮罩')}
-                                  checked={a.overlayPosition?.background ?? true}
-                                  onChange={(ev) =>
-                                    interaction(i, (e) => {
-                                      e.actions[j].overlayPosition ??= {
-                                        origin: 'center',
-                                        padding: 24,
-                                        background: true,
-                                      }
-                                      e.actions[j].overlayPosition!.background = ev.target.checked
-                                    })
-                                  }
-                                />
-                                {tr('背景遮罩')}
-                              </label>
-                              {(a.overlayPosition?.background ?? true) && <div className="overlay-backdrop-row">
-                                <label>
-                                  {locale === 'en' ? 'Backdrop' : '遮罩色'}
-                                  <ColorSwatchPicker
-                                    label={locale === 'en' ? 'Overlay backdrop color' : '浮层遮罩颜色'}
-                                    value={a.overlayPosition?.backgroundColor ?? '#000000'}
-                                    onChange={color => interaction(i, e => {
-                                      e.actions[j].overlayPosition ??= { origin: 'center', padding: 24, background: true }
-                                      e.actions[j].overlayPosition.backgroundColor = color
-                                      if (e.actions[j].overlayPosition.backgroundOpacity === undefined) e.actions[j].overlayPosition.backgroundOpacity = 0.333
-                                    })}
-                                  />
-                                </label>
-                                <label>
-                                  {locale === 'en' ? 'Opacity %' : '透明度 %'}
-                                  <input type="number" min={0} max={100} step={1} aria-label={locale === 'en' ? 'Overlay backdrop opacity' : '浮层遮罩透明度'}
-                                    value={Math.round((a.overlayPosition?.backgroundOpacity ?? 0.333) * 100)}
-                                    onChange={ev => interaction(i, e => {
-                                      e.actions[j].overlayPosition ??= { origin: 'center', padding: 24, background: true }
-                                      const opacity = Number(ev.target.value) / 100
-                                      e.actions[j].overlayPosition.backgroundOpacity = Number.isFinite(opacity) ? Math.max(0, Math.min(1, opacity)) : 0.333
-                                    })} />
-                                </label>
-                              </div>}
-                              <label className="check-row">
-                                <input type="checkbox" aria-label={locale === 'en' ? 'Close when clicking outside' : '点击外部关闭浮层'}
-                                  checked={a.overlayPosition?.closeOnOutsideClick !== false}
-                                  onChange={ev => interaction(i, e => {
-                                    e.actions[j].overlayPosition ??= { origin: 'center', padding: 24, background: true }
-                                    e.actions[j].overlayPosition.closeOnOutsideClick = ev.target.checked
-                                  })} />
-                                {locale === 'en' ? 'Close when clicking outside' : '点击外部关闭'}
-                              </label>
+                              {(a.kind === 'overlay' || !!a.overlayPosition) && (() => {
+                                const origin = a.overlayPosition?.origin || 'center'
+                                return (
+                                  <>
+                                    {origin !== 'center' && origin !== 'manual' && (
+                                      <label className="prototype-inline-field">
+                                        <span>{tr('浮层边距')}</span>
+                                        <input
+                                          data-testid="overlay-padding-input"
+                                          aria-label={tr('浮层边距')}
+                                          type="number"
+                                          min={0}
+                                          max={200}
+                                          value={a.overlayPosition?.padding ?? 0}
+                                          onChange={(ev) =>
+                                            interaction(i, (e) => {
+                                              const parsed = Number(ev.target.value)
+                                              const nextPad = Number.isFinite(parsed) ? Math.max(0, Math.min(200, parsed)) : 0
+                                              e.actions[j].overlayPosition ??= {
+                                                origin,
+                                                padding: 0,
+                                                background: true,
+                                              }
+                                              e.actions[j].overlayPosition.padding = nextPad
+                                            })
+                                          }
+                                        />
+                                      </label>
+                                    )}
+                                    {origin === 'manual' && (
+                                      <>
+                                        <input
+                                          aria-label={tr('浮层 X 偏移')}
+                                          type="number"
+                                          value={a.overlayPosition?.x ?? 0}
+                                          onChange={(ev) =>
+                                            interaction(i, (e) => {
+                                              e.actions[j].overlayPosition ??= { origin: 'manual', x: 0, y: 0, padding: 0, background: true }
+                                              e.actions[j].overlayPosition.x = Number(ev.target.value)
+                                            })
+                                          }
+                                        />
+                                        <input
+                                          aria-label={tr('浮层 Y 偏移')}
+                                          type="number"
+                                          value={a.overlayPosition?.y ?? 0}
+                                          onChange={(ev) =>
+                                            interaction(i, (e) => {
+                                              e.actions[j].overlayPosition ??= { origin: 'manual', x: 0, y: 0, padding: 0, background: true }
+                                              e.actions[j].overlayPosition.y = Number(ev.target.value)
+                                            })
+                                          }
+                                        />
+                                      </>
+                                    )}
+                                    <label className="check-row">
+                                      <input
+                                        type="checkbox"
+                                        aria-label={tr('浮层背景遮罩')}
+                                        checked={a.overlayPosition?.background ?? true}
+                                        onChange={(ev) =>
+                                          interaction(i, (e) => {
+                                            e.actions[j].overlayPosition ??= {
+                                              origin: 'center',
+                                              padding: 0,
+                                              background: true,
+                                            }
+                                            e.actions[j].overlayPosition.background = ev.target.checked
+                                          })
+                                        }
+                                      />
+                                      {tr('背景遮罩')}
+                                    </label>
+                                    {(a.overlayPosition?.background ?? true) && <div className="overlay-backdrop-row">
+                                      <label>
+                                        {locale === 'en' ? 'Backdrop' : '遮罩色'}
+                                        <ColorSwatchPicker
+                                          label={locale === 'en' ? 'Overlay backdrop color' : '浮层遮罩颜色'}
+                                          value={a.overlayPosition?.backgroundColor ?? '#000000'}
+                                          onChange={color => interaction(i, e => {
+                                            e.actions[j].overlayPosition ??= { origin: 'center', padding: 0, background: true }
+                                            e.actions[j].overlayPosition.backgroundColor = color
+                                            if (e.actions[j].overlayPosition.backgroundOpacity === undefined) e.actions[j].overlayPosition.backgroundOpacity = 0.333
+                                          })}
+                                        />
+                                      </label>
+                                      <label>
+                                        {locale === 'en' ? 'Opacity %' : '透明度 %'}
+                                        <input type="number" min={0} max={100} step={1} aria-label={locale === 'en' ? 'Overlay backdrop opacity' : '浮层遮罩透明度'}
+                                          value={Math.round((a.overlayPosition?.backgroundOpacity ?? 0.333) * 100)}
+                                          onChange={ev => interaction(i, e => {
+                                            e.actions[j].overlayPosition ??= { origin: 'center', padding: 0, background: true }
+                                            const opacity = Number(ev.target.value) / 100
+                                            e.actions[j].overlayPosition.backgroundOpacity = Number.isFinite(opacity) ? Math.max(0, Math.min(1, opacity)) : 0.333
+                                          })} />
+                                      </label>
+                                    </div>}
+                                    <label className="check-row">
+                                      <input type="checkbox" aria-label={locale === 'en' ? 'Close when clicking outside' : '点击外部关闭浮层'}
+                                        checked={a.overlayPosition?.closeOnOutsideClick !== false}
+                                        onChange={ev => interaction(i, e => {
+                                          e.actions[j].overlayPosition ??= { origin: 'center', padding: 0, background: true }
+                                          e.actions[j].overlayPosition.closeOnOutsideClick = ev.target.checked
+                                        })} />
+                                      {locale === 'en' ? 'Close when clicking outside' : '点击外部关闭'}
+                                    </label>
+                                  </>
+                                )
+                              })()}
                             </div>
                           )}
                           <details className="action-advanced">

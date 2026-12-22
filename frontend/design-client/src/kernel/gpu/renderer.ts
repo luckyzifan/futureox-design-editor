@@ -1,7 +1,8 @@
 import { validLatticeRect, regionalLattice, opticalArea, nextTargetSizes, matchesCrop } from './render-target-plan'
 import { displayTiming } from '../display-timing'
 import { KERNEL_ERROR_CODES } from '../error-codes'
-import { wide_image_gaussian_pixels, wide_image_gaussian_source_window } from '../../generated/design-kernel/design_kernel'
+import { projectGaussianStripe } from './gaussian-stripe'
+import { sampledImageLevel } from '../image-codecs'
 import { hostedDenseByteFrame } from './source-bitmap-grid'
 import { sourceBitmap } from '../../source-bitmap'
 import { DENSE_PAINT_MODE } from './dense-paint-shader'
@@ -2483,11 +2484,11 @@ export class GpuRenderer {
    * loadImages/imageFor still validate the real owner and policy, and decode
    * normally after eviction or invalidation. This never authorizes sampling. */
   private imageHydrationHint?: { owner: ImageResidencyOwner; policy: string }
-  hasUploadedImageSource(scene: GpuScene, uri: string): boolean {
+  hasUploadedImageSource(scene: GpuScene, uri: string, level = 0): boolean {
     const previous=this.imageHydrationHint
     if (!previous || previous.policy!==JSON.stringify([!!scene.floatCompositing,scene.colorManagement||null])) return false
     const owner=imageLoaderResidencyOwner(this.managedImageLoader)
-    return owner===previous.owner && imageResidencyOwnerCurrent(owner) && (this.images.keysFor(uri).size>0 || this.images.has(uri))
+    return owner===previous.owner && imageResidencyOwnerCurrent(owner) && this.images.hasLevel(uri, level)
   }
   private async loadImages(scene: GpuScene) {
     const needed = sceneIndex(scene).images
@@ -3367,7 +3368,7 @@ export class GpuRenderer {
   /** Large stop lists use a bounded exact parameter texture. Source B is unused
    * by gradient paint; small lists retain their original uniform encoding. */
   private gradientStopTable(p: GpuPaint): Surface {
-    if (!this.driver.uploadParameters || p.stops.length > MAX_GRADIENT_STOPS) throw Error('无效的渐变色标表')
+    if (!this.driver.uploadParameters || p.stops.length > MAX_GRADIENT_STOPS) throw Error(p.stops.length > MAX_GRADIENT_STOPS ? `渐变色标超过 ${MAX_GRADIENT_STOPS} 个` : '无效的渐变色标表')
     const stops = [...p.stops].sort((a, b) => a.offset - b.offset)
     const values = new Float32Array(stops.length * 8)
     stops.forEach((s, i) => {
@@ -3414,7 +3415,7 @@ export class GpuRenderer {
       !this.driver.managed && this.scene.coherentSamples && this.sampleIndex !== undefined ? 1 : 0
     if (solidByte) u.set(solidRgba8(this.color(p.color), p.opacity), 192)
     const stops = [...p.stops].sort((a, b) => a.offset - b.offset)
-    if (stops.length > MAX_GRADIENT_STOPS) throw new Error('渐变色标超过 64 个')
+    if (stops.length > MAX_GRADIENT_STOPS) throw new Error(`渐变色标超过 ${MAX_GRADIENT_STOPS} 个`)
     u.set(
       [
         p.opacity,
@@ -7651,7 +7652,8 @@ export class GpuRenderer {
     if (this.driver.name !== 'webgpu' || !this.driver.managed || this.driver.hdr || this.driver.displayMath ||
         this.scene.coherentSamples || this.scene.colorManagement || !this.driver.uploadLinear ||
         !this.managedImageLoader || !paint?.image || paint.sketchBitmapSampling ||
-        this.scene.resolve || this.scene.presentation || this.imageMips || this.sampleIndex !== undefined)
+        this.scene.resolve || this.scene.presentation || this.sampleIndex !== undefined ||
+        (this.imageMips && (paint.paintProjection || this.imageLevel(n, paint) !== 0)))
       throw Error('Unsupported bounded image Gaussian renderer')
     if (!exactBlendLattice([output]) || output.w < 1 || output.h < 1 ||
         output.w * output.h > 4_194_304)
@@ -7659,26 +7661,11 @@ export class GpuRenderer {
     const { image: uri, ...placement } = paint
     const source = this.managedImageLoader(uri, false, 0)
     try {
+      if (this.imageMips && sampledImageLevel(n, paint, [source.width, source.height], true) !== 0)
+        throw Error('Unsupported bounded image Gaussian renderer')
       const upload = (region: Rect) => {
         const stripe = { ...plan, output: region }
-        const project = () => {
-          const geometry = [JSON.stringify(stripe), new Float64Array(n.matrix), new Float64Array(n.size),
-            new Uint32Array([source.width, source.height]), JSON.stringify(placement)] as const
-          const window = wide_image_gaussian_source_window(...geometry)
-          const [left, top, width, height] = window
-          const stride = source.width * 4
-          const start = top * stride + left * 4
-          if (width === source.width) {
-            return wide_image_gaussian_pixels(...geometry, source.pixels.subarray(start, start + height * stride), window)
-          }
-          const rowLength = width * 4
-          const compact = new Float32Array(rowLength * height)
-          for (let row = 0; row < height; row++) {
-            const input = start + row * stride
-            compact.set(source.pixels.subarray(input, input + rowLength), row * rowLength)
-          }
-          return wide_image_gaussian_pixels(...geometry, compact, window)
-        }
+        const project = () => projectGaussianStripe(n, stripe, placement, source)
         const parameters = exactFilterKey([stripe, n.matrix, n.size, placement])
         const pixels = parameters && this.managedImageLoader!.projectGaussian
           ? this.managedImageLoader!.projectGaussian(uri, source.pixels, region, parameters, project)

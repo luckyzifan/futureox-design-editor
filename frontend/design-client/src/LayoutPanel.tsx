@@ -128,6 +128,11 @@ export function LayoutPanel({
   const showPropertyLabels = uiMode === 'figma' && figmaPropertyLabels
   const [suggestion, setSuggestion] = useState<LayoutSuggestionPreview | null>(null)
   const [suggestionError, setSuggestionError] = useState('')
+  const selectionKey = ids.join(',')
+  useEffect(() => {
+    setSuggestion(null)
+    setSuggestionError('')
+  }, [editor.sessionGeneration, n.id, selectionKey])
   useEffect(() => bindLayoutSuggestionRequest((requestEditor, frameId) => {
     if (requestEditor !== editor || frameId !== n.id || n.locked) return
     try { setSuggestion(editor.previewSuggestedLayout(n.id)); setSuggestionError('') }
@@ -227,9 +232,10 @@ export function LayoutPanel({
     try { editor.autoLayout(mode, ids); setSuggestionError('') }
     catch (error) { setSuggestionError(error instanceof Error ? error.message : String(error)) }
   }
+  const figmaSection = uiMode === 'figma' && n.kind === 'section'
   const compact = uiMode === 'figma' && embedded && n.kind === 'frame' && !n.graphic && !active && !flow
   const sizingDisclosure = compact || (uiMode === 'figma' && embedded && !active && !flow && !container(n))
-  const suggestions = container(n) && ids.length === 1 && <div className="layout-suggestions">
+  const suggestions = container(n) && !figmaSection && ids.length === 1 && <div className="layout-suggestions">
         <button type="button" disabled={n.locked} onClick={() => {
           try { setSuggestion(editor.previewSuggestedLayout(n.id)); setSuggestionError('') }
           catch (error) { setSuggestion(null); setSuggestionError(String(error)) }
@@ -380,7 +386,7 @@ export function LayoutPanel({
   const Heading = embedded ? 'h4' : 'h3'
   return (
     <Tag className="layout-panel">
-      {!embedded && !compact && !n.graphic && <Heading>{tr(legacySmartLayout ? "智能布局（旧版）" : "自动布局")}{' '}
+      {!embedded && !compact && !n.graphic && !figmaSection && <Heading>{tr(legacySmartLayout ? "智能布局（旧版）" : "自动布局")}{' '}
         {!active && (
           <button title={tr("添加自动布局 Shift+A")} onClick={() => setLayoutMode()}>
             ＋
@@ -400,7 +406,7 @@ export function LayoutPanel({
       </div>}
       {uiMode === 'sketch' && ids.length === 1 && !active && !n.graphic &&
         <SketchSmartLayoutEditor editor={editor} doc={editor.state.doc} node={n} ids={ids} />}
-      {!nativeStack && container(n) && <div className="layout-flow" role="radiogroup" aria-label={tr("布局方向")}>
+      {!nativeStack && container(n) && !figmaSection && <div className="layout-flow" role="radiogroup" aria-label={tr("布局方向")}>
         {([['none','自由布局',LayoutDashboard],['vertical','纵向布局',Rows3],['horizontal','横向布局',Columns3],['grid','网格布局',Grid2X2]] as const)
           .filter(([mode]) => (allowsGrid || mode !== 'grid') && (!legacySmartLayout || mode !== 'none')).map(([mode,label,Icon]) => {
           const flowMode = active ? layout.mode : legacySmartLayout?.axis ?? 'none'
@@ -432,6 +438,11 @@ export function LayoutPanel({
                     onClick={event => {
                       if (uiMode === 'figma') event.currentTarget.parentElement?.focus()
                       setAlignment(row, col)
+                    }}
+                    onDoubleClick={event => {
+                      if (uiMode !== 'figma' || layout.mode === 'grid') return
+                      event.stopPropagation()
+                      updateLayout({ justify: autoGap ? 'start' : 'space-between' })
                     }}>
                     {autoGap && <AlignmentLineIcon axis={verticalFlow ? 'vertical' : 'horizontal'} align={verticalFlow ? col : row} />}
                   </button>
@@ -852,7 +863,7 @@ export function LayoutPanel({
           )}
         </>
       )}
-      {uiMode !== 'sketch' && !(uiMode === 'figma' && embedded) && parent && !parent.graphic && (parent.kind === 'frame' || parent.kind === 'section') && (!flow || sizing.absolute) && (
+      {uiMode !== 'sketch' && !(uiMode === 'figma' && embedded) && parent && !parent.graphic && parent.kind === 'frame' && (!flow || sizing.absolute) && (
         (() => {
           const controls = <>
           {(['horizontal', 'vertical'] as const).map((axis, i) => {
@@ -895,10 +906,14 @@ function AutoLayoutPaddingFields({ editor, nodeId, layout, units, uiMode, locale
   tr: (label: string) => string
   updateLayout: (patch: Partial<AutoLayout>) => void
 }) {
-  const symmetric = Math.abs(layout.padding[0] - layout.padding[2]) < 1e-6 &&
-    Math.abs(layout.padding[1] - layout.padding[3]) < 1e-6
-  const [individual, setIndividual] = useState(false)
-  const showIndividual = uiMode !== 'figma' || individual || !symmetric
+  const hSymmetric = Math.abs(layout.padding[1] - layout.padding[3]) < 1e-6
+  const vSymmetric = Math.abs(layout.padding[0] - layout.padding[2]) < 1e-6
+  const symmetric = hSymmetric && vSymmetric
+  const [individual, setIndividual] = useState(() => !symmetric)
+  useEffect(() => {
+    setIndividual(!symmetric)
+  }, [nodeId])
+  const showIndividual = uiMode !== 'figma' || individual
   const toggleLabel = locale === 'en' ? 'Individual padding' : '独立内边距'
   const horizLabel = locale === 'en' ? 'Horizontal padding' : '水平内边距'
   const vertLabel = locale === 'en' ? 'Vertical padding' : '垂直内边距'
@@ -917,16 +932,7 @@ function AutoLayoutPaddingFields({ editor, nodeId, layout, units, uiMode, locale
             aria-label={toggleLabel}
             title={toggleLabel}
             aria-pressed={showIndividual}
-            onClick={() => {
-              if (showIndividual) {
-                setIndividual(false)
-                if (!symmetric) {
-                  updateLayout({ padding: [layout.padding[0], layout.padding[3], layout.padding[0], layout.padding[3]] })
-                }
-              } else {
-                setIndividual(true)
-              }
-            }}
+            onClick={() => setIndividual(current => !current)}
           >
             <span aria-hidden="true">⊞</span>
           </button>
@@ -978,8 +984,11 @@ function AutoLayoutPaddingFields({ editor, nodeId, layout, units, uiMode, locale
               label={horizLabel}
               caption="⇄"
               value={layout.padding[1]}
+              displayText={hSymmetric ? undefined : tr('混合')}
+              commitEqualValue={!hSymmetric}
               min={0}
               max={1e5}
+              clampMinimum
               onChange={(value) => {
                 updateLayout({ padding: [layout.padding[0], value, layout.padding[2], value] })
               }}
@@ -997,8 +1006,11 @@ function AutoLayoutPaddingFields({ editor, nodeId, layout, units, uiMode, locale
               label={vertLabel}
               caption="⇅"
               value={layout.padding[0]}
+              displayText={vSymmetric ? undefined : tr('混合')}
+              commitEqualValue={!vSymmetric}
               min={0}
               max={1e5}
+              clampMinimum
               onChange={(value) => {
                 updateLayout({ padding: [value, layout.padding[1], value, layout.padding[3]] })
               }}

@@ -146,6 +146,7 @@ test('gradient popover renders a Figma-like stop list with offset, color, opacit
   const offset = rows()[1].querySelector<HTMLInputElement>('.popover-gradient-stop-offset')
   expect(offset).toBeTruthy()
   await setInputValue(offset as HTMLInputElement, '50')
+  await pressKey(offset as HTMLInputElement, { key: 'Enter' })
   expect(active.state.doc.nodes[shape.id].fills[0].stops.map(stop => stop.offset)).toEqual([0, 0.5, 1])
 
   const opacity = rows()[0].querySelector<HTMLInputElement>('.popover-gradient-stop-opacity')

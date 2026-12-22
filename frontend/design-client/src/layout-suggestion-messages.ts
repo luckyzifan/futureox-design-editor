@@ -19,6 +19,9 @@ const errors: Readonly<Record<string, string>> = Object.freeze({
   'Layout preview is stale; preview again before applying': '布局预览已过期，请重新预览后应用',
   'Unknown or unavailable layout suggestion': '布局建议未知或不可用',
   'Unknown layout suggestion': '布局建议未知或不可用',
+  'Bound or dependent layout geometry is not supported by this command': '当前图层包含绑定的几何属性，无法执行此布局操作',
+  'Sections do not support Auto Layout': '分区不支持自动布局',
+  'Sections cannot be nested in a frame': '分区不能嵌套在画框内',
 })
 /** Exact known errors only. Localized errors drop the diagnostic Error prefix; keep unknown diagnostics and English text verbatim. */
 export function layoutSuggestionError(raw: string, locale: InterfaceLocale): string {

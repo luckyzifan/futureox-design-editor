@@ -205,3 +205,19 @@ export function collectTextLinkHotspots(
   }
   return out
 }
+
+export function sampleAnimationClipTimeMs(
+  clip: { delayMs: number; durationMs: number; repeat: 'once' | 'loop' | 'alternate' },
+  timeMs: number,
+): number {
+  const t = Math.max(0, Number.isFinite(timeMs) ? timeMs : 0)
+  if (t < clip.delayMs || clip.durationMs <= 0) return Math.min(t, clip.delayMs + Math.max(0, clip.durationMs))
+  const elapsed = t - clip.delayMs
+  const phase =
+    clip.repeat === 'once'
+      ? Math.min(elapsed, clip.durationMs)
+      : clip.repeat === 'alternate' && Math.floor(elapsed / clip.durationMs) % 2
+        ? clip.durationMs - (elapsed % clip.durationMs)
+        : elapsed % clip.durationMs
+  return clip.delayMs + phase
+}

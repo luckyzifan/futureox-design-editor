@@ -135,6 +135,26 @@ describe('#5119 VariablesWorkspace, page mode override, opacity scale & extended
     expect(editor.state.doc.nodes[rect.id].opacity).toBeCloseTo(0.5, 6)
   })
 
+  test('repeated mode aliases retain the scale of the referenced opacity variable', () => {
+    const editor = makeEditor('OpacityAliases')
+    const percent = node('rectangle', 0, 0, 100, 100)
+    const unit = node('rectangle', 120, 0, 100, 100)
+    editor.change('resolve shared modes', d => {
+      const sys = (d.designSystem = emptySystem())
+      sys.collections.c1 = { name: 'Theme', modes: ['Low', 'High'], defaultMode: 'Low' }
+      sys.variables.alpha = { name: 'Alpha', kind: 'number', collection: 'c1', values: { Low: 1, High: 50 } }
+      sys.variables.legacy = { name: 'Legacy', kind: 'number', collection: 'c1', values: { Low: 0.5, High: 1 } }
+      for (const [shape, id] of [[percent, 'alpha'], [unit, 'legacy']] as const) {
+        sys.variables[id + 'Ref'] = { name: id + ' reference', kind: 'number', collection: 'c1',
+          values: { Low: { alias: id }, High: { alias: id } } }
+        d.nodes[shape.id] = { ...shape, bindings: { opacity: id + 'Ref' } }
+        d.pages[0].children.push(shape.id)
+      }
+    })
+    expect(editor.state.doc.nodes[percent.id].opacity).toBeCloseTo(0.01, 6)
+    expect(editor.state.doc.nodes[unit.id].opacity).toBeCloseTo(0.5, 6)
+  })
+
   test('exportVariableModeTokens on an extended collection exports inherited and overridden variables', () => {
     const editor = makeEditor('ExtendedExport')
     let extendedId = ''

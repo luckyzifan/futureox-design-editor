@@ -59,7 +59,7 @@ test('#4852 Figma Plugins menu exposes Run Last Plugin with the platform acceler
     const { templates, sent } = buildMenu('figma', 'en', platform)
     const plugins = templates.find(item => item.label === 'Plugins')
     assert.ok(plugins)
-    assert.deepEqual(plugins.submenu.filter(item => item.type !== 'separator').map(item => item.label), ['Open plugin host…', 'Run Last Plugin'])
+    assert.deepEqual(plugins.submenu.filter(item => item.type !== 'separator').map(item => item.label), ['Open plugin host…', 'Run Last Plugin', 'Show Plugins Folder'])
     const item = itemByPath(templates, ['Plugins', 'Run Last Plugin'])
     assert.equal(item.accelerator, accelerator)
     assert.equal(item.registerAccelerator, false)

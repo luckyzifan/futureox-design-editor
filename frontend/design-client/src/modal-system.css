@@ -2107,7 +2107,7 @@ fieldset.dialog-card > legend + * {
   gap: 4px;
   padding: 6px 8px;
   border-top: 1px solid var(--workspace-border, #e6e6e6);
-  background: #fafafa;
+  background: var(--workspace-surface-subtle, #fafafa);
 }
 
 .figma-font-import-btn {
@@ -2136,6 +2136,20 @@ fieldset.dialog-card > legend + * {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* #5025: Figma dark appearance overrides for font picker popover surfaces and VF badges. */
+:root[data-figma-appearance="dark"] .figma-font-local-banner {
+  background: #252527;
+  color: var(--workspace-muted, #b3b3b3);
+}
+:root[data-figma-appearance="dark"] .figma-font-badge {
+  background: #35355a;
+  color: #c7d2fe;
+}
+:root[data-figma-appearance="dark"] .figma-font-popover-footer {
+  background: #242426;
+  border-top-color: var(--workspace-border, rgba(255, 255, 255, 0.12));
 }
 
 .figma-font-import-btn:hover:not(:disabled) {

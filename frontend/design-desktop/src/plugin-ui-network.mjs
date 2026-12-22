@@ -85,6 +85,18 @@ function denial() {
   return Object.assign(new Error('The plugin UI request is outside its network permissions'), { code: 'PLUGIN_NETWORK_DENIED' })
 }
 
+function wildcardDenial() {
+  return Object.assign(
+    new Error('The plugin UI request is outside its network permissions: wildcard allowedDomains ["*"] is not supported by the local host policy'),
+    { code: 'PLUGIN_NETWORK_DENIED', reason: 'wildcard-unsupported' },
+  )
+}
+
+export function hasWildcardAllowedDomain(domains) {
+  return Array.isArray(domains) && domains.length <= 40 &&
+    domains.some(domain => typeof domain === 'string' && domain.trim() === '*')
+}
+
 function normalizePathPrefix(pathname) {
   if (!pathname || pathname === '/') return null
   if (pathname.includes('\\') || pathname.includes('\0')) return undefined
@@ -241,25 +253,29 @@ function matchesPatterns(url, patterns) {
   })
 }
 
-function checkedRequest(input, patterns) {
+function checkedRequest(input, patterns, { hasWildcard = false } = {}) {
   const { url: address, method, accept } = record(input, ['url', 'method', 'accept'])
   if (typeof address !== 'string' || address.length > 2000 || !['GET', 'HEAD'].includes(method) ||
       typeof accept !== 'string' || accept.length > 240 || /[\u0000-\u001f\u007f]/.test(accept)) throw denial()
   let url
   try { url = new URL(address) } catch { throw denial() }
-  if (!matchesPatterns(url, patterns)) throw denial()
+  if (!matchesPatterns(url, patterns)) {
+    throw hasWildcard && isPublicHttpsUrl(url) ? wildcardDenial() : denial()
+  }
   url.hash = ''
   return { url, method, accept }
 }
 
-function checkedRuntimeRequest(input, patterns, maxBodyBytes = MAX_BODY_BYTES) {
+function checkedRuntimeRequest(input, patterns, maxBodyBytes = MAX_BODY_BYTES, { hasWildcard = false } = {}) {
   const body = record(input, ['grant', 'url', 'method', 'headers', 'body'])
   const address = body.url
   const method = typeof body.method === 'string' ? body.method.toUpperCase() : 'GET'
   if (typeof address !== 'string' || address.length > 2000 || !RUNTIME_METHODS.has(method)) throw denial()
   let url
   try { url = new URL(address) } catch { throw denial() }
-  if (!matchesPatterns(url, patterns)) throw denial()
+  if (!matchesPatterns(url, patterns)) {
+    throw hasWildcard && isPublicHttpsUrl(url) ? wildcardDenial() : denial()
+  }
   url.hash = ''
   const headers = {}
   if (body.headers !== undefined && body.headers !== null) {
@@ -356,6 +372,7 @@ function fetchPublicHttps(request, address, family, signal, open, { requireCors 
 
 export function createPluginUiNetwork(domains, { lookup = systemLookup, request = httpsRequest } = {}) {
   const patterns = allowedPatterns(domains)
+  const hasWildcard = hasWildcardAllowedDomain(domains)
   const owner = new AbortController()
   let used = 0
   let pending = 0
@@ -364,7 +381,7 @@ export function createPluginUiNetwork(domains, { lookup = systemLookup, request 
     async fetch(input) {
       if (owner.signal.aborted || pending >= 4 || used >= 32) throw denial()
       used += 1
-      const checked = checkedRequest(input, patterns)
+      const checked = checkedRequest(input, patterns, { hasWildcard })
       pending += 1
       try {
         const signal = AbortSignal.any([owner.signal, AbortSignal.timeout(5000)])
@@ -395,7 +412,8 @@ export function createPluginRuntimeNetwork({
     async fetch(input, domains) {
       if (pending >= 8) throw denial()
       const patterns = allowedPatterns(domains)
-      const initial = checkedRuntimeRequest(input, patterns, maxBodyBytes)
+      const hasWildcard = hasWildcardAllowedDomain(domains)
+      const initial = checkedRuntimeRequest(input, patterns, maxBodyBytes, { hasWildcard })
       pending += 1
       try {
         const signal = AbortSignal.timeout(timeoutMs)
@@ -419,7 +437,9 @@ export function createPluginRuntimeNetwork({
           let nextUrl
           try { nextUrl = new URL(result.location, current.url) } catch { throw denial() }
           nextUrl.hash = ''
-          if (!matchesPatterns(nextUrl, patterns)) throw denial()
+          if (!matchesPatterns(nextUrl, patterns)) {
+            throw hasWildcard && isPublicHttpsUrl(nextUrl) ? wildcardDenial() : denial()
+          }
           const nextHeaders = { ...current.headers }
           if (nextUrl.origin !== current.url.origin) {
             delete nextHeaders.authorization

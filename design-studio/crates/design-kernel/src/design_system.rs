@@ -1780,30 +1780,35 @@ fn default_stroke_with_paint(paint: crate::scene::Paint) -> crate::scene::Stroke
     }
 }
 
-fn variable_uses_percent_opacity(s: &DesignSystem, id: &str, seen: &mut Vec<String>) -> bool {
-    if seen.len() >= 16 || seen.iter().any(|item| item == id) {
-        return false;
-    }
-    let Some(var) = s.variables.get(id) else {
-        return false;
-    };
-    seen.push(id.to_owned());
-    let uses_percent = var.values.values().any(|entry| {
-        if let Some(num) = entry.as_f64() {
-            num.is_finite() && num > 1.
-        } else if let Some(alias) = entry.get("alias").and_then(|v| v.as_str()) {
-            variable_uses_percent_opacity(s, alias, seen)
-        } else {
-            false
+/// Visit each reachable variable once. Repeated aliases in different
+/// modes otherwise multiply the work at every level of the chain.
+pub(crate) fn variable_uses_percent_opacity<'a>(s: &'a DesignSystem, id: &'a str) -> bool {
+    let mut seen = BTreeSet::from([id]);
+    let mut pending = std::collections::VecDeque::from([(id, 0)]);
+    while let Some((key, depth)) = pending.pop_front() {
+        let Some(var) = s.variables.get(key) else {
+            continue;
+        };
+        for entry in var.values.values() {
+            if entry
+                .as_f64()
+                .is_some_and(|num| num.is_finite() && num > 1.)
+            {
+                return true;
+            }
+            if depth < 15
+                && let Some(alias) = entry.get("alias").and_then(|v| v.as_str())
+                && seen.insert(alias)
+            {
+                pending.push_back((alias, depth + 1));
+            }
         }
-    });
-    seen.pop();
-    uses_percent
+    }
+    false
 }
 
 fn resolve_opacity_binding_value(s: &DesignSystem, id: &str, value: f64) -> f64 {
-    let mut seen = Vec::new();
-    let scaled = if value > 1. || variable_uses_percent_opacity(s, id, &mut seen) {
+    let scaled = if value > 1. || variable_uses_percent_opacity(s, id) {
         value / 100.
     } else {
         value

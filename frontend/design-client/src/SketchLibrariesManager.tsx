@@ -3,7 +3,7 @@ import type { Editor } from './engine'
 import { useProfessionalDialogText } from './professional-dialog-messages'
 import { editLibrary, librarySource } from './sketch-library-links'
 import { uninstallLibrary } from './design-system'
-import { interfacePreference } from './interface-preference'
+import { useInterfacePreferences } from './interface-preference'
 import {
   detachAndUninstallLibrary,
   importSketchLibraryFile,
@@ -36,12 +36,15 @@ const EMPTY_RECORDS: readonly SketchLibraryRecord[] = []
 
 export function SketchLibrariesManager({ editor, compact = false }: { editor: Editor; compact?: boolean }) {
   const { tr, locale } = useProfessionalDialogText()
+  const { uiMode } = useInterfacePreferences()
+  const sketchMode = uiMode === 'sketch'
   const doc = useSyncExternalStore(editor.subscribe, () => editor.authoredDocument, () => editor.authoredDocument)
   const records = useSyncExternalStore(subscribeSketchLibraryRegistry, sketchLibraryRecords, () => EMPTY_RECORDS)
   const picker = useRef<HTMLInputElement>(null)
   const [target, setTarget] = useState<string | 'new'>('new')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [errorSource, setErrorSource] = useState<'import' | 'uninstall' | null>(null)
   const [notice, setNotice] = useState('')
   const installed = doc.designSystem?.libraries ?? {}
   const entries = useMemo(() => {
@@ -74,12 +77,14 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
   const chooseFile = (id: string | 'new') => {
     setTarget(id)
     setError('')
+    setErrorSource(null)
     picker.current?.click()
   }
 
   const importFile = async (file: File) => {
     setBusy(true)
     setError('')
+    setErrorSource(null)
     setNotice('')
     try {
       const existing = target !== 'new' ? entries.find(entry => entry.id.toLowerCase() === target.toLowerCase()) : undefined
@@ -93,6 +98,7 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
     } catch (reason) {
       const message = reason instanceof Error ? reason.message : String(reason)
       setError(tr(message) || message)
+      setErrorSource('import')
     } finally {
       setBusy(false)
     }
@@ -106,18 +112,19 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
 
   const uninstall = (entry: Entry) => {
     setError('')
+    setErrorSource(null)
     setNotice('')
     if (entry.installedDigest) {
       let done = false
-      if (interfacePreference.getSnapshot().uiMode === 'sketch' && libraryIsReferenced(doc, entry.id)) {
+      const library = editor.authoredDocument.designSystem?.libraries[entry.id]
+      if (library?.pageId === editor.state.page) {
+        const fallback = editor.state.doc.pages.find(page => page.id !== library.pageId)
+        if (fallback) editor.switchPage(fallback.id)
+      }
+      if (libraryIsReferenced(doc, entry.id)) {
         done = detachAndUninstallLibrary(editor, editor.authoredDocument, entry.id, locale)
       } else {
         try {
-          const library = editor.authoredDocument.designSystem?.libraries[entry.id]
-          if (library?.pageId === editor.state.page) {
-            const fallback = editor.state.doc.pages.find(page => page.id !== library.pageId)
-            if (fallback) editor.switchPage(fallback.id)
-          }
           const result = editor.change('卸载组件库', draft => {
             uninstallLibrary(draft, entry.id)
           })
@@ -127,7 +134,10 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
         }
       }
       if (done) setNotice(tr('已卸载组件库'))
-      else setError(tr('无法卸载组件库，请检查引用或先完成当前操作'))
+      else {
+        setError(tr('无法卸载组件库，请检查引用或先完成当前操作'))
+        setErrorSource('uninstall')
+      }
     } else if (entry.record) {
       removeSketchLibrary(entry.id)
       setNotice(tr('已从本机组件库移除'))
@@ -156,7 +166,13 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
         {notice && <span role="status" className="dialog-status-note">{notice}</span>}
       </div>
       {error && <p role="alert" className="dialog-status-note">{error}</p>}
-      {!entries.length && <p className="dialog-status-note">{tr('还没有组件库。添加本地 .sketch 库后可在新文档中自动使用。')}</p>}
+      {!entries.length && (
+        <p className="dialog-status-note">
+          {sketchMode
+            ? tr('还没有组件库。添加本地 .sketch 库后可在新文档中自动使用。')
+            : tr('还没有组件库。添加本地组件库文件（.fdlib / .fig / .fd / .sketch）后可在新文档中自动使用。')}
+        </p>
+      )}
       {entries.length > 0 && (
         <div className="dialog-list">
           {entries.map(entry => {
@@ -168,7 +184,7 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
               lastModified: availableFile.lastModified,
             })
             const referenced = !!entry.installedDigest && libraryIsReferenced(doc, entry.id)
-            const hasEditSource = !!(source && (source.file || source.workingId))
+            const hasEditSource = !!(source && (source.file || source.workingId)) || !!record?.packageJson
             return (
               <div className="local-file-row sketch-library-row" data-library-id={entry.id} key={entry.id}>
                 <div className="sketch-library-row-main">
@@ -245,9 +261,13 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
           })}
         </div>
       )}
-      {(busy || error) && (
+      {(busy || (error && errorSource === 'import')) && (
         <p className="dialog-status-note" role="status">
-          {busy ? tr('正在处理组件库…') : tr('请选择有效的本地 .sketch 组件库文件')}
+          {busy
+            ? tr('正在处理组件库…')
+            : sketchMode
+              ? tr('请选择有效的本地 .sketch 组件库文件')
+              : tr('请选择有效的本地组件库文件（.fdlib / .fig / .fd / .sketch）')}
         </p>
       )}
       <p className="dialog-status-note">

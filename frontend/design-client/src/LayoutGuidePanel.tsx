@@ -64,15 +64,28 @@ function GridFields({ grid, update, unitScale }: {
         caption="不透明度"
         value={grid.opacity * 100} min={0} max={100} onChange={v => update({ opacity: v / 100 })} />
     </div>
-    <ColorInput label={tr('网格颜色')} value={grid.color} onChange={color => update({ color })} />
+    <ColorInput
+      label={tr('网格颜色')}
+      value={grid.color}
+      opacity={grid.opacity}
+      onChange={(color, nextOpacity) => update(nextOpacity === undefined || !Number.isFinite(nextOpacity)
+        ? { color }
+        : { color, opacity: Math.max(0, Math.min(1, nextOpacity)) })}
+    />
   </>
 }
 
-export function LayoutGuidePanel({ editor, frame, ids, compact = false }: {
-  editor: Editor; frame: DesignNode; ids: string[]; compact?: boolean
+export function LayoutGuidePanel({ editor, frame, frames, ids, compact = false }: {
+  editor: Editor; frame: DesignNode; frames?: DesignNode[]; ids: string[]; compact?: boolean
 }) {
   const { tr, locale } = usePropertyText()
-  const grids = frame.layoutGrids ?? (frame.layoutGrid ? [frame.layoutGrid] : [])
+  const targetFrames = frames && frames.length ? frames : [frame]
+  const frameGrids = (node: DesignNode) => node.layoutGrids ?? (node.layoutGrid ? [node.layoutGrid] : [])
+  const firstGrids = frameGrids(targetFrames[0])
+  const firstSignature = targetFrames.length > 1 ? JSON.stringify(firstGrids) : ''
+  const mixed = targetFrames.length > 1 && targetFrames.some(item => JSON.stringify(frameGrids(item)) !== firstSignature)
+  const grids = mixed ? [] : firstGrids
+  const allLocked = targetFrames.every(item => item.locked)
   const units = propertyUnits(editor.state.doc, frame.id, editor.parentMap())
   const [active, setActive] = useState<{ index: number; trigger: HTMLButtonElement } | null>(null)
   const popover = useRef<HTMLDivElement>(null)
@@ -159,13 +172,13 @@ export function LayoutGuidePanel({ editor, frame, ids, compact = false }: {
     edit(current => current.map((value, i) => i === index ? { ...value, ...patch } : value), '修改布局网格')
   const remove = (index: number) => edit(current => current.filter((_, i) => i !== index), '移除布局网格')
   const addLabel = tr(compact ? '添加布局辅助线' : '添加布局网格')
-  const add = <button type="button" aria-label={addLabel} title={addLabel} disabled={frame.locked || grids.length >= MAX_LAYOUT_GRIDS}
+  const add = <button type="button" aria-label={addLabel} title={addLabel} disabled={allLocked || targetFrames.every(item => frameGrids(item).length >= MAX_LAYOUT_GRIDS)}
     onClick={() => edit(current => current.length < MAX_LAYOUT_GRIDS ? [...current, defaultLayoutGrid()] : current, '添加布局网格')}><Plus size={15} /></button>
   const fields = (value: LayoutGrid, index: number) => <GridFields grid={value}
     update={patch => update(index, patch)} unitScale={value.axis === 'row' ? units.y : units.x} />
   if (!compact) return <div className="layout-grid-list">
     <h4 id="layout-grid-settings" tabIndex={-1}>{tr('布局网格')} {add}</h4>
-    {grids.map((value, index) => <fieldset key={index} className="layout-grid-editor" data-testid="layout-grid-editor" disabled={frame.locked}>
+    {grids.map((value, index) => <fieldset key={index} className="layout-grid-editor" data-testid="layout-grid-editor" disabled={allLocked}>
       <legend>{tr('布局网格')} {index + 1}</legend>
       <label className="check-row"><input type="checkbox" aria-label={tr('显示布局网格')}
         checked={value.visible} onChange={event => update(index, { visible: event.target.checked })} />{tr('显示网格')}</label>
@@ -177,8 +190,9 @@ export function LayoutGuidePanel({ editor, frame, ids, compact = false }: {
   const settings = tr('布局辅助线设置')
   const formatter = getNumberFormat(locale === 'en' ? 'en' : 'zh-CN', { maximumFractionDigits: 2 })
   return <section className="layout-guide-section">
-    <h3 id="layout-grid-settings" tabIndex={-1}>{tr('布局辅助线')}<span className="inspector-heading-actions"><FigmaSharedStylePicker editor={editor} node={frame} field="layoutGrids" showBadge={false} />{add}</span></h3>
-    <FigmaLinkedStyleBadge editor={editor} node={frame} field="layoutGrids" />
+    <h3 id="layout-grid-settings" tabIndex={-1}>{tr('布局辅助线')}<span className="inspector-heading-actions"><FigmaSharedStylePicker editor={editor} nodes={targetFrames} field="layoutGrids" showBadge={targetFrames.length > 1} />{add}</span></h3>
+    {targetFrames.length === 1 && <FigmaLinkedStyleBadge editor={editor} node={frame} field="layoutGrids" />}
+    {mixed && <p className="figma-type-mixed" data-testid="layout-guide-mixed">{tr('混合')}</p>}
     {grids.map((value, index) => {
       const Icon = value.axis === 'column' ? Columns3 : value.axis === 'row' ? Rows3 : Grid3X3
       const type = tr(value.axis === 'column' ? '列' : value.axis === 'row' ? '行' : '网格')
@@ -192,9 +206,9 @@ export function LayoutGuidePanel({ editor, frame, ids, compact = false }: {
             else if (commitPendingEdits(editor)) setActive({ index, trigger: event.currentTarget })
           }}><Icon size={15} /><span title={summary}>{summary}</span></button>
         <button type="button" aria-label={`${tr('显示布局网格')} · ${summary}`} aria-pressed={value.visible}
-          disabled={frame.locked} onClick={() => update(index, { visible: !value.visible })}>{value.visible ? <Eye size={14} /> : <EyeOff size={14} />}</button>
+          disabled={allLocked} onClick={() => update(index, { visible: !value.visible })}>{value.visible ? <Eye size={14} /> : <EyeOff size={14} />}</button>
         <button type="button" title={tr('移除网格')} aria-label={`${tr('移除网格')} · ${summary}`}
-          disabled={frame.locked} onClick={() => remove(index)}><Minus size={15} /></button>
+          disabled={allLocked} onClick={() => remove(index)}><Minus size={15} /></button>
       </div>
     })}
     {active && grid && <div ref={popover} id={popoverId} role="dialog" tabIndex={-1}
@@ -206,7 +220,7 @@ export function LayoutGuidePanel({ editor, frame, ids, compact = false }: {
         <strong>{settings}</strong>
         <button type="button" aria-label={tr('关闭')} onClick={() => close(true)}><X size={14} /></button>
       </div>
-      <fieldset className="layout-grid-editor" data-testid="layout-grid-editor" disabled={frame.locked}>{fields(grid, active.index)}</fieldset>
+      <fieldset className="layout-grid-editor" data-testid="layout-grid-editor" disabled={allLocked}>{fields(grid, active.index)}</fieldset>
     </div>}
   </section>
 }

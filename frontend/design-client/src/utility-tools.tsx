@@ -585,6 +585,7 @@ export function useUtilityTools(
     try {
       if (g.points.length >= 10000) throw new Error('手势超过10000个采样点，请分段操作')
       if (g.board?.nodes[0].connector) {
+        if (Math.hypot(p.x - g.start.x, p.y - g.start.y) * g.scale >= 3) g.moved = true
         const toEnd = connectorEnd(p)
         g.preview = structuredClone(g.board)
         g.preview.nodes[0].connector!.to = toEnd
@@ -688,19 +689,29 @@ export function useUtilityTools(
       }
       if (g.board) {
         const result = g.preview || g.board
-        const committed = editor.change(
-          `创建${boardToolNames[g.tool as BoardTool]}`,
-          (doc) => {
-            if(result.fonts){for(const [id,font] of Object.entries(result.fonts)){if(doc.fonts?.[id]&&doc.fonts[id].data!==font.data)throw new Error('等宽字体标识冲突');if(!doc.fonts?.[id])(doc.fonts??={})[id]=font}}
-          for (const n of result.nodes) doc.nodes[n.id] = n
-            doc.pages.find((p) => p.id === editor.state.page)!.children.push(result.root)
-          },
-          [result.root],
-        )
-        if (!creationToolStaysArmed(g.tool, interfacePreference.getSnapshot().uiMode)) editor.set({ tool: 'select' })
-        setPreview(null)
-        if (committed.status === 'committed' && g.tool in boardToolNames)
-          onBoardPlaced?.({ tool: g.tool as BoardTool, created: result })
+        const conn = g.tool.startsWith('connector-') ? result.nodes[0]?.connector : undefined
+        const distinctConnectorNodes = !!conn?.from.nodeId && !!conn?.to.nodeId && conn.from.nodeId !== conn.to.nodeId
+        const screenDrag = Math.hypot(p.x - g.start.x, p.y - g.start.y) * g.scale
+        const connectorSpan = conn ? Math.hypot(conn.to.point.x - conn.from.point.x, conn.to.point.y - conn.from.point.y) : Infinity
+        const degenerateConnector = !!conn && !distinctConnectorNodes && !g.moved && screenDrag < 3 && connectorSpan < 3
+        if (degenerateConnector) {
+          setPreview(null)
+          updateConnectorSnap(null)
+        } else {
+          const committed = editor.change(
+            `创建${boardToolNames[g.tool as BoardTool]}`,
+            (doc) => {
+              if(result.fonts){for(const [id,font] of Object.entries(result.fonts)){if(doc.fonts?.[id]&&doc.fonts[id].data!==font.data)throw new Error('等宽字体标识冲突');if(!doc.fonts?.[id])(doc.fonts??={})[id]=font}}
+            for (const n of result.nodes) doc.nodes[n.id] = n
+              doc.pages.find((p) => p.id === editor.state.page)!.children.push(result.root)
+            },
+            [result.root],
+          )
+          if (!creationToolStaysArmed(g.tool, interfacePreference.getSnapshot().uiMode)) editor.set({ tool: 'select' })
+          setPreview(null)
+          if (committed.status === 'committed' && g.tool in boardToolNames)
+            onBoardPlaced?.({ tool: g.tool as BoardTool, created: result })
+        }
       }
       if (g.tool === 'eraser' && g.eraserEdits?.length) {
         const keep = g.eraserEdits.flatMap(edit => edit.kind === 'update' ? [edit.id] : [])

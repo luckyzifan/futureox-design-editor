@@ -689,7 +689,6 @@ fn issue_413_shared_text_style_preserves_layer_wrap_and_box_layout_properties() 
     assert_eq!(doc.nodes["single_line"].font_size, 14.0);
 }
 
-
 #[test]
 fn shared_text_style_typed_defaults_keep_presence_for_alignment_and_direction() {
     let mut style = crate::font::TextStyle::default();
@@ -816,20 +815,44 @@ fn extended_variable_collections_inherit_override_and_resolve_across_levels() {
     // - brand Light overrides blue -> accent follows to #ff3300
     // - brand Dark inherits base Dark -> #4488ff
     assert_eq!(
-        value_in_collection(sys, "brand", "accent", &BTreeMap::from([("brand".into(), "Light".into())])).unwrap(),
+        value_in_collection(
+            sys,
+            "brand",
+            "accent",
+            &BTreeMap::from([("brand".into(), "Light".into())])
+        )
+        .unwrap(),
         json!("#ff3300")
     );
     assert_eq!(
-        value_in_collection(sys, "brand", "accent", &BTreeMap::from([("brand".into(), "Dark".into())])).unwrap(),
+        value_in_collection(
+            sys,
+            "brand",
+            "accent",
+            &BTreeMap::from([("brand".into(), "Dark".into())])
+        )
+        .unwrap(),
         json!("#4488ff")
     );
     // - compact Compact mode has no brand override for "Compact" -> falls back to brand defaultMode ("Light") -> #ff3300!
     assert_eq!(
-        value_in_collection(sys, "compact", "accent", &BTreeMap::from([("compact".into(), "Compact".into())])).unwrap(),
+        value_in_collection(
+            sys,
+            "compact",
+            "accent",
+            &BTreeMap::from([("compact".into(), "Compact".into())])
+        )
+        .unwrap(),
         json!("#ff3300")
     );
     assert_eq!(
-        value_in_collection(sys, "compact", "spacing", &BTreeMap::from([("compact".into(), "Compact".into())])).unwrap(),
+        value_in_collection(
+            sys,
+            "compact",
+            "spacing",
+            &BTreeMap::from([("compact".into(), "Compact".into())])
+        )
+        .unwrap(),
         json!(48.0)
     );
 
@@ -853,7 +876,8 @@ fn extended_variable_collections_inherit_override_and_resolve_across_levels() {
 }
 
 #[test]
-fn extended_variable_collections_fail_closed_on_cycles_depth_missing_parent_unknown_fields_and_bad_overrides() {
+fn extended_variable_collections_fail_closed_on_cycles_depth_missing_parent_unknown_fields_and_bad_overrides()
+ {
     // Unknown field on collection fails serde deserialization (deny_unknown_fields).
     let unknown_field = serde_json::from_value::<Collection>(json!({
         "name": "Bad", "modes": ["Light"], "defaultMode": "Light", "rogueField": true
@@ -899,7 +923,11 @@ fn extended_variable_collections_fail_closed_on_cycles_depth_missing_parent_unkn
 
     // Self-extension fails closed.
     let mut self_sys = sys.clone();
-    self_sys.collections.get_mut("base").unwrap().extends_collection_id = Some("base".into());
+    self_sys
+        .collections
+        .get_mut("base")
+        .unwrap()
+        .extends_collection_id = Some("base".into());
     assert!(validate_collection_inheritance(&self_sys).is_err());
 
     // Missing parent fails closed.
@@ -945,12 +973,27 @@ fn extended_variable_collections_fail_closed_on_cycles_depth_missing_parent_unkn
     let mut prev = "base".to_string();
     for i in 1..=MAX_COLLECTION_INHERITANCE_DEPTH {
         let next_id = format!("level_{i}");
-        create_extended_collection(&mut deep_sys, &prev, next_id.clone(), format!("Level {i}"), None)
-            .unwrap();
+        create_extended_collection(
+            &mut deep_sys,
+            &prev,
+            next_id.clone(),
+            format!("Level {i}"),
+            None,
+        )
+        .unwrap();
         prev = next_id;
     }
     assert!(validate_collection_inheritance(&deep_sys).is_ok());
-    assert!(create_extended_collection(&mut deep_sys, &prev, "level_17".into(), "Level 17".into(), None).is_err());
+    assert!(
+        create_extended_collection(
+            &mut deep_sys,
+            &prev,
+            "level_17".into(),
+            "Level 17".into(),
+            None
+        )
+        .is_err()
+    );
 
     // Override helpers: valid set + clear works, alias cycle via override is rejected atomically.
     let mut ov_sys = sys.clone();
@@ -961,7 +1004,10 @@ fn extended_variable_collections_fail_closed_on_cycles_depth_missing_parent_unkn
         json!("#ff0000")
     );
     // Overriding v1 to alias v2 (which aliases v1) creates an alias cycle -> rejected without losing prior override!
-    assert!(set_collection_override(&mut ov_sys, "child", "v1", "Light", json!({"alias": "v2"})).is_err());
+    assert!(
+        set_collection_override(&mut ov_sys, "child", "v1", "Light", json!({"alias": "v2"}))
+            .is_err()
+    );
     assert_eq!(
         value_in_collection(&ov_sys, "child", "v1", &BTreeMap::new()).unwrap(),
         json!("#ff0000")
@@ -980,10 +1026,12 @@ fn extended_variable_collections_fail_closed_on_cycles_depth_missing_parent_unkn
         .get_mut("base")
         .unwrap()
         .overrides
-        .insert("v1".into(), BTreeMap::from([("Light".into(), json!("#ffffff"))]));
+        .insert(
+            "v1".into(),
+            BTreeMap::from([("Light".into(), json!("#ffffff"))]),
+        );
     assert!(validate_collection_inheritance(&bad_ov).is_err());
 }
-
 
 #[test]
 fn corner_radius_number_binding_writes_radii_for_rounded_layers_and_scalar_for_polygons() {
@@ -1035,7 +1083,10 @@ fn extended_collection_alias_second_hop_and_document_active_modes_resolve() {
     // Second alias hop lands in another collection and must still honor its
     // active extended collection override instead of falling back to base_b.
     let modes = system.active_modes.clone();
-    assert_eq!(value(&system, "semantic_a", &modes).unwrap(), json!("#00ff00"));
+    assert_eq!(
+        value(&system, "semantic_a", &modes).unwrap(),
+        json!("#00ff00")
+    );
 
     let mut plain: DesignSystem = serde_json::from_value(json!({
         "collections": {
@@ -1051,7 +1102,10 @@ fn extended_collection_alias_second_hop_and_document_active_modes_resolve() {
     })).unwrap();
     // A default extended mode in activeModes does not shadow the base collection.
     let default_modes = plain.active_modes.clone();
-    assert_eq!(value(&plain, "blue", &default_modes).unwrap(), json!("#0055ff"));
+    assert_eq!(
+        value(&plain, "blue", &default_modes).unwrap(),
+        json!("#0055ff")
+    );
     // Selecting a non-default extended document mode applies its override.
     plain.active_modes.insert("brand".into(), "Dark".into());
     let selected = plain.active_modes.clone();

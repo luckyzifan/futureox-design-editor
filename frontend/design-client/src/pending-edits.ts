@@ -1,6 +1,10 @@
 /** Input drafts belong to the editor, even before they become document changes.
  * Boundaries must commit every draft or leave the recoverable input in place. */
-export type PendingEdit = { dirty: () => boolean; commit: () => boolean }
+export type PendingEdit = {
+  dirty: () => boolean
+  commit: () => boolean
+  ownsTarget?: (target: Element) => boolean
+}
 type Owner = object
 const registries = new WeakMap<Owner, { edits: Set<PendingEdit>; listeners: Set<() => void> }>()
 function registry(owner: Owner) {
@@ -21,6 +25,9 @@ export function subscribePendingEdits(owner: Owner, listener: () => void) {
 }
 export function hasPendingEdits(owner: Owner) {
   return [...registry(owner).edits].some((edit) => edit.dirty())
+}
+export function pendingEditOwnsTarget(owner: Owner, target: Element | null) {
+  return !!target && [...registry(owner).edits].some((edit) => edit.dirty() && !!edit.ownsTarget?.(target))
 }
 export function commitPendingEdits(owner: Owner & { notify: (message: string) => void }) {
   for (const edit of [...registry(owner).edits]) {

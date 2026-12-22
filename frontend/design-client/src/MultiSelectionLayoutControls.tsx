@@ -229,7 +229,15 @@ export function MultiSelectionLayoutControls({ editor, nodes }: { editor: Editor
             const justifyMatches = autoGapAll ? justify === 'center' : justifyCommon === justify
             const pressed = justifyMatches && alignCommon === align
             return <button key={`${row}-${col}`} type="button" aria-pressed={pressed}
-              aria-label={`${horizontalLabel} ${verticalLabel}`} onClick={() => setAlignment(row, col)} />
+              aria-label={`${horizontalLabel} ${verticalLabel}`} onClick={() => setAlignment(row, col)}
+              onDoubleClick={event => {
+                if (modes.includes('grid')) return
+                event.stopPropagation()
+                commit('修改自动布局', target => {
+                  if (!target.layout) return
+                  setLayoutProperties(target, { justify: autoGapAll ? 'start' : 'space-between' }, false)
+                })
+              }} />
           }))}
         </div>
         <div className="figma-autolayout-gaps">
@@ -245,20 +253,20 @@ export function MultiSelectionLayoutControls({ editor, nodes }: { editor: Editor
       </div>
       <div className="field-grid">
         <MixedNumberField historyLabel="水平内边距" diagnosticFamily={2} unit="length"
-          label={tr('水平内边距')} value={horizontalPadding}
+          label={tr('水平内边距')} value={horizontalPadding} min={0} max={1e5} clampMinimum
           onChange={padding => commit('修改自动布局', target => {
             if (!target.layout) return
             const units = readUnits(target.id)
-            const value = padding / units.x
+            const value = Math.max(0, padding / units.x)
             const [top, , bottom] = target.layout.padding
             setLayoutProperties(target, { padding: [top, value, bottom, value] }, false)
           })} />
         <MixedNumberField historyLabel="垂直内边距" diagnosticFamily={2} unit="length"
-          label={tr('垂直内边距')} value={verticalPadding}
+          label={tr('垂直内边距')} value={verticalPadding} min={0} max={1e5} clampMinimum
           onChange={padding => commit('修改自动布局', target => {
             if (!target.layout) return
             const units = readUnits(target.id)
-            const value = padding / units.y
+            const value = Math.max(0, padding / units.y)
             const [, right, , left] = target.layout.padding
             setLayoutProperties(target, { padding: [value, right, value, left] }, false)
           })} />

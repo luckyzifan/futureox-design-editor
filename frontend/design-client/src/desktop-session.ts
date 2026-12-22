@@ -1636,7 +1636,7 @@ export class DesktopSession {
 
   duplicateDocument() {
     return this.run('new', async () => {
-      if (!this.bridge.workspace || !this.authorized(await this.leave('new'))) return false
+      if (!this.bridge.workspace || !this.authorized(await this.leave('open'))) return false
       return this.copyToWorkspace()
     })
   }

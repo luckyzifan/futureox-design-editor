@@ -7,7 +7,6 @@ import type { Editor } from './engine'
 import { AppSelect } from './AppSelect'
 import { kernelLayout } from './kernel/picking'
 import { useInterfacePreferences } from './interface-preference'
-import { modalKeyDown, useModalOwnership } from './modal-keyboard'
 import { hasPendingEdits } from './pending-edits'
 import { shortcutPlatform } from './shortcut-profiles'
 import {
@@ -94,7 +93,13 @@ export function CheckDesignsPanel({ editor, scope, close, onVisual }: {
   const closeButton = useRef<HTMLButtonElement>(null)
   const raf = useRef(0)
   const uid = useId()
-  useModalOwnership(dialog, closeButton, scope.opener)
+  useEffect(() => {
+    const opener = scope.opener
+    closeButton.current?.focus({ preventScroll: true })
+    return () => {
+      if (opener?.isConnected && !opener.closest('[inert]')) opener.focus({ preventScroll: true })
+    }
+  }, [scope.opener])
   useEffect(() => () => {
     cancelAnimationFrame(raf.current)
     onVisual(undefined)
@@ -141,13 +146,24 @@ export function CheckDesignsPanel({ editor, scope, close, onVisual }: {
   }
   const recenter = (row: DesignCheckRow) => {
     if (!current()) return
+    const ids = row.nodeIds.filter(id => Boolean(doc.nodes[id]))
+    if (!ids.length) return
+    editor.select(ids)
     const canvas = document.querySelector<HTMLElement>('[data-testid="canvas"]')
-    const id = row.nodeIds[0], entry = editor.entries().find(item => item.id === id)
-    if (!canvas || !entry) return
-    const view = editor.flushPendingView(), bounds = entry.bounds
-    editor.select([id])
-    editor.set({ view: { ...view, x: canvas.clientWidth / 2 - view.zoom * (bounds.x + bounds.width / 2),
-      y: canvas.clientHeight / 2 - view.zoom * (bounds.y + bounds.height / 2) } })
+    if (!canvas) return
+    const entries = editor.entries()
+    const matched = ids.flatMap(id => {
+      const entry = entries.find(item => item.id === id)
+      return entry ? [entry] : []
+    })
+    if (!matched.length) return
+    const left = Math.min(...matched.map(item => item.bounds.x))
+    const top = Math.min(...matched.map(item => item.bounds.y))
+    const right = Math.max(...matched.map(item => item.bounds.x + item.bounds.width))
+    const bottom = Math.max(...matched.map(item => item.bounds.y + item.bounds.height))
+    const view = editor.flushPendingView()
+    editor.set({ view: { ...view, x: canvas.clientWidth / 2 - view.zoom * ((left + right) / 2),
+      y: canvas.clientHeight / 2 - view.zoom * ((top + bottom) / 2) } })
   }
   const refresh = () => {
     clearVisual(); setChosen(undefined); setError(''); setMore(1); setTab(undefined)
@@ -155,18 +171,21 @@ export function CheckDesignsPanel({ editor, scope, close, onVisual }: {
   }
   const appliedRows = rows.filter(row => row.editable && row.choices.length > 0)
   const libraryList = Object.entries(doc.designSystem?.libraries ?? {})
-  return createPortal(<div className="check-designs-backdrop" onPointerDown={event => {
-    if (event.target === event.currentTarget) close()
-  }}>
-    <section className="check-designs-panel" ref={dialog} role="dialog" aria-modal="true" aria-labelledby={uid}
+  return createPortal(<div className="check-designs-backdrop">
+    <section className="check-designs-panel" ref={dialog} role="dialog" aria-modal="false" aria-labelledby={uid}
       onKeyDown={event => {
+        event.stopPropagation()
         if ((shortcutPlatform() === 'mac' ? event.metaKey : event.ctrlKey) && !event.altKey &&
             event.key.toLowerCase() === 'z' && !event.nativeEvent.isComposing) {
           event.preventDefault()
           clearVisual()
           if (event.shiftKey) editor.redo(); else editor.undo()
+          return
         }
-        modalKeyDown(event, close)
+        if (event.key === 'Escape' && !event.defaultPrevented && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229) {
+          event.preventDefault()
+          if (!event.repeat) close()
+        }
       }}>
       <header>
         <h2 id={uid}>{title}</h2>

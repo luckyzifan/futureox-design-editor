@@ -175,6 +175,7 @@ const catalog: readonly Spec[] = [
   { command: 'pin-none', layout: 'sketch', zh: '不固定', en: 'Pin to None', group: 'layout', aliases: ['pin none', '固定', '钉扎'] },
   { command: 'toggle-mask-outlines', layout: 'figma', zh: '蒙版轮廓', en: 'Mask outlines', group: 'view', aliases: ['mask outlines', 'show mask outlines', '显示蒙版轮廓'] },
   { command: 'accessibility-settings', zh: '无障碍设置', en: 'Accessibility settings', group: 'view', aliases: ['accessibility', 'screen reader', 'enhanced contrast', 'a11y', '屏幕阅读器', '增强对比', '辅助功能', '忽略文本快捷键'] },
+  { command: 'nudge-amount', zh: '微移步长…', en: 'Nudge amount…', group: 'view', aliases: ['nudge', 'nudge amount', 'small nudge', 'big nudge', 'keyboard nudge', '微移', '微移步长', '键盘微移', '微移设置', '微调', '步长'] },
   { command: 'sketch-text-on-path', layout: 'sketch', zh: '路径上的文本', en: 'Text on Path', group: 'text', aliases: ['text on path', '路径文字', '附加到路径'] },
   { command: 'detach-text-on-path', zh: '从路径移除文本', en: 'Remove Text from Path', group: 'text', aliases: ['remove text from path', 'detach text path', '解除路径文本'] },
   { command: 'reset-pins', layout: 'sketch', zh: '重置固定', en: 'Reset Pins to Default', group: 'layout', aliases: ['reset pins', '固定', '钉扎'] },

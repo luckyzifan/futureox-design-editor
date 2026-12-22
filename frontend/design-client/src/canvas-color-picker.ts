@@ -206,9 +206,15 @@ export function applySampledColorToNode(
     }
   }
   const detach = (prefix: string, styleKey: string) => {
-    if (n.bindings) for (const key of Object.keys(n.bindings))
-      if (key === `${prefix}.color` || key.startsWith(`${prefix}.`)) delete n.bindings[key]
-    if (n.styleRefs) delete n.styleRefs[styleKey]
+    if (n.bindings) {
+      for (const key of Object.keys(n.bindings))
+        if (key === `${prefix}.color` || key.startsWith(`${prefix}.`)) delete n.bindings[key]
+      if (!Object.keys(n.bindings).length) delete n.bindings
+    }
+    if (n.styleRefs) {
+      delete n.styleRefs[styleKey]
+      if (!Object.keys(n.styleRefs).length) delete n.styleRefs
+    }
   }
   if (channel === 'stroke') {
     const strokeAt = n.strokes.map((s, index) => s.visible && s.paint.visible ? index : -1)
@@ -228,7 +234,8 @@ export function applySampledColorToNode(
     const matchingStop = !!stopContext && stopContext.channel === 'fill'
     n.fills[at] = updatePaint(n.fills[at], matchingStop)
   }
-  detach(`fills.${Math.max(0, at)}`, 'fills')
+  const fillIndex = at < 0 ? n.fills.length - 1 : at
+  detach(`fills.${fillIndex}`, 'fills')
   clearWholeTextRunColor(n)
 }
 
@@ -245,7 +252,13 @@ function previewSampledColorOnSelection(
     if (!existing || existing.kind === 'slice' || existing.locked) continue
     const clone = structuredClone(existing)
     applySampledColorToNode(clone, color, channel, stopContext)
-    patches[id] = { fills: clone.fills, strokes: clone.strokes, textRuns: clone.textRuns }
+    patches[id] = {
+      fills: clone.fills,
+      strokes: clone.strokes,
+      textRuns: clone.textRuns,
+      bindings: clone.bindings,
+      styleRefs: clone.styleRefs,
+    }
   }
   if (Object.keys(patches).length) editor.preview(patches)
 }

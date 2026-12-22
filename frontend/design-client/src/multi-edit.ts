@@ -2,6 +2,7 @@ import type { Bounds, DesignDocument, DesignNode, Matrix } from './model'
 import type { Editor } from './engine'
 import { allParents, apply, around, bounds, boxPoints, inverse, multiply, scene, translate, worldMatrix } from './geometry'
 import type { AlignCommand } from './align-engine'
+import { interfacePreference } from './interface-preference'
 import { uprightTransformPatches, type WorldTransformTarget } from './text-transform'
 
 /** Resolve the nearest enclosing frame or section ancestor of `id`, if any. */
@@ -137,6 +138,7 @@ export function multiFrameLocalTransform(
   mode: LocalTransformMode,
 ): boolean {
   const doc = editor.state.doc
+  if (ids.some((id) => doc.nodes[id]?.kind === 'section')) return false
   const parents = allParents(doc)
   const label =
     mode === 'flip-horizontal'
@@ -152,7 +154,7 @@ export function multiFrameLocalTransform(
   const targets: WorldTransformTarget[] = []
   for (const id of ids) {
     const node = doc.nodes[id]
-    if (!node || node.locked || node.instanceOrigin) continue
+    if (!node || node.locked || node.instanceOrigin || node.kind === 'section') continue
     const wm = worldMatrix(doc, id, parents)
     const worldBox = bounds(
       boxPoints({ x: 0, y: 0, width: node.width, height: node.height }).map((p) => apply(wm, p)),
@@ -176,7 +178,10 @@ export function multiFrameLocalTransform(
     targets.push({ id, world: multiply(worldOp, wm) })
   }
   if (!targets.length) return false
-  const patches = uprightTransformPatches(doc, targets, parents)
+  const keepFramesUpright =
+    interfacePreference.getSnapshot().uiMode === 'figma' &&
+    (mode === 'flip-horizontal' || mode === 'flip-vertical')
+  const patches = uprightTransformPatches(doc, targets, parents, { keepFramesUpright })
   const targetIds = Object.keys(patches)
   if (!targetIds.length) return true
   editor.change(label, (draft) => {

@@ -347,11 +347,9 @@ test('#3539 component replacement select is an app listbox in both layouts and s
     }
 
     await act(async () => { editor.updateProperties([instance.id], target => { target.locked = true }, '锁定实例') })
-    expect(trigger.disabled).toBe(uiMode === 'sketch')
-    if (uiMode === 'sketch') {
-      await act(async () => { trigger.click() })
-      expect(listbox('替换组件')).toBeNull()
-    }
+    expect(trigger.disabled).toBe(true)
+    await act(async () => { trigger.click() })
+    expect(listbox('替换组件')).toBeNull()
 
     await unmountView()
   }

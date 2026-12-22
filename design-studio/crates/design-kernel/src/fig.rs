@@ -338,7 +338,7 @@ pub(crate) const STROKE_CAPS: &[(&str, &str, Marker)] = &[
     ("TRIANGLE_FILLED", "butt", Marker::Triangle),
     ("TRIANGLE_ARROW", "butt", Marker::Triangle),
     ("TRIANGLE_OPEN", "butt", Marker::Triangle),
-    ("REVERSED_TRIANGLE", "butt", Marker::Triangle),
+    ("REVERSED_TRIANGLE", "butt", Marker::ReversedTriangle),
     ("DIAMOND_FILLED", "butt", Marker::Diamond),
     ("DIAMOND_OPEN", "butt", Marker::Diamond),
     ("DIAMOND_EMPTY", "butt", Marker::Diamond),
@@ -1625,7 +1625,11 @@ impl FigImporter<'_> {
                         primary_a
                     };
                     let secondary_color = (noise_mode == "duotone").then(|| {
-                        let norm_a = if op > 0. { (secondary_a / op).clamp(0., 1.) } else { 1. };
+                        let norm_a = if op > 0. {
+                            (secondary_a / op).clamp(0., 1.)
+                        } else {
+                            1.
+                        };
                         e.get("secondaryColor")
                             .map(|c| fig_color(c, self.display_p3, norm_a))
                             .unwrap_or_else(|| "#ffffff".into())

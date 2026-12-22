@@ -1,4 +1,6 @@
 import type { LayoutGrid } from '../../model'
+import { PluginApiError } from './errors'
+import { boolean, finite, record } from './value-guards'
 import { figmaColorToOpaqueColor, hexToFigmaColor, type FigmaColorSpace } from './colors'
 import type { StoredFigmaLayoutGrid } from './plugin-data'
 
@@ -70,4 +72,36 @@ export function documentLayoutGridToFigma(grid: LayoutGrid, colorSpace: FigmaCol
 
 export function documentLayoutGridsToFigma(grids: readonly LayoutGrid[], colorSpace: FigmaColorSpace = 'srgb'): StoredFigmaLayoutGrid[] {
   return grids.map(grid => documentLayoutGridToFigma(grid, colorSpace))
+}
+
+export function validateLayoutGrids(value: unknown): StoredFigmaLayoutGrid[] {
+  if (!Array.isArray(value) || value.length > 32) throw new PluginApiError('invalid_value', 'layoutGrids must be an array of at most 32 layout grids')
+  return value.map(item => {
+    const grid = record(item, 'layoutGrid')
+    const pattern = String(grid.pattern || 'GRID')
+    if (pattern !== 'GRID' && pattern !== 'COLUMNS' && pattern !== 'ROWS')
+      throw new PluginApiError('invalid_value', `Unsupported layoutGrid pattern ${pattern}`)
+    const sectionSize = grid.sectionSize === undefined ? 10 : finite(grid.sectionSize, 'sectionSize', 0.01, 1e5)
+    const out: StoredFigmaLayoutGrid = { pattern, sectionSize }
+    if (grid.visible !== undefined) out.visible = boolean(grid.visible, 'visible')
+    if (grid.alignment !== undefined) {
+      const alignment = String(grid.alignment)
+      if (!['MIN', 'MAX', 'CENTER', 'STRETCH'].includes(alignment))
+        throw new PluginApiError('invalid_value', `Unsupported layoutGrid alignment ${alignment}`)
+      out.alignment = alignment as StoredFigmaLayoutGrid['alignment']
+    }
+    if (grid.gutterSize !== undefined) out.gutterSize = finite(grid.gutterSize, 'gutterSize', 0, 1e5)
+    if (grid.offset !== undefined) out.offset = finite(grid.offset, 'offset', 0, 1e5)
+    if (grid.count !== undefined) out.count = Math.round(finite(grid.count, 'count', 0, 64))
+    if (grid.color !== undefined) {
+      const c = record(grid.color, 'color')
+      out.color = {
+        r: finite(c.r, 'color.r', 0, 1),
+        g: finite(c.g, 'color.g', 0, 1),
+        b: finite(c.b, 'color.b', 0, 1),
+        a: c.a === undefined ? 0.1 : finite(c.a, 'color.a', 0, 1),
+      }
+    }
+    return out
+  })
 }

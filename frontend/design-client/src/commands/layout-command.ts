@@ -22,13 +22,13 @@ const active = (n: DesignNode) => !!n.layout && n.layout.mode !== 'none'
  * depend on solved geometry and stay rejected. Sketch/FIG receipts are not
  * executable geometry sources; `sketchNormalizedCoordinates` only changes how
  * a later resize writes the authored transform. */
-function geometryBinding(path: string, intent: 'add' | 'remove' = 'add') {
+function geometryBinding(path: string, _intent: 'add' | 'remove' = 'add') {
   if (/^(fills|strokes|effects)(\.|$)/.test(path) || path === 'opacity') return false
   if (path.startsWith('fig') || path.startsWith('sketch')) return false
-  // Removing auto layout deletes layout.gap/lineGap/padding themselves. Their
-  // bindings are cleared in the same atomic edit, so they cannot block the
-  // removal or be resolved against a missing layout object (#2622).
-  if (intent === 'remove' && (path === 'layout' || path.startsWith('layout.'))) return false
+  // Layout spacing and padding bindings (layout.gap, layout.lineGap,
+  // layout.padding.*) remain valid across mode/direction switches and are
+  // cleared atomically when removing auto layout (#2622, #5023).
+  if (path === 'layout' || path.startsWith('layout.')) return false
   return true
 }
 const boundGeometry = (n: DesignNode, intent: 'add' | 'remove' = 'add') =>
@@ -101,6 +101,8 @@ export function prepareLayoutAdd(doc: DesignDocument, ids: readonly string[], op
   const index = layoutCommandAdmission(doc, ids); fresh(state)
   if (!['horizontal', 'vertical'].includes(options.mode) || (options.order !== undefined && !['scene', 'axis'].includes(options.order))) reject('invalid_params', 'Invalid layout mode or child order')
   const selected = index.ids.map(id => doc.nodes[id]), target = selected[0]
+  if (!sketch && selected.some(n => n.kind === 'section')) reject('invalid_parent', 'Sections do not support Auto Layout')
+  if (sketch && selected.length > 1 && selected.some(n => n.kind === 'section')) reject('invalid_parent', 'Sections cannot be nested in a frame')
   if (selected.some(n => n.booleanOperation || (n.mask && n.children.length))) reject('unsupported_layout_topology', 'Boolean and mask containers require their dedicated operations')
   const inplace = selected.length === 1 && (target.kind === 'frame' || target.kind === 'group' || sketch && target.kind === 'section')
   if (inplace && (target.booleanOperation || target.mask)) reject('unsupported_layout_topology', 'Boolean and mask groups cannot be converted to layout frames')
@@ -182,6 +184,8 @@ export function applyLayoutRemove(doc: DesignDocument, plan: LayoutRemovePlan) {
   for (const id of plan.changedIds) {
     const n = doc.nodes[id]
     const layout = n.layout!
+    const metadata = doc.designSystem?.sketchContainers?.nodeMetadata as Record<string, { bindings?: Record<string, string> }> | undefined
+    const sketchStack = layout.mode !== 'grid' && (n.bindings?.sketchStack ?? metadata?.[id]?.bindings?.sketchStack) === 'true'
     delete n.layout
     // Bound gap/padding values no longer address an existing layout object.
     // Drop them with the layout so validation and later resolution stay valid.
@@ -213,12 +217,22 @@ export function applyLayoutRemove(doc: DesignDocument, plan: LayoutRemovePlan) {
       const child = doc.nodes[childId]
       if (child.sizing) {
         const sizing = child.sizing
-        const stretched = child.visible && !sizing.absolute && (sizing.alignSelf ?? layout.align) === 'stretch'
+        const inFlow = child.visible && !sizing.absolute
+        const stretched = inFlow && (sizing.alignSelf ?? layout.align) === 'stretch'
         // Parent stretch may override a hug axis (including intrinsic text).
         // Freeze only the axis actually assigned by that parent, not all hug.
-        // Match native fit_axis: a near-zero axis coefficient skips resize.
-        const widthAssigned = stretched && Math.abs(child.transform[0]) > 1e-9 && (layout.mode === 'vertical' || layout.mode === 'grid')
-        const heightAssigned = stretched && Math.abs(child.transform[3]) > 1e-9 && (layout.mode === 'horizontal' || layout.mode === 'grid')
+        // Native fit_axis maps each container axis to its dominant local
+        // dimension, while a Sketch stack fits the local axis directly.
+        const [a, b, c, d] = child.transform.map(Math.abs)
+        const xSwapped = !sketchStack && c > a + 1e-9, ySwapped = !sketchStack && b > d + 1e-9
+        const xFit = (inFlow && sizing.width === 'fill' || stretched && sizing.width !== 'relative' && (layout.mode === 'vertical' || layout.mode === 'grid')) &&
+          (sketchStack || (xSwapped ? c : a) > 1e-9)
+        const yFit = (inFlow && sizing.height === 'fill' || stretched && sizing.height !== 'relative' && (layout.mode === 'horizontal' || layout.mode === 'grid')) &&
+          (sketchStack || (ySwapped ? b : d) > 1e-9)
+        // Native aspect-locked fitting may assign both local dimensions.
+        const paired = child.constrainProportions && (xFit && sizing.height !== 'fill' || yFit && sizing.width !== 'fill')
+        const widthAssigned = paired || xFit && !xSwapped || yFit && ySwapped
+        const heightAssigned = paired || xFit && xSwapped || yFit && !ySwapped
         const nextChildSizing: Sizing = { ...sizing,
           width: sizing.width === 'fill' || (widthAssigned && sizing.width === 'hug') ? 'fixed' : sizing.width,
           height: sizing.height === 'fill' || (heightAssigned && sizing.height === 'hug') ? 'fixed' : sizing.height }

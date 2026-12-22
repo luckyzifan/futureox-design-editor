@@ -1,7 +1,7 @@
 use super::easing::parse_cubic_bezier;
 use super::{
-    FigExporter, color_json, export_checkpoint, figma_scope_name, figma_sort_position,
-    guid_json, parse_color_rgba,
+    FigExporter, color_json, export_checkpoint, figma_scope_name, figma_sort_position, guid_json,
+    parse_color_rgba,
 };
 use crate::fig::Error;
 use serde_json::{Value, json};
@@ -214,6 +214,8 @@ impl<'a> FigExporter<'a> {
                 "easing" => "EASING",
                 _ => "FLOAT",
             };
+            let scale_opacity = opacity_percent.contains(var_id)
+                && !crate::design_system::variable_uses_percent_opacity(ds, var_id);
             let mut entries = Vec::new();
             for mode in &col.modes {
                 let Some(&m_gid) = self
@@ -266,12 +268,15 @@ impl<'a> FigExporter<'a> {
                             "value": { "textValue": val.as_str().unwrap_or("") },
                         }),
                         "TIMING" => {
-                            let millis = val.as_f64().filter(|value| value.is_finite()).ok_or_else(|| {
-                                Error::Unsupported(format!(
-                                    "FIG export cannot preserve timing variable `{}`",
-                                    var.name
-                                ))
-                            })?;
+                            let millis = val
+                                .as_f64()
+                                .filter(|value| value.is_finite())
+                                .ok_or_else(|| {
+                                    Error::Unsupported(format!(
+                                        "FIG export cannot preserve timing variable `{}`",
+                                        var.name
+                                    ))
+                                })?;
                             json!({
                                 "dataType": "TIMING",
                                 "resolvedDataType": "TIMING",
@@ -281,15 +286,7 @@ impl<'a> FigExporter<'a> {
                         "EASING" => easing_variable_data(val.as_str(), &var.name)?,
                         _ => {
                             let value = val.as_f64().unwrap_or(0.);
-                            let already_percent = var
-                                .values
-                                .values()
-                                .any(|v| v.as_f64().is_some_and(|n| n.is_finite() && n > 1.));
-                            let value = if opacity_percent.contains(var_id) && !already_percent {
-                                value * 100.
-                            } else {
-                                value
-                            };
+                            let value = if scale_opacity { value * 100. } else { value };
                             json!({
                                 "dataType": "FLOAT",
                                 "resolvedDataType": "FLOAT",

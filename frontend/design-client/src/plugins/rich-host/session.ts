@@ -9,8 +9,8 @@ import { createSketchDateFormat } from './sketch-date-format'
 import { createSnapshotParentFinder } from './document-tree'
 import { sketchTextFragments } from './sketch-text-fragments'
 import { readSketchBoundTextStyle, readSketchLegacyTextStyles } from './sketch-legacy-text-styles'
-import type { PluginPromptRequest, PluginPromptResult, PluginPromptJob, PluginSystemFontFace, PluginSystemFonts, PluginFontJob, PluginExportJob, PluginUiState, PluginCodegenSection, PluginCodegenOutput, PluginCodegenTarget } from './session-jobs'
-export type { PluginPromptRequest, PluginPromptResult, PluginPromptJob, PluginSystemFontFace, PluginSystemFonts, PluginFontJob, PluginExportJob, PluginUiState, PluginCodegenSection, PluginCodegenOutput, PluginCodegenTarget } from './session-jobs'
+import { buildPluginPromptRequest, type PluginPromptRequest, type PluginPromptResult, type PluginPromptJob, type PluginSystemFontFace, type PluginSystemFonts, type PluginFontJob, type PluginExportJob, type PluginUiState, type PluginCodegenSection, type PluginCodegenOutput, type PluginCodegenTarget } from './session-jobs'
+export type { PluginPromptFormField, PluginPromptRequest, PluginPromptResult, PluginPromptJob, PluginSystemFontFace, PluginSystemFonts, PluginFontJob, PluginExportJob, PluginUiState, PluginCodegenSection, PluginCodegenOutput, PluginCodegenTarget } from './session-jobs'
 import { requireSketchTextSpacing, sketchTextSpacing, sketchTextSpacingExtension, sketchTextSpacingStyle } from './sketch-text-spacing'
 import { rotationOf } from './figma-geometry'
 import { parameterValues, type PluginParameterValue } from './parameter-values'
@@ -67,10 +67,10 @@ import {
   styleDescriptionDelete, styleDescriptionGet, styleDescriptionSet,
   textStyleMetaDelete, textStyleMetaGet, textStyleMetaSet,
   counterAxisSpacingLinked, setCounterAxisSpacingLinked,
-  pluginDataExtension, type PluginDataScope, type PluginDataStore, type StoredFigmaLayoutGrid,
+  pluginDataExtension, type PluginDataScope, type PluginDataStore,
   recordVariableModeAlias, resolveVariableModeAlias,
 } from './plugin-data'
-import { documentLayoutGridsToFigma, figmaLayoutGridsToDocument } from './layout-grids'
+import { documentLayoutGridsToFigma, figmaLayoutGridsToDocument, validateLayoutGrids } from './layout-grids'
 import { figmaPluginGroupExtension, runFigmaPluginGroupOp } from './figma-plugin-group'
 import { validateQueuedInsertChild } from './figma-insert-child'
 import { figmaPluginCloneExtension, runPluginCloneOp } from './figma-clone'
@@ -79,7 +79,8 @@ import { textNodeFontName } from './figma-text-fonts'
 import { handleFigmaTextHostOp } from './figma-text-host'
 import { figmaPluginExportSettingsExtension, parseFigmaExportSettings, toFigmaExportSettings } from './figma-export-settings'
 import { resolvePageInsert } from './figma-page-order'
-import { listSketchSourceOverrides, sketchSourceOverrideExtension, sketchSourceOverrideParams } from './sketch-source-override-plugin'
+import { sketchSourceOverrideExtension } from './sketch-source-override-plugin'
+import { handleSketchOverrideHostOp, sketchInstanceOverrideExtension } from './sketch-instance-overrides'
 import { handleSketchMaskHostOp, sketchMaskExtension, sketchMaskWithShapeActionExtension } from './sketch-masking'
 import { handleSketchStyleValueHostOp } from './sketch-style-value'
 import { handleSketchFillHostOp } from './sketch-fills'
@@ -108,7 +109,7 @@ export type PluginSessionOptions = {
   name: string
   pluginId: string
   sketchCompatibility?: boolean
-  sketchResources?: ReadonlyMap<string, Uint8Array>
+  sketchResources?: ReadonlyMap<string, Uint8Array>; sketchBundleFiles?: ReadonlyMap<string, Uint8Array>
   /** Isolated storage namespace for Web clientStorage (host-derived, never raw manifest.id alone). */
   storageScope?: string
   command?: string
@@ -156,7 +157,7 @@ const ALIGN_TO_FIGMA: Record<string, string> = {
 const LOCAL_USER = Object.freeze({ id: 'local', name: 'Local user', color: '#0D99FF', photoUrl: null })
 
 export type PluginPromptOutcome =
-  | { ok: true; value: string }
+  | { ok: true; value: string; values?: Record<string, string | number | boolean> }
   | { ok: false; code: string; message: string }
 
 const IRREVERSIBLE_REPLAY_OPS = new Set([
@@ -196,7 +197,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   }
   const api = createEditorDesignAutomation(editor, undefined, [
     pluginDataExtension, figmaPluginGroupExtension, figmaPluginCloneExtension, figmaPluginExportSettingsExtension,
-    ...(options.sketchCompatibility ? [sketchOrdinaryGroupExtension, sketchTextSpacingExtension, sketchSourceOverrideExtension, sketchMaskExtension, sketchMaskWithShapeActionExtension] : []),
+    ...(options.sketchCompatibility ? [sketchOrdinaryGroupExtension, sketchTextSpacingExtension, sketchSourceOverrideExtension, sketchInstanceOverrideExtension, sketchMaskExtension, sketchMaskWithShapeActionExtension] : []),
   ], {
     amendLast: amendLastForMutation,
     onMutationCommitted: noteMutationCommitted,
@@ -272,7 +273,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   let applying = 0
   const sketchHost = createSketchHostSupport({
     editor, mode, command: options.command, sketchCompatibility: options.sketchCompatibility === true,
-    sketchResources: options.sketchResources, hostLimits,
+    sketchResources: options.sketchResources, sketchBundleFiles: options.sketchBundleFiles, hostLimits,
     commandCount: () => pendingOpCount() + Number(pluginStoreDirty),
     apply: work => { applying += 1; try { work() } finally { applying -= 1 } },
     hasImage: hash => images.has(hash),
@@ -388,7 +389,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         throw error
       }
     }
-    draft = current
+    draft = current; findParentInDoc.invalidate(state.document); findParentInDoc.invalidate(current.document)
     if (draftNeedsLayout) laidOutDraft = null
     return { operations: results }
   }
@@ -631,13 +632,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     if (key === 'strokeStyleId' && styleId) {
       const style = styleRecord(styleId)
       if (!style || style.kind !== 'paint') throw new PluginApiError('invalid_value', 'strokeStyleId must reference a paint style')
-      if ((!Array.isArray(style.strokes) || !style.strokes.length) && Array.isArray(style.value) && style.value.length) {
-        const existingNode = currentDoc().nodes[id]
-        const width = existingNode?.strokes?.[0]?.width ?? 1
-        writeStyle(styleId, {
-          strokes: (style.value as Paint[]).map(item => ({ ...blankStroke(width), paint: structuredClone(item) })),
-        })
-      }
+      // A Figma paint-only style replaces stroke paint in the kernel, not local geometry.
     }
     if (key === 'textStyleId' && styleId) {
       const style = styleRecord(styleId)
@@ -997,8 +992,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     return {
       id: node.id, type, name: node.name, x: node.transform[4], y: node.transform[5],
       ...(expanded !== undefined ? { expanded } : {}),
-      ...(options.sketchCompatibility && type === 'FRAME' && readSketchNodeBinding(doc, node, sketchOrdinaryGroupBinding) === 'true'
-        ? { sketchOrdinaryGroup: true } : {}),
+      ...(options.sketchCompatibility ? { ...(type === 'FRAME' && readSketchNodeBinding(doc, node, sketchOrdinaryGroupBinding) === 'true' ? { sketchOrdinaryGroup: true } : {}),
+        ...(type === 'RECTANGLE' && readSketchNodeBinding(doc, node, 'sketchSourceBitmap') === 'true' ? { sketchSourceBitmap: true } : {}) } : {}),
       ...(type === 'FRAME' || type === 'COMPONENT' || type === 'INSTANCE'
         ? { numberOfFixedChildren: fixedChildCount(node, doc), layoutGrids } : {}),
       width: node.width,
@@ -1105,37 +1100,6 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     }
     return 16
   }
-  function validateLayoutGrids(value: unknown): StoredFigmaLayoutGrid[] {
-    if (!Array.isArray(value) || value.length > 32) throw new PluginApiError('invalid_value', 'layoutGrids must be an array of at most 32 layout grids')
-    return value.map(item => {
-      const grid = record(item, 'layoutGrid')
-      const pattern = String(grid.pattern || 'GRID')
-      if (pattern !== 'GRID' && pattern !== 'COLUMNS' && pattern !== 'ROWS')
-        throw new PluginApiError('invalid_value', `Unsupported layoutGrid pattern ${pattern}`)
-      const sectionSize = grid.sectionSize === undefined ? 10 : finite(grid.sectionSize, 'sectionSize', 0.01, 1e5)
-      const out: StoredFigmaLayoutGrid = { pattern, sectionSize }
-      if (grid.visible !== undefined) out.visible = boolean(grid.visible, 'visible')
-      if (grid.alignment !== undefined) {
-        const alignment = String(grid.alignment)
-        if (!['MIN', 'MAX', 'CENTER', 'STRETCH'].includes(alignment))
-          throw new PluginApiError('invalid_value', `Unsupported layoutGrid alignment ${alignment}`)
-        out.alignment = alignment as StoredFigmaLayoutGrid['alignment']
-      }
-      if (grid.gutterSize !== undefined) out.gutterSize = finite(grid.gutterSize, 'gutterSize', 0, 1e5)
-      if (grid.offset !== undefined) out.offset = finite(grid.offset, 'offset', 0, 1e5)
-      if (grid.count !== undefined) out.count = Math.round(finite(grid.count, 'count', 0, 64))
-      if (grid.color !== undefined) {
-        const c = record(grid.color, 'color')
-        out.color = {
-          r: finite(c.r, 'color.r', 0, 1),
-          g: finite(c.g, 'color.g', 0, 1),
-          b: finite(c.b, 'color.b', 0, 1),
-          a: c.a === undefined ? 0.1 : finite(c.a, 'color.a', 0, 1),
-        }
-      }
-      return out
-    })
-  }
   function styleView(id: string) {
     const style = styleRecord(id)
     const stored = pluginStoreDirty ? pluginStore : readPluginData(stagedView().document)
@@ -1207,9 +1171,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     }
     if (current.kind === 'paint' && body.paints !== undefined) {
       const mapped = mapFills(body.paints, images, figmaDocumentColorSpace(stagedView().document))
-      const isStrokeStyle =
-        (Array.isArray(current.strokes) && current.strokes.length > 0) ||
-        Object.values(currentDoc().nodes).some(n => n.styleRefs?.strokes === id)
+      const isStrokeStyle = Array.isArray(current.strokes) && current.strokes.length > 0
       writeStyle(id, {
         value: mapped,
         ...(isStrokeStyle ? { strokes: mapped.map(item => ({ ...blankStroke(current.strokes?.[0]?.width ?? 1), paint: item })) } : {}),
@@ -1809,16 +1771,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         if (!options.onPromptInput) {
           throw new PluginApiError('ui_input_unavailable', 'Interactive input prompt is not available in this host')
         }
-        const message = shortText(body.message ?? '', 'message', 500)
-        const opts = body.options && typeof body.options === 'object' ? body.options as Record<string, unknown> : {}
-        const request: PluginPromptRequest = {
-          message,
-          ...(typeof opts.initialValue === 'string' ? { initialValue: opts.initialValue.slice(0, 2000) } : {}),
-          ...(opts.type === 'selection' ? { type: 'selection' as const } : { type: 'string' as const }),
-          ...(Array.isArray(opts.possibleValues)
-            ? { possibleValues: opts.possibleValues.slice(0, 100).map(v => String(v)) }
-            : {}),
-        }
+        const request = buildPluginPromptRequest(shortText(body.message ?? '', 'message', 500), body.options)
         if (op === 'promptInputSync') {
           if (promptReplayCursor < resolvedPrompts.length) {
             const outcome = resolvedPrompts[promptReplayCursor]
@@ -2266,6 +2219,27 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         for (const [key, value] of Object.entries(props)) {
           if (key === 'fillStyleId' || key === 'strokeStyleId' || key === 'textStyleId' || key === 'effectStyleId') {
             applyNodeStyleId(id, key, value)
+          } else if (key === 'layoutGrids') {
+            requireDesignWrite()
+            const doc = stagedView().document
+            const node = doc.nodes[id]
+            if (!node || node.kind !== 'frame') throw new PluginApiError('invalid_kind', 'layoutGrids is only available on frames and components')
+            const colorSpace = figmaDocumentColorSpace(doc)
+            const grids = figmaLayoutGridsToDocument(validateLayoutGrids(value), colorSpace)
+            const current = nodeView(id)?.layoutGrids ?? []
+            // An identical re-assignment (including copying after gridStyleId)
+            // must not detach the shared grid style.
+            if (JSON.stringify(grids) === JSON.stringify(figmaLayoutGridsToDocument(current, colorSpace))) continue
+            const ops: AutomationOp[] = [{ method: 'node.update', params: { ids: [id], patch: { layoutGrid: null, layoutGrids: grids } } }]
+            if (node.styleRefs?.layoutGrids) ops.unshift({ method: 'style.unapply', params: { nodeId: id, field: 'layoutGrids' } })
+            previewDraftOps(ops)
+            batch(ops)
+            loadPluginStore()
+            if (nodeGridStyleGet(pluginStore, id)) {
+              nodeGridStyleSet(pluginStore, id, null)
+              pluginStoreDirty = true
+            }
+            markCommandsDirty()
           } else if (key === 'gridStyleId') {
             assertDataTarget('node', id)
             const styleId = value === null || value === '' ? null : shortText(value, 'gridStyleId', 128)
@@ -2375,23 +2349,14 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           write: (id, key, value) => write(id, key, value),
         })
       }
-      if (op === 'listSketchSourceOverrides' || op === 'writeSketchSourceOverrideEditable') {
-        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
-        if (op === 'listSketchSourceOverrides') {
-          return listSketchSourceOverrides(stagedView().document, shortText(body.id, 'Symbol Source id', 80))
-        }
-        requireDesignWrite()
-        const params = sketchSourceOverrideParams(body)
-        const current = listSketchSourceOverrides(stagedView().document, params.id).find(row => row.id === params.overrideId)
-        if (current?.editable === params.editable) return null
-        if (commands.length >= PLUGIN_LIMITS.batchOps)
-          throw new PluginApiError('plugin_limit', 'Sketch override edits exceed the plugin edit batch limit')
-        const command: Command = { type: 'sketchSourceOverride', params }
-        previewDraftOps(compile([...commands, command], currentPageId()))
-        commands.push(command)
-        markCommandsDirty()
-        return null
-      }
+      const sketchOverride = handleSketchOverrideHostOp(op, body, {
+        sketchCompatibility: options.sketchCompatibility === true,
+        stagedView,
+        requireDesignWrite,
+        queueSourceOverride: params => { ensureRoom(); const command: Command = { type: 'sketchSourceOverride', params }; previewDraftOps(compile([...commands, command], currentPageId())); commands.push(command); markCommandsDirty() },
+        queueInstanceOverride: params => { ensureRoom(); const command: Command = { type: 'sketchInstanceOverride', params }; previewDraftOps(compile([...commands, command], currentPageId())); commands.push(command); markCommandsDirty() },
+      })
+      if (sketchOverride.handled) return sketchOverride.value
       if (op === 'readSketchTextSharedStyle' || op === 'readSketchLegacyTextStyles') {
         if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
         const doc = stagedView().document

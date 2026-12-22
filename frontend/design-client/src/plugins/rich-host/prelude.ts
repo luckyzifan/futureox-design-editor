@@ -71,7 +71,7 @@ function host(op, payload) {
     showUI: 1, uiResize: 1, uiShow: 1, uiHide: 1, uiClose: 1, loadFont: 1, meta: 1, listen: 1,
     viewportRead: 1, clientStorageGet: 1, clientStorageKeys: 1,
     pluginDataGet: 1, pluginDataKeys: 1, sharedPluginDataGet: 1, sharedPluginDataKeys: 1, relaunchDataGet: 1,
-    gridStyleList: 1, gridStyleRead: 1, variableResolve: 1, readSketchMask: 1, listSketchSourceOverrides: 1, sketchSessionVariableGet: 1, sketchFormatDate: 1,
+    gridStyleList: 1, gridStyleRead: 1, variableResolve: 1, readSketchMask: 1, listSketchSourceOverrides: 1, sketchSessionVariableGet: 1, sketchFormatDate: 1, sketchBundleFileRead: 1,
   }
   if (!reading[op]) clearDocumentSnapshots()
   return bridgeCall(op, payload)
@@ -141,6 +141,7 @@ function pageProxy(id) {
     set documentColorProfile(value) { rejectDocumentColorProfileWrite() },
     get children() { return pageRecord(id).childIds.map(wrap) },
     get backgrounds() { return host('readPageBackgrounds', { id: id }) },
+    set backgrounds(_paints) { throw new Error('unsupported_api: PageNode.backgrounds is read-only') },
     // Local pages already reside in the document; validate the page without switching it.
     loadAsync: async function () { pageRecord(id) },
     get selection() {
@@ -276,6 +277,10 @@ const BLEND_TYPES = {
   BOOLEAN_OPERATION: 1, COMPONENT: 1, COMPONENT_SET: 1, ELLIPSE: 1, FRAME: 1, GROUP: 1, INSTANCE: 1,
   LINE: 1, POLYGON: 1, RECTANGLE: 1, STAR: 1, TEXT: 1, VECTOR: 1,
 }
+const ROTATION_TYPES = {
+  BOOLEAN_OPERATION: 1, COMPONENT: 1, COMPONENT_SET: 1, ELLIPSE: 1, FRAME: 1, GROUP: 1, INSTANCE: 1,
+  LINE: 1, POLYGON: 1, RECTANGLE: 1, SLICE: 1, STAR: 1, TEXT: 1, VECTOR: 1,
+}
 const CORNER_TYPES = {
   BOOLEAN_OPERATION: 1, COMPONENT: 1, COMPONENT_SET: 1, FRAME: 1, INSTANCE: 1,
   POLYGON: 1, RECTANGLE: 1, STAR: 1, VECTOR: 1,
@@ -372,6 +377,10 @@ function wrap(id) {
       if (key === 'x' || key === 'y' || key === 'width' || key === 'height') {
         const snap = read(id)
         return typeof snap[key] === 'number'
+      }
+      if (key === 'rotation') {
+        const snap = read(id)
+        return Boolean(ROTATION_TYPES[snap.type]) && typeof snap.rotation === 'number'
       }
       if (key === 'opacity' || key === 'isMask' || key === 'maskType') {
         const snap = read(id)
@@ -627,6 +636,7 @@ function wrap(id) {
       if (prop === 'expanded') return CONTAINER_TYPES[snap.type] ? Boolean(snap.expanded) : undefined
       if (prop === 'horizontalPadding' || prop === 'verticalPadding') return CLIPS_TYPES[snap.type] ? snap[prop] : undefined
       if (prop === 'layoutGrids' && Array.isArray(snap.layoutGrids)) return gridAutoCount(snap.layoutGrids, 0, Infinity)
+      if (prop === 'rotation') return ROTATION_TYPES[snap.type] ? snap.rotation : undefined
       if (Object.prototype.hasOwnProperty.call(snap, prop)) return (prop === 'isMask' || prop === 'maskType') && !BLEND_TYPES[snap.type] ? undefined : snap[prop]
       return undefined
     },
@@ -653,7 +663,7 @@ function wrap(id) {
         host('patch', { id: target.id, props: { fills: Array.isArray(value) ? marshalNodePaints(value) : value } })
         return true
       }
-      host('patch', { id: target.id, props: { [prop]: prop === 'fills' && Array.isArray(value) ? marshalNodePaints(value) : value } })
+      host('patch', { id: target.id, props: { [prop]: prop === 'layoutGrids' ? gridAutoCount(value, Infinity, 0) : prop === 'fills' && Array.isArray(value) ? marshalNodePaints(value) : value } })
       return true
     },
   })

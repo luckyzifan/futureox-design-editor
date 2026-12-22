@@ -278,7 +278,11 @@ impl Writer<'_> {
 
     /// Fill value for one paint: solid color or gradient reference.
     /// `None` when the paint cannot be represented (image, unknown kind).
-    fn paint_fill(&mut self, paint: &crate::scene::Paint, box_size: [f64; 2]) -> Result<Option<(String, f64)>, String> {
+    fn paint_fill(
+        &mut self,
+        paint: &crate::scene::Paint,
+        box_size: [f64; 2],
+    ) -> Result<Option<(String, f64)>, String> {
         if !paint.visible {
             return Ok(None);
         }
@@ -356,7 +360,14 @@ impl Writer<'_> {
                 "end" => bh - img_h,
                 _ => 0.0,
             };
-            let mut pat_t = Transform([1., 0., 0., 1., align_x + tile.offset[0], align_y + tile.offset[1]]);
+            let mut pat_t = Transform([
+                1.,
+                0.,
+                0.,
+                1.,
+                align_x + tile.offset[0],
+                align_y + tile.offset[1],
+            ]);
             if tile.rotation.abs() > 1e-6 {
                 let rad = tile.rotation.to_radians();
                 let (s, c) = rad.sin_cos();
@@ -375,7 +386,12 @@ impl Writer<'_> {
                 let [a, b, c, d, e, f] = pat_t.0;
                 format!(
                     " patternTransform=\"matrix({} {} {} {} {} {})\"",
-                    g6(a), g6(b), g6(c), g6(d), g6(e), g6(f)
+                    g6(a),
+                    g6(b),
+                    g6(c),
+                    g6(d),
+                    g6(e),
+                    g6(f)
                 )
             };
             let id = self.gradient_id();
@@ -396,7 +412,10 @@ impl Writer<'_> {
                     let _ = writeln!(
                         self.defs,
                         "    <image href=\"{uri}\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" preserveAspectRatio=\"none\"/>",
-                        g6(ox), g6(cell_h), g6(img_w), g6(img_h),
+                        g6(ox),
+                        g6(cell_h),
+                        g6(img_w),
+                        g6(img_h),
                     );
                 }
             } else if stagger_y {
@@ -404,7 +423,10 @@ impl Writer<'_> {
                     let _ = writeln!(
                         self.defs,
                         "    <image href=\"{uri}\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" preserveAspectRatio=\"none\"/>",
-                        g6(cell_w), g6(oy), g6(img_w), g6(img_h),
+                        g6(cell_w),
+                        g6(oy),
+                        g6(img_w),
+                        g6(img_h),
                     );
                 }
             }
@@ -432,6 +454,7 @@ impl Writer<'_> {
             Marker::None => return None,
             Marker::Arrow => "fx-marker-arrow",
             Marker::Triangle => "fx-marker-triangle",
+            Marker::ReversedTriangle => "fx-marker-reversed-triangle",
             Marker::Circle => "fx-marker-circle",
             Marker::Diamond => "fx-marker-diamond",
             Marker::Square => "fx-marker-square",
@@ -458,6 +481,10 @@ impl Writer<'_> {
         );
         let _ = writeln!(
             self.defs,
+            "  <marker id=\"fx-marker-reversed-triangle\" {common}><path d=\"M -3 0 L 0 -1.732 L 0 1.732 Z\" fill=\"context-stroke\"/></marker>"
+        );
+        let _ = writeln!(
+            self.defs,
             "  <marker id=\"fx-marker-circle\" {common}><circle cx=\"0\" cy=\"0\" r=\"1.5\" fill=\"context-stroke\"/></marker>"
         );
         let _ = writeln!(
@@ -474,7 +501,12 @@ impl Writer<'_> {
         );
     }
 
-    fn stroke_attrs(&mut self, out: &mut String, stroke: &Stroke, box_size: [f64; 2]) -> Result<(), String> {
+    fn stroke_attrs(
+        &mut self,
+        out: &mut String,
+        stroke: &Stroke,
+        box_size: [f64; 2],
+    ) -> Result<(), String> {
         if let Some((color, opacity)) = self.paint_fill(&stroke.paint, box_size)? {
             let _ = write!(out, " stroke=\"{color}\"");
             if opacity < 1. {
@@ -582,7 +614,9 @@ impl Writer<'_> {
             .iter()
             .filter(|s| crate::individual_stroke::stroke_has_ink(node, s))
         {
-            let Some((fill, opacity)) = self.paint_fill(&stroke.paint, [node.width, node.height])? else {
+            let Some((fill, opacity)) =
+                self.paint_fill(&stroke.paint, [node.width, node.height])?
+            else {
                 continue;
             };
             let weights =

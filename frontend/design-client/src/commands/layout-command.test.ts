@@ -301,7 +301,7 @@ test.each([[undefined, 'horizontal', 'zh-CN', '层叠'], ['vertical', 'vertical'
 )
 test.each([
   ['horizontal', 0], ['vertical', 0], ['horizontal', 1e-10], ['vertical', 1e-10],
-] as const)('remove %s preserves Hug when fit_axis skips a rotated child with coefficient %s', (mode, coefficient) => {
+] as const)('remove %s freezes only the projected Stretch axis of a rotated Hug child with coefficient %s', (mode, coefficient) => {
   const doc = blank(), frame = node('frame', 0, 0, 300, 180), text = node('text', 0, 0, 30, 30)
   text.text = 'Short'; text.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
   text.transform = [coefficient, 1, -1, coefficient, 0, 0]
@@ -312,7 +312,7 @@ test.each([
   try { normalized = structuredClone(e.state.doc) } finally { e.dispose() }
   const after = parity(normalized!, [frame.id], 'none'), original = normalized!.nodes[text.id], result = after.nodes[text.id]
   expect([result.transform, result.width, result.height]).toEqual([original.transform, original.width, original.height])
-  expect(result.sizing).toMatchObject({ width: 'hug', height: 'hug' })
+  expect(result.sizing).toMatchObject({ width: mode === 'horizontal' ? 'fixed' : 'hug', height: mode === 'vertical' ? 'fixed' : 'hug' })
 })
 test('remove native grid freezes both parent-assigned stretch/Hug text axes and preserves normalized geometry', () => {
   const doc = blank(), frame = node('frame', 20, 30, 300, 180), text = node('text', 0, 0, 30, 30)

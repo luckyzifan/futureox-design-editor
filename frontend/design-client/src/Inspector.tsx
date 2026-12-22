@@ -40,7 +40,7 @@ import { SketchStartPoints } from './SketchStartPoints'
 import { SolidFillColorInput } from './ColorPickerPopover'
 import { PaintEditor, PAINT_BLENDS as blends, PencilCapSection } from './PaintEditor'
 import { colorSpaceName, defaultColorSettings } from './color'
-import { rewriteDocumentColorsForSpace, type PickerSpace } from './color-field'
+import { documentFitsUnmanagedSrgb, rewriteDocumentColorsForSpace, type PickerSpace } from './color-field'
 import { FigmaSharedStylePicker } from './FigmaSharedStylePicker'
 import { beginSharedStyleEdit, detachEditedSharedStyles } from './inspector-style-edit'
 import { SketchBorderControls, setSketchBorderWidth } from './SketchBorderControls'
@@ -54,6 +54,7 @@ import { canAutoPinChild, figmaGroupConstraintMembers, nextConstraint } from './
 import { isEffectivelyLocked } from './layer-lock'
 import { SketchPinControls } from './SketchPinControls'
 import { ComponentPanel } from './ComponentPanel'
+import { definitionOwner, instanceOwner } from './components'
 import { dormantVariantSet } from './sketch-variants'
 import { CornerRadiusFields } from './corner-radius-fields'
 import { SketchCornerControls } from './SketchCornerControls'
@@ -144,9 +145,16 @@ function formatArcDegrees(value: number) {
   return String(Number((Math.round(value * 100) / 100).toFixed(2)))
 }
 
+type UnmanagedColorProfileOrigin = {
+  session: number
+  documentId: string
+  rasterProfile: import('./model').DesignDocument['rasterProfile']
+}
+const unmanagedColorProfileOrigin = new WeakMap<Editor, UnmanagedColorProfileOrigin>()
+
 // Camera presentation updates re-render the parent shell. The controls consume
 // the editor's independent panel snapshot and must not rebuild for those frames.
-export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blurStopIndex, onSelectBlurStop, onEditBlur, allowSpatial = true, allowSourceCanvasColor = false, onOpenDocumentColors, onOpenDocumentFonts, onPreviewSketchStart, onOpenPageVariables, onOpenPageStyles, onOpenPageExport, onRelaunchPlugin }: {
+export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blurStopIndex, onSelectBlurStop, onEditBlur, allowSpatial = true, allowSourceCanvasColor = false, onOpenDocumentColors, onOpenDocumentFonts, onPreviewSketchStart, onOpenPageVariables, onOpenPageStyles, onOpenPageExport, onEditSpecification, onRelaunchPlugin }: {
   editor: Editor
   blurEffectIndex?: number
   blurStopIndex?: number
@@ -160,6 +168,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   onOpenPageVariables?: () => void
   onOpenPageStyles?: () => void
   onOpenPageExport?: () => void
+  onEditSpecification?: (id: string) => void
   onRelaunchPlugin?: (request: { pluginId: string; command: string }) => void
 }) {
   const { uiMode, figmaPropertyLabels } = useInterfacePreferences()
@@ -416,16 +425,46 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               title={tr('在 sRGB 与 Display P3 之间切换')}
               disabled={s.busy || editor.interactionActive}
               onClick={() => {
+                const wasUnmanaged = !s.doc.colorManagement
+                const priorRasterProfile = s.doc.rasterProfile
                 const current = (s.doc.colorManagement || defaultColorSettings()).documentSpace
                 const next = current === 'display-p3' ? 'srgb' : 'display-p3'
-                editor.change('切换文档色彩配置文件', doc => {
+                const savedOrigin = unmanagedColorProfileOrigin.get(editor)
+                const canRestoreUnmanaged =
+                  next === 'srgb' &&
+                  !!savedOrigin &&
+                  savedOrigin.session === editor.sessionGeneration &&
+                  savedOrigin.documentId === s.doc.id &&
+                  !!s.doc.colorManagement &&
+                  s.doc.colorManagement.referenceWhiteNits === defaultColorSettings().referenceWhiteNits &&
+                  s.doc.colorManagement.peakLuminanceNits === defaultColorSettings().peakLuminanceNits
+                let restoredUnmanaged = false
+                const outcome = editor.change('切换文档色彩配置文件', doc => {
                   if ((current === 'srgb' || current === 'display-p3') && (next === 'srgb' || next === 'display-p3'))
                     rewriteDocumentColorsForSpace(doc, current as PickerSpace, next, 'convert')
+                  if (canRestoreUnmanaged && documentFitsUnmanagedSrgb(doc)) {
+                    delete doc.colorManagement
+                    if (savedOrigin.rasterProfile === undefined) delete doc.rasterProfile
+                    else doc.rasterProfile = savedOrigin.rasterProfile
+                    restoredUnmanaged = true
+                    return
+                  }
                   if (!doc.colorManagement && doc.rasterProfile === 'analytic') doc.rasterProfile = 'figma'
                   doc.colorManagement = { ...(doc.colorManagement || defaultColorSettings()), documentSpace: next }
                   if (next !== 'display-p3') delete doc.colorManagement.compositingSpace
                   doc.schemaVersion = Math.max(doc.schemaVersion, 3) as 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10
                 })
+                if (outcome.status === 'committed') {
+                  if (wasUnmanaged && next === 'display-p3') {
+                    unmanagedColorProfileOrigin.set(editor, {
+                      session: editor.sessionGeneration,
+                      documentId: s.doc.id,
+                      rasterProfile: priorRasterProfile,
+                    })
+                  } else if (restoredUnmanaged || next === 'srgb') {
+                    unmanagedColorProfileOrigin.delete(editor)
+                  }
+                }
               }}>⇄</button>
           </h3>
         </section>}
@@ -556,7 +595,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     enclosingParent = s.doc.nodes[parents.get(enclosingParent.id) || '']
   }
   const constraintFlow = !!enclosingParent?.layout && enclosingParent.layout.mode !== 'none'
-  const figmaConstraintFrame = uiMode === 'figma' && enclosingParent?.kind === 'frame' && !enclosingParent.graphic && (!constraintFlow || !!figmaConstraintAnchor.sizing?.absolute)
+  const figmaConstraintFrame = uiMode === 'figma' && enclosingParent?.kind === 'frame' && !enclosingParent.graphic && (!constraintFlow || !!figmaConstraintAnchor.sizing?.absolute || n.kind === 'slice')
     ? enclosingParent
     : undefined
   const figmaGroupMembers = uiMode === 'figma' && n.kind === 'group' && !n.graphic && !n.instance && !n.booleanOperation
@@ -567,7 +606,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   // individual members inside transparent groups expose frame-scoped constraints directly.
   const directFrameConstraints = !!enclosingParent && !enclosingParent.graphic
     && enclosingParent.kind === 'frame'
-    && (!constraintFlow || !!figmaConstraintAnchor.sizing?.absolute)
+    && (!constraintFlow || !!figmaConstraintAnchor.sizing?.absolute || n.kind === 'slice')
     && (uiMode === 'figma' || !insideTransparentGroup)
     && (uiMode !== 'figma' || n.kind !== 'group' || !figmaGroupMembers || figmaGroupMembers.length > 0)
   const showConstraints = directFrameConstraints || (uiMode === 'sketch' && (sketchNestedFramePins(s.doc, n.id, parents) ||
@@ -637,7 +676,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const booleanParentId = parents.get(n.id)
   const booleanParent = booleanParentId ? s.doc.nodes[booleanParentId] : undefined
   const insideBooleanParent = booleanParent?.booleanOperation ? booleanParent : undefined
-  const positionFixedByStack = constraintFlow && !n.sizing?.absolute
+  const positionFixedByStack = n.kind !== 'slice' && constraintFlow && !n.sizing?.absolute
   const frameEdgeFields = frameDistance && frameNode ? <LiveFrameEdgeFields
     editor={editor} node={n} doc={s.doc} page={s.page} activeNodeId={activeNodeId} parents={parents}
     frameDistance={frameDistance} frameNode={frameNode} disabled={positionFixedByStack} writeFrameEdge={writeFrameEdge} /> : null
@@ -851,13 +890,14 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       ? kind === 'blur' || kind === 'background-blur' || kind === 'gaussian-blur' || kind === 'motion-blur' || kind === 'zoom-blur'
       : isMotionZoomBlur(kind) || isSketchProgressiveBlur(kind)
   const dormant = uiMode === 'sketch' && dormantVariantSet(s.doc,n)
-  const activeComponent = n.component || n.componentSet || n.instance || dormant
+  const inDefinition = definitionOwner(s.doc, n.id, parents)
+  const activeComponent = Boolean(n.component || n.componentSet || n.instance || dormant || inDefinition || instanceOwner(s.doc, n.id))
   const canRepeat = !n.mask && n.kind !== 'slice'
   const extraLayerControls = <>
     <VectorBrushPanel editor={editor} node={n} />
     {n.pathOffset !== undefined && s.tool !== 'offset-path' &&
       <SketchOffsetPathPanel key={`offset-${n.id}`} editor={editor} node={n} />}
-    <BoardPanel editor={editor} node={n} />
+    <BoardPanel editor={editor} node={n} onEditSpecification={onEditSpecification} />
     {(canRepeat || !!n.repeat) && <details className="figma-extra-layer-controls" open={!!n.repeat || undefined}>
       <summary>{locale === 'en' ? 'Repeat' : '重复变换'}</summary>
       <RepeatPanel editor={editor} node={n} />
@@ -1011,11 +1051,11 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             onClick={() => requestCheckDesigns(editor, [n.id])}>
             {locale === 'en' ? 'Check designs' : '检查设计'}
           </button>}
-          {uiMode === 'figma' && <>
+          {uiMode === 'figma' && n.kind !== 'section' && <>
             <button
               type="button"
               data-testid="figma-quick-create-component"
-              disabled={s.busy || editor.interactionActive || !!n.component || !!n.componentSet || !!n.instanceOrigin || layerLocked}
+              disabled={s.busy || editor.interactionActive || !!n.component || !!n.componentSet || !!n.instanceOrigin || !!inDefinition || layerLocked}
               aria-label={tr('创建组件')}
               title={tr('创建组件')}
               onClick={() => void dispatchEditorCommand(editor, 'create-component')}
@@ -1183,8 +1223,22 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                           node.constraints = { horizontal: 'start', vertical: 'start', ...node.constraints, [axis]: nextConstraint(node.constraints?.[axis] || 'start', anchor, event.shiftKey) }
                         })} />
                     })}
+                    <button type="button" className="constraint-center-axis edge-center-horizontal"
+                      data-testid="constraint-center-horizontal" aria-label={tr('水平居中')}
+                      aria-pressed={hAnchor === 'center'}
+                      onClick={() => applyFigmaConstraint(node => {
+                        node.constraints = { vertical: 'start', ...node.constraints, horizontal: 'center' }
+                      })} />
+                    <button type="button" className="constraint-center-axis edge-center-vertical"
+                      data-testid="constraint-center-vertical" aria-label={tr('垂直居中')}
+                      aria-pressed={vAnchor === 'center'}
+                      onClick={() => applyFigmaConstraint(node => {
+                        node.constraints = { horizontal: 'start', ...node.constraints, vertical: 'center' }
+                      })} />
                     <button type="button" className="constraint-edge edge-center" aria-label={tr('居中')}
-                      aria-pressed={hAnchor === 'center' && vAnchor === 'center'}
+                      aria-pressed={hAnchor === 'center' && vAnchor === 'center' ? true : (hAnchor === 'center' || vAnchor === 'center' ? 'mixed' : false)}
+                      data-center-horizontal={hAnchor === 'center' ? 'true' : undefined}
+                      data-center-vertical={vAnchor === 'center' ? 'true' : undefined}
                       onClick={() => applyFigmaConstraint(node => {
                         node.constraints = { horizontal: 'center', vertical: 'center', ...node.constraints }
                         node.constraints.horizontal = 'center'
@@ -1242,7 +1296,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 title={locale === 'en' ? 'Size to Fill' : '调整为填充'}
                 disabled={layerLocked || !canSizeToFill(s.doc, ids, parents)}
                 onClick={() => void dispatchEditorCommand(editor, 'size-to-fill')}><Maximize size={15} /></button>}
-              {n.kind !== 'slice' && !n.graphic && <button type="button" aria-label={autoLayoutLabel} title={autoLayoutLabel}
+              {n.kind !== 'slice' && !n.graphic && !(uiMode === 'figma' && n.kind === 'section' && !hasAutoLayout) && <button type="button" aria-label={autoLayoutLabel} title={autoLayoutLabel}
                 disabled={layerLocked || s.busy || editor.interactionActive} onClick={() => void dispatchEditorCommand(editor,
                   hasAutoLayout ? 'remove-auto-layout' : 'auto-layout')}>
                 {hasAutoLayout ? <Minus size={15} aria-hidden="true" /> : <Plus size={15} aria-hidden="true" />}
@@ -1253,6 +1307,12 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
           {sketchStyles && n.kind === 'text' && !constraintParent?.graphic && <TextSizingControls editor={editor} nodes={[n]} sketch />}
           {uiMode === 'figma' && framePresetButton}
           {n.kind==='slice' && uiMode === 'figma' && dimensions}
+          {n.kind==='slice' && constraintFlow && (
+            <label className="check-row" data-testid="slice-auto-layout-exempt">
+              <input type="checkbox" checked disabled readOnly aria-label={tr('忽略自动布局')} />
+              {tr('忽略自动布局（绝对定位）')}
+            </label>
+          )}
           {n.kind === 'ellipse' && !n.network && (
             <div className="ellipse-arc-fields">
               <NumberField historyLabel="圆弧起始 °" caption="⌒" formatValue={formatArcDegrees} diagnosticFamily={2} unit="angle" label={tr("圆弧起始 °")} value={(n.arc?.startAngle ?? 0) * 180 / Math.PI}
@@ -1762,7 +1822,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   <AppSelect<NonNullable<Stroke[typeof field]>>
                     ariaLabel={tr(field === 'startMarker' ? '起点箭头' : '终点箭头')}
                     value={st[field] ?? 'none'}
-                    options={([['none','无'],['arrow','线条箭头'],['triangle','实心三角'],['circle','实心圆'],['diamond','实心菱形'],['square','实心方形'],['bar','垂线']] as const).map(([value, label]) => ({ value, label: tr(label) }))}
+                    options={([['none','无'],['arrow','线条箭头'],['triangle','实心三角'],['reversed-triangle','反向三角'],['circle','实心圆'],['diamond','实心菱形'],['square','实心方形'],['bar','垂线']] as const).map(([value, label]) => ({ value, label: tr(label) }))}
                     onChange={marker => update(n => { if (n.strokes[i]) n.strokes[i][field] = marker })}
                   />
                 </label>)}
