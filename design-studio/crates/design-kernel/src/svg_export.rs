@@ -9,37 +9,78 @@ use crate::{
     path::Path,
     scene::{Document, Node, Stroke},
 };
-use std::fmt::Write;
+use std::fmt::{self, Write};
+
+struct G6Buffer {
+    bytes: [u8; 48],
+    len: usize,
+}
+impl G6Buffer {
+    fn new() -> Self {
+        Self {
+            bytes: [0; 48],
+            len: 0,
+        }
+    }
+    fn as_str(&self) -> &str {
+        std::str::from_utf8(&self.bytes[..self.len]).expect("ASCII numeric form")
+    }
+    fn trim_fraction(&mut self) {
+        if !self.as_str().contains('.') {
+            return;
+        }
+        while self.len > 0 && self.bytes[self.len - 1] == b'0' {
+            self.len -= 1;
+        }
+        if self.len > 0 && self.bytes[self.len - 1] == b'.' {
+            self.len -= 1;
+        }
+    }
+}
+impl fmt::Write for G6Buffer {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        let end = self.len.checked_add(s.len()).ok_or(fmt::Error)?;
+        if end > self.bytes.len() {
+            return Err(fmt::Error);
+        }
+        self.bytes[self.len..end].copy_from_slice(s.as_bytes());
+        self.len = end;
+        Ok(())
+    }
+}
+
+fn g6_into(out: &mut String, value: f64) {
+    if !value.is_finite() || value == 0. {
+        out.push('0');
+        return;
+    }
+    let mut sci = G6Buffer::new();
+    write!(&mut sci, "{value:.5e}").unwrap();
+    let epos = sci.as_str().rfind('e').expect("scientific form");
+    let exponent: i32 = sci.as_str()[epos + 1..].parse().expect("exponent digits");
+    if (-4..6).contains(&exponent) {
+        let precision = (5 - exponent).max(0) as usize;
+        let mut fixed = G6Buffer::new();
+        write!(&mut fixed, "{value:.precision$}").unwrap();
+        fixed.trim_fraction();
+        out.push_str(fixed.as_str());
+    } else {
+        sci.len = epos;
+        sci.trim_fraction();
+        out.push_str(sci.as_str());
+        out.push('e');
+        out.push(if exponent < 0 { '-' } else { '+' });
+        write!(out, "{:02}", exponent.abs()).unwrap();
+    }
+}
 
 /// C `%g` with 6 significant digits: fixed notation when the decimal
 /// exponent is in `[-4, 6)`, otherwise scientific with a two-digit
 /// exponent; trailing zeros trimmed. Non-finite values fail closed to `0`.
 pub fn g6(value: f64) -> String {
-    if !value.is_finite() || value == 0. {
-        return "0".into();
-    }
-    let sci = format!("{value:.5e}");
-    let (mantissa, exponent) = sci.split_once('e').expect("scientific form");
-    let exponent: i32 = exponent.parse().expect("exponent digits");
-    let trim = |s: &str| -> String {
-        let mut s = s.to_string();
-        if s.contains('.') {
-            while s.ends_with('0') {
-                s.pop();
-            }
-            if s.ends_with('.') {
-                s.pop();
-            }
-        }
-        s
-    };
-    if (-4..6).contains(&exponent) {
-        let precision = (5 - exponent).max(0) as usize;
-        trim(&format!("{value:.precision$}"))
-    } else {
-        let sign = if exponent < 0 { '-' } else { '+' };
-        format!("{}e{sign}{:02}", trim(mantissa), exponent.abs())
-    }
+    let mut out = String::new();
+    g6_into(&mut out, value);
+    out
 }
 
 /// XML text escaping for attribute values and text nodes.
@@ -126,9 +167,10 @@ fn transform_attr(t: &Transform) -> Option<String> {
 /// so the writer formats the commands itself).
 fn path_data(path: &Path) -> String {
     use crate::path::Command;
-    let mut out = String::new();
+    let mut out = String::with_capacity(path.commands.len().saturating_mul(24));
     let coord = |out: &mut String, v: f64| {
-        let _ = write!(out, "{} ", g6(v));
+        g6_into(out, v);
+        out.push(' ');
     };
     for command in &path.commands {
         match *command {
@@ -174,13 +216,17 @@ fn path_data(path: &Path) -> String {
                         coord(&mut out, p.x);
                         coord(&mut out, p.y);
                     } else {
-                        let _ = write!(
-                            out,
-                            "A{} {} 0 0 {} ",
-                            g6(radius.x.abs()),
-                            g6(radius.y.abs()),
-                            u8::from(sweep * radius.x * radius.y > 0.)
-                        );
+                        out.push('A');
+                        g6_into(&mut out, radius.x.abs());
+                        out.push(' ');
+                        g6_into(&mut out, radius.y.abs());
+                        out.push_str(" 0 0 ");
+                        out.push(if sweep * radius.x * radius.y > 0. {
+                            '1'
+                        } else {
+                            '0'
+                        });
+                        out.push(' ');
                         coord(&mut out, p.x);
                         coord(&mut out, p.y);
                     }
@@ -198,7 +244,9 @@ fn path_data(path: &Path) -> String {
             Command::Close => out.push_str("Z "),
         }
     }
-    out.trim_end().to_string()
+    let end = out.trim_end().len();
+    out.truncate(end);
+    out
 }
 
 struct Writer<'a> {

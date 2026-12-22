@@ -132,6 +132,7 @@ pub mod sketch_shadow_optics;
 pub(crate) use futureox_design_model::text_case;
 mod world_support;
 pub(crate) use futureox_design_color::image_color;
+pub use futureox_design_color::image_color::{encode_srgb_rgba8_f32, encode_srgb_rgba8_pixels};
 pub use futureox_design_geometry::handles;
 pub use futureox_design_model::image_rows;
 pub use futureox_design_model::raster_import;

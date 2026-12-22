@@ -1933,6 +1933,22 @@ pub(super) fn native_text_projection(layer: &Value) -> Value {
     }
     value
 }
+fn native_text_projection_map(layer: &serde_json::Map<String, Value>) -> Value {
+    let vertical = layer
+        .get("style")
+        .and_then(|style| style.pointer("/textStyle/verticalAlignment"));
+    let mut value = json!({"attributedString":layer.get("attributedString"),"verticalAlignment":vertical,"textBehaviour":layer.get("textBehaviour"),"lineSpacingBehaviour":layer.get("lineSpacingBehaviour")});
+    if let Some(descriptor) = layer
+        .get("style")
+        .and_then(|style| {
+            style.pointer("/textStyle/encodedAttributes/MSAttributedStringFontAttribute")
+        })
+        .filter(|descriptor| is_plain_style_font_descriptor(descriptor))
+    {
+        value["styleFontDescriptor"] = descriptor.clone();
+    }
+    value
+}
 pub(crate) fn text_layout_signature(node: &Node) -> Value {
     json!({"text":node.text,"fontSize":node.font_size,"textStyle":node.text_style,
         "textRuns":node.text_runs,"sizing":node.sizing})
@@ -5222,7 +5238,7 @@ pub(super) fn export_prepared_layer(
                     Value::Object(preserved_source_faces),
                 );
             }
-            let mut model = json!({"native":native_text_projection(&Value::Object(layer.clone())),"style":n.text_style,"runs":n.text_runs,"fontSize":n.font_size});
+            let mut model = json!({"native":native_text_projection_map(&layer),"style":n.text_style,"runs":n.text_runs,"fontSize":n.font_size});
             if sketch_binding(doc, n, crate::fig::weight::KEY).is_some() {
                 model["weightSlots"] = json!(crate::fig::weight::WeightSlots::read(doc, n));
             }

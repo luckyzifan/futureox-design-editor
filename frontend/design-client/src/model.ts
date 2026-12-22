@@ -1,4 +1,5 @@
 import { validateSketchDataBinding, validateSketchDataCatalog } from './sketch-data-contract'
+import { utf8ByteLength } from './shared/encoding'
 import { graphemeBoundaryChecker } from './intl-text'
 import { validOpenTypeFeature } from './opentype-features'
 import {sourceBitmap} from './source-bitmap'
@@ -1483,7 +1484,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         ([id, font]) =>
           id === 'default' ||
           !id ||
-          new TextEncoder().encode(id).length > 128 ||
+          utf8ByteLength(id) > 128 ||
           !wellFormed(id) ||
           !isObject(font) ||
           typeof font.family !== 'string' ||
@@ -1811,7 +1812,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     if (n?.exportSettings !== undefined) {
       const settings = n.exportSettings
       if (!Array.isArray(settings) || settings.length > limits.maxNodeExportSettings || new Set(settings.map(s => s?.id)).size !== settings.length || settings.some(s =>
-        !s || typeof s.id !== 'string' || !s.id || !wellFormed(s.id) || new TextEncoder().encode(s.id).length > 128 || !['png','svg','jpeg','jpg','webp','avif','pdf','pdf-vector','tiff','heic','eps'].includes(s.format) ||
+        !s || typeof s.id !== 'string' || !s.id || !wellFormed(s.id) || utf8ByteLength(s.id) > 128 || !['png','svg','jpeg','jpg','webp','avif','pdf','pdf-vector','tiff','heic','eps'].includes(s.format) ||
         !finite(s.scale,0,128) || typeof s.suffix !== 'string' || !wellFormed(s.suffix) || s.suffix.length>80 || exportSuffixHasForbiddenCharacters(s.suffix) ||
         (s.includeBoundingBox !== undefined && typeof s.includeBoundingBox !== 'boolean'))) throw new Error('图层导出设置无效')
       if(settings.length && d.schemaVersion<8) throw new Error('图层导出设置需要设计文件版本 8')

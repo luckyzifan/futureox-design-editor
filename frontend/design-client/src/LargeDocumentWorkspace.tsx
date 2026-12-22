@@ -1,4 +1,5 @@
 import { recordLocalError } from './local-diagnostics'
+import { utf8ByteLength } from './shared/encoding'
 import {SOURCE_DETAIL_SAMPLE_MS,useSourceOpening,visibleMaterialDetail,type OpeningView} from './source-opening-preview'
 import {isDocumentCapacityError} from './kernel/error-codes'
 import {renderExecutionPolicy} from './kernel/client'
@@ -327,7 +328,7 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
     const subtree=sourceSubtreeEdits(original,current,row.id,row.kind==='page'&&pageRangeRef.current!==null,initialNodeMetadataRef.current)
     const properties=subtree?undefined:sourceSceneEdits(original,current)
     const json=JSON.stringify(subtree??properties)
-    if(new TextEncoder().encode(json).length>2*1024**2)throw Error('本次修改超过 2 MiB，请减少同时修改的图层。')
+    if(utf8ByteLength(json)>2*1024**2)throw Error('本次修改超过 2 MiB，请减少同时修改的图层。')
     if(subtree||(properties&&Object.keys(properties).length)){
       const next=admitted(await bridge.sceneCommit({...request(),key:row.key,json}))
       // Native returns the root resolved in the newly built index. A missing

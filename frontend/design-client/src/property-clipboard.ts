@@ -15,6 +15,7 @@ import {
   type Sizing,
   type Stroke,
 } from './model'
+import { utf8ByteLength } from './shared/encoding'
 import { cloneValue } from './draft'
 import { importDesignDependencies, remapDesignDependencies } from './design-system'
 import { clearWholeTextRunColor, importFonts } from './text'
@@ -242,7 +243,7 @@ export function copyProperties(source: DesignDocument, id: string, kind: Propert
 }
 
 export function readProperties(source: string): PropertyClipboardPacket {
-  if (!source.startsWith(PROPERTY_PREFIX) || new TextEncoder().encode(source).byteLength > 32 * 1024 * 1024)
+  if (!source.startsWith(PROPERTY_PREFIX) || utf8ByteLength(source) > 32 * 1024 * 1024)
     throw Error('无效的属性剪贴板')
   const packet = JSON.parse(source.slice(PROPERTY_PREFIX.length))
   if (packet.format !== 'futureox-desgin-properties' || packet.version !== 1 || !['all', 'fills', 'strokes', 'effects'].includes(packet.kind))

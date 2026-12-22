@@ -784,6 +784,38 @@ impl SdrStorage {
         code as f32 / 255.
     }
 
+    /// Exact encoded sRGB byte for one linear working-space channel.
+    /// Matches `srgb_encode(f64::from(linear)).clamp(0., 1.) as f32`,
+    /// followed by `(v.clamp(0., 1.) * 255.).round_ties_even() as u8`,
+    /// without evaluating `powf` per pixel.
+    #[inline]
+    pub fn srgb_byte(&self, linear: f32) -> u8 {
+        if !(linear > 0.) {
+            return 0;
+        }
+        if linear >= 1. {
+            return 255;
+        }
+        let mut code = self.coarse[(linear * 4096.) as usize] as usize;
+        while code < self.thresholds.len() && self.thresholds[code] <= linear {
+            code += 1;
+        }
+        code as u8
+    }
+
+    /// Exact default `ColorOutput` (sRGB, Clip) RGBA8 bytes for one
+    /// premultiplied working-space pixel when encoded-P3 compositing is off.
+    #[inline]
+    pub fn srgb_rgba8(&self, pixel: Pixel) -> [u8; 4] {
+        let rgb = pixel.rgb();
+        [
+            self.srgb_byte(rgb[0]),
+            self.srgb_byte(rgb[1]),
+            self.srgb_byte(rgb[2]),
+            (pixel.0[3].clamp(0., 1.) * 255.).round_ties_even() as u8,
+        ]
+    }
+
     pub fn pixel(&self, [r, g, b, a]: [f32; 4]) -> Pixel {
         if a == 1. {
             Pixel([self.channel(r), self.channel(g), self.channel(b), a])
@@ -868,11 +900,32 @@ impl SdrStorage {
     }
 }
 
+/// Convert flat premultiplied working-space RGBA32F pixels to exact encoded
+/// sRGB RGBA8 for the default `ColorOutput` (sRGB, Clip) when the document is
+/// not compositing in encoded Display P3.
+pub fn encode_srgb_rgba8_f32(values: &[f32], out: &mut [u8]) {
+    let storage = SdrStorage::shared();
+    for (p, dst) in values.chunks_exact(4).zip(out.chunks_exact_mut(4)) {
+        dst.copy_from_slice(&storage.srgb_rgba8(Pixel([p[0], p[1], p[2], p[3]])));
+    }
+}
+
+/// Convert premultiplied working-space `Pixel`s to exact encoded sRGB RGBA8
+/// for the default `ColorOutput` (sRGB, Clip) when not compositing in encoded P3.
+pub fn encode_srgb_rgba8_pixels(pixels: &[Pixel], out: &mut [u8]) {
+    let storage = SdrStorage::shared();
+    for (pixel, dst) in pixels.iter().zip(out.chunks_exact_mut(4)) {
+        dst.copy_from_slice(&storage.srgb_rgba8(*pixel));
+    }
+}
+
 #[cfg(test)]
 mod sdr_storage_tests {
     use super::{
-        ColorSpace, Pixel, SdrStorage, encode_sdr_channel, premultiplied_srgb8, to_sdr_working,
+        ColorSettings, ColorSpace, Pixel, SdrStorage, encode_sdr_channel, encode_srgb_rgba8_f32,
+        encode_srgb_rgba8_pixels, premultiplied_srgb8, to_sdr_working,
     };
+    use crate::color::ColorOutput;
 
     fn verify_pixel(samples: [f32; 4]) {
         let [r, g, b, a] = samples;
@@ -970,6 +1023,92 @@ mod sdr_storage_tests {
         for a in [0., 0.1, 0.5, 0.999, 1.] {
             verify_pixel([-0., 0.003_130_8, 1.25, a]);
         }
+    }
+
+    #[test]
+    fn srgb_display_bytes_match_output_transform_thresholds_cells_and_pixels() {
+        let storage = SdrStorage::shared();
+        let transform = ColorSettings::default().prepare_output(ColorOutput::default());
+        let reference = |linear: f32| -> u8 {
+            let out = transform.apply(Pixel([linear, 0., 0., 1.]))[0];
+            (out.clamp(0., 1.) * 255.).round_ties_even() as u8
+        };
+        for &threshold in &storage.thresholds {
+            let bits = threshold.to_bits();
+            for value in [bits.saturating_sub(1), bits, bits + 1] {
+                let linear = f32::from_bits(value);
+                assert_eq!(storage.srgb_byte(linear), reference(linear), "{linear:?}");
+            }
+        }
+        for i in 0..=4096 {
+            let value = i as f32 / 4096.;
+            let bits = value.to_bits();
+            for linear in [
+                f32::from_bits(bits.saturating_sub(1)),
+                value,
+                f32::from_bits(bits + 1),
+            ] {
+                assert_eq!(storage.srgb_byte(linear), reference(linear), "{linear:?}");
+            }
+        }
+        let mut bits = 1u32;
+        for _ in 0..65_536 {
+            bits = bits.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let linear = f32::from_bits(bits);
+            assert_eq!(storage.srgb_byte(linear), reference(linear), "{linear:?}");
+        }
+        for linear in [
+            -1.,
+            -0.,
+            0.,
+            f32::MIN_POSITIVE,
+            f32::from_bits(1),
+            1.,
+            2.,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NAN,
+            0.0031308,
+            0.04045,
+        ] {
+            assert_eq!(storage.srgb_byte(linear), reference(linear), "{linear:?}");
+        }
+        let mut state = 0x9e37_79b9u32;
+        let mut next = || {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 8) as f32 / 16_777_216.
+        };
+        let mut pixels = Vec::with_capacity(1024);
+        let mut flat = Vec::with_capacity(4096);
+        for i in 0..1024 {
+            let alpha = match i % 8 {
+                0 => 0.,
+                1 => 1.,
+                2 => 0.5,
+                3 => -0.25,
+                4 => 1.5,
+                5 => f32::NAN,
+                6 => 1e-12,
+                _ => next(),
+            };
+            let pixel = Pixel([next(), next(), next(), alpha]);
+            flat.extend_from_slice(&pixel.0);
+            pixels.push(pixel);
+        }
+        let expected: Vec<u8> = pixels
+            .iter()
+            .flat_map(|p| {
+                transform
+                    .apply(*p)
+                    .map(|v| (v.clamp(0., 1.) * 255.).round_ties_even() as u8)
+            })
+            .collect();
+        let mut actual = vec![0u8; flat.len()];
+        encode_srgb_rgba8_f32(&flat, &mut actual);
+        assert_eq!(actual, expected);
+        actual.fill(0);
+        encode_srgb_rgba8_pixels(&pixels, &mut actual);
+        assert_eq!(actual, expected);
     }
 }
 

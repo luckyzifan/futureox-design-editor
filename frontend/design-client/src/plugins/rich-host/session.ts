@@ -3,6 +3,7 @@ import {
   documentNeedsDerivedLayout, operationsMayNeedLayout, ensureText, decorationRuns,
   applyTextAutoResize, textAutoResizeOf, axisSizing, createCommandCompiler,
 } from './session-compiler'
+import { utf8ByteLength } from '../../shared/encoding'
 import type { PluginCodegenPreference } from './manifest'
 import type { PluginCodegenPreferences, PluginCodegenUnit } from './session-jobs'
 import { createSketchDateFormat } from './sketch-date-format'
@@ -1382,7 +1383,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   function queueStorage(operation: PluginStorageOperation) {
     let bytes = 256
     if (operation.kind === 'set') {
-      if (operation.value.kind === 'json') bytes += new TextEncoder().encode(operation.value.json).byteLength
+      if (operation.value.kind === 'json') bytes += utf8ByteLength(operation.value.json)
       if (operation.value.kind === 'bytes') bytes += operation.value.parts.reduce((sum, part) => sum + part.length, 0)
     }
     if (storageJobs.length >= 64 || storageBytes + bytes > 8 * 1024 * 1024)
@@ -1700,7 +1701,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         const maxUiBytes = mode === 'codegen' && options.offlineCodegenUi === true
           ? PLUGIN_LIMITS.codegenUiBytes
           : PLUGIN_LIMITS.uiBytes
-        const uiBytes = new TextEncoder().encode(html).byteLength
+        const uiBytes = utf8ByteLength(html)
         if (uiBytes > maxUiBytes)
           throw new PluginApiError('plugin_too_large', `Plugin UI is too large (${uiBytes} bytes; the local plugin UI panel limit is ${maxUiBytes} bytes)`)
         const visible = body.visible === undefined ? true : boolean(body.visible, 'visible')
