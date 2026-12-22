@@ -10,6 +10,9 @@ import type { PluginLaunchMode } from './manifest'
 import {
   parseSketchResourceReference, sketchResourcePath,
 } from './sketch-resources'
+import {
+  resolveSketchBundleFilePath, SKETCH_BUNDLE_FILE_READ_MAX_BYTES,
+} from './sketch-bundle-files'
 import type { SketchProcessRequest, SketchProcessRunner } from './sketch-process'
 
 type HostSupportOptions = {
@@ -18,6 +21,7 @@ type HostSupportOptions = {
   command?: string
   sketchCompatibility: boolean
   sketchResources?: ReadonlyMap<string, Uint8Array>
+  sketchBundleFiles?: ReadonlyMap<string, Uint8Array>
   hostLimits: ResolvedPluginHostLimits
   commandCount: () => number
   apply: (fn: () => void) => void
@@ -150,6 +154,21 @@ export function createSketchHostSupport(options: HostSupportOptions) {
           return { handled: true, value: { base64: bytesToBase64(bytes) } }
         }
         return { handled: true, value: { hash: imageResource(body.name).hash } }
+      }
+      if (op === 'sketchBundleFileRead') {
+        if (!options.sketchCompatibility)
+          throw new PluginApiError('unsupported_api', 'Bundled Sketch files are available to local Sketch plugins only')
+        const virtualPath = resolveSketchBundleFilePath(body.path)
+        if (!virtualPath)
+          throw new PluginApiError('invalid_value', 'Sketch bundle file path must stay within Contents/Sketch or Contents/Resources')
+        const bytes = virtualPath.startsWith('Contents/Sketch/')
+          ? options.sketchBundleFiles?.get(virtualPath)
+          : options.sketchResources?.get(virtualPath.slice('Contents/Resources/'.length))
+        if (!bytes) throw new PluginApiError('not_found', 'Sketch bundle file does not exist')
+        const maxBytes = Math.min(SKETCH_BUNDLE_FILE_READ_MAX_BYTES, options.hostLimits.imageBytes)
+        if (bytes.byteLength > maxBytes)
+          throw new PluginApiError('plugin_limit', 'Sketch bundle file exceeds the host read limit')
+        return { handled: true, value: body.probe === true ? { exists: true } : { base64: bytesToBase64(bytes) } }
       }
       if (op === 'sketchProcessExec') {
         if (!options.sketchCompatibility)

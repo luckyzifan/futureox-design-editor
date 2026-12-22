@@ -222,6 +222,7 @@ export class PluginController {
           pluginId: bundle.manifest.id,
           sketchCompatibility: bundle.sketchAdapter === true,
           sketchResources: bundle.sketchAdapter === true ? bundle.sketchResources : undefined,
+          sketchBundleFiles: bundle.sketchAdapter === true ? bundle.sketchBundleFiles : undefined,
           storageScope: effectiveStorageScope,
           command: hooks?.command,
           locale: hooks?.locale,

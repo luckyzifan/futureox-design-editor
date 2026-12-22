@@ -362,16 +362,16 @@ describe('Figma plugin compatibility regressions (#4349, #4348, #4345, #4341, #4
       expect(report.rectangle).toEqual({
         x: true, y: true, width: true, height: true, opacity: true,
         cornerRadius: true, arcData: false, clipsContent: false, strokes: true,
-        rotation: false, layerBlur: false,
+        rotation: true, layerBlur: false,
       })
-      expect(report.ellipse).toMatchObject({ opacity: true, cornerRadius: false, arcData: true, clipsContent: false, strokes: true })
-      expect(report.frame).toMatchObject({ opacity: true, cornerRadius: true, clipsContent: true, strokes: true })
-      expect(report.component).toMatchObject({ opacity: true, cornerRadius: true, clipsContent: true, strokes: true })
-      expect(report.group).toMatchObject({ x: true, opacity: true, cornerRadius: false, clipsContent: false, strokes: false })
-      expect(report.slice).toMatchObject({ x: true, opacity: false, cornerRadius: false, clipsContent: false, strokes: false })
-      expect(report.section).toMatchObject({ x: true, opacity: false, cornerRadius: false, clipsContent: false, strokes: false })
-      expect(report.line).toMatchObject({ opacity: true, cornerRadius: false, strokes: true })
-      expect(report.text).toMatchObject({ opacity: true, cornerRadius: false, strokes: true })
+      expect(report.ellipse).toMatchObject({ opacity: true, cornerRadius: false, arcData: true, clipsContent: false, strokes: true, rotation: true })
+      expect(report.frame).toMatchObject({ opacity: true, cornerRadius: true, clipsContent: true, strokes: true, rotation: true })
+      expect(report.component).toMatchObject({ opacity: true, cornerRadius: true, clipsContent: true, strokes: true, rotation: true })
+      expect(report.group).toMatchObject({ x: true, opacity: true, cornerRadius: false, clipsContent: false, strokes: false, rotation: true })
+      expect(report.slice).toMatchObject({ x: true, opacity: false, cornerRadius: false, clipsContent: false, strokes: false, rotation: true })
+      expect(report.section).toMatchObject({ x: true, opacity: false, cornerRadius: false, clipsContent: false, strokes: false, rotation: false })
+      expect(report.line).toMatchObject({ opacity: true, cornerRadius: false, strokes: true, rotation: true })
+      expect(report.text).toMatchObject({ opacity: true, cornerRadius: false, strokes: true, rotation: true })
       expect(report.page).toEqual({ x: false, opacity: false, clipsContent: false, strokes: false })
       expect(encodeDocumentBinary(ed.authoredDocument)).toEqual(beforeFd)
       expect(ed.canUndo).toBe(false)
@@ -384,13 +384,13 @@ describe('Figma plugin compatibility regressions (#4349, #4348, #4345, #4341, #4
       const temp = figma.createRectangle()
       temp.remove()
       figma.closePlugin(JSON.stringify({
-        x: 'x' in temp, opacity: 'opacity' in temp, cornerRadius: 'cornerRadius' in temp,
+        x: 'x' in temp, rotation: 'rotation' in temp, opacity: 'opacity' in temp, cornerRadius: 'cornerRadius' in temp,
         strokes: 'strokes' in temp, clipsContent: 'clipsContent' in temp, exportSettings: 'exportSettings' in temp,
       }))
     `)))
     try {
       expect(JSON.parse(removedCheck.closeMessage)).toEqual({
-        x: false, opacity: false, cornerRadius: false, strokes: false, clipsContent: false, exportSettings: false,
+        x: false, rotation: false, opacity: false, cornerRadius: false, strokes: false, clipsContent: false, exportSettings: false,
       })
       ed.undo()
       expect(encodeDocumentBinary(ed.authoredDocument)).toEqual(beforeFd)

@@ -7,7 +7,7 @@ import { desktopBridge, type DesktopBridge, type NativePluginHostRequest, type P
 import { interfacePreference, useInterfacePreferences } from '../interface-preference'
 import { figmaDevMode, useFigmaDevMode } from '../figma-dev-mode'
 import { modalKeyDown } from '../modal-keyboard'
-import { acceptedDeclaredPlugins, PLUGIN_HOST_EDITOR_TYPES, type DeclaredPlugin } from './catalog'
+import { acceptedDeclaredPluginsForHost, type DeclaredPlugin } from './catalog'
 import { PLUGIN_API_COVERAGE, pluginApiNotes } from './rich-host/coverage'
 import { PluginApiError } from './rich-host/errors'
 import { pluginBundleFromZip } from './rich-host/load-zip'
@@ -793,7 +793,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     const refresh = () => void list().then(result => {
       if (!live) return
       if (result.status === 'ok') {
-        const accepted = acceptedDeclaredPlugins(result.plugins, PLUGIN_HOST_EDITOR_TYPES)
+        const accepted = acceptedDeclaredPluginsForHost(result.plugins, editorType)
         setEnabled(accepted)
         const ids = new Set(accepted.map(plugin => plugin.id))
         const stored = installedCatalogRef.current
@@ -1354,7 +1354,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
         else setError(text.missing)
         return
       }
-      const fresh = acceptedDeclaredPlugins(result.plugins, PLUGIN_HOST_EDITOR_TYPES)
+      const fresh = acceptedDeclaredPluginsForHost(result.plugins, editorType)
       setEnabled(fresh)
       const refreshed = findPlugin(fresh)
       if (!refreshed) {
