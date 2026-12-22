@@ -7651,7 +7651,8 @@ export class GpuRenderer {
     if (this.driver.name !== 'webgpu' || !this.driver.managed || this.driver.hdr || this.driver.displayMath ||
         this.scene.coherentSamples || this.scene.colorManagement || !this.driver.uploadLinear ||
         !this.managedImageLoader || !paint?.image || paint.sketchBitmapSampling ||
-        this.scene.resolve || this.scene.presentation || this.imageMips || this.sampleIndex !== undefined)
+        this.scene.resolve || this.scene.presentation || this.sampleIndex !== undefined ||
+        (this.imageMips && this.imageLevel(n, paint) !== 0))
       throw Error('Unsupported bounded image Gaussian renderer')
     if (!exactBlendLattice([output]) || output.w < 1 || output.h < 1 ||
         output.w * output.h > 4_194_304)
