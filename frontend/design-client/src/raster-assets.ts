@@ -1,5 +1,5 @@
 import type { DesignDocument, DesignNode, Paint } from './model'
-import { emptySystem, type DesignSystem } from './design-system'
+import type { DesignSystem } from './design-system'
 
 // Internal to one document. Never a URL to fetch or a host resource grant.
 export const RASTER_REF = 'fd-raster:'
@@ -92,7 +92,13 @@ export function copyReferencedRasterAssets(
     }
   }
   if (!refs.size) return
-  const system = target.designSystem ??= emptySystem()
+  const system = target.designSystem ??= {
+    collections: {},
+    variables: {},
+    activeModes: {},
+    styles: {},
+    libraries: {},
+  }
   const table = system.rasterAssets ??= {}
   for (const ref of refs) {
     if (Object.hasOwn(sourceTable, ref)) table[ref] = sourceTable[ref]
