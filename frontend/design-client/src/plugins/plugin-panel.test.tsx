@@ -47,11 +47,11 @@ test('declared plugin records keep the manifest identity and drop paths', () => 
     grant, id: 'local.declared', name: 'Declared', displayName: 'Declared', manifestText,
     editorType: ['figma'], capabilities: [],
   }])
-  const many = Array.from({ length: 40 }, (_, index) => ({
+  const many = Array.from({ length: 70 }, (_, index) => ({
     grant: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
     manifestText: JSON.stringify({ name: `N${index}`, id: `local.n${index}`, api: '1.0.0', main: 'code.js' }),
   }))
-  expect(acceptedDeclaredPlugins(many)).toHaveLength(32)
+  expect(acceptedDeclaredPlugins(many)).toHaveLength(64)
   expect(acceptedDeclaredPlugins(many).some(plugin => JSON.stringify(plugin).includes('root'))).toBe(false)
   const onlyDev = JSON.stringify({ ...JSON.parse(manifestText), editorType: ['dev'] })
   expect(acceptedDeclaredPlugins([{ grant, manifestText: onlyDev }])).toEqual([])

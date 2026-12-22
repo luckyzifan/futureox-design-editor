@@ -18,6 +18,9 @@ export type DeclaredPlugin = {
   manifestPath?: string
 }
 
+// Match the desktop LOCAL_PLUGIN_ENABLE_LIMIT; the real grant integration test
+// checks the two limits together so the renderer cannot silently lose packages.
+const MAX_DECLARED_PLUGINS = 64
 const grantPattern = /^[0-9a-f-]{36}$/
 
 /** Editor types this host can enable. */
@@ -34,7 +37,7 @@ export function acceptedDeclaredPlugins(
   const plugins: DeclaredPlugin[] = []
   const seen = new Set<string>()
   for (const item of value) {
-    if (plugins.length >= 32) break
+    if (plugins.length >= MAX_DECLARED_PLUGINS) break
     if (!item || typeof item !== 'object') continue
     const record = item as Record<string, unknown>
     const grant = record.grant
