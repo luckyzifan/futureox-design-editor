@@ -51,6 +51,7 @@ export const overrideFields = [
   'strokes',
   'strokeWeights',
   'effects',
+  'sketchFade',
   'radii',
   'cornerStyle',
   'cornerStyles',

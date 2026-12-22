@@ -1473,7 +1473,7 @@ export function sketchCssAttributes(
     if (node.kind === 'ellipse') lines.push('border-radius: 50%;')
     else if (node.radii.some(v=>v>0)) {
       const radii = node.radii.every(n=>n===node.radii[0]) ? [node.radii[0]] : node.radii
-      const cornerShapes = { angled: 'bevel', 'inside-square': 'notch', 'inside-arc': 'scoop' } as const
+      const cornerShapes = { rounded: 'round', angled: 'bevel', 'inside-square': 'notch', 'inside-arc': 'scoop' } as const
       // The document stores physical corners clockwise from the top left.
       const shapes = (node.cornerStyles ?? [node.cornerStyle]).map(style => style ? cornerShapes[style] : 'round')
       const smooth = node.smoothing && shapes.includes('round')

@@ -37,7 +37,9 @@ export function applySharedCorners(layer: DesignNode, corners?: SharedCorners) {
  * with different point styles into a common, active profile. */
 export function captureSharedCorners(layer: DesignNode, retained?: SharedCorners): SharedCorners | undefined {
   if (!['rectangle', 'frame'].includes(layer.kind) || layer.cornerStyles) return
-  const code = layer.cornerStyle ? cuts.indexOf(layer.cornerStyle) : layer.smoothing > 0 ? 1 : 0
+  const code = layer.cornerStyle
+    ? (layer.cornerStyle === 'rounded' ? 0 : cuts.indexOf(layer.cornerStyle))
+    : layer.smoothing > 0 ? 1 : 0
   return {
     enabled: true, radii: [...layer.radii], style: code as SharedCorners['style'],
     smoothing: code === 1 ? layer.smoothing : retained?.smoothing ?? .6,

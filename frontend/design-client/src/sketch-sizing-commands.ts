@@ -2,6 +2,7 @@
 import { selectionLocalBounds, selectionParentBounds } from './canvas-view'
 import type { Editor } from './engine'
 import { multiply } from './geometry'
+import { isEffectivelyLocked } from './layer-lock'
 import { container, defaultSizing, type DesignDocument, type DesignNode, type Matrix } from './model'
 import { resizedNode } from './selection-properties'
 
@@ -100,12 +101,12 @@ export function canSizeToFill(
   if (!ids.length) return false
   return ids.every(id => {
     const node = doc.nodes[id]
-    if (!node || node.locked || node.instanceOrigin || node.kind === 'slice') return false
+    if (!node || isEffectivelyLocked(doc, id, parents) || node.instanceOrigin || node.kind === 'slice') return false
     const parentId = parents.get(id)
     if (!parentId) return false
     const parent = doc.nodes[parentId]
     // Top-level canvas nodes have a page as parent (not in doc.nodes); keep disabled.
-    if (!parent || !container(parent) || parent.locked || parent.booleanOperation) return false
+    if (!parent || !container(parent) || isEffectivelyLocked(doc, parentId, parents) || parent.booleanOperation) return false
     return true
   })
 }
@@ -128,7 +129,7 @@ export function sizeSelectionToFill(
       const target = draft.nodes[id]
       const parentId = parents.get(id)
       const parent = parentId ? draft.nodes[parentId] : undefined
-      if (!target || !parent || target.locked || parent.locked) continue
+      if (!target || !parent || isEffectivelyLocked(draft, id, parents) || isEffectivelyLocked(draft, parentId!, parents)) continue
 
       const inActiveStack = isStackContainer(parent) && !target.sizing?.absolute
       if (inActiveStack) {
@@ -145,8 +146,10 @@ export function sizeSelectionToFill(
       const targetH = Math.max(0.01, parent.height)
       const [a, b, c, d, tx, ty] = target.transform
       const axisAligned = Math.abs(a - 1) < 1e-9 && Math.abs(b) < 1e-9 && Math.abs(c) < 1e-9 && Math.abs(d - 1) < 1e-9
+      const needsGeometryScale = target.kind === 'group' || target.kind === 'vector' || target.kind === 'line' ||
+        !!target.network || !!target.vectorGeometry || !!target.textPath || !!target.vectorBrush
 
-      if (axisAligned) {
+      if (axisAligned && !needsGeometryScale) {
         target.transform = [a, b, c, d, fillWidth ? 0 : tx, fillHeight ? 0 : ty]
         if (fillWidth) target.width = targetW
         if (fillHeight) target.height = targetH

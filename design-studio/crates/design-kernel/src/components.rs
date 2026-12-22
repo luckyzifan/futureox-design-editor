@@ -368,6 +368,7 @@ pub const FIELDS: &[&str] = &[
     "strokes",
     "strokeWeights",
     "effects",
+    "sketchFade",
     "radii",
     "cornerStyle",
     "cornerStyles",
@@ -1200,6 +1201,9 @@ fn apply_fields(n: &mut Node, fields: Option<&BTreeMap<String, Value>>) -> Resul
             }
             "effects" => {
                 n.effects = Vec::<crate::scene::Effect>::deserialize(v).map_err(err)?;
+            }
+            "sketchFade" => {
+                n.sketch_fade = Option::<Box<crate::sketch_fade::Fade>>::deserialize(v).map_err(err)?;
             }
             "radii" => {
                 n.radii = <[f64; 4]>::deserialize(v).map_err(err)?;

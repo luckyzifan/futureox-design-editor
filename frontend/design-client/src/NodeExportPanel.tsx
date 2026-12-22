@@ -354,7 +354,9 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
       const parentId = parents.get(current.id)
       const parentNode = parentId ? draft.nodes[parentId] : undefined
       let slice: DesignNode
-      if (parentNode && container(parentNode) && (!parentNode.layout || parentNode.layout.mode === 'none')) {
+      if (parentNode && container(parentNode) && !current.instanceOrigin && !parentNode.instance &&
+          !parentNode.instanceOrigin && !parentNode.componentSet &&
+          (!parentNode.layout || parentNode.layout.mode === 'none')) {
         const box = selectionParentBounds(draft, current.id)
         slice = createNode('slice', box.x, box.y, Math.max(1, box.width), Math.max(1, box.height))
         const at = parentNode.children.indexOf(current.id)

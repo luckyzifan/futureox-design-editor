@@ -198,6 +198,7 @@ pub(super) fn sketch_corner_code(node: &Node, point: bool) -> u8 {
             .flatten()
     });
     match node.corner_style.or(uniform_per_corner) {
+        Some(Rounded) => 0,
         Some(Angled) => 2,
         Some(InsideSquare) => 3,
         Some(InsideArc) if point => 1,

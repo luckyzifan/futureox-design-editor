@@ -126,7 +126,9 @@ import { interactivePath } from './selection-hierarchy'
 import { applySelectionUnwrap, applySelectionWrap, configureSelectionWrapper, prepareSelectionUnwrap, prepareSelectionWrap } from './commands/selection-command'
 import {querySelection,type SelectionQuery} from './selection-queries'
 import { dimensionNudgeCommands, isDimensionNudgeCommand, nudgeSelectionDimensions, selectAllCanvasIds, selectAllForceCanvasIds, selectTopLevelCanvasIds, type DimensionNudgeCommand } from './canvas-workflow-shortcuts'
-import { activateDocumentFonts } from './kernel/picking'
+import { activateDocumentFonts, kernelSvgPaths } from './kernel/picking'
+import { isEffectivelyHidden, isEffectivelyLocked } from './layer-lock'
+import { pathNetwork } from './path-network'
 import { applyPasteOverPlan, planPasteOverSelection } from './paste-over-selection'
 import { getShortcutProfile } from './shortcut-preference'
 import {
@@ -667,10 +669,13 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
     return
   }
   if (command === 'detach-text-on-path') {
-    if (!commitPendingEdits(editor)) return
+    if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
+    const doc = editor.state.doc
+    const parents = allParents(doc)
     const textIds = editor.state.selection.filter(id => {
-      const target = editor.state.doc.nodes[id]
-      return target?.kind === 'text' && !!target.textPath && !target.locked
+      const target = doc.nodes[id]
+      return target?.kind === 'text' && !!target.textPath && !target.instanceOrigin &&
+        !isEffectivelyLocked(doc, id, parents)
     })
     if (textIds.length) {
       editor.update(textIds, target => { delete target.textPath }, '解除路径文本')
@@ -678,18 +683,21 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
     return
   }
   if (command === 'sketch-text-on-path') {
-    if (!commitPendingEdits(editor)) return
+    if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
     const doc = editor.state.doc
-    const selected = editor.state.selection.map(id => doc.nodes[id]).filter((n): n is DesignNode => !!n && !n.locked)
+    const parents = allParents(doc)
+    const selected = editor.state.selection
+      .map(id => doc.nodes[id])
+      .filter((n): n is DesignNode => !!n && !n.instanceOrigin && !isEffectivelyLocked(doc, n.id, parents))
     const isPathShape = (n: DesignNode | undefined): n is DesignNode =>
-      !!n && !['text', 'frame', 'section', 'group', 'slice'].includes(n.kind)
+      !!n && !isEffectivelyHidden(doc, n.id, parents) &&
+      (Boolean(n.booleanOperation) || !['text', 'frame', 'section', 'group', 'slice'].includes(n.kind))
     const textLayer = selected.find(n => n.kind === 'text')
     if (textLayer?.textPath) {
       editor.update([textLayer.id], target => { delete target.textPath }, '解除路径文本')
       return
     }
     if (textLayer) {
-      const parents = allParents(doc)
       const rawParentId = parents.get(textLayer.id)
       const parentNode = rawParentId ? doc.nodes[rawParentId] : undefined
       const parentId = parentNode ? rawParentId : undefined
@@ -707,22 +715,35 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       }
       const shape = explicitShape ?? belowShape
       if (shape) {
-        const nextTransform = parentId
-          ? multiply(inverse(worldMatrix(doc, parentId, parents)), worldMatrix(doc, shape.id, parents))
-          : worldMatrix(doc, shape.id, parents)
-        const network = editableNetwork(shape)
-        editor.change('附加路径文本', draft => {
-          if (draft.schemaVersion < 10) draft.schemaVersion = 10
-          const target = draft.nodes[textLayer.id]
-          if (!target) return
-          target.transform = nextTransform
-          target.width = shape.width
-          target.height = Math.max(shape.height, 40)
-          target.textPath = { network, offset: 0, normal: 0, reverse: false }
-        }, [textLayer.id])
-        return
+        let network: ReturnType<typeof editableNetwork> | undefined
+        try {
+          network = editableNetwork(shape)
+        } catch {
+          const paths = kernelSvgPaths(shape)
+          const pathData = paths?.stroke || paths?.fill
+          if (pathData) network = pathNetwork(pathData)
+        }
+        if (network && network.vertices.length >= 2 && network.edges.length >= 1) {
+          const nextTransform = parentId
+            ? multiply(inverse(worldMatrix(doc, parentId, parents)), worldMatrix(doc, shape.id, parents))
+            : worldMatrix(doc, shape.id, parents)
+          editor.change('附加路径文本', draft => {
+            if (draft.schemaVersion < 10) draft.schemaVersion = 10
+            const target = draft.nodes[textLayer.id]
+            if (!target) return
+            target.transform = nextTransform
+            target.width = shape.width
+            target.height = Math.max(shape.height, 40)
+            target.textPath = { network, offset: 0, normal: 0, reverse: false }
+          }, [textLayer.id])
+          return
+        }
       }
     }
+    if (editor.state.selection.some(id => {
+      const n = doc.nodes[id]
+      return !!n && (!!n.instanceOrigin || isEffectivelyLocked(doc, id, parents))
+    })) return
     editor.set({ tool: 'text-path' })
     return
   }

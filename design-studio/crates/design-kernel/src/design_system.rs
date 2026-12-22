@@ -2343,6 +2343,35 @@ pub(crate) fn resolve_node_with_cache(
     {
         corners.apply(n);
     }
+    if !n.sketch_layer_style_overridden
+        && !overridden("fills")
+        && !overridden("sketchFade")
+        && n.spatial.is_none()
+        && n.repeat.is_none()
+        && n.vector_brush.is_none()
+        && (!n.mask || matches!(n.mask_type.as_deref(), None | Some("alpha") | Some("shape")))
+        && let Some(style_id) = n.style_refs.get("fills")
+        && s.styles.get(style_id).is_some_and(|st| st.kind == "paint")
+    {
+        let raw_fade = s
+            .sketch_containers
+            .get("sharedStyleFades")
+            .and_then(|table| table.get(style_id.as_str()))
+            .or_else(|| {
+                s.sketch_containers
+                    .get("sharedStyleFidelity")
+                    .and_then(|table| table.get(style_id.as_str()))
+                    .and_then(|entry| entry.get("sketchFade"))
+            });
+        if let Some(fade) = raw_fade
+            .and_then(|v| serde_json::from_value::<crate::sketch_fade::Fade>(v.clone()).ok())
+            .filter(|fade| fade.valid())
+        {
+            n.sketch_fade = Some(Box::new(fade));
+        } else if overridden("styleRefs") {
+            n.sketch_fade = None;
+        }
+    }
     let old_width = n.width;
     let old_height = n.height;
     let old_text = n.bindings.contains_key("text").then(|| n.text.clone());

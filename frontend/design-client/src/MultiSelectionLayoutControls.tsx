@@ -13,6 +13,7 @@ import { safeAlignment, setAbsolutePositioning, setLayoutProperties } from './la
 import {
   applyLayoutMode, applyLayoutWrap, applyNodeSizing, notifySizingFixed, type SizingAxis, type SizingNotice,
 } from './layout-sizing'
+import { syncSketchUnpinnedAxes } from './layout-constraints'
 
 const packed = ['start', 'center', 'end'] as const
 const figmaPacked = (value: string) => value === 'center' ? 'unsafe-center' : value === 'end' ? 'unsafe-end' : 'start'
@@ -22,7 +23,7 @@ type BoundKey = 'minWidth' | 'minHeight' | 'maxWidth' | 'maxHeight'
 /** Figma multi-selection layout controls: bulk sizing/bounds, flow item
  * toggles/constraints and shared Auto Layout container properties. Every
  * change is one editor.updateProperties transaction so undo is atomic. */
-export function MultiSelectionLayoutControls({ editor, nodes }: { editor: Editor; nodes: DesignNode[] }) {
+export function MultiSelectionLayoutControls({ editor, nodes, sketch = false }: { editor: Editor; nodes: DesignNode[]; sketch?: boolean }) {
   const { locale, tr } = usePropertyText()
   const doc = editor.state.doc
   const parents = editor.parentMap(doc)
@@ -50,20 +51,39 @@ export function MultiSelectionLayoutControls({ editor, nodes }: { editor: Editor
   const hasRelative = (axis: SizingAxis) => sizing.some(item => item[axis] === 'relative')
   const modeOf = (axis: SizingAxis) => commonValue(sizing.map(item => item[axis]))
   const setMode = (axis: SizingAxis, mode: string) => {
-    if (mode !== 'fixed' && mode !== 'hug' && mode !== 'fill') return
-    commit('修改响应式尺寸', (target, draft) =>
-      applyNodeSizing(draft, target, { [axis]: mode } as Partial<Sizing>, {
-        figma: true, parentId: parents.get(target.id),
-      }))
+    if (mode !== 'fixed' && mode !== 'hug' && mode !== 'fill' && mode !== 'relative') return
+    commit('修改响应式尺寸', (target, draft) => {
+      if (mode === 'relative') {
+        const parent = draft.nodes[parents.get(target.id) ?? '']
+        if (!parent) return
+        const pad = parent.layout && parent.layout.mode !== 'none' ? parent.layout.padding : [0, 0, 0, 0]
+        const span = axis === 'width' ? parent.width - pad[1] - pad[3] : parent.height - pad[0] - pad[2]
+        const ratio = span > 0 ? target[axis] / span : NaN
+        if (!Number.isFinite(ratio) || ratio < 0 || ratio > 100) return
+        const ratioKey = axis === 'width' ? 'widthRatio' : 'heightRatio'
+        return applyNodeSizing(draft, target, { [axis]: 'relative', [ratioKey]: ratio } as Partial<Sizing>, {
+          figma: !sketch, parentId: parents.get(target.id),
+        })
+      }
+      return applyNodeSizing(draft, target, { [axis]: mode } as Partial<Sizing>, {
+        figma: !sketch, parentId: parents.get(target.id),
+      })
+    })
   }
+  const canRelative = sketch && nodes.every(node => {
+    const parent = parentOf(node)
+    return !!parent && parent.kind === 'frame' && !parent.graphic && (!parent.layout || parent.layout.mode !== 'grid')
+  })
   const modeOptions = (axis: SizingAxis): MenuSelectOption<string>[] => {
     const mode = modeOf(axis)
     const options: MenuSelectOption<string>[] = []
     if (mode === undefined) options.push({ value: '', label: tr('混合'), disabled: true })
-    options.push({ value: 'fixed', label: tr('固定') })
-    options.push({ value: 'hug', label: tr('内容自适应'), disabled: !canHug })
-    options.push({ value: 'fill', label: tr('填满容器'), disabled: !canFill })
-    if (mode === 'relative' || hasRelative(axis)) options.push({ value: 'relative', label: tr('相对尺寸 (%)'), disabled: true })
+    options.push({ value: 'fixed', label: sketch && locale !== 'en' ? '已固定' : tr('固定') })
+    options.push({ value: 'hug', label: sketch ? (locale === 'en' ? 'Fit' : '适应') : tr('内容自适应'), disabled: !canHug })
+    options.push({ value: 'fill', label: sketch ? (locale === 'en' ? 'Fill' : '填充') : tr('填满容器'), disabled: !canFill })
+    if (canRelative || mode === 'relative' || hasRelative(axis)) {
+      options.push({ value: 'relative', label: tr('相对尺寸 (%)'), disabled: !canRelative })
+    }
     return options
   }
   const boundField = (key: BoundKey, label: string, caption: string): ReactNode => {
@@ -91,7 +111,7 @@ export function MultiSelectionLayoutControls({ editor, nodes }: { editor: Editor
             const nextValue = trimmed === '' ? (isMin ? 0.01 : 1e7) : Number(trimmed) / targetScale
             const clamped = Math.max(0.01, Math.min(1e7, nextValue))
             return applyNodeSizing(draft, target, { [key]: clamped } as Partial<Sizing>, {
-              figma: true, parentId: parents.get(target.id),
+              figma: !sketch, parentId: parents.get(target.id),
             })
           })
         }} />
@@ -197,6 +217,7 @@ export function MultiSelectionLayoutControls({ editor, nodes }: { editor: Editor
               if (!constraint) return
               commit('修改约束', target => {
                 target.constraints = { horizontal: 'start', vertical: 'start', ...target.constraints, [axis]: constraint }
+                if (sketch) syncSketchUnpinnedAxes(target)
               })
             }} />
         </label>
@@ -209,7 +230,7 @@ export function MultiSelectionLayoutControls({ editor, nodes }: { editor: Editor
             ...(modeCommon === undefined ? [{ value: '', label: tr('混合'), disabled: true }] : []),
             { value: 'horizontal', label: tr('横向') },
             { value: 'vertical', label: tr('纵向') },
-            { value: 'grid', label: tr('网格') },
+            ...(!sketch ? [{ value: 'grid', label: tr('网格') }] : []),
           ]}
           onChange={mode => {
             if (!mode) return

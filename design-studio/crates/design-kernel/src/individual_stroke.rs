@@ -307,7 +307,9 @@ fn build_box_corners(
                 Some(CornerStyle::InsideArc) => vec![CornerSeg::Arc {
                     center: sharp_pt, radius, start: start - sweep, sweep: -sweep,
                 }],
-                None => vec![CornerSeg::Arc { center, radius, start, sweep }],
+                Some(CornerStyle::Rounded) | None => {
+                    vec![CornerSeg::Arc { center, radius, start, sweep }]
+                }
             };
             return CornerPiece { entry, exit, segs };
         }

@@ -21,21 +21,44 @@ type Style = (typeof styles)[number][0]
 const labels = ['左上', '右上', '右下', '左下'] as const
 
 function changeCornerStyle(node: DesignNode, corner: number, next: CornerStyle | 'rounded' | 'smooth') {
-  const base = node.cornerStyle ?? null
+  const base: CornerStyle | null = node.cornerStyle ?? null
   const styles: NonNullable<DesignNode['cornerStyles']> = node.cornerStyles
     ? [...node.cornerStyles] : [base, base, base, base]
-  const shape: CornerStyle | null = next === 'rounded' || next === 'smooth' ? null : next
-  styles[corner] = shape
   if (next === 'smooth') {
-    node.smoothing = node.smoothing > 0 ? node.smoothing : 0.6
+    if (!(node.smoothing > 0)) {
+      // Switching one corner from rounded to smooth must preserve the other
+      // rounded corners explicitly instead of making all four corners smooth (#5151).
+      for (let i = 0; i < 4; i++) {
+        if (i !== corner && styles[i] === null) styles[i] = 'rounded'
+      }
+      node.smoothing = 0.6
+    }
+    styles[corner] = null
   } else if (next === 'rounded') {
-    node.smoothing = 0
+    if (node.smoothing > 0) {
+      // Keep node.smoothing for the remaining smooth corners; mark only this
+      // corner as explicit circular `'rounded'` unless all four are non-smooth.
+      styles[corner] = 'rounded'
+    } else {
+      styles[corner] = null
+    }
+  } else {
+    styles[corner] = next
   }
-  if (styles.every(s => s === shape)) {
+  const hasSmooth = node.smoothing > 0 && styles.some(s => s === null)
+  if (!hasSmooth) {
+    node.smoothing = 0
+    for (let i = 0; i < 4; i++) {
+      if (styles[i] === 'rounded') styles[i] = null
+    }
+  }
+  const first = styles[0]
+  if (styles.every(s => s === first)) {
     delete node.cornerStyles
-    if (shape) { node.cornerStyle = shape; node.smoothing = 0 }
+    if (first && first !== 'rounded') { node.cornerStyle = first; node.smoothing = 0 }
     else delete node.cornerStyle
   } else {
+    delete node.cornerStyle
     node.cornerStyles = styles
   }
 }

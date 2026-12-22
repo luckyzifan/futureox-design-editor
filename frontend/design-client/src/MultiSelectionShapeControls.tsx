@@ -1,9 +1,22 @@
 import { useState, type ReactNode } from 'react'
+import { AppSelect, type AppSelectOption } from './AppSelect'
+import { MAX_SKETCH_RADIUS, toggleSketchMaxRadius } from './canvas-material-handles'
 import { MixedNumberField } from './MixedNumberField'
 import { propertyExpression } from './numeric-expression'
-import { MAX_SHAPE_POINTS, type DesignNode } from './model'
+import { MAX_SHAPE_POINTS, type CornerStyle, type DesignNode } from './model'
 import type { PropertyUnitReader } from './property-units'
 import { commonValue } from './selection-properties'
+import { usePropertyText } from './property-interface-messages'
+
+const SKETCH_CORNER_STYLES = [
+  ['auto', 'Auto', '自动'],
+  ['rounded', 'Rounded', '圆角'],
+  ['smooth', 'Smooth', '平滑'],
+  ['angled', 'Angled', '成角度的'],
+  ['inside-square', 'Inside Square', '内直角'],
+  ['inside-arc', 'Inside Arc', '内弧'],
+] as const
+type SketchCornerStyleOption = (typeof SKETCH_CORNER_STYLES)[number][0]
 
 const CORNER_LABELS = ['左上', '右上', '右下', '左下'] as const
 const CORNER_CAPTIONS = ['⌜', '⌝', '⌟', '⌞'] as const
@@ -25,6 +38,8 @@ export function MultiSelectionCornerControls({
   update: MultiUpdate
   leadingField: ReactNode
 }) {
+  const { locale } = usePropertyText()
+  const en = locale === 'en'
   const selectionKey = nodes.map(node => node.id).join(',')
   const [toggleState, setToggleState] = useState<{ key: string; open: boolean } | null>(null)
   const cornerRadii = nodes.map(node => node.radii.map(radius => radius * readUnits(node.id).style))
@@ -34,9 +49,50 @@ export function MultiSelectionCornerControls({
   const smoothings = nodes.map(node => (node.smoothing ?? 0) * 100)
   const sharedSmoothing = commonValue(smoothings)
   const cornerOrder = sketch ? ([0, 1, 2, 3] as const) : ([0, 1, 3, 2] as const)
+  const nodeCornerStyle = (node: DesignNode): SketchCornerStyleOption | 'mixed' =>
+    node.autoCorners ? 'auto' : node.cornerStyles ? 'mixed' : (node.cornerStyle ?? (node.smoothing > 0 ? 'smooth' : 'rounded'))
+  const sharedCornerStyle = commonValue(nodes.map(nodeCornerStyle)) ?? 'mixed'
+  const sketchCornerStyleOptions: AppSelectOption<SketchCornerStyleOption | 'mixed'>[] = [
+    ...(sharedCornerStyle === 'mixed' ? [{ value: 'mixed' as const, label: tr('混合'), disabled: true }] : []),
+    ...SKETCH_CORNER_STYLES.map(([value, english, chinese]) => ({ value, label: en ? english : chinese })),
+  ]
+  const allMaxRadius = nodes.every(node => node.radii.every(radius => radius >= MAX_SKETCH_RADIUS))
 
   return (
     <>
+      {sketch && (
+        <div className="sketch-multi-corner-style" data-testid="multi-sketch-corner-style">
+          <AppSelect<SketchCornerStyleOption | 'mixed'>
+            ariaLabel={en ? 'Corner style' : '圆角样式'}
+            value={sharedCornerStyle}
+            minMenuWidth={140}
+            options={sketchCornerStyleOptions}
+            onChange={next => {
+              if (next === 'mixed') return
+              update('批量修改圆角样式', node => {
+                delete node.cornerStyles
+                if (next === 'auto') {
+                  node.autoCorners = true
+                  return
+                }
+                delete node.autoCorners
+                if (next === 'smooth' || next === 'rounded') delete node.cornerStyle
+                else node.cornerStyle = next as CornerStyle
+                node.smoothing = next === 'smooth' ? (node.smoothing || 0.6) : 0
+              })
+            }}
+          />
+          <button
+            type="button"
+            data-testid="multi-sketch-max-radius"
+            aria-label={en ? 'Toggle maximum corner radius' : '切换最大圆角'}
+            aria-pressed={allMaxRadius}
+            onClick={() => update('最大圆角', node => { toggleSketchMaxRadius(node) })}
+          >
+            {en ? 'Max' : '最大'}
+          </button>
+        </div>
+      )}
       <div className={sketch ? undefined : 'figma-appearance-row multi-appearance-row'}>
         {leadingField}
         <MixedNumberField

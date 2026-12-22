@@ -1,6 +1,7 @@
 import type { Bounds, CurveCommand, DesignDocument, DesignNode, Matrix, Paint, Point } from './model'
 import { allParents, apply, around, inverse, multiply, scene, unionBounds, worldMatrix, type ParentMap } from './geometry'
 import { selectionLocalBounds } from './canvas-view'
+import { MAX_SKETCH_RADIUS } from './canvas-material-handles'
 import { numericExpression } from './numeric-expression'
 import { clamp } from './shared/format-helpers'
 
@@ -147,8 +148,12 @@ function bakedStyle(n: DesignNode, factor: number, parentScaled = false, frameAn
   if (n.spatial) patch.spatial = scaledSpatial(n.spatial, factor)
   const fills = scaledPaints(n.fills, factor)
   if (fills) patch.fills = fills
-  if (n.radii.some(value => value !== 0)) patch.radii = n.radii.map(value => value * factor) as DesignNode['radii']
-  if (n.cornerRadius) patch.cornerRadius = n.cornerRadius * factor
+  // MAX_SKETCH_RADIUS (1e7) is Sketch's "Max" capsule corner sentinel, not a
+  // literal pixel radius; scaling it either overflows 1e7 or destroys Max (#5151).
+  const scaleRadius = (value: number) =>
+    value >= MAX_SKETCH_RADIUS ? MAX_SKETCH_RADIUS : clamp(value * factor, 0, MAX_SKETCH_RADIUS)
+  if (n.radii.some(value => value !== 0)) patch.radii = n.radii.map(scaleRadius) as DesignNode['radii']
+  if (n.cornerRadius) patch.cornerRadius = scaleRadius(n.cornerRadius)
   if (n.strokeWeights) patch.strokeWeights = n.strokeWeights.map(value => clamp(value * factor, 0, 10000)) as NonNullable<DesignNode['strokeWeights']>
   if (n.network) patch.network = scaleNetwork(n.network, factor)
   if (n.vectorGeometry) {
@@ -161,7 +166,7 @@ function bakedStyle(n: DesignNode, factor: number, parentScaled = false, frameAn
         cornerSource: {
           ...geometry.cornerSource,
           network: scaleNetwork(geometry.cornerSource.network, factor),
-          radii: geometry.cornerSource.radii.map(radius => radius * factor),
+          radii: geometry.cornerSource.radii.map(scaleRadius),
         },
       } : {}),
     }

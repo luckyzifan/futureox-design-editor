@@ -1,6 +1,8 @@
 import { cloneValue } from './draft'
 import type { DesignSystem } from './design-system'
 import { stroke, type DesignDocument, type DesignNode } from './model'
+import { applySharedCorners } from './sketch-shared-corners'
+import { readSharedStyleFade } from './sketch-shared-fade'
 
 export type SharedStyleField = 'fills' | 'strokes' | 'textStyle' | 'effects' | 'layoutGrids'
 export type SharedStyleRecord = DesignSystem['styles'][string]
@@ -109,8 +111,12 @@ function sharedStyleClearedFields(field: SharedStyleField, style: SharedStyleRec
   const fields: string[] = [field]
   if (field === 'textStyle') fields.push('fontSize')
   if (field === 'fills') {
+    fields.push('sketchLayerStyleOverridden', 'sketchFade')
     if (style.strokes?.length) fields.push('strokes')
     if (style.effects?.length) fields.push('effects')
+    if (style.sketchCorners?.enabled) {
+      fields.push('radii', 'smoothing', 'autoCorners', 'cornerStyle', 'cornerStyles')
+    }
   }
   return fields
 }
@@ -144,7 +150,17 @@ export function applySharedStyleInDraft(
     }
   }
   target.styleRefs = { ...target.styleRefs, [field]: styleId }
-  if (field === 'fills') delete target.sketchLayerStyleOverridden
+  if (field === 'fills') {
+    delete target.sketchLayerStyleOverridden
+    applySharedCorners(target, style.sketchCorners)
+    const sharedFade = readSharedStyleFade(doc, styleId)
+    if (sharedFade) {
+      target.sketchFade = cloneValue(sharedFade)
+      if (doc.schemaVersion < 38) doc.schemaVersion = 38
+    } else {
+      delete target.sketchFade
+    }
+  }
   if (field === 'layoutGrids') delete target.layoutGrid
 
   const ownerId = target.instanceOrigin?.owner ?? (target.instance && !target.instanceOrigin ? target.id : undefined)

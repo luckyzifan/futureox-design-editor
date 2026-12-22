@@ -46,6 +46,7 @@ import { isEffectivelyLocked } from './layer-lock'
 import { definitionOwner } from './components'
 import { dispatchEditorCommand } from './editor-commands'
 import { sketchSelectionCommands } from './canvas-menu-model'
+import { sketchSymbolSelection } from './sketch-symbol'
 import { MultiSelectionCornerControls, MultiSelectionPrimitiveFields } from './MultiSelectionShapeControls'
 import { Crosshair, Eye, EyeOff, LayoutTemplate, Link2, LockKeyhole, RotateCw, Unlink2, UnlockKeyhole } from 'lucide-react'
 import { LayerVariableModes } from './LayerVariableModes'
@@ -478,12 +479,14 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
         {rotationControls}
         {sketch && <>{dimensions}{primitiveShapeControls}{textSizing}</>}
       </section>
-      {!sketch && <section className="layout-panel" data-property-section="layout">
-        <h3>{tr('布局')}<span className="inspector-heading-actions"><button type="button" disabled={structureDisabled || hasSection}
+      <section className="layout-panel" data-property-section="layout">
+        <h3>{tr('布局')}{!sketch && <span className="inspector-heading-actions"><button type="button" disabled={structureDisabled || hasSection}
           aria-label={tr('添加自动布局')} title={tr('添加自动布局')}
-          onClick={() => void dispatchEditorCommand(editor, 'auto-layout')}><LayoutTemplate size={15} /></button></span></h3>
-        {dimensions}{primitiveShapeControls}<MultiSelectionLayoutControls editor={editor} nodes={nodes} />{textSizing}
-      </section>}
+          onClick={() => void dispatchEditorCommand(editor, 'auto-layout')}><LayoutTemplate size={15} /></button></span>}</h3>
+        {!sketch && <>{dimensions}{primitiveShapeControls}</>}
+        <MultiSelectionLayoutControls editor={editor} nodes={nodes} sketch={sketch} />
+        {!sketch && textSizing}
+      </section>
       </fieldset>
       </fieldset>
       </fieldset>
@@ -655,7 +658,8 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
         {sketch && <button type="button" disabled={structureDisabled} onClick={() => editor.autoLayout()}>{en ? 'Add Stack' : '添加层叠'}</button>}
         {nodes.some(n => n.repeat !== undefined) && <button type="button" disabled={structureDisabled} onClick={() => editor.bakeSelectionRepeats()}>{tr("烘焙重复变换")}</button>}
         <button type="button" disabled={structureDisabled} onClick={() => editor.group()}>{tr("编组")}</button>
-        {sketch && <button type="button" disabled={structureDisabled} onClick={() => editor.createComponent()}>{tr("创建组件")}</button>}
+        {sketch && <button type="button" disabled={structureDisabled || !sketchSymbolSelection(editor).length}
+          onClick={() => void dispatchEditorCommand(editor, 'create-component')}>{tr("创建组件")}</button>}
         {nodes.every((node) => node.component) && <button type="button" disabled={structureDisabled} onClick={() => editor.combineVariants()}>{tr("组合为变体")}</button>}
       </div></section>
       {sketch && nodes.every(node => node.component) && <SketchSourceOverrideSettings editor={editor} sources={nodes} />}

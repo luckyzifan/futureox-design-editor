@@ -166,7 +166,7 @@ export type Paint = {
 }
 export type WidthPoint = { position: number; left: number; right: number }
 export type DynamicStroke = { frequency: number; wiggle: number; smoothen: number; seed?: number }
-export type CornerStyle = 'angled' | 'inside-square' | 'inside-arc'
+export type CornerStyle = 'rounded' | 'angled' | 'inside-square' | 'inside-arc'
 export type StrokeMarker = 'none' | 'arrow' | 'triangle' | 'reversed-triangle' | 'circle' | 'diamond' | 'square' | 'bar'
 export type Stroke = {
   /** Sketch widths per border, clockwise from the top. */
@@ -1940,8 +1940,8 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
       ) ||
       (n.autoCorners !== undefined && typeof n.autoCorners !== 'boolean') ||
       (n.cornerStyles !== undefined && (!Array.isArray(n.cornerStyles) || n.cornerStyles.length !== 4 ||
-        !Array.from(n.cornerStyles).every(style => style === null || ['angled','inside-square','inside-arc'].includes(style)))) ||
-      (n.cornerStyle !== undefined && !['angled', 'inside-square', 'inside-arc'].includes(n.cornerStyle)) ||
+        !Array.from(n.cornerStyles).every(style => style === null || ['rounded','angled','inside-square','inside-arc'].includes(style)))) ||
+      (n.cornerStyle !== undefined && !['rounded', 'angled', 'inside-square', 'inside-arc'].includes(n.cornerStyle)) ||
       !Array.isArray(n.radii) ||
       n.radii.length !== 4 ||
       !n.radii.every((v) => finite(v, 0)) ||

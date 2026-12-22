@@ -34,11 +34,22 @@ function addresses(document: DesignDocument) {
       const match = map.get(id.toLowerCase())
       if (!match) return
       node = match.node
-      names = [...names, ...match.names]
-      if (index === parts.length - 1) continue
+      if (index === parts.length - 1) {
+        names = [...names, ...match.names]
+        continue
+      }
       const nestedSource = node.instance && document.nodes[node.instance.componentId]
-      if (!nestedSource?.component) return
-      root = nestedSource
+      if (nestedSource?.component) {
+        names = [...names, ...match.names]
+        root = nestedSource
+      } else if (node.children.length > 0) {
+        // Non-instance container (group/frame/stack) inside the same master:
+        // keep resolving the next segment inside `root` without duplicating
+        // container names in the display path (#5151).
+        continue
+      } else {
+        return
+      }
     }
     return node ? { node, names } : undefined
   }
@@ -71,6 +82,7 @@ export function sketchSourceOverrideInventory(document: DesignDocument, source: 
     // A freshly created symbol has no promoted Figma properties yet. Sketch
     // still exposes every text/image/symbol slot as a Can Override checkbox.
     if (!entries.length) {
+      const visitedSources = new Set<string>([source.id])
       const visit = (id: string, path: string[]) => {
         const child = document.nodes[id]
         if (!child || child.instanceOrigin) return
@@ -82,9 +94,20 @@ export function sketchSourceOverrideInventory(document: DesignDocument, source: 
           entries.push({ _class: 'overrideProperty', overrideName, canOverride: true })
         }
         if (child.kind === 'text') native('stringValue')
-        if (child.instance) native('symbolID')
-        else if (child.fills.some(fill => fill.kind === 'image')) native('image')
-        for (const nested of child.children) visit(nested, [...path, id])
+        if (child.instance) {
+          native('symbolID')
+          const nestedSource = document.nodes[child.instance.componentId]
+          if (nestedSource?.component && !visitedSources.has(nestedSource.id)) {
+            visitedSources.add(nestedSource.id)
+            for (const nestedChild of nestedSource.children) visit(nestedChild, [...path, id])
+            visitedSources.delete(nestedSource.id)
+          }
+          return
+        }
+        if (child.fills.some(fill => fill.kind === 'image')) native('image')
+        // Plain groups/frames/stacks stay in the same symbol namespace; only
+        // nested symbol instances add a `/` segment (#5151).
+        for (const nested of child.children) visit(nested, path)
       }
       for (const child of source.children) visit(child, [])
     }

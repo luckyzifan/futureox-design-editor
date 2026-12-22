@@ -1615,11 +1615,12 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 </button>
               ))}
             </div>
-            {(n.booleanOperation === 'compoundNonzero' || n.booleanOperation === 'compoundEvenodd') && (
+            {(uiMode === 'sketch' || n.booleanOperation === 'compoundNonzero' || n.booleanOperation === 'compoundEvenodd') && (
               <AppSelect<NonNullable<DesignNode['booleanOperation']>>
                 ariaLabel={tr("布尔运算")}
                 minMenuWidth={180}
                 value={n.booleanOperation}
+                disabled={s.busy || editor.interactionActive || layerLocked}
                 options={[
                   { value: 'compoundNonzero', label: tr("复合路径（非零绕组）") },
                   { value: 'compoundEvenodd', label: tr("复合路径（奇偶规则）") },
@@ -1629,9 +1630,10 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   })),
                 ]}
                 onChange={(value) =>
-                  update((target) => {
+                  update((target, draft) => {
+                    if (value.startsWith('compound') && draft.schemaVersion < 16) draft.schemaVersion = 16
                     target.booleanOperation = value
-                  })
+                  }, '切换布尔运算')
                 }
               />
             )}

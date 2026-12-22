@@ -128,9 +128,11 @@ export function prepareBooleanCreate(doc: DesignDocument, ids: readonly string[]
   const { locale, uiMode } = interfacePreference.getSnapshot()
   wrapper.name = options.name ?? booleanLayerName(options.operation, locale, uiMode)
   wrapper.booleanOperation = options.operation
-  // Scene children are bottom-to-top. Figma semantics: only subtract takes the
-  // bottom base style; union/intersect/exclude inherit the front-most operand.
-  const styleSourceId = options.operation === 'subtract' ? wrap.ids[0] : wrap.ids[wrap.ids.length - 1]
+  // Scene children are bottom-to-top. Sketch 2026.4.2 inherits the bottom-most
+  // base layer's style for all boolean operations; Figma only does so for subtract (#5151).
+  const styleSourceId = uiMode === 'sketch' || options.operation === 'subtract'
+    ? wrap.ids[0]
+    : wrap.ids[wrap.ids.length - 1]
   const source = doc.nodes[styleSourceId]
   const parents = allParents(doc)
   wrapper.fills = bakePaintsForTarget(doc, wrap.parent, parents, source, source.fills, wrapper)

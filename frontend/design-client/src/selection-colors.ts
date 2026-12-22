@@ -1,5 +1,6 @@
 import type { DesignDocument, DesignNode } from './model'
 import { parseColorInput, parseHex, parsePickerColor } from './color-field'
+import { sketchSourceDisabledFields, sketchSourceOverrideInventory } from './sketch-source-overrides'
 
 const CANONICAL_UNIT = String.raw`[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?`
 const CANONICAL_COLOR_FN = new RegExp(
@@ -50,7 +51,7 @@ function canonicalSelectionColor(color: string): string {
   return `raw|${trimmed.toLowerCase()}`
 }
 
-export type ColorUse = { id: string; path: string; field: string; linked: boolean; paintOpacity?: number }
+export type ColorUse = { id: string; path: string; field: string; linked: boolean; paintOpacity?: number; overrideLocked?: boolean }
 export type SelectionColor = { color: string; uses: ColorUse[]; variable?: string; styleId?: string; opacityKey?: string }
 export type SelectionColorsOptions = {
   separateVariables?: boolean
@@ -111,8 +112,40 @@ export function selectionColors(
       const canonical = canonicalColor(color)
       const binding = n.bindings?.[path]
       const variable = separateVariables && binding && document.designSystem?.variables[binding]?.kind === 'color' ? binding : undefined
-      const rawStyleId = !variable && separateStyles ? (field === 'textRuns' ? n.styleRefs?.text : n.styleRefs?.[field]) : undefined
+      const textStyleOwnsFill = n.kind === 'text' && field === 'fills' && !n.styleRefs?.fills && !!n.styleRefs?.textStyle && (() => {
+        const ts = document.designSystem?.styles[n.styleRefs!.textStyle]
+        return ts?.kind === 'text' && (ts.value as { includeColor?: boolean } | undefined)?.includeColor !== false
+      })()
+      const resolvedStyleRef = (field === 'textRuns' || textStyleOwnsFill)
+        ? n.styleRefs?.textStyle
+        : n.styleRefs?.[field]
+      const rawStyleId = !variable && separateStyles ? resolvedStyleRef : undefined
       const styleId = rawStyleId && document.designSystem?.styles[rawStyleId] ? rawStyleId : undefined
+      let overrideLocked = false
+      if (n.instanceOrigin) {
+        const owner = document.nodes[n.instanceOrigin.owner]
+        const source = owner?.instance ? document.nodes[owner.instance.componentId] : undefined
+        if (source?.component) {
+          const disabledList = source.component.disabledOverrides ?? []
+          const originKey = n.instanceOrigin.key
+          const topKey = originKey.split('/')[0]
+          if (disabledList.includes(originKey) || disabledList.includes(topKey)) {
+            overrideLocked = true
+          } else {
+            const inv = sketchSourceOverrideInventory(document, source)
+            if (inv && inv.rows.length > 0 && inv.rows.every(row => !row.enabled)) {
+              overrideLocked = true
+            } else {
+              const dis = sketchSourceDisabledFields(document, source, n.instanceOrigin.source)
+              if (dis.has('fillColor') || dis.has('tintColor') ||
+                  (n.kind === 'text' && (dis.has('textStyle') || dis.has('stringValue'))) ||
+                  (n.kind !== 'text' && dis.has('layerStyle'))) {
+                overrideLocked = true
+              }
+            }
+          }
+        }
+      }
       const finiteOpacity = paintOpacity !== undefined && Number.isFinite(paintOpacity)
       const normOpacity = finiteOpacity ? Number(paintOpacity!.toFixed(4)) : 1
       const useOpacityBucket = variable ? splitVariableOpacity : splitOpacity
@@ -135,8 +168,9 @@ export function selectionColors(
         id,
         path,
         field,
-        linked: !!binding || !!n.styleRefs?.[field] || (field === 'textRuns' && !!n.styleRefs?.text),
+        linked: !!binding || !!n.styleRefs?.[field] || ((field === 'textRuns' || textStyleOwnsFill) && !!n.styleRefs?.textStyle),
         ...(finiteOpacity ? { paintOpacity: normOpacity } : {}),
+        ...(overrideLocked ? { overrideLocked: true } : {}),
       })
     }
     const paint = (p: DesignNode['fills'][number], path: string, field: string) => {
@@ -166,10 +200,17 @@ export function selectionColors(
 
 export function replaceSelectionColor(node: DesignNode, uses: ColorUse[], color: string, detach = false) {
   for (const use of uses.filter(use => use.id === node.id)) {
+    if (use.overrideLocked) throw new Error('此组件属性已禁用覆盖')
     if (use.linked && !detach) throw new Error('请先将引用颜色转为本地颜色')
     if (detach) {
       if (node.bindings) { delete node.bindings[use.path]; if (!Object.keys(node.bindings).length) delete node.bindings }
-      if (node.styleRefs) { delete node.styleRefs[use.field]; if (!Object.keys(node.styleRefs).length) delete node.styleRefs }
+      if (node.styleRefs) {
+        delete node.styleRefs[use.field]
+        if (use.field === 'textRuns' || (node.kind === 'text' && use.field === 'fills')) {
+          delete node.styleRefs.textStyle
+        }
+        if (!Object.keys(node.styleRefs).length) delete node.styleRefs
+      }
       if (use.field === 'fills') delete node.sketchLayerStyleOverridden
     }
     const path = use.path.split('.'), last = path.pop()!

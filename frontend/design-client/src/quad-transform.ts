@@ -19,7 +19,12 @@ export function quadAffine(width: number, height: number, quad: Quad): Matrix | 
   // Corners are clockwise: origin, width, height, then the fourth point.
   const predicted = { x: u.x + q3.x - o.x, y: u.y + q3.y - o.y }
   if (!close(predicted, v)) return null
-  return [(u.x - o.x) / width, (u.y - o.y) / width, (q3.x - o.x) / height, (q3.y - o.y) / height, o.x, o.y]
+  const a = (u.x - o.x) / width
+  const b = (u.y - o.y) / width
+  const c = (q3.x - o.x) / height
+  const d = (q3.y - o.y) / height
+  if (Math.abs(a * d - b * c) <= EPS) return null
+  return [a, b, c, d, o.x, o.y]
 }
 
 /** Strict convexity check: rejects self-intersecting (bowtie), collinear, or concave quads (#4944). */
@@ -103,6 +108,10 @@ function flatPaints(node: DesignNode) {
     .every(paint => !paint.visible || paint.kind === 'solid')
 }
 
+export function canPerspectiveQuad(node: DesignNode): boolean {
+  return !!straightNetwork(node) && flatPaints(node)
+}
+
 /** Apply a Sketch-style four-corner Transform. A parallelogram is an affine
  * placement and stays editable for every layer kind. A true perspective quad
  * is exact only for a flat-coloured straight polygon; frames, text, bitmaps,
@@ -151,5 +160,41 @@ export function quadTransformPatch(node: DesignNode, quad: Quad): Partial<Design
 
 export function movedQuad(quad: Quad, index: number, point: Point): Quad {
   return quad.map((corner, at) => at === index ? point : corner) as unknown as Quad
+}
+
+/** Parallelogram-preserving corner move for affine-only layers (frames, text,
+ * groups, images, ellipses, rounded shapes, gradients). Translates the dragged
+ * corner together with its neighbor along `axis` so the opposite edge stays
+ * anchored and `quadAffine` remains exact (#5151). */
+export function movedAffineQuad(
+  quad: Quad,
+  index: number,
+  point: Point,
+  axis?: 'horizontal' | 'vertical',
+): Quad {
+  const origin = quad[index]
+  const dx = point.x - origin.x
+  const dy = point.y - origin.y
+  const chosen = axis ?? (Math.abs(dx) >= Math.abs(dy) ? 'horizontal' : 'vertical')
+  const horizontalPair = [1, 0, 3, 2] as const
+  const verticalPair = [3, 2, 1, 0] as const
+  const paired = chosen === 'horizontal' ? horizontalPair[index] : verticalPair[index]
+  return quad.map((corner, at) => {
+    if (at === index) return point
+    if (at === paired) return { x: corner.x + dx, y: corner.y + dy }
+    return corner
+  }) as unknown as Quad
+}
+
+/** Parallelogram-preserving edge drag (`0=top, 1=right, 2=bottom, 3=left`). */
+export function movedQuadEdge(quad: Quad, edgeIndex: number, midpoint: Point): Quad {
+  const a = edgeIndex & 3
+  const b = (edgeIndex + 1) & 3
+  const currentMid = { x: (quad[a].x + quad[b].x) / 2, y: (quad[a].y + quad[b].y) / 2 }
+  const dx = midpoint.x - currentMid.x
+  const dy = midpoint.y - currentMid.y
+  return quad.map((corner, at) => (at === a || at === b)
+    ? { x: corner.x + dx, y: corner.y + dy }
+    : corner) as unknown as Quad
 }
 

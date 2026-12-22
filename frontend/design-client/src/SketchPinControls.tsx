@@ -4,7 +4,7 @@ import { selectionLocalBounds } from './canvas-view'
 import { dispatchEditorCommand } from './editor-commands'
 import type { Editor } from './engine'
 import { allParents } from './geometry'
-import { editSketchPin, setSketchPinPreset } from './layout-constraints'
+import { editSketchPin, setSketchPinPreset, syncSketchUnpinnedAxes } from './layout-constraints'
 import { applyNodeSizing } from './layout-sizing'
 import type { DesignNode } from './model'
 import { usePropertyText } from './property-interface-messages'
@@ -74,7 +74,17 @@ export function SketchPinControls({ editor, node, disabled }: { editor: Editor; 
         title={axis === 'width' ? tr('固定宽度') : tr('固定高度')} disabled={disabled}
         onClick={() => editor.updateProperties([node.id], (target, doc) => {
           const current = target.sizing?.[axis] ?? 'fixed'
-          if (current === 'fixed') {
+          if (target.constraints?.[cAxis] === 'stretch') {
+            // Un-stretch opposite edge pins so clicking W/H genuinely fixes size (#5151).
+            target.constraints = {
+              ...target.constraints,
+              horizontal: target.constraints?.horizontal ?? 'scale',
+              vertical: target.constraints?.vertical ?? 'scale',
+              [cAxis]: 'start',
+            }
+            syncSketchUnpinnedAxes(target)
+            if (current !== 'fixed') applyNodeSizing(doc, target, { [axis]: 'fixed' })
+          } else if (current === 'fixed') {
             const parent = doc.nodes[allParents(doc).get(target.id) || '']
             const parentSpan = parent
               ? (parent.kind === 'group' ? selectionLocalBounds(doc, parent.id)[axis] : parent[axis])

@@ -281,6 +281,51 @@ function SketchSymbolOverridesSection({
   })
   const hasAnyOverride = instanceHasChanges(doc, instance.id)
   if (!overridable.length) return null
+  const resetOverrideToDefault = (child: DesignNode, kind: 'textStyle' | 'layerStyle' | 'colorVar', label: string) => {
+    if (locked) return
+    editor.change(label, draft => {
+      const liveChild = draft.nodes[child.id]
+      const ownerId = liveChild?.instanceOrigin?.owner
+      const key = liveChild?.instanceOrigin?.key
+      const owner = ownerId ? draft.nodes[ownerId] : undefined
+      if (!ownerId || !owner?.instance || !key) return
+      const existing = owner.instance.overrides[key]
+      if (!existing) return
+      const nextFields: Record<string, unknown> = { ...existing }
+      const sourceNode = instanceDescendantSource(draft, child.id)
+      const syncMapField = (mapKey: 'styleRefs' | 'bindings', subKey: string) => {
+        if (!nextFields[mapKey] || typeof nextFields[mapKey] !== 'object' || Array.isArray(nextFields[mapKey])) return
+        const nextMap = { ...(nextFields[mapKey] as Record<string, string>) }
+        const masterMap = (sourceNode?.[mapKey] ?? {}) as Record<string, string>
+        if (masterMap[subKey] !== undefined) nextMap[subKey] = masterMap[subKey]
+        else delete nextMap[subKey]
+        const sameAsMaster = Object.keys(nextMap).length === Object.keys(masterMap).length &&
+          Object.keys(nextMap).every(k => nextMap[k] === masterMap[k])
+        if (sameAsMaster) delete nextFields[mapKey]
+        else nextFields[mapKey] = nextMap
+      }
+      if (kind === 'textStyle') {
+        delete nextFields.textStyle
+        delete nextFields.fontSize
+        delete nextFields.textRuns
+        syncMapField('styleRefs', 'textStyle')
+      } else if (kind === 'layerStyle') {
+        for (const field of [
+          'fills', 'strokes', 'effects', 'radii', 'smoothing',
+          'autoCorners', 'cornerStyle', 'cornerStyles', 'sketchFade', 'sketchLayerStyleOverridden',
+        ]) {
+          delete nextFields[field]
+        }
+        syncMapField('styleRefs', 'fills')
+      } else if (kind === 'colorVar') {
+        syncMapField('bindings', 'fills.0.color')
+      }
+      const overrides = { ...owner.instance.overrides }
+      if (Object.keys(nextFields).length) overrides[key] = nextFields as (typeof overrides)[string]
+      else delete overrides[key]
+      draft.nodes[ownerId] = { ...owner, instance: { ...owner.instance, overrides } }
+    })
+  }
   return (
     <div className="sketch-symbol-overrides" data-testid="sketch-symbol-overrides">
       <div className="sketch-symbol-overrides-header">
@@ -315,7 +360,7 @@ function SketchSymbolOverridesSection({
                   <DraftInput
                     aria-label={en ? `Text override ${child.name}` : `文本覆盖 ${child.name}`}
                     value={child.text}
-                    disabled={instance.locked}
+                    disabled={locked}
                     onCommit={next => editor.setSketchTextOverride(child.id, next)}
                   />
                 </label>
@@ -325,7 +370,7 @@ function SketchSymbolOverridesSection({
                   data-testid={`sketch-blank-text-${child.id}`}
                   aria-label={en ? `Set blank text ${child.name}` : `设为显式空文本 ${child.name}`}
                   title={en ? 'Set explicit empty text (instead of resetting to source)' : '设为显式空文本（不回退主组件源文字）'}
-                  disabled={instance.locked}
+                  disabled={locked}
                   onClick={() => editor.setSketchTextOverride(child.id, '', { explicitBlank: true })}
                 >
                   {en ? 'Blank' : '留空'}
@@ -338,7 +383,7 @@ function SketchSymbolOverridesSection({
                 <select
                   aria-label={en ? `Symbol override ${child.name}` : `嵌套组件覆盖 ${child.name}`}
                   value={child.visible ? child.instance.componentId : '__none__'}
-                  disabled={instance.locked}
+                  disabled={locked}
                   onChange={e => {
                     const next = e.currentTarget.value
                     if (next === '__none__') {
@@ -363,7 +408,7 @@ function SketchSymbolOverridesSection({
                   <select
                     aria-label={en ? `Image resize ${child.name}` : `图片填充模式 ${child.name}`}
                     value={resizeBehavior}
-                    disabled={instance.locked}
+                    disabled={locked}
                     onChange={e => {
                       const mode = e.currentTarget.value as 'fill' | 'fit' | 'stretch' | 'tile'
                       editor.updateProperties([child.id], node => {
@@ -391,7 +436,7 @@ function SketchSymbolOverridesSection({
                   child={child}
                   fillIndex={imageFillIdx}
                   image={imageFill.image}
-                  disabled={instance.locked}
+                  disabled={locked}
                   en={en}
                   tr={tr}
                 />
@@ -403,22 +448,16 @@ function SketchSymbolOverridesSection({
                 <select
                   aria-label={en ? `Text style override ${child.name}` : `文本样式覆盖 ${child.name}`}
                   value={child.styleRefs?.textStyle ?? ''}
-                  disabled={instance.locked}
+                  disabled={locked}
                   onChange={e => {
                     const styleId = e.currentTarget.value
-                    editor.updateProperties([child.id], (node, document) => {
-                      if (!styleId) {
-                        const masterStyleId = sourceChild?.styleRefs?.textStyle
-                        if (masterStyleId) {
-                          node.styleRefs = { ...node.styleRefs, textStyle: masterStyleId }
-                        } else if (node.styleRefs) {
-                          delete node.styleRefs.textStyle
-                          if (!Object.keys(node.styleRefs).length) delete node.styleRefs
-                        }
-                      } else {
+                    if (!styleId) {
+                      resetOverrideToDefault(child, 'textStyle', '重置实例文本样式覆盖')
+                    } else {
+                      editor.updateProperties([child.id], (_node, document) => {
                         applySharedStyleInDraft(document, child.id, 'textStyle', styleId)
-                      }
-                    }, '覆盖实例文本样式')
+                      }, '覆盖实例文本样式')
+                    }
                   }}
                 >
                   <option value="">{en ? 'Default' : '默认'}</option>
@@ -432,24 +471,17 @@ function SketchSymbolOverridesSection({
                 <select
                   aria-label={en ? `Layer style override ${child.name}` : `图层样式覆盖 ${child.name}`}
                   value={child.styleRefs?.fills ?? ''}
-                  disabled={instance.locked}
+                  disabled={locked}
                   onChange={e => {
                     const styleId = e.currentTarget.value
-                    editor.updateProperties([child.id], (node, document) => {
-                      if (!styleId) {
-                        const masterStyleId = sourceChild?.styleRefs?.fills
-                        if (masterStyleId) {
-                          node.styleRefs = { ...node.styleRefs, fills: masterStyleId }
-                        } else if (node.styleRefs) {
-                          delete node.styleRefs.fills
-                          if (!Object.keys(node.styleRefs).length) delete node.styleRefs
-                        }
-                        delete node.sketchLayerStyleOverridden
-                      } else {
+                    if (!styleId) {
+                      resetOverrideToDefault(child, 'layerStyle', '重置实例图层样式覆盖')
+                    } else {
+                      editor.updateProperties([child.id], (node, document) => {
                         applySharedStyleInDraft(document, child.id, 'fills', styleId)
                         delete node.sketchLayerStyleOverridden
-                      }
-                    }, '覆盖实例图层样式')
+                      }, '覆盖实例图层样式')
+                    }
                   }}
                 >
                   <option value="">{en ? 'Default' : '默认'}</option>
@@ -463,22 +495,16 @@ function SketchSymbolOverridesSection({
                 <select
                   aria-label={en ? `Color variable override ${child.name}` : `颜色变量覆盖 ${child.name}`}
                   value={child.bindings?.['fills.0.color'] ?? ''}
-                  disabled={instance.locked}
+                  disabled={locked}
                   onChange={e => {
                     const varId = e.currentTarget.value
-                    editor.updateProperties([child.id], node => {
-                      if (!varId) {
-                        const masterVarId = sourceChild?.bindings?.['fills.0.color']
-                        if (masterVarId) {
-                          node.bindings = { ...node.bindings, 'fills.0.color': masterVarId }
-                        } else if (node.bindings) {
-                          delete node.bindings['fills.0.color']
-                          if (!Object.keys(node.bindings).length) delete node.bindings
-                        }
-                      } else {
+                    if (!varId) {
+                      resetOverrideToDefault(child, 'colorVar', '重置实例颜色变量覆盖')
+                    } else {
+                      editor.updateProperties([child.id], node => {
                         node.bindings = { ...node.bindings, 'fills.0.color': varId }
-                      }
-                    }, '覆盖实例颜色变量')
+                      }, '覆盖实例颜色变量')
+                    }
                   }}
                 >
                   <option value="">{en ? 'Default' : '默认'}</option>
@@ -841,35 +867,6 @@ export function ComponentPanel({
                           if (current.size) node.component!.exposedInstances = [...current]
                           else delete node.component!.exposedInstances
                         }, '设置暴露嵌套实例')
-                      }}
-                    />
-                    {child.name}
-                  </label>
-                )
-              })}
-            </details>
-          )}
-          {sketch && masterDescendants.length > 0 && (
-            <details className="sketch-manage-overrides" data-testid="sketch-manage-overrides">
-              <summary>{locale === 'en' ? 'Manage Overrides' : '管理可覆盖项'}</summary>
-              {masterDescendants.map(child => {
-                const key = child.componentKey ?? child.id
-                const allowed = !(n.component!.disabledOverrides ?? []).includes(key)
-                return (
-                  <label key={child.id} className="check-row">
-                    <input
-                      type="checkbox"
-                      aria-label={locale === 'en' ? `Allow override ${child.name}` : `允许覆盖 ${child.name}`}
-                      checked={allowed}
-                      onChange={event => {
-                        const allow = event.currentTarget.checked
-                        editor.updateProperties([n.id], node => {
-                          const disabled = new Set(node.component!.disabledOverrides ?? [])
-                          if (allow) disabled.delete(key)
-                          else disabled.add(key)
-                          if (disabled.size) node.component!.disabledOverrides = [...disabled]
-                          else delete node.component!.disabledOverrides
-                        }, '设置可覆盖项')
                       }}
                     />
                     {child.name}

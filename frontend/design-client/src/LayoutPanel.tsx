@@ -288,7 +288,18 @@ export function LayoutPanel({
           <label className={uiMode === 'figma' ? 'labeled-select figma-sizing-mode-field' : 'labeled-select'} data-axis={axis}><span>{uiMode === 'figma' ? (axis === 'width' ? 'W' : 'H') : tr(modeLabel)}</span>
             <MenuSelect<Sizing['width']> label={tr(modeLabel)} value={sizing[axis]} options={modeOptions} onChange={mode => {
               if (mode === 'relative' && frameRelativeItem) useFrameRelativeSize(axis)
-              else updateSize(mode === 'relative' ? { [axis]: mode, [ratioKey]: sizing[ratioKey] ?? 1 } : { [axis]: mode })
+              else if (mode === 'relative') {
+                // Convert stack item's current pixel dimension into % of stack
+                // inner span instead of defaulting to 100% (#5151).
+                const pad = parent?.layout?.padding ?? [0, 0, 0, 0]
+                const parentInner = parent
+                  ? (axis === 'width' ? parent.width - pad[1] - pad[3] : parent.height - pad[0] - pad[2])
+                  : 0
+                const computed = parentInner > 0 ? n[axis] / parentInner : NaN
+                const ratio = sizing[ratioKey] ?? (Number.isFinite(computed) && computed >= 0 && computed <= 100 ? computed : 1)
+                updateSize({ [axis]: mode, [ratioKey]: ratio })
+              }
+              else updateSize({ [axis]: mode })
             }} />
           </label>
           {axisRelativeEditable && existingRelative &&

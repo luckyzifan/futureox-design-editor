@@ -1,4 +1,4 @@
-import { definitionOwner, detach, instanceReferences } from './components'
+import { definitionOwner, detach, effectiveComponentProperties, instanceReferences } from './components'
 import { cloneValue } from './draft'
 import { detachMissing } from './components'
 import type { Editor } from './engine'
@@ -19,9 +19,13 @@ function selectedRoots(editor: Editor, ids: readonly string[]) {
     const selected = doc.nodes[id]
     if (!selected?.instance && !selected?.component) return
     const root = doc.nodes[selected.instanceOrigin?.owner ?? id]
-    if (root.component && (doc.nodes[parents.get(id) ?? '']?.componentSet ||
+    let inComponentSet = false
+    for (let at = parents.get(root.id); at && doc.nodes[at]; at = parents.get(at)) {
+      if (doc.nodes[at].componentSet) { inComponentSet = true; break }
+    }
+    if (root.component && (inComponentSet ||
         readSketchNodeBinding(doc,root,'sketchForeignLibraryID') ||
-        Object.values(doc.designSystem?.libraries ?? {}).some(lib => lib.componentIds.includes(id)))) return
+        Object.values(doc.designSystem?.libraries ?? {}).some(lib => lib.componentIds.includes(root.id)))) return
     for (let at: string | undefined = id; at && doc.nodes[at]; at = parents.get(at))
       if (doc.nodes[at].locked) return
     roots.add(root.id)
@@ -57,6 +61,7 @@ function copyLayout(doc: DesignDocument, before: DesignDocument, layer: DesignNo
 function promote(before: DesignDocument, owner: ComponentInstance, child: DesignNode) {
   const result = cloneValue(child.instance!)
   const prefix = child.instanceOrigin!.key
+  const childProps = effectiveComponentProperties(before, result.componentId)
   const merge = (path: string, fields: Record<string,unknown>) => {
     if (path !== prefix && !path.startsWith(prefix+'/')) return
     const local = path === prefix ? '$root' : path.slice(prefix.length+1)
@@ -66,10 +71,18 @@ function promote(before: DesignDocument, owner: ComponentInstance, child: Design
       delete values.swapComponent
       delete values.propertyValues
     }
+    for (const [propId, prop] of Object.entries(childProps)) {
+      if (prop.unbound) continue
+      const propField = prop.kind === 'text' ? 'text' : prop.kind === 'boolean' ? 'visible' : 'swapComponent'
+      if ((prop.targetKey === local || prop.alsoTargets?.includes(local)) && propField in values) {
+        result.propertyValues[propId] = values[propField] as string | boolean
+        delete values[propField]
+      }
+    }
     if (Object.keys(values).length)
       result.overrides[local] = {...result.overrides[local],...values}
   }
-  for (const [id,p] of Object.entries(before.nodes[owner.componentId].component!.properties)) {
+  for (const [id,p] of Object.entries(effectiveComponentProperties(before, owner.componentId))) {
     if (p.unbound) continue
     const field = p.kind === 'text' ? 'text' : p.kind === 'boolean' ? 'visible' : 'swapComponent'
     const value = owner.propertyValues[id] ?? p.defaultValue

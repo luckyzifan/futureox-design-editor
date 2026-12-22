@@ -52,12 +52,24 @@ export function sketchFrameContentPatches(
     if (!widthRelative && !heightRelative) continue
     const sizing = { ...child.sizing }
     if (widthRelative) {
-      sizing.width = 'fixed'
-      delete sizing.widthRatio
+      // Preserve relative `%` mode by rebasing the ratio against the new frame
+      // width so the child keeps its exact current pixel width (#5151).
+      const nextRatio = width > 0 ? child.width / width : NaN
+      if (Number.isFinite(nextRatio) && nextRatio >= 0 && nextRatio <= 100) {
+        sizing.widthRatio = nextRatio
+      } else {
+        sizing.width = 'fixed'
+        delete sizing.widthRatio
+      }
     }
     if (heightRelative) {
-      sizing.height = 'fixed'
-      delete sizing.heightRatio
+      const nextRatio = height > 0 ? child.height / height : NaN
+      if (Number.isFinite(nextRatio) && nextRatio >= 0 && nextRatio <= 100) {
+        sizing.heightRatio = nextRatio
+      } else {
+        sizing.height = 'fixed'
+        delete sizing.heightRatio
+      }
     }
     patches[childId] = { ...patches[childId], sizing }
   }

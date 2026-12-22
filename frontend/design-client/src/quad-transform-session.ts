@@ -1,7 +1,15 @@
 import type { Editor } from './engine'
 import { inverse, worldMatrix } from './geometry'
+import { isEffectivelyLocked } from './layer-lock'
 import type { DesignNode, Matrix, Point } from './model'
-import { movedQuad, quadTransformPatch, type Quad } from './quad-transform'
+import {
+  canPerspectiveQuad,
+  movedAffineQuad,
+  movedQuad,
+  movedQuadEdge,
+  quadTransformPatch,
+  type Quad,
+} from './quad-transform'
 
 export type QuadTransformState = {
   id: string
@@ -12,13 +20,15 @@ export type QuadTransformState = {
   toParent: Matrix
   corners: Quad
   initialNode: DesignNode
+  affineOnly: boolean
   error?: string
 }
 
 type Listener = () => void
 const listeners = new Set<Listener>()
 let state: QuadTransformState | null = null
-let dragging = false
+let sessionActive = false
+let dragAxis: 'horizontal' | 'vertical' | null = null
 
 function emit() {
   for (const listener of [...listeners]) listener()
@@ -36,19 +46,24 @@ export function quadTransformSnapshot() {
 function live(editor: Editor) {
   if (!state || state.session !== editor.sessionGeneration || state.document !== editor.state.doc.id || state.page !== editor.state.page) {
     state = null
+    sessionActive = false
+    dragAxis = null
     return null
   }
   return state
 }
 
 /** Sketch `Layer > Transform` (⌃⌘T). The four handles start at the selection's
- * authored corners; the first drag begins one isolated history transaction. */
+ * authored corners; all drags stay inside one uncommitted session transaction
+ * until Enter applies or Esc cancels (#5151). */
 export function requestQuadTransform(editor: Editor): boolean {
   if (editor.state.busy || editor.interactionActive || editor.state.selection.length !== 1) return false
   const id = editor.state.selection[0]
   const node = editor.state.doc.nodes[id]
-  if (!node || !node.visible || node.kind === 'slice') return false
+  if (!node || !node.visible || node.kind === 'slice' || node.kind === 'section' ||
+      node.locked || node.instanceOrigin || !(node.width > 0) || !(node.height > 0)) return false
   const parents = editor.parentMap(editor.state.doc)
+  if (isEffectivelyLocked(editor.state.doc, id, parents)) return false
   const parent = parents.get(id)
   let parentMatrix: Matrix
   let toParent: Matrix
@@ -74,20 +89,17 @@ export function requestQuadTransform(editor: Editor): boolean {
   state = {
     id, session: editor.sessionGeneration, document: editor.state.doc.id, page: editor.state.page,
     parentMatrix, toParent, corners, initialNode: structuredClone(node),
+    affineOnly: !canPerspectiveQuad(node),
   }
-  dragging = false
+  sessionActive = false
+  dragAxis = null
   emit()
   return true
 }
 
-export function moveQuadCorner(editor: Editor, index: number, parentPoint: Point) {
-  const current = live(editor)
-  if (!current || index < 0 || index > 3 || !Number.isFinite(parentPoint.x) || !Number.isFinite(parentPoint.y)) return
-  const node = editor.state.doc.nodes[current.id]
-  if (!node) return
-  const corners = movedQuad(current.corners, index, parentPoint)
-  // Always recompute homography from the session's initial undistorted geometry
-  // so subsequent corner drags never compound distortion (#4944).
+function applyQuadPreview(editor: Editor, current: QuadTransformState, corners: Quad) {
+  // Always recompute transform/homography from the session's initial undistorted
+  // geometry so subsequent corner/edge drags never compound distortion (#4944).
   const source = current.initialNode
   let patch
   try {
@@ -97,11 +109,11 @@ export function moveQuadCorner(editor: Editor, index: number, parentPoint: Point
     emit()
     return
   }
-  if (!dragging) {
+  if (!sessionActive) {
     if (editor.interactionActive || editor.state.busy) return
     editor.begin('四角变换')
-    dragging = editor.interactionActive
-    if (!dragging) return
+    sessionActive = editor.interactionActive
+    if (!sessionActive) return
   }
   if (!editor.preview({ [current.id]: patch })) {
     state = { ...current, error: editor.state.busy ? '当前无法预览变换' : undefined }
@@ -112,25 +124,51 @@ export function moveQuadCorner(editor: Editor, index: number, parentPoint: Point
   emit()
 }
 
-export function finishQuadDrag(editor: Editor) {
-  if (!dragging) return
-  dragging = false
-  if (editor.interactionActive) editor.commit()
+export function moveQuadCorner(editor: Editor, index: number, parentPoint: Point) {
+  const current = live(editor)
+  if (!current || index < 0 || index > 3 || !Number.isFinite(parentPoint.x) || !Number.isFinite(parentPoint.y)) return
+  if (!editor.state.doc.nodes[current.id]) return
+  let corners: Quad
+  if (current.affineOnly) {
+    if (!dragAxis) {
+      const origin = current.corners[index]
+      dragAxis = Math.abs(parentPoint.x - origin.x) >= Math.abs(parentPoint.y - origin.y) ? 'horizontal' : 'vertical'
+    }
+    corners = movedAffineQuad(current.corners, index, parentPoint, dragAxis)
+  } else {
+    corners = movedQuad(current.corners, index, parentPoint)
+  }
+  applyQuadPreview(editor, current, corners)
+}
+
+export function moveQuadEdge(editor: Editor, edgeIndex: number, parentPoint: Point) {
+  const current = live(editor)
+  if (!current || edgeIndex < 0 || edgeIndex > 3 || !Number.isFinite(parentPoint.x) || !Number.isFinite(parentPoint.y)) return
+  if (!editor.state.doc.nodes[current.id]) return
+  const corners = movedQuadEdge(current.corners, edgeIndex, parentPoint)
+  applyQuadPreview(editor, current, corners)
+}
+
+/** End one pointer drag while keeping the session transaction uncommitted so
+ * pressing Esc still rolls back every drag made during the session (#5151). */
+export function finishQuadDrag(_editor: Editor) {
+  dragAxis = null
   emit()
 }
 
 export function cancelQuadTransform(editor: Editor) {
-  dragging = false
+  dragAxis = null
+  sessionActive = false
   if (editor.interactionActive) editor.cancel()
   state = null
   emit()
 }
 
-/** Finish the visible session. Each drag already committed its own frame; an
- * in-progress drag is committed once here. */
+/** Commit the entire Transform session as one atomic history entry. */
 export function endQuadTransform(editor: Editor) {
-  if (dragging) {
-    dragging = false
+  dragAxis = null
+  if (sessionActive) {
+    sessionActive = false
     if (editor.interactionActive) editor.commit()
   }
   state = null
