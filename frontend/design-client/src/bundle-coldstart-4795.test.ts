@@ -56,6 +56,13 @@ describe('#4795 renderer cold-start bundle boundaries', () => {
     expect(variablesRetry.default).toBe(variables.default)
   })
 
+  test('Sketch export failure formatting has no static/dynamic import conflict', () => {
+    expect(source('App.tsx')).not.toMatch(/await import\('\.\/sketch-export-failure-text'\)/)
+    const library = source('SketchLibraryWorkspace.tsx')
+    expect(library).not.toMatch(/await import\('\.\/sketch-export-failure-text'\)/)
+    expect(library).toMatch(/import \{ sketchExportFailureText \} from '\.\/sketch-export-failure-text'/)
+  })
+
   test('the app shell defers canvas, inspector, settings and export panels and prewarms after Home', () => {
     const app = source('App.tsx')
     expect(app).toMatch(/from\s*['"]\.\/app-lazy['"]/)

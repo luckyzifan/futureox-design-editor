@@ -26,7 +26,8 @@ describe('automation bridge failure logging', () => {
     await Promise.resolve()
     await Promise.resolve()
     expect(warn).toHaveBeenCalledTimes(1)
-    expect(warn.mock.calls[0][0]).toBe('Local automation registration failed: register failed')
+    const registrationId = localDiagnostics.snapshot().records.at(-1)?.requestId
+    expect(warn.mock.calls[0][0]).toBe(`Local automation registration failed: register failed [${registrationId}]`)
 
     editor.load(blank('Second document'))
     await Promise.resolve()
@@ -35,7 +36,8 @@ describe('automation bridge failure logging', () => {
     await Promise.resolve()
     await Promise.resolve()
     expect(warn).toHaveBeenCalledTimes(2)
-    expect(warn.mock.calls[1][0]).toBe('Local edit history could not be saved: edit history failed <path>')
+    const historyId = localDiagnostics.snapshot().records.at(-1)?.requestId
+    expect(warn.mock.calls[1][0]).toBe(`Local edit history could not be saved: edit history failed <path> [${historyId}]`)
     expect(localDiagnostics.snapshot().records.length).toBe(before + 2)
     expect(localDiagnostics.snapshot().records.slice(-2).every(row => row.component === 'automation')).toBe(true)
   })

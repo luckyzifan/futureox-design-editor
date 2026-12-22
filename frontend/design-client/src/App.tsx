@@ -825,7 +825,6 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
    * the worker/kernel error is not a known refusal token. */
   async function notifySketchExportFailure(error: unknown, notifyPet = true) {
     if (notifyPet) desktopPet.event('error')
-    const { sketchExportFailureNotice } = await import('./sketch-export-failure-text')
     editor.notify(sketchExportFailureNotice(error, 'zh-CN'), {
       key: 'sketchExportFailed', error: sketchExportFailureNotice(error, 'en'),
     })

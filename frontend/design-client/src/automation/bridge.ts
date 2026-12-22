@@ -114,11 +114,11 @@ export function attachDesktopAutomation(editor: Editor, transport: DesktopAutoma
   const currentIdentity = () => `${editor.sessionGeneration}:${editor.state.doc.id}`
   const reportRegistrationFailure = createBoundedFailureReporter({
     label: 'Local automation registration failed',
-    record: error => { recordLocalError('automation', error) },
+    record: error => recordLocalError('automation', error),
   })
   const reportEditHistoryFailure = createBoundedFailureReporter({
     label: 'Local edit history could not be saved',
-    record: error => { recordLocalError('automation', error) },
+    record: error => recordLocalError('automation', error),
   })
   const register = () => {
     if (disposed || identity === currentIdentity()) return
