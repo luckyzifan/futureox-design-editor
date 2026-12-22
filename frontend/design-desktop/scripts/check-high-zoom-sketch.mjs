@@ -13,7 +13,9 @@ import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-
 const desktop = electronAppDirectory(import.meta.url)
 const cliArgs = process.argv.slice(2)
 const option = name => cliArgs.find(arg => arg.startsWith(`--${name}=`))?.slice(name.length + 3)
-const zoomReplay = cliArgs.includes('--zoom-replay')
+const revisit = cliArgs.includes('--zoom-revisit')
+const traceImages = cliArgs.includes('--trace-image-uploads')
+const zoomReplay = cliArgs.includes('--zoom-replay') || revisit
 const editAfterZoom = cliArgs.includes('--edit-after-zoom')
 const acceptCpuFallback = acceptExactCpuFallback(cliArgs)
 const acceptStrictCpu = acceptStrictHostCpu(cliArgs)
@@ -21,6 +23,7 @@ const detailTimeoutMs = exactFrameTimeoutMs(acceptCpuFallback, acceptStrictCpu)
 if (cliArgs.includes('--help')) {
   console.log('node scripts/check-high-zoom-sketch.mjs --fixture=/absolute/file.sketch [--output=/absolute/directory] [--application=/absolute/app] [--layer-name=exact-layer-name] [--zoom-replay] [--edit-after-zoom] [--measure-motion] [--motion-only] [--accept-cpu-fallback] [--accept-strict-cpu]')
   console.log('--zoom-replay checks 32→1/2/3/4/5 readiness; --edit-after-zoom additionally requires --layer-name and checks X edit + undo at each low zoom. DOM publication and screenshots are not an independent pixel oracle.')
+  console.log('--zoom-revisit alternates 1×, 32× and 2× to exercise warm camera returns. --trace-image-uploads enables bounded worker samples during this run.')
   process.exit(0)
 }
 assert.ok(!editAfterZoom || (zoomReplay && option('layer-name')), '--edit-after-zoom requires --zoom-replay and --layer-name')
@@ -33,7 +36,7 @@ const application = normalizeElectronAppPath(option('application') || desktop)
 const requireClient = createRequire(path.join(application, '../design-client/package.json'))
 const electron = createRequire(path.join(application, 'package.json'))('electron')
 const { _electron } = requireClient('playwright')
-const report = { status: 'running', scope: 'Real Electron input and published renderer readiness contracts; screenshots retained for separate pixel review', pixelAcceptance: 'not-run', overallVisualAcceptance: 'incomplete-without-independent-pixel-oracle', profile: { zoomReplay, editAfterZoom }, fixture: path.basename(fixture), steps: [], errors: [] }
+const report = { status: 'running', scope: 'Real Electron input and published renderer readiness contracts; screenshots retained for separate pixel review', pixelAcceptance: 'not-run', overallVisualAcceptance: 'incomplete-without-independent-pixel-oracle', profile: { zoomReplay, editAfterZoom, revisit, traceImages }, fixture: path.basename(fixture), steps: [], errors: [] }
 const save = () => writeFile(path.join(output, 'result.json'), JSON.stringify(report, null, 2))
 const scratch = await createTestScratch('srcab-')
 let app, child
@@ -41,9 +44,13 @@ try {
   await assertCurrentDesktopBuild(application)
   app = await _electron.launch({
     executablePath: electron,
-    args: electronLaunchArgs(application, ['--desktop-isolated-profile']), cwd: application, env: scratch.environment(), chromiumSandbox: true, timeout: 45000,
+    args: electronLaunchArgs(application, ['--desktop-isolated-profile']), cwd: application, env: scratch.environment(traceImages ? { ...process.env, CORE_RENDER_DIAGNOSTICS: 'detail' } : process.env), chromiumSandbox: true, timeout: 45000,
   })
   child = app.process()
+  if (traceImages) {
+    const { observeUploads } = await import('./lib/zoom-upload-samples.mjs')
+    report.uploadSamples = observeUploads(child.stdout)
+  }
   const page = await app.firstWindow({ timeout: 20000 })
   await app.evaluate(({ BrowserWindow }) => {
     const window = BrowserWindow.getAllWindows().find(window => window.webContents.getURL().startsWith('design-app:'))
@@ -147,7 +154,7 @@ try {
       await settle(`undo-after-zoom-${zoom}`, zoom, renderedRevision(edited))
       assert.equal(Number(await x.inputValue()), oldX, 'Undo did not restore the edited value')
     }
-    const targets = zoomReplayTargets(zoomReplay)
+    const targets = revisit ? [1, 32, 2, 32, 1, 32, 2, 32, 1, 32, 2, 32, 1] : zoomReplayTargets(zoomReplay)
     for (const [index, zoom] of targets.entries()) {
       const percent = zoom * 100
       const menu = page.getByLabel('缩放与视图设置')
@@ -161,6 +168,8 @@ try {
       if (editAfterZoom && zoom <= 5) await editAndUndo(zoom, settled)
     }
   }
+  // Let the final 250 ms diagnostic batch arrive outside the measured steps.
+  if (traceImages) await new Promise(resolve => setTimeout(resolve, 300))
   assert.equal(report.errors.length, 0, report.errors.join('\n'))
   report.status = process.argv.includes('--motion-only') ? 'diagnostic-only' : 'readiness-contracts-passed'
 } catch (error) {
