@@ -301,24 +301,40 @@ export function useSketchLibraryWorkspace({ editor, session, imports, open, read
       )
       if (loaded.document.id !== lib.id) throw Error(en ? 'The library ID changed' : '组件库标识已变化')
       if (!valid() || !(await saveSketchLibrary(file, request.signal)) || !valid()) return
-      if (!(await session.openWorkspace(active.origin.id)) || !request.isLatest()) return
-      const consumer = editor.authoredDocument
-      const generation = editor.sessionGeneration
-      if (consumer.id !== active.origin.id || consumer.designSystem?.libraries[lib.id]?.digest !== lib.digest)
-        throw Error(en ? 'Library saved. Document changed, update skipped.' : '库文件已存储。文档已更改，未更新。')
-      const release = await prepareSketchLibrary(loaded.document, consumer)
-      if (
-        !request.isLatest() ||
-        editor.sessionGeneration !== generation ||
-        editor.authoredDocument !== consumer ||
-        editor.state.busy ||
-        editor.interactionActive
-      )
-        return
-      const result = editor.change('更新组件库', draft => installLibrary(draft, release))
-      if (result.status === 'rejected') throw Error(result.message)
-      registerLibrarySource(editor, lib.id, file, active.current, release)
-      restore(active.origin)
+      if (lib.consumerInstalled) {
+        if (!(await session.openWorkspace(active.origin.id)) || !request.isLatest()) return
+        const consumer = editor.authoredDocument
+        const generation = editor.sessionGeneration
+        if (consumer.id !== active.origin.id || consumer.designSystem?.libraries[lib.id]?.digest !== lib.digest)
+          throw Error(en ? 'Library saved. Document changed, update skipped.' : '库文件已存储。文档已更改，未更新。')
+        const release = await prepareSketchLibrary(loaded.document, consumer)
+        if (
+          !request.isLatest() ||
+          editor.sessionGeneration !== generation ||
+          editor.authoredDocument !== consumer ||
+          editor.state.busy ||
+          editor.interactionActive
+        )
+          return
+        const result = editor.change('更新组件库', draft => installLibrary(draft, release))
+        if (result.status === 'rejected') throw Error(result.message)
+        registerLibrarySource(editor, lib.id, file, active.current, release)
+        restore(active.origin)
+      } else {
+        const previous = sketchLibraryRecord(lib.id)
+        const candidate = await publishLibrary({ ...loaded.document, id: lib.id }, previous?.version ?? 1, true)
+        if (previous && candidate.digest !== previous.digest) candidate.version = previous.version + 1
+        registerSketchLibrary({
+          id: lib.id,
+          name: candidate.name,
+          version: candidate.version,
+          digest: candidate.digest,
+          file,
+          workingId: active.current,
+          package: candidate,
+          enabled: previous?.enabled ?? true,
+        })
+      }
       setTrail(undefined)
       editor.notify(en ? 'Library saved and updated' : '组件库已存储并更新', { key: 'sketchLibraryUpdated' })
     })

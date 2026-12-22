@@ -11,6 +11,7 @@ import {
   syncSketchSwatchTables,
 } from './sketch-swatch'
 import { validColor } from './color'
+import { variableValue } from './design-system'
 import { deleteVariable } from './variable-editing'
 
 export type SketchAppearancePreview = 'auto' | 'light' | 'dark'
@@ -113,13 +114,12 @@ export function localSwatches(doc: DesignDocument, rows: Asset[]) {
     !!collection &&
     collection.modes.length > 0 &&
     rows.every(({ id }) => {
-      const mode = swatchMode(doc, id)
-      return (
-        !!ids?.[id] &&
-        !!mode &&
-        system?.variables[id]?.kind === 'color' &&
-        system?.variables[id]?.collection === 'SketchColors'
-      )
+      const variable = system?.variables[id]
+      if (!ids?.[id] || !variable || variable.kind !== 'color' || variable.collection !== 'SketchColors') return false
+      if (swatchMode(doc, id)) return true
+      const mode = system?.activeModes[variable.collection] ?? collection.defaultMode
+      const value = mode ? variable.values[mode] : undefined
+      return !!value && typeof value === 'object' && typeof (value as { alias?: unknown }).alias === 'string'
     })
   )
 }
@@ -224,8 +224,15 @@ export function removeSwatches(editor: Editor, doc: DesignDocument, rows: Asset[
           const variable = system.variables[id]
           const collection = system.collections[variable.collection]
           const mode = system.activeModes[variable.collection] ?? collection?.defaultMode ?? 'Default'
-          const fallback = variable.values[mode] ?? variable.values[collection?.defaultMode ?? 'Default'] ?? variable.values.Default
-          paint.color = String(fallback)
+          let fallback: unknown
+          try {
+            fallback = variableValue(system, id, { ...system.activeModes, [variable.collection]: mode })
+          } catch {
+            fallback = variable.values[mode] ?? variable.values[collection?.defaultMode ?? 'Default'] ?? variable.values.Default
+          }
+          if (typeof fallback !== 'string' || !validColor(fallback, !!draft.colorManagement))
+            throw new Error('无法解析颜色变量')
+          paint.color = fallback
           delete node.bindings![path]
         }
       }
