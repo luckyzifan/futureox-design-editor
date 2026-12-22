@@ -162,6 +162,10 @@ export function shareDocument(before: DesignDocument, candidate: DesignDocument)
   if (!changed && keys.length === Object.keys(result).length && keys.every(key =>
     Object.hasOwn(result, key) && before[key] === result[key])) return before
   if (witnessed) rememberTransition(before, result, [...witnessed])
+  else if (result !== candidate) {
+    const bulk = bulkTransitions.get(candidate)
+    if (bulk) bulkTransitions.set(result, bulk)
+  }
   return result
 }
 // Contract: published documents and their node records are immutable. This is
@@ -173,6 +177,12 @@ export function shareDocument(before: DesignDocument, candidate: DesignDocument)
 export const MAX_TRANSITION_IDS = 4096
 const MAX_TRANSITION_HOPS = 32
 const documentTransitions = new WeakMap<DesignDocument, {
+  before: WeakRef<DesignDocument>; ids: readonly string[]; structural: boolean; references: boolean
+}>()
+/** Derived layout snapshots may reflow more than MAX_TRANSITION_IDS siblings.
+ * Keep their complete witness separately so generic patch scans stay bounded. */
+const MAX_BULK_TRANSITION_IDS = 262144
+const bulkTransitions = new WeakMap<DesignDocument, {
   before: WeakRef<DesignDocument>; ids: readonly string[]; structural: boolean; references: boolean
 }>()
 function sameChildList(a: readonly string[] | undefined, b: readonly string[] | undefined) {
@@ -211,10 +221,16 @@ function rememberTransition(before: DesignDocument, after: DesignDocument, ids: 
 export function rememberDocumentTransition(before: DesignDocument, after: DesignDocument, ids: string[]): void {
   rememberTransition(before, after, ids)
 }
+/** Store a complete large derived transition without weakening the generic
+ * 4096-id patch proof. Only explicit spatial/document-transition readers use it. */
+export function rememberDocumentBulkTransition(before: DesignDocument, after: DesignDocument, ids: string[]): void {
+  if (before === after || !ids.length || ids.length > MAX_BULK_TRANSITION_IDS) return
+  bulkTransitions.set(after, { before: new WeakRef(before), ids, ...transitionFlags(before, after, ids) })
+}
 /** The producing edit, when this snapshot is still the immediate result of one.
  * Unpublished drafts have no transition and must not reuse a parent index. */
 export function documentTransition(document: DesignDocument): { before: DesignDocument; structural: boolean; references: boolean } | undefined {
-  const transition = documentTransitions.get(document)
+  const transition = documentTransitions.get(document) ?? bulkTransitions.get(document)
   const before = transition?.before.deref()
   if (!transition || !before) return
   return { before, structural: transition.structural, references: transition.references }
@@ -287,13 +303,19 @@ export function sameTopologyTransition(before: DesignDocument, after: DesignDocu
 /** Read only the existing complete producer witness. No caller-supplied IDs
  * can establish this proof; unknown snapshots must retain their full scan. */
 export function documentTransitionNodeIds(before: DesignDocument, after: DesignDocument): ReadonlySet<string> | undefined {
-  return witnessedIds(before, after)
+  const witnessed = witnessedIds(before, after)
+  if (witnessed) return witnessed
+  const bulk = bulkTransitions.get(after)
+  if (bulk && bulk.before.deref() === before) return new Set(bulk.ids)
+  return undefined
 }
 /** Preserve an existing producer witness when freezing an equivalent private publication copy. */
 export function inheritDocumentTransition(from: DesignDocument, to: DesignDocument): void {
   if (from === to) return
   const existing = documentTransitions.get(from)
   if (existing) documentTransitions.set(to, existing)
+  const bulk = bulkTransitions.get(from)
+  if (bulk) bulkTransitions.set(to, bulk)
 }
 const foreignValue = Symbol('a draft from elsewhere')
 const isObject = (value: unknown) => value !== null && typeof value === 'object'
