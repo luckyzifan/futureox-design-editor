@@ -820,11 +820,11 @@ export function useUtilityTools(
   const pins = (
     <g data-testid="review-pins">
       {(editor.state.doc.reviews || [])
-        .filter(r => r.pageId === editor.state.page && (uiMode === 'sketch'
-          ? (r.kind === 'comment' ? sketchComments && (!r.resolved || sketchResolved) : !r.resolved)
-          : r.resolved ? figmaResolved : true))
+        .filter(r => r.pageId === editor.state.page && (
+          uiMode === 'sketch'
+            ? r.kind === 'comment' && sketchComments && (!r.resolved || sketchResolved)
+            : (r.kind === 'comment' ? figmaComments : figmaAnnotations) && (!r.resolved || figmaResolved)))
         .map((r, i) => {
-          if (uiMode === 'figma' && !(r.kind === 'comment' ? figmaComments : figmaAnnotations)) return null
           const base = reviewPoint(editor, r),
             zoom = displayZoom,
             p = pinDrag?.id === r.id ? { x: base.x + pinDrag.dx, y: base.y + pinDrag.dy } : base

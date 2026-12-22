@@ -1854,7 +1854,8 @@ export function CanvasTextEditor({
             uiMode: snapshot.uiMode, keyboardLayout: snapshot.figmaKeyboardLayout,
             profileExplicit: isShortcutProfileExplicit(),
           })?.command
-          if (shortcut && isFigmaTextCommand(shortcut) && !snapshot.figmaIgnoreTextShortcuts) {
+          const ignoreFigmaTextShortcuts = snapshot.uiMode === 'figma' && snapshot.figmaIgnoreTextShortcuts
+          if (shortcut && isFigmaTextCommand(shortcut) && !ignoreFigmaTextShortcuts) {
             e.preventDefault()
             if ((e.repeat && !figmaTextCommandRepeats(shortcut)) || done.current || (isCurrent && !isCurrent())) return
             applyTypography(shortcut, e.currentTarget)
@@ -1864,7 +1865,7 @@ export function CanvasTextEditor({
             if (applyTypography(shortcut, e.currentTarget)) e.preventDefault()
             return
           }
-          if (!sketch && !snapshot.figmaIgnoreTextShortcuts && (shortcut === 'bring-forward' || shortcut === 'send-backward')) {
+          if (!sketch && !ignoreFigmaTextShortcuts && (shortcut === 'bring-forward' || shortcut === 'send-backward')) {
             e.preventDefault()
             if (e.repeat || done.current || (isCurrent && !isCurrent())) return
             const range: [number, number] = [e.currentTarget.selectionStart, e.currentTarget.selectionEnd]

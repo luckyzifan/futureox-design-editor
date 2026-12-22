@@ -1,6 +1,7 @@
 import { interfacePreference, type UiMode } from './interface-preference'
 import { shortcutPreference } from './shortcut-preference'
 import { shortcutProfileForUiMode, type ShortcutProfile } from './shortcut-profiles'
+import { resetInterfaceModeSessions } from './ui-mode-sessions'
 import { LAYOUT_GAP_LIMIT, type AutoLayout } from './model'
 import type { Tool } from './engine'
 
@@ -23,11 +24,13 @@ export function layoutGapMinimum(mode: AutoLayout['mode'], field: 'gap' | 'lineG
 
 /** On desktop, Mod+F frames the Sketch selection or opens Figma Find.
  * The Sketch layout and shortcut profile together assign Mod+Alt+F to
- * the layer search field. The layout buttons remain available in either mode. */
+ * the layer search field. Figma keeps Mod+Alt+S for Save to Version History,
+ * so switching layouts from Figma uses the Shift chord. */
 export const FIGMA_LAYOUT_COMBO = 'Mod+Alt+Shift+F'
-export const SKETCH_LAYOUT_COMBO = 'Mod+Alt+S'
+export const SKETCH_LAYOUT_COMBO = 'Mod+Alt+Shift+S'
 
 export function applyInterfaceLayout(mode: UiMode) {
+  if (interfacePreference.getSnapshot().uiMode !== mode) resetInterfaceModeSessions()
   const layoutSaved = interfacePreference.set({ uiMode: mode })
   if (shortcutPreference.getMode() !== 'follow-layout') return layoutSaved
   const keyboardSaved = shortcutPreference.set(shortcutProfileForUiMode(mode))
@@ -53,7 +56,7 @@ export function interfaceLayoutFromShortcut(event: {
     ? (event.code === 'KeyF' ? 'f' : 's')
     : key === 'f' || key === 's' ? key : ''
   if (letter === 'f') return 'figma'
-  if (letter === 's' && !event.shiftKey) return 'sketch'
+  if (letter === 's' && event.shiftKey) return 'sketch'
   return null
 }
 

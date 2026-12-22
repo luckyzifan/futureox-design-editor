@@ -425,13 +425,25 @@ const TEXT_COMMANDS: ReadonlySet<EditorCommand> = new Set([
  * `explain` does not rebuild the list for every selected layer. */
 const NON_SPATIAL_KINDS: ReadonlySet<string> = new Set(['slice', 'section'])
 
+/** Tools that belong to Sketch or Figma Draw only, never Figma Design. */
+const FIGMA_DRAW_ONLY_TOOL_COMMANDS: ReadonlySet<EditorCommand> = new Set([
+  'set-tool-brush', 'set-tool-marker', 'set-tool-washi-tape',
+  'set-tool-cut', 'set-tool-offset-path', 'set-tool-text-path',
+  'set-tool-vector-lasso', 'set-tool-multiselect',
+])
+
 function supportsCatalogCommand(command: EditorCommand, mode: UiMode, profile: ShortcutContext['profile'], figmaDraw = false) {
   if (command.startsWith('set-tool-')) {
     const tool = toolForCommand(command) as Tool | null
+    // The rounded-rectangle arm is a Sketch Insert preset; Figma's rectangle
+    // tool carries its corner radius in the inspector.
+    if (command === 'set-tool-rounded-rectangle') return mode === 'sketch'
     // The variable-width stroke tool belongs to Figma Draw; Design and
     // Sketch keep their current catalogs and flows.
     if (tool === 'width' && !(mode === 'figma' && figmaDraw)) return false
-    return tool != null && (mode === 'sketch' ? sketchToolbarSupportsTool(tool) : tool !== 'graphic' && tool !== 'hotspot' && tool !== 'marquee')
+    if (mode === 'sketch') return tool != null && sketchToolbarSupportsTool(tool)
+    if (FIGMA_DRAW_ONLY_TOOL_COMMANDS.has(command)) return figmaDraw
+    return tool != null && tool !== 'graphic' && tool !== 'hotspot' && tool !== 'marquee'
   }
   const spec = catalogByCommand.get(command)
   return !!spec && (!spec.layout || spec.layout === mode) &&
