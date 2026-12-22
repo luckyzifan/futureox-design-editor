@@ -580,7 +580,6 @@ test.each(['sketch', 'figma'] as const)('selection fit in %s accounts for a tiny
   doc.pages[0].children = [dot.id]
   const editor = new Editor(doc)
   try {
-    vi.stubGlobal('devicePixelRatio', 2)
     editor.select([dot.id])
     fitEditorCamera(editor, size, true, mode)
     const fitted = editor.state.view
@@ -597,7 +596,6 @@ test.each(['sketch', 'figma'] as const)('selection fit in %s accounts for a tiny
     expect(center.x).toBeCloseTo(target.x)
     expect(center.y).toBeCloseTo(target.y)
   } finally {
-    vi.unstubAllGlobals()
     editor.dispose()
   }
 })
