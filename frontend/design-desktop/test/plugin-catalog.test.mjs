@@ -595,7 +595,7 @@ test('catalog install rejects invalid archives, oversize downloads and missing e
   })
 })
 
-test('catalog install rejects tar archives, conflicts and the local enabled limit', async () => {
+test('#4926 catalog install rejects tar archives and conflicts and allows more than 32 local plugins', async () => {
   const tarEntries = [
     { identifier: 'com.example.tar', appcast: 'https://updates.example.test/tar.json', version: '1.0.0', title: 'Tar Plugin', description: 'Tar download', author: 'A' },
   ]
@@ -636,11 +636,16 @@ test('catalog install rejects tar archives, conflicts and the local enabled limi
     const catalog = createPluginCatalog({ profileRoot: root, network })
     const listed = await catalog.list({ source: 'figma' })
     const item = listed.items.find(entry => entry.title === 'Limit Plugin')
-    await assert.rejects(() => catalog.install({ source: 'figma', id: item.id }), error => error.code === 'PLUGIN_CATALOG_LIMIT')
+    const installed = await catalog.install({ source: 'figma', id: item.id })
+    assert.equal(installed.pluginId, 'catalog.figma.limit')
     const hash16 = item.id.slice('figma:'.length)
-    await assert.rejects(() => lstat(path.join(root, 'plugins', `catalog-figma-${hash16}`)))
+    const target = path.join(root, 'plugins', `catalog-figma-${hash16}`)
+    assert.equal(await readFile(path.join(target, 'code.js'), 'utf8'), 'figma.closePlugin()')
+    const scanned = await scanDeclaredPlugins(path.join(root, 'plugins'))
+    assert.equal(scanned.plugins.length, 33)
+    assert.ok(scanned.plugins.some(plugin => plugin.id === installed.pluginId))
     assert.equal((await readdir(root)).some(name => name.startsWith('.plugin-catalog-')), false)
-    assert.equal((await readdir(path.join(root, 'plugins'))).length, 32)
+    assert.equal((await readdir(path.join(root, 'plugins'))).length, 33)
 
     const tarRoot = await mkdtemp(path.join(tmpdir(), 'futureox-plugin-tar-'))
     try {
