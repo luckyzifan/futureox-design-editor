@@ -808,6 +808,7 @@ describe('#4985 #4986 #4987 #4988 Blur/material, SVG/text lists, export bounds &
     const artboard = node('frame', 0, 0, 200, 200)
     const ordinaryGroup = node('frame', 10, 10, 80, 80)
     ordinaryGroup.name = 'OrdinaryGroup'
+    ordinaryGroup.clip = false // Match the original Sketch ordinary-group creation path.
     setSketchNodeBinding(doc, ordinaryGroup, sketchOrdinaryGroupBinding, 'true')
     const child = node('rectangle', 0, 0, 40, 40)
     ordinaryGroup.children = [child.id]
@@ -821,5 +822,10 @@ describe('#4985 #4986 #4987 #4988 Blur/material, SVG/text lists, export bounds &
     const abLayers = pageJson.layers[0].layers as Array<{ name: string; _class: string }>
     const exportedGroup = abLayers.find(l => l.name === 'OrdinaryGroup')
     expect(exportedGroup?._class).toBe('group')
+
+    ordinaryGroup.clip = true
+    const clippedArchive = unzipSync(export_sketch_json(JSON.stringify(doc)))
+    const clippedPage = JSON.parse(new TextDecoder().decode(clippedArchive[pageKey]))
+    expect(clippedPage.layers[0].layers.find((layer: { name: string }) => layer.name === 'OrdinaryGroup')?._class).toBe('artboard')
   })
 })

@@ -156,6 +156,11 @@ function disambiguateDocumentPaths(tasks: AllAssetTask[]) {
       for (let number = 2; used.has(key(candidate)); number++) candidate = `${stem} (${number})${extension}`
       used.add(key(candidate))
       task.path = candidate
+      if (!task.hidden && !safeAssetRelativePath(candidate)) {
+        task.executable = false
+        task.blockReason = ALL_ASSETS_PATH_REASON
+        task.pixelCount = 0
+      }
     }
   }
 }

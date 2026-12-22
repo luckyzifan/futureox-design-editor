@@ -930,9 +930,7 @@ pub(crate) fn sketch_progressive_blur(
     blur: &Value,
     size: Option<[f64; 2]>,
 ) -> std::result::Result<SketchProgressiveBlur, &'static str> {
-    use crate::scene::{
-        BlurRampShape, BlurStop, GradientBlurParameters, SketchBlurRamp,
-    };
+    use crate::scene::{BlurRampShape, BlurStop, GradientBlurParameters, SketchBlurRamp};
     if !sketch_progressive_enabled(blur) {
         return Ok(SketchProgressiveBlur::NotProgressive);
     }
@@ -1365,9 +1363,9 @@ pub(super) fn inactive_retained_noise(node: &Node, part: &Value, borders: bool) 
         1..=3 => node
             .bindings
             .get(if borders {
-                "sketchSourceStrokeGradients"
+                crate::sketch_keys::SOURCE_STROKE_GRADIENTS
             } else {
-                "sketchSourceGradients"
+                crate::sketch_keys::SOURCE_GRADIENTS
             })
             .and_then(|s| serde_json::from_str::<Value>(s).ok())
             .and_then(|v| v.as_object().cloned())

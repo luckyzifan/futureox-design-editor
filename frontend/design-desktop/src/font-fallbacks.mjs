@@ -44,6 +44,17 @@ export const LINUX_FAMILIES = Object.freeze([
   'DejaVu Sans',
 ])
 
+export const MACOS_FAMILIES = Object.freeze([
+  'Geeza Pro',
+  'SF Arabic',
+  'Apple Symbols',
+  'Noto Color Emoji',
+  'Arial',
+  'Thonburi',
+  'Kohinoor Devanagari',
+  'AppleGothic',
+])
+
 export const WINDOWS_SCRIPT_FALLBACKS = Object.freeze({
   emoji: Object.freeze(['Segoe UI Emoji', 'Segoe UI Symbol']),
   symbol: Object.freeze(['Segoe UI Symbol', 'Segoe UI', 'Tahoma', 'Segoe UI Emoji']),
@@ -263,6 +274,12 @@ export function platformFontFallbackSpec({
     const home = typeof env.HOME === 'string' ? env.HOME.replace(/\/+$/, '') : ''
     if (home.startsWith('/')) dirs.push(`${home}/.local/share/fonts`)
     return JSON.stringify({ dirs, families: LINUX_FAMILIES })
+  }
+  if (platform === 'darwin') {
+    const dirs = ['/System/Library/Fonts', '/System/Library/Fonts/Supplemental', '/Library/Fonts']
+    const home = typeof env.HOME === 'string' ? env.HOME.replace(/\/+$/, '') : ''
+    if (home.startsWith('/')) dirs.push(`${home}/Library/Fonts`)
+    return JSON.stringify({ dirs, families: MACOS_FAMILIES })
   }
   return undefined
 }

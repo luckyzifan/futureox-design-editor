@@ -126,8 +126,9 @@ export function firstVisibleMaterialKeys(items:readonly SourceCanvasItem[],indic
   const total=candidates.reduce((sum,r)=>sum+r.bytes,0)
   if(total<12*1024*1024)return
   const distance=({placed:b}:SourceCanvasItem)=>Math.hypot(Math.max(b.x-p.x,0,p.x-b.x-b.width),Math.max(b.y-p.y,0,p.y-b.y-b.height))
-  candidates.sort((a,b)=>distance(a)-distance(b)||a.bytes-b.bytes)
-  const first=candidates.slice(0,2)
+  const ranked=candidates.map((candidate,index)=>({candidate,index,distance:distance(candidate)}))
+  ranked.sort((a,b)=>a.distance-b.distance||a.candidate.bytes-b.candidate.bytes||a.index-b.index)
+  const first=ranked.slice(0,2).map(entry=>entry.candidate)
   if(!first.length||first.reduce((sum,r)=>sum+r.bytes,0)>Math.min(total/3,12*1024*1024))return
   const keys=first.map(r=>r.key).sort()
   return includesMaterials(active,keys)?undefined:keys

@@ -160,8 +160,8 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
     if (r.resolved && !showResolved) return false
     if (sketch && r.kind !== 'comment' && r.resolved) return false
     if (statusFilter === 'resolved') return r.resolved
-    if (!r.resolved) return true
-    return statusFilter === 'all' || showResolved
+    if (statusFilter === 'open') return !r.resolved
+    return !r.resolved || showResolved
   }
   const selectedReview = s.doc.reviews?.find((r) => r.id === s.commentSelection)
   const current = selectedReview && reviewVisible(selectedReview) ? selectedReview : undefined

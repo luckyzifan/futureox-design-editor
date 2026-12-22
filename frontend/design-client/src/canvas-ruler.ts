@@ -32,6 +32,8 @@ export function rulerTicks(
   })
 }
 
+export type RulerSelectionRange = { start: number; end: number; labelStart: string; labelEnd: string }
+
 /** Paint one ruler's ticks into a Canvas 2D bitmap. The element's CSS size
  * stays fixed; panning only changes pixels, never DOM layout or style. */
 export function paintRuler(
@@ -41,8 +43,29 @@ export function paintRuler(
   length: number,
   thickness: number,
   palette: RulerPalette,
+  selectionRange?: RulerSelectionRange | null,
 ) {
   ctx.clearRect(0, 0, axis === 'x' ? length : thickness, axis === 'x' ? thickness : length)
+  if (selectionRange && selectionRange.end >= selectionRange.start) {
+    const s = Math.max(0, Math.min(length, selectionRange.start))
+    const e = Math.max(0, Math.min(length, selectionRange.end))
+    if (e > s) {
+      ctx.fillStyle = 'rgba(13, 153, 255, 0.18)'
+      if (axis === 'x') ctx.fillRect(s, 0, e - s, thickness)
+      else ctx.fillRect(0, s, thickness, e - s)
+      ctx.strokeStyle = '#0d99ff'
+      ctx.lineWidth = 1
+      ctx.beginPath()
+      if (axis === 'x') {
+        ctx.moveTo(s, 0); ctx.lineTo(s, thickness)
+        ctx.moveTo(e, 0); ctx.lineTo(e, thickness)
+      } else {
+        ctx.moveTo(0, s); ctx.lineTo(thickness, s)
+        ctx.moveTo(0, e); ctx.lineTo(thickness, e)
+      }
+      ctx.stroke()
+    }
+  }
   ctx.strokeStyle = palette.border
   ctx.fillStyle = palette.label
   ctx.lineWidth = 1
@@ -68,6 +91,29 @@ export function paintRuler(
       ctx.restore()
     }
   }
+  if (selectionRange && selectionRange.end >= selectionRange.start) {
+    ctx.fillStyle = '#0d99ff'
+    ctx.font = palette.font
+    if (axis === 'x') {
+      ctx.fillText(selectionRange.labelStart, Math.max(2, selectionRange.start + 2), 2)
+      if (selectionRange.end - selectionRange.start > 28) {
+        ctx.fillText(selectionRange.labelEnd, Math.max(2, selectionRange.end + 2), 2)
+      }
+    } else {
+      ctx.save()
+      ctx.translate(thickness - 8, Math.max(2, selectionRange.start + 2))
+      ctx.rotate(Math.PI / 2)
+      ctx.fillText(selectionRange.labelStart, 0, -7)
+      ctx.restore()
+      if (selectionRange.end - selectionRange.start > 28) {
+        ctx.save()
+        ctx.translate(thickness - 8, Math.max(2, selectionRange.end + 2))
+        ctx.rotate(Math.PI / 2)
+        ctx.fillText(selectionRange.labelEnd, 0, -7)
+        ctx.restore()
+      }
+    }
+  }
 }
 
 export function drawRulerCanvas(
@@ -76,6 +122,7 @@ export function drawRulerCanvas(
   ticks: readonly RulerTick[],
   length: number,
   palette: RulerPalette,
+  selectionRange?: RulerSelectionRange | null,
 ) {
   const thickness = 20
   if (!canvas || !Number.isFinite(length) || length <= 0) return
@@ -96,7 +143,7 @@ export function drawRulerCanvas(
   if (!ctx) return
   try {
     ctx.setTransform(ratio, 0, 0, ratio, 0, 0)
-    paintRuler(ctx, axis, ticks, length, thickness, palette)
+    paintRuler(ctx, axis, ticks, length, thickness, palette, selectionRange)
   } catch {
     // Partial canvas implementations (for example a stub in a headless DOM)
     // have no 2D methods; the ruler chrome remains usable without pixels.

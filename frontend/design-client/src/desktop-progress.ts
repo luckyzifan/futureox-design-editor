@@ -1,3 +1,4 @@
+import { recordLocalError } from './local-diagnostics'
 import { desktopBridge } from './desktop'
 
 let activeProgressOwner = 0
@@ -14,7 +15,7 @@ export function reportDesktopProgress(ratio: number): void {
   if (ratio === -1) {
     lastProgress = -1
     lastProgressAt = 0
-    void bridge.setProgressBar(-1).catch(() => {})
+    void bridge.setProgressBar(-1).catch(error => { recordLocalError('desktop', error) })
     return
   }
   if (!Number.isFinite(ratio)) return
@@ -24,7 +25,7 @@ export function reportDesktopProgress(ratio: number): void {
   if (clamped > 0 && clamped < 1 && lastProgress >= 0 && Math.abs(clamped - lastProgress) < 0.01 && now - lastProgressAt < 100) return
   lastProgress = clamped
   lastProgressAt = now
-  void bridge.setProgressBar(clamped).catch(() => {})
+  void bridge.setProgressBar(clamped).catch(error => { recordLocalError('desktop', error) })
 }
 
 export async function withDesktopProgress<T>(

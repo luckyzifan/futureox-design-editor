@@ -1,7 +1,7 @@
 use super::{
-    border_inset_sides, border_outset_sides, enforce_node_layout_invariants, fit_axis,
-    is_out_of_flow_child, line_envelope, metrics, place, resize, Align, Document, GridTrack,
-    GridTrackBase, Layout, Node, SizeMode, Sizing,
+    Align, Document, GridTrack, GridTrackBase, Layout, Node, SizeMode, Sizing, border_inset_sides,
+    border_outset_sides, enforce_node_layout_invariants, fit_axis, is_out_of_flow_child,
+    line_envelope, metrics, place, resize,
 };
 use std::collections::BTreeMap;
 
@@ -12,7 +12,11 @@ pub(super) fn placed_row_count(doc: &Document, id: &str) -> usize {
     let Some(frame) = doc.nodes.get(id) else {
         return 1;
     };
-    let Some(l) = frame.layout.as_deref().filter(|l| l.mode == super::Flow::Grid) else {
+    let Some(l) = frame
+        .layout
+        .as_deref()
+        .filter(|l| l.mode == super::Flow::Grid)
+    else {
         return 1;
     };
     let cols_count = l.columns.max(1).min(64);
@@ -348,9 +352,7 @@ pub(super) fn grid_node_tracks(
     if sizing.width == SizeMode::Hug
         && slots.iter().any(|&(c_idx, _, col, _, span)| {
             nodes[&ids[c_idx]].sizing_ref().width == SizeMode::Fill
-                && col_tracks[col..col + span]
-                    .iter()
-                    .any(|t| t.is_flex())
+                && col_tracks[col..col + span].iter().any(|t| t.is_flex())
         })
     {
         sizing.width = SizeMode::Fixed;
@@ -358,9 +360,7 @@ pub(super) fn grid_node_tracks(
     if sizing.height == SizeMode::Hug
         && slots.iter().any(|&(c_idx, row, _, span, _)| {
             nodes[&ids[c_idx]].sizing_ref().height == SizeMode::Fill
-                && row_tracks[row..row + span]
-                    .iter()
-                    .any(|t| !t.is_fixed())
+                && row_tracks[row..row + span].iter().any(|t| !t.is_fixed())
         })
     {
         sizing.height = SizeMode::Fixed;
@@ -430,12 +430,9 @@ pub(super) fn grid_node_tracks(
             .filter(|(_, t)| !t.is_flex())
             .map(|(c, _)| col_widths[c])
             .sum();
-        let avail = (nodes[id].width
-            - pad[1]
-            - pad[3]
-            - l.gap * (cols_count - 1) as f64
-            - fixed_hug_sum)
-            .max(0.);
+        let avail =
+            (nodes[id].width - pad[1] - pad[3] - l.gap * (cols_count - 1) as f64 - fixed_hug_sum)
+                .max(0.);
         distribute_flex_tracks(&col_tracks, &mut col_widths, avail);
     }
 
@@ -467,9 +464,11 @@ pub(super) fn grid_node_tracks(
         .collect();
     for &(c_idx, row, _, span, _) in &slots {
         if span == 1 && row_tracks[row].is_hug() {
-            heights[row] = row_tracks[row].clamp_size(
-                heights[row].max(grid_intrinsic_extent(&nodes[&ids[c_idx]], 1, outset(c_idx))),
-            );
+            heights[row] = row_tracks[row].clamp_size(heights[row].max(grid_intrinsic_extent(
+                &nodes[&ids[c_idx]],
+                1,
+                outset(c_idx),
+            )));
         }
     }
     for &(c_idx, row, _, span, _) in &slots {
@@ -812,8 +811,7 @@ fn uniform_grid_tracks(
     let cell = if hug_width_active {
         intrinsic_col
     } else {
-        ((nodes[id].width - pad[1] - pad[3] - l.gap * (l.columns - 1) as f64)
-            / l.columns as f64)
+        ((nodes[id].width - pad[1] - pad[3] - l.gap * (l.columns - 1) as f64) / l.columns as f64)
             .max(0.)
     };
     let rows = slots.iter().map(|(_, r, _, h, _)| r + h).max().unwrap_or(0);
@@ -850,10 +848,10 @@ fn uniform_grid_tracks(
     for (child, row, _, span, _) in &slots {
         if *span > 1 {
             let border = outset(child);
-            let current = heights[*row..row + span].iter().sum::<f64>()
-                + l.line_gap * (*span - 1) as f64;
-            let need = (grid_intrinsic_extent(&nodes[child], 1, border) - current).max(0.)
-                / *span as f64;
+            let current =
+                heights[*row..row + span].iter().sum::<f64>() + l.line_gap * (*span - 1) as f64;
+            let need =
+                (grid_intrinsic_extent(&nodes[child], 1, border) - current).max(0.) / *span as f64;
             for h in &mut heights[*row..row + span] {
                 *h += need;
             }

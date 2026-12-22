@@ -229,7 +229,7 @@ export function readLayerExportOptions(doc: DesignDocument, node: DesignNode, in
     ? Math.max(1, Math.min(100, Math.round(rawCompression <= 1 ? rawCompression * 100 : rawCompression)))
     : 100
   return {
-    ...layerExportRegionFlags(fields),
+    ...layerExportRegionFlags(fields, node.exportSettings?.[index]?.includeBoundingBox === true),
     includePageBackground: fields?.includePageBackground !== false,
     colorProfile: profile,
     svgIncludeId: fields?.svgIncludeId === true,

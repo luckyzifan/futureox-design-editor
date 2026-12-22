@@ -190,13 +190,18 @@ export function decodePngBytes(bytes: Uint8Array): DecodedRgba | null {
 
     const rowOut = y * width * 4
     if (colorType === 2) {
+      const trnsR = trns && trns.length >= 6 ? trns[1] : -1
+      const trnsG = trns && trns.length >= 6 ? trns[3] : -1
+      const trnsB = trns && trns.length >= 6 ? trns[5] : -1
+      const hasTrns = trnsR >= 0
       for (let x = 0; x < width; x++) {
         const si = x * 3
         const di = rowOut + x * 4
-        rgba[di] = curr[si]
-        rgba[di + 1] = curr[si + 1]
-        rgba[di + 2] = curr[si + 2]
-        rgba[di + 3] = 255
+        const r = curr[si], g = curr[si + 1], b = curr[si + 2]
+        rgba[di] = r
+        rgba[di + 1] = g
+        rgba[di + 2] = b
+        rgba[di + 3] = hasTrns && r === trnsR && g === trnsG && b === trnsB ? 0 : 255
       }
     } else if (colorType === 4) {
       for (let x = 0; x < width; x++) {
@@ -209,13 +214,15 @@ export function decodePngBytes(bytes: Uint8Array): DecodedRgba | null {
         rgba[di + 3] = curr[si + 1]
       }
     } else if (colorType === 0) {
+      const trnsGray = trns && trns.length >= 2 ? trns[1] : -1
+      const hasTrns = trnsGray >= 0
       for (let x = 0; x < width; x++) {
         const g = curr[x]
         const di = rowOut + x * 4
         rgba[di] = g
         rgba[di + 1] = g
         rgba[di + 2] = g
-        rgba[di + 3] = 255
+        rgba[di + 3] = hasTrns && g === trnsGray ? 0 : 255
       }
     } else {
       if (!palette) return null

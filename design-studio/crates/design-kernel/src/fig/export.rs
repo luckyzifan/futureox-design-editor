@@ -28,6 +28,7 @@ use grid::*;
 
 mod compat;
 mod easing;
+mod overlay;
 mod variables;
 
 fn fig_style_name(weight: f32, italic: bool) -> &'static str {
@@ -1143,6 +1144,7 @@ struct StyleParts {
     stroke: Option<(u32, u32)>,
     effect: Option<(u32, u32)>,
     text: Option<(u32, u32)>,
+    grid: Option<(u32, u32)>,
 }
 
 type TemplateMember<'a> = (&'a Node, usize);
@@ -1211,6 +1213,8 @@ struct FigExporter<'a> {
     /// legacy 117 fixture is a wire-compatibility oracle for that path.
     legacy_sketch_lines: bool,
     prototype_starting_points: BTreeMap<String, Value>,
+    overlay_frame_settings: HashMap<String, Map<String, Value>>,
+    overlay_frame_conflicts: HashMap<String, bool>,
 }
 
 const FIDELITY_NOTE_CAP: usize = 256;
@@ -1276,7 +1280,12 @@ impl<'a> FigExporter<'a> {
                     .any(|key| key.starts_with("sketch") || key == "currentPageIndex")
             }),
             prototype_starting_points: crate::fig_prototype::prototype_starting_points(doc),
+            overlay_frame_settings: HashMap::new(),
+            overlay_frame_conflicts: HashMap::new(),
         };
+        let (overlay_frames, overlay_conflicts) = overlay::collect_overlay_frame_settings(doc);
+        exp.overlay_frame_settings = overlay_frames;
+        exp.overlay_frame_conflicts = overlay_conflicts;
         if doc
             .nodes
             .values()
@@ -2037,6 +2046,16 @@ impl<'a> FigExporter<'a> {
                 }
                 parts.text = Some(self.alloc_guid(1));
             }
+            "grid" => {
+                let _: Vec<crate::scene::LayoutGrid> = serde_json::from_value(style.value.clone())
+                    .map_err(|_| {
+                        Error::Unsupported(format!(
+                            "FIG export cannot preserve grid style `{}`",
+                            style.name
+                        ))
+                    })?;
+                parts.grid = Some(self.alloc_guid(1));
+            }
             other => {
                 return Err(Error::Unsupported(format!(
                     "FIG export cannot preserve shared style kind {other}"
@@ -2223,6 +2242,29 @@ impl<'a> FigExporter<'a> {
                 if !style.bindings.is_empty() {
                     self.encode_binding_map(&style.bindings, &mut node, false);
                 }
+                out.push(Value::Object(node));
+            }
+            if let Some(gid) = parts.grid {
+                let grids: Vec<crate::scene::LayoutGrid> =
+                    serde_json::from_value(style.value.clone()).map_err(|_| {
+                        Error::Unsupported(format!(
+                            "FIG export cannot preserve grid style `{}`",
+                            style.name
+                        ))
+                    })?;
+                let mut node = self.style_shell(
+                    gid,
+                    carrier,
+                    next_child,
+                    &mut style_sort,
+                    "FRAME",
+                    &style.name,
+                    "GRID",
+                );
+                node.insert(
+                    "layoutGrids".into(),
+                    Value::Array(overlay::encode_layout_grids(self.doc, &grids)?),
+                );
                 out.push(Value::Object(node));
             }
         }
@@ -2477,6 +2519,15 @@ impl<'a> FigExporter<'a> {
                     };
                     node.insert("inheritTextStyleID".into(), guid_json(gid));
                     node.insert("styleIdForText".into(), json!({ "guid": guid_json(gid) }));
+                }
+                "layoutGrids" => {
+                    let Some(gid) = parts.grid else {
+                        return Err(Error::Unsupported(format!(
+                            "FIG export cannot preserve grid style `{id}`"
+                        )));
+                    };
+                    node.insert("inheritGridStyleID".into(), guid_json(gid));
+                    node.insert("styleIdForGrid".into(), json!({ "guid": guid_json(gid) }));
                 }
                 other => {
                     return Err(Error::Unsupported(format!(
@@ -2979,8 +3030,8 @@ impl<'a> FigExporter<'a> {
                             || matches!(
                                 stroke.end_marker,
                                 crate::stroke::Marker::Bar
-                                | crate::stroke::Marker::Square
-                                | crate::stroke::Marker::ReversedTriangle
+                                    | crate::stroke::Marker::Square
+                                    | crate::stroke::Marker::ReversedTriangle
                             )
                     })))
             .then(|| Network {
@@ -3151,30 +3202,10 @@ impl<'a> FigExporter<'a> {
         }
         all_grids.extend(n.layout_grids.iter().cloned());
         if !all_grids.is_empty() {
-            let encoded_grids: Vec<Value> = all_grids
-                .iter()
-                .map(|g| {
-                    let rgba = parse_color_rgba(self.doc, &g.color)?;
-                    let align = match g.alignment.as_deref() {
-                        Some("start") => "MIN",
-                        Some("center") => "CENTER",
-                        Some("end") => "MAX",
-                        _ => "STRETCH",
-                    };
-                    Ok(json!({
-                        "pattern": if g.axis == "uniform" { "GRID" } else { "STRIPES" },
-                        "axis": if g.axis == "row" { "Y" } else { "X" },
-                        "type": align,
-                        "visible": g.visible,
-                        "numSections": if g.count == 0 { 0x7fff_ffff_i64 } else { g.count as i64 },
-                        "gutterSize": g.gutter,
-                        "offset": g.margin,
-                        "sectionSize": g.section_size.unwrap_or(8.),
-                        "color": color_json([rgba[0], rgba[1], rgba[2], (rgba[3] * g.opacity).clamp(0., 1.)]),
-                    }))
-                })
-                .collect::<Result<_, Error>>()?;
-            m.insert("layoutGrids".into(), Value::Array(encoded_grids));
+            m.insert(
+                "layoutGrids".into(),
+                Value::Array(overlay::encode_layout_grids(self.doc, &all_grids)?),
+            );
         }
 
         // Frame / Section Ruler Guides
@@ -3660,7 +3691,9 @@ impl<'a> FigExporter<'a> {
             self.note_fidelity("paint-variable-binding-not-expressible-in-fig");
         }
 
-        if let Some(settings) = crate::interop::sketch_binding(
+        if let Some(derived) = self.overlay_frame_settings.get(node_id) {
+            m.extend(derived.clone());
+        } else if let Some(settings) = crate::interop::sketch_binding(
             self.doc,
             n,
             crate::fig_prototype::FIG_OVERLAY_FRAME_SETTINGS,
@@ -4101,9 +4134,6 @@ impl<'a> FigExporter<'a> {
                             json!(fig_paragraph_align(&paragraph.align)),
                         );
                     }
-                    if !paragraph.list.is_empty() && paragraph.list != "none" {
-                        self.note_fidelity("text-paragraph-list-not-expressible-in-fig");
-                    }
                 }
                 if let Some(tc) = &run.text_case {
                     use crate::font::TextCase;
@@ -4154,38 +4184,7 @@ impl<'a> FigExporter<'a> {
                 td.insert("styleOverrideTable".into(), Value::Array(table));
             }
         }
-        let is_list = matches!(style.list.as_str(), "bullet" | "ordered");
-        let explicit_dir = matches!(style.direction.as_str(), "rtl" | "ltr");
-        if is_list || explicit_dir {
-            let para_count = super::rich_text_and_grids::paragraph_byte_ranges(&n.text)
-                .len()
-                .max(1);
-            let ltype = if style.list == "ordered" {
-                "ORDERED_LIST"
-            } else if style.list == "bullet" {
-                "UNORDERED_LIST"
-            } else {
-                "PLAIN"
-            };
-            let indent = if is_list {
-                i64::from(style.list_level.unwrap_or(0))
-            } else {
-                0
-            };
-            let mut lines = Vec::with_capacity(para_count);
-            for pi in 0..para_count {
-                let mut line = Map::new();
-                line.insert("lineType".into(), json!(ltype));
-                line.insert("indentationLevel".into(), json!(indent));
-                if is_list {
-                    line.insert("isFirstLineOfList".into(), json!(pi == 0));
-                    line.insert("listStartOffset".into(), json!(0));
-                }
-                if explicit_dir {
-                    write_line_direction(&style.direction, &mut line);
-                }
-                lines.push(Value::Object(line));
-            }
+        if let Some(lines) = overlay::encode_text_lines(n, &style) {
             td.insert("lines".into(), Value::Array(lines));
         }
         m.insert("textData".into(), Value::Object(td));
@@ -5511,24 +5510,20 @@ impl<'a> FigExporter<'a> {
                     return None;
                 }
                 if let Some(pos) = &a.overlay_position {
-                    // The wire schema only carries a manual relative offset.
-                    // Preset origins, scrim color/opacity and click-outside
-                    // close have no representable field: fail closed instead
-                    // of silently exporting a centered default overlay.
-                    let extras = pos.padding != 0.
-                        || pos.background_color.is_some()
-                        || pos.background_opacity.is_some()
-                        || pos.close_on_outside_click.is_some();
-                    if extras || pos.origin != "manual" {
+                    if !overlay::overlay_position_representable(pos) {
                         return None;
                     }
-                    let (Some(x), Some(y)) = (pos.x, pos.y) else {
-                        return None;
-                    };
-                    if !x.is_finite() || !y.is_finite() {
+                    if let Some(target_id) = a.target.as_deref()
+                        && self.overlay_frame_conflicts.contains_key(target_id)
+                    {
                         return None;
                     }
-                    m.insert("overlayRelativePosition".into(), json!({ "x": x, "y": y }));
+                    if pos.origin == "manual" {
+                        let (Some(x), Some(y)) = (pos.x, pos.y) else {
+                            return None;
+                        };
+                        m.insert("overlayRelativePosition".into(), json!({ "x": x, "y": y }));
+                    }
                 }
             }
             "back" => {

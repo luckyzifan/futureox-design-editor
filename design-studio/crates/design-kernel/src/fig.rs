@@ -1587,26 +1587,7 @@ impl FigImporter<'_> {
                         }
                         _ => [1., 1.],
                     };
-                    let secondary_color = (noise_mode == "duotone").then(|| {
-                        e.get("secondaryColor")
-                            .map(|c| fig_color(c, self.display_p3, alpha_of(Some(c))))
-                            .unwrap_or_else(|| "#ffffff".into())
-                    });
-                    let seed = e.get("seed").and_then(|v| {
-                        v.as_u64()
-                            .map(|n| n as u32)
-                            .or_else(|| v.as_i64().map(|n| n as u32))
-                    });
-                    // Kiwi NoiseEffectMultitone stores `opacity` directly, whereas
-                    // Monotone/Duotone keep a dormant default `opacity: 0.15` while
-                    // carrying their authored opacity in `color.a`.
-                    let op = if noise_mode == "multitone" {
-                        e.get("opacity")
-                            .and_then(Value::as_f64)
-                            .filter(|v| v.is_finite())
-                            .unwrap_or_else(|| alpha_of(e.get("color")))
-                            .clamp(0., 1.)
-                    } else if e
+                    let primary_a = if e
                         .get("color")
                         .and_then(|c| c.get("a"))
                         .and_then(Value::as_f64)
@@ -1620,6 +1601,44 @@ impl FigImporter<'_> {
                             .unwrap_or(1.)
                             .clamp(0., 1.)
                     };
+                    let secondary_a = if noise_mode == "duotone" {
+                        e.get("secondaryColor")
+                            .map(|c| alpha_of(Some(c)))
+                            .unwrap_or(1.)
+                    } else {
+                        0.
+                    };
+                    // Kiwi NoiseEffectMultitone stores `opacity` directly, whereas
+                    // Monotone/Duotone keep a dormant default `opacity: 0.15` while
+                    // carrying their authored opacity in `color.a` / `secondaryColor.a`.
+                    // Normalize duotone color alphas against `max(primary_a, secondary_a)`
+                    // so `noise_surface` does not double-multiply `secondaryColor.a` by `color.a`.
+                    let op = if noise_mode == "multitone" {
+                        e.get("opacity")
+                            .and_then(Value::as_f64)
+                            .filter(|v| v.is_finite())
+                            .unwrap_or_else(|| alpha_of(e.get("color")))
+                            .clamp(0., 1.)
+                    } else if noise_mode == "duotone" {
+                        primary_a.max(secondary_a)
+                    } else {
+                        primary_a
+                    };
+                    let secondary_color = (noise_mode == "duotone").then(|| {
+                        let norm_a = if op > 0. {
+                            (secondary_a / op).clamp(0., 1.)
+                        } else {
+                            1.
+                        };
+                        e.get("secondaryColor")
+                            .map(|c| fig_color(c, self.display_p3, norm_a))
+                            .unwrap_or_else(|| "#ffffff".into())
+                    });
+                    let seed = e.get("seed").and_then(|v| {
+                        v.as_u64()
+                            .map(|n| n as u32)
+                            .or_else(|| v.as_i64().map(|n| n as u32))
+                    });
                     (
                         Some(crate::scene::NoiseParameters {
                             mode: noise_mode.into(),
@@ -1633,6 +1652,15 @@ impl FigImporter<'_> {
                 } else {
                     (None, alpha_of(e.get("color")))
                 };
+                let primary_color_alpha = if kind == "noise"
+                    && noise_params.as_ref().is_some_and(|np| np.mode == "duotone")
+                    && opacity > 0.
+                {
+                    let pa = e.get("color").map(|c| alpha_of(Some(c))).unwrap_or(opacity);
+                    (pa / opacity).clamp(0., 1.)
+                } else {
+                    1.
+                };
                 node.effects.push(Effect {
                     id: String::new(),
                     kind: kind.into(),
@@ -1643,7 +1671,7 @@ impl FigImporter<'_> {
                     spread: f64_of(Some(e), "spread"),
                     color: e
                         .get("color")
-                        .map(|c| fig_color(c, self.display_p3, 1.))
+                        .map(|c| fig_color(c, self.display_p3, primary_color_alpha))
                         .unwrap_or_else(|| "#000000".into()),
                     opacity,
                     blend,

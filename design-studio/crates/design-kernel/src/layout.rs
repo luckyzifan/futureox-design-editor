@@ -867,8 +867,16 @@ fn relative_size_with_mode(
         (
             s.min_width,
             s.max_width,
-            if axis == 0 { n.transform.0[0] } else { n.transform.0[1] },
-            if axis == 0 { n.transform.0[2] } else { n.transform.0[3] },
+            if axis == 0 {
+                n.transform.0[0]
+            } else {
+                n.transform.0[1]
+            },
+            if axis == 0 {
+                n.transform.0[2]
+            } else {
+                n.transform.0[3]
+            },
             n.height,
             border[3] + border[1],
         )
@@ -876,8 +884,16 @@ fn relative_size_with_mode(
         (
             s.min_height,
             s.max_height,
-            if axis == 0 { n.transform.0[2] } else { n.transform.0[3] },
-            if axis == 0 { n.transform.0[0] } else { n.transform.0[1] },
+            if axis == 0 {
+                n.transform.0[2]
+            } else {
+                n.transform.0[3]
+            },
+            if axis == 0 {
+                n.transform.0[0]
+            } else {
+                n.transform.0[1]
+            },
             n.width,
             border[0] + border[2],
         )
@@ -1546,7 +1562,9 @@ fn flex<F: TextMetrics>(
                 .map(|&(_, lo, hi)| share.clamp(lo, hi) - share)
                 .sum();
             active.retain(|&(row, lo, hi)| {
-                if violation == 0. || (violation > 0. && share < lo) || (violation < 0. && share > hi)
+                if violation == 0.
+                    || (violation > 0. && share < lo)
+                    || (violation < 0. && share > hi)
                 {
                     let size = share.clamp(lo, hi);
                     line_cross[row] = size;
@@ -2669,9 +2687,14 @@ fn constrain(
                     } else {
                         c_m.hypot(d).max(1e-9)
                     };
-                    let diag = b.abs() <= 1e-6 && c_m.abs() <= 1e-6 && a.abs() > 1e-9 && d.abs() > 1e-9;
+                    let diag =
+                        b.abs() <= 1e-6 && c_m.abs() <= 1e-6 && a.abs() > 1e-9 && d.abs() > 1e-9;
                     let vis_x = if diag { tx + (a * n.width).min(0.) } else { tx };
-                    let vis_y = if diag { ty + (d * n.height).min(0.) } else { ty };
+                    let vis_y = if diag {
+                        ty + (d * n.height).min(0.)
+                    } else {
+                        ty
+                    };
                     let vis_w = sx * n.width;
                     let vis_h = sy * n.height;
                     let prev_uw = resolve_unclamped_size(
@@ -2712,7 +2735,11 @@ fn constrain(
                     );
                     resize(n, (new_vis_w / sx).max(0.01), (new_vis_h / sy).max(0.01));
                     n.transform.0[4] = if diag { nx - (a * n.width).min(0.) } else { nx };
-                    n.transform.0[5] = if diag { ny - (d * n.height).min(0.) } else { ny };
+                    n.transform.0[5] = if diag {
+                        ny - (d * n.height).min(0.)
+                    } else {
+                        ny
+                    };
                     c.unclamped_width = next_unclamped_size(
                         prev_uw,
                         ref_w,
@@ -3274,38 +3301,7 @@ pub fn changes<F: TextMetrics>(json: &str, fonts: &F) -> Result<String, String> 
 }
 
 #[cfg(test)]
-mod text_anchor_direction_tests {
-    use super::*;
-
-    #[test]
-    fn anchor_direction_uses_the_same_first_bidi_paragraph_rule_as_font_layout() {
-        for (align, direction, text, expected) in [
-            ("center", "auto", "中文 AB", 0.5),
-            ("start", "ltr", "אב", 0.),
-            ("end", "ltr", "中文 AB", 1.),
-            ("start", "rtl", "中文 AB", 1.),
-            ("end", "rtl", "中文 AB", 0.),
-            ("start", "auto", "123 אב", 1.),
-            ("end", "auto", "123 אב", 0.),
-            ("start", "auto", "123 中文", 0.),
-            ("end", "auto", "123 中文", 1.),
-            ("start", "auto", "אב\nAB", 1.),
-            ("start", "auto", "AB\nאב", 0.),
-            ("start", "auto", "", 0.),
-        ] {
-            let node: Node = serde_json::from_value(serde_json::json!({
-                "id":"text", "kind":"text", "text":text,"width":100,"height":40,
-                "textStyle":{"align":align,"direction":direction}
-            }))
-            .unwrap();
-            assert_eq!(
-                text_anchor_factor(&node),
-                expected,
-                "{align}/{direction}/{text}"
-            );
-        }
-    }
-}
+mod text_anchor_direction_tests;
 
 #[cfg(test)]
 mod space_between_tests {

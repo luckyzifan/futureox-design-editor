@@ -163,7 +163,7 @@ fn issue_4404_relaxed_copy_downgrades_imported_fig_features_with_notes() {
             "interactions": {
                 "button": [{"trigger": "click", "actions": [
                     {"kind": "overlay", "target": "dest",
-                     "overlayPosition": {"origin": "center", "padding": 24, "background": true,
+                     "overlayPosition": {"origin": "top-left", "padding": 24, "background": true,
                         "backgroundColor": "#000000", "backgroundOpacity": 0.4,
                         "closeOnOutsideClick": true}}
                 ]}]
@@ -223,7 +223,10 @@ fn issue_4404_relaxed_copy_downgrades_imported_fig_features_with_notes() {
     assert_eq!(overlay_action.kind, "overlay");
     let dest_id = &reopened_by_name("Overlay").id;
     assert_eq!(overlay_action.target.as_deref(), Some(dest_id.as_str()));
-    assert!(overlay_action.overlay_position.is_none());
+    assert_eq!(
+        overlay_action.overlay_position.as_ref().map(|p| (p.origin.as_str(), p.padding, p.close_on_outside_click)),
+        Some(("top-left", 0., Some(true))),
+    );
     assert!(reopened_by_name("Path label").text_path.is_none());
     assert!(reopened_by_name("Repeated").repeat.is_none());
     assert!(reopened_by_name("Sticky").board.is_none());

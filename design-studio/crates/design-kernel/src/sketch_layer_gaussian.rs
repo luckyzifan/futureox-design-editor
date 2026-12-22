@@ -65,7 +65,7 @@ impl SketchLayerGaussian {
             || node.radii != [0.; 4]
             || node.strokes.iter().any(|stroke| stroke.visible)
             || node.effects.iter().filter(|effect| effect.visible).count() != 1
-            || crate::interop::sketch_binding(doc, node, "sketchSourceBlur").is_none()
+            || crate::interop::sketch_binding(doc, node, crate::sketch_keys::SOURCE_BLUR).is_none()
         {
             return None;
         }
@@ -569,11 +569,7 @@ impl SketchLayerGaussian {
     }
 
     pub fn parameter_rows(&self) -> usize {
-        if self.rotates() {
-            10
-        } else {
-            8
-        }
+        if self.rotates() { 10 } else { 8 }
     }
 
     pub fn parameters(&self, bitmap_size: Option<[u32; 2]>) -> Result<Vec<f32>, String> {

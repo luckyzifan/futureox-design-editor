@@ -363,6 +363,12 @@ function wrap(id) {
         const snap = read(id)
         return Boolean(CLIPS_TYPES[snap.type]) && typeof snap.clipsContent === 'boolean'
       }
+      // rotation is part of Figma's LayoutMixin for these exposed scene types
+      // (not SectionNode). Libraries use membership to avoid temporary grouping.
+      if (key === 'rotation') {
+        const snap = read(id)
+        return (Boolean(BLEND_TYPES[snap.type]) || snap.type === 'SLICE') && typeof snap.rotation === 'number'
+      }
       if (key === 'x' || key === 'y' || key === 'width' || key === 'height') {
         const snap = read(id)
         return typeof snap[key] === 'number'

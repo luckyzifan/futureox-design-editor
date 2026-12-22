@@ -19,6 +19,7 @@ import { svgTileExpressible } from './svg-image-tile'
 import { scene, unionBounds, boxPoints, apply, bounds as pointBounds, intersectBounds, inverse, multiply, translate, worldMatrix, type SceneEntry } from './geometry'
 import { individualStrokeWeights } from './stroke-profile'
 import { maskChild, container, isIdentityImageAdjust, node as createDesignNode, paint as createPaint, stroke as createStroke, defaultTextStyle, type DesignDocument, type DesignNode, type Bounds, type Matrix, type Paint } from './model'
+import type { ColorOutput } from './color'
 import { KernelClient } from './kernel/client'
 import { clippedSiblingBounds, figmaSliceIncludesPageBackground, isSketchFrameFillIncludedInExport, orderedSketchMask, outwardDocumentEdge, pdfVectorIssues, readLayerExportOptions, rotatedFrameViewport, selectionViewport, sketchGroupPngBounds, sketchSiblingClip, sketchTrimsExport, sliceExportTarget, supportsLayerRasterRegion, unsupportedMaskBlend, vectorFadeIssue, withSketchMaskCoverage, type ExportTarget } from './export-metadata'
 // Keep the existing synchronous public exports; UI-only metadata callers can
@@ -873,7 +874,7 @@ function svgIssues(doc:DesignDocument,pageId:string,ramps?:CompatibleRamps,scene
       (n.opacity < 0.999 || n.fills.some(p => p.visible && p.opacity < 0.999)))
       issues.add('半透明阴影挖空')
     const unsupported = (p:Paint, key:string) =>
-      p.kind === 'angular' || p.kind === 'diamond' || p.kind === 'mesh' ||
+      p.kind === 'angular' || p.kind === 'diamond' || p.kind === 'mesh' || p.kind === 'pattern' ||
       // A tiled image paints as an exact SVG `<pattern>` when both cell
       // periods are authored; a native-size period or an image adjustment
       // has no lossless SVG filter form and still rasterises.
@@ -881,8 +882,8 @@ function svgIssues(doc:DesignDocument,pageId:string,ramps?:CompatibleRamps,scene
         (!!p.adjust && !isIdentityImageAdjust(p.adjust)))) ||
       ((p.kind === 'linear' || p.kind === 'radial') && p.colorInterpolation && p.colorInterpolation !== 'rgb' && !ramps?.has(key))
     let fill = 0, stroke = 0
-    if (n.fills.some(p=>unsupported(p, p.visible ? `paint-${id}-${fill++}` : '')) ||
-        n.strokes.some(s=>unsupported(s.paint, s.visible ? `stroke-${id}-${stroke++}` : '')))
+    if (n.fills.some(p => p.visible && unsupported(p, `paint-${id}-${fill++}`)) ||
+        n.strokes.some(s => s.visible && s.paint.visible && unsupported(s.paint, `stroke-${id}-${stroke++}`)))
       issues.add('扩展渐变或图片裁切')
     // Sketch Tints are an offscreen material, not a normal fill SVG can paint.
     if ((n.kind === 'group' && n.fills.some(p => p.visible && p.opacity > 0)) ||
@@ -1123,10 +1124,11 @@ function svgSourceFromAuthored(
   if (target.kind !== 'selection') {
     let omitChanged = false
     const nextNodes = { ...doc.nodes }
-    for (const entry of scene(doc, pageId)) {
-      const node = nextNodes[entry.id]
-      if (node?.kind === 'frame' && node.fills.length && !isSketchFrameFillIncludedInExport(doc, node)) {
-        nextNodes[entry.id] = { ...node, fills: [] }
+    // Descendant frames are visible content of the exported frame.
+    for (const id of pageFrameIds(doc, pageId)) {
+      const node = nextNodes[id]
+      if (node.fills.length && !isSketchFrameFillIncludedInExport(doc, node)) {
+        nextNodes[id] = { ...node, fills: [] }
         omitChanged = true
       }
     }
@@ -1255,6 +1257,26 @@ export type ExportSession = {
     quality?: number,
   ) => Promise<RasterExportAsset[]>
   dispose: () => void
+}
+
+let cachedAvifEncodeSupport: boolean | null = null
+
+/** Probe whether the current runtime can natively encode `image/avif`. */
+export function supportsAvifEncode(): boolean {
+  if (cachedAvifEncodeSupport !== null) return cachedAvifEncodeSupport
+  if (typeof document === 'undefined' || typeof createImageBitmap !== 'function') {
+    cachedAvifEncodeSupport = false
+    return false
+  }
+  try {
+    const canvas = document.createElement('canvas')
+    canvas.width = 1
+    canvas.height = 1
+    cachedAvifEncodeSupport = canvas.toDataURL('image/avif').startsWith('data:image/avif')
+  } catch {
+    cachedAvifEncodeSupport = false
+  }
+  return cachedAvifEncodeSupport
 }
 
 /** Fail-closed AVIF encoder built on top of the exact CPU PNG reference bytes.
@@ -1528,9 +1550,10 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     return assets
   }
 
-  const runPdfVector: ExportSession['exportPdfVector'] = async (
-    pageId,
-    target = { kind: 'page' },
+  const runPdfVector = async (
+    pageId: string,
+    target: ExportTarget = { kind: 'page' },
+    colorOutput?: ColorOutput,
   ) => {
     const { authored: preparedAuthored, repeatedVisual } = await ensurePrepared()
     const authored = target.transparentBackground
@@ -1541,11 +1564,11 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
           : preparedAuthored
       : preparedAuthored
     const originalTarget = target
-    const output = authored.colorManagement?.compositingSpace === 'display-p3'
-      ? {space:'display-p3',toneMap:'none'} as const : undefined
+    const output = colorOutput ?? (authored.colorManagement?.compositingSpace === 'display-p3'
+      ? {space:'display-p3',toneMap:'none'} as const : undefined)
     if (requiresSpatialRaster(authored, target.kind === 'selection' ? target.nodeIds : [])) {
       const bitmap = (await runRasterBatch(pageId, [1], originalTarget, output, 'pdf'))[0]
-      return { ...bitmap, scale: 1, vector: true, fallback: true }
+      return { ...bitmap, scale: 1, vector: true as const, fallback: true as const }
     }
     let doc: DesignDocument
     ;({ doc, target } = repeatExport(kernelSpatialDocument(authored), target))
@@ -1564,7 +1587,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       throw new Error('矢量 PDF 无法保留广色域或 HDR 的蒙版合成，请选择输出编码并导出 PNG 或位图 PDF')
     if (issues.length) {
       const bitmap = (await runRasterBatch(pageId, [1], originalTarget, output, 'pdf'))[0]
-      return { ...bitmap, scale: 1, vector: true, fallback: true }
+      return { ...bitmap, scale: 1, vector: true as const, fallback: true as const }
     }
     const viewport = targetBoundsWithCache(doc, pageId, target, sessionScenes)
     const clip = sketchSiblingClip(doc, target)
@@ -1605,6 +1628,16 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     if (target.kind === 'slice' && target.backgroundColor && !target.transparentBackground) {
       shifted = withExportBackdrop(shifted, pageId, { x: 0, y: 0, width: box.width, height: box.height }, target.backgroundColor).doc
     }
+    if (colorOutput?.space === 'display-p3' && shifted.colorManagement?.compositingSpace !== 'display-p3') {
+      shifted = {
+        ...shifted,
+        colorManagement: {
+          ...(shifted.colorManagement ?? { documentSpace: 'display-p3', referenceWhiteNits: 203, peakLuminanceNits: 1000 }),
+          documentSpace: 'display-p3',
+          compositingSpace: 'display-p3',
+        },
+      }
+    }
     closeVectorExportSnapshot(shifted, repeatedVisual, pageId)
     const bytes = kernelPdfVector(shifted, pageId, width, height, true)
     return {
@@ -1613,7 +1646,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       width,
       height,
       scale: 1,
-      vector: true,
+      vector: true as const,
     }
   }
 
@@ -1633,7 +1666,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     if (format === 'pdf-vector') {
       if (inputDoc.colorManagement?.compositingSpace === 'display-p3' && colorOutput && colorOutput.space !== 'display-p3')
         throw new Error('矢量 PDF 保留文档的 Display P3 配置，请选择 Display P3 或导出位图 PDF')
-      return runPdfVector(pageId, target)
+      return runPdfVector(pageId, target, colorOutput)
     }
     if (format !== 'svg')
       return (await runRasterBatch(pageId, [scale], target, colorOutput, format, undefined, undefined, pngDepth, quality))[0]

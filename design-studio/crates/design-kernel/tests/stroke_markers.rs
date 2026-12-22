@@ -93,7 +93,7 @@ fn all_marker_kinds_preserve_native_roundtrip_and_exact_cpu_render() {
             animation: None,
             raster_profile: RasterProfile::FigmaSoftware,
             interactive_effects: false,
-        checkerboard: false,
+            checkerboard: false,
         };
         let expected = a.render(&o).unwrap();
         a.load_document(&serde_json::to_string(&restored).unwrap())
@@ -170,8 +170,14 @@ fn reversed_triangle_svg_and_fig_roundtrip() {
         .values()
         .find(|n| !n.strokes.is_empty())
         .expect("imported vector line");
-    assert_eq!(imported_line.strokes[0].start_marker, Marker::ReversedTriangle);
-    assert_eq!(imported_line.strokes[0].end_marker, Marker::ReversedTriangle);
+    assert_eq!(
+        imported_line.strokes[0].start_marker,
+        Marker::ReversedTriangle
+    );
+    assert_eq!(
+        imported_line.strokes[0].end_marker,
+        Marker::ReversedTriangle
+    );
 }
 
 #[test]

@@ -252,6 +252,7 @@ export function buildApplicationMenuTemplate({
         { label: 'Duplicate', accelerator: 'CmdOrCtrl+D', click: () => sendCommand('duplicate') },
         { id: 'editor-delete', label: 'Delete', accelerator: 'Backspace', registerAccelerator: false, click: () => sendCommand('delete') },
         ...(figmaMenu ? [
+          { id: 'editor-rename', label: 'Rename', accelerator: 'CmdOrCtrl+R', registerAccelerator: false, click: () => sendCommand('rename') },
           { type: 'separator' },
           { label: 'Set Default Properties', click: () => sendCommand('set-default-properties') },
           { label: 'Pick Color', accelerator: crossPlatformAccelerator('Control+C', 'Shift+I', platform), registerAccelerator: false, click: () => sendCommand('set-tool-eyedropper') },

@@ -69,7 +69,7 @@ try {
   await checkSidebar()
   await expect(rows).toHaveCount(0)
   await expect(inspector.getByRole('tablist')).toHaveCount(0)
-  await expect(inspector.getByRole('button', { name: '色彩配置文件' })).toBeVisible()
+  await expect(inspector.getByRole('button', { name: '色彩配置文件', exact: true })).toBeVisible()
   await expect(canvas.locator('.kernel-presentation')).toHaveAttribute('data-presentation-ready', 'true', { timeout: 60000 })
   const bounds = await canvas.boundingBox()
   assert.ok(bounds)
@@ -113,6 +113,14 @@ try {
   await page.keyboard.press('Tab')
   await expectSelection(middle)
   await page.keyboard.press('Escape')
+  await expectSelection()
+  await page.mouse.click(...point(135, 202))
+  await expectSelection(group)
+  await page.keyboard.press('Enter')
+  await expectSelection(back, middle)
+  await page.keyboard.press('Tab')
+  await expectSelection(middle)
+  await page.keyboard.press('Shift+Enter')
   await expectSelection(group)
   await page.keyboard.press('Enter')
   await page.keyboard.press('Shift+Tab')
@@ -128,8 +136,10 @@ try {
   await search.press('Escape')
   await expect(search).toHaveValue('')
   await shell.getByTestId('sketch-pages-toggle').click()
-  const locale = shell.locator('select[aria-label="界面语言"]')
-  await locale.selectOption('en')
+  const locale = shell.locator('[data-locale-switch] .menu-select-trigger')
+  await locale.click()
+  await page.locator('[role="listbox"] [role="option"][data-value="en"]').click()
+  await expect(locale).toHaveAttribute('data-value', 'en')
   await size(1040, 660)
   await checkSidebar()
   await expect(search).toHaveAttribute('aria-label', 'Search layers')
@@ -154,7 +164,10 @@ try {
     const x = inspector.locator('input[aria-label="X"]')
     const setWidth = async value => { await width.fill(String(value)); await width.press('Enter') }
     await selectRow(group)
-    await inspector.getByTestId('sketch-smart-layout-editor').selectOption('ltr')
+    const direction = inspector.getByTestId('sketch-smart-layout-editor').locator('.menu-select-trigger')
+    await direction.click()
+    await page.locator('[role="listbox"] [role="option"][data-value="ltr"]').click()
+    await expect(direction).toHaveAttribute('data-value', 'ltr')
     await selectRow(middle)
     const siblingX = Number(await x.inputValue())
     await selectRow(back)
@@ -178,5 +191,17 @@ try {
 } catch (error) {
   failure = error
 } finally {
-  await closeTestElectron(scratch, app, undefined, { priorError: failure })
+  // The newly drawn design is an unsaved local draft. Only the scratch
+  // profile's own window may receive this response to its close request.
+  const window = app?.windows()[0]
+  const discard = window?.locator('[data-desktop-dialog] [aria-labelledby="desktop-unsaved-title"]')
+    .getByRole('button', { name: /^(不保存|Don[’']t save)$/i })
+  const closing = closeTestElectron(scratch, app, undefined, { priorError: failure })
+  const answer = discard?.click({ timeout: 15000 }).catch(error => {
+    // The process may close directly if the check failed before the first edit.
+    if (!window.isClosed() && !failure) throw error
+  })
+  const [closed, answered] = await Promise.allSettled([closing, answer])
+  if (closed.status === 'rejected') throw closed.reason
+  if (answered.status === 'rejected') throw answered.reason
 }

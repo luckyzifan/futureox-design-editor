@@ -278,7 +278,11 @@ impl Writer<'_> {
 
     /// Fill value for one paint: solid color or gradient reference.
     /// `None` when the paint cannot be represented (image, unknown kind).
-    fn paint_fill(&mut self, paint: &crate::scene::Paint) -> Result<Option<(String, f64)>, String> {
+    fn paint_fill(
+        &mut self,
+        paint: &crate::scene::Paint,
+        box_size: [f64; 2],
+    ) -> Result<Option<(String, f64)>, String> {
         if !paint.visible {
             return Ok(None);
         }
@@ -337,16 +341,65 @@ impl Writer<'_> {
                 .as_ref()
                 .cloned()
                 .unwrap_or_else(crate::pattern_fill::PatternTile::native);
-            let cell_w = (tile.size[0].max(1.0) + tile.spacing[0].max(0.0)).max(1.0);
-            let cell_h = (tile.size[1].max(1.0) + tile.spacing[1].max(0.0)).max(1.0);
             let img_w = tile.size[0].max(1.0);
             let img_h = tile.size[1].max(1.0);
+            let cell_w = (img_w + tile.spacing[0].max(0.0)).max(1.0);
+            let cell_h = (img_h + tile.spacing[1].max(0.0)).max(1.0);
+            let stagger_x = tile.mode == "stagger_horizontal";
+            let stagger_y = tile.mode == "stagger_vertical";
+            let pat_w = if stagger_y { cell_w * 2.0 } else { cell_w };
+            let pat_h = if stagger_x { cell_h * 2.0 } else { cell_h };
+            let [bw, bh] = box_size;
+            let align_x = match tile.alignment[0].as_str() {
+                "center" => (bw - img_w) * 0.5,
+                "end" => bw - img_w,
+                _ => 0.0,
+            };
+            let align_y = match tile.alignment[1].as_str() {
+                "center" => (bh - img_h) * 0.5,
+                "end" => bh - img_h,
+                _ => 0.0,
+            };
+            let mut pat_t = Transform([
+                1.,
+                0.,
+                0.,
+                1.,
+                align_x + tile.offset[0],
+                align_y + tile.offset[1],
+            ]);
+            if tile.rotation.abs() > 1e-6 {
+                let rad = tile.rotation.to_radians();
+                let (s, c) = rad.sin_cos();
+                pat_t = pat_t.concat(Transform([c, s, -s, c, 0., 0.]));
+            }
+            if let Some(uv) = resolved.transform {
+                let sw = bw.max(1.);
+                let sh = bh.max(1.);
+                let scale = Transform([sw, 0., 0., sh, 0., 0.]);
+                let inv_scale = Transform([1. / sw, 0., 0., 1. / sh, 0., 0.]);
+                pat_t = scale.concat(uv).concat(inv_scale).concat(pat_t);
+            }
+            let tf = if pat_t == Transform::default() {
+                String::new()
+            } else {
+                let [a, b, c, d, e, f] = pat_t.0;
+                format!(
+                    " patternTransform=\"matrix({} {} {} {} {} {})\"",
+                    g6(a),
+                    g6(b),
+                    g6(c),
+                    g6(d),
+                    g6(e),
+                    g6(f)
+                )
+            };
             let id = self.gradient_id();
             let _ = writeln!(
                 self.defs,
-                "  <pattern id=\"{id}\" patternUnits=\"userSpaceOnUse\" width=\"{}\" height=\"{}\">",
-                g6(cell_w),
-                g6(cell_h),
+                "  <pattern id=\"{id}\" patternUnits=\"userSpaceOnUse\" width=\"{}\" height=\"{}\"{tf}>",
+                g6(pat_w),
+                g6(pat_h),
             );
             let _ = writeln!(
                 self.defs,
@@ -354,6 +407,29 @@ impl Writer<'_> {
                 g6(img_w),
                 g6(img_h),
             );
+            if stagger_x {
+                for ox in [cell_w * 0.5, -cell_w * 0.5] {
+                    let _ = writeln!(
+                        self.defs,
+                        "    <image href=\"{uri}\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" preserveAspectRatio=\"none\"/>",
+                        g6(ox),
+                        g6(cell_h),
+                        g6(img_w),
+                        g6(img_h),
+                    );
+                }
+            } else if stagger_y {
+                for oy in [cell_h * 0.5, -cell_h * 0.5] {
+                    let _ = writeln!(
+                        self.defs,
+                        "    <image href=\"{uri}\" x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" preserveAspectRatio=\"none\"/>",
+                        g6(cell_w),
+                        g6(oy),
+                        g6(img_w),
+                        g6(img_h),
+                    );
+                }
+            }
             let _ = writeln!(self.defs, "  </pattern>");
             return Ok(Some((format!("url(#{id})"), paint.opacity)));
         }
@@ -425,8 +501,13 @@ impl Writer<'_> {
         );
     }
 
-    fn stroke_attrs(&mut self, out: &mut String, stroke: &Stroke) -> Result<(), String> {
-        if let Some((color, opacity)) = self.paint_fill(&stroke.paint)? {
+    fn stroke_attrs(
+        &mut self,
+        out: &mut String,
+        stroke: &Stroke,
+        box_size: [f64; 2],
+    ) -> Result<(), String> {
+        if let Some((color, opacity)) = self.paint_fill(&stroke.paint, box_size)? {
             let _ = write!(out, " stroke=\"{color}\"");
             if opacity < 1. {
                 let _ = write!(out, " stroke-opacity=\"{}\"", g6(opacity));
@@ -491,7 +572,7 @@ impl Writer<'_> {
             let _ = write!(out, " d=\"{d}\"");
             let mut filled = false;
             for paint in node.fills.iter().filter(|p| p.visible) {
-                if let Some((fill, opacity)) = self.paint_fill(paint)? {
+                if let Some((fill, opacity)) = self.paint_fill(paint, [node.width, node.height])? {
                     let _ = write!(out, " fill=\"{fill}\"");
                     if opacity < 1. {
                         let _ = write!(out, " fill-opacity=\"{}\"", g6(opacity));
@@ -504,7 +585,7 @@ impl Writer<'_> {
                 let _ = write!(out, " fill=\"none\"");
             }
             if !has_individual && let Some(stroke) = node.strokes.iter().find(|s| s.visible) {
-                self.stroke_attrs(&mut out, stroke)?;
+                self.stroke_attrs(&mut out, stroke, [node.width, node.height])?;
             }
             if emit_transform && let Some(transform) = transform_attr(&node.transform) {
                 let _ = write!(out, " transform=\"{transform}\"");
@@ -533,7 +614,9 @@ impl Writer<'_> {
             .iter()
             .filter(|s| crate::individual_stroke::stroke_has_ink(node, s))
         {
-            let Some((fill, opacity)) = self.paint_fill(&stroke.paint)? else {
+            let Some((fill, opacity)) =
+                self.paint_fill(&stroke.paint, [node.width, node.height])?
+            else {
                 continue;
             };
             let weights =
@@ -604,7 +687,7 @@ impl Writer<'_> {
         let _ = write!(out, " font-size=\"{}\"", g6(node.font_size));
         let mut filled = false;
         for paint in node.fills.iter().filter(|p| p.visible) {
-            if let Some((fill, opacity)) = self.paint_fill(paint)? {
+            if let Some((fill, opacity)) = self.paint_fill(paint, [node.width, node.height])? {
                 let _ = write!(out, " fill=\"{fill}\"");
                 if opacity < 1. {
                     let _ = write!(out, " fill-opacity=\"{}\"", g6(opacity));

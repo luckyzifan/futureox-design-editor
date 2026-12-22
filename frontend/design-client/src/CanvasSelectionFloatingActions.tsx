@@ -1,0 +1,99 @@
+import { apply } from './geometry'
+import { worldToScreen } from './canvas-camera'
+import type { DesignNode, Matrix } from './model'
+import type { Editor, View } from './engine'
+import { desktopBridge } from './desktop'
+import { dispatchEditorCommand } from './editor-commands'
+import { normalizeSafePrototypeUrl } from './prototype'
+import { formatShortcutCombo, shortcutLabel, shortcutPlatform } from './shortcut-profiles'
+import { sketchComponentAction } from './sketch-variants'
+
+export function CanvasSelectionFloatingActions({
+  editor,
+  node,
+  matrix,
+  uiMode,
+  locale,
+  displayView,
+  size,
+  onRestoreFocus,
+}: {
+  editor: Editor
+  node: DesignNode
+  matrix: Matrix
+  uiMode: 'figma' | 'sketch'
+  locale: 'en' | 'zh-CN'
+  displayView: View
+  size: { width: number; height: number }
+  onRestoreFocus: () => void
+}) {
+  if (node.kind === 'text' && node.textRuns?.some(r => r.link && normalizeSafePrototypeUrl(r.link))) {
+    const safeUrl = node.textRuns.map(r => r.link && normalizeSafePrototypeUrl(r.link)).find((u): u is string => !!u)
+    if (safeUrl) {
+      const anchor = worldToScreen(displayView, apply(matrix, { x: 0, y: node.height }))
+      const pillLeft = Math.max(8, Math.min(anchor.x, Math.max(8, size.width - 220)))
+      const pillTop = Math.max(60, Math.min(anchor.y + 8, Math.max(60, size.height - 32)))
+      return <button type="button" className="canvas-text-link-pill" data-testid="canvas-text-link-pill"
+        title={safeUrl}
+        style={{ position: 'absolute', left: 0, top: 0, transform: `translate3d(${pillLeft}px, ${pillTop}px, 0)`, zIndex: 25 }}
+        onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
+        onClick={() => {
+          const bridge = desktopBridge()
+          if (bridge?.openExternalLink) {
+            void bridge.openExternalLink({ url: safeUrl }).then(res => {
+              if (res.status !== 'ok' && res.status !== 'cancelled') editor.notify(res.message)
+            }).catch(err => editor.notify(String(err)))
+          } else if (typeof window !== 'undefined' && typeof window.open === 'function') {
+            window.open(safeUrl, '_blank', 'noopener,noreferrer')
+          }
+        }}
+      >{({ en: 'Open link', 'zh-CN': '打开链接' } as const)[locale]}: {safeUrl}</button>
+    }
+  }
+  if (uiMode === 'figma') {
+    if (!node.componentSet) return null
+    const firstVariant = node.children.find(cid => !!editor.state.doc.nodes[cid]?.component)
+    if (!firstVariant) return null
+    const corner = worldToScreen(displayView, apply(matrix, { x: node.width / 2, y: node.height }))
+    const left = Math.max(8, Math.min(corner.x - 12, Math.max(8, size.width - 32)))
+    const top = Math.max(60, Math.min(corner.y + 8, Math.max(60, size.height - 32)))
+    const label = ({ en: 'Add variant', 'zh-CN': '添加变体' })[locale]
+    return <button type="button" aria-label={label} title={label} className="sketch-add-variant figma-add-variant"
+      data-testid="canvas-add-variant-btn" data-figma-add-variant={node.id}
+      style={{ left: 0, top: 0, transform: `translate3d(${left}px, ${top}px, 0)` }}
+      onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
+      onClick={() => { editor.addVariant(firstVariant); onRestoreFocus() }}>
+      <svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
+        <circle cx="6.5" cy="6.5" r="5.5" />
+        <path d="M3.5 6.5h6M6.5 3.5v6" />
+      </svg>
+    </button>
+  }
+  if (!node.component && !node.componentSet) return null
+  const action = sketchComponentAction(editor.state.doc, [node.id], editor.parentMap())
+  if (!action.enabled || action.kind !== 'add') return null
+  const corner = worldToScreen(displayView, apply(matrix, { x: node.width, y: 0 }))
+  const variantLeft = Math.max(8, Math.min(corner.x + 10, Math.max(8, size.width - 32)))
+  const variantTop = Math.max(60, Math.min(corner.y, Math.max(60, size.height - 32)))
+  const label = ({ en: 'Add Variant', 'zh-CN': '添加变体' })[locale]
+  const platform = shortcutPlatform()
+  const addVariantShortcut = shortcutLabel('create-component', {
+    profile: 'sketch-like',
+    platform,
+    uiMode: 'sketch',
+    desktop: !!desktopBridge(),
+  }) ?? formatShortcutCombo(platform === 'mac' ? 'Mod+Y' : 'Mod+Alt+K', platform)
+  return <button type="button" aria-label={label} title={`${label} (${addVariantShortcut})`} className="sketch-add-variant"
+    data-sketch-add-variant={node.id} style={{ left: 0, top: 0, transform: `translate3d(${variantLeft}px, ${variantTop}px, 0)` }}
+    onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
+    onClick={() => {
+      if (editor.state.selection.length === 1 && editor.state.selection[0] === node.id)
+        void dispatchEditorCommand(editor, 'create-component')
+      onRestoreFocus()
+    }}>
+    <svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
+      <circle cx="6.5" cy="6.5" r="5.5" strokeDasharray="8 3.5" />
+      <path d="M3.5 6.5h6M6.5 3.5v6" />
+    </svg>
+  </button>
+}

@@ -69,10 +69,9 @@ function SharedTextFontControl({ editor, nodes }: { editor: Editor; nodes: Desig
   const missing = [...new Set(requests
     .filter(request => request.digest || !resolveListedFace(request.name, localFonts))
     .map(request => request.name))]
-  if (fontId === undefined) return <p className="figma-type-mixed">{tr('混合字体')}</p>
   const apply = (selection: ResolvedFontSelection) => {
     const result = applySelectionFont(editor, ids, selection.fontId,
-      { weight: selection.weight, italic: selection.italic }, selection.resource)
+      { weight: selection.weight, italic: selection.italic, detachSharedStyle: true }, selection.resource)
     if (result.status === 'blocked' || result.status === 'rejected') editor.notify(result.message)
   }
   const importFiles = async (selectedFiles: FileList | File[]) => {
@@ -94,7 +93,8 @@ function SharedTextFontControl({ editor, nodes }: { editor: Editor; nodes: Desig
     } finally { request.finish() }
   }
   return <>
-    <FigmaFontPicker editor={editor} docFonts={doc.fonts} activeFontId={fontId}
+    <FigmaFontPicker editor={editor} docFonts={doc.fonts} activeFontId={fontId ?? 'default'}
+      mixed={fontId === undefined}
       activeWeight={weights.size === 1 ? [...weights][0] : 400}
       activeItalic={italicSet.size === 1 ? [...italicSet][0] : false}
       onSelectResolved={apply} onImportFiles={importFiles} />
@@ -611,6 +611,18 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
                 weight: Math.max(1, Math.min(1000, propertyExpression(expr, n.textStyle?.weight ?? 400, 'number'))),
               }), textIds)}
               onChange={weight => update('批量修改字重', n => applyWholeTextStyle(n, { weight }), textIds)}/>
+            {(() => {
+              const lineHeights = textNodes.map(n => n.textStyle?.lineHeight ?? 1.35)
+              const letterSpacings = textNodes.map(n => n.textStyle?.letterSpacing ?? 0)
+              return <div className="field-grid">
+                <MixedNumberField historyLabel="行高" diagnosticFamily={2} unit="number" label={tr('行高')} min={0.5} max={10} step={0.05}
+                  value={commonValue(lineHeights)} bases={lineHeights}
+                  onChange={lineHeight => update('批量修改行高', n => applyWholeTextStyle(n, { lineHeight, lineHeightAuto: false }), textIds)} />
+                <MixedNumberField historyLabel="字距" diagnosticFamily={2} unit="length" label={tr('字距')} min={-200} max={200} step={0.1}
+                  value={commonValue(letterSpacings)} bases={letterSpacings}
+                  onChange={letterSpacing => update('批量修改字距', n => applyWholeTextStyle(n, { letterSpacing }), textIds)} />
+              </div>
+            })()}
           </>
         })()}
         <label className="labeled-select">{tr("文字对齐")}<AppSelect

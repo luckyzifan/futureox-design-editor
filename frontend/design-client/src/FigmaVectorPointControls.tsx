@@ -71,9 +71,28 @@ export function FigmaVectorPointControls({ editor, node, styleScale }: {
       {modes.map(item => {
         const label = en ? item.en : item.zh
         const active = points.length > 0 && points.every(point => {
-          const inferred = network.edges.some(edge => (edge.from === point.id && edge.c1) || (edge.to === point.id && edge.c2))
-            ? 'independent' : 'straight'
-          return (explicitCurveMode(network, point.id) ?? inferred) === item.mode
+          const explicit = explicitCurveMode(network, point.id)
+          if (explicit) return explicit === item.mode
+          const handles: { x: number; y: number }[] = []
+          for (const edge of network.edges) {
+            if (edge.from === point.id && edge.c1) handles.push({ x: edge.c1.x - point.x, y: edge.c1.y - point.y })
+            if (edge.to === point.id && edge.c2) handles.push({ x: edge.c2.x - point.x, y: edge.c2.y - point.y })
+          }
+          let inferred: 'straight' | 'mirrored' | 'asymmetric' | 'independent' = 'straight'
+          if (handles.length === 2) {
+            const [a, b] = handles
+            const la = Math.hypot(a.x, a.y), lb = Math.hypot(b.x, b.y)
+            if (la > 1e-6 && lb > 1e-6) {
+              const dot = (a.x * b.x + a.y * b.y) / (la * lb)
+              if (dot < -0.999) inferred = Math.abs(la - lb) <= Math.max(1e-3, 1e-3 * Math.max(la, lb)) ? 'mirrored' : 'asymmetric'
+              else inferred = 'independent'
+            } else {
+              inferred = 'independent'
+            }
+          } else if (handles.length > 0) {
+            inferred = 'independent'
+          }
+          return inferred === item.mode
         })
         return <button type="button" key={item.mode} aria-label={label} title={en ? item.en : `${item.zh} · ${item.en}`}
           aria-pressed={active} disabled={!enabled || !points.length} data-testid={`vector-point-mode-${item.mode}`}

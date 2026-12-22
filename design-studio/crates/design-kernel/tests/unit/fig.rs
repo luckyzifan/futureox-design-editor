@@ -2206,26 +2206,34 @@ mod conversion_tests {
         ]);
         changes.push(frame);
         let mut doc = doc_with(changes).unwrap();
-        doc.schema_version = 35;
+        doc.schema_version = 39;
         action_mut(&mut doc).kind = "overlay".into();
         action_mut(&mut doc).overlay_position = Some(crate::prototype::OverlayPosition {
             origin: "center".into(),
             x: None,
             y: None,
-            padding: 0.,
+            padding: 24.,
             background: true,
-            background_color: None,
-            background_opacity: None,
-            close_on_outside_click: None,
+            background_color: Some("#000000".into()),
+            background_opacity: Some(0.4),
+            close_on_outside_click: Some(true),
         });
-        assert!(
-            export_fig(&doc).is_err(),
-            "preset overlay placement is unrepresentable"
-        );
+        let centered_bytes = export_fig(&doc).expect("center overlay with scrim exports natively");
+        let centered_reopened = import_fig_native(&centered_bytes).unwrap();
+        let centered_pos = centered_reopened
+            .prototype
+            .as_ref()
+            .and_then(|p| p.interactions.get("fig-1-2"))
+            .and_then(|e| e.first())
+            .and_then(|e| e.actions.first())
+            .and_then(|a| a.overlay_position.as_ref())
+            .expect("center overlay position roundtrips");
+        assert_eq!(centered_pos.origin, "center");
+        assert_eq!(centered_pos.close_on_outside_click, Some(true));
         action_mut(&mut doc).overlay_position = Some(crate::prototype::OverlayPosition {
-            origin: "manual".into(),
-            x: Some(4.),
-            y: Some(8.),
+            origin: "top-left".into(),
+            x: None,
+            y: None,
             padding: 12.,
             background: true,
             background_color: None,
@@ -2234,7 +2242,7 @@ mod conversion_tests {
         });
         assert!(
             export_fig(&doc).is_err(),
-            "overlay mask/close-outside are unrepresentable"
+            "non-zero edge padding on non-center preset overlay is unrepresentable"
         );
         action_mut(&mut doc).overlay_position = Some(crate::prototype::OverlayPosition {
             origin: "manual".into(),
@@ -2247,9 +2255,19 @@ mod conversion_tests {
             close_on_outside_click: None,
         });
         action_mut(&mut doc).easing_curve = Some("cubic-bezier(0.2, 0, 0.4, 1)".into());
+        let bezier_reopened = import_fig_native(&export_fig(&doc).expect("cubic-bezier exports natively")).unwrap();
+        let bezier_easing = bezier_reopened
+            .prototype
+            .as_ref()
+            .and_then(|p| p.interactions.get("fig-1-2"))
+            .and_then(|e| e.first())
+            .and_then(|e| e.actions.first())
+            .and_then(|a| a.easing_curve.as_deref());
+        assert_eq!(bezier_easing, Some("cubic-bezier(0.2, 0, 0.4, 1)"));
+        action_mut(&mut doc).easing_curve = Some("unknown-custom-curve".into());
         assert!(
             export_fig(&doc).is_err(),
-            "custom easing has no wire representation"
+            "unknown custom easing has no wire representation"
         );
         action_mut(&mut doc).easing_curve = Some("ease-out".into());
         let reopened = import_fig_native(&export_fig(&doc).unwrap()).unwrap();
@@ -3695,7 +3713,7 @@ mod conversion_tests {
         assert_eq!(n.effects.len(), 2);
         assert_eq!(n.effects[0].kind, "noise");
         assert_eq!(n.effects[0].blend, "overlay");
-        assert!((n.effects[0].opacity - 0.8).abs() < 1e-6);
+        assert!((n.effects[0].opacity - 0.9).abs() < 1e-6);
         let np = n.effects[0].noise.as_ref().expect("noise params");
         assert_eq!(np.mode, "duotone");
         assert!((np.density - 0.75).abs() < 1e-6);

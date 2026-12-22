@@ -10,8 +10,12 @@ pub(crate) enum ExportPadding {
     Required(Rect),
 }
 
-pub fn max_side() -> u32 { crate::capacity::export_max_side() }
-pub fn max_pixels() -> u64 { crate::capacity::export_max_pixels() }
+pub fn max_side() -> u32 {
+    crate::capacity::export_max_side()
+}
+pub fn max_pixels() -> u64 {
+    crate::capacity::export_max_pixels()
+}
 
 pub(crate) fn analytic_png_tile_shape(output_width: u32) -> (u32, u32) {
     // One full-width row band shares the filter input and vector preparation
@@ -82,7 +86,11 @@ pub fn region_plan(bounds: ExportBounds, scale: f64) -> Result<RegionPlan, Strin
     };
     let (width, height) = (pixels(bounds.width), pixels(bounds.height));
     if width > f64::from(max_side()) || height > f64::from(max_side()) {
-        return Err(format!("PNG export exceeds {} pixels per side or {} pixels", max_side(), max_pixels()));
+        return Err(format!(
+            "PNG export exceeds {} pixels per side or {} pixels",
+            max_side(),
+            max_pixels()
+        ));
     }
     let (width, height) = (width as u32, height as u32);
     validate_size(width, height)?;
@@ -472,8 +480,11 @@ impl Engine {
                 {
                     ids.push(node.id.clone());
                 }
-                for child in &node.children {
-                    stack.push(child.clone());
+                // A frame owns its descendants' appearance. Their independent
+                // export flags apply only when they become export roots. Follow
+                // structural groups (including projected mask/fade wrappers).
+                if matches!(node.kind.as_str(), "group" | "section") {
+                    stack.extend(node.children.iter().cloned());
                 }
             }
             ids.into_iter()
@@ -1393,7 +1404,11 @@ pub fn validate_size(width: u32, height: u32) -> Result<(), String> {
         || height > max_side()
         || u64::from(width) * u64::from(height) > max_pixels()
     {
-        return Err(format!("PNG export exceeds {} pixels per side or {} pixels", max_side(), max_pixels()));
+        return Err(format!(
+            "PNG export exceeds {} pixels per side or {} pixels",
+            max_side(),
+            max_pixels()
+        ));
     }
     Ok(())
 }

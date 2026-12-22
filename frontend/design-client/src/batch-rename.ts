@@ -207,7 +207,11 @@ export function planBatchRename(document: DesignDocument, pageId: string, select
   if (numbering) text(numbering.separator, '编号分隔符')
   let pattern: RegExp | undefined
   if (find && useRegex) {
-    try { pattern = new RegExp(find, matchCase ? 'g' : 'gi') } catch { throw new Error('正则表达式无效，请检查语法') }
+    try {
+      pattern = new RegExp(find, matchCase ? 'gu' : 'giu')
+    } catch {
+      try { pattern = new RegExp(find, matchCase ? 'g' : 'gi') } catch { throw new Error('正则表达式无效，请检查语法') }
+    }
     if (!safeRegex(find)) throw new Error('正则表达式超出安全复杂度，请简化后重试')
   }
   const parents = allParents(document)

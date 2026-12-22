@@ -6,6 +6,7 @@ import { kernelLayout } from '../kernel/picking'
 import { dispatchEditorCommand } from '../editor-commands'
 import { interfacePreference } from '../interface-preference'
 import { sketchBooleanCommandIds, sketchBooleanCommands } from '../sketch-boolean-commands'
+import { resourceLimits } from '../resource-budget'
 import { prepareBooleanCreate, applyBooleanCreate, booleanOperationLabel, type LiveBooleanOperation } from './boolean-command'
 function fixture() {
   const doc = blank(), parent = node('frame', 30, 60, 500, 500), a = node('ellipse', 0, 0, 100, 100), b = node('ellipse', 40, 0, 100, 100)
@@ -113,10 +114,11 @@ test('nested locked operand and stale derived geometry reject before writes', ()
   expect(() => prepareBooleanCreate(f.doc, [nested.id, f.b.id], { operation: 'subtract' }, { fresh: false }, 'verified-fill')).toThrow(/not yet proven fresh/)
 })
 
-test('65 operands reject at the shared admission limit without native work', () => {
-  const doc = blank(), nodes = Array.from({ length: 65 }, () => node('ellipse'))
+test('one operand above the host limit rejects without native work', () => {
+  const limit = resourceLimits().maxBooleanOperands
+  const doc = blank(), nodes = Array.from({ length: limit + 1 }, () => node('ellipse'))
   doc.nodes = Object.fromEntries(nodes.map(n => [n.id, n])); doc.pages[0].children = nodes.map(n => n.id)
-  expect(() => prepareBooleanCreate(doc, nodes.map(n => n.id), { operation: 'union' }, { fresh: true }, 'verified-fill')).toThrow(/2–64/)
+  expect(() => prepareBooleanCreate(doc, nodes.map(n => n.id), { operation: 'union' }, { fresh: true }, 'verified-fill')).toThrow(`Live boolean creation requires 2–${limit} unique operands`)
 })
 test('union takes the front-most sibling slot and freezes operand sizing', () => {
   const doc = blank(), frame = node('frame', 0, 0, 400, 200)
