@@ -356,7 +356,9 @@ test('Paste here preserves nested animation world frames with independent x/y of
   const before = editor.state.doc, box = editor.selectionBounds()!, at = { x: -230, y: 460 }
   const delta = translate(at.x - box.x, at.y - box.y)
   editor.copy(); editor.paste(false, at)
-  const id = editor.state.selection[0], pasted = editor.state.doc, imported = pasted.animations!.find((value) => value.id !== clip.id)!
+  const selectedId = editor.state.selection[0], pasted = editor.state.doc, imported = pasted.animations!.find((value) => value.id !== clip.id)!
+  const id = pasted.nodes[selectedId]?.kind === 'group' && pasted.nodes[selectedId].children.length === 1
+    ? pasted.nodes[selectedId].children[0] : selectedId
   const kernel = new VectorEngine()
   try {
     for (const timeMs of [0, 173, 500, 1000]) {
@@ -382,8 +384,10 @@ test('Paste here into a translated frame preserves animated world poses even wit
     editor.select([shape.id]); editor.copy()
     const before = editor.state.doc
     editor.paste(false, { x: 120, y: 100 })
-    const after = editor.state.doc, pasted = editor.state.selection[0]
-    const wrapper = allParents(after).get(pasted)!
+    const after = editor.state.doc, selected = editor.state.selection[0]
+    const wrapper = after.nodes[selected]?.kind === 'group' && after.nodes[selected].children.length === 1
+      ? selected : allParents(after).get(selected)!
+    const pasted = wrapper === selected ? after.nodes[wrapper].children[0] : selected
     expect(after.nodes[frame.id].children).toContain(wrapper)
     const copiedClip = after.animations!.find(c => c.id !== clip.id)!
     for (const timeMs of [0, 173, 500, 1000]) {

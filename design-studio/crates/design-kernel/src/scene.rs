@@ -1284,12 +1284,15 @@ impl Effect {
         if let Some(g) = &self.glass {
             // The distance-field neighbourhood must include the whole bevel,
             // even with zero refraction (lighting/dispersion still use it).
-            // Sketch liquid glass refraction reaches `|refraction| * 58.17`
-            // independently of `depth` (optics.rs / material.rs).
             let bevel_halo = g.depth.max(g.bevel_size())
                 * (1. + (g.refraction.abs() + g.dispersion.abs() * 0.125) * 2.);
-            let refraction_halo = g.refraction.abs() * 58.17 + g.dispersion.abs() * 8.;
-            return bevel_halo.max(refraction_halo);
+            // Sketch liquid glass refraction reaches `|refraction| * 58.17`
+            // independently of `depth` (optics.rs).
+            if self.sketch_backdrop {
+                let refraction_halo = g.refraction.abs() * 58.17 + g.dispersion.abs() * 8.;
+                return bevel_halo.max(refraction_halo);
+            }
+            return bevel_halo;
         }
         if self.texture.is_some() {
             return self.radius * 2.;

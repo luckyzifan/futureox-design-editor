@@ -2231,3 +2231,22 @@ export function importDefinitions(d: DesignDocument, source: DesignDocument, com
   const { nodeIds } = importDependencies(d, source, [], new Map(), [componentId])
   return nodeIds.get(componentId) || componentId
 }
+
+/** Find the deepest unlocked frame/section on `pageId` containing world point `p`. */
+export function findComponentDropHost(d: DesignDocument, pageId: string, p: Point): string | undefined {
+  const page = d.pages.find(pg => pg.id === pageId)
+  if (!page) return undefined
+  const findHost = (ids: readonly string[]): string | undefined => {
+    for (let i = ids.length - 1; i >= 0; i--) {
+      const child = d.nodes[ids[i]]
+      if (!child || !child.visible || child.locked || child.instance || child.component || child.componentSet) continue
+      if (child.kind !== 'frame' && child.kind !== 'section') continue
+      const box = bounds(boxPoints({ x: 0, y: 0, width: child.width, height: child.height }).map(pt => apply(worldMatrix(d, child.id), pt)))
+      if (p.x >= box.x && p.x <= box.x + box.width && p.y >= box.y && p.y <= box.y + box.height) {
+        return findHost(child.children) ?? child.id
+      }
+    }
+    return undefined
+  }
+  return findHost(page.children)
+}

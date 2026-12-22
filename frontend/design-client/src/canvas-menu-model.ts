@@ -614,10 +614,17 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
       disabled: (command === 'paste' || command === 'copy-link' || command === 'copy-as-css' ? disabled : !editable) || !allowed,
     })
   }
+  const hasTextNode = (id: string): boolean => {
+    const node = editor.state.doc.nodes[id]
+    if (!node) return false
+    return node.kind === 'text' || node.children.some(hasTextNode)
+  }
   addFigma('paste', '粘贴', 'Paste', true, 'clipboard')
   addFigma('copy-link', '复制链接', 'Copy link', roots.length > 0, 'copy-as')
   addFigma('copy-as-css', '复制为 CSS', 'Copy as CSS', roots.length > 0 && !editor.interactionActive, 'copy-as')
-  addFigma('copy-as-text', '复制为纯文本', 'Copy as text', roots.length > 0 && !editor.interactionActive, 'copy-as')
+  if (roots.some(node => hasTextNode(node.id))) {
+    addFigma('copy-as-text', '复制为纯文本', 'Copy as text', !editor.interactionActive, 'copy-as')
+  }
   addFigma('copy-as-html', '复制为 HTML', 'Copy as HTML', roots.length > 0 && !editor.interactionActive, 'copy-as')
   addFigma('copy-as-tailwind', '复制 Tailwind CSS', 'Copy Tailwind CSS', roots.length > 0 && !editor.interactionActive, 'copy-as')
   addFigma('copy-as-swiftui', '复制 SwiftUI 代码', 'Copy SwiftUI Code', roots.length > 0 && !editor.interactionActive, 'copy-as')

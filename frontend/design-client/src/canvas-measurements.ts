@@ -1,4 +1,4 @@
-import type { Bounds, Matrix, Point } from './model'
+import type { Bounds, DesignDocument, DesignNode, Matrix, Point } from './model'
 import type { TextVerticalMeasurement } from './kernel/picking'
 import { convertDevLength, type DevUnit } from './ruler-units'
 export type MeasurementAxis = 'horizontal' | 'vertical'
@@ -452,4 +452,27 @@ export function spacingInteraction(input: {
     hover: keyboard ?? input.hover,
   })
   return id ? { kind: 'layers', id } : null
+}
+
+/** Find the nearest common enclosing frame or section for Alt-measure fallback. */
+export function findCommonMeasurementFrame(
+  doc: DesignDocument,
+  selection: readonly string[],
+  parents: ReadonlyMap<string, string>,
+): DesignNode | undefined {
+  if (!selection.length) return undefined
+  const ancestorChain = (id: string) => {
+    const chain: string[] = []
+    for (let at = parents.get(id); at && doc.nodes[at]; at = parents.get(at)) chain.push(at)
+    return chain
+  }
+  const firstChain = ancestorChain(selection[0])
+  const common = selection.length === 1
+    ? firstChain
+    : firstChain.filter(anc => selection.every(id => ancestorChain(id).includes(anc)))
+  for (const at of common) {
+    const node = doc.nodes[at]
+    if (node && (node.kind === 'frame' || node.kind === 'section')) return node
+  }
+  return undefined
 }

@@ -1,6 +1,7 @@
 import { editableNetwork } from './editable-network'
-import { edgePoints, strokeWalks, vertexIndex } from './geometry'
-import type { DesignNode, Point, Stroke, WidthPoint } from './model'
+import { apply, edgePoints, inverse, multiply, strokeWalks, vertexIndex, worldMatrix } from './geometry'
+import { identity, type Bounds, type DesignDocument, type DesignNode, type Matrix, type Point, type Stroke, type WidthPoint } from './model'
+import type { View } from './engine'
 import { profileTopology, syncProfileSeamAt } from './stroke-profile'
 import type { StrokeHandle } from './kernel/picking'
 
@@ -125,5 +126,80 @@ export function prepareCanvasWidthStrokePick(
     handle: { index: pointIndex, contour: bestContour, point: bestPoint, normal: bestNormal },
     side: bestSigned >= 0 ? 'left' : 'right',
     strokes,
+  }
+}
+
+/** Rebase live move preview transforms into the hovered target frame's local space. */
+export function remapMovePreviewPatchesForTarget<T extends { transform?: Matrix }>(
+  doc: DesignDocument,
+  parents: ReadonlyMap<string, string>,
+  patches: Record<string, T>,
+  moveTarget: { target: string; moving: readonly string[] },
+): Record<string, T> {
+  const { target, moving } = moveTarget
+  const targetWorld = doc.nodes[target] ? worldMatrix(doc, target, parents) : identity()
+  const invTarget = inverse(targetWorld)
+  const live = { ...patches }
+  for (const id of moving) {
+    const patch = patches[id]
+    if (!patch?.transform) continue
+    const oldParent = parents.get(id)
+    const oldParentWorld = oldParent && doc.nodes[oldParent] ? worldMatrix(doc, oldParent, parents) : identity()
+    live[id] = { ...patch, transform: multiply(invTarget, multiply(oldParentWorld, patch.transform)) }
+  }
+  return live
+}
+
+/** Seed a variable-width drag session when clicking directly on a stroked layer with Shift+W. */
+export function startCanvasWidthToolDrag(params: {
+  editor: {
+    sessionGeneration: number
+    state: { doc: DesignDocument; page: string; selection: string[]; widthStroke: number }
+    select: (ids: string[]) => void
+    set: (patch: { widthStroke: number }) => void
+    begin: (label: string) => void
+    preview: (patches: Record<string, { strokes: Stroke[] }>) => void
+  }
+  p: Point
+  screen: Point
+  pointerId: number
+  capturedView: View
+  selectionBox: Bounds
+  hitId: string | null
+}) {
+  const { editor, p, screen, pointerId, capturedView, selectionBox, hitId } = params
+  const s = editor.state
+  const selectedTarget = s.selection.length === 1 ? s.doc.nodes[s.selection[0]] : null
+  const hitTarget = hitId ? s.doc.nodes[hitId] : null
+  const candidate = selectedTarget && selectedTarget.strokes.some(st => st.visible && st.width > 0)
+    ? selectedTarget
+    : hitTarget
+  if (!candidate) return null
+  if (!s.selection.includes(candidate.id) || s.selection.length !== 1) editor.select([candidate.id])
+  const mat = worldMatrix(editor.state.doc, candidate.id)
+  const local = apply(inverse(mat), p)
+  const pick = prepareCanvasWidthStrokePick(candidate, local, s.widthStroke, 14 / Math.max(0.01, capturedView.zoom))
+  if (!pick) return null
+  if (pick.strokeIndex !== s.widthStroke) editor.set({ widthStroke: pick.strokeIndex })
+  const seededNode = structuredClone(candidate)
+  seededNode.strokes = pick.strokes
+  editor.begin('调整描边宽度')
+  editor.preview({ [candidate.id]: { strokes: pick.strokes } })
+  return {
+    pointerId,
+    session: editor.sessionGeneration,
+    page: s.page,
+    kind: 'width' as const,
+    start: p,
+    screen,
+    view: capturedView,
+    ids: [candidate.id],
+    matrices: { [candidate.id]: mat },
+    box: selectionBox,
+    node: seededNode,
+    originSelection: [candidate.id],
+    widthHandle: pick.handle,
+    widthSide: pick.side,
+    widthIndex: pick.strokeIndex,
   }
 }

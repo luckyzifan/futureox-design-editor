@@ -11,6 +11,7 @@ import { PoseTopology, TranslationPreviewPlan, translationOnlyChanges } from './
 import type { OperationStatus, MessagePresentation } from './operation-status-messages'
 import { selectionErrorNotice } from './selection-error-messages'
 import { prepareBooleanCreate, applyBooleanCreate, booleanOperationLabel } from './commands/boolean-command'
+import { collectFlattenTargets } from './shape-builder'
 import { copyFlattenStyleMetadata, flattenEditableNetworks, flattenMixedOperands, flattenOperandNode } from './commands/flatten-command'
 import { runOutlineCommand } from './commands/outline-command'
 import { bakePaintsForTarget, bakeStrokesForTarget } from './commands/paint-bake'
@@ -3310,22 +3311,7 @@ export class Editor {
       p = position || { x: (160 - v.x) / v.zoom, y: (140 - v.y) / v.zoom }
     this.change('插入组件实例', (d) => {
       let targetParent = parent ?? autoLayoutInsertionParent(d, this.state.page, p, position ? undefined : this.state.selection)
-      if (!targetParent && position) {
-        const page = d.pages.find(pg => pg.id === this.state.page)
-        const findHost = (ids: readonly string[]): string | undefined => {
-          for (let i = ids.length - 1; i >= 0; i--) {
-            const child = d.nodes[ids[i]]
-            if (!child || !child.visible || child.locked || child.instance || child.component || child.componentSet) continue
-            if (child.kind !== 'frame' && child.kind !== 'section') continue
-            const box = bounds(boxPoints({ x: 0, y: 0, width: child.width, height: child.height }).map(pt => apply(worldMatrix(d, child.id), pt)))
-            if (p.x >= box.x && p.x <= box.x + box.width && p.y >= box.y && p.y <= box.y + box.height) {
-              return findHost(child.children) ?? child.id
-            }
-          }
-          return undefined
-        }
-        targetParent = page ? findHost(page.children) : undefined
-      }
+      if (!targetParent && position) targetParent = Components.findComponentDropHost(d, this.state.page, p)
       id = Components.insertInstance(d, componentId, this.state.page, p, targetParent)
       const set = Components.family(d, componentId)
       if (set) d.nodes[id].name = set.name
@@ -5000,40 +4986,7 @@ export class Editor {
     if (!siblings) return
     const ordered = [...ids].sort((a, b) => siblings.indexOf(a) - siblings.indexOf(b))
     const mixed = ordered.length > 1 && ordered.some(id => !!doc.nodes[id].booleanOperation)
-    const preserved: string[] = []
-    const preservedSet = new Set<string>()
-    const shapeLeaves = (id: string, into: string[], seen: Set<string>, insideContainer = false) => {
-      if (seen.has(id)) return
-      const n = doc.nodes[id]
-      if (!n) return
-      if (!n.visible || n.locked || n.kind === 'slice' || n.instance || n.component || n.componentSet) {
-        if (insideContainer && !preservedSet.has(id)) {
-          preservedSet.add(id)
-          preserved.push(id)
-        }
-        return
-      }
-      seen.add(id)
-      if ((n.kind === 'group' || n.kind === 'frame' || n.kind === 'section') && n.children.length && !n.booleanOperation) {
-        if ((n.kind === 'frame' || n.kind === 'section') && n.fills.some(fill => fill.visible && fill.opacity > 0)) into.push(id)
-        n.children.forEach(child => shapeLeaves(child, into, seen, true))
-        return
-      }
-      if (n.booleanOperation && n.children.length) {
-        n.children.forEach(child => shapeLeaves(child, into, seen, true))
-        return
-      }
-      into.push(id)
-    }
-    let operation: NonNullable<DesignNode['booleanOperation']> = 'union'
-    const sources: string[] = []
-    const only = ordered.length === 1 ? doc.nodes[ordered[0]] : undefined
-    if (only?.booleanOperation && only.children.length) {
-      operation = only.booleanOperation
-      only.children.forEach(child => shapeLeaves(child, sources, new Set(), true))
-    } else ordered.forEach(id => shapeLeaves(id, sources, new Set(), false))
-    const invParentWorld = doc.nodes[parent] ? inverse(worldMatrix(doc, parent, parents)) : identity()
-    const preservedTransforms = new Map(preserved.map(pid => [pid, multiply(invParentWorld, worldMatrix(doc, pid, parents))]))
+    const { sources, preserved, preservedSet, preservedTransforms, operation, only } = collectFlattenTargets(doc, ordered, parent, parents)
     if (!sources.length || sources.length > resourceLimits().maxShapeBuilderSources) {
       this.notify(sources.length > resourceLimits().maxShapeBuilderSources ? `一次最多展平 ${resourceLimits().maxShapeBuilderSources} 个形状` : '没有可展平的形状')
       return

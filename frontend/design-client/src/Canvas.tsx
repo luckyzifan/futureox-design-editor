@@ -1,7 +1,8 @@
 import type { CanvasProps } from './canvas-props'
 import { createCanvasEdgeAutoScroll, edgeAutoScrollDelta, EDGE_SCROLL_DRAG_KINDS, panCameraByDelta } from './canvas-edge-autoscroll'
-import { prototypeCanvasInteractions, removePrototypeCanvasAction, normalizeSafePrototypeUrl } from './prototype'
-import { prepareCanvasWidthStrokePick } from './width-tool-hit'
+import { prototypeCanvasInteractions, removePrototypeCanvasAction } from './prototype'
+import { remapMovePreviewPatchesForTarget, startCanvasWidthToolDrag } from './width-tool-hit'
+import { CanvasSelectionFloatingActions } from './CanvasSelectionFloatingActions'
 import { useLazyRef } from './use-lazy-ref'
 import { isLiveAnimationActive } from './live-animation-preview'
 import { isEffectivelyLocked } from './layer-lock'
@@ -44,7 +45,7 @@ import { normalizedPivotPoint, selectionPivotWorld, selectionRotationFrame } fro
 import { referenceOverlayCamera } from './kernel/reference-zoom-frame'
 import { canvasOverlayCommands, canvasGpuOverlayOwnsUi } from './canvas-overlay-commands'
 import { devUnitPreference, useDevUnit } from './ruler-units'
-import { anchorPlacementBox, diagramFromLines, guidePositionReadout, guideSpacingAvailable, measureAnchors, measureGuideSpacing, measurementHoverTarget, readoutAtPoint, spacingInteraction, SPACING_RED, textMeasurementBounds, type Measurement, type SpacingPill } from './canvas-measurements'
+import { anchorPlacementBox, diagramFromLines, findCommonMeasurementFrame, guidePositionReadout, guideSpacingAvailable, measureAnchors, measureGuideSpacing, measurementHoverTarget, readoutAtPoint, spacingInteraction, SPACING_RED, textMeasurementBounds, type Measurement, type SpacingPill } from './canvas-measurements'
 import { clippedEntryBounds, localMeasurementSpace } from './canvas-measurement-space'
 import { canvasText } from './canvas-interface-messages'
 import { sketchSectionCoversViewport } from './sketch-sections'
@@ -161,7 +162,7 @@ import { lastFigmaFrameSize, rememberFigmaFrameSize } from './figma-frame-size'
 import { addAdjacentFigmaFrame, hoveredAdjacentFrame } from './figma-adjacent-frame'
 import { insertKeyboardPlacedNode, keyboardPlacementPoint, keyboardPlacedNode, keyboardPlacesTool } from './keyboard-placement'
 import { sketchRadiiAfterDrag, cornerRadiiAfterDrag, glassLightAngle, gradientAngleFromLocal, gradientCenterPoint, gradientCrossRadiusFromLocal, gradientEllipseTransform, gradientOffsetAtLocal, gradientSupportsCrossAxis, maxCornerRadius as maxRectCornerRadius, rectangleCornerTarget, setGradientAngle, sketchGradientStopOffset, type CornerIndex } from './canvas-material-handles'
-import { endGradientCanvasEdit, gradientCanvasEdit, selectGradientCanvasStop, subscribeGradientCanvasEdit } from './gradient-canvas-edit'
+import { endGradientCanvasEdit, gradientCanvasEdit, selectGradientCanvasStop, subscribeGradientCanvasEdit, tryDeleteActiveGradientStop } from './gradient-canvas-edit'
 import { clampMeshCoordinate } from './mesh-gradient'
 import { beginArcDrag, cornerRadiusAfterDrag, dragEllipseArc, ellipseArcClosed, ellipseArcInnerRadius, ellipseHandleHit, shapeParameterCaption } from './shape-control-handles'
 import { previewVectorVertexDrag, vectorEdgeBendParameter, vectorEdgeBendPatch } from './vector-edit-gestures'
@@ -2005,24 +2006,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const vectorTo = vectorNetwork?.vertices.find(vertex => vertex.id === vectorAnchorHover)
   const guidePair = !!(guideChrome.selected && guideChrome.hover && (guideChrome.selected.owner !== guideChrome.hover.owner || guideChrome.selected.id !== guideChrome.hover.id))
   const liveHover = pointerHover && !state.selection.includes(pointerHover) ? pointerHover : null
-  const measurementParent = (() => {
-    if (!measureKeys.alt || !state.selection.length) return undefined
-    const parents = editor.parentMap(state.doc)
-    const ancestorChain = (id: string) => {
-      const chain: string[] = []
-      for (let at = parents.get(id); at && state.doc.nodes[at]; at = parents.get(at)) chain.push(at)
-      return chain
-    }
-    const firstChain = ancestorChain(state.selection[0])
-    const common = state.selection.length === 1
-      ? firstChain
-      : firstChain.filter(anc => state.selection.every(id => ancestorChain(id).includes(anc)))
-    for (const at of common) {
-      const node = state.doc.nodes[at]
-      if (node && (node.kind === 'frame' || node.kind === 'section')) return node
-    }
-    return undefined
-  })()
+  const measurementParent = measureKeys.alt ? findCommonMeasurementFrame(state.doc, state.selection, editor.parentMap(state.doc)) : undefined
   if (!measureKeys.alt) altTargetRef.current = null
   else if (liveHover) altTargetRef.current = liveHover
   else if (pointerHover && state.selection.includes(pointerHover)) altTargetRef.current = null
@@ -3233,24 +3217,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           return
         }
       }
-      if ((shortcut?.command === 'delete' || (!mod && !e.altKey && !e.shiftKey && (e.key === 'Delete' || e.key === 'Backspace'))) && (() => {
-        const gEdit = gradientCanvasEdit()
-        if (!gEdit || gEdit.session !== editor.sessionGeneration || gEdit.page !== editor.state.page || gEdit.selectedStop === undefined) return false
-        const target = editor.state.doc.nodes[gEdit.nodeId]
-        if (!target || target.locked) return false
-        const paint = target.fills.find(f => f.id === gEdit.paintId) ?? target.strokes.find(s => s.paint.id === gEdit.paintId)?.paint
-        if (!paint || !paint.stops || paint.stops.length <= 2 || gEdit.selectedStop >= paint.stops.length) return false
+      if ((shortcut?.command === 'delete' || (!mod && !e.altKey && !e.shiftKey && (e.key === 'Delete' || e.key === 'Backspace'))) && tryDeleteActiveGradientStop(editor)) {
         e.preventDefault()
-        const dropIndex = gEdit.selectedStop
-        editor.updateProperties([gEdit.nodeId], draftNode => {
-          const fp = draftNode.fills.find(f => f.id === gEdit.paintId) ?? draftNode.strokes.find(s => s.paint.id === gEdit.paintId)?.paint
-          if (fp?.stops && fp.stops.length > 2 && dropIndex < fp.stops.length) {
-            fp.stops = fp.stops.filter((_, idx) => idx !== dropIndex)
-          }
-        }, '删除渐变色标')
-        selectGradientCanvasStop(Math.max(0, dropIndex - 1))
-        return true
-      })()) return
+        return
+      }
       if (shortcut && !(shortcut.command === 'delete' && editor.state.tool === 'vector' && editor.state.editingVertex)) {
         if (shortcut.command.startsWith('set-tool-') && ownsTextEntry(textEntryOwner.current)) return
         if (shortcut.command === 'set-tool-zoom' && !e.repeat && editor.state.tool !== 'zoom' &&
@@ -4000,44 +3970,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       return
     }
     if (e.button === 0 && !space.current && !kind && s.tool === 'width') {
-      const selectedTarget = s.selection.length === 1 ? s.doc.nodes[s.selection[0]] : null
-      const hitId = displayedHoverHit(p, true)
-      const hitTarget = hitId ? s.doc.nodes[hitId] : null
-      const candidate = selectedTarget && selectedTarget.strokes.some(st => st.visible && st.width > 0)
-        ? selectedTarget
-        : hitTarget
-      if (candidate) {
-        if (!s.selection.includes(candidate.id) || s.selection.length !== 1) editor.select([candidate.id])
-        const mat = worldMatrix(editor.state.doc, candidate.id)
-        const local = apply(inverse(mat), p)
-        const pick = prepareCanvasWidthStrokePick(candidate, local, s.widthStroke, 14 / Math.max(0.01, capturedView.zoom))
-        if (pick) {
-          if (pick.strokeIndex !== s.widthStroke) editor.set({ widthStroke: pick.strokeIndex })
-          const seededNode = structuredClone(candidate)
-          seededNode.strokes = pick.strokes
-          editor.begin('调整描边宽度')
-          editor.preview({ [candidate.id]: { strokes: pick.strokes } })
-          drag.current = {
-            pointerId: e.pointerId,
-            session: editor.sessionGeneration,
-            page: s.page,
-            kind: 'width',
-            start: p,
-            screen,
-            view: capturedView,
-            ids: [candidate.id],
-            matrices: { [candidate.id]: mat },
-            box: selectionBox,
-            node: seededNode,
-            originSelection: [candidate.id],
-            widthHandle: pick.handle,
-            widthSide: pick.side,
-            widthIndex: pick.strokeIndex,
-          }
-          beginDragTrace(drag.current, e)
-          return
-        }
-      }
+      const widthDrag = startCanvasWidthToolDrag({ editor, p, screen, pointerId: e.pointerId, capturedView, selectionBox, hitId: displayedHoverHit(p, true) })
+      if (widthDrag) { drag.current = widthDrag; beginDragTrace(drag.current, e); return }
       if (host.current?.hasPointerCapture(e.pointerId)) host.current.releasePointerCapture(e.pointerId)
       return
     }
@@ -5292,17 +5226,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
               t[5] + k * (t[1] * local.x + t[3] * local.y)] }
         }
       } else if (d.kind === 'move' && movePreview?.moveTarget && d.sourceDocument) {
-        const { target, moving } = movePreview.moveTarget
-        const targetWorld = d.sourceDocument.nodes[target] ? worldMatrix(d.sourceDocument, target, parents) : identity()
-        const invTarget = inverse(targetWorld)
-        live = { ...patches }
-        for (const id of moving) {
-          const patch = patches[id]
-          if (!patch?.transform) continue
-          const oldParent = parents.get(id)
-          const oldParentWorld = oldParent && d.sourceDocument.nodes[oldParent] ? worldMatrix(d.sourceDocument, oldParent, parents) : identity()
-          live[id] = { ...patch, transform: multiply(invTarget, multiply(oldParentWorld, patch.transform)) }
-        }
+        live = remapMovePreviewPatchesForTarget(d.sourceDocument, parents, patches, movePreview.moveTarget)
       }
       publishGeometry(editor, d, live, d.kind === 'scale' ? d.scaleFactor : undefined)
     }
@@ -6563,79 +6487,18 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     >
       {(uiMode === 'sketch' || uiMode === 'figma') && state.tool === 'select' && selected.length === 1 && state.selection.length === 1 &&
         !selected[0].locked && !state.busy && !editor.interactionActive && !hidePanChrome && !activeGesture &&
-        !textEdit && !frameTitleEdit && (() => {
-          const node = state.doc.nodes[selected[0].id]
-          if (!node) return null
-          if (node.kind === 'text' && node.textRuns?.some(r => r.link && normalizeSafePrototypeUrl(r.link))) {
-            const safeUrl = node.textRuns.map(r => r.link && normalizeSafePrototypeUrl(r.link)).find((u): u is string => !!u)
-            if (safeUrl) {
-              const anchor = worldToScreen(displayView, apply(selected[0].matrix, { x: 0, y: node.height }))
-              const pillLeft = Math.max(8, Math.min(anchor.x, Math.max(8, size.width - 220)))
-              const pillTop = Math.max(60, Math.min(anchor.y + 8, Math.max(60, size.height - 32)))
-              return <button type="button" className="canvas-text-link-pill" data-testid="canvas-text-link-pill"
-                title={safeUrl}
-                style={{ position: 'absolute', left: 0, top: 0, transform: `translate3d(${pillLeft}px, ${pillTop}px, 0)`, zIndex: 25 }}
-                onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
-                onClick={() => {
-                  const bridge = desktopBridge()
-                  if (bridge?.openExternalLink) {
-                    void bridge.openExternalLink({ url: safeUrl }).then(res => {
-                      if (res.status !== 'ok' && res.status !== 'cancelled') editor.notify(res.message)
-                    }).catch(err => editor.notify(String(err)))
-                  } else if (typeof window !== 'undefined' && typeof window.open === 'function') {
-                    window.open(safeUrl, '_blank', 'noopener,noreferrer')
-                  }
-                }}
-              >{({ en: 'Open link', 'zh-CN': '打开链接' } as const)[locale]}: {safeUrl}</button>
-            }
-          }
-          if (uiMode === 'figma') {
-            if (!node.componentSet) return null
-            const firstVariant = node.children.find(cid => !!state.doc.nodes[cid]?.component)
-            if (!firstVariant) return null
-            const corner = worldToScreen(displayView, apply(selected[0].matrix, { x: node.width / 2, y: node.height }))
-            const left = Math.max(8, Math.min(corner.x - 12, Math.max(8, size.width - 32)))
-            const top = Math.max(60, Math.min(corner.y + 8, Math.max(60, size.height - 32)))
-            const label = ({ en: 'Add variant', 'zh-CN': '添加变体' })[locale]
-            return <button type="button" aria-label={label} title={label} className="sketch-add-variant figma-add-variant"
-              data-testid="canvas-add-variant-btn" data-figma-add-variant={node.id}
-              style={{ left: 0, top: 0, transform: `translate3d(${left}px, ${top}px, 0)` }}
-              onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
-              onClick={() => { editor.addVariant(firstVariant); host.current?.focus({ preventScroll: true }) }}>
-              <svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
-                <circle cx="6.5" cy="6.5" r="5.5" />
-                <path d="M3.5 6.5h6M6.5 3.5v6" />
-              </svg>
-            </button>
-          }
-          if (!node.component && !node.componentSet) return null
-          const action = sketchComponentAction(state.doc, [node.id], editor.parentMap())
-          if (!action.enabled || action.kind !== 'add') return null
-          const corner = worldToScreen(displayView, apply(selected[0].matrix, { x: node.width, y: 0 }))
-          const variantLeft = Math.max(8, Math.min(corner.x + 10, Math.max(8, size.width - 32)))
-          const variantTop = Math.max(60, Math.min(corner.y, Math.max(60, size.height - 32)))
-          const label = ({ en: 'Add Variant', 'zh-CN': '添加变体' })[locale]
-          const platform = shortcutPlatform()
-          const addVariantShortcut = shortcutLabel('create-component', {
-            profile: 'sketch-like',
-            platform,
-            uiMode: 'sketch',
-            desktop: !!desktopBridge(),
-          }) ?? formatShortcutCombo(platform === 'mac' ? 'Mod+Y' : 'Mod+Alt+K', platform)
-          return <button type="button" aria-label={label} title={`${label} (${addVariantShortcut})`} className="sketch-add-variant"
-            data-sketch-add-variant={node.id} style={{ left: 0, top: 0, transform: `translate3d(${variantLeft}px, ${variantTop}px, 0)` }}
-            onPointerDown={event => event.stopPropagation()} onDoubleClick={event => event.stopPropagation()}
-            onClick={() => {
-              if (editor.state.selection.length === 1 && editor.state.selection[0] === node.id)
-                void dispatchEditorCommand(editor, 'create-component')
-              host.current?.focus({ preventScroll: true })
-            }}>
-            <svg width="13" height="13" viewBox="0 0 13 13" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
-              <circle cx="6.5" cy="6.5" r="5.5" strokeDasharray="8 3.5" />
-              <path d="M3.5 6.5h6M6.5 3.5v6" />
-            </svg>
-          </button>
-        })()}
+        !textEdit && !frameTitleEdit && state.doc.nodes[selected[0].id] && (
+          <CanvasSelectionFloatingActions
+            editor={editor}
+            node={state.doc.nodes[selected[0].id]}
+            matrix={selected[0].matrix}
+            uiMode={uiMode}
+            locale={locale}
+            displayView={displayView}
+            size={size}
+            onRestoreFocus={() => host.current?.focus({ preventScroll: true })}
+          />
+        )}
       {ownsFrameTitleEdit(frameTitleEdit) && (() => {
         const entry = currentScene.entry(frameTitleEdit.id)
         const label = frameTitleLabels.get(frameTitleEdit.id)

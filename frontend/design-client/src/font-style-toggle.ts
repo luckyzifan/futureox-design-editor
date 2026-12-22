@@ -29,7 +29,13 @@ function resolveFaceInfo(doc: DesignDocument, fontId: string | undefined): Resol
     }
   }
   if (!embedded) return undefined
-  const parsed = splitFamilyAndStyle(embedded.family || '', embedded.postscript)
+  const rawFamily = (embedded.family || '').trim()
+  const psDash = embedded.postscript?.indexOf('-') ?? -1
+  const psSuffix = psDash >= 0 ? embedded.postscript!.slice(psDash + 1).replace(/([a-z])([A-Z])/g, '$1 $2').trim() : ''
+  const combined = psSuffix && !rawFamily.toLowerCase().endsWith(psSuffix.toLowerCase())
+    ? `${rawFamily} ${psSuffix}`.trim()
+    : rawFamily || embedded.postscript || ''
+  const parsed = splitFamilyAndStyle(combined, embedded.postscript)
   return {
     familyKey: normalizeFamilyKey(parsed.family),
     family: parsed.family,

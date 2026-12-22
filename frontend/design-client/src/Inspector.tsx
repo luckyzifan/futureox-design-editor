@@ -1343,8 +1343,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             if (uiMode === 'figma' && hasCorners) {
               const showMore = n.smoothing > 0
               return <>
+                <CornerRadiusFields editor={editor} nodeId={n.id} radii={n.radii} tr={tr} update={update} leadingField={opacityControl} unitDescription={styleDescription} unitScale={units.style} />
                 <div className="field-grid figma-appearance-pair">
-                  {opacityControl}
                   <AppSelect<NodeBlend>
                     ariaLabel={tr("混合模式")}
                     value={n.blend}
@@ -1356,7 +1356,6 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                     onChange={(value) => update((node) => { node.blend = value })}
                   />
                 </div>
-                <CornerRadiusFields editor={editor} nodeId={n.id} radii={n.radii} tr={tr} update={update} unitDescription={styleDescription} unitScale={units.style} />
                 <details className="layout-options figma-appearance-more" open={showMore || undefined}>
                   <summary>{{ en: 'Corner smoothing', 'zh-CN': '圆角平滑' }[locale]}</summary>
                   <NumberField historyLabel="圆角平滑 %" diagnosticFamily={2} unit="percent"
@@ -1730,32 +1729,11 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 {st.join === 'miter' && (() => {
                   const rawLimit = st.miterLimit ?? 4
                   const miterAngleDeg = Number((2 * Math.asin(Math.min(1, 1 / Math.max(1, rawLimit))) * (180 / Math.PI)).toFixed(2))
-                  const miterCopy = { en: { angle: 'Miter angle (°)', short: 'Miter °' }, 'zh-CN': { angle: '斜接角度 (°)', short: '斜接°' } }[locale]
-                  return uiMode === 'figma' ? (
-                    <label className="number-field">
-                      <span className="number-scrub static" aria-hidden="true">{miterCopy.short}</span>
-                      <DraftInput
-                        aria-label={miterCopy.angle}
-                        placeholder="28.96"
-                        inputMode="decimal"
-                        value={String(miterAngleDeg)}
-                        validate={raw => {
-                          const num = Number(raw.trim())
-                          return raw.trim() !== '' && Number.isFinite(num) && num > 0.1 && num <= 180
-                        }}
-                        onCommit={raw => update(node => {
-                          const deg = Number(raw.trim())
-                          if (node.strokes[i] && Number.isFinite(deg) && deg > 0.1 && deg <= 180) {
-                            const limit = Math.max(1, Math.min(1000, 1 / Math.sin((deg * Math.PI / 180) / 2)))
-                            if (Math.abs(limit - 4) < 0.01) delete node.strokes[i].miterLimit
-                            else node.strokes[i].miterLimit = Number(limit.toFixed(4))
-                          }
-                        }, '修改斜接角度')}
-                      />
-                    </label>
-                  ) : (
-                    <label className="number-field">
-                      <span className="number-scrub static" aria-hidden="true">{locale === 'en' ? 'Miter' : '尖角'}</span>
+                  return (
+                    <label className="number-field" title={uiMode === 'figma' ? `${miterAngleDeg}°` : undefined}>
+                      <span className="number-scrub static" aria-hidden="true">
+                        {locale === 'en' ? 'Miter' : '尖角'}{uiMode === 'figma' ? ` (${miterAngleDeg}°)` : ''}
+                      </span>
                       <DraftInput
                         aria-label={locale === 'en' ? 'Miter limit' : '尖角限制'}
                         placeholder={locale === 'en' ? 'Miter limit' : '尖角限制'}
