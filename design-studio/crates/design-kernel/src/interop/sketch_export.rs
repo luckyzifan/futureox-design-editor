@@ -2515,6 +2515,7 @@ pub(super) fn export_prepared_layer(
         if n.graphic
             || n.component_set
             || (n.kind == "frame"
+                && !n.clip
                 && n.component.is_none()
                 && n.instance.is_none()
                 && !n.bindings.contains_key("symbolID")
