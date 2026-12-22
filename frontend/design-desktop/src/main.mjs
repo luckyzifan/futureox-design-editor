@@ -347,6 +347,10 @@ if (!desktopProfile && peerWindowId === undefined && typeof app.setPath === 'fun
   app.setPath('userData', app.getPath('userData'))
 }
 if (process.platform === 'darwin') app.setName('Futureox Design')
+// Linux draws its own app menu bar. Keep Electron on the window menu model so
+// the global-menu registrar cannot register display-only accelerators that
+// ignore `registerAccelerator: false` and fire a second Delete command (#5199).
+if (process.platform === 'linux') process.env.ELECTRON_FORCE_WINDOW_MENU_BAR = '1'
 const localePreferencePath = () => path.join(app.getPath('userData'), 'interface-locale-v1.json')
 const recentDocuments = new RecentDocumentsStore({
   // macOS uses the native role-based Open Recent menu and app.addRecentDocument;
