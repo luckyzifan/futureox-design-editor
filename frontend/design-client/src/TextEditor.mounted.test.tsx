@@ -639,3 +639,58 @@ test('double click selects a word and triple click selects the paragraph', async
   await click(second.x + 1, layout.lines[1].y + 2)
   expect([area.selectionStart, area.selectionEnd]).toEqual([11, 22])
 })
+
+test('Enter in the text link field writes the link without replacing selected text (#4916)', async () => {
+  await render([1, 0, 0, 1, 0, 0])
+  const area = input()
+  await act(async () => {
+    area.focus()
+    area.setSelectionRange(0, 10)
+    document.dispatchEvent(new Event('selectionchange', { bubbles: true }))
+  })
+  const linkInput = toolbar().querySelector<HTMLInputElement>('input[aria-label="文字链接"]')!
+  const setValue = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!
+  await act(async () => {
+    linkInput.focus()
+    setValue.call(linkInput, 'https://example.com')
+    linkInput.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  const enter = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })
+  await act(async () => linkInput.dispatchEvent(enter))
+  expect(enter.defaultPrevented).toBe(true)
+  expect(document.activeElement).toBe(area)
+  expect(preview.mock.calls.at(-1)![0].text).toBe('Hello text')
+  expect(preview.mock.calls.at(-1)![0].textRuns).toEqual(
+    expect.arrayContaining([expect.objectContaining({ start: 0, end: 10, link: 'https://example.com' })]),
+  )
+  const complete = Array.from(toolbar().querySelectorAll<HTMLButtonElement>('button')).find(button => button.textContent === '完成')!
+  await act(async () => complete.click())
+  expect(editor.state.doc.nodes[text.id].text).toBe('Hello text')
+  expect(editor.state.doc.nodes[text.id].textRuns).toEqual(
+    expect.arrayContaining([expect.objectContaining({ start: 0, end: 10, link: 'https://example.com' })]),
+  )
+})
+
+test('Done commits a typed text link after the link field blurs (#4918)', async () => {
+  await render([1, 0, 0, 1, 0, 0])
+  const area = input()
+  await act(async () => {
+    area.focus()
+    area.setSelectionRange(0, 10)
+    document.dispatchEvent(new Event('selectionchange', { bubbles: true }))
+  })
+  const linkInput = toolbar().querySelector<HTMLInputElement>('input[aria-label="文字链接"]')!
+  const setValue = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, 'value')!.set!
+  await act(async () => {
+    linkInput.focus()
+    setValue.call(linkInput, 'https://example.com')
+    linkInput.dispatchEvent(new Event('input', { bubbles: true }))
+  })
+  await act(async () => linkInput.blur())
+  const complete = Array.from(toolbar().querySelectorAll<HTMLButtonElement>('button')).find(button => button.textContent === '完成')!
+  await act(async () => complete.click())
+  expect(editor.state.doc.nodes[text.id].text).toBe('Hello text')
+  expect(editor.state.doc.nodes[text.id].textRuns).toEqual(
+    expect.arrayContaining([expect.objectContaining({ start: 0, end: 10, link: 'https://example.com' })]),
+  )
+})

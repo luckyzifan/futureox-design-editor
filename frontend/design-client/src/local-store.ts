@@ -474,40 +474,49 @@ export async function localTrash(id: string, deleted: boolean) {
   }
 }
 
+async function deleteRevisionKeys(store: IDBObjectStore, documentId: string) {
+  const keys = (await request(store.getAllKeys(revisionRange(documentId)))) as IDBValidKey[]
+  for (const key of keys) store.delete(key)
+}
+
 /** Permanently remove one IndexedDB document, its catalog row and revisions.
  * Callers must have confirmed the trash state; the current session pointer is
  * cleared only when it still names this document. */
 export async function localPurge(id: string) {
-  const catalog = (await localList()).find(entry => entry.id === id)
-  if (!catalog) return false
-  if (!catalog.deleted) throw new Error('请先移入回收站，再永久删除')
-  await localTransaction(['documents', 'catalog', 'revisions', 'session'], 'readwrite', async tx => {
+  return localTransaction(['documents', 'catalog', 'revisions', 'session'], 'readwrite', async tx => {
+    const catalog = tx.objectStore('catalog')
+    const entry = (await request(catalog.get(id))) as LocalEntry | undefined
+    if (!entry) return false
+    if (!entry.deleted) throw new Error('请先移入回收站，再永久删除')
     tx.objectStore('documents').delete(id)
-    tx.objectStore('catalog').delete(id)
+    catalog.delete(id)
     const session = tx.objectStore('session')
     const current = (await request(session.get('current'))) as string | undefined
     if (current === id) session.delete('current')
-    const store = tx.objectStore('revisions')
-    const range = revisionRange(id)
-    await new Promise<void>((resolve, reject) => {
-      const cursor = store.openCursor(range)
-      cursor.onerror = () => reject(cursor.error)
-      cursor.onsuccess = () => {
-        const row = cursor.result
-        if (!row) { resolve(); return }
-        row.delete()
-        row.continue()
-      }
-    })
+    await deleteRevisionKeys(tx.objectStore('revisions'), id)
+    return true
   })
-  return true
 }
 
-/** Permanently remove every IndexedDB document already in the trash. */
+/** Permanently remove every IndexedDB document already in the trash in one
+ * transaction so bulk cleanup does not reopen the database or rescan the
+ * catalog once per document. */
 export async function localEmptyTrash() {
-  const documents = (await localList()).filter(entry => entry.deleted)
-  for (const entry of documents) await localPurge(entry.id)
-  return { documents, reclaimedBytes: 0 }
+  return localTransaction(['documents', 'catalog', 'revisions', 'session'], 'readwrite', async tx => {
+    const catalog = tx.objectStore('catalog')
+    const entries = (await request(catalog.getAll())) as LocalEntry[]
+    const documents = entries.sort((a, b) => b.updatedAt - a.updatedAt).filter(entry => entry.deleted)
+    if (!documents.length) return { documents, reclaimedBytes: 0 }
+    const documentsStore = tx.objectStore('documents'), revisions = tx.objectStore('revisions'), session = tx.objectStore('session')
+    const current = (await request(session.get('current'))) as string | undefined
+    for (const entry of documents) {
+      documentsStore.delete(entry.id)
+      catalog.delete(entry.id)
+      if (current === entry.id) session.delete('current')
+      await deleteRevisionKeys(revisions, entry.id)
+    }
+    return { documents, reclaimedBytes: 0 }
+  })
 }
 
 export type SaveStatus = { documentId: string; version: number; dirty: boolean; error?: string }

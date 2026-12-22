@@ -129,12 +129,31 @@ function parseGitHubRepo(value) {
   repo = repo.replace(/\.git$/i, '')
   if (!/^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/.test(owner)) return undefined
   if (!/^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$/.test(repo) || repo.includes('..')) return undefined
+  let sourcePath
+  if (parts[2]?.toLowerCase() === 'tree' && parts.length > 4) {
+    let decoded
+    try { decoded = parts.slice(4).map(part => decodeURIComponent(part)) } catch { return undefined }
+    if (decoded.length > 0 && decoded.length <= 32 &&
+        decoded.every(part => part && part !== '.' && part !== '..' && !part.includes('/') && !part.includes('\\') && !CONTROL_RE.test(part)) &&
+        decoded.join('/').length <= 240) sourcePath = decoded.join('/')
+  }
   return {
     owner,
     repo,
+    ...(sourcePath ? { path: sourcePath } : {}),
     homepage: `https://github.com/${owner}/${repo}`,
     identity: `${owner}/${repo}`.toLowerCase(),
   }
+}
+
+function figmaCommunityId(url) {
+  const safe = safeHttpUrl(url, 1000)
+  if (!safe) return undefined
+  let parsed
+  try { parsed = new URL(safe) } catch { return undefined }
+  if (parsed.protocol !== 'https:' || !/(?:^|\.)figma\.com$/i.test(parsed.hostname)) return undefined
+  const match = /^\/(?:community\/plugin|c\/plugin)\/(\d+)(?:\/|$)/i.exec(parsed.pathname)
+  return match ? match[1] : undefined
 }
 
 function githubArchiveUrl(repo) {
@@ -294,7 +313,10 @@ function parseFigmaEntry(titleRaw, lines) {
   const repo = parseGitHubRepo(sourceUrl)
   const homepage = repo ? repo.homepage : sourceUrl
   const author = repo ? cleanText(repo.owner, FIELD_BYTES.author) : undefined
-  const identity = repo ? `github:${repo.identity}` : communityUrl || title
+  const communityId = figmaCommunityId(communityUrl)
+  const identity = communityId
+    ? `community:${communityId}`
+    : repo ? `github:${repo.identity}${repo.path ? `/${repo.path}` : ''}` : communityUrl || title
   const id = catalogId('figma', identity)
   return {
     item: publicItem({
@@ -432,11 +454,27 @@ function assertNotTar(url) {
   if (pathname.endsWith('.tar.gz') || pathname.endsWith('.tgz')) throw catalogError('PLUGIN_CATALOG_ARCHIVE')
 }
 
-function prepareArchive(entries) {
-  const manifests = [...entries.keys()].filter(key => key === 'manifest.json' || key.endsWith('/manifest.json'))
+function selectArchiveSourcePath(entries, sourcePath) {
+  if (!sourcePath) return entries
+  const expected = sourcePath.split('/')
+  const selected = new Map()
+  for (const [key, value] of entries) {
+    const parts = key.split('/')
+    const starts = parts.length > expected.length && parts[0] ? [0, 1] : [0]
+    const matches = starts.some(start =>
+      start + expected.length < parts.length &&
+      expected.every((segment, index) => parts[start + index] === segment))
+    if (matches) selected.set(key, value)
+  }
+  return selected
+}
+
+function prepareArchive(entries, sourcePath) {
+  const scoped = selectArchiveSourcePath(entries, sourcePath)
+  const manifests = [...scoped.keys()].filter(key => key === 'manifest.json' || key.endsWith('/manifest.json'))
   if (manifests.length !== 1) throw catalogError('PLUGIN_CATALOG_MANIFEST')
   const manifestPath = manifests[0]
-  const manifestBuf = entries.get(manifestPath)
+  const manifestBuf = scoped.get(manifestPath)
   if (!manifestBuf || manifestBuf.length > PLUGIN_MANIFEST_BYTES || manifestBuf.includes(0)) {
     throw catalogError('PLUGIN_CATALOG_MANIFEST')
   }
@@ -462,7 +500,7 @@ function prepareArchive(entries) {
     const archiveRoot = manifestPath.slice(0, -sketchMarker.length)
     const sketchPrefix = `${archiveRoot}${sketchMarker.slice(0, -'manifest.json'.length)}`
     files.set(sketchMarker, manifestText)
-    for (const [fullPath, buf] of entries) {
+    for (const [fullPath, buf] of scoped) {
       if (fullPath === manifestPath || !fullPath.startsWith(sketchPrefix) || buf.includes(0)) continue
       const rel = fullPath.slice(sketchPrefix.length)
       let normalized
@@ -472,7 +510,7 @@ function prepareArchive(entries) {
   } else {
     const archiveRoot = manifestPath === 'manifest.json' ? '' : manifestPath.slice(0, -'manifest.json'.length)
     files.set('manifest.json', manifestText)
-    for (const [fullPath, buf] of entries) {
+    for (const [fullPath, buf] of scoped) {
       if (fullPath === manifestPath || !fullPath.startsWith(archiveRoot) || buf.includes(0)) continue
       const rel = fullPath.slice(archiveRoot.length)
       let normalized
@@ -667,7 +705,7 @@ export function createPluginCatalog({
     } catch {
       throw catalogError('PLUGIN_CATALOG_ARCHIVE')
     }
-    const { parsed, files } = prepareArchive(entries)
+    const { parsed, files } = prepareArchive(entries, entry.githubRepo?.path)
     const pluginsDir = path.join(root, 'plugins')
     await checkExistingPlugins(pluginsDir, folderName, parsed.id)
 

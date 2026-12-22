@@ -3,8 +3,11 @@ import {
   LOCAL_REVISION_RETENTION,
   getRevision,
   listRevisions,
+  localEmptyTrash,
   localOpen,
+  localPurge,
   localSave,
+  localTrash,
   restoreRevision,
 } from './local-store'
 import { blank } from './model'
@@ -204,4 +207,28 @@ test('restore rejects a stale viewed head, preserves newer head and all snapshot
   expect(await listRevisions(document.id)).toHaveLength(3)
   expect((await restoreRevision(document.id, 1, 3)).revision).toBe(4)
   expect((await getRevision(document.id, 3))?.document.name).toBe('Concurrent edit')
+})
+
+test('permanent purge and empty trash remove rows, revision history and session pointers in bulk', async () => {
+  const db = fakeIndexedDb()
+  const keep = blank('Keep'), purge = blank('Purge'), trash = blank('Trash')
+  await localSave(keep, 0)
+  await localSave(purge, 0)
+  const trashed = await localSave(trash, 0)
+  await localSave({ ...trash, name: 'Trash r2' }, trashed.revision)
+  await localTrash(purge.id, true)
+  await localTrash(trash.id, true)
+  await expect(localPurge(keep.id)).rejects.toThrow('请先移入回收站')
+  db.stores.get('session')!.set('current', purge.id)
+  expect(await localPurge(purge.id)).toBe(true)
+  expect(await localPurge(purge.id)).toBe(false)
+  expect(await localOpen()).toBeNull()
+  expect(db.stores.get('catalog')?.has(purge.id)).toBe(false)
+  expect(await listRevisions(purge.id)).toEqual([])
+  db.stores.get('session')!.set('current', keep.id)
+  const emptied = await localEmptyTrash()
+  expect(emptied.documents.map(entry => entry.id)).toEqual([trash.id])
+  expect(db.stores.get('catalog')?.has(trash.id)).toBe(false)
+  expect(await listRevisions(trash.id)).toEqual([])
+  expect((await localOpen())?.document.id).toBe(keep.id)
 })

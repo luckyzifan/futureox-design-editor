@@ -30,7 +30,7 @@ const LOCAL_PLUGIN_INSTALL_COPY_CHUNK = 64 * 1024
 // A folder whose watch failed is watched again by the first scan after this long.
 const LOCAL_PLUGIN_WATCH_RETRY_MS = 5_000
 const suffixes = new Set(['js', 'mjs', 'html', 'json', 'css', 'svg'])
-const sketchSuffixes = new Set(['js', 'mjs', 'cocoascript', 'json'])
+const sketchSuffixes = new Set(['js', 'mjs', 'cocoascript', 'sketchscript', 'json'])
 const NAMED_UI_LIMIT = 16
 const LOCAL_FOLDER_ID_PREFIX = 'futureox.local.folder:'
 const EOCD_SIG = 0x06054b50

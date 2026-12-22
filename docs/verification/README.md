@@ -1,5 +1,6 @@
 # 验证结论
 
+- [2026-12-22 桌面错误上报补全、批量清理、FFI 对齐与 GPU 包热路径](DESKTOP_ERROR_FFI_PACKET_20261222.zh-CN.md)（共享主机错误词表补齐/客户端启动与后台失败单行摘要、localEmptyTrash 单事务批量清理、Home 并发预览合并、DesktopSession 销毁清理、移动 FFI 不透明句柄对齐 fail-closed、GPU 帧包请求键借用/去深拷贝与显示预算缓存键借用；Rust FFI/packet、客户端/主机定向测试、typecheck、`verify-mobile-bindings`、仓库契约与真实 Electron 连续操作 5 项 + 产品回归 5 步通过；未测 Windows/Linux/Android/iOS 实机）
 - [2026-12-21 前端、原生 x86_64、着色器与存储热路径多语言优化](POLYGLOT_FRONTEND_NATIVE_PIPELINE_20261221.zh-CN.md)（`sceneRgb`/选择缓存/JSON 提升/Inspector 切片/进度 IPC 合并、字节盒/帐篷前缀着色器 8KiB 工作组与重复加载、x86_64 SSE2 合成/Q12/直读、foldhash/Fx 映射、字体测量 scratch 且大型 JSON 非改名编辑跳过导航重建；Rosetta 2 对拍 0 差异，未测真实 Intel/AMD/Electron 帧时）
 - [2026-12-22 深层热路径优化：原生扫描/差分、字体/阴影/栅格与 GPU 前端缓存](ROUND5_DEEP_HOTPATH_20261222.zh-CN.md)（零分配 lattice/水平滤镜、冻结 ramp/plan 缓存、Node UTF-8 保存跳过重复 isUtf8、C11/C++17 movemask+ctz 扫描与 diff、font 借用/懒克隆、foldhash compositor 与克隆消除、线程本地 RasterWorkspace、源位图 LUT/不可变借用；交叉编译 38 目标、Rosetta x86 对拍与前端测试通过，未做真实 Intel/Electron 帧时验收）
 Markdown 结论记录一次实际运行能够支持的范围。复现入口见[本地测试使用方式](../../testing/README.md)，提交标准见[贡献指南](../../CONTRIBUTING.md)。
@@ -15,6 +16,7 @@ Markdown 结论记录一次实际运行能够支持的范围。复现入口见[�
 
 ## 记录
 
+- [2026-12-22 通用编辑入口按记录起草](RECORD_DRAFT_PRODUCER_20261222.zh-CN.md)（`produceDocumentDraft` 在已有分页节点表的文档上逐条起草记录、只复制受影响的一页：Apple M4 Node V8 合成夹具上单条记录编辑 5 000 节点 170 µs → 9 µs、108 000 节点 5.3 ms → 5 µs，真实 `Editor.update` 改名 1.5–1.8×；与旧实现差分 8 万余例 0 差异，全量 vitest 失败名单与 main 相同；一条配方里展开复制大量已有记录慢 5–19%；未做 Electron 实窗与真实文档验收）
 - [2026-12-22 第四轮多层优化：CPU 精确滤波、归档/FIG 导入、WASM 导出单次校验、GPU 着色器与前端热路径](ROUND4_CPU_GPU_IMPORT_FRONTEND_20261222.zh-CN.md)（精确区间/通道前缀融合、噪声双通道单遍历与旋转三角缓存、WASM 单次解析校验、FIG 延时索引/零克隆、Sketch 脏页保存、着色器位运算与四采样 helper、前缀 128 位展开、前端 dataset/缓存/校验热路径；定向单测、Naga 编译、渲染契约与仓库契约通过；保留既有失败项，未做真实 GPU/Electron 帧时）
 - [2026-12-22 深度优化第二轮验证](DEEP_OPTIMIZATIONS_ROUND2_20261222.zh-CN.md)（QuickJS 宿主 ArrayBuffer Base64/image/postMessage 二进制桥、文档紧凑 JSON 显式投影替代 `JSON.stringify` replacer、颜色管理 ICC/宽色域行带并行；含旧实现差分 1000 份 0 差异、Rust 位级并行对拍与高负载下配对墙钟方向性记录）
 - [2026-12-21 项目级库与算法优化验证](LIBRARY_ALGORITHM_OPTIMIZATIONS_20261221.zh-CN.md)（memchr/simdutf8 格式扫描、LibDeflate PDF FlateDecode、foldhash 读缓存与 large_json 去重指纹、既有 SIMD Base64 与硬件 SHA-256 接线、zlib slicing-by-8 CRC 与 NMAX Adler-32；含论文/上游基准与未采用候选，Rust/WASM/TS 定向测试）

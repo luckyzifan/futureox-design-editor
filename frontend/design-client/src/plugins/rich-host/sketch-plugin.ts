@@ -55,6 +55,10 @@ export function isSketchPluginManifest(raw: unknown, manifestPath = ''): boolean
   )
 }
 
+export function isSketchBundleSourceFile(path: string): boolean {
+  return /\.(?:m?js|cocoascript|sketchscript|json)$/i.test(path)
+}
+
 export function parseSketchManifest(raw: unknown): {
   name: string
   id: string
@@ -1013,6 +1017,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       get name() { return pageNode.name },
       set name(v) { pageNode.name = String(v) },
       get layers() { return makeLayerList(pageNode, (pageNode.children || []).map(wrapLayer)) },
+      get selectedLayers() { return makeSelection(pageNode) },
       get canvasLevelFrames() {
         // Reuse the Artboard classification without including nested Artboards in this Page query.
         return (pageNode.children || []).filter(node => sketchTypeOf(node) === 'Artboard').map(wrapLayer)
@@ -1020,7 +1025,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       get selected() { return figma.currentPage.id === pageNode.id },
       set selected(v) { if (v) figma.currentPage = pageNode },
     }
-    coordinatePageNodes.set(layer, pageNode)
+    registerSketchPageCoordinateSpace(layer, pageNode)
     return layer
   }
 

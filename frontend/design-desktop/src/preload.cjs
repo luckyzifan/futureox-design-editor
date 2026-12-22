@@ -380,7 +380,7 @@ contextBridge.exposeInMainWorld(
       onUiNotice: callback => subscribe('design-desktop:plugin-ui-notice', callback,
         value => !!value && typeof value === 'object' && !Array.isArray(value) &&
           typeof value.kind === 'string' &&
-          ['network-blocked', 'download-saved', 'download-cancelled', 'download-rejected'].includes(value.kind) &&
+          ['network-blocked', 'message-rejected', 'download-saved', 'download-cancelled', 'download-rejected'].includes(value.kind) &&
           (value.filename === undefined || (typeof value.filename === 'string' && value.filename.length <= 200))),
       onLaunch: callback => subscribe('design-desktop:plugin-launch', callback,
         value => !!value && typeof value === 'object' && !Array.isArray(value) && typeof value.grant === 'string' &&

@@ -20,11 +20,13 @@ extern "C" {
 #endif
 
 // ABI layout & pointer alignment contract:
-// - Every struct pointer and `double*` buffer passed across this ABI must
-//   satisfy the natural C alignment of the pointed-to type (`alignof(T)` in
-//   C/C++, `align_of::<T>()` in Rust). Misaligned pointers are rejected
-//   fail-closed with FUTUREOX_MOBILE_ERR_INVALID_ARGUMENT
-//   (futureox_mobile_session_create returns NULL for a misaligned policy).
+// - Every struct pointer, opaque `FutureoxMobileSession*` handle, and `double*`
+//   buffer passed across this ABI must satisfy the natural C alignment of the
+//   pointed-to type (`alignof(T)` in C/C++, `align_of::<T>()` in Rust).
+//   Misaligned pointers are rejected fail-closed with
+//   FUTUREOX_MOBILE_ERR_INVALID_ARGUMENT (futureox_mobile_session_create
+//   returns NULL for a misaligned policy, node_count returns 0, destroy is a
+//   no-op).
 // - The static assertions below pin struct sizes, alignments and offsets;
 //   Rust `#[repr(C)]` const assertions in src/lib.rs and runtime pointer
 //   checks mirror them, and the JNI bridge validates direct-buffer alignment

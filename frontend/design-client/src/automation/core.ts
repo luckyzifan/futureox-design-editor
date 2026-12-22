@@ -19,7 +19,7 @@ import { bulkExtensions } from './bulk'
 import type { Editor, CommittedEditReceipt } from '../engine'
 import { LocalAutomationPermissions, type AutomationPermissionPolicy } from './permissions'
 import { hasPendingEdits } from '../pending-edits'
-import { detachMissing } from '../components'
+import { captureNewInstanceOverrides, detachMissing, type NewInstanceOverrideWrites } from '../components'
 import { granularExtensions, PREFLIGHT_METHODS } from './granular'
 import { CHANGE_SUMMARY_LIMITS, summarizeChanges } from './change-summary'
 import { isEmbeddedRasterUri } from '../embedded-raster'
@@ -30,18 +30,86 @@ import {
   validateStructure, LAYOUT_GAP_LIMIT,
   type DesignDocument, type DesignNode, type Kind, type Matrix, type Page,
 } from '../model'
-import { allParents, worldMatrix } from '../geometry'
+import { allParents, seedDraftParentMap, worldMatrix } from '../geometry'
 import { authoredWorldBounds, regionCandidates } from './region-query'
 import type { Bounds } from '../model'
 import { duplicateGraph, type GraphCopy } from '../duplicate-graph'
 import { canDeletePage, firstRealPageId, pageCountWithoutDividers } from '../fig-document'
-import { equalValue } from '../document-patch'
+import { equalValue, produceDocumentDraft } from '../document-patch'
 import { immutableDocument } from '../immutable-document'
 import { AutomationError, type AutomationCapabilities, type AutomationContext, type AutomationExtension,
   type AutomationMethod, type AutomationRequest, type AutomationResponse, type AutomationMutationCompletion } from './types'
 import { createUnsupportedBranchingMergeError, isUnsupportedBranchingMergeMethod } from './collaboration-scope'
 import { utf8ByteLength } from '../shared/encoding'
 
+const DRAFT_DEFERRED_VALIDATORS = new Set([
+  'node.move', 'node.update', 'node.create', 'node.delete', 'selection.set', 'page.setCurrent',
+  'component.instantiate', 'plugin.figma.group', 'plugin.data.replace', 'font.import',
+])
+const DRAFT_SEEDED_METHODS = new Set([
+  'node.move', 'node.update', 'node.create', 'node.delete', 'component.instantiate', 'plugin.figma.group',
+])
+const DRAFT_CONTEXT_ONLY = new Set(['selection.set', 'page.setCurrent'])
+const DRAFT_MUTABLE_METHODS = new Set([
+  'node.move', 'node.update', 'node.create', 'node.delete', 'component.instantiate', 'plugin.figma.group',
+  'selection.set', 'page.setCurrent',
+])
+const DRAFT_STRUCTURAL_MUTABLE = new Set([
+  'node.move', 'node.create', 'node.delete', 'component.instantiate', 'plugin.figma.group',
+])
+type PluginDraftState = {
+  base: DesignDocument
+  document: DesignDocument
+  pageId: string
+  selection: string[]
+  newInstanceOverrides?: NewInstanceOverrideWrites
+}
+function trackNewInstanceOverrideWrites(
+  base: DesignDocument,
+  document: DesignDocument,
+  method: string,
+  params: Record<string, unknown>,
+  writes: NewInstanceOverrideWrites,
+) {
+  let targetIds: unknown[] = []
+  let fields: string[] = []
+  if (method === 'node.update') {
+    targetIds = Array.isArray(params.ids) ? params.ids : []
+    fields = params.patch && typeof params.patch === 'object' && !Array.isArray(params.patch)
+      ? Object.keys(params.patch as Record<string, unknown>) : []
+  } else if (method === 'variable.bind' || method === 'variable.unbind') {
+    targetIds = [params.nodeId]
+    fields = ['bindings']
+  } else if (method === 'style.apply' || method === 'style.unapply') {
+    targetIds = [params.nodeId]
+    fields = ['styleRefs']
+  } else if (method === 'plugin.figma.setExportSettings' || method === 'plugin.sketch.textSpacing') {
+    targetIds = [params.id]
+    fields = [method === 'plugin.figma.setExportSettings' ? 'exportSettings' : 'textStyle']
+  }
+  if (!fields.length) return
+  for (const rawId of targetIds) {
+    if (typeof rawId !== 'string') continue
+    const target = document.nodes[rawId]
+    if (!target) continue
+    let ownerId: string | undefined
+    let key = ''
+    if (target.instance && !target.instanceOrigin && !base.nodes[rawId]) {
+      ownerId = rawId
+      key = '$root'
+    } else if (target.instanceOrigin && !base.nodes[target.instanceOrigin.owner] &&
+        document.nodes[target.instanceOrigin.owner]?.instance) {
+      ownerId = target.instanceOrigin.owner
+      key = target.instanceOrigin.key
+    }
+    if (!ownerId) continue
+    let byKey = writes.get(ownerId)
+    if (!byKey) { byKey = new Map(); writes.set(ownerId, byKey) }
+    let tracked = byKey.get(key)
+    if (!tracked) { tracked = new Set(); byKey.set(key, tracked) }
+    for (const field of fields) tracked.add(field)
+  }
+}
 const RECEIPT_LIMIT = 128, RECEIPT_BYTES = 32 * 1024 * 1024
 const MAX_BATCH = 500, MAX_BYTES = 32 * 1024 * 1024, DEFAULT_MAX_BYTES = 8 * 1024 * 1024, MAX_RESULTS = 1000
 const FORBIDDEN = new Set(['__proto__', 'prototype', 'constructor'])
@@ -868,6 +936,166 @@ export class DesignAutomationApi {
       pageId: ctx.pageId,
       selection: [...ctx.selection],
     }
+  }
+  /** Internal mutable draft for one synchronous plugin turn. Operations run
+   * through the same schemas, authorization, extensions and structural
+   * validation as a normal batch, but publish no editor state until commit. */
+  pluginDraftApply(
+    state: PluginDraftState,
+    operations: { method: string; params?: Record<string, unknown> }[],
+  ): { document: DesignDocument; pageId: string; selection: string[]; results: { method: string; result: unknown }[] } {
+    if (this.disposed) fail('disposed', 'The automation session has been closed')
+    if (state.base !== this.editor.authoredDocument) fail('document_changed', 'The document changed while the plugin was running')
+    if (state.document.id !== state.base.id) fail('document_mismatch', 'Cannot replace the document identity')
+    if (!operations.length) return { document: state.document, pageId: state.pageId, selection: [...state.selection], results: [] }
+    const expanded = this.expandOperations(operations, false)
+    const ctx = this.context()
+    ctx.pageId = state.pageId
+    ctx.selection = [...state.selection]
+    ctx.duplicationSingleStep = expanded.length === 1
+    ctx.duplicationRepeat = this.editor.duplicationRepeat()
+    const results: { method: string; result: unknown }[] = []
+    let resultBytes = 0
+    let activeIndex = -1, activeMethod = ''
+    let candidate = state.document
+    const documentMutating = expanded.some(item => !DRAFT_CONTEXT_ONLY.has(item.method))
+    if (documentMutating && candidate === state.base) candidate = structuredClone(candidate)
+    for (let index = 0; index < expanded.length; index++) {
+      const item = expanded[index]
+      activeIndex = index
+      activeMethod = item.method
+      const params = item.params || {}
+      const hot = DRAFT_MUTABLE_METHODS.has(item.method)
+      let target = candidate
+      let clonedForOperation = false
+      if (!hot) {
+        target = structuredClone(candidate)
+        clonedForOperation = true
+      }
+      const parents = DRAFT_SEEDED_METHODS.has(item.method) ? allParents(target) : undefined
+      if (parents) seedDraftParentMap(target, parents)
+      ctx.selectionGeometryFresh = index === 0
+      let result: unknown
+      try {
+        const entry = this.entry(item.method)
+        if (!entry.mutates) fail('invalid_operation', 'Read operations are not accepted inside a mutation batch')
+        result = entry.execute(target, params, ctx)
+        if (result && typeof result === 'object' && 'then' in result) fail('unsupported_async', 'Asynchronous operations must use an explicitly scoped host flow')
+        if (result !== undefined) {
+          const serialized = JSON.stringify(result)
+          if (serialized === undefined) throw new Error('Mutation result is not JSON serializable')
+          resultBytes += utf8ByteLength(serialized)
+          if (resultBytes > DEFAULT_MAX_BYTES) fail('result_budget', 'Mutation results exceed 8 MiB; split the batch into smaller operations')
+        }
+      } catch (error) {
+        if (error instanceof SelectionScaleError) throw new AutomationError(error.code, error.message, { operationIndex: activeIndex, method: activeMethod })
+        if (error instanceof SelectionCommandError) throw new AutomationError(error.code, error.message, { operationIndex: activeIndex, method: activeMethod })
+        if (error instanceof AutomationError) throw new AutomationError(error.code, error.message, { operationIndex: activeIndex, method: activeMethod, cause: error.details })
+        throw new AutomationError('invalid_operation', error instanceof Error ? error.message : String(error), { operationIndex: activeIndex, method: activeMethod })
+      }
+      if (clonedForOperation) {
+        candidate = target
+        // A new mutable clone starts without a seeded parent index; the next
+        // operation computes and seeds one lazily.
+      }
+      if (state.newInstanceOverrides)
+        trackNewInstanceOverrideWrites(state.base, candidate, item.method, params, state.newInstanceOverrides)
+      if (parents && DRAFT_STRUCTURAL_MUTABLE.has(item.method)) {
+        if (item.method === 'node.create') {
+          const created = result && typeof result === 'object' && typeof (result as { id?: unknown }).id === 'string'
+            ? (result as { id: string }).id : typeof params.id === 'string' ? params.id : undefined
+          const parentId = typeof params.parentId === 'string' ? params.parentId : ctx.pageId
+          if (created) parents.set(created, parentId)
+        } else if (item.method === 'node.move') {
+          const moved = result && typeof result === 'object' && Array.isArray((result as { ids?: unknown }).ids)
+            ? (result as { ids: unknown[] }).ids : Array.isArray(params.ids) ? params.ids : []
+          const parentId = String(params.parentId)
+          for (const id of moved) if (typeof id === 'string') parents.set(id, parentId)
+        } else if (item.method === 'node.delete') {
+          const removed = result && typeof result === 'object' && Array.isArray((result as { removedIds?: unknown }).removedIds)
+            ? (result as { removedIds: unknown[] }).removedIds : []
+          for (const id of removed) if (typeof id === 'string') parents.delete(id)
+        } else if (item.method === 'component.instantiate') {
+          const id = result && typeof result === 'object' && typeof (result as { id?: unknown }).id === 'string'
+            ? (result as { id: string }).id : undefined
+          const parentId = typeof params.parentId === 'string' ? params.parentId
+            : typeof params.pageId === 'string' ? params.pageId : ctx.pageId
+          if (id) parents.set(id, parentId)
+        } else if (item.method === 'plugin.figma.group') {
+          const groupId = String(params.id)
+          const parentId = String(params.parentId)
+          const grouped = Array.isArray(params.ids) ? params.ids : []
+          for (const id of grouped) if (typeof id === 'string') parents.set(id, groupId)
+          parents.set(groupId, parentId)
+        }
+      }
+      results.push({ method: item.method, result: result ?? null })
+    }
+    try {
+      validateStructure(candidate)
+    } catch (error) {
+      throw new AutomationError('invalid_operation', error instanceof Error ? error.message : String(error), { operationIndex: activeIndex, method: activeMethod })
+    }
+    // Component/design-system validation runs at the authoritative commit
+    // boundary. Complex mutations outside the hot structural/property set are
+    // also checked here so their errors still surface at the originating call.
+    const hot = DRAFT_DEFERRED_VALIDATORS
+    if (expanded.some(item => !hot.has(item.method))) {
+      for (const validate of this.validators) validate(candidate)
+      safeUrls(candidate, this.editor.authoredDocument)
+    }
+    return { document: candidate, pageId: ctx.pageId, selection: [...ctx.selection], results }
+  }
+  /** Validate and commit a plugin turn draft as one authoritative Editor edit. */
+  pluginDraftCommit(
+    state: PluginDraftState,
+    label: string,
+  ): { committed: boolean; pageId: string; selection: string[] } {
+    if (this.disposed) fail('disposed', 'The automation session has been closed')
+    const before = this.editor.authoredDocument
+    if (state.base !== before) fail('document_changed', 'The document changed while the plugin was running')
+    if (state.document.id !== before.id) fail('document_mismatch', 'Cannot replace the document identity')
+    let candidate = state.document
+    if (candidate !== before) {
+      const hasBeforeComponents = Object.values(before.nodes).some(n => n.component || n.instance || n.instanceOrigin || n.componentSet)
+      const hasCandidateComponents = Object.values(candidate.nodes).some(n => n.component || n.instance || n.instanceOrigin || n.componentSet)
+      if (hasBeforeComponents) {
+        candidate = produceDocumentDraft(candidate, draft => {
+          detachMissing(before, draft as DesignDocument)
+        })
+      }
+      if (state.newInstanceOverrides?.size)
+        captureNewInstanceOverrides(before, candidate, state.newInstanceOverrides)
+      validateStructure(candidate)
+      safeUrls(candidate, before)
+      for (const validate of this.validators) validate(candidate)
+    }
+    let owner: CommittedEditReceipt = { document: before, documentId: before.id, session: this.editor.sessionGeneration,
+      revision: this.editor.state.version, pageId: this.editor.state.page, selection: [...this.editor.state.selection],
+      canUndo: this.editor.canUndo, canRedo: this.editor.canRedo }
+    let committed = false, committedResult: unknown
+    if (!equalValue(before, candidate)) {
+      const amendLast = this.undoPolicy?.amendLast?.() ?? false
+      const changeResult = this.editor.change(label, draft => {
+        if (draft.id !== candidate.id) fail('document_mismatch', 'Cannot replace the document identity')
+        for (const key of Object.keys(draft)) if (!Object.hasOwn(candidate, key)) delete (draft as unknown as Record<string, unknown>)[key]
+        Object.assign(draft, candidate)
+      }, undefined, undefined, 'automation', 'other', undefined, amendLast)
+      if (changeResult?.status === 'rejected') fail('commit_failed', changeResult.message || this.editor.state.message)
+      if (changeResult?.status === 'committed') {
+        const receipt = this.editor.committedEditReceipt(changeResult)
+        if (!receipt) fail('commit_receipt_unavailable', 'The edit committed but its trusted result receipt is unavailable; read state before another operation',
+          { committed: true, retry: 'do-not-retry', ...receiptIdentity({ ...owner, revision: changeResult.revision }) })
+        this.undoPolicy?.onMutationCommitted?.(receipt)
+        owner = receipt; committed = true; committedResult = changeResult
+      } else if (changeResult?.status !== 'unchanged') fail('commit_failed', 'The editor did not commit the automation edit')
+    }
+    const ctx: AutomationContext = { pageId: state.pageId, selection: [...state.selection], createdIds: [],
+      revision: owner.revision, session: owner.session }
+    const publication = this.publishContext(ctx, owner)
+    if (publication.applied && committed && ctx.duplicationResult)
+      this.editor.rememberDuplication(committedResult, ctx.duplicationResult.roots, ctx.duplicationResult.reference, publication.pageId)
+    return { committed, pageId: publication.pageId, selection: publication.selection }
   }
   private mutate(request: AutomationRequest, operations: { method: string; params?: Record<string, unknown> }[], label: string, fingerprintBytes: number | undefined, originalOperations: { method: string }[], observeCommit: (receipt: CommittedEditReceipt) => void, reserveReceipt: (bytes: number) => void): MutationExecution {
     const { before, candidate, ctx, results } = this.stage(operations)

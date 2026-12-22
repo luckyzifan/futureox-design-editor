@@ -197,6 +197,48 @@ function appendEmptyGroupDeletes(
 }
 
 /**
+ * Emit one `node.move` op for several consecutive plugin `move` commands that
+ * share a source parent and target parent, appending in order. Group removal
+ * still follows the last child leaving.
+ */
+export function appendPluginMoveManyOps(
+  ops: AutomationOp[],
+  doc: DesignDocument,
+  parentById: Map<string, string>,
+  groupRemaining: Map<string, Set<string>>,
+  command: { ids: string[]; parentId: string },
+  kindOf: (id: string) => Kind | undefined,
+  preserveWorldOverride?: boolean,
+): string | undefined {
+  if (!command.ids.length) return undefined
+  const oldParentId = parentById.get(command.ids[0])
+  const leavingGroup = Boolean(oldParentId && oldParentId !== command.parentId && kindOf(oldParentId) === 'group')
+  const enteringGroup = Boolean(command.parentId !== oldParentId && kindOf(command.parentId) === 'group')
+  for (const id of command.ids) parentById.set(id, command.parentId)
+  ops.push({
+    method: 'node.move',
+    params: {
+      ids: [...command.ids],
+      parentId: command.parentId,
+      preserveWorld: preserveWorldOverride ?? leavingGroup,
+    },
+  })
+  if (enteringGroup) {
+    const remaining = ensureGroupChildren(doc, groupRemaining, command.parentId)
+    for (const id of command.ids) remaining.add(id)
+  }
+  if (leavingGroup && oldParentId) {
+    const remaining = ensureGroupChildren(doc, groupRemaining, oldParentId)
+    for (const id of command.ids) remaining.delete(id)
+    if (remaining.size === 0) {
+      appendEmptyGroupDeletes(ops, doc, parentById, groupRemaining, oldParentId, kindOf)
+      return oldParentId
+    }
+  }
+  return undefined
+}
+
+/**
  * Emit `node.move` ops for a plugin `move` command.
  * Moving a child out of a `group` preserves its group-parent-relative coordinates
  * (`preserveWorld: true`) and deletes the `group` (and any emptied ancestor
@@ -267,7 +309,6 @@ export function runFigmaPluginGroupOp(
   ctx: {
     doc: () => DesignDocument
     ids: (value: unknown, label: string) => string[]
-    parentOf: (id: string) => string | undefined
     batch: (ops: AutomationOp[]) => unknown
     resultId: (value: unknown) => string
   },
@@ -279,11 +320,14 @@ export function runFigmaPluginGroupOp(
     throw new PluginApiError('invalid_value', 'index must be a non-negative integer')
   const doc = ctx.doc()
   const kindOf = (id: string) => doc.nodes[id]?.kind
-  const parents = selected.map(ctx.parentOf)
+  // Resolve every selected parent from one parent index instead of re-reading
+  // each node through a full document snapshot.
+  const parentIndex = allParents(doc)
+  const parents = selected.map(id => parentIndex.get(id))
   const allSameParent = parents.length > 0 && parents.every(p => p === parents[0])
   if (!allSameParent) {
     const prepMoves: AutomationOp[] = []
-    const parentById = new Map(allParents(doc))
+    const parentById = new Map(parentIndex)
     const groupRemaining = new Map<string, Set<string>>()
     for (let i = 0; i < selected.length; i++) {
       if (parents[i] !== parentId) {
@@ -301,7 +345,7 @@ export function runFigmaPluginGroupOp(
     const selectedSet = new Set(selected)
     if (!(doc.nodes[source]?.children ?? []).every(id => selectedSet.has(id))) return []
     const ops: AutomationOp[] = []
-    const parentById = new Map(allParents(doc))
+    const parentById = new Map(parentIndex)
     const groupRemaining = new Map<string, Set<string>>()
     groupRemaining.set(source, new Set())
     // The new wrapper group is added to the target parent in the same batch;
@@ -312,7 +356,7 @@ export function runFigmaPluginGroupOp(
     appendEmptyGroupDeletes(ops, doc, parentById, groupRemaining, source, kindOf)
     return ops
   }
-  if (selectionHasComponentOrInstance(ctx.doc(), selected)) {
+  if (selectionHasComponentOrInstance(doc, selected)) {
     return { id: ctx.resultId(ctx.batch([
       { method: 'plugin.figma.group', params: { ids: selected, parentId, id: groupId, ...(index === undefined ? {} : { index }) } },
       ...emptiedSourceOps(),

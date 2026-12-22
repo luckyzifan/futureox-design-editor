@@ -15,7 +15,9 @@ import { DOCUMENT_BYTE_LIMIT, documentChildEnvironment } from './document-capaci
 import { killProcessTree } from './process-tree.mjs'
 import { platformFontFallbackSpec } from './font-fallbacks.mjs'
 import { DEFAULT_NATIVE_RENDER_TIMEOUT_MS } from './gpu-preference.mjs'
+import { createHostErrorReporter } from './host-error-log.mjs'
 
+const reportNativeRenderError = createHostErrorReporter()
 const utf8Encoder = new TextEncoder()
 
 /** Stream UTF-8 bytes of `text` in exact `chunkBytes` slices using a single
@@ -157,7 +159,7 @@ export class NativeRenderProcess {
     this.slotTransport = this.frameShm ? createRequire(import.meta.url)('./native-render-shm.mjs') : undefined
     if (frameTransport === 'shm' && !this.frameShm && !warnedFrameTransport) {
       warnedFrameTransport = true
-      console.warn('原生渲染桥:CORE_FRAME_TRANSPORT=shm 需要 CORE_NATIVE_RENDER_PROTOCOL=frb1,已忽略')
+      reportNativeRenderError('native-render-transport')
     }
     this.shm = undefined
     this.slotRead = undefined
@@ -661,7 +663,7 @@ export function registerNativeRender(ipcMain, options) {
   const { resourcesRoot, cpuOnly = false, timeoutMs, gpuPreference, pipelineCacheDir, assertSender } = options
   const { binary, font } = nativeRenderPaths(resourcesRoot)
   const binaryPath = existsSync(binary) ? binary : undefined
-  if (!binaryPath) console.warn('原生渲染桥:design-render 未安装,native-render:* 调用将返回错误')
+  if (!binaryPath) reportNativeRenderError('native-render-binary')
   const fontPath = existsSync(font) ? font : undefined
   const backend = cpuOnly ? 'cpu' : process.platform === 'darwin' ? 'metal' : 'auto'
   if (timeoutMs !== undefined && (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0))

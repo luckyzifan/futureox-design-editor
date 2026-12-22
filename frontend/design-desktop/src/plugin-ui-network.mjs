@@ -105,6 +105,100 @@ export function allowedPatterns(domains) {
   })
 }
 
+function parseNavigationRule(domain) {
+  const trimmed = domain.trim()
+  if (!trimmed || trimmed === 'none' || trimmed === '*') return null
+  let wildcard = false
+  let normalized = trimmed
+  const schemeWildcard = /^(https?):\/\/\*\.(.+)$/i.exec(trimmed)
+  if (schemeWildcard) {
+    if (schemeWildcard[1].toLowerCase() !== 'https') return null
+    wildcard = true
+    normalized = `https://${schemeWildcard[2]}`
+  } else if (trimmed.startsWith('*.')) {
+    wildcard = true
+    normalized = `https://${trimmed.slice(2)}`
+  } else if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
+    normalized = `https://${trimmed}`
+  }
+  let url
+  try { url = new URL(normalized) } catch { return null }
+  if (url.username || url.password || url.search || url.hash) return null
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return null
+  const host = url.hostname.toLowerCase()
+  if (!host || host.includes('*')) return null
+  const loopback = host === 'localhost' || host === '127.0.0.1'
+  const port = url.port || (url.protocol === 'https:' ? '443' : '80')
+  if (!loopback) {
+    if (url.protocol !== 'https:' || port !== '443') return null
+    if (isIP(host) || BLOCKED_HOSTNAMES.has(host) || host.endsWith('.localhost')) return null
+  }
+  if (wildcard && (loopback || isIP(host) || isPublicSuffixHost(host))) return null
+  const pathPrefix = normalizePathPrefix(url.pathname)
+  if (pathPrefix === undefined) return null
+  return { protocol: url.protocol, host, port, loopback, wildcard, pathPrefix }
+}
+
+/**
+ * Host-owned main-frame navigation policy for a plugin UI window. Explicit
+ * manifest grants allow public HTTPS origins (optional path prefix) and exact
+ * loopback origins. A wildcard grant never authorizes arbitrary public
+ * navigation; it only permits an explicit-port localhost/127.0.0.1 hosted UI
+ * server such as Figma's official drag-and-drop-hosted sample.
+ */
+export function createPluginUiNavigationPolicy(domains) {
+  let wildcard = false
+  const rules = []
+  if (Array.isArray(domains) && domains.length <= 40) {
+    for (const domain of domains) {
+      if (typeof domain !== 'string' || domain.length > 200) continue
+      if (domain.trim() === '*') {
+        wildcard = true
+        continue
+      }
+      const rule = parseNavigationRule(domain)
+      if (rule) rules.push(rule)
+    }
+  }
+  function parseUrl(input) {
+    let url
+    try { url = input instanceof URL ? new URL(input.href) : new URL(String(input)) } catch { return null }
+    if (url.username || url.password) return null
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return null
+    const host = url.hostname.toLowerCase()
+    if (!host || host.includes('*')) return null
+    const loopback = host === 'localhost' || host === '127.0.0.1'
+    if (!loopback) {
+      if (url.protocol !== 'https:' || url.port) return null
+      if (isIP(host) || BLOCKED_HOSTNAMES.has(host) || host.endsWith('.localhost')) return null
+    }
+    return { url, host, loopback, port: url.port || (url.protocol === 'https:' ? '443' : '80') }
+  }
+  function matchesPath(prefix, pathname) {
+    if (!prefix) return true
+    return pathname === prefix || pathname.startsWith(prefix + '/')
+  }
+  return {
+    allows(input) {
+      const parsed = parseUrl(input)
+      if (!parsed) return false
+      if (parsed.loopback) {
+        if (rules.some(rule => rule.loopback && rule.protocol === parsed.url.protocol &&
+            rule.host === parsed.host && rule.port === parsed.port && matchesPath(rule.pathPrefix, parsed.url.pathname))) return true
+        return wildcard && parsed.url.port.length > 0
+      }
+      const host = parsed.host
+      return rules.some(rule => {
+        if (rule.loopback || rule.protocol !== parsed.url.protocol || rule.port !== parsed.port) return false
+        const hostOk = rule.wildcard
+          ? host !== rule.host && host.endsWith('.' + rule.host)
+          : host === rule.host
+        return hostOk && matchesPath(rule.pathPrefix, parsed.url.pathname)
+      })
+    },
+  }
+}
+
 export function isPublicHttpsUrl(value) {
   let url
   if (value instanceof URL) url = value

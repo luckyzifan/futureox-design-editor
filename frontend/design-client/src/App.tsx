@@ -59,7 +59,7 @@ import { beginEditorAction } from './editor-action-route'
 import { CanvasAction, ActionSource, ActionOutcome, ActionReason } from './canvas-action-diagnostics'
 import { desktopPet } from './desktop-pet'
 const ShapeBuilderDialog = lazy(() => import('./ShapeBuilderDialog').then(m => ({ default: m.ShapeBuilderDialog })))
-import { recordLocalError } from './local-diagnostics'
+import { recordLocalError, reportAutomationBootstrapFailure, reportStartupPreviewReadError } from './local-diagnostics'
 import { keyboardNudgeActive, keyboardNudgeOwnsKey } from './keyboard-nudge-gesture'
 import { BatchRenameDialog } from './BatchRenameDialog'
 import { batchRenameFormatRevision, lastBatchRenameFormat, subscribeBatchRenameFormat } from './batch-rename-session'
@@ -1961,7 +1961,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     const preview = readStartupPreview().then(value => {
       if (active) setStartupPreview(value)
       return value
-    }).catch(error => { recordLocalError('storage', error, 'STORAGE_ERROR'); console.warn('[startup-preview] 读取预览失败', error); return undefined })
+    }).catch(error => { reportStartupPreviewReadError(error); return undefined })
     Promise.all([initializePicking(), localOpen(), preview])
       .then(async ([, record, preview]) => {
         if (!active) return
@@ -2251,7 +2251,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       })
       const detach = attachDesktopAutomation(editor, automation, { host })
       cleanup = () => { detach(); preferences.dispose() }
-    }).catch(error => console.warn('Local automation bootstrap failed:', String(error)))
+    }).catch(error => reportAutomationBootstrapFailure(error))
     return () => {
       cancelled = true
       cleanup?.()

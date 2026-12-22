@@ -421,7 +421,10 @@ test('#3488 Sketch flow-item alignment is an app listbox without overflow option
   expect(options(justifyMenu).map(([value]) => value))
     .toEqual(['start', 'center', 'end', 'space-between', 'space-around', 'space-evenly'])
   click(justifyMenu.querySelector('[role="option"][data-value="center"]')!)
-  expect(editor.state.doc.nodes[frame.id].layout?.justify).toBe('center')
+  expect(host2.querySelector('button[aria-label="主轴分布"]')?.textContent).toContain('居中')
+  // Sketch stores signed overflow alignment while showing plain Center (#4616).
+  expect(editor.state.doc.nodes[frame.id].layout?.justify).toBe('unsafe-center')
+  expect(editor.state.doc.nodes[frame.id].bindings?.sketchStack).toBe('true')
   click(host2.querySelector<HTMLButtonElement>('button[aria-label="交叉轴对齐"]')!)
   const alignMenu = document.querySelector<HTMLElement>('[role="listbox"][aria-label="交叉轴对齐"]')!
   expect(options(alignMenu).map(([value]) => value)).toEqual(['start', 'center', 'end', 'stretch'])

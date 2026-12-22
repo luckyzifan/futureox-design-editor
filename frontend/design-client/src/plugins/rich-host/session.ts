@@ -9,7 +9,8 @@ import { requireSketchTextSpacing, sketchTextSpacing, sketchTextSpacingExtension
 import { parseEllipseArc, relativeMatrix, rotationOf, withRotation } from './figma-geometry'
 import { parameterValues, type PluginParameterValue } from './parameter-values'
 import { createEditorDesignAutomation } from '../../automation'
-import { captureOverrides } from '../../components'
+import { captureNewInstanceOverrides, captureOverrides } from '../../components'
+import { produceDocumentDraft } from '../../document-patch'
 import { planSystemFont } from './system-font-import'
 import { capturePluginRegion, nodeInspectorCss } from '../../automation/export'
 import { AutomationError } from '../../automation/types'
@@ -72,7 +73,7 @@ import {
   recordVariableModeAlias, resolveVariableModeAlias,
 } from './plugin-data'
 import { documentLayoutGridsToFigma, figmaLayoutGridsToDocument } from './layout-grids'
-import { appendPluginRemoveOps, figmaPluginGroupExtension, runFigmaPluginGroupOp } from './figma-plugin-group'
+import { appendPluginMoveManyOps, appendPluginRemoveOps, figmaPluginGroupExtension, runFigmaPluginGroupOp } from './figma-plugin-group'
 import { appendInsertChildMove, createFigmaChildOrder, validateQueuedInsertChild } from './figma-insert-child'
 import { figmaPluginCloneExtension, runPluginCloneOp } from './figma-clone'
 import { availableFontEntries } from './figma-font-catalog'
@@ -92,8 +93,15 @@ import { SKETCH_FILL_ENABLED_KEY, applySketchFillEnabledAssignment, handleSketch
 import { handleSketchPathHostOp } from './sketch-path-compat'
 import { gridStyleView, handleGridStyleHostOp, legacyGridView } from './grid-style-host'
 import { applyFigmaMaskAssignment, figmaMaskType } from './figma-masks'
-import { transformWriteMirrorsStaged } from './figma-plugin-staged-transform'
 import { fillBindingWrites, variableBindPath, attachFillBindings, colorVariableAlphas } from './figma-variable-bind'
+type PluginDraft = {
+  base: DesignDocument
+  document: DesignDocument
+  pageId: string
+  selection: string[]
+  dirty: boolean
+  newInstanceOverrides: Map<string, Map<string, Set<string>>>
+}
 type Assignment = { key: string; value: unknown }
 type GroupFitPatch = Pick<Partial<DesignNode>, 'transform' | 'width' | 'height' | 'constraints'>
 type Command =
@@ -353,8 +361,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   let pluginStore: PluginDataStore = {}
   let pluginStoreDirty = false
   let fontFamilies: Record<string, { family: string }> | null = null
-  let commandVersion = 0
-  let cachedStaged: { version: number; docVersion: number; page: string; selectionKey: string; document: DesignDocument; pageId: string; selection: string[] } | null = null
+  let draft: PluginDraft | null = null
+  let draftNeedsLayout = false
+  let laidOutDraft: DesignDocument | null = null
+  let syncingDraft = false
   const workingPreview = new Map<string, Working>()
   const pageSelections = new Map<string, string[]>()
   const committedStrokePrefs = new Map<string, StrokeStylePrefs>()
@@ -372,8 +382,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     }
   }
   function markCommandsDirty() {
-    commandVersion += 1
-    cachedStaged = null
+    // Drafted plugin reads always inspect the synchronized draft; no preview
+    // cache is maintained here.
   }
   function resolveModeName(collectionId: string, rawMode: string): string {
     return resolveVariableModeAlias(modeAliases, collectionId, rawMode)
@@ -395,44 +405,164 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     }
     fontFamilies = null
   }
+  function documentNeedsDerivedLayout(doc: DesignDocument): boolean {
+    if (Object.keys(doc.designSystem?.variables ?? {}).length) return true
+    for (const node of Object.values(doc.nodes)) {
+      if (node.kind === 'text') return true
+      if (node.layout && node.layout.mode !== 'none') return true
+      if (node.sizing && (node.sizing.width === 'hug' || node.sizing.height === 'hug' ||
+        node.sizing.width === 'fill' || node.sizing.height === 'fill')) return true
+      if (node.bindings && Object.keys(node.bindings).length) return true
+    }
+    return false
+  }
+  const LAYOUT_PATCH_KEYS = ['layout', 'sizing', 'text', 'textRuns', 'textStyle', 'fontSize', 'width', 'height', 'textAutoResize']
+  function patchNeedsLayout(patch: Record<string, unknown> | undefined): boolean {
+    return !!patch && LAYOUT_PATCH_KEYS.some(key => Object.hasOwn(patch, key))
+  }
+  function operationsMayNeedLayout(operations: readonly { method: string; params?: Record<string, unknown> }[]): boolean {
+    for (const operation of operations) {
+      if (operation.method === 'node.create') {
+        if (operation.params?.kind === 'text') return true
+        const patch = operation.params?.patch as Record<string, unknown> | undefined
+        if (patchNeedsLayout(patch)) return true
+      }
+      if (operation.method === 'node.update') {
+        const patch = operation.params?.patch as Record<string, unknown> | undefined
+        if (patchNeedsLayout(patch) || (patch && (Object.hasOwn(patch, 'fills') || Object.hasOwn(patch, 'strokes') ||
+          Object.hasOwn(patch, 'bindings')))) return true
+      }
+      if (operation.method === 'variable.bind' || operation.method === 'variable.unbind' ||
+          operation.method === 'style.apply' || operation.method === 'style.unapply') return true
+      if (operation.method.startsWith('layout.') ||
+          (operation.method.startsWith('component.') && operation.method !== 'component.instantiate') ||
+          operation.method === 'plugin.figma.clone' || operation.method === 'node.group' || operation.method === 'node.ungroup') return true
+    }
+    return false
+  }
+  function currentDoc(): DesignDocument {
+    return draft ? draft.document : editor.authoredDocument
+  }
+  function currentPageId(): string {
+    return draft ? draft.pageId : editor.state.page
+  }
+  function ensureDraft(): PluginDraft {
+    if (draft) return draft
+    draftNeedsLayout = documentNeedsDerivedLayout(editor.authoredDocument)
+    draft = {
+      base: editor.authoredDocument,
+      document: editor.authoredDocument,
+      pageId: editor.state.page,
+      selection: [...editor.state.selection],
+      dirty: false,
+      newInstanceOverrides: new Map(),
+    }
+    return draft
+  }
+  function resolveDraftLayout(force = false) {
+    if (!draft || (!draftNeedsLayout && !force)) return
+    if (laidOutDraft === draft.document) return
+    try {
+      let staged = produceDocumentDraft(draft.document, document => {
+        if (draft!.newInstanceOverrides.size)
+          captureNewInstanceOverrides(draft!.base, document as DesignDocument, draft!.newInstanceOverrides)
+        captureOverrides(draft!.base, document as DesignDocument)
+      })
+      if (staged.schemaVersion < 38 && hasSchema38Features(staged))
+        staged = { ...staged, schemaVersion: 38 as const }
+      const resolved = kernelLayout(staged)
+      laidOutDraft = resolved
+      draft = { ...draft, document: resolved }
+    } catch {
+      // Fall back to staged authored geometry if kernel layout is unavailable.
+      laidOutDraft = draft.document
+    }
+  }
+  function applyDraftOperations(operations: { method: string; params?: Record<string, unknown> }[]): unknown {
+    if (!operations.length) return null
+    const state = ensureDraft()
+    if (operationsMayNeedLayout(operations)) draftNeedsLayout = true
+    let current = state
+    const results: { method: string; result: unknown }[] = []
+    for (let index = 0; index < operations.length; index += 400) {
+      const chunk = operations.slice(index, index + 400)
+      try {
+        const applied = api.pluginDraftApply(current, chunk)
+        current = { base: state.base, document: applied.document, pageId: applied.pageId, selection: applied.selection, dirty: true, newInstanceOverrides: state.newInstanceOverrides }
+        results.push(...applied.results)
+      } catch (error) {
+        // The mutable draft may have been partially advanced by earlier hot
+        // operations in this batch. Discard it so a caught failure can never
+        // publish half-applied structural state.
+        draft = null
+        laidOutDraft = null
+        draftNeedsLayout = false
+        if (error instanceof AutomationError) throw new PluginApiError(error.code, error.message)
+        throw error
+      }
+    }
+    draft = current
+    if (draftNeedsLayout) laidOutDraft = null
+    return { operations: results }
+  }
+  function previewDraftOps(operations: { method: string; params?: Record<string, unknown> }[]): { document: DesignDocument; pageId: string; selection: string[] } {
+    const state = ensureDraft()
+    const copy = structuredClone(state.document)
+    try {
+      const applied = api.pluginDraftApply({ base: state.base, document: copy, pageId: state.pageId, selection: state.selection, newInstanceOverrides: new Map() }, operations)
+      return { document: applied.document, pageId: applied.pageId, selection: applied.selection }
+    } catch (error) {
+      if (error instanceof AutomationError) throw new PluginApiError(error.code, error.message)
+      throw error
+    }
+  }
+  function syncQueued() {
+    failIfReplaced()
+    if (syncingDraft) return
+    if (!draft && !commands.length && !pluginStoreDirty) return
+    syncingDraft = true
+    const list = commands.splice(0)
+    const dirty = pluginStoreDirty
+    const nextPageSelections = new Map(pageSelections)
+    const nextPrecompensated = new Set(flushedGroupPrecompensated)
+    const state = ensureDraft()
+    try {
+      const ops: AutomationOp[] = compile(list, state.pageId, nextPageSelections, nextPrecompensated, state.document)
+      if (dirty) ops.push({ method: 'plugin.data.replace', params: { json: JSON.stringify(pluginStore) } })
+      if (ops.length) applyDraftOperations(ops)
+      flushedGroupPrecompensated.clear()
+      for (const id of nextPrecompensated) flushedGroupPrecompensated.add(id)
+      pageSelections.clear()
+      for (const [pageId, selected] of nextPageSelections) pageSelections.set(pageId, selected)
+      pluginStoreDirty = false
+      if (dirty && pluginDataEmpty(pluginStore)) pluginStore = {}
+      for (const [id, w] of workingPreview) {
+        if (Object.keys(w.strokePrefs).length) committedStrokePrefs.set(id, { ...w.strokePrefs })
+      }
+      workingPreview.clear()
+    } catch (error) {
+      syncSelfLockedIds(false)
+      pendingNotifications.length = 0
+      pendingExpanded.clear()
+      pluginStoreDirty = false
+      workingPreview.clear()
+      draft = null
+      laidOutDraft = null
+      draftNeedsLayout = false
+      markCommandsDirty()
+      throw error
+    } finally { syncingDraft = false }
+  }
   function stagedView(): { document: DesignDocument; pageId: string; selection: string[] } {
     failIfReplaced()
-    if (!commands.length && !pluginStoreDirty && !pendingFonts.size) {
+    syncQueued()
+    if (!draft) {
       return { document: editor.authoredDocument, pageId: editor.state.page, selection: editor.state.selection }
     }
-    const selectionKey = editor.state.selection.join('\0')
-    if (
-      cachedStaged &&
-      cachedStaged.version === commandVersion &&
-      cachedStaged.docVersion === editor.state.version &&
-      cachedStaged.page === editor.state.page &&
-      cachedStaged.selectionKey === selectionKey
-    ) {
-      return cachedStaged
-    }
-    const ops = [...pendingFontImportOps(), ...compile(commands, editor.state.page)]
-    if (pluginStoreDirty) ops.push({ method: 'plugin.data.replace', params: { json: JSON.stringify(pluginStore) } })
-    const preview = api.preview(ops)
-    const stagedDocument = preview.document.schemaVersion < 38 && hasSchema38Features(preview.document)
-      ? { ...preview.document, schemaVersion: 38 as const }
-      : preview.document
-    // Pending edits to materialized instance descendants must become instance
-    // overrides before kernel resolution, or previews snap back to the master.
-    if (commands.length && stagedDocument !== editor.authoredDocument) captureOverrides(editor.authoredDocument, stagedDocument)
-    let resolvedDoc = stagedDocument
-    try { resolvedDoc = kernelLayout(stagedDocument) } catch { /* Fall back to staged authored geometry if kernel layout is unavailable. */ }
-    cachedStaged = {
-      version: commandVersion,
-      docVersion: editor.state.version,
-      page: editor.state.page,
-      selectionKey,
-      document: resolvedDoc,
-      pageId: preview.pageId,
-      selection: preview.selection,
-    }
-    return cachedStaged
+    if (draftNeedsLayout) resolveDraftLayout()
+    return { document: draft.document, pageId: draft.pageId, selection: draft.selection }
   }
-  // The guest only reads authored/current staged snapshots, never mutable drafts.
+  // The guest reads serialized snapshots derived from the current draft/editor state.
   const findParentInDoc = createSnapshotParentFinder()
 
   function failIfReplaced() {
@@ -486,10 +616,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     if (mode === 'inspect' || mode === 'codegen') {
       if (operations.some(operation => operation.method !== 'plugin.data.replace')) requireDesignWrite()
     }
-    const label = `Plugin: ${pluginName}`.replace(/[\u0000-\u001f]/g, ' ').slice(0, 200)
-    const result = execute('batch.apply', { operations, label }, true)
-    flushes += 1
-    return result
+    return applyDraftOperations(operations)
   }
   function operationResult(result: unknown): Record<string, unknown> {
     const operations = (result as { operations?: { result?: Record<string, unknown> }[] } | null)?.operations
@@ -507,7 +634,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   }
   function ensureRoom(cost = 1) {
     requireDesignWrite()
-    if (pendingOpCount() + cost > PLUGIN_LIMITS.batchOps) flushQueued()
+    if (pendingOpCount() + cost > PLUGIN_LIMITS.batchOps) syncQueued()
   }
   function hasMove(id: string) {
     return commands.some(command => command.type === 'move' && command.id === id)
@@ -540,7 +667,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     if (commands.some(c => c.type === 'remove' && c.id === id)) throw new PluginApiError('not_found', 'Node does not exist')
     const existing = workingPreview.get(id)
     if (existing) return existing
-    const node = editor.authoredDocument.nodes[id]
+    const node = currentDoc().nodes[id]
     if (!node) throw new PluginApiError('not_found', 'Node does not exist')
     const built = workingFromNode(id, node)
     workingPreview.set(id, built)
@@ -557,10 +684,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     // They are validated before anything is queued, like the setter above, so an
     // invalid alias throws immediately and never poisons commands[].
     const bindings = key === 'fills' && Array.isArray(value)
-      ? fillBindingWrites(value, editor.authoredDocument.nodes[id]?.bindings) : undefined
+      ? fillBindingWrites(value, currentDoc().nodes[id]?.bindings) : undefined
     workingPreview.set(id, candidate)
     if (!options.sketchCompatibility && key === 'locked' && value === true) {
-      const authored = editor.authoredDocument.nodes[id]
+      const authored = currentDoc().nodes[id]
       if (!authored || !authored.locked || selfLockedIds.has(id)) {
         turnSelfLockedAdds.add(id)
       }
@@ -572,12 +699,6 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       setCounterAxisSpacingLinked(pluginStore, id, candidate.counterAxisLinked)
       pluginStoreDirty = true
     }
-    // Bulk position loops (e.g. Randomiser moving a frame's children, #4710)
-    // must not pay one full staged recompute per write. A transform-only write
-    // under plain fixed frames mirrors into the cached staged view; writes the
-    // kernel re-derives (groups, sections, instances, auto-layout) still
-    // invalidate the cache and re-stage exactly as before.
-    if ((key === 'x' || key === 'y' || key === 'rotation') && mirrorStagedTransform(id, candidate.transform)) return
     // Queued binds and unbinds land in the document bindings, so they survive
     // flush, undo/redo and a cold re-read of the saved file (#4723).
     for (const binding of bindings ?? []) {
@@ -585,19 +706,6 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       commands.push({ type: 'variableBind', nodeId: id, path: binding.path, variableId: binding.variableId })
     }
     markCommandsDirty()
-  }
-  /** Mirrors one transform-only write into the cached staged document. Returns
-   * false when the cache is absent (the next staged view compiles this write
-   * anyway) or the placement is kernel-derived and needs a full re-stage. */
-  function mirrorStagedTransform(id: string, transform: Matrix): boolean {
-    if (!cachedStaged) return true
-    const staged = cachedStaged.document
-    const node = staged.nodes[id]
-    if (!node || !transformWriteMirrorsStaged(staged, id, findParentInDoc(staged, id).parents)) return false
-    // Replace only this node's record; children arrays and every other staged
-    // node stay identical, so the shared parent topology index stays valid.
-    staged.nodes[id] = { ...node, transform: [...transform] as Matrix }
-    return true
   }
   function queueTextResult(id: string, docNode: DesignNode, styleChanged: boolean) {
     let latestQueued: Extract<Command, { type: 'textRange' }> | undefined
@@ -638,7 +746,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       const style = styleRecord(styleId)
       if (!style || style.kind !== 'paint') throw new PluginApiError('invalid_value', 'strokeStyleId must reference a paint style')
       if ((!Array.isArray(style.strokes) || !style.strokes.length) && Array.isArray(style.value) && style.value.length) {
-        const existingNode = editor.authoredDocument.nodes[id]
+        const existingNode = currentDoc().nodes[id]
         const width = existingNode?.strokes?.[0]?.width ?? 1
         writeStyle(styleId, {
           strokes: (style.value as Paint[]).map(item => ({ ...blankStroke(width), paint: structuredClone(item) })),
@@ -648,7 +756,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     if (key === 'textStyleId' && styleId) {
       const style = styleRecord(styleId)
       if (!style || style.kind !== 'text') throw new PluginApiError('invalid_value', 'textStyleId must reference a text style')
-      const stored = pluginStoreDirty ? pluginStore : readPluginData(editor.authoredDocument)
+      const stored = pluginStoreDirty ? pluginStore : readPluginData(currentDoc())
       const metaSize = textStyleMetaGet(stored, styleId)?.fontSize
       if (metaSize !== undefined) write(id, 'fontSize', metaSize)
     }
@@ -721,7 +829,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     let fontId = systemFaceImports.get(face.id)
     if (!fontId) {
       if (pendingOpCount() >= PLUGIN_LIMITS.batchOps) flushQueued()
-      const plan = planSystemFont(editor.authoredDocument.fonts, pendingFonts.values(), job, data, faceIndex ?? face.index ?? 0)
+      const plan = planSystemFont(currentDoc().fonts, pendingFonts.values(), job, data, faceIndex ?? face.index ?? 0)
       fontId = plan.id
       if (plan.pending) {
         pendingFonts.set(fontId, plan.pending)
@@ -821,7 +929,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     return (sizing?.[key] || 'fixed') === 'hug' ? 'AUTO' : 'FIXED'
   }
   function loadPluginStore() {
-    if (!pluginStoreDirty) pluginStore = readPluginData(editor.authoredDocument)
+    if (!pluginStoreDirty) pluginStore = readPluginData(currentDoc())
   }
   function dataScope(value: unknown): Exclude<PluginDataScope, 'paintStyle'> {
     if (value === 'node' || value === 'page' || value === 'root') return value
@@ -835,17 +943,17 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       return
     }
     if (scope === 'page') {
-      if (commands.some(command => command.type === 'createPage' && command.id === id) || editor.state.doc.pages.some(page => page.id === id)) return
+      if (commands.some(command => command.type === 'createPage' && command.id === id) || currentDoc().pages.some(page => page.id === id)) return
       throw new PluginApiError('not_found', 'Page does not exist')
     }
-    if (commands.some(command => command.type === 'create' && command.id === id) || editor.state.doc.nodes[id]) return
+    if (commands.some(command => command.type === 'create' && command.id === id) || currentDoc().nodes[id]) return
     throw new PluginApiError('not_found', 'Node does not exist')
   }
   function isVectorNode(id: string) {
     // A proxy method lookup must not commit pending edits or a new vector.
     const creation = commands.find(command => command.type === 'create' && command.id === id)
     if (creation?.type === 'create') return creation.kind === 'vector'
-    const target = editor.authoredDocument.nodes[id]
+    const target = currentDoc().nodes[id]
     return !!target && figmaType(target) === 'VECTOR'
   }
   function defaults(kind: Kind, id?: string): Working {
@@ -890,7 +998,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       effects: node.effects,
       strokePrefs,
       layout: node.layout ? structuredClone(node.layout) : null,
-      counterAxisLinked: counterAxisSpacingLinked(pluginStoreDirty ? pluginStore : readPluginData(editor.authoredDocument), id),
+      counterAxisLinked: counterAxisSpacingLinked(pluginStoreDirty ? pluginStore : readPluginData(currentDoc()), id),
       sizing: node.sizing ? structuredClone(node.sizing) : null,
       explicitSize: true,
       ...(node.kind === 'vector' ? { handleMirroring: committedHandleMirroring.get(id) ?? 'NONE' } : {}),
@@ -903,9 +1011,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       textRuns: node.textRuns ? structuredClone(node.textRuns) : undefined,
     }
   }
-  function fromDocument(id: string): Working {
-    const result = execute('node.get', { id }, false) as { node: DesignNode }
-    return workingFromNode(id, result.node)
+  function fromDocument(id: string, doc: DesignDocument = currentDoc()): Working {
+    const node = doc.nodes[id]
+    if (!node) throw new PluginApiError('not_found', 'Node does not exist')
+    return workingFromNode(id, node)
   }
   function applyAssignment(
     working: Working,
@@ -938,7 +1047,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (!blend) throw new PluginApiError('unsupported_api', `Blend mode ${String(value)} is not available`)
       patch.blend = blend
     } else if (key === 'fills') {
-      working.fills = mapNodeFills(value, images, nodeId, working.fills, figmaDocumentColorSpace(editor.authoredDocument), variableId => colorVariableAlphas(editor.authoredDocument, variableCommands ?? commands, variableId, nodeId, figmaDocumentColorSpace(editor.authoredDocument)), nodeId ? editor.authoredDocument.nodes[nodeId]?.bindings : undefined)
+      working.fills = mapNodeFills(value, images, nodeId, working.fills, figmaDocumentColorSpace(currentDoc()), variableId => colorVariableAlphas(currentDoc(), variableCommands ?? commands, variableId, nodeId, figmaDocumentColorSpace(currentDoc())), nodeId ? currentDoc().nodes[nodeId]?.bindings : undefined)
       patch.fills = working.fills
     } else if (key === SKETCH_FILL_ENABLED_KEY) {
       applySketchFillEnabledAssignment(working, value, patch)
@@ -965,7 +1074,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         if (baseEndMarker && baseEndMarker !== 'none') made.endMarker = baseEndMarker
         made.join = baseJoin
         made.dash = baseDash
-        made.paint = mapStrokePaint(item, figmaDocumentColorSpace(editor.authoredDocument))
+        made.paint = mapStrokePaint(item, figmaDocumentColorSpace(currentDoc()))
         return made
       })
       patch.strokes = working.strokes
@@ -1018,7 +1127,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       working.radii[index] = finite(value, key, 0, 1e7)
       patch.radii = [...working.radii]
     } else if (key === 'effects') {
-      working.effects = mapEffects(value, figmaDocumentColorSpace(editor.authoredDocument))
+      working.effects = mapEffects(value, figmaDocumentColorSpace(currentDoc()))
       patch.effects = working.effects
     } else if (key === 'characters') {
       if (working.kind !== 'text') throw new PluginApiError('invalid_kind', 'characters is only available on text')
@@ -1293,22 +1402,24 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     pageId: string,
     selections: Map<string, string[]> = new Map(pageSelections),
     groupPositionPrecompensated: Set<string> = new Set(flushedGroupPrecompensated),
+    doc: DesignDocument = currentDoc(),
   ): AutomationOp[] {
     const ops: AutomationOp[] = []
     const synthetic = new Map<string, Working>()
-    const parentById = collectParents(editor.authoredDocument)
-    const childOrder = createFigmaChildOrder(editor.authoredDocument, id => synthetic.has(id))
+    const parentById = collectParents(doc)
+    const childOrder = createFigmaChildOrder(doc, id => synthetic.has(id))
     const groupRemaining = new Map<string, Set<string>>()
-    const kindOf = (nodeId: string): Kind | undefined => synthetic.get(nodeId)?.kind ?? editor.authoredDocument.nodes[nodeId]?.kind
+    const kindOf = (nodeId: string): Kind | undefined => synthetic.get(nodeId)?.kind ?? doc.nodes[nodeId]?.kind
     const parentLayoutModeOf = (nodeId: string): AutoLayout['mode'] | null => {
       const parentId = parentById.get(nodeId)
       if (!parentId) return null
       const pendingParent = synthetic.get(parentId)
       if (pendingParent) return pendingParent.layout?.mode ?? null
-      return editor.authoredDocument.nodes[parentId]?.layout?.mode ?? null
+      return doc.nodes[parentId]?.layout?.mode ?? null
     }
     let page = pageId
-    for (const command of list) {
+    for (let listIndex = 0; listIndex < list.length; listIndex++) {
+      const command = list[listIndex]
       if (command.type === 'create') {
         const working = defaults(command.kind, command.id)
         const listAssignments = command.kind === 'text'
@@ -1427,16 +1538,52 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           if (owner) owners.set(cur, owner)
         }
         const deleteStart = ops.length
-        appendPluginRemoveOps(ops, editor.authoredDocument, parentById, groupRemaining, command.id, kindOf)
+        appendPluginRemoveOps(ops, doc, parentById, groupRemaining, command.id, kindOf)
         for (let i = deleteStart; i < ops.length; i++) {
           const ids = ops[i].method === 'node.delete' ? (ops[i].params?.ids as string[] | undefined) : undefined
           if (ids) for (const deletedId of ids) childOrder.remove(deletedId, owners.get(deletedId))
         }
       } else if (command.type === 'move') {
+        // Coalesce consecutive append-to-same-parent moves from one source
+        // parent (for example clearing a transient plugin group) into a single
+        // atomic node.move instead of paying per-child document traversal.
+        const source = parentById.get(command.id)
+        const coalescible = command.index === undefined && command.indexMode !== 'final' &&
+          !groupPositionPrecompensated.has(command.id) && source !== undefined && source !== command.parentId
+        if (coalescible) {
+          const ids = [command.id]
+          const seen = new Set(ids)
+          let end = listIndex
+          while (end + 1 < list.length) {
+            const next = list[end + 1]
+            if (next.type !== 'move' || next.index !== undefined || next.indexMode === 'final' ||
+                next.parentId !== command.parentId || parentById.get(next.id) !== source ||
+                seen.has(next.id) || groupPositionPrecompensated.has(next.id)) break
+            seen.add(next.id)
+            ids.push(next.id)
+            end += 1
+          }
+          if (ids.length > 1) {
+            const owners = new Map<string, string>()
+            for (let cur: string | undefined = source; cur; cur = parentById.get(cur)) {
+              const owner = parentById.get(cur)
+              if (owner) owners.set(cur, owner)
+            }
+            for (const id of ids) childOrder.move(id, source, command.parentId, undefined)
+            const opStart = ops.length
+            appendPluginMoveManyOps(ops, doc, parentById, groupRemaining, { ids, parentId: command.parentId }, kindOf)
+            for (let i = opStart; i < ops.length; i++) {
+              const deletedIds = ops[i].method === 'node.delete' ? (ops[i].params?.ids as string[] | undefined) : undefined
+              if (deletedIds) for (const deletedId of deletedIds) childOrder.remove(deletedId, owners.get(deletedId))
+            }
+            listIndex = end
+            continue
+          }
+        }
         const precompensated = groupPositionPrecompensated.delete(command.id)
         appendInsertChildMove(
           ops,
-          editor.authoredDocument,
+          doc,
           parentById,
           groupRemaining,
           command,
@@ -1495,51 +1642,57 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     return ops
   }
   function flushQueued() {
-    if (flushing || (!commands.length && !pluginStoreDirty && !pendingNotifications.length && !pendingExpanded.size)) return
+    if (flushing) return
+    if (!commands.length && !pluginStoreDirty && !pendingNotifications.length &&
+        !pendingExpanded.size && !(draft && draft.dirty)) return
     flushing = true
-    const list = commands.splice(0)
-    const dirty = pluginStoreDirty
     const queuedNotices = pendingNotifications.splice(0)
     // Only flush preloaded fonts alongside authored document mutations (#4664).
     // Pure selection / page-switch / viewport-reveal flushes must not embed
     // unused fonts into the document or create font-only undo entries.
-    const hasAuthoredMutation = dirty || list.some(command => command.type !== 'selection' && command.type !== 'setPage')
+    const list = [...commands]
+    const dirty = pluginStoreDirty
+    const hasAuthoredMutation = dirty || list.some(command => command.type !== 'selection' && command.type !== 'setPage') || Boolean(draft && draft.dirty)
     const pending = hasAuthoredMutation ? [...pendingFonts.values()] : []
-    const nextPageSelections = new Map(pageSelections)
-    const nextPrecompensated = new Set(flushedGroupPrecompensated)
     try {
-      const ops: AutomationOp[] = pending.map(font => ({ method: 'font.import', params: font.params }))
-      ops.push(...compile(list, editor.state.page, nextPageSelections, nextPrecompensated))
-      if (dirty) ops.push({ method: 'plugin.data.replace', params: { json: JSON.stringify(pluginStore) } })
-      if (ops.length) batch(ops)
+      if (pending.length) applyDraftOperations(pending.map(font => ({ method: 'font.import', params: font.params })))
+      syncQueued()
+      if (draft && draft.dirty) {
+        const label = `Plugin: ${pluginName}`.replace(/[\u0000-\u001f]/g, ' ').slice(0, 200)
+        try {
+          api.pluginDraftCommit(draft, label)
+        } catch (error) {
+          if (error instanceof AutomationError) throw new PluginApiError(error.code, error.message)
+          throw error
+        }
+        flushes += 1
+        draft = null
+        laidOutDraft = null
+        draftNeedsLayout = false
+      }
       syncSelfLockedIds(true)
       for (const message of queuedNotices) {
         notifications.push(message)
         editor.notify(message)
         options.hooks?.onNotify?.(message)
       }
-      flushedGroupPrecompensated.clear()
-      for (const id of nextPrecompensated) flushedGroupPrecompensated.add(id)
       if (pendingExpanded.size) {
         const expandedUiMode = options.sketchCompatibility ? 'sketch' : 'figma'
         for (const [id, expanded] of pendingExpanded) editor.setLayerExpanded(id, expanded, expandedUiMode)
         pendingExpanded.clear()
       }
-      pageSelections.clear()
-      for (const [pageId, selected] of nextPageSelections) pageSelections.set(pageId, selected)
-      if (dirty && pluginDataEmpty(pluginStore)) pluginStore = {}
-      pluginStoreDirty = false
-      for (const font of pending) pendingFonts.delete(font.id)
-      if (pending.length) fontFamilies = null
       for (const [id, w] of workingPreview) {
         if (Object.keys(w.strokePrefs).length) committedStrokePrefs.set(id, { ...w.strokePrefs })
       }
       workingPreview.clear()
       markCommandsDirty()
+      for (const font of pending) pendingFonts.delete(font.id)
+      if (pending.length) fontFamilies = null
     } catch (error) {
       // The batch is atomic: none of this turn's deferred fonts were written.
-      for (const font of pending) pendingFonts.delete(font.id)
-      dropPendingFontState(pending.map(font => font.id))
+      const droppedFonts = [...pendingFonts.keys()]
+      pendingFonts.clear()
+      dropPendingFontState(droppedFonts)
       syncSelfLockedIds(false)
       // Never re-queue a failed batch onto commands[]; clear transient preview so
       // subsequent valid writes in a try/catch block can proceed cleanly.
@@ -1547,6 +1700,9 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       pendingExpanded.clear()
       pluginStoreDirty = false
       workingPreview.clear()
+      draft = null
+      laidOutDraft = null
+      draftNeedsLayout = false
       markCommandsDirty()
       throw error
     } finally { flushing = false }
@@ -1623,7 +1779,18 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     return count
   }
   function nodeView(id: string) {
-    const { document: doc } = stagedView()
+    failIfReplaced()
+    syncQueued()
+    let doc = draft ? draft.document : editor.authoredDocument
+    const initial = doc.nodes[id]
+    if (!initial) return null
+    if (draft && (initial.instance || initial.instanceOrigin) && laidOutDraft !== draft.document) {
+      resolveDraftLayout(true)
+      doc = draft.document
+    } else if (draft && draftNeedsLayout) {
+      resolveDraftLayout()
+      doc = draft.document
+    }
     const node = doc.nodes[id]
     if (!node) return null
     const { parentId, pageId, parents } = findParentInDoc(doc, id)
@@ -1788,12 +1955,12 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     return { id, name: found.name, kind: found.kind as 'paint' | 'text' | 'effect' | 'grid', value: found.value, strokes: found.strokes, bindings: found.bindings }
   }
   function resolveTextStyleFontSize(styleId: string): number {
-    const stored = pluginStoreDirty ? pluginStore : readPluginData(editor.authoredDocument)
+    const stored = pluginStoreDirty ? pluginStore : readPluginData(currentDoc())
     const metaSize = textStyleMetaGet(stored, styleId)?.fontSize
     if (typeof metaSize === 'number' && Number.isFinite(metaSize) && metaSize >= 1 && metaSize <= 4096) return metaSize
-    const fidelity = (editor.authoredDocument.designSystem?.sketchContainers?.sharedStyleFidelity as Record<string, { fontSize?: number }> | undefined)?.[styleId]
+    const fidelity = (currentDoc().designSystem?.sketchContainers?.sharedStyleFidelity as Record<string, { fontSize?: number }> | undefined)?.[styleId]
     if (typeof fidelity?.fontSize === 'number' && Number.isFinite(fidelity.fontSize) && fidelity.fontSize >= 1 && fidelity.fontSize <= 4096) return fidelity.fontSize
-    for (const node of Object.values(editor.authoredDocument.nodes)) {
+    for (const node of Object.values(currentDoc().nodes)) {
       if (node.kind === 'text' && node.styleRefs?.textStyle === styleId && Number.isFinite(node.fontSize) && node.fontSize >= 1) {
         return node.fontSize
       }
@@ -1904,7 +2071,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       const mapped = mapFills(body.paints, images, figmaDocumentColorSpace(stagedView().document))
       const isStrokeStyle =
         (Array.isArray(current.strokes) && current.strokes.length > 0) ||
-        Object.values(editor.authoredDocument.nodes).some(n => n.styleRefs?.strokes === id)
+        Object.values(currentDoc().nodes).some(n => n.styleRefs?.strokes === id)
       writeStyle(id, {
         value: mapped,
         ...(isStrokeStyle ? { strokes: mapped.map(item => ({ ...blankStroke(current.strokes?.[0]?.width ?? 1), paint: item })) } : {}),
@@ -1964,7 +2131,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     if (value && typeof value === 'object' && 'type' in value && value.type === 'VARIABLE_ALIAS') {
       return { alias: shortText('id' in value ? value.id : null, 'alias id', 128) }
     }
-    if (kind === 'color') return typeof value === 'string' ? shortText(value, 'color', 256) : figmaColorToDocumentColor(value, figmaDocumentColorSpace(editor.authoredDocument))
+    if (kind === 'color') return typeof value === 'string' ? shortText(value, 'color', 256) : figmaColorToDocumentColor(value, figmaDocumentColorSpace(currentDoc()))
     if (kind === 'number') return finite(value, 'value', -1e7, 1e7)
     if (kind === 'boolean') return boolean(value, 'value')
     return shortText(value, 'value', 100_000)
@@ -2172,6 +2339,9 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (closed) return
       closed = true
       closeMessage = ''
+      draft = null
+      laidOutDraft = null
+      draftNeedsLayout = false
       turnRollbackTail = undefined
       undoGroupTail = undefined
       timers.clear()
@@ -2180,6 +2350,9 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     /** Drop the queued turn after a failed run. Already flushed history stays. */
     abandonTurn() {
       commands.splice(0)
+      draft = null
+      laidOutDraft = null
+      draftNeedsLayout = false
       const droppedFonts = [...pendingFonts.keys()]
       pendingFonts.clear()
       dropPendingFontState(droppedFonts)
@@ -2286,7 +2459,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         ensureRoom,
         queueTextResult,
         requireFont,
-        mapRangeFills: value => mapFills(value, images, figmaDocumentColorSpace(editor.authoredDocument)),
+        mapRangeFills: value => mapFills(value, images, figmaDocumentColorSpace(currentDoc())),
         lineHeightOf,
         letterSpacingOf,
         applyStyleId: (id, field, styleId) => applyNodeStyleId(id, field, styleId),
@@ -2479,8 +2652,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         const targetIds = ids(body.ids, 'scrollAndZoomIntoView')
         const boxes = targetIds
           .map(nodeId => {
-            const target = editor.authoredDocument.nodes[nodeId]
-            return target ? absoluteBox(nodeId, target, editor.authoredDocument) : null
+            const target = currentDoc().nodes[nodeId]
+            return target ? absoluteBox(nodeId, target, currentDoc()) : null
           })
           .filter((box): box is NonNullable<typeof box> => !!box)
         if (boxes.length) {
@@ -2542,7 +2715,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           markCommandsDirty()
           return null
         }
-        const stored = pluginStoreDirty ? pluginStore : readPluginData(editor.authoredDocument)
+        const stored = pluginStoreDirty ? pluginStore : readPluginData(currentDoc())
         if (op === 'pluginDataGet') return pluginDataGet(stored, scope, id, pluginId, body.key)
         if (op === 'pluginDataKeys') return pluginDataKeys(stored, scope, id, pluginId)
         if (op === 'sharedPluginDataGet') return sharedPluginDataGet(stored, scope, id, body.namespace, body.key)
@@ -2552,7 +2725,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         flushQueued()
         const id = shortText(body.id, 'id', 80)
         assertDataTarget('node', id)
-        return (editor.authoredDocument.reviews ?? [])
+        return (currentDoc().reviews ?? [])
           .filter(r => r.kind === 'annotation' && r.nodeId === id)
           .map(r => {
             const label = r.messages.map(m => m.text).join('\n\n')
@@ -2571,7 +2744,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         assertDataTarget('node', id)
         if (!Array.isArray(body.annotations) || body.annotations.length > 100)
           throw new PluginApiError('invalid_value', 'annotations must be an array of at most 100 items')
-        const doc = editor.authoredDocument
+        const doc = currentDoc()
         const parentMap = allParents(doc)
         let pageId: string | undefined = parentMap.get(id)
         while (pageId && doc.nodes[pageId]) pageId = parentMap.get(pageId)
@@ -2613,12 +2786,12 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       }
       if (op === 'annotationCategoriesGet') {
         flushQueued()
-        return (editor.authoredDocument.designSystem?.annotationCategories ?? []).map(c => ({ ...c, isPreset: false }))
+        return (currentDoc().designSystem?.annotationCategories ?? []).map(c => ({ ...c, isPreset: false }))
       }
       if (op === 'annotationCategoryGet') {
         flushQueued()
         const id = shortText(body.id, 'id', 128)
-        const found = (editor.authoredDocument.designSystem?.annotationCategories ?? []).find(c => c.id === id)
+        const found = (currentDoc().designSystem?.annotationCategories ?? []).find(c => c.id === id)
         return found ? { ...found, isPreset: false } : null
       }
       if (op === 'annotationCategoryAdd') {
@@ -2652,7 +2825,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           markCommandsDirty()
           return null
         }
-        const stored = pluginStoreDirty ? pluginStore : readPluginData(editor.authoredDocument)
+        const stored = pluginStoreDirty ? pluginStore : readPluginData(currentDoc())
         return relaunchDataGet(stored, scope, id, pluginId)
       }
       if (op === 'readDocument') { return documentView() }
@@ -2820,7 +2993,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         const chosen = new Set(ids)
         if (chosen.size !== ids.length || chosen.has(parentId))
           throw new PluginApiError('invalid_value', 'Section layers must be distinct and exclude the parent')
-        if (compile(commands, editor.state.page).length + Number(pluginStoreDirty) + (ids.length ? 2 : 1) > PLUGIN_LIMITS.batchOps)
+        if (compile(commands, currentPageId()).length + Number(pluginStoreDirty) + (ids.length ? 2 : 1) > PLUGIN_LIMITS.batchOps)
           throw new PluginApiError('plugin_limit', 'Section attachment exceeds the atomic plugin batch budget')
 
         const { document } = stagedView()
@@ -2905,7 +3078,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         ensureRoom()
         const command: Command = { type: 'exportSettings', id, rows }
         try {
-          api.preview(compile([...commands, command], editor.state.page))
+          previewDraftOps(compile([...commands, command], currentPageId()))
         } catch (error) {
           if (error instanceof AutomationError) throw new PluginApiError(error.code, error.message)
           throw error
@@ -3007,7 +3180,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         const validateMove = () => {
           // Only the layer’s existing parent is used. The native insertion
           // index is the final slot and preserveWorld:false keeps local geometry.
-          api.preview(compile([...commands, command], editor.state.page))
+          previewDraftOps(compile([...commands, command], currentPageId()))
         }
         validateMove()
         if (commands.length >= PLUGIN_LIMITS.batchOps) {
@@ -3028,7 +3201,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       const sketchMask = handleSketchMaskHostOp(op, body, {
         sketchCompatibility: options.sketchCompatibility === true, stagedDocument: () => stagedView().document,
         requireDesignWrite, flushQueued, ids, batch,
-        queueMask: params => { ensureRoom(); const command: Command = { type: 'sketchMask', params }; api.preview(compile([...commands, command], editor.state.page)); commands.push(command); markCommandsDirty() },
+        queueMask: params => { ensureRoom(); const command: Command = { type: 'sketchMask', params }; previewDraftOps(compile([...commands, command], currentPageId())); commands.push(command); markCommandsDirty() },
       })
       if (sketchMask.handled) return sketchMask.value
       const sketchFill = handleSketchFillHostOp(op, body, {
@@ -3056,7 +3229,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         if (commands.length >= PLUGIN_LIMITS.batchOps)
           throw new PluginApiError('plugin_limit', 'Sketch override edits exceed the plugin edit batch limit')
         const command: Command = { type: 'sketchSourceOverride', params }
-        api.preview(compile([...commands, command], editor.state.page))
+        previewDraftOps(compile([...commands, command], currentPageId()))
         commands.push(command)
         markCommandsDirty()
         return null
@@ -3092,7 +3265,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         if (current === mode && (sketchTextSpacingStyle(layer, mode)?.lineBoxBaseline === layer.textStyle?.lineBoxBaseline)) return null
         ensureRoom()
         const command: Command = { type: 'sketchTextSpacing', id, mode }
-        const preview = api.preview(compile([...commands, command], editor.state.page))
+        const preview = previewDraftOps(compile([...commands, command], currentPageId()))
         commands.push(command)
         markCommandsDirty()
         workingPreview.set(id, workingFromNode(id, preview.document.nodes[id]))
@@ -3129,7 +3302,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         const patches = sketchGroupFitPatches(stagedView().document, id)
         if (!patches.length) return null
         // Keep the group and all children in one guarded, undoable batch.
-        if (compile(commands, editor.state.page).length + patches.length + Number(pluginStoreDirty) > PLUGIN_LIMITS.batchOps)
+        if (compile(commands, currentPageId()).length + patches.length + Number(pluginStoreDirty) > PLUGIN_LIMITS.batchOps)
           throw new PluginApiError('plugin_limit', 'Group fit exceeds the plugin edit batch limit')
         const staged = patches.map(([target, patch]) => {
           const value = { ...workingForValidation(target), ...patch }
@@ -3158,14 +3331,14 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         }
         const edits = Object.entries(plan.patches)
         if (!edits.length) return null
-        const ops = compile(commands, editor.state.page)
+        const ops = compile(commands, currentPageId())
         if (pluginStoreDirty) ops.push({ method: 'plugin.data.replace', params: { json: JSON.stringify(pluginStore) } })
         if (ops.length + edits.length > PLUGIN_LIMITS.batchOps)
           throw new PluginApiError('plugin_limit', 'Rescale exceeds the plugin edit batch limit')
         for (const [nodeId, patch] of edits) {
           ops.push({ method: 'node.update', params: { ids: [nodeId], patch } })
         }
-        const preview = api.preview(ops)
+        const preview = previewDraftOps(ops)
         for (const [nodeId, patch] of edits) {
           const working = workingFromNode(nodeId, preview.document.nodes[nodeId])
           commands.push({ type: 'rescaleGeometry', id: nodeId, patch, working })
@@ -3194,7 +3367,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         const mayHaveChildren =
           !options.sketchCompatibility &&
           (targetWorking.kind === 'frame' || targetWorking.kind === 'group') &&
-          ((editor.authoredDocument.nodes[id]?.children.length ?? 0) > 0 ||
+          ((currentDoc().nodes[id]?.children.length ?? 0) > 0 ||
             commands.some(cmd => cmd.type === 'move' && cmd.parentId === id))
         const docBefore = mayHaveChildren ? stagedView().document : null
         const parentBefore = docBefore?.nodes[id]
@@ -3279,8 +3452,33 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (op === 'move') {
         ensureRoom()
         const id = shortText(body.id, 'id', 80), parentId = shortText(body.parentId, 'parentId', 80)
-        const index = validateQueuedInsertChild(editor.authoredDocument, commands, editor.state.page, id, parentId, body.index)
+        const index = validateQueuedInsertChild(currentDoc(), commands, currentPageId(), id, parentId, body.index)
         commands.push({ type: 'move', id, parentId, ...(index === undefined ? {} : { index }) })
+        markCommandsDirty()
+        return null
+      }
+      if (op === 'moves') {
+        requireDesignWrite()
+        if (!Array.isArray(body.moves) || body.moves.length > PLUGIN_LIMITS.batchOps)
+          throw new PluginApiError('invalid_value', 'moves must be a bounded array')
+        const entries = body.moves.map(raw => {
+          if (!raw || typeof raw !== 'object') throw new PluginApiError('invalid_value', 'move must be an object')
+          const entry = raw as Record<string, unknown>
+          return { id: shortText(entry.id, 'id', 80), parentId: shortText(entry.parentId, 'parentId', 80), index: entry.index }
+        })
+        if (!entries.length) return null
+        ensureRoom(entries.length)
+        const start = commands.length
+        try {
+          for (const entry of entries) {
+            const index = validateQueuedInsertChild(currentDoc(), commands, currentPageId(), entry.id, entry.parentId, entry.index)
+            commands.push({ type: 'move', id: entry.id, parentId: entry.parentId, ...(index === undefined ? {} : { index }) })
+          }
+        } catch (error) {
+          commands.splice(start)
+          markCommandsDirty()
+          throw error
+        }
         markCommandsDirty()
         return null
       }
@@ -3292,10 +3490,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         // unique-ID contract. Preview the full batch before queuing anything.
         const selected = [...new Set(ids(body.ids, 'selection'))]
         const validateSelection = () => {
-          const ops = compile(commands, editor.state.page)
+          const ops = compile(commands, currentPageId())
           ops.push({ method: 'selection.set', params: { ids: selected } })
           try {
-            if (api.preview(ops).pageId !== pageId)
+            if (previewDraftOps(ops).pageId !== pageId)
               throw new PluginApiError('invalid_selection', 'Selection is not on the current page')
           } catch (error) {
             if (error instanceof AutomationError) throw new PluginApiError(error.code, error.message)
@@ -3331,13 +3529,12 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         return { id }
       }
       if (op === 'renamePage') { ensureRoom(); commands.push({ type: 'renamePage', id: shortText(body.id, 'id', 80), name: shortText(body.name, 'name', 200) }); markCommandsDirty(); return null }
-      if (op === 'reorderPage') { ensureRoom(); const id = shortText(body.id, 'id', 80); const plan = resolvePageInsert(editor.authoredDocument, commands, id, body.index); if (plan.index !== plan.current) commands.push({ type: 'reorderPage', id, index: plan.index }); markCommandsDirty(); return null }
+      if (op === 'reorderPage') { ensureRoom(); const id = shortText(body.id, 'id', 80); const plan = resolvePageInsert(currentDoc(), commands, id, body.index); if (plan.index !== plan.current) commands.push({ type: 'reorderPage', id, index: plan.index }); markCommandsDirty(); return null }
       if (op === 'clone' || op === 'group' || op === 'ungroup' || op === 'component' || op === 'componentFromNode' || op === 'combineVariants' || op === 'instance' || op === 'detach' || op === 'boolean') {
-        flushQueued()
+        syncQueued()
         if (op === 'clone') return runPluginCloneOp(shortText(body.id, 'id', 80), options.sketchCompatibility === true, batch, resultId)
         if (op === 'group') return runFigmaPluginGroupOp(body, {
-          doc: () => editor.authoredDocument, ids,
-          parentOf: id => (execute('node.get', { id }, false) as { parentId?: string }).parentId,
+          doc: () => ensureDraft().document, ids,
           batch, resultId,
         })
         if (op === 'ungroup') {
@@ -3353,7 +3550,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         if (op === 'combineVariants') {
           const componentIds = ids(body.ids, 'ids')
           if (!componentIds.length) throw new PluginApiError('invalid_value', 'combineAsVariants needs at least one component')
-          const params: Record<string, unknown> = { componentIds, pageId: editor.state.page }
+          const params: Record<string, unknown> = { componentIds, pageId: currentPageId() }
           if (body.parentId !== undefined && body.parentId !== null) params.parentId = shortText(body.parentId, 'parentId', 80)
           const index = body.index
           if (index !== undefined) {
@@ -3377,7 +3574,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         const index = body.index
         if (index !== undefined && (typeof index !== 'number' || !Number.isInteger(index) || index < 0))
           throw new PluginApiError('invalid_value', 'index must be a non-negative integer')
-        const parents = selected.map(id => (execute('node.get', { id }, false) as { parentId?: string }).parentId)
+        const parentIndex = allParents(currentDoc())
+        const parents = selected.map(id => parentIndex.get(id))
         const allSameParent = parents.every(p => p === parents[0])
         if (!allSameParent && parentId) {
           const prepMoves: AutomationOp[] = []
@@ -3503,7 +3701,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         const hash = shortText(body.hash, 'hash', 80)
         let stored = images.get(hash)
         if (!stored) {
-          for (const node of Object.values(editor.authoredDocument.nodes)) {
+          for (const node of Object.values(currentDoc().nodes)) {
             for (const fill of [...node.fills, ...node.strokes.map(stroke => stroke.paint)]) {
               if (fill.kind !== 'image' || !fill.image) continue
               const decoded = bytesFromDataUrl(fill.image)

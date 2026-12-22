@@ -289,7 +289,7 @@ pub unsafe extern "C" fn futureox_mobile_session_create(
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn futureox_mobile_session_destroy(session: *mut FutureoxMobileSession) {
-    if session.is_null() {
+    if session.is_null() || !ptr_is_aligned(session as *const FutureoxMobileSession) {
         return;
     }
     ffi_guard((), || {
@@ -308,6 +308,9 @@ pub unsafe extern "C" fn futureox_mobile_session_load_document(
 ) -> i32 {
     if session.is_null() || utf8_ptr.is_null() {
         return FUTUREOX_MOBILE_ERR_NULL_POINTER;
+    }
+    if !ptr_is_aligned(session as *const FutureoxMobileSession) {
+        return FUTUREOX_MOBILE_ERR_INVALID_ARGUMENT;
     }
     ffi_guard(FUTUREOX_MOBILE_ERR_INTERNAL_PANIC, || {
         // SAFETY: `session` and `utf8_ptr[..utf8_len]` are non-null caller pointers.
@@ -338,7 +341,7 @@ pub unsafe extern "C" fn futureox_mobile_session_load_document(
 pub unsafe extern "C" fn futureox_mobile_session_node_count(
     session: *const FutureoxMobileSession,
 ) -> u32 {
-    if session.is_null() {
+    if session.is_null() || !ptr_is_aligned(session) {
         return 0;
     }
     ffi_guard(0, || {
@@ -358,7 +361,7 @@ pub unsafe extern "C" fn futureox_mobile_session_set_camera(
     if session.is_null() || camera.is_null() {
         return FUTUREOX_MOBILE_ERR_NULL_POINTER;
     }
-    if !ptr_is_aligned(camera) {
+    if !ptr_is_aligned(camera) || !ptr_is_aligned(session as *const FutureoxMobileSession) {
         return FUTUREOX_MOBILE_ERR_INVALID_ARGUMENT;
     }
     ffi_guard(FUTUREOX_MOBILE_ERR_INTERNAL_PANIC, || {
@@ -448,7 +451,8 @@ pub unsafe extern "C" fn futureox_mobile_session_ingest_touches(
     if session.is_null() || (sample_count > 0 && samples.is_null()) {
         return FUTUREOX_MOBILE_ERR_NULL_POINTER;
     }
-    if (sample_count > 0 && !ptr_is_aligned(samples))
+    if !ptr_is_aligned(session as *const FutureoxMobileSession)
+        || (sample_count > 0 && !ptr_is_aligned(samples))
         || (!out_committed_arclength.is_null() && !ptr_is_aligned(out_committed_arclength))
         || (!out_predicted_tip_xy.is_null() && !ptr_is_aligned(out_predicted_tip_xy))
     {
@@ -587,6 +591,9 @@ pub unsafe extern "C" fn futureox_mobile_session_render_rgba8(
     if session.is_null() || dst_rgba.is_null() {
         return FUTUREOX_MOBILE_ERR_NULL_POINTER;
     }
+    if !ptr_is_aligned(session as *const FutureoxMobileSession) {
+        return FUTUREOX_MOBILE_ERR_INVALID_ARGUMENT;
+    }
     ffi_guard(FUTUREOX_MOBILE_ERR_INTERNAL_PANIC, || {
         // SAFETY: `session` and `dst_rgba` are checked non-null.
         let sess = unsafe { &mut *session };
@@ -616,6 +623,9 @@ pub unsafe extern "C" fn futureox_mobile_session_render_iosurface(
 ) -> i32 {
     if session.is_null() {
         return FUTUREOX_MOBILE_ERR_NULL_POINTER;
+    }
+    if !ptr_is_aligned(session as *const FutureoxMobileSession) {
+        return FUTUREOX_MOBILE_ERR_INVALID_ARGUMENT;
     }
     #[cfg(any(target_os = "macos", target_os = "ios"))]
     {

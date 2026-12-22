@@ -42,6 +42,7 @@ const copy = {
     desktopUi: '插件界面在单独的沙箱窗口中打开。',
     webUi: '插件主程序已运行。插件界面窗口只在桌面版提供。',
     uiNetworkBlocked: '本机离线沙箱策略已阻止插件界面访问外部网络资源。',
+    uiMessageRejected: '插件界面发送了宿主无法处理的消息，操作未完成。',
     downloadRejected: '插件导出下载未通过安全校验或已失败，未保存文件。',
     downloadCancelled: '已取消保存插件导出文件。',
     downloadSaved: (name: string) => `已保存插件导出文件：${name}`,
@@ -136,6 +137,7 @@ const copy = {
     desktopUi: 'The plugin interface opens in its own sandboxed window.',
     webUi: 'The plugin main script ran. The plugin UI window is available in the desktop app.',
     uiNetworkBlocked: 'Local sandbox policy blocked the plugin UI from accessing external network resources.',
+    uiMessageRejected: 'The plugin UI sent a message the host could not process. The action did not complete.',
     downloadRejected: 'The plugin export download was rejected or failed; no file was saved.',
     downloadCancelled: 'Plugin export save was cancelled.',
     downloadSaved: (name: string) => `Saved plugin export: ${name}`,
@@ -525,6 +527,13 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   const lastMode = useRef(mode)
   const lastEditor = useRef(editor)
 
+  function closeUiQuietly() {
+    try {
+      const pending = desktop?.plugins?.closeUi?.()
+      if (pending && typeof pending.catch === 'function') void pending.catch(error => { void error })
+    } catch (error) { void error }
+  }
+
   function stop(clearStatus = false) {
     generation.current += 1
     // Capture and clear every ref before invoking cleanup so a failure in
@@ -553,7 +562,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     try { releaseDrop?.() } catch {}
     try { activeController?.close() } catch {}
     try { releaseListeners?.() } catch {}
-    try { void desktop?.plugins?.closeUi?.() } catch {}
+    closeUiQuietly()
     setPending(null)
     setCodegen([])
     setRunning(false)
@@ -581,6 +590,10 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       }
       if (notice.kind === 'network-blocked') {
         setWarnings(prev => prev.includes(text.uiNetworkBlocked) ? prev : [...prev, text.uiNetworkBlocked])
+        return
+      }
+      if (notice.kind === 'message-rejected') {
+        setError(text.uiMessageRejected)
       }
     })
     return () => { offNotice?.() }
@@ -962,7 +975,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           if (ui.closed) {
             uiState.current = null
             uiOpen.current = false
-            if (desktop?.plugins) void desktop.plugins.closeUi()
+            closeUiQuietly()
             return
           }
           // Keep collapsed panels running without showing a clamped native window.
@@ -1045,7 +1058,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     const cleanupNative = () => {
       uiUnsubscribe?.()
       uiUnsubscribe = null
-      if (uiOpened) { uiOpened = false; void desktop?.plugins?.closeUi?.() }
+      if (uiOpened) { uiOpened = false; closeUiQuietly() }
     }
     const handleRequest = async (request: NativePluginHostRequest) => {
       const respond = plugins?.respondNativeHostRequest
