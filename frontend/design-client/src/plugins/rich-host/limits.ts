@@ -5,6 +5,8 @@ export const PLUGIN_LIMITS = {
   mainBytes: 2 * 1024 * 1024,
   typeSourceBytes: 256 * 1024,
   uiBytes: 512 * 1024,
+  /** Host-owned bounded panel budget for local Sketch plugin Resources HTML (#5303). */
+  sketchUiBytes: 2 * 1024 * 1024,
   /** Host-owned bounded UI budget strictly for offline-only Dev codegen formatter plugins (#5136). */
   codegenUiBytes: 2 * 1024 * 1024,
   uiFiles: 16,

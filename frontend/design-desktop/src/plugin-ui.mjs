@@ -3,7 +3,7 @@ import { mkdirSync } from 'node:fs'
 import { copyFile, lstat, rename, stat, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import { desktopText } from './native-locale.mjs'
-import { PLUGIN_CODEGEN_UI_BYTES, PLUGIN_UI_BYTES } from './plugin-package.mjs'
+import { PLUGIN_CODEGEN_UI_BYTES, PLUGIN_SKETCH_UI_BYTES, PLUGIN_UI_BYTES } from './plugin-package.mjs'
 import { createPluginUiNavigationPolicy, createPluginUiNetwork, hasWildcardAllowedDomain } from './plugin-ui-network.mjs'
 
 export const PLUGIN_MESSAGE_BYTES = 4 * 1024 * 1024
@@ -346,7 +346,9 @@ function linuxPluginChromeHead(title, dark) {
 
 export function wrapPluginUiDocument(html, { themeColors = false, theme = 'light', linuxChrome = false, title = 'Plugin', maxUiBytes = PLUGIN_UI_BYTES } = {}) {
   if (typeof html !== 'string') throw new TypeError('Plugin UI must be a string')
-  const limit = maxUiBytes === PLUGIN_CODEGEN_UI_BYTES ? PLUGIN_CODEGEN_UI_BYTES : PLUGIN_UI_BYTES
+  const limit = maxUiBytes === PLUGIN_CODEGEN_UI_BYTES
+    ? PLUGIN_CODEGEN_UI_BYTES
+    : maxUiBytes === PLUGIN_SKETCH_UI_BYTES ? PLUGIN_SKETCH_UI_BYTES : PLUGIN_UI_BYTES
   if (Buffer.byteLength(html, 'utf8') > limit) {
     const error = new Error(`Plugin UI exceeds ${limit} UTF-8 bytes`)
     error.code = 'PLUGIN_UI_TOO_LARGE'
@@ -397,6 +399,11 @@ function frameEventInfo(event, legacy) {
   return { url, isMainFrame }
 }
 
+function sketchPluginNavigationUrl(raw) {
+  if (typeof raw !== 'string' || raw.length > 16384 || /[\u0000-\u001f\u007f]/.test(raw)) return null
+  return raw.startsWith('sketch://plugin/') ? raw : null
+}
+
 export function createPluginUiHost({
   BrowserWindow,
   session,
@@ -438,6 +445,8 @@ export function createPluginUiHost({
   const owners = new WeakMap()
   const focusedWindows = new WeakSet()
   const restoreFocusWindows = new WeakSet()
+  const sketchUrlCounts = new WeakMap()
+  const sketchUrlSeen = new WeakMap()
 
   function restoreOwnerFocus(target) {
     const owner = owners.get(target)
@@ -771,7 +780,10 @@ export function createPluginUiHost({
       const windowHeight = linuxChrome ? size.height + LINUX_PLUGIN_TITLEBAR_HEIGHT : size.height
       // Defense in depth (#5136): offline codegen UI allowance applies only when no network domains are permitted.
       const hasNetworkDomains = Array.isArray(allowedDomains) && allowedDomains.some(d => typeof d === 'string' && d.trim() && d.trim() !== 'none')
-      const effectiveMaxUiBytes = !hasNetworkDomains && maxUiBytes === PLUGIN_CODEGEN_UI_BYTES ? PLUGIN_CODEGEN_UI_BYTES : PLUGIN_UI_BYTES
+      const requestedUiBytes = maxUiBytes === PLUGIN_CODEGEN_UI_BYTES
+        ? PLUGIN_CODEGEN_UI_BYTES
+        : maxUiBytes === PLUGIN_SKETCH_UI_BYTES ? PLUGIN_SKETCH_UI_BYTES : PLUGIN_UI_BYTES
+      const effectiveMaxUiBytes = !hasNetworkDomains ? requestedUiBytes : PLUGIN_UI_BYTES
       let document
       try {
         document = wrapPluginUiDocument(html, {
@@ -842,33 +854,34 @@ export function createPluginUiHost({
       let pendingAuthorizedNavigation = false
       let settleLoad = null
       let failLoad = null
-      opened.webContents.on('will-navigate', (event, legacyUrl) => {
+      const handleBlockedNavigation = (event, legacyUrl) => {
         const { url: nextUrl, isMainFrame } = frameEventInfo(event, legacyUrl)
+        if (isMainFrame) {
+          const sketchUrl = sketchPluginNavigationUrl(nextUrl)
+          if (sketchUrl) {
+            event.preventDefault()
+            const now = Date.now()
+            const seen = sketchUrlSeen.get(opened)
+            if (seen && seen.url === sketchUrl && now - seen.at < 1000) return
+            sketchUrlSeen.set(opened, { url: sketchUrl, at: now })
+            const count = sketchUrlCounts.get(opened) ?? 0
+            if (count < 128) {
+              sketchUrlCounts.set(opened, count + 1)
+              send('design-desktop:plugin-ui-sketch-url', { url: sketchUrl })
+            }
+            return
+          }
+        }
         if (isMainFrame && navigation.allows(nextUrl)) {
           pendingAuthorizedNavigation = true
           return
         }
         if (isMainFrame) blockedNavigations.add(opened)
         event.preventDefault()
-      })
-      opened.webContents.on('will-frame-navigate', (event, legacyUrl) => {
-        const { url: nextUrl, isMainFrame } = frameEventInfo(event, legacyUrl)
-        if (isMainFrame && navigation.allows(nextUrl)) {
-          pendingAuthorizedNavigation = true
-          return
-        }
-        if (isMainFrame) blockedNavigations.add(opened)
-        event.preventDefault()
-      })
-      opened.webContents.on('will-redirect', (event, legacyUrl) => {
-        const { url: nextUrl, isMainFrame } = frameEventInfo(event, legacyUrl)
-        if (isMainFrame && navigation.allows(nextUrl)) {
-          pendingAuthorizedNavigation = true
-          return
-        }
-        if (isMainFrame) blockedNavigations.add(opened)
-        event.preventDefault()
-      })
+      }
+      opened.webContents.on('will-navigate', handleBlockedNavigation)
+      opened.webContents.on('will-frame-navigate', handleBlockedNavigation)
+      opened.webContents.on('will-redirect', handleBlockedNavigation)
       opened.webContents.on('will-attach-webview', event => { event.preventDefault() })
       opened.webContents.on('did-navigate', (_event, nextUrl) => {
         if (nextUrl === urls.get(opened)) return
