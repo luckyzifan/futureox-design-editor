@@ -1,5 +1,5 @@
 import { canDetachSketchSymbols } from './sketch-detach'
-import { applySharedStyleInDraft } from './shared-style-apply'
+import { applySharedStyleInDraft, supportsLayoutGridStyle } from './shared-style-apply'
 import { requestFindColor } from './sketch-find-color'
 import { resourceLimits } from './resource-budget'
 import { alignSelection } from './alignment-availability'
@@ -425,13 +425,25 @@ const TEXT_COMMANDS: ReadonlySet<EditorCommand> = new Set([
  * `explain` does not rebuild the list for every selected layer. */
 const NON_SPATIAL_KINDS: ReadonlySet<string> = new Set(['slice', 'section'])
 
+/** Tools that belong to Sketch or Figma Draw only, never Figma Design. */
+const FIGMA_DRAW_ONLY_TOOL_COMMANDS: ReadonlySet<EditorCommand> = new Set([
+  'set-tool-brush', 'set-tool-marker', 'set-tool-washi-tape',
+  'set-tool-cut', 'set-tool-offset-path', 'set-tool-text-path',
+  'set-tool-vector-lasso', 'set-tool-multiselect',
+])
+
 function supportsCatalogCommand(command: EditorCommand, mode: UiMode, profile: ShortcutContext['profile'], figmaDraw = false) {
   if (command.startsWith('set-tool-')) {
     const tool = toolForCommand(command) as Tool | null
+    // The rounded-rectangle arm is a Sketch Insert preset; Figma's rectangle
+    // tool carries its corner radius in the inspector.
+    if (command === 'set-tool-rounded-rectangle') return mode === 'sketch'
     // The variable-width stroke tool belongs to Figma Draw; Design and
     // Sketch keep their current catalogs and flows.
     if (tool === 'width' && !(mode === 'figma' && figmaDraw)) return false
-    return tool != null && (mode === 'sketch' ? sketchToolbarSupportsTool(tool) : tool !== 'graphic' && tool !== 'hotspot' && tool !== 'marquee')
+    if (mode === 'sketch') return tool != null && sketchToolbarSupportsTool(tool)
+    if (FIGMA_DRAW_ONLY_TOOL_COMMANDS.has(command)) return figmaDraw
+    return tool != null && tool !== 'graphic' && tool !== 'hotspot' && tool !== 'marquee'
   }
   const spec = catalogByCommand.get(command)
   return !!spec && (!spec.layout || spec.layout === mode) &&
@@ -832,7 +844,27 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   }
   if (command === 'sketch-container-section') return mutable() ??
     phrase(locale, '请选择页面或分区中的画框、图形或编组', 'Select a frame, graphic or group on the page or in a section')
-  if (command === 'mask-selection') return mutable() ?? (editor.topSelection().length < 2 ? phrase(locale, '蒙版编组至少需要选择两个图层', 'Mask grouping requires at least two nodes') : undefined)
+  if (command === 'mask-selection') {
+    const owned = mutable()
+    if (owned) return owned
+    const top = editor.topSelection()
+    if (top.some(id => {
+      const node = doc.nodes[id]
+      return !node || node.kind === 'slice' || node.kind === 'section' || !!node.componentSet
+    })) return phrase(locale, '切片、分区和组件集不能用作蒙版', 'Slices, sections and component sets cannot be masks')
+    const mode = context.uiMode ?? interfacePreference.getSnapshot().uiMode
+    if (editor.state.selection.length > 1 && top.length < 2)
+      return phrase(locale, '请在同一容器内选择两个图层', 'Select two layers in the same container')
+    if (mode === 'sketch') {
+      if (top.length === 1) {
+        const target = doc.nodes[top[0]]
+        if (!target || target.instanceOrigin || (!target.visible && !target.mask))
+          return phrase(locale, '请选择可见图层', 'Select a visible layer')
+      }
+      return undefined
+    }
+    return top.length < 2 ? phrase(locale, '蒙版编组至少需要选择两个图层', 'Mask grouping requires at least two nodes') : undefined
+  }
   if (command === 'ignore-underlying-mask') return mutable() ??
     phrase(locale, '请选择可忽略底层蒙版的普通图层', 'Select a non-mask layer outside instance content')
   if (command === 'ungroup') {
@@ -1012,14 +1044,16 @@ function librarySearchRows(editor: Editor, locale: InterfaceLocale): CommandSear
   for (const [id, style] of Object.entries(doc.designSystem?.styles ?? {})) {
     const fields = style.kind === 'text' ? ['textStyle'] as const
       : style.kind === 'effect' ? ['effects'] as const
-        : [
-            ...(Array.isArray(style.value) && style.value.length ? ['fills'] as const : []),
-            ...(style.strokes?.length ? ['strokes'] as const : []),
-          ]
+        : style.kind === 'grid' ? ['layoutGrids'] as const
+          : [
+              ...(Array.isArray(style.value) && style.value.length ? ['fills'] as const : []),
+              ...(style.strokes?.length ? ['strokes'] as const : []),
+            ]
     const targets = nodes.filter(node => node.kind !== 'slice' && (
       style.kind === 'text' ? node.kind === 'text'
         : style.kind === 'effect' ? true
-          : fields.some(field => field === 'fills' || field === 'strokes')))
+          : style.kind === 'grid' ? supportsLayoutGridStyle(node)
+            : fields.some(field => field === 'fills' || field === 'strokes')))
     const reason = !selection.length ? phrase(locale, '没有选中图层', 'Select at least one node')
       : selectionLocked ? phrase(locale, '选区或父级已锁定', 'Selection or an affected ancestor is locked')
         : !fields.length ? phrase(locale, '样式没有可应用的填充或描边', 'This style has no paints to apply')
@@ -1604,6 +1638,10 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
         if (uiMode === 'sketch' && !canAddSketchEffect(resolvedKind, node.effects)) return
         const added = resolvedKind === 'glass' ? createGlassEffect(uiMode) : effect(resolvedKind)
         if (uiMode === 'sketch' && resolvedKind === 'background-blur') added.sketchBackdrop = true
+        if (uiMode === 'sketch' && resolvedKind === 'shadow') {
+          added.shadowKnockout = true
+          added.sketchShadowOffset = true
+        }
         if (resolvedKind === 'blur' || resolvedKind === 'gaussian-blur' || resolvedKind === 'background-blur' || resolvedKind === 'motion-blur') {
           added.radius = uiMode === 'figma' ? 4 : 10
         }
@@ -1684,7 +1722,7 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
     if (!style) return
     const ids = editor.state.selection.filter(id => {
       const node = editor.state.doc.nodes[id]
-      return node && node.kind !== 'slice'
+      return node && node.kind !== 'slice' && (style.kind !== 'grid' || supportsLayoutGridStyle(node))
     })
     if (!ids.length) return
     const before = editor.state.version
@@ -1698,7 +1736,7 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
         } else if (style.kind === 'effect') {
           applySharedStyleInDraft(draft, id, 'effects', action.styleId)
         } else if (style.kind === 'grid') {
-          if (target.kind !== 'frame') continue
+          if (!supportsLayoutGridStyle(target)) continue
           applySharedStyleInDraft(draft, id, 'layoutGrids', action.styleId)
         } else {
           if (Array.isArray(style.value) && style.value.length) {

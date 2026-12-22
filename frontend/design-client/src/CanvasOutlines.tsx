@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef } from 'react'
+import { memo, useLayoutEffect, useRef } from 'react'
 import type { Bounds, DesignDocument, DesignNode, Point } from './model'
 import type { View } from './engine'
 import { scene, SpatialIndex, type SceneEntry } from './geometry'
@@ -93,7 +93,7 @@ export function outlineHits(source: OutlineScene, point: Point, zoom: number): S
     .reverse().filter(entry => context.isPointInStroke(screenPath(source, entry, view), 0, 0))
 }
 
-export function CanvasOutlines({ source, view, size, selected }: {
+export const CanvasOutlines = memo(function CanvasOutlines({ source, view, size, selected }: {
   source: OutlineScene
   view: View
   size: Pick<Bounds, 'width' | 'height'>
@@ -127,4 +127,4 @@ export function CanvasOutlines({ source, view, size, selected }: {
   }, [source, view.x, view.y, view.zoom, size.width, size.height, selected, dark])
 
   return <canvas ref={ref} className="canvas-outlines" data-testid="canvas-outlines" aria-hidden="true" />
-}
+})

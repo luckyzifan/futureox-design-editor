@@ -18,6 +18,7 @@ use std::{
     sync::{Arc, RwLock},
 };
 use unicode_segmentation::UnicodeSegmentation;
+mod builtin_fallback;
 mod fallback;
 mod list_decorations;
 pub(crate) use crate::text_model::validate_node_with_color;
@@ -1802,16 +1803,16 @@ impl Fonts {
         self.append_measure_stamp(key);
         Some(())
     }
-    fn cached_measure(&self, key: &[u8]) -> Result<Option<TextLayout>, String> {
+    fn cached_measure(&self, key: &[u8]) -> Result<Option<Arc<TextLayout>>, String> {
         let hit = self
             .measures
             .read()
             .map_err(|_| "Text measure cache poisoned")?
             .inner
             .get(key);
-        Ok(hit.map(|hit| (*hit).clone()))
+        Ok(hit)
     }
-    fn remember_measure(&self, key: Vec<u8>, layout: TextLayout) -> Result<TextLayout, String> {
+    fn remember_measure(&self, key: Vec<u8>, layout: TextLayout) -> Result<Arc<TextLayout>, String> {
         let charge = 256
             + key.len()
             + layout.glyphs.len() * 160
@@ -1823,7 +1824,7 @@ impl Fonts {
             .write()
             .map_err(|_| "Text measure cache poisoned")?;
         cache.builds += 1;
-        Ok((*cache.inner.insert(key.into(), layout, charge)).clone())
+        Ok(cache.inner.insert(key.into(), layout, charge))
     }
     fn variations(axes: &[TextVariation]) -> Result<Vec<futureox_design_text::Variation>, String> {
         axes.iter()
@@ -2086,7 +2087,7 @@ impl Fonts {
     }
     pub fn path(&self, text: &str, size: f64) -> Result<Path, String> {
         Ok(self
-            .layout(
+            .layout_shared(
                 text,
                 size,
                 &TextStyle::default(),
@@ -2099,10 +2100,11 @@ impl Fonts {
                 false,
                 None,
             )?
-            .path)
+            .path
+            .clone())
     }
     pub fn measure(&self, text: &str, size: f64) -> Result<(f64, f64), String> {
-        let l = self.layout(
+        let l = self.layout_shared(
             text,
             size,
             &TextStyle::default(),
@@ -2328,7 +2330,7 @@ impl Fonts {
         };
         let overflow_unbroken = self.uses_fallback_font_metrics(node);
         let underline_styles = crate::interop::sketch_underline_styles(node);
-        let mut result = self.layout(
+        let shared = self.layout_shared(
             &node.text,
             node.font_size,
             style,
@@ -2341,6 +2343,12 @@ impl Fonts {
             overflow_unbroken,
             underline_styles.as_ref(),
         )?;
+        // Geometry/SVG/span outputs bypass the measurement cache and return a
+        // unique Arc; move the layout instead of deep-cloning glyphs and paths.
+        let mut result = match Arc::try_unwrap(shared) {
+            Ok(layout) => layout,
+            Err(shared) => (*shared).clone(),
+        };
         if style.writing_mode == "horizontal" && node.text_path.is_none() && node.height > 0. {
             let offset = (node.height - result.height)
                 * match style.vertical_align.as_str() {
@@ -2387,7 +2395,7 @@ impl Fonts {
         }
         Ok(result)
     }
-    pub fn node_measure(&self, node: &Node, width: Option<f64>) -> Result<TextLayout, String> {
+    fn node_measure_shared(&self, node: &Node, width: Option<f64>) -> Result<Arc<TextLayout>, String> {
         validate_node(node)?;
         let fallback;
         let style = match &node.text_style {
@@ -2402,7 +2410,7 @@ impl Fonts {
             Some((style, runs)) => (style, runs.as_slice()),
             None => (style, node.text_runs.as_slice()),
         };
-        self.layout(
+        self.layout_shared(
             &node.text,
             node.font_size,
             style,
@@ -2415,6 +2423,9 @@ impl Fonts {
             self.uses_fallback_font_metrics(node),
             None,
         )
+    }
+    pub fn node_measure(&self, node: &Node, width: Option<f64>) -> Result<TextLayout, String> {
+        Ok((*self.node_measure_shared(node, width)?).clone())
     }
     pub fn node_path(&self, node: &Node) -> Result<Path, String> {
         self.node_path_shared(node).map(|path| (*path).clone())
@@ -3202,7 +3213,7 @@ impl Fonts {
         }
     }
     #[allow(clippy::too_many_arguments)]
-    fn layout(
+    fn layout_shared(
         &self,
         text: &str,
         size: f64,
@@ -3215,14 +3226,14 @@ impl Fonts {
         max_height: Option<f64>,
         overflow_unbroken: bool,
         underline_styles: Option<&std::collections::BTreeMap<usize, i64>>,
-    ) -> Result<TextLayout, String> {
+    ) -> Result<Arc<TextLayout>, String> {
         // Only the measurement lane is memoised here. Geometry, SVG and span
         // output still build outlines through the separate glyph cache.
         let cached = if output == OutlineOutput::None {
             thread_local! {
                 static MEASURE_KEY_SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
             }
-            MEASURE_KEY_SCRATCH.with(|cell| -> Result<Option<Result<TextLayout, Vec<u8>>>, String> {
+            MEASURE_KEY_SCRATCH.with(|cell| -> Result<Option<Result<Arc<TextLayout>, Vec<u8>>>, String> {
                 let mut buf = cell.borrow_mut();
                 let out = self.measure_key_into(text, size, style, runs, width, text_path, font_line_box, max_height, overflow_unbroken, &mut buf)
                     .map(|()| self.cached_measure(&buf)).transpose()?
@@ -3245,7 +3256,7 @@ impl Fonts {
         if let Some(key) = key {
             return self.remember_measure(key, layout);
         }
-        Ok(layout)
+        Ok(Arc::new(layout))
     }
     #[allow(clippy::too_many_arguments)]
     fn layout_computed(
@@ -3630,9 +3641,10 @@ impl Fonts {
             }
             let mut ranges = Vec::new();
             if let Some(maximum) = limit.filter(|_| !clusters.is_empty()) {
-                let breaks: BTreeSet<_> = unicode_linebreak::linebreaks(value)
+                let breaks: Vec<_> = unicode_linebreak::linebreaks(value)
                     .map(|(p, _)| paragraph.start + p)
                     .collect();
+                debug_assert!(breaks.windows(2).all(|pair| pair[0] <= pair[1]));
                 let entries: Vec<_> = clusters.into_iter().collect();
                 let insets = [list_indent, style.paragraph_indent.max(0.)];
                 let measure = |index: usize| {
@@ -3647,7 +3659,7 @@ impl Fonts {
                     let byte = entries
                         .get(index)
                         .map_or(paragraph.end, |entry: &(usize, f64)| entry.0);
-                    breaks.contains(&byte)
+                    breaks.binary_search(&byte).is_ok()
                 };
                 let mut greedy = greedy_wrap_ranges(
                     &entries,
@@ -5143,7 +5155,7 @@ use outline_builder::{Builder, check_font};
 
 impl TextMetrics for Fonts {
     fn measure_text(&self, node: &Node, width: Option<f64>) -> Result<TextSize, String> {
-        let layout = self.node_measure(node, width)?;
+        let layout = self.node_measure_shared(node, width)?;
         Ok(TextSize {
             width: layout.width,
             height: layout.height,

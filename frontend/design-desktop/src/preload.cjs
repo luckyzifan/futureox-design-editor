@@ -379,6 +379,10 @@ contextBridge.exposeInMainWorld(
           (Array.isArray(value.pluginDrop.items) || Array.isArray(value.pluginDrop.files))),
       onUiClosed: callback => subscribe('design-desktop:plugin-ui-closed', callback,
         value => !!value && value.closed === true),
+      onUiSketchUrl: callback => subscribe('design-desktop:plugin-ui-sketch-url', callback,
+        value => !!value && typeof value === 'object' && !Array.isArray(value) &&
+          typeof value.url === 'string' && value.url.length <= 16384 && value.url.startsWith('sketch://plugin/') &&
+          !/[\u0000-\u001f\u007f]/.test(value.url)),
       onUiNotice: callback => subscribe('design-desktop:plugin-ui-notice', callback,
         value => !!value && typeof value === 'object' && !Array.isArray(value) &&
           typeof value.kind === 'string' &&
@@ -432,7 +436,7 @@ contextBridge.exposeInMainWorld(
     initialInterfaceLocale: locale === 'en' || locale === 'zh-CN' ? locale : undefined,
     setInterfaceLocale: locale => invoke('set-interface-locale', locale),
     setWindowTitle: title => invoke('set-window-title', title),
-    setInterfaceMode: mode => invoke('set-interface-mode', mode),
+    setInterfaceMode: (mode, layout) => invoke('set-interface-mode', layout === undefined ? mode : { mode, ...layout }),
     ...(process.platform === 'linux' ? {
       linuxMenuModel: () => invoke('linux-menu-model'),
       linuxMenuPopup: index => invoke('linux-menu-popup', index),
@@ -443,6 +447,7 @@ contextBridge.exposeInMainWorld(
     setPixelPreview: active => invoke('set-pixel-preview', active),
     setSketchSmartLayoutPause: value => invoke('set-sketch-smart-layout-pause', value),
     setFigmaReviewVisibility: value => invoke('set-figma-review-visibility', value),
+    setFigmaViewOptions: value => invoke('set-figma-view-options', value),
     setFigmaKeyboardLayout: layout => invoke('set-figma-keyboard-layout', layout),
     setFigmaPropertyLabels: visible => invoke('set-figma-property-labels', visible),
     setShortcutRecording: recording => invoke('set-shortcut-recording', recording),

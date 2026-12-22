@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import { acceptExactCpuFallback, acceptStrictHostCpu, assertNativeZoomFrame, describeAcceptedZoomFrame, exactFrameTimeoutMs, observeNativeZoomFrameInDom, summarizeMotionTrace, waitForNativeZoomFrame, wheelZoomStepDelta, zoomReplayTargets } from '../scripts/lib/high-zoom-contract.mjs'
-import { ensureEditorLayout, selectNodeExportFormat } from '../scripts/lib/export-panel-controls.mjs'
+import { ensureEditorLayout, selectNodeExportFormat, verifyNodeExportPreview } from '../scripts/lib/export-panel-controls.mjs'
 const ready = () => ({ dpr: 2, status: ['Ready'], tiles: [{ detailReady: 'true', previewActive: 'false', renderer: 'webgpu', samplingScale: '4', requestedCameraZoom: '2', revision: '7', requestedRevision: '7' }], presentation: [{ presentationReady: 'true', presentationBackend: 'gpu', previewActive: 'false', displayedDocument: 'owned-doc', requestedDocument: 'owned-doc', displayedEpoch: '3', requestedEpoch: '3', cameraX: '0', requestedCameraX: '0', cameraY: '-3', requestedCameraY: '-3', cameraZoom: '2', requestedCameraZoom: '2', pixelRatio: '2' }], compositor: [{ missingTextureCount: '0' }] })
 test('matching ready native-density frame is accepted, but is not a pixel oracle', () => {
   const current = ready(); assert.equal(assertNativeZoomFrame(current, { zoom: 2, afterRevision: 6 }), current)
@@ -428,4 +429,212 @@ test('#5048 selectNodeExportFormat and ensureEditorLayout drive custom listbox t
   clicks.length = 0
   await selectNodeExportFormat(mockPage, mockPanel, mockExpect, 'png')
   assert.deepEqual(clicks, [])
+})
+
+const previewExpect = target => ({
+  async toBeVisible({ timeout } = {}) {
+    await target.waitFor({ state: 'visible', timeout })
+  },
+})
+
+function figmaPreviewPanel({ outputSize, previewSize = [outputSize.width, outputSize.height], open = false, missing = false, caption = `${outputSize.width} × ${outputSize.height}` }) {
+  const clicks = []
+  const state = { open }
+  const checkEntry = async () => {
+    if (missing) throw new Error('Figma live preview entry is missing')
+  }
+  const summary = { async waitFor() { await checkEntry() } }
+  const image = {
+    async waitFor() { await checkEntry(); if (!state.open) throw new Error('Figma live preview image is hidden') },
+    async evaluate(fn) {
+      await checkEntry()
+      return fn({ complete: true, naturalWidth: previewSize[0], naturalHeight: previewSize[1] })
+    },
+  }
+  const captionLocator = {
+    async waitFor() { await checkEntry() },
+    async textContent() { return caption },
+  }
+  const details = {
+    locator(selector) {
+      if (selector === 'summary') return summary
+      if (selector === '[data-testid="node-export-live-preview-img"]') return image
+      if (selector === '.node-export-live-preview-box > span.muted') return captionLocator
+      throw new Error(`Unexpected Figma preview selector: ${selector}`)
+    },
+    async evaluate(fn) { return fn({ hasAttribute: name => name === 'open' && state.open }) },
+  }
+  const panel = {
+    async getAttribute(name) { assert.equal(name, 'data-ui-mode'); return 'figma' },
+    locator(selector) { assert.equal(selector, 'details.node-export-live-preview'); return details },
+  }
+  const click = async (label, target) => {
+    clicks.push(label)
+    assert.equal(target, summary)
+    state.open = true
+  }
+  return { panel, click, clicks, state }
+}
+
+function sketchPreviewPanel({ outputSize, previewSize = [outputSize.width, outputSize.height], missing = false }) {
+  const clicks = []
+  const state = { generated: false }
+  const generate = {
+    async waitFor() { if (missing) throw new Error('Sketch preview-and-export button is missing') },
+  }
+  const image = {
+    async waitFor() {
+      if (missing || !state.generated) throw new Error('Sketch layer export preview is missing')
+    },
+    async evaluate(fn) {
+      return fn({ complete: true, naturalWidth: previewSize[0], naturalHeight: previewSize[1] })
+    },
+  }
+  const panel = {
+    async getAttribute(name) { assert.equal(name, 'data-ui-mode'); return 'sketch' },
+    getByRole(role, options) {
+      assert.equal(role, 'button')
+      assert.equal(options.name, '预览并导出此图层')
+      assert.equal(options.exact, true)
+      return generate
+    },
+    getByAltText(text, options) {
+      assert.equal(text, '图层导出预览 1')
+      assert.equal(options.exact, true)
+      return image
+    },
+  }
+  const click = async (label, target) => {
+    clicks.push(label)
+    assert.equal(target, generate)
+    state.generated = true
+  }
+  return { panel, click, clicks, state }
+}
+
+test('#5312 Figma layout verifies its live preview entry, output caption and preview pixels', async () => {
+  const fixture = figmaPreviewPanel({ outputSize: { width: 140, height: 90 } })
+  const result = await verifyNodeExportPreview(fixture.panel, previewExpect, {
+    click: fixture.click,
+    expectedSize: { width: 140, height: 90 },
+  })
+  assert.deepEqual(result, {
+    layout: 'figma',
+    previewSize: [140, 90],
+    outputSize: [140, 90],
+    caption: '140 × 90',
+  })
+  assert.deepEqual(fixture.clicks, ['open Figma layer live preview'])
+  assert.equal(fixture.state.open, true)
+})
+
+test('#5312 Figma live preview reports output dimensions when the thumbnail is fitted', async () => {
+  const fixture = figmaPreviewPanel({
+    outputSize: { width: 480, height: 300 },
+    previewSize: [240, 150],
+    open: true,
+  })
+  const result = await verifyNodeExportPreview(fixture.panel, previewExpect, {
+    click: fixture.click,
+    expectedSize: { width: 480, height: 300 },
+  })
+  assert.deepEqual(result.previewSize, [240, 150])
+  assert.deepEqual(result.outputSize, [480, 300])
+  assert.equal(result.caption, '480 × 300')
+  assert.deepEqual(fixture.clicks, [])
+})
+
+test('#5312 Sketch layout still verifies the preview-and-export button and resulting image pixels', async () => {
+  const fixture = sketchPreviewPanel({ outputSize: { width: 120, height: 80 } })
+  const result = await verifyNodeExportPreview(fixture.panel, previewExpect, {
+    click: fixture.click,
+    expectedSize: { width: 120, height: 80 },
+  })
+  assert.deepEqual(result, {
+    layout: 'sketch',
+    previewSize: [120, 80],
+    outputSize: [120, 80],
+  })
+  assert.deepEqual(fixture.clicks, ['generate Sketch layer preview'])
+  assert.equal(fixture.state.generated, true)
+})
+
+test('#5312 preview verification fails closed for missing layout entries and mismatched dimensions', async () => {
+  const click = async () => {}
+  await assert.rejects(
+    verifyNodeExportPreview({ async getAttribute() { return null } }, previewExpect, {
+      click,
+      expectedSize: { width: 10, height: 10 },
+    }),
+    /data-ui-mode|layout must be/,
+  )
+  await assert.rejects(
+    verifyNodeExportPreview({ async getAttribute() { return 'legacy' } }, previewExpect, {
+      click,
+      expectedSize: { width: 10, height: 10 },
+    }),
+    /layout must be/,
+  )
+  await assert.rejects(
+    verifyNodeExportPreview(figmaPreviewPanel({ outputSize: { width: 140, height: 90 }, missing: true }).panel, previewExpect, {
+      click,
+      expectedSize: { width: 140, height: 90 },
+    }),
+    /Figma live preview entry is missing/,
+  )
+  await assert.rejects(
+    verifyNodeExportPreview(sketchPreviewPanel({ outputSize: { width: 120, height: 80 }, missing: true }).panel, previewExpect, {
+      click,
+      expectedSize: { width: 120, height: 80 },
+    }),
+    /Sketch preview-and-export button is missing/,
+  )
+  const captionMismatch = figmaPreviewPanel({
+    outputSize: { width: 140, height: 90 },
+    caption: '141 × 90',
+    open: true,
+  })
+  await assert.rejects(
+    verifyNodeExportPreview(captionMismatch.panel, previewExpect, {
+      click: captionMismatch.click,
+      expectedSize: { width: 140, height: 90 },
+    }),
+    /caption must report the actual output dimensions/,
+  )
+  const pixelMismatch = sketchPreviewPanel({
+    outputSize: { width: 120, height: 80 },
+    previewSize: [119, 80],
+  })
+  await assert.rejects(
+    verifyNodeExportPreview(pixelMismatch.panel, previewExpect, {
+      click: pixelMismatch.click,
+      expectedSize: { width: 120, height: 80 },
+    }),
+    /must match the expected output dimensions/,
+  )
+  await assert.rejects(
+    verifyNodeExportPreview(sketchPreviewPanel({ outputSize: { width: 120, height: 80 } }).panel, previewExpect, {
+      click,
+      expectedSize: { width: 0, height: 80 },
+    }),
+    /positive integers/,
+  )
+})
+
+test('#5312 source contract keeps Figma live preview and Sketch export button entries separate', async () => {
+  const script = await readFile(new URL('../scripts/check-canvas-interaction.mjs', import.meta.url), 'utf8')
+  const helper = await readFile(new URL('../scripts/lib/export-panel-controls.mjs', import.meta.url), 'utf8')
+  const panel = await readFile(new URL('../../design-client/src/NodeExportPanel.tsx', import.meta.url), 'utf8')
+  assert.match(script, /verifyNodeExportPreview\(/)
+  assert.equal(script.includes('预览并导出此图层'), false, 'check-canvas-interaction must branch through the layout-aware helper')
+  const previewCall = script.indexOf('verifyNodeExportPreview(')
+  const clipboardFollowUp = script.indexOf("await click('rectangle selection before PNG copy'")
+  assert.ok(clipboardFollowUp > previewCall, 'The PNG clipboard and paste checks must still run after layer preview verification')
+  assert.match(helper, /data-ui-mode/)
+  assert.match(helper, /details\.node-export-live-preview/)
+  assert.match(helper, /data-testid="node-export-live-preview-img"/)
+  assert.match(helper, /预览并导出此图层/)
+  assert.match(helper, /图层导出预览 1/)
+  assert.match(panel, /!figmaMode && !!node\.exportSettings\?\.length && <button[^>]*>.*tr\('预览并导出此图层'\).*<\/button>/)
+  assert.match(panel, /data-testid="node-export-live-preview-img"/)
 })

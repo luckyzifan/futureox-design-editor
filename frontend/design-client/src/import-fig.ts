@@ -742,6 +742,12 @@ function importLayout(n: DesignNode, r: FigLayoutRecord, parent: FigLayoutRecord
   if (sizing.minWidth > sizing.maxWidth || sizing.minHeight > sizing.maxHeight)
     unsupported('minSize/maxSize', 'inverted bounds')
   if (hasSizing) n.sizing = sizing
+  if (n.kind === 'text' && (r as any).textAutoResize === 'WIDTH_AND_HEIGHT' &&
+      n.textStyle && sizing.maxWidth > 0 && sizing.maxWidth < 1e7) {
+    // Figma auto-width text with a finite max width wraps at that bound; the
+    // textAutoResize enum alone cannot express both.
+    n.textStyle.wrap = true
+  }
   if (r.horizontalConstraint !== undefined || r.verticalConstraint !== undefined) {
     const anchors = { ...align, STRETCH: 'stretch', SCALE: 'scale' } as const,
       reference = parent?.size
@@ -920,30 +926,188 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
   // Host-owned archive marker, not document content. Futureox writes Auto as
   // PERCENT 100 (authored 100% is RAW 1.0), so its own files need no measured
   // native derived-text cache to restore the Auto flag.
-  const futureoxArchive = (() => {
+  const futureoxMeta = (() => {
     const meta = files['meta.json']
-    if (!meta || meta.byteLength > 64 * 1024) return false
-    try { return JSON.parse(new TextDecoder().decode(meta))?.generator === 'futureox-design' } catch { return false }
+    if (!meta || meta.byteLength > 64 * 1024) return undefined
+    try {
+      const parsed = JSON.parse(new TextDecoder().decode(meta))
+      return parsed && typeof parsed === 'object' ? parsed as Record<string, any> : undefined
+    } catch { return undefined }
   })()
+  const futureoxArchive = futureoxMeta?.generator === 'futureox-design'
   // Source line boxes a Futureox archive retained per node guid key. FIG has
   // no Sketch line box, so without this the same numbers re-import as a Figma
   // pixel line box and move the first baseline.
   const retainedLineBoxes = (() => {
     const out = new Map<string, 'nearest-point' | 'sketch-font-leading' | 'sketch-fixed-advance'>()
-    const meta = files['meta.json']
-    if (!futureoxArchive || !meta) return out
-    try {
-      const raw = JSON.parse(new TextDecoder().decode(meta))?.futureox_text_line_box_baselines
-      if (!raw || typeof raw !== 'object') return out
-      for (const [key, value] of Object.entries(raw as Record<string, unknown>).slice(0, 512)) {
-        if (typeof key !== 'string' || key.length > 40 || !key.includes(':')) continue
-        if (value === 'nearest-point' || value === 'sketch-font-leading' || value === 'sketch-fixed-advance') {
-          out.set(key, value)
-        }
+    if (!futureoxArchive) return out
+    const raw = futureoxMeta?.futureox_text_line_box_baselines
+    if (!raw || typeof raw !== 'object') return out
+    for (const [key, value] of Object.entries(raw as Record<string, unknown>).slice(0, 512)) {
+      if (typeof key !== 'string' || key.length > 40 || !key.includes(':')) continue
+      if (value === 'nearest-point' || value === 'sketch-font-leading' || value === 'sketch-fixed-advance') {
+        out.set(key, value)
       }
-    } catch { /* An unreadable retention map keeps the derived line box. */ }
+    }
     return out
   })()
+  const retainedTextWeights = new Map<string, Array<number | null>>()
+  const retainedParagraphFixed = new Map<string, Map<number, { min: number; max: number; runLineHeight?: number }>>()
+  const retainedEffectFlags = new Map<string, Map<number, string>>()
+  const retainedNetworkHandles = new Map<string, Map<number, number>>()
+  if (futureoxArchive) {
+    const weights = futureoxMeta?.futureox_text_weights
+    if (weights && typeof weights === 'object') {
+      for (const [key, value] of Object.entries(weights as Record<string, unknown>).slice(0, 512)) {
+        if (key.length > 40 || !key.includes(':') || !Array.isArray(value) || !value.length || value.length > 65) continue
+        const layer = value[0]
+        if (typeof layer !== 'number' || !Number.isFinite(layer) || layer < 1 || layer > 1000) continue
+        const parsed: Array<number | null> = [layer]
+        let valid = true
+        for (const item of value.slice(1)) {
+          if (item === null) parsed.push(null)
+          else if (typeof item === 'number' && Number.isFinite(item) && item >= 1 && item <= 1000) parsed.push(item)
+          else { valid = false; break }
+        }
+        if (valid) retainedTextWeights.set(key, parsed)
+      }
+    }
+    const paragraphs = futureoxMeta?.futureox_text_paragraph_fixed
+    if (paragraphs && typeof paragraphs === 'object') {
+      let count = 0
+      for (const [key, value] of Object.entries(paragraphs as Record<string, unknown>)) {
+        if (count >= 1024) break
+        if (key.length > 48 || (key.match(/:/g)?.length ?? 0) < 2 || !Array.isArray(value) || (value.length !== 2 && value.length !== 3)) continue
+        const split = key.lastIndexOf(':')
+        const runIndex = Number(key.slice(split + 1))
+        if (!Number.isInteger(runIndex) || runIndex < 0) continue
+        const minimum = value[0], maximum = value[1], height = value[2]
+        if (typeof minimum !== 'number' || !Number.isFinite(minimum) || minimum < 0 || minimum > 10000) continue
+        if (typeof maximum !== 'number' || !Number.isFinite(maximum) || maximum < 0 || maximum > 10000) continue
+        if (maximum > 0 && minimum > maximum) continue
+        if (value.length === 3 && (typeof height !== 'number' || !Number.isFinite(height) || height < 0.1 || height > 10)) continue
+        const nodeKey = key.slice(0, split)
+        let byRun = retainedParagraphFixed.get(nodeKey)
+        if (!byRun) retainedParagraphFixed.set(nodeKey, byRun = new Map())
+        byRun.set(runIndex, {
+          min: minimum,
+          max: maximum,
+          ...(value.length === 3 ? { runLineHeight: height as number } : {}),
+        })
+        count++
+      }
+    }
+    const effects = futureoxMeta?.futureox_effect_flags
+    if (effects && typeof effects === 'object') {
+      for (const [key, value] of Object.entries(effects as Record<string, unknown>).slice(0, 1024)) {
+        if (key.length > 48 || (key.match(/:/g)?.length ?? 0) < 2 || typeof value !== 'string' ||
+            value.length > 8 || !/^[bkotfn]+$/.test(value)) continue
+        const split = key.lastIndexOf(':')
+        const index = Number(key.slice(split + 1))
+        if (!Number.isInteger(index) || index < 0) continue
+        const nodeKey = key.slice(0, split)
+        let byIndex = retainedEffectFlags.get(nodeKey)
+        if (!byIndex) retainedEffectFlags.set(nodeKey, byIndex = new Map())
+        byIndex.set(index, value)
+      }
+    }
+    const handles = futureoxMeta?.futureox_network_handles
+    if (handles && typeof handles === 'object') {
+      let total = 0
+      for (const [key, value] of Object.entries(handles as Record<string, unknown>).slice(0, 512)) {
+        if (key.length > 40 || !key.includes(':') || !value || typeof value !== 'object') continue
+        let byEdge = retainedNetworkHandles.get(key)
+        for (const [edgeKey, bits] of Object.entries(value as Record<string, unknown>)) {
+          if (total >= 2048) break
+          if (!/^\d+$/.test(edgeKey) || typeof bits !== 'number' || !Number.isInteger(bits) || bits < 1 || bits > 3) continue
+          if (!byEdge) retainedNetworkHandles.set(key, byEdge = new Map())
+          byEdge.set(Number(edgeKey), bits)
+          total++
+        }
+      }
+    }
+  }
+  const applyFigRetention = (n: DesignNode, r: any) => {
+    if (!futureoxArchive) return
+    const key = guid(r.guid)
+    const weights = retainedTextWeights.get(key)
+    if (weights && n.textStyle) {
+      if (typeof weights[0] === 'number') n.textStyle.weight = weights[0]
+      if (n.textRuns) {
+        for (let i = 0; i < n.textRuns.length && i + 1 < weights.length; i++) {
+          const weight = weights[i + 1]
+          if (weight === null) delete n.textRuns[i].weight
+          else if (typeof weight === 'number') n.textRuns[i].weight = weight
+        }
+      }
+    }
+    const paragraphs = retainedParagraphFixed.get(key)
+    if (paragraphs && n.textRuns) {
+      for (const [runIndex, paragraph] of paragraphs) {
+        const run = n.textRuns[runIndex]
+        if (!run) continue
+        const base = run.paragraph ?? {
+          align: n.textStyle?.align ?? 'start',
+          minimumLineHeight: 0,
+          maximumLineHeight: 0,
+          spacing: n.textStyle?.paragraphSpacing ?? 0,
+          indent: n.textStyle?.paragraphIndent ?? 0,
+        }
+        run.paragraph = {
+          ...base,
+          align: base.align ?? n.textStyle?.align ?? 'start',
+          minimumLineHeight: paragraph.min,
+          maximumLineHeight: paragraph.max,
+          spacing: base.spacing ?? n.textStyle?.paragraphSpacing ?? 0,
+          indent: base.indent ?? n.textStyle?.paragraphIndent ?? 0,
+        }
+        if (paragraph.runLineHeight === undefined) delete run.lineHeight
+        else run.lineHeight = paragraph.runLineHeight
+      }
+    }
+    const effectFlags = retainedEffectFlags.get(key)
+    if (effectFlags && n.effects) {
+      for (const [index, flags] of effectFlags) {
+        const item = n.effects[index]
+        if (!item) continue
+        if (flags.includes('b')) item.sketchBackdrop = true
+        else delete item.sketchBackdrop
+        if (flags.includes('k')) item.shadowKnockout = true
+        else delete item.shadowKnockout
+        if (flags.includes('o')) item.sketchShadowOffset = true
+        else delete item.sketchShadowOffset
+        if (flags.includes('t')) item.showShadowBehindNode = true
+        else if (flags.includes('f')) item.showShadowBehindNode = false
+        else if (flags.includes('n')) delete item.showShadowBehindNode
+      }
+    }
+    const handles = retainedNetworkHandles.get(key)
+    if (handles) {
+      const networks: Network[] = []
+      if (n.network) networks.push(n.network)
+      const corner = (n as any).vectorGeometry?.cornerSource?.network as Network | undefined
+      if (corner) networks.push(corner)
+      for (const network of networks) {
+        const points = new Map(network.vertices.map(vertex => [vertex.id, vertex]))
+        for (const [index, bits] of handles) {
+          const edge = network.edges[index]
+          if (!edge) continue
+          if (bits & 1) {
+            if (!edge.c1) {
+              const point = points.get(edge.from)
+              if (point) edge.c1 = { x: point.x, y: point.y }
+            }
+          } else delete edge.c1
+          if (bits & 2) {
+            if (!edge.c2) {
+              const point = points.get(edge.to)
+              if (point) edge.c2 = { x: point.x, y: point.y }
+            }
+          } else delete edge.c2
+        }
+      }
+    }
+  }
   assertFigSourceLayerCount(source.length)
   const records = new Map<string, any>()
   const removedIds = new Set<string>()
@@ -2045,6 +2209,7 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
       if (message === 'stackCounterAlignItems=BASELINE')
         warnings.add('FIG 基线对齐已原样保留，当前布局仍使用起点，没有改记成其他对齐')
     })
+    applyFigRetention(n, r)
     doc.nodes[n.id] = n
   }
   const pageById = new Map(doc.pages.map((p) => [p.id, p]))

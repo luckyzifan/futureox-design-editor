@@ -145,6 +145,7 @@ export async function renderDocumentRegionPng(
     bounds,
     scale,
     rasterProfile: document.rasterProfile ?? 'analytic',
+    bitDepth: 8,
   }))
   if (bytes.byteLength < 32 || bytes.byteLength > 4_194_304) return
   return bytes

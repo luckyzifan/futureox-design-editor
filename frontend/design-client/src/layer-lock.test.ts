@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from 'vitest'
 import { Editor } from './engine'
 import { interfacePreference } from './interface-preference'
-import { isEffectivelyHidden, isEffectivelyLocked, opensDirectLayerPicker } from './layer-lock'
+import { blocksLockedSelectionPointer, isEffectivelyHidden, isEffectivelyLocked, opensDirectLayerPicker } from './layer-lock'
 import { layerDropPlan } from './layer-drop'
 import { blank, node } from './model'
 import { translate } from './geometry'
@@ -37,6 +37,19 @@ test('cyclic ancestry blocks edits and visibility traversal', () => {
   const parents = new Map([[frame.id, child.id], [child.id, frame.id]])
   expect(isEffectivelyLocked(doc, child.id, parents)).toBe(true)
   expect(isEffectivelyHidden(doc, child.id, parents)).toBe(true)
+})
+
+test('locking prevents a selected locked layer from dragging the parent hit behind it', () => {
+  const { doc, frame, child, sibling } = scene()
+  child.locked = true
+  const corners = [{ x: 20, y: 30 }, { x: 60, y: 30 }, { x: 60, y: 80 }, { x: 20, y: 80 }]
+  expect(blocksLockedSelectionPointer(doc, [child.id], { x: 40, y: 50 }, corners, frame.id)).toBe(true)
+  // Device-pixel hit tolerance lets a thin locked bar own a press outside its exact bounds.
+  expect(blocksLockedSelectionPointer(doc, [child.id], { x: 40, y: 26 }, corners, child.id)).toBe(true)
+  expect(blocksLockedSelectionPointer(doc, [child.id], { x: 40, y: 50 }, corners, sibling.id)).toBe(false)
+  expect(blocksLockedSelectionPointer(doc, [child.id], { x: 100, y: 100 }, corners, frame.id)).toBe(false)
+  frame.locked = true
+  expect(blocksLockedSelectionPointer(doc, [frame.id], { x: 40, y: 50 }, corners, child.id)).toBe(true)
 })
 
 test('Sketch property edits refuse a locked layer and a child of a locked parent', () => {

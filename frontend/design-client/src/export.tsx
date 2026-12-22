@@ -8,7 +8,7 @@ import { bytesToDataUrl, readBlobBytes } from './shared/encoding'
 import { expandRepeats, repeatSourceId, hasRepeats } from './repeat-transforms'
 import { prunePrototypeReferences } from './prototype'
 import { roundSvgCoordinates } from './export-options'
-import { exportFileName, filename } from './export-names'
+import { exportFileName, filename, svgExportFileName } from './export-names'
 import { AVIF_P3_UNSUPPORTED, detectPngColorSpaceTag } from './export-transcode'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { Scene } from './Renderer'
@@ -359,6 +359,40 @@ function pageFrameIds(doc: DesignDocument, pageId: string): string[] {
     else if (cur.kind === 'section' || cur.kind === 'group') stack.push(...cur.children)
   }
   return ids
+}
+
+/** Strip authored frame fills that Sketch excludes from exports. Mirrors the
+ * native PNG rule: a frame owns its descendants' export flags, so nested
+ * frames are only checked when they themselves become export roots. */
+function omitExportFrameFills(doc: DesignDocument, pageId: string, target: ExportTarget): DesignDocument {
+  const ids: string[] = []
+  if (target.kind === 'selection') {
+    for (const id of target.nodeIds) {
+      const node = doc.nodes[id]
+      if (node?.kind === 'frame' && node.fills.length && !isSketchFrameFillIncludedInExport(doc, node)) ids.push(id)
+    }
+  } else {
+    const page = doc.pages.find(item => item.id === pageId)
+    if (!page) return doc
+    const seen = new Set<string>()
+    const stack = [...page.children]
+    while (stack.length) {
+      const id = stack.pop()!
+      if (seen.has(id)) continue
+      seen.add(id)
+      const node = doc.nodes[id]
+      if (!node) continue
+      if (node.kind === 'frame') {
+        if (node.fills.length && !isSketchFrameFillIncludedInExport(doc, node)) ids.push(id)
+      } else if (node.kind === 'section' || node.kind === 'group') {
+        stack.push(...node.children)
+      }
+    }
+  }
+  if (!ids.length) return doc
+  const nodes = { ...doc.nodes }
+  for (const id of ids) nodes[id] = { ...nodes[id], fills: [] }
+  return { ...doc, nodes }
 }
 
 function effectExportMargin(effect: DesignNode['effects'][number], node?: DesignNode): number {
@@ -1181,7 +1215,7 @@ export function compatibleSketchSvg(doc:DesignDocument,pageId:string,target:Expo
   const authored=resolveExportLayout(doc)
   const {source}=svgSourceFromAuthored(authored,pageId,target,scale,undefined,'outlines','references',
     false,0,undefined,undefined,true)
-  return {name:filename(targetName(authored,target))+'.svg',blob:new Blob([source],{type:'image/svg+xml'})}
+  return {name:svgExportFileName(targetName(authored,target)),blob:new Blob([source],{type:'image/svg+xml'})}
 }
 
 export function svgSource(doc: DesignDocument, pageId: string, target: ExportTarget = {kind:'page'}, scale = 1, precision?: number, textMode: 'outlines' | 'editable' = 'outlines', fontMode: 'references' | 'embed' = 'references', fontEmbeddingAllowed = false, fontByteLimit = 4 * 1024 * 1024, embeddedFonts?: DesignDocument['fonts']) {
@@ -1580,7 +1614,11 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       const groupNodeId = target.exportGroupContentsOnly && target.groupNodeId ? target.groupNodeId : undefined
       doc = sliceVectorSnapshot(doc, pageId, target.bounds, repeatedVisual, groupNodeId)
     }
-    const issues = pdfVectorIssues(doc, pageId, target)
+    doc = omitExportFrameFills(doc, pageId, target)
+    const issueTarget = target.kind === 'slice' && target.transform
+      ? { ...target, transform: undefined }
+      : target
+    const issues = pdfVectorIssues(doc, pageId, issueTarget)
     if (issues.includes('扩展 sRGB 预览'))
       throw new Error('矢量 PDF 无法保留扩展 sRGB 分量。请导出 Sketch 保留原始数值。')
     if (issues.includes('线性光广色域/HDR 合成'))
@@ -1691,7 +1729,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     )
     if (issues.length)
       throw new Error(`SVG 暂不能无损保留${issues.join('、')}，请导出 PNG；原设计已保留`)
-    return { name: `${filename(targetName(authored, target))}.svg`, blob: new Blob([rawSource], { type: 'image/svg+xml' }) }
+    return { name: svgExportFileName(targetName(authored, target)), blob: new Blob([rawSource], { type: 'image/svg+xml' }) }
   }
 
   return {

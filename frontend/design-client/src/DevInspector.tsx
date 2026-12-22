@@ -8,6 +8,7 @@ import { desktopBridge } from './desktop'
 import { devStatusApplies, devStatusLocked, setDevStatus } from './dev-status'
 import type { Editor } from './engine'
 import { saveSingleExport } from './export-delivery'
+import { ensureExportExtension } from './export-names'
 import { allParents, type ParentMap } from './geometry'
 import {
   APPROXIMATE_HTML_NOTICE_EN,
@@ -644,7 +645,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
       const affixMode = readSketchExportAffixMode(document, row.layer, row.settingIndex)
       const naming = encoder === 'svg' || encoder === 'pdf-vector' ? { ...row.setting, scale: 1 } : row.setting
       const ext = row.setting.format === 'jpeg' ? 'jpg' : row.setting.format === 'pdf-vector' ? 'pdf' : row.setting.format
-      const outName = `${filename(formatLayerExportStem(row.layer.name, naming, affixMode))}.${ext}`
+      const outName = ensureExportExtension(filename(formatLayerExportStem(row.layer.name, naming, affixMode)), ext)
       const saved = await saveSingleExport(outName, asset.blob, en ? 'en' : 'zh-CN')
       if (mounted.current) {
         if (saved.status === 'cancelled') {

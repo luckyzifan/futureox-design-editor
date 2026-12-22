@@ -579,9 +579,9 @@ function prepareTrustedJsonFreeze(value: object, sliceBudgetMs = SLICE_BUDGET_MS
             if (child && typeof child === 'object') pending.push(child)
           }
         } else {
-          const keys = Object.keys(next)
-          for (let i = 0; i < keys.length; i++) {
-            const child = (next as Record<string, unknown>)[keys[i]]
+          for (const key in next) {
+            if (!Object.hasOwn(next, key)) continue
+            const child = (next as Record<string, unknown>)[key]
             if (typeof child === 'function' || typeof child === 'symbol') throw unsupported
             if (child && typeof child === 'object') pending.push(child)
           }

@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { utf8ByteLength } from './shared/encoding'
 import type { AnimationClip, Easing } from './animation'
 import { emptySystem } from './design-system'
 import type { Editor } from './engine'
@@ -23,7 +24,7 @@ export function MotionTextControls({ editor, clip, nodeId, easing }: {
   if (doc.nodes[nodeId]?.kind !== 'text') return null
   const effects = clip.motion?.textAnimations?.find(track => track.nodeId === nodeId)?.effects ?? []
   const styles = Object.entries(doc.designSystem?.motionTextStyles ?? {})
-  const validName = !!name.trim() && new TextEncoder().encode(name.trim()).length <= 200
+  const validName = !!name.trim() && utf8ByteLength(name.trim()) <= 200
   const props = { opacity: en ? 'Opacity' : '不透明度', x: en ? 'Horizontal offset' : '水平位移', y: en ? 'Vertical offset' : '垂直位移' }
   const units = { character: en ? 'Character' : '字符', word: en ? 'Word' : '词', line: en ? 'Line' : '行', paragraph: en ? 'Paragraph' : '段落' }
   const edit = (next: TextMotionEffect[]) => {

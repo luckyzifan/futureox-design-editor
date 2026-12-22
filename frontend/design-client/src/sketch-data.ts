@@ -7,7 +7,7 @@ import { SKETCH_DATA_CATALOG_BYTES } from './sketch-data-contract'
 import { cloneValue } from './draft'
 import { paint, uid, type DesignDocument, type DesignNode, type Paint } from './model'
 import { graphemeBoundarySnapDown } from './intl-text'
-import { bytesToBase64 } from './shared/encoding'
+import { bytesToBase64, utf8ByteLength } from './shared/encoding'
 import { adler32, crc32 } from './shared/checksums'
 import { sketchSourceDisabledFields } from './sketch-source-overrides'
 
@@ -521,7 +521,7 @@ export function removeSketchDataset(editor: Editor, id: string): void {
 }
 
 export function parseTxtDataset(name: string, content: string): SketchDataset {
-  const byteLen = new TextEncoder().encode(content).length
+  const byteLen = utf8ByteLength(content)
   if (byteLen > MAX_TEXT_FILE_BYTES) throw new Error('TXT 数据集不能超过 4 MB')
   const items = content
     .split(/\r?\n/)
@@ -575,7 +575,7 @@ function flattenDatasetRecord(value: Record<string, unknown>): Record<string, st
 }
 
 export function parseJsonDataset(name: string, content: string): SketchDataset {
-  const byteLen = new TextEncoder().encode(content).length
+  const byteLen = utf8ByteLength(content)
   if (byteLen > MAX_TEXT_FILE_BYTES) throw new Error('JSON 数据集不能超过 4 MB')
   let parsed: unknown
   try {

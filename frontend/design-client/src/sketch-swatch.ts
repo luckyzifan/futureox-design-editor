@@ -45,16 +45,21 @@ function rgbRecord(color: string) {
   return record
 }
 
-export function resolveSketchColor(variable: DesignSystem['variables'][string], mode: string) {
+export function resolveSketchColor(variable: DesignSystem['variables'][string], mode: string, managed = false) {
   const raw = variable.values[mode]
-  return typeof raw === 'string' && validColor(raw) ? raw : undefined
+  return typeof raw === 'string' && validColor(raw, managed) ? raw : undefined
 }
 
-export function sketchColorValueFor(variable: DesignSystem['variables'][string], system?: DesignSystem, id?: string) {
+export function sketchColorValueFor(
+  variable: DesignSystem['variables'][string],
+  system?: DesignSystem,
+  id?: string,
+  managed = false,
+) {
   const collection = system?.collections[variable.collection]
   const values: Record<string, string> = {}
   for (const mode of collection?.modes ?? Object.keys(variable.values)) {
-    const direct = resolveSketchColor(variable, mode)
+    const direct = resolveSketchColor(variable, mode, managed)
     if (direct) {
       values[mode] = direct
       continue
@@ -66,7 +71,7 @@ export function sketchColorValueFor(variable: DesignSystem['variables'][string],
       } catch {
         resolved = undefined
       }
-      if (typeof resolved === 'string' && validColor(resolved)) values[mode] = resolved
+      if (typeof resolved === 'string' && validColor(resolved, managed)) values[mode] = resolved
     }
   }
   const light = values[SKETCH_LIGHT_MODE]
@@ -135,7 +140,7 @@ export function syncSketchSwatchTables(doc: DesignDocument) {
     const id = localWires.get(wire) ?? ''
     const variable = system.variables[id]
     const previousEntry = byWire.get(wire) ?? entry
-    const value = sketchColorValueFor(variable, system, id)
+    const value = sketchColorValueFor(variable, system, id, !!doc.colorManagement)
     const updated: SwatchEntry = {
       ...previousEntry,
       _class: previousEntry._class ?? 'swatch',
@@ -151,7 +156,7 @@ export function syncSketchSwatchTables(doc: DesignDocument) {
     const key = wire.toUpperCase()
     if (emitted.has(key)) continue
     emitted.add(key)
-    const value = sketchColorValueFor(variable, system, id)
+    const value = sketchColorValueFor(variable, system, id, !!doc.colorManagement)
     ordered.push({
       _class: 'swatch',
       do_objectID: wire,

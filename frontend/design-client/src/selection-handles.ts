@@ -1,6 +1,6 @@
 import type { Point, Matrix } from './model'
 import { around, rotate, pointInContours } from './geometry'
-import { SELECTION_HANDLE_PX } from './selection-blue'
+import { SELECTION_HANDLE_PX, selectionHandleBorder, selectionHandleSize } from './selection-blue'
 
 /** At overview zoom the fixed-size handles can cover the whole object. Keep
  * its interior available for moving; the exterior still resizes/rotates. */
@@ -45,18 +45,36 @@ export function transformCursor(kind: 'resize' | 'rotate', angle: number) {
   return result
 }
 
+/** Smaller screen-space edge of an oriented selection quad. */
+export function smallerSelectionEdge(corners: readonly Point[], zoom: number): number {
+  if (corners.length < 2 || !(zoom > 0) || !Number.isFinite(zoom)) return 0
+  let smaller = Infinity
+  for (let i = 0; i < corners.length; i++) {
+    const a = corners[i], b = corners[(i + 1) % corners.length]
+    const edge = Math.hypot(b.x - a.x, b.y - a.y) * zoom
+    if (Number.isFinite(edge)) smaller = Math.min(smaller, edge)
+  }
+  return Number.isFinite(smaller) ? smaller : 0
+}
+
 /** Exterior L regions leave the object interior and resize handles untouched.
  * Sizes are CSS pixels regardless of zoom or nonuniform parent transforms. */
 export function selectionHandles(corners: Point[], zoom: number) {
+  const sizePx = selectionHandleSize(smallerSelectionEdge(corners, zoom))
+  const halfPx = sizePx / 2
+  const borderPx = selectionHandleBorder(halfPx)
+  const innerHalfPx = Math.max(0, halfPx - borderPx)
   return corners.map((p, index) => {
     const next = corners[(index + 1) % 4], prev = corners[(index + 3) % 4]
     const u = unit(p, next) || { x: 1, y: 0 }, v = unit(p, prev) || { x: -u.y, y: u.x }
     const at = (x: number, y: number) => ({ x: p.x + (u.x * x + v.x * y) / zoom, y: p.y + (u.y * x + v.y * y) / zoom })
     const square = (half: number) => [at(-half, -half), at(half, -half), at(half, half), at(-half, half)]
-    const half = SELECTION_HANDLE_PX / 2
+    // Keep a stable exterior rotation target; the inner notch follows the
+    // adaptive resize square so there is never a corner dead band.
+    const half = Math.max(halfPx, 1)
     const outward = Math.atan2(-u.y - v.y, -u.x - v.x) * 180 / Math.PI
     return {
-      index, point: p, next,
+      index, point: p, next, sizePx, halfPx, innerHalfPx,
       // Outside the corner and clear of the resize square. The grab is about
       // 32 CSS px, so a second drag still hits the handle after the box turns.
       // The inner notch abuts the ±half resize square with no dead band: Figma
@@ -64,8 +82,8 @@ export function selectionHandles(corners: Point[], zoom: number) {
       // corner handle on the outside.
       rotatePoints: [[-32,-32],[14,-32],[14,-half],[-half,-half],[-half,14],[-32,14]].map(([x,y]) => at(x,y)),
       rotateAnchor: at(-20,-20),
-      resizePoints: square(half),
-      resizeInsetPoints: square(half - 1),
+      resizePoints: square(halfPx),
+      resizeInsetPoints: square(innerHalfPx),
       resizeCursor: transformCursor('resize', outward),
       rotateCursor: transformCursor('rotate', outward + 90),
       edgeCursor: transformCursor('resize', Math.atan2(u.y,u.x) * 180 / Math.PI + 90),

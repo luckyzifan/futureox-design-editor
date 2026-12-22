@@ -846,9 +846,25 @@ export const designSystemExtensions: AutomationExtension[] = [
     if (path.startsWith('textStyle.') && n.kind !== 'text') throw new Error('Text-style binding requires a text node')
     if (path.startsWith('textStyle.') && !n.textStyle) n.textStyle = defaultTextStyle()
     if (path.startsWith('fills.')) {
-      const index = Number(path.split('.')[1]), style = n.styleRefs?.fills ? resource(d.designSystem?.styles, n.styleRefs.fills, 'style') : undefined
+      const segments = path.split('.')
+      const index = Number(segments[1]), style = n.styleRefs?.fills ? resource(d.designSystem?.styles, n.styleRefs.fills, 'style') : undefined
       const fills = style?.kind === 'paint' ? style.value : n.fills
       if (!Array.isArray(fills) || !fills[index]) throw new Error('Binding fill index does not exist')
+      if (segments[2] === 'stops') {
+        const paint = fills[index] as { kind?: string; stops?: unknown[] }
+        const stopIndex = Number(segments[3])
+        if (!Number.isInteger(stopIndex) || !paint.stops || !paint.stops[stopIndex]) {
+          throw new Error('Binding stop index does not exist')
+        }
+      }
+    }
+    if (path.startsWith('strokes.') && path.split('.')[2] === 'paint' && path.split('.')[3] === 'stops') {
+      const segments = path.split('.')
+      const stroke = n.strokes[Number(segments[1])]
+      const stopIndex = Number(segments[4])
+      if (!stroke || !Number.isInteger(stopIndex) || !stroke.paint.stops?.[stopIndex]) {
+        throw new Error('Binding stop index does not exist')
+      }
     }
     n.bindings = { ...n.bindings, [path]: id }; return { id: n.id, path, variableId: id }
   }),

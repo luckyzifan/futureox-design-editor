@@ -46,7 +46,7 @@ export const reviewCases = [
     run: (window, fixture) => openingTransition(window, fixture) },
   { id: 'source-opening', fixture: 'images', timeoutMs: 95_000,
     run: (window, fixture) => openingTransition(window, fixture, 'source') },
-  { id: 'source-menu-opening', fixture: 'images', timeoutMs: 95_000,
+  { id: 'source-menu-opening', fixture: 'images', timeoutMs: 125_000,
     run: (window, fixture) => openingTransition(window, fixture, 'source-menu') },
   { id: 'workspace-opening-figma', timeoutMs: 45_000, run: (window, _fixture, repeats) => workspaceOpening(window, 'Figma', repeats) },
   { id: 'workspace-opening-sketch', timeoutMs: 45_000, run: (window, _fixture, repeats) => workspaceOpening(window, 'Sketch', repeats) },

@@ -206,11 +206,12 @@ test('deferred panel slices ignore unrelated hover paint and still defer canvas 
 
 test('Layers and PageList read through deferred panel snapshots; the Inspector stays synchronous', () => {
   const read = (name: string) => readFileSync(new URL(name, import.meta.url), 'utf8')
-  expect(read('./Layers.tsx')).toContain('usePanelSnapshot(editor)')
+  expect(read('./Layers.tsx')).toContain('usePanelSnapshotSlice(')
   expect(read('./PageList.tsx')).toContain('usePanelSnapshotSlice(')
   for (const name of ['./Layers.tsx', './PageList.tsx']) {
     expect(read(name)).not.toContain('useSyncExternalStore(editor.subscribe, editor.panelSnapshot)')
   }
+  expect(read('./Layers.tsx')).not.toContain('usePanelSnapshot(editor)')
   // The inspector switches from a live readout to the committed value on
   // release; a pre-release snapshot for one transition would flash old values.
   expect(read('./Inspector.tsx')).toContain('useEditorPanelSlice(editor, panel =>')

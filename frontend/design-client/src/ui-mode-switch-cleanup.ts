@@ -1,0 +1,43 @@
+import type { Editor } from './engine'
+import type { UiMode } from './interface-preference'
+import { resetInterfaceModeSessions } from './ui-mode-sessions'
+import { clearSketchShapePreset } from './sketch-shape-tool-presets'
+import { cancelQuadTransform, quadTransformSnapshot } from './quad-transform-session'
+import { cancelToolActivation } from './tool-activation'
+import { sketchToolbarSupportsTool, vectorEditFallbackTool } from './interface-layout'
+import { figmaToolbarTools } from './app-tool-catalog'
+import { isVectorEditableNode } from './vector-editing-depth'
+
+/** Editor and session state owned by one interface layout is cleared atomically
+ * when the shell switches layouts. Document content and history stay intact. */
+export function resetUiModeRuntime(editor: Editor) {
+  resetInterfaceModeSessions()
+  clearSketchShapePreset(editor)
+  if (quadTransformSnapshot()) cancelQuadTransform(editor)
+  // Dev Mode's read-only gate belongs to the Figma layout; dropping the reason
+  // leaves file locks and other restrictions stacked on the editor intact.
+  editor.setMutationRestriction(undefined, 'figma-dev')
+  const state = editor.state
+  if (state.commentDraft !== undefined || state.commentSelection !== undefined ||
+      state.sketchFadeEdit !== undefined || state.message !== '就绪' || state.messagePresentation !== undefined)
+    editor.set({
+      commentDraft: undefined, commentSelection: undefined, sketchFadeEdit: undefined,
+      message: '就绪', messagePresentation: undefined,
+    })
+}
+
+/** The active tool must be valid in the destination layout. Sketch shape presets
+ * are cleared first; a live vector edit keeps anchor editing for Sketch. */
+export function reconcileUiModeTool(editor: Editor, uiMode: UiMode) {
+  const { tool } = editor.state
+  const fallback = vectorEditFallbackTool(tool, uiMode)
+  if (fallback && editor.state.selection.length === 1 && isVectorEditableNode(editor.state.doc.nodes[editor.state.selection[0]])) {
+    editor.set({ tool: fallback, frameCrop: null })
+    return
+  }
+  const available = tool === 'shape-builder' ||
+    (uiMode === 'sketch' ? sketchToolbarSupportsTool(tool) : figmaToolbarTools.has(tool))
+  if (available) return
+  cancelToolActivation(editor)
+  editor.set({ tool: 'select', frameCrop: null, editingVertex: null, editingVertices: [] })
+}

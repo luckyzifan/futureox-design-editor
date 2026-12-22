@@ -283,6 +283,19 @@ test('a late source-history reply cannot discard edits made after the clean snap
  expect(document.querySelector('[role=alert]')!.textContent).toContain('当前画布已保留')
 })
 
+test('source undo clears the previous artboard before returning to overview',async()=>{
+ const f=sourceFixture(),page=f.doc.pages[0]
+ const item={key:'1:4',id:page.id,name:'Full page',kind:'page',pageId:page.id,pageName:'Full page',source:{x:0,y:0,width:140,height:140},placed:{x:0,y:0,width:140,height:140},bytes:1}
+ const canvasLayout=vi.fn(async()=>({status:'ok',items:[item],total:1,hasMore:false}))
+ const canvasSnapshot=vi.fn(async()=>({status:'ok',owner:f.live.owner,revision:f.live.revision,token:'undo-overview',bytes:1,nodes:1,roots:1,pageId:page.id,stageId:'s',bounds:{x:0,y:0,width:140,height:140},warnings:[],rasterProfile:'analytic',colorManaged:false}))
+ const editor=await loadFixture(f)
+ Object.assign(f.bridge,{canvasLayout,canvasSnapshot})
+ await act(async()=>button('撤销已保存修改').click())
+ expect(canvasSnapshot).toHaveBeenCalled()
+ expect(editor.authoredDocument.nodes[f.layer.id]).toBeUndefined()
+ expect(editor.authoredDocument.pages[0].children).toEqual([])
+})
+
 test('source undo and redo invalidate active ordinals without reloading a different object',async()=>{
  const f=sourceFixture();await loadFixture(f)
  await act(async()=>button('页面 / 画板').click())
@@ -746,6 +759,52 @@ test('editing one artboard preserves opening thumbnails for unmodified artboards
  expect(binding.source!.openingPreview).toBeDefined()
  expect(binding.source!.openingPreview!.images.has(0)).toBe(false)
  expect(binding.source!.openingPreview!.images.has(1)).toBe(true)
+})
+
+test('#5215 a page click made while a source save owns the lane runs after the commit instead of being dropped',async()=>{
+ const owner={documentId:'source-page-race',sessionEpoch:1}
+ let status={owner,revision:0,name:'race.sketch',format:'sketch' as const,expandedBytes:100,maxExpandedBytes:1e12,indexedObjects:2,dirty:false,undoCount:0,redoCount:0}
+ const bounds={x:0,y:0,width:400,height:80}
+ const rect={x:0,y:0,width:80,height:80}
+ const catalogue=[
+  {id:'board-a',name:'画板 A',kind:'artboard',pageId:'p1',pageName:'首页',source:rect,placed:{...rect,x:0},key:'1:0',bytes:1024},
+  {id:'board-b',name:'画板 B',kind:'artboard',pageId:'p2',pageName:'Cover',source:rect,placed:{...rect,x:160},key:'1:1',bytes:1024},
+ ]
+ const boardDoc=blank('board-a'),shape=node('rectangle',0,0,40,40);boardDoc.nodes[shape.id]=shape;boardDoc.pages[0].children=[shape.id]
+ const canvasSnapshot=vi.fn(async(request:{materialKeys?:string[]})=>({status:'ok' as const,owner,revision:status.revision,token:`snap-${status.revision}`,materialKeys:request.materialKeys,bytes:10,nodes:1,roots:request.materialKeys?.length??2,pageId:'p1',stageId:'s',bounds,warnings:[],rasterProfile:'figma' as const,colorManaged:true}))
+ const scene=vi.fn(async()=>({status:'ok' as const,key:'1:0',json:JSON.stringify(boardDoc),warnings:[],nodes:1,bytes:100}))
+ let finishCommit!:(value:unknown)=>void
+ const sceneCommit=vi.fn(()=>new Promise(resolve=>{finishCommit=resolve}))
+ let finish!:(value:unknown)=>void
+ const bridge={
+  cancel:async()=>({status:'ok' as const}),
+  open:()=>new Promise(resolve=>{finish=resolve}),
+  openingView:async()=>({status:'ok' as const,phase:'available' as const,owner,bounds,revision:0 as const,total:2,
+   items:catalogue.map((item,i)=>({...item,key:`preview-${i}`})),pages:[['p1','首页',1],['p2','Cover',1]] as [string,string,number][],offset:0,nextOffset:2,cursor:2,
+   images:[{index:0,png:'a'},{index:1,png:'b'}],moreImages:false,finished:true,rendered:0,cacheHit:true}),
+  canvasLayout:async()=>({status:'ok' as const,items:catalogue,total:2,hasMore:false,boundsAreLayoutHints:true as const,bounds}),
+  canvasSnapshot,scene,sceneCommit,
+  children:async()=>({status:'ok' as const,items:[],total:0,hasMore:false}),
+ } as unknown as LargeDocumentBridge
+ await act(async()=>root.render(<LargeDocumentWorkspace renderWorkbench={s=>{binding.source=s;return <div ref={s.canvas}>{s.navigation}<SourceDocumentStatus source={s}/></div>}} bridge={bridge} parentEditor={parent} onExit={()=>{}} onWindowClose={async()=>{}}/>))
+ await act(async()=>finish({status:'ok',...status}))
+ await act(async()=>document.querySelector<HTMLButtonElement>('[data-source-material-id="board-a"]')!.dispatchEvent(new MouseEvent('dblclick',{bubbles:true})))
+ await act(async()=>{binding.source!.editor.updateProperties([shape.id],{opacity:0.5},'改透明度')})
+ // First page exits edit and waits on the pending source commit; the second
+ // click arrives while busy and must not be discarded.
+ await act(async()=>document.querySelector<HTMLButtonElement>('[data-source-page-id="p1"]')!.click())
+ await act(async()=>document.querySelector<HTMLButtonElement>('[data-source-page-id="p2"]')!.click())
+ expect(binding.source!.busy).toBe(true)
+ expect(sceneCommit).toHaveBeenCalledTimes(1)
+ const next={...status,revision:1,dirty:true,undoCount:1}
+ status=next
+ await act(async()=>{finishCommit({status:'ok' as const,...next,key:'1:0'});await Promise.resolve();await Promise.resolve();await Promise.resolve();await Promise.resolve()})
+ await act(async()=>{await new Promise<void>(resolve=>setTimeout(resolve,0));await Promise.resolve()})
+ expect(binding.source!.busy).toBe(false)
+ expect(document.querySelector<HTMLElement>('[data-source-page-id="p2"]')?.getAttribute('aria-current')).toBe('page')
+ expect(document.querySelector('[aria-label="全部素材"]')?.textContent).toContain('画板 B')
+ expect(canvasSnapshot.mock.calls.filter(([request])=>!request.materialKeys)).toHaveLength(0)
+ expect(binding.source!.error).toBe('')
 })
 
 test('aggregate multi-board DOCUMENT_RESOURCE_LIMIT halves the refinement batch in memory instead of failing',async()=>{

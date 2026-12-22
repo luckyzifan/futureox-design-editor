@@ -3,7 +3,7 @@ import { mkdirSync } from 'node:fs'
 import { copyFile, lstat, rename, stat, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import { desktopText } from './native-locale.mjs'
-import { PLUGIN_CODEGEN_UI_BYTES, PLUGIN_UI_BYTES } from './plugin-package.mjs'
+import { PLUGIN_CODEGEN_UI_BYTES, PLUGIN_SKETCH_UI_BYTES, PLUGIN_UI_BYTES } from './plugin-package.mjs'
 import { createPluginUiNavigationPolicy, createPluginUiNetwork, hasWildcardAllowedDomain } from './plugin-ui-network.mjs'
 
 export const PLUGIN_MESSAGE_BYTES = 4 * 1024 * 1024
@@ -346,7 +346,9 @@ function linuxPluginChromeHead(title, dark) {
 
 export function wrapPluginUiDocument(html, { themeColors = false, theme = 'light', linuxChrome = false, title = 'Plugin', maxUiBytes = PLUGIN_UI_BYTES } = {}) {
   if (typeof html !== 'string') throw new TypeError('Plugin UI must be a string')
-  const limit = maxUiBytes === PLUGIN_CODEGEN_UI_BYTES ? PLUGIN_CODEGEN_UI_BYTES : PLUGIN_UI_BYTES
+  const limit = maxUiBytes === PLUGIN_CODEGEN_UI_BYTES
+    ? PLUGIN_CODEGEN_UI_BYTES
+    : maxUiBytes === PLUGIN_SKETCH_UI_BYTES ? PLUGIN_SKETCH_UI_BYTES : PLUGIN_UI_BYTES
   if (Buffer.byteLength(html, 'utf8') > limit) {
     const error = new Error(`Plugin UI exceeds ${limit} UTF-8 bytes`)
     error.code = 'PLUGIN_UI_TOO_LARGE'
@@ -397,6 +399,11 @@ function frameEventInfo(event, legacy) {
   return { url, isMainFrame }
 }
 
+function sketchPluginNavigationUrl(raw) {
+  if (typeof raw !== 'string' || raw.length > 16384 || /[\u0000-\u001f\u007f]/.test(raw)) return null
+  return raw.startsWith('sketch://plugin/') ? raw : null
+}
+
 export function createPluginUiHost({
   BrowserWindow,
   session,
@@ -435,9 +442,26 @@ export function createPluginUiHost({
   const activeDownloads = new WeakMap()
   const closingDownloads = new Set()
   const deferredTimers = new WeakMap()
+  const owners = new WeakMap()
+  const focusedWindows = new WeakSet()
+  const restoreFocusWindows = new WeakSet()
+  const sketchUrlCounts = new WeakMap()
+  const sketchUrlSeen = new WeakMap()
+
+  function restoreOwnerFocus(target) {
+    const owner = owners.get(target)
+    focusedWindows.delete(target)
+    restoreFocusWindows.delete(target)
+    if (!owner || owner.isDestroyed?.()) return
+    // On Linux a frameless plugin window can close without the window manager
+    // returning focus to the host; the next click then only activates the host
+    // window instead of reaching PluginPanel's Close button (#5211).
+    try { owner.focus?.() } catch {}
+  }
 
   function forceCloseWindow(target) {
     if (!target || target.isDestroyed()) return
+    if (focusedWindows.has(target) || target.isFocused?.() === true) restoreFocusWindows.add(target)
     try { target.close?.() } catch {}
     if (!target.isDestroyed()) {
       try { target.destroy?.() } catch {}
@@ -756,7 +780,10 @@ export function createPluginUiHost({
       const windowHeight = linuxChrome ? size.height + LINUX_PLUGIN_TITLEBAR_HEIGHT : size.height
       // Defense in depth (#5136): offline codegen UI allowance applies only when no network domains are permitted.
       const hasNetworkDomains = Array.isArray(allowedDomains) && allowedDomains.some(d => typeof d === 'string' && d.trim() && d.trim() !== 'none')
-      const effectiveMaxUiBytes = !hasNetworkDomains && maxUiBytes === PLUGIN_CODEGEN_UI_BYTES ? PLUGIN_CODEGEN_UI_BYTES : PLUGIN_UI_BYTES
+      const requestedUiBytes = maxUiBytes === PLUGIN_CODEGEN_UI_BYTES
+        ? PLUGIN_CODEGEN_UI_BYTES
+        : maxUiBytes === PLUGIN_SKETCH_UI_BYTES ? PLUGIN_SKETCH_UI_BYTES : PLUGIN_UI_BYTES
+      const effectiveMaxUiBytes = !hasNetworkDomains ? requestedUiBytes : PLUGIN_UI_BYTES
       let document
       try {
         document = wrapPluginUiDocument(html, {
@@ -810,6 +837,12 @@ export function createPluginUiHost({
         },
       })
       if (platform === 'linux') opened.setMenuBarVisibility?.(false)
+      owners.set(opened, parent && !parent.isDestroyed?.() ? parent : null)
+      opened.on?.('focus', () => focusedWindows.add(opened))
+      opened.on?.('blur', () => focusedWindows.delete(opened))
+      opened.on?.('close', () => {
+        if (focusedWindows.has(opened) || opened.isFocused?.() === true) restoreFocusWindows.add(opened)
+      })
       child = opened
       activeUrl = url
       scopes.set(opened, scope)
@@ -821,33 +854,34 @@ export function createPluginUiHost({
       let pendingAuthorizedNavigation = false
       let settleLoad = null
       let failLoad = null
-      opened.webContents.on('will-navigate', (event, legacyUrl) => {
+      const handleBlockedNavigation = (event, legacyUrl) => {
         const { url: nextUrl, isMainFrame } = frameEventInfo(event, legacyUrl)
+        if (isMainFrame) {
+          const sketchUrl = sketchPluginNavigationUrl(nextUrl)
+          if (sketchUrl) {
+            event.preventDefault()
+            const now = Date.now()
+            const seen = sketchUrlSeen.get(opened)
+            if (seen && seen.url === sketchUrl && now - seen.at < 1000) return
+            sketchUrlSeen.set(opened, { url: sketchUrl, at: now })
+            const count = sketchUrlCounts.get(opened) ?? 0
+            if (count < 128) {
+              sketchUrlCounts.set(opened, count + 1)
+              send('design-desktop:plugin-ui-sketch-url', { url: sketchUrl })
+            }
+            return
+          }
+        }
         if (isMainFrame && navigation.allows(nextUrl)) {
           pendingAuthorizedNavigation = true
           return
         }
         if (isMainFrame) blockedNavigations.add(opened)
         event.preventDefault()
-      })
-      opened.webContents.on('will-frame-navigate', (event, legacyUrl) => {
-        const { url: nextUrl, isMainFrame } = frameEventInfo(event, legacyUrl)
-        if (isMainFrame && navigation.allows(nextUrl)) {
-          pendingAuthorizedNavigation = true
-          return
-        }
-        if (isMainFrame) blockedNavigations.add(opened)
-        event.preventDefault()
-      })
-      opened.webContents.on('will-redirect', (event, legacyUrl) => {
-        const { url: nextUrl, isMainFrame } = frameEventInfo(event, legacyUrl)
-        if (isMainFrame && navigation.allows(nextUrl)) {
-          pendingAuthorizedNavigation = true
-          return
-        }
-        if (isMainFrame) blockedNavigations.add(opened)
-        event.preventDefault()
-      })
+      }
+      opened.webContents.on('will-navigate', handleBlockedNavigation)
+      opened.webContents.on('will-frame-navigate', handleBlockedNavigation)
+      opened.webContents.on('will-redirect', handleBlockedNavigation)
       opened.webContents.on('will-attach-webview', event => { event.preventDefault() })
       opened.webContents.on('did-navigate', (_event, nextUrl) => {
         if (nextUrl === urls.get(opened)) return
@@ -857,7 +891,7 @@ export function createPluginUiHost({
           return
         }
         navigatedAway.add(opened)
-        scope.close()
+        try { scope.close() } catch {}
       })
       opened.webContents.on('did-navigate-in-page', (_event, nextUrl, isMainFrame) => {
         if (isMainFrame === false) return
@@ -884,22 +918,30 @@ export function createPluginUiHost({
         failLoad?.()
       })
       opened.on('closed', () => {
-        const cancelLoad = loadCancels.get(opened)
-        loadCancels.delete(opened)
-        cancelLoad?.(new Error('Plugin UI closed before loading finished'))
-        scope.close()
-        pendingPosts.delete(opened)
-        closingDownloads.delete(opened)
-        const timer = deferredTimers.get(opened)
-        if (timer) {
-          clearTimeout(timer)
-          deferredTimers.delete(opened)
+        const restoreFocus = restoreFocusWindows.has(opened) || focusedWindows.has(opened)
+        try {
+          const cancelLoad = loadCancels.get(opened)
+          loadCancels.delete(opened)
+          try { cancelLoad?.(new Error('Plugin UI closed before loading finished')) } catch {}
+          try { scope.close() } catch {}
+          pendingPosts.delete(opened)
+          closingDownloads.delete(opened)
+          const timer = deferredTimers.get(opened)
+          if (timer) {
+            clearTimeout(timer)
+            deferredTimers.delete(opened)
+          }
+        } finally {
+          if (child === opened) {
+            child = null
+            activeUrl = null
+          }
+          if (restoreFocus && !child) restoreOwnerFocus(opened)
+          else { focusedWindows.delete(opened); restoreFocusWindows.delete(opened); owners.delete(opened) }
+          if (!silent.has(opened)) {
+            try { send('design-desktop:plugin-ui-closed', { closed: true }) } catch {}
+          }
         }
-        if (child === opened) {
-          child = null
-          activeUrl = null
-        }
-        if (!silent.has(opened)) send('design-desktop:plugin-ui-closed', { closed: true })
       })
       return new Promise((resolve, reject) => {
         let settled = false
@@ -982,12 +1024,14 @@ export function createPluginUiHost({
       child = null
       activeUrl = null
       pendingPosts.delete(closing)
-      scopes.get(closing)?.close()
+      try { scopes.get(closing)?.close() } catch {}
       if ((activeDownloads.get(closing) ?? 0) > 0) {
         // Defer destroying the window briefly while a staged export finishes
         // writing to disk (e.g. Export .zip calling figma.closePlugin right
         // after `<a download>.click()`, #4629).
+        if (focusedWindows.has(closing) || closing.isFocused?.() === true) restoreFocusWindows.add(closing)
         closing.hide?.()
+        if (restoreFocusWindows.has(closing)) restoreOwnerFocus(closing)
         closingDownloads.add(closing)
         const timer = setTimeout(() => {
           closingDownloads.delete(closing)

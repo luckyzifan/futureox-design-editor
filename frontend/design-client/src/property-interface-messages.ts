@@ -796,6 +796,8 @@ export const propertyEnglish: Readonly<Record<string, string>> = Object.freeze({
   "添加变体": "Add variant",
   "移除插槽": "Remove slot",
   "移除属性": "Remove property",
+  "上移属性": "Move property up",
+  "下移属性": "Move property down",
   "进入组件，选择文字、图层或嵌套实例以定义公开属性。": "Open the component and select text, a layer, or a nested instance to define a component property.",
   "内容插槽名称": "Content slot name",
   "声明内容插槽": "Declare content slot",

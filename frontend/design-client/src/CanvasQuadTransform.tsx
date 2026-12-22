@@ -1,7 +1,7 @@
 import { useEffect, useRef, useSyncExternalStore } from 'react'
 import { screenToWorld, worldToScreen, type CanvasCamera } from './canvas-camera'
 import type { Editor } from './engine'
-import { interfacePreference } from './interface-preference'
+import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import type { Point } from './model'
 import {
   cancelQuadTransform,
@@ -14,10 +14,15 @@ import {
 } from './quad-transform-session'
 
 export function CanvasQuadTransform({ editor, view }: { editor: Editor; view: CanvasCamera }) {
+  const { uiMode } = useInterfacePreferences()
   const state = useSyncExternalStore(subscribeQuadTransform, quadTransformSnapshot, quadTransformSnapshot)
   const drag = useRef<{ pointerId: number; index: number } | null>(null)
-  const active = !!state && state.session === editor.sessionGeneration &&
+  const active = uiMode === 'sketch' && !!state && state.session === editor.sessionGeneration &&
     state.document === editor.state.doc.id && state.page === editor.state.page
+
+  useEffect(() => {
+    if (uiMode !== 'sketch' && quadTransformSnapshot()) cancelQuadTransform(editor)
+  }, [editor, uiMode])
 
   useEffect(() => {
     if (!active) return

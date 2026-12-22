@@ -1,5 +1,5 @@
 import { cloneValue } from './draft'
-import type { DesignNode, Effect, Paint, Stroke } from './model'
+import type { DesignNode, Effect, Paint, Stroke, TextStyle } from './model'
 import { resourceLimits } from './resource-budget'
 
 /** Host-owned Sketch "Set as Default Style" preference. It never comes from
@@ -19,6 +19,8 @@ export type SketchDefaultStyle = Readonly<{
   cornerStyle?: DesignNode['cornerStyle']
   cornerStyles?: DesignNode['cornerStyles']
   smoothing: number
+  fontSize?: number
+  textStyle?: TextStyle
 }>
 
 let snapshot: SketchDefaultStyle | null = null
@@ -45,6 +47,34 @@ function validEffect(fx: unknown): fx is Effect {
     typeof (fx as Effect).id === 'string' && typeof (fx as Effect).kind === 'string'
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value)
+}
+
+function validTextStyle(value: unknown): value is TextStyle {
+  if (!isPlainObject(value)) return false
+  const style = value as Record<string, unknown>
+  if (style.fontId !== undefined && typeof style.fontId !== 'string') return false
+  if (style.fallbacks !== undefined &&
+      (!Array.isArray(style.fallbacks) || style.fallbacks.some(item => typeof item !== 'string'))) return false
+  if (style.weight !== undefined &&
+      (typeof style.weight !== 'number' || !Number.isFinite(style.weight) || style.weight < 1 || style.weight > 1000)) return false
+  if (style.lineHeight !== undefined &&
+      (typeof style.lineHeight !== 'number' || !Number.isFinite(style.lineHeight) || style.lineHeight < 0.1 || style.lineHeight > 10)) return false
+  if (style.lineHeightPixels !== undefined &&
+      (typeof style.lineHeightPixels !== 'number' || !Number.isFinite(style.lineHeightPixels) || style.lineHeightPixels < 0.1 || style.lineHeightPixels > 40960)) return false
+  if (style.letterSpacing !== undefined &&
+      (typeof style.letterSpacing !== 'number' || !Number.isFinite(style.letterSpacing) || style.letterSpacing < -1000 || style.letterSpacing > 1000)) return false
+  if (style.wrap !== undefined && typeof style.wrap !== 'boolean') return false
+  if (style.align !== undefined && !['start', 'center', 'end', 'justify'].includes(style.align as string)) return false
+  if (style.direction !== undefined && !['auto', 'ltr', 'rtl'].includes(style.direction as string)) return false
+  if (style.wrapStyle !== undefined && !['auto', 'balance', 'pretty'].includes(style.wrapStyle as string)) return false
+  if (style.truncation !== undefined && !['none', 'ending'].includes(style.truncation as string)) return false
+  if (style.maxLines !== undefined &&
+      (!Number.isInteger(style.maxLines) || (style.maxLines as number) < 1 || (style.maxLines as number) > 10000)) return false
+  return true
+}
+
 function bounded(value: unknown): SketchDefaultStyle | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const record = value as Record<string, unknown>
@@ -57,6 +87,9 @@ function bounded(value: unknown): SketchDefaultStyle | null {
   const radii = Array.isArray(record.radii) && record.radii.length === 4 && record.radii.every(value => typeof value === 'number' && Number.isFinite(value) && value >= 0)
     ? record.radii as [number, number, number, number] : null
   if (!fills || !strokes || !effects || !radii) return null
+  if (record.fontSize !== undefined &&
+      (typeof record.fontSize !== 'number' || !Number.isFinite(record.fontSize) || record.fontSize < 1 || record.fontSize > 4096)) return null
+  if (record.textStyle !== undefined && !validTextStyle(record.textStyle)) return null
   const cornerStyleValues = ['angled', 'inside-square', 'inside-arc'] as const
   const perCornerValues = ['rounded', ...cornerStyleValues] as const
   const cornerStyle = cornerStyleValues.includes(record.cornerStyle as typeof cornerStyleValues[number])
@@ -71,6 +104,8 @@ function bounded(value: unknown): SketchDefaultStyle | null {
     ...(cornerStyle ? { cornerStyle } : {}),
     ...(perCorner ? { cornerStyles: perCorner } : {}),
     smoothing,
+    ...(record.fontSize !== undefined ? { fontSize: record.fontSize as number } : {}),
+    ...(record.textStyle !== undefined ? { textStyle: cloneValue(record.textStyle as TextStyle) } : {}),
   })
 }
 
@@ -85,19 +120,70 @@ function load() {
 
 function changed() { listeners.forEach(listener => listener()) }
 
+function captureRecipe(node: DesignNode): SketchDefaultStyle | null {
+  if (node.fills.length > MAX_DEFAULT_STYLE_PAINTS || node.strokes.length > MAX_DEFAULT_STYLE_PAINTS ||
+      node.effects.length > MAX_DEFAULT_STYLE_EFFECTS) return null
+  const isText = node.kind === 'text'
+  return bounded({
+    fills: cloneValue(node.fills), strokes: cloneValue(node.strokes), effects: cloneValue(node.effects),
+    radii: [...node.radii], cornerStyle: node.cornerStyle, cornerStyles: node.cornerStyles ? cloneValue(node.cornerStyles) : undefined,
+    smoothing: node.smoothing,
+    ...(isText ? {
+      fontSize: node.fontSize,
+      ...(node.textStyle ? { textStyle: cloneValue(node.textStyle) } : {}),
+    } : {}),
+  })
+}
+
+function applyRecipe(node: DesignNode, style: SketchDefaultStyle): boolean {
+  if (node.kind === 'line') {
+    // Lines and arrows need a stroke (and arrows keep their markers) even when
+    // the captured default came from an unstroked rectangle. They also never
+    // become filled shapes merely because the donor shape had a fill.
+    if (style.strokes.length) {
+      const markers = node.strokes
+      node.strokes = style.strokes.map((source, index) => {
+        const next = cloneValue(source) as Stroke
+        const prior = markers[index] ?? markers[0]
+        if (prior?.startMarker && prior.startMarker !== 'none') next.startMarker = prior.startMarker
+        if (prior?.endMarker && prior.endMarker !== 'none') next.endMarker = prior.endMarker
+        return next
+      })
+    }
+  } else {
+    node.fills = cloneValue(style.fills) as Paint[]
+    node.strokes = cloneValue(style.strokes) as Stroke[]
+  }
+  node.effects = cloneValue(style.effects) as Effect[]
+  if (node.kind === 'rectangle') {
+    node.radii = [...style.radii] as [number, number, number, number]
+    if (style.cornerStyle) node.cornerStyle = style.cornerStyle
+    else delete node.cornerStyle
+    if (style.cornerStyles) node.cornerStyles = cloneValue(style.cornerStyles)
+    else delete node.cornerStyles
+    node.smoothing = style.smoothing
+  } else {
+    // Corner radii belong to rectangles; ellipses, polygons, stars, lines and
+    // text must not inherit a rectangular radius recipe.
+    node.radii = [0, 0, 0, 0]
+    delete node.cornerStyle
+    delete node.cornerStyles
+    if (node.kind !== 'text') node.smoothing = 0
+  }
+  if (node.kind === 'text') {
+    if (style.fontSize !== undefined) node.fontSize = style.fontSize
+    if (style.textStyle !== undefined) node.textStyle = cloneValue(style.textStyle) as TextStyle
+  }
+  return true
+}
+
 export const sketchDefaultStyle = {
   getSnapshot(): SketchDefaultStyle | null {
     load()
     return snapshot
   },
   capture(node: DesignNode): boolean {
-    if (node.fills.length > MAX_DEFAULT_STYLE_PAINTS || node.strokes.length > MAX_DEFAULT_STYLE_PAINTS ||
-        node.effects.length > MAX_DEFAULT_STYLE_EFFECTS) return false
-    const next = bounded({
-      fills: cloneValue(node.fills), strokes: cloneValue(node.strokes), effects: cloneValue(node.effects),
-      radii: [...node.radii], cornerStyle: node.cornerStyle, cornerStyles: node.cornerStyles ? cloneValue(node.cornerStyles) : undefined,
-      smoothing: node.smoothing,
-    })
+    const next = captureRecipe(node)
     if (!next) return false
     const serialized = JSON.stringify(next)
     // Image/video paint payloads and oversized effect stacks stay out of the
@@ -126,16 +212,7 @@ export const sketchDefaultStyle = {
 export function applySketchDefaultStyle(node: DesignNode): boolean {
   const style = sketchDefaultStyle.getSnapshot()
   if (!style) return false
-  node.fills = cloneValue(style.fills) as Paint[]
-  node.strokes = cloneValue(style.strokes) as Stroke[]
-  node.effects = cloneValue(style.effects) as Effect[]
-  node.radii = [...style.radii] as [number, number, number, number]
-  if (style.cornerStyle) node.cornerStyle = style.cornerStyle
-  else delete node.cornerStyle
-  if (style.cornerStyles) node.cornerStyles = cloneValue(style.cornerStyles)
-  else delete node.cornerStyles
-  node.smoothing = style.smoothing
-  return true
+  return applyRecipe(node, style)
 }
 
 let figmaSnapshot: SketchDefaultStyle | null = null
@@ -154,13 +231,7 @@ export const figmaDefaultStyle = {
     return figmaSnapshot
   },
   capture(node: DesignNode): boolean {
-    if (node.fills.length > MAX_DEFAULT_STYLE_PAINTS || node.strokes.length > MAX_DEFAULT_STYLE_PAINTS ||
-        node.effects.length > MAX_DEFAULT_STYLE_EFFECTS) return false
-    const next = bounded({
-      fills: cloneValue(node.fills), strokes: cloneValue(node.strokes), effects: cloneValue(node.effects),
-      radii: [...node.radii], cornerStyle: node.cornerStyle, cornerStyles: node.cornerStyles ? cloneValue(node.cornerStyles) : undefined,
-      smoothing: node.smoothing,
-    })
+    const next = captureRecipe(node)
     if (!next) return false
     const serialized = JSON.stringify(next)
     if (serialized.length > MAX_DEFAULT_STYLE_BYTES) return false
@@ -178,14 +249,5 @@ export const figmaDefaultStyle = {
 export function applyFigmaDefaultStyle(node: DesignNode): boolean {
   const style = figmaDefaultStyle.getSnapshot()
   if (!style) return false
-  node.fills = cloneValue(style.fills) as Paint[]
-  node.strokes = cloneValue(style.strokes) as Stroke[]
-  node.effects = cloneValue(style.effects) as Effect[]
-  node.radii = [...style.radii] as [number, number, number, number]
-  if (style.cornerStyle) node.cornerStyle = style.cornerStyle
-  else delete node.cornerStyle
-  if (style.cornerStyles) node.cornerStyles = cloneValue(style.cornerStyles)
-  else delete node.cornerStyles
-  node.smoothing = style.smoothing
-  return true
+  return applyRecipe(node, style)
 }

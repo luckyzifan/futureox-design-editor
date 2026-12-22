@@ -62,6 +62,106 @@ export function indexEditorMenuItems(menu) {
   return found
 }
 
+/** Update the sketch view/arrange checkbox and command states in place so
+ * selecting layers does not synchronously rebuild every native menu. Returns
+ * false when the live menu does not carry the expected items. */
+export function applySketchMenuState(menu, state = {}) {
+  if (!menu) return false
+  const items = new Map()
+  const visit = list => {
+    for (const item of list ?? []) {
+      if (item.id) items.set(item.id, item)
+      if (item.submenu) visit(item.submenu.items ?? item.submenu)
+    }
+  }
+  visit(menu.items ?? menu)
+  if (!items.size) return false
+  const view = state.sketchView ?? {}
+  const checked = {
+    'sketch-view-prototyping': !!view.prototyping,
+    'sketch-view-selection': !!view.selection,
+    'sketch-view-highlight': !!view.highlight,
+    'sketch-view-guides': !!view.guides,
+    'sketch-view-rulers': !!view.rulers,
+    'sketch-view-grid': !!view.grid,
+    'sketch-view-layout': !!view.layout,
+    'sketch-view-minimap': !!view.minimap,
+    'sketch-view-comments': !!view.comments,
+    'sketch-view-resolved': !!view.resolved,
+    'sketch-view-pixel-preview': !!view.pixelPreview,
+    'sketch-view-pixel-fitting': !!view.pixelFitting,
+    'sketch-set-thumbnail': !!state.sketchThumbnailChecked,
+    'sketch-stack-direction-horizontal': state.sketchStackState?.direction === 'horizontal',
+    'sketch-stack-direction-vertical': state.sketchStackState?.direction === 'vertical',
+    'sketch-stack-justify-start': state.sketchStackState?.justify === 'start',
+    'sketch-stack-justify-center': state.sketchStackState?.justify === 'center',
+    'sketch-stack-justify-end': state.sketchStackState?.justify === 'end',
+    'sketch-stack-justify-between': state.sketchStackState?.justify === 'space-between',
+    'sketch-stack-justify-evenly': state.sketchStackState?.justify === 'space-evenly',
+    'sketch-stack-justify-around': state.sketchStackState?.justify === 'space-around',
+    'sketch-stack-align-start': state.sketchStackState?.align === 'start',
+    'sketch-stack-align-center': state.sketchStackState?.align === 'center',
+    'sketch-stack-align-end': state.sketchStackState?.align === 'end',
+    'sketch-stack-align-stretch': state.sketchStackState?.align === 'stretch',
+    'sketch-stack-wrap': !!state.sketchStackState?.wrap,
+    'sketch-stack-wrap-start': state.sketchStackState?.wrapAlignment === 'start',
+    'sketch-stack-wrap-center': state.sketchStackState?.wrapAlignment === 'center',
+    'sketch-stack-wrap-end': state.sketchStackState?.wrapAlignment === 'end',
+    'sketch-stack-wrap-between': state.sketchStackState?.wrapAlignment === 'space-between',
+    'sketch-stack-wrap-evenly': state.sketchStackState?.wrapAlignment === 'space-evenly',
+    'sketch-stack-wrap-around': state.sketchStackState?.wrapAlignment === 'space-around',
+    'sketch-stack-include-borders': !!state.sketchStackState?.includeBorders,
+    'sketch-stack-layering-first': state.sketchStackState?.layering === 'first-on-top',
+    'sketch-stack-layering-last': state.sketchStackState?.layering === 'last-on-top',
+    'sketch-shared-style-corners': !!state.sketchSharedStyleState?.includeCorners,
+    'sketch-shared-style-color': state.sketchSharedStyleState?.includeColor !== false,
+    'sketch-shared-style-alignment': state.sketchSharedStyleState?.includeAlignment !== false,
+  }
+  let matched = 0
+  for (const [id, value] of Object.entries(checked)) {
+    const item = items.get(id)
+    if (!item) continue
+    matched++
+    if (item.checked !== value) item.checked = value
+  }
+  const enabled = {
+    'sketch-replace-selected-library': state.sketchLibrarySwap === 'selection',
+    'sketch-replace-library': state.sketchLibrarySwap !== 'none' && state.sketchLibrarySwap !== undefined,
+    'sketch-edit-source': state.sketchLibraryEdit !== 'unavailable',
+    'sketch-rename-last-format': !!view.renameFormat,
+  }
+  for (const [id, value] of Object.entries(enabled)) {
+    const item = items.get(id)
+    if (!item) continue
+    matched++
+    if (item.enabled !== value) item.enabled = value
+  }
+  const locale = state.interfaceLocale === 'en' ? 'en' : 'zh-CN'
+  const editSource = items.get('sketch-edit-source')
+  if (editSource) {
+    matched++
+    const label = state.sketchLibraryEdit === 'none'
+      ? ({ en: 'Edit', 'zh-CN': '编辑' })[locale]
+      : ({ en: 'Edit in Library', 'zh-CN': '在组件库中编辑' })[locale]
+    if (editSource.label !== label) editSource.label = label
+  }
+  const autoLink = items.get('sketch-auto-link-right')
+  if (autoLink) {
+    matched++
+    const label = state.sketchFrameOrder === 'rtl'
+      ? ({ en: 'Auto Link to Left Frame', 'zh-CN': '自动链接到左侧的画框' })[locale]
+      : ({ en: 'Auto Link to Right Frame', 'zh-CN': '自动链接到右侧的画框' })[locale]
+    if (autoLink.label !== label) autoLink.label = label
+  }
+  const commandBar = items.get('sketch-view-command-bar')
+  if (commandBar && typeof view.commandBar === 'string') {
+    matched++
+    const accelerator = view.commandBar.replace('Mod+', 'CmdOrCtrl+')
+    if (commandBar.accelerator !== accelerator) commandBar.accelerator = accelerator
+  }
+  return matched > 0
+}
+
 function sketchAlignments(platform = 'darwin') {
   return [
     ['Left', 'align-left', crossPlatformAccelerator('Control+Command+Left', 'Alt+A', platform)],
@@ -73,8 +173,45 @@ function sketchAlignments(platform = 'darwin') {
   ]
 }
 
-export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMenu, sketchMenu, sketchView, figmaPropertyLabels, figmaReview = { comments: true, annotations: true }, guidesLocked = false, appearance = 'system', pixelPreview, sendCommand }) {
-  const showPixels = pixelPreview ?? sketchView?.pixelPreview ?? false
+export function applyFigmaMenuState(menu, state = {}) {
+  if (!menu) return false
+  const items = new Map()
+  const visit = list => {
+    for (const item of list ?? []) {
+      if (item.id) items.set(item.id, item)
+      if (item.submenu) visit(item.submenu.items ?? item.submenu)
+    }
+  }
+  visit(menu.items ?? menu)
+  if (!items.size) return false
+  const view = state.figmaView ?? {}
+  const review = { comments: true, annotations: true, maskOutlines: false, frameOutlines: false, showSlices: true, ...state.figmaReview }
+  const checked = {
+    'figma-view-pixel-grid': !!view.pixelGrid,
+    'figma-view-layout-grids': !!view.layoutGrids,
+    'figma-view-rulers': !!view.rulers,
+    'figma-view-outlines': !!view.outlines,
+    'figma-view-pixel-preview': !!view.pixelPreview,
+    'figma-review-comments': !!review.comments,
+    'figma-review-annotations': !!review.annotations,
+    'figma-review-mask-outlines': !!review.maskOutlines,
+    'figma-review-frame-outlines': !!review.frameOutlines,
+    'figma-review-show-slices': review.showSlices !== false,
+  }
+  let matched = 0
+  for (const [id, value] of Object.entries(checked)) {
+    const item = items.get(id)
+    if (!item) continue
+    matched++
+    if (item.checked !== value) item.checked = value
+  }
+  return matched > 0
+}
+
+export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMenu, sketchMenu, sketchView, figmaView, figmaPropertyLabels, figmaReview = { comments: true, annotations: true }, guidesLocked = false, appearance = 'system', pixelPreview, sendCommand }) {
+  const review = { comments: true, annotations: true, maskOutlines: false, frameOutlines: false, showSlices: true, ...figmaReview }
+  const figmaState = figmaView ?? {}
+  const showPixels = pixelPreview ?? (figmaMenu && figmaView ? !!figmaState.pixelPreview : sketchView?.pixelPreview ?? false)
   // The Assets View tabs own their contextual keyboard shortcuts.
   const assetViewItems = sketchMenu ? [
     { label: 'Components', click: () => sendCommand('sketch-assets-symbols') },
@@ -95,26 +232,26 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
         click: captureGuiScreenshot,
       }, { type: 'separator' }] : []),
       ...(figmaMenu ? [
-        { label: 'Pixel Grid', type: 'checkbox', checked: !!sketchView?.pixelGrid, accelerator: "Shift+'", registerAccelerator: false, click: () => sendCommand('toggle-pixel-grid') },
-        { label: 'Layout Grids', type: 'checkbox', checked: sketchView?.layoutGrids !== false, accelerator: 'Shift+G', registerAccelerator: false, click: () => sendCommand('toggle-layout-grids') },
-        { label: 'Rulers', type: 'checkbox', checked: !!sketchView?.rulers, accelerator: 'Shift+R', registerAccelerator: false, click: () => sendCommand('toggle-rulers') },
+        { id: 'figma-view-pixel-grid', label: 'Pixel Grid', type: 'checkbox', checked: !!figmaState.pixelGrid, accelerator: "Shift+'", registerAccelerator: false, click: item => { if (item) item.checked = !!figmaState.pixelGrid; sendCommand('toggle-pixel-grid') } },
+        { id: 'figma-view-layout-grids', label: 'Layout Grids', type: 'checkbox', checked: !!figmaState.layoutGrids, accelerator: 'Shift+G', registerAccelerator: false, click: item => { if (item) item.checked = !!figmaState.layoutGrids; sendCommand('toggle-layout-grids') } },
+        { id: 'figma-view-rulers', label: 'Rulers', type: 'checkbox', checked: !!figmaState.rulers, accelerator: 'Shift+R', registerAccelerator: false, click: item => { if (item) item.checked = !!figmaState.rulers; sendCommand('toggle-rulers') } },
         { label: 'Lock Guides', type: 'checkbox', checked: guidesLocked, click: item => { if (item) item.checked = guidesLocked; sendCommand('toggle-lock-guides') } },
         { label: 'Reset Ruler Origin', click: () => sendCommand('reset-ruler-origin') },
-        { label: 'Show Comments', type: 'checkbox', checked: figmaReview.comments,
-          click: item => { if (item) item.checked = figmaReview.comments; sendCommand('figma-show-comments') } },
-        { label: 'Show Annotations', type: 'checkbox', checked: figmaReview.annotations,
-          click: item => { if (item) item.checked = figmaReview.annotations; sendCommand('figma-show-annotations') } },
-        { label: 'Outlines', type: 'checkbox', checked: !!sketchView?.outlines, accelerator: platform === 'darwin' ? 'Shift+Command+O' : 'Shift+O', registerAccelerator: false, click: () => sendCommand('toggle-outlines') },
-        { label: 'Mask Outlines', type: 'checkbox', checked: !!figmaReview.maskOutlines, click: () => sendCommand('toggle-mask-outlines') },
-        { label: 'Frame Outlines', type: 'checkbox', checked: !!figmaReview.frameOutlines, click: () => sendCommand('toggle-frame-outlines') },
-        { label: 'Show Slices', type: 'checkbox', checked: figmaReview.showSlices !== false, click: () => sendCommand('toggle-show-slices') },
+        { id: 'figma-review-comments', label: 'Show Comments', type: 'checkbox', checked: review.comments,
+          click: item => { if (item) item.checked = review.comments; sendCommand('figma-show-comments') } },
+        { id: 'figma-review-annotations', label: 'Show Annotations', type: 'checkbox', checked: review.annotations,
+          click: item => { if (item) item.checked = review.annotations; sendCommand('figma-show-annotations') } },
+        { id: 'figma-view-outlines', label: 'Outlines', type: 'checkbox', checked: !!figmaState.outlines, accelerator: platform === 'darwin' ? 'Shift+Command+O' : 'Shift+O', registerAccelerator: false, click: item => { if (item) item.checked = !!figmaState.outlines; sendCommand('toggle-outlines') } },
+        { id: 'figma-review-mask-outlines', label: 'Mask Outlines', type: 'checkbox', checked: !!review.maskOutlines, click: item => { if (item) item.checked = !!review.maskOutlines; sendCommand('toggle-mask-outlines') } },
+        { id: 'figma-review-frame-outlines', label: 'Frame Outlines', type: 'checkbox', checked: !!review.frameOutlines, click: item => { if (item) item.checked = !!review.frameOutlines; sendCommand('toggle-frame-outlines') } },
+        { id: 'figma-review-show-slices', label: 'Show Slices', type: 'checkbox', checked: review.showSlices !== false, click: item => { if (item) item.checked = review.showSlices !== false; sendCommand('toggle-show-slices') } },
         { label: 'Accessibility Settings…', click: () => sendCommand('accessibility-settings') },
         { label: 'Additional labels', type: 'checkbox', checked: figmaPropertyLabels === true,
           click: item => { if (item) item.checked = figmaPropertyLabels === true; sendCommand('toggle-property-labels') } },
-        { label: 'Show/Hide Sidebar', accelerator: crossPlatformAccelerator('Alt+Command+1', 'CmdOrCtrl+Alt+1', platform), registerAccelerator: false, click: () => sendCommand('toggle-left-sidebar') },
-        { label: 'Show/Hide Inspector', accelerator: crossPlatformAccelerator('Alt+Command+2', 'CmdOrCtrl+Alt+2', platform), registerAccelerator: false, click: () => sendCommand('toggle-right-inspector') },
+        { label: 'Show/Hide Sidebar', click: () => sendCommand('toggle-left-sidebar') },
+        { label: 'Show/Hide Inspector', click: () => sendCommand('toggle-right-inspector') },
         { label: 'Show Minimap', click: () => sendCommand('toggle-overview') },
-        { label: 'Show Pixels on Zoom', type: 'checkbox', checked: showPixels, click: item => { if (item) item.checked = showPixels; sendCommand('toggle-pixel-preview') } },
+        { id: 'figma-view-pixel-preview', label: 'Show Pixels on Zoom', type: 'checkbox', checked: showPixels, click: item => { if (item) item.checked = showPixels; sendCommand('toggle-pixel-preview') } },
         { label: 'Show/Hide UI', accelerator: 'CmdOrCtrl+\\', registerAccelerator: false, click: () => sendCommand('toggle-ui') },
         { label: 'Minimize UI', accelerator: 'Shift+\\', registerAccelerator: false, click: () => sendCommand('minimize-ui') },
         { label: 'Switch to Dev Mode', accelerator: 'Shift+D', registerAccelerator: false, click: () => sendCommand('toggle-dev-mode') },
@@ -126,7 +263,7 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
         { label: 'Assets', accelerator: 'Control+2', registerAccelerator: false, click: () => sendCommand('sketch-show-assets') },
         // Keep the native Linux dropdown short enough to open below the menu bar.
         ...(platform === 'linux' ? [{ label: 'Browse Assets', submenu: assetViewItems }] : assetViewItems),
-        { label: 'Show Prototyping', type: 'checkbox', checked: sketchView.prototyping, accelerator: crossPlatformAccelerator('Alt+Command+P', 'CmdOrCtrl+Alt+P', platform), registerAccelerator: false,
+        { id: 'sketch-view-prototyping', label: 'Show Prototyping', type: 'checkbox', checked: sketchView.prototyping, accelerator: crossPlatformAccelerator('Alt+Command+P', 'CmdOrCtrl+Alt+P', platform), registerAccelerator: false,
           click: item => { if (item) item.checked = sketchView.prototyping; sendCommand('sketch-show-prototyping') } },
         { label: 'Sidebar', submenu: [
           { label: 'Show/Hide Sidebar', accelerator: crossPlatformAccelerator('Alt+Command+1', 'CmdOrCtrl+Alt+1', platform), registerAccelerator: false, click: () => sendCommand('toggle-left-sidebar') },
@@ -135,28 +272,28 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
           { label: 'Reveal Selection in Layer List', accelerator: crossPlatformAccelerator('Shift+Command+J', 'CmdOrCtrl+Shift+J', platform), registerAccelerator: false, click: () => sendCommand('sketch-reveal-layer') },
         ] },
         { label: 'Canvas Display', submenu: [
-          { label: 'Layer Selection', type: 'checkbox', checked: sketchView.selection, click: item => { if (item) item.checked = sketchView.selection; sendCommand('sketch-show-selection') } },
-          { label: 'Layer Highlight', type: 'checkbox', checked: sketchView.highlight, click: item => { if (item) item.checked = sketchView.highlight; sendCommand('sketch-show-highlight') } },
-          { label: 'All Guides', type: 'checkbox', checked: sketchView.guides, click: item => { if (item) item.checked = sketchView.guides; sendCommand('sketch-show-guides') } },
+          { id: 'sketch-view-selection', label: 'Layer Selection', type: 'checkbox', checked: sketchView.selection, click: item => { if (item) item.checked = sketchView.selection; sendCommand('sketch-show-selection') } },
+          { id: 'sketch-view-highlight', label: 'Layer Highlight', type: 'checkbox', checked: sketchView.highlight, click: item => { if (item) item.checked = sketchView.highlight; sendCommand('sketch-show-highlight') } },
+          { id: 'sketch-view-guides', label: 'All Guides', type: 'checkbox', checked: sketchView.guides, click: item => { if (item) item.checked = sketchView.guides; sendCommand('sketch-show-guides') } },
           { label: 'Lock Guides', type: 'checkbox', checked: guidesLocked, click: item => { if (item) item.checked = guidesLocked; sendCommand('toggle-lock-guides') } },
           { label: 'Reset Ruler Origin', click: () => sendCommand('reset-ruler-origin') },
           { type: 'separator' },
-          { label: 'Rulers', type: 'checkbox', checked: !!sketchView.rulers, ...(platform === 'darwin' ? { accelerator: 'Control+R' } : {}), registerAccelerator: false,
+          { id: 'sketch-view-rulers', label: 'Rulers', type: 'checkbox', checked: !!sketchView.rulers, ...(platform === 'darwin' ? { accelerator: 'Control+R' } : {}), registerAccelerator: false,
             click: item => { if (item) item.checked = !!sketchView.rulers; sendCommand('toggle-rulers') } },
-          { label: 'Show Grid', type: 'checkbox', checked: !!sketchView.grid, ...(platform === 'darwin' ? { accelerator: 'Control+G' } : {}), registerAccelerator: false,
+          { id: 'sketch-view-grid', label: 'Show Grid', type: 'checkbox', checked: !!sketchView.grid, ...(platform === 'darwin' ? { accelerator: 'Control+G' } : {}), registerAccelerator: false,
             click: item => { if (item) item.checked = !!sketchView.grid; sendCommand('toggle-grid') } },
           { label: 'Grid Settings…', ...(platform === 'darwin' ? { accelerator: 'Control+Command+G' } : {}), registerAccelerator: false, click: () => sendCommand('sketch-grid-settings') },
-          { label: 'Show Layout', type: 'checkbox', checked: !!sketchView.layout, ...(platform === 'darwin' ? { accelerator: 'Control+L' } : {}), registerAccelerator: false,
+          { id: 'sketch-view-layout', label: 'Show Layout', type: 'checkbox', checked: !!sketchView.layout, ...(platform === 'darwin' ? { accelerator: 'Control+L' } : {}), registerAccelerator: false,
             click: item => { if (item) item.checked = !!sketchView.layout; sendCommand('toggle-layout-guides') } },
           { label: 'Layout Settings…', ...(platform === 'darwin' ? { accelerator: 'Control+Command+L' } : {}), registerAccelerator: false, click: () => sendCommand('sketch-layout-settings') },
           { label: 'Hide All Grids and Layouts', click: () => sendCommand('sketch-hide-grids') },
-          { label: 'Show Minimap', type: 'checkbox', checked: !!sketchView.minimap, ...(platform === 'darwin' ? { accelerator: 'Control+M' } : {}), registerAccelerator: false,
+          { id: 'sketch-view-minimap', label: 'Show Minimap', type: 'checkbox', checked: !!sketchView.minimap, ...(platform === 'darwin' ? { accelerator: 'Control+M' } : {}), registerAccelerator: false,
             click: item => { if (item) item.checked = !!sketchView.minimap; sendCommand('toggle-overview') } },
         ] },
         { label: 'Comments', submenu: [
-          { label: 'Show Comments', type: 'checkbox', checked: sketchView.comments, ...(platform === 'darwin' ? { accelerator: 'Control+N' } : {}), registerAccelerator: false,
+          { id: 'sketch-view-comments', label: 'Show Comments', type: 'checkbox', checked: sketchView.comments, ...(platform === 'darwin' ? { accelerator: 'Control+N' } : {}), registerAccelerator: false,
             click: item => { if (item) item.checked = sketchView.comments; sendCommand('sketch-show-comments') } },
-          { label: 'Include Resolved', type: 'checkbox', checked: sketchView.resolved, ...(platform === 'darwin' ? { accelerator: 'Control+Shift+N' } : {}), registerAccelerator: false,
+          { id: 'sketch-view-resolved', label: 'Include Resolved', type: 'checkbox', checked: sketchView.resolved, ...(platform === 'darwin' ? { accelerator: 'Control+Shift+N' } : {}), registerAccelerator: false,
             click: item => { if (item) item.checked = sketchView.resolved; sendCommand('sketch-include-resolved') } },
         ] },
         { label: 'Show/Hide Inspector', accelerator: crossPlatformAccelerator('Alt+Command+2', 'CmdOrCtrl+Alt+2', platform), registerAccelerator: false, click: () => sendCommand('toggle-right-inspector') },
@@ -174,7 +311,7 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
         { type: 'separator' },
         { label: 'Fit Canvas', accelerator: crossPlatformAccelerator('CmdOrCtrl+1', 'Shift+1', platform), registerAccelerator: false, click: () => sendCommand('zoom-fit') },
         { label: 'Zoom to Selection', accelerator: crossPlatformAccelerator('CmdOrCtrl+2', 'Shift+2', platform), registerAccelerator: false, click: () => sendCommand('zoom-selection') },
-        { label: 'Show Pixels on Zoom', type: 'checkbox', checked: showPixels, accelerator: 'Control+P', registerAccelerator: false, click: item => { if (item) item.checked = showPixels; sendCommand('toggle-pixel-preview') } },
+        { id: 'sketch-view-pixel-preview', label: 'Show Pixels on Zoom', type: 'checkbox', checked: showPixels, accelerator: 'Control+P', registerAccelerator: false, click: item => { if (item) item.checked = showPixels; sendCommand('toggle-pixel-preview') } },
         // Sketch 2026.4 Control+X is Cut on Linux and Windows, so the pixel grid
         // takes the Alt form there, which the renderer also binds.
         { label: 'Toggle Pixel Grid', accelerator: crossPlatformAccelerator('Control+X', 'Alt+X', platform), registerAccelerator: false, click: () => sendCommand('toggle-pixel-grid') },
@@ -236,7 +373,7 @@ export function buildSketchSelectSubmenu(sendCommand, renameFormat = false, plat
     { label: 'Rename', accelerator: 'CmdOrCtrl+R', click: () => sendCommand('rename') },
     // Sketch 2026 opens the batch sheet for one or many layers.
     { label: 'Rename All…', click: () => sendCommand('rename-all') },
-    { label: 'Rename with Last Format', enabled: renameFormat, click: sendIfEnabled(sendCommand, 'rename-with-last-format') },
+    { id: 'sketch-rename-last-format', label: 'Rename with Last Format', enabled: renameFormat, click: sendIfEnabled(sendCommand, 'rename-with-last-format') },
   ]
 }
 
@@ -359,11 +496,11 @@ export function buildSketchMenus({
         { label: 'Unlink from Library', click: () => sendCommand('sketch-style-unlink') },
         { label: 'Unlink and Update Style', click: () => sendCommand('sketch-style-unlink-update') },
         { type: 'separator' },
-        { label: 'Include Corners', type: 'checkbox', checked: !!sketchSharedStyleState?.includeCorners,
+        { id: 'sketch-shared-style-corners', label: 'Include Corners', type: 'checkbox', checked: !!sketchSharedStyleState?.includeCorners,
           click: item => { if (item) item.checked = !!sketchSharedStyleState?.includeCorners; sendCommand('sketch-style-include-corners') } },
-        { label: 'Include Color', type: 'checkbox', checked: sketchSharedStyleState?.includeColor !== false,
+        { id: 'sketch-shared-style-color', label: 'Include Color', type: 'checkbox', checked: sketchSharedStyleState?.includeColor !== false,
           click: item => { if (item) item.checked = sketchSharedStyleState?.includeColor !== false; sendCommand('sketch-style-include-color') } },
-        { label: 'Include Alignment', type: 'checkbox', checked: sketchSharedStyleState?.includeAlignment !== false,
+        { id: 'sketch-shared-style-alignment', label: 'Include Alignment', type: 'checkbox', checked: sketchSharedStyleState?.includeAlignment !== false,
           click: item => { if (item) item.checked = sketchSharedStyleState?.includeAlignment !== false; sendCommand('sketch-style-include-alignment') } },
         { type: 'separator' },
         { label: 'Select Layers Using Style', click: () => sendCommand('sketch-style-select-layers') },
@@ -587,36 +724,36 @@ export function buildSketchMenus({
       { label: 'Stack', submenu: [
         { label: 'Add Stack Layout', accelerator: 'CmdOrCtrl+L', registerAccelerator: false, click: () => sendCommand('auto-layout') },
         { label: 'Direction', submenu: [
-          { label: 'Horizontal', type: 'checkbox', checked: sketchStackState?.direction === 'horizontal', click: item => { if (item) item.checked = sketchStackState?.direction === 'horizontal'; sendCommand('sketch-stack-horizontal') } },
-          { label: 'Vertical', type: 'checkbox', checked: sketchStackState?.direction === 'vertical', click: item => { if (item) item.checked = sketchStackState?.direction === 'vertical'; sendCommand('sketch-stack-vertical') } },
+          { id: 'sketch-stack-direction-horizontal', label: 'Horizontal', type: 'checkbox', checked: sketchStackState?.direction === 'horizontal', click: item => { if (item) item.checked = sketchStackState?.direction === 'horizontal'; sendCommand('sketch-stack-horizontal') } },
+          { id: 'sketch-stack-direction-vertical', label: 'Vertical', type: 'checkbox', checked: sketchStackState?.direction === 'vertical', click: item => { if (item) item.checked = sketchStackState?.direction === 'vertical'; sendCommand('sketch-stack-vertical') } },
         ] },
         { label: 'Align Main-Axis', submenu: [
-          { label: 'Start', type: 'checkbox', checked: sketchStackState?.justify === 'start', click: item => { if (item) item.checked = sketchStackState?.justify === 'start'; sendCommand('sketch-stack-main-start') } },
-          { label: 'Center', type: 'checkbox', checked: sketchStackState?.justify === 'center', click: item => { if (item) item.checked = sketchStackState?.justify === 'center'; sendCommand('sketch-stack-main-center') } },
-          { label: 'End', type: 'checkbox', checked: sketchStackState?.justify === 'end', click: item => { if (item) item.checked = sketchStackState?.justify === 'end'; sendCommand('sketch-stack-main-end') } },
-          { label: 'Space Between', type: 'checkbox', checked: sketchStackState?.justify === 'space-between', click: item => { if (item) item.checked = sketchStackState?.justify === 'space-between'; sendCommand('sketch-stack-main-between') } },
-          { label: 'Space Evenly', type: 'checkbox', checked: sketchStackState?.justify === 'space-evenly', click: item => { if (item) item.checked = sketchStackState?.justify === 'space-evenly'; sendCommand('sketch-stack-main-evenly') } },
-          { label: 'Space Around', type: 'checkbox', checked: sketchStackState?.justify === 'space-around', click: item => { if (item) item.checked = sketchStackState?.justify === 'space-around'; sendCommand('sketch-stack-main-around') } },
+          { id: 'sketch-stack-justify-start', label: 'Start', type: 'checkbox', checked: sketchStackState?.justify === 'start', click: item => { if (item) item.checked = sketchStackState?.justify === 'start'; sendCommand('sketch-stack-main-start') } },
+          { id: 'sketch-stack-justify-center', label: 'Center', type: 'checkbox', checked: sketchStackState?.justify === 'center', click: item => { if (item) item.checked = sketchStackState?.justify === 'center'; sendCommand('sketch-stack-main-center') } },
+          { id: 'sketch-stack-justify-end', label: 'End', type: 'checkbox', checked: sketchStackState?.justify === 'end', click: item => { if (item) item.checked = sketchStackState?.justify === 'end'; sendCommand('sketch-stack-main-end') } },
+          { id: 'sketch-stack-justify-between', label: 'Space Between', type: 'checkbox', checked: sketchStackState?.justify === 'space-between', click: item => { if (item) item.checked = sketchStackState?.justify === 'space-between'; sendCommand('sketch-stack-main-between') } },
+          { id: 'sketch-stack-justify-evenly', label: 'Space Evenly', type: 'checkbox', checked: sketchStackState?.justify === 'space-evenly', click: item => { if (item) item.checked = sketchStackState?.justify === 'space-evenly'; sendCommand('sketch-stack-main-evenly') } },
+          { id: 'sketch-stack-justify-around', label: 'Space Around', type: 'checkbox', checked: sketchStackState?.justify === 'space-around', click: item => { if (item) item.checked = sketchStackState?.justify === 'space-around'; sendCommand('sketch-stack-main-around') } },
         ] },
         { label: 'Align Cross-Axis', submenu: [
-          { label: 'Start', type: 'checkbox', checked: sketchStackState?.align === 'start', click: item => { if (item) item.checked = sketchStackState?.align === 'start'; sendCommand('sketch-stack-cross-start') } },
-          { label: 'Center', type: 'checkbox', checked: sketchStackState?.align === 'center', click: item => { if (item) item.checked = sketchStackState?.align === 'center'; sendCommand('sketch-stack-cross-center') } },
-          { label: 'End', type: 'checkbox', checked: sketchStackState?.align === 'end', click: item => { if (item) item.checked = sketchStackState?.align === 'end'; sendCommand('sketch-stack-cross-end') } },
-          { label: 'Stretch', type: 'checkbox', checked: sketchStackState?.align === 'stretch', click: item => { if (item) item.checked = sketchStackState?.align === 'stretch'; sendCommand('sketch-stack-cross-stretch') } },
+          { id: 'sketch-stack-align-start', label: 'Start', type: 'checkbox', checked: sketchStackState?.align === 'start', click: item => { if (item) item.checked = sketchStackState?.align === 'start'; sendCommand('sketch-stack-cross-start') } },
+          { id: 'sketch-stack-align-center', label: 'Center', type: 'checkbox', checked: sketchStackState?.align === 'center', click: item => { if (item) item.checked = sketchStackState?.align === 'center'; sendCommand('sketch-stack-cross-center') } },
+          { id: 'sketch-stack-align-end', label: 'End', type: 'checkbox', checked: sketchStackState?.align === 'end', click: item => { if (item) item.checked = sketchStackState?.align === 'end'; sendCommand('sketch-stack-cross-end') } },
+          { id: 'sketch-stack-align-stretch', label: 'Stretch', type: 'checkbox', checked: sketchStackState?.align === 'stretch', click: item => { if (item) item.checked = sketchStackState?.align === 'stretch'; sendCommand('sketch-stack-cross-stretch') } },
         ] },
-        { label: 'Wrap', type: 'checkbox', checked: !!sketchStackState?.wrap, click: item => { if (item) item.checked = !!sketchStackState?.wrap; sendCommand('sketch-stack-wrap') } },
+        { id: 'sketch-stack-wrap', label: 'Wrap', type: 'checkbox', checked: !!sketchStackState?.wrap, click: item => { if (item) item.checked = !!sketchStackState?.wrap; sendCommand('sketch-stack-wrap') } },
         { label: 'Wrap Alignment', submenu: [
-          { label: 'Start', type: 'checkbox', checked: sketchStackState?.wrapAlignment === 'start', click: item => { if (item) item.checked = sketchStackState?.wrapAlignment === 'start'; sendCommand('sketch-stack-wrap-start') } },
-          { label: 'Center', type: 'checkbox', checked: sketchStackState?.wrapAlignment === 'center', click: item => { if (item) item.checked = sketchStackState?.wrapAlignment === 'center'; sendCommand('sketch-stack-wrap-center') } },
-          { label: 'End', type: 'checkbox', checked: sketchStackState?.wrapAlignment === 'end', click: item => { if (item) item.checked = sketchStackState?.wrapAlignment === 'end'; sendCommand('sketch-stack-wrap-end') } },
-          { label: 'Space Between', type: 'checkbox', checked: sketchStackState?.wrapAlignment === 'space-between', click: item => { if (item) item.checked = sketchStackState?.wrapAlignment === 'space-between'; sendCommand('sketch-stack-wrap-between') } },
-          { label: 'Space Evenly', type: 'checkbox', checked: sketchStackState?.wrapAlignment === 'space-evenly', click: item => { if (item) item.checked = sketchStackState?.wrapAlignment === 'space-evenly'; sendCommand('sketch-stack-wrap-evenly') } },
-          { label: 'Space Around', type: 'checkbox', checked: sketchStackState?.wrapAlignment === 'space-around', click: item => { if (item) item.checked = sketchStackState?.wrapAlignment === 'space-around'; sendCommand('sketch-stack-wrap-around') } },
+          { id: 'sketch-stack-wrap-start', label: 'Start', type: 'checkbox', checked: sketchStackState?.wrapAlignment === 'start', click: item => { if (item) item.checked = sketchStackState?.wrapAlignment === 'start'; sendCommand('sketch-stack-wrap-start') } },
+          { id: 'sketch-stack-wrap-center', label: 'Center', type: 'checkbox', checked: sketchStackState?.wrapAlignment === 'center', click: item => { if (item) item.checked = sketchStackState?.wrapAlignment === 'center'; sendCommand('sketch-stack-wrap-center') } },
+          { id: 'sketch-stack-wrap-end', label: 'End', type: 'checkbox', checked: sketchStackState?.wrapAlignment === 'end', click: item => { if (item) item.checked = sketchStackState?.wrapAlignment === 'end'; sendCommand('sketch-stack-wrap-end') } },
+          { id: 'sketch-stack-wrap-between', label: 'Space Between', type: 'checkbox', checked: sketchStackState?.wrapAlignment === 'space-between', click: item => { if (item) item.checked = sketchStackState?.wrapAlignment === 'space-between'; sendCommand('sketch-stack-wrap-between') } },
+          { id: 'sketch-stack-wrap-evenly', label: 'Space Evenly', type: 'checkbox', checked: sketchStackState?.wrapAlignment === 'space-evenly', click: item => { if (item) item.checked = sketchStackState?.wrapAlignment === 'space-evenly'; sendCommand('sketch-stack-wrap-evenly') } },
+          { id: 'sketch-stack-wrap-around', label: 'Space Around', type: 'checkbox', checked: sketchStackState?.wrapAlignment === 'space-around', click: item => { if (item) item.checked = sketchStackState?.wrapAlignment === 'space-around'; sendCommand('sketch-stack-wrap-around') } },
         ] },
-        { label: 'Include Borders', type: 'checkbox', checked: !!sketchStackState?.includeBorders, click: item => { if (item) item.checked = !!sketchStackState?.includeBorders; sendCommand('sketch-stack-include-borders') } },
+        { id: 'sketch-stack-include-borders', label: 'Include Borders', type: 'checkbox', checked: !!sketchStackState?.includeBorders, click: item => { if (item) item.checked = !!sketchStackState?.includeBorders; sendCommand('sketch-stack-include-borders') } },
         { label: 'Layering', submenu: [
-          { label: 'First on top', type: 'checkbox', checked: sketchStackState?.layering === 'first-on-top', click: item => { if (item) item.checked = sketchStackState?.layering === 'first-on-top'; sendCommand('sketch-stack-layering-first') } },
-          { label: 'Last on top', type: 'checkbox', checked: sketchStackState?.layering === 'last-on-top', click: item => { if (item) item.checked = sketchStackState?.layering === 'last-on-top'; sendCommand('sketch-stack-layering-last') } },
+          { id: 'sketch-stack-layering-first', label: 'First on top', type: 'checkbox', checked: sketchStackState?.layering === 'first-on-top', click: item => { if (item) item.checked = sketchStackState?.layering === 'first-on-top'; sendCommand('sketch-stack-layering-first') } },
+          { id: 'sketch-stack-layering-last', label: 'Last on top', type: 'checkbox', checked: sketchStackState?.layering === 'last-on-top', click: item => { if (item) item.checked = sketchStackState?.layering === 'last-on-top'; sendCommand('sketch-stack-layering-last') } },
         ] },
         { label: 'Remove Stack Layout', accelerator: 'CmdOrCtrl+Alt+L', registerAccelerator: false, click: () => sendCommand('remove-auto-layout') },
       ] },
@@ -665,10 +802,10 @@ export function buildSketchMenus({
         { label: 'Section', click: () => sendCommand('sketch-container-section') },
         { type: 'separator' },
         { label: 'Set as Template', click: () => sendCommand('sketch-toggle-template') },
-        { label: 'Set as Thumbnail', type: 'checkbox', checked: sketchThumbnailChecked,
+        { id: 'sketch-set-thumbnail', label: 'Set as Thumbnail', type: 'checkbox', checked: sketchThumbnailChecked,
           click: item => { if (item) item.checked = sketchThumbnailChecked; sendCommand('sketch-set-thumbnail') } },
       ] },
-      { label: 'Fit Layers to Pixel Bounds', type: 'checkbox', checked: !!sketchView?.pixelFitting,
+      { id: 'sketch-view-pixel-fitting', label: 'Fit Layers to Pixel Bounds', type: 'checkbox', checked: !!sketchView?.pixelFitting,
         ...(platform === 'darwin' ? { accelerator: 'Control+Command+X' } : {}), registerAccelerator: false,
         click: item => { if (item) item.checked = !!sketchView?.pixelFitting; sendCommand('toggle-pixel-snapping') } },
       { type: 'separator' },

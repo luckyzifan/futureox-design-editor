@@ -17,6 +17,7 @@ type AssetGroup = {
   key: string
   name: string
   kind: 'set' | 'folder'
+  setId?: string
   items: DesignNode[]
 }
 
@@ -47,7 +48,7 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
   const [renamingId, setRenamingId] = useState<string | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
   const [menu, setMenu] = useState<{
-    id: string; point: { x: number; y: number }; trigger: HTMLButtonElement
+    id: string; targetId: string; point: { x: number; y: number }; trigger: HTMLButtonElement
     document: string; page: string; session: number
   } | null>(null)
   const doc = editor.state.doc
@@ -79,7 +80,7 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
         const key = `set:${setNode.id}`
         const existing = bySet.get(key)
         if (existing) existing.items.push(item)
-        else bySet.set(key, { key, name: setNode.name, kind: 'set', items: [item] })
+        else bySet.set(key, { key, name: setNode.name, kind: 'set', setId: setNode.id, items: [item] })
         continue
       }
       const lastSlash = item.name.lastIndexOf('/')
@@ -102,10 +103,11 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
     return { setCards: [...bySet.values()], folders: folderGroups, singles: ungrouped }
   }, [indexedSources, search])
   const currentMenu = menu && editor.sessionGeneration === menu.session &&
-    doc.id === menu.document && editor.state.page === menu.page && doc.nodes[menu.id]?.component ? menu : null
-  const openMenu = (id: string, trigger: HTMLButtonElement, x: number, y: number) => {
+    doc.id === menu.document && editor.state.page === menu.page &&
+    doc.nodes[menu.id]?.component && doc.nodes[menu.targetId] ? menu : null
+  const openMenu = (id: string, trigger: HTMLButtonElement, x: number, y: number, targetId = id) => {
     cancelComponentPlacement(editor)
-    setMenu({ id, trigger, point: { x, y }, document: doc.id, page: editor.state.page, session: editor.sessionGeneration })
+    setMenu({ id, targetId, trigger, point: { x, y }, document: doc.id, page: editor.state.page, session: editor.sessionGeneration })
   }
   const place = async () => {
     setMenu(null)
@@ -127,7 +129,7 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
   }
   const beginRenameAsset = () => {
     if (!currentMenu) return
-    const target = editor.state.doc.nodes[currentMenu.id]
+    const target = editor.state.doc.nodes[currentMenu.targetId]
     setMenu(null)
     if (!target || target.locked || editor.state.busy || editor.interactionActive) return
     setRenamingId(target.id)
@@ -146,7 +148,7 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
   }
   const duplicateAsset = () => {
     if (!currentMenu) return
-    const id = currentMenu.id
+    const id = currentMenu.targetId
     const target = editor.state.doc.nodes[id]
     setMenu(null)
     if (!target || target.locked || editor.state.busy || editor.interactionActive) return
@@ -166,42 +168,43 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
   }
   const deleteAsset = () => {
     if (!currentMenu) return
-    const id = currentMenu.id
+    const id = currentMenu.targetId
     const target = editor.state.doc.nodes[id]
     setMenu(null)
     if (!target || target.locked || editor.state.busy || editor.interactionActive) return
     editor.removeNodes([id], '删除组件')
   }
+  const renderRenameForm = (id: string, item: DesignNode) => (
+    <div key={id} className="component-asset component-asset-renaming" data-testid="asset-rename-form">
+      <ComponentMiniPreview doc={doc} item={item} />
+      <input
+        type="text"
+        autoFocus
+        aria-label={locale === 'en' ? 'Rename component' : '重命名组件'}
+        value={renameDraft}
+        maxLength={200}
+        onFocus={event => event.currentTarget.select()}
+        onChange={event => setRenameDraft(event.currentTarget.value)}
+        onBlur={() => commitRenameAsset(id)}
+        onKeyDown={event => {
+          event.stopPropagation()
+          if (event.key === 'Enter') {
+            event.preventDefault()
+            commitRenameAsset(id)
+          } else if (event.key === 'Escape') {
+            event.preventDefault()
+            setRenamingId(null)
+          }
+        }}
+      />
+    </div>
+  )
   const renderCard = (n: DesignNode, groupedPrefix?: string) => {
     const shortName = groupedPrefix && n.name.startsWith(groupedPrefix)
       ? n.name.slice(groupedPrefix.length).replace(/^[\s/=-]+/, '') || n.name
       : n.name
     if (renamingId === n.id) {
-      return (
-        <div key={n.id} className="component-asset component-asset-renaming" data-testid="asset-rename-form">
-          <ComponentMiniPreview doc={doc} item={n} />
-          <input
-            type="text"
-            autoFocus
-            aria-label={locale === 'en' ? 'Rename component' : '重命名组件'}
-            value={renameDraft}
-            maxLength={200}
-            onFocus={event => event.currentTarget.select()}
-            onChange={event => setRenameDraft(event.currentTarget.value)}
-            onBlur={() => commitRenameAsset(n.id)}
-            onKeyDown={event => {
-              event.stopPropagation()
-              if (event.key === 'Enter') {
-                event.preventDefault()
-                commitRenameAsset(n.id)
-              } else if (event.key === 'Escape') {
-                event.preventDefault()
-                setRenamingId(null)
-              }
-            }}
-          />
-        </div>
-      )
+      return renderRenameForm(n.id, n)
     }
     return (
     <button
@@ -271,10 +274,11 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
       {setCards.map(group => {
         const representative = group.items[0]
         if (!representative) return null
+        const setId = group.setId ?? representative.id
         const badgeText = ({ en: `${group.items.length} ${group.items.length === 1 ? 'variant' : 'variants'}`, 'zh-CN': `${group.items.length} 个变体` })[locale]
         return (
           <div key={group.key} className="component-set-group" data-testid="component-set-group" data-asset-kind="component-set">
-            <button
+            {renamingId === setId ? renderRenameForm(setId, representative) : <button
               type="button"
               className="component-asset has-preview"
               draggable
@@ -282,7 +286,7 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
               onContextMenu={event => {
                 event.preventDefault()
                 event.stopPropagation()
-                openMenu(representative.id, event.currentTarget, event.clientX, event.clientY)
+                openMenu(representative.id, event.currentTarget, event.clientX, event.clientY, setId)
               }}
               onDragStart={e => {
                 beginComponentDrag(editor, representative.id)
@@ -297,7 +301,7 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
                 <strong title={group.name} data-component-icon="main"><span aria-hidden="true">❖</span> {group.name}</strong>
                 <span className="component-variant-badge" data-testid="component-variant-badge">{badgeText}</span>
               </span>
-            </button>
+            </button>}
           </div>
         )
       })}
@@ -332,7 +336,7 @@ export function AssetsPanel({ editor, onOpenLibraries }: { editor: Editor; onOpe
       {singles.map(item => renderCard(item))}
       </div>
       {currentMenu && (() => {
-        const assetNode = doc.nodes[currentMenu.id]
+        const assetNode = doc.nodes[currentMenu.targetId]
         const assetLocked = !assetNode || assetNode.locked || editor.state.busy || editor.interactionActive
         return <ActionContextMenu className="asset-context-menu" point={currentMenu.point} returnFocus={currentMenu.trigger}
           label={tr('组件操作')} onClose={() => setMenu(null)}>

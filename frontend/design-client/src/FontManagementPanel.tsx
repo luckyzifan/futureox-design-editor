@@ -2,9 +2,6 @@ import { usePropertyText, fontEditStatus, propertyStatusText, type PropertyStatu
 import { useMemo, useRef, useState } from 'react'
 import { useEditorPanelSlice } from './editor-selectors'
 import type { Editor } from './engine'
-import type { DesignDocument } from './model'
-import { documentTransitionNodeIds } from './document-patch'
-import { immutableDocument } from './immutable-document'
 import { SystemFontPicker } from './SystemFontPicker'
 import { AppSelect } from './AppSelect'
 import { resolveFontStyleResource, useHostLocalFonts } from './FigmaFontPicker'
@@ -18,33 +15,26 @@ import {
   removeEmbeddedFont,
   replaceFontReferences,
   searchFontChoices,
-  unmatchedEditableSourceFontRequests,
+  unmatchedEditableSourceFontUsage,
 } from './font-management'
 import { abeezeeAbsentFaceDiagnosis, resolveListedFace } from './font-catalog'
 import { bundledImportFonts, loadBundledCjkTypeface, loadBundledTypeface } from './bundled-import-fonts'
 import { bundledCjkFaceById, documentFontBudgetAllows } from './bundled-cjk-fonts'
 import { suggestDocumentFont, substituteMissingFonts, suggestionNote, type FontDecision } from './font-substitution'
 import { commitPendingEdits } from './pending-edits'
-import type { FontResource, SourceFontRequest } from './font-matching'
+import type { FontResource } from './font-matching'
 import type { LocalFontItem } from './font-family-groups'
 import { fontAccessStatus } from './SystemFontPicker'
 
 const LOCAL_FONT_PREFIX = 'local:'
 const BUNDLED_FONT_PREFIX = 'bundled:'
+const MAX_DOCUMENT_FONT_OPTIONS = 16
+const MAX_LOCAL_FONT_OPTIONS = 12
+const MAX_BUNDLED_FONT_OPTIONS = 12
+const MAX_MISSING_ROWS = 8
 const localFontChoice = (font: LocalFontItem) => `${LOCAL_FONT_PREFIX}${font.id}`
 const localFontLabel = (font: LocalFontItem) => `${font.family}${font.style ? ` · ${font.style}` : ''}`
 const bundledFontChoice = (sha: string) => `${BUNDLED_FONT_PREFIX}${sha}-0`
-
-function hasFontSourceRelevantChange(before: DesignDocument, after: DesignDocument, changed: ReadonlySet<string>): boolean {
-  for (const id of changed) {
-    const a = before.nodes[id], b = after.nodes[id]
-    if (!a || !b) return true
-    if (a.kind !== b.kind || a.locked !== b.locked || a.children !== b.children ||
-        a.styleRefs !== b.styleRefs || a.instance !== b.instance || a.instanceOrigin !== b.instanceOrigin ||
-        a.textStyle !== b.textStyle || a.textRuns !== b.textRuns) return true
-  }
-  return false
-}
 
 /** Metadata-only panel: no eager font loading, glyph previews, or camera subscriptions. */
 export function FontManagementPanel({ editor, ids, includeNative = true, detachSharedStyle, onDetachSharedStyleChange }: { editor: Editor; ids?: string[]; includeNative?: boolean; detachSharedStyle?: boolean; onDetachSharedStyleChange?: (value: boolean) => void }) {
@@ -67,24 +57,8 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
   const [missingQuery, setMissingQuery] = useState('')
   const filtered = useMemo(() => searchFontChoices(choices, query), [choices, query])
   const confirming = useRef(false)
-  const missingRequestsCache = useRef<{ doc: DesignDocument; requests: SourceFontRequest[] } | null>(null)
-  const rawMissingRequests = useMemo(() => {
-    const prev = missingRequestsCache.current
-    if (prev && prev.doc === doc) return prev.requests
-    if (prev && import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
-        prev.doc.id === doc.id && prev.doc.pages === doc.pages && prev.doc.designSystem === doc.designSystem &&
-        immutableDocument(prev.doc) && immutableDocument(doc)) {
-      const changed = documentTransitionNodeIds(prev.doc, doc) ?? documentTransitionNodeIds(doc, prev.doc)
-      if (changed && !hasFontSourceRelevantChange(prev.doc, doc, changed)) {
-        missingRequestsCache.current = { doc, requests: prev.requests }
-        return prev.requests
-      }
-    }
-    const requests = unmatchedEditableSourceFontRequests(doc)
-    missingRequestsCache.current = { doc, requests }
-    return requests
-  }, [doc])
-  const localFonts = useHostLocalFonts(rawMissingRequests.length > 0)
+  const rawMissingUsage = useMemo(() => unmatchedEditableSourceFontUsage(doc), [doc])
+  const localFonts = useHostLocalFonts(rawMissingUsage.length > 0)
   const visibleLocalFonts = useMemo(
     () => localFonts.filter(font => !font.family.startsWith('.') && !font.postscript?.startsWith('.')),
     [localFonts],
@@ -105,21 +79,69 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
     if (!q) return visibleLocalFonts
     return visibleLocalFonts.filter(font => `${font.family} ${font.style} ${font.postscript}`.toLowerCase().includes(q))
   }, [missingQuery, visibleLocalFonts])
-  const missing = useMemo(() => {
-    const faces = choices.map(font => ({ id: font.id, family: font.family, style: font.style, postscript: font.postscript }))
-    const unresolved = new Map<string, { references: number; requiresDigest: boolean }>()
-    for (const req of rawMissingRequests) {
-      if (!req.digest && resolveListedFace(req.name, localFonts)) continue
-      const row = unresolved.get(req.name) ?? { references: 0, requiresDigest: false }
-      row.references++
-      row.requiresDigest ||= !!req.digest
-      unresolved.set(req.name, row)
+  const localChoices = useMemo(() => filteredLocalFonts.slice(0, MAX_LOCAL_FONT_OPTIONS), [filteredLocalFonts])
+  const bundledChoiceOptions = useMemo(
+    () => bundledChoices.slice(0, MAX_BUNDLED_FONT_OPTIONS),
+    [bundledChoices],
+  )
+  const documentChoices = useMemo(() => choices.slice(0, MAX_DOCUMENT_FONT_OPTIONS), [choices])
+  const documentChoicesFor = (...preferred: string[]) => {
+    const extras = preferred
+      .map(id => choices.find(font => font.id === id))
+      .filter((font): font is (typeof choices)[number] => !!font && !documentChoices.includes(font))
+    return extras.length ? [...extras, ...documentChoices] : documentChoices
+  }
+  const localChoiceFor = (choice: string) => {
+    if (!choice.startsWith(LOCAL_FONT_PREFIX)) return localChoices
+    const selected = localFonts.find(font => localFontChoice(font) === choice)
+    if (selected && !localChoices.includes(selected)) return [selected, ...localChoices]
+    return localChoices
+  }
+  const bundledChoicesFor = (choice: string) => {
+    if (!choice.startsWith(BUNDLED_FONT_PREFIX) || bundledChoiceOptions.some(entry => entry.choice === choice)) {
+      return bundledChoiceOptions
     }
-    return Array.from(unresolved, ([name, usage]) => ({
-      name, ...usage, suggestion: suggestDocumentFont(name, faces),
-    }))
-  }, [choices, localFonts, rawMissingRequests])
-  const fontAudit = useMemo(() => auditDocumentFonts(doc), [doc.fonts, doc.nodes, doc.designSystem])
+    const face = bundledImportFonts.find(item => bundledFontChoice(item.sha) === choice)
+    if (!face) return bundledChoiceOptions
+    return [{
+      choice,
+      fontId: `${face.sha}-0`,
+      label: `${face.family} · ${face.style}`,
+      search: `${face.family} ${face.style} ${face.postscript}`.toLowerCase(),
+    }, ...bundledChoiceOptions]
+  }
+  const faces = useMemo(
+    () => choices.map(font => ({ id: font.id, family: font.family, style: font.style, postscript: font.postscript })),
+    [choices],
+  )
+  const missing = useMemo(() => {
+    const rows: { name: string; references: number; requiresDigest: boolean; suggestion: ReturnType<typeof suggestDocumentFont> }[] = []
+    for (const usage of rawMissingUsage) {
+      const plain = usage.references - usage.digestReferences
+      const resolved = plain > 0 && !!resolveListedFace(usage.name, localFonts)
+      const references = resolved ? usage.digestReferences : usage.references
+      if (!references) continue
+      rows.push({
+        name: usage.name,
+        references,
+        requiresDigest: usage.digestReferences > 0,
+        suggestion: suggestDocumentFont(usage.name, faces),
+      })
+    }
+    return rows
+  }, [faces, localFonts, rawMissingUsage])
+  const visibleMissing = missing.slice(0, MAX_MISSING_ROWS)
+  const hiddenMissing = missing.length - visibleMissing.length
+  const fontTotals = useMemo(() => {
+    let bytes = 0
+    const fonts = Object.values(doc.fonts ?? {})
+    for (const font of fonts) bytes += base64DecodedByteLength(font.data)
+    return { count: fonts.length, bytes }
+  }, [doc.fonts])
+  const fontAudit = useMemo(
+    () => (auditOpen ? auditDocumentFonts(doc) : undefined),
+    [auditOpen, doc.fonts, doc.nodes, doc.designSystem],
+  )
   const localFontForChoice = (choice: string) => {
     if (!choice.startsWith(LOCAL_FONT_PREFIX)) return undefined
     return localFonts.find(font => localFontChoice(font) === choice)
@@ -274,7 +296,7 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
         value={missingQuery}
         onChange={event => setMissingQuery(event.currentTarget.value)}
       />
-      {missing.map(item => {
+      {visibleMissing.map(item => {
         const suggestion = item.suggestion
         const note = suggestionNote(suggestion.kind, suggestion.scripts)
         const absent = abeezeeAbsentFaceDiagnosis(item.name)
@@ -286,7 +308,10 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
           : note === 'han-variant' ? tr('内置 Noto Sans SC。繁体、日文或韩文可能显示简体字形') : tr('没有同名字体。内置 Noto Sans SC 能显示文字，但字宽和字形会不同')
         const selectedReplacement = replacementFor(item)
         const suggestedId = suggestion.fontId || 'default'
-        const hasSuggestedChoice = choices.some(font => font.id === suggestedId)
+        const rowDocumentChoices = documentChoicesFor(selectedReplacement, suggestedId)
+        const rowHasSuggestedChoice = rowDocumentChoices.some(font => font.id === suggestedId)
+        const rowLocalChoices = localChoiceFor(selectedReplacement)
+        const rowBundledChoices = bundledChoicesFor(selectedReplacement)
         return <div key={item.name} style={{ display: 'flex', justifyContent: 'space-between', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
           <span style={{ overflowWrap: 'anywhere' }}>{item.name}<br /><small>{label}</small><br />
             <small>{locale === 'en'
@@ -304,28 +329,28 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
               setMissingOverrides(prev => ({ ...prev, [item.name]: nextFontId }))
             }}
           >
-            {!hasSuggestedChoice && (
+            {!rowHasSuggestedChoice && (
               <option value={suggestedId}>
                 {suggestion.family || suggestedId}{locale === 'en' ? ' (Suggested)' : '（建议）'}
               </option>
             )}
-            {choices.map(font => (
+            {rowDocumentChoices.map(font => (
               <option key={font.id} value={font.id}>
                 {font.family}{font.style ? ` · ${font.style}` : ''}
               </option>
             ))}
-            {bundledChoices.length > 0 && (
+            {rowBundledChoices.length > 0 && (
               <optgroup label={({ en: 'Built-in fonts', 'zh-CN': '内置字体' } as const)[locale]}>
-                {bundledChoices.map(entry => (
+                {rowBundledChoices.map(entry => (
                   <option key={entry.choice} value={entry.choice}>
                     {entry.label}
                   </option>
                 ))}
               </optgroup>
             )}
-            {filteredLocalFonts.length > 0 && (
+            {rowLocalChoices.length > 0 && (
               <optgroup label={tr('本机字体')}>
-                {filteredLocalFonts.map(font => (
+                {rowLocalChoices.map(font => (
                   <option key={localFontChoice(font)} value={localFontChoice(font)}>
                     {localFontLabel(font)}
                   </option>
@@ -336,15 +361,18 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
           <button type="button" onClick={() => void confirmMissing([item])}>{tr('替换这一项')}</button>
         </div>
       })}
+      {hiddenMissing > 0 && <small>{locale === 'en'
+        ? `Showing ${visibleMissing.length} of ${missing.length} missing fonts. Use Replace all with suggestions to confirm the rest.`
+        : `仅显示前 ${visibleMissing.length} 项，共 ${missing.length} 项缺失字体；可使用「用建议字体替换全部」确认其余项。`}</small>}
       <button type="button" onClick={() => void confirmMissing(missing)}>{tr('用建议字体替换全部')}</button>
     </details>}
     <details data-testid="embedded-fonts-audit" open={auditOpen}>
       <summary className="embedded-fonts-audit-summary" onClick={event => { event.preventDefault(); setAuditOpen(value => !value) }}>
         {locale === 'en'
-          ? `Document & embedded fonts (${fontAudit.totalEmbeddedCount} embedded · ${formatFontByteSize(fontAudit.totalEmbeddedBytes)})`
-          : `文档与嵌入字体审计（${fontAudit.totalEmbeddedCount} 已嵌入 · ${formatFontByteSize(fontAudit.totalEmbeddedBytes)}）`}
+          ? `Document & embedded fonts (${fontTotals.count} embedded · ${formatFontByteSize(fontTotals.bytes)})`
+          : `文档与嵌入字体审计（${fontTotals.count} 已嵌入 · ${formatFontByteSize(fontTotals.bytes)}）`}
       </summary>
-      {auditOpen && <div className="embedded-fonts-audit-body" style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
+      {auditOpen && fontAudit && <div className="embedded-fonts-audit-body" style={{ display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 }}>
         <small role="note" data-testid="font-license-notice">
           {locale === 'en'
             ? 'License notice: only embed fonts you are licensed to redistribute in .fd / .sketch files.'

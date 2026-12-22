@@ -96,6 +96,24 @@ test('the startup chooser can switch layouts without opening or creating a docum
   await act(async () => { interfacePreference.set(preferences); shortcutPreference.set(profile) })
  }
 })
+test('Home keeps the layout switcher available and shows the live mode after returning from Sketch', async () => {
+ const preferences = interfacePreference.getSnapshot()
+ const profile = shortcutPreference.getSnapshot()
+ try {
+  await act(async () => { interfacePreference.set({ uiMode: 'sketch' }); root.render(<Harness chooseLayout={false} />) })
+  expect(document.querySelector('.local-home-layout-choice')).toBeNull()
+  await act(async () => { root.render(<Harness chooseLayout />) })
+  expect(document.querySelector('.local-home-layout-choice')).not.toBeNull()
+  expect(home()?.getAttribute('data-ui-mode')).toBe('sketch')
+  expect(button('Sketch').getAttribute('aria-pressed')).toBe('true')
+  await act(async () => button('Figma').click())
+  expect(interfacePreference.getSnapshot().uiMode).toBe('figma')
+  expect(home()?.getAttribute('data-ui-mode')).toBe('figma')
+  expect(button('Figma').getAttribute('aria-pressed')).toBe('true')
+ } finally {
+  await act(async () => { interfacePreference.set(preferences); shortcutPreference.set(profile) })
+ }
+})
 test('Home to editor and back preserves real document/page/selection/view and does not remount editor',async()=>{
  const before=editor.state;await render();const shell=document.querySelector('.editor-workspace');expect(shell?.hasAttribute('inert')).toBe(true);expect(document.querySelector('[data-testid="editor-retained"]')).toBeNull();expect(mounts).toBe(0)
  await act(async()=>button('继续编辑').click());expect(home()).toBeNull();expect(shell?.hasAttribute('inert')).toBe(false);expect(editor.state).toBe(before);expect(mounts).toBe(1)

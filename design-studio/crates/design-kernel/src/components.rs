@@ -6,11 +6,15 @@ use crate::{
     layout,
     scene::{Document, Node},
 };
-use serde::{Deserialize, Serialize};
+use serde::de::{MapAccess, Visitor};
+use serde::ser::SerializeMap;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt;
+use std::ops::{Deref, DerefMut};
 
 pub type Overrides = BTreeMap<String, BTreeMap<String, Value>>;
 #[cfg(test)]
@@ -277,7 +281,134 @@ pub struct Property {
     /// (`variantId -> [componentKey, ...]`).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub variant_targets: BTreeMap<String, Vec<String>>,
+    /// Per-variant authored starting values preserved when a property is
+    /// created across variants with different existing content.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub variant_values: BTreeMap<String, Value>,
     pub default_value: Value,
+}
+/// Property map that preserves authored key order across JSON/kernel
+/// roundtrips. Order is part of the document identity for property panels.
+#[derive(Clone, Debug, Default)]
+pub struct OrderedPropertyMap {
+    map: BTreeMap<String, Property>,
+    order: Vec<String>,
+}
+impl OrderedPropertyMap {
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+    pub fn insert(&mut self, key: String, value: Property) -> Option<Property> {
+        if !self.map.contains_key(&key) {
+            self.order.push(key.clone());
+        }
+        self.map.insert(key, value)
+    }
+    pub fn remove(&mut self, key: &str) -> Option<Property> {
+        self.order.retain(|k| k != key);
+        self.map.remove(key)
+    }
+    pub fn clear(&mut self) {
+        self.order.clear();
+        self.map.clear();
+    }
+    pub fn entry_or_insert_with(
+        &mut self,
+        key: String,
+        value: impl FnOnce() -> Property,
+    ) -> &mut Property {
+        if !self.map.contains_key(&key) {
+            self.order.push(key.clone());
+        }
+        self.map.entry(key).or_insert_with(value)
+    }
+    pub fn to_map(&self) -> BTreeMap<String, Property> {
+        self.map.clone()
+    }
+}
+impl Deref for OrderedPropertyMap {
+    type Target = BTreeMap<String, Property>;
+    fn deref(&self) -> &Self::Target {
+        &self.map
+    }
+}
+impl DerefMut for OrderedPropertyMap {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.map
+    }
+}
+impl From<BTreeMap<String, Property>> for OrderedPropertyMap {
+    fn from(map: BTreeMap<String, Property>) -> Self {
+        Self {
+            order: map.keys().cloned().collect(),
+            map,
+        }
+    }
+}
+impl PartialEq for OrderedPropertyMap {
+    fn eq(&self, other: &Self) -> bool {
+        self.map == other.map && self.order == other.order
+    }
+}
+impl PartialEq<BTreeMap<String, Property>> for OrderedPropertyMap {
+    fn eq(&self, other: &BTreeMap<String, Property>) -> bool {
+        self.map == *other
+    }
+}
+impl<'a> IntoIterator for &'a OrderedPropertyMap {
+    type Item = (&'a String, &'a Property);
+    type IntoIter = std::collections::btree_map::Iter<'a, String, Property>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.map.iter()
+    }
+}
+impl IntoIterator for OrderedPropertyMap {
+    type Item = (String, Property);
+    type IntoIter = std::collections::btree_map::IntoIter<String, Property>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.map.into_iter()
+    }
+}
+impl Serialize for OrderedPropertyMap {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut map = serializer.serialize_map(Some(self.map.len()))?;
+        let mut seen = BTreeSet::new();
+        for key in &self.order {
+            if let Some(value) = self.map.get(key)
+                && seen.insert(key.as_str())
+            {
+                map.serialize_entry(key, value)?;
+            }
+        }
+        for (key, value) in &self.map {
+            if !seen.contains(key.as_str()) {
+                map.serialize_entry(key, value)?;
+            }
+        }
+        map.end()
+    }
+}
+impl<'de> Deserialize<'de> for OrderedPropertyMap {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct PropertyMapVisitor;
+        impl<'de> Visitor<'de> for PropertyMapVisitor {
+            type Value = OrderedPropertyMap;
+            fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
+                formatter.write_str("a component property map")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut access: A) -> Result<Self::Value, A::Error> {
+                let mut out = OrderedPropertyMap::default();
+                while let Some((key, value)) = access.next_entry::<String, Property>()? {
+                    out.insert(key, value);
+                }
+                Ok(out)
+            }
+        }
+        deserializer.deserialize_map(PropertyMapVisitor)
+    }
 }
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -292,8 +423,8 @@ pub struct Component {
     pub slots: BTreeMap<String, Slot>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub variants: BTreeMap<String, String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub properties: BTreeMap<String, Property>,
+    #[serde(default, skip_serializing_if = "OrderedPropertyMap::is_empty")]
+    pub properties: OrderedPropertyMap,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
     #[serde(
@@ -581,7 +712,7 @@ fn effective_properties_in<'a>(
     let Some(comp) = &comp_node.component else {
         return Ok(BTreeMap::new());
     };
-    let mut out = comp.properties.clone();
+    let mut out = comp.properties.to_map();
     let Some(set) = set_of() else {
         return Ok(out);
     };
@@ -598,6 +729,9 @@ fn effective_properties_in<'a>(
     };
     for (prop_id, set_prop) in &set.component_set_properties {
         let mut resolved = set_prop.clone();
+        if let Some(value) = set_prop.variant_values.get(component_id) {
+            resolved.default_value = value.clone();
+        }
         if let Some(targets) = set_prop.variant_targets.get(component_id)
             && !targets.is_empty()
         {
@@ -1013,6 +1147,10 @@ fn validated_templates(d: &Document) -> Result<ValidatedTemplates<'_>, String> {
                     || p.preferred_values
                         .iter()
                         .any(|v| v.is_empty() || v.len() > 256)
+                    || p.variant_values.len() > 128
+                    || p.variant_values.iter().any(|(variant_id, value)| {
+                        !member_ids.contains(variant_id.as_str()) || !property_value(d, p, value)
+                    })
                 {
                     return Err("Invalid component set property binding".into());
                 }

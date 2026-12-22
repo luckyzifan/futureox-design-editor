@@ -187,15 +187,19 @@ pub fn import_any(bytes: &[u8]) -> Result<Document> {
     ))
 }
 
+#[path = "sketch_gradient_export.rs"]
+mod sketch_gradient_export;
+use sketch_gradient_export::*;
 #[path = "sketch_styles.rs"]
 mod sketch_styles;
 use sketch_styles::*;
 pub(crate) use sketch_styles::{
-    FADE_WARNING, SketchProgressiveBlur, legacy_sketch_group_blur, sketch_blur_enabled,
-    sketch_blurs, sketch_border_weights, sketch_center_dashes, sketch_container_corners,
-    sketch_fixed_line_baseline, sketch_frame_background_already_in_style, sketch_glass,
-    sketch_progressive_blur, sketch_radius, sketch_rectangle_style, sketch_smooth_corner_value,
-    sketch_style_miter_limit, sketch_vertical_alignment,
+    FADE_WARNING, SketchProgressiveBlur, blend_of as sketch_blend_of, legacy_sketch_group_blur,
+    marker_of as sketch_marker_of, sketch_blur_enabled, sketch_blurs, sketch_border_weights,
+    sketch_center_dashes, sketch_container_corners, sketch_fixed_line_baseline,
+    sketch_frame_background_already_in_style, sketch_glass, sketch_progressive_blur,
+    sketch_radius, sketch_rectangle_style, sketch_smooth_corner_value, sketch_style_miter_limit,
+    sketch_vertical_alignment,
 };
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod archive_image_tests;
@@ -901,7 +905,7 @@ impl<'a> Importer<'a> {
                 parts
                     .iter()
                     .filter_map(Value::as_f64)
-                    .filter(|v| *v > 0.)
+                    .filter(|v| v.is_finite() && *v >= 0.)
                     .map(|v| format!("{v}"))
                     .collect::<Vec<_>>()
                     .join(",")
@@ -985,6 +989,55 @@ impl<'a> Importer<'a> {
         skip_legacy_group_blur: bool,
     ) -> Vec<Effect> {
         let mut out = Vec::new();
+        // Sketch's Color Adjust runs on layer content before shadows/blur, so
+        // keep it first in the effect stack; effects after it (notably colored
+        // outer shadows) must not be desaturated by the content adjustment.
+        if let Some(controls) = style
+            .get("colorControls")
+            .filter(|c| allow_color_controls && bool_at(c, "isEnabled"))
+        {
+            let controls = crate::color_controls::ColorControls {
+                space: Some(self.color_space),
+                brightness: f64_at(controls, "brightness"),
+                contrast: controls
+                    .get("contrast")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(1.),
+                saturation: controls
+                    .get("saturation")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(1.),
+                hue: f64_at(controls, "hue"),
+            };
+            if controls.validate() {
+                out.push(Effect {
+                    id: String::new(),
+                    kind: "color-controls".into(),
+                    visible: true,
+                    radius: 0.,
+                    x: 0.,
+                    y: 0.,
+                    spread: 0.,
+                    color: "#000000".into(),
+                    opacity: 1.,
+                    blend: "normal".into(),
+                    amount: 0.,
+                    glass: None,
+                    texture: None,
+                    noise: None,
+                    gradient_blur: None,
+                    inactive_gradient_blur: None,
+                    show_shadow_behind_node: None,
+                    shadow_knockout: false,
+                    sketch_shadow_offset: false,
+                    sketch_backdrop: false,
+                    color_controls: Some(controls),
+                    zoom_blur: None,
+                    motion_angle: 0.,
+                    motion_zoom_origin: None,
+                });
+            }
+        }
         let mut push_shadow = |parts: Vec<&Value>, inner: bool| {
             let ordered: Vec<&Value> = if inner {
                 parts
@@ -1179,52 +1232,6 @@ impl<'a> Importer<'a> {
                         },
                     });
                 }
-            }
-        }
-        if let Some(controls) = style
-            .get("colorControls")
-            .filter(|c| allow_color_controls && bool_at(c, "isEnabled"))
-        {
-            let controls = crate::color_controls::ColorControls {
-                space: Some(self.color_space),
-                brightness: f64_at(controls, "brightness"),
-                contrast: controls
-                    .get("contrast")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(1.),
-                saturation: controls
-                    .get("saturation")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(1.),
-                hue: f64_at(controls, "hue"),
-            };
-            if controls.validate() {
-                out.push(Effect {
-                    id: String::new(),
-                    kind: "color-controls".into(),
-                    visible: true,
-                    radius: 0.,
-                    x: 0.,
-                    y: 0.,
-                    spread: 0.,
-                    color: "#000000".into(),
-                    opacity: 1.,
-                    blend: "normal".into(),
-                    amount: 0.,
-                    glass: None,
-                    texture: None,
-                    noise: None,
-                    gradient_blur: None,
-                    inactive_gradient_blur: None,
-                    show_shadow_behind_node: None,
-                    shadow_knockout: false,
-                    sketch_shadow_offset: false,
-                    sketch_backdrop: false,
-                    color_controls: Some(controls),
-                    zoom_blur: None,
-                    motion_angle: 0.,
-                    motion_zoom_origin: None,
-                });
             }
         }
         out
@@ -2197,30 +2204,79 @@ impl<'a> Importer<'a> {
                     }
                     let is_open = sketch_bool(path_field("isClosed")) == Some(false);
                     let mut corners_modeled = false;
-                    if any_corner_radius
-                        && !is_open
+                    let closed_ring = !is_open
                         && node.width > 1e-6
                         && node.height > 1e-6
                         && points.len() >= 3
-                        && let Some(filleted) = fillet_sketch_shape_path(
-                            &network,
-                            &corner_radii,
-                            [node.width, node.height],
-                            node.smoothing,
-                        )
-                    {
-                        if let Ok(raw_points) = serde_json::to_string(points)
-                            && let Ok(sig) = serde_json::to_string(&filleted)
-                        {
-                            node.bindings.insert(
-                                "sketchSourceRoundedPath".into(),
-                                json!({"points": raw_points, "network": sig}).to_string(),
-                            );
+                        && network.vertices.len() == network.edges.len()
+                        && corner_radii
+                            .iter()
+                            .all(|radius| radius.is_finite() && (0. ..=1e7).contains(radius));
+                    // A native Sketch shapePath keeps its authored anchor
+                    // count. Model closed per-point radii as editable
+                    // cornerSource geometry (4 points + radii + curveModes)
+                    // instead of baking fillets into extra zero-radius points.
+                    if any_corner_radius && closed_ring && node.smoothing.is_finite() {
+                        let mut pixel_network = network.clone();
+                        for vertex in &mut pixel_network.vertices {
+                            vertex.x *= node.width;
+                            vertex.y *= node.height;
                         }
-                        network = filleted;
-                        corners_modeled = true;
+                        for edge in &mut pixel_network.edges {
+                            for handle in [&mut edge.c1, &mut edge.c2].into_iter().flatten() {
+                                handle.x *= node.width;
+                                handle.y *= node.height;
+                            }
+                        }
+                        let smoothing = node.smoothing.clamp(0., 1.);
+                        let smoothings = vec![smoothing; pixel_network.vertices.len()];
+                        if let Ok(Some(mut geometry)) = crate::fig_geometry::corner_geometry(
+                            &pixel_network,
+                            &corner_radii,
+                            &smoothings,
+                        ) {
+                            geometry.corner_source = Some(
+                                crate::vector_geometry::CornerSource {
+                                    network: pixel_network,
+                                    radii: corner_radii.clone(),
+                                    smoothing,
+                                    smoothings: None,
+                                    scale: [1., 1.],
+                                }
+                                .into(),
+                            );
+                            node.vector_geometry = Some(geometry.into());
+                            node.network = None;
+                            node.bindings.remove("sketchNormalizedCoordinates");
+                            corners_modeled = true;
+                        }
                     }
-                    node.network = Some((network).into());
+                    if !corners_modeled {
+                        if any_corner_radius
+                            && !is_open
+                            && node.width > 1e-6
+                            && node.height > 1e-6
+                            && points.len() >= 3
+                            && let Some(filleted) = fillet_sketch_shape_path(
+                                &network,
+                                &corner_radii,
+                                [node.width, node.height],
+                                node.smoothing,
+                            )
+                        {
+                            if let Ok(raw_points) = serde_json::to_string(points)
+                                && let Ok(sig) = serde_json::to_string(&filleted)
+                            {
+                                node.bindings.insert(
+                                    "sketchSourceRoundedPath".into(),
+                                    json!({"points": raw_points, "network": sig}).to_string(),
+                                );
+                            }
+                            network = filleted;
+                            corners_modeled = true;
+                        }
+                        node.network = Some((network).into());
+                    }
                     if any_corner_radius {
                         node.bindings.insert(
                             crate::sketch_keys::POINT_CORNER_RADII.into(),
@@ -4251,6 +4307,8 @@ pub use sketch_symbols::{
 mod sketch_export;
 #[path = "sketch_export_bake.rs"]
 mod sketch_export_bake;
+#[path = "sketch_corner_source.rs"]
+mod sketch_corner_source;
 #[path = "sketch_export_compat.rs"]
 mod sketch_export_compat;
 pub(crate) use sketch_export::text_layout_signature;

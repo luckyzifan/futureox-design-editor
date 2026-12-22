@@ -344,7 +344,7 @@ export function figArchive(bytes: Uint8Array, budget = figArchiveBudget()): Reco
     else inflateFigDeflate(data, entry.expanded, consume)
     if (size !== entry.expanded || crc !== entry.crc) fail('实际长度或 CRC 校验失败')
     if (retain) {
-      const payload = content ?? data.slice()
+      const payload = content ?? data
       if (isCanvas) {
         files['canvas.fig'] = payload
       } else if (isMeta) {

@@ -45,6 +45,9 @@ use std::{collections::BTreeMap, fmt::Write as _, io::Write as _};
 
 #[path = "pdf_fade.rs"]
 mod fade;
+#[path = "pdf_export/omit_fills.rs"]
+mod omit_fills;
+use omit_fills::strip_omitted_frame_fills;
 #[path = "pdf_links.rs"]
 mod links;
 mod num;
@@ -114,6 +117,8 @@ fn encode(
     background: Option<&str>,
     fonts: Option<&Fonts>,
 ) -> Result<Vec<u8>, String> {
+    let stripped = strip_omitted_frame_fills(doc, &[(page_id, None)]);
+    let doc = stripped.as_ref().unwrap_or(doc);
     if ![width, height].iter().all(|v| v.is_finite())
         || width <= 0.
         || height <= 0.
@@ -254,6 +259,17 @@ fn encode_pages(
             }
         }
     }
+    let selections: Vec<(&str, Option<&[String]>)> = pages
+        .iter()
+        .map(|spec| {
+            (
+                spec.page_id.as_str(),
+                (!spec.node_ids.is_empty()).then_some(spec.node_ids.as_slice()),
+            )
+        })
+        .collect();
+    let stripped = strip_omitted_frame_fills(doc, &selections);
+    let doc = stripped.as_ref().unwrap_or(doc);
     let mut pdf = Pdf::with_page_count(pages.len());
     pdf.encoded_p3 = doc.color_management.is_some_and(|s| s.uses_encoded_p3());
     let mut selected_by_page = BTreeMap::<&str, BTreeMap<&str, Option<Transform>>>::new();
@@ -1191,7 +1207,7 @@ fn write_text_operators(
     // and must not become embedded commercial fonts. Check the caller's resolved
     // layout first so text styled with a resolved host system font falls back to
     // outlines using that real face instead of silently substituting Noto Sans SC.
-    if fonts.local_source_fonts_enabled() {
+    if fonts.local_source_fonts_enabled() || fonts.has_builtin_emoji_fallback() {
         let resolved = fonts.node_layout(node, crate::font::node_wrap_limit(node))?;
         if resolved
             .glyphs

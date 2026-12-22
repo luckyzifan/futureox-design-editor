@@ -12,6 +12,7 @@ import { canChangeSketchContainer } from './sketch-sections'
 import { Settings as DocumentSettings, Frame as FrameGlyph, Maximize, LockKeyhole, UnlockKeyhole, RectangleHorizontal, Variable } from 'lucide-react'
 import { SketchLayerStyle } from './SketchLayerStyle'
 import { SketchOffsetPathPanel } from './SketchOffsetPathPanel'
+import { isOffsetPathSupportedNode } from './offset-path-support'
 import { SketchStyleSections } from './SketchStyleSections'
 import { SketchFadeSection, canUseSketchFade, defaultSketchFade } from './SketchFadeSection'
 import { EffectsAddMenu } from './EffectsAddMenu'
@@ -26,6 +27,7 @@ import { propertyUnits, dashInUnits, styleUnitDescription } from './property-uni
 import { UnitNumberField } from './UnitNumberField'
 import { ScaleInspector } from './ScaleInspector'
 import { NodeExportPanel } from './NodeExportPanel'
+import { ErrorBoundary } from './ErrorBoundary'
 import { resourceLimits } from './resource-budget'
 import { nodeRelaunchActions, pageRelaunchActions } from './plugins/rich-host/plugin-data'
 import { setMaskMode } from './mask-mode'
@@ -104,7 +106,7 @@ import {
   RotationAngleField,
   RotationOriginButton,
 } from './inspector-live-controls'
-import { memo, useEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { Plus, Minus, Trash2, ChevronUp, ChevronDown, Eye, EyeOff, Link2, Unlink2, Minimize2, RotateCw, Palette, Crosshair } from 'lucide-react'
 import type { Editor } from './engine'
 import { VectorBrushPanel } from './VectorBrushPanel'
@@ -229,53 +231,35 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     if (spatialOpen && !n?.spatial?.[spatialOpen]) setSpatialOpen(null)
   }, [spatialOpen, n?.spatial])
   const blendMenuLabel = tr('混合模式')
-  useEffect(() => {
-    let previewingMenuBlend = false
-    const clearBlendPreview = () => {
-      if (!previewingMenuBlend) return
-      previewingMenuBlend = false
-      editor.clearTransientPreview()
-    }
-    const onMouseOver = (event: MouseEvent) => {
-      const target = event.target as Element | null
-      const option = target?.closest<HTMLElement>('.menu-select-menu[role="listbox"] [role="option"][data-value]')
-      const menuEl = option?.closest<HTMLElement>('.menu-select-menu[role="listbox"]')
-      if (!option || !menuEl || menuEl.getAttribute('aria-label') !== blendMenuLabel) return
-      const value = option.dataset.value as NodeBlend | undefined
-      if (!value || !editor.state.selection.length) return
-      const validBlend = value === 'pass-through' || blends.includes(value as Blend)
-      if (!validBlend) return
-      previewingMenuBlend = true
-      editor.setTransientPreview(draft => {
-        for (const id of editor.state.selection) {
-          const nodeTarget = draft.nodes[id]
-          if (nodeTarget) nodeTarget.blend = value
-        }
-      })
-    }
-    const onMouseOut = (event: MouseEvent) => {
-      if (!previewingMenuBlend) return
-      const related = event.relatedTarget as Element | null
-      const relatedMenu = related?.closest<HTMLElement>('.menu-select-menu[role="listbox"]')
-      if (relatedMenu && relatedMenu.getAttribute('aria-label') === blendMenuLabel) return
-      clearBlendPreview()
-    }
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') clearBlendPreview()
-    }
-    const onPointerDown = () => { clearBlendPreview() }
-    document.addEventListener('mouseover', onMouseOver, true)
-    document.addEventListener('mouseout', onMouseOut, true)
-    document.addEventListener('keydown', onKeyDown, true)
-    document.addEventListener('pointerdown', onPointerDown, true)
-    return () => {
-      document.removeEventListener('mouseover', onMouseOver, true)
-      document.removeEventListener('mouseout', onMouseOut, true)
-      document.removeEventListener('keydown', onKeyDown, true)
-      document.removeEventListener('pointerdown', onPointerDown, true)
-      clearBlendPreview()
-    }
-  }, [editor, blendMenuLabel])
+  const previewingMenuBlend = useRef(false)
+  const clearBlendPreview = () => {
+    if (!previewingMenuBlend.current) return
+    previewingMenuBlend.current = false
+    editor.clearTransientPreview()
+  }
+  const onBlendMenuMouseOver = (event: React.MouseEvent<HTMLDivElement>) => {
+    const target = event.target as Element | null
+    const option = target?.closest<HTMLElement>('.menu-select-menu[role="listbox"] [role="option"][data-value]')
+    if (!option || event.currentTarget.getAttribute('aria-label') !== blendMenuLabel) return
+    const value = option.dataset.value as NodeBlend | undefined
+    if (!value || !editor.state.selection.length) return
+    const validBlend = value === 'pass-through' || blends.includes(value as Blend)
+    if (!validBlend) return
+    previewingMenuBlend.current = true
+    editor.setTransientPreview(draft => {
+      for (const id of editor.state.selection) {
+        const nodeTarget = draft.nodes[id]
+        if (nodeTarget) nodeTarget.blend = value
+      }
+    })
+  }
+  const onBlendMenuMouseOut = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (!previewingMenuBlend.current) return
+    const related = event.relatedTarget as Node | null
+    if (related instanceof Node && event.currentTarget.contains(related)) return
+    clearBlendPreview()
+  }
+  useEffect(() => () => clearBlendPreview(), [editor])
   const relaunchActions = useMemo(
     () => (n ? nodeRelaunchActions(s.doc, n.id) : pageRelaunchActions(s.doc, s.page)),
     [s.doc, n, s.page],
@@ -901,7 +885,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
   const canRepeat = !n.mask && n.kind !== 'slice'
   const extraLayerControls = <>
     <VectorBrushPanel editor={editor} node={n} />
-    {n.pathOffset !== undefined && s.tool !== 'offset-path' &&
+    {n.pathOffset !== undefined && isOffsetPathSupportedNode(n) && s.tool !== 'offset-path' &&
       <SketchOffsetPathPanel key={`offset-${n.id}`} editor={editor} node={n} />}
     <BoardPanel editor={editor} node={n} onEditSpecification={onEditSpecification} />
     {(canRepeat || !!n.repeat) && <details className="figma-extra-layer-controls" open={!!n.repeat || undefined}>
@@ -927,6 +911,10 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
     const added = kind === 'glass' ? createGlassEffect(uiMode) : effect(kind)
     if (uiMode === 'figma' && kind === 'shadow') added.showShadowBehindNode = false
     if (uiMode === 'sketch' && kind === 'background-blur') added.sketchBackdrop = true
+    if (uiMode === 'sketch' && kind === 'shadow') {
+      added.shadowKnockout = true
+      added.sketchShadowOffset = true
+    }
     if (nativeBlurSettings(kind) && kind !== 'zoom-blur') added.radius = uiMode === 'figma' ? 4 : 10
     update(target => {
       if (target.effects.length >= resourceLimits().maxEffectsPerLayer || uiMode === 'sketch' && !canAddSketchEffect(kind, target.effects)) return
@@ -1113,7 +1101,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
       {sketchStyles && !sketchPoints && <div className="sketch-inspector-alignment"><AlignmentControls editor={editor} compact /></div>}
       <div className="inspector-scroll" onContextMenu={handleInspectorRowContextMenu}>
         <fieldset className="sketch-locked-fieldset" disabled={sketchLocked}>
-        {n.kind !== 'slice' && s.tool === 'offset-path' &&
+        {isOffsetPathSupportedNode(n) && s.tool === 'offset-path' &&
           <SketchOffsetPathPanel key={`offset-${n.id}`} editor={editor} node={n} activeTool />}
         {activeComponent && <ComponentPanel editor={editor} node={n} ids={ids} />}
         {insideBooleanParent && (
@@ -1403,6 +1391,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                       n.blend = value
                     })
                   }}
+                  onOpenChange={(open) => { if (!open) clearBlendPreview() }}
+                  onMenuMouseOver={onBlendMenuMouseOver}
+                  onMenuMouseOut={onBlendMenuMouseOut}
                 /></label>
             )
             const hasCorners = ['rectangle', 'frame', 'section'].includes(n.kind)
@@ -1704,10 +1695,11 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 onChange={(p) =>
                   update((n, document) => {
                     if (n.fills[i]) {
+                      const previousStops = n.fills[i].stops
                       if (p.video && document.schemaVersion < 34) document.schemaVersion = 34
                       n.fills[i] = { ...p, id: n.fills[i].id }
                       clearWholeTextRunColor(n)
-                      reconcilePaintRowBindings(n, 'fills', i)
+                      reconcilePaintRowBindings(n, 'fills', i, previousStops, document)
                     }
                   }, '修改填充')
                 }
@@ -1904,10 +1896,11 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                       value={st.paint}
                       target={st.paint.kind === 'solid' ? { kind: 'solid-stroke', nodeId: n.id, strokeId: st.id, strokeIndex: i } : undefined}
                       onChange={(p) =>
-                        update((n) => {
+                        update((n, document) => {
                           if (n.strokes[i]) {
+                            const previousStops = n.strokes[i].paint.stops
                             n.strokes[i].paint = p
-                            reconcilePaintRowBindings(n, 'strokes', i)
+                            reconcilePaintRowBindings(n, 'strokes', i, previousStops, document)
                           }
                         })
                       }
@@ -1952,10 +1945,11 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   value={st.paint}
                   target={st.paint.kind === 'solid' ? { kind: 'solid-stroke', nodeId: n.id, strokeId: st.id, strokeIndex: i } : undefined}
                   onChange={(p) =>
-                    update((n) => {
+                    update((n, document) => {
                       if (n.strokes[i]) {
+                        const previousStops = n.strokes[i].paint.stops
                         n.strokes[i].paint = p
-                        reconcilePaintRowBindings(n, 'strokes', i)
+                        reconcilePaintRowBindings(n, 'strokes', i, previousStops, document)
                       }
                     })
                   }
@@ -2385,7 +2379,9 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             </div>
           </section>
         )}
-        <NodeExportPanel key={n.id} editor={editor} node={n} figmaMode={uiMode === 'figma'} />
+        <ErrorBoundary variant="panel" label="图层导出">
+          <NodeExportPanel key={n.id} editor={editor} node={n} figmaMode={uiMode === 'figma'} />
+        </ErrorBoundary>
         {n.kind !== 'slice' && extraLayerControls}
         </fieldset>
       </div>

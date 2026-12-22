@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { transferableTileBuffer } from './tile-readback-transfer'
+import { ownedTileBuffer, transferableTileBuffer } from './tile-readback-transfer'
 
 test('fresh tile readbacks transfer their owning buffer without copying', () => {
   const linear = new ArrayBuffer(16)
@@ -34,4 +34,25 @@ test('shared tile readbacks are snapshotted into private transferable storage', 
     expect([...new Uint32Array(delivered)]).toEqual([...src])
     expect(shared.byteLength).toBe(16)
   }
+})
+
+test('fresh CPU tile views transfer their exact owner and copy subviews or shared storage', () => {
+  const owned = new Uint8Array([7, 5, 3, 1])
+  expect(ownedTileBuffer(owned)).toBe(owned.buffer)
+
+  const backing = new Uint8Array([1, 2, 3, 4, 5, 6])
+  const view = backing.subarray(1, 5)
+  const copied = ownedTileBuffer(view)
+  expect(copied).not.toBe(view.buffer)
+  expect(copied.byteLength).toBe(4)
+  expect([...new Uint8Array(copied)]).toEqual([2, 3, 4, 5])
+  expect([...backing]).toEqual([1, 2, 3, 4, 5, 6])
+
+  const shared = new SharedArrayBuffer(8)
+  new Uint8Array(shared).set([9, 8, 7, 6, 5, 4, 3, 2])
+  const sharedView = new Uint8Array(shared, 2, 4)
+  const snapshot = ownedTileBuffer(sharedView)
+  expect(snapshot).toBeInstanceOf(ArrayBuffer)
+  expect([...new Uint8Array(snapshot)]).toEqual([7, 6, 5, 4])
+  expect([...new Uint8Array(shared)]).toEqual([9, 8, 7, 6, 5, 4, 3, 2])
 })

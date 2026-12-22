@@ -1058,7 +1058,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       const spec = sketchSelectivePasteSpecs[command]
       if (spec.mode === 'image-as-fill' && content?.image) {
         assertSize(content.image)
-        if (!/^data:image\/(png|jpeg|webp|gif|tiff);base64,/.test(content.image)) throw Error('剪贴板图片格式不支持')
+        if (!/^data:image\/(png|jpeg|webp|gif|tiff);base64,/.test(content.image) && !/^fd-raster:[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(content.image)) throw Error('剪贴板图片格式不支持')
         editor.change(spec.undo, d => pasteImageAsFill(d, ids, content.image!))
         return
       }
@@ -1601,7 +1601,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
           editor.set({ tool: 'select', frameCrop: editor.state.frameCrop === id ? null : id })
           break
         }
-        if (node && !container(node) && node.kind !== 'text' && node.kind !== 'slice')
+        if (node && !container(node) && node.kind !== 'text' && node.kind !== 'slice' && !node.connector)
           editor.set({ tool: 'vector', editingVertex: null, editingVertices: [] })
         else editor.selectChildren()
         break
@@ -1855,6 +1855,9 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       case 'mask-selection': {
         const { selection } = editor.state
         if (!selection.length || lockedSelectionIds(editor).length) break
+        const selectedNodes = selection.map(id => before.nodes[id]).filter((node): node is DesignNode => !!node)
+        if (selectedNodes.length !== selection.length ||
+            selectedNodes.some(node => node.kind === 'slice' || node.kind === 'section' || !!node.componentSet)) break
         if (interfacePreference.getSnapshot().uiMode !== 'figma') {
           if (selection.length === 1) {
             const target = before.nodes[selection[0]]
@@ -1863,16 +1866,28 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
               node.mask = !node.mask
               if (node.mask) {
                 node.maskType ??= 'shape'
+                if (node.maskChain === 'break') delete node.maskChain
                 if (doc.schemaVersion < 4) doc.schemaVersion = 4
               } else {
                 delete node.maskType
-                if (node.maskChain === 'start') {
-                  delete node.maskChain
-                }
+                delete node.maskChain
               }
             }, target.mask ? '移除蒙版' : '用作蒙版')
           } else {
-            editor.group(true)
+            const roots = editor.topSelection()
+            if (roots.length < 2) break
+            const masks = roots.map(id => before.nodes[id]).filter(node => node?.mask)
+            if (masks.length) {
+              // Multi-selecting an existing mask toggles it off instead of
+              // wrapping the layers in a second, nested mask group.
+              editor.updateProperties(masks.map(node => node.id), node => {
+                node.mask = false
+                delete node.maskType
+                delete node.maskChain
+              }, '移除蒙版')
+            } else {
+              editor.group(true)
+            }
           }
           break
         }
@@ -2192,11 +2207,11 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
           // Sketch container frames/graphics. Plain groups render fills[0] as
           // tint, so Add Fill must not paint a gray tint overlay over children.
           const isPlainGroup = target.kind === 'group' && !target.booleanOperation && !target.instance
-          const isTintContainer = target.kind === 'frame'
+          const isTintContainer = target.kind === 'frame' || !!target.instance
           if (command === 'style-add-tint' && !(target.instance || isPlainGroup || isTintContainer)) return
           if (command === 'style-add-fill' && isPlainGroup) return
           if (target.fills.length >= 16) return
-          if (command === 'style-add-tint' && target.instance) {
+          if (command === 'style-add-tint' && isTintContainer) {
             if (!target.fills.some(entry => entry.id === 'sketch-instance-tint'))
               target.fills.push({ ...paint('#007aff'), id: 'sketch-instance-tint' })
           } else target.fills.push(paint(command === 'style-add-tint' ? '#007aff' : '#d9d9d9'))
@@ -2211,8 +2226,14 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         const kind = command === 'style-add-shadow' ? 'shadow' : 'inner-shadow'
         editor.update(ids, target => {
           if (target.effects.length >= 16) return
-          if (interfacePreference.getSnapshot().uiMode === 'sketch' && !canAddSketchEffect(kind, target.effects)) return
-          target.effects.push(effect(kind))
+          const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
+          if (sketch && !canAddSketchEffect(kind, target.effects)) return
+          const added = effect(kind)
+          if (sketch && kind === 'shadow') {
+            added.shadowKnockout = true
+            added.sketchShadowOffset = true
+          }
+          target.effects.push(added)
         }, '添加效果')
         break
       }
@@ -2232,10 +2253,11 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
             if (copy) unsupported = true
             return
           }
-          if (!target.instance) return
+          if (!(target.instance || target.kind === 'frame')) return
           const existingTint = target.fills.find(entry => entry.id === 'sketch-instance-tint')
           if (copy && existingTint) { unsupported = true; return }
-          const source = target.fills.find(entry => entry.id !== 'sketch-instance-tint' && entry.visible && entry.kind === 'solid' && entry.opacity > 0)
+          const source = target.fills.find(entry =>
+            entry.id !== 'sketch-instance-tint' && entry.visible && entry.kind === 'solid' && entry.opacity > 0)
           if (!source) {
             if (!existingTint) unsupported = true
             return

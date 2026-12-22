@@ -1,8 +1,9 @@
 import { serializeDocumentJson, parseDocumentJson } from './document-compact-json'
-import { expect,test } from 'vitest'
+import { expect,test,vi } from 'vitest'
 import { deflateSync, inflateSync } from 'node:zlib'
 import { ResidentDocumentEncoder, hasMaterializedDocumentJson, sameDocumentText, type CodecDelta } from './resident-document-encoder'
 import { blank,node } from './model'
+import * as compact from './document-compact-json'
 import { applyDocumentPatch } from './document-patch'
 // @ts-expect-error The actual desktop codec is an ESM host module.
 import { ResidentDocumentCodec } from '../../design-desktop/src/resident-document-codec.mjs'
@@ -101,4 +102,44 @@ test('retainedTextBytes reads lazy deflated receipt size without inflating JSON 
   expect(encoder.retainedTextBytes()).toBe(compressedBytes)
   // Reading memory metrics must NOT synchronously inflate the deflated buffer
   expect(hasMaterializedDocumentJson(text)).toBe(false)
+})
+
+test('large document missing-base recovery never serializes the full document in the renderer', async () => {
+  let codec = new ResidentDocumentCodec(8 * 1024 * 1024)
+  const doc = blank('large shared-raster document')
+  const shape = node('rectangle', 10, 20, 100, 60)
+  doc.nodes[shape.id] = shape
+  doc.pages[0].children = [shape.id]
+  for (let i = 0; i < 2060; i++) {
+    const item = node('rectangle', (i % 40) * 36, Math.floor(i / 40) * 24, 24, 16)
+    doc.nodes[item.id] = item
+    doc.pages[0].children.push(item.id)
+  }
+  const changed = applyDocumentPatch(doc, { nodes: { [shape.id]: { ...shape, opacity: 0.5 } }, fields: {} })
+  const expectedFirst = serializeDocumentJson(doc)
+  const expectedChanged = serializeDocumentJson(changed)
+  const sent: CodecDelta[] = []
+  const encoder = new ResidentDocumentEncoder(async request => {
+    sent.push(request)
+    return codec.encode(request)
+  })
+  const serialize = vi.spyOn(compact, 'serializeDocumentJson')
+  expect(await encoder.encode(doc)).toBe(expectedFirst)
+  expect(serialize).not.toHaveBeenCalled()
+  expect(sent.at(-1)?.install).toBe(true)
+  expect(sent.at(-1)?.installJson).toBeUndefined()
+  expect(sent.at(-1)?.nodes).toHaveLength(Object.keys(doc.nodes).length)
+
+  // Simulate a restarted/retired host codec that has lost its base between saves.
+  codec = new ResidentDocumentCodec(8 * 1024 * 1024)
+  serialize.mockClear()
+  expect(await encoder.encode(changed)).toBe(expectedChanged)
+  expect(serialize).not.toHaveBeenCalled()
+  expect(sent.at(-2)?.install).toBe(false)
+  expect(sent.at(-1)?.install).toBe(true)
+  expect(sent.at(-1)?.installJson).toBeUndefined()
+  expect(sent.at(-1)?.nodes).toHaveLength(Object.keys(doc.nodes).length)
+  expect(sent.at(-1)?.fields.map(([key]) => key)).toContain('pages')
+  expect(parseDocumentJson(await encoder.encode(changed))).toStrictEqual(changed)
+  serialize.mockRestore()
 })

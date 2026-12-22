@@ -36,6 +36,7 @@ extern "C" size_t futureox_asm_aarch64_last_mismatch_end(
 #elif defined(__x86_64__) || defined(_M_X64)
 #include <emmintrin.h>
 #include <immintrin.h>
+#include "unorm255_simd.hpp"
 #if defined(__GNUC__) || defined(__clang__)
 #include <cpuid.h>
 #elif defined(_MSC_VER)
@@ -49,15 +50,21 @@ namespace {
 #if defined(FUTUREOX_GPUBUF_X86_64)
 #if defined(__clang__)
 #define FUTUREOX_TARGET_AVX2 __attribute__((target("avx2")))
+#define FUTUREOX_TARGET_AVX2_FMA __attribute__((target("avx2,fma")))
 #define FUTUREOX_TARGET_AVX512F __attribute__((target("avx512f,evex512")))
+#define FUTUREOX_TARGET_AVX512F_FMA __attribute__((target("avx512f,fma,evex512")))
 #define FUTUREOX_TARGET_AVX512BW __attribute__((target("avx512f,avx512bw,evex512")))
 #elif defined(__GNUC__)
 #define FUTUREOX_TARGET_AVX2 __attribute__((target("avx2")))
+#define FUTUREOX_TARGET_AVX2_FMA __attribute__((target("avx2,fma")))
 #define FUTUREOX_TARGET_AVX512F __attribute__((target("avx512f")))
+#define FUTUREOX_TARGET_AVX512F_FMA __attribute__((target("avx512f,fma")))
 #define FUTUREOX_TARGET_AVX512BW __attribute__((target("avx512f,avx512bw")))
 #else
 #define FUTUREOX_TARGET_AVX2
+#define FUTUREOX_TARGET_AVX2_FMA
 #define FUTUREOX_TARGET_AVX512F
+#define FUTUREOX_TARGET_AVX512F_FMA
 #define FUTUREOX_TARGET_AVX512BW
 #endif
 
@@ -218,6 +225,23 @@ void unorm8_to_f32_avx2(const uint8_t* src, float* dst, size_t count) noexcept {
     }
 }
 
+FUTUREOX_TARGET_AVX2_FMA
+void unorm8_to_f32_avx2_fma(const uint8_t* src, float* dst, size_t count) noexcept {
+    size_t i = 0;
+    for (; i + 16 <= count; i += 16) {
+        const __m128i bytes = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + i));
+        const __m256i lo_i32 = _mm256_cvtepu8_epi32(bytes);
+        const __m256i hi_i32 = _mm256_cvtepu8_epi32(_mm_srli_si128(bytes, 8));
+        const __m256 lo_f = futureox::unorm255::f32x8_fma(_mm256_cvtepi32_ps(lo_i32));
+        const __m256 hi_f = futureox::unorm255::f32x8_fma(_mm256_cvtepi32_ps(hi_i32));
+        _mm256_storeu_ps(dst + i, lo_f);
+        _mm256_storeu_ps(dst + i + 8, hi_f);
+    }
+    for (; i < count; ++i) {
+        dst[i] = static_cast<float>(src[i]) / 255.0f;
+    }
+}
+
 FUTUREOX_TARGET_AVX512F
 void unorm8_to_f32_avx512(const uint8_t* src, float* dst, size_t count) noexcept {
     const __m512 denom = _mm512_set1_ps(255.0f);
@@ -226,6 +250,20 @@ void unorm8_to_f32_avx512(const uint8_t* src, float* dst, size_t count) noexcept
         const __m128i bytes = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + i));
         const __m512i values = _mm512_cvtepu8_epi32(bytes);
         const __m512 floats = _mm512_div_ps(_mm512_cvtepi32_ps(values), denom);
+        _mm512_storeu_ps(dst + i, floats);
+    }
+    for (; i < count; ++i) {
+        dst[i] = static_cast<float>(src[i]) / 255.0f;
+    }
+}
+
+FUTUREOX_TARGET_AVX512F_FMA
+void unorm8_to_f32_avx512_fma(const uint8_t* src, float* dst, size_t count) noexcept {
+    size_t i = 0;
+    for (; i + 16 <= count; i += 16) {
+        const __m128i bytes = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + i));
+        const __m512i values = _mm512_cvtepu8_epi32(bytes);
+        const __m512 floats = futureox::unorm255::f32x16_fma(_mm512_cvtepi32_ps(values));
         _mm512_storeu_ps(dst + i, floats);
     }
     for (; i < count; ++i) {
@@ -529,8 +567,20 @@ extern "C" void futureox_simd_unorm8_to_f32(const uint8_t* src, float* dst, size
     }
 #elif defined(FUTUREOX_GPUBUF_X86_64)
     const uint64_t x86_features = futureox_cpu_features();
+    if (count >= 16 &&
+        (x86_features & (FUTUREOX_CPU_X86_AVX512F | FUTUREOX_CPU_X86_FMA)) ==
+        (FUTUREOX_CPU_X86_AVX512F | FUTUREOX_CPU_X86_FMA)) {
+        unorm8_to_f32_avx512_fma(src, dst, count);
+        return;
+    }
     if (count >= 16 && (x86_features & FUTUREOX_CPU_X86_AVX512F) != 0u) {
         unorm8_to_f32_avx512(src, dst, count);
+        return;
+    }
+    if (count >= 16 &&
+        (x86_features & (FUTUREOX_CPU_X86_AVX2 | FUTUREOX_CPU_X86_FMA)) ==
+        (FUTUREOX_CPU_X86_AVX2 | FUTUREOX_CPU_X86_FMA)) {
+        unorm8_to_f32_avx2_fma(src, dst, count);
         return;
     }
     if (count >= 16 && (x86_features & FUTUREOX_CPU_X86_AVX2) != 0u) {

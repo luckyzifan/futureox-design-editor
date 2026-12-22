@@ -314,7 +314,7 @@ export async function cold111(window, fixture, reverse) {
       return { canceled: false, filePaths: [source] }
     }
   }, file)
-  await page.getByRole('button', { name: /^打开大型 JSON \/ Sketch/ }).click()
+  await page.getByRole('menuitem', { name: /^打开大型 JSON \/ Sketch/ }).click()
   const material = page.locator('.source-page-entry').filter({ has: page.getByText('111-2', { exact: true }) }).first()
   await material.dblclick({ timeout: 40_000 })
   await expect(layer(page, '111-2')).toBeVisible({ timeout: 30_000 })

@@ -706,7 +706,7 @@ impl Path {
     /// arcs because an arc with identical start/end positions draws nothing.
     pub fn svg_data(&self) -> String {
         use std::fmt::Write;
-        let mut out = String::new();
+        let mut out = String::with_capacity(self.commands.len().saturating_mul(24));
         for command in &self.commands {
             match *command {
                 Command::Move(p) => {

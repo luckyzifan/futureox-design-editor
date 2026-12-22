@@ -19,6 +19,12 @@ test('utf8ByteLength matches TextEncoder for ASCII, multibyte and lone surrogate
     }
     expect(utf8ByteLength(value)).toBe(new TextEncoder().encode(value).byteLength)
   }
+  for (const offset of [4095, 8191]) {
+    const prefix = 'a'.repeat(offset)
+    const value = prefix + '😀' + '中文'.repeat(9000) + '\ud800'
+    expect(utf8ByteLength(value)).toBe(new TextEncoder().encode(value).byteLength)
+  }
+  expect(utf8ByteLength('😀'.repeat(4096))).toBe(new TextEncoder().encode('😀'.repeat(4096)).byteLength)
 })
 
 test('canonicalBase64DecodedLength matches strict btoa(atob()) canonical validation', () => {
@@ -55,4 +61,10 @@ test('canonicalBase64DecodedLength matches strict btoa(atob()) canonical validat
     if (!encoded.length) continue
     expect(canonicalBase64DecodedLength(encoded)).toBe(bytes.length)
   }
+
+  expect(canonicalBase64DecodedLength('A'.repeat(4096) + 'AA==')).toBe(3072 + 1)
+  expect(canonicalBase64DecodedLength('A'.repeat(4096) + 'AB==')).toBeNull()
+  expect(canonicalBase64DecodedLength('A'.repeat(4094) + 'B=')).toBeNull()
+  expect(canonicalBase64DecodedLength('A'.repeat(4094) + 'A=')).toBe(3071)
+  expect(canonicalBase64DecodedLength('A'.repeat(2000) + '!AAA')).toBeNull()
 })

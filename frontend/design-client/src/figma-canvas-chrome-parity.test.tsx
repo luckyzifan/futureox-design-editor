@@ -14,7 +14,7 @@ import { blank, defaultTextStyle, node, type DesignDocument, type DesignNode } f
 import { shortcutPreference } from './shortcut-preference'
 import { interfacePreference } from './interface-preference'
 import { crispOutlinePath } from './kernel/gpu/canvas-overlay'
-import { boxPoints, multiply, rotate, scene, translate, unionBounds } from './geometry'
+import { apply, boxPoints, multiply, rotate, scene, translate, unionBounds } from './geometry'
 import { selectionMemberCorners, sharedRotationFrame } from './selection-outline'
 import { HOVER_BLUE, HOVER_STROKE_PX, KEYBOARD_SELECTION_PINK, MARQUEE_FILL, SELECTION_BLUE, SELECTION_UNION_STROKE_PX, SKETCH_SELECTION } from './selection-blue'
 import { SPACING_RED } from './canvas-measurements'
@@ -138,6 +138,91 @@ test('Sketch uses the clicked member of a multi-selection as the alignment refer
   await act(async () => editor.select([first.id, reference.id]))
   await act(async () => editor.align('x', 'start'))
   expect([xOf(first.id), xOf(reference.id)]).toEqual([50, 50])
+})
+
+test('Figma plain click narrows a Shift multi-selection on release without setting an alignment reference', async () => {
+  interfacePreference.set({ uiMode: 'figma' })
+  const first = node('rectangle', 80, 100, 80, 80)
+  const second = node('rectangle', 220, 100, 80, 80)
+  const doc = await render([first, second])
+  const click = async (x: number, y: number, options: MouseEventInit = {}) => {
+    await act(async () => pointer('pointerdown', x, y, options))
+    await act(async () => pointer('pointerup', x, y, options))
+  }
+  await click(100, 120)
+  await click(240, 120, { shiftKey: true })
+  expect(editor.state.selection).toEqual([first.id, second.id])
+  const before = editor.authoredDocument, revision = editor.state.version
+  await act(async () => pointer('pointerdown', 100, 120))
+  expect(editor.state.selection).toEqual([first.id, second.id])
+  expect(editor.state.alignmentReference).toBeUndefined()
+  await act(async () => pointer('pointerup', 100, 120))
+  expect(editor.state.selection).toEqual([first.id])
+  expect(editor.state.alignmentReference).toBeUndefined()
+  expect(host().querySelector('[data-alignment-reference]')).toBeNull()
+  expect(editor.state.doc).toBe(doc)
+  expect(editor.authoredDocument).toBe(before)
+  expect(editor.state.version).toBe(revision)
+  expect(editor.canUndo).toBe(false)
+})
+
+test('Figma dragging from a selected member moves the whole multi-selection', async () => {
+  interfacePreference.set({ uiMode: 'figma' })
+  const first = node('rectangle', 80, 100, 80, 80)
+  const second = node('rectangle', 220, 100, 80, 80)
+  await render([first, second])
+  await act(async () => editor.select([first.id, second.id]))
+  await act(async () => pointer('pointerdown', 100, 120))
+  expect(editor.state.selection).toEqual([first.id, second.id])
+  await act(async () => pointer('pointermove', 130, 140))
+  await act(async () => pointer('pointerup', 150, 150))
+  expect(editor.state.selection).toEqual([first.id, second.id])
+  expect(editor.state.alignmentReference).toBeUndefined()
+  expect(editor.state.doc.nodes[first.id].transform).toEqual([1, 0, 0, 1, 130, 130])
+  expect(editor.state.doc.nodes[second.id].transform).toEqual([1, 0, 0, 1, 270, 130])
+  expect(editor.interactionActive).toBe(false)
+  expect(editor.canUndo).toBe(true)
+})
+
+test('Figma Shift click adds and removes members without collapsing the multi-selection', async () => {
+  interfacePreference.set({ uiMode: 'figma' })
+  const first = node('rectangle', 80, 100, 80, 80)
+  const second = node('rectangle', 220, 100, 80, 80)
+  const third = node('rectangle', 360, 100, 80, 80)
+  const doc = await render([first, second, third])
+  const click = async (x: number, y: number, options: MouseEventInit = {}) => {
+    await act(async () => pointer('pointerdown', x, y, options))
+    await act(async () => pointer('pointerup', x, y, options))
+  }
+  await click(100, 120)
+  await click(240, 120, { shiftKey: true })
+  expect(editor.state.selection).toEqual([first.id, second.id])
+  await click(380, 120, { shiftKey: true })
+  expect(editor.state.selection).toEqual([first.id, second.id, third.id])
+  await act(async () => pointer('pointerdown', 240, 120, { shiftKey: true }))
+  expect(editor.state.selection).toEqual([first.id, second.id, third.id])
+  await act(async () => pointer('pointerup', 240, 120, { shiftKey: true }))
+  expect(editor.state.selection).toEqual([first.id, third.id])
+  expect(editor.state.alignmentReference).toBeUndefined()
+  expect(editor.state.doc).toBe(doc)
+  expect(editor.canUndo).toBe(false)
+})
+
+test('Sketch click still keeps a multi-selection and sets the visible alignment reference', async () => {
+  interfacePreference.set({ uiMode: 'sketch' })
+  const first = node('rectangle', 80, 100, 80, 80)
+  const second = node('rectangle', 220, 100, 80, 80)
+  await render([first, second])
+  await act(async () => editor.select([first.id, second.id]))
+  await act(async () => pointer('pointerdown', 100, 120))
+  expect(editor.state.selection).toEqual([first.id, second.id])
+  await act(async () => pointer('pointerup', 100, 120))
+  expect(editor.state.selection).toEqual([first.id, second.id])
+  expect(editor.state.alignmentReference).toBe(first.id)
+  expect(host().querySelector('[data-alignment-reference]')?.getAttribute('data-node-id')).toBe(first.id)
+  await act(async () => editor.align('x', 'start'))
+  expect(editor.state.doc.nodes[first.id].transform[4]).toBe(80)
+  expect(editor.state.doc.nodes[second.id].transform[4]).toBe(80)
 })
 
 test('Sketch Option+Command drags the existing selection from elsewhere with one undo', async () => {
@@ -597,6 +682,35 @@ test('group click, empty arrow panning, and Space panning preserve the document'
 })
 
 const measurePills = () => [...mount.querySelectorAll('[data-testid="canvas-measurement"] [data-pill="measure"]')].map(node => node.textContent).sort()
+
+test('#5186 Option hover measures touching siblings with zero feedback and outlines', async () => {
+  const selected = node('rectangle', 40, 40, 50, 40)
+  const sibling = node('rectangle', 90, 40, 40, 40)
+  await render([selected, sibling])
+  await act(async () => editor.select([selected.id]))
+  await act(async () => pointer('pointermove', 110, 55, { altKey: true }))
+  await flush()
+  const guides = mount.querySelector('[data-testid="canvas-measurement"]')!
+  expect(guides).not.toBeNull()
+  expect(guides.querySelectorAll('[data-measure="box"]').length).toBeGreaterThan(0)
+  expect(guides.querySelector('[data-measure="gap"]')?.getAttribute('data-distance')).toBe('0')
+  expect(measurePills()).toEqual(['0', '0'])
+})
+
+test('#5186 Option hover measures a rotated multi-selection in the parent local axes', async () => {
+  const frame = node('frame', 0, 0, 400, 300)
+  const turn = Math.SQRT1_2
+  frame.transform = [turn, turn, -turn, turn, 100, 100]
+  const first = node('rectangle', 40, 40, 40, 40)
+  const second = node('rectangle', 80, 80, 40, 40)
+  frame.children = [first.id, second.id]
+  await render([frame, first, second], [frame.id])
+  await act(async () => editor.select([first.id, second.id]))
+  const point = apply(frame.transform, { x: 300, y: 200 })
+  await act(async () => pointer('pointermove', point.x, point.y, { altKey: true }))
+  await flush()
+  expect(measurePills()).toEqual(['180', '280', '40', '40'])
+})
 
 test('Option hover on a partial overlap shows the matching-edge numbers', async () => {
   const selected = node('rectangle', 40, 40, 80, 40)

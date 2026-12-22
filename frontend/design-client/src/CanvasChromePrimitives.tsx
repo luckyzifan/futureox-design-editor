@@ -17,7 +17,7 @@ import type { ResizeDimensionMatch } from './canvas-view'
 import type { Editor, View } from './engine'
 import type { Bounds, Point } from './model'
 import { ALIGNMENT_GUIDE } from './kernel/gpu/canvas-overlay'
-import { SELECTION_BLUE, SELECTION_HANDLE_PX, selectionStroke, SKETCH_HANDLE_BORDER } from './selection-blue'
+import { SELECTION_BLUE, selectionStroke, SKETCH_HANDLE_BORDER } from './selection-blue'
 
 /** Sketch Option/Alt measurement redline accent, distinct from Figma's SPACING_RED while keeping white pill text legible. */
 export const SKETCH_MEASURE_RED = ALIGNMENT_GUIDE
@@ -67,6 +67,7 @@ export function SelectionResizeHandle({ handle, figma, opacity, onPointerDown, p
   project?: (p: Point) => Point
   accent?: string
 }) {
+  if (!(handle.sizePx > 0)) return null
   const points = (corners: readonly Point[]) => corners.map(point => {
     const p = project ? project(point) : point
     return `${p.x},${p.y}`
@@ -95,24 +96,25 @@ export function SelectionScaleHandles({ handles, figma, zoom, opacity, onResize,
     <SelectionResizeHandle key={handle.index} handle={handle} zoom={zoom} figma opacity={opacity} project={project} accent={accent}
       onPointerDown={event => onResize(event, handle.index)} />)
   const screen = !!project
-  const outer = screen ? SELECTION_HANDLE_PX / 2 : SELECTION_HANDLE_PX / 2 / zoom
-  const inner = screen ? SELECTION_HANDLE_PX / 2 - 1 : (SELECTION_HANDLE_PX / 2 - 1) / zoom
   const place = (point: Point) => project ? project(point) : point
-  const knob = (index: number, point: Point, cursor: string) => {
+  const knob = (handle: ReturnType<typeof selectionHandles>[number], index: number, point: Point, cursor: string) => {
+    if (!(handle.sizePx > 0)) return null
+    const outer = screen ? handle.halfPx : handle.halfPx / zoom
+    const inner = screen ? handle.innerHalfPx : handle.innerHalfPx / zoom
     const at = place(point)
     return <g key={index} opacity={opacity}>
       <circle data-testid={`resize-${index}`} cx={at.x} cy={at.y} r={outer}
         fill="#ffffff" stroke="none" pointerEvents="all" style={{ cursor }}
         onPointerDown={event => onResize(event, index)} />
-      <circle data-selection-resize-inset={index} cx={at.x} cy={at.y} r={Math.max(inner, outer * 0.25)}
-        fill={selectionStroke('sketch')} pointerEvents="none" />
+      {inner > 0 && <circle data-selection-resize-inset={index} cx={at.x} cy={at.y} r={inner}
+        fill={selectionStroke('sketch')} pointerEvents="none" />}
     </g>
   }
   return handles.map(handle => {
     const mid = { x: (handle.point.x + handle.next.x) / 2, y: (handle.point.y + handle.next.y) / 2 }
     return <g key={handle.index}>
-      {knob(handle.index, handle.point, handle.resizeCursor)}
-      {knob(handle.index + 4, mid, handle.edgeCursor)}
+      {knob(handle, handle.index, handle.point, handle.resizeCursor)}
+      {knob(handle, handle.index + 4, mid, handle.edgeCursor)}
     </g>
   })
 }

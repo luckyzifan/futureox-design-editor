@@ -1444,8 +1444,10 @@ export function sketchCssAttributes(
       }
     }
     // Replace resolved paint literals with bound WEB code syntax so copied CSS
-    // keeps variable references instead of baking the active mode value.
-    const replacements: { literal: string; token: string }[] = []
+    // keeps variable references instead of baking the active mode value. Only
+    // the declaration kind owned by the binding is rewritten; an unbound
+    // stroke or shadow with the same literal must stay literal.
+    const replacements: { literal: string; token: string; property: 'fill' | 'stroke' }[] = []
     for (const [path, variableId] of Object.entries(node.bindings ?? {})) {
       const variable = document.designSystem?.variables[variableId]
       const token = variable?.codeSyntax?.WEB
@@ -1454,18 +1456,29 @@ export function sketchCssAttributes(
       const strokeMatch = /^strokes\.(\d+)\.paint\.color$/.exec(path)
       const paint = fillMatch ? node.fills[Number(fillMatch[1])] : strokeMatch ? node.strokes[Number(strokeMatch[1])]?.paint : undefined
       if (paint?.color) {
-        replacements.push({ literal: paint.color.trim(), token })
+        const property = fillMatch ? 'fill' as const : 'stroke' as const
+        replacements.push({ literal: paint.color.trim(), token, property })
         const normalized = cssColor(paint.color)
-        if (normalized && normalized !== paint.color.trim()) replacements.push({ literal: normalized, token })
+        if (normalized && normalized !== paint.color.trim()) replacements.push({ literal: normalized, token, property })
       }
     }
     if (replacements.length) {
+      const fillProperties = new Set(['background-color', 'background-image', 'color'])
+      const strokeProperties = new Set(['border', 'border-color', 'outline', '-webkit-text-stroke'])
       for (let index = 0; index < lines.length; index++) {
         let line = lines[index]
-        for (const { literal, token } of replacements) {
+        const property = /^(-?[a-z-]+):/.exec(line)?.[1]
+        if (!property) continue
+        const scoped = fillProperties.has(property)
+          ? replacements.filter(item => item.property === 'fill')
+          : strokeProperties.has(property)
+            ? replacements.filter(item => item.property === 'stroke')
+            : []
+        for (const { literal, token } of scoped) {
           if (!literal) continue
           const escaped = literal.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-          line = line.replace(new RegExp(escaped, 'gi'), token)
+          const hex = /^#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(literal)
+          line = line.replace(new RegExp(`${hex ? '(?<![0-9a-f])' : ''}${escaped}${hex ? '(?![0-9a-f])' : ''}`, 'gi'), token)
         }
         lines[index] = line
       }

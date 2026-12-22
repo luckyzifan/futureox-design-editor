@@ -158,6 +158,18 @@ impl Fonts {
             }
             default_seen |= platform_seen.contains("default");
         }
+        // A bundled outline emoji face fills genuine emoji clusters when no
+        // host platform face covered them, before the default CJK/degraded face.
+        if super::builtin_fallback::cluster_requests_emoji_fallback(cluster)
+            && self.probe_fallback_candidate(
+                coverage_faces,
+                super::builtin_fallback::BUILTIN_EMOJI_ID,
+                weight,
+                cluster,
+            )
+        {
+            return Some(super::builtin_fallback::BUILTIN_EMOJI_ID);
+        }
         // A resource that vanished from the document degrades to the next
         // candidate; a genuinely unusable primary is reported by the shaping call.
         if !self.data.is_empty()

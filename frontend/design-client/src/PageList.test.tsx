@@ -9,6 +9,7 @@ import { interfacePreference } from './interface-preference'
 import { blank } from './model'
 import { pageDivider, userPages } from './fig-document'
 import { bindExportSelectedRequest } from './export-request'
+import { registerPendingEdit } from './pending-edits'
 
 let dom: JSDOM, root: Root, mount: HTMLElement, editor: Editor
 beforeEach(() => {
@@ -387,4 +388,59 @@ test('page-options trigger exposes menu ARIA state linked to the page-menu porta
   await act(async () => { menu.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })) })
   expect(firstTrigger.getAttribute('aria-expanded')).toBe('false')
   expect(firstTrigger.hasAttribute('aria-controls')).toBe(false)
+})
+
+test('#5215 a blocked page switch rolls back the row selection, reports a recoverable error, and later switches without losing other pages or undo', async () => {
+  const pages = userPages(editor.state.doc)
+  editor.renamePage('Cover', pages[1].id)
+  editor.switchPage(pages[1].id)
+  const coverShape = editor.add('rectangle', { x: 12, y: 18, width: 64, height: 48 })
+  editor.renamePage('Plugin page', pages[0].id)
+  editor.switchPage(pages[0].id)
+  const before = editor.state.doc, version = editor.state.version
+  let blocked = true
+  const unregister = registerPendingEdit(editor, {
+    dirty: () => blocked,
+    commit: () => !blocked,
+  })
+  await renderPages()
+  await act(async () => { document.querySelectorAll<HTMLButtonElement>('button.page')[1].click() })
+  expect(editor.state.page).toBe(pages[0].id)
+  expect(editor.state.doc).toBe(before)
+  expect(editor.state.version).toBe(version)
+  expect(document.querySelector('[aria-current="page"]')?.textContent).toContain('Plugin page')
+  expect(document.querySelectorAll('.page-row.selected')).toHaveLength(1)
+  expect(document.querySelector('[data-layer-drop-page="' + pages[1].id + '"]')?.classList.contains('selected')).toBe(false)
+  expect(editor.state.message).toContain('当前输入已保留')
+
+  blocked = false
+  await act(async () => { document.querySelectorAll<HTMLButtonElement>('button.page')[1].click() })
+  expect(editor.state.page).toBe(pages[1].id)
+  expect(document.querySelector('[aria-current="page"]')?.textContent).toContain('Cover')
+  expect(editor.state.doc.pages.find(page => page.id === pages[0].id)?.children.length).toBe(0)
+  expect(editor.state.doc.nodes[coverShape]).toBeTruthy()
+  expect(editor.state.doc).toBe(before)
+  expect(editor.state.version).toBe(version)
+  unregister()
+})
+
+test('#5215 an exception during a page click is contained as a recoverable error and does not wedge the row selection', async () => {
+  const pages = userPages(editor.state.doc)
+  editor.renamePage('Cover', pages[1].id)
+  const unregister = registerPendingEdit(editor, {
+    dirty: () => true,
+    commit: () => { throw new Error('commit exploded') },
+  })
+  await renderPages()
+  const coverRow = document.querySelector(`[data-layer-drop-page="${pages[1].id}"]`)!
+  await act(async () => { coverRow.querySelector<HTMLButtonElement>('button.page')!.click() })
+  expect(editor.state.page).toBe(pages[0].id)
+  expect(document.querySelector('[aria-current="page"]')?.textContent).toContain('页面 1')
+  expect(document.querySelectorAll('.page-row.selected')).toHaveLength(1)
+  expect(document.querySelector('.page-row.selected')?.getAttribute('data-layer-drop-page')).toBe(pages[0].id)
+  expect(editor.state.message).toContain('commit exploded')
+  expect(editor.state.message).toContain('已保留当前页面')
+  unregister()
+  await act(async () => { document.querySelectorAll<HTMLButtonElement>('button.page')[1].click() })
+  expect(editor.state.page).toBe(pages[1].id)
 })

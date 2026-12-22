@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react'
+import { useEffect, useLayoutEffect, useRef, type KeyboardEvent as ReactKeyboardEvent, type RefObject } from 'react'
 
 export function editableOwnsKeyboard(target: EventTarget | null) {
   // `role="button"` labels inside a number field are pointers only; if a host
@@ -140,6 +140,46 @@ export function useModalOwnership(
       if (opener?.isConnected && opener !== document.body && !opener.closest('[inert]')) opener.focus({ preventScroll: true })
     }
   }, [container, focus, active])
+}
+
+/** Bubble-phase Escape fallback for a modal when focus fell back to BODY or
+ * another element outside the dialog (for example after its focused control
+ * was unmounted). Child popovers still run first and can consume the event. */
+export function useModalEscape(active: boolean, close: () => void) {
+  const latest = useRef(close)
+  latest.current = close
+  useEffect(() => {
+    if (!active) return
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (!event.repeat) latest.current()
+    }
+    window.addEventListener('keydown', escape)
+    return () => window.removeEventListener('keydown', escape)
+  }, [active])
+}
+
+/** Backdrops close only when pressed directly. Preventing the pointer default
+ * keeps the dismissing gesture from leaking focus or a canvas selection, and
+ * the click fallback covers synthetic activation without double-closing a
+ * pointer sequence that already dismissed the modal. */
+export function dismissModalBackdrop(
+  event: { type: string; target: EventTarget | null; currentTarget: EventTarget | null; preventDefault(): void; stopPropagation(): void },
+  close: () => void,
+  pointerDismissed: { current: boolean },
+  disabled = false,
+) {
+  if (disabled || event.target !== event.currentTarget) return
+  event.preventDefault()
+  event.stopPropagation()
+  if (event.type === 'click' && pointerDismissed.current) {
+    pointerDismissed.current = false
+    return
+  }
+  if (event.type === 'pointerdown') pointerDismissed.current = true
+  close()
 }
 
 /** Body-level color popovers stay owned by the modal that opened them even

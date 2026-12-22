@@ -73,6 +73,34 @@ function guestBinaryError(error: unknown): Error {
   return error instanceof Error ? error : new Error(String(error))
 }
 
+function waitForPromptAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) return promise
+  if (signal.aborted) return Promise.reject(new PluginApiError('plugin_closed', 'The plugin was stopped'))
+  return new Promise<T>((resolve, reject) => {
+    let settled = false
+    const abort = () => {
+      if (settled) return
+      settled = true
+      reject(new PluginApiError('plugin_closed', 'The plugin was stopped'))
+    }
+    signal.addEventListener('abort', abort, { once: true })
+    promise.then(
+      value => {
+        if (settled) return
+        settled = true
+        signal.removeEventListener('abort', abort)
+        resolve(value)
+      },
+      error => {
+        if (settled) return
+        settled = true
+        signal.removeEventListener('abort', abort)
+        reject(error)
+      },
+    )
+  })
+}
+
 export type PluginHooks = {
   onNotify?: (message: string) => void
   onUi?: (ui: PluginUiState) => void
@@ -126,7 +154,7 @@ const BINARY_HOST_OPS = new Set(['imageCreate', 'base64Encode', 'base64Decode'])
 // local-listener operations are available in this phase (never visible UI or
 // document writes, #4933).
 const PARAMETER_DISCOVERY_OPS = new Set([
-  'meta', 'listen', 'log', 'logClear', 'readDocument', 'readNode', 'children',
+  'meta', 'listen', 'log', 'logClear', 'readDocument', 'readNode', 'readNodeSummaries', 'children',
   'viewportRead', 'styleList', 'styleRead', 'collectionList', 'collectionRead',
   'variableList', 'variableRead', 'showUI', 'uiHide', 'uiClose', 'postMessage',
   'timerSchedule', 'timerCancel', 'networkFetch',
@@ -209,7 +237,7 @@ export class PluginController {
     if (!selection && bundle.sketchSelectionActionOnly)
       throw new PluginApiError('unsupported_api', 'Sketch SelectionChanged action handlers are not supported as commands')
     if (!selection && bundle.sketchSelectionFinished && hooks?.command === 'SelectionChanged.finish')
-      throw new PluginApiError('unsupported_api', 'A Sketch selection action is not a menu command')
+      throw new PluginApiError('unsupported_api', 'Sketch SelectionChanged.finish requires an explicit local selection action start; it is not a menu command')
     const launch = pluginLaunchContext(bundle.manifest, hooks?.mode ?? 'default', hooks?.command)
     const offlineCodegenUi = launch.mode === 'codegen' && isOfflineCodegenPluginManifest(bundle.manifest)
     hooks?.signal?.throwIfAborted()
@@ -275,7 +303,9 @@ export class PluginController {
         const postMessagePayloadCap = Math.ceil(PLUGIN_LIMITS.messageBytes * 4 / 3) + 65536
         const showUiPayloadCap = offlineCodegenUi
           ? Math.max(PLUGIN_LIMITS.payloadBytes, PLUGIN_LIMITS.codegenUiBytes * 2 + 65536)
-          : PLUGIN_LIMITS.payloadBytes
+          : bundle.sketchAdapter === true
+            ? Math.max(PLUGIN_LIMITS.payloadBytes, PLUGIN_LIMITS.sketchUiBytes * 2 + 65536)
+            : PLUGIN_LIMITS.payloadBytes
         const host = context.newFunction('__host', (opHandle, payloadHandle) => {
           try {
             const op = context.getString(opHandle)
@@ -379,7 +409,7 @@ export class PluginController {
         if (!hooks?.onPromptInput) {
           outcome = { ok: false, code: 'ui_input_unavailable', message: 'Interactive input prompt is not available in this host' }
         } else {
-          const response = await hooks.onPromptInput(suspendedPrompt)
+          const response = await waitForPromptAbort(Promise.resolve(hooks.onPromptInput(suspendedPrompt)), hooks?.signal)
           outcome = response.cancelled
             ? { ok: false, code: 'user_cancelled', message: 'User cancelled input prompt' }
             : { ok: true, value: response.value, ...(response.values ? { values: response.values } : {}) }
@@ -404,6 +434,53 @@ export class PluginController {
   get flushes() { return this.session ? this.session.flushes : this.released?.flushes ?? 0 }
   get pluginId() { return this.pluginIdValue }
   get applying() { return this.session ? this.session.applying : this.released?.applying ?? false }
+  /** Dispatch a bounded local sketch://plugin/<plugin-id>/<command-id> UI URL to the declared HandleURL action. */
+  dispatchSketchUrl(rawUrl: string): Promise<void> | void {
+    if (typeof rawUrl !== 'string' || rawUrl.length > 16384 || /[\u0000-\u001f\u007f]/.test(rawUrl))
+      throw new PluginApiError('invalid_value', 'Sketch plugin URL is invalid')
+    let parsed: URL
+    try { parsed = new URL(rawUrl) } catch { throw new PluginApiError('invalid_value', 'Sketch plugin URL is invalid') }
+    if (parsed.protocol !== 'sketch:' || parsed.hostname !== 'plugin')
+      throw new PluginApiError('unsupported_api', 'Only sketch://plugin/... URLs are supported')
+    const pathParts = parsed.pathname.split('/').filter(Boolean)
+    if (pathParts.length < 2 || pathParts.length > 4 || pathParts.some(part => part.length > 160))
+      throw new PluginApiError('invalid_value', 'Sketch plugin URL path is invalid')
+    let pluginId: string
+    let commandId: string
+    try {
+      pluginId = decodeURIComponent(pathParts[0])
+      commandId = decodeURIComponent(pathParts[1])
+    } catch {
+      throw new PluginApiError('invalid_value', 'Sketch plugin URL path is invalid')
+    }
+    if (pluginId !== this.pluginIdValue)
+      throw new PluginApiError('unsupported_api', 'Sketch plugin URL targets a different plugin')
+    if (!/^[A-Za-z0-9._:-]{1,80}$/.test(commandId))
+      throw new PluginApiError('invalid_value', 'Sketch plugin URL command is invalid')
+    const rawQuery = parsed.search.startsWith('?') ? parsed.search.slice(1) : ''
+    if (rawQuery.length > 16384) throw new PluginApiError('plugin_limit', 'Sketch plugin URL query is too large')
+    const query: Record<string, string> = {}
+    if (rawQuery) {
+      const pairs = rawQuery.split('&')
+      if (pairs.length > 16) throw new PluginApiError('plugin_limit', 'Sketch plugin URL has too many query parameters')
+      for (const pair of pairs) {
+        const separator = pair.indexOf('=')
+        let key: string
+        try { key = decodeURIComponent(separator >= 0 ? pair.slice(0, separator) : pair) } catch {
+          throw new PluginApiError('invalid_value', 'Sketch plugin URL query key is invalid')
+        }
+        const value = separator >= 0 ? pair.slice(separator + 1) : ''
+        if (!/^[A-Za-z0-9._:-]{1,80}$/.test(key) || value.length > 16384)
+          throw new PluginApiError('invalid_value', 'Sketch plugin URL query is invalid')
+        if (Object.prototype.hasOwnProperty.call(query, key))
+          throw new PluginApiError('invalid_value', 'Sketch plugin URL query repeats a parameter')
+        query[key] = value
+      }
+    }
+    if (this.closed) throw new PluginApiError('plugin_closed', 'The plugin has finished')
+    return this.dispatch(`globalThis.__deliverSketchAction('HandleURL', ${JSON.stringify(commandId)}, ${JSON.stringify({ query })})`)
+  }
+
   /** Context this launch resolved to: default (design), inspect, or codegen. */
   get mode(): PluginLaunchMode { return this.modeValue }
   get editorType(): PluginEditorType { return pluginEditorType(this.modeValue) }
@@ -942,7 +1019,7 @@ export class PluginController {
           if (!this.onPromptInput) {
             payload = { ok: false, code: 'ui_input_unavailable', message: 'Interactive input prompt is not available in this host' }
           } else {
-            const response = await this.onPromptInput(promptJob.request)
+            const response = await waitForPromptAbort(Promise.resolve(this.onPromptInput(promptJob.request)), this.signal)
             if (response.cancelled) payload = { ok: false, code: 'user_cancelled', message: 'User cancelled input prompt' }
             else payload = { ok: true, value: response.value, ...(response.values ? { values: response.values } : {}) }
           }

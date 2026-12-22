@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react'
 import { SketchCanvasOverlay } from './SketchCanvasOverlay'
 import { sketchOverlay } from './sketch-overlay'
 import { jumpToNode } from './canvas-navigation'
@@ -15,16 +15,17 @@ import { addPrototypeFlow, outerPrototypeFrame, prototypeFlowsOnPage } from './p
 import { editablePrototypeWireInteractions } from './prototype'
 import { useInterfacePreferences } from './interface-preference'
 
-export function PrototypeFlowBadges({ document, page, entries, view, size, locale, onPreview, sketch = false }: {
-  document: DesignDocument; page: string; entries: readonly SceneEntry[]; view: CanvasCamera
+export const PrototypeFlowBadges = memo(function PrototypeFlowBadges({ document, page, entries, entryById, view, size, locale, onPreview, sketch = false }: {
+  document: DesignDocument; page: string; entries: readonly SceneEntry[]; entryById?: ReadonlyMap<string, SceneEntry>; view: CanvasCamera
   size: CanvasSize; locale: string; onPreview: (startNode: string) => void; sketch?: boolean
 }) {
   const flows = useMemo(() => prototypeFlowsOnPage(document, page), [document, page])
+  const byId = useMemo(() => entryById ?? new Map(entries.map(entry => [entry.id, entry])), [entryById, entries])
   if (!flows.length) return null
   return <div className="prototype-wire-layer">
     {flows.map(flow => {
-      const entry = entries.find(entry => entry.id === flow.startNode && !entry.hidden)
-      if (!entry) return null
+      const entry = byId.get(flow.startNode)
+      if (!entry || entry.hidden) return null
       const point = worldToScreen(view, entry.bounds)
       const end = point.x + entry.bounds.width * view.zoom
       const bottom = point.y + entry.bounds.height * view.zoom
@@ -40,7 +41,7 @@ export function PrototypeFlowBadges({ document, page, entries, view, size, local
       </button>
     })}
   </div>
-}
+})
 
 type WireEdge = 'right' | 'bottom' | 'left' | 'top'
 const WIRE_EDGES: readonly WireEdge[] = ['right', 'bottom', 'left', 'top']
@@ -64,16 +65,19 @@ type WirePress = { pointer: number; origin: Point; session: number; revision: nu
 
 /** The handle owns pointer input until release. The wire and target outline
  * are transient canvas chrome and never enter the rendering document. */
-export function PrototypeWire({ editor, entries, view, locale, sketch = false, overlayPreview = false, hoverId = null }: {
-  overlayPreview?: boolean; sketch?: boolean; editor: Editor; entries: readonly SceneEntry[]; view: CanvasCamera; locale: string; hoverId?: string | null
+export const PrototypeWire = memo(function PrototypeWire({ editor, entries, entryById, view, locale, sketch = false, overlayPreview = false, hoverId = null, selection: selectionProp, sketchWire: sketchWireProp }: {
+  overlayPreview?: boolean; sketch?: boolean; editor: Editor; entries: readonly SceneEntry[]; entryById?: ReadonlyMap<string, SceneEntry>
+  view: CanvasCamera; locale: string; hoverId?: string | null; selection?: readonly string[]; sketchWire?: boolean
 }) {
   const { sketchPrototypeColor } = useInterfacePreferences()
-  const { doc, page, selection } = editor.state
-  const armed = sketch && !!editor.state.sketchWire
+  const { doc, page } = editor.state
+  const selection = selectionProp ?? editor.state.selection
+  const armed = sketch && (sketchWireProp ?? !!editor.state.sketchWire)
+  const byId = useMemo(() => entryById ?? new Map(entries.map(entry => [entry.id, entry])), [entryById, entries])
   const isUsableEntry = (id: string | null | undefined): SceneEntry | undefined => {
     if (!id) return undefined
-    const entry = entries.find(item => item.id === id && !item.hidden && !item.locked)
-    if (!entry) return undefined
+    const entry = byId.get(id)
+    if (!entry || entry.hidden || entry.locked) return undefined
     const n = doc.nodes[entry.id]
     if (!n || (sketch && n.kind === 'section') || n.kind === 'slice' || n.instanceOrigin) return undefined
     return entry
@@ -135,7 +139,7 @@ export function PrototypeWire({ editor, entries, view, locale, sketch = false, o
   }, [choosing])
   if (!source) return null
   const outer = sketch ? outerPrototypeFrame(doc, source.id, editor.parentMap(doc)) : undefined
-  const frame = outer && entries.find(entry => entry.id === outer)
+  const frame = outer ? byId.get(outer) : undefined
   const rtl = sketch && activeSketchFrameOrder() === 'rtl'
   const shortcuts = frame ? (['back', 'automatic'] as const).map(mode => {
     const right = (mode === 'automatic') !== rtl
@@ -371,4 +375,4 @@ export function PrototypeWire({ editor, entries, view, locale, sketch = false, o
       </select>
     })()}
   </div>
-}
+})

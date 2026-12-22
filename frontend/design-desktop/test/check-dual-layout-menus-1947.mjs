@@ -104,7 +104,7 @@ try {
   await expect(page.locator('aside.inspector .geometry-clip')).toHaveCount(1)
 
   await canvas.focus()
-  await page.keyboard.press(`${primary}+Alt+KeyS`)
+  await page.keyboard.press(`${primary}+Alt+Shift+KeyS`)
   await expect(shell).toHaveAttribute('data-ui-mode', 'sketch')
   const tools = page.locator('.sketch-window-tools')
   await expect(tools.locator('[data-sketch-tools="create"] button[aria-label="画框"]')).toBeVisible()

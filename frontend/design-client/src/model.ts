@@ -1,4 +1,5 @@
 import { validateSketchDataBinding, validateSketchDataCatalog } from './sketch-data-contract'
+import { utf8ByteLength } from './shared/encoding'
 import { graphemeBoundaryChecker } from './intl-text'
 import { validOpenTypeFeature } from './opentype-features'
 import {sourceBitmap} from './source-bitmap'
@@ -930,6 +931,8 @@ export type ComponentProperty = {
   preferredValues?: string[]
   /** Per-variant target keys for component-set-level properties (`variantId -> [componentKey, ...]`). */
   variantTargets?: Record<string, string[]>
+  /** Authored per-variant starting values, preserved when a property is created across variants. */
+  variantValues?: Record<string, string | boolean>
   defaultValue: string | boolean
 }
 export type ComponentInstance = {
@@ -1641,7 +1644,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         ([id, font]) =>
           id === 'default' ||
           !id ||
-          new TextEncoder().encode(id).length > 128 ||
+          utf8ByteLength(id) > 128 ||
           !wellFormed(id) ||
           !isObject(font) ||
           typeof font.family !== 'string' ||
@@ -1969,7 +1972,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     if (n?.exportSettings !== undefined) {
       const settings = n.exportSettings
       if (!Array.isArray(settings) || settings.length > limits.maxNodeExportSettings || new Set(settings.map(s => s?.id)).size !== settings.length || settings.some(s =>
-        !s || typeof s.id !== 'string' || !s.id || !wellFormed(s.id) || new TextEncoder().encode(s.id).length > 128 || !['png','svg','jpeg','jpg','webp','avif','pdf','pdf-vector','tiff','heic','eps'].includes(s.format) ||
+        !s || typeof s.id !== 'string' || !s.id || !wellFormed(s.id) || utf8ByteLength(s.id) > 128 || !['png','svg','jpeg','jpg','webp','avif','pdf','pdf-vector','tiff','heic','eps'].includes(s.format) ||
         !finite(s.scale,0,128) || typeof s.suffix !== 'string' || !wellFormed(s.suffix) || s.suffix.length>80 || exportSuffixHasForbiddenCharacters(s.suffix) ||
         (s.includeBoundingBox !== undefined && typeof s.includeBoundingBox !== 'boolean'))) throw new Error('图层导出设置无效')
       if(settings.length && d.schemaVersion<8) throw new Error('图层导出设置需要设计文件版本 8')
@@ -2292,7 +2295,9 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
       throw localizedRuntimeError('组件集数据无效')
     if (
       n.componentSetProperties !== undefined &&
-      (!n.componentSet || !isObject(n.componentSetProperties))
+      (!n.componentSet || !isObject(n.componentSetProperties) ||
+        Object.values(n.componentSetProperties).some(prop =>
+          prop?.variantValues !== undefined && !isObject(prop.variantValues)))
     )
       throw localizedRuntimeError('组件集属性无效')
     if (

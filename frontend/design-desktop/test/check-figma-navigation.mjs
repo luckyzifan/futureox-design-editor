@@ -65,7 +65,7 @@ await withGhentWindow(async ({page,app,expect,canvas,row,press,camera}) => {
   await expect(shell.locator('.properties-workspace')).toBeVisible()
   await press('Meta+Shift+Backslash')
   await row(10).click()
-  await press('Meta+Alt+s')
+  await press('Meta+Alt+Shift+s')
   await expect(shell).toHaveAttribute('data-ui-mode','sketch')
   await press('Alt+3')
   await expect(dialog).toHaveCount(0)

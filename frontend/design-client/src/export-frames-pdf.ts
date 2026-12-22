@@ -1,7 +1,7 @@
 import { exportRasterBatch, filename } from './export'
 import { resourceLimits } from './resource-budget'
 import { bytesToDataUrl } from './shared/encoding'
-import { pdfVectorIssues, rotatedFrameViewport } from './export-metadata'
+import { isSketchFrameFillIncludedInExport, pdfVectorIssues, rotatedFrameViewport } from './export-metadata'
 import { realPages } from './fig-document'
 import { inverse, scene } from './geometry'
 import { immutableDocument } from './immutable-document'
@@ -297,10 +297,27 @@ async function preparePdfPages(inputDoc: DesignDocument, options: FramePdfOption
   }
 
   options.signal?.throwIfAborted?.()
+  const omittedFills = new Set(
+    ordered.flatMap(frame => {
+      const node = inputDoc.nodes[frame.id]
+      return node?.kind === 'frame' && node.fills.length && !isSketchFrameFillIncludedInExport(inputDoc, node)
+        ? [frame.id]
+        : []
+    }),
+  )
+  const vectorSpatial = omittedFills.size
+    ? {
+        ...spatial,
+        nodes: Object.fromEntries(Object.entries(spatial.nodes).map(([id, node]) => [
+          id,
+          omittedFills.has(id) ? { ...node, fills: [] } : node,
+        ])),
+      }
+    : spatial
   const baseTitle = options.pageId
-    ? (spatial.pages.find(page => page.id === options.pageId)?.name || spatial.name)
-    : spatial.name
-  return { spatial, ordered, specs, baseTitle, pageCount: specs.length, vectorCount, rasterFallbackCount }
+    ? (vectorSpatial.pages.find(page => page.id === options.pageId)?.name || vectorSpatial.name)
+    : vectorSpatial.name
+  return { spatial: vectorSpatial, ordered, specs, baseTitle, pageCount: specs.length, vectorCount, rasterFallbackCount }
 }
 
 export async function exportFramesToPdfBook(inputDoc: DesignDocument, options: FramePdfOptions) {
