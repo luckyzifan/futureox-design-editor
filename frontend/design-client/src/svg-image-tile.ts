@@ -59,11 +59,8 @@ export function svgImageTile(
   if (paint.kind !== 'image' || !svgTileExpressible(tile)) return null
   const pattern = tile!
   const spacing: [number, number] = [Math.max(0, pattern.spacing?.[0] ?? 0), Math.max(0, pattern.spacing?.[1] ?? 0)]
-  const period: [number, number] = [pattern.size[0], pattern.size[1]]
-  const content: [number, number] = [
-    Math.max(1e-6, period[0] - spacing[0]),
-    Math.max(1e-6, period[1] - spacing[1]),
-  ]
+  const content: [number, number] = [pattern.size[0], pattern.size[1]]
+  const period: [number, number] = [content[0] + spacing[0], content[1] + spacing[1]]
   const fill: [number, number] = [node.width, node.height]
   const [fillX, imageX] = pin(pattern.alignment?.[0], fill[0], content[0])
   const [fillY, imageY] = pin(pattern.alignment?.[1], fill[1], content[1])
@@ -75,7 +72,11 @@ export function svgImageTile(
     clean(cos), clean(sin), clean(-sin), clean(cos),
     clean(fillX + cos * dx - sin * dy), clean(fillY + sin * dx + cos * dy),
   ]
-  const transform = paint.transform ? multiply(paint.transform, local) : local
+  const uvToLocal = (uv: Matrix): Matrix => {
+    const sw = fill[0] > 0 ? fill[0] : 1, sh = fill[1] > 0 ? fill[1] : 1
+    return multiply(multiply([sw, 0, 0, sh, 0, 0], uv), [1 / sw, 0, 0, 1 / sh, 0, 0])
+  }
+  const transform = paint.transform ? multiply(uvToLocal(paint.transform), local) : local
   const image = { x: 0, y: 0, width: content[0], height: content[1] }
   if (pattern.mode === 'stagger_horizontal') {
     // The kernel shifts even bands (mod(g.y, 2) < 1) by half a cell and

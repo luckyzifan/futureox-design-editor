@@ -1,7 +1,6 @@
 // Actual React DOM + Editor/WASM and font bytes. IPC is a host boundary double;
 // these CPU tests make no native-dialog, browser-rendering or GPU claim.
-// @ts-expect-error jsdom is a test-only runtime dependency.
-import { JSDOM } from 'jsdom'
+import { installDom, installTestGlobals } from './test-dom'
 import React, { act, useSyncExternalStore } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { appendFileSync } from 'node:fs'
@@ -19,10 +18,8 @@ import { fontTestBytes } from './font-test-fixtures'
 import { resourceLimits } from './resource-budget'
 
 const bootstrap = await vi.hoisted(async () => {
-  // @ts-expect-error jsdom is a test-only runtime dependency.
-  const { JSDOM } = await import('jsdom')
-  const dom = new JSDOM('<!doctype html><html><body></body></html>')
-  for (const name of ['window', 'document', 'navigator']) vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name])
+  const { installDom } = await import('./test-dom')
+  const dom = installDom(['window', 'document', 'navigator'], '<!doctype html><html><body></body></html>', 'about:blank')
   return dom
 })
 bootstrap.window.close()
@@ -31,9 +28,8 @@ const latin = { family: 'Noto Sans SC Regular', data: Buffer.from(fontBytes).toS
 let dom: any, root: Root, mount: HTMLDivElement, errors: unknown[][]
 const editors: Editor[] = []
 beforeEach(() => {
-  dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://font-test.invalid/' })
-  for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLButtonElement', 'HTMLInputElement', 'HTMLSelectElement', 'Node', 'Event', 'KeyboardEvent', 'CompositionEvent', 'localStorage']) vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name])
-  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  dom = installDom(['window', 'document', 'navigator', 'HTMLElement', 'HTMLButtonElement', 'HTMLInputElement', 'HTMLSelectElement', 'Node', 'Event', 'KeyboardEvent', 'CompositionEvent', 'localStorage'], '<!doctype html><html><body></body></html>', 'https://font-test.invalid/')
+  installTestGlobals({ IS_REACT_ACT_ENVIRONMENT: true })
   errors = []; const original = console.error.bind(console)
   vi.spyOn(console, 'error').mockImplementation((...args) => { errors.push(args); original(...args) })
   mount = document.createElement('div'); document.body.append(mount); root = createRoot(mount)
@@ -300,13 +296,14 @@ test('closing a pending read and choosing again does not let the old completion 
   expect(mount.textContent).not.toContain('invalid stale bytes')
 })
 
-test('thirty-third resource is atomically rejected with exact history and document preserved', async () => {
+test('a resource above the host font limit is atomically rejected with exact history and document preserved', async () => {
+  const limit = resourceLimits().maxDocumentFonts
   const { editor, ids } = fixture(1)
-  editor.change('Fill valid font slots', doc => { doc.fonts = Object.fromEntries(Array.from({ length: 32 }, (_, i) => [`font-${i}`, latin])) })
+  editor.change('Fill valid font slots', doc => { doc.fonts = Object.fromEntries(Array.from({ length: limit }, (_, i) => [`font-${i}`, latin])) })
   const before = editor.state.doc, version = editor.state.version
   const result = fonts.applySelectionFont(editor, ids, 'new-font', {}, latin)
   expect(result.status).toBe('rejected'); expect(editor.state.doc).toBe(before); expect(editor.state.version).toBe(version)
-  expect(Object.keys(editor.state.doc.fonts!)).toHaveLength(32)
+  expect(Object.keys(editor.state.doc.fonts!)).toHaveLength(limit)
 })
 
 test('more than 32 source names sharing one byte identity do not exhaust unique resource admission', async () => {

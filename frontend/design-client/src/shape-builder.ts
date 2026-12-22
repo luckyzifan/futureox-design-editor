@@ -3,7 +3,7 @@ import { geometry_json } from './generated/design-kernel/design_kernel'
 import { compiledKernelModule } from './kernel/module'
 import { allParents, apply, bounds, inverse, multiply, worldMatrix } from './geometry'
 import { imageUvTransform } from './image-crop'
-import { node, type DesignDocument, type DesignNode, type Matrix, type Network, type Paint, type Point } from './model'
+import { identity, node, type DesignDocument, type DesignNode, type Matrix, type Network, type Paint, type Point } from './model'
 import { registerMainThreadPickCache, shapeBuilderSegmentRegions } from './shape-builder-picking'
 import { resourceLimits } from './resource-budget'
 
@@ -212,7 +212,12 @@ function buildReplacements(
     const chosenStyles = result.regions
       .filter((r) => selected.has(r.id))
       .map((r) => resolveRegionStyle(r))
-    const winner = chosenStyles.reduce((best, item) => (item.order >= best.order ? item : best))
+    const fillInterior = chosenStyles.filter(
+      (item) => item.stroke === undefined && current.nodes[item.node]?.fills.some((f) => f.visible && f.opacity > 0),
+    )
+    const anyInterior = fillInterior.length ? fillInterior : chosenStyles.filter((item) => item.stroke === undefined)
+    const pool = anyInterior.length ? anyInterior : chosenStyles
+    const winner = pool.reduce((best, item) => (item.order >= best.order ? item : best))
     styles.push(winner)
   }
 
@@ -279,7 +284,24 @@ function buildReplacements(
     ) {
       requiresSchema4 = true
     }
-    n.strokes = []
+    const isMergedOutput = mode === 'merge' && index === result.networks.length - 1
+    const sourceHasVisibleFill = source.fills.some((f) => f.visible && f.opacity > 0)
+    const sourceHasVisibleStroke = source.strokes.some((s) => s.visible && s.width > 0 && s.paint.visible)
+    if (style.stroke === undefined && sourceHasVisibleStroke && (!sourceHasVisibleFill || isMergedOutput)) {
+      n.strokes = source.strokes.map((st, strokeIdx) => ({
+        ...cloneValue(st),
+        paint: remapPaintToTarget(
+          st.paint,
+          source,
+          targetWorld,
+          n.width,
+          n.height,
+          imageSizes[`s:${style.node}:${strokeIdx}`],
+        ),
+      }))
+    } else {
+      n.strokes = []
+    }
     n.effects = []
     n.opacity = source.opacity
     n.blend = source.blend
@@ -635,4 +657,46 @@ export function createShapeBuilderSession(
       return { doc: nextDoc, ids: created }
     },
   }
+}
+
+/** Partition container children into flattenable shape leaves vs non-flattenable
+ * preserved descendants (locked layers, hidden layers, slices, components/instances). */
+export function collectFlattenTargets(
+  doc: DesignDocument,
+  ordered: readonly string[],
+  parent: string,
+  parents: ReadonlyMap<string, string>,
+) {
+  const preserved: string[] = []
+  const preservedSet = new Set<string>()
+  const shapeLeaves = (id: string, into: string[], seen: Set<string>, insideContainer = false) => {
+    if (seen.has(id)) return
+    const n = doc.nodes[id]
+    if (!n) return
+    if (!n.visible || n.locked || n.kind === 'slice' || n.instance || n.component || n.componentSet) {
+      if (insideContainer && !preservedSet.has(id)) { preservedSet.add(id); preserved.push(id) }
+      return
+    }
+    seen.add(id)
+    if ((n.kind === 'group' || n.kind === 'frame' || n.kind === 'section') && n.children.length && !n.booleanOperation) {
+      if ((n.kind === 'frame' || n.kind === 'section') && n.fills.some(fill => fill.visible && fill.opacity > 0)) into.push(id)
+      n.children.forEach(child => shapeLeaves(child, into, seen, true))
+      return
+    }
+    if (n.booleanOperation && n.children.length) {
+      n.children.forEach(child => shapeLeaves(child, into, seen, true))
+      return
+    }
+    into.push(id)
+  }
+  let operation: NonNullable<DesignNode['booleanOperation']> = 'union'
+  const sources: string[] = []
+  const only = ordered.length === 1 ? doc.nodes[ordered[0]] : undefined
+  if (only?.booleanOperation && only.children.length) {
+    operation = only.booleanOperation
+    only.children.forEach(child => shapeLeaves(child, sources, new Set(), true))
+  } else ordered.forEach(id => shapeLeaves(id, sources, new Set(), false))
+  const invParentWorld = doc.nodes[parent] ? inverse(worldMatrix(doc, parent, parents)) : identity()
+  const preservedTransforms = new Map(preserved.map(pid => [pid, multiply(invParentWorld, worldMatrix(doc, pid, parents))]))
+  return { sources, preserved, preservedSet, preservedTransforms, operation, only }
 }

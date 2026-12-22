@@ -2,6 +2,7 @@ import type { InterfaceLocale } from './interface-preference'
 import { localizedToolCommands, unavailableReason } from './tool-registry'
 /** Ephemeral UI metadata only. Never serialize into a document or history label. */
 export type OperationStatus =
+  | { key: 'confirmChanged' | 'librarySaved' | 'revisionRestoredWithChanges' | 'revisionRestoredCanvasKept' | 'localCopySavedWithChanges' | 'readChanged' | 'openHandleUnavailable' | 'copyRecovered' | 'closePendingCalculation' | 'closeChanged' | 'fileOperationBusy' | 'saveDuringDrag' | 'diskFileChanged' | 'noDiskVersion' | 'restoreDuringDrag' | 'diskRestored' | 'switchDuringDrag' }
   | { key: 'exportPreviewGenerating' | 'exportFileReady' | 'sketchExportGenerating' | 'sketchExportReadyCompatibility' | 'sketchExportReadyStaticGrid' | 'openBlockedActiveOperation' | 'imageImportBlockedActiveOperation' | 'singleDesignFileRequired' | 'designImportComplete' | 'finishOrCancelDrag' | 'propertiesCopied' | 'sharedFontStyleNeedsLocalOverride' | 'instanceDetachHint' | 'importInputTooLarge' | 'importInputInvalid' | 'openCanvasBeforeImageImport' | 'figExportGenerating' | 'exportCancelled' | 'exportDiscarded' | 'exportBusy' | 'exportBlocked' | 'exportStaleRefusal' | 'devModeReadOnly' | 'devModeCannotImportImages' | 'saveBlockedObserver' | 'detachTabWindowUnavailable' | 'detachTabWindowSaveBlocked' | 'detachTabWindowClosePending' | 'mergeWindowsUnavailable' | 'mergeWindowsBusy' | 'mergeWindowsCancelled' | 'mergeWindowsTabsIncomplete' }
   | { key: 'importedGroupsAppended'; count: number }
   | { key: 'mergeWindowsMerged'; count: number }
@@ -20,6 +21,23 @@ export function operationStatusText(raw: string, presentation: MessagePresentati
   if (locale !== 'en' || !presentation || presentation.raw !== raw) return raw
   const status = presentation.status
   switch (status?.key) {
+    case 'confirmChanged': return 'The design changed during confirmation. The current canvas was kept. Try again.'
+    case 'librarySaved': return 'Saved to the local library'
+    case 'revisionRestoredWithChanges': return 'The version was restored to the library. Your newer changes were kept. Reopen to view the restored version.'
+    case 'revisionRestoredCanvasKept': return 'The version was restored to the library. The canvas was kept. Reopen to view the restored version.'
+    case 'localCopySavedWithChanges': return 'Local copy saved. Your newer changes were kept.'
+    case 'readChanged': return 'The design changed while loading. The current canvas was kept. Try again.'
+    case 'openHandleUnavailable': return 'The design opened, but the file could not be linked. Use Save As.'
+    case 'copyRecovered': return 'Recovered an unsaved copy. The original file is unchanged.'
+    case 'closePendingCalculation': return 'The design is still processing. The window will stay open. Try again later.'
+    case 'closeChanged': return 'The design changed while closing. The window will stay open.'
+    case 'fileOperationBusy': return 'Another file operation is in progress. Try again later.'
+    case 'saveDuringDrag': return 'Finish dragging or press Esc to cancel before saving.'
+    case 'diskFileChanged': return 'The file changed on disk. Reload it or save a copy.'
+    case 'noDiskVersion': return 'This design has no linked file to revert to.'
+    case 'restoreDuringDrag': return 'Finish dragging or press Esc to cancel before reverting.'
+    case 'diskRestored': return 'Reverted to the last saved version on disk'
+    case 'switchDuringDrag': return 'Finish dragging or press Esc to cancel before switching documents.'
     case 'emptyClipboard': return 'The clipboard has no layers, images, or text to paste'
     case 'codeCopied': return `Copied ${status.format === 'tailwind' ? 'Tailwind CSS HTML' : status.format === 'swiftui' ? 'SwiftUI code' : 'Jetpack Compose code'}.`
     case 'sketchLibrarySourceUnavailable': return 'The library source file is not available. Relocate the .sketch file first.'

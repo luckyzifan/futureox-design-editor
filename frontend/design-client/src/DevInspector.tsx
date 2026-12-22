@@ -518,19 +518,19 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
       return
     }
     try {
-      if (language === 'css' && manual) {
-        const generated = generateDevCode(document, {
-          pageId: page,
-          nodeIds: selection,
-          platform: 'css',
-          unit: codeUnit,
-          unitScale,
-        })
-        setCode(generated)
-        setMessage('')
-        return
-      }
       if (language === 'css') {
+        if (manual || codeUnit !== 'px' || unitScale !== 1) {
+          const generated = generateDevCode(document, {
+            pageId: page,
+            nodeIds: selection,
+            platform: 'css',
+            unit: codeUnit,
+            unitScale,
+          })
+          setCode(generated)
+          setMessage('')
+          return
+        }
         const result = devHandoffCode(document, page, selection, 'css', devUnit)
         setCode(result.text)
         setMessage(result.error ?? '')
@@ -546,7 +546,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
         return
       }
       if (language === 'scss') {
-        const scss = generateDevCode(document, { pageId: page, nodeIds: selection, platform: 'scss', unit: devUnit, unitScale: 1 })
+        const scss = generateDevCode(document, { pageId: page, nodeIds: selection, platform: 'scss', unit: codeUnit, unitScale })
         setCode(scss)
         setPreviewDoc(prev => (prev
           ? sandboxedCodePreview(exportDesignCode(document, { pageId: page, nodeIds: selection, maxNodes: EXPORT_LIMITS.nodes, keepBoxPaint: true }))

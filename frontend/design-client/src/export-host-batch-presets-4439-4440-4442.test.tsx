@@ -121,7 +121,19 @@ test('#4439 filename sanitizer stays valid for the Electron host for dots, long 
   expect(() => validateFolderExportFiles([{ relativeName: 'icons/Loading...state.png', bytes: Uint8Array.from([1]) }])).toThrow()
 })
 
+test('#4439 AVIF stays out of the format picker when the runtime cannot encode it', async () => {
+  vi.spyOn(exportApi, 'supportsAvifEncode').mockReturnValue(false)
+  const { editor: current } = basicEditor()
+  await mount(<ExportPanel editor={current} onClose={() => {}} initialTarget="page" />)
+  await act(async () => { document.querySelector<HTMLButtonElement>('button[aria-label="导出图像格式"]')!.click() })
+  const list = document.querySelector('[role="listbox"][aria-label="导出图像格式"]')
+  expect(list).not.toBeNull()
+  expect(list?.querySelector('[role="option"][data-value="avif"]')).toBeNull()
+})
+
 test('#4439 AVIF presets, transparent background, and preview drag out keep AVIF', async () => {
+  // jsdom has no native AVIF encoder. Exercise this UI path with a capable host.
+  vi.spyOn(exportApi, 'supportsAvifEncode').mockReturnValue(true)
   const preset = exportPresetsPreference.createPreset('AVIF preset', [
     { scale: 1, suffix: '', format: 'avif', mode: 'suffix' },
   ])
@@ -425,7 +437,8 @@ test('#4442 ExportPanel quick apply only edits document layers in selection scop
   editor.select([shape.id])
   await mount(<ExportPanel editor={editor} onClose={() => {}} initialTarget="assets" />)
   await vi.waitFor(() => expect(document.querySelector('[aria-label="全部资产"]')).toBeTruthy())
-  await choosePreset(created.id)
+  expect(document.querySelector('[data-testid="export-panel-presets-card"]')).toBeNull()
+  expect(document.querySelector('button[aria-label="快速应用导出预设"]')).toBeNull()
   expect(editor.state.version).toBe(0)
   expect(editor.state.doc.nodes[shape.id].exportSettings).toEqual([{ id: shape.exportSettings?.[0]?.id ?? '', format: 'png', scale: 1, suffix: '' }])
 })

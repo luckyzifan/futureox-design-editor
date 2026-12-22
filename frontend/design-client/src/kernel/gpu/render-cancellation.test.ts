@@ -87,8 +87,11 @@ test('a cancelled native pose drops its new root captures and reuses the previou
   const s = setup(), renderer = s.renderer as any
   Object.assign(s.driver, { managed: true, captureDisplay: true })
   const region = { x: 0, y: 0, w: 8, h: 8 }
-  const root = (id: string) => ({ id, rect: region, opacity: 1, blend: 'normal',
-    fills: [], strokes: [], children: [], effects: [] }) as unknown as GpuNode
+  const root = (id: string): GpuNode => ({
+    id, rect: region, matrix: [1, 0, 0, 1, 0, 0], inverse: [1, 0, 0, 1, 0, 0], size: [8, 8],
+    fill: { rect: region, first: 0, count: 0, rule: 'nonzero' },
+    opacity: 1, blend: 'normal', mask: false, clip: false, fills: [], strokes: [], children: [], effects: [],
+  })
   const stable = root('stable'), added = root('added')
   const first: GpuScene = { ...s.scene, floatCompositing: true, nativeInteraction: true,
     interactionRetained: true, interactionLease: {}, roots: [stable.id], nodes: { stable } }

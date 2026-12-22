@@ -1,5 +1,6 @@
 import type { SketchExportSize } from './export-metadata'
 import type { ExportSetting } from './model'
+import { supportsAvifEncode } from './export'
 
 /** Sketch keeps every executable preset plus the round-trip EPS marker.
  * Figma's export row is PNG, JPG, SVG, and PDF. */
@@ -28,7 +29,10 @@ export function layerExportFormatOptions(
   figmaMode: boolean,
   current: ExportSetting['format'],
 ): ExportSetting['format'][] {
-  if (!figmaMode) return [...SKETCH_LAYER_EXPORT_FORMATS]
+  if (!figmaMode) {
+    const canAvif = supportsAvifEncode() || current === 'avif'
+    return SKETCH_LAYER_EXPORT_FORMATS.filter(f => f !== 'avif' || canAvif)
+  }
   const options: ExportSetting['format'][] = [...FIGMA_LAYER_EXPORT_FORMATS]
   if (!options.includes(current)) options.push(current)
   return options
@@ -93,4 +97,23 @@ export function nextFigmaExportSuffix(current: string, previous: SketchExportSiz
   if (auto === undefined) return current
   if (current === '' || automatic) return auto
   return current
+}
+
+/** Resolve the effective naming setting for an export row. Absolute width/height
+ * presets (e.g. `512w` vs `512h`) keep an empty authored suffix in Figma mode
+ * and synthesize `@512w`/`@512h` in output paths so they never collide (#5024). */
+export function layerExportNamingSetting<T extends Pick<ExportSetting, 'format' | 'scale' | 'suffix'>>(
+  setting: T,
+  size: SketchExportSize,
+  figmaMode: boolean,
+  encodedFormat: string = setting.format,
+): T {
+  if (size.unit !== 'x') {
+    const suffix = setting.suffix || `@${size.value}${size.unit}`
+    return { ...setting, scale: 1, suffix }
+  }
+  if (figmaMode && (encodedFormat === 'svg' || encodedFormat === 'pdf-vector')) {
+    return { ...setting, scale: 1 }
+  }
+  return setting
 }

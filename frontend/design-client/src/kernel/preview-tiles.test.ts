@@ -301,3 +301,11 @@ it('GPU float/image memory budgets split spatially into bounded quadrants and fa
     expect(lost).toHaveBeenCalledOnce()
   }
 })
+
+it('keeps center-distance ordering with coordinate tie breakers', async () => {
+  const attempted: PreviewTile[] = []
+  await renderPreviewRegions(768, 512, async tile => { attempted.push(tile) }, 256)
+  expect(attempted.map(tile => `${tile.x}:${tile.y}`)).toEqual([
+    '256:0', '256:256', '0:0', '512:0', '0:256', '512:256',
+  ])
+})

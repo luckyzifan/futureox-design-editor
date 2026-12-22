@@ -19,7 +19,7 @@ import {
   transcodePngBlob,
 } from './export-transcode'
 import { exportFileName, uniqueExportPath } from './export-names'
-import { layerExportEncoder } from './layer-export-choices'
+import { layerExportEncoder, layerExportNamingSetting } from './layer-export-choices'
 import { bytesToDataUrl, readBlobBytes } from './shared/encoding'
 import type { DesignDocument, ExportSetting } from './model'
 
@@ -92,8 +92,8 @@ export async function buildLayerDragExportFiles(
       const format = layerExportEncoder(setting.format, figmaMode)
       if (format === 'eps') continue
       const rowOpts = settingIndex >= 0 ? readLayerExportOptions(doc, layer, settingIndex) : undefined
-      const target = settingIndex >= 0 && rowOpts && (!rowOpts.contentsOnly || rowOpts.useAbsoluteBounds)
-        ? layerExportTarget(doc, pageId, layer, settingIndex)
+      const target = settingIndex >= 0 && rowOpts && (layer.kind === 'slice' || !rowOpts.contentsOnly || rowOpts.useAbsoluteBounds)
+        ? layerExportTarget(doc, pageId, layer, settingIndex, figmaMode)
         : layerPresetTarget(doc, layer, setting, figmaMode)
       const size = settingIndex >= 0 ? readSketchExportSize(doc, layer, settingIndex) : { unit: 'x' as const, value: setting.scale }
       if (size.value === 0) continue
@@ -131,7 +131,7 @@ export async function buildLayerDragExportFiles(
       if (!iconPng && format === 'png') iconPng = bytes
       const ext = setting.format === 'jpeg' ? 'jpg' : setting.format === 'pdf-vector' ? 'pdf' : setting.format
       const affixMode = settingIndex >= 0 ? readSketchExportAffixMode(doc, layer, settingIndex) : 'suffix'
-      const naming = size.unit === 'x' ? setting : { ...setting, scale: 1 }
+      const naming = layerExportNamingSetting(setting, size, figmaMode, format)
       const stem = formatLayerExportStem(layer.name || 'layer', naming, affixMode)
       files.push({
         filename: uniqueFilename(stem, ext, usedNames),

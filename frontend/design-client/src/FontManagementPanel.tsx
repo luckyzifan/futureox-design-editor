@@ -21,7 +21,7 @@ import {
   unmatchedEditableSourceFontRequests,
 } from './font-management'
 import { abeezeeAbsentFaceDiagnosis, resolveListedFace } from './font-catalog'
-import { loadBundledCjkTypeface } from './bundled-import-fonts'
+import { bundledImportFonts, loadBundledCjkTypeface, loadBundledTypeface } from './bundled-import-fonts'
 import { bundledCjkFaceById, documentFontBudgetAllows } from './bundled-cjk-fonts'
 import { suggestDocumentFont, substituteMissingFonts, suggestionNote, type FontDecision } from './font-substitution'
 import { commitPendingEdits } from './pending-edits'
@@ -30,8 +30,10 @@ import type { LocalFontItem } from './font-family-groups'
 import { fontAccessStatus } from './SystemFontPicker'
 
 const LOCAL_FONT_PREFIX = 'local:'
+const BUNDLED_FONT_PREFIX = 'bundled:'
 const localFontChoice = (font: LocalFontItem) => `${LOCAL_FONT_PREFIX}${font.id}`
 const localFontLabel = (font: LocalFontItem) => `${font.family}${font.style ? ` · ${font.style}` : ''}`
+const bundledFontChoice = (sha: string) => `${BUNDLED_FONT_PREFIX}${sha}-0`
 
 function hasFontSourceRelevantChange(before: DesignDocument, after: DesignDocument, changed: ReadonlySet<string>): boolean {
   for (const id of changed) {
@@ -62,6 +64,7 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
   const setDetach = onDetachSharedStyleChange || setLocalDetach
   const [message, setMessage] = useState<PropertyStatus>('')
   const [missingOverrides, setMissingOverrides] = useState<Record<string, string>>({})
+  const [missingQuery, setMissingQuery] = useState('')
   const filtered = useMemo(() => searchFontChoices(choices, query), [choices, query])
   const confirming = useRef(false)
   const missingRequestsCache = useRef<{ doc: DesignDocument; requests: SourceFontRequest[] } | null>(null)
@@ -82,6 +85,26 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
     return requests
   }, [doc])
   const localFonts = useHostLocalFonts(rawMissingRequests.length > 0)
+  const visibleLocalFonts = useMemo(
+    () => localFonts.filter(font => !font.family.startsWith('.') && !font.postscript?.startsWith('.')),
+    [localFonts],
+  )
+  const bundledChoices = useMemo(() => {
+    const q = missingQuery.trim().toLowerCase()
+    return bundledImportFonts
+      .map(face => ({
+        choice: bundledFontChoice(face.sha),
+        fontId: `${face.sha}-0`,
+        label: `${face.family} · ${face.style}`,
+        search: `${face.family} ${face.style} ${face.postscript}`.toLowerCase(),
+      }))
+      .filter(entry => !q || entry.search.includes(q))
+  }, [missingQuery])
+  const filteredLocalFonts = useMemo(() => {
+    const q = missingQuery.trim().toLowerCase()
+    if (!q) return visibleLocalFonts
+    return visibleLocalFonts.filter(font => `${font.family} ${font.style} ${font.postscript}`.toLowerCase().includes(q))
+  }, [missingQuery, visibleLocalFonts])
   const missing = useMemo(() => {
     const faces = choices.map(font => ({ id: font.id, family: font.family, style: font.style, postscript: font.postscript }))
     const unresolved = new Map<string, { references: number; requiresDigest: boolean }>()
@@ -101,10 +124,15 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
     if (!choice.startsWith(LOCAL_FONT_PREFIX)) return undefined
     return localFonts.find(font => localFontChoice(font) === choice)
   }
+  const bundledFontIdForChoice = (choice: string) => {
+    if (!choice.startsWith(BUNDLED_FONT_PREFIX)) return undefined
+    const id = choice.slice(BUNDLED_FONT_PREFIX.length)
+    return bundledImportFonts.some(face => `${face.sha}-0` === id) ? id : undefined
+  }
   const replacementFor = (item: (typeof missing)[number]) => {
     const custom = missingOverrides[item.name]
     const suggested = item.suggestion.fontId || 'default'
-    if (custom && (custom === suggested || choices.some(font => font.id === custom) || localFontForChoice(custom))) return custom
+    if (custom && (custom === suggested || choices.some(font => font.id === custom) || localFontForChoice(custom) || bundledFontIdForChoice(custom))) return custom
     return suggested
   }
   const confirmMissing = async (items: typeof missing) => {
@@ -165,6 +193,29 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
           }
           continue
         }
+        const bundledId = bundledFontIdForChoice(choice)
+        if (bundledId) {
+          if (Object.hasOwn(source.fonts ?? {}, bundledId) || loaded.has(bundledId)) {
+            decisions.push({ name: item.name, fontId: bundledId })
+            continue
+          }
+          try {
+            const resource = await loadBundledTypeface(bundledId, signal)
+            if (!stillCurrent()) return
+            const bytes = base64DecodedByteLength(resource.data)
+            if (!documentFontBudgetAllows(source.fonts, { bytes }, pendingBytes, loaded.size)) {
+              setMessage(budgetMessage)
+              return
+            }
+            decisions.push({ name: item.name, fontId: bundledId, resource })
+            loaded.set(bundledId, resource)
+            pendingBytes += bytes
+          } catch {
+            if (stillCurrent()) setMessage({ zh: '无法验证内置字体，未替换文档字体。', en: 'The bundled font could not be verified. Document fonts were kept.' })
+            return
+          }
+          continue
+        }
         const fontId = choice
         const face = bundledCjkFaceById(fontId)
         if (!face || Object.hasOwn(source.fonts ?? {}, fontId) || loaded.has(fontId)) {
@@ -216,6 +267,13 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
     {includeNative && <div className="font-management-picker-row"><SystemFontPicker editor={editor} ids={textIds} detachSharedStyle={detach} /></div>}
     {missing.length > 0 && <details open><summary>{tr('缺失字体')} ({missing.length})</summary>
       <small>{tr('下列原字体没有对应的字体文件。确认后才替换，不会下载或安装字体。本机若已安装同名字体，用「匹配文档原字体」。')}</small>
+      <input
+        type="search"
+        aria-label={({ en: 'Search replacement fonts', 'zh-CN': '搜索替换字体' } as const)[locale]}
+        placeholder={({ en: 'Filter built-in or local fonts…', 'zh-CN': '搜索内置或本机字体…' } as const)[locale]}
+        value={missingQuery}
+        onChange={event => setMissingQuery(event.currentTarget.value)}
+      />
       {missing.map(item => {
         const suggestion = item.suggestion
         const note = suggestionNote(suggestion.kind, suggestion.scripts)
@@ -256,9 +314,18 @@ export function FontManagementPanel({ editor, ids, includeNative = true, detachS
                 {font.family}{font.style ? ` · ${font.style}` : ''}
               </option>
             ))}
-            {localFonts.length > 0 && (
+            {bundledChoices.length > 0 && (
+              <optgroup label={({ en: 'Built-in fonts', 'zh-CN': '内置字体' } as const)[locale]}>
+                {bundledChoices.map(entry => (
+                  <option key={entry.choice} value={entry.choice}>
+                    {entry.label}
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {filteredLocalFonts.length > 0 && (
               <optgroup label={tr('本机字体')}>
-                {localFonts.map(font => (
+                {filteredLocalFonts.map(font => (
                   <option key={localFontChoice(font)} value={localFontChoice(font)}>
                     {localFontLabel(font)}
                   </option>

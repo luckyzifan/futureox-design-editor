@@ -84,7 +84,7 @@ test('#2645-1: multi-page PDF export of frames inside Sections (and nested/rotat
   nestedFrame.transform = multiply(translate(30, 40), rotate(30))
   nestedSection.children = [nestedFrame.id]
 
-  section.children = [frame.id, nestedSection.id]
+  section.children = [nestedSection.id, frame.id]
   doc.nodes = {
     [section.id]: section,
     [frame.id]: frame,
