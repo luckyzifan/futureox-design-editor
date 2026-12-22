@@ -10,7 +10,7 @@ import type { Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { Canvas } from './Canvas'
 import { Editor } from './engine'
-import { blank, node, uid, type DesignNode } from './model'
+import { blank, node, paint, uid, type DesignNode } from './model'
 import { applyInterfaceLayout } from './interface-layout'
 import { interfacePreference } from './interface-preference'
 import { MAX_CANVAS_ZOOM, MIN_CANVAS_ZOOM } from './canvas-camera'
@@ -396,6 +396,75 @@ describe('mounted <Canvas> human-operation workflows', () => {
     // Switch back to Page 1 — p1Rect unaffected
     await act(async () => editor.switchPage(page1Id))
     expect(editor.state.doc.nodes[p1Rect.id].transform[4]).toBeCloseTo(50, 5)
+  })
+
+  test('Sketch drag of a small selected icon at high zoom never exposes the rounded backing-layer hover outline', async () => {
+    interfacePreference.set({ uiMode: 'sketch', sketchHighlights: true })
+    const artboard = node('frame', 9317, 860, 1440, 1030)
+    artboard.clip = true
+    artboard.fills = [paint('#dbe7ee')]
+    const print = node('group', 807, 37, 40, 40)
+    const background = node('rectangle', 0, 0, 40, 40)
+    background.name = 'Button background'
+    background.radii = [6, 6, 6, 6]
+    background.fills = [paint('#ffffff')]
+    const icon = node('group', 12, 12, 16, 16)
+    icon.name = 'Print icon'
+    const top = node('rectangle', 0, 0, 16, 4)
+    top.fills = [paint('#333333')]
+    const bottom = node('rectangle', 0, 12, 16, 4)
+    bottom.fills = [paint('#333333')]
+    icon.children = [top.id, bottom.id]
+    print.children = [background.id, icon.id]
+    const other = node('rectangle', 850, 40, 8, 8)
+    other.fills = [paint('#ff0000')]
+    artboard.children = [print.id, other.id]
+    const nodes = [artboard, print, background, icon, top, bottom, other]
+    // Keep the pointer on the icon's transparent center at 1408% zoom, where the
+    // backing rounded card is on screen and its hover contour is large.
+    const zoom = 14.08
+    const view = { x: 500 - (9317 + 807 + 12 + 8) * zoom, y: 400 - (860 + 37 + 12 + 8) * zoom, zoom }
+    await mountCanvas(nodes, [artboard.id], view)
+    await act(async () => editor.select([icon.id]))
+    await flushFrames()
+    const hover = () => mount.querySelector('[data-testid="canvas-hover-outline"]')
+
+    await act(async () => { pointer('pointermove', 500, 400) })
+    await flushFrames()
+    expect(editor.state.hover).toBe(icon.id)
+    expect(hover()).toBeNull()
+
+    await act(async () => { pointer('pointerdown', 500, 400) })
+    await act(async () => { pointer('pointermove', 520, 410) })
+    await flushFrames()
+    await act(async () => { pointer('pointerup', 520, 410) })
+    await flushFrames()
+    // Delayed presentation hover refresh must not promote the backing layer to
+    // a giant rounded hover outline around the still-selected 16x16 icon.
+    await settleHoverRefresh()
+    expect(editor.state.selection).toEqual([icon.id])
+    expect(editor.state.doc.nodes[icon.id].transform[4]).toBeCloseTo(12 + 20 / zoom, 4)
+    expect(editor.state.hover).toBe(icon.id)
+    expect(hover()).toBeNull()
+    expect(mount.querySelector('[data-testid="canvas-selection-outline"]')).not.toBeNull()
+
+    // Undo restores the icon and drops any canvas-owned hover until the next hit.
+    await act(async () => editor.undo())
+    await flushFrames()
+    await settleHoverRefresh()
+    expect(editor.state.doc.nodes[icon.id].transform[4]).toBeCloseTo(12, 6)
+    expect(editor.state.selection).toEqual([icon.id])
+    expect(hover()).toBeNull()
+
+    // Moving off the selection clears the guard and highlights the real target.
+    const iconCenter = { x: 807 + 12 + 8, y: 37 + 12 + 8 }
+    const otherCenter = { x: 850 + 4, y: 40 + 4 }
+    await act(async () => {
+      pointer('pointermove', 500 + (otherCenter.x - iconCenter.x) * zoom, 400 + (otherCenter.y - iconCenter.y) * zoom)
+    })
+    await flushFrames()
+    expect(editor.state.hover).toBe(other.id)
+    expect(hover()?.getAttribute('data-node-id')).toBe(other.id)
   })
 
   test('locked layer renders locked selection chrome at zoom=64 and unlocks cleanly', async () => {
