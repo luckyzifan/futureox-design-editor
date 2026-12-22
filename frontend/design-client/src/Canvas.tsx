@@ -5,7 +5,7 @@ import { remapMovePreviewPatchesForTarget, startCanvasWidthToolDrag } from './wi
 import { CanvasSelectionFloatingActions } from './CanvasSelectionFloatingActions'
 import { useLazyRef } from './use-lazy-ref'
 import { isLiveAnimationActive } from './live-animation-preview'
-import { isEffectivelyLocked } from './layer-lock'
+import { blocksLockedSelectionPointer, isEffectivelyLocked } from './layer-lock'
 import { blurStopOffset } from './blur-settings'
 import { documentNodeCount as countDocumentNodes } from './document-node-count'
 import { SourceMaterialHover } from './SourceMaterialHover'
@@ -1786,11 +1786,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     return uiMode === 'sketch' && !!doc && sketchSectionCoversViewport(doc, id, editor.parentMap(doc), displayViewRef.current, size)
   }
   // Same target as the click: group until entered, frame child, or empty frame.
-  const displayedHoverHit = (point: Point, deep = measureKeys.deep) => {
-    if (outlineScene) return hitOutline(point, deep) || null
+  const displayedHoverHit = (point: Point, deep = measureKeys.deep, includeLocked = false) => {
+    if (outlineScene) return hitOutline(point, deep, undefined, includeLocked) || null
     if (!displayedSnapshot) return null
     const index = getDisplayedIndex()
-    const hit = index ? editor.selectionHit(point, deep, index, displayViewRef.current.zoom, displayedSnapshot) : null
+    const hit = index ? editor.selectionHit(point, deep, index, displayViewRef.current.zoom, displayedSnapshot, includeLocked) : null
     if (uiMode === 'sketch' && hit && displayedSnapshot.document.nodes[hit]?.kind === 'section' &&
         (!deep || sectionFillsView(hit))) return null
     return hit
@@ -3779,9 +3779,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     const releaseCapture = () => { if (host.current?.hasPointerCapture(e.pointerId)) host.current.releasePointerCapture(e.pointerId) }
     actionTrace.event(CanvasAction.grab, ActionSource.pointer, ActionOutcome.observed, ActionReason.none, { modifiers: modifierBits(e), lockedCount: actionTrace.enabled ? editor.state.selection.filter(id => editor.state.doc.nodes[id]?.locked).length : 0 })
     const capturedView = { ...displayViewRef.current }
-    const screen = screenPoint(e),
-      p = screenToWorld(capturedView, screen),
-      s = editor.state
+    const screen = screenPoint(e), p = screenToWorld(capturedView, screen), s = editor.state
+    if (!kind && !navigation && e.button === 0 && selectionFeedback.locked && (s.tool === 'select' || s.tool === 'multiselect' || s.tool === 'scale') && blocksLockedSelectionPointer(s.doc, s.selection, p, selectionChromeCorners, displayedHoverHit(p, true, true), editor.parentMap(s.doc))) { releaseCapture(); return }
     if (rotationShortcut.current) {
       if (!kind && e.button === 0 && !space.current && s.tool === 'select' && editor.topSelection().length > 0 &&
           !pointInContours(p, [selectionChromeCorners])) kind = 'rotate'
