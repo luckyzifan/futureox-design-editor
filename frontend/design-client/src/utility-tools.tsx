@@ -8,7 +8,7 @@ import type { Editor, Tool } from './engine'
 import { type Point, type Matrix, type DesignNode, type DesignDocument, type ConnectorEndpoint, paint, node, stroke, uid } from './model'
 import { apply, authoredContours, inverse, multiply, worldMatrix, allParents, scene } from './geometry'
 import { booleanContours, type BooleanOp } from './vector'
-import { applyEditableNetwork, editableNetwork, materializeEditableNetwork } from './editable-network'
+import { applyEditableNetwork, editableNetwork, editablePointNetwork, materializeEditableNetwork } from './editable-network'
 import { interactivePath } from './selection-hierarchy'
 import {
   entryBoundsOutline,
@@ -55,7 +55,7 @@ export function vectorTool(
   extra: Record<string, unknown> = {},
 ) {
   return JSON.parse(
-    vector_tool_json(JSON.stringify({ network: editableNetwork(node), action, point, ...extra })),
+    vector_tool_json(JSON.stringify({ network: editablePointNetwork(node, false), action, point, ...extra })),
   ) as { network: NonNullable<DesignNode['network']>; edge: string; parameter: number; distance: number }
 }
 export {pickSelectionColor as sampleScreenColor} from './canvas-color-picker'
@@ -557,8 +557,9 @@ export function useUtilityTools(
           return true
         }
         if (tool === 'cut') {
-          if (uiMode === 'sketch' && canRemoveSketchScissorsSegment(editor, n)) {
-            if (removeSketchScissorsSegment(editor, n, pick.edge, locale === 'en' ? 'Path' : '路径')) action.finish()
+          if (uiMode === 'sketch') {
+            if (canRemoveSketchScissorsSegment(editor, n) &&
+                removeSketchScissorsSegment(editor, n, pick.edge, locale === 'en' ? 'Path' : '路径')) action.finish()
             else action.block(ActionReason.validation)
             return true
           }
@@ -688,7 +689,16 @@ export function useUtilityTools(
     move(e, p)
     if (drag.current !== g) return true
     drag.current = null
-    if ((g.tool === 'bend' || g.tool === 'offset-path') && g.moved) editor.commit()
+    let offsetFailed = false
+    if (g.tool === 'offset-path' && g.moved && g.node) {
+      const id = g.node.id
+      const offset = editor.state.doc.nodes[id]?.pathOffset ?? 0
+      editor.cancel()
+      if (!editor.bakePathOffset(id, offset, false)) {
+        offsetFailed = true
+        g.action.block(ActionReason.validation)
+      }
+    } else if (g.tool === 'bend' && g.moved) editor.commit()
     else {
       editor.cancel()
       if (g.tool === 'vector-lasso' && g.points.length > 2) {
@@ -739,7 +749,9 @@ export function useUtilityTools(
         editor.change('橡皮擦除', (doc) => applyEraserEdits(doc, g.eraserEdits!), keep)
       }
     }
-    if (g.tool === 'eraser' && !g.erased.size && g.rejectedTargets) g.action.block(ActionReason.validation, { targetCount: 0 })
+    if (offsetFailed) {
+      // Action already blocked with the validation reason.
+    } else if (g.tool === 'eraser' && !g.erased.size && g.rejectedTargets) g.action.block(ActionReason.validation, { targetCount: 0 })
     else {
       const selectionChanged = g.selectionBefore.join('\n') !== editor.state.selection.join('\n') || g.verticesBefore.join('\n') !== (editor.state.editingVertices || []).join('\n')
       g.action.finish(g.tool === 'measure' ? g.points.length > 1 : selectionChanged, { targetCount: g.erased.size, motionObserved: g.points.length > 1, selectionChanged, selectionBefore: g.selectionBefore.length, selectionAfter: editor.state.selection.length })

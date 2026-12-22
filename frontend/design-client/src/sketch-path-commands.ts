@@ -7,10 +7,11 @@ import { parsePickerColor } from './color-field'
 import { apply, inverse, multiply, translate } from './geometry'
 import { kernelBounds } from './kernel/picking'
 import { isEffectivelyHidden, isEffectivelyLocked } from './layer-lock'
-import { uid, type DesignDocument, type DesignNode, type Edge, type Effect, type Network, type Point } from './model'
+import { uid, type DesignDocument, type DesignNode, type Edge, type Effect, type Network, type Point, type Vertex } from './model'
 import type { PrototypeAction } from './prototype'
 import { interactivePath } from './selection-hierarchy'
-import { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
+import { deleteSketchNodeBinding, readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
+import { pointNetworkPatch } from './vector-point-corners'
 
 /** Open endpoints are vertices with degree one. A network with exactly two
  * endpoints is one open path; more endpoints means multiple open subpaths and
@@ -28,20 +29,126 @@ function pathNode(doc: DesignDocument, selection: readonly string[]): DesignNode
   return selection.length === 1 ? doc.nodes[selection[0]] : undefined
 }
 
+/** Path commands operate on the authored point contour whether it lives in
+ * `node.network` or as the editable cornerSource of vectorGeometry. */
+function contourNetwork(node: DesignNode | undefined, sketch = true): Network | undefined {
+  if (!node) return
+  if (node.kind === 'line') return node.network
+  if (node.kind !== 'vector' || (!node.network && !node.vectorGeometry)) return
+  try { return editablePointNetwork(node, sketch) } catch { return undefined }
+}
+
+type OrderedContour = { closed: boolean; vertices: Vertex[]; edges: Edge[] }
+
+/** Walk a single cycle or open chain into directed traversal order, keeping
+ * cubic handles attached to the edges they belong to. */
+export function orderedPathContour(network: Network): OrderedContour | undefined {
+  const count = network.vertices.length
+  if (count < 2) return
+  const vertexById = new Map(network.vertices.map(vertex => [vertex.id, vertex]))
+  if (vertexById.size !== count) return
+  const incident = new Map<string, Edge[]>()
+  for (const vertex of network.vertices) incident.set(vertex.id, [])
+  for (const edge of network.edges) {
+    if (edge.from === edge.to || !vertexById.has(edge.from) || !vertexById.has(edge.to)) return
+    if (network.vertices.some(vertex => (vertex.id === edge.from || vertex.id === edge.to) &&
+      (!Number.isFinite(vertex.x) || !Number.isFinite(vertex.y)))) return
+    for (const point of [edge.c1, edge.c2]) if (point && (!Number.isFinite(point.x) || !Number.isFinite(point.y))) return
+    incident.get(edge.from)!.push(edge)
+    incident.get(edge.to)!.push(edge)
+  }
+  const degree = (id: string) => incident.get(id)!.length
+  const closed = count >= 3 && network.edges.length === count &&
+    network.vertices.every(vertex => degree(vertex.id) === 2)
+  const endpoints = network.vertices.filter(vertex => degree(vertex.id) === 1)
+  const open = network.edges.length === count - 1 && endpoints.length === 2 &&
+    network.vertices.every(vertex => degree(vertex.id) === 1 || degree(vertex.id) === 2)
+  if (!closed && !open) return
+  const start = closed ? network.vertices[0] : endpoints[0]
+  const vertices: Vertex[] = [{ ...start }]
+  const edges: Edge[] = []
+  const usedEdges = new Set<string>()
+  const seenVertices = new Set([start.id])
+  let current = start
+  for (let step = 0; step < network.edges.length; step++) {
+    const available = incident.get(current.id)!.filter(edge => !usedEdges.has(edge.id))
+    if (!available.length || (!closed && available.length !== 1) ||
+        (closed && step > 0 && available.length !== 1)) return
+    const edge = available[0]
+    usedEdges.add(edge.id)
+    const forward = edge.from === current.id
+    const oriented: Edge = forward ? { ...edge } : {
+      ...edge, from: edge.to, to: edge.from, c1: edge.c2, c2: edge.c1,
+    }
+    edges.push(oriented)
+    const nextId = oriented.to
+    if (closed && step === network.edges.length - 1) {
+      if (nextId !== start.id) return
+      break
+    }
+    const next = vertexById.get(nextId)
+    if (!next || seenVertices.has(nextId)) return
+    seenVertices.add(nextId)
+    vertices.push({ ...next })
+    current = next
+  }
+  if (usedEdges.size !== network.edges.length || vertices.length !== count) return
+  return { closed, vertices, edges }
+}
+
+function contourFromOrdered(
+  ordered: OrderedContour,
+  vertices: readonly Vertex[],
+  edges: readonly Edge[],
+  source: Network,
+): Network {
+  const remaining = new Set(edges.map(edge => edge.id))
+  const filledFaces = source.filledFaces
+    ?.filter(face => face.every(id => remaining.has(id)))
+    .map(face => [...face])
+  const ids = new Set(vertices.map(vertex => vertex.id))
+  const curveModes = source.curveModes
+    ? Object.fromEntries(Object.entries(source.curveModes).filter(([id]) => ids.has(id)))
+    : undefined
+  return {
+    vertices: vertices.map(vertex => ({ ...vertex })),
+    edges: edges.map(edge => ({ ...edge, ...(edge.c1 ? { c1: { ...edge.c1 } } : {}), ...(edge.c2 ? { c2: { ...edge.c2 } } : {}) })),
+    fillRule: source.fillRule,
+    ...(filledFaces?.length ? { filledFaces: filledFaces.map(face => [...face]) } : {}),
+    ...(curveModes && Object.keys(curveModes).length ? { curveModes } : {}),
+  }
+}
+
+function openOrderedContour(ordered: OrderedContour, removeIndex: number, source: Network): Network | undefined {
+  if (!ordered.closed || removeIndex < 0 || removeIndex >= ordered.edges.length) return
+  const count = ordered.vertices.length
+  if (count < 3) return
+  const start = (removeIndex + 1) % count
+  const vertices = Array.from({ length: count }, (_, at) => ordered.vertices[(start + at) % count])
+  const edges: Edge[] = []
+  for (let step = 1; step < count; step++) edges.push(ordered.edges[(removeIndex + step) % count])
+  if (edges.length !== count - 1) return
+  return contourFromOrdered(ordered, vertices, edges, source)
+}
+
 export function closeablePath(doc: DesignDocument, selection: readonly string[]): boolean {
   const node = pathNode(doc, selection)
-  if (!node || node.kind !== 'vector' || !node.network?.edges.length) return false
-  const endpoints = openEndpoints(node.network)
+  if (!node || node.kind !== 'vector') return false
+  const network = contourNetwork(node)
+  if (!network?.edges.length) return false
+  const endpoints = openEndpoints(network)
   if (endpoints.length !== 2) return false
   const [a, b] = endpoints
-  return !node.network.edges.some(edge =>
+  return !network.edges.some(edge =>
     (edge.from === a.id && edge.to === b.id) || (edge.from === b.id && edge.to === a.id))
 }
 
 export function openablePath(doc: DesignDocument, selection: readonly string[]): boolean {
   const node = pathNode(doc, selection)
-  if (!node || node.kind !== 'vector' || !node.network) return false
-  const { vertices, edges } = node.network
+  if (!node || node.kind !== 'vector') return false
+  const network = contourNetwork(node)
+  if (!network) return false
+  const { vertices, edges } = network
   if (edges.length < 2 || vertices.length !== edges.length) return false
   const adjacency = new Map<string, string[]>()
   for (const edge of edges) {
@@ -74,7 +181,7 @@ export function reversiblePath(doc: DesignDocument, selection: readonly string[]
     return node.strokes.some(stroke => (stroke.startMarker && stroke.startMarker !== 'none') ||
       (stroke.endMarker && stroke.endMarker !== 'none'))
   }
-  return (node.kind === 'vector' || node.kind === 'line') && !!node.network?.edges.length
+  return (node.kind === 'vector' || node.kind === 'line') && !!contourNetwork(node)?.edges.length
 }
 
 export function canOpenSelectionPath(editor: Editor): boolean {
@@ -92,13 +199,14 @@ const pathActions = new WeakMap<Network, SketchPathAction>()
 export function sketchPathAction(editor: Editor): SketchPathAction {
   const { doc, selection } = editor.state
   const target = pathNode(doc, selection)
-  if (!target?.network || target.kind !== 'vector') return 'none'
+  const network = contourNetwork(target)
+  if (!network || target?.kind !== 'vector') return 'none'
   const parents = editor.parentMap(doc)
   if (isEffectivelyLocked(doc, target.id, parents) || isEffectivelyHidden(doc, target.id, parents)) return 'none'
-  const cached = pathActions.get(target.network)
+  const cached = pathActions.get(network)
   if (cached) return cached
   const action = closeablePath(doc, selection) ? 'close' : openablePath(doc, selection) ? 'open' : 'none'
-  pathActions.set(target.network, action)
+  pathActions.set(network, action)
   return action
 }
 
@@ -137,41 +245,47 @@ export function canReverseSelectionOrder(editor: Editor): boolean {
 export function openSelectionPath(editor: Editor): boolean {
   if (editor.state.busy || editor.interactionActive) return false
   const ids = editor.topSelection()
-  if (!openablePath(editor.state.doc, ids)) return false
+  const node = ids.length === 1 ? editor.state.doc.nodes[ids[0]] : undefined
+  if (!node || !openablePath(editor.state.doc, ids)) return false
+  const source = contourNetwork(node)
+  const ordered = source && orderedPathContour(source)
+  if (!source || !ordered?.closed || !ordered.edges.length) return false
+  const next = openOrderedContour(ordered, ordered.edges.length - 1, source)
+  if (!next) return false
   const before = editor.state.doc
-  editor.update(ids, n => {
-    if (!n.network || n.network.edges.length < 2) return
-    n.network.edges = n.network.edges.slice(0, -1)
-    if (n.network.filledFaces) {
-      const remaining = new Set(n.network.edges.map(edge => edge.id))
-      const faces = n.network.filledFaces.filter(face => face.every(id => remaining.has(id)))
-      if (faces.length) n.network.filledFaces = faces
-      else delete n.network.filledFaces
+  const oldRadii = readPointCornerRadiiForNode(before, node)
+  editor.update(ids, (n, draft) => {
+    Object.assign(n, n.network ? { network: next } : pointNetworkPatch(n, next))
+    setSketchNodeBinding(draft, n, 'sketchOpenPath', 'true')
+    if (oldRadii !== undefined) {
+      const radiusById = new Map(source.vertices.map((vertex, index) => [vertex.id, oldRadii[index] ?? 0]))
+      const mapped = next.vertices.map(vertex => radiusById.get(vertex.id) ?? 0)
+      setSketchNodeBinding(draft, n, 'sketchPointCornerRadii', JSON.stringify(mapped))
     }
   }, '开放路径')
   return editor.state.doc !== before
 }
 
-const scissorsContours = new WeakMap<Network, boolean>()
+const SCISSORS_KINDS = new Set<DesignNode['kind']>(['vector', 'rectangle', 'ellipse', 'polygon', 'star', 'line'])
 
 export function canRemoveSketchScissorsSegment(editor: Editor, node?: DesignNode): boolean {
-  if (!node || node.kind !== 'vector' || !node.visible || node.locked ||
+  if (!node || !SCISSORS_KINDS.has(node.kind) || !node.visible || node.locked ||
       node.children.length || node.component || node.componentSet || node.instance || node.instanceOrigin ||
-      node.vectorGeometry || node.vectorBrush || node.dynamicStroke || node.booleanOperation ||
-      node.mask || node.maskChain || node.repeat || node.fills.some(fill => fill.visible) ||
-      !node.strokes.some(stroke => stroke.visible && stroke.paint.visible && stroke.width > 0)) return false
+      node.vectorBrush || node.dynamicStroke || node.booleanOperation || node.connector ||
+      node.mask || node.maskChain || node.repeat) return false
   const { doc, page, selection } = editor.state
   if (selection.length !== 1 || selection[0] !== node.id) return false
-  if (!interactivePath(doc, page, node.id, false, editor.parentMap(doc)).length) return false
-  const net = node.network
-  if (!net || net.vertices.length < 3 || net.edges.length !== net.vertices.length || net.filledFaces?.length) return false
-  const cached = scissorsContours.get(net)
-  if (cached !== undefined) return cached
-  const count = net.vertices.length
-  const sequential = net.edges.every((edge, index) =>
-    edge.from === net.vertices[index].id && edge.to === net.vertices[(index + 1) % count].id)
-  scissorsContours.set(net, sequential)
-  return sequential
+  const parents = editor.parentMap(doc)
+  if (!interactivePath(doc, page, node.id, false, parents).length) return false
+  for (let at = parents.get(node.id); at && doc.nodes[at]; at = parents.get(at)) {
+    const ancestor = doc.nodes[at]
+    if (ancestor.instance || ancestor.instanceOrigin) return false
+  }
+  let source: Network
+  try { source = editablePointNetwork(node, true) } catch { return false }
+  const ordered = orderedPathContour(source)
+  if (!ordered) return false
+  return ordered.edges.length >= (ordered.closed ? 3 : 2)
 }
 
 const AUTOMATIC_SCISSORS_NAMES = new Set([
@@ -203,33 +317,65 @@ function readPointCornerRadii(doc: DesignDocument, node: DesignNode): number[] |
   return undefined
 }
 
+function readPointCornerRadiiForNode(doc: DesignDocument, node: DesignNode): number[] | undefined {
+  const stored = readPointCornerRadii(doc, node)
+  if (stored !== undefined) return [...stored]
+  const source = node.vectorGeometry?.cornerSource
+  if (!source) return undefined
+  const scale = Math.min(...source.scale)
+  return source.radii.map(radius => radius * scale)
+}
+
 /** Open the contour at an existing edge, keeping the surviving native
  * point order so Sketch can export the result as an editable open path. */
 export function removeSketchScissorsSegment(editor: Editor, node: DesignNode, edgeId: string, name: string): boolean {
   const { doc, busy } = editor.state
   if (busy || editor.interactionActive || doc.nodes[node.id] !== node || !canRemoveSketchScissorsSegment(editor, node)) return false
-  const original = node.network!
-  const index = original.edges.findIndex(edge => edge.id === edgeId)
+  let source: Network
+  try { source = editablePointNetwork(node, true) } catch { return false }
+  const ordered = orderedPathContour(source)
+  if (!ordered) return false
+  const index = ordered.edges.findIndex(edge => edge.id === edgeId)
   if (index < 0) return false
-  const start = index + 1
-  const network = {
-    ...original,
-    vertices: [...original.vertices.slice(start), ...original.vertices.slice(0, start)],
-    edges: [...original.edges.slice(start), ...original.edges.slice(0, index)],
+  let vertices: Vertex[]
+  let edges: Edge[]
+  if (ordered.closed) {
+    const count = ordered.vertices.length
+    const start = (index + 1) % count
+    vertices = Array.from({ length: count }, (_, at) => ordered.vertices[(start + at) % count])
+    edges = []
+    for (let step = 1; step < count; step++) edges.push(ordered.edges[(index + step) % count])
+  } else {
+    edges = ordered.edges.filter((_, at) => at !== index)
+    if (!edges.length) return false
+    const used = new Set(edges.flatMap(edge => [edge.from, edge.to]))
+    vertices = ordered.vertices.filter(vertex => used.has(vertex.id))
   }
-  const nativeRadii = readSketchNodeBinding(doc, node, 'sketchPointCornerRadii')
+  const network = contourFromOrdered(ordered, vertices, edges, source)
+  const oldRadii = readPointCornerRadiiForNode(doc, node)
   let radii: string | undefined
-  if (nativeRadii !== undefined) {
-    let values: unknown
-    try { values = JSON.parse(nativeRadii) } catch { return false }
-    if (!Array.isArray(values) || !values.every(value => typeof value === 'number' && Number.isFinite(value) && value >= 0)) return false
-    radii = JSON.stringify(network.vertices.map((_, at) => values[(start + at) % network.vertices.length] ?? 0))
+  if (oldRadii !== undefined) {
+    const radiusById = new Map(source.vertices.map((vertex, at) => [vertex.id, oldRadii[at] ?? 0]))
+    radii = JSON.stringify(network.vertices.map(vertex => radiusById.get(vertex.id) ?? 0))
   }
   const shouldRename = isAutomaticScissorsName(doc, node)
   return editor.change('剪除路径段', draft => {
     const target = draft.nodes[node.id]
     if (shouldRename) target.name = name
+    if (target.kind !== 'vector') {
+      target.kind = 'vector'
+      target.radii = [0, 0, 0, 0]
+      target.smoothing = 0
+      delete target.arc
+      delete target.cornerRadius
+      delete target.cornerStyle
+      delete target.cornerStyles
+      delete target.autoCorners
+    }
+    delete target.vectorGeometry
     target.network = network
+    setSketchNodeBinding(draft, target, 'sketchOpenPath', 'true')
+    deleteSketchNodeBinding(draft, target, 'sketchSourceRoundedPath')
     if (radii !== undefined) setSketchNodeBinding(draft, target, 'sketchPointCornerRadii', radii)
   }, [node.id]).status === 'committed'
 }
@@ -242,15 +388,21 @@ export function closeSelectionPath(editor: Editor): boolean {
   if (!closeablePath(editor.state.doc, ids)) {
     return openablePath(editor.state.doc, ids) ? openSelectionPath(editor) : false
   }
-  const network = editor.state.doc.nodes[ids[0]].network!
+  const node = editor.state.doc.nodes[ids[0]]
+  const network = contourNetwork(node)
+  if (!network) return false
   const [a, b] = openEndpoints(network)
   // Continue a directed contour from its last vertex back to its first.
   const incoming = (id: string) => network.edges.some(edge => edge.to === id)
   const [from, to] = !incoming(a.id) && incoming(b.id) ? [b, a] : [a, b]
+  const next: Network = {
+    ...network,
+    edges: [...network.edges.map(edge => ({ ...edge })), { id: uid(), from: from.id, to: to.id }],
+  }
   const before = editor.state.doc
-  editor.update(ids, n => {
-    if (!n.network) return
-    n.network.edges.push({ id: uid(), from: from.id, to: to.id })
+  editor.update(ids, (n, draft) => {
+    Object.assign(n, n.network ? { network: next } : pointNetworkPatch(n, next))
+    deleteSketchNodeBinding(draft, n, 'sketchOpenPath')
   }, '闭合路径')
   return editor.state.doc !== before
 }
@@ -278,20 +430,27 @@ export function reverseSelectionPath(editor: Editor): boolean {
   if (reversiblePath(editor.state.doc, ids)) {
     const before = editor.state.doc
     editor.update(ids, (n, draft) => {
-      if (!n.network?.edges.length) return
-      const oldVertices = n.network.vertices
+      const source = n.network ?? (n.vectorGeometry ? contourNetwork(n) : undefined)
+      if (!source?.edges.length) return
+      const oldVertices = source.vertices
       const oldIndex = new Map(oldVertices.map((vertex, index) => [vertex.id, index]))
       const count = oldVertices.length
-      const sequentialClosed = count >= 2 && n.network.edges.length === count &&
-        n.network.edges.every((edge, index) =>
+      const sequentialClosed = count >= 2 && source.edges.length === count &&
+        source.edges.every((edge, index) =>
           edge.from === oldVertices[index].id && edge.to === oldVertices[(index + 1) % count].id)
-      n.network.edges = reverseEdges(n.network.edges)
-      n.network.vertices = sequentialClosed
+      const vertices = (sequentialClosed
         ? [oldVertices[0], ...oldVertices.slice(1).reverse()]
-        : [...oldVertices].reverse()
-      const radii = readPointCornerRadii(before, before.nodes[n.id])
+        : [...oldVertices].reverse()).map(vertex => ({ ...vertex }))
+      const next: Network = {
+        ...source,
+        edges: reverseEdges(source.edges),
+        vertices,
+        ...(source.curveModes ? { curveModes: { ...source.curveModes } } : {}),
+      }
+      Object.assign(n, n.network ? { network: next } : pointNetworkPatch(n, next))
+      const radii = readPointCornerRadiiForNode(before, before.nodes[n.id])
       if (radii !== undefined) {
-        const mapped = n.network.vertices.map(vertex => radii[oldIndex.get(vertex.id) ?? -1] ?? 0)
+        const mapped = vertices.map(vertex => radii[oldIndex.get(vertex.id) ?? -1] ?? 0)
         setSketchNodeBinding(draft, n, 'sketchPointCornerRadii', JSON.stringify(mapped))
       }
     }, '反转路径方向')
@@ -368,7 +527,7 @@ export function deleteSketchInteriorAnchor(editor: Editor): boolean {
   const vertex = editingVertices?.[0] ?? editingVertex
   if (!vertex || selection.length !== 1 || (editingVertices?.length ?? 0) > 1) return false
   const layer = doc.nodes[selection[0]]
-  if (!layer || layer.vectorGeometry) return false
+  if (!layer || (layer.vectorGeometry && !layer.vectorGeometry.cornerSource)) return false
   const editableKind = layer.kind === 'vector' ||
     ['rectangle', 'ellipse', 'polygon', 'star', 'line'].includes(layer.kind)
   if (!editableKind) return false
@@ -390,7 +549,7 @@ export function deleteSketchInteriorAnchor(editor: Editor): boolean {
   if (editor.state.doc.nodes[layer.id] !== layer || editor.state.editingVertex !== editingVertex ||
       editor.state.editingVertices !== editingVertices) return true
   const deletedIndex = sourceNetwork.vertices.findIndex(v => v.id === vertex)
-  const existingRadii = readPointCornerRadii(doc, layer)
+  const existingRadii = readPointCornerRadiiForNode(doc, layer)
   let healed: Network
   if (loop && loop.edges.length === 3) {
     // Removing one point from a 3-point closed triangle leaves a 2-point segment
@@ -421,30 +580,24 @@ export function deleteSketchInteriorAnchor(editor: Editor): boolean {
 /** Split the hit segment at its midpoint while retaining the authored
  * traversal order, point corner radii, and the selected fill regions. */
 export function insertSketchSegmentMidpoint(editor: Editor, layer: DesignNode, edgeId: string): boolean {
-  if (layer.kind !== 'vector' || !layer.network || layer.vectorGeometry ||
-      editor.state.busy || editor.interactionActive || !commitPendingEdits(editor) ||
-      editor.state.doc.nodes[layer.id] !== layer) return false
-  const edgeIndex = layer.network.edges.findIndex(edge => edge.id === edgeId)
+  if (!SCISSORS_KINDS.has(layer.kind) || layer.children.length || layer.instance || layer.instanceOrigin ||
+      layer.component || layer.componentSet || layer.booleanOperation || layer.vectorBrush ||
+      layer.dynamicStroke || editor.state.busy || editor.interactionActive ||
+      !commitPendingEdits(editor) || editor.state.doc.nodes[layer.id] !== layer) return false
+  let source: Network
+  try { source = editablePointNetwork(layer, true) } catch { return false }
+  const edgeIndex = source.edges.findIndex(edge => edge.id === edgeId)
   if (edgeIndex < 0) return false
-  const from = layer.network.edges[edgeIndex].from
-  const vertexIndex = layer.network.vertices.findIndex(vertex => vertex.id === from)
-  if (vertexIndex < 0) return false
-  const existingRadii = readPointCornerRadii(editor.state.doc, layer)
-  const network = structuredClone(layer.network)
+  const existingRadii = readPointCornerRadiiForNode(editor.state.doc, layer)
+  const network = structuredClone(source)
   const midpoint = splitEdge(network, edgeId)
-  const vertex = network.vertices.pop()!
-  const [first, second] = network.edges.splice(-2)
-  network.vertices.splice(vertexIndex + 1, 0, vertex)
-  network.edges.splice(edgeIndex, 0, first, second)
-  if (network.filledFaces) {
-    network.filledFaces = network.filledFaces.map(face =>
-      face.flatMap(id => id === edgeId ? [first.id, second.id] : [id]))
-  }
+  const vertexIndex = network.vertices.findIndex(vertex => vertex.id === midpoint)
+  if (vertexIndex < 0) return false
   let nextRadii: number[] | undefined
   if (existingRadii !== undefined) {
     nextRadii = [...existingRadii]
-    while (nextRadii.length < layer.network.vertices.length) nextRadii.push(0)
-    nextRadii.splice(vertexIndex + 1, 0, 0)
+    while (nextRadii.length < source.vertices.length) nextRadii.push(0)
+    nextRadii.splice(vertexIndex, 0, 0)
   }
   return editor.updatePointNetwork(layer.id, network, [midpoint], '插入路径中点',
     nextRadii !== undefined
