@@ -44,3 +44,39 @@ it('observes no remaining callback from a cancelled Sketch command over repeat l
   }finally{editor.dispose()}
  }
 },45000)
+it('cancels Sketch timeout and immediate handles without granting extra host capabilities',async()=>{
+ const editor=new Editor(blank('Sketch timer cancellation')),earlier=encodeDocumentBinary(editor.authoredDocument)
+ try{
+  const bundle=await make(`var onRun=function(){
+   var UI=require('sketch/ui')
+   var timeout=setTimeout(function(){UI.message('timeout leaked')},10)
+   clearTimeout(timeout)
+   var immediate=setImmediate(function(){UI.message('immediate leaked')})
+   clearImmediate(immediate)
+   setImmediate(function(){UI.message('kept immediate')})
+  }`)
+  expect(bundle.manifest.permissionsIgnored).toEqual([])
+  expect(bundle.manifest.networkDomains).toEqual([])
+  expect(bundle.manifest.capabilities).toEqual([])
+  const handle=await openPlugin(editor,bundle,{command:'immediates'})
+  try{expect(handle.notifications).toEqual(['kept immediate'])}finally{handle.close()}
+  expect(encodeDocumentBinary(editor.authoredDocument)).toEqual(earlier)
+ }finally{editor.dispose()}
+})
+it('releases pending Sketch timeout and immediate callbacks when the command closes the session',async()=>{
+ const editor=new Editor(blank('Sketch timers released on close')),earlier=encodeDocumentBinary(editor.authoredDocument)
+ const notices:string[]=[]
+ try{
+  const bundle=await make(`var onRun=function(){
+   var UI=require('sketch/ui')
+   setTimeout(function(){UI.message('timeout leaked')},0)
+   setImmediate(function(){UI.message('immediate leaked')})
+   figma.closePlugin('closed before timers')
+  }`)
+  const handle=await openPlugin(editor,bundle,{command:'immediates',onNotify:message=>notices.push(message)})
+  try{expect(handle.closeMessage).toBe('closed before timers')}finally{handle.close()}
+  await new Promise(resolve=>setTimeout(resolve,20))
+  expect(notices).toEqual([])
+  expect(encodeDocumentBinary(editor.authoredDocument)).toEqual(earlier)
+ }finally{editor.dispose()}
+})
