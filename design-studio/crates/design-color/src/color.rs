@@ -437,6 +437,30 @@ impl ColorSettings {
         }
         Ok([rgb[0] as f32, rgb[1] as f32, rgb[2] as f32, alpha as f32])
     }
+    /// Straight, bounded encoded components for APIs exposing SDR RGB and alpha separately.
+    /// Use the renderer color transform rather than silently substituting black for a tagged space.
+    pub fn project_bounded_sdr_color(
+        &self,
+        input: &str,
+        target: ColorSpace,
+    ) -> Result<[f32; 4], String> {
+        if !matches!(target, ColorSpace::Srgb | ColorSpace::DisplayP3) {
+            return Err("Expected an sRGB or Display P3 output profile".into());
+        }
+        self.validate()?;
+        let [r, g, b, alpha] = self.parse_straight(input)?;
+        let encoded = self.from_working([r as f64, g as f64, b as f64], target);
+        if encoded.iter().any(|x| !x.is_finite()) {
+            return Err("Color projection produced non-finite components".into());
+        }
+        Ok([
+            encoded[0].clamp(0., 1.) as f32,
+            encoded[1].clamp(0., 1.) as f32,
+            encoded[2].clamp(0., 1.) as f32,
+            alpha,
+        ])
+    }
+
     pub fn parse(&self, s: &str, opacity: f32) -> Result<Pixel, String> {
         let c = self.parse_straight(s)?;
         Ok(Pixel::rgba(c[0], c[1], c[2], c[3] * opacity))
@@ -857,3 +881,30 @@ mod parse_tests {
 #[cfg(test)]
 #[path = "color_prepared_tests.rs"]
 mod prepared_output_tests;
+
+#[cfg(test)]
+mod page_projection_tests {
+    use super::*;
+
+    #[test]
+    fn page_projection_matches_p3_controls_and_rec2020_rgba() {
+        let settings = ColorSettings {
+            document_space: ColorSpace::DisplayP3,
+            ..ColorSettings::default()
+        };
+        for (input, want, a) in [
+            ("#808080", 128. / 255., 1.),
+            ("color(display-p3 0.55 0.55 0.55 / 0.75)", 0.55, 0.75),
+            ("color(rec2020 0.5 0.5 0.5 / 0.75)", 139. / 255., 0.75),
+            ("color(rec2020 0.5 0.5 0.5 / 0)", 139. / 255., 0.),
+        ] {
+            let rgba = settings.project_bounded_sdr_color(input, ColorSpace::DisplayP3).unwrap();
+            for channel in &rgba[..3] {
+                assert!((channel - want).abs() < 1. / 255., "{input}: {rgba:?}");
+            }
+            assert_eq!(rgba[3], a, "{input}");
+        }
+        assert!(settings.project_bounded_sdr_color("bad color", ColorSpace::DisplayP3).is_err());
+        assert!(settings.project_bounded_sdr_color("#808080", ColorSpace::Pq).is_err());
+    }
+}
