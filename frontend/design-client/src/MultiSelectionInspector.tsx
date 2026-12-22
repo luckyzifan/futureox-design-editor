@@ -67,10 +67,9 @@ function SharedTextFontControl({ editor, nodes }: { editor: Editor; nodes: Desig
   const missing = [...new Set(requests
     .filter(request => request.digest || !resolveListedFace(request.name, localFonts))
     .map(request => request.name))]
-  if (fontId === undefined) return <p className="figma-type-mixed">{tr('混合字体')}</p>
   const apply = (selection: ResolvedFontSelection) => {
     const result = applySelectionFont(editor, ids, selection.fontId,
-      { weight: selection.weight, italic: selection.italic }, selection.resource)
+      { weight: selection.weight, italic: selection.italic, detachSharedStyle: true }, selection.resource)
     if (result.status === 'blocked' || result.status === 'rejected') editor.notify(result.message)
   }
   const importFiles = async (selectedFiles: FileList | File[]) => {
@@ -92,7 +91,8 @@ function SharedTextFontControl({ editor, nodes }: { editor: Editor; nodes: Desig
     } finally { request.finish() }
   }
   return <>
-    <FigmaFontPicker editor={editor} docFonts={doc.fonts} activeFontId={fontId}
+    <FigmaFontPicker editor={editor} docFonts={doc.fonts} activeFontId={fontId ?? 'default'}
+      mixed={fontId === undefined}
       activeWeight={weights.size === 1 ? [...weights][0] : 400}
       activeItalic={italicSet.size === 1 ? [...italicSet][0] : false}
       onSelectResolved={apply} onImportFiles={importFiles} />
@@ -489,6 +489,28 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
               node.radii = [value, value, value, value]
             })} />}
         </div>
+        {!sketch && roundedLayers && (() => {
+          const smoothValues = nodes.map(node => node.smoothing * 100)
+          const cornersCopy = { en: { more: 'Individual corners & smoothing', smooth: 'Smooth', corners: ['TL', 'TR', 'BR', 'BL'] }, 'zh-CN': { more: '独立圆角与平滑', smooth: '平滑', corners: ['左上', '右上', '右下', '左下'] } }[locale]
+          return <details className="layout-options figma-appearance-more">
+            <summary>{cornersCopy.more}</summary>
+            <div className="field-grid">
+              {([0, 1, 2, 3] as const).map(idx => {
+                const vals = cornerRadii.map(r => r[idx])
+                return <MixedNumberField key={idx} label={cornersCopy.corners[idx]} caption={cornersCopy.corners[idx]} historyLabel="独立圆角" unit="length" diagnosticFamily={2}
+                  value={commonValue(vals)} bases={vals} min={0}
+                  onChange={radius => update('修改所选图层圆角', (node, units) => {
+                    const next: DesignNode['radii'] = [...node.radii]
+                    next[idx] = Math.max(0, radius / units(node.id).style)
+                    node.radii = next
+                  })} />
+              })}
+            </div>
+            <MixedNumberField historyLabel="圆角平滑 %" diagnosticFamily={2} unit="percent" label={tr('圆角平滑 %')} caption={cornersCopy.smooth}
+              value={commonValue(smoothValues)} bases={smoothValues} min={0} max={100}
+              onChange={v => update('修改圆角平滑', node => { node.smoothing = Math.max(0, Math.min(1, v / 100)) })} />
+          </details>
+        })()}
         <label className="labeled-select">{tr("混合模式")}<AppSelect<NodeBlend | 'mixed'>
           ariaLabel={tr("混合模式")}
           value={blend ?? 'mixed'}
@@ -601,6 +623,18 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
                 weight: Math.max(1, Math.min(1000, propertyExpression(expr, n.textStyle?.weight ?? 400, 'number'))),
               }), textIds)}
               onChange={weight => update('批量修改字重', n => applyWholeTextStyle(n, { weight }), textIds)}/>
+            {(() => {
+              const lineHeights = textNodes.map(n => n.textStyle?.lineHeight ?? 1.35)
+              const letterSpacings = textNodes.map(n => n.textStyle?.letterSpacing ?? 0)
+              return <div className="field-grid">
+                <MixedNumberField historyLabel="行高" diagnosticFamily={2} unit="number" label={tr('行高')} min={0.5} max={10} step={0.05}
+                  value={commonValue(lineHeights)} bases={lineHeights}
+                  onChange={lineHeight => update('批量修改行高', n => applyWholeTextStyle(n, { lineHeight, lineHeightAuto: false }), textIds)} />
+                <MixedNumberField historyLabel="字距" diagnosticFamily={2} unit="length" label={tr('字距')} min={-200} max={200} step={0.1}
+                  value={commonValue(letterSpacings)} bases={letterSpacings}
+                  onChange={letterSpacing => update('批量修改字距', n => applyWholeTextStyle(n, { letterSpacing }), textIds)} />
+              </div>
+            })()}
           </>
         })()}
         <label className="labeled-select">{tr("文字对齐")}<AppSelect

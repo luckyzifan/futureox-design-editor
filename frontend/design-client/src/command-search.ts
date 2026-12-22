@@ -151,7 +151,7 @@ const catalog: readonly Spec[] = [
   { command: 'edit-selection', layout: 'sketch', zh: '进入编辑', en: 'Edit selection', group: 'structure' },
   { command: 'close-path', zh: '闭合路径', en: 'Close Path', group: 'path' },
   { command: 'join-paths', zh: '连接路径', en: 'Join', group: 'path', aliases: ['join paths'] },
-  { command: 'reverse-order', layout: 'sketch', zh: '倒序', en: 'Reverse Order', group: 'path', aliases: ['reverse path', '反转路径'] },
+  { command: 'reverse-order', zh: '反转路径方向', en: 'Reverse Path Direction', group: 'path', aliases: ['reverse order', '倒序', 'reverse path', '反转路径'] },
   { command: 'rotate-copies', layout: 'sketch', zh: '旋转副本', en: 'Rotate Copies', group: 'path', aliases: ['rotate copies', '旋转复制'] },
   { command: 'fill-rule-evenodd', zh: '填充规则：奇偶', en: 'Fill Rule: Even-Odd', group: 'path', aliases: ['evenodd', 'even-odd', '奇偶', '填充规则', 'fill rule', 'winding rule'] },
   { command: 'fill-rule-nonzero', zh: '填充规则：非零', en: 'Fill Rule: Non-Zero', group: 'path', aliases: ['nonzero', 'non-zero', '非零', '非零环绕', '填充规则', 'fill rule', 'winding rule'] },
@@ -410,7 +410,7 @@ const catalogByCommand = new Map<string, Spec>()
 for (const spec of catalog) if (!catalogByCommand.has(spec.command)) catalogByCommand.set(spec.command, spec)
 
 const TEXT_COMMANDS: ReadonlySet<EditorCommand> = new Set([
-  'text-change-typeface', 'text-bold', 'text-italic', 'text-underline', 'increase-font-size', 'decrease-font-size',
+  'text-change-typeface', 'text-bold', 'text-italic', 'text-underline', 'text-strikethrough', 'increase-font-size', 'decrease-font-size',
   'text-kern-default', 'decrease-letter-spacing', 'increase-letter-spacing', 'text-case-none', 'text-case-upper',
   'text-case-lower', 'text-list-none', 'text-numbered-list', 'text-bullet-list', 'text-align-left', 'text-align-center',
   'text-align-right', 'text-align-justify', 'text-align-top', 'text-align-middle', 'text-align-bottom', 'toggle-text-direction',
@@ -810,8 +810,15 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
   if (command === 'sketch-create-interaction' || command === 'sketch-link-back' || command === 'sketch-auto-link-right')
     return !editor.state.selection.length && command === 'sketch-create-interaction' || sketchWireSources(editor).length
       ? undefined : phrase(locale, '请选择可创建链接的图层', 'Select an editable layer for navigation')
-  if (command === 'fit-frame-content') return mutable() ??
-    phrase(locale, '请选择单个文字图层或包含内容的画框、分区', 'Select one text layer or a frame or section with content')
+  if (command === 'fit-frame-content') {
+    const owned = mutable()
+    if (owned) return owned
+    const topIds = editor.topSelection()
+    const target = topIds.length === 1 ? doc.nodes[topIds[0]] : undefined
+    if (!target || !canFitFrameContents(doc, target, (context.uiMode ?? interfacePreference.getSnapshot().uiMode) === 'sketch'))
+      return phrase(locale, '请选择单个文字图层或包含内容的画框、分区', 'Select one text layer or a frame or section with content')
+    return undefined
+  }
   if (command === 'section-selection') {
     const owned = mutable()
     if (owned) return owned
@@ -1201,7 +1208,9 @@ export function commandSearchEntries(
     ['toggle-ui', '显示/隐藏界面', 'Show/Hide UI', ['toggle ui', 'hide ui', '界面']],
   ] as const) {
     // Dev Mode is a Figma-layout inspector view; Sketch has no dev-mode surface.
+    // Figma already registers `toggle-ui` in the command catalog above.
     if (panelId === 'dev-mode' && mode !== 'figma') continue
+    if (panelId === 'toggle-ui' && mode === 'figma') continue
     push({
       id: `panel-${panelId}`,
       group: panelId === 'toggle-ui' ? 'view' : 'panels',
@@ -1581,14 +1590,35 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
     if (target === 'fill') {
       editor.update(ids, node => {
         if (node.kind === 'slice') return
-        if (op === 'clear') node.fills = []
-        else if (node.fills.length < resourceLimits().maxFillsPerLayer) node.fills.push(paint('#d9d9d9'))
+        if (op === 'clear') {
+          node.fills = []
+          if (node.styleRefs?.fills) {
+            delete node.styleRefs.fills
+            if (!Object.keys(node.styleRefs).length) delete node.styleRefs
+          }
+          if (node.bindings) {
+            for (const key of Object.keys(node.bindings)) if (key.startsWith('fills.')) delete node.bindings[key]
+            if (!Object.keys(node.bindings).length) delete node.bindings
+          }
+        } else if (node.fills.length < resourceLimits().maxFillsPerLayer) node.fills.push(paint('#d9d9d9'))
       }, op === 'clear' ? '清除填充' : '添加填充')
     } else {
       editor.update(ids, node => {
         if (node.kind === 'slice') return
-        if (op === 'clear') node.strokes = []
-        else if (node.strokes.length < resourceLimits().maxStrokesPerLayer) node.strokes.push(stroke('#000000', 1))
+        if (op === 'clear') {
+          node.strokes = []
+          delete node.strokeWeights
+          if (node.styleRefs?.strokes) {
+            delete node.styleRefs.strokes
+            if (!Object.keys(node.styleRefs).length) delete node.styleRefs
+          }
+          if (node.bindings) {
+            for (const key of Object.keys(node.bindings)) {
+              if (key.startsWith('strokes.') || key.startsWith('strokeWeights.')) delete node.bindings[key]
+            }
+            if (!Object.keys(node.bindings).length) delete node.bindings
+          }
+        } else if (node.strokes.length < resourceLimits().maxStrokesPerLayer) node.strokes.push(stroke('#000000', 1))
       }, op === 'clear' ? '清除描边' : '添加描边')
     }
     if (editor.state.version !== before) record()
@@ -1627,6 +1657,10 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
           target.styleRefs = { ...target.styleRefs, textStyle: action.styleId }
         } else if (style.kind === 'effect') {
           target.styleRefs = { ...target.styleRefs, effects: action.styleId }
+        } else if (style.kind === 'grid') {
+          if (target.kind !== 'frame') continue
+          target.styleRefs = { ...target.styleRefs, layoutGrids: action.styleId }
+          delete target.layoutGrid
         } else {
           const next = { ...target.styleRefs }
           if (Array.isArray(style.value) && style.value.length) {

@@ -8,6 +8,8 @@ import { activateDocumentFonts, prepareDocumentForEditing } from './kernel/picki
 import { applyClipboardSemantics, captureClipboardSemantics, clipboardDependencyNodes, hasClipboardSemantics } from './clipboard-semantics'
 import { importClipboardDependencies, importDefinitions, insertInstance, remapReferences } from './components'
 import { remapDesignDependencies } from './design-system'
+import { copyReferencedRasterAssets } from './raster-assets'
+import { sanitizeDocumentColorsForUnmanaged } from './unmanaged-colors'
 import type { ShortcutProfile } from './shortcut-profiles'
 import { utf8ByteLength } from './shared/encoding'
 import { resourceLimits } from './resource-budget'
@@ -58,6 +60,7 @@ function buildPlan(before: DesignDocument, pageId: string, selection: readonly s
       } else {
         const ids = new Map(copied.map(n => [n.id, uid()]))
         const dependencies = importClipboardDependencies(d, source, clipboardDependencyNodes(copied, semantics), ids)
+        copyReferencedRasterAssets(d, source, copied)
         for (const original of copied) {
           const n = cloneValue(original)
           remapReferences(n, dependencies.nodeIds, source); remapDesignDependencies(n, dependencies.designSystem)
@@ -79,22 +82,36 @@ function buildPlan(before: DesignDocument, pageId: string, selection: readonly s
           return wrapper.id
         })
       }
-      const destination = parents.get(target)!, parent = before.nodes[destination]
+      const targetNode = before.nodes[target]
+      const pasteIntoFrame = _profile === 'figma-like' &&
+        targetNode.kind === 'frame' && !targetNode.instance && !targetNode.instanceOrigin &&
+        !targetNode.component && !targetNode.componentSet && !targetNode.locked
+      const destination = pasteIntoFrame ? target : parents.get(target)!
+      const parent = before.nodes[destination]
       const basis = parent ? inverse(worldMatrix(before, destination, parents)) : [1, 0, 0, 1, 0, 0] as const
       for (const id of output) d.nodes[id].transform = multiply([...basis], d.nodes[id].transform)
       activateDocumentFonts(d)
       const sourceBox = unionBounds(output.map(id => bounds(boxPoints(selectionLocalBounds(d, id)).map(point => apply(d.nodes[id].transform, point)))))
-      const targetBox = parentBounds(before.nodes[target]), dx = targetBox.x - sourceBox.x, dy = targetBox.y - sourceBox.y
+      const targetBox = pasteIntoFrame ? { x: 0, y: 0, width: targetNode.width, height: targetNode.height } : parentBounds(targetNode)
+      const dx = targetBox.x - sourceBox.x, dy = targetBox.y - sourceBox.y
       for (const id of output) {
         const n = d.nodes[id]; n.transform[4] += dx; n.transform[5] += dy
-        if (parent?.layout && parent.layout.mode !== 'none') n.sizing = { ...defaultSizing(), ...n.sizing, absolute: true, width: 'fixed', height: 'fixed' }
+        if (parent?.layout && parent.layout.mode !== 'none') {
+          const preservesFlowSizing = !!(n.sizing && !n.sizing.absolute &&
+            (n.sizing.width === 'fill' || n.sizing.width === 'hug' || n.sizing.height === 'fill' || n.sizing.height === 'hug'))
+          if (!preservesFlowSizing) {
+            n.sizing = { ...defaultSizing(), ...n.sizing, absolute: true, width: 'fixed', height: 'fixed' }
+          }
+        }
       }
       page.children = page.children.filter(id => !output.includes(id))
       const siblings = parent ? d.nodes[destination].children : page.children
-      siblings.splice(siblings.indexOf(target) + 1, 0, ...output)
+      if (pasteIntoFrame) siblings.push(...output)
+      else siblings.splice(siblings.indexOf(target) + 1, 0, ...output)
       inserted.push(...output)
       assertDocumentStructure(Object.keys(d.nodes).length, d.pages.length)
     }
+    if (!d.colorManagement) sanitizeDocumentColorsForUnmanaged(d, false)
   }) as DesignDocument
   // Includes schema/resource/reference/depth validation before the first write.
   validateStructure(planned); validateDocument(planned)

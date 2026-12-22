@@ -1,3 +1,4 @@
+import { cloneValue } from './draft'
 import type { DesignSystem } from './design-system'
 import type { DesignDocument, DesignNode } from './model'
 
@@ -22,12 +23,57 @@ export function compatibleSharedStyle(field: SharedStyleField, style: SharedStyl
 /** Drop one resolved style reference inside an existing draft edit. Local
  * edits made while a Figma style is linked must detach that field in the same
  * undo step; otherwise the kernel re-applies the style and the edit appears to
- * bounce back after commit (#2622). */
-export function detachSharedStyleFieldInDraft(target: DesignNode, field: SharedStyleField) {
-  if (!target.styleRefs?.[field]) return false
-  delete target.styleRefs[field]
+ * bounce back after commit (#2622). When `doc` is supplied and `target` belongs
+ * to a component instance, preserve its resolved value as a literal instance
+ * override so detaching or deleting a shared style never snaps back to master. */
+export function detachSharedStyleFieldInDraft(target: DesignNode, field: SharedStyleField, doc?: DesignDocument) {
+  const styleId = target.styleRefs?.[field]
+  if (!styleId) return false
+  const style = doc?.designSystem?.styles[styleId]
+  if (style) {
+    if (field === 'fills' && style.kind === 'paint' && Array.isArray(style.value)) {
+      target.fills = cloneValue(style.value)
+    } else if (field === 'strokes' && style.kind === 'paint') {
+      if (style.strokes?.length) target.strokes = cloneValue(style.strokes)
+      else if (Array.isArray(style.value) && style.value[0] && target.strokes[0]) {
+        const firstPaint = style.value[0] as DesignNode['fills'][number]
+        target.strokes = target.strokes.map((st, idx) => idx === 0 ? { ...st, paint: cloneValue(firstPaint) } : st)
+      }
+    } else if (field === 'effects' && style.kind === 'effect' && Array.isArray(style.value)) {
+      target.effects = cloneValue(style.value)
+    } else if (field === 'textStyle' && style.kind === 'text' && style.value && typeof style.value === 'object') {
+      const { fontSize, includeAlignment: _ia, ...rest } = style.value as Record<string, unknown>
+      if (typeof fontSize === 'number') target.fontSize = fontSize
+      target.textStyle = { ...target.textStyle, ...(cloneValue(rest) as NonNullable<DesignNode['textStyle']>) }
+    } else if (field === 'layoutGrids' && style.kind === 'grid' && Array.isArray(style.value)) {
+      target.layoutGrids = cloneValue(style.value)
+    }
+  }
+  delete target.styleRefs![field]
   if (field === 'fills') delete target.sketchLayerStyleOverridden
-  if (!Object.keys(target.styleRefs).length) delete target.styleRefs
+  if (!Object.keys(target.styleRefs!).length) delete target.styleRefs
+  if (doc) {
+    const ownerId = target.instanceOrigin?.owner ?? (target.instance && !target.instanceOrigin ? target.id : undefined)
+    const key = target.instanceOrigin?.key ?? '$root'
+    const owner = ownerId ? doc.nodes[ownerId] : undefined
+    if (ownerId && owner?.instance) {
+      const overrides = { ...owner.instance.overrides }
+      const nextFields: Record<string, unknown> = overrides[key] ? { ...overrides[key] } : {}
+      if (field === 'fills') nextFields.fills = cloneValue(target.fills)
+      else if (field === 'strokes') nextFields.strokes = cloneValue(target.strokes)
+      else if (field === 'effects') nextFields.effects = cloneValue(target.effects)
+      else if (field === 'textStyle') {
+        if (target.textStyle) nextFields.textStyle = cloneValue(target.textStyle)
+        nextFields.fontSize = target.fontSize
+      } else if (field === 'layoutGrids' && target.layoutGrids) {
+        nextFields.layoutGrids = cloneValue(target.layoutGrids)
+      }
+      if (target.styleRefs && Object.keys(target.styleRefs).length) nextFields.styleRefs = { ...target.styleRefs }
+      else nextFields.styleRefs = {}
+      overrides[key] = nextFields as (typeof overrides)[string]
+      doc.nodes[ownerId] = { ...owner, instance: { ...owner.instance, overrides } }
+    }
+  }
   return true
 }
 

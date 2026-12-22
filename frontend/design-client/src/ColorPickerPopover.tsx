@@ -1,5 +1,6 @@
 import { rasterUri } from './raster-assets'
 import { effectiveVariableModesForNode } from './design-system'
+import { applySharedStyleInDraft } from './shared-style-apply'
 import { blendModeLabel, usePropertyText } from './property-interface-messages'
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
@@ -103,8 +104,8 @@ export function inspectorDockLeft(triggerLeft: number, viewportWidth: number) {
 }
 
 const popoverBlends: readonly Blend[] = [
-  'normal', 'darken', 'multiply', 'linear-burn', 'color-burn',
-  'lighten', 'screen', 'linear-dodge', 'color-dodge',
+  'normal', 'darken', 'multiply', 'linear-burn', 'color-burn', 'plus-darker',
+  'lighten', 'screen', 'linear-dodge', 'color-dodge', 'plus-lighter',
   'overlay', 'soft-light', 'hard-light',
   'difference', 'exclusion',
   'hue', 'saturation', 'color', 'luminosity',
@@ -460,8 +461,13 @@ export function LoosePaintColor({ label, color, opacity, hex, kind, paint: paint
       onComposition={() => {}}
       onCommit={() => {
         if (!valid) { setError('请输入有效颜色和 0–100 的填充不透明度'); return false }
-        recentColorsStore.record(draft.color)
-        onChange({ color: draft.color, opacity: Number(draft.opacity) / 100 }); setOpen(null); return true
+        const nextOpacity = Number(draft.opacity) / 100
+        if (draft.color !== color || Math.abs(nextOpacity - opacity) > 1e-6) {
+          recentColorsStore.record(draft.color)
+          onChange({ color: draft.color, opacity: nextOpacity })
+        }
+        setOpen(null)
+        return true
       }}
       onCancel={() => setOpen(null)}
       onSample={() => {
@@ -1201,7 +1207,16 @@ function MacColorDialog({ trigger, focusOpacity, preview, portalContainer, color
         onMouseLeave={() => onPreviewSwatch?.(null)}
         onFocus={() => onPreviewSwatch?.(style.color)}
         onBlur={() => onPreviewSwatch?.(null)}
-        onClick={() => { onPreviewSwatch?.(null); update({ color: style.color }) }} title={style.name} style={{ background: style.color }}><span className="sr-only">{style.name}</span></button>)}</div> : <p className="muted">{tr('此文件还没有颜色样式')}</p>}
+        onClick={() => {
+          onPreviewSwatch?.(null)
+          if (editor && targetNodeId && bindingPath && (bindingPath.startsWith('fills.') || bindingPath.startsWith('strokes.'))) {
+            const styleField = bindingPath.startsWith('strokes.') ? 'strokes' : 'fills'
+            editor.change('应用共享样式', draft => { applySharedStyleInDraft(draft, targetNodeId, styleField, style.id) })
+            onCancel()
+          } else {
+            update({ color: style.color })
+          }
+        }} title={style.name} style={{ background: style.color }}><span className="sr-only">{style.name}</span></button>)}</div> : <p className="muted">{tr('此文件还没有颜色样式')}</p>}
       <p>{tr('本文件颜色')}</p>
       {fileColors.colors.length ? <div className="property-color-swatches">{fileColors.colors.map(swatch => {
         const normalized = swatch.toLowerCase()
@@ -1946,7 +1961,23 @@ export function GradientPaintDialog({ trigger, paint: source, focusOpacity = fal
           if (!event.isPrimary || event.button !== 0) return
           if ((event.target as Element).closest('button') || source.stops.length >= MAX_GRADIENT_STOPS) return
           const offset = offsetAt(event.clientX)
-          const sampled = source.stops[nearestStopIndex(source.stops, offset)]?.color ?? source.color
+          const ordered = [...source.stops].sort((a, b) => a.offset - b.offset)
+          const hi = ordered.findIndex(s => s.offset >= offset)
+          const right = hi >= 0 ? ordered[hi] : ordered[ordered.length - 1]
+          const left = hi > 0 ? ordered[hi - 1] : ordered[0]
+          const parseHex = (hex: string) => {
+            const m = /^#([0-9a-f]{6})$/i.exec(hex.trim())
+            return m ? [parseInt(m[1].slice(0, 2), 16), parseInt(m[1].slice(2, 4), 16), parseInt(m[1].slice(4, 6), 16)] : null
+          }
+          let sampled = source.stops[nearestStopIndex(source.stops, offset)]?.color ?? source.color
+          const ca = left ? parseHex(left.color) : null
+          const cb = right ? parseHex(right.color) : null
+          if (ca && cb && left && right) {
+            const span = right.offset - left.offset
+            const t = span > 1e-6 ? Math.max(0, Math.min(1, (offset - left.offset) / span)) : 0.5
+            const ch = (i: number) => Math.round(ca[i] + (cb[i] - ca[i]) * t).toString(16).padStart(2, '0')
+            sampled = `#${ch(0)}${ch(1)}${ch(2)}`
+          }
           const stops = [...source.stops, { offset, color: sampled }]
           const placed = sortedStops(stops, stops.length - 1)
           setStopAt(placed.index)

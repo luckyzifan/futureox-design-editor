@@ -111,7 +111,14 @@ export function prepareBooleanCreate(doc: DesignDocument, ids: readonly string[]
   wrapper.opacity = source.opacity
   wrapper.blend = source.blend
   if (source.sketchFade !== undefined) wrapper.sketchFade = cloneValue(source.sketchFade)
-  if (source.bindings && Object.keys(source.bindings).length) wrapper.bindings = cloneValue(source.bindings)
+  if (source.bindings && Object.keys(source.bindings).length) {
+    const copied: Record<string, string> = {}
+    for (const [field, varId] of Object.entries(source.bindings)) {
+      if (field === 'width' || field === 'height' || field.startsWith('strokeWeights.')) continue
+      copied[field] = varId
+    }
+    if (Object.keys(copied).length) wrapper.bindings = copied
+  }
   if (source.styleRefs && Object.keys(source.styleRefs).length) wrapper.styleRefs = cloneValue(source.styleRefs)
   if (source.variableModes && Object.keys(source.variableModes).length) wrapper.variableModes = cloneValue(source.variableModes)
   if (source.sketchLayerStyleOverridden) wrapper.sketchLayerStyleOverridden = true

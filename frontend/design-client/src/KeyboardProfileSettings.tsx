@@ -207,14 +207,14 @@ export function KeyboardProfileSettings() {
             data-customized={row.overridden || undefined}>
             <span className="keyboard-shortcut-name">{row.label}</span>
             <span className="keyboard-shortcut-keys">{row.keys.join(' / ') || '—'}</span>
-            <button type="button" className="keyboard-shortcut-edit" data-testid={`shortcut-edit-${row.command}`}
+            {row.command !== 'opacity-digit' && <button type="button" className="keyboard-shortcut-edit" data-testid={`shortcut-edit-${row.command}`}
               data-shortcut-recorder={isEditing ? row.command : undefined}
               aria-label={`${local.edit} ${row.label}`}
               onClick={event => beginEdit(row.command, event.currentTarget)}
               onBlur={() => { if (editing === row.command) endEdit(false) }}
               onKeyDown={event => { if (isEditing) handleRecordKey(event, row.command) }}>
               {isEditing ? local.recording : local.edit}
-            </button>
+            </button>}
             {row.overridden && <button type="button" className="keyboard-shortcut-reset"
               data-testid={`shortcut-reset-${row.command}`} aria-label={`${local.resetCommand} ${row.label}`}
               onClick={() => { resetShortcutOverride(row.command); setError(null) }}>{local.reset}</button>}

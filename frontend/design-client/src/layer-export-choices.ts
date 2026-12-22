@@ -1,5 +1,6 @@
 import type { SketchExportSize } from './export-metadata'
 import type { ExportSetting } from './model'
+import { supportsAvifEncode } from './export'
 
 /** Sketch keeps every executable preset plus the round-trip EPS marker.
  * Figma's export row is PNG, JPG, SVG, and PDF. */
@@ -28,7 +29,10 @@ export function layerExportFormatOptions(
   figmaMode: boolean,
   current: ExportSetting['format'],
 ): ExportSetting['format'][] {
-  if (!figmaMode) return [...SKETCH_LAYER_EXPORT_FORMATS]
+  if (!figmaMode) {
+    const canAvif = supportsAvifEncode() || current === 'avif'
+    return SKETCH_LAYER_EXPORT_FORMATS.filter(f => f !== 'avif' || canAvif)
+  }
   const options: ExportSetting['format'][] = [...FIGMA_LAYER_EXPORT_FORMATS]
   if (!options.includes(current)) options.push(current)
   return options

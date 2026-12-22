@@ -168,8 +168,7 @@ pub(super) fn write(
         node.transform,
         &node.blend,
         opacity,
-        source,
-        alpha,
+        MaskedForms { source, alpha },
         "Luminosity",
         true,
     )
@@ -283,15 +282,18 @@ pub(super) enum GradientClip<'a> {
 /// transparent stop contributes color. Keep RGB in a vector shading and
 /// evaluate alpha independently, rather than baking a bitmap or discarding
 /// the RGB value by premultiplying it by zero.
-#[allow(clippy::too_many_arguments)]
+pub(super) struct PaintComposite<'a> {
+    pub opacity: f64,
+    pub blend: &'a str,
+}
+
 pub(super) fn write_gradient(
     pdf: &mut Pdf,
     doc: &Document,
     fonts: Option<&Fonts>,
     node: &Node,
     paint: &Paint,
-    opacity: f64,
-    blend: &str,
+    PaintComposite { opacity, blend }: PaintComposite<'_>,
     geometry: GradientClip<'_>,
 ) -> Result<(), String> {
     use crate::scene::GradientInterpolation;
@@ -471,8 +473,7 @@ pub(super) fn write_gradient(
         placement,
         if strict_sketch { "normal" } else { blend },
         opacity * paint.opacity,
-        source,
-        alpha,
+        MaskedForms { source, alpha },
         "Luminosity",
         false,
     )
@@ -550,8 +551,7 @@ pub(super) fn write_chain(
         node.transform,
         &node.blend,
         opacity,
-        source,
-        alpha,
+        MaskedForms { source, alpha },
         mode,
         true,
     )
@@ -643,14 +643,17 @@ fn capture_form(
     Ok(form(pdf, bounds, &space, &resources, &body, isolated))
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(super) struct MaskedForms {
+    pub source: usize,
+    pub alpha: usize,
+}
+
 pub(super) fn write_masked(
     pdf: &mut Pdf,
     placement: Transform,
     blend: &str,
     opacity: f64,
-    source: usize,
-    alpha: usize,
+    MaskedForms { source, alpha }: MaskedForms,
     mode: &str,
     sketch_interval: bool,
 ) -> Result<(), String> {
