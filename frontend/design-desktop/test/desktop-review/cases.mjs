@@ -1,3 +1,4 @@
+import { childEdits } from './child-edits.mjs'
 import { cold111, deep117 } from './gestures.mjs'
 import { nativeFigAssets, nativeFrameRecovery } from './native.mjs'
 import { openingTransition, workspaceOpening } from './opening.mjs'
@@ -11,6 +12,7 @@ export const fixtureFiles = {
   images: 'test.sketch',
   topology: 'topology-verified-20261027.sketch',
   nativeFig: 'native-assets.fig',
+  glass: 'ios26 liquid glass attempt (Community).fig',
 }
 
 const script = (id, file, options = {}) => ({
@@ -25,6 +27,12 @@ export const reviewCases = [
   { id: 'drag-117', fixture: 'sketch117', benchmark: true, timeoutMs: 50_000, run: deep117 },
   { id: 'quick-undo-117', fixture: 'sketch117', benchmark: true, timeoutMs: 45_000,
     run: (window, fixture, repeats) => deep117(window, fixture, repeats, true) },
+  ...['sketch117', 'fig'].flatMap(kind => ['Sketch', 'Figma'].map(mode => ({
+    id: 'child-edits-' + (kind === 'fig' ? 'fig' : '117') + '-' + mode.toLowerCase(),
+    fixture: kind, timeoutMs: 240_000, run: (window, fixture) => childEdits(window, fixture, kind, mode),
+  }))),
+  { id: 'child-edits-fig-glass', fixture: 'glass', explicitOnly: true, timeoutMs: 360_000,
+    run: (window, fixture) => childEdits(window, fixture, 'glass', 'Figma') },
   { id: 'cold-111-forward', fixture: 'sketch111', benchmark: true, timeoutMs: 75_000,
     run: (window, fixture) => cold111(window, fixture, false) },
   { id: 'cold-111-reverse', fixture: 'sketch111', benchmark: true, timeoutMs: 75_000,

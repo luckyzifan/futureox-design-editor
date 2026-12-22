@@ -69,7 +69,7 @@ async function openLargeFromMenu({ page, app, staged }, fixture) {
     }
   }, file)
   const start = performance.now()
-  await page.getByRole('button', { name: /^打开大型 JSON \/ Sketch/ }).click()
+  await page.getByRole('menuitem', { name: /^打开大型 JSON \/ Sketch/ }).click()
   return start
 }
 

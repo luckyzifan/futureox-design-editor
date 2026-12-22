@@ -81,6 +81,7 @@ export async function resolveVirtualLayer(io, name, { nth = 0, level, after } = 
   const matches = new Map()
   let snapshot
   let target
+  let otherBranch = false
   for (let steps = 0; steps < 10_000; steps++) {
     snapshot = await io.snapshot()
     if (!snapshot.rows.length) throw Error('LAYER_TREE_EMPTY')
@@ -92,6 +93,12 @@ export async function resolveVirtualLayer(io, name, { nth = 0, level, after } = 
       if (previous && previous.id !== row.id) throw Error('LAYER_ROW_ORDER_CHANGED')
       seen.set(row.index, row)
       if (row.label === name) {
+        // A same-named row from an earlier branch must not shadow a
+        // direct child. Still validate the parent and intervening rows below.
+        if ((after && row.index <= after.index) || (expectedLevel !== undefined && row.level !== expectedLevel)) {
+          otherBranch = true
+          continue
+        }
         const existing = matches.get(row.id)
         if (existing && (existing.index !== row.index || existing.level !== row.level))
           throw Error('LAYER_ROW_ORDER_CHANGED')
@@ -112,7 +119,7 @@ export async function resolveVirtualLayer(io, name, { nth = 0, level, after } = 
     if (!(next > snapshot.scrollTop)) throw Error('LAYER_TREE_SCROLL_STALLED')
     await io.scrollTo(next)
   }
-  if (!target) throw Error('LAYER_ROW_NOT_FOUND')
+  if (!target) throw Error(otherBranch && !matches.size ? 'LAYER_HIERARCHY_MISMATCH' : 'LAYER_ROW_NOT_FOUND')
   if (!Number.isInteger(target.level) || target.level < 1) throw Error('LAYER_ROW_LEVEL_UNAVAILABLE')
   if (expectedLevel !== undefined && target.level !== expectedLevel) throw Error('LAYER_HIERARCHY_MISMATCH')
   if (after) {
