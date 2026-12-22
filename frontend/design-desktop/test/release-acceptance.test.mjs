@@ -756,6 +756,80 @@ test('a vendored crate does not borrow another version or a same-hash renderer l
   }
 })
 
+test('locked rustc-hash 1.1.0 and 2.1.3 notices stay versioned and preserve original license texts', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'fx-rustc-hash-notices-'))
+  try {
+    const repoRoot = path.resolve(import.meta.dirname, '../../..')
+    const notices = 'frontend/design-desktop/third-party-notices/cargo/rustc-hash'
+    const expected = {
+      '1.1.0': {
+        'LICENSE-APACHE': 'a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2',
+        'LICENSE-MIT': '23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3',
+      },
+      '2.1.3': {
+        'LICENSE-APACHE': '95bd3988beee069fa2848f648dab43cc6e0b2add2ad6bcb17360caf749802bcc',
+        'LICENSE-MIT': '30fefc3a7d6a0041541858293bcbea2dde4caa4c0a5802f996a7f7e8c0085652',
+      },
+    }
+    const digest = bytes => createHash('sha256').update(bytes).digest('hex')
+    for (const [version, files] of Object.entries(expected)) {
+      for (const [name, sha256] of Object.entries(files)) {
+        assert.equal(
+          digest(readFileSync(path.join(repoRoot, notices, version, name))),
+          sha256,
+          `${version}/${name}`,
+        )
+      }
+    }
+    const bundle = path.join(directory, 'futureox-desgin-linux-x64')
+    const resources = path.join(bundle, 'resources')
+    for (const [version, files] of Object.entries(expected)) {
+      for (const name of Object.keys(files)) {
+        const destination = path.join(resources, 'third-party-notices/cargo/rustc-hash', version, name)
+        await mkdir(path.dirname(destination), { recursive: true })
+        await writeFile(destination, await readFile(path.join(repoRoot, notices, version, name)))
+      }
+    }
+    await writeFile(path.join(bundle, 'version'), '44.7.0\n')
+    await writeFile(path.join(resources, 'app.asar'), asarFromFiles([
+      { path: 'renderer/index.html', bytes: Buffer.from('<!doctype html>\n') },
+    ]))
+    const crate = version => ({
+      id: `rustc-hash@${version}`, name: 'rustc-hash', version, license: 'Apache-2.0 OR MIT',
+      thirdParty: true, procMacro: false, platforms: ['x86_64-unknown-linux-gnu'],
+      source: 'registry+https://github.com/rust-lang/crates.io-index', checksum: null,
+      notices: Object.keys(expected[version]).map(name => {
+        const relative = `${notices}/${version}/${name}`
+        const bytes = readFileSync(path.join(repoRoot, relative))
+        return { path: relative, sha256: digest(bytes), bytes: bytes.length }
+      }),
+    })
+    const crates = [crate('1.1.0'), crate('2.1.3')]
+    const javascript = { distributed: [], developmentOnly: ['vite'] }
+    const inspect = () => inventoryFromPackageBytes({
+      root: repoRoot, layout: electronPackageLayout(bundle), openAsar,
+      rust: { crates, notDistributed: [] }, javascript,
+    })
+    const packaged = inspect()
+    const row = (report, id) => report.rust.distributed.find(item => item.id === id)
+    for (const version of Object.keys(expected)) {
+      const item = row(packaged, `rustc-hash@${version}`)
+      assert.equal(item.traceable, true)
+      assert.equal(item.gap, null)
+      assert.equal(item.notices.length, 2)
+      assert.ok(item.notices.every(notice => notice.packagePath.includes(`/rustc-hash/${version}/`)))
+    }
+    await rm(path.join(resources, 'third-party-notices/cargo/rustc-hash/2.1.3/LICENSE-APACHE'))
+    const missing = inspect()
+    assert.equal(row(missing, 'rustc-hash@1.1.0').traceable, true)
+    assert.equal(row(missing, 'rustc-hash@2.1.3').traceable, false)
+    assert.equal(row(missing, 'rustc-hash@2.1.3').gap, 'license_text_not_in_package')
+    assert.equal(row(missing, 'rustc-hash@2.1.3').notices.length, 1)
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
 test('a color fixture stays untraceable when its bytes differ from the provenance record', () => {
   const repoRoot = path.resolve(import.meta.dirname, '../../..')
   const provenance = readFileSync(path.join(repoRoot, 'frontend/design-client/public/color-fixtures/PROVENANCE.json'))
@@ -808,6 +882,15 @@ test('packaging copies the cargo notice directory next to the other extra resour
   assert.match(source, /third-party-notices/)
   assert.match(source, /project-license/)
   assert.equal(existsSync(new URL('../third-party-notices/cargo/serde/1.0.229', import.meta.url)), true)
+  for (const version of ['1.1.0', '2.1.3']) {
+    for (const name of ['LICENSE-APACHE', 'LICENSE-MIT']) {
+      assert.equal(
+        existsSync(new URL(`../third-party-notices/cargo/rustc-hash/${version}/${name}`, import.meta.url)),
+        true,
+        `missing rustc-hash ${version}/${name}`,
+      )
+    }
+  }
 })
 
 test('the unpacked Electron distribution is hashed only when that directory is supplied', { skip: !process.env.FUTUREOX_ELECTRON_DIST }, async () => {
@@ -1225,20 +1308,35 @@ test('cross-platform Electron notices and in-package attribution verify cleanly 
     const repoRoot = path.resolve(import.meta.dirname, '../../..')
     const desktopRoot = path.join(repoRoot, 'frontend/design-desktop')
     const fakeDesktop = path.join(temp, 'desktop-fixture')
-    await mkdir(path.join(fakeDesktop, 'third-party-notices/cargo/serde/1.0.229'), { recursive: true })
-    const serdeMit = await readFile(path.join(desktopRoot, 'third-party-notices/cargo/serde/1.0.229/LICENSE-MIT'))
-    await writeFile(path.join(fakeDesktop, 'third-party-notices/cargo/serde/1.0.229/LICENSE-MIT'), serdeMit)
+    const cargoNoticeRelatives = [
+      'rustc-hash/1.1.0/LICENSE-APACHE',
+      'rustc-hash/1.1.0/LICENSE-MIT',
+      'rustc-hash/2.1.3/LICENSE-APACHE',
+      'rustc-hash/2.1.3/LICENSE-MIT',
+      'serde/1.0.229/LICENSE-MIT',
+    ]
+    const cargoNoticeBytes = new Map()
+    for (const relative of cargoNoticeRelatives) {
+      const bytes = await readFile(path.join(desktopRoot, 'third-party-notices/cargo', relative))
+      cargoNoticeBytes.set(relative, bytes)
+      const destination = path.join(fakeDesktop, 'third-party-notices/cargo', relative)
+      await mkdir(path.dirname(destination), { recursive: true })
+      await writeFile(destination, bytes)
+    }
 
     const populateResources = async resources => {
       await mkdir(path.join(resources, 'project-license'), { recursive: true })
       await mkdir(path.join(resources, 'fonts'), { recursive: true })
-      await mkdir(path.join(resources, 'third-party-notices/cargo/serde/1.0.229'), { recursive: true })
       await writeFile(path.join(resources, 'app.asar'), asarFromFiles([{ path: 'renderer/index.html', bytes: Buffer.from('<!doctype html>\n') }]))
       await writeFile(path.join(resources, 'project-license/LICENSE'), await readFile(path.join(repoRoot, 'LICENSE')))
       for (const name of ['NotoSansSC.ttf', 'OFL.txt', 'source.json']) {
         await writeFile(path.join(resources, 'fonts', name), await readFile(path.join(repoRoot, 'frontend/design-client/public/fonts', name)))
       }
-      await writeFile(path.join(resources, 'third-party-notices/cargo/serde/1.0.229/LICENSE-MIT'), serdeMit)
+      for (const relative of cargoNoticeRelatives) {
+        const destination = path.join(resources, 'third-party-notices/cargo', relative)
+        await mkdir(path.dirname(destination), { recursive: true })
+        await writeFile(destination, cargoNoticeBytes.get(relative))
+      }
     }
 
     for (const platform of ['darwin', 'linux', 'win32']) {
@@ -1273,7 +1371,21 @@ test('cross-platform Electron notices and in-package attribution verify cleanly 
         platform,
       })
       assert.equal(verified.electronVersion, '44.7.0')
-      assert.equal(verified.cargoNoticeFiles, 1)
+      assert.equal(verified.cargoNoticeFiles, cargoNoticeRelatives.length)
+
+      if (platform === 'linux') {
+        const missing = path.join(resources, 'third-party-notices/cargo/rustc-hash/2.1.3/LICENSE-MIT')
+        await rm(missing)
+        assert.throws(() => verifyPackagedAttribution({
+          bundle, resources, core: repoRoot, desktop: fakeDesktop, expectedElectronVersion: '44.7.0', platform,
+        }), /inventory does not match/)
+        await writeFile(missing, cargoNoticeBytes.get('rustc-hash/2.1.3/LICENSE-MIT'))
+        await writeFile(missing, Buffer.concat([cargoNoticeBytes.get('rustc-hash/2.1.3/LICENSE-MIT'), Buffer.from('\n')]))
+        assert.throws(() => verifyPackagedAttribution({
+          bundle, resources, core: repoRoot, desktop: fakeDesktop, expectedElectronVersion: '44.7.0', platform,
+        }), /differs from source: cargo\/rustc-hash\/2\.1\.3\/LICENSE-MIT/)
+        await writeFile(missing, cargoNoticeBytes.get('rustc-hash/2.1.3/LICENSE-MIT'))
+      }
 
       if (platform === 'win32') {
         // Historical #88 failure mode: Windows/Linux directory missing version and LICENSES.chromium.html
