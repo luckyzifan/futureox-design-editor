@@ -289,7 +289,7 @@ describe('bounded keyboard presets', () => {
     expect(resolveShortcut(key('π', { code: 'KeyP', altKey: true }), context)?.command).toBe('set-tool-pencil')
     expect(resolveShortcut(key('“', { code: 'BracketLeft', metaKey: true, altKey: true }), context)?.command).toBe('send-to-back')
     expect(resolveShortcut(key('‘', { code: 'BracketRight', metaKey: true, altKey: true }), context)?.command).toBe('bring-to-front')
-    expect(resolveShortcut(key('q', { code: 'KeyA' }), context)).toBeNull()
+    expect(resolveShortcut(key('q', { code: 'KeyA' }), context)?.command).toBe('set-tool-vector-lasso')
     expect(resolveShortcut(key('q', { code: 'KeyG', metaKey: true, altKey: true }), context)).toBeNull()
     expect(resolveShortcut(key('©', { code: 'KeyA', metaKey: true, altKey: true }), context)).toBeNull()
     expect(resolveShortcut(key('Ω', { code: 'KeyG', metaKey: true, altKey: true }), context)).toBeNull()

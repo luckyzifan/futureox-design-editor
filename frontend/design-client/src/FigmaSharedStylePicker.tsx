@@ -339,7 +339,7 @@ export function FigmaSharedStylePicker({ editor, node: providedNode, nodes, fiel
       for (const candidate of Object.values(draft.nodes)) {
         if (candidate.styleRefs) {
           for (const f of fields) {
-            if (candidate.styleRefs[f] === styleId) detachSharedStyleFieldInDraft(candidate, f, draft)
+            if (candidate.styleRefs?.[f] === styleId) detachSharedStyleFieldInDraft(candidate, f, draft)
           }
         }
         const overrides = candidate.instance?.overrides

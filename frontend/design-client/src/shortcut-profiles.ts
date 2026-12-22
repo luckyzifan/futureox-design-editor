@@ -603,7 +603,8 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
     const { key } = parseShortcutCombo(next.combo)
     const needsPhysicalCode = override
       ? next.combo.includes('Alt+') || !/^[A-Za-z0-9]$/.test(key)
-      : next.combo.includes('Alt+') && (/^[A-Z]$/.test(key) || key === '[' || key === ']' || key === '/')
+      : (desktop || profile === 'sketch-like') &&
+        next.combo.includes('Alt+') && (/^[A-Z]$/.test(key) || key === '[' || key === ']' || key === '/')
     if (next.physicalCode === undefined && needsPhysicalCode) {
       const physicalCode = shortcutPhysicalCodeForKey(key)
       if (physicalCode) next.physicalCode = physicalCode
@@ -745,7 +746,8 @@ function matchesResolved(event: ShortcutKey, { binding, key, meta, ctrl, alt, sh
   if (event.key.toLowerCase() === key.toLowerCase()) return true
   // The Mac desktop used KeyA for Figma's Option+Command+A even when
   // the keyboard layout supplies a different Option character.
-  if (desktop && platform === 'mac' && command === 'select-matching' && alt && event.code === 'KeyA') return true
+  if (desktop && platform === 'mac' && command === 'select-matching' && alt && key === 'A' && event.code === 'KeyA')
+    return event.key !== 'Dead'
   if (physicalCode && event.code === physicalCode && !/^[a-z]$/i.test(event.key)) return true
   // Explicit US/Generic Option outputs only. Preserve logical ASCII keys on
   // other layouts; never guess a base key for unknown symbols or dead keys.
