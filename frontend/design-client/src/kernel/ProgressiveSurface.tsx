@@ -33,7 +33,7 @@ import { displayPresentationPlan } from './display-presentation-plan'
 import { TILE_SIDE, budgetTileLimit, displayTileBudget, lodBucketScale, tilesCoverBounds, type RasterTile } from './tile-cache'
 import { clipAlignedTile, planTilesAligned, planTilesWithPrefetchRim, tilePrefetchRings } from './tile-plan-aligned'
 import { preservesNativePanPhase, canvasLodScale, canvasRasterPlan, canvasRasterPhaseMatches, canvasSamplingScale, motionRasterScale, nativeTileMotionScale, gestureRasterScale, gestureViewportCapture } from './canvas-raster-plan'
-import { pageHasFilteredContent, pageHasSketchBackdrop } from './canvas-effect-sampling'
+import { needsEffectViewport, pageHasFilteredContent, pageHasSketchBackdrop } from './canvas-effect-sampling'
 import { scenePoseSource } from '../pose-document'
 import { frameTransform, presentationMatches, useDevicePixelRatio, useDisplayCapability } from './presentation'
 import { LodSnapshotCache } from './lod-snapshot-cache'
@@ -1377,6 +1377,7 @@ export function ProgressiveSurfaceImpl(
     doc, pageId, pageScope, view, requestedView, renderCamera, renderPhase, renderScale,
     width, height, dpr, backend, rasterProfile, residentDisplay, residentEditHistory,
     nativeLeafHistory, hdrCompositing, requestedContract, cameraMoving, zooming,
+    filteredContent, sketchBackdropContent, historyLeaf,
     navigationZoomActive: navigationZoom.active, navigationZoomSuspended: navigationZoom.suspended,
     grid: props.grid, checkerboard: props.checkerboard, pixelPreview: props.pixelPreview,
     animation: props.animation, paused: props.paused, visible: props.visible,
@@ -1388,6 +1389,7 @@ export function ProgressiveSurfaceImpl(
     doc, pageId, pageScope, view, requestedView, renderCamera, renderPhase, renderScale,
     width, height, dpr, backend, rasterProfile, residentDisplay, residentEditHistory,
     nativeLeafHistory, hdrCompositing, requestedContract, cameraMoving, zooming,
+    filteredContent, sketchBackdropContent, historyLeaf,
     navigationZoomActive: navigationZoom.active, navigationZoomSuspended: navigationZoom.suspended,
     grid: props.grid, checkerboard: props.checkerboard, pixelPreview: props.pixelPreview,
     animation: props.animation, paused: props.paused, visible: props.visible,
@@ -1484,7 +1486,11 @@ export function ProgressiveSurfaceImpl(
         silentEvicted: false,
       }
       const savedPlan = lastExactPlanTiles.current
-      const repairTiles = ctx.residentDisplay && ctx.backend === 'webgpu' && ctx.rasterProfile === 'analytic' &&
+      const canonical = import.meta.env.VITE_DESIGN_WHOLE_VIEWPORT_REFINE !== '0' && ctx.residentDisplay &&
+        ctx.backend === 'webgpu' && !ctx.hdrCompositing && !ctx.grid && !ctx.checkerboard && !ctx.pixelPreview &&
+        Math.ceil(ctx.width * ctx.dpr) * Math.ceil(ctx.height * ctx.dpr) <= 4_194_304 &&
+        needsEffectViewport(ctx.filteredContent, ctx.sketchBackdropContent, ctx.historyLeaf, event.kind !== 'edit')
+      const repairTiles = !canonical && ctx.residentDisplay && ctx.backend === 'webgpu' && ctx.rasterProfile === 'analytic' &&
         !ctx.grid && !ctx.checkerboard && !ctx.pixelPreview && ctx.renderScale <= 64 &&
         savedPlan && savedPlan.pageId === ctx.pageId && savedPlan.width === ctx.width &&
         savedPlan.height === ctx.height && savedPlan.dpr === ctx.dpr &&
@@ -1520,6 +1526,7 @@ export function ProgressiveSurfaceImpl(
           view: ctx.renderCamera, transparent: false, grid: ctx.grid, checkerboard: ctx.checkerboard,
           pixelPreview: ctx.pixelPreview || undefined, rasterProfile: ctx.rasterProfile,
           tileViewport: [], ...(repairTiles ? { canonicalRepairTiles: repairTiles } : {}),
+          ...(canonical && { wholeViewportCommit: true, wholeViewportOrigin: { x: ctx.requestedView.x * ctx.dpr, y: ctx.requestedView.y * ctx.dpr } }),
           renderIntent: 'canvas',
           ...(ctx.progressiveBlurRepair && { progressiveBlurRepair: true }),
           ...(ctx.presentationEpoch === undefined ? {} : {
@@ -3648,7 +3655,9 @@ export function ProgressiveSurfaceImpl(
             rasterProfile === 'analytic' && !props.grid && !props.checkerboard && !props.pixelPreview &&
             !hdrCompositing && !props.animation && renderScale <= 64 && !bands && plan.length > 0 && plan.length <= 64
             ? plan : undefined
-          const syncWholeViewport = !allPlanRestored && canWholeViewportRefine && !canLocalizedReuse && !preflightCommit && !repairSyncedSelection
+          const filteredCommit = canReuseCommittedViewport && !bands && !captureFocus && !warmCapture &&
+            needsEffectViewport(filteredContent, sketchBackdropContent, historyLeaf, true)
+          const syncWholeViewport = !allPlanRestored && (filteredCommit || canWholeViewportRefine && !canLocalizedReuse) && !preflightCommit && !repairSyncedSelection
           // Without a native repair proof, keep the ordinary miss test.
           const syncRigidRepair = canSyncRigidRepair && !syncWholeViewport
           if (syncWholeViewport) wholeViewportAttempted = true

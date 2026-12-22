@@ -56,7 +56,7 @@ test('visibility inherits while an explicit child override remains possible', ()
   assert.equal(svgRootPresentation(element({ style: 'display: none' })).display, 'none')
   const source = readFileSync(new URL('./import-svg-core.ts', import.meta.url), 'utf8')
   assert.match(source, /frame\.visible = rootPresentation\.display !== 'none'/)
-  assert.match(source, /tag === 'g' \|\| tag === 'svg' \|\| !\['hidden', 'collapse'\]\.includes\(\(style\.visibility \|\| ''\)\.trim\(\)\.toLowerCase\(\)\)/)
+  assert.match(source, /tag === 'g' \|\| tag === 'svg' \|\| tag === 'a' \|\| !\['hidden', 'collapse'\]\.includes\(\(style\.visibility \|\| ''\)\.trim\(\)\.toLowerCase\(\)\)/)
 })
 
 test('unsupported root transforms and compositing are explicit errors, not silent changes', () => {

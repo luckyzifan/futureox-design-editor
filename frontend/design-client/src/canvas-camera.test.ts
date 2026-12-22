@@ -568,3 +568,34 @@ test('canvasSnapshot keeps its identity across camera-only writes and never hold
     vi.unstubAllGlobals()
   }
 })
+
+test.each(['sketch', 'figma'] as const)('selection fit in %s accounts for a tiny backdrop without changing ordinary zoom', async mode => {
+  const { fitEditorCamera } = await import('./editor-commands')
+  const { effect } = await import('./model')
+  const size = { width: 960, height: 900 }
+  const doc = blank()
+  const dot = node('vector', 325, 599, 14, 14)
+  dot.effects = [{ ...effect('background-blur'), radius: 18.39 }]
+  doc.nodes[dot.id] = dot
+  doc.pages[0].children = [dot.id]
+  const editor = new Editor(doc)
+  try {
+    editor.select([dot.id])
+    fitEditorCamera(editor, size, true, mode)
+    const fitted = editor.state.view
+    expect(fitted.zoom).toBeGreaterThan(8)
+    expect(fitted.zoom * 3 * 18.39).toBeLessThanOrEqual(450.00001)
+    const center = worldToScreen(fitted, { x: 332, y: 606 })
+    fitEditorCamera(editor, size, false, mode)
+    expect(editor.state.view.zoom).toBeGreaterThan(fitted.zoom)
+    dot.effects[0].visible = false
+    fitEditorCamera(editor, size, true, mode)
+    const ordinary = editor.state.view
+    expect(ordinary.zoom).toBeGreaterThan(fitted.zoom)
+    const target = worldToScreen(ordinary, { x: 332, y: 606 })
+    expect(center.x).toBeCloseTo(target.x)
+    expect(center.y).toBeCloseTo(target.y)
+  } finally {
+    editor.dispose()
+  }
+})

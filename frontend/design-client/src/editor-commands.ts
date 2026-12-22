@@ -436,11 +436,28 @@ export function fitEditorCamera(editor: Editor, size: { width: number; height: n
   const scene = editor.entries()
   const entries = scene.filter(entry => onlySelection ? selected.has(entry.id) : entry.depth === 0)
   if (!entries.length) return
+  const box = unionBounds(entries.map(entry => entry.bounds))
   const apply = (target: CanvasCamera) => {
+    if (onlySelection) {
+      // A tiny backdrop can sample far outside its geometry. Keep its three-radius
+      // support within half the short viewport edge and at most 1024 device pixels
+      // per side for automatic fits. Preserve the toolbar-adjusted anchor. This
+      // is camera framing only, never a renderer admission or quality decision.
+      let support = 0
+      for (const entry of entries) {
+        const [a, b, c, d] = entry.matrix
+        let radius = 0
+        for (const effect of editor.state.doc.nodes[entry.id].effects)
+          if (effect.visible && effect.kind === 'background-blur') radius += effect.radius
+        support = Math.max(support, 3 * radius * Math.max(Math.hypot(a, b), Math.hypot(c, d)))
+      }
+      const margin = Math.min(size.width / 2, size.height / 2, 1024 / (globalThis.devicePixelRatio || 1))
+      if (support > 0 && support * target.zoom > margin)
+        target = zoomAt(target, margin / support, worldToScreen(target, { x: box.x + box.width / 2, y: box.y + box.height / 2 }))
+    }
     if (animate && animateCanvasCamera(editor, target)) return
     editor.setViewFromCommand(target)
   }
-  const box = unionBounds(entries.map(entry => entry.bounds))
   if (uiMode === 'figma') {
     apply(fitFigmaEditorCamera(editor, box, size, onlySelection ? entries : scene.filter(entry => selected.has(entry.id))))
     return

@@ -80,7 +80,8 @@ function harness() {
     producedKey: { current: '' }, jpegQuality: 100, svgScale: '1', precision: '',
     pngDepth: 8, exportArtboards: false, separateArtboardsActive: false, chosenArtboards: null, uiMode: 'figma', locale: 'zh-CN',
     compression: 'none', textMode: 'outlines', embedFonts: false,
-    transparentBackground: false, jpegMatteColor: '#ffffff', webpLossless: true, webpQuality: 90,
+    transparentBackground: false, jpegMatteColor: '#ffffff', effectiveJpegMatteColor: normalizeMatteHex('#ffffff'),
+    webpLossless: true, webpQuality: 90,
     selectedSliceTransform: undefined, selectedSliceId: '', selectedSliceInfo: undefined,
     sliceGroupOnly: false, sliceUseBg: false, sliceBgColor: '#ffffff', normalizeMatteHex,
     needsCustomJpegTranscode: () => false, needsLossyWebpTranscode: () => false,
@@ -246,6 +247,7 @@ for (const origin of ['menu', 'color', 'batch']) {
       if (origin === 'batch') {
         const produced = JSON.parse(api.context.producedKey.current)
         assert.equal(produced.version, api.editor.state.version)
+        assert.equal(produced.jpegMatteColor, api.context.effectiveJpegMatteColor)
       }
       assert.equal(hasPendingEdits(api.editor), false)
       api.editor.state.doc.nodes.n.text = 'later caller mutation'
