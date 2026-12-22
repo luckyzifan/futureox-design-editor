@@ -1,7 +1,8 @@
 import { validLatticeRect, regionalLattice, opticalArea, nextTargetSizes, matchesCrop } from './render-target-plan'
 import { displayTiming } from '../display-timing'
 import { KERNEL_ERROR_CODES } from '../error-codes'
-import { wide_image_gaussian_pixels, wide_image_gaussian_source_window } from '../../generated/design-kernel/design_kernel'
+import { projectGaussianStripe } from './gaussian-stripe'
+import { sampledImageLevel } from '../image-codecs'
 import { hostedDenseByteFrame } from './source-bitmap-grid'
 import { sourceBitmap } from '../../source-bitmap'
 import { DENSE_PAINT_MODE } from './dense-paint-shader'
@@ -7652,7 +7653,7 @@ export class GpuRenderer {
         this.scene.coherentSamples || this.scene.colorManagement || !this.driver.uploadLinear ||
         !this.managedImageLoader || !paint?.image || paint.sketchBitmapSampling ||
         this.scene.resolve || this.scene.presentation || this.sampleIndex !== undefined ||
-        (this.imageMips && this.imageLevel(n, paint) !== 0))
+        (this.imageMips && (paint.paintProjection || this.imageLevel(n, paint) !== 0)))
       throw Error('Unsupported bounded image Gaussian renderer')
     if (!exactBlendLattice([output]) || output.w < 1 || output.h < 1 ||
         output.w * output.h > 4_194_304)
@@ -7660,26 +7661,11 @@ export class GpuRenderer {
     const { image: uri, ...placement } = paint
     const source = this.managedImageLoader(uri, false, 0)
     try {
+      if (this.imageMips && sampledImageLevel(n, paint, [source.width, source.height], true) !== 0)
+        throw Error('Unsupported bounded image Gaussian renderer')
       const upload = (region: Rect) => {
         const stripe = { ...plan, output: region }
-        const project = () => {
-          const geometry = [JSON.stringify(stripe), new Float64Array(n.matrix), new Float64Array(n.size),
-            new Uint32Array([source.width, source.height]), JSON.stringify(placement)] as const
-          const window = wide_image_gaussian_source_window(...geometry)
-          const [left, top, width, height] = window
-          const stride = source.width * 4
-          const start = top * stride + left * 4
-          if (width === source.width) {
-            return wide_image_gaussian_pixels(...geometry, source.pixels.subarray(start, start + height * stride), window)
-          }
-          const rowLength = width * 4
-          const compact = new Float32Array(rowLength * height)
-          for (let row = 0; row < height; row++) {
-            const input = start + row * stride
-            compact.set(source.pixels.subarray(input, input + rowLength), row * rowLength)
-          }
-          return wide_image_gaussian_pixels(...geometry, compact, window)
-        }
+        const project = () => projectGaussianStripe(n, stripe, placement, source)
         const parameters = exactFilterKey([stripe, n.matrix, n.size, placement])
         const pixels = parameters && this.managedImageLoader!.projectGaussian
           ? this.managedImageLoader!.projectGaussian(uri, source.pixels, region, parameters, project)
