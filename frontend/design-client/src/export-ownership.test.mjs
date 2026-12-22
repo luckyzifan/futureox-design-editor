@@ -80,8 +80,7 @@ function harness() {
     producedKey: { current: '' }, jpegQuality: 100, svgScale: '1', precision: '',
     pngDepth: 8, exportArtboards: false, separateArtboardsActive: false, chosenArtboards: null, uiMode: 'figma', locale: 'zh-CN',
     compression: 'none', textMode: 'outlines', embedFonts: false,
-    transparentBackground: false, jpegMatteColor: '#ffffff', effectiveJpegMatteColor: normalizeMatteHex('#ffffff'),
-    webpLossless: true, webpQuality: 90,
+    transparentBackground: false, jpegMatteColor: '#ffffff', webpLossless: true, webpQuality: 90,
     selectedSliceTransform: undefined, selectedSliceId: '', selectedSliceInfo: undefined,
     sliceGroupOnly: false, sliceUseBg: false, sliceBgColor: '#ffffff', normalizeMatteHex,
     get effectiveJpegMatteColor() {
