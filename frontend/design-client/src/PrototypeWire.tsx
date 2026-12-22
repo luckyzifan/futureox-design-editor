@@ -185,19 +185,38 @@ export function PrototypeWire({ editor, entries, view, locale, sketch = false, o
       return
     }
     editor.change('连接原型画框', draft => {
+      const draftParents = editor.parentMap(draft)
+      const variantOwner = (nodeId: string): { variantId: string; setId: string } | null => {
+        for (let at: string | undefined = nodeId; at; at = draftParents.get(at)) {
+          const cur = draft.nodes[at]
+          const parentId = draftParents.get(at)
+          const parent = parentId ? draft.nodes[parentId] : undefined
+          if (cur?.component && parent?.componentSet) return { variantId: at, setId: parentId! }
+        }
+        return null
+      }
+      const srcVariant = variantOwner(linkSourceId)
+      const dstVariant = variantOwner(target)
+      const sameComponentSet = !!srcVariant && !!dstVariant &&
+        srcVariant.setId === dstVariant.setId && srcVariant.variantId !== dstVariant.variantId
+      const desiredKind = sameComponentSet ? 'change-to' : 'navigate'
       const existingList = editablePrototypeWireInteractions(draft, linkSourceId)
       const click = existingList.find(event => event.trigger === 'click' && !event.condition &&
-        event.actions.some(act => act.kind === 'navigate'))
-      const navigate = click?.actions.find(act => act.kind === 'navigate')
-      if (navigate) {
-        if (navigate.target === target) return
-        navigate.target = target
+        event.actions.some(act => act.kind === desiredKind))
+      const existingAction = click?.actions.find(act => act.kind === desiredKind)
+      if (existingAction) {
+        if (existingAction.target === target) return
+        existingAction.target = target
         return
       }
-      const start = outerPrototypeFrame(draft, linkSourceId)
-      if (start && !draft.nodes[start].locked && prototypeFlowsOnPage(draft, page).length === 0)
-        addPrototypeFlow(draft, page, start)
-      existingList.push({ trigger: 'click', actions: [{ kind: 'navigate', target, transitionStyle: 'none' }] })
+      if (!sameComponentSet) {
+        const start = outerPrototypeFrame(draft, linkSourceId, draftParents)
+        const startParentId = start ? draftParents.get(start) : undefined
+        const inComponentSet = !!start && (!!draft.nodes[start]?.componentSet || !!draft.nodes[startParentId ?? '']?.componentSet)
+        if (start && !draft.nodes[start].locked && !inComponentSet && prototypeFlowsOnPage(draft, page).length === 0)
+          addPrototypeFlow(draft, page, start)
+      }
+      existingList.push({ trigger: 'click', actions: [{ kind: desiredKind, target, transitionStyle: 'none' }] })
     })
   }
   const drop = (point: Point, expected?: WirePress) => {

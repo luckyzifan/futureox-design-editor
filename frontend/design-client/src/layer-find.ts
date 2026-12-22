@@ -437,6 +437,9 @@ export type LayerFindReplaceOutcome = {
    * editor (e.g. the grapheme protection). Absent on success or a no-op, so a
    * caller can tell a rejection apart from a locked/read-only target. */
   rejection?: string
+  /** Character offset immediately after a single (`mode === 'one'`) replacement
+   * so repeated Replace advances past superstring replacements (#4984). */
+  nextOffset?: number
 }
 
 /** Replace with a structured outcome so a rejected transaction keeps its
@@ -449,6 +452,7 @@ export function replaceLayerFindTextDetailed(
   matchCase: boolean,
   wholeWords: boolean,
   mode: 'one' | 'all' = 'all',
+  fromOffset = 0,
 ): LayerFindReplaceOutcome {
   const pattern = findPattern(query, matchCase, wholeWords)
   if (!pattern || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return { changed: 0, editable: 0 }
@@ -459,13 +463,23 @@ export function replaceLayerFindTextDetailed(
   const libraryNodes = readOnlyLibraryNodes(before)
   const replacements = new Map<string, ReturnType<typeof layerFindTextSpans>>()
   let editable = 0
+  let nextOffset: number | undefined
+  const minOffset = Math.max(0, Math.floor(fromOffset))
   for (const id of new Set(targets.map(target => target.id))) {
     const node = before.nodes[id]
     if (node?.kind !== 'text' || libraryNodes.has(id)) continue
     const ownerPage = owningPageId(before, id, parents)
     if (!ownerPage || hidden.has(ownerPage) || isEffectivelyLocked(before, id, parents)) continue
     editable += 1
-    const spans = spansFromPattern(node.text, pattern, mode === 'one')
+    let spans: ReturnType<typeof layerFindTextSpans>
+    if (mode === 'one') {
+      const all = spansFromPattern(node.text, pattern, false)
+      const hit = all.find(([start]) => start >= minOffset)
+      spans = hit ? [hit] : []
+      if (hit) nextOffset = hit[0] + replacement.length
+    } else {
+      spans = spansFromPattern(node.text, pattern, false)
+    }
     if (!spans.length) continue
     replacements.set(id, spans)
     if (mode === 'one') break
@@ -514,7 +528,11 @@ export function replaceLayerFindTextDetailed(
   if (result?.status !== 'committed') {
     return { changed: 0, editable, rejection: result?.status === 'rejected' ? result.message : undefined }
   }
-  return { changed: [...replacements.keys()].filter(id => editor.state.doc.nodes[id]?.text !== before.nodes[id]?.text).length, editable }
+  return {
+    changed: [...replacements.keys()].filter(id => editor.state.doc.nodes[id]?.text !== before.nodes[id]?.text).length,
+    editable,
+    ...(nextOffset !== undefined ? { nextOffset } : {}),
+  }
 }
 
 /** Count-only facade retained for callers that only need the changed count. */

@@ -5,10 +5,32 @@ const PINYIN_TABLE_PACKED = '一yi丁ding七qi万wan丈zhang三san上shang下xia
 const PINYIN_TABLE = new Map<string, string>()
 for (const match of PINYIN_TABLE_PACKED.matchAll(/([\u4e00-\u9fff])([a-z]+)/g)) PINYIN_TABLE.set(match[1], match[2])
 
+// Common multi-reading Han characters used in design tool commands (#4984).
+const POLYPHONES: Readonly<Record<string, readonly string[]>> = {
+  重: ['chong', 'zhong'],
+  行: ['hang', 'xing'],
+  长: ['chang', 'zhang'],
+  调: ['tiao', 'diao'],
+  藏: ['cang', 'zang'],
+  差: ['cha', 'chai'],
+  角: ['jiao', 'jue'],
+  度: ['du', 'duo'],
+  传: ['chuan', 'zhuan'],
+  率: ['lv', 'shuai'],
+  弹: ['tan', 'dan'],
+  模: ['mo', 'mu'],
+  着: ['zhe', 'zhuo'],
+  降: ['jiang', 'xiang'],
+  露: ['lu', 'lou'],
+  省: ['sheng', 'xing'],
+  系: ['xi', 'ji'],
+  朝: ['chao', 'zhao'],
+}
+
 export function pinyinSearchText(text: string): { full: string; initials: string } {
   let full = '', initials = ''
   for (const char of text) {
-    const syllable = PINYIN_TABLE.get(char)
+    const syllable = POLYPHONES[char]?.[0] ?? PINYIN_TABLE.get(char)
     if (syllable) {
       full += syllable
       initials += syllable[0]
@@ -19,4 +41,42 @@ export function pinyinSearchText(text: string): { full: string; initials: string
     }
   }
   return { full, initials }
+}
+
+/** Expand polyphone readings (bounded to 16 combinations) so queries using
+ * either pronunciation (e.g. `chongmingming` or `zhongmingming`, `hanggao` or
+ * `xinggao`) match command labels and aliases (#4984). */
+export function pinyinSearchVariants(text: string): { full: string; initials: string }[] {
+  const MAX_VARIANTS = 16
+  let variants: { full: string; initials: string }[] = [{ full: '', initials: '' }]
+  for (const char of text) {
+    const poly = POLYPHONES[char]
+    const single = !poly ? PINYIN_TABLE.get(char) : undefined
+    const readings = poly ?? (single ? [single] : undefined)
+    if (readings) {
+      if (readings.length === 1 || variants.length >= MAX_VARIANTS) {
+        const syllable = readings[0]
+        for (const v of variants) {
+          v.full += syllable
+          v.initials += syllable[0]
+        }
+      } else {
+        const next: { full: string; initials: string }[] = []
+        for (const v of variants) {
+          for (const syllable of readings) {
+            if (next.length >= MAX_VARIANTS) break
+            next.push({ full: v.full + syllable, initials: v.initials + syllable[0] })
+          }
+        }
+        variants = next
+      }
+    } else if (/[A-Za-z0-9]/.test(char)) {
+      const lower = char.toLowerCase()
+      for (const v of variants) {
+        v.full += lower
+        v.initials += lower
+      }
+    }
+  }
+  return variants
 }

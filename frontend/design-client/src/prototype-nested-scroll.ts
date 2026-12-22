@@ -79,7 +79,7 @@ export function nestedPrototypeScroll(view: View, entries: readonly SceneEntry[]
     const dx = inv[0] * delta.x + inv[2] * delta.y
     const dy = inv[1] * delta.x + inv[3] * delta.y
     const old = offsets[entry.id] ?? range.offset
-    const x = clamp(old.x + (dx || (range.max.y ? 0 : dy)), 0, range.max.x)
+    const x = clamp(old.x + dx, 0, range.max.x)
     const y = clamp(old.y + dy, 0, range.max.y)
     if (x !== old.x || y !== old.y) return { id: entry.id, x, y }
   }

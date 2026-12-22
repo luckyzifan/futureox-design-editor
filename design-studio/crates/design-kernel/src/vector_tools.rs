@@ -203,26 +203,19 @@ pub fn apply(mut r: Request) -> Result<ResultData, String> {
             // proportional to the pointer.
             let t = parameter.clamp(0.1, 0.9);
             let shift = r.delta * (1. / (3. * t * (1. - t)));
-            let edge = &mut r.network.edges[i];
-            edge.c1 = Some(c[1] + shift);
-            edge.c2 = Some(c[2] + shift);
-            let edited = edge.clone();
+            let (orig_c1, orig_c2) = {
+                let edge = &mut r.network.edges[i];
+                let orig = (edge.c1, edge.c2);
+                edge.c1 = Some(c[1] + shift);
+                edge.c2 = Some(c[2] + shift);
+                orig
+            };
+            let edited = r.network.edges[i].clone();
             let modes = r.network.curve_modes.clone().unwrap_or_default();
-            for (vertex, point) in [
-                (edited.from.as_str(), edited.c1),
-                (edited.to.as_str(), edited.c2),
+            for (vertex, point, orig_point) in [
+                (edited.from.as_str(), edited.c1, orig_c1),
+                (edited.to.as_str(), edited.c2, orig_c2),
             ] {
-                let Some(mode) = modes.get(vertex) else {
-                    continue;
-                };
-                let mirrored_mode = matches!(
-                    mode,
-                    crate::scene::CurveMode::Mirrored | crate::scene::CurveMode::Asymmetric
-                );
-                if !mirrored_mode {
-                    continue;
-                }
-                let asymmetric = matches!(mode, crate::scene::CurveMode::Asymmetric);
                 let Some(at) = r
                     .network
                     .vertices
@@ -233,7 +226,6 @@ pub fn apply(mut r: Request) -> Result<ResultData, String> {
                     continue;
                 };
                 let Some(point) = point else { continue };
-                let mirrored = Point::new(at.x * 2. - point.x, at.y * 2. - point.y);
                 // A branch hub (degree 3+) has no unique sister handle.
                 // Mirroring the first sibling would silently bend an unrelated
                 // branch, so constrain mirroring to ordinary degree-2 anchors.
@@ -265,6 +257,42 @@ pub fn apply(mut r: Request) -> Result<ResultData, String> {
                 } else {
                     other_edge.c2
                 };
+                let effective_mode = if let Some(mode) = modes.get(vertex) {
+                    Some(*mode)
+                } else if let (Some(prev), Some(sister)) = (orig_point, existing) {
+                    let v1 = prev - at;
+                    let v2 = sister - at;
+                    let l1 = v1.length();
+                    let l2 = v2.length();
+                    if l1 > 1e-6 && l2 > 1e-6 {
+                        let cos = (v1.x * v2.x + v1.y * v2.y) / (l1 * l2);
+                        if cos <= -0.999 {
+                            if (l1 - l2).abs() <= 1e-3 * l1.max(l2) {
+                                Some(crate::scene::CurveMode::Mirrored)
+                            } else {
+                                Some(crate::scene::CurveMode::Asymmetric)
+                            }
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                };
+                let Some(mode) = effective_mode else {
+                    continue;
+                };
+                let mirrored_mode = matches!(
+                    mode,
+                    crate::scene::CurveMode::Mirrored | crate::scene::CurveMode::Asymmetric
+                );
+                if !mirrored_mode {
+                    continue;
+                }
+                let asymmetric = matches!(mode, crate::scene::CurveMode::Asymmetric);
+                let mirrored = Point::new(at.x * 2. - point.x, at.y * 2. - point.y);
                 let value = if asymmetric {
                     let length = existing.map_or(0., |handle| (handle - at).length());
                     let direction = mirrored - at;
@@ -327,12 +355,19 @@ pub fn apply(mut r: Request) -> Result<ResultData, String> {
                 c2: curve.then_some(ab),
             };
             r.network.edges.push(Edge {
-                id: edge,
+                id: edge.clone(),
                 from: v2,
                 to: e.to,
                 c1: curve.then_some(bd),
                 c2: curve.then_some(d),
             });
+            if let Some(faces) = r.network.filled_faces.as_mut() {
+                for face in faces {
+                    if face.iter().any(|id| id == &e.id) && !face.iter().any(|id| id == &edge) {
+                        face.push(edge.clone());
+                    }
+                }
+            }
         }
         _ => return Err("Unknown vector tool action".into()),
     }
@@ -375,7 +410,14 @@ fn split_cubic(c: [Point; 4], t: f64) -> ([Point; 4], [Point; 4]) {
 
 /// Intersection parameter on two segments. Endpoints are excluded so shared
 /// vertices never create zero-length edges.
-fn segment_intersection(a: Point, b: Point, c: Point, d: Point) -> Option<(f64, f64, Point)> {
+fn segment_intersection_tol(
+    a: Point,
+    b: Point,
+    c: Point,
+    d: Point,
+    min_param: f64,
+    max_param: f64,
+) -> Option<(f64, f64, Point)> {
     let r = Point::new(b.x - a.x, b.y - a.y);
     let s = Point::new(d.x - c.x, d.y - c.y);
     let denominator = cross(r, s);
@@ -385,16 +427,19 @@ fn segment_intersection(a: Point, b: Point, c: Point, d: Point) -> Option<(f64, 
     let q = Point::new(c.x - a.x, c.y - a.y);
     let t = cross(q, s) / denominator;
     let u = cross(q, r) / denominator;
-    if !(1e-9..=1. - 1e-9).contains(&t) || !(1e-9..=1. - 1e-9).contains(&u) {
+    if !(min_param..=max_param).contains(&t) || !(min_param..=max_param).contains(&u) {
         return None;
     }
     Some((t, u, Point::new(a.x + r.x * t, a.y + r.y * t)))
 }
 
+fn segment_intersection(a: Point, b: Point, c: Point, d: Point) -> Option<(f64, f64, Point)> {
+    segment_intersection_tol(a, b, c, d, 1e-9, 1. - 1e-9)
+}
+
 /// Split every pair of crossing cubic edges into a shared planar vertex. The
 /// authored control handles are retained exactly through de Casteljau.
 fn split_crossings(mut network: Network) -> Result<Network, String> {
-    const STEP: usize = 16;
     if network.edges.len() < 2 || network.edges.len() > 1024 {
         return Ok(network);
     }
@@ -479,67 +524,140 @@ fn split_crossings(mut network: Network) -> Result<Network, String> {
                 && network.edges[left].c2.is_none()
                 && network.edges[right].c1.is_none()
                 && network.edges[right].c2.is_none();
-            let hit = if straight {
+            let hits: Vec<(f64, f64, Point)> = if straight {
                 segment_intersection(
                     curves[left][0],
                     curves[left][3],
                     curves[right][0],
                     curves[right][3],
                 )
-                .map(|(t, u, point)| (t, u, point))
+                .into_iter()
+                .collect()
             } else {
-                let mut found = None;
-                for a in 0..STEP {
-                    let a0 = a as f64 / STEP as f64;
-                    let a1 = (a + 1) as f64 / STEP as f64;
+                const CURVE_STEP: usize = 24;
+                let mut found: Vec<(f64, f64, Point)> = Vec::new();
+                for a in 0..CURVE_STEP {
+                    let a0 = a as f64 / CURVE_STEP as f64;
+                    let a1 = (a + 1) as f64 / CURVE_STEP as f64;
                     let p0 = cubic_at(curves[left], a0);
                     let p1 = cubic_at(curves[left], a1);
-                    for b in 0..STEP {
-                        let b0 = b as f64 / STEP as f64;
-                        let b1 = (b + 1) as f64 / STEP as f64;
+                    for b in 0..CURVE_STEP {
+                        let b0 = b as f64 / CURVE_STEP as f64;
+                        let b1 = (b + 1) as f64 / CURVE_STEP as f64;
                         let q0 = cubic_at(curves[right], b0);
                         let q1 = cubic_at(curves[right], b1);
-                        if let Some((local_a, local_b, point)) =
-                            segment_intersection(p0, p1, q0, q1)
+                        if let Some((local_a, local_b, approx)) =
+                            segment_intersection_tol(p0, p1, q0, q1, -1e-9, 1. + 1e-9)
                         {
-                            found =
-                                Some((a0 + local_a * (a1 - a0), b0 + local_b * (b1 - b0), point));
-                            break;
+                            let mut t = (a0 + local_a.clamp(0., 1.) * (a1 - a0)).clamp(1e-7, 1. - 1e-7);
+                            let mut u = (b0 + local_b.clamp(0., 1.) * (b1 - b0)).clamp(1e-7, 1. - 1e-7);
+                            let mut best_pt = approx;
+                            let mut best_err =
+                                (cubic_at(curves[left], t) - cubic_at(curves[right], u)).length();
+                            for _ in 0..8 {
+                                let pl = cubic_at(curves[left], t);
+                                let pr = cubic_at(curves[right], u);
+                                let f = pl - pr;
+                                let err = f.length();
+                                if err <= best_err {
+                                    best_err = err;
+                                    best_pt = Point::new((pl.x + pr.x) * 0.5, (pl.y + pr.y) * 0.5);
+                                }
+                                if err < 1e-11 {
+                                    break;
+                                }
+                                let dl = cubic_deriv(curves[left], t);
+                                let dr = cubic_deriv(curves[right], u);
+                                let det = -dl.x * dr.y + dl.y * dr.x;
+                                if det.abs() < 1e-12 {
+                                    break;
+                                }
+                                let dt = (f.x * dr.y - f.y * dr.x) / det;
+                                let du = (dl.y * f.x - dl.x * f.y) / det;
+                                let nt = (t + dt).clamp(1e-7, 1. - 1e-7);
+                                let nu = (u + du).clamp(1e-7, 1. - 1e-7);
+                                let next_err =
+                                    (cubic_at(curves[left], nt) - cubic_at(curves[right], nu))
+                                        .length();
+                                if next_err < err {
+                                    t = nt;
+                                    u = nu;
+                                } else {
+                                    break;
+                                }
+                            }
+                            if t > 1e-6
+                                && t < 1. - 1e-6
+                                && u > 1e-6
+                                && u < 1. - 1e-6
+                                && best_pt.finite()
+                                && !found.iter().any(|(ft, fu, _)| {
+                                    (ft - t).abs() < 1e-4 && (fu - u).abs() < 1e-4
+                                })
+                            {
+                                found.push((t, u, best_pt));
+                            }
                         }
-                    }
-                    if found.is_some() {
-                        break;
                     }
                 }
                 found
             };
-            let Some((t_left, t_right, point)) = hit else {
-                continue;
-            };
-            if !point.finite() {
-                continue;
+            for (t_left, t_right, point) in hits {
+                if !point.finite() {
+                    continue;
+                }
+                let left_id = vertex_at(
+                    point,
+                    &mut network,
+                    &mut intersection_ids,
+                    &mut used,
+                    &mut next_vertex,
+                );
+                let right_id = vertex_at(
+                    point,
+                    &mut network,
+                    &mut intersection_ids,
+                    &mut used,
+                    &mut next_vertex,
+                );
+                splits.entry(left).or_default().push((t_left, left_id));
+                splits.entry(right).or_default().push((t_right, right_id));
             }
-            let left_id = vertex_at(
-                point,
-                &mut network,
-                &mut intersection_ids,
-                &mut used,
-                &mut next_vertex,
-            );
-            let right_id = vertex_at(
-                point,
-                &mut network,
-                &mut intersection_ids,
-                &mut used,
-                &mut next_vertex,
-            );
-            splits.entry(left).or_default().push((t_left, left_id));
-            splits.entry(right).or_default().push((t_right, right_id));
         }
     }
     if splits.is_empty() {
         return Ok(network);
     }
+    let old_filled_contours: Vec<(Vec<String>, Vec<crate::path::Contour>)> =
+        if let Some(authored) = network.filled_faces.as_ref() {
+            let old_faces = network.faces().unwrap_or_default();
+            let same_set = |a: &[String], b: &[String]| {
+                let mut x = a.to_vec();
+                let mut y = b.to_vec();
+                x.sort();
+                x.dedup();
+                y.sort();
+                y.dedup();
+                x == y
+            };
+            authored
+                .iter()
+                .map(|face| {
+                    let contours = old_faces
+                        .iter()
+                        .find(|(key, _)| same_set(key, face))
+                        .and_then(|(_, path)| {
+                            path.flatten(crate::math::Transform::default(), 0.05).ok()
+                        })
+                        .unwrap_or_default();
+                    (face.clone(), contours)
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+    let mut replacements: std::collections::HashMap<String, Vec<String>> =
+        std::collections::HashMap::new();
     let mut edges =
         Vec::with_capacity(network.edges.len() + splits.values().map(Vec::len).sum::<usize>());
     let mut next_edge = 0usize;
@@ -556,6 +674,7 @@ fn split_crossings(mut network: Network) -> Result<Network, String> {
         let mut from = edge.from.clone();
         let mut start_t = 0f64;
         let mut first = true;
+        let mut pieces = Vec::with_capacity(planned.len() + 1);
         for (t, vertex) in planned {
             let local = ((t - start_t) / (1. - start_t)).clamp(0., 1.);
             let (left, right) = split_cubic(curve, local);
@@ -576,6 +695,7 @@ fn split_crossings(mut network: Network) -> Result<Network, String> {
                     }
                 }
             };
+            pieces.push(id.clone());
             edges.push(Edge {
                 id,
                 from: from.clone(),
@@ -592,25 +712,110 @@ fn split_crossings(mut network: Network) -> Result<Network, String> {
         } else {
             (Some(curve[1]), Some(curve[2]))
         };
+        let tail_id = loop {
+            let candidate = format!("paint-split-edge-{next_edge}");
+            next_edge += 1;
+            if used.insert(candidate.clone()) {
+                break candidate;
+            }
+        };
+        pieces.push(tail_id.clone());
         edges.push(Edge {
-            id: {
-                let id = loop {
-                    let candidate = format!("paint-split-edge-{next_edge}");
-                    next_edge += 1;
-                    if used.insert(candidate.clone()) {
-                        break candidate;
-                    }
-                };
-                id
-            },
+            id: tail_id,
             from,
             to: edge.to.clone(),
             c1,
             c2,
         });
+        replacements.insert(edge.id.clone(), pieces);
     }
     network.edges = edges;
+    if network.filled_faces.is_some() {
+        let mut next_filled: Vec<Vec<String>> = Vec::new();
+        let mut matched_old = vec![false; old_filled_contours.len()];
+        if let Ok(new_faces) = network.faces() {
+            for (key, path) in &new_faces {
+                let Ok(contours) = path.flatten(crate::math::Transform::default(), 0.05) else {
+                    continue;
+                };
+                let Some(sample) = interior_sample_point(&contours) else {
+                    continue;
+                };
+                let mut inside = false;
+                for (idx, (_, old_contours)) in old_filled_contours.iter().enumerate() {
+                    if !old_contours.is_empty() && crate::path::winding(sample, old_contours) != 0 {
+                        matched_old[idx] = true;
+                        inside = true;
+                    }
+                }
+                if inside {
+                    next_filled.push(key.clone());
+                }
+            }
+        }
+        for (idx, (old_face, _)) in old_filled_contours.into_iter().enumerate() {
+            if matched_old[idx] {
+                continue;
+            }
+            let mut expanded = Vec::with_capacity(old_face.len());
+            for id in old_face {
+                if let Some(pieces) = replacements.get(&id) {
+                    expanded.extend(pieces.iter().cloned());
+                } else {
+                    expanded.push(id);
+                }
+            }
+            next_filled.push(expanded);
+        }
+        network.filled_faces = Some(next_filled);
+    }
     Ok(network)
+}
+
+fn cubic_deriv(c: [Point; 4], t: f64) -> Point {
+    let u = 1. - t;
+    let a = (c[1] - c[0]) * (3. * u * u);
+    let b = (c[2] - c[1]) * (6. * u * t);
+    let d = (c[3] - c[2]) * (3. * t * t);
+    Point::new(a.x + b.x + d.x, a.y + b.y + d.y)
+}
+
+fn interior_sample_point(contours: &[crate::path::Contour]) -> Option<Point> {
+    let contour = contours.iter().find(|c| c.points.len() >= 3)?;
+    let n = contour.points.len() as f64;
+    let centroid = Point::new(
+        contour.points.iter().map(|p| p.x).sum::<f64>() / n,
+        contour.points.iter().map(|p| p.y).sum::<f64>() / n,
+    );
+    if crate::path::winding(centroid, contours) != 0 {
+        return Some(centroid);
+    }
+    let mut ys: Vec<f64> = contour.points.iter().map(|p| p.y).collect();
+    ys.sort_by(|a, b| a.total_cmp(b));
+    ys.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+    for pair in ys.windows(2) {
+        let y = (pair[0] + pair[1]) * 0.5;
+        let mut xs = Vec::new();
+        for c in contours {
+            let len = c.points.len();
+            for i in 0..len {
+                let p0 = c.points[i];
+                let p1 = c.points[(i + 1) % len];
+                if (p0.y <= y && p1.y > y) || (p1.y <= y && p0.y > y) {
+                    let frac = (y - p0.y) / (p1.y - p0.y);
+                    xs.push(p0.x + frac * (p1.x - p0.x));
+                }
+            }
+        }
+        xs.sort_by(|a, b| a.total_cmp(b));
+        for span in xs.chunks_exact(2) {
+            let mid = Point::new((span[0] + span[1]) * 0.5, y);
+            if crate::path::winding(mid, contours) != 0 {
+                return Some(mid);
+            }
+        }
+    }
+    None
 }
 
 pub fn fill_region(
@@ -936,5 +1141,33 @@ mod tests {
             };
             assert!((p - at(original, t)).length() < 1e-10)
         }
+    }
+    #[test]
+    fn fill_region_splits_double_crossing_arch_including_chord_boundaries() {
+        let network = Network {
+            vertices: vec![
+                Vertex { id: "v0".into(), x: 0., y: 50. },
+                Vertex { id: "v1".into(), x: 100., y: 50. },
+                Vertex { id: "v2".into(), x: 20., y: 0. },
+                Vertex { id: "v3".into(), x: 80., y: 0. },
+            ],
+            edges: vec![
+                Edge { id: "e0".into(), from: "v0".into(), to: "v1".into(), c1: None, c2: None },
+                Edge {
+                    id: "e1".into(),
+                    from: "v2".into(),
+                    to: "v3".into(),
+                    c1: Some(Point::new(20., 120.)),
+                    c2: Some(Point::new(80., 120.)),
+                },
+            ],
+            filled_faces: None,
+            curve_modes: None,
+            fill_rule: "evenodd".into(),
+        };
+        let filled = fill_region(network, Point::new(50., 65.), false).unwrap();
+        assert_eq!(filled.filled_faces.as_ref().map(Vec::len), Some(1));
+        let unfilled = fill_region(filled, Point::new(50., 65.), true).unwrap();
+        assert_eq!(unfilled.filled_faces.as_ref().map(Vec::len), Some(0));
     }
 }

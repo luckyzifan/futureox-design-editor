@@ -44,6 +44,17 @@ function comboSignature(combo: string, platform: ShortcutPlatform): string | und
   return `${[...modifiers].sort().join('+')}|${key.toUpperCase()}`
 }
 
+const NATIVE_RESERVED_SHORTCUTS: ReadonlyArray<readonly [combo: string, command: string, macOnly?: boolean]> = [
+  ['Mod+N', 'new-document'],
+  ['Mod+O', 'open-document'],
+  ['Mod+S', 'save-document'],
+  ['Mod+Shift+S', 'save-as'],
+  ['Mod+W', 'close-window'],
+  ['Mod+Q', 'quit-app'],
+  ['Mod+H', 'hide-app', true],
+  ['Mod+M', 'minimize-window', true],
+]
+
 /** Returns the first different command already using this chord. */
 export function shortcutConflictCommand(combo: string, command: string, context: ShortcutContext): string | undefined {
   const signature = comboSignature(combo, context.platform)
@@ -51,6 +62,11 @@ export function shortcutConflictCommand(combo: string, command: string, context:
   for (const binding of shortcutBindings(context)) {
     if (binding.command === command) continue
     if (comboSignature(binding.combo, context.platform) === signature) return binding.command
+  }
+  for (const [reservedCombo, reservedCommand, macOnly] of NATIVE_RESERVED_SHORTCUTS) {
+    if (macOnly && context.platform !== 'mac') continue
+    if (reservedCommand === command) continue
+    if (comboSignature(reservedCombo, context.platform) === signature) return reservedCommand
   }
   return undefined
 }

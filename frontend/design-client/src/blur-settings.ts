@@ -86,7 +86,12 @@ export function setSketchBlurMode(effect: Effect, mode: 'uniform' | SketchBlurRa
     const gradient = effect.gradientBlur
     if (!gradient) return
     effect.inactiveGradientBlur = { baseRadius: effect.radius, parameters: gradient }
-    if (!gradient.sketch) effect.radius = Math.min(1000, gradient.endCount * effect.radius)
+    if (!gradient.sketch) {
+      effect.radius = Math.min(1000, gradient.endCount * effect.radius)
+    } else {
+      const strongest = gradient.sketch.stops.reduce((max, stop) => Math.max(max, stop.strength), 0)
+      effect.radius = Math.min(1000, effect.radius * strongest)
+    }
     delete effect.gradientBlur
   } else {
     const saved = effect.inactiveGradientBlur
@@ -197,9 +202,11 @@ export function insertBlurStop(stops: BlurStop[], offset: number): number | unde
 export function changeBlurStopRadius(effect: Effect, index: number, radius: number) {
   const stops = effect.gradientBlur?.sketch?.stops
   if (!stops?.[index]) return
-  if (radius > effect.radius) {
-    for (const stop of stops) stop.strength *= effect.radius / radius
-    effect.radius = radius
-  }
-  stops[index].strength = effect.radius === 0 ? 0 : radius / effect.radius
+  const clamped = Math.max(0, radius)
+  const radii = stops.map((stop, i) => (i === index ? clamped : stop.strength * effect.radius))
+  const nextMax = radii.reduce((max, value) => Math.max(max, value), 0)
+  effect.radius = nextMax
+  stops.forEach((stop, i) => {
+    stop.strength = nextMax === 0 ? 0 : radii[i] / nextMax
+  })
 }

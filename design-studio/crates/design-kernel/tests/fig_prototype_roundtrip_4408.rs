@@ -84,7 +84,7 @@ fn prototype_fig_roundtrip_preserves_official_transitions_delay_and_device() {
     assert_eq!(delayed["event"]["transitionTimeout"].as_f64().unwrap(), 25.0);
     let actions = delayed["actions"].as_array().unwrap();
     let kinds: Vec<_> = actions.iter().map(|a| a["transitionType"].as_str().unwrap()).collect();
-    assert_eq!(kinds, ["PUSH_FROM_LEFT", "MOVE_FROM_LEFT", "SLIDE_OUT_TO_TOP", "MOVE_OUT_TO_BOTTOM"]);
+    assert_eq!(kinds, ["PUSH_FROM_RIGHT", "MOVE_FROM_RIGHT", "SLIDE_OUT_TO_TOP", "MOVE_OUT_TO_BOTTOM"]);
     let easings: Vec<_> = actions.iter().map(|a| a["easingType"].as_str().unwrap()).collect();
     assert_eq!(easings, ["GENTLE_SPRING", "SPRING_PRESET_ONE", "SPRING_PRESET_TWO", "SPRING_PRESET_THREE"]);
     let clicked = events.iter().find(|e| e["event"]["interactionType"] == "ON_CLICK").unwrap();

@@ -46,13 +46,17 @@ impl super::TextLayout {
         use serde::ser::SerializeStruct;
         let mut bytes = Vec::new();
         let mut serializer = serde_json::Serializer::new(&mut bytes);
-        let mut query = serde::Serializer::serialize_struct(&mut serializer, "TextLayout", 6)?;
+        let fields = if self.list_markers.is_empty() { 6 } else { 7 };
+        let mut query = serde::Serializer::serialize_struct(&mut serializer, "TextLayout", fields)?;
         query.serialize_field("spans", &self.spans)?;
         query.serialize_field("width", &self.width)?;
         query.serialize_field("height", &self.height)?;
         query.serialize_field("lines", &Lines(&self.lines))?;
         query.serialize_field("glyphs", &self.glyphs)?;
         query.serialize_field("bounds", &self.bounds)?;
+        if !self.list_markers.is_empty() {
+            query.serialize_field("listMarkers", &self.list_markers)?;
+        }
         query.end()?;
         Ok(String::from_utf8(bytes).expect("serde_json emits valid UTF-8"))
     }

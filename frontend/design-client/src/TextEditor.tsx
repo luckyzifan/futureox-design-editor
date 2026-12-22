@@ -106,16 +106,26 @@ function textDraftConflicts(draft: DesignNode, baseline: DesignNode, live: Desig
 }
 
 type TextLine = { start: number; end: number; width: number; y: number; height: number; baselineOffset?: number }
-/** Wrapped lines share a boundary (`line[0].end === line[1].start`). A caret at
- * that boundary belongs to the line that starts there, never the previous one. */
-function lineAtOffset(lines: readonly TextLine[], offset: number): TextLine | undefined {
+type CaretAffinity = 'downstream' | 'upstream'
+/** Wrapped lines share a boundary (`line[0].end === line[1].start`). Caret
+ * affinity distinguishes the visual end of the wrapped line (`upstream`) from
+ * the visual start of the next line (`downstream`). */
+function lineAtOffset(lines: readonly TextLine[], offset: number, affinity: CaretAffinity = 'downstream'): TextLine | undefined {
+  if (affinity === 'upstream') {
+    return lines.find(line => line.start < offset && offset <= line.end) ??
+      lines.find(line => line.start === offset) ??
+      lines.at(-1)
+  }
   return lines.find(line => line.start === offset) ??
     lines.find(line => line.start < offset && offset <= line.end) ??
     lines.at(-1)
 }
-function lineIndexAtOffset(lines: readonly TextLine[], offset: number) {
-  const line = lineAtOffset(lines, offset)
+function lineIndexAtOffset(lines: readonly TextLine[], offset: number, affinity: CaretAffinity = 'downstream') {
+  const line = lineAtOffset(lines, offset, affinity)
   return line ? lines.indexOf(line) : 0
+}
+function isSoftWrapBoundary(lines: readonly TextLine[], index: number): boolean {
+  return index >= 0 && index + 1 < lines.length && lines[index].end === lines[index + 1].start
 }
 
 export function TextInput({
@@ -299,7 +309,16 @@ export function CanvasTextEditor({
     [selection, setSelection] = useState<[number, number]>([0, node.text.length]),
     [error, setError] = useState(''),
     [toolbarSize, setToolbarSize] = useState({ width: 420, height: 44 }),
-    [draftFontsRevision, setDraftFontsRevision] = useState(0)
+    [draftFontsRevision, setDraftFontsRevision] = useState(0),
+    [, setTypingStyleRevision] = useState(0),
+    [caretAffinity, setCaretAffinity] = useState<CaretAffinity>('downstream')
+  const caretAffinityRef = useRef<CaretAffinity>('downstream')
+  const updateCaretAffinity = (next: CaretAffinity) => {
+    if (caretAffinityRef.current === next) return
+    caretAffinityRef.current = next
+    setCaretAffinity(next)
+  }
+  const newLayerCommitted = useRef(false)
   const input = useRef<HTMLTextAreaElement>(null),
     root = useRef<HTMLDivElement>(null),
     toolbar = useRef<HTMLDivElement>(null),
@@ -370,24 +389,31 @@ export function CanvasTextEditor({
     onPreview(null)
   }, [editor, onPreview])
   let layout: ReturnType<typeof kernelTextLayout> | undefined
+  let liveMeasuredWidth = previewDraft.width
+  let liveMeasuredHeight = previewDraft.height
   try {
     if (previewFonts) activateDocumentFonts({ ...document, fonts: previewFonts })
     layout = kernelTextLayout(previewDraft)
+    if (!previewDraft.textPath && layout) {
+      const s = previewDraft.sizing
+      if (s?.width === 'hug') {
+        const min = s.minWidth ?? 0.01, max = s.maxWidth ?? 1e7
+        liveMeasuredWidth = Math.min(max, Math.max(min, Math.max(layout.width, 0.01)))
+      }
+      if (s?.height === 'hug') {
+        const min = s.minHeight ?? 0.01, max = s.maxHeight ?? 1e7
+        liveMeasuredHeight = Math.min(max, Math.max(min, Math.max(layout.height, 0.01)))
+      }
+      // Canvas.tsx shifts the rendered node using kernelLayout's resolved box
+      // dimensions. Recompute glyph positions at those live dimensions so
+      // centered/right auto-width text does not double-apply alignment shift.
+      if (Math.abs(liveMeasuredWidth - previewDraft.width) > 1e-6 || Math.abs(liveMeasuredHeight - previewDraft.height) > 1e-6) {
+        layout = kernelTextLayout({ ...previewDraft, width: liveMeasuredWidth, height: liveMeasuredHeight })
+      }
+    }
   } catch (e) {
     if (!error) queueMicrotask(() => setError(String(e)))
   }
-  const liveMeasuredWidth = (() => {
-    const s = previewDraft.sizing
-    if (previewDraft.textPath || s?.width !== 'hug' || !layout) return previewDraft.width
-    const min = s.minWidth ?? 0.01, max = s.maxWidth ?? 1e7
-    return Math.min(max, Math.max(min, Math.max(layout.width, 0.01)))
-  })()
-  const liveMeasuredHeight = (() => {
-    const s = previewDraft.sizing
-    if (previewDraft.textPath || s?.height !== 'hug' || !layout) return previewDraft.height
-    const min = s.minHeight ?? 0.01, max = s.maxHeight ?? 1e7
-    return Math.min(max, Math.max(min, Math.max(layout.height, 0.01)))
-  })()
   useLayoutEffect(() => {
     if (done.current || (isCurrent && !isCurrent())) return
     if (previewDraft.sizing?.width !== 'hug' && previewDraft.sizing?.height !== 'hug') return
@@ -419,17 +445,22 @@ export function CanvasTextEditor({
   }, [])
   const clearMovedTypingStyle = (start: number, end: number) => {
     const pending = typingStyle.current
-    if (pending && (start !== end || start !== pending.offset)) typingStyle.current = null
+    if (pending && (start !== end || start !== pending.offset)) {
+      typingStyle.current = null
+      setTypingStyleRevision(v => v + 1)
+    }
   }
   const sync = () => {
     if (input.current) {
       const { selectionStart, selectionEnd } = input.current
       clearMovedTypingStyle(selectionStart, selectionEnd)
+      updateCaretAffinity('downstream')
       setSelection([selectionStart, selectionEnd])
     }
   }
-  const select = (a: number, b = a) => {
+  const select = (a: number, b = a, affinity: CaretAffinity = 'downstream') => {
     clearMovedTypingStyle(a, b)
+    updateCaretAffinity(affinity)
     input.current?.focus()
     input.current?.setSelectionRange(Math.min(a, b), Math.max(a, b), a > b ? 'backward' : 'forward')
     setSelection([Math.min(a, b), Math.max(a, b)])
@@ -501,7 +532,7 @@ export function CanvasTextEditor({
         },
         '编辑富文本',
         undefined,
-        newLayer,
+        newLayer && !newLayerCommitted.current,
       )
       const committed = editor.state.doc.nodes[node.id]
       const versionUpdated = resultVersion !== editor.state.version
@@ -621,6 +652,7 @@ export function CanvasTextEditor({
     }
     const existing = typingStyle.current?.offset === range[0] ? typingStyle.current.patch : {}
     typingStyle.current = { offset: range[0], patch: { ...existing, ...patch } }
+    setTypingStyleRevision(v => v + 1)
     pendingEditsChanged(editor)
     if (!blurred.current && restoreFocus) select(...range)
   }
@@ -788,17 +820,29 @@ export function CanvasTextEditor({
       : letter === 'x' ? toggle('strikethrough', false, strikeMixed)
       : toggle('underline', false, underlineMixed)
     if (range) style(patch, [start, end])
-    else typingStyle.current = { offset: start, patch: { ...pending, ...patch } }
+    else {
+      typingStyle.current = { offset: start, patch: { ...pending, ...patch } }
+      setTypingStyleRevision(v => v + 1)
+    }
   }
-  const adopt = (selection: [number, number], focus = true) => {
+  const adopt = (nextSelection: [number, number], focus = true) => {
     const committed = editor.state.doc.nodes[node.id]
     if (!committed) return
     original.current = committed
     const clone = structuredClone(committed)
     latest.current = clone
+    const len = committed.text.length
+    const clamped: [number, number] = [
+      Math.max(0, Math.min(len, Math.min(nextSelection[0], nextSelection[1]))),
+      Math.max(0, Math.min(len, Math.max(nextSelection[0], nextSelection[1]))),
+    ]
+    pendingSelection.current = clamped
     setDraft(clone)
-    if (focus) select(selection[0], selection[1])
-    else setSelection(selection)
+    if (focus) select(clamped[0], clamped[1])
+    else {
+      updateCaretAffinity('downstream')
+      setSelection(clamped)
+    }
   }
   const flushDraft = (field: HTMLTextAreaElement, focus = true) => {
     if (!draftChanged()) return true
@@ -829,8 +873,9 @@ export function CanvasTextEditor({
       }
       if (edited.has('textRuns')) n.textRuns = latest.current.textRuns
       storeRemappedSourceFonts(doc, n.id, editedSource.current)
-    }, '编辑富文本')
+    }, '编辑富文本', undefined, newLayer && !newLayerCommitted.current)
     if (editor.state.version === version) return false
+    if (newLayer) newLayerCommitted.current = true
     adopt([field.selectionStart, field.selectionEnd], focus)
     return true
   }
@@ -886,9 +931,9 @@ export function CanvasTextEditor({
     if (!field || interfacePreference.getSnapshot().uiMode !== 'sketch') return
     return bindInlineTypography(editor, { field, apply: command => applyTypography(command, field) })
   })
-  const point = (offset: number) => {
+  const point = (offset: number, lineHint?: TextLine, affinity: CaretAffinity = caretAffinity) => {
     const lines = layout?.lines ?? []
-    const l = lineAtOffset(lines, offset)
+    const l = lineHint ?? lineAtOffset(lines, offset, affinity)
     const lineGlyphs = layout?.glyphs.filter((g) => !!draft.textPath || !l || (g.cluster >= l.start && g.cluster < l.end)) ?? []
     type ClusterSpan = { cluster: number; clusterEnd: number; rtl: boolean; left: number; right: number; baselineY: number; top?: number; pathTransform?: Matrix }
     const clusters: ClusterSpan[] = []
@@ -926,7 +971,7 @@ export function CanvasTextEditor({
       } else {
         const rtl = draft.textStyle?.direction === 'rtl'
         const align = draft.textStyle?.align ?? 'start'
-        x = align === 'center' ? draft.width / 2 : (align === 'end' && !rtl) || (align === 'start' && rtl) ? draft.width : 0
+        x = align === 'center' ? liveMeasuredWidth / 2 : (align === 'end' && !rtl) || (align === 'start' && rtl) ? liveMeasuredWidth : 0
       }
     }
     // Path glyphs keep the baseline as y=0 after pathTransform, so overlays
@@ -938,7 +983,7 @@ export function CanvasTextEditor({
     const flat = { x, y }
     return { ...(pose ? apply(pose, flat) : flat), flat, height: l?.height || draft.fontSize * 1.35, pose }
   }
-  const hit = (event: React.PointerEvent) => {
+  const hitWithAffinity = (event: React.PointerEvent): { offset: number; affinity: CaretAffinity } => {
     const rect = root.current!.getBoundingClientRect()
     // SVG screen CTM includes all surrounding editor offsets and rotation.
     const svg = root.current!.querySelector('svg')!,
@@ -963,8 +1008,11 @@ export function CanvasTextEditor({
         if (d < distance) { distance = d; best = index }
       }
     }
-    return best
+    const lineIdx = l && layout?.lines ? layout.lines.indexOf(l) : -1
+    const affinity: CaretAffinity = l && best === l.end && isSoftWrapBoundary(layout?.lines ?? [], lineIdx) ? 'upstream' : 'downstream'
+    return { offset: best, affinity }
   }
+  const hit = (event: React.PointerEvent) => hitWithAffinity(event).offset
   const navigate = (e: React.KeyboardEvent) => {
     if (!layout || !['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(e.key)) return
     // Read the live textarea selection. Programmatic caret moves and native
@@ -981,16 +1029,23 @@ export function CanvasTextEditor({
     if (primary && !e.altKey) {
       e.preventDefault()
       let next = focus
+      let nextAffinity: CaretAffinity = 'downstream'
       if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
-        next = shortcutPlatform() === 'mac'
-          ? (e.key === 'ArrowLeft'
-            ? lineAtOffset(layout.lines, focus)?.start ?? 0
-            : lineAtOffset(layout.lines, focus)?.end ?? draft.text.length)
-          : adjacentWordBoundary(draft.text, focus, e.key === 'ArrowLeft' ? -1 : 1)
+        if (shortcutPlatform() === 'mac') {
+          const lineIdx = lineIndexAtOffset(layout.lines, focus, caretAffinityRef.current)
+          const line = layout.lines[lineIdx]
+          if (e.key === 'ArrowLeft') next = line?.start ?? 0
+          else {
+            next = line?.end ?? draft.text.length
+            if (line && isSoftWrapBoundary(layout.lines, lineIdx)) nextAffinity = 'upstream'
+          }
+        } else {
+          next = adjacentWordBoundary(draft.text, focus, e.key === 'ArrowLeft' ? -1 : 1)
+        }
       } else if (e.key === 'ArrowUp') next = 0
       else if (e.key === 'ArrowDown') next = draft.text.length
       else return
-      select(e.shiftKey ? anchor : next, next)
+      select(e.shiftKey ? anchor : next, next, nextAffinity)
       return
     }
     if (e.altKey) {
@@ -1007,38 +1062,40 @@ export function CanvasTextEditor({
     }
     e.preventDefault()
     let next = focus
+    let nextAffinity: CaretAffinity = 'downstream'
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
       if (!e.shiftKey && selection[0] !== selection[1])
         next = e.key === 'ArrowLeft' ? selection[0] : selection[1]
       else next = adjacentGraphemeBoundary(draft.text, focus, e.key === 'ArrowLeft' ? -1 : 1)
     } else {
-      const i = lineIndexAtOffset(layout.lines, focus),
-        line =
-          layout.lines[
-            Math.max(
-              0,
-              Math.min(
-                layout.lines.length - 1,
-                i + (e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0),
-              ),
-            )
-          ]
+      const i = lineIndexAtOffset(layout.lines, focus, caretAffinityRef.current),
+        targetIndex = Math.max(
+          0,
+          Math.min(
+            layout.lines.length - 1,
+            i + (e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0),
+          ),
+        ),
+        line = layout.lines[targetIndex]
       if (e.key === 'Home') next = line.start
-      else if (e.key === 'End') next = line.end
-      else {
-        const x = point(focus).x
+      else if (e.key === 'End') {
+        next = line.end
+        if (isSoftWrapBoundary(layout.lines, targetIndex)) nextAffinity = 'upstream'
+      } else {
+        const x = point(focus, layout.lines[i], caretAffinityRef.current).x
         let distance = Infinity
         for (const candidate of graphemeBoundaries(draft.text)) {
           if (candidate < line.start || candidate > line.end) continue
-          const d = Math.abs(point(candidate).x - x)
+          const d = Math.abs(point(candidate, line).x - x)
           if (d < distance) {
             distance = d
             next = candidate
           }
         }
+        if (next === line.end && isSoftWrapBoundary(layout.lines, targetIndex)) nextAffinity = 'upstream'
       }
     }
-    select(e.shiftKey ? anchor : next, next)
+    select(e.shiftKey ? anchor : next, next, nextAffinity)
   }
   const caret = point(
     input.current?.selectionDirection === 'backward' ? selection[0] : selection[1],
@@ -1047,8 +1104,8 @@ export function CanvasTextEditor({
   // Auto-width text grows past its authored box while typing. The edit surface
   // must cover the laid-out glyphs so a click after the original width still
   // lands in the editor instead of closing it.
-  const surfaceWidth = Math.max(draft.width, layout?.width || 0),
-    surfaceHeight = Math.max(draft.height, layout?.height || 0)
+  const surfaceWidth = Math.max(liveMeasuredWidth, layout?.width || 0),
+    surfaceHeight = Math.max(liveMeasuredHeight, layout?.height || 0)
   const displayMatrix = uprightTextMatrix(matrix, surfaceWidth, surfaceHeight)
   const screenScale = Math.max(1e-9, Math.hypot(displayMatrix[0], displayMatrix[1]), Math.hypot(displayMatrix[2], displayMatrix[3]))
   const caretWidth = 1 / Math.max(1e-9, Math.hypot(displayMatrix[0], displayMatrix[1]))
@@ -1187,7 +1244,14 @@ export function CanvasTextEditor({
   // uses it: controls remain outside the transformed text surface.
   const selectionPoint = point(selection[0])
   const screenAnchor = apply(displayMatrix, selectionPoint)
-  const screenBelow = apply(displayMatrix, { x: selectionPoint.x, y: selectionPoint.y + selectionPoint.height })
+  const boxCorners = [
+    apply(displayMatrix, { x: 0, y: 0 }),
+    apply(displayMatrix, { x: surfaceWidth, y: 0 }),
+    apply(displayMatrix, { x: surfaceWidth, y: surfaceHeight }),
+    apply(displayMatrix, { x: 0, y: surfaceHeight }),
+  ]
+  const boxTopY = Math.min(...boxCorners.map(c => c.y))
+  const boxBottomY = Math.max(...boxCorners.map(c => c.y))
   const uiModeNow = interfacePreference.getSnapshot().uiMode
   const floatingToolbar = typeof globalThis.document !== 'undefined'
     ? globalThis.document.querySelector<HTMLElement>('.canvas-workspace > .floating-toolbar')
@@ -1200,13 +1264,16 @@ export function CanvasTextEditor({
   const topClearance = uiModeNow === 'sketch' ? 60 : 8
   const toolbarWidth = Math.min(toolbarSize.width, Math.max(0, viewport.width - 16))
   const toolbarLeft = Math.max(8, Math.min(viewport.width - toolbarWidth - 8, screenAnchor.x))
-  const preferredTop = screenAnchor.y - toolbarSize.height - 8
+  const preferredTop = boxTopY - toolbarSize.height - 8
   const maxTop = Math.max(topClearance, viewport.height - toolbarSize.height - floatingToolbarHeight)
   const toolbarTop = Math.max(topClearance, Math.min(maxTop,
-    preferredTop >= topClearance ? preferredTop : screenBelow.y + 8))
+    preferredTop >= topClearance ? preferredTop : boxBottomY + 8))
   const setAlign = (align: 'start' | 'center' | 'end') => {
     const n = structuredClone(latest.current)
     n.textStyle = { ...defaultTextStyle(), ...n.textStyle, align }
+    if (n.textRuns?.length) {
+      n.textRuns = n.textRuns.map(run => run.paragraph ? { ...run, paragraph: { ...run.paragraph, align } } : run)
+    }
     latest.current = n
     setDraft(n)
     pendingEditsChanged(editor)
@@ -1451,7 +1518,8 @@ export function CanvasTextEditor({
         onPointerDown={(e) => {
           if (e.button !== 0) return
           e.preventDefault()
-          const at = hit(e)
+          const hitResult = hitWithAffinity(e)
+          const at = hitResult.offset
           // Pointer events report detail 0 in Chromium, so a 400 ms click run
           // at the same grapheme is the reliable double/triple click signal.
           const previous = clickRun.current
@@ -1465,8 +1533,9 @@ export function CanvasTextEditor({
           const span = count >= 3
             ? paragraphRangeAt(draft.text, at)
             : count === 2 ? wordRangeAt(draft.text, at) : null
-          anchor.current = e.shiftKey ? selection[0] : span ? span[0] : at
-          select(anchor.current, span ? span[1] : at)
+          const backward = input.current?.selectionDirection === 'backward'
+          anchor.current = e.shiftKey ? (backward ? selection[1] : selection[0]) : span ? span[0] : at
+          select(anchor.current, span ? span[1] : at, span || e.shiftKey ? 'downstream' : hitResult.affinity)
           e.currentTarget.setPointerCapture(e.pointerId)
         }}
         onPointerMove={(e) => {
@@ -1530,6 +1599,7 @@ export function CanvasTextEditor({
         onChange={(e) => {
           if (composing.current || (e.nativeEvent as InputEvent)?.isComposing) {
             setCompositionText(e.target.value)
+            setSelection([e.target.selectionStart, e.target.selectionEnd])
             return
           }
           if (e.target.value === latest.current.text) {
@@ -1538,7 +1608,13 @@ export function CanvasTextEditor({
           }
           change(e.target.value)
         }}
-        onSelect={() => { if (!composing.current) sync() }}
+        onSelect={() => {
+          if (composing.current) {
+            if (input.current) setSelection([input.current.selectionStart, input.current.selectionEnd])
+            return
+          }
+          sync()
+        }}
         onCompositionStart={(e) => {
           diagnostic.start(); diagnostic.event(InputPhase.compositionStart)
           composing.current = true
@@ -1569,7 +1645,7 @@ export function CanvasTextEditor({
           }
         }}
         onKeyDown={(e) => {
-          if (e.nativeEvent.isComposing || composing.current) return
+          if (e.nativeEvent.isComposing || composing.current || e.nativeEvent.keyCode === 229) return
           const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
           if (sketch && matchesTypefaceShortcut(e.nativeEvent)) {
             const { selectionStart, selectionEnd } = e.currentTarget

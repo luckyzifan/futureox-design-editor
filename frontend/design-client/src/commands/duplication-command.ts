@@ -11,6 +11,7 @@ import { assertFreshSelection, assertStructuralParent, indexSelection, Selection
 export interface DuplicationRepeat {
   roots: readonly string[]
   reference: ReadonlyMap<string, Matrix>
+  referenceSizes?: ReadonlyMap<string, { width: number; height: number }>
 }
 export type DuplicationIntent = { kind: 'default' } | { kind: 'world-offset'; x: number; y: number }
 /** Desktop Figma puts a duplicated top-level frame to the right of the source.
@@ -55,6 +56,7 @@ export function topLevelOrdinary(doc: DesignDocument, id: string, index: { paren
 export interface DuplicationPlan {
   content: GraphCopy
   transforms: Map<string, Matrix>
+  sizeRatios?: Map<string, { sx: number; sy: number }>
   pageId: string
   /** Apply Figma sibling numbering and section growth after the default duplicate. */
   figmaDefault: boolean
@@ -170,6 +172,7 @@ export function prepareDuplication(doc: DesignDocument, selected: readonly strin
   const copySuffix = state.copySuffix ?? '备份'
   const frameShift = rightDuplicate ? figmaDuplicateShift(doc, index) : null
   const transforms = new Map<string, Matrix>()
+  const sizeRatios = new Map<string, { sx: number; sy: number }>()
   for (const id of index.ids) {
     const delta = intent.kind === 'world-offset' ? translate(intent.x, intent.y) : repeat
       ? supportedRepeatDelta(worldMatrix(doc, id, index.parents), repeat.reference.get(id)!)
@@ -178,8 +181,20 @@ export function prepareDuplication(doc: DesignDocument, selected: readonly strin
       : translate(10, 10)
     if (!delta || !finite(delta)) throw new SelectionCommandError('unsupported_duplicate_transform', 'Duplicate repeat supports finite translation, rotation, scale and mirror transforms')
     transforms.set(id, delta)
+    if (repeat) {
+      const refSize = repeat.referenceSizes?.get(id)
+      const current = doc.nodes[id]
+      if (refSize && current && refSize.width > 0 && refSize.height > 0 && current.width > 0 && current.height > 0) {
+        const sx = current.width / refSize.width
+        const sy = current.height / refSize.height
+        if (Number.isFinite(sx) && Number.isFinite(sy) && sx > 0 && sy > 0 && (Math.abs(sx - 1) > 1e-9 || Math.abs(sy - 1) > 1e-9)) {
+          sizeRatios.set(id, { sx, sy })
+        }
+      }
+    }
   }
-  return { content: copyForDuplication(doc, index.ids, state.mutable, index.parents), transforms, pageId: index.pageId,
+  return { content: copyForDuplication(doc, index.ids, state.mutable, index.parents), transforms,
+    ...(sizeRatios.size ? { sizeRatios } : {}), pageId: index.pageId,
     figmaDefault, sketchCopies, copySuffix, renameCopies: state.renameCopies !== false }
 }
 function figmaDuplicateShift(doc: DesignDocument, index: { ids: string[]; parents: ParentMap; pageId: string }) {
@@ -291,6 +306,28 @@ function accommodateFigmaDuplicateSections(doc: DesignDocument, created: Duplica
 }
 export function applyDuplication(doc: DesignDocument, plan: DuplicationPlan, behindSource = false, omitInteractions = false): Duplication {
   const created = duplicateGraph(doc, plan.content, { transforms: plan.transforms, behindSource, numberFigmaCopies: plan.figmaDefault, omitInteractions })
+  if (plan.sizeRatios?.size) {
+    created.roots.forEach((id, index) => {
+      const sourceId = created.sourceRoots[index]
+      const ratio = plan.sizeRatios?.get(sourceId)
+      const copy = doc.nodes[id]
+      if (!ratio || !copy) return
+      const nextW = Math.max(0.01, Math.min(1e7, copy.width * ratio.sx))
+      const nextH = Math.max(0.01, Math.min(1e7, copy.height * ratio.sy))
+      const actualSx = copy.width > 0 ? nextW / copy.width : 1
+      const actualSy = copy.height > 0 ? nextH / copy.height : 1
+      copy.width = nextW
+      copy.height = nextH
+      if (copy.network) {
+        const pt = (p: { x: number; y: number }) => ({ x: p.x * actualSx, y: p.y * actualSy })
+        copy.network = {
+          ...copy.network,
+          vertices: copy.network.vertices.map(v => ({ ...v, ...pt(v) })),
+          edges: copy.network.edges.map(e => ({ ...e, ...(e.c1 ? { c1: pt(e.c1) } : {}), ...(e.c2 ? { c2: pt(e.c2) } : {}) })),
+        }
+      }
+    })
+  }
   if (plan.figmaDefault) accommodateFigmaDuplicateSections(doc, created, allParents(plan.content.document))
   if (plan.sketchCopies) created.roots.forEach((id, index) => {
     const copy = doc.nodes[id], source = doc.nodes[created.sourceRoots[index]]
@@ -329,7 +366,13 @@ export function continueDuplication(before: DesignDocument, after: DesignDocumen
     for (let at = parents.get(id); at && before.nodes[at]; at = parents.get(at)) if (owners.has(at)) return true
     return false
   }
-  const preserveRoots = new Set<string>()
+  const referenceSizes = new Map<string, { width: number; height: number }>()
+  for (const id of repeat.roots) {
+    const existingSize = repeat.referenceSizes?.get(id)
+    const prev = before.nodes[id]
+    if (existingSize) referenceSizes.set(id, { ...existingSize })
+    else if (prev) referenceSizes.set(id, { width: prev.width, height: prev.height })
+  }
   let preserveAll = false, rootGeometryChanged = false, descendantChanged = false
   for (const [id, previous] of Object.entries(before.nodes)) {
     const next = after.nodes[id]
@@ -343,16 +386,10 @@ export function continueDuplication(before: DesignDocument, after: DesignDocumen
       const worldChanged = !afterWorld.every((value, index) => value === beforeWorld[index])
       if (worldChanged) {
         const editDelta = supportedRepeatDelta(afterWorld, beforeWorld)
-        if (!editDelta) return null
-        if (!rigidRotationDelta(editDelta)) {
-          preserveRoots.add(id)
-          rootGeometryChanged = true
-        }
+        if (!editDelta || !supportedRepeatDelta(afterWorld, repeat.reference.get(id)!)) return null
+        if (!rigidRotationDelta(editDelta)) rootGeometryChanged = true
       }
-      if (sizeChanged) {
-        preserveRoots.add(id)
-        rootGeometryChanged = true
-      }
+      if (sizeChanged) rootGeometryChanged = true
       continue
     }
     if (ancestorSections.has(id)) {
@@ -386,7 +423,7 @@ export function continueDuplication(before: DesignDocument, after: DesignDocumen
     const beforeWorld = worldMatrix(before, id, beforeParents)
     const afterWorld = worldMatrix(after, id, afterParents)
     const worldChanged = !afterWorld.every((value, index) => value === beforeWorld[index])
-    if ((preserveAll || preserveRoots.has(id)) && worldChanged) {
+    if (preserveAll && worldChanged) {
       let inverseStep: Matrix
       try { inverseStep = inverse(step) } catch { return null }
       const rebased = multiply(inverseStep, afterWorld)
@@ -394,5 +431,5 @@ export function continueDuplication(before: DesignDocument, after: DesignDocumen
       reference.set(id, rebased)
     } else reference.set(id, existing)
   }
-  return { roots: [...repeat.roots], reference }
+  return { roots: [...repeat.roots], reference, referenceSizes }
 }

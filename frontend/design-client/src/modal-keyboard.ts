@@ -154,7 +154,7 @@ export function modalPopoverOwnsNode(node: EventTarget | null): boolean {
 
 export function modalOwnsKeyboard(target: EventTarget | null) {
   const element = target as HTMLElement | null
-  const container = element?.closest?.('[role="dialog"],[role="alertdialog"],[role="menu"]')
+  const container = element?.closest?.('[role="dialog"],[role="alertdialog"],[role="menu"],details[open] .sketch-layer-filter-options')
   const closedDisclosureMenu = container?.getAttribute?.('role') === 'menu' &&
     !!container.closest?.('details:not([open])')
   return (!!container && !closedDisclosureMenu) ||

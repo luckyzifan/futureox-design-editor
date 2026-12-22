@@ -268,7 +268,8 @@ export function findScissorsHoverSegment(
       action: 'nearest',
       point: local,
     }))) as { network: Network; edge: string; parameter: number; distance: number }
-    if (!(picked.distance <= tol)) return null
+    const localScale = ((Math.hypot(matrix[0], matrix[1]) + Math.hypot(matrix[2], matrix[3])) / 2) || 1
+    if (!(picked.distance * localScale <= tol)) return null
     const network = picked.network ?? cached.network
     const edge = cached.edgesById.get(picked.edge) ?? network.edges.find(item => item.id === picked.edge)
     if (!edge || !Number.isFinite(picked.parameter)) return null

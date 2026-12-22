@@ -253,26 +253,61 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
   }
   const formatRef = useRef(formatValue)
   formatRef.current = formatValue
-  const scrub = useRef<{ pointer: number; x: number; base: number; session?: number; moved?: boolean; locked?: boolean; delta?: number } | null>(null)
+  const scrub = useRef<{
+    pointer: number
+    x: number
+    lastX: number
+    base: number
+    accumulated: number
+    session?: number
+    moved?: boolean
+    locked?: boolean
+    raf?: number
+  } | null>(null)
   const range = useRef<{ pointer: number; base: number; session?: number; last?: number } | null>(null)
   const rangeInput = useRef<HTMLInputElement>(null)
   const stepDelta = (shiftKey: boolean, fine: boolean) => fieldStepDelta(unit, step, shiftKey, fine)
   useEffect(() => retainAltScrub(), [])
-  const applyScrub = (event: { pointerId: number; clientX: number; movementX?: number; target?: EventTarget | null }) => {
+  const flushScrub = () => {
+    const owner = scrub.current
+    if (!owner) return
+    if (owner.raf !== undefined) {
+      cancelAnimationFrame(owner.raf)
+      owner.raf = undefined
+    }
+    if (!owner.moved || (editor && editor.sessionGeneration !== owner.session)) return
+    const next = Math.min(max, Math.max(min, owner.base + owner.accumulated))
+    onChange(next)
+    if (input.current) input.current.value = shown(next)
+  }
+  const flushScrubRef = useRef(flushScrub)
+  flushScrubRef.current = flushScrub
+  const applyScrub = (event: { pointerId: number; clientX: number; movementX?: number; target?: EventTarget | null }, immediate = false) => {
     const owner = scrub.current
     if (!owner || owner.pointer !== event.pointerId || (editor && editor.sessionGeneration !== owner.session)) return
     const lockTarget = typeof document !== 'undefined' ? document.pointerLockElement : null
     owner.locked = !!lockTarget && lockTarget === event.target
     // Pointer lock keeps reporting movementX after the system cursor hits the
     // display edge, so right-edge inspectors scrub without a physical wall.
-    if (owner.locked) owner.delta = (owner.delta ?? 0) + (event.movementX ?? 0)
-    else owner.delta = event.clientX - owner.x
-    const delta = owner.delta ?? 0
-    owner.moved ||= delta !== 0
+    // Integrate weighted per-step deltas so toggling Alt/Shift mid-scrub never
+    // multiplies prior travel and causes value teleportation (#4970).
+    const stepDx = owner.locked ? (event.movementX ?? 0) : (event.clientX - owner.lastX)
+    owner.lastX = event.clientX
+    if (stepDx !== 0) {
+      owner.accumulated += stepDx * stepDelta(scrubModifiers.current.shiftKey, scrubModifiers.current.altKey)
+      owner.moved = true
+    }
     if (!owner.moved) return
-    const next = delta === 0 ? owner.base : Math.min(max, Math.max(min, owner.base + delta * stepDelta(scrubModifiers.current.shiftKey, scrubModifiers.current.altKey)))
-    onChange(next)
-    if (input.current) input.current.value = shown(next)
+    if (immediate || typeof requestAnimationFrame !== 'function') {
+      flushScrubRef.current()
+      return
+    }
+    if (owner.raf === undefined) {
+      owner.raf = requestAnimationFrame(() => {
+        if (scrub.current === owner) owner.raf = undefined
+        flushScrubRef.current()
+      })
+    }
   }
   // Pointer-move events under pointer lock may not carry modifier state on the
   // element; track the last observed modifiers from the originating gesture.
@@ -282,6 +317,10 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
   }
   const finishScrub = (cancel: boolean) => {
     const owner = scrub.current
+    if (owner?.raf !== undefined) {
+      cancelAnimationFrame(owner.raf)
+      owner.raf = undefined
+    }
     scrub.current = null
     if (typeof document !== 'undefined' && document.pointerLockElement && typeof document.exitPointerLock === 'function') {
       try { document.exitPointerLock() } catch { /* Hosts without pointer lock fall back to capture. */ }
@@ -302,7 +341,7 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
     if (disabled || event.button !== 0 || !event.isPrimary || composing.current || !finish() || editor?.interactionActive) return false
     event.preventDefault(); event.stopPropagation()
     trackScrubModifiers(event)
-    scrub.current = { pointer: event.pointerId, x: event.clientX, base: original.current, session: editor?.sessionGeneration, delta: 0 }
+    scrub.current = { pointer: event.pointerId, x: event.clientX, lastX: event.clientX, base: original.current, accumulated: 0, session: editor?.sessionGeneration }
     ensureGestureListeners()
     editor?.begin(`调整 ${historyLabel}`)
     diagnostic.event(InputPhase.scrub)
@@ -365,7 +404,8 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
     const up = (event: PointerEvent) => {
       const owner = scrub.current
       if (!owner || owner.pointer !== event.pointerId) return
-      applyScrubRef.current({ pointerId: event.pointerId, clientX: event.clientX, movementX: event.movementX, target: event.target })
+      scrubModifiers.current = { altKey: event.altKey, shiftKey: event.shiftKey }
+      applyScrubRef.current({ pointerId: event.pointerId, clientX: event.clientX, movementX: event.movementX, target: event.target }, true)
       stopScrubRef.current(false)
     }
     const cancelMove = (event: PointerEvent) => {
@@ -388,7 +428,12 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
       // the lock mid-gesture is the cancel signal.
       if (scrub.current && !document.pointerLockElement) stopScrubRef.current(true)
     }
+    const onBlur = () => {
+      if (scrub.current) stopScrubRef.current(true)
+      if (range.current) stopRangeRef.current(true)
+    }
     window.addEventListener('keydown', cancel, true)
+    window.addEventListener('blur', onBlur)
     document.addEventListener('pointermove', move, true)
     document.addEventListener('pointerup', up, true)
     document.addEventListener('pointercancel', cancelMove, true)
@@ -399,6 +444,7 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
     document.addEventListener('pointercancel', rangeCancel, true)
     gestureListeners.current = () => {
       window.removeEventListener('keydown', cancel, true)
+      window.removeEventListener('blur', onBlur)
       document.removeEventListener('pointermove', move, true)
       document.removeEventListener('pointerup', up, true)
       document.removeEventListener('pointercancel', cancelMove, true)

@@ -8,6 +8,7 @@ import type { Editor } from './engine'
 import { type UiMode, useInterfacePreferences, useInterfaceText } from './interface-preference'
 import { commitPendingEdits } from './pending-edits'
 import { editableOwnsKeyboard, modalKeyDown } from './modal-keyboard'
+import { duplicatePagesAtomic, removePagesAtomic } from './page-batch-commands'
 import { canDeletePage, realPages, userPages, pageDivider } from './fig-document'
 import { requestAgentTarget } from './design-ai/target-event'
 import { clampAnchoredMenu } from './anchored-menu'
@@ -486,10 +487,10 @@ const PageListView = memo(function PageListView({
             requestExportSelected(editor, 'page')
           })
           else if (command === 'duplicate') action(id => {
-            let duplicated = false
-            for (const item of batchTargets(id)) {
-              if (editor.duplicatePage(item.id, uiMode)) duplicated = true
-            }
+            const targets = batchTargets(id)
+            const duplicated = targets.length > 1
+              ? duplicatePagesAtomic(editor, targets.map(item => item.id), uiMode)
+              : targets.length === 1 && editor.duplicatePage(targets[0].id, uiMode)
             if (duplicated && uiMode === 'figma') {
               const canvas = pane.current?.closest('.editor-shell')?.querySelector<HTMLElement>('[data-testid="canvas"]')
               canvas?.focus({ preventScroll: true })
@@ -505,10 +506,11 @@ const PageListView = memo(function PageListView({
               if (index > 0) editor.reorderPage(item.id, pages[index - 1].id)
               return
             }
+            const targetIds = new Set(targets.map(item => item.id))
             editor.change('调整页面顺序', d => {
               for (const item of targets) {
                 const visiblePages = userPages(d), index = visiblePages.findIndex(page => page.id === item.id)
-                if (index <= 0) continue
+                if (index <= 0 || targetIds.has(visiblePages[index - 1].id)) continue
                 const beforeId = visiblePages[index - 1].id
                 const at = d.pages.findIndex(page => page.id === item.id)
                 if (at < 0 || item.id === beforeId) continue
@@ -527,10 +529,11 @@ const PageListView = memo(function PageListView({
               if (index >= 0) editor.reorderPage(item.id, pages[index + 2]?.id)
               return
             }
+            const targetIds = new Set(targets.map(item => item.id))
             editor.change('调整页面顺序', d => {
               for (const item of targets) {
                 const visiblePages = userPages(d), index = visiblePages.findIndex(page => page.id === item.id)
-                if (index < 0 || index >= visiblePages.length - 1) continue
+                if (index < 0 || index >= visiblePages.length - 1 || targetIds.has(visiblePages[index + 1].id)) continue
                 const beforeId = visiblePages[index + 2]?.id
                 const at = d.pages.findIndex(page => page.id === item.id)
                 if (at < 0 || item.id === beforeId) continue
@@ -564,9 +567,9 @@ const PageListView = memo(function PageListView({
           }, true)
           else action(id => {
             if (!valid(menu) || !canMutatePages()) return
-            for (const item of batchTargets(id)) {
-              if (canDeletePage(editor.state.doc, item.id)) editor.removePage(item.id)
-            }
+            const targets = batchTargets(id)
+            if (targets.length > 1) removePagesAtomic(editor, targets.map(item => item.id))
+            else if (targets.length === 1 && canDeletePage(editor.state.doc, targets[0].id)) editor.removePage(targets[0].id)
             requestAnimationFrame(() => {
               const nextFocus = list.current?.querySelector<HTMLButtonElement>('button.page[aria-current="page"], button.page')
                 ?? pane.current?.querySelector<HTMLButtonElement>('button.pages-current')
@@ -575,14 +578,16 @@ const PageListView = memo(function PageListView({
             return true
           }, true)
         }
+        const canMoveUp = visible.some((page, index) => index > 0 && deleteTargets.has(page.id) && !deleteTargets.has(visible[index - 1].id))
+        const canMoveDown = visible.some((page, index) => index < visible.length - 1 && deleteTargets.has(page.id) && !deleteTargets.has(visible[index + 1].id))
         return items.map(item => <button key={item} type="button" role="menuitem"
           data-page-menu-action={item} data-page-command={item}
           disabled={
             (item === 'rename' && menuTargets.length !== 1) ||
             (item === 'add-divider' && (devLock || !canMutatePages())) ||
             (item === 'export-page' && (pageDivider(target) || !(target.children.length > 0))) ||
-            (item === 'move-up' && menuTargets.every(page => page.id === visible[0]?.id)) ||
-            (item === 'move-down' && menuTargets.every(page => page.id === visible.at(-1)?.id)) ||
+            (item === 'move-up' && !canMoveUp) ||
+            (item === 'move-down' && !canMoveDown) ||
             (item === 'delete' && real.every(page => deleteTargets.has(page.id)))
           } onClick={() => run(item)}>{label(item)}</button>)
       })()}

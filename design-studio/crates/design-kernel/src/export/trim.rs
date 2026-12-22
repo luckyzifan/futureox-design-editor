@@ -243,13 +243,10 @@ pub(super) fn fit(
 ) -> Result<Vec<u8>, String> {
     let requested = super::region_plan(request.bounds, request.scale)?;
     request.scale = 1.;
-    // A default-depth probe can quantize faint 16-bit alpha down to zero
-    // before bounds are measured. Keep the legacy probe for other depths.
-    let probe = if bit_depth == Some(16) {
-        engine.render_region_png_with_depth(&request, bit_depth)?
-    } else {
-        engine.render_region_png(&request)?
-    };
+    // Probe at the target bit depth so an 8-bit export in a color-managed
+    // document does not keep < 1/510 alpha pixels that quantize to zero on the
+    // final 8-bit render, while 16-bit preserves faint alpha bounds.
+    let probe = engine.render_region_png_with_depth(&request, bit_depth)?;
     let [x0, y0, x1, y1] = edges(&probe)?;
     if x1 == 0 && fit.remaining_pixels >= 1 {
         return transparent_edges(probe);
@@ -272,7 +269,7 @@ pub(super) fn fit(
     }
     let rendered = engine.render_region_png_with_depth(&request, bit_depth)?;
     // A 1x probe rounds subpixel bounds outward to whole pixels; when scaling
-    // up, re-check the rendered edges and refine/trim residual transparent margins (#4942).
+    // up, re-check the rendered edges and refine/trim residual transparent margins (#4942, #4987).
     if request.scale > 1. + 1e-6 {
         let [ex0, ey0, ex1, ey1] = edges(&rendered)?;
         if ex1 == 0 {

@@ -146,11 +146,11 @@ test('skew invalidates unsupported repeat rather than inferring another affine c
   const current = worldMatrix(e.state.doc, e.state.selection[0]); e.duplicate()
   close(worldMatrix(e.state.doc, e.state.selection[0]), multiply(translate(10, 10), current))
 })
-test.each([{ transform: [2, 0, 0, 2, 0, 0] as Matrix }, { transform: [-1, 0, 0, 1, 0, 0] as Matrix }])('scale/mirror keeps the smart repeat step: %j', ({ transform }) => {
+test.each([{ transform: [2, 0, 0, 2, 0, 0] as Matrix }, { transform: [-1, 0, 0, 1, 0, 0] as Matrix }])('scale/mirror keeps and repeats the smart transform delta (#4966): %j', ({ transform }) => {
   const { doc, a } = fixture(), e = editor(doc); e.select([a.id]); e.duplicate(); e.transformSelection(transform)
   expect(e.duplicationRepeat()).not.toBeNull()
   const current = worldMatrix(e.state.doc, e.state.selection[0]); e.duplicate()
-  close(worldMatrix(e.state.doc, e.state.selection[0]), multiply(translate(10, 10), current))
+  close(worldMatrix(e.state.doc, e.state.selection[0]), multiply(transform, multiply(translate(10, 10), current)))
 })
 test('selection-publication exceptions report the accepted mutation and do not publish a repeat seed', () => {
   const { doc, a } = fixture(), e = editor(doc), before = e.state.doc, api = apiFor(e); let fired = false

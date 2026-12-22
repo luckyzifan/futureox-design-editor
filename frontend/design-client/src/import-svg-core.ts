@@ -944,133 +944,152 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
     const maskValue = maskAttribute && !isSvgNone(maskAttribute) ? maskAttribute : null,
       clipValue = clipAttribute && !isSvgNone(clipAttribute) ? clipAttribute : null
     if (!maskValue && !clipValue) return n.id
-    if (maskValue && clipValue) throw new Error('请将同时含 mask 与 clip-path 的 SVG 拆成嵌套组')
-    const definition = ref((maskValue || clipValue)!)
-    const definitionType = clipValue ? 'clipPath' : 'mask'
-    if (definition.localName !== definitionType)
-      throw new Error(`SVG 裁切或蒙版导入失败，引用必须指向 ${definitionType} 定义`)
-    const wrapper = node('group', 0, 0, n.width, n.height)
-    wrapper.name = n.name + ' / ' + (maskValue ? '蒙版' : '裁剪')
-    wrapper.fills = []
-    wrapper.transform = n.transform
-    n.transform = identity()
-    wrapper.children = [n.id]
-    const mask = node('group', 0, 0, n.width, n.height)
-    mask.name = 'SVG mask'
-    mask.fills = []
-    mask.mask = true
-    const defPres = svgPresentation(definition, style, classStyles)
-    const rawMaskType = (
-      defPres.inline['mask-type'] ||
-      defPres.fromStylesheet['mask-type'] ||
-      definition.getAttribute('mask-type') ||
-      ''
-    ).trim().toLowerCase()
-    mask.maskType = clipValue
-      ? 'alpha'
-      : rawMaskType === 'alpha'
+    const originalIsGroup = n.kind === 'group'
+    const applyOne = (targetNode: DesignNode, refValue: string, isClip: boolean): DesignNode => {
+      const definition = ref(refValue)
+      const definitionType = isClip ? 'clipPath' : 'mask'
+      if (definition.localName !== definitionType)
+        throw new Error(`SVG 裁切或蒙版导入失败，引用必须指向 ${definitionType} 定义`)
+      const wrapper = node('group', 0, 0, targetNode.width, targetNode.height)
+      wrapper.name = targetNode.name + ' / ' + (isClip ? '裁剪' : '蒙版')
+      wrapper.fills = []
+      wrapper.transform = targetNode.transform
+      targetNode.transform = identity()
+      wrapper.children = [targetNode.id]
+      const mask = node('group', 0, 0, targetNode.width, targetNode.height)
+      mask.name = 'SVG mask'
+      mask.fills = []
+      mask.mask = true
+      const defPres = svgPresentation(definition, style, classStyles)
+      const rawMaskType = (
+        defPres.inline['mask-type'] ||
+        defPres.fromStylesheet['mask-type'] ||
+        definition.getAttribute('mask-type') ||
+        ''
+      ).trim().toLowerCase()
+      mask.maskType = isClip
         ? 'alpha'
-        : 'luminance'
-    const units =
-      definition.getAttribute(clipValue ? 'clipPathUnits' : 'maskContentUnits') || 'userSpaceOnUse'
-    if (units !== 'objectBoundingBox' && units !== 'userSpaceOnUse')
-      throw new Error(`不支持的 SVG 蒙版坐标单位 ${units}`)
-    if (!clipValue && units === 'objectBoundingBox' && n.kind === 'group')
-      throw new Error('SVG 容器的 objectBoundingBox 蒙版内容暂不能无损导入，请先展开；原文件未修改')
-    const definitionStyle = defPres.inline
-    if (definitionStyle.transform || definitionStyle['transform-origin'])
-      throw new Error('SVG 裁剪定义的 CSS 变换暂不能无损导入，请转换为 transform 属性')
-    if (!clipValue && definition.hasAttribute('transform'))
-      throw new Error('SVG mask 定义的 transform 暂不能无损导入，请将变换放入其内容组')
-    const groupBox =
-      units === 'objectBoundingBox' && clipValue && n.kind === 'group'
-        ? groupObjectBoundingBox(n)
-        : null
-    const maskSpace: Matrix =
-      units === 'objectBoundingBox'
-        ? groupBox
-          ? [groupBox.width, 0, 0, groupBox.height, groupBox.x, groupBox.y]
-          : [n.width, 0, 0, n.height, 0, 0]
-        : translate(-box.x, -box.y)
-    mask.transform = multiply(maskSpace, svgTransform(definition.getAttribute('transform') || ''))
-    doc.nodes[mask.id] = mask
-    doc.nodes[wrapper.id] = wrapper
-    wrapper.children.unshift(mask.id)
-    const defClipRule = defPres.style['clip-rule']
-    for (const source of definition.children) {
-      const child = source.cloneNode(true) as Element
-      if (clipValue) {
-        const normalizeClip = (el: Element, inheritedRule: string | undefined) => {
-          const pres = svgPresentation(el, inheritedRule ? { 'clip-rule': inheritedRule } : {}, classStyles)
-          const rule = (pres.style['clip-rule'] || '').trim().toLowerCase()
-          el.removeAttribute('class')
-          el.removeAttribute('style')
-          el.setAttribute('fill', '#ffffff')
-          el.setAttribute('fill-opacity', '1')
-          el.setAttribute('stroke', 'none')
-          el.setAttribute('opacity', '1')
-          if (rule === 'evenodd' || rule === 'nonzero') el.setAttribute('fill-rule', rule)
-          for (const sub of Array.from(el.children)) normalizeClip(sub, rule || inheritedRule)
-        }
-        normalizeClip(child, defClipRule)
+        : rawMaskType === 'alpha'
+          ? 'alpha'
+          : 'luminance'
+      const units =
+        definition.getAttribute(isClip ? 'clipPathUnits' : 'maskContentUnits') || 'userSpaceOnUse'
+      if (units !== 'objectBoundingBox' && units !== 'userSpaceOnUse')
+        throw new Error(`不支持的 SVG 蒙版坐标单位 ${units}`)
+      if (!isClip && units === 'objectBoundingBox' && originalIsGroup)
+        throw new Error('SVG 容器的 objectBoundingBox 蒙版内容暂不能无损导入，请先展开；原文件未修改')
+      const definitionStyle = defPres.inline
+      if (definitionStyle.transform || definitionStyle['transform-origin'])
+        throw new Error('SVG 裁剪定义的 CSS 变换暂不能无损导入，请转换为 transform 属性')
+      if (!isClip && definition.hasAttribute('transform'))
+        throw new Error('SVG mask 定义的 transform 暂不能无损导入，请将变换放入其内容组')
+      const groupBox =
+        units === 'objectBoundingBox' && isClip && targetNode.kind === 'group'
+          ? groupObjectBoundingBox(targetNode)
+          : null
+      const maskSpace: Matrix =
+        units === 'objectBoundingBox'
+          ? groupBox
+            ? [groupBox.width, 0, 0, groupBox.height, groupBox.x, groupBox.y]
+            : [targetNode.width, 0, 0, targetNode.height, 0, 0]
+          : translate(-box.x, -box.y)
+      mask.transform = multiply(maskSpace, svgTransform(definition.getAttribute('transform') || ''))
+      doc.nodes[mask.id] = mask
+      doc.nodes[wrapper.id] = wrapper
+      wrapper.children.unshift(mask.id)
+      const defClipRule = defPres.style['clip-rule']
+      const prevViewport = viewport
+      const prevViewportDiag = viewportDiagonal
+      if (units === 'objectBoundingBox') {
+        viewport = { width: 1, height: 1 }
+        viewportDiagonal = 1
       }
-      visit(
-        child,
-        mask.children,
-        clipValue ? { fill: '#ffffff', stroke: 'none' } : defPres.style,
-        depth + 1,
-        parentFontSize,
-      )
-    }
-    if (!clipValue && rawMaskType !== 'luminance' && rawMaskType !== 'alpha') {
-      const isPureOpaqueWhite = (color: string | undefined): boolean => {
-        if (!color) return false
-        const normalized = color.trim().toLowerCase().replace(/\s+/g, '')
-        return (
-          normalized === '#fff' ||
-          normalized === '#ffffff' ||
-          normalized === '#ffffffff' ||
-          normalized === 'white' ||
-          normalized === 'rgb(255,255,255)' ||
-          normalized === 'rgba(255,255,255,1)' ||
-          normalized === 'rgba(255,255,255,1.0)'
-        )
-      }
-      const isPureWhiteAlphaMaskSubtree = (ids: string[], guard = 0): boolean => {
-        if (!ids.length || guard > 32) return false
-        for (const childId of ids) {
-          const item = doc.nodes[childId]
-          if (!item || !item.visible || item.opacity !== 1) return false
-          if (item.blend !== 'normal' && item.blend !== 'pass-through') return false
-          if (item.mask || item.effects.length > 0 || item.strokes.some((s) => s.visible && s.width > 0 && s.paint.visible && s.paint.opacity > 0)) return false
-          const visibleFills = item.fills.filter((f) => f.visible && f.opacity > 0)
-          if (item.kind === 'group' && visibleFills.length === 0) {
-            if (!isPureWhiteAlphaMaskSubtree(item.children, guard + 1)) return false
-            continue
+      try {
+        for (const source of definition.children) {
+          const child = source.cloneNode(true) as Element
+          if (isClip) {
+            const normalizeClip = (cur: Element, inheritedRule: string | undefined): boolean => {
+              const pres = svgPresentation(cur, inheritedRule ? { 'clip-rule': inheritedRule } : {}, classStyles)
+              const disp = (pres.style.display || '').trim().toLowerCase()
+              const vis = (pres.style.visibility || '').trim().toLowerCase()
+              if (disp === 'none' || vis === 'hidden') return false
+              const rule = (pres.style['clip-rule'] || '').trim().toLowerCase()
+              cur.removeAttribute('class')
+              cur.removeAttribute('style')
+              cur.setAttribute('fill', '#ffffff')
+              cur.setAttribute('fill-opacity', '1')
+              cur.setAttribute('stroke', 'none')
+              cur.setAttribute('opacity', '1')
+              if (rule === 'evenodd' || rule === 'nonzero') cur.setAttribute('fill-rule', rule)
+              for (const sub of Array.from(cur.children)) {
+                if (!normalizeClip(sub, rule || inheritedRule)) sub.remove()
+              }
+              return true
+            }
+            if (!normalizeClip(child, defClipRule)) continue
           }
-          if (visibleFills.length === 0) return false
-          for (const fill of visibleFills) {
-            if (fill.kind !== 'solid' || fill.opacity !== 1 || fill.blend !== 'normal' || !isPureOpaqueWhite(fill.color)) {
+          visit(
+            child,
+            mask.children,
+            isClip ? { fill: '#ffffff', stroke: 'none' } : defPres.style,
+            depth + 1,
+            parentFontSize,
+          )
+        }
+      } finally {
+        viewport = prevViewport
+        viewportDiagonal = prevViewportDiag
+      }
+      if (!isClip && rawMaskType !== 'luminance' && rawMaskType !== 'alpha') {
+        const isPureOpaqueWhite = (color: string | undefined): boolean => {
+          if (!color) return false
+          const normalized = color.trim().toLowerCase().replace(/\s+/g, '')
+          return (
+            normalized === '#fff' ||
+            normalized === '#ffffff' ||
+            normalized === '#ffffffff' ||
+            normalized === 'white' ||
+            normalized === 'rgb(255,255,255)' ||
+            normalized === 'rgba(255,255,255,1)' ||
+            normalized === 'rgba(255,255,255,1.0)'
+          )
+        }
+        const isPureWhiteAlphaMaskSubtree = (ids: string[], guard = 0): boolean => {
+          if (!ids.length || guard > 32) return false
+          for (const childId of ids) {
+            const item = doc.nodes[childId]
+            if (!item || !item.visible || item.opacity !== 1) return false
+            if (item.blend !== 'normal' && item.blend !== 'pass-through') return false
+            if (item.mask || item.effects.length > 0 || item.strokes.some((s) => s.visible && s.width > 0 && s.paint.visible && s.paint.opacity > 0)) return false
+            const visibleFills = item.fills.filter((f) => f.visible && f.opacity > 0)
+            if (item.kind === 'group' && visibleFills.length === 0) {
+              if (!isPureWhiteAlphaMaskSubtree(item.children, guard + 1)) return false
+              continue
+            }
+            if (visibleFills.length === 0) return false
+            for (const fill of visibleFills) {
+              if (fill.kind !== 'solid' || fill.opacity !== 1 || fill.blend !== 'normal' || !isPureOpaqueWhite(fill.color)) {
+                return false
+              }
+            }
+            if (item.children.length > 0 && !isPureWhiteAlphaMaskSubtree(item.children, guard + 1)) {
               return false
             }
           }
-          if (item.children.length > 0 && !isPureWhiteAlphaMaskSubtree(item.children, guard + 1)) {
-            return false
-          }
+          return true
         }
-        return true
+        if (isPureWhiteAlphaMaskSubtree(mask.children)) {
+          mask.maskType = 'alpha'
+        }
       }
-      // Official Sketch exports standard outline masks as `<mask fill="white">`.
-      // A mask whose entire subtree is pure opaque white with no strokes/effects
-      // has identical coverage under alpha and luminance evaluation, so keep it
-      // as an alpha mask to preserve lossless `.sketch` round-trip (#4626).
-      if (isPureWhiteAlphaMaskSubtree(mask.children)) {
-        mask.maskType = 'alpha'
-      }
+      return wrapper
     }
+    let current = n
+    if (clipValue) current = applyOne(current, clipValue, true)
+    if (maskValue) current = applyOne(current, maskValue, false)
     const at = parent.indexOf(n.id)
-    parent.splice(at, 1, wrapper.id)
-    return wrapper.id
+    if (at >= 0) parent.splice(at, 1, current.id)
+    return current.id
   }
   const activeUseIds = new Set<string>()
   const activePatternIds = new Set<string>()
@@ -1588,15 +1607,15 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
           let symbolViewportSize: { width: number; height: number } | undefined
           if (symVb) {
             const useW = el.hasAttribute('width')
-              ? length(el, 'width', symVb[2], elFontSize)
+              ? length(el, 'width', viewport.width, elFontSize)
               : target.hasAttribute('width')
-                ? length(target, 'width', symVb[2], symFontSize)
-                : symVb[2]
+                ? length(target, 'width', viewport.width, symFontSize)
+                : viewport.width
             const useH = el.hasAttribute('height')
-              ? length(el, 'height', symVb[3], elFontSize)
+              ? length(el, 'height', viewport.height, elFontSize)
               : target.hasAttribute('height')
-                ? length(target, 'height', symVb[3], symFontSize)
-                : symVb[3]
+                ? length(target, 'height', viewport.height, symFontSize)
+                : viewport.height
             if (useW <= 0 || useH <= 0) {
               return attachMask(el, g, parent, { x: 0, y: 0 }, style, depth, elFontSize)
             }
@@ -1730,16 +1749,53 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       n.width = length(el, 'width', 0, elFontSize)
       n.height = length(el, 'height', 0, elFontSize)
       if (tag === 'rect') {
-        const rx = length(el, 'rx', length(el, 'ry', 0, elFontSize), elFontSize), ry = length(el, 'ry', rx, elFontSize)
-        if (rx !== ry)
-          throw new Error('SVG 椭圆圆角暂不能无损导入，请先转换为路径；原文件未修改')
+        const hasRx = el.hasAttribute('rx')
+        const hasRy = el.hasAttribute('ry')
+        const rawRx = hasRx ? Math.max(0, length(el, 'rx', 0, elFontSize)) : undefined
+        const rawRy = hasRy ? Math.max(0, length(el, 'ry', 0, elFontSize)) : undefined
+        const rx = Math.min(n.width / 2, rawRx ?? rawRy ?? 0)
+        const ry = Math.min(n.height / 2, rawRy ?? rawRx ?? 0)
+        if (Math.abs(rx - ry) > 1e-6 && n.width > 0 && n.height > 0) {
+          const w = n.width, h = n.height, k = 0.5522847498307936
+          const kx = rx * k, ky = ry * k
+          const pts: Array<{ x: number; y: number; c1?: { x: number; y: number }; c2?: { x: number; y: number } }> = []
+          const addSeg = (x: number, y: number, c1?: { x: number; y: number }, c2?: { x: number; y: number }) => {
+            const prev = pts[pts.length - 1]
+            if (!c1 && !c2 && prev && Math.abs(prev.x - x) < 1e-9 && Math.abs(prev.y - y) < 1e-9) return
+            pts.push({ x, y, c1, c2 })
+          }
+          pts.push({ x: rx, y: 0 })
+          addSeg(w - rx, 0)
+          addSeg(w, ry, { x: w - rx + kx, y: 0 }, { x: w, y: ry - ky })
+          addSeg(w, h - ry)
+          addSeg(w - rx, h, { x: w, y: h - ry + ky }, { x: w - rx + kx, y: h })
+          addSeg(rx, h)
+          addSeg(0, h - ry, { x: rx - kx, y: h }, { x: 0, y: h - ry + ky })
+          addSeg(0, ry)
+          const vertices = pts.map((p, idx) => ({ id: `v${idx}`, x: p.x, y: p.y }))
+          const edges = pts.map((p, idx) => {
+            const nextIdx = (idx + 1) % pts.length
+            const next = pts[nextIdx]
+            if (idx === pts.length - 1) {
+              return { id: `e${idx}`, from: `v${idx}`, to: 'v0', c1: { x: 0, y: ry - ky }, c2: { x: rx - kx, y: 0 } }
+            }
+            return {
+              id: `e${idx}`,
+              from: `v${idx}`,
+              to: `v${nextIdx}`,
+              ...(next.c1 ? { c1: next.c1 } : {}),
+              ...(next.c2 ? { c2: next.c2 } : {}),
+            }
+          })
+          n.kind = 'vector'
+          n.radii = [0, 0, 0, 0]
+          n.network = { vertices, edges, fillRule: 'nonzero' }
+        } else {
+          n.radii = [rx, rx, rx, rx]
+        }
+      } else {
+        n.radii = [0, 0, 0, 0]
       }
-      n.radii = [1, 1, 1, 1].map(() => length(el, 'rx', length(el, 'ry', 0, elFontSize), elFontSize)) as [
-        number,
-        number,
-        number,
-        number,
-      ]
     } else if (tag === 'circle' || tag === 'ellipse') {
       const rx = length(el, tag === 'circle' ? 'r' : 'rx', 0, elFontSize),
         ry = length(el, tag === 'circle' ? 'r' : 'ry', 0, elFontSize)

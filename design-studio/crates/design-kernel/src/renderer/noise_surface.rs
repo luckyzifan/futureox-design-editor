@@ -50,6 +50,16 @@ pub(super) fn apply_noise_surface(
                         let r = effects::noise(cx, cy, seed ^ 0x1111_1111);
                         let g = effects::noise(cx, cy, seed ^ 0x2222_2222);
                         let b = effects::noise(cx, cy, seed ^ 0x3333_3333);
+                        let [r, g, b] = match color_management {
+                            Some(settings) => {
+                                let w = settings.to_working(
+                                    [f64::from(r), f64::from(g), f64::from(b)],
+                                    crate::color::ColorSpace::Srgb,
+                                );
+                                [w[0] as f32, w[1] as f32, w[2] as f32]
+                            }
+                            None => [r, g, b],
+                        };
                         Pixel::rgba(r, g, b, (fx.opacity as f32).clamp(0., 1.) * p.0[3])
                     }
                 };

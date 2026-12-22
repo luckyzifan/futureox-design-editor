@@ -234,6 +234,12 @@ export function resizedNode(source: DesignNode, transform: Matrix, editedAxes?: 
     if (axis === 'width') delete sizing.widthRatio
     else delete sizing.heightRatio
   }
+  // Auto-width text has no valid `{ width: 'hug', height: 'fixed' }` state:
+  // resizing its vertical edge converts it into fixed-size wrapping text (#4969).
+  if (source.kind === 'text' && sizing.width === 'hug' && sizing.height === 'fixed') {
+    sizing.width = 'fixed'
+    delete sizing.widthRatio
+  }
   const unchangedSizing = !!source.sizing &&
     Object.keys(sizing).length === Object.keys(source.sizing).length &&
     (Object.keys(sizing) as (keyof typeof sizing)[]).every(k => Object.is(sizing[k], source.sizing![k]))

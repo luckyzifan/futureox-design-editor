@@ -641,10 +641,6 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
               }
               previewCanvasColorFor(editor, currentDrag.request, color)
             } else if (!currentDrag.released && currentDrag.ids.length > 0 && currentDrag.session === editor.sessionGeneration && currentDrag.page === editor.state.page) {
-              if (currentDrag.committedInitial && !currentDrag.previewing && editor.state.version === currentDrag.initialVersion && editor.canUndo) {
-                editor.undo()
-                currentDrag.committedInitial = false
-              }
               if (!currentDrag.previewing && !editor.interactionActive) {
                 editor.begin('画布取色')
                 currentDrag.previewing = editor.interactionActive
@@ -716,17 +712,24 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
       if (current.previewing) {
         if (commit) {
           editor.commit()
+          if (current.request) cancelCanvasColorPickerFor(editor, current.request)
           if (current.lastColor) {
             recentColorsStore.record(current.lastColor)
             editor.notify(`已取样 ${HEX6.test(current.lastColor) ? current.lastColor.toUpperCase() : current.lastColor}`)
           }
         } else {
           editor.cancel()
+          if (current.request) cancelCanvasColorPickerFor(editor, current.request)
         }
-      } else if (!commit && current.committedInitial && editor.state.version === current.initialVersion && editor.canUndo) {
-        editor.undo()
+      } else if (commit && current.lastColor && current.request && pending.get(editor) === current.request) {
+        acceptCanvasColorFor(editor, current.request, current.lastColor)
+        return
+      } else if (!commit) {
+        if (current.committedInitial && editor.state.version === current.initialVersion && editor.canUndo) {
+          editor.undo()
+        }
+        if (current.request) cancelCanvasColorPickerFor(editor, current.request)
       }
-      if (!commit && current.request) cancelCanvasColorPickerFor(editor, current.request)
       if (editor.state.tool === 'eyedropper' && !pending.has(editor) && (!commit || current.committedInitial || current.previewing || !isSampleBusy())) {
         editor.set({ tool: 'select' })
       }
@@ -879,22 +882,20 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
             const releasedBeforeSample = activeDrag.released
             if (releasedBeforeSample) {
               drag = null
-            }
-            const accepted = acceptCanvasColorFor(editor, requestOwner, color)
-            if (!accepted) {
-              if (drag === activeDrag) drag = null
+              acceptCanvasColorFor(editor, requestOwner, color)
               return
             }
-            if (releasedBeforeSample) {
-              return
-            }
-            // Keep eyedropper active while the pointer stays pressed so press-and-drag coalesces smoothly.
-            await Promise.resolve()
-            if (drag === activeDrag && !activeDrag.released && alive && !pending.has(editor)) {
-              activeDrag.request = null
-              activeDrag.committedInitial = editor.state.version > beforeVersion
-              activeDrag.initialVersion = editor.state.version
-              if (editor.state.tool !== 'eyedropper') editor.set({ tool: 'eyedropper' })
+            // While the pointer stays pressed, preview selection edits inside a
+            // single transaction (avoiding undo/redo pollution on Esc) and defer
+            // empty-selection clipboard writes until pointer release (#4971).
+            if (activeDrag.ids.length > 0) {
+              if (!activeDrag.previewing && !editor.interactionActive) {
+                editor.begin('画布取色')
+                activeDrag.previewing = editor.interactionActive
+              }
+              if (activeDrag.previewing) {
+                previewSampledColorOnSelection(editor, activeDrag.ids, color, activeDrag.channel, activeDrag.stopContext)
+              }
             }
           } else if (activeDrag.released) {
             drag = null
@@ -959,7 +960,7 @@ export function useCanvasColorPicker(editor: Editor, host: RefObject<HTMLElement
       if(event.key==='Escape'&&(pending.has(editor)||editor.state.tool==='eyedropper')){event.preventDefault();event.stopImmediatePropagation();cancelCanvasColorPicker(editor);if(editor.state.tool==='eyedropper')editor.set({tool:'select'})}
     }
     const keyup=(event:KeyboardEvent)=>{if(event.code==='Space'||event.key===' ')spaceDown=false}
-    const blur=()=>{spaceDown=false}
+    const blur=()=>{spaceDown=false;if(drag)finishDrag(false)}
     window.addEventListener('pointermove',move,true);window.addEventListener('pointerdown',down,true);window.addEventListener('pointerup',up,true);window.addEventListener('pointercancel',cancel,true);window.addEventListener('keydown',key,true);window.addEventListener('keyup',keyup,true);window.addEventListener('blur',blur)
     return()=>{alive=false;queued=null;if(drag)finishDrag(false);window.removeEventListener('pointermove',move,true);window.removeEventListener('pointerdown',down,true);window.removeEventListener('pointerup',up,true);window.removeEventListener('pointercancel',cancel,true);window.removeEventListener('keydown',key,true);window.removeEventListener('keyup',keyup,true);window.removeEventListener('blur',blur);cancelCanvasColorPicker(editor)}
   },[editor,host])

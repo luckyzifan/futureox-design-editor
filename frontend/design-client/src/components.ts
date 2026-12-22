@@ -123,15 +123,36 @@ export function definitionOwner(d: DesignDocument, id: string, parents: ParentMa
 }
 export function templateMap(d: DesignDocument, root: string) {
   const result = new Map<string, string>()
-  const visit = (id: string, key: string) => {
+  const visit = (id: string, key: string, depth = 0) => {
     const n = d.nodes[id]
-    if (!n) return
+    if (!n || depth > 16) return
     // Component keys are authored aliases: imports that bound a property to a
     // node id must keep resolving after `stampKeys` names the same layer.
     result.set(key, id)
     result.set(id, id)
-    if (!n.instance)
-      for (const child of n.children) visit(child, d.nodes[child].componentKey || child)
+    if (!n.instance) {
+      for (const child of n.children) visit(child, d.nodes[child].componentKey || child, depth + 1)
+    } else if (key !== '$root') {
+      // Recurse into nested instances under `${key}/${innerKey}` so grandchild
+      // overrides inside swapped/nested components resolve uniquely (#4968).
+      if (n.children.length) {
+        const walkNested = (cid: string, innerDepth: number) => {
+          const c = d.nodes[cid]
+          if (!c || innerDepth > 16) return
+          const innerKey = c.instanceOrigin?.owner === id ? c.instanceOrigin.key : (c.componentKey || cid)
+          result.set(`${key}/${innerKey}`, cid)
+          for (const grand of c.children) walkNested(grand, innerDepth + 1)
+        }
+        for (const child of n.children) walkNested(child, depth + 1)
+      } else if (d.nodes[n.instance.componentId]?.component && n.instance.componentId !== root) {
+        const sub = templateMap(d, n.instance.componentId)
+        for (const [subKey, subId] of sub) {
+          if (subKey === '$root') continue
+          const nestedPath = `${key}/${subKey}`
+          if (!result.has(nestedPath)) result.set(nestedPath, subId)
+        }
+      }
+    }
   }
   visit(root, '$root')
   return result
@@ -1022,21 +1043,25 @@ export function remapInstance(
     // A nested replacement projects a different template than the original
     // master's preview. Its descendants belong to the explicitly chosen
     // component, so rebase the whole prefix in both Figma and Sketch.
-    for(const [key,fields] of Object.entries(spec.overrides)) {
-      const replacement=fields.swapComponent
-      if(typeof replacement!=='string') continue
-      if(!d.nodes[replacement]?.component){ if(sketch) fail(); continue }
-      const paths=templateMap(d,replacement)
-      const prefix=key+'/'
-      const replacementKey=keys.get(key) ?? key
-      for(const [from,value] of Object.entries(spec.overrides)) {
-        if(!from.startsWith(prefix))continue
-        const suffix=from.slice(prefix.length)
-        if(!paths.has(suffix)){ if(sketch) fail(); continue }
-        const to=replacementKey+'/'+suffix
-        const previous=moves.find(move=>move.from===from)
-        if(previous) previous.to=to
-        else moves.push({from,to,value})
+    // Process outer swaps before inner ones so multi-level nested keys rebase cleanly.
+    const swapEntries = Object.entries(spec.overrides)
+      .filter(([, fields]) => typeof fields.swapComponent === 'string')
+      .sort(([left], [right]) => left.length - right.length)
+    for (const [key, fields] of swapEntries) {
+      const replacement = fields.swapComponent as string
+      if (!d.nodes[replacement]?.component) { if (sketch) fail(); continue }
+      const paths = templateMap(d, replacement)
+      const prefix = key + '/'
+      const replacementKey = keys.get(key) ?? key
+      for (const [from, value] of Object.entries(spec.overrides)) {
+        if (!from.startsWith(prefix)) continue
+        const suffix = from.slice(prefix.length)
+        if (!paths.has(suffix)) { if (sketch) fail(); continue }
+        const to = replacementKey + '/' + suffix
+        keys.set(from, to)
+        const previous = moves.find(move => move.from === from)
+        if (previous) previous.to = to
+        else moves.push({ from, to, value })
       }
     }
     if (sketch) {
@@ -1249,6 +1274,40 @@ export function resetInstance(d: DesignDocument, id: string) {
     editInstance(d, owner, (i) => {
       for (const k of Object.keys(i.overrides))
         if (k === prefix || k.startsWith(prefix + '/')) delete i.overrides[k]
+      // Clear nested-instance `propertyValues` stored under an ancestor
+      // nested-instance override record targeting `prefix` (#4968).
+      for (const [k, fields] of Object.entries(i.overrides)) {
+        if (!prefix.startsWith(k + '/')) continue
+        const nestedOverride = fields as Record<string, unknown>
+        const nestedPropValues = nestedOverride.propertyValues as Record<string, unknown> | undefined
+        if (!nestedPropValues || typeof nestedPropValues !== 'object') continue
+        const nestedNode = Object.values(d.nodes).find(
+          cand => cand.instanceOrigin?.owner === owner && cand.instanceOrigin.key === k && cand.instance,
+        )
+        const nestedCompId = typeof nestedOverride.swapComponent === 'string'
+          ? nestedOverride.swapComponent
+          : nestedNode?.instance?.componentId
+        if (!nestedCompId) continue
+        const relativePrefix = prefix.slice(k.length + 1)
+        const nestedProps = effectiveComponentProperties(d, nestedCompId)
+        const nextPropValues = { ...nestedPropValues }
+        let changed = false
+        for (const [propId, p] of Object.entries(nestedProps)) {
+          if (!Object.hasOwn(nextPropValues, propId)) continue
+          if (p.targetKey === relativePrefix || p.targetKey.startsWith(relativePrefix + '/') ||
+              p.alsoTargets?.some(target => target === relativePrefix || target.startsWith(relativePrefix + '/'))) {
+            delete nextPropValues[propId]
+            changed = true
+          }
+        }
+        if (changed) {
+          if (Object.keys(nextPropValues).length) nestedOverride.propertyValues = nextPropValues
+          else {
+            delete nestedOverride.propertyValues
+            if (!Object.keys(nestedOverride).length) delete i.overrides[k]
+          }
+        }
+      }
       const props = effectiveComponentProperties(d, i.componentId)
       for (const [key, p] of Object.entries(props))
         if (p.targetKey === prefix || p.targetKey.startsWith(prefix + '/') ||

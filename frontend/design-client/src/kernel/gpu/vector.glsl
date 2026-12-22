@@ -1034,7 +1034,7 @@ vec4 materialGlass(vec2 p){
   float su=divideRN(inside,width);
   if(su<1.){
    float poly=addRN(addRN(mulRN(2.0815,su),mulRN(5.1511,mulRN(su,su))),-mulRN(0.1975,mulRN(su,mulRN(su,su))));
-   shift=mulRN(mulRN(u[9].y,58.17),exp(-poly));
+   shift=mulRN(mulRN(mulRN(u[9].y,58.17),unit),exp(-poly));
   }
  }else{
   float t=clamp(divideRN(addRN(addRN(depth,bevel),-dIn),depth),0.,1.);
@@ -1630,6 +1630,7 @@ vec4 tintAtopPixel(vec4 b){
  vec4 mixed=over(vec4(b.rgb/b.a,1.),s,mode);
  return vec4(mixed.rgb*b.a,b.a);
 }
+float srgbNoiseDecode(float c){return c<=.04045?c/12.92:pow((c+.055)/1.055,2.4);}
 vec4 proceduralNoise(vec4 a,vec2 p){
  if(u[11].x<.5){float v=noise(ivec2(floor(local(p)*max(.01,u[10].x))),7u);float alpha=u[10].y*a.a;vec4 source=vec4(vec3(v*alpha),alpha);if(u[60].x<.5)source=roundEven(source*255.)/255.;return over(a,source,9);}
  float density=clamp(u[9].w,0.,1.);if(a.a<=0.||density<=0.)return a;
@@ -1639,7 +1640,7 @@ vec4 proceduralNoise(vec4 a,vec2 p){
  int kind=int(u[11].x);vec4 source;
  if(kind==1){float v=noise(cell,seed^0x517cc1b7u);float alpha=u[8].x*v*a.a;source=vec4(u[7].yzw*alpha,alpha);}
  else if(kind==2){bool pick2=noise(cell,seed^0x2c1b3c6du)>=.5;float v=.5+.5*noise(cell,seed^0x517cc1b7u);vec3 rgb=pick2?u[8].yzw:u[7].yzw;float baseAlpha=pick2?u[9].x:u[8].x;float alpha=baseAlpha*v*a.a;source=vec4(rgb*alpha,alpha);}
- else{float r=noise(cell,seed^0x11111111u),g=noise(cell,seed^0x22222222u),b=noise(cell,seed^0x33333333u);float alpha=u[8].x*a.a;source=vec4(vec3(r,g,b)*alpha,alpha);}
+ else{float r=noise(cell,seed^0x11111111u),g=noise(cell,seed^0x22222222u),b=noise(cell,seed^0x33333333u);vec3 rgb=vec3(r,g,b);if(u[60].x>.5)rgb=vec3(srgbNoiseDecode(r),srgbNoiseDecode(g),srgbNoiseDecode(b));float alpha=u[8].x*a.a;source=vec4(rgb*alpha,alpha);}
  if(u[60].x<.5)source=roundEven(source*255.)/255.;
  return over(a,source,int(u[11].z));
 }

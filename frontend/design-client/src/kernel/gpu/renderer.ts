@@ -606,7 +606,7 @@ export class GpuRenderer {
     return this.run(25, output, [source, target, clip ?? coverage, coverage], u => {
       u.set([25, shaderBlendIndex(n.blend), n.opacity, Number(!!clip)], 16)
       if (n.sketchBackdropBase) u.set(n.sketchBackdropBase, 36)
-      u[40] = Number(!this.scene.coherentSamples)
+      u[40] = Number(!this.scene.coherentSamples && !!n.rotatedBackdropBounds)
       u.set([coverage.rect.x, coverage.rect.y, coverage.rect.w, coverage.rect.h], 188)
     })
   }
@@ -4104,7 +4104,7 @@ export class GpuRenderer {
     if (n.passthrough) {
       next = this.interpolate(source, target, n.opacity, clip)
       this.release(target)
-    } else if (n.rotatedBackdropBounds) {
+    } else if (n.rotatedBackdropBounds || backdropEffect(n.effects)) {
       const coverage = await this.fillMask(n)
       next = this.replaceBackdrop(source, target, n, clip, coverage)
       this.release(target)
@@ -5776,7 +5776,7 @@ export class GpuRenderer {
       targets[i] = this.run(25, output, [layer, old, boundary || mask, mask], (u) => {
         u.set([25, shaderBlendIndex(n.blend), n.opacity, boundary ? 1 : 0], 16)
         if (n.sketchBackdropBase) u.set(n.sketchBackdropBase, 36)
-        u[40] = Number(!this.scene.coherentSamples)
+        u[40] = Number(!this.scene.coherentSamples && !!n.rotatedBackdropBounds)
         u.set([mask.rect.x, mask.rect.y, mask.rect.w, mask.rect.h], 188)
       })
       this.release(old, layer)

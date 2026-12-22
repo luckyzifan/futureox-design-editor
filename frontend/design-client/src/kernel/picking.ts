@@ -580,6 +580,7 @@ export function kernelTextLayout(n: DesignNode) {
     height: number
     lines: { start: number; end: number; width: number; y: number; height: number; inlineStart?: number; baselineOffset?: number }[]
     glyphs: { pathTransform?:Matrix; size:number; cluster: number; clusterEnd: number; x: number; y: number; advance: number; rtl?: boolean }[]
+    listMarkers?: { start: number; text: string; x: number; y: number }[]
   }
   if (restore) {
     for (const span of parsed.spans) {

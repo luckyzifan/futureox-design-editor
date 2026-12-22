@@ -40,8 +40,9 @@ export function TextSizingControls({ editor, nodes, sketch = false }: {
       })}
     </div>
   }
-  const mode = commonValue(nodes.map(node => node.sizing?.width === 'hug' ? 'width' :
-    node.sizing?.height === 'hug' ? 'height' : 'fixed'))
+  const mode = commonValue(nodes.map(node =>
+    node.sizing?.width === 'hug' && node.sizing?.height === 'hug' ? 'width'
+      : node.sizing?.height === 'hug' ? 'height' : 'fixed'))
   const options: MenuSelectOption[] = [
     ...(mode === undefined ? [{ value: '', label: tr('混合'), disabled: true }] : []),
     { value: 'width', label: tr('自动宽度') },
