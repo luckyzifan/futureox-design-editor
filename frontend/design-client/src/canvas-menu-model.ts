@@ -47,6 +47,17 @@ import {
 
 export type CanvasMenuItem = { command: EditorCommand; label: string; group: string; disabled?: boolean; shortcut?: string; danger?: boolean; checked?: boolean }
 export type ContextMenuOrigin = 'canvas' | 'empty-canvas' | 'layers' | 'inspector'
+/** Dev Mode is read-only: right-click exposes inspect, copy, export and locate only. */
+const FIGMA_DEV_MODE_MENU_COMMANDS = new Set<EditorCommand>([
+  'copy', 'copy-properties', 'copy-fills', 'copy-strokes', 'copy-effects',
+  'copy-as-svg', 'copy-as-png', 'copy-as-css', 'copy-as-text', 'copy-as-html',
+  'copy-as-tailwind', 'copy-as-swiftui', 'copy-as-compose', 'copy-link',
+  'check-designs', 'go-to-main-component', 'export-selected',
+  'select-all', 'select-inverse', 'select-matching', 'select-properties', 'select-fill',
+  'select-stroke', 'select-effect', 'select-text', 'select-font', 'select-instance',
+  'zoom-selection', 'center-selection', 'zoom-fit', 'zoom-100',
+  'zoom-next-frame', 'zoom-previous-frame', 'next-page', 'previous-page',
+])
 export function lockedSelectionIds(editor: Editor): string[] {
   const doc = editor.state.doc, parents = editor.parentMap(), locked = new Set<string>()
   for (const selected of editor.state.selection) {
@@ -71,10 +82,11 @@ function canDetachFigmaMenuNodes(nodes: readonly DesignNode[]) {
 export function nativeEditorMenuAvailability(editor: Editor, mode: UiMode, canvasAvailable: boolean) {
   const blocked = !canvasAvailable || editor.state.busy || editor.interactionActive
   const state = !blocked && editor.state.selection.length ? menuSelection(editor) : null
-  const mutable = !!state?.mutable
+  const devReadOnly = mode === 'figma' && figmaDevMode()
+  const mutable = !!state?.mutable && !devReadOnly
   const nodes = state?.nodes ?? []
   const sketchDetach = !!state && mode === 'sketch' && canDetachSketchSymbols(editor)
-  const splitNode = mode === 'figma' && state?.mutable && state.roots.length === 1
+  const splitNode = mode === 'figma' && state?.mutable && !devReadOnly && state.roots.length === 1
     ? state.doc.nodes[state.roots[0]] : undefined
   return {
     undo: !blocked && editor.canUndo,
@@ -100,14 +112,15 @@ export function nativeEditorMenuAvailability(editor: Editor, mode: UiMode, canva
 }
 export function canvasMenuItems(editor: Editor, context: ShortcutContext = { profile: getShortcutProfile(), platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode: interfacePreference.getSnapshot().uiMode, figmaDraw: interfacePreference.getSnapshot().uiMode === 'figma' && figmaDrawMode(), profileExplicit: isShortcutProfileExplicit() }): CanvasMenuItem[] {
   const { doc, selection, busy, nodes, roots, parents, locks, mutable } = menuSelection(editor)
+  const devReadOnly = context.uiMode === 'figma' && figmaDevMode()
   // Desktop Figma order: clipboard, copy/paste as, stacking, group/frame,
   // auto layout, component, show/lock, flip, geometry, then extras.
   const items: CanvasMenuItem[] = []
   if (nodes.length) items.push(
     { command: 'copy', label: '复制', group: 'clipboard', disabled: busy || editor.interactionActive },
     { command: 'cut', label: '剪切', group: 'clipboard', disabled: !mutable },
-    { command: 'paste-here', label: '粘贴到此处', group: 'clipboard', disabled: busy },
-    { command: 'paste-in-place', label: '粘贴到原位', group: 'clipboard', disabled: busy },
+    { command: 'paste-here', label: '粘贴到此处', group: 'clipboard', disabled: busy || locks.length > 0 },
+    { command: 'paste-in-place', label: '粘贴到原位', group: 'clipboard', disabled: busy || locks.length > 0 },
     { command: 'paste-to-replace', label: '粘贴替换', group: 'clipboard', disabled: !mutable },
     { command: 'paste-over-selection', label: '覆盖粘贴（保留目标）', group: 'clipboard', disabled: !mutable },
     { command: 'duplicate', label: '创建副本', group: 'clipboard', disabled: !mutable },
@@ -150,9 +163,9 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
     },
     { command: 'detach-instance', label: '分离实例', group: 'component', disabled: !mutable || !canDetachFigmaMenuNodes(nodes) },
     locks.length ? { command: 'unlock-selection', label: locks.some((id) => !selection.includes(id)) ? '解锁图层及父级' : '解锁图层', group: 'visibility', disabled: busy }
-      : { command: 'lock-selection', label: '锁定图层', group: 'visibility', disabled: busy },
-    nodes.every((n) => n.visible) ? { command: 'hide-selection', label: '隐藏图层', group: 'visibility', disabled: busy }
-      : { command: 'show-selection', label: '显示图层', group: 'visibility', disabled: busy },
+      : { command: 'lock-selection', label: '锁定图层', group: 'visibility', disabled: busy || editor.interactionActive },
+    nodes.every((n) => n.visible) ? { command: 'hide-selection', label: '隐藏图层', group: 'visibility', disabled: busy || editor.interactionActive || locks.length > 0 }
+      : { command: 'show-selection', label: '显示图层', group: 'visibility', disabled: busy || editor.interactionActive || locks.length > 0 },
     { command: 'flip-horizontal', label: '水平翻转', group: 'transform', disabled: !mutable },
     { command: 'flip-vertical', label: '垂直翻转', group: 'transform', disabled: !mutable },
     { command: 'rotate-180', label: '旋转 180°', group: 'transform', disabled: !mutable },
@@ -200,8 +213,15 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
     items.push({ command: 'ignore-underlying-mask', label: '忽略底层蒙版', group: 'geometry', disabled: !canIgnoreMask })
   }
   const namingGroup = context.uiMode === 'figma' ? 'structure' : 'naming'
-  if (nodes.length) items.push({ command: 'rename', label: nodes.length > 1 ? '批量重命名…' : '重命名', group: namingGroup, disabled: busy || editor.interactionActive || (nodes.length > 1 && (!mutable || nodes.some(n => n.instanceOrigin))) })
-  if (nodes.length && nodes.every(n => n.kind === 'frame' && !n.component && !n.instance && !n.componentSet)) items.push({ command: 'convert-section', label: '转换为分区', group: namingGroup, disabled: !mutable })
+  if (nodes.length) items.push({ command: 'rename', label: nodes.length > 1 ? '批量重命名…' : '重命名', group: namingGroup, disabled: busy || editor.interactionActive || !mutable || (nodes.length > 1 && nodes.some(n => n.instanceOrigin)) })
+  if (nodes.length && nodes.every(n => n.kind === 'frame' && !n.component && !n.instance && !n.componentSet)) {
+    const canConvert = roots.length > 0 && roots.every(id => {
+      const node = doc.nodes[id]
+      const parentId = parents.get(id)
+      return !!node && canChangeSketchContainer(doc, node, parentId ? doc.nodes[parentId] : undefined, 'section')
+    })
+    items.push({ command: 'convert-section', label: '转换为分区', group: namingGroup, disabled: !mutable || !canConvert })
+  }
   if (nodes.length) {
     for (const [query, label] of [['matching','匹配图层'],['properties','相同属性'],['fill','相同填充'],['stroke','相同描边'],['effect','相同效果'],['text','相同文字属性'],['font','相同字体'],['instance','同一组件实例']] as const)
       items.push({ command: `select-${query}`, label: `选择${label}`, group: 'selection', disabled: busy })
@@ -211,8 +231,8 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
       { command: 'center-selection', label: '居中选区（保留缩放）', group: 'view' },
     )
   } else items.push(
-    { command: 'paste-here', label: '粘贴到此处', group: 'clipboard', disabled: busy },
-    { command: 'paste-in-place', label: '粘贴到原位', group: 'clipboard', disabled: busy },
+    { command: 'paste-here', label: '粘贴到此处', group: 'clipboard', disabled: busy || locks.length > 0 },
+    { command: 'paste-in-place', label: '粘贴到原位', group: 'clipboard', disabled: busy || locks.length > 0 },
     { command: 'select-all', label: '全选', group: 'selection', disabled: !doc.pages.find((p) => p.id === editor.state.page)?.children.length },
     { command: 'zoom-fit', label: '缩放至全部内容', group: 'view', disabled: !doc.pages.find((p) => p.id === editor.state.page)?.children.length },
   )
@@ -258,7 +278,7 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
     'resize-to-original-size': 'Resize to Original Size',
     'edit-bitmap': 'Edit Bitmap',
   }
-  return items.map(item => {
+  const mapped = items.map(item => {
     if (context.uiMode === 'sketch' && item.command === 'create-component') {
       const action = sketchComponentAction(doc, roots, parents)
       return { ...item, label: sketchComponentActionLabel(action, locale), shortcut: shortcutLabel(item.command, context),
@@ -271,6 +291,7 @@ export function canvasMenuItems(editor: Editor, context: ShortcutContext = { pro
         : canvasCommandLabel(item.command, item.label, locale, nodes.length > 1, locks.some(id => !selection.includes(id)), context.uiMode)
     return { ...item, label, shortcut: shortcutLabel(item.command, context), disabled: !!item.disabled || busy || editor.interactionActive }
   })
+  return devReadOnly ? mapped.filter(item => FIGMA_DEV_MODE_MENU_COMMANDS.has(item.command)) : mapped
 }
 
 export function sketchSelectionCommands(editor: Editor) {
@@ -472,6 +493,7 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
   const { busy, selection } = editor.state
   const disabled = busy || editor.interactionActive
   const locale = interfacePreference.getSnapshot().locale
+  const devReadOnly = uiMode === 'figma' && figmaDevMode()
   if (uiMode === 'sketch') {
     const commands = sketchSelectionCommands(editor)
     if (selection.length) available.set('move-to-page', {
@@ -608,16 +630,16 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
     const outline = disabledOutlineItem(editor, context)
     if (outline) available.set('outline-stroke', outline)
   }
-  const roots = editor.topSelection().map(id => editor.state.doc.nodes[id]).filter(Boolean)
+  const roots = editor.topSelection(true).map(id => editor.state.doc.nodes[id]).filter(Boolean)
   const single = roots.length === 1 ? roots[0] : undefined
   const instances = roots.length > 0 && roots.every(node => !!node.instance)
   const changed = instances && roots.some(node => instanceHasChanges(editor.state.doc, node.id))
   const editable = !disabled && !lockedSelectionIds(editor).length
-  const addFigma = (command: EditorCommand, zh: string, en: string, allowed: boolean, group: string) => {
+  const addFigma = (command: EditorCommand, zh: string, en: string, allowed: boolean, group: string, readOnly = false) => {
     available.set(command, {
       command, group, label: locale === 'en' ? en : zh,
       shortcut: shortcutLabel(command, { ...context, uiMode }),
-      disabled: (command === 'paste' || command === 'copy-link' || command === 'copy-as-css' ? disabled : !editable) || !allowed,
+      disabled: disabled || !allowed || (!readOnly && !editable),
     })
   }
   const hasTextNode = (id: string): boolean => {
@@ -626,15 +648,15 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
     return node.kind === 'text' || node.children.some(hasTextNode)
   }
   addFigma('paste', '粘贴', 'Paste', true, 'clipboard')
-  addFigma('copy-link', '复制链接', 'Copy link', roots.length > 0, 'copy-as')
-  addFigma('copy-as-css', '复制为 CSS', 'Copy as CSS', roots.length > 0 && !editor.interactionActive, 'copy-as')
+  addFigma('copy-link', '复制链接', 'Copy link', roots.length > 0, 'copy-as', true)
+  addFigma('copy-as-css', '复制为 CSS', 'Copy as CSS', roots.length > 0 && !editor.interactionActive, 'copy-as', true)
   if (roots.some(node => hasTextNode(node.id))) {
-    addFigma('copy-as-text', '复制为纯文本', 'Copy as text', !editor.interactionActive, 'copy-as')
+    addFigma('copy-as-text', '复制为纯文本', 'Copy as text', !editor.interactionActive, 'copy-as', true)
   }
-  addFigma('copy-as-html', '复制为 HTML', 'Copy as HTML', roots.length > 0 && !editor.interactionActive, 'copy-as')
-  addFigma('copy-as-tailwind', '复制 Tailwind CSS', 'Copy Tailwind CSS', roots.length > 0 && !editor.interactionActive, 'copy-as')
-  addFigma('copy-as-swiftui', '复制 SwiftUI 代码', 'Copy SwiftUI Code', roots.length > 0 && !editor.interactionActive, 'copy-as')
-  addFigma('copy-as-compose', '复制 Compose 代码', 'Copy Compose Code', roots.length > 0 && !editor.interactionActive, 'copy-as')
+  addFigma('copy-as-html', '复制为 HTML', 'Copy as HTML', roots.length > 0 && !editor.interactionActive, 'copy-as', true)
+  addFigma('copy-as-tailwind', '复制 Tailwind CSS', 'Copy Tailwind CSS', roots.length > 0 && !editor.interactionActive, 'copy-as', true)
+  addFigma('copy-as-swiftui', '复制 SwiftUI 代码', 'Copy SwiftUI Code', roots.length > 0 && !editor.interactionActive, 'copy-as', true)
+  addFigma('copy-as-compose', '复制 Compose 代码', 'Copy Compose Code', roots.length > 0 && !editor.interactionActive, 'copy-as', true)
   const parents = editor.parentMap()
   if (roots.length > 0 && selectionCommandAdmission(editor.state.doc, selection, 'section-wrap', parents).ok) {
     addFigma('section-selection', '用分区包裹', 'Wrap in section', true, 'structure')
@@ -660,7 +682,7 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
   })
   if (single && container(single)) addFigma('suggest-auto-layout', '建议自动布局…', 'Suggest auto layout', true, 'layout')
   if (single && componentSourceId(editor.state.doc, single.id, editor.parentMap()))
-    addFigma('go-to-main-component', '定位主组件', 'Go to main component', true, 'component')
+    addFigma('go-to-main-component', '定位主组件', 'Go to main component', true, 'component', true)
   if (instances) {
     addFigma('reset-instance', '重置全部更改', 'Reset all changes', changed, 'component')
     addFigma('push-instance-changes', '将更改推送到主组件', 'Push changes to main component', changed && roots.length === 1, 'component')
@@ -690,7 +712,8 @@ export function canvasContextItems(editor: Editor, context: ShortcutContext, uiM
   const withCut = insertAfter(listed, 'copy', take('cut'))
   const anchor = withCut.some(item => item.command === 'paste-to-replace') ? 'paste-to-replace'
     : withCut.some(item => item.command === 'cut') ? 'cut' : 'copy'
-  return insertAfter(withCut, anchor, [...take('duplicate'), ...take('delete')])
+  const finalItems = insertAfter(withCut, anchor, [...take('duplicate'), ...take('delete')])
+  return devReadOnly ? finalItems.filter(item => FIGMA_DEV_MODE_MENU_COMMANDS.has(item.command)) : finalItems
 }
 /** Plugins follows the object actions. `commands.length` appends the row. */
 export function pluginsMenuIndex(commands: readonly string[]): number {
