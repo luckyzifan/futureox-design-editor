@@ -1039,7 +1039,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       const spec = sketchSelectivePasteSpecs[command]
       if (spec.mode === 'image-as-fill' && content?.image) {
         assertSize(content.image)
-        if (!/^data:image\/(png|jpeg|webp|gif|tiff);base64,/.test(content.image)) throw Error('剪贴板图片格式不支持')
+        if (!/^data:image\/(png|jpeg|webp|gif|tiff);base64,/.test(content.image) && !/^fd-raster:[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(content.image)) throw Error('剪贴板图片格式不支持')
         editor.change(spec.undo, d => pasteImageAsFill(d, ids, content.image!))
         return
       }

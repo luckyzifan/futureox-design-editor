@@ -476,7 +476,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
         if (pixels && rawAsset.width && rawAsset.height) remaining += pixels - rawAsset.width * rawAsset.height
         if(!request.isCurrent())throw new Error('导出已取消：图层或文档已变化')
         const affixMode = readSketchExportAffixMode(request.document, layer, settingIndex)
-        const naming = layerExportNamingSetting(setting, size, figmaMode, format)
+        const naming = layerExportNamingSetting(setting, size, figmaMode, format, affixMode)
         const name=formatLayerExportPath(layer.name,naming,affixMode)
         const url=URL.createObjectURL(blob);urls.current.push(url)
         if(next.some(p=>p.name.normalize('NFC').toLowerCase()===name.normalize('NFC').toLowerCase()))throw new Error('导出设置生成了同名文件，请填写不同后缀')
@@ -720,7 +720,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
             const previous = readSketchExportSize(doc, target, index)
             setSketchExportSize(doc, target, index, preset)
             const item = settings[index]
-            if (item) item.suffix = nextFigmaExportSuffix(item.suffix, previous, preset)
+            if (item) item.suffix = nextFigmaExportSuffix(item.suffix, previous, preset, affixMode)
           })
         }}
       />
@@ -789,7 +789,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
                 const previous = readSketchExportSize(doc, target, index)
                 const fixed: SketchExportSize = { unit: 'x', value: 1 }
                 setSketchExportSize(doc, target, index, fixed)
-                item.suffix = nextFigmaExportSuffix(item.suffix, previous, fixed)
+                item.suffix = nextFigmaExportSuffix(item.suffix, previous, fixed, affixMode)
               }
             })
           }}

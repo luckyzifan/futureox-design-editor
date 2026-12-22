@@ -130,7 +130,7 @@ export async function buildMultiSelectionExportFiles(
     }
     if (asset.width && asset.height) remaining = Math.max(0, remaining + row.pixels - asset.width * asset.height)
     const affixMode = readSketchExportAffixMode(doc, node, row.index)
-    const naming = layerExportNamingSetting(row.setting, row.size, options.figmaMode, row.encoded)
+    const naming = layerExportNamingSetting(row.setting, row.size, options.figmaMode, row.encoded, affixMode)
     const name = formatLayerExportPath(node.name, naming, affixMode)
     const key = name.normalize('NFC').toLowerCase()
     if (names.has(key)) throw new Error('导出设置生成了同名文件，请填写不同后缀')

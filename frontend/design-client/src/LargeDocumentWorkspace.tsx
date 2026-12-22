@@ -885,11 +885,15 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
     })
     return()=>{off?.();close?.();window.removeEventListener('keydown',key)}
   },[editor,parentEditor,bridge,onExit,onWindowClose,onPrepareWindowClose])
-  const history=(kind:'undo'|'redo')=>run(async()=>{
+  const history=(kind:'undo'|'redo')=>afterAutosave(async()=>{
     await save();requireCleanCanvas()
     const next=admitted(await bridge[kind](request()))
-    requireCleanCanvas();updateStatus(next);invalidateCanvas()
-    if(nativeSnapshotRef.current || (next.format==='sketch' && typeof bridge.canvasSnapshot==='function')){setOverview(false);await enterOverview()}
+    requireCleanCanvas();updateStatus(next)
+    if(nativeSnapshotRef.current || (next.format==='sketch' && typeof bridge.canvasSnapshot==='function')){
+      // Keep activeRef until enterOverview reloads blank so an undone source
+      // board cannot remain visible in overview.
+      setOverview(false);await enterOverview()
+    }else invalidateCanvas()
   },true)
   const openFile=(file:File)=>afterAutosave(async()=>{
     await save()
@@ -982,9 +986,9 @@ export function LargeDocumentWorkspace({bridge,initialFile,initialResult,parentE
   const selectPage=(pageId:string)=>{
     setQuery('')
     if(browsing){navigate(pageId);return}
-    if(busyRef.current){pendingPage.current=pageId;return}
     pendingPage.current=null
-    void run(()=>enterOverview(false,pageId),true)
+    if(busyRef.current&&!autosave.current){pendingPage.current=pageId;return}
+    void afterAutosave(()=>enterOverview(false,pageId),true)
   }
   const editMaterial=(row:SourceCanvasItem,afterLoad?:(id:string)=>void,preserveCameraOffset?:Point)=>{
     pendingPage.current=null

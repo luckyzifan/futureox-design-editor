@@ -1373,6 +1373,38 @@ export function uninstallLibrary(doc: DesignDocument, id: string) {
   const installedStyles = system.sketchContainers?.sketchInstalledStyles as Record<string, string> | undefined
   if (installedStyles) for (const [styleId, libraryId] of Object.entries(installedStyles))
     if (libraryId === id || libraryId.toLowerCase() === id.toLowerCase()) delete installedStyles[styleId]
+  const containers = system.sketchContainers
+  if (containers) {
+    const sameLibrary = (value: unknown) => typeof value === 'string' &&
+      (value === id || value.toLowerCase() === id.toLowerCase())
+    const foreignSwatches = containers.foreignSwatches
+    if (Array.isArray(foreignSwatches)) {
+      const remaining = foreignSwatches.filter(entry => {
+        const libraryId = entry && typeof entry === 'object'
+          ? (entry as { libraryID?: unknown }).libraryID
+          : undefined
+        return !sameLibrary(libraryId)
+      })
+      if (remaining.length) containers.foreignSwatches = remaining
+      else delete containers.foreignSwatches
+    }
+    const wires = containers.sketchSwatchVariables as Record<string, string> | undefined
+    if (wires) {
+      for (const key of Object.keys(wires)) {
+        const namespace = key.split('/')[0]
+        if (key.includes('/') && sameLibrary(namespace)) delete wires[key]
+      }
+      if (!Object.keys(wires).length) delete containers.sketchSwatchVariables
+    }
+    const fidelity = containers.sharedStyleFidelity as Record<string, unknown> | undefined
+    if (fidelity) {
+      for (const key of Object.keys(fidelity)) {
+        const namespace = key.split('/')[0]
+        if (key.includes('/') && sameLibrary(namespace)) delete fidelity[key]
+      }
+      if (!Object.keys(fidelity).length) delete containers.sharedStyleFidelity
+    }
+  }
   for (const key of ['nodeMetadata', 'textSourceLayouts'] as const) {
     const entries = system.sketchContainers?.[key] as Record<string, unknown> | undefined
     if (entries) for (const nodeId of libraryNodes) delete entries[nodeId]
