@@ -170,3 +170,21 @@ test('configured host log receives reports from module-default reporters in one 
     configureHostErrorLog({ enabled: false, sink: { warn() {}, error() {} } })
   }
 })
+
+test('plugin storage purge failures are reported with fixed warning vocabulary and rate limiting (#5144)', async t => {
+  const f = await fixture(t)
+  let time = 100
+  const report = createHostErrorReporter({ ...f, enabled: true, now: () => time })
+  report('plugin-storage-purge', new Error('synthetic private path or plugin data'))
+  report('plugin-storage-purge')
+  time = 5100
+  report('plugin-storage-purge')
+  assert.deepEqual(f.calls, [
+    ['warn', '[design-desktop] Local plugin storage purge failed'],
+    ['warn', '[design-desktop] Local plugin storage purge failed (+1)'],
+  ])
+  assert.deepEqual(JSON.parse(await readFile(f.log, 'utf8')), { schema: 1, dropped: 0, entries: [
+    { time: 100, severity: 'warn', operation: 'plugin-storage-purge', suppressed: 0 },
+    { time: 5100, severity: 'warn', operation: 'plugin-storage-purge', suppressed: 1 },
+  ] })
+})
