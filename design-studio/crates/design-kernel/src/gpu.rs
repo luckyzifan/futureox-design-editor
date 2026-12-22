@@ -2492,7 +2492,7 @@ fn foreground_region_supported(
                 e.kind=="motion-blur" && e.gradient_blur.is_none() && n.render_children().is_empty() &&
                 [region.x,region.y,region.right(),region.bottom()].iter().all(|v|
                     i64::from(*v).abs()+i64::from(crate::geometry_snapshot::effect_read_halo(doc,n,p.matrix))+2 <= 1_048_576)) ||
-            e.kind=="gaussian-blur" && gaussian_supported) || n.passes_backdrop())) {
+            e.kind=="gaussian-blur" && gaussian_supported) || doc.node_passes_backdrop(n))) {
         return false;
     }
     let source = region
@@ -3604,11 +3604,15 @@ impl Compiler<'_> {
             if let Some(hit) = slot.as_ref() {
                 return Ok(Arc::clone(hit));
             }
-            let resolved = match paths.get(id) {
+            let is_group_backdrop =
+                n.kind == "group" && n.boolean_operation.is_none() && n.backdrop_effect().is_some();
+            let resolved = match paths.get(id).filter(|_| !is_group_backdrop) {
                 Some(p) => Arc::clone(p),
                 None => {
                     let local = if n.kind == "text" {
                         crate::path::LocalPaths::Text(self.fonts.node_path_shared(n)?)
+                    } else if is_group_backdrop {
+                        crate::curve_boolean::group_backdrop_silhouette(self.doc, self.fonts, n)?
                     } else {
                         n.local_paths()?
                     };
@@ -4057,7 +4061,7 @@ impl Compiler<'_> {
                     .any(|effect| effect.visible && n.knock_out_outer_shadow(effect))
                     .then(|| n.effective_shadow_paint_alpha(self.doc.color_management))
                     .filter(|alpha| *alpha < 1.),
-                passthrough: n.passes_backdrop(),
+                passthrough: self.doc.node_passes_backdrop(n),
                 backdrop_box: crate::coverage::backdrop_box(
                     match prepared.and_then(|p| p.fill_bounds) {
                         Some(bounds) => Some(bounds),

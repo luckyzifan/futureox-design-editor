@@ -236,17 +236,39 @@ export const CAMERA_FREE_TOOLS: readonly Tool[] = ['select', 'multiselect', 'sca
 
 export type ShellSnapshot = { state: EditorState | Omit<EditorState, 'view'>; zoom: number }
 
+function onlyHoverChanged(previous: object | undefined, next: object | undefined): boolean {
+  if (!previous || !next) return false
+  let nextKeys = 0
+  for (const key in next) {
+    if (key === 'hover' || key === 'hoverSource') continue
+    nextKeys++
+    if ((previous as Record<string, unknown>)[key] !== (next as Record<string, unknown>)[key]) return false
+  }
+  let previousKeys = 0
+  for (const key in previous) {
+    if (key !== 'hover' && key !== 'hoverSource') previousKeys++
+  }
+  return nextKeys === previousKeys
+}
+
 /** Canvas shell subscription. It is inert unless the camera-free shell is
  * active: the published pair then changes only when the view-free snapshot or
- * the committed zoom changes, never for a same-zoom pan. Inactive, it is the
- * editor snapshot itself. */
+ * the committed zoom changes, never for a same-zoom pan. Hover paint is
+ * subscribed by the overlay leaves instead of republishing the shell. */
 export function createShellSnapshotStore(editor: Editor) {
   const active = { current: false }
   let published: ShellSnapshot | undefined
+  let source: ShellSnapshot['state'] | undefined
   const getSnapshot = (): ShellSnapshot => {
     const state = active.current ? editor.canvasSnapshot() : editor.snapshot()
     const zoom = editor.state.view.zoom
-    if (!published || published.state !== state || published.zoom !== zoom) published = { state, zoom }
+    if (published && state === source) {
+      if (published.zoom === zoom) return published
+      return (published = { state: published.state, zoom })
+    }
+    if (published && onlyHoverChanged(source, state) && published.zoom === zoom) return published
+    source = state
+    published = { state, zoom }
     return published
   }
   return { active, getSnapshot }

@@ -33,7 +33,9 @@ body[data-ui-mode="figma"] :is(
   .nomi-ctx-ring-tip,
   .local-window-popover,
   .sketch-grid-backdrop,
-  .gpu-memory-panel
+  .gpu-memory-panel,
+  .menu-select-menu,
+  .app-select-menu
 ) {
   --workspace-panel: #ffffff;
   --workspace-text: #1e1e1e;
@@ -77,7 +79,9 @@ body[data-ui-mode="figma"] :is(
   .nomi-ctx-ring-tip,
   .local-window-popover,
   .sketch-grid-backdrop,
-  .gpu-memory-panel
+  .gpu-memory-panel,
+  .menu-select-menu,
+  .app-select-menu
 ) {
   --workspace-panel: #2c2c2c;
   --workspace-canvas: #1e1e1e;
@@ -146,7 +150,9 @@ body[data-ui-mode="figma"] :is(
   .nomi-ctx-ring-tip,
   .local-window-popover,
   .sketch-grid-backdrop,
-  .gpu-memory-panel
+  .gpu-memory-panel,
+  .menu-select-menu,
+  .app-select-menu
 ) {
   --workspace-panel: #ffffff;
   --workspace-text: #1c212b;
@@ -190,7 +196,9 @@ body[data-ui-mode="figma"] :is(
   .nomi-ctx-ring-tip,
   .local-window-popover,
   .sketch-grid-backdrop,
-  .gpu-memory-panel
+  .gpu-memory-panel,
+  .menu-select-menu,
+  .app-select-menu
 ) {
   --workspace-panel: #242426;
   --workspace-text: #f3f3f6;
@@ -2214,7 +2222,7 @@ body > :is(.property-color-popover, .tool-popover-content, .file-menu, .canvas-c
 body[data-ui-mode="figma"] :is(
   .property-color-popover, .figma-shared-style-popover, .tool-popover-content,
   .file-menu, .sketch-fade-popup, .canvas-context-menu, .page-menu,
-  .gradient-stop-context-menu, .figma-font-popover
+  .gradient-stop-context-menu, .figma-font-popover, .menu-select-menu, .app-select-menu
 ) {
   --overlay-radius: 8px;
   --overlay-radius-lg: 12px;
@@ -2231,7 +2239,8 @@ body[data-ui-mode="figma"] :is(
 :root:not([data-sketch-appearance="dark"]) body[data-ui-mode="sketch"] :is(
   .property-color-popover, .figma-shared-style-popover, .tool-popover-content,
   .file-menu, .sketch-fade-popup, .canvas-context-menu, .page-menu,
-  .workspace-actions-menu, .gradient-stop-context-menu, .figma-font-popover
+  .workspace-actions-menu, .gradient-stop-context-menu, .figma-font-popover,
+  .menu-select-menu, .app-select-menu
 ) {
   --overlay-radius: 8px;
   --overlay-radius-lg: 12px;
@@ -2249,7 +2258,8 @@ body[data-ui-mode="figma"] :is(
 :root[data-sketch-appearance="dark"] body[data-ui-mode="sketch"] :is(
   .property-color-popover, .figma-shared-style-popover, .tool-popover-content,
   .file-menu, .sketch-fade-popup, .canvas-context-menu, .page-menu,
-  .workspace-actions-menu, .gradient-stop-context-menu, .figma-font-popover
+  .workspace-actions-menu, .gradient-stop-context-menu, .figma-font-popover,
+  .menu-select-menu, .app-select-menu
 ) {
   --overlay-radius: 8px;
   --overlay-radius-lg: 12px;
@@ -2267,7 +2277,8 @@ body[data-ui-mode="figma"] :is(
 :is(body[data-ui-mode="sketch"]) :is(
   .property-color-popover, .figma-shared-style-popover, .tool-popover-content,
   .file-menu, .sketch-fade-popup, .canvas-context-menu, .page-menu,
-  .workspace-actions-menu, .gradient-stop-context-menu, .figma-font-popover
+  .workspace-actions-menu, .gradient-stop-context-menu, .figma-font-popover,
+  .menu-select-menu, .app-select-menu
 ) {
   --workspace-panel: var(--overlay-panel);
   --workspace-text: var(--overlay-text);
@@ -2309,7 +2320,7 @@ body[data-ui-mode="figma"] :is(
 body[data-ui-mode="figma"] :is(
   .property-color-popover, .figma-shared-style-popover, .tool-popover-content,
   .file-menu, .sketch-fade-popup, .canvas-context-menu, .page-menu,
-  .gradient-stop-context-menu, .figma-font-popover
+  .gradient-stop-context-menu, .figma-font-popover, .menu-select-menu, .app-select-menu
 ) {
   border-radius: var(--overlay-radius);
 }
@@ -2398,7 +2409,9 @@ body[data-ui-mode="figma"] :is(
   .property-color-popover,
   .figma-shared-style-popover,
   .figma-font-popover,
-  .canvas-context-menu
+  .canvas-context-menu,
+  .menu-select-menu,
+  .app-select-menu
 ) {
   --workspace-border: #5a606c;
   --workspace-muted: #2f343d;
@@ -2427,7 +2440,9 @@ body[data-ui-mode="figma"] :is(
   .property-color-popover,
   .figma-shared-style-popover,
   .figma-font-popover,
-  .canvas-context-menu
+  .canvas-context-menu,
+  .menu-select-menu,
+  .app-select-menu
 ),
 :root[data-sketch-appearance="dark"][data-enhanced-contrast="true"] body[data-ui-mode] :is(
   .modal-backdrop,
@@ -2444,7 +2459,9 @@ body[data-ui-mode="figma"] :is(
   .property-color-popover,
   .figma-shared-style-popover,
   .figma-font-popover,
-  .canvas-context-menu
+  .canvas-context-menu,
+  .menu-select-menu,
+  .app-select-menu
 ) {
   --workspace-border: #8b949e;
   --workspace-muted: #d8dee6;

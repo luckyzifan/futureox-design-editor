@@ -73,6 +73,34 @@ function indexedBinding(path: string, prefix: string) {
   return { index, suffix: dot < 0 ? '' : rest.slice(dot) }
 }
 
+const metadataReceiptPrefixes = ['sketchSwatchID.', 'sketchAdaptableColor.', 'sketchColorModel.'] as const
+
+/** Native color receipts address paints by row slot (`fill.N` / `border.N`) and
+ * optional gradient stop (`stop.M`). They must follow their paint row when it
+ * moves, is deleted or is duplicated, or a stale payload can be pasted onto a
+ * different fill on export. */
+function indexedReceiptBinding(path: string, field: 'fills' | 'strokes' | 'effects') {
+  if (field !== 'fills' && field !== 'strokes') return undefined
+  const slotPrefix = field === 'fills' ? 'fill.' : 'border.'
+  for (const receipt of metadataReceiptPrefixes) {
+    if (!path.startsWith(receipt)) continue
+    const slot = path.slice(receipt.length)
+    if (!slot.startsWith(slotPrefix)) return undefined
+    const rest = slot.slice(slotPrefix.length)
+    const dot = rest.indexOf('.')
+    const raw = dot < 0 ? rest : rest.slice(0, dot)
+    if (!/^\d+$/.test(raw)) return undefined
+    const index = Number(raw)
+    if (!Number.isSafeInteger(index)) return undefined
+    return {
+      prefix: `${receipt}${slotPrefix}`,
+      index,
+      suffix: dot < 0 ? '' : rest.slice(dot),
+    }
+  }
+  return undefined
+}
+
 /** Paint/stroke/effect bindings are index-addressed. Deleting or moving a row
  * must move the binding with that row instead of silently retargeting its
  * peer (`fills.0.color` would otherwise become the color of the next fill). */
@@ -87,18 +115,30 @@ function remapIndexedBindings(
   let changed = false
   for (const [path, id] of Object.entries(node.bindings)) {
     const parsed = indexedBinding(path, prefix)
-    if (!parsed) {
-      next[path] = id
+    if (parsed) {
+      const target = index(parsed.index)
+      if (target === undefined) {
+        changed = true
+        continue
+      }
+      const mapped = `${prefix}${target}${parsed.suffix}`
+      if (mapped !== path || target !== parsed.index) changed = true
+      next[mapped] = id
       continue
     }
-    const target = index(parsed.index)
-    if (target === undefined) {
-      changed = true
+    const receipt = indexedReceiptBinding(path, field)
+    if (receipt) {
+      const target = index(receipt.index)
+      if (target === undefined) {
+        changed = true
+        continue
+      }
+      const mapped = `${receipt.prefix}${target}${receipt.suffix}`
+      if (mapped !== path || target !== receipt.index) changed = true
+      next[mapped] = id
       continue
     }
-    const mapped = `${prefix}${target}${parsed.suffix}`
-    if (mapped !== path || target !== parsed.index) changed = true
-    next[mapped] = id
+    next[path] = id
   }
   if (!changed && Object.keys(next).length === Object.keys(node.bindings).length) return
   if (Object.keys(next).length) node.bindings = next
@@ -125,20 +165,31 @@ function duplicateIndexedBindings(
   let changed = false
   for (const [path, id] of Object.entries(node.bindings)) {
     const parsed = indexedBinding(path, prefix)
-    if (!parsed) {
-      next[path] = id
+    if (parsed) {
+      if (parsed.index === index) {
+        next[path] = id
+        copied.push([`${prefix}${index + 1}${parsed.suffix}`, id])
+      } else if (parsed.index > index) {
+        next[`${prefix}${parsed.index + 1}${parsed.suffix}`] = id
+        changed = true
+      } else next[path] = id
       continue
     }
-    if (parsed.index === index) {
-      next[path] = id
-      copied.push([parsed.suffix, id])
-    } else if (parsed.index > index) {
-      next[`${prefix}${parsed.index + 1}${parsed.suffix}`] = id
-      changed = true
-    } else next[path] = id
+    const receipt = indexedReceiptBinding(path, field)
+    if (receipt) {
+      if (receipt.index === index) {
+        next[path] = id
+        copied.push([`${receipt.prefix}${index + 1}${receipt.suffix}`, id])
+      } else if (receipt.index > index) {
+        next[`${receipt.prefix}${receipt.index + 1}${receipt.suffix}`] = id
+        changed = true
+      } else next[path] = id
+      continue
+    }
+    next[path] = id
   }
   if (copied.length) changed = true
-  for (const [suffix, id] of copied) next[`${prefix}${index + 1}${suffix}`] = id
+  for (const [path, id] of copied) next[path] = id
   if (!changed) return
   if (Object.keys(next).length) node.bindings = next
   else delete node.bindings
@@ -148,20 +199,181 @@ function paintStopPrefix(field: PaintRowField, index: number) {
   return field === 'fills' ? `fills.${index}.stops.` : `strokes.${index}.paint.stops.`
 }
 
+/** Identity-preserving old→new stop index mapping for stop binding edits.
+ * Reference equality covers unchanged stops after sort/delete/append, flip is
+ * detected by the mirrored offset/color sequence, and the remaining ordered
+ * matches cover in-place color/position edits without moving a binding onto a
+ * new or deleted stop. */
+function stopMoveMap(
+  previous: Paint['stops'],
+  next: Paint['stops'],
+): Map<number, number> {
+  const map = new Map<number, number>()
+  const used = new Set<number>()
+  const reversed = previous.length > 0 && previous.length === next.length &&
+    previous.every((stop, i) => {
+      const candidate = next[previous.length - 1 - i]
+      const mirrored = Math.max(0, Math.min(1, Number((1 - stop.offset).toFixed(6))))
+      return candidate?.color === stop.color && Math.abs(candidate.offset - mirrored) <= 1e-6
+    })
+  if (reversed) {
+    previous.forEach((_, i) => map.set(i, previous.length - 1 - i))
+    return map
+  }
+  const take = (oldIndex: number, newIndex: number) => {
+    map.set(oldIndex, newIndex)
+    used.add(newIndex)
+  }
+  previous.forEach((stop, i) => {
+    const j = next.findIndex((candidate, k) => !used.has(k) && candidate === stop)
+    if (j >= 0) take(i, j)
+  })
+  previous.forEach((stop, i) => {
+    if (map.has(i)) return
+    const j = next.findIndex((candidate, k) =>
+      !used.has(k) && candidate.color === stop.color && Math.abs(candidate.offset - stop.offset) <= 1e-9)
+    if (j >= 0) take(i, j)
+  })
+  previous.forEach((stop, i) => {
+    if (map.has(i)) return
+    const candidates = next
+      .map((candidate, k) => ({ candidate, k }))
+      .filter(({ candidate, k }) => !used.has(k) && candidate.color === stop.color)
+    if (candidates.length === 1) take(i, candidates[0].k)
+  })
+  const unmatchedOld = previous.map((_, i) => i).filter(i => !map.has(i))
+  const unmatchedNew = next.map((_, i) => i).filter(i => !used.has(i))
+  if (unmatchedOld.length === 1 && unmatchedNew.length === 1 && previous.length === next.length) {
+    take(unmatchedOld[0], unmatchedNew[0])
+    return map
+  }
+  for (const i of unmatchedOld) {
+    if (!used.has(i) && next[i] && !used.has(i) &&
+        (next[i].color === previous[i].color || Math.abs(next[i].offset - previous[i].offset) <= 1e-9)) {
+      take(i, i)
+    }
+  }
+  return map
+}
+
+function remapMetadataStopBindings(
+  bindings: Record<string, unknown>,
+  field: PaintRowField,
+  paintIndex: number,
+  mapping: Map<number, number>,
+): boolean {
+  const slotPrefix = field === 'fills'
+    ? `fill.${paintIndex}.stop.`
+    : `border.${paintIndex}.stop.`
+  const receiptPrefixes = ['sketchSwatchID.', 'sketchAdaptableColor.', 'sketchColorModel.']
+  const next: Record<string, unknown> = {}
+  let changed = false
+  for (const [key, value] of Object.entries(bindings)) {
+    let matched = false
+    for (const receipt of receiptPrefixes) {
+      if (!key.startsWith(receipt + slotPrefix)) continue
+      matched = true
+      const raw = key.slice((receipt + slotPrefix).length)
+      const old = Number(raw)
+      if (!/^\d+$/.test(raw) || !Number.isSafeInteger(old)) {
+        changed = true
+        break
+      }
+      const target = mapping.get(old)
+      if (target === undefined) {
+        changed = true
+        break
+      }
+      const mapped = `${receipt}${slotPrefix}${target}`
+      if (mapped !== key) changed = true
+      next[mapped] = value
+      break
+    }
+    if (!matched) next[key] = value
+  }
+  if (changed) {
+    for (const key of Object.keys(bindings)) delete bindings[key]
+    Object.assign(bindings, next)
+  }
+  return changed
+}
+
 /** Remove gradient stop bindings that no longer address a live stop when a
- * paint changes kind, loses stops, or a row is removed. */
-export function reconcilePaintRowBindings(node: DesignNode, field: PaintRowField, index: number) {
+ * paint changes kind, loses stops, or a row is removed. When `previousStops`
+ * is supplied, surviving stop bindings follow their stop's identity across
+ * reorder, flip, delete and insertion instead of remaining on a raw index. */
+export function reconcilePaintRowBindings(
+  node: DesignNode,
+  field: PaintRowField,
+  index: number,
+  previousStops?: Paint['stops'],
+  document?: import('./model').DesignDocument,
+) {
   const paint = field === 'fills' ? node.fills[index] : node.strokes[index]?.paint
   if (!paint) return
   const prefix = paintStopPrefix(field, index)
   const gradient = ['linear', 'radial', 'angular', 'diamond'].includes(paint.kind)
-  const stopLimit = gradient ? (paint.stops?.length ?? 0) : 0
-  removeBindingsWhere(node, path => {
-    if (!path.startsWith(prefix)) return false
-    const raw = path.slice(prefix.length).split('.')[0]
-    const stop = Number(raw)
-    return !/^\d+$/.test(raw) || !Number.isSafeInteger(stop) || stop >= stopLimit
-  })
+  const stops = gradient ? (paint.stops ?? []) : []
+  const stopLimit = stops.length
+  const mapping = previousStops ? stopMoveMap(previousStops, stops) : undefined
+  const previousLimit = mapping ? previousStops?.length ?? 0 : stopLimit
+  if (node.bindings) {
+    const next: Record<string, string> = {}
+    let changed = false
+    for (const [path, id] of Object.entries(node.bindings)) {
+      if (!path.startsWith(prefix)) {
+        next[path] = id
+        continue
+      }
+      const rest = path.slice(prefix.length)
+      const dot = rest.indexOf('.')
+      const raw = dot < 0 ? rest : rest.slice(0, dot)
+      const suffix = dot < 0 ? '' : rest.slice(dot)
+      const old = Number(raw)
+      if (!/^\d+$/.test(raw) || !Number.isSafeInteger(old) || old >= previousLimit) {
+        changed = true
+        continue
+      }
+      const target = mapping ? mapping.get(old) : old
+      if (target === undefined || target >= stopLimit) {
+        changed = true
+        continue
+      }
+      const mapped = `${prefix}${target}${suffix}`
+      if (mapped !== path) changed = true
+      next[mapped] = id
+    }
+    if (changed) {
+      if (Object.keys(next).length) node.bindings = next
+      else delete node.bindings
+    }
+  }
+  if (mapping && node.bindings) remapMetadataStopBindings(node.bindings, field, index, mapping)
+  if (mapping && document) {
+    const metadata = document.designSystem?.sketchContainers?.nodeMetadata as
+      Record<string, { bindings?: Record<string, string> }> | undefined
+    const entry = metadata?.[node.id]?.bindings
+    if (entry) {
+      remapMetadataStopBindings(entry, field, index, mapping)
+      if (!Object.keys(entry).length) delete metadata![node.id].bindings
+    }
+  }
+}
+
+/** Attach stop-binding remapping to a previewed paint patch without mutating
+ * the source node, so committing a drag preserves gradient variable links. */
+export function reconcileStopPreviewPatch(
+  node: DesignNode,
+  field: PaintRowField,
+  index: number,
+  patch: Partial<DesignNode>,
+): Partial<DesignNode> {
+  const previousStops = field === 'fills' ? node.fills[index]?.stops : node.strokes[index]?.paint.stops
+  const paints = field === 'fills' ? patch.fills : patch.strokes
+  if (!paints || !previousStops || !node.bindings) return patch
+  const preview: DesignNode = { ...node, ...patch, bindings: { ...node.bindings } }
+  reconcilePaintRowBindings(preview, field, index, previousStops)
+  return { ...patch, bindings: preview.bindings }
 }
 
 /** Drop bindings whose indexed row/stop no longer exists after structural edits. */

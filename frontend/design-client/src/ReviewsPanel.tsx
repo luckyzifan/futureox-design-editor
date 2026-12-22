@@ -169,7 +169,7 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
     [editedMap, setEditedMap] = useState<Record<string, number>>(() => loadReviewEditedMap())
   const resolved = sketch ? sketchResolved : figmaResolved
   const reviewKindAllowed = (r: LocalReview) =>
-    sketch ? (r.kind === 'comment' ? sketchComments : true) : (r.kind === 'comment' ? figmaComments : figmaAnnotations)
+    sketch ? r.kind === 'comment' && sketchComments : (r.kind === 'comment' ? figmaComments : figmaAnnotations)
   const reviewVisible = (r: LocalReview, showResolved = resolved) => {
     if (pageScope === 'current' && r.pageId !== s.page) return false
     if (!reviewKindAllowed(r)) return false
@@ -181,7 +181,7 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
   }
   const selectedReview = s.doc.reviews?.find((r) => r.id === s.commentSelection)
   const current = selectedReview && reviewVisible(selectedReview) ? selectedReview : undefined
-  const draft = s.commentDraft
+  const draft = sketch && s.commentDraft?.kind === 'annotation' ? undefined : s.commentDraft
   function setResolved(on: boolean) {
     interfacePreference.set(sketch ? { sketchResolved: on } : { figmaResolved: on })
     setStatusFilter(on ? 'all' : 'open')
@@ -210,7 +210,7 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
       }),
     [editor],
   )
-  const isAnnotation = draft ? draft.kind === 'annotation' : current ? current.kind === 'annotation' : s.tool === 'annotate'
+  const isAnnotation = !sketch && (draft ? draft.kind === 'annotation' : current ? current.kind === 'annotation' : s.tool === 'annotate')
   useEffect(() => {
     setText('')
     setEditingMessageId(null)
@@ -220,11 +220,12 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
     () => new Map(s.doc.pages.map(p => [p.id, p.name])),
     [s.doc.pages],
   )
+  const activeKindFilter = sketch && kindFilter === 'annotation' ? 'all' : kindFilter
   const filteredReviews = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
     return (s.doc.reviews || []).filter(r => {
       if (!reviewVisible(r)) return false
-      if (kindFilter !== 'all' && r.kind !== kindFilter) return false
+      if (activeKindFilter !== 'all' && r.kind !== activeKindFilter) return false
       if (q) {
         const hit = r.messages.some(
           m => m.text.toLowerCase().includes(q) || m.author.toLowerCase().includes(q),
@@ -233,7 +234,7 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
       }
       return true
     })
-  }, [s.doc.reviews, s.page, pageScope, statusFilter, resolved, kindFilter, searchQuery, sketch, sketchComments, figmaComments, figmaAnnotations])
+  }, [s.doc.reviews, s.page, pageScope, statusFilter, resolved, activeKindFilter, searchQuery, sketch, sketchComments, figmaComments, figmaAnnotations])
   const close = () => {
     if (!commitPendingEdits(editor)) return
     editor.set({ tool: 'select', commentDraft: undefined, commentSelection: undefined })
@@ -373,12 +374,12 @@ export function ReviewsPanel({ editor }: { editor: Editor }) {
           ))}
         </div>
         <div role="group" aria-label={tx('类型筛选', 'Kind filter')} className="review-filter-row">
-          {(['all', 'comment', 'annotation'] as const).map(kind => (
+          {(sketch ? (['all', 'comment'] as const) : (['all', 'comment', 'annotation'] as const)).map(kind => (
             <button
               key={kind}
               type="button"
               className="review-filter"
-              aria-pressed={kindFilter === kind}
+              aria-pressed={activeKindFilter === kind}
               onClick={() => setKindFilter(kind)}
             >
               {kind === 'all' ? tx('全部类型', 'All types') : kind === 'comment' ? tx('评论', 'Comments') : tx('标注', 'Annotations')}

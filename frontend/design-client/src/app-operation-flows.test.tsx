@@ -2459,6 +2459,32 @@ test('native undo finalizes only the owned keyboard nudge, while modal text comm
   expect(performTextCommand).toHaveBeenCalledTimes(7)
 })
 
+test('#5215 a page-row click during a live canvas transaction is not swallowed by App capture and switches pages', async () => {
+  applyInterfaceLayout('sketch')
+  await render()
+  await act(async () => {
+    editor!.addPage()
+    const second = editor!.state.doc.pages[1]
+    editor!.renamePage('Cover', second.id)
+    editor!.switchPage(editor!.state.doc.pages[0].id)
+    const shape = editor!.add('rectangle', { x: 10, y: 10, width: 80, height: 60 })
+    editor!.begin('drag')
+    editor!.preview({ [shape]: { width: 120 } })
+  })
+  expect(editor!.interactionActive).toBe(true)
+  const target = editor!.state.doc.pages[1].id
+  const coverButton = document.querySelector<HTMLButtonElement>(`[data-layer-drop-page="${target}"] button.page`)!
+  const pointerDown = new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 })
+  await act(async () => { coverButton.dispatchEvent(pointerDown) })
+  expect(pointerDown.defaultPrevented).toBe(false)
+  await act(async () => { coverButton.click() })
+  expect(editor!.state.page).toBe(target)
+  expect(editor!.interactionActive).toBe(false)
+  expect(document.querySelector('[aria-current="page"]')?.textContent).toContain('Cover')
+  expect(editor!.state.doc.pages[0].children).toHaveLength(1)
+  expect(editor!.state.doc.pages[1].children).toHaveLength(0)
+})
+
 test('mounted App workspace tabs preserve section on pending-input veto, busy state and active interaction', async () => {
   const { registerPendingEdit } = await import('./pending-edits')
   await render(); expect(editor).toBeDefined()
@@ -2870,7 +2896,7 @@ test('layout round trip retains the layers, inspector, canvas, page and history'
   const inspectorHost = document.querySelector('[data-workspace-host="figma-inspector"]')
   const figmaTools = document.querySelector('.figma-workspace-tools')
   await act(async () => document.querySelector<HTMLButtonElement>('.menu-scrim')!.click())
-  await key('ß', { code: 'KeyS', altKey: true, metaKey: true })
+  await key('Í', { code: 'KeyS', altKey: true, metaKey: true, shiftKey: true })
   expect(document.querySelector('.figma-file-menu')).toBeNull()
   expect(document.querySelector('.workspace-rail')).toBeNull()
   expect(document.querySelector('[data-workspace-host="sketch-layers"]')).toBe(layersHost)

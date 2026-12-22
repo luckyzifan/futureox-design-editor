@@ -16,7 +16,9 @@ import {
 import { createPluginRuntimeNetwork, isPublicHttpsUrl } from './plugin-ui-network.mjs'
 import { normalizeSafeExternalUrl } from './security.mjs'
 
-// Catalog entries and redirects are untrusted. Only the desktop host chooses download origins.
+// Catalog entries and redirects are untrusted. Each catalog request is scoped
+// to the exact public HTTPS origin of the host-selected catalog/appcast/download
+// URL, plus these fixed host-owned origins for GitHub sources and redirects.
 const CATALOG_ORIGINS = Object.freeze([
   'https://raw.githubusercontent.com',
   'https://github.com',
@@ -28,6 +30,9 @@ export const PLUGIN_CATALOG_MAX_ITEMS = 600
 export const PLUGIN_CATALOG_TTL_MS = 5 * 60 * 1000
 const CATALOG_SOURCE_BYTES = 1024 * 1024
 const APPCAST_BYTES = 64 * 1024
+const RELEASE_DISCOVERY_BYTES = 512 * 1024
+const RELEASE_TAG_LIMIT = 3
+const RELEASE_ASSET_LIMIT = 4
 const CATALOG_DOWNLOAD_TIMEOUT_MS = 20_000
 const CATALOG_REDIRECT_LIMIT = 3
 const FIELD_BYTES = { title: 200, description: 600, author: 120, version: 80, updated: 80, license: 120, url: 600 }
@@ -437,6 +442,113 @@ function extractAppcastDownloadUrl(text) {
   return undefined
 }
 
+function releaseTagFromUrl(value, repo) {
+  const safe = safePublicHttpsUrl(value, 1000)
+  if (!safe) return undefined
+  let url
+  try { url = new URL(safe) } catch { return undefined }
+  if (url.hostname.toLowerCase() !== 'github.com') return undefined
+  const parts = url.pathname.split('/').filter(Boolean)
+  if (parts.length !== 5 || parts[2] !== 'releases' || parts[3] !== 'tag') return undefined
+  let owner, name, tag
+  try {
+    owner = decodeURIComponent(parts[0]).toLowerCase()
+    name = decodeURIComponent(parts[1]).toLowerCase()
+    tag = decodeURIComponent(parts[4])
+  } catch { return undefined }
+  if (owner !== repo.owner.toLowerCase() || name !== repo.repo.toLowerCase()) return undefined
+  if (!tag || tag.length > 200 || tag === '.' || tag === '..' || tag.includes('/') || tag.includes('\\') || CONTROL_RE.test(tag)) {
+    return undefined
+  }
+  return tag
+}
+
+function latestReleaseTags(atom, repo) {
+  const tags = []
+  const entryRe = /<entry\b[^>]*>([\s\S]*?)<\/entry>/gi
+  let entry
+  while (tags.length < RELEASE_TAG_LIMIT && (entry = entryRe.exec(atom))) {
+    const linkRe = /<link\b[^>]*>/gi
+    let link
+    while ((link = linkRe.exec(entry[1]))) {
+      const href = /\bhref\s*=\s*(?:"([^"]+)"|'([^']+)')/i.exec(link[0])
+      if (!href) continue
+      const tag = releaseTagFromUrl(decodeXmlEntities(href[1] ?? href[2] ?? ''), repo)
+      if (tag && !tags.includes(tag)) {
+        tags.push(tag)
+        break
+      }
+    }
+  }
+  return tags
+}
+
+function releaseZipAssetUrls(html, repo, tag) {
+  const urls = []
+  const hrefRe = /\bhref\s*=\s*(?:"([^"]+)"|'([^']+)')/gi
+  let match
+  while (urls.length < RELEASE_ASSET_LIMIT && (match = hrefRe.exec(html))) {
+    const raw = decodeXmlEntities(match[1] ?? match[2] ?? '').trim()
+    if (!raw || raw.length > 1000) continue
+    let url
+    try {
+      url = new URL(raw.startsWith('/') ? `https://github.com${raw}` : raw, `https://github.com/${repo.owner}/${repo.repo}/releases/expanded_assets/`)
+    } catch { continue }
+    if (url.hostname.toLowerCase() !== 'github.com') continue
+    const parts = url.pathname.split('/').filter(Boolean)
+    if (parts.length !== 6 || parts[2] !== 'releases' || parts[3] !== 'download') continue
+    let owner, name, assetTag, assetName
+    try {
+      owner = decodeURIComponent(parts[0]).toLowerCase()
+      name = decodeURIComponent(parts[1]).toLowerCase()
+      assetTag = decodeURIComponent(parts[4])
+      assetName = decodeURIComponent(parts[5])
+    } catch { continue }
+    if (owner !== repo.owner.toLowerCase() || name !== repo.repo.toLowerCase() ||
+        assetTag !== tag || !/\.zip$/i.test(assetName)) continue
+    const safe = safePublicHttpsUrl(url.href, 1000)
+    if (safe && !urls.includes(safe)) urls.push(safe)
+  }
+  return urls
+}
+
+function releaseZipAssetUrlsFromApi(value, repo) {
+  const urls = []
+  const releases = Array.isArray(value) ? value : value && typeof value === 'object' ? [value] : []
+  for (const release of releases.slice(0, RELEASE_TAG_LIMIT)) {
+    if (!release || typeof release !== 'object' || Array.isArray(release)) continue
+    const assets = Array.isArray(release.assets) ? release.assets : []
+    for (const asset of assets) {
+      if (!asset || typeof asset !== 'object' || Array.isArray(asset)) continue
+      const raw = asset.browser_download_url
+      if (typeof raw !== 'string' || raw.length > 1000) continue
+      const safe = safePublicHttpsUrl(raw)
+      if (!safe) continue
+      let url
+      try { url = new URL(safe) } catch { continue }
+      if (url.hostname.toLowerCase() !== 'github.com') continue
+      const parts = url.pathname.split('/').filter(Boolean)
+      if (parts.length !== 6 || parts[2] !== 'releases' || parts[3] !== 'download' || !/\.zip$/i.test(parts[5])) continue
+      let owner, name
+      try {
+        owner = decodeURIComponent(parts[0]).toLowerCase()
+        name = decodeURIComponent(parts[1]).toLowerCase()
+      } catch { continue }
+      if (owner !== repo.owner.toLowerCase() || name !== repo.repo.toLowerCase()) continue
+      if (!urls.includes(safe)) urls.push(safe)
+      if (urls.length >= RELEASE_ASSET_LIMIT) return urls
+    }
+  }
+  return urls
+}
+
+function pluginPackageComplete(parsed, files) {
+  if (parsed.native || parsed.sketch) return true
+  if (!files.has(parsed.main)) return false
+  if (parsed.uiFiles) return Object.values(parsed.uiFiles).every(file => files.has(file))
+  return parsed.ui === undefined || files.has(parsed.ui)
+}
+
 function validateSource(source) {
   if (source !== 'sketch' && source !== 'figma') throw catalogError('PLUGIN_CATALOG_INVALID')
   return source
@@ -591,11 +703,18 @@ export function createPluginCatalog({
   const cache = new Map()
   const pendingLoads = new Map()
 
+  function catalogRequestOrigins(url) {
+    let host
+    try { host = new URL(url).hostname.toLowerCase() } catch { host = '' }
+    if (!host) return CATALOG_ORIGINS
+    return [...new Set([`https://${host}`, ...CATALOG_ORIGINS])]
+  }
+
   async function fetchBytes(url, { maxBytes, failureCode }) {
     if (typeof url !== 'string' || !isPublicHttpsUrl(url)) throw catalogError(failureCode)
     let result
     try {
-      result = await network.fetch({ url, method: 'GET' }, CATALOG_ORIGINS)
+      result = await network.fetch({ url, method: 'GET' }, catalogRequestOrigins(url))
     } catch (error) {
       if (isCatalogError(error)) throw error
       if (error?.code === 'PLUGIN_NETWORK_DENIED') throw catalogError('PLUGIN_CATALOG_NETWORK_DENIED')
@@ -611,6 +730,74 @@ export function createPluginCatalog({
     const bytes = Buffer.from(result.base64, 'base64')
     if (bytes.length > maxBytes) throw catalogError(failureCode)
     return bytes
+  }
+
+  // Some Figma catalog repositories publish built bundles only as GitHub
+  // release assets while HEAD contains unbuilt sources. When the archive is
+  // missing its declared entry/UI, prefer a bounded release archive from the
+  // same repository and manifest id. Discovery uses public github.com release
+  // pages with a bounded unauthenticated API fallback; any failure stays on
+  // the source tree.
+  async function fetchPublishedRelease(repo, expectedId) {
+    const loadAsset = async url => {
+      try {
+        const bytes = await fetchBytes(url, { maxBytes: PLUGIN_ZIP_BYTES, failureCode: 'PLUGIN_CATALOG_DOWNLOAD' })
+        const prepared = prepareArchive(extractPluginArchiveBytes(bytes), repo.path)
+        if (prepared.parsed.id !== expectedId || prepared.parsed.sketch || prepared.parsed.native) return null
+        if (!pluginPackageComplete(prepared.parsed, prepared.files)) return null
+        return prepared
+      } catch { return null }
+    }
+    let tags = []
+    try {
+      const atom = (await fetchBytes(`https://github.com/${repo.owner}/${repo.repo}/releases.atom`, {
+        maxBytes: RELEASE_DISCOVERY_BYTES,
+        failureCode: 'PLUGIN_CATALOG_NETWORK',
+      })).toString('utf8')
+      tags = latestReleaseTags(atom, repo)
+    } catch { /* Fall through to the bounded GitHub API fallback. */ }
+    let attempts = 0
+    for (const tag of tags) {
+      if (attempts >= RELEASE_ASSET_LIMIT) break
+      let html
+      try {
+        html = (await fetchBytes(`https://github.com/${repo.owner}/${repo.repo}/releases/expanded_assets/${encodeURIComponent(tag)}`, {
+          maxBytes: RELEASE_DISCOVERY_BYTES,
+          failureCode: 'PLUGIN_CATALOG_NETWORK',
+        })).toString('utf8')
+      } catch { continue }
+      for (const url of releaseZipAssetUrls(html, repo, tag)) {
+        if (attempts >= RELEASE_ASSET_LIMIT) break
+        attempts += 1
+        const prepared = await loadAsset(url)
+        if (prepared) return prepared
+      }
+    }
+    if (attempts >= RELEASE_ASSET_LIMIT) return null
+    const apiUrls = [
+      `https://api.github.com/repos/${repo.owner}/${repo.repo}/releases/latest`,
+      `https://api.github.com/repos/${repo.owner}/${repo.repo}/releases?per_page=${RELEASE_TAG_LIMIT}`,
+    ]
+    const seen = new Set()
+    for (const apiUrl of apiUrls) {
+      if (attempts >= RELEASE_ASSET_LIMIT) break
+      let parsed
+      try {
+        parsed = JSON.parse((await fetchBytes(apiUrl, {
+          maxBytes: RELEASE_DISCOVERY_BYTES,
+          failureCode: 'PLUGIN_CATALOG_NETWORK',
+        })).toString('utf8'))
+      } catch { continue }
+      for (const url of releaseZipAssetUrlsFromApi(parsed, repo)) {
+        if (attempts >= RELEASE_ASSET_LIMIT) break
+        if (seen.has(url)) continue
+        seen.add(url)
+        attempts += 1
+        const prepared = await loadAsset(url)
+        if (prepared) return prepared
+      }
+    }
+    return null
   }
 
   async function loadSource(source) {
@@ -707,7 +894,12 @@ export function createPluginCatalog({
     } catch {
       throw catalogError('PLUGIN_CATALOG_ARCHIVE')
     }
-    const { parsed, files } = prepareArchive(entries, entry.githubRepo?.path)
+    let prepared = prepareArchive(entries, entry.githubRepo?.path)
+    if (!pluginPackageComplete(prepared.parsed, prepared.files) && entry.source === 'figma' && entry.githubRepo) {
+      const release = await fetchPublishedRelease(entry.githubRepo, prepared.parsed.id)
+      if (release) prepared = release
+    }
+    const { parsed, files } = prepared
     const pluginsDir = path.join(root, 'plugins')
     await checkExistingPlugins(pluginsDir, folderName, parsed.id)
 

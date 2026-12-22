@@ -429,7 +429,7 @@ var sketch = __webpack_require__(5);
 // we will also need a function to transform an NSArray into a proper JavaScript array
 // the `util` package contains such a function so let's just use it.
 
-var _require = __webpack_require__(6),
+var _require = __webpack_require__(9),
     toArray = _require.toArray;
 
 // ### Defining The Action Handler

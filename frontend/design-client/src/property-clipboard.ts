@@ -15,11 +15,14 @@ import {
   type Sizing,
   type Stroke,
 } from './model'
+import { utf8ByteLength } from './shared/encoding'
 import { cloneValue } from './draft'
+import { equalValue } from './document-patch'
 import { importDesignDependencies, remapDesignDependencies } from './design-system'
 import { clearWholeTextRunColor, importFonts } from './text'
 import { allParents } from './geometry'
 import { isEmbeddedRasterUri } from './embedded-raster'
+import { isRasterReference } from './raster-assets'
 import { hasExtendedPrototypeTriggers, PROTOTYPE_TRIGGER_SCHEMA } from './prototype-triggers'
 import { profileTopology, syncProfileSeamAt } from './stroke-profile'
 import { prototypeInteractionNeedsSchema38 } from './schema-features'
@@ -242,7 +245,7 @@ export function copyProperties(source: DesignDocument, id: string, kind: Propert
 }
 
 export function readProperties(source: string): PropertyClipboardPacket {
-  if (!source.startsWith(PROPERTY_PREFIX) || new TextEncoder().encode(source).byteLength > 32 * 1024 * 1024)
+  if (!source.startsWith(PROPERTY_PREFIX) || utf8ByteLength(source) > 32 * 1024 * 1024)
     throw Error('无效的属性剪贴板')
   const packet = JSON.parse(source.slice(PROPERTY_PREFIX.length))
   if (packet.format !== 'futureox-desgin-properties' || packet.version !== 1 || !['all', 'fills', 'strokes', 'effects'].includes(packet.kind))
@@ -583,9 +586,10 @@ export function pasteProperties(
   }
 }
 
-/** Append an embedded raster image URI as a new image fill on every target node. */
+/** Append an embedded raster image URI or document-local `fd-raster:` reference
+ * as a new image fill on every target node. */
 export function pasteImageAsFill(target: DesignDocument, ids: string[], imageUri: string) {
-  if (!isEmbeddedRasterUri(imageUri)) throw Error('剪贴板图片格式不支持')
+  if (!isRasterReference(imageUri) && !isEmbeddedRasterUri(imageUri)) throw Error('剪贴板图片格式不支持')
   for (const id of ids) {
     const n = target.nodes[id]
     if (!n) throw Error('粘贴目标已移除')
@@ -706,6 +710,7 @@ export function pasteSelectiveProperties(
   if (mode === 'image-as-fill') {
     const imageFill = source.fills.find(f => f.kind === 'image' && !!f.image)
     if (!imageFill?.image) throw Error('剪贴板中没有可用的图像')
+    copyReferencedRasterAssets(target, packet.document, [source])
     pasteImageAsFill(target, ids, imageFill.image)
     return
   }
@@ -760,6 +765,14 @@ export function pasteSelectiveProperties(
       }
       if (n.kind === 'text') clearWholeTextRunColor(n)
       if (source.variableModes) n.variableModes = { ...n.variableModes, ...cloneValue(source.variableModes) }
+      if (n.styleRefs?.fills) {
+        const linked = target.designSystem?.styles[n.styleRefs.fills]
+        if (source.sketchLayerStyleOverridden || linked?.kind !== 'paint' ||
+            !equalValue(n.fills, linked.value)) {
+          n.sketchLayerStyleOverridden = true
+          if (target.schemaVersion < 26) target.schemaVersion = 26
+        }
+      } else delete n.sketchLayerStyleOverridden
       promoteSchemaForNode(target, n, ['fills'])
     }
     return

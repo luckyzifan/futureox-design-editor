@@ -1,4 +1,5 @@
 import { materializeGroupContent, applyInferredFrame, applyInferredHierarchyToFrame, autoLayoutWrapperName, type InferredHierarchyNode } from './inferred-frame-layout'
+import { utf8ByteLength } from './shared/encoding'
 import { freehandRecipe } from './freehand-placement'; import { resourceLimits } from './resource-budget'
 import { serializeDocumentJson } from './document-compact-json'
 import { pointNetworkPatch } from './vector-point-corners'
@@ -61,7 +62,7 @@ import { isEffectivelyLocked } from './layer-lock'
 import { interfacePreference, type UiMode } from './interface-preference'
 import { sketchSourceDisabledFields, sketchSourcePropertyFilter } from './sketch-source-overrides'
 import { CameraState, savedCamera } from './camera-state'
-import { zoomAt } from './canvas-camera'
+import { fitBounds, zoomAt } from './canvas-camera'
 import {
   type AutoLayout, type ComponentProperty, type DesignDocument, type DesignNode, type Kind, type Matrix, type Network, type Point,
   blank, container, copyName, defaultLayout, defaultSizing, defaultTextStyle, demo, duplicateName, hasExtendedPrototypeTriggers, hasGradientBlur,
@@ -2433,6 +2434,8 @@ export class Editor {
       page: tabPage ?? visiblePage(saved?.pageId) ?? (preserveView ? visiblePage(previous.page) : undefined)
         ?? visiblePage(archivedPage) ?? visiblePages[0]?.id ?? doc.pages[0].id,
       selection:preserveView?previous.selection.filter(id=>!!doc.nodes[id]):tabSelection,
+      editingVertex: null,
+      editingVertices: [],
       alignmentReference: undefined,
       frameCrop: null,
       outlines: false,
@@ -3359,8 +3362,10 @@ export class Editor {
     while (parents.has(page)) page = parents.get(page)!
     this.switchPage(page)
     this.select([target])
-    const m = worldMatrix(this.state.doc, target)
-    this.set({ view: { x: 60 - m[4], y: 60 - m[5], zoom: 1 } })
+    const node = this.state.doc.nodes[target]
+    const matrix = worldMatrix(this.state.doc, target)
+    const box = bounds(boxPoints({ x: 0, y: 0, width: node.width, height: node.height }).map(point => apply(matrix, point)))
+    this.set({ view: fitBounds(box, this.viewportSize(), { padding: 60, maxZoom: 1 }) })
   }
   /** Page topology must never be folded into a captured gesture's preview base.
    * Match PageList admission, and recheck after flushing recoverable input. */
@@ -3506,18 +3511,31 @@ export class Editor {
   }
   switchPage(page: string) {
     const action = beginEditorAction(this, CanvasAction.page, ActionSource.unknown, 214)
+    const en = interfacePreference.getSnapshot().locale === 'en'
+    const fail = (reason: 'missing' | 'changed' | 'retained') => {
+      action.result(reason === 'changed' ? ActionOutcome.cancelled : ActionOutcome.blocked,
+        reason === 'missing' ? ActionReason.noTarget : reason === 'changed' ? ActionReason.superseded : ActionReason.validation)
+      this.notify(en
+        ? reason === 'missing' ? 'The page does not exist or cannot be activated'
+          : reason === 'changed' ? 'The document changed before the page switch; try again'
+            : 'The page could not be switched; finish the current input or operation and try again'
+        : reason === 'missing' ? '页面不存在，无法切换'
+          : reason === 'changed' ? '文档在切换页面时已变化，无法切换，请重试'
+            : '无法切换页面；请完成当前输入或操作后重试')
+      return false
+    }
     try {
     const session = this.sessionGeneration, documentId = this.state.doc.id
     const ownsDocument = () => this.sessionGeneration === session && this.state.doc.id === documentId
-    if (!canActivatePage(this.state.doc, page)) { action.result(ActionOutcome.blocked, ActionReason.noTarget); return false }
+    if (!canActivatePage(this.state.doc, page)) return fail('missing')
     if (!commitPendingEdits(this) || !this.settleOwnedPropertyPreview('navigation')) { action.result(ActionOutcome.blocked, ActionReason.validation); return false }
     // Draft commit callbacks may replace the document. Revalidate before rollback.
-    if (!ownsDocument()) { action.result(ActionOutcome.cancelled, ActionReason.superseded); return false }
-    if (!canActivatePage(this.state.doc, page)) { action.result(ActionOutcome.blocked, ActionReason.noTarget); return false }
+    if (!ownsDocument()) return fail('changed')
+    if (!canActivatePage(this.state.doc, page)) return fail('missing')
     this.cancel()
     // Cancellation publishes synchronously; a subscriber can adopt a new session
     // or remove the target. Never carry the old navigation across that boundary.
-    if (!ownsDocument() || !canActivatePage(this.state.doc, page)) { action.result(ActionOutcome.cancelled, ActionReason.superseded); return false }
+    if (!ownsDocument() || !canActivatePage(this.state.doc, page)) return fail('changed')
     this.repeatedDuplicate = null
     if (page !== this.state.page) {
       const outgoing = savedCamera(this.temporaryZoom?.view ?? this.effectiveView()) ?? this.state.view
@@ -3543,7 +3561,12 @@ export class Editor {
     } else {
       this.set({ page, selection: this.selectionOnPage(this.state.doc, page, this.state.selection), editingVertex: null })
     }
-    return ownsDocument() && this.state.page === page
+    if (!ownsDocument()) return fail('changed')
+    // setState's navigation guard can retain an older page when a synchronous
+    // commit callback changed state mid-flight. Report it instead of returning
+    // a silent false that leaves the page-list row looking pending.
+    if (this.state.page !== page) return fail('retained')
+    return true
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }
   }
@@ -3591,9 +3614,11 @@ export class Editor {
           if (this.state.doc !== base || this.sessionGeneration !== session || this.state.version !== revision)
             throw new SelectionCommandError('superseded', 'Selection owner changed before boolean grouping')
           if (mask) {
-            draft.nodes[plan.wrap.ids[0]].mask = true
+            const maskNode = draft.nodes[plan.wrap.ids[0]]
+            maskNode.mask = true
+            if (maskNode.maskChain === 'break') delete maskNode.maskChain
             if (interfacePreference.getSnapshot().uiMode === 'sketch') {
-              draft.nodes[plan.wrap.ids[0]].maskType ??= 'shape'
+              maskNode.maskType ??= 'shape'
               if (draft.schemaVersion < 4) draft.schemaVersion = 4
             }
           }
@@ -3630,12 +3655,14 @@ export class Editor {
         if (this.state.doc !== base || this.sessionGeneration !== session || this.state.version !== revision)
           throw new SelectionCommandError('superseded', 'Selection owner changed before grouping')
         if (mask) {
-          draft.nodes[plan.ids[0]].mask = true
+          const maskNode = draft.nodes[plan.ids[0]]
+          maskNode.mask = true
+          if (maskNode.maskChain === 'break') delete maskNode.maskChain
           if (interfacePreference.getSnapshot().uiMode === 'sketch') {
-            draft.nodes[plan.ids[0]].maskType ??= 'shape'
+            maskNode.maskType ??= 'shape'
             if (draft.schemaVersion < 4) draft.schemaVersion = 4
           } else {
-            draft.nodes[plan.ids[0]].maskType ??= 'alpha'
+            maskNode.maskType ??= 'alpha'
             if (draft.schemaVersion < 4) draft.schemaVersion = 4
           }
         }
@@ -3909,7 +3936,7 @@ export class Editor {
       this.clipboard.document.id === this.state.doc.id
   }
   importClipboard(source: string) {
-    if (new TextEncoder().encode(source).byteLength > resourceLimits().maxClipboardPacketBytes) throw new Error(`剪贴板超过 ${Math.round(resourceLimits().maxClipboardPacketBytes / 1024 / 1024)} MiB`)
+    if (utf8ByteLength(source) > resourceLimits().maxClipboardPacketBytes) throw new Error(`剪贴板超过 ${Math.round(resourceLimits().maxClipboardPacketBytes / 1024 / 1024)} MiB`)
     const value = JSON.parse(source)
     if (value?.format !== 'forma-nodes' || value.version !== 1 || !Array.isArray(value.roots) ||
         !value.roots.length || value.roots.some((id: unknown) => typeof id !== 'string')) throw new Error('不支持的图层剪贴板')
@@ -5124,8 +5151,10 @@ export class Editor {
       const { bounds: box, geometry } = kernelPrepareVectorOffset(source, offset, false)
       const baked = cloneValue(source)
       baked.kind = 'vector'
-      baked.width = box.width
-      baked.height = box.height
+      // A horizontal or vertical line offsets to a zero-extent axis; the
+      // document validator requires strictly positive frame extents.
+      baked.width = Math.max(box.width, 1e-6)
+      baked.height = Math.max(box.height, 1e-6)
       baked.transform = multiply(source.transform, translate(box.x, box.y))
       baked.vectorGeometry = geometry
       baked.radii = [0, 0, 0, 0]

@@ -1,4 +1,5 @@
 import { validateSketchDataBinding, validateSketchDataCatalog } from './sketch-data-contract'
+import { utf8ByteLength } from './shared/encoding'
 import { graphemeBoundaryChecker } from './intl-text'
 import { validOpenTypeFeature } from './opentype-features'
 import {sourceBitmap} from './source-bitmap'
@@ -6,7 +7,7 @@ import { assertDocumentStructure, documentCapacity } from './document-capacity'
 import { resourceLimits } from './resource-budget'
 import { immutableDocument } from './immutable-document'
 import { validSharedCorners } from './sketch-shared-corners'
-import { GRADIENT_SPREAD_SCHEMA, hasSchema15Features, hasSchema38Features, hasSchema42Features, hasSchema43Features, hasTextRangeAxes, INDIVIDUAL_STROKE_SCHEMA, prototypeNeedsSchema38, supportsIndividualStrokes, TEXT_BASELINE_OFFSET_LIMIT, TEXT_BASELINE_OFFSET_SCHEMA, VERTEX_CORNER_SMOOTHING_SCHEMA } from './schema-features'
+import { GRADIENT_SPREAD_SCHEMA, hasSchema43Features, hasTextRangeAxes, INDIVIDUAL_STROKE_SCHEMA, prototypeNeedsSchema38, schema15AfterNodes, schema15Node, schema38AfterNodes, schema38Node, schema42AfterNodes, schema42Node, supportsIndividualStrokes, TEXT_BASELINE_OFFSET_LIMIT, TEXT_BASELINE_OFFSET_SCHEMA, VERTEX_CORNER_SMOOTHING_SCHEMA } from './schema-features'
 export { GRADIENT_SPREAD_SCHEMA, hasSchema38Features, hasSchema42Features, hasSchema43Features, INDIVIDUAL_STROKE_SCHEMA, prototypeNeedsSchema38, supportsIndividualStrokes, TEXT_BASELINE_OFFSET_LIMIT, TEXT_BASELINE_OFFSET_SCHEMA } from './schema-features'
 import { validateRepeat, validateRepeatDocument, type RepeatTransform } from './repeat-transforms'
 import { hasLogic, validateLogicActions } from './prototype-logic'
@@ -17,7 +18,7 @@ import { validateVectorBrush } from './vector-brush'
 import { validStroke, validProfiles } from './stroke-profile'
 import { validateMotionTracks } from './motion-tracks'
 import type { AnimationClip } from './animation'
-import { validColor, validColorSettings, type ColorSettings } from './color'
+import { defaultColorSettings, validColor, validColorSettings, type ColorSettings } from './color'
 import { isEmbeddedRasterUri } from './embedded-raster'
 import { rasterUri, validateRasterAssets } from './raster-assets'
 import { validate_sketch_srgb_png } from './generated/design-kernel/design_kernel'
@@ -203,26 +204,35 @@ const usesColorControls = (e: Effect) => e.kind === 'color-controls' || e.colorC
 const usesSpatialBlur = (e: Effect) => e.kind === 'gaussian-blur' || e.kind === 'motion-blur'
 const usesZoomBlur = (e: Effect) => e.kind === 'zoom-blur'
 
-function findDocumentEffect(d: DesignDocument, nodes: DesignNode[], match: (e: Effect) => boolean): Effect | undefined {
-  const find = (list: unknown): Effect | undefined => Array.isArray(list) ? list.find(e => e && match(e)) : undefined
-  for (const n of nodes) {
-    if (!n) continue
-    const own = find(n.effects)
-    if (own) return own
-    if (n.instance?.overrides) for (const o of Object.values(n.instance.overrides)) {
-      const effect = find(o.effects)
-      if (effect) return effect
-    }
+const findEffect = (list: unknown, match: (e: Effect) => boolean): Effect | undefined =>
+  Array.isArray(list) ? list.find(e => e && match(e)) : undefined
+/** One node's first effect that matches: its own first, then its overrides'. */
+export function findNodeEffect(n: DesignNode | undefined, match: (e: Effect) => boolean): Effect | undefined {
+  if (!n) return undefined
+  const own = findEffect(n.effects, match)
+  if (own) return own
+  if (n.instance?.overrides) for (const o of Object.values(n.instance.overrides)) {
+    const effect = findEffect(o.effects, match)
+    if (effect) return effect
   }
+  return undefined
+}
+/** findDocumentEffect once no node holds a match: animated keyframes, then shared styles. */
+export function findDocumentEffectAfterNodes(d: DesignDocument, match: (e: Effect) => boolean): Effect | undefined {
   let animated: Effect | undefined
   if (d.animations?.some(clip => clip.tracks.some(track => track.keyframes.some(key => {
-    animated = find(key.value.effects)
+    animated = findEffect(key.value.effects, match)
     return !!animated
   })))) return animated
   for (const style of Object.values(d.designSystem?.styles ?? {})) {
-    const effect = find(style.effects) ?? (style.kind === 'effect' ? find(style.value) : undefined)
+    const effect = findEffect(style.effects, match) ?? (style.kind === 'effect' ? findEffect(style.value, match) : undefined)
     if (effect) return effect
   }
+  return undefined
+}
+function findDocumentEffect(d: DesignDocument, nodes: DesignNode[], match: (e: Effect) => boolean): Effect | undefined {
+  for (const n of nodes) { const effect = findNodeEffect(n, match); if (effect) return effect }
+  return findDocumentEffectAfterNodes(d, match)
 }
 export function hasSchema17Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
   return !!findDocumentEffect(d, nodes, usesColorControls)
@@ -233,39 +243,67 @@ export function hasSchema18Features(d: DesignDocument, nodes = Object.values(d.n
 export function hasSchema19Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
   return !!findDocumentEffect(d, nodes, usesZoomBlur)
 }
+const runs21 = (r: any) => Array.isArray(r) && r.some(run => run && (run.letterSpacing !== undefined || run.lineHeight !== undefined))
+/** The nodes of hasSchema21Features. */
+export function schema21Node(n: DesignNode | undefined): boolean {
+  return !!(runs21(n?.textRuns) || n?.instance?.overrides && Object.values(n.instance.overrides).some(o => runs21(o.textRuns)))
+}
 export function hasSchema21Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
-  const runs = (r: any) => Array.isArray(r) && r.some(run => run && (run.letterSpacing !== undefined || run.lineHeight !== undefined))
-  return nodes.some(n => runs(n?.textRuns) || n?.instance?.overrides && Object.values(n.instance.overrides).some(o => runs(o.textRuns)))
+  return nodes.some(schema21Node)
+}
+const runs27 = (r: any) => Array.isArray(r) && r.some(run => run && run.italic === true)
+/** The nodes of hasSchema27Features. */
+export function schema27Node(n: DesignNode | undefined): boolean {
+  return !!(runs27(n?.textRuns) || n?.instance?.overrides && Object.values(n.instance.overrides).some(o => runs27(o.textRuns)))
 }
 export function hasSchema27Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
-  const runs = (r: any) => Array.isArray(r) && r.some(run => run && run.italic === true)
-  return nodes.some(n => runs(n?.textRuns) || n?.instance?.overrides && Object.values(n.instance.overrides).some(o => runs(o.textRuns)))
+  return nodes.some(schema27Node)
 }
 export function hasSchema22Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
   return nodes.some(node => node?.layout?.reverseFlow === true)
 }
+type WrapStyle37 = { wrapStyle?: unknown; truncation?: unknown; maxLines?: unknown }
+const marked37 = (style: WrapStyle37 | null | undefined) =>
+  !!style && (style.wrapStyle === 'balance' || style.wrapStyle === 'pretty' || style.truncation === 'ending' || style.maxLines !== undefined)
+/** The nodes of hasSchema37Features. */
+export function schema37Node(node: DesignNode | undefined): boolean {
+  return !!(marked37(node?.textStyle) ||
+    node?.instance?.overrides && Object.values(node.instance.overrides).some(override => marked37(override.textStyle as WrapStyle37 | undefined)))
+}
+/** hasSchema37Features once no node carries it. */
+export const schema37AfterNodes = (d: DesignDocument): boolean =>
+  Object.values(d.designSystem?.styles || {}).some(style => style.kind === 'text' && marked37(style.value as WrapStyle37))
 export function hasSchema37Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
-  const marked = (style: { wrapStyle?: unknown; truncation?: unknown; maxLines?: unknown } | null | undefined) =>
-    !!style && (style.wrapStyle === 'balance' || style.wrapStyle === 'pretty' || style.truncation === 'ending' || style.maxLines !== undefined)
-  return nodes.some(node => marked(node?.textStyle) ||
-    node?.instance?.overrides && Object.values(node.instance.overrides).some(override => marked(override.textStyle as { wrapStyle?: unknown; truncation?: unknown; maxLines?: unknown } | undefined)))
-    || Object.values(d.designSystem?.styles || {}).some(style => style.kind === 'text' && marked(style.value as { wrapStyle?: unknown; truncation?: unknown; maxLines?: unknown }))
+  return nodes.some(schema37Node) || schema37AfterNodes(d)
+}
+const listed33 = (style: { list?: unknown; listLevel?: unknown } | null | undefined) =>
+  !!style && (style.list !== undefined || style.listLevel !== undefined)
+const runs33 = (value: unknown) => Array.isArray(value) && value.some(run => listed33(run?.paragraph))
+/** The nodes of hasSchema33Features. */
+export function schema33Node(node: DesignNode | undefined): boolean {
+  return !!(listed33(node?.textStyle) || runs33(node?.textRuns) ||
+    node?.instance?.overrides && Object.values(node.instance.overrides).some(override => listed33(override.textStyle as { list?: unknown } | undefined) || runs33(override.textRuns)))
 }
 export function hasSchema33Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
-  const listed = (style: { list?: unknown; listLevel?: unknown } | null | undefined) =>
-    !!style && (style.list !== undefined || style.listLevel !== undefined)
-  const runs = (value: unknown) => Array.isArray(value) && value.some(run => listed(run?.paragraph))
-  return nodes.some(node => listed(node?.textStyle) || runs(node?.textRuns) ||
-    node?.instance?.overrides && Object.values(node.instance.overrides).some(override => listed(override.textStyle as { list?: unknown } | undefined) || runs(override.textRuns)))
+  return nodes.some(schema33Node)
 }
-export function hasSchema20Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
+const verticalAlign20 = (s: any) => s?.verticalAlign !== undefined && s.verticalAlign !== 'top'
+const paragraph20 = (r: any) => Array.isArray(r) && r.some(r=>r?.paragraph != null)
+/** hasSchema20Features before the nodes: prototype transitions. */
+export function schema20BeforeNodes(d: DesignDocument): boolean {
   const action = (a: import('./prototype').PrototypeAction): boolean => a.transitionStyle !== undefined || !!a.thenActions?.some(action) || !!a.elseActions?.some(action)
-  if (Object.values(d.prototype?.interactions||{}).some(es=>es.some(e=>e.actions.some(action) || !!e.endActions?.some(action)))) return true
-  const style = (s: any) => s?.verticalAlign !== undefined && s.verticalAlign !== 'top'
-  const runs = (r: any) => Array.isArray(r) && r.some(r=>r?.paragraph != null)
-  return nodes.some(n => n && (style(n.textStyle) || runs(n.textRuns) ||
-    (n.instance?.overrides && Object.values(n.instance.overrides).some(o => style(o.textStyle) || runs(o.textRuns)))))
-    || Object.values(d.designSystem?.styles||{}).some(s=>s.kind==='text'&&style(s.value))
+  return Object.values(d.prototype?.interactions||{}).some(es=>es.some(e=>e.actions.some(action) || !!e.endActions?.some(action)))
+}
+/** The nodes of hasSchema20Features. */
+export function schema20Node(n: DesignNode | undefined): boolean {
+  return !!(n && (verticalAlign20(n.textStyle) || paragraph20(n.textRuns) ||
+    (n.instance?.overrides && Object.values(n.instance.overrides).some(o => verticalAlign20(o.textStyle) || paragraph20(o.textRuns)))))
+}
+/** hasSchema20Features once no node carries it. */
+export const schema20AfterNodes = (d: DesignDocument): boolean =>
+  Object.values(d.designSystem?.styles||{}).some(s=>s.kind==='text'&&verticalAlign20(s.value))
+export function hasSchema20Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
+  return schema20BeforeNodes(d) || nodes.some(schema20Node) || schema20AfterNodes(d)
 }
 export type ZoomBlur = {amount:number;center:[number,number]}
 export function validZoomBlur(value:unknown):value is ZoomBlur {
@@ -894,6 +932,8 @@ export type ComponentProperty = {
   preferredValues?: string[]
   /** Per-variant target keys for component-set-level properties (`variantId -> [componentKey, ...]`). */
   variantTargets?: Record<string, string[]>
+  /** Authored per-variant starting values, preserved when a property is created across variants. */
+  variantValues?: Record<string, string | boolean>
   defaultValue: string | boolean
 }
 export type ComponentInstance = {
@@ -1093,10 +1133,20 @@ export function blank(name = '未命名设计'): DesignDocument {
     nodes: {},
   }
 }
-export function blankForLocale(locale: 'zh-CN' | 'en', name?: string): DesignDocument {
-  if (locale !== 'en') return blank(name)
-  const document = blank(name ?? 'Untitled')
-  document.pages[0].name = 'Page 1'
+export function blankForLocale(
+  locale: 'zh-CN' | 'en',
+  name?: string,
+  colorProfile?: 'unmanaged' | 'srgb' | 'display-p3',
+): DesignDocument {
+  const document = locale === 'en' ? blank(name ?? 'Untitled') : blank(name)
+  if (locale === 'en') document.pages[0].name = 'Page 1'
+  if (colorProfile === 'srgb' || colorProfile === 'display-p3') {
+    document.colorManagement = {
+      ...defaultColorSettings(),
+      documentSpace: colorProfile,
+      ...(colorProfile === 'display-p3' ? { compositingSpace: 'display-p3' as const } : {}),
+    }
+  }
   return document
 }
 export function demo(): DesignDocument {
@@ -1226,64 +1276,83 @@ export function copyName(name: string, suffix: string) {
   return result + suffix
 }
 /** Empty node maps are legacy-compatible; an explicit override (even {}) has semantics. */
-export function hasLocalTools(d:DesignDocument, nodes = Object.values(d.nodes)){return !!d.reviews?.length || !!d.designSystem?.annotationCategories?.length || nodes.some(n=>!!n?.board||!!n?.connector||!!n?.textPath||!!n?.pathOffset||n?.kind==='slice'||n?.network?.filledFaces!==undefined||n?.exportSettings?.some(s=>!['png','svg'].includes(s.format)))}
+/** The nodes of hasLocalTools. */
+export function localToolsNode(n: DesignNode | undefined): boolean {
+  return !!n?.board || !!n?.connector || !!n?.textPath || !!n?.pathOffset || n?.kind==='slice' || n?.network?.filledFaces!==undefined ||
+    !!n?.exportSettings?.some(s=>!['png','svg'].includes(s.format))
+}
+export function hasLocalTools(d:DesignDocument, nodes = Object.values(d.nodes)){
+  return !!d.reviews?.length || !!d.designSystem?.annotationCategories?.length || nodes.some(localToolsNode)
+}
 export function hasRulerGuides(d:DesignDocument, nodes = Object.values(d.nodes)){return d.pages.some(p=>!!p.guides?.length)||nodes.some(n=>!!n?.guides?.length)}
 /** Frame guides and prototype overflow are frame-level schema 12 fields. */
 export function hasSchema12FrameProperties(d: Pick<DesignDocument, 'nodes'>, nodes = Object.values(d.nodes)): boolean {
   return nodes.some(n => n?.layoutGrid != null || n?.layoutGrids?.length || n?.prototypeOverflow != null)
 }
+const gradientBlurEffect = (effect: Effect) => !!(effect.gradientBlur || effect.inactiveGradientBlur)
+/** The nodes of hasGradientBlur. */
+export function gradientBlurNode(n: DesignNode | undefined): boolean {
+  return !!(n?.effects?.some(gradientBlurEffect) ||
+    n?.instance?.overrides && Object.values(n.instance.overrides).some(o => Array.isArray(o.effects) && o.effects.some(gradientBlurEffect)))
+}
+/** hasGradientBlur once no node carries it. */
+export const gradientBlurAfterNodes = (d: Pick<DesignDocument,'nodes'|'animations'|'designSystem'>): boolean =>
+  !!d.animations?.some(c => c.tracks.some(t => t.keyframes.some(k => k.value.effects.some(gradientBlurEffect)))) ||
+  Object.values(d.designSystem?.styles || {}).some(s => s.kind === 'effect' && Array.isArray(s.value) && s.value.some(gradientBlurEffect))
 export function hasGradientBlur(d: Pick<DesignDocument,'nodes'|'animations'|'designSystem'>, nodes = Object.values(d.nodes)): boolean {
-  const hasSettings = (effect: Effect) => !!(effect.gradientBlur || effect.inactiveGradientBlur)
-  return nodes.some(n => n?.effects?.some(hasSettings) ||
-    n?.instance?.overrides && Object.values(n.instance.overrides).some(o => Array.isArray(o.effects) && o.effects.some(hasSettings))) ||
-    !!d.animations?.some(c => c.tracks.some(t => t.keyframes.some(k => k.value.effects.some(hasSettings)))) ||
-    Object.values(d.designSystem?.styles || {}).some(s => s.kind === 'effect' && Array.isArray(s.value) && s.value.some(hasSettings))
+  return nodes.some(gradientBlurNode) || gradientBlurAfterNodes(d)
+}
+/** The nodes of hasLocalVariableModes. */
+export function localVariableModesNode(n: DesignNode | undefined): boolean {
+  return !!((n?.variableModes && Object.keys(n.variableModes).length > 0) ||
+    n?.instance?.overrides && Object.values(n.instance.overrides).some(
+      (fields) => isObject(fields) && Object.hasOwn(fields, 'variableModes'),
+    ))
 }
 export function hasLocalVariableModes(d: Pick<DesignDocument, 'nodes'> & { pages?: Page[] }, nodes = Object.values(d.nodes)): boolean {
-  return (d.pages?.some((p) => Object.keys(p.variableModes || {}).length > 0) ?? false) || nodes.some(
-    (n) =>
-      (n?.variableModes && Object.keys(n.variableModes).length > 0) ||
-      n?.instance?.overrides && Object.values(n.instance.overrides).some(
-        (fields) => isObject(fields) && Object.hasOwn(fields, 'variableModes'),
-      ),
-  )
+  return (d.pages?.some((p) => Object.keys(p.variableModes || {}).length > 0) ?? false) || nodes.some(localVariableModesNode)
 }
 /** Validate before resolution as well as on save, including preview fast paths. */
 /** Schema-13 authored image adjustments (Figma imageColorAdjust). */
+const adjustedPaints = (paints: unknown) =>
+  Array.isArray(paints) && paints.some((p: Paint) => p?.kind === 'image' && p.adjust != null)
+/** The nodes of hasImageAdjusts. */
+export function imageAdjustsNode(n: DesignNode | undefined): boolean {
+  return !!(adjustedPaints(n?.fills) || adjustedPaints(n?.strokes?.map((s: Stroke) => s?.paint)) ||
+    n?.instance?.overrides && Object.values(n.instance.overrides).some(
+      (fields) => isObject(fields) && (adjustedPaints(fields.fills) || adjustedPaints(fields.strokes)),
+    ))
+}
+/** hasImageAdjusts once no node carries it. */
+export const imageAdjustsAfterNodes = (d: Pick<DesignDocument,'nodes'|'animations'|'designSystem'>): boolean =>
+  !!d.animations?.some(c => c.tracks.some(t => t.keyframes.some(k => adjustedPaints(k.value.fills) || adjustedPaints(k.value.strokes.map((s: Stroke) => s.paint))))) ||
+  Object.values(d.designSystem?.styles || {}).some(s => s.kind === 'paint' && Array.isArray(s.value) && adjustedPaints(s.value))
 export function hasImageAdjusts(d: Pick<DesignDocument,'nodes'|'animations'|'designSystem'>, nodes = Object.values(d.nodes)): boolean {
-  const adjusted = (paints: unknown) =>
-    Array.isArray(paints) && paints.some((p: Paint) => p?.kind === 'image' && p.adjust != null)
-  return nodes.some(
-      (n) =>
-        adjusted(n?.fills) ||
-        adjusted(n?.strokes?.map((s: Stroke) => s?.paint)) ||
-        n?.instance?.overrides && Object.values(n.instance.overrides).some(
-          (fields) => isObject(fields) && (adjusted(fields.fills) || adjusted(fields.strokes)),
-        ),
-    ) ||
-    !!d.animations?.some(c => c.tracks.some(t => t.keyframes.some(k => adjusted(k.value.fills) || adjusted(k.value.strokes.map((s: Stroke) => s.paint))))) ||
-    Object.values(d.designSystem?.styles || {}).some(s => s.kind === 'paint' && Array.isArray(s.value) && adjusted(s.value))
+  return nodes.some(imageAdjustsNode) || imageAdjustsAfterNodes(d)
 }
 /** Schema-14 authored pattern tiling (pattern fill). */
+const tiledPaints = (paints: unknown) =>
+  Array.isArray(paints) && paints.some((p: Paint) => p?.kind === 'image' && p.tile != null)
+/** The nodes of hasPatternTiles. */
+export function patternTilesNode(n: DesignNode | undefined): boolean {
+  return !!(tiledPaints(n?.fills) || tiledPaints(n?.strokes?.map((s: Stroke) => s?.paint)) ||
+    n?.instance?.overrides && Object.values(n.instance.overrides).some(
+      (fields) => isObject(fields) && (tiledPaints(fields.fills) || tiledPaints(fields.strokes)),
+    ))
+}
+/** hasPatternTiles once no node carries it. */
+export const patternTilesAfterNodes = (d: Pick<DesignDocument,'nodes'|'animations'|'designSystem'>): boolean =>
+  !!d.animations?.some(c => c.tracks.some(t => t.keyframes.some(k => tiledPaints(k.value.fills) || tiledPaints(k.value.strokes.map((s: Stroke) => s.paint))))) ||
+  Object.values(d.designSystem?.styles || {}).some(s => s.kind === 'paint' && Array.isArray(s.value) && tiledPaints(s.value))
 export function hasPatternTiles(d: Pick<DesignDocument,'nodes'|'animations'|'designSystem'>, nodes = Object.values(d.nodes)): boolean {
-  const tiled = (paints: unknown) =>
-    Array.isArray(paints) && paints.some((p: Paint) => p?.kind === 'image' && p.tile != null)
-  return nodes.some(
-      (n) =>
-        tiled(n?.fills) ||
-        tiled(n?.strokes?.map((s: Stroke) => s?.paint)) ||
-        n?.instance?.overrides && Object.values(n.instance.overrides).some(
-          (fields) => isObject(fields) && (tiled(fields.fills) || tiled(fields.strokes)),
-        ),
-    ) ||
-    !!d.animations?.some(c => c.tracks.some(t => t.keyframes.some(k => tiled(k.value.fills) || tiled(k.value.strokes.map((s: Stroke) => s.paint))))) ||
-    Object.values(d.designSystem?.styles || {}).some(s => s.kind === 'paint' && Array.isArray(s.value) && tiled(s.value))
+  return nodes.some(patternTilesNode) || patternTilesAfterNodes(d)
 }
 export function validateVariableModes(d: DesignDocument) {
   validateNodeVariableModes(d, Object.values(d.nodes))
 }
-function validateNodeVariableModes(d: DesignDocument, nodes: DesignNode[]) {
-  if (d.schemaVersion < 6 && hasLocalVariableModes(d))
+// `localModes` is the node part of hasLocalVariableModes when the caller already walked the nodes (scanSchemaFeatures).
+function validateNodeVariableModes(d: DesignDocument, nodes: DesignNode[], localModes?: boolean) {
+  if (d.schemaVersion < 6 && (localModes ?? hasLocalVariableModes(d)))
     throw new Error('局部变量模式需要设计文件版本 6')
   const validateModes = (modes: unknown) => {
     if (
@@ -1351,6 +1420,95 @@ function networkIdDomain(rows: { id: string }[], index: ReturnType<typeof networ
   if (indexed) return { size, has: (id: string) => (table.positions.get(id) ?? Infinity) < size }
   return new Set(rows.map(row => row.id))
 }
+
+// Every schema gate in validateDocument that asks whether any node carries a feature. Each gate
+// used to walk the whole node list on its own, so a large document at an old schema version paid
+// for sixteen walks of the same nodes. The gates now walk together, once, in the order they are
+// asked. A gate still stops at its first node, as its own walk did. A document-level fact that
+// already settles a gate spares its walk. An exception from a gate's walk waits for that gate's
+// turn and is thrown there, so a malformed document is refused by the same gate with the same
+// error. Nothing is read from a node that the schema version leaves no gate for.
+const FEATURE_LOCAL_TOOLS = 1 << 0, FEATURE_VARIABLE_MODES = 1 << 1, FEATURE_GRADIENT_BLUR = 1 << 2,
+  FEATURE_IMAGE_ADJUSTS = 1 << 3, FEATURE_PATTERN_TILES = 1 << 4, FEATURE_SCHEMA_20 = 1 << 5,
+  FEATURE_EFFECT_19 = 1 << 6, FEATURE_SCHEMA_15 = 1 << 7, FEATURE_STROKE_MARKERS = 1 << 8,
+  FEATURE_LAYER_EXPORTS = 1 << 9, FEATURE_SCHEMA_21 = 1 << 10, FEATURE_SCHEMA_27 = 1 << 11,
+  FEATURE_SCHEMA_33 = 1 << 12, FEATURE_SCHEMA_37 = 1 << 13, FEATURE_SCHEMA_38 = 1 << 14,
+  FEATURE_SCHEMA_42 = 1 << 15
+type SchemaFeatureScan = {
+  /** One gate's answer; the exception its own walk met is thrown in its place. */
+  has(bit: number): boolean
+  /** The first effect the schema-19 gate matched, as findDocumentEffect returned it. */
+  effect19(): Effect | undefined
+}
+function scanSchemaFeatures(d: DesignDocument, featureDoc: DesignDocument, nodes: DesignNode[], matchEffect: (e: Effect) => boolean): SchemaFeatureScan {
+  const version = d.schemaVersion
+  // Gates still walking, gates answered by a node, gates whose walk met an exception.
+  let pending = 0, found = 0, failed = 0, effect: Effect | undefined
+  const errors: unknown[] = []
+  const before = (bit: number, test: () => unknown) => {
+    try { if (test()) found |= bit; else pending |= bit }
+    catch (error) { failed |= bit; errors[31 - Math.clz32(bit)] = error }
+  }
+  if (version < 10) before(FEATURE_LOCAL_TOOLS, () => !!featureDoc.reviews?.length || !!featureDoc.designSystem?.annotationCategories?.length)
+  if (version < 6) before(FEATURE_VARIABLE_MODES, () => featureDoc.pages?.some(p => Object.keys(p.variableModes || {}).length > 0) ?? false)
+  if (version < 20) before(FEATURE_SCHEMA_20, () => schema20BeforeNodes(featureDoc))
+  if (version < 38) before(FEATURE_SCHEMA_38, () => Object.keys(featureDoc.designSystem?.sketchDatasets ?? {}).length)
+  pending |= (version < 9 ? FEATURE_GRADIENT_BLUR : 0) | (version < 13 ? FEATURE_IMAGE_ADJUSTS : 0) |
+    (version < 14 ? FEATURE_PATTERN_TILES : 0) | (version < 19 ? FEATURE_EFFECT_19 : 0) | (version < 15 ? FEATURE_SCHEMA_15 : 0) |
+    (version < 8 ? FEATURE_STROKE_MARKERS | FEATURE_LAYER_EXPORTS : 0) | (version < 21 ? FEATURE_SCHEMA_21 : 0) |
+    (version < 27 ? FEATURE_SCHEMA_27 : 0) | (version < 33 ? FEATURE_SCHEMA_33 : 0) | (version < 37 ? FEATURE_SCHEMA_37 : 0) |
+    (version < 42 ? FEATURE_SCHEMA_42 : 0)
+  let gate = 0
+  for (let index = 0; pending && index < nodes.length; index++) {
+    const n = nodes[index]
+    // Every scan skipped a node that is nothing; each read below is its own, in gate order.
+    if (!n) continue
+    try {
+      if (pending & FEATURE_LOCAL_TOOLS) { gate = FEATURE_LOCAL_TOOLS; if (localToolsNode(n)) { found |= gate; pending ^= gate } }
+      if (pending & FEATURE_VARIABLE_MODES) { gate = FEATURE_VARIABLE_MODES; if (localVariableModesNode(n)) { found |= gate; pending ^= gate } }
+      if (pending & FEATURE_GRADIENT_BLUR) { gate = FEATURE_GRADIENT_BLUR; if (gradientBlurNode(n)) { found |= gate; pending ^= gate } }
+      if (pending & FEATURE_IMAGE_ADJUSTS) { gate = FEATURE_IMAGE_ADJUSTS; if (imageAdjustsNode(n)) { found |= gate; pending ^= gate } }
+      if (pending & FEATURE_PATTERN_TILES) { gate = FEATURE_PATTERN_TILES; if (patternTilesNode(n)) { found |= gate; pending ^= gate } }
+      if (pending & FEATURE_SCHEMA_20) { gate = FEATURE_SCHEMA_20; if (schema20Node(n)) { found |= gate; pending ^= gate } }
+      if (pending & FEATURE_EFFECT_19) { gate = FEATURE_EFFECT_19; const hit = findNodeEffect(n, matchEffect); if (hit) { effect = hit; found |= gate; pending ^= gate } }
+      if (pending & FEATURE_SCHEMA_15) { gate = FEATURE_SCHEMA_15; if (schema15Node(n)) { found |= gate; pending ^= gate } }
+      if (pending & FEATURE_STROKE_MARKERS) { gate = FEATURE_STROKE_MARKERS; if (strokeMarkersNode(n)) { found |= gate; pending ^= gate } }
+      if (pending & FEATURE_LAYER_EXPORTS) { gate = FEATURE_LAYER_EXPORTS; if (layerExportsNode(n)) { found |= gate; pending ^= gate } }
+      if (pending & FEATURE_SCHEMA_21) { gate = FEATURE_SCHEMA_21; if (schema21Node(n)) { found |= gate; pending ^= gate } }
+      if (pending & FEATURE_SCHEMA_27) { gate = FEATURE_SCHEMA_27; if (schema27Node(n)) { found |= gate; pending ^= gate } }
+      if (pending & FEATURE_SCHEMA_33) { gate = FEATURE_SCHEMA_33; if (schema33Node(n)) { found |= gate; pending ^= gate } }
+      if (pending & FEATURE_SCHEMA_37) { gate = FEATURE_SCHEMA_37; if (schema37Node(n)) { found |= gate; pending ^= gate } }
+      if (pending & FEATURE_SCHEMA_38) { gate = FEATURE_SCHEMA_38; if (schema38Node(n)) { found |= gate; pending ^= gate } }
+      if (pending & FEATURE_SCHEMA_42) { gate = FEATURE_SCHEMA_42; if (schema42Node(n)) { found |= gate; pending ^= gate } }
+    } catch (error) {
+      // That gate's own walk met this exception at this node and would have stopped here. The
+      // gates after it ask later, so they are not read for this node.
+      failed |= gate; errors[31 - Math.clz32(gate)] = error; pending ^= gate
+    }
+  }
+  return {
+    has(bit) {
+      if (failed & bit) throw errors[31 - Math.clz32(bit)]
+      if (found & bit) return true
+      switch (bit) {
+        case FEATURE_GRADIENT_BLUR: return gradientBlurAfterNodes(featureDoc)
+        case FEATURE_IMAGE_ADJUSTS: return imageAdjustsAfterNodes(featureDoc)
+        case FEATURE_PATTERN_TILES: return patternTilesAfterNodes(featureDoc)
+        case FEATURE_SCHEMA_20: return schema20AfterNodes(featureDoc)
+        case FEATURE_SCHEMA_15: return schema15AfterNodes(featureDoc)
+        case FEATURE_STROKE_MARKERS: return strokeMarkersAfterNodes(featureDoc)
+        case FEATURE_SCHEMA_37: return schema37AfterNodes(featureDoc)
+        case FEATURE_SCHEMA_38: return schema38AfterNodes(featureDoc)
+        case FEATURE_SCHEMA_42: return schema42AfterNodes(featureDoc)
+        default: return false
+      }
+    },
+    effect19() {
+      if (failed & FEATURE_EFFECT_19) throw errors[6]
+      return found & FEATURE_EFFECT_19 ? effect : findDocumentEffectAfterNodes(d, matchEffect)
+    },
+  }
+}
 /** Page-scoped admission of an already valid document. Cold pages are not rechecked. */
 export type DocumentValidationScope = { pageId: string; ids: readonly string[] }
 export function validateDocument(value: unknown, scope?: DocumentValidationScope): DesignDocument {
@@ -1416,27 +1574,29 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
       for(const m of r.messages){if(!m||typeof m.id!=='string'||!m.id||m.id.length>128||ids.has(m.id)||typeof m.author!=='string'||!m.author||m.author.length>200||typeof m.text!=='string'||!m.text.trim()||m.text.length>10000||!Number.isSafeInteger(m.createdAt)||m.createdAt<0)throw new Error('本地评论消息无效');ids.add(m.id)}
     }
   }
-  if(d.schemaVersion<10&&hasLocalTools(featureDoc, nodes))throw new Error('本地扩展工具需要设计文件版本10')
-  validateNodeVariableModes(featureDoc, nodes)
-  if (d.schemaVersion < 9 && hasGradientBlur(featureDoc, nodes)) throw new Error('渐变模糊需要设计文件版本 9')
-  if (d.schemaVersion < 13 && hasImageAdjusts(featureDoc, nodes)) throw new Error('图片调整需要设计文件版本 13')
-  if (d.schemaVersion < 14 && hasPatternTiles(featureDoc, nodes)) throw new Error('图案平铺需要设计文件版本 14')
-  if (d.schemaVersion < 20 && hasSchema20Features(featureDoc, nodes)) throw new Error('段落和文本垂直对齐需要设计文件版本 20')
+  // One walk of the nodes answers every schema gate below.
+  const features = scanSchemaFeatures(d, featureDoc, nodes, e => usesZoomBlur(e) ||
+    (d.schemaVersion < 18 && usesSpatialBlur(e)) || (d.schemaVersion < 17 && usesColorControls(e)))
+  if (d.schemaVersion < 10 && features.has(FEATURE_LOCAL_TOOLS)) throw new Error('本地扩展工具需要设计文件版本10')
+  validateNodeVariableModes(featureDoc, nodes, d.schemaVersion < 6 ? features.has(FEATURE_VARIABLE_MODES) : undefined)
+  if (d.schemaVersion < 9 && features.has(FEATURE_GRADIENT_BLUR)) throw new Error('渐变模糊需要设计文件版本 9')
+  if (d.schemaVersion < 13 && features.has(FEATURE_IMAGE_ADJUSTS)) throw new Error('图片调整需要设计文件版本 13')
+  if (d.schemaVersion < 14 && features.has(FEATURE_PATTERN_TILES)) throw new Error('图案平铺需要设计文件版本 14')
+  if (d.schemaVersion < 20 && features.has(FEATURE_SCHEMA_20)) throw new Error('段落和文本垂直对齐需要设计文件版本 20')
   if (d.schemaVersion < 19) {
-    const unsupported = findDocumentEffect(d, nodes, e => usesZoomBlur(e) ||
-      (d.schemaVersion < 18 && usesSpatialBlur(e)) || (d.schemaVersion < 17 && usesColorControls(e)))
+    const unsupported = features.effect19()
     if (unsupported) {
       if (usesZoomBlur(unsupported)) throw new Error('缩放模糊需要设计文件版本 19')
       if (usesSpatialBlur(unsupported) && d.schemaVersion < 18) throw new Error('高斯与运动模糊需要设计文件版本 18')
       throw new Error('颜色调整需要设计文件版本 17')
     }
   }
-  if (d.schemaVersion < 15 && hasSchema15Features(featureDoc, nodes)) throw new Error('此设计功能需要设计文件版本 15')
-  if (d.schemaVersion < 8 && (hasStrokeMarkers(featureDoc, nodes) || hasLayerExports(featureDoc, nodes))) throw new Error('描边端点需要设计文件版本 8')
-  if (d.schemaVersion < 21 && hasSchema21Features(featureDoc, nodes)) throw new Error('片段字距或行高需要设计文件版本 21')
-  if (d.schemaVersion < 27 && hasSchema27Features(featureDoc, nodes)) throw new Error('斜体文字区间需要设计文件版本 27')
-  if (d.schemaVersion < 33 && hasSchema33Features(featureDoc, nodes)) throw new Error('文字列表需要设计文件版本 33')
-  if (d.schemaVersion < 37 && hasSchema37Features(featureDoc, nodes)) throw new Error('文字换行样式和末尾截断需要设计文件版本 37')
+  if (d.schemaVersion < 15 && features.has(FEATURE_SCHEMA_15)) throw new Error('此设计功能需要设计文件版本 15')
+  if (d.schemaVersion < 8 && (features.has(FEATURE_STROKE_MARKERS) || features.has(FEATURE_LAYER_EXPORTS))) throw new Error('描边端点需要设计文件版本 8')
+  if (d.schemaVersion < 21 && features.has(FEATURE_SCHEMA_21)) throw new Error('片段字距或行高需要设计文件版本 21')
+  if (d.schemaVersion < 27 && features.has(FEATURE_SCHEMA_27)) throw new Error('斜体文字区间需要设计文件版本 27')
+  if (d.schemaVersion < 33 && features.has(FEATURE_SCHEMA_33)) throw new Error('文字列表需要设计文件版本 33')
+  if (d.schemaVersion < 37 && features.has(FEATURE_SCHEMA_37)) throw new Error('文字换行样式和末尾截断需要设计文件版本 37')
   for (const style of Object.values(featureDoc.designSystem?.styles ?? {})) {
     if (style.sketchCorners !== undefined &&
         (d.schemaVersion < 38 || style.kind !== 'paint' || !validSharedCorners(style.sketchCorners)))
@@ -1444,11 +1604,11 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
   }
   if (d.schemaVersion < INDIVIDUAL_STROKE_SCHEMA && prototypeNeedsSchema38(featureDoc))
     throw new Error('原型媒体、替换页面和动画动作需要设计文件版本 38')
-  if (d.schemaVersion < INDIVIDUAL_STROKE_SCHEMA && hasSchema38Features(featureDoc, nodes)) {
+  if (d.schemaVersion < INDIVIDUAL_STROKE_SCHEMA && features.has(FEATURE_SCHEMA_38)) {
     if (nodes.some(hasTextRangeAxes)) throw new Error('文字区间的可变字体轴需要设计文件版本 38')
     throw new Error('独立四边描边需要设计文件版本 38')
   }
-  if (d.schemaVersion < GRADIENT_SPREAD_SCHEMA && hasSchema42Features(featureDoc, nodes))
+  if (d.schemaVersion < GRADIENT_SPREAD_SCHEMA && features.has(FEATURE_SCHEMA_42))
     throw new Error('SVG 渐变扩展模式需要设计文件版本 42')
   if (d.schemaVersion < TEXT_BASELINE_OFFSET_SCHEMA && hasSchema43Features(featureDoc, nodes))
     throw new Error('文字基线偏移需要设计文件版本 43')
@@ -1487,7 +1647,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
         ([id, font]) =>
           id === 'default' ||
           !id ||
-          new TextEncoder().encode(id).length > 128 ||
+          utf8ByteLength(id) > 128 ||
           !wellFormed(id) ||
           !isObject(font) ||
           typeof font.family !== 'string' ||
@@ -1820,7 +1980,7 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
     if (n?.exportSettings !== undefined) {
       const settings = n.exportSettings
       if (!Array.isArray(settings) || settings.length > limits.maxNodeExportSettings || new Set(settings.map(s => s?.id)).size !== settings.length || settings.some(s =>
-        !s || typeof s.id !== 'string' || !s.id || !wellFormed(s.id) || new TextEncoder().encode(s.id).length > 128 || !['png','svg','jpeg','jpg','webp','avif','pdf','pdf-vector','tiff','heic','eps'].includes(s.format) ||
+        !s || typeof s.id !== 'string' || !s.id || !wellFormed(s.id) || utf8ByteLength(s.id) > 128 || !['png','svg','jpeg','jpg','webp','avif','pdf','pdf-vector','tiff','heic','eps'].includes(s.format) ||
         !finite(s.scale,0,128) || typeof s.suffix !== 'string' || !wellFormed(s.suffix) || s.suffix.length>80 || exportSuffixHasForbiddenCharacters(s.suffix) ||
         (s.includeBoundingBox !== undefined && typeof s.includeBoundingBox !== 'boolean'))) throw new Error('图层导出设置无效')
       if(settings.length && d.schemaVersion<8) throw new Error('图层导出设置需要设计文件版本 8')
@@ -2143,7 +2303,9 @@ export function validateDocument(value: unknown, scope?: DocumentValidationScope
       throw localizedRuntimeError('组件集数据无效')
     if (
       n.componentSetProperties !== undefined &&
-      (!n.componentSet || !isObject(n.componentSetProperties))
+      (!n.componentSet || !isObject(n.componentSetProperties) ||
+        Object.values(n.componentSetProperties).some(prop =>
+          prop?.variantValues !== undefined && !isObject(prop.variantValues)))
     )
       throw localizedRuntimeError('组件集属性无效')
     if (
@@ -2387,13 +2549,23 @@ export function validateAnimatedSpatialPose(d: DesignDocument) {
       if (key.value?.spatial !== undefined && key.value?.spatial !== null && d.schemaVersion < 24)
         throw new Error('动画 3D 变换需要设计文件版本 24')
 }
+const markerStroke = (value: unknown) => Array.isArray(value) && value.some(s => s &&
+  ((s.startMarker != null && s.startMarker !== 'none') || (s.endMarker != null && s.endMarker !== 'none')))
+/** The nodes of hasStrokeMarkers. */
+export function strokeMarkersNode(n: DesignNode | undefined): boolean {
+  return !!(markerStroke(n?.strokes) || n?.instance?.overrides && Object.values(n.instance.overrides).some(o => markerStroke(o.strokes)))
+}
+/** hasStrokeMarkers once no node carries it. */
+export const strokeMarkersAfterNodes = (d: DesignDocument): boolean =>
+  !!d.animations?.some(c => c.tracks.some(t => t.keyframes.some(k => markerStroke(k.value.strokes))))
 export function hasStrokeMarkers(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
-  const marked = (value: unknown) => Array.isArray(value) && value.some(s => s &&
-    ((s.startMarker != null && s.startMarker !== 'none') || (s.endMarker != null && s.endMarker !== 'none')))
-  return nodes.some(n => marked(n?.strokes) || n?.instance?.overrides && Object.values(n.instance.overrides).some(o => marked(o.strokes))) ||
-    !!d.animations?.some(c => c.tracks.some(t => t.keyframes.some(k => marked(k.value.strokes))))
+  return nodes.some(strokeMarkersNode) || strokeMarkersAfterNodes(d)
 }
 
+/** The nodes of hasLayerExports. */
+export function layerExportsNode(n: DesignNode | undefined): boolean {
+  return !!(n?.exportSettings?.length || n?.instance?.overrides && Object.values(n.instance.overrides).some(o => Array.isArray(o.exportSettings) && o.exportSettings.length))
+}
 export function hasLayerExports(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
-  return nodes.some(n => n?.exportSettings?.length || n?.instance?.overrides && Object.values(n.instance.overrides).some(o => Array.isArray(o.exportSettings) && o.exportSettings.length))
+  return nodes.some(layerExportsNode)
 }

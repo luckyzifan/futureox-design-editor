@@ -1561,6 +1561,8 @@ fn curve_modes_map_all_values_and_corner_radii_round_trip() {
         .unwrap()
         .clone();
     let mut page: Value = serde_json::from_slice(&files[&name]).unwrap();
+    let frame_width = page["layers"][2]["frame"]["width"].as_f64().unwrap();
+    let frame_height = page["layers"][2]["frame"]["height"].as_f64().unwrap();
     page["layers"][2]["points"] = json!([
         // Straight editing type with explicitly active stored handles.
         {"_class":"curvePoint","point":"{0, 0}","curveFrom":"{0.3, 0.3}",
@@ -1584,27 +1586,33 @@ fn curve_modes_map_all_values_and_corner_radii_round_trip() {
 
     let back = import_sketch(&encoded).unwrap();
     let node = back.nodes.get("n3").unwrap();
-    let net = node.network.as_ref().expect("network");
+    assert!(node.network.is_none(), "editable cornerSource owns the contour");
+    let geometry = node.vector_geometry.as_ref().expect("corner geometry");
+    let source = geometry.corner_source.as_ref().expect("corner source");
+    let net = &source.network;
+    let px = |x: f64| x * frame_width;
+    let py = |y: f64| y * frame_height;
     // The active controls are retained even on a Straight editing point.
     let c1 = net.edges[0].c1.expect("active outgoing handle of v0");
-    assert!((c1.x - 0.3).abs() < 1e-9 && (c1.y - 0.3).abs() < 1e-9);
+    assert!((c1.x - px(0.3)).abs() < 1e-9 && (c1.y - py(0.3)).abs() < 1e-9);
     let c2 = net.edges[3].c2.expect("active incoming handle of v0");
-    assert!((c2.x + 0.3).abs() < 1e-9 && (c2.y + 0.3).abs() < 1e-9);
+    assert!((c2.x + px(0.3)).abs() < 1e-9 && (c2.y + py(0.3)).abs() < 1e-9);
     // Only the explicitly active incoming handle is used at v1.
     let c2 = net.edges[0].c2.expect("incoming handle of v1");
-    assert!((c2.x - 0.8).abs() < 1e-9 && (c2.y - 0.2).abs() < 1e-9);
+    assert!((c2.x - px(0.8)).abs() < 1e-9 && (c2.y - py(0.2)).abs() < 1e-9);
     assert!(net.edges[1].c1.is_none());
     // Disconnected point: both sides as read
     let c1 = net.edges[2].c1.expect("outgoing handle of v2");
-    assert!((c1.x - 1.2).abs() < 1e-9 && (c1.y - 1.1).abs() < 1e-9);
+    assert!((c1.x - px(1.2)).abs() < 1e-9 && (c1.y - py(1.1)).abs() < 1e-9);
     let c2 = net.edges[1].c2.expect("incoming handle of v2");
-    assert!((c2.x - 0.9).abs() < 1e-9 && (c2.y - 0.8).abs() < 1e-9);
+    assert!((c2.x - px(0.9)).abs() < 1e-9 && (c2.y - py(0.8)).abs() < 1e-9);
     // Asymmetric point: both sides as read (no collinearity constraint)
     let c1 = net.edges[3].c1.expect("outgoing handle of v3");
-    assert!((c1.x - 0.2).abs() < 1e-9 && (c1.y - 1.).abs() < 1e-9);
+    assert!((c1.x - px(0.2)).abs() < 1e-9 && (c1.y - py(1.)).abs() < 1e-9);
     let c2 = net.edges[2].c2.expect("incoming handle of v3");
-    assert!((c2.x + 0.1).abs() < 1e-9 && (c2.y - 1.).abs() < 1e-9);
-    // Per-point corner radii ride bindings with an explicit lossy note
+    assert!((c2.x + px(0.1)).abs() < 1e-9 && (c2.y - py(1.)).abs() < 1e-9);
+    // Per-point corner radii are modeled on cornerSource and the source binding.
+    assert_eq!(source.radii, vec![2.0, 0.0, 0.0, 0.0]);
     assert_eq!(
         node.bindings
             .get("sketchPointCornerRadii")
@@ -1612,10 +1620,11 @@ fn curve_modes_map_all_values_and_corner_radii_round_trip() {
         Some("[2.0,0.0,0.0,0.0]")
     );
     assert!(
-        node.bindings
+        !node
+            .bindings
             .get("sketchImportLossy")
             .is_some_and(|s| s.contains("corner-radius")),
-        "per-point corner radius degradation must be reported"
+        "modeled per-point corner radii should not emit a lossy note"
     );
 
     // The archived editing mode is claimed on import (#3722): re-export
@@ -1643,7 +1652,22 @@ fn curve_modes_map_all_values_and_corner_radii_round_trip() {
     assert_eq!(points[1]["hasCurveFrom"], false);
     assert_eq!(points[1]["hasCurveTo"], true);
     let reopened = import_sketch_report(&re).unwrap().document;
-    assert_eq!(reopened.nodes["n3"].network, admitted.nodes["n3"].network);
+    let reopened_source = reopened.nodes["n3"]
+        .vector_geometry
+        .as_ref()
+        .and_then(|geometry| geometry.corner_source.as_ref())
+        .expect("reopened corner source");
+    let admitted_source = admitted.nodes["n3"]
+        .vector_geometry
+        .as_ref()
+        .and_then(|geometry| geometry.corner_source.as_ref())
+        .expect("admitted corner source");
+    assert_eq!(reopened_source.radii, admitted_source.radii);
+    assert_eq!(reopened_source.network.edges, admitted_source.network.edges);
+    assert_eq!(
+        reopened_source.network.curve_modes,
+        admitted_source.network.curve_modes
+    );
     assert_eq!(
         reopened.nodes["n3"].bindings.get("sketchPointCornerRadii"),
         admitted.nodes["n3"].bindings.get("sketchPointCornerRadii")
@@ -2194,7 +2218,7 @@ fn symbol_master_and_instance_round_trip() {
         (crate::components::Component {
             slots: Default::default(),
             variants: [("Size".into(), "M".into())].into_iter().collect(),
-            properties: BTreeMap::new(),
+            properties: Default::default(),
             ..Default::default()
         })
         .into(),

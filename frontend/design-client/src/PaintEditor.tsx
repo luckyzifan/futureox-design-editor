@@ -205,6 +205,11 @@ export function PaintEditor({
         : undefined
     : undefined
   const nodeSize = ownerNode ? { width: ownerNode.width, height: ownerNode.height } : undefined
+  const ownerPaintIndex = ownerNode
+    ? channel === 'fill'
+      ? ownerNode.fills.findIndex(entry => p.id ? entry.id === p.id : entry === p)
+      : ownerNode.strokes.findIndex(stroke => p.id ? stroke.paint.id === p.id : stroke.paint === p)
+    : -1
   const [videoError, setVideoError] = useState('')
   const [videoLoading, setVideoLoading] = useState(false)
   const [imageError, setImageError] = useState('')
@@ -272,6 +277,36 @@ export function PaintEditor({
         if (mounted.current) setVideoLoading(false)
       }
     }
+  }
+  const bindingNodeId = nodeId ?? ownerNode?.id
+  const bindGradientStopVariable = (variableId: string, stopIndex: number) => {
+    if (!editor || !bindingNodeId) return
+    const paintId = latestPaint.current.id
+    if (!latestPaint.current.stops[stopIndex]) return
+    editor.change('绑定颜色变量', document => {
+      const node = document.nodes[bindingNodeId]
+      if (!node) throw new Error('图层已变化，请重新选择颜色变量')
+      let path: string
+      if (channel === 'fill') {
+        let paintIndex = paintId ? node.fills.findIndex(entry => entry.id === paintId) : -1
+        if (paintIndex < 0) paintIndex = ownerPaintIndex
+        if (paintIndex < 0 || !node.fills[paintIndex]?.stops[stopIndex]) {
+          throw new Error('填充已变化，请重新选择颜色变量')
+        }
+        path = `fills.${paintIndex}.stops.${stopIndex}.color`
+      } else {
+        let strokeIndex = paintId ? node.strokes.findIndex(stroke => stroke.paint.id === paintId) : -1
+        if (strokeIndex < 0) strokeIndex = ownerPaintIndex
+        if (strokeIndex < 0 || !node.strokes[strokeIndex]?.paint.stops[stopIndex]) {
+          throw new Error('描边已变化，请重新选择颜色变量')
+        }
+        path = `strokes.${strokeIndex}.paint.stops.${stopIndex}.color`
+      }
+      executeDesignSystemOperation(document, 'variable.bind', { nodeId: bindingNodeId, path, variableId }, {
+        pageId: editor.state.page,
+        selection: editor.state.selection,
+      })
+    })
   }
   const paintKindOptions: MenuSelectOption[] = [
     { value: 'solid', label: tr("纯色") },
@@ -477,6 +512,7 @@ export function PaintEditor({
       {gradientKind && gradientPicker && <GradientPaintDialog trigger={gradientPicker.focusOpacity ? gradientOpacityTrigger : gradientTrigger} paint={p} focusOpacity={gradientPicker.focusOpacity}
         nodeSize={nodeSize} channel={channel}
         blend={p.blend} onBlend={blend => onChange({ ...p, blend })}
+        onBindVariableAt={editor && bindingNodeId ? bindGradientStopVariable : undefined}
         onCreateStyle={editor ? name => {
           const { page, selection } = editor.state
           const snapshot = JSON.parse(JSON.stringify(latestPaint.current)) as Paint

@@ -167,8 +167,50 @@ export const CONSTANT_RGBA_F32 = new Float32Array(4)
 export const CONSTANT_RGBA_U32 = new Uint32Array(CONSTANT_RGBA_F32.buffer)
 export const numKey = (value: number) => Object.is(value, -0) ? '-0' : String(value)
 
+const FALLBACK_EXACT_KEY = Symbol('fallback-exact-key')
+const legacyExactKey = (value: unknown) => JSON.stringify(value, (_key, v) => Object.is(v, -0) ? '-0' : v)
+
+/** Project plain JSON-like values first so JSON.stringify can take V8's
+ * native fast path (a replacer disables it), while preserving the legacy
+ * replacer's -0 => "-0", undefined omission, array null, key order, and
+ * toJSON fallback output byte for byte. */
+function projectExactKey(value: unknown, ancestors: Set<object>): unknown {
+  if (typeof value === 'number') return Object.is(value, -0) ? '-0' : value
+  if (value === null || typeof value !== 'object') return value
+  if (typeof (value as { toJSON?: unknown }).toJSON === 'function') return FALLBACK_EXACT_KEY
+  if (ancestors.has(value)) return FALLBACK_EXACT_KEY
+  ancestors.add(value)
+  try {
+    if (Array.isArray(value)) {
+      const projected = new Array(value.length)
+      for (let i = 0; i < value.length; i++) {
+        const item = projectExactKey(value[i], ancestors)
+        if (item === FALLBACK_EXACT_KEY) return FALLBACK_EXACT_KEY
+        projected[i] = item
+      }
+      return projected
+    }
+    const projected: Record<string, unknown> = {}
+    for (const key of Object.keys(value)) {
+      const item = projectExactKey((value as Record<string, unknown>)[key], ancestors)
+      if (item === FALLBACK_EXACT_KEY) return FALLBACK_EXACT_KEY
+      if (item === undefined || typeof item === 'function' || typeof item === 'symbol') continue
+      if (key === '__proto__') Object.defineProperty(projected, key, { value: item, enumerable: true, configurable: true, writable: true })
+      else projected[key] = item
+    }
+    return projected
+  } finally {
+    ancestors.delete(value)
+  }
+}
+
+export function exactKeyString(value: unknown): string {
+  const projected = projectExactKey(value, new Set())
+  return projected === FALLBACK_EXACT_KEY ? legacyExactKey(value) : JSON.stringify(projected)
+}
+
 export function materialFieldKey(inputs: unknown[]): string {
-  return JSON.stringify(inputs, (_key, value) => Object.is(value, -0) ? '-0' : value)
+  return exactKeyString(inputs)
 }
 export const containsRect = (outer: Rect | undefined, inner: Rect) => !!outer &&
   outer.x <= inner.x && outer.y <= inner.y && outer.x + outer.w >= inner.x + inner.w && outer.y + outer.h >= inner.y + inner.h

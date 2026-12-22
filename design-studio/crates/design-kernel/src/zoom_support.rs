@@ -238,7 +238,7 @@ impl Planner<'_> {
                 self.include(captured)?;
                 needed = needed.union(captured);
                 reads_parent = true;
-            } else if n.passes_backdrop() && children_read {
+            } else if self.doc.node_passes_backdrop(n) && children_read {
                 needed = needed.union(prefix);
                 reads_parent = true;
                 self.include(needed)?;

@@ -2725,6 +2725,40 @@
   gap: 4px;
 }
 
+/* Canvas text-link action pill (#5192): keep an opaque dark surface with a
+   visible border, shadow and high-contrast text over any canvas or frame. */
+.canvas-text-link-pill {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 4px 10px;
+  border: 1px solid #4d4d4d;
+  border-radius: 6px;
+  background: #1e1e1e;
+  color: #ffffff;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35), 0 1px 2px rgba(0, 0, 0, 0.3);
+  font: 500 11px/16px -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  white-space: nowrap;
+  cursor: pointer;
+  pointer-events: auto;
+}
+.canvas-text-link-pill:hover:not(:disabled) {
+  background: #333333;
+  color: #ffffff;
+  border-color: #6b6b6b;
+}
+:root[data-figma-appearance="dark"] .canvas-text-link-pill {
+  background: #1e1e1e;
+  color: #ffffff;
+  border: 1px solid #5a5a5a;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55), 0 1px 3px rgba(0, 0, 0, 0.45);
+}
+:root[data-figma-appearance="dark"] .canvas-text-link-pill:hover:not(:disabled) {
+  background: #383838;
+  color: #ffffff;
+  border-color: #7a7a7a;
+}
+
 /* Figma UI3 Dark Mode Appearance (#2117) */
 :root[data-figma-appearance="dark"] {
   color-scheme: dark;

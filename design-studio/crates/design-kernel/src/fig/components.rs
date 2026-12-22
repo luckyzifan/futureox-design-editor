@@ -106,7 +106,7 @@ fn override_property_map(
             .nodes
             .get(swapped)
             .and_then(|node| node.component.as_ref())
-            .map(|component| component.properties.clone());
+            .map(|component| component.properties.to_map());
     }
     let record = records.get(target_id)?;
     if str_of(record, "type") != Some("INSTANCE") {
@@ -119,7 +119,7 @@ fn override_property_map(
     doc.nodes
         .get(&nested)
         .and_then(|node| node.component.as_ref())
-        .map(|component| component.properties.clone())
+        .map(|component| component.properties.to_map())
 }
 
 fn merge_property_values(entry: &mut BTreeMap<String, Value>, incoming: Value) {
@@ -2163,6 +2163,7 @@ fn import_component_set_properties_indexed(
                             unbound: false,
                             preferred_values: Vec::new(),
                             variant_targets: BTreeMap::new(),
+                            variant_values: BTreeMap::new(),
                             default_value: default_value.clone(),
                         },
                     );
@@ -2184,8 +2185,7 @@ fn import_component_set_properties_indexed(
                     };
                     let entry = set_node
                         .component_set_properties
-                        .entry(key)
-                        .or_insert_with(|| Property {
+                        .entry_or_insert_with(key, || Property {
                             name: unique_name,
                             kind,
                             target_key: target_key.clone(),
@@ -2193,6 +2193,7 @@ fn import_component_set_properties_indexed(
                             unbound: false,
                             preferred_values: Vec::new(),
                             variant_targets: BTreeMap::new(),
+                            variant_values: BTreeMap::new(),
                             default_value,
                         });
                     if !all_targets_for_variant.is_empty() {
@@ -2247,8 +2248,7 @@ fn import_component_set_properties_indexed(
                 };
                 set_node
                     .component_set_properties
-                    .entry(key.clone())
-                    .or_insert_with(|| Property {
+                    .entry_or_insert_with(key.clone(), || Property {
                         name: unique_name,
                         kind: kind.clone(),
                         target_key: String::new(),
@@ -2256,6 +2256,7 @@ fn import_component_set_properties_indexed(
                         unbound: true,
                         preferred_values: Vec::new(),
                         variant_targets: BTreeMap::new(),
+                        variant_values: BTreeMap::new(),
                         default_value: default_value.clone(),
                     });
             }
@@ -2264,7 +2265,7 @@ fn import_component_set_properties_indexed(
                 .get_mut(&variants[0])
                 .and_then(|node| node.component.as_mut())
             {
-                component.properties.entry(key).or_insert(Property {
+                component.properties.entry_or_insert_with(key, || Property {
                     name: prop_name,
                     kind,
                     target_key: String::new(),
@@ -2272,6 +2273,7 @@ fn import_component_set_properties_indexed(
                     unbound: true,
                     preferred_values: Vec::new(),
                     variant_targets: BTreeMap::new(),
+                    variant_values: BTreeMap::new(),
                     default_value,
                 });
             }
@@ -2542,6 +2544,7 @@ pub(super) fn import(
                         unbound: true,
                         preferred_values: Vec::new(),
                         variant_targets: BTreeMap::new(),
+                        variant_values: BTreeMap::new(),
                         default_value,
                     },
                 );
@@ -2583,6 +2586,7 @@ pub(super) fn import(
                     unbound: false,
                     preferred_values: Vec::new(),
                     variant_targets: BTreeMap::new(),
+                    variant_values: BTreeMap::new(),
                     default_value,
                 },
             );
@@ -2665,7 +2669,7 @@ pub(super) fn import(
         doc.nodes.get_mut(id).unwrap().component = Some(
             (Component {
                 slots,
-                properties,
+                properties: properties.into(),
                 ..Default::default()
             })
             .into(),
@@ -2717,7 +2721,7 @@ pub(super) fn import(
             .nodes
             .get(&component_id)
             .and_then(|n| n.component.as_ref())
-            .map(|component| (component.properties.clone(), component.slots.clone()))
+            .map(|component| (component.properties.to_map(), component.slots.clone()))
         else {
             // External / published library component whose main SYMBOL is not embedded in this .fig:
             // degrade to a regular frame while preserving cached children and applying $root visual overrides.

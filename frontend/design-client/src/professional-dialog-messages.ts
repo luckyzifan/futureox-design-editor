@@ -37,6 +37,7 @@ const english: Readonly<Record<string, string>> = Object.freeze({
   "取消": "Cancel",
   "恢复到上次保存？": "Revert to Saved?",
   "恢复": "Revert",
+  "已是当前版本": "Already the current version",
   "保存当前设计的修改？": "Save changes to this design?",
   "不保存": "Don’t Save",
   "保存": "Save",
@@ -497,6 +498,27 @@ export function leaveBody(name: string, reason: string, locale: InterfaceLocale)
   return locale === 'en'
     ? `“${name}” has changes that are not saved to a file. You can save before ${reason === 'close' ? 'closing the window' : reason === 'tab' ? 'closing this document' : 'leaving this design'}.`
     : `「${name}」有未保存到文件的修改。${reason === 'close' ? '关闭窗口' : reason === 'tab' ? '关闭此文档' : '离开当前设计'}前可以先保存。`
+}
+/** Dedicated confirmation for restoring a history revision over a dirty canvas. */
+export function historyRestoreDialogText(name: string, revision: number | undefined, locale: InterfaceLocale) {
+  if (locale === 'en') {
+    const target = revision === undefined ? 'the selected history version' : `history version r${revision}`
+    return {
+      title: revision === undefined ? 'Restore history version?' : `Restore version r${revision}?`,
+      body: `“${name}” has unsaved changes. Restoring ${target} will discard them. You can save the current version first.`,
+      cancel: 'Cancel',
+      restore: 'Restore',
+      saveFirst: 'Save current version then restore',
+    }
+  }
+  const target = revision === undefined ? '所选历史版本' : `历史版本 r${revision}`
+  return {
+    title: revision === undefined ? '恢复历史版本？' : `恢复历史版本 r${revision}？`,
+    body: `「${name}」有尚未保存的修改。恢复${target}会丢弃这些修改；可以先保存当前版本再恢复。`,
+    cancel: '取消',
+    restore: '恢复',
+    saveFirst: '保存当前版本后再恢复',
+  }
 }
 export function localWindowTitle(count: number, locale: InterfaceLocale) {
   return locale === 'en' ? `Local windows: ${count}` : `本机窗口：${count}`

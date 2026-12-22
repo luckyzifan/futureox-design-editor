@@ -959,8 +959,78 @@ export class DesignAutomationApi {
     let resultBytes = 0
     let activeIndex = -1, activeMethod = ''
     let candidate = state.document
-    const documentMutating = expanded.some(item => !DRAFT_CONTEXT_ONLY.has(item.method))
-    if (documentMutating && candidate === state.base) candidate = structuredClone(candidate)
+    let shellOwned = false
+    let fullyCloned = false
+    const clonedNodeIds = new Set<string>()
+    const clonedChildrenIds = new Set<string>()
+    const clonedPageIds = new Set<string>()
+    let pagesOwned = false
+    const resetDraftOwnership = (cloned: boolean) => {
+      shellOwned = true
+      fullyCloned = cloned
+      clonedNodeIds.clear()
+      clonedChildrenIds.clear()
+      clonedPageIds.clear()
+      pagesOwned = cloned
+    }
+    const ensureDraftShell = () => {
+      if (shellOwned || fullyCloned) return
+      candidate = { ...candidate, nodes: { ...candidate.nodes } }
+      shellOwned = true
+      pagesOwned = false
+    }
+    const cloneNodeRecord = (id: string) => {
+      if (fullyCloned || clonedNodeIds.has(id)) return
+      const node = candidate.nodes[id]
+      if (!node) return
+      candidate.nodes[id] = { ...node }
+      clonedNodeIds.add(id)
+    }
+    const cloneNodeChildren = (id: string) => {
+      if (fullyCloned) return
+      cloneNodeRecord(id)
+      const node = candidate.nodes[id]
+      if (!node || clonedChildrenIds.has(id)) return
+      node.children = [...node.children]
+      clonedChildrenIds.add(id)
+    }
+    const clonePage = (id: string) => {
+      if (fullyCloned || clonedPageIds.has(id)) return
+      const index = candidate.pages.findIndex(page => page.id === id)
+      if (index < 0) return
+      if (!pagesOwned) { candidate.pages = [...candidate.pages]; pagesOwned = true }
+      const page = candidate.pages[index]
+      candidate.pages[index] = { ...page, children: [...page.children] }
+      clonedPageIds.add(id)
+    }
+    const cloneContainerChildren = (parentId: string) => {
+      if (!parentId) return
+      if (candidate.pages.some(page => page.id === parentId)) clonePage(parentId)
+      else cloneNodeChildren(parentId)
+    }
+    const cloneForOperation = (item: { method: string; params?: Record<string, unknown> }, params: Record<string, unknown>) => {
+      if (item.method === 'node.update') {
+        if (Array.isArray(params.ids))
+          for (const raw of params.ids) if (typeof raw === 'string') cloneNodeRecord(raw)
+        return
+      }
+      if (item.method === 'node.create') {
+        cloneContainerChildren(typeof params.parentId === 'string' ? params.parentId : ctx.pageId)
+        return
+      }
+      if (item.method === 'node.move') {
+        const moved = Array.isArray(params.ids) ? params.ids.filter((id): id is string => typeof id === 'string') : []
+        const parentId = typeof params.parentId === 'string' ? params.parentId : ''
+        const parents = moved.length ? allParents(candidate) : undefined
+        if (parentId) cloneContainerChildren(parentId)
+        for (const id of moved) {
+          cloneNodeRecord(id)
+          const oldParent = parents?.get(id)
+          if (oldParent) cloneContainerChildren(oldParent)
+        }
+        return
+      }
+    }
     for (let index = 0; index < expanded.length; index++) {
       const item = expanded[index]
       activeIndex = index
@@ -970,8 +1040,27 @@ export class DesignAutomationApi {
       let target = candidate
       let clonedForOperation = false
       if (!hot) {
-        target = structuredClone(candidate)
+        candidate = structuredClone(candidate)
+        resetDraftOwnership(true)
+        target = candidate
         clonedForOperation = true
+      } else if (DRAFT_CONTEXT_ONLY.has(item.method)) {
+        target = candidate
+      } else if (item.method === 'node.move' || item.method === 'node.update' || item.method === 'node.create') {
+        if (!fullyCloned) {
+          ensureDraftShell()
+          cloneForOperation(item, params)
+        }
+        target = candidate
+      } else {
+        // Complex mutable extensions may replace arbitrary nodes or design-system
+        // records; isolate the complete draft before running them.
+        if (!fullyCloned) {
+          candidate = structuredClone(candidate)
+          resetDraftOwnership(true)
+          clonedForOperation = true
+        }
+        target = candidate
       }
       const parents = DRAFT_SEEDED_METHODS.has(item.method) ? allParents(target) : undefined
       if (parents) seedDraftParentMap(target, parents)

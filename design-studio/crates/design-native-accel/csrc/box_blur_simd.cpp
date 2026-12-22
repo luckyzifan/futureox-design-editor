@@ -32,6 +32,7 @@ void futureox_asm_aarch64_premultiplied_srgb8_to_f32(
 #elif defined(__x86_64__) || defined(_M_X64)
 #include <emmintrin.h>
 #include <immintrin.h>
+#include "unorm255_simd.hpp"
 #define FUTUREOX_BOXBLUR_X86_64 1
 #endif
 
@@ -65,9 +66,11 @@ inline void premultiplied_srgb8_scalar(
 #if defined(__clang__) || defined(__GNUC__)
 #define FUTUREOX_BOXBLUR_TARGET_AVX __attribute__((target("avx")))
 #define FUTUREOX_BOXBLUR_TARGET_AVX2 __attribute__((target("avx2")))
+#define FUTUREOX_BOXBLUR_TARGET_AVX2_FMA __attribute__((target("avx2,fma")))
 #else
 #define FUTUREOX_BOXBLUR_TARGET_AVX
 #define FUTUREOX_BOXBLUR_TARGET_AVX2
+#define FUTUREOX_BOXBLUR_TARGET_AVX2_FMA
 #endif
 
 FUTUREOX_BOXBLUR_TARGET_AVX
@@ -140,6 +143,45 @@ void premultiplied_srgb8_avx2(
         const __m128i hi16 = _mm256_extracti128_si256(merged16, 1);
         const __m256 f0 = _mm256_div_ps(_mm256_cvtepi32_ps(_mm256_cvtepu16_epi32(lo16)), v255);
         const __m256 f1 = _mm256_div_ps(_mm256_cvtepi32_ps(_mm256_cvtepu16_epi32(hi16)), v255);
+        _mm256_storeu_ps(dst + i * 4u, f0);
+        _mm256_storeu_ps(dst + i * 4u + 8u, f1);
+    }
+    premultiplied_srgb8_scalar(src + i * 4u, dst + i * 4u, pixel_count - i);
+}
+
+FUTUREOX_BOXBLUR_TARGET_AVX2_FMA
+void premultiplied_srgb8_avx2_fma(
+    const uint8_t* src,
+    float* dst,
+    size_t pixel_count
+) noexcept {
+    const __m256i c128 = _mm256_set1_epi16(128);
+    const __m256i alpha_shuf = _mm256_setr_epi8(
+        6, 7, 6, 7, 6, 7, 6, 7, 14, 15, 14, 15, 14, 15, 14, 15,
+        6, 7, 6, 7, 6, 7, 6, 7, 14, 15, 14, 15, 14, 15, 14, 15
+    );
+    const __m256i keep_alpha_mask = _mm256_setr_epi16(
+        0, 0, 0, -1, 0, 0, 0, -1,
+        0, 0, 0, -1, 0, 0, 0, -1
+    );
+    size_t i = 0;
+    for (; i + 4u <= pixel_count; i += 4u) {
+        const __m128i raw = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + i * 4u));
+        const __m256i px16 = _mm256_cvtepu8_epi16(raw);
+        const __m256i alpha16 = _mm256_shuffle_epi8(px16, alpha_shuf);
+        const __m256i t = _mm256_add_epi16(_mm256_mullo_epi16(px16, alpha16), c128);
+        const __m256i pm16 = _mm256_srli_epi16(_mm256_add_epi16(t, _mm256_srli_epi16(t, 8)), 8);
+        // Preserve original alpha in every 4th 16-bit lane.
+        const __m256i merged16 = _mm256_or_si256(
+            _mm256_andnot_si256(keep_alpha_mask, pm16),
+            _mm256_and_si256(keep_alpha_mask, px16)
+        );
+        const __m128i lo16 = _mm256_castsi256_si128(merged16);
+        const __m128i hi16 = _mm256_extracti128_si256(merged16, 1);
+        const __m256 f0 = futureox::unorm255::f32x8_fma(
+            _mm256_cvtepi32_ps(_mm256_cvtepu16_epi32(lo16)));
+        const __m256 f1 = futureox::unorm255::f32x8_fma(
+            _mm256_cvtepi32_ps(_mm256_cvtepu16_epi32(hi16)));
         _mm256_storeu_ps(dst + i * 4u, f0);
         _mm256_storeu_ps(dst + i * 4u + 8u, f1);
     }
@@ -378,7 +420,14 @@ extern "C" void futureox_cpp_simd_premultiplied_srgb8_to_f32(
     }
     premultiplied_srgb8_scalar(src_rgba8 + i * 4u, dst_f32x4 + i * 4u, pixel_count - i);
 #elif defined(FUTUREOX_BOXBLUR_X86_64)
-    if (pixel_count >= 4u && (futureox_cpu_features() & FUTUREOX_CPU_X86_AVX2) != 0u) {
+    const uint64_t features = futureox_cpu_features();
+    if (pixel_count >= 4u &&
+        (features & (FUTUREOX_CPU_X86_AVX2 | FUTUREOX_CPU_X86_FMA)) ==
+        (FUTUREOX_CPU_X86_AVX2 | FUTUREOX_CPU_X86_FMA)) {
+        premultiplied_srgb8_avx2_fma(src_rgba8, dst_f32x4, pixel_count);
+        return;
+    }
+    if (pixel_count >= 4u && (features & FUTUREOX_CPU_X86_AVX2) != 0u) {
         premultiplied_srgb8_avx2(src_rgba8, dst_f32x4, pixel_count);
         return;
     }

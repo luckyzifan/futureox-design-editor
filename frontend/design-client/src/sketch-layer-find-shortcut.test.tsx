@@ -220,13 +220,13 @@ test('Ctrl+F still filters related layers and text editing keeps Option+Command+
   expect(kept()).toEqual(before)
 })
 
-test('layout buttons and Mod+Alt+S switch layouts while Sketch owns layer find', async () => {
+test('layout buttons and Shift+Mod+Alt+S switch layouts while Sketch owns layer find', async () => {
   const before = kept()
   const buttons = () => [...document.querySelectorAll<HTMLButtonElement>('.ui-mode-switch button')]
   const figma = () => buttons().find(button => button.textContent === 'Figma')!
   const sketch = () => buttons().find(button => button.textContent === 'Sketch')!
   expect(figma().getAttribute('aria-keyshortcuts')).toBe('Mod+Alt+Shift+F')
-  expect(sketch().getAttribute('aria-keyshortcuts')).toBe('Mod+Alt+S')
+  expect(sketch().getAttribute('aria-keyshortcuts')).toBe('Mod+Alt+Shift+S')
 
   shortcutPreference.set('figma-like')
   await act(async () => { press(canvas, macFind) })
@@ -247,6 +247,9 @@ test('layout buttons and Mod+Alt+S switch layouts while Sketch owns layer find',
   expect(kept()).toEqual(before)
 
   await act(async () => { press(canvas, { key: 'ß', code: 'KeyS', metaKey: true, altKey: true }) })
+  expect(mode()).toBe('figma')
+  expect(kept()).toEqual(before)
+  await act(async () => { press(canvas, { key: 'Í', code: 'KeyS', metaKey: true, altKey: true, shiftKey: true }) })
   expect(mode()).toBe('sketch')
   expect(shortcutPreference.getSnapshot()).toBe('sketch-like')
   expect(kept()).toEqual(before)

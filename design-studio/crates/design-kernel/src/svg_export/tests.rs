@@ -55,6 +55,63 @@ fn g6_formats_like_c_percent_g() {
 }
 
 #[test]
+fn g6_into_matches_original_formatter_across_random_bits() {
+    fn reference(value: f64) -> String {
+        if !value.is_finite() || value == 0. {
+            return "0".into();
+        }
+        let sci = format!("{value:.5e}");
+        let (mantissa, exponent) = sci.split_once('e').expect("scientific form");
+        let exponent: i32 = exponent.parse().expect("exponent digits");
+        let trim = |s: &str| -> String {
+            let mut s = s.to_string();
+            if s.contains('.') {
+                while s.ends_with('0') {
+                    s.pop();
+                }
+                if s.ends_with('.') {
+                    s.pop();
+                }
+            }
+            s
+        };
+        if (-4..6).contains(&exponent) {
+            let precision = (5 - exponent).max(0) as usize;
+            trim(&format!("{value:.precision$}"))
+        } else {
+            let sign = if exponent < 0 { '-' } else { '+' };
+            format!("{}e{sign}{:02}", trim(mantissa), exponent.abs())
+        }
+    }
+    let mut state = 0x9e37_79b9_u32;
+    for _ in 0..200_000 {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let value = f64::from_bits((state as u64) << 32 | state as u64);
+        let mut actual = String::new();
+        g6_into(&mut actual, value);
+        assert_eq!(actual, reference(value), "{value:?}");
+    }
+    for value in [
+        0.,
+        -0.,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NAN,
+        1e-308,
+        1e308,
+        -9.999_995,
+        999_999.5,
+        1_000_000.,
+        0.000_099_999_95,
+        -0.000_1,
+    ] {
+        let mut actual = String::new();
+        g6_into(&mut actual, value);
+        assert_eq!(actual, reference(value), "{value:?}");
+    }
+}
+
+#[test]
 fn escapes_xml_specials() {
     assert_eq!(escape_xml("a<b>&\"c\""), "a&lt;b&gt;&amp;&quot;c&quot;");
 }

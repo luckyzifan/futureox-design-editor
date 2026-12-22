@@ -43,6 +43,7 @@ fn main() {
         "csrc/android_font_ndk.c",
         "csrc/pixel_simd.hpp",
         "csrc/pixel_simd.cpp",
+        "csrc/unorm255_simd.hpp",
         "csrc/gpu_buffer_simd.hpp",
         "csrc/gpu_buffer_simd.cpp",
         "csrc/spatial_simd.hpp",

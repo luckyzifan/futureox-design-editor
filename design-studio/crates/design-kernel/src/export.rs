@@ -990,18 +990,27 @@ pub fn svg_paths(
         layers = Some(
             sampled
                 .into_iter()
-                .map(|(path, color, opacity)| SvgBrushLayer {
-                    fill: path.svg_data(),
-                    stroke: path.svg_data(),
-                    color,
-                    opacity,
+                .map(|(path, color, opacity)| {
+                    let data = path.svg_data();
+                    SvgBrushLayer {
+                        fill: data.clone(),
+                        stroke: data,
+                        color,
+                        opacity,
+                    }
                 })
                 .collect(),
         );
     }
+    let fill_data = fill.svg_data();
+    let stroke_data = if std::ptr::eq(fill, stroke) {
+        fill_data.clone()
+    } else {
+        stroke.svg_data()
+    };
     Ok(SvgPaths {
-        fill: fill.svg_data(),
-        stroke: stroke.svg_data(),
+        fill: fill_data,
+        stroke: stroke_data,
         layers,
     })
 }

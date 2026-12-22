@@ -10,6 +10,24 @@ export function nativeSettingsAccelerator(interfaceMode, figmaKeyboardLayout) {
   return interfaceMode === 'figma' && figmaKeyboardLayout === 'de-qwertz' ? undefined : 'CmdOrCtrl+,'
 }
 
+const SKETCH_COMMAND_BAR_KEY = /^(?:[A-Z0-9]|Space|[\/.,\[\]\\'\-=])$/
+const SKETCH_COMMAND_BAR_MODIFIERS = ['Mod', 'Ctrl', 'Alt', 'Shift']
+/** Structural validation for the renderer-owned Sketch Command Bar chord.
+ * Matches isSketchCommandBarCombo() without accepting reserved presentation mode. */
+export function isSketchCommandBarShortcut(value) {
+  if (typeof value !== 'string' || value.length > 64) return false
+  const parts = value.split('+')
+  const key = parts.pop()
+  if (!key || !SKETCH_COMMAND_BAR_KEY.test(key) || parts[0] !== 'Mod') return false
+  let last = -1
+  for (const part of parts) {
+    const index = SKETCH_COMMAND_BAR_MODIFIERS.indexOf(part)
+    if (index <= last) return false
+    last = index
+  }
+  return value !== 'Mod+.'
+}
+
 /**
  * Windows and Linux have no Command key, so an accelerator that names one never
  * parses there and the item silently loses its shortcut. A chord that exists
@@ -61,7 +79,15 @@ export function nativeShortcutRoute(input, platform, interfaceMode = 'figma', fi
   const composing = input.isComposing || input.keyCode === 229 || key === 'dead' || key === 'process'
   if (composing) return { suppressMenu: true, consume: false }
   const mod = platform === 'darwin' ? input.meta && !input.control : input.control && !input.meta
-  if (!mod) return { suppressMenu: false, consume: false }
+  // Backspace/Delete are renderer-owned single-key commands. On Linux the
+  // hidden native Edit > Delete item can still race the canvas when the
+  // application menu is hidden, and a second dispatch lands after Sketch has
+  // already moved selection to the neighboring frame (#5199). Suppress menu
+  // shortcuts for these keys so the renderer handles them exactly once; text
+  // inputs still receive the browser's native editing default.
+  const rendererDelete = key === 'backspace' || key === 'delete' ||
+    input.code === 'Backspace' || input.code === 'Delete'
+  if (!mod) return { suppressMenu: rendererDelete && input.type !== 'keyUp', consume: false }
   // Electron does not expose AltGraph here. Let renderer getModifierState make
   // that distinction on Windows/Linux, without a native accelerator racing it.
   if (platform !== 'darwin' && input.alt) return { suppressMenu: true, consume: false }

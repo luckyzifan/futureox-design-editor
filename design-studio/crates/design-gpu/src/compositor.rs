@@ -3010,6 +3010,9 @@ impl<'c> Compositor<'_, '_, 'c> {
                 }
                 // The integer Rect cannot carry a fractional origin; compensate
                 // all subsequent pass parameters using the dedicated phase path.
+                // Apply `backdrop_color_controls` BEFORE non-rect JFA `materialGlass`
+                // so refraction samples color-adjusted pixels and white specular
+                // highlights are never tinted (#5149).
                 if n.capture_replay.is_none() {
                     background = self.backdrop_blur(background, n, fx, cropped, b)?;
                     let adjusted = self.backdrop_color_controls(background, fx)?;
@@ -3017,6 +3020,12 @@ impl<'c> Compositor<'_, '_, 'c> {
                         self.frame.release(&[background]);
                     }
                     background = adjusted;
+                    if !cropped
+                        && fx.kind == "glass"
+                        && (n.glass_shape.is_none() || fx.evaluated_glass().is_none())
+                    {
+                        background = self.backdrop_jfa_glass(background, n, fx)?;
+                    }
                 }
                 for i in 0..4 {
                     let optical = if n.glass_shape.is_some() && fx.evaluated_glass().is_some() {
@@ -4206,48 +4215,53 @@ impl<'c> Compositor<'_, '_, 'c> {
             self.frame.draw(expanded, u, &[background], false, None)?;
             self.frame.release(&[background]);
             background = expanded;
-        } else if fx.kind == "glass" && (n.glass_shape.is_none() || fx.evaluated_glass().is_none())
-        {
-            let masks = (0..4)
-                .map(|i| self.mask(&n.fill, i))
-                .collect::<Result<Vec<_>, _>>()?;
-            let geometry = self.frame.run(23., n.rect, &masks, |_| {})?;
-            let mut field = self.frame.run(9., n.rect, &[geometry], |_| {})?;
-            let mut step = n.rect.w.max(n.rect.h).next_power_of_two() / 2;
-            while step >= 1 {
-                let next = self
-                    .frame
-                    .run(10., n.rect, &[field], |u| u[36] = step as f32)?;
-                self.frame.release(&[field]);
-                field = next;
-                step /= 2;
-            }
-            let scale = n.matrix.max_scale();
-            let center = n.matrix.point(Point::new(n.size[0] * 0.5, n.size[1] * 0.5));
-            let tint = glass_tint(self.scene, fx)?;
-            let next = self
-                .frame
-                .run(11., n.rect, &[background, field, geometry], |u| {
-                    u[36..40].copy_from_slice(&[
-                        (fx.radius * scale * 2.).max(4.) as f32,
-                        (fx.amount * scale) as f32,
-                        fx.opacity as f32,
-                        1.,
-                    ]);
-                    if fx.evaluated_glass().is_some() {
-                        let values =
-                            futureox_design_kernel::material::GlassMaterial::new(fx, scale)
-                                .with_center([center.x, center.y])
-                                .uniforms();
-                        u[36..39].copy_from_slice(&values[..3]);
-                        u[40..49].copy_from_slice(&values[4..13]);
-                    }
-                    u[60..64].copy_from_slice(&tint);
-                })?;
-            self.frame.release(&[background, field, geometry]);
-            background = next;
         }
         Ok(background)
+    }
+    fn backdrop_jfa_glass(
+        &mut self,
+        background: Surface,
+        n: &GpuNode,
+        fx: &futureox_design_kernel::scene::Effect,
+    ) -> Result<Surface, String> {
+        let masks = (0..4)
+            .map(|i| self.mask(&n.fill, i))
+            .collect::<Result<Vec<_>, _>>()?;
+        let geometry = self.frame.run(23., n.rect, &masks, |_| {})?;
+        let mut field = self.frame.run(9., n.rect, &[geometry], |_| {})?;
+        let mut step = n.rect.w.max(n.rect.h).next_power_of_two() / 2;
+        while step >= 1 {
+            let next = self
+                .frame
+                .run(10., n.rect, &[field], |u| u[36] = step as f32)?;
+            self.frame.release(&[field]);
+            field = next;
+            step /= 2;
+        }
+        let scale = n.matrix.max_scale();
+        let center = n.matrix.point(Point::new(n.size[0] * 0.5, n.size[1] * 0.5));
+        let tint = glass_tint(self.scene, fx)?;
+        let next = self
+            .frame
+            .run(11., n.rect, &[background, field, geometry], |u| {
+                u[36..40].copy_from_slice(&[
+                    (fx.radius * scale * 2.).max(4.) as f32,
+                    (fx.amount * scale) as f32,
+                    fx.opacity as f32,
+                    1.,
+                ]);
+                if fx.evaluated_glass().is_some() {
+                    let values =
+                        futureox_design_kernel::material::GlassMaterial::new(fx, scale)
+                            .with_center([center.x, center.y])
+                            .uniforms();
+                    u[36..39].copy_from_slice(&values[..3]);
+                    u[40..49].copy_from_slice(&values[4..13]);
+                }
+                u[60..64].copy_from_slice(&tint);
+            })?;
+        self.frame.release(&[background, field, geometry]);
+        Ok(next)
     }
     fn texture_parameters(
         &mut self,

@@ -172,9 +172,16 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
   const selected=encoding==='srgb'||encoding==='display-p3'?encoding:(explicit?'':'srgb')
   const owner=useRef(new ExportOwner()),urls=useRef<string[]>([]),mounted=useRef(true)
   const hasSettings = !!node.exportSettings?.length
-  const vectorIssues=useMemo(
-    ()=>hasSettings ? pdfVectorIssues(editor.state.doc,editor.state.page,{kind:'selection',nodeIds:[node.id]},figmaMode) : [],
-    [editor.state.doc,editor.state.page,node.id,hasSettings,figmaMode])
+  const vectorCheck=useMemo<{issues:string[];error:string|null}>(()=>{
+    if(!hasSettings)return {issues:[],error:null}
+    try {
+      return {issues:pdfVectorIssues(editor.state.doc,editor.state.page,{kind:'selection',nodeIds:[node.id]},figmaMode),error:null}
+    } catch(error) {
+      return {issues:[],error:error instanceof Error&&error.message?error.message:'VECTOR_PREFLIGHT_FAILED'}
+    }
+  },[editor.state.doc,editor.state.page,node.id,hasSettings,figmaMode])
+  const vectorIssues=vectorCheck.issues
+  const vectorCheckError=vectorCheck.error
   const hasVectorPreset = !!node.exportSettings?.some(s => layerExportEncoder(s.format, figmaMode) === 'pdf-vector')
   const hasSvg=node.exportSettings?.some(s=>s.format==='svg')
   const svgMode=useMemo(()=>!figmaMode && hasSvg && node.kind!=='slice'
@@ -207,7 +214,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
         : undefined
   )
   const vector = hasVectorPreset || !!p3Svg || extendedPreview && node.exportSettings?.some(s=>s.format==='svg')
-  const blocked = busy || (explicit && !selected) || (!!vector && !!colorNotice) || (svgMode!=='none' && !approximate)
+  const blocked = busy || (explicit && !selected) || (!!vector && !!colorNotice) || (hasVectorPreset && vectorCheckError !== null) || (svgMode!=='none' && !approximate)
   const release=()=>{for(const url of urls.current)URL.revokeObjectURL(url);urls.current=[]}
   const revokeLive=()=>{
     if(livePreviewUrl.current){URL.revokeObjectURL(livePreviewUrl.current);livePreviewUrl.current=null}
@@ -476,7 +483,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
         if (pixels && rawAsset.width && rawAsset.height) remaining += pixels - rawAsset.width * rawAsset.height
         if(!request.isCurrent())throw new Error('导出已取消：图层或文档已变化')
         const affixMode = readSketchExportAffixMode(request.document, layer, settingIndex)
-        const naming = layerExportNamingSetting(setting, size, figmaMode, format)
+        const naming = layerExportNamingSetting(setting, size, figmaMode, format, affixMode)
         const name=formatLayerExportPath(layer.name,naming,affixMode)
         const url=URL.createObjectURL(blob);urls.current.push(url)
         if(next.some(p=>p.name.normalize('NFC').toLowerCase()===name.normalize('NFC').toLowerCase()))throw new Error('导出设置生成了同名文件，请填写不同后缀')
@@ -720,7 +727,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
             const previous = readSketchExportSize(doc, target, index)
             setSketchExportSize(doc, target, index, preset)
             const item = settings[index]
-            if (item) item.suffix = nextFigmaExportSuffix(item.suffix, previous, preset)
+            if (item) item.suffix = nextFigmaExportSuffix(item.suffix, previous, preset, affixMode)
           })
         }}
       />
@@ -777,7 +784,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
           options={layerExportFormatOptions(figmaMode, setting.format).map(format => ({
             value: format,
             label: layerExportFormatLabel(format, figmaMode, tr),
-            disabled: format === 'pdf-vector' && (vectorIssues.length > 0 || !!colorNotice),
+            disabled: format === 'pdf-vector' && (vectorIssues.length > 0 || !!colorNotice || vectorCheckError !== null),
           }))}
           onChange={nextFormat => {
             update((settings, target, doc) => {
@@ -789,7 +796,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
                 const previous = readSketchExportSize(doc, target, index)
                 const fixed: SketchExportSize = { unit: 'x', value: 1 }
                 setSketchExportSize(doc, target, index, fixed)
-                item.suffix = nextFigmaExportSuffix(item.suffix, previous, fixed)
+                item.suffix = nextFigmaExportSuffix(item.suffix, previous, fixed, affixMode)
               }
             })
           }}
@@ -1114,7 +1121,10 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
     {p3Svg && svgMode==='none' && !colorNotice && <p role="note" className="muted">{en
       ? 'SVG preserves Display P3 values. Use a viewer that supports CSS Color 4.'
       : 'SVG 保留 Display P3 分量。请使用支持 CSS Color 4 的查看器。'}</p>}
-    {hasVectorPreset && !colorNotice && <p className="muted">{locale === 'en'
+    {vectorCheckError && <p className="muted" role="alert" data-testid="node-export-vector-preflight-error">{en
+      ? `Vector PDF preflight failed (${vectorCheckError}); vector PDF is disabled fail-closed. Exact bitmap PDF remains available.`
+      : `矢量 PDF 预检异常（${vectorCheckError}），为确保输出安全已禁用矢量 PDF 选项；可导出 PDF（精确位图）。`}</p>}
+    {hasVectorPreset && !colorNotice && vectorCheckError === null && <p className="muted">{locale === 'en'
       ? `Vector PDF writes paths, gradients and text outlines as native PDF objects, independent of scale${vectorIssues.length ? `; this layer includes ${vectorIssues.map(issue => tr(issue)).join(', ')}, and falls back to a bitmap PDF` : ''}.`
       : `矢量 PDF 把路径、渐变与文字轮廓写为原生 PDF 对象，与倍率无关${vectorIssues.length?`；当前图层包含${vectorIssues.join('、')}，将回退为位图 PDF`:''}。`}</p>}
     {message&&<p role="status" className="node-export-status">{present(message)}{busy&&elapsed>0?(en?` · waiting ${elapsed}s`:` · 已等待 ${elapsed} 秒`):''}</p>}

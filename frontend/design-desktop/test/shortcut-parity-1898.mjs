@@ -100,7 +100,7 @@ try {
   await page.keyboard.press('Alt+l')
   await expect(group).toHaveAttribute('aria-expanded', 'false')
 
-  await page.keyboard.press('Control+Alt+s')
+  await page.keyboard.press('Control+Alt+Shift+s')
   await expect(page.locator('.editor-shell')).toHaveAttribute('data-ui-mode', 'sketch', { timeout: 10_000 })
   await canvas.focus()
   const preview = page.getByLabel('像素预览')

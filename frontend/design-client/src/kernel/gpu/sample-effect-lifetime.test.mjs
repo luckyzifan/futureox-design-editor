@@ -155,6 +155,32 @@ async function legacyNoiseTexture(renderer, n, planes) {
   return planes
 }
 const material = effect('texture', { texture: { noiseSize: [8, 12], clipToShape: true } })
+test('texture field cache follows retained source placement and rejects source changes', async () => {
+  const h = setup([material], 16), original = { ...h.n }
+  try {
+    h.n.previewSource = original
+    const first = h.renderer.textureGrid(h.n, material)
+    assert.equal(h.renderer.fieldBuilds, 1)
+    const dx = 37, dy = -19
+    const shifted = {
+      ...h.n,
+      rect: { ...h.n.rect, x: h.n.rect.x + dx, y: h.n.rect.y + dy },
+      matrix: [...h.n.matrix.slice(0, 4), h.n.matrix[4] + dx, h.n.matrix[5] + dy],
+      inverse: [...h.n.inverse.slice(0, 4), h.n.inverse[4] - dx, h.n.inverse[5] - dy],
+    }
+    const reused = h.renderer.textureGrid(shifted, material)
+    assert.equal(reused.texture, first.texture, 'translated preview reuses the immutable field texture')
+    assert.deepEqual(reused.rect, shifted.rect, 'the field still applies at the translated destination')
+    assert.equal(h.renderer.fieldBuilds, 1)
+    assert.equal(h.renderer.fieldHits, 1)
+    const changedSource = {
+      ...original,
+      matrix: [...original.matrix.slice(0, 4), original.matrix[4] + 0.25, original.matrix[5]],
+    }
+    h.renderer.textureGrid({ ...shifted, previewSource: changedSource }, material)
+    assert.equal(h.renderer.fieldBuilds, 2, 'a different retained source transform must build a distinct field')
+  } finally { await dispose(h) }
+})
 for (const fx of [effect('noise'), effect('texture'), material]) {
   const label = fx.texture ? 'material texture' : fx.kind
   test(`${label}: real 1536² RGBA32F effects fit the unchanged 256 MiB budget`, async () => {

@@ -413,3 +413,131 @@ fn texture_blend_and_noise_amount_affect_cpu_rendering() {
         assert_eq!(zero, render(&plain, profile));
     }
 }
+
+#[test]
+fn prepared_texture_field_matches_direct_displacement_bits_on_rotated_fractional_grid() {
+    use futureox_design_kernel::material;
+    use futureox_design_kernel::math::Point;
+    let rect = Rect::new(-7, 13, 31, 23);
+    let matrix = Transform([0.920_504_853_452_440_4, 0.390_731_128_489_273_77, -0.390_731_128_489_273_77, 0.920_504_853_452_440_4, 12.375, -8.625]);
+    let amount = 7.5;
+    let center = [15.5, 11.5];
+    let inverse = matrix.inverse_composed(rect).unwrap();
+    for noise in [None, Some("gabor"), Some("perlin")] {
+        for noise_size in [[8., 16.], [0.001, 10_000.]] {
+            let parameters = TextureParameters {
+                noise_size,
+                clip_to_shape: false,
+                noise: noise.map(str::to_owned),
+            };
+            let field = material::texture_field_at(rect, amount, &parameters, matrix, center)
+                .unwrap();
+            assert_eq!(field.len(), rect.pixels() * 4);
+            for y in rect.y..rect.bottom() {
+                for x in rect.x..rect.right() {
+                    let q = inverse.point(Point::new(f64::from(x) + 0.5, f64::from(y) + 0.5));
+                    let (dx, dy) = match noise {
+                        Some("perlin") => (
+                            (material::fractal_noise(
+                                q.x / noise_size[0],
+                                q.y / noise_size[1],
+                                0,
+                            ) - 0.5)
+                                * amount,
+                            (material::fractal_noise(
+                                q.x / noise_size[0],
+                                q.y / noise_size[1],
+                                1,
+                            ) - 0.5)
+                                * amount,
+                        ),
+                        Some("gabor") => {
+                            let d = futureox_design_kernel::texture_noise::gabor::displacement(
+                                [q.x, q.y],
+                                noise_size,
+                                amount / 2.,
+                            )
+                            .unwrap();
+                            (d[0], d[1])
+                        }
+                        _ => {
+                            let d = futureox_design_kernel::texture_noise::displacement(
+                                [
+                                    q.x as f32 - center[0] as f32,
+                                    q.y as f32 - center[1] as f32,
+                                ],
+                                noise_size.map(|v| v as f32),
+                                (amount / 2.) as f32,
+                            )
+                            .unwrap()
+                            .offset;
+                            (f64::from(d[0]), f64::from(d[1]))
+                        }
+                    };
+                    let expected = [
+                        (matrix.0[0] * dx + matrix.0[2] * dy) as f32,
+                        (matrix.0[1] * dx + matrix.0[3] * dy) as f32,
+                    ];
+                    let at = ((y - rect.y) as usize * rect.w as usize + (x - rect.x) as usize) * 4;
+                    assert_eq!(
+                        [field[at].to_bits(), field[at + 1].to_bits()],
+                        expected.map(f32::to_bits),
+                        "noise={noise:?} size={noise_size:?} at {x},{y}"
+                    );
+                    assert_eq!([field[at + 2].to_bits(), field[at + 3].to_bits()], [0.; 2].map(f32::to_bits));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn prepared_texture_field_preserves_validation_stages_and_empty_rects() {
+    use futureox_design_kernel::material;
+    let rect = Rect::new(0, 0, 3, 2);
+    let matrix = Transform::default();
+    for (noise_size, amount) in [
+        ([0., 8.], 4.),
+        ([8., -1.], 4.),
+        ([8., 8.], -2.),
+        ([1e-40, 8.], 4.),
+    ] {
+        let parameters = TextureParameters {
+            noise_size,
+            clip_to_shape: false,
+            noise: None,
+        };
+        let expected = futureox_design_kernel::texture_noise::displacement(
+            [0.5, 0.5],
+            noise_size.map(|v| v as f32),
+            (amount / 2.) as f32,
+        )
+        .unwrap_err()
+        .to_string();
+        assert_eq!(
+            material::texture_field_at(rect, amount, &parameters, matrix, [1.5, 1.])
+                .unwrap_err(),
+            expected
+        );
+    }
+    let invalid = TextureParameters {
+        noise_size: [0., 8.],
+        clip_to_shape: false,
+        noise: None,
+    };
+    let empty = Rect::new(4, 5, 0, 0);
+    assert!(
+        material::texture_field_at(empty, 4., &invalid, matrix, [1.5, 1.])
+            .unwrap()
+            .is_empty()
+    );
+    let neutral = TextureParameters {
+        noise_size: [8., 8.],
+        clip_to_shape: false,
+        noise: None,
+    };
+    assert_eq!(
+        material::texture_field_at(rect, 0., &neutral, matrix, [1.5, 1.]).unwrap(),
+        vec![0.; rect.pixels() * 4]
+    );
+}

@@ -12,7 +12,7 @@ import { ColorSwatchPicker } from './ColorInput'
 import { DeferredPanel } from './deferred-panel'
 import { loadPrototypePlayer, loadVariablesPanel } from './design-tools-loaders'
 import { commitPendingEdits } from './pending-edits'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { useEditorPanelSlice } from './editor-selectors'
 import type { Editor } from './engine'
 import { hasExtendedPrototypeTriggers, uid, type DesignDocument } from './model'
@@ -21,16 +21,9 @@ import { sharedStyleValue } from './shared-style-value'
 import {
   captureNodeStyleBindings,
   emptySystem,
-  installLibrary,
-  librarySourceId,
-  prepareDesignLibrary,
-  prepareSketchLibrary,
   styleBindableSlots,
   variableValue,
-  verifyLibrary,
 } from './design-system'
-import { importFileInWorker } from './import-file-worker'
-import { ImportOwner, importStep } from './import-ownership'
 import { download } from './persistence'
 import type { Interaction, PrototypeAction, PrototypeEasing, PrototypeOverflow, PrototypeScrollBehavior, SpringPreset } from './prototype'
 import { assignPrototypeScrollBehavior, parseBezierEasing, prototypeNeedsSchema12, readPrototypeScrollBehavior, SPRING_PRESETS } from './prototype'
@@ -47,8 +40,7 @@ import {
 import { jumpToNode } from './canvas-navigation'
 import { SketchLibraryReplacement } from './SketchLibraryReplacement'
 import { SketchLibrariesManager } from './SketchLibrariesManager'
-import { exportPublishedLibrary, libraryMessage } from './sketch-library-operations'
-import { registerLibrarySource } from './sketch-library-links'
+import { exportPublishedLibrary } from './sketch-library-operations'
 
 export type DesignToolsTab = 'variables' | 'styles' | 'libraries' | 'prototype'
 
@@ -141,15 +133,6 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
     [preview, setPreview] = useState<{ startNode?: string } | null>(null),
     [error, setError] = useState('')
   const tab = !allowPrototype && requestedTab === 'prototype' ? 'variables' : requestedTab
-  const file = useRef<HTMLInputElement>(null)
-  const [imports] = useState(() => new ImportOwner())
-  useEffect(() => { imports.activate(); return () => imports.dispose() }, [imports])
-  useEffect(() => {
-    const input = file.current
-    const onCancel = () => imports.invalidate()
-    input?.addEventListener('cancel', onCancel)
-    return () => input?.removeEventListener('cancel', onCancel)
-  })
   const dialog = useRef<HTMLDivElement>(null)
   const backdrop = useRef<HTMLDivElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
@@ -521,67 +504,9 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                   >
                     {tr('发布组件库文件')}
                   </button>
-                  <button type="button" className="dialog-btn" onClick={() => { imports.invalidate(); file.current?.click() }}>
-                    {tr('导入 / 更新组件库')}
-                  </button>
                   <SketchLibraryReplacement editor={editor}/>
                 </div>
               </div>
-              <input
-                ref={file}
-                hidden
-                type="file"
-                accept=".fdlib,.sketch,.fig,.fd"
-                onChange={async (e) => {
-                  const f = e.target.files?.[0]
-                  e.target.value = ''
-                  const request = imports.begin(editor)
-                  if (!f) return
-                  try {
-                    if (f.size > 32 * 1024 * 1024) {
-                      throw new Error(libraryMessage(locale, '组件库超过 32 MB', 'The library exceeds 32 MB'))
-                    }
-                    const target = editor.state.doc
-                    let warnings: string[] = []
-                    const sourceFormat = /\.(fig|fd)$/i.exec(f.name)?.[1]?.toLowerCase()
-                    const p = f.name.toLowerCase().endsWith('.sketch')
-                      ? await importStep(request, async () => {
-                          const imported = await importFileInWorker(f, f.name.replace(/\.sketch$/i,''), 'sketch-library', request.signal)
-                          warnings = imported.warnings
-                          return prepareSketchLibrary(imported.document, target)
-                        })
-                      : sourceFormat === 'fig' || sourceFormat === 'fd'
-                        ? await importStep(request, async () => {
-                            const bytes = await f.arrayBuffer()
-                            const id = await librarySourceId(f.name)
-                            const imported = await importFileInWorker(
-                              bytes,
-                              f.name.replace(/\.(fig|fd)$/i, ''),
-                              sourceFormat,
-                              request.signal,
-                            )
-                            warnings = imported.warnings
-                            return prepareDesignLibrary({ ...imported.document, id }, target)
-                          })
-                        : await (async () => {
-                            const source = await importStep(request, () => f.text())
-                            return importStep(request, () => verifyLibrary(JSON.parse(source)))
-                          })()
-                    request.assertCurrent()
-                    const result=editor.change('安装组件库', (d) => installLibrary(d, p, sourceFormat === 'fig' || sourceFormat === 'fd'))
-                    if(result.status!=='rejected' &&
-                      request.isCurrent() && editor.state.doc.designSystem?.libraries[p.id]?.digest===p.digest){
-                      registerLibrarySource(editor,p.id,f,undefined,p)
-                      editor.notify(tr('安装组件库'), { key: 'sketchLibraryImported' })
-                    }
-                    setError(editor.state.doc === target && editor.state.message !== '安装组件库'
-                      ? tr(editor.state.message)
-                      : warnings.map(warning => tr(warning)).join('；'))
-                  } catch (e) {
-                    if (request.isCurrent()) setError(tr(e instanceof Error ? e.message : String(e)))
-                  }
-                }}
-              />
               <SketchLibrariesManager editor={editor} compact />
             </section>
           )}

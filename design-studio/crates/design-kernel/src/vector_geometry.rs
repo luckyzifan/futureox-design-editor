@@ -70,11 +70,12 @@ impl CornerSource {
                 .vertices
                 .iter()
                 .any(|v| !v.x.is_finite() || !v.y.is_finite() || v.x.abs() > 1e7 || v.y.abs() > 1e7)
-            || self
-                .network
-                .edges
-                .iter()
-                .any(|e| e.c1.is_some() || e.c2.is_some())
+            || self.network.edges.iter().any(|e| {
+                [e.c1, e.c2]
+                    .into_iter()
+                    .flatten()
+                    .any(|p| !p.x.is_finite() || !p.y.is_finite())
+            })
             || self
                 .network
                 .filled_faces
@@ -91,6 +92,11 @@ impl CornerSource {
     pub(crate) fn rectangle_radii(&self, width: f64, height: f64) -> Option<[f64; 4]> {
         if self.network.vertices.len() != 4
             || self.scale[0] != self.scale[1]
+            || self
+                .network
+                .edges
+                .iter()
+                .any(|edge| edge.c1.is_some() || edge.c2.is_some())
             || self.smoothing != 0.
             || self
                 .smoothings
@@ -258,10 +264,7 @@ impl VectorGeometry {
                     .into(),
             );
         }
-        for (curves, fill) in [
-            (&self.fill, true),
-            (self.stroke.as_ref().unwrap_or(&self.fill), false),
-        ] {
+        fn validate_curves(curves: &[Curve], fill: bool) -> Result<(), String> {
             let mut open = false;
             for curve in curves {
                 let coords: &[f64] = match curve {
@@ -287,15 +290,22 @@ impl VectorGeometry {
             if fill && open {
                 return Err("Fill contours must close explicitly".into());
             }
+            Ok(())
+        }
+        validate_curves(&self.fill, true)?;
+        if let Some(stroke) = &self.stroke {
+            validate_curves(stroke, false)?;
         }
         Ok(())
     }
     pub fn paths(&self) -> Result<(Path, Path), String> {
         self.validate()?;
-        Ok((
-            decode(&self.fill),
-            decode(self.stroke.as_ref().unwrap_or(&self.fill)),
-        ))
+        let fill = decode(&self.fill);
+        let stroke = match &self.stroke {
+            Some(stroke) => decode(stroke),
+            None => fill.clone(),
+        };
+        Ok((fill, stroke))
     }
     pub fn scale(&mut self, sx: f64, sy: f64) {
         if let Some(source) = &mut self.corner_source {
@@ -372,7 +382,7 @@ impl VectorGeometry {
         source.validate()?;
         let mut geometry =
             crate::fig_geometry::corner_geometry(&source.network, &source.radii, smoothings)?
-                .ok_or("Vector corner source is not a closed straight contour")?;
+                .ok_or("Vector corner source is not a closed editable contour")?;
         geometry.scale(source.scale[0], source.scale[1]);
         geometry.corner_source = Some(source.into());
         geometry.validate()?;

@@ -2,7 +2,8 @@ import { registerExports } from './register-exports.mjs'
 import { registerWorkspaceReads } from './workspace-reads.mjs'
 import { desktopText, detectSystemLocale, readInterfaceLocale, writeInterfaceLocale } from './native-locale.mjs'
 import { RecentDocumentsStore, recentMenuItemLabel } from './recent-documents.mjs'
-import { applyEditHistoryMenuLabels, buildViewMenu, editorMenuCommands, indexEditorMenuItems } from './application-menu.mjs'
+import { applyEditHistoryMenuLabels, applyFigmaMenuState, applySketchMenuState, buildViewMenu, editorMenuCommands, indexEditorMenuItems } from './application-menu.mjs'
+import { parseEditHistory, parseFigmaReviewVisibility, parseFigmaViewOptions, parseInterfaceModeUpdate, parseSketchViewOptions, parseSmartLayoutPause, sameEditHistory } from './interface-menu-state.mjs'
 import { buildApplicationMenuTemplate, linuxCommandMenu } from './app-menu-template.mjs'
 import { createDesktopPluginHost } from './ipc-plugin-handlers.mjs'
 import { runDesktopSmoke } from './smoke-runner.mjs'
@@ -126,13 +127,15 @@ let sketchThumbnailChecked = false
 let sketchStackState = null
 let sketchSharedStyleState = null
 let sketchFrameOrder='ltr'
-let figmaReview = { comments: true, annotations: true }
+let figmaReview = { comments: true, annotations: true, maskOutlines: false, frameOutlines: false, showSlices: true }
+let figmaView = { pixelGrid: false, layoutGrids: false, rulers: false, outlines: false, pixelPreview: false }
 let figmaKeyboardLayout = 'us-qwerty'
 let figmaPropertyLabels = false
 let shortcutRecording = false
 let shortcutOverrides = {}
 let guidesLocked = false
 let rebuildApplicationMenu = () => {}
+let applicationMenu
 let editorMenuState
 let editorMenuItems = []
 let installedSketchPathAction = 'none'
@@ -162,6 +165,20 @@ function clearEditorMenuState() {
   shortcutOverrides = {}
   refreshEditorMenu(false)
 }
+
+function refreshSketchViewMenu() {
+  return applySketchMenuState(applicationMenu, {
+    sketchView, sketchThumbnailChecked, sketchStackState, sketchSharedStyleState,
+    sketchLibrarySwap, sketchLibraryEdit, sketchFrameOrder, interfaceLocale,
+  })
+}
+function refreshFigmaViewMenu() {
+  return applyFigmaMenuState(applicationMenu, { figmaView, figmaReview })
+}
+const sketchViewMenuState = () => ({
+  sketchView, sketchThumbnailChecked, sketchStackState, sketchSharedStyleState,
+  sketchFrameOrder, sketchLibrarySwap, sketchLibraryEdit,
+})
 const renderDiagnosticsEnabled = !app.isPackaged && ['1','detail'].includes(process.env.CORE_RENDER_DIAGNOSTICS)
 const terminalDiagnostics=createRenderDiagnostics({enabled:renderDiagnosticsEnabled,source:'host',session:Math.floor(Math.random()*1e12),sink:record=>console.log(PREFIX+JSON.stringify(record))})
 const gpuPreference = selectGpuPreference(process.env.CORE_GPU_PREFERENCE)
@@ -330,6 +347,10 @@ if (!desktopProfile && peerWindowId === undefined && typeof app.setPath === 'fun
   app.setPath('userData', app.getPath('userData'))
 }
 if (process.platform === 'darwin') app.setName('Futureox Design')
+// Linux draws its own app menu bar. Keep Electron on the window menu model so
+// the global-menu registrar cannot register display-only accelerators that
+// ignore `registerAccelerator: false` and fire a second Delete command (#5199).
+if (process.platform === 'linux') process.env.ELECTRON_FORCE_WINDOW_MENU_BAR = '1'
 const localePreferencePath = () => path.join(app.getPath('userData'), 'interface-locale-v1.json')
 const recentDocuments = new RecentDocumentsStore({
   // macOS uses the native role-based Open Recent menu and app.addRecentDocument;
@@ -1064,14 +1085,8 @@ register('open-external-link', async (value) => {
   return { status: 'ok', url }
 }, false)
 register('set-edit-history', value => {
-  if (!value || typeof value.canUndo !== 'boolean' || typeof value.canRedo !== 'boolean' ||
-      (value.undoLabel !== undefined && (typeof value.undoLabel !== 'string' || value.undoLabel.length > 200)) ||
-      (value.redoLabel !== undefined && (typeof value.redoLabel !== 'string' || value.redoLabel.length > 200)))
-    throw new TypeError('Unsupported edit history state')
-  const next = { canUndo: value.canUndo, canRedo: value.canRedo,
-    undoLabel: value.undoLabel || undefined, redoLabel: value.redoLabel || undefined }
-  if (next.canUndo === editHistory.canUndo && next.canRedo === editHistory.canRedo &&
-      next.undoLabel === editHistory.undoLabel && next.redoLabel === editHistory.redoLabel) return { status: 'ok' }
+  const next = parseEditHistory(value)
+  if (sameEditHistory(next, editHistory)) return { status: 'ok' }
   editHistory = next
   if (hostReady) {
     if (applyEditHistoryMenuLabels(editorMenuItems, interfaceLocale, editHistory)) refreshEditorMenu()
@@ -1080,29 +1095,38 @@ register('set-edit-history', value => {
   return { status: 'ok' }
 }, false)
 register('set-interface-mode', value => {
-  if (value !== 'figma' && value !== 'sketch') throw new TypeError('Unsupported interface mode')
-  if (value !== interfaceMode) {
+  const update = parseInterfaceModeUpdate(value, {
+    ...sketchViewMenuState(), sketchPause: sketchSmartLayoutPause,
+    figmaView, figmaReview, editHistory,
+  })
+  const modeChanged = update.mode !== interfaceMode
+  if (modeChanged) {
     const layout = desktopWindowLayout()
     const constrain = layout && window && !window.isDestroyed()
     if (constrain) {
       if (!restoreLayoutWidth) windowLayoutWidths[layout] = window.getNormalBounds().width
       restoreLayoutWidth = true
     }
-    interfaceMode = value
-    if (constrain) {
-      constrainEditorWindow(window)
-      void saveWindowState(window)
-    }
-    if (value !== 'sketch') prototypeWindow.close()
-    rebuildApplicationMenu()
+    interfaceMode = update.mode
+    if (constrain) { constrainEditorWindow(window); void saveWindowState(window) }
+    if (update.mode !== 'sketch') prototypeWindow.close()
   }
+  if (update.sketch) ({
+    sketchView, sketchThumbnailChecked, sketchStackState, sketchSharedStyleState,
+    sketchFrameOrder, sketchLibrarySwap, sketchLibraryEdit,
+  } = update.sketch)
+  if (update.sketchPause !== undefined) sketchSmartLayoutPause = update.sketchPause
+  if (update.figmaView) figmaView = update.figmaView
+  if (update.figmaReview) figmaReview = update.figmaReview
+  if (update.editHistory) editHistory = update.editHistory
+  if (modeChanged || update.changed) rebuildApplicationMenu()
   return { status: 'ok' }
 }, false)
 // The custom menu can request display metadata, never a host action by id.
 register('linux-menu-model', value => {
   if (value !== undefined || process.platform !== 'linux') throw new Error('Invalid menu request')
   const groups = linuxCommandMenu({
-    interfaceMode, interfaceLocale, figmaKeyboardLayout, sketchView, figmaPropertyLabels,
+    interfaceMode, interfaceLocale, figmaKeyboardLayout, sketchView, figmaView, figmaPropertyLabels,
     figmaReview, guidesLocked, editHistory, sketchLibrarySwap, sketchPrototypeMenu,
     sketchLibraryEdit, sketchFrameOrder, sketchSmartLayoutPause,
     sketchPathAction: sketchPathActionForMenu(true), sketchThumbnailChecked, sketchStackState,
@@ -1133,87 +1157,48 @@ register('set-editor-menu-state', value => {
   return { status: 'ok' }
 }, false)
 register('set-sketch-view-options', value => {
-  const requiredBooleans = ['selection', 'highlight', 'guides', 'comments', 'resolved']
-  const optionalBooleans = ['prototyping', 'renameFormat', 'grid', 'rulers', 'layout', 'minimap', 'pixelPreview']
-  if (!value || typeof value.commandBar !== 'string' ||
-      !/^Mod[+](?:Ctrl[+])?(?:Alt[+])?(?:Shift[+])?[A-Z]$/.test(value.commandBar) ||
-      !requiredBooleans.every(key => typeof value[key] === 'boolean') ||
-      !optionalBooleans.every(key => value[key] === undefined || typeof value[key] === 'boolean'))
-    throw new TypeError('Unsupported Sketch view options')
-  if (value.pixelFitting !== undefined && typeof value.pixelFitting !== 'boolean')
-    throw new TypeError('Unsupported Sketch pixel fitting state')
-  if (value.thumbnail !== undefined && typeof value.thumbnail !== 'boolean')
-    throw new TypeError('Unsupported Sketch thumbnail state')
-  if (value.stack !== undefined && value.stack !== null && (typeof value.stack !== 'object' || typeof value.stack.active !== 'boolean'))
-    throw new TypeError('Unsupported Sketch stack state')
-  if (value.sharedStyle !== undefined && value.sharedStyle !== null && (typeof value.sharedStyle !== 'object' || !['none', 'layer', 'text'].includes(value.sharedStyle.kind)))
-    throw new TypeError('Unsupported Sketch shared style state')
-  const librarySwap = value.librarySwap ?? 'none'
-  if (!['none','all','selection'].includes(librarySwap)) throw new TypeError('Unsupported library scope')
-  const libraryEdit = value.libraryEdit ?? 'none'
-  if (!['none','available','unavailable'].includes(libraryEdit)) throw new TypeError('Unsupported library state')
-  const frameOrder = value.frameOrder === undefined ? 'ltr' : value.frameOrder
-  if (!['ltr','rtl'].includes(frameOrder)) throw new TypeError('Unsupported Sketch frame order')
-  const prototyping = value.prototyping ?? sketchView.prototyping
-  const nextPixelFitting = value.pixelFitting === undefined ? sketchView.pixelFitting : value.pixelFitting
-  const nextThumbnail = value.thumbnail === undefined ? sketchThumbnailChecked : value.thumbnail
-  const nextStack = value.stack === undefined ? sketchStackState : value.stack
-  const nextSharedStyle = value.sharedStyle === undefined ? sketchSharedStyleState : value.sharedStyle
-  const nextView = {
-    renameFormat: value.renameFormat ?? sketchView.renameFormat,
-    commandBar: value.commandBar,
-    selection: value.selection,
-    highlight: value.highlight,
-    guides: value.guides,
-    comments: value.comments,
-    resolved: value.resolved,
-    prototyping,
-    grid: value.grid ?? sketchView.grid,
-    rulers: value.rulers ?? sketchView.rulers,
-    layout: value.layout ?? sketchView.layout,
-    minimap: value.minimap ?? sketchView.minimap,
-    pixelFitting: nextPixelFitting, pixelPreview: value.pixelPreview ?? sketchView.pixelPreview,
-  }
-  const changed =
-    sketchFrameOrder !== frameOrder ||
-    sketchLibraryEdit !== libraryEdit ||
-    sketchLibrarySwap !== librarySwap ||
-    sketchThumbnailChecked !== nextThumbnail ||
-    Object.keys(nextView).some(key => nextView[key] !== sketchView[key]) ||
-    JSON.stringify(sketchStackState) !== JSON.stringify(nextStack) ||
-    JSON.stringify(sketchSharedStyleState) !== JSON.stringify(nextSharedStyle)
-  if (changed) {
-    sketchFrameOrder = frameOrder
-    sketchLibrarySwap = librarySwap
-    sketchLibraryEdit = libraryEdit
-    sketchThumbnailChecked = nextThumbnail
-    sketchStackState = nextStack
-    sketchSharedStyleState = nextSharedStyle
-    sketchView = nextView
-    if (interfaceMode === 'sketch' || value.pixelPreview !== undefined) rebuildApplicationMenu()
+  const parsed = parseSketchViewOptions(value, sketchViewMenuState())
+  if (parsed.changed) {
+    ({
+      sketchView, sketchThumbnailChecked, sketchStackState, sketchSharedStyleState,
+      sketchFrameOrder, sketchLibrarySwap, sketchLibraryEdit,
+    } = parsed.state)
+    if ((interfaceMode === 'sketch' || parsed.pixelPreviewSpecified) && !refreshSketchViewMenu())
+      rebuildApplicationMenu()
   }
   return { status:'ok' }
 }, false)
 register('set-pixel-preview', value => {
   if (typeof value !== 'boolean') throw new TypeError('Unsupported pixel preview state')
-  if (value !== sketchView.pixelPreview) { sketchView = { ...sketchView, pixelPreview: value }; rebuildApplicationMenu() }
+  if (value !== sketchView.pixelPreview || value !== figmaView.pixelPreview) {
+    sketchView = { ...sketchView, pixelPreview: value }
+    figmaView = { ...figmaView, pixelPreview: value }
+    if ((interfaceMode === 'sketch' ? !refreshSketchViewMenu() : !refreshFigmaViewMenu()))
+      rebuildApplicationMenu()
+  }
   return { status: 'ok' }
 }, false)
 register('set-sketch-smart-layout-pause', value => {
-  if (value !== null && typeof value !== 'boolean') throw new TypeError('Invalid Smart Layout pause state')
-  if (value !== sketchSmartLayoutPause) {
-    sketchSmartLayoutPause = value
+  const pause = parseSmartLayoutPause(value)
+  if (pause !== sketchSmartLayoutPause) {
+    sketchSmartLayoutPause = pause
     rebuildApplicationMenu()
   }
   return { status: 'ok' }
 }, false)
 register('set-figma-review-visibility', value => {
-  if (!value || Object.keys(value).length !== 2 ||
-      typeof value.comments !== 'boolean' || typeof value.annotations !== 'boolean')
-    throw new TypeError('Unsupported Figma review visibility')
-  if (figmaReview.comments !== value.comments || figmaReview.annotations !== value.annotations) {
-    figmaReview = { comments: value.comments, annotations: value.annotations }
-    if (interfaceMode === 'figma') rebuildApplicationMenu()
+  const parsed = parseFigmaReviewVisibility(value, figmaReview)
+  if (parsed.changed) {
+    figmaReview = parsed.state
+    if (interfaceMode === 'figma' && !refreshFigmaViewMenu()) rebuildApplicationMenu()
+  }
+  return { status: 'ok' }
+}, false)
+register('set-figma-view-options', value => {
+  const parsed = parseFigmaViewOptions(value, figmaView)
+  if (parsed.changed) {
+    figmaView = parsed.state
+    if (interfaceMode === 'figma' && !refreshFigmaViewMenu()) rebuildApplicationMenu()
   }
   return { status: 'ok' }
 }, false)
@@ -3064,6 +3049,7 @@ async function buildWindow() {
       figmaMenu,
       sketchMenu,
       sketchView,
+      figmaView,
       figmaPropertyLabels,
       figmaReview,
       guidesLocked,
@@ -3113,6 +3099,7 @@ async function buildWindow() {
     editorMenuItems = indexEditorMenuItems(menu)
     refreshEditorMenu(focused)
     const applied = Menu.setApplicationMenu(menu)
+    applicationMenu = menu
     if (process.platform === 'linux' && window && !window.isDestroyed()) {
       // Keep the application menu for its accelerators, but never let the
       // hidden native GTK menu bar return on Alt (#3399).

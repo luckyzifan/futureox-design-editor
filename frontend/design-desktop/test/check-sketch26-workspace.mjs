@@ -40,7 +40,7 @@ try {
   await expect(canvas.locator('.kernel-presentation')).toHaveAttribute('data-presentation-ready', 'true', { timeout: 90000 })
   const press = async key => { await canvas.focus(); await page.keyboard.press(key) }
   const switchTo = async (key, mode) => { await press(key); await expect(shell).toHaveAttribute('data-ui-mode', mode) }
-  await switchTo('Meta+Alt+s', 'sketch')
+  await switchTo('Meta+Alt+Shift+s', 'sketch')
   const tree = shell.getByRole('tree')
   const item = id => tree.locator('[data-layer-id="' + id + '"]')
   const selected = tree.locator('[aria-selected=true]')
@@ -168,7 +168,7 @@ try {
   await expect(tools).toHaveCount(0)
   await expect(search).toHaveCount(0)
   await expect(canvas.getByTestId('canvas-selection-outline')).toHaveAttribute('stroke','#4597f7')
-  await switchTo('Meta+Alt+s', 'sketch')
+  await switchTo('Meta+Alt+Shift+s', 'sketch')
   await expect(left).toBeHidden()
   await expect(right).toBeHidden()
   await press('Meta+Shift+j')
@@ -210,7 +210,7 @@ try {
   await expect(tabs.first()).toHaveText('Drawing')
   await switchTo('Meta+Alt+Shift+f', 'figma')
   await expect(shell.locator('.workspace-tab.active [role=tab]')).toHaveText('Drawing')
-  await switchTo('Meta+Alt+s', 'sketch')
+  await switchTo('Meta+Alt+Shift+s', 'sketch')
   await expect(tabs.first()).toHaveText('Drawing')
   assert.deepEqual(errors, [])
   console.log(JSON.stringify({status:'passed', backend:await canvas.locator('.kernel-presentation').getAttribute('data-presentation-backend'),

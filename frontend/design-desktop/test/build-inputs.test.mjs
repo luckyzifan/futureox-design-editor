@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, writeFile, rm, symlink } from 'node:fs/promis
 import os from 'node:os'
 import path from 'node:path'
 import { writeDesktopFixture } from './desktop-build-fixture.mjs'
-import { assertCurrentDesktopBuild, buildInputs, buildOutput, buildProfile, desktopNativeFeatures, nativeBuildEnvironment, isCurrentDesktopBuild, renderExperiments, rendererSwitchEnvironment, staticDxcBuildRequested, BUILD_DIRECTORIES, BUILD_FILES, PROFILING_SIDECAR_MARKER } from '../scripts/build-inputs.mjs'
+import { appleSiliconRowEncoder, FAST_RGBA8_FEATURE, assertCurrentDesktopBuild, buildInputs, buildOutput, buildProfile, desktopNativeFeatures, nativeBuildEnvironment, isCurrentDesktopBuild, renderExperiments, rendererSwitchEnvironment, staticDxcBuildRequested, BUILD_DIRECTORIES, BUILD_FILES, PROFILING_SIDECAR_MARKER } from '../scripts/build-inputs.mjs'
 
 test('isolated desktop output is explicit and cannot erase an existing directory or symlink', async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'forma-build-output-'))
@@ -297,6 +297,39 @@ test('static DXC is an exact trusted build opt-in recorded in native features', 
   const buildScript = await readFile(new URL('../scripts/build.mjs', import.meta.url), 'utf8')
   assert.match(buildScript, /desktopNativeFeatures\(\{/)
   assert.match(buildScript, /staticDxc:\s*staticDxcBuildRequested\(process\.env\)/)
+})
+
+test('fast-rgba8 follows the Rust target and stays bound to the macOS aarch64 row-encoder cfg', async () => {
+  // No triple: the host target decides. An explicit triple overrides the host.
+  for (const [triple, platform, arch, expected] of [
+    [null, 'darwin', 'arm64', true],
+    [null, 'darwin', 'x64', false],
+    [null, 'win32', 'arm64', false],
+    [null, 'linux', 'arm64', false],
+    ['aarch64-apple-darwin', 'win32', 'x64', true],
+    ['x86_64-apple-darwin', 'darwin', 'arm64', false],
+    ['aarch64-pc-windows-msvc', 'darwin', 'arm64', false],
+    ['aarch64-unknown-linux-gnu', 'darwin', 'arm64', false],
+  ]) assert.equal(appleSiliconRowEncoder(triple, platform, arch), expected, `${triple} on ${platform}-${arch}`)
+  assert.equal(FAST_RGBA8_FEATURE, 'futureox-design-kernel/fast-rgba8')
+  assert.deepEqual(desktopNativeFeatures({ fastRgba8: true }), ['futureox-design-desktop-backend/multi-call', FAST_RGBA8_FEATURE])
+  assert.deepEqual(desktopNativeFeatures({ separateBinaries: true, fastRgba8: true }), [FAST_RGBA8_FEATURE])
+  assert.deepEqual(desktopNativeFeatures({ fastRgba8: true, mappedSourceSnapshot: true, staticDxc: true }), [
+    'futureox-design-desktop-backend/multi-call',
+    FAST_RGBA8_FEATURE,
+    'futureox-design-kernel/mapped-source-snapshot',
+    'futureox-design-desktop-backend/mapped-source-snapshot',
+    'futureox-design-gpu/static-dxc',
+  ])
+  // The kernel forwards the feature to design-color, and only that cfg replaces
+  // the C++ row kernel. Any drift leaves the build flag inert or widens the target.
+  const crate = name => new URL(`../../../design-studio/crates/${name}`, import.meta.url)
+  assert.match(await readFile(crate('design-color/Cargo.toml'), 'utf8'), /^fast-rgba8 = \[\]$/m)
+  assert.match(await readFile(crate('design-kernel/Cargo.toml'), 'utf8'), /^fast-rgba8 = \["futureox-design-color\/fast-rgba8"\]$/m)
+  assert.match(await readFile(crate('design-color/src/blend.rs'), 'utf8'),
+    /#\[cfg\(all\(feature = "fast-rgba8", target_os = "macos", target_arch = "aarch64"\)\)\]\s*use rgba8_rows::encode_straight_row;/)
+  const buildScript = await readFile(new URL('../scripts/build.mjs', import.meta.url), 'utf8')
+  assert.match(buildScript, /fastRgba8:\s*appleSiliconRowEncoder\(triple\)/)
 })
 
 test('opt-in idle-warm selection flags are not forced off by desktop switch forwarding', () => {

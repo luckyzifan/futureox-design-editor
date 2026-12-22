@@ -7,6 +7,9 @@ import { clampAnchoredMenu } from './anchored-menu'
 import { getAgentDock, subscribeAgentDock } from './design-ai/design-agent-dock'
 import { SketchIcon } from './SketchIcon'
 import { canReplaceSketchSelection } from './sketch-replace-selection'
+import { canRotateCopies } from './sketch-rotate-copies'
+import { definitionOwner } from './components'
+import { selectionCommandAdmission } from './commands/selection-command'
 import { DesignToolbar, ToolPopover, type WorkspaceSection } from './EditorChrome'
 import type { Editor, Tool } from './engine'
 import { armSketchShapeTool, dispatchEditorCommand, type EditorCommand } from './editor-commands'
@@ -172,16 +175,36 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
     } finally { pickingImages.current = false }
   }
   const selected = editor.topSelection(), node = selected.length === 1 ? s.doc.nodes[selected[0]] : undefined
-  const componentAction = sketchComponentAction(s.doc, selected, editor.parentMap(s.doc))
+  const parents = editor.parentMap(s.doc)
+  const componentAction = sketchComponentAction(s.doc, selected, parents)
   const componentLabel = sketchComponentActionLabel(componentAction, locale)
+  const menuOpen = open !== null
   const commands = useMemo(() => {
+    if (!menuOpen) return undefined
     const enabled = new Set<EditorCommand>()
     for (const command of canvasMenuItems(editor)) {
       if (!command.disabled) enabled.add(command.command)
     }
     return enabled
-  }, [editor, s.doc, s.page, s.selection, s.tool, s.busy, s.frameCrop])
+  }, [menuOpen, editor, s.doc, s.page, s.selection, s.tool, s.busy, s.frameCrop])
   const { canBringForward, canSendBackward, canGroup, canUngroup, canCombine } = sketchSelectionCommands(editor)
+  const lockedIds = lockedSelectionIds(editor)
+  const selectedNodes = s.selection.map(id => s.doc.nodes[id]).filter(Boolean)
+  const mutable = selectedNodes.length > 0 && !s.busy && !editor.interactionActive && !lockedIds.length
+  const allActiveLayouts = selectedNodes.length > 0 &&
+    selectedNodes.every(item => !!item.layout?.mode && item.layout.mode !== 'none')
+  const closedAvailable: Partial<Record<EditorCommand, boolean>> = {
+    'auto-layout': mutable && !allActiveLayouts,
+    'mask-selection': mutable && selectedNodes.every(item =>
+      item.kind !== 'slice' && item.kind !== 'section' && !item.componentSet) &&
+      (selected.length >= 2 ||
+        (selectedNodes.length === 1 && !selectedNodes[0].instanceOrigin && (selectedNodes[0].visible || selectedNodes[0].mask))),
+    'rotate-copies': canRotateCopies(editor),
+    'create-component': mutable && componentAction.enabled && !selectedNodes.some(item =>
+      item.kind === 'section' || !!item.instanceOrigin || !!definitionOwner(s.doc, item.id, parents)),
+    'section-selection': mutable && selectedNodes.length > 0 &&
+      selectionCommandAdmission(s.doc, s.selection, 'section-wrap', parents).ok,
+  }
   const label = (zh: string, en: string) => locale === 'en' ? en : zh
   // canvasMenuItems only lists zoom-fit without a selection and never lists
   // zoom-100, so it cannot decide whether these global view commands are
@@ -197,7 +220,8 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
     'boolean-add': canCombine, 'boolean-union': canCombine, 'boolean-subtract': canCombine,
     'boolean-intersect': canCombine, 'boolean-exclude': canCombine,
   }
-  const allowed = (id: EditorCommand) => available[id] ?? zoomAvailability[id] ?? commands.has(id)
+  const allowed = (id: EditorCommand) =>
+    available[id] ?? zoomAvailability[id] ?? (commands ? commands.has(id) : closedAvailable[id] ?? false)
   const focusCanvas = () => document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
   const invoke = (id: EditorCommand) => { setOpen(null); focusCanvas(); void dispatchEditorCommand(editor, id) }
   const tool = (id: Tool) => { setOpen(null); void activateTool(editor, id); focusCanvas() }
@@ -222,19 +246,12 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
       armSketchShape('rounded-rectangle')
     }
     window.addEventListener('keydown', onKeyDown)
-    const offCommand = desktopBridge()?.onCommand(command => {
-      if (command === 'insert-rounded-rectangle') armSketchShape('rounded-rectangle')
-      else if (command === 'insert-triangle') armSketchShape('triangle')
-    })
-    return () => {
-      window.removeEventListener('keydown', onKeyDown)
-      offCommand?.()
-    }
+    return () => window.removeEventListener('keydown', onKeyDown)
   }, [disabled, armSketchShape])
   const editLabel = label('编辑', 'Edit')
   const replaceLabel = label('替换画框模板…', 'Replace Frame Template…')
   const cropFrame = editableFrameCrop(editor)
-  const canEdit = !!node && !s.busy && !editor.interactionActive && !lockedSelectionIds(editor).length &&
+  const canEdit = !!node && !s.busy && !editor.interactionActive && !lockedIds.length &&
     (!!cropFrame || (node.kind === 'text' ? node.visible : canEnterOutlineEdit(node) || editableInstancePath(s.doc,node)))
   const edit = () => {
     setOpen(null)

@@ -7518,9 +7518,13 @@ export class GpuRenderer {
     if (fx.kind !== 'texture' || (!this.driver.managed && !fx.texture)) return undefined
     const upload = this.driver.uploadParameters || this.driver.uploadLinear
     if (!upload) throw new Error('后端不支持精确纹理坐标字段')
-    return this.materialField(['texture', n.rect, n.matrix, n.size, fx.texture ? [fx.radius, fx.texture] : [fx.amount, fx.opacity]], n.rect, () => fx.texture
-      ? texture_material_field(JSON.stringify((n.previewSource || n).rect), new Float64Array((n.previewSource || n).matrix), JSON.stringify(fx), n.size[0] / 2, n.size[1] / 2)
-      : texture_sampling_grid(JSON.stringify((n.previewSource || n).rect), new Float64Array((n.previewSource || n).matrix), fx.amount * fx.opacity * 2), upload)
+    // The field is generated from the retained source rect/matrix. Keep the
+    // cache key on those exact inputs so integer translation previews reuse
+    // the same immutable field instead of rebuilding it for every pose.
+    const source = n.previewSource || n
+    return this.materialField(['texture', source.rect, source.matrix, n.size, fx.texture ? [fx.radius, fx.texture] : [fx.amount, fx.opacity]], n.rect, () => fx.texture
+      ? texture_material_field(JSON.stringify(source.rect), new Float64Array(source.matrix), JSON.stringify(fx), n.size[0] / 2, n.size[1] / 2)
+      : texture_sampling_grid(JSON.stringify(source.rect), new Float64Array(source.matrix), fx.amount * fx.opacity * 2), upload)
   }
   private morphology(input: Surface, r: number, dilate: boolean, boundedSolidMask = false) {
     if (!Number.isInteger(r) || r < 0 || r > 2048) throw new Error('GPU 扩展半径超过 2048 像素')

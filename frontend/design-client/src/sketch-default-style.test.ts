@@ -21,10 +21,14 @@ test.each(['absent', 'write-failure', 'writable'] as const)(
     source.radii = [6, 6, 6, 6]
 
     expect(sketchDefaultStyle.capture(source)).toBe(true)
-    const next = node('ellipse')
+    const next = node('rectangle')
     expect(applySketchDefaultStyle(next)).toBe(true)
     expect(next.fills[0]?.color).toBe('#3366ff')
     expect(next.radii).toEqual([6, 6, 6, 6])
+    const ellipse = node('ellipse')
+    expect(applySketchDefaultStyle(ellipse)).toBe(true)
+    expect(ellipse.fills[0]?.color).toBe('#3366ff')
+    expect(ellipse.radii).toEqual([0, 0, 0, 0])
     expect(values.has(SKETCH_DEFAULT_STYLE_KEY)).toBe(mode === 'writable')
   },
 )

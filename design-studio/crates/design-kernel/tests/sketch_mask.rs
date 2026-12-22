@@ -54,6 +54,36 @@ fn patch(e: &mut Engine, id: &str, n: &Value) {
 }
 
 #[test]
+fn alpha_mask_without_explicit_type_stays_alpha_across_sketch_roundtrip() {
+    use futureox_design_kernel::{interop, scene::Document};
+    let authored: Document = serde_json::from_value(json!({
+        "schemaVersion": 4,
+        "id": "d",
+        "name": "alpha",
+        "nodes": {
+            "mask": {
+                "id": "mask", "kind": "rectangle", "width": 30, "height": 30,
+                "mask": true,
+                "fills": [{"kind": "solid", "color": "#ffffff", "opacity": 0.5}]
+            },
+            "content": {
+                "id": "content", "kind": "rectangle", "width": 30, "height": 30,
+                "fills": [{"kind": "solid", "color": "#ff0000"}]
+            }
+        },
+        "pages": [{"id": "p", "name": "p", "background": "#ffffff", "children": ["mask", "content"]}]
+    }))
+    .unwrap();
+    let bytes = interop::export_sketch(&authored).unwrap();
+    let reopened = interop::import_sketch(&bytes).unwrap();
+    assert_eq!(reopened.nodes["mask"].mask_type.as_deref(), Some("alpha"));
+    assert_eq!(
+        reopened.nodes["mask"].mask_chain,
+        Some(futureox_design_kernel::scene::MaskChain::Start)
+    );
+}
+
+#[test]
 fn painted_outline_matches_sketch_sibling_order_in_group_and_on_page() {
     for nested in [false, true] {
         let doc = document(nested);

@@ -13,6 +13,7 @@ import {
   SelectionResizeHandle,
 } from './CanvasChromePrimitives'
 import { editablePointNetwork } from './editable-network'
+import { useInterfacePreferences } from './interface-preference'
 import type { Editor, EditorState } from './engine'
 import { apply, boxPoints, cubicAt, edgeD, inverse, matrixString, networkD, type vertexIndex, worldMatrix } from './geometry'
 import { commitImageCropEdit, finishImageCropEdit, previewImageCrop } from './image-editing'
@@ -182,6 +183,9 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
   onSetHoveredLinkId: React.Dispatch<React.SetStateAction<string | null>>
   world: (event: { clientX: number; clientY: number }) => Point
 }) {
+  const { sketchMeasureColor, sketchPrototypeColor } = useInterfacePreferences()
+  const sketchMeasureInk = uiMode === 'sketch' ? sketchMeasureColor : ALIGNMENT_GUIDE
+  const prototypeLinkInk = uiMode === 'sketch' ? sketchPrototypeColor : selectionColor
   const [hoveredEdgeId, setHoveredEdgeId] = useState<string | null>(null)
   const [hoveredControl, setHoveredControl] = useState<string | null>(null)
   const selectedVertices = state.editingVertices?.length
@@ -620,7 +624,7 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
               data-axis={axis}
               data-position={guide.position}
               d={d}
-              fill={ALIGNMENT_GUIDE}
+              fill={sketchMeasureInk}
               stroke="none"
               shapeRendering="crispEdges"
               pointerEvents="none"
@@ -632,18 +636,18 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
           gaps={guides.gaps}
           zoom={zoom}
           crisp={uiMode === 'figma'}
-          color={uiMode === 'sketch' ? ALIGNMENT_GUIDE : SPACING_RED}
+          color={uiMode === 'sketch' ? sketchMeasureInk : SPACING_RED}
         />
       )}
       {guides.distances && (
-        <MoveDistanceGuides distances={guides.distances} zoom={zoom} crisp={uiMode === 'figma'} color={ALIGNMENT_GUIDE} />
+        <MoveDistanceGuides distances={guides.distances} zoom={zoom} crisp={uiMode === 'figma'} color={sketchMeasureInk} />
       )}
       {guides.dimensions && (
         <ResizeDimensionGuides
           dimensions={guides.dimensions}
           zoom={zoom}
           crisp={uiMode === 'figma'}
-          color={ALIGNMENT_GUIDE}
+          color={sketchMeasureInk}
         />
       )}
       {pen && (
@@ -762,15 +766,15 @@ export const CanvasVectorAndPenSvg = memo(function CanvasVectorAndPenSvg({
                 }}
               />
             )}
-            <path d={pathD} fill="none" stroke={selectionColor} strokeWidth={(activeLink ? 3 : 2) / zoom} pointerEvents="none" />
+            <path d={pathD} fill="none" stroke={prototypeLinkInk} strokeWidth={(activeLink ? 3 : 2) / zoom} pointerEvents="none" />
             <polygon
               data-testid="prototype-link-arrow"
               points={prototypeArrowPoints(link.to, link.c2, zoom).map((point) => `${point.x},${point.y}`).join(' ')}
-              fill={selectionColor}
+              fill={prototypeLinkInk}
               pointerEvents="none"
             />
             {link.label && (
-              <text x={link.to.x + 8 / zoom} y={link.to.y - 8 / zoom} fontSize={11 / zoom} fill={selectionColor} pointerEvents="none">
+              <text x={link.to.x + 8 / zoom} y={link.to.y - 8 / zoom} fontSize={11 / zoom} fill={prototypeLinkInk} pointerEvents="none">
                 {link.label}
               </text>
             )}

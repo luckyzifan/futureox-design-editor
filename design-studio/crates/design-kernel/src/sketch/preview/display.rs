@@ -545,58 +545,93 @@ impl Projection<'_> {
                 center_dashes: crate::interop::sketch_center_dashes(opts),
                 visible: true,
                 width_profile: vec![],
-                start_marker: Default::default(),
-                end_marker: Default::default(),
+                start_marker: style
+                    .get("startMarkerType")
+                    .and_then(Value::as_i64)
+                    .or_else(|| opts.get("startMarkerType").and_then(Value::as_i64))
+                    .map(|code| crate::interop::sketch_marker_of(code, &mut Vec::new()))
+                    .unwrap_or_default(),
+                end_marker: style
+                    .get("endMarkerType")
+                    .and_then(Value::as_i64)
+                    .or_else(|| opts.get("endMarkerType").and_then(Value::as_i64))
+                    .map(|code| crate::interop::sketch_marker_of(code, &mut Vec::new()))
+                    .unwrap_or_default(),
             });
         }
-        for (key, kind) in [("shadows", "shadow"), ("innerShadows", "inner-shadow")] {
-            let entries = array(style, key);
-            let ordered: Vec<(usize, &Value)> = if key == "shadows" {
-                entries.iter().enumerate().rev().collect()
-            } else {
-                entries.iter().enumerate().collect()
+        // Partition Sketch 2026 inline inner shadows (`isInnerShadow: true` in
+        // `style.shadows[]`) and preserve each shadow's blend mode & opacity (#5149).
+        let is_inline_inner = |e: &Value| {
+            e.get("isInnerShadow").and_then(Value::as_bool) == Some(true)
+                || e.get("isInnerShadow").and_then(Value::as_u64) == Some(1)
+                || e.get("_class").and_then(Value::as_str) == Some("innerShadow")
+        };
+        let mut push_shadow_entries =
+            |entries: Vec<(usize, &Value)>, key: &str, kind: &str| -> Result<()> {
+                for (i, e) in entries
+                    .into_iter()
+                    .filter(|(_, e)| yes(e, "isEnabled", true))
+                {
+                    let (ctx_opacity, ctx_blend) = crate::interop::sketch_blend_of(e);
+                    n.effects.push(Effect {
+                        id: format!("{id}:{key}{i}"),
+                        kind: kind.into(),
+                        visible: true,
+                        radius: number(e, "blurRadius", 0.)?,
+                        x: number(e, "offsetX", 0.)?,
+                        y: number(e, "offsetY", 0.)?,
+                        spread: number(e, "spread", 0.)?,
+                        color: color(&e["color"])?,
+                        opacity: ctx_opacity,
+                        blend: ctx_blend,
+                        amount: 0.,
+                        glass: None,
+                        texture: None,
+                        noise: None,
+                        gradient_blur: None,
+                        inactive_gradient_blur: None,
+                        show_shadow_behind_node: None,
+                        shadow_knockout: kind == "shadow",
+                        sketch_shadow_offset: kind == "shadow",
+                        sketch_backdrop: false,
+                        color_controls: None,
+                        zoom_blur: None,
+                        motion_angle: 0.,
+                        motion_zoom_origin: None,
+                    });
+                }
+                Ok(())
             };
-            for (i, e) in ordered
-                .into_iter()
-                .filter(|(_, e)| yes(e, "isEnabled", true))
-            {
-                n.effects.push(Effect {
-                    id: format!("{id}:{key}{i}"),
-                    kind: kind.into(),
-                    visible: true,
-                    radius: number(e, "blurRadius", 0.)?,
-                    x: number(e, "offsetX", 0.)?,
-                    y: number(e, "offsetY", 0.)?,
-                    spread: number(e, "spread", 0.)?,
-                    color: color(&e["color"])?,
-                    // The color already carries Sketch's shadow alpha.
-                    opacity: 1.,
-                    blend: "normal".into(),
-                    amount: 0.,
-                    glass: None,
-                    texture: None,
-                    noise: None,
-                    gradient_blur: None,
-                    inactive_gradient_blur: None,
-                    show_shadow_behind_node: None,
-                    shadow_knockout: kind == "shadow",
-                    sketch_shadow_offset: kind == "shadow",
-                    sketch_backdrop: false,
-                    color_controls: None,
-                    zoom_blur: None,
-                    motion_angle: 0.,
-                    motion_zoom_origin: None,
-                })
+        let shadows = array(style, "shadows");
+        let mut outer_shadows: Vec<(usize, &Value)> = Vec::new();
+        let mut inline_inner_shadows: Vec<(usize, &Value)> = Vec::new();
+        for (i, e) in shadows.iter().enumerate() {
+            if is_inline_inner(e) {
+                inline_inner_shadows.push((i, e));
+            } else {
+                outer_shadows.push((i, e));
             }
+        }
+        outer_shadows.reverse();
+        push_shadow_entries(outer_shadows, "shadows", "shadow")?;
+        if !inline_inner_shadows.is_empty() {
+            push_shadow_entries(inline_inner_shadows, "innerShadows", "inner-shadow")?;
+        } else {
+            let inner: Vec<(usize, &Value)> = array(style, "innerShadows")
+                .iter()
+                .enumerate()
+                .collect();
+            push_shadow_entries(inner, "innerShadows", "inner-shadow")?;
         }
         for (i, blur) in crate::interop::sketch_blurs(style).into_iter().enumerate() {
             if crate::interop::legacy_sketch_group_blur(&v, style)
                 || !crate::interop::sketch_blur_enabled(blur)
-                || num(blur, "radius", 0.) <= 0.
             {
                 continue;
             }
             let blur_type = num(blur, "type", 0.) as i32;
+            // Check Liquid Glass (type 4) BEFORE `radius <= 0.` so Clear and
+            // Tinted Liquid Glass with zero frost are never silently dropped (#5149).
             if blur_type == 4 {
                 if let Some(mut effect) =
                     crate::interop::sketch_glass(blur, crate::color::ColorSpace::Srgb)
@@ -604,6 +639,9 @@ impl Projection<'_> {
                     effect.id = format!("{id}:blur{i}");
                     n.effects.push(effect);
                 }
+                continue;
+            }
+            if num(blur, "radius", 0.) <= 0. {
                 continue;
             }
             let kind = match blur_type {

@@ -209,6 +209,54 @@ fn per_vertex_corner_smoothing_moves_only_the_selected_corner() {
 }
 
 #[test]
+fn corner_source_with_cubic_handles_rebuilds_and_keeps_authored_handles() {
+    let geometry: VectorGeometry = serde_json::from_value(json!({
+        "fillRule": "nonzero",
+        "fill": [],
+        "cornerSource": {
+            "network": {
+                "fillRule": "nonzero",
+                "vertices": [
+                    {"id": "a", "x": 0., "y": 0.}, {"id": "b", "x": 100., "y": 0.},
+                    {"id": "c", "x": 100., "y": 100.}, {"id": "d", "x": 0., "y": 100.}
+                ],
+                "edges": [
+                    {"id": "ab", "from": "a", "to": "b"},
+                    {"id": "bc", "from": "b", "to": "c",
+                     "c1": {"x": 80., "y": 10.}, "c2": {"x": 30., "y": 90.}},
+                    {"id": "cd", "from": "c", "to": "d"},
+                    {"id": "da", "from": "d", "to": "a"}
+                ],
+                "curveModes": {"b": "independent", "c": "independent"}
+            },
+            "radii": [10., 0., 0., 0.],
+            "smoothing": 0.,
+            "scale": [1., 1.]
+        }
+    }))
+    .unwrap();
+    geometry.validate().unwrap();
+    let edited = geometry.edit_corners(&[10., 0., 0., 0.], 0.).unwrap();
+    edited.validate().unwrap();
+    let source = edited.corner_source.as_ref().unwrap();
+    assert!(source.network.edges[1].c1.is_some());
+    assert!(source.network.edges[1].c2.is_some());
+    assert_eq!(
+        source
+            .network
+            .curve_modes
+            .as_ref()
+            .and_then(|modes| modes.get("b")),
+        Some(&futureox_design_kernel::scene::CurveMode::Independent)
+    );
+    assert!(edited
+        .fill
+        .iter()
+        .any(|curve| matches!(curve, Curve::Cubic(_))));
+    assert!(edited.fill.iter().any(|curve| matches!(curve, Curve::Line(_))));
+}
+
+#[test]
 fn per_vertex_corner_smoothing_requires_schema_41() {
     let edited = square_corner_geometry()
         .edit_corners_per_point(&[20., 20., 20., 20.], &[0.5, 0., 0., 0.])

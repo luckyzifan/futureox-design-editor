@@ -5,9 +5,9 @@
  * - Never patches `String.prototype` with `isKindOfClass` or Cocoa methods.
  * - Uses scoped, frozen boxed `NSString` wrappers (interned for short strings
  *   so Objective-C string identity / `!=` comparisons match CocoaScript).
- * - Fails closed with explicit `unsupported_api` errors when native macOS
- *   AppKit / WebKit panels or controls (`NSPanel`, `WKWebView`, `NSTextField`,
- *   `NSPopUpButton`, `NSView`, etc.) are invoked.
+ * - Fails closed with explicit `unsupported_api` errors when out-of-scope
+ *   native macOS AppKit / WebKit controls are invoked. Bounded Sketch NSPanel /
+ *   WKWebView UI panels are bridged separately by sketch-cocoa-panel.ts (#5303).
  */
 export const SKETCH_COCOA_BRIDGE_SHIM = String.raw`
 function __installSketchCocoaBridge(options) {
@@ -116,6 +116,9 @@ function __installSketchCocoaBridge(options) {
         const v = this.__sketchText.replace(/\\/g, '/').replace(/\/+$/, '')
         return __makeNSString(v.slice(v.lastIndexOf('/') + 1))
       },
+    },
+    stringByAddingPercentEncodingWithAllowedCharacters: {
+      value: function () { return __makeNSString(encodeURI(this.__sketchText)) },
     },
     pathExtension: {
       value: function () {
@@ -546,11 +549,11 @@ function __installSketchCocoaBridge(options) {
     }
   }
 
-  // Native macOS AppKit / WebKit panels and controls fail closed with an
-  // explicit unsupported_api error instead of silently confirming modal
-  // dialogs or faking unsupported webview bridges. Bounded local config dialog
+  // Out-of-scope AppKit / WebKit classes fail closed with an explicit
+  // unsupported_api error until bounded bridges install. Local config dialog
   // controls (NSView, NSComboBox, NSMatrix, NSTextField, NSButton) are bridged
-  // separately via sketch-cocoa-dialog.ts through the host prompt callback.
+  // via sketch-cocoa-dialog.ts; bounded NSPanel/NSWindow/WKWebView host panels
+  // are installed afterwards by sketch-cocoa-panel.ts (#5303-#5305).
   for (const name of ['NSPanel', 'NSWindow', 'WKWebView', 'WKWebViewConfiguration', 'WKUserContentController']) {
     globalThis[name] = __makeUnsupportedCocoaClass(name, 'AppKit/WebKit panel class')
   }

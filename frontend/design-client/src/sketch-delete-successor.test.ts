@@ -145,6 +145,37 @@ test('Sketch covers the last row, a locked neighbor, a hidden neighbor, and an o
   expect(solo.state.selection).toEqual([only.id])
 })
 
+test.each(['sketch', 'figma'] as const)('deleting a root rectangle beside a Cover frame preserves Cover (%s)', async mode => {
+  const document = blank('Cover delete')
+  const cover = node('frame', 0, 0, 1280, 770)
+  cover.name = 'Cover'
+  const child = node('rectangle', 24, 24, 120, 80)
+  child.name = 'Cover child'
+  cover.children = [child.id]
+  const rectangle = node('rectangle', 1500, 100, 477, 347)
+  rectangle.name = '矩形'
+  rectangle.transform = [0.8599413650490251, 0.5103928376041531, -0.5103928376041531, 0.8599413650490251, 1500, 100]
+  for (const item of [cover, child, rectangle]) document.nodes[item.id] = item
+  document.pages[0].children = [cover.id, rectangle.id]
+  const editor = open(document, mode)
+  editor.select([rectangle.id])
+  await dispatchEditorCommand(editor, 'delete')
+  expect(editor.state.doc.nodes[rectangle.id]).toBeUndefined()
+  expect(editor.state.doc.nodes[cover.id]).toBeDefined()
+  expect(editor.state.doc.nodes[cover.id].children).toEqual([child.id])
+  expect(editor.state.doc.nodes[child.id]).toBeDefined()
+  expect(editor.state.doc.pages[0].children).toEqual([cover.id])
+  expect(editor.state.selection).toEqual(mode === 'sketch' ? [cover.id] : [])
+  editor.undo()
+  expect(editor.state.doc.nodes[rectangle.id].name).toBe('矩形')
+  expect(editor.state.doc.pages[0].children).toEqual([cover.id, rectangle.id])
+  expect(editor.state.selection).toEqual([rectangle.id])
+  editor.redo()
+  expect(editor.state.doc.nodes[rectangle.id]).toBeUndefined()
+  expect(editor.state.doc.nodes[cover.id]).toBeDefined()
+  expect(editor.state.selection).toEqual(mode === 'sketch' ? [cover.id] : [])
+})
+
 test('Figma delete still clears the selection and undo reselects Card B', async () => {
   const cardC = card('Card C', 16), cardB = card('Card B', 104), cardA = card('Card A', 192)
   const { document, other } = grouped([cardA, cardB, cardC])

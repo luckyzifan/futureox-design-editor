@@ -74,15 +74,19 @@ function namespaceKey(value: unknown): string {
   return value
 }
 
-export function readPluginData(document: DesignDocument): PluginDataStore {
+function readPluginDataView(document: DesignDocument): PluginDataStore {
   const raw = document.fdCompatibility?.extensions?.[PLUGIN_DATA_NAMESPACE]
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
-  return structuredClone(raw) as PluginDataStore
+  return raw as PluginDataStore
+}
+
+export function readPluginData(document: DesignDocument): PluginDataStore {
+  return structuredClone(readPluginDataView(document))
 }
 
 /** Collects persisted relaunch shortcuts attached to a node (across all plugins) for Inspector UI. */
 export function nodeRelaunchActions(document: DesignDocument, nodeId: string): NodeRelaunchAction[] {
-  const store = readPluginData(document)
+  const store = readPluginDataView(document)
   const byPlugin = store.relaunch?.nodes?.[nodeId]
   if (!byPlugin) return []
   const actions: NodeRelaunchAction[] = []
@@ -97,7 +101,7 @@ export function nodeRelaunchActions(document: DesignDocument, nodeId: string): N
 
 /** Collects persisted relaunch shortcuts attached to a page or document root for Page Inspector UI. */
 export function pageRelaunchActions(document: DesignDocument, pageId: string): NodeRelaunchAction[] {
-  const store = readPluginData(document)
+  const store = readPluginDataView(document)
   const actions: NodeRelaunchAction[] = []
   const seen = new Set<string>()
   const collect = (byPlugin?: Record<string, RelaunchBucket>) => {

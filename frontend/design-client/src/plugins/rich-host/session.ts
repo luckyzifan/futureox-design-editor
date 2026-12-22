@@ -1,12 +1,14 @@
 import {
   type Assignment, type Command, type GroupFitPatch, type Working, type AutomationOp,
-  documentNeedsDerivedLayout, operationsMayNeedLayout, ensureText, decorationRuns,
+  ensureText, decorationRuns,
   applyTextAutoResize, textAutoResizeOf, axisSizing, createCommandCompiler,
 } from './session-compiler'
+import { utf8ByteLength } from '../../shared/encoding'
 import type { PluginCodegenPreference } from './manifest'
 import type { PluginCodegenPreferences, PluginCodegenUnit } from './session-jobs'
 import { createSketchDateFormat } from './sketch-date-format'
 import { createSnapshotParentFinder } from './document-tree'
+import { createPluginLayoutTracker } from './plugin-draft-layout'
 import { sketchTextFragments } from './sketch-text-fragments'
 import { readSketchBoundTextStyle, readSketchLegacyTextStyles } from './sketch-legacy-text-styles'
 import { buildPluginPromptRequest, type PluginPromptRequest, type PluginPromptResult, type PluginPromptJob, type PluginSystemFontFace, type PluginSystemFonts, type PluginFontJob, type PluginExportJob, type PluginUiState, type PluginCodegenSection, type PluginCodegenOutput, type PluginCodegenTarget } from './session-jobs'
@@ -86,6 +88,7 @@ import { handleSketchStyleValueHostOp } from './sketch-style-value'
 import { pluginStyleName } from './plugin-style-name'
 import { handleSketchFillHostOp } from './sketch-fills'
 import { handleSketchPathHostOp } from './sketch-path-compat'
+import { readNodeSummaryBatch } from './node-summary-batch'
 import { runSketchCreateSymbolFromLayers, sketchSymbolCreateExtension } from './sketch-symbol-creator'
 import { handleSketchTextBaselineHostOp } from './sketch-text-baseline'
 import { handleSketchModelArchiveHostOp } from './sketch-model-archive'
@@ -290,7 +293,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   let pluginStoreDirty = false
   let fontFamilies: Record<string, { family: string }> | null = null
   let draft: PluginDraft | null = null
-  let draftNeedsLayout = false
+  const draftLayout = createPluginLayoutTracker()
   let laidOutDraft: DesignDocument | null = null
   let syncingDraft = false
   const workingPreview = new Map<string, Working>()
@@ -301,7 +304,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   const pendingExpanded = new Map<string, boolean>()
   const flushedGroupPrecompensated = new Set<string>()
   function textSegmentHelpers(node: DesignNode): TextSegmentHelpers {
-    const colorSpace = figmaDocumentColorSpace(stagedView().document)
+    const colorSpace = figmaDocumentColorSpace(stagedView(false).document)
     return {
       familyOf,
       styleNameOf: styleName,
@@ -341,7 +344,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   }
   function ensureDraft(): PluginDraft {
     if (draft) return draft
-    draftNeedsLayout = documentNeedsDerivedLayout(editor.authoredDocument)
+    draftLayout.reset()
     draft = {
       base: editor.authoredDocument,
       document: editor.authoredDocument,
@@ -353,8 +356,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     return draft
   }
   function resolveDraftLayout(force = false) {
-    if (!draft || (!draftNeedsLayout && !force)) return
-    if (laidOutDraft === draft.document) return
+    if (!draft || (!draftLayout.needsLayout && !force)) return
+    if (laidOutDraft === draft.document) { draftLayout.reset(); return }
     try {
       let staged = produceDocumentDraft(draft.document, document => {
         if (draft!.newInstanceOverrides.size)
@@ -363,21 +366,19 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       })
       if (staged.schemaVersion < 38 && hasSchema38Features(staged))
         staged = { ...staged, schemaVersion: 38 as const }
-      if (staged.schemaVersion < TEXT_BASELINE_OFFSET_SCHEMA && hasSchema43Features(staged))
-        staged = { ...staged, schemaVersion: TEXT_BASELINE_OFFSET_SCHEMA }
-      const resolved = kernelLayout(staged)
+      if (staged.schemaVersion < TEXT_BASELINE_OFFSET_SCHEMA && hasSchema43Features(staged)) staged = { ...staged, schemaVersion: TEXT_BASELINE_OFFSET_SCHEMA }
+      const resolved = kernelLayout(staged, laidOutDraft ?? draft.base)
       laidOutDraft = resolved
       draft = { ...draft, document: resolved }
     } catch {
       // Fall back to staged authored geometry if kernel layout is unavailable.
       laidOutDraft = draft.document
-    }
+    } finally { draftLayout.reset() }
   }
   function applyDraftOperations(operations: { method: string; params?: Record<string, unknown> }[]): unknown {
     if (!operations.length) return null
     const state = ensureDraft()
     findParentInDoc.invalidate(state.document)
-    if (operationsMayNeedLayout(operations)) draftNeedsLayout = true
     let current = state
     const results: { method: string; result: unknown }[] = []
     for (let index = 0; index < operations.length; index += 400) {
@@ -385,9 +386,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       findParentInDoc.invalidate(current.document)
       try {
         const applied = api.pluginDraftApply(current, chunk)
-        const appliedDocument = applied.document.schemaVersion < TEXT_BASELINE_OFFSET_SCHEMA && hasSchema43Features(applied.document)
-          ? { ...applied.document, schemaVersion: TEXT_BASELINE_OFFSET_SCHEMA }
-          : applied.document
+        const appliedDocument = applied.document.schemaVersion < TEXT_BASELINE_OFFSET_SCHEMA && hasSchema43Features(applied.document) ? { ...applied.document, schemaVersion: TEXT_BASELINE_OFFSET_SCHEMA } : applied.document
+        draftLayout.markOperations(chunk, applied.results, current.document, appliedDocument)
         current = { base: state.base, document: appliedDocument, pageId: applied.pageId, selection: applied.selection, dirty: true, newInstanceOverrides: state.newInstanceOverrides }
         findParentInDoc.invalidate(current.document)
         results.push(...applied.results)
@@ -397,13 +397,12 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         // publish half-applied structural state.
         draft = null
         laidOutDraft = null
-        draftNeedsLayout = false
+        draftLayout.reset()
         if (error instanceof AutomationError) throw new PluginApiError(error.code, error.message)
         throw error
       }
     }
     draft = current; findParentInDoc.invalidate(state.document); findParentInDoc.invalidate(current.document)
-    if (draftNeedsLayout) laidOutDraft = null
     return { operations: results }
   }
   function previewDraftOps(operations: { method: string; params?: Record<string, unknown> }[]): { document: DesignDocument; pageId: string; selection: string[] } {
@@ -449,18 +448,16 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       workingPreview.clear()
       draft = null
       laidOutDraft = null
-      draftNeedsLayout = false
+      draftLayout.reset()
       markCommandsDirty()
       throw error
     } finally { syncingDraft = false }
   }
-  function stagedView(): { document: DesignDocument; pageId: string; selection: string[] } {
+  function stagedView(resolveLayout = true): { document: DesignDocument; pageId: string; selection: string[] } {
     failIfReplaced()
     syncQueued()
-    if (!draft) {
-      return { document: editor.authoredDocument, pageId: editor.state.page, selection: editor.state.selection }
-    }
-    if (draftNeedsLayout) resolveDraftLayout()
+    if (!draft) return { document: editor.authoredDocument, pageId: editor.state.page, selection: editor.state.selection }
+    if (resolveLayout && draftLayout.needsLayout) resolveDraftLayout()
     return { document: draft.document, pageId: draft.pageId, selection: draft.selection }
   }
   const findParentInDoc = createSnapshotParentFinder()
@@ -819,7 +816,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         flushes += 1
         draft = null
         laidOutDraft = null
-        draftNeedsLayout = false
+        draftLayout.reset()
       }
       syncSelfLockedIds(true)
       for (const message of queuedNotices) {
@@ -853,7 +850,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       workingPreview.clear()
       draft = null
       laidOutDraft = null
-      draftNeedsLayout = false
+      draftLayout.reset()
       markCommandsDirty()
       throw error
     } finally { flushing = false }
@@ -938,9 +935,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     if (draft && (initial.instance || initial.instanceOrigin) && laidOutDraft !== draft.document) {
       resolveDraftLayout(true)
       doc = draft.document
-    } else if (draft && draftNeedsLayout) {
-      resolveDraftLayout()
-      doc = draft.document
+    } else if (draft && draftLayout.needsLayout && draftLayout.affectsNode(doc, id, findParentInDoc(doc, id).parents)) {
+      resolveDraftLayout(); doc = draft.document
     }
     const node = doc.nodes[id]
     if (!node) return null
@@ -1368,7 +1364,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     }
   }
   function documentView() {
-    const { document: doc, pageId, selection } = stagedView()
+    const { document: doc, pageId, selection } = stagedView(false)
     return { id: doc.id, name: doc.name, currentPageId: pageId, selection, documentColorProfile: figmaDocumentColorProfile(doc),
       pages: doc.pages.map(page => ({ id: page.id, name: page.name, childIds: page.children })) }
   }
@@ -1389,7 +1385,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   function queueStorage(operation: PluginStorageOperation) {
     let bytes = 256
     if (operation.kind === 'set') {
-      if (operation.value.kind === 'json') bytes += new TextEncoder().encode(operation.value.json).byteLength
+      if (operation.value.kind === 'json') bytes += utf8ByteLength(operation.value.json)
       if (operation.value.kind === 'bytes') bytes += operation.value.parts.reduce((sum, part) => sum + part.length, 0)
     }
     if (storageJobs.length >= 64 || storageBytes + bytes > 8 * 1024 * 1024)
@@ -1468,7 +1464,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       closeMessage = ''
       draft = null
       laidOutDraft = null
-      draftNeedsLayout = false
+      draftLayout.reset()
       turnRollbackTail = undefined
       undoGroupTail = undefined
       timers.clear()
@@ -1479,7 +1475,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       commands.splice(0)
       draft = null
       laidOutDraft = null
-      draftNeedsLayout = false
+      draftLayout.reset()
       const droppedFonts = [...pendingFonts.keys()]
       pendingFonts.clear()
       dropPendingFontState(droppedFonts)
@@ -1497,6 +1493,23 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       storageJobs.splice(0)
       storageBytes = 0
       storageWriter.clear()
+    },
+    /** Drop every host-owned cache and handle after the controller released. */
+    release() {
+      api.dispose()
+      commands.splice(0)
+      draft = null; laidOutDraft = null; draftLayout.reset(); syncingDraft = false; flushing = false
+      images.clear(); imageUrls.clear()
+      networkJobs.length = 0; fontJobs.length = 0; fontCatalogJobs.length = 0; exportJobs.length = 0; promptJobs.length = 0
+      storageJobs.length = 0; storageBytes = 0; storageWriter.clear()
+      timers.clear(); systemFontAliases.clear(); systemFaceImports.clear(); pendingFonts.clear(); fontFamilies = null
+      workingPreview.clear(); pageSelections.clear(); committedStrokePrefs.clear(); committedHandleMirroring.clear()
+      modeAliases.clear(); pendingExpanded.clear(); flushedGroupPrecompensated.clear(); turnSelfLockedAdds.clear(); selfLockedIds.clear()
+      listeners.clear(); runListening = false; codegenListening = false
+      pluginStore = {}; pluginStoreDirty = false
+      suspendedPrompt = null; ui = null; uiShown = false
+      codegenRefresh = false; pendingNotifications.length = 0
+      permissions.length = 0
     },
     hasStorageJobs: () => storageJobs.length > 0,
     takeStorageJob() {
@@ -1647,6 +1660,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           base64Bytes: hostLimits.base64Bytes,
           base64Chars: hostLimits.base64Chars,
           findNodes: hostLimits.findNodes,
+          nodeReadBatch: PLUGIN_LIMITS.nodeReadBatch,
         },
       }
       if (op === 'listen') {
@@ -1704,10 +1718,12 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (op === 'showUI') {
         const html = typeof body.html === 'string' ? body.html : options.uiHtml
         if (!html) throw new PluginApiError('missing_ui', 'showUI needs HTML or a manifest ui file')
-        const maxUiBytes = mode === 'codegen' && options.offlineCodegenUi === true
-          ? PLUGIN_LIMITS.codegenUiBytes
-          : PLUGIN_LIMITS.uiBytes
-        const uiBytes = new TextEncoder().encode(html).byteLength
+        const maxUiBytes = options.sketchCompatibility
+          ? PLUGIN_LIMITS.sketchUiBytes
+          : mode === 'codegen' && options.offlineCodegenUi === true
+            ? PLUGIN_LIMITS.codegenUiBytes
+            : PLUGIN_LIMITS.uiBytes
+        const uiBytes = utf8ByteLength(html)
         if (uiBytes > maxUiBytes)
           throw new PluginApiError('plugin_too_large', `Plugin UI is too large (${uiBytes} bytes; the local plugin UI panel limit is ${maxUiBytes} bytes)`)
         const visible = body.visible === undefined ? true : boolean(body.visible, 'visible')
@@ -1952,7 +1968,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       }
       if (op === 'readPageBackgrounds') {
         const id = shortText(body.id, 'id', 80)
-        const { document } = stagedView()
+        const { document } = stagedView(false)
         const page = document.pages.find(candidate => candidate.id === id)
         if (!page) throw new PluginApiError('not_found', 'Page does not exist')
         const target = figmaDocumentColorSpace(document)
@@ -1970,6 +1986,14 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         return [{ type: 'SOLID', color: { r, g, b }, opacity: a, visible: true, blendMode: 'NORMAL' }]
       }
       if (op === 'readDocument') { return documentView() }
+      if (op === 'readNodeSummaries') {
+        if (!Array.isArray(body.ids) || !body.ids.length || body.ids.length > PLUGIN_LIMITS.nodeReadBatch)
+          throw new PluginApiError('invalid_value', `readNodeSummaries expects 1-${PLUGIN_LIMITS.nodeReadBatch} node ids`)
+        const ids = body.ids.map(value => shortText(value, 'id', 80))
+        let doc = stagedView(false).document
+        if (draftLayout.needsInstanceLayout(doc, ids)) { resolveDraftLayout(); doc = draft!.document }
+        return { nodes: readNodeSummaryBatch(doc, ids, PLUGIN_LIMITS.nodeReadBatch) }
+      }
       if (op === 'readNode') {
         const id = shortText(body.id, 'id', 80)
         const doc = documentView()
@@ -2025,11 +2049,12 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       }
       if (op === 'children') {
         const id = shortText(body.id, 'id', 80)
-        const { document } = stagedView()
+        let { document } = stagedView(false)
         const page = document.pages.find(item => item.id === id)
         if (page) return { ids: page.children }
-        const node = document.nodes[id]
+        let node = document.nodes[id]
         if (!node) return { ids: [] }
+        if (draftLayout.needsInstanceLayout(document, [id])) { resolveDraftLayout(); document = draft!.document; node = document.nodes[id]; if (!node) return { ids: [] } }
         // For text and image-backed nodes keep the full node view's font and
         // image-admission behavior. Structural reads of ordinary nodes need
         // only the current staged child IDs, in their existing order.
@@ -2231,7 +2256,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (op === 'setExpanded') {
         const id = shortText(body.id, 'id', 80)
         const expanded = boolean(body.expanded, 'expanded')
-        const target = stagedView().document.nodes[id]
+        const target = stagedView(false).document.nodes[id]
         if (!target) throw new PluginApiError('not_found', 'Node does not exist')
         const type = figmaType(target)
         if (
@@ -2251,7 +2276,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
             applyNodeStyleId(id, key, value)
           } else if (key === 'layoutGrids') {
             requireDesignWrite()
-            const doc = stagedView().document
+            const doc = stagedView(false).document
             const node = doc.nodes[id]
             if (!node || node.kind !== 'frame') throw new PluginApiError('invalid_kind', 'layoutGrids is only available on frames and components')
             const colorSpace = figmaDocumentColorSpace(doc)
@@ -2366,23 +2391,11 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         queueMask: params => { ensureRoom(); const command: Command = { type: 'sketchMask', params }; previewDraftOps(compile([...commands, command], currentPageId())); commands.push(command); markCommandsDirty() },
       })
       if (sketchMask.handled) return sketchMask.value
-      const sketchFill = handleSketchFillHostOp(op, body, {
-        sketchCompatibility: options.sketchCompatibility === true,
-        stagedDocument: () => stagedView().document,
-        requireDesignWrite,
-        write: (id, key, value) => write(id, key, value),
-      })
+      const sketchFill = handleSketchFillHostOp(op, body, { sketchCompatibility: options.sketchCompatibility === true, stagedDocument: () => stagedView().document, requireDesignWrite, write: (id, key, value) => write(id, key, value) })
       if (sketchFill.handled) return sketchFill.value
-      if (op === 'setSketchStyleValue') {
-        return handleSketchStyleValueHostOp(body, {
-          sketchCompatibility: options.sketchCompatibility === true,
-          write: (id, key, value) => write(id, key, value),
-        })
-      }
+      if (op === 'setSketchStyleValue') return handleSketchStyleValueHostOp(body, { sketchCompatibility: options.sketchCompatibility === true, write: (id, key, value) => write(id, key, value) })
       const sketchOverride = handleSketchOverrideHostOp(op, body, {
-        sketchCompatibility: options.sketchCompatibility === true,
-        stagedView,
-        requireDesignWrite,
+        sketchCompatibility: options.sketchCompatibility === true, stagedView, requireDesignWrite,
         queueSourceOverride: params => { ensureRoom(); const command: Command = { type: 'sketchSourceOverride', params }; previewDraftOps(compile([...commands, command], currentPageId())); commands.push(command); markCommandsDirty() },
         queueInstanceOverride: params => { ensureRoom(); const command: Command = { type: 'sketchInstanceOverride', params }; previewDraftOps(compile([...commands, command], currentPageId())); commands.push(command); markCommandsDirty() },
       })
@@ -2392,18 +2405,9 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         const doc = stagedView().document
         return op === 'readSketchLegacyTextStyles' ? readSketchLegacyTextStyles(doc) : readSketchBoundTextStyle(doc, shortText(body.id, 'id', 80))
       }
-      const sketchTextBaseline = handleSketchTextBaselineHostOp(op, body, {
-        sketchCompatibility: options.sketchCompatibility === true,
-        stagedDocument: () => stagedView().document,
-        requireDesignWrite,
-        ensureRoom,
-        queueTextResult,
-      })
+      const sketchTextBaseline = handleSketchTextBaselineHostOp(op, body, { sketchCompatibility: options.sketchCompatibility === true, stagedDocument: () => stagedView().document, requireDesignWrite, ensureRoom, queueTextResult })
       if (sketchTextBaseline.handled) return sketchTextBaseline.value
-      const sketchModelArchive = handleSketchModelArchiveHostOp(op, body, {
-        sketchCompatibility: options.sketchCompatibility === true,
-        stagedDocument: () => stagedView().document,
-      })
+      const sketchModelArchive = handleSketchModelArchiveHostOp(op, body, { sketchCompatibility: options.sketchCompatibility === true, stagedDocument: () => stagedView().document })
       if (sketchModelArchive.handled) return sketchModelArchive.value
       const sketchPath = handleSketchPathHostOp(op, body, { sketchCompatibility: options.sketchCompatibility === true, stagedDocument: () => stagedView().document })
       if (sketchPath.handled) return sketchPath.value

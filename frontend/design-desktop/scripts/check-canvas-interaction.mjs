@@ -9,6 +9,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { buildInputs } from './build-inputs.mjs'
 import { createCanvasE2eDriver, installNativeInputObserver, verifyPackagedHostSecurity } from './lib/canvas-e2e-driver.mjs'
+import { verifyNodeExportPreview } from './lib/export-panel-controls.mjs'
 import { sha256File as hash } from './lib/hash-file.mjs'
 import { requirePlatform } from './lib/runner-platform.mjs'
 import { Sidecar } from '../src/sidecar.mjs'
@@ -260,14 +261,22 @@ try {
   await click('layer export suffix',page.getByLabel('导出后缀 1',{exact:true}))
   await recordInput('keyboard.type',{value:'-native'});await page.keyboard.type('-native');await key('Enter')
   await expect.poll(async()=>(await stored()).document.nodes[rectangle.id].exportSettings?.[0]?.suffix).toBe('-native')
-  await click('generate native layer preview',page.getByRole('button',{name:'预览并导出此图层',exact:true}))
-  await expect(page.getByAltText('图层导出预览 1')).toBeVisible({timeout:30000})
   current=await saveCount(2)
-  const rectangleSource=current.document.nodes[rectangle.id]
-  const previewSize=await page.getByAltText('图层导出预览 1').evaluate(el=>[el.naturalWidth,el.naturalHeight])
-  assert.deepEqual(previewSize,[Math.ceil(rectangleSource.width),Math.ceil(rectangleSource.height)])
+  const exportBeforePreview=current.document
+  const rectangleSource=exportBeforePreview.nodes[rectangle.id]
+  const preview=await verifyNodeExportPreview(
+    page.getByRole('region',{name:'图层导出设置',exact:true}),
+    expect,
+    {
+      click,
+      expectedSize:{width:Math.ceil(rectangleSource.width),height:Math.ceil(rectangleSource.height)},
+    },
+  )
+  current=await saveCount(2)
+  assert.deepEqual(current.document,exportBeforePreview)
+  const previewSize=preview.previewSize
   await page.screenshot({path:path.join(output,'07-layer-export-preview.png')})
-  checked('native per-layer export setting reaches SQLite and generates actual PNG preview', {previewSize})
+  checked('native per-layer export setting reaches SQLite and generates actual PNG preview', {layout:preview.layout,previewSize,outputSize:preview.outputSize})
   await click('rectangle selection before PNG copy',page.getByTestId(`layer-${rectangle.id}`))
   // The system clipboard is shared across owned profiles. Establish the current
   // graph first so an older PNG cannot satisfy the asynchronous copy predicate.

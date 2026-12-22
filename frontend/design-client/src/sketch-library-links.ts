@@ -7,7 +7,7 @@ import { variantOwner } from './sketch-variants'
 import { allParents } from './geometry'
 import { placeAsset, assetTree } from './sketch-asset-actions'
 import { cloneValue } from './draft'
-import { captureLayerStyle } from './sketch-layer-style'
+import { applySketchLayerStyle, captureLayerStyle } from './sketch-layer-style'
 import { createSketchSwatch } from './sketch-swatch'
 import { variableValue, type LibraryPackage } from './design-system'
 import { validColor } from './color'
@@ -85,7 +85,7 @@ export function assetLink(doc: DesignDocument, category: Category, id: string): 
 }
 
 export type LibraryActions = {
-  edit: (link: LinkedAsset) => void
+  edit: (link: LinkedAsset, options?: { fromHome?: boolean }) => void
   visit: (source: string, instance: string) => void
 }
 const actions = new WeakMap<Editor, LibraryActions>()
@@ -96,8 +96,8 @@ export function bindLibraryActions(editor: Editor, next: LibraryActions) {
   }
 }
 
-export function editLibrary(editor: Editor, link: LinkedAsset) {
-  actions.get(editor)?.edit(link)
+export function editLibrary(editor: Editor, link: LinkedAsset, options?: { fromHome?: boolean }) {
+  actions.get(editor)?.edit(link, options)
 }
 
 export function visitSketchSource(editor: Editor, source: string, instance: string) {
@@ -263,7 +263,15 @@ export function unlinkAsset(editor: Editor, base: DesignDocument, link: LinkedAs
       const field = link.category === 'color' ? 'bindings' : 'styleRefs'
       for (const target of [n, ...Object.values(n.instance?.overrides ?? {})]) {
         const refs = target[field] as Record<string, string> | undefined
-        for (const path of Object.keys(refs ?? {})) if (refs![path] === key) refs![path] = resultId
+        for (const path of Object.keys(refs ?? {})) {
+          if (refs![path] !== key) continue
+          refs![path] = resultId
+          if (target === n && field === 'styleRefs' && path === 'fills' && resultId) {
+            const style = s.styles[resultId]
+            if (style?.kind === 'paint' && !n.sketchLayerStyleOverridden)
+              applySketchLayerStyle(n, resultId, style, draft)
+          }
+        }
       }
     }
   })

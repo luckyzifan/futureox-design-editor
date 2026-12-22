@@ -1920,7 +1920,7 @@ fn promote_synced_journal_next(
 
 fn load_checkpoint(
     directory: &Path,
-    checkpoint: RecoveryCheckpoint,
+    mut checkpoint: RecoveryCheckpoint,
     source_hash: &str,
     source_limit: u64,
     cancel: &AtomicBool,
@@ -2010,7 +2010,7 @@ fn load_checkpoint(
     } else {
         fs::metadata(&original).map_err(issue)?.len()
     };
-    if hash_range(
+    let source_digest = hash_range(
         &original,
         Span {
             start: 0,
@@ -2018,9 +2018,8 @@ fn load_checkpoint(
         },
         cancel,
     )
-    .map_err(issue)?
-        != checkpoint.source_hash
-    {
+    .map_err(issue)?;
+    if source_digest != checkpoint.source_hash {
         return Err(issue("Retained original source integrity check failed"));
     }
     use futureox_design_kernel::capacity::{REPRESENTATION_RESERVE, memory_budget_bytes};
@@ -2037,21 +2036,19 @@ fn load_checkpoint(
         {
             return Err(issue("Retained source part path is invalid"));
         }
-        part.additions = checkpoint.additions[p].clone();
+        part.additions = std::mem::take(&mut checkpoint.additions[p]);
         let file = directory.join(&part.file);
         if !fs::symlink_metadata(&file).map_err(issue)?.is_file()
             || part.base_bytes > source_limit
-            || hash_range(
-                &file,
-                Span {
-                    start: 0,
-                    end: part.base_bytes,
-                },
-                cancel,
-            )
-            .map_err(issue)?
-                != part.hash
         {
+            return Err(issue("Retained source part integrity check failed"));
+        }
+        let part_digest = if part.file == "source" && part.base_bytes == original_bytes {
+            source_digest.clone()
+        } else {
+            hash_range(&file, Span { start: 0, end: part.base_bytes }, cancel).map_err(issue)?
+        };
+        if part_digest != part.hash {
             return Err(issue("Retained source part integrity check failed"));
         }
         for addition in &part.additions {

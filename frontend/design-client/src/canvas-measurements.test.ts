@@ -76,6 +76,17 @@ test('separated siblings show only the outer gap, not widths drawn through the s
   expect(wide.pills.filter(pill => pill.text === '30')).toHaveLength(1)
   expect(wide.lines.some(line => line.role === 'span' || line.role === 'box')).toBe(false)
 })
+test('touching siblings keep their outlines and emit zero spacing feedback (#5186)', () => {
+  for (const [selection, target] of [
+    [{ x: 0, y: 0, width: 100, height: 100 }, { x: 100, y: 0, width: 100, height: 100 }],
+    [{ x: 0, y: 0, width: 100, height: 100 }, { x: 0, y: 100, width: 100, height: 100 }],
+  ] as const) {
+    const diagram = spacingDiagram(selection, target, 1)
+    expect(diagram.lines.filter(line => line.role === 'box').length).toBeGreaterThan(0)
+    expect(diagram.lines.find(line => line.role === 'gap')).toMatchObject({ distance: 0 })
+    expect(diagram.pills.map(pill => pill.text)).toEqual(['0', '0'])
+  }
+})
 test('Alt measures the hovered layer, not the selection, and stays off during drag or Space', () => {
   expect(SPACING_RED).toBe('#e05634')
   const selected = 'a', sibling = 'b'

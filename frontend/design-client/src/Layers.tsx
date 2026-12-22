@@ -8,6 +8,7 @@ import { sketchLayerFindOwnsChord } from './interface-layout'
 import { flushSync } from 'react-dom'
 import { getShortcutProfile } from './shortcut-preference'
 import { SketchIcon, sketchLayerGlyph } from './SketchIcon'
+import { isSketchHotspot } from './sketch-hotspot'
 import { layerExpanded, LayerRowsCache, loweredLayerName, relatedLayerRows, visibleLayerBranch } from './layer-tree'
 import { layerFlowOrder } from './layer-order'
 import { maskCropBySibling } from './mask-crop'
@@ -107,7 +108,7 @@ import { canRenamePageTo } from './fig-document'
 import { LayerFindPanel } from './LayerFindPanel'
 import { closeLayerFind, layerFindRefocus, layerFindReturnTarget, layerFindSnapshot, requestLayerFind, subscribeLayerFind } from './layer-find-session'
 import { rememberDocumentEditor } from './sketch-document-editor'
-import { usePanelSnapshot } from './deferred-panel-release'
+import { usePanelSnapshotSlice } from './deferred-panel-release'
 
 export type LayerDisclosures = {
   session: number
@@ -168,36 +169,46 @@ function isImageLayer(node: DesignNode): boolean {
   return node.fills.some(fill => fill.visible !== false && (fill.kind === 'image' || !!fill.image || !!fill.video))
 }
 
+const LAYER_GLYPHS = {
+  variants: VariantsIcon, diamond: Diamond, combine: Combine, box: Box, folder: Folder, layers: LayersIcon,
+  square: Square, dashed: SquareDashed, wrap: AutoLayoutWrapIcon, columns: Columns2, rows: Rows2, grid: LayoutGrid,
+  frame: Frame, type: Type, scissors: Scissors, image: ImageIcon, circle: Circle, slash: Slash, triangle: Triangle,
+  star: Star, arrow: ArrowRight, pen: PenTool,
+} as const
+type LayerGlyphKey = keyof typeof LAYER_GLYPHS
 function layerGlyphForNode(n: DesignNode, uiMode: UiMode, sketchSet: boolean) {
-  if (sketchSet) return { Icon: VariantsIcon, kind: 'variant-set' }
+  if (sketchSet) return { glyph: 'variants' as const, Icon: VariantsIcon, kind: 'variant-set' }
   if (n.component || n.componentSet) {
-    return {
-      Icon: uiMode === 'figma' ? VariantsIcon : Diamond,
-      kind: n.componentSet ? 'component-set' : 'component',
-    }
+    return uiMode === 'figma'
+      ? { glyph: 'variants' as const, Icon: VariantsIcon, kind: n.componentSet ? 'component-set' : 'component' }
+      : { glyph: 'diamond' as const, Icon: Diamond, kind: n.componentSet ? 'component-set' : 'component' }
   }
-  if (n.instance) return { Icon: Diamond, kind: 'instance' }
-  if (n.booleanOperation) return { Icon: Combine, kind: 'boolean' }
+  if (n.instance) return { glyph: 'diamond' as const, Icon: Diamond, kind: 'instance' }
+  if (n.booleanOperation) return { glyph: 'combine' as const, Icon: Combine, kind: 'boolean' }
   if (container(n)) {
-    if (n.kind === 'group') return { Icon: uiMode === 'sketch' ? Folder : LayersIcon, kind: 'group' }
-    if (n.graphic) return { Icon: uiMode === 'sketch' ? Box : Square, kind: 'graphic' }
-    if (n.kind === 'section') return { Icon: SquareDashed, kind: 'section' }
-    if ((n.layout?.mode === 'horizontal' || n.layout?.mode === 'vertical') && n.layout.wrap) return { Icon: AutoLayoutWrapIcon, kind: 'auto-layout-wrap' }
-    if (n.layout?.mode === 'horizontal') return { Icon: Columns2, kind: 'auto-layout-horizontal' }
-    if (n.layout?.mode === 'vertical') return { Icon: Rows2, kind: 'auto-layout-vertical' }
-    if (n.layout?.mode === 'grid') return { Icon: LayoutGrid, kind: 'auto-layout-grid' }
-    return { Icon: Frame, kind: 'frame' }
+    if (n.kind === 'group') return uiMode === 'sketch'
+      ? { glyph: 'folder' as const, Icon: Folder, kind: 'group' }
+      : { glyph: 'layers' as const, Icon: LayersIcon, kind: 'group' }
+    if (n.graphic) return uiMode === 'sketch'
+      ? { glyph: 'box' as const, Icon: Box, kind: 'graphic' }
+      : { glyph: 'square' as const, Icon: Square, kind: 'graphic' }
+    if (n.kind === 'section') return { glyph: 'dashed' as const, Icon: SquareDashed, kind: 'section' }
+    if ((n.layout?.mode === 'horizontal' || n.layout?.mode === 'vertical') && n.layout.wrap) return { glyph: 'wrap' as const, Icon: AutoLayoutWrapIcon, kind: 'auto-layout-wrap' }
+    if (n.layout?.mode === 'horizontal') return { glyph: 'columns' as const, Icon: Columns2, kind: 'auto-layout-horizontal' }
+    if (n.layout?.mode === 'vertical') return { glyph: 'rows' as const, Icon: Rows2, kind: 'auto-layout-vertical' }
+    if (n.layout?.mode === 'grid') return { glyph: 'grid' as const, Icon: LayoutGrid, kind: 'auto-layout-grid' }
+    return { glyph: 'frame' as const, Icon: Frame, kind: 'frame' }
   }
-  if (n.kind === 'text') return { Icon: Type, kind: 'text' }
-  if (n.kind === 'slice') return { Icon: Scissors, kind: 'slice' }
-  if (isImageLayer(n)) return { Icon: ImageIcon, kind: 'image' }
-  if (n.kind === 'ellipse') return { Icon: Circle, kind: 'ellipse' }
-  if (n.kind === 'line') return { Icon: Slash, kind: 'line' }
-  if (n.kind === 'polygon') return { Icon: Triangle, kind: 'polygon' }
-  if (n.kind === 'star') return { Icon: Star, kind: 'star' }
-  if (n.connector) return { Icon: ArrowRight, kind: 'connector' }
-  if (n.kind === 'vector') return { Icon: PenTool, kind: 'vector' }
-  return { Icon: Square, kind: 'rectangle' }
+  if (n.kind === 'text') return { glyph: 'type' as const, Icon: Type, kind: 'text' }
+  if (n.kind === 'slice') return { glyph: 'scissors' as const, Icon: Scissors, kind: 'slice' }
+  if (isImageLayer(n)) return { glyph: 'image' as const, Icon: ImageIcon, kind: 'image' }
+  if (n.kind === 'ellipse') return { glyph: 'circle' as const, Icon: Circle, kind: 'ellipse' }
+  if (n.kind === 'line') return { glyph: 'slash' as const, Icon: Slash, kind: 'line' }
+  if (n.kind === 'polygon') return { glyph: 'triangle' as const, Icon: Triangle, kind: 'polygon' }
+  if (n.kind === 'star') return { glyph: 'star' as const, Icon: Star, kind: 'star' }
+  if (n.connector) return { glyph: 'arrow' as const, Icon: ArrowRight, kind: 'connector' }
+  if (n.kind === 'vector') return { glyph: 'pen' as const, Icon: PenTool, kind: 'vector' }
+  return { glyph: 'square' as const, Icon: Square, kind: 'rectangle' }
 }
 
 function matchesSketchLayerFilter(doc: DesignDocument, node: DesignNode, filter: SketchLayerFilter): boolean {
@@ -216,12 +227,19 @@ function matchesSketchLayerFilter(doc: DesignDocument, node: DesignNode, filter:
     case 'symbol':
       return !!node.component || !!node.instance || !!node.componentSet || dormantVariantSet(doc,node)
     case 'prototyping':
-      return !!doc.prototype?.interactions?.[node.id]?.length || node.bindings?.sketchSourceHotspot === 'true' || !!node.fixedToViewport
+      return !!doc.prototype?.interactions?.[node.id]?.length || isSketchHotspot(doc, node) || !!node.fixedToViewport
     case 'exportable':
       return node.kind === 'slice' || (node.exportSettings?.length ?? 0) > 0
   }
 }
-const DrawLayerThumbnail = memo(function DrawLayerThumbnail({ layer, fallback }: { layer: DesignNode; fallback: ReactNode }) {
+const DrawLayerThumbnail = memo(function DrawLayerThumbnail({ layer, glyph, iconKind, iconSize = 13, iconColor, iconFill, sketchGlyph, sketchAspect }: {
+  layer: DesignNode; glyph: LayerGlyphKey; iconKind: string; iconSize?: number; iconColor?: string; iconFill?: 'currentColor' | 'none'
+  sketchGlyph?: NonNullable<ReturnType<typeof sketchLayerGlyph>>; sketchAspect?: number
+}) {
+  const Icon = LAYER_GLYPHS[glyph]
+  const fallback = sketchGlyph
+    ? <SketchIcon name={sketchGlyph} size={14} layer aspect={sketchAspect} />
+    : <Icon data-layer-icon-kind={iconKind} size={iconSize} color={iconColor} fill={iconFill} />
   const fill = layer.fills.find(paint => paint.visible)
   const stroke = layer.strokes.find(stroke => stroke.visible)
   if ((!fill && !stroke) || layer.kind === 'text' || layer.children.length || layer.vectorBrush ||
@@ -237,6 +255,53 @@ const DrawLayerThumbnail = memo(function DrawLayerThumbnail({ layer, fallback }:
     </svg> : fallback}
   </span>
 })
+function createOptionActiveStore() {
+  let active = false
+  const listeners = new Set<() => void>()
+  return {
+    getSnapshot: () => active,
+    set: (next: boolean) => {
+      if (next === active) return
+      active = next
+      for (const listener of listeners) listener()
+    },
+    subscribe: (listener: () => void) => {
+      listeners.add(listener)
+      return () => { listeners.delete(listener) }
+    },
+  }
+}
+type OptionActiveStore = ReturnType<typeof createOptionActiveStore>
+function LayerHoverAttribute({ editor, id, checkHighlight }: { editor: Editor; id: string; checkHighlight?: ReadonlySet<string> }) {
+  const marker = useRef<HTMLSpanElement>(null)
+  const hovered = usePanelSnapshotSlice(editor, panel => panel.hover === id, Object.is, [id]) || !!checkHighlight?.has(id)
+  useLayoutEffect(() => {
+    const row = marker.current?.closest<HTMLElement>('[data-layer-id]')
+    if (row) row.dataset.hovered = hovered ? 'true' : 'false'
+  }, [hovered])
+  return <span ref={marker} hidden />
+}
+function LayerLocateButton({ editor, id, optionStore, locale, onLocate }: {
+  editor: Editor; id: string; optionStore: OptionActiveStore; locale: 'zh-CN' | 'en'
+  onLocate: (event: React.MouseEvent<HTMLButtonElement>, id: string) => void
+}) {
+  const optionActive = useSyncExternalStore(optionStore.subscribe, optionStore.getSnapshot)
+  const hovered = usePanelSnapshotSlice(editor, panel => panel.hover === id && panel.hoverSource === 'layers', Object.is, [id])
+  if (!optionActive || !hovered) return null
+  const label = ({ en: 'Locate on Canvas', 'zh-CN': '在画布中定位' } as const)[locale]
+  return <button
+    type="button"
+    data-layer-locate=""
+    className="always"
+    title={label}
+    aria-label={label}
+    onDoubleClick={(event) => event.stopPropagation()}
+    onClick={(event) => onLocate(event, id)}
+    onKeyDown={(event) => { if (event.key === ' ' || event.key === 'Enter') event.stopPropagation() }}
+  >
+    <ArrowRight size={12} />
+  </button>
+}
 function subscribeWindowFocus(update: () => void) {
   window.addEventListener('focus', update)
   window.addEventListener('blur', update)
@@ -257,10 +322,15 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   const text = useInterfaceText()
   const { uiMode, locale } = useInterfacePreferences()
   const windowFocused = useSyncExternalStore(subscribeWindowFocus, () => (typeof document === 'undefined' || (document.hasFocus?.() ?? true)), () => true)
-  const [optionActive, setOptionActive] = useState(false)
+  const optionStore = useMemo(createOptionActiveStore, [])
+  const optionActiveRef = useRef(false)
   useEffect(() => {
-    const update = (event: KeyboardEvent) => setOptionActive(event.altKey && !event.getModifierState('AltGraph'))
-    const clear = () => setOptionActive(false)
+    const update = (event: KeyboardEvent) => {
+      const active = event.altKey && !event.getModifierState('AltGraph')
+      optionActiveRef.current = active
+      optionStore.set(active)
+    }
+    const clear = () => { optionActiveRef.current = false; optionStore.set(false) }
     window.addEventListener('keydown', update, true)
     window.addEventListener('keyup', update, true)
     window.addEventListener('blur', clear)
@@ -269,9 +339,11 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
       window.removeEventListener('keyup', update, true)
       window.removeEventListener('blur', clear)
     }
-  }, [])
+  }, [optionStore])
   const devMode = useFigmaDevMode() && uiMode === 'figma'
-  const s = usePanelSnapshot(editor)
+  const s = usePanelSnapshotSlice(editor, panel => ({
+    doc: panel.doc, page: panel.page, selection: panel.selection, busy: panel.busy, renamingLayer: panel.renamingLayer,
+  }))
   rememberDocumentEditor(editor)
   // Both editors display a stack in visual flow order. Storage can be
   // reversed to represent first-on-top painting.
@@ -675,7 +747,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
       desktopBridge()?.startExportDrag &&
       (clientX <= 0 || clientY <= 0 || clientX >= window.innerWidth || clientY >= window.innerHeight)
     ) {
-      const pdfDrag = Boolean(optionActive || (rawEvent && 'altKey' in rawEvent && (rawEvent as PointerEvent).altKey))
+      const pdfDrag = Boolean(optionActiveRef.current || (rawEvent && 'altKey' in rawEvent && (rawEvent as PointerEvent).altKey))
       const exportIds = payload.ids
       const hasExportable = exportIds.some(nodeId => !!editor.state.doc.nodes[nodeId]?.exportSettings?.length)
       if (pdfDrag || hasExportable) {
@@ -1555,7 +1627,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
             }
           }
           scheduleScroll(nextScroll)
-          if ((s.hover || editor.state.hover) && editor.state.hoverSource === 'layers') editor.hoverLayer(null, 'layers')
+          if (editor.state.hover && editor.state.hoverSource === 'layers') editor.hoverLayer(null, 'layers')
           if (sweep.current && lastPointerPos.current) {
             moveSweepAt(sweep.current.pointer, lastPointerPos.current.clientX, lastPointerPos.current.clientY)
           }
@@ -1619,7 +1691,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
               expanded = layerExpanded(n, depth, expansion),
               sketchSet = uiMode === 'sketch' && (n.componentSet || dormantVariantSet(s.doc,n)),
               figmaComponent = uiMode === 'figma' && !!(n.component || n.instance || n.componentSet),
-              { Icon, kind: iconKind } = layerGlyphForNode(n, uiMode, sketchSet),
+              { glyph, Icon, kind: iconKind } = layerGlyphForNode(n, uiMode, sketchSet),
               crop = maskCrops?.get(id),
               // Figma rows stay compact inside the 240px panel so the name keeps
               // readable width at deep levels alongside the crop cue and actions.
@@ -1685,7 +1757,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                 }}
                 data-search-context={rows[start + offset]?.context || undefined}
                 data-testid={`layer-${id}`}
-                data-hovered={s.hover === id || checkHighlight?.has(id) ? 'true' : 'false'}
+                data-hovered={editor.state.hover === id || checkHighlight?.has(id) ? 'true' : 'false'}
                 data-drop-position={drop?.id === id ? drop.position : undefined}
                 data-dragging={dragRow === id ? 'true' : undefined}
                 onPointerEnter={() => editor.hoverLayer(id, 'layers')}
@@ -1736,12 +1808,12 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                 }}
                 onDragStart={(e) => {
                   if (devMode || renaming || !commitPendingEdits(editor)) { e.preventDefault(); return }
-                  if (pointerDrag.current && !(uiMode === 'sketch' && (e.altKey || optionActive))) { e.preventDefault(); return }
+                  if (pointerDrag.current && !(uiMode === 'sketch' && (e.altKey || optionActiveRef.current))) { e.preventDefault(); return }
                   if (!editor.state.selection.includes(id)) editor.select([id])
                   const rootIds = orderedLayerRoots(editor.state.doc, editor.state.page, layerReorderIds(id))
                   // Sketch external drag-out (#3145): ⌥ drag exports PDF; dragging an
                   // exportable layer with native desktop drag support exports presets as PNG.
-                  if (uiMode === 'sketch' && (e.altKey || optionActive)) {
+                  if (uiMode === 'sketch' && (e.altKey || optionActiveRef.current)) {
                     e.preventDefault()
                     dragged.current = null
                     setDragRow(null)
@@ -1827,15 +1899,13 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                     )
                   ) : null}
                 </button>
-                {uiMode === 'sketch' ? <DrawLayerThumbnail layer={n} fallback={sketchLayerGlyph(n)
-                  ? <SketchIcon name={sketchLayerGlyph(n)!} size={14} layer aspect={n.height > 0 ? n.width / n.height : 1} />
-                  : <Icon
-                    data-layer-icon-kind={iconKind}
-                    size={13}
-                    color={n.component || n.instance || n.componentSet || sketchSet ? 'var(--workspace-accent)' : undefined}
-                    fill={n.component ? 'currentColor' : 'none'}
-                  />} /> :
-                drawThumbnails ? <DrawLayerThumbnail layer={n} fallback={<Icon data-layer-icon-kind={iconKind} size={13} />} /> : <Icon
+                <LayerHoverAttribute editor={editor} id={id} checkHighlight={checkHighlight} />
+                {uiMode === 'sketch' ? <DrawLayerThumbnail layer={n} glyph={glyph} iconKind={iconKind}
+                  sketchGlyph={sketchLayerGlyph(n) ?? undefined} sketchAspect={n.height > 0 ? n.width / n.height : 1}
+                  iconSize={13}
+                  iconColor={n.component || n.instance || n.componentSet || sketchSet ? 'var(--workspace-accent)' : undefined}
+                  iconFill={n.component ? 'currentColor' : 'none'} /> :
+                drawThumbnails ? <DrawLayerThumbnail layer={n} glyph={glyph} iconKind={iconKind} iconSize={13} /> : <Icon
                   data-layer-type-icon=""
                   data-layer-icon-kind={iconKind}
                   size={13}
@@ -1856,18 +1926,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                   {explicitVariableModeLabel(effectiveNodeVariableModes(n)) &&
                     <span className="layer-mode-badge">{explicitVariableModeLabel(effectiveNodeVariableModes(n))}</span>}
                 </span>}
-                {uiMode === 'sketch' && optionActive && s.hoverSource === 'layers' && s.hover === id && <button
-                  type="button"
-                  data-layer-locate=""
-                  className="always"
-                  title={locale === 'en' ? 'Locate on Canvas' : '在画布中定位'}
-                  aria-label={locale === 'en' ? 'Locate on Canvas' : '在画布中定位'}
-                  onDoubleClick={(event) => event.stopPropagation()}
-                  onClick={(event) => locateLayer(event, id)}
-                  onKeyDown={keepToggleActivationOnButton}
-                >
-                  <ArrowRight size={12} />
-                </button>}
+                {uiMode === 'sketch' && <LayerLocateButton editor={editor} id={id} optionStore={optionStore} locale={locale} onLocate={locateLayer} />}
                 {uiMode === 'sketch' && !!n.exportSettings?.length && !devMode && !renaming && (
                   <span
                     role="button"
@@ -1886,7 +1945,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                       if (!editor.state.selection.includes(id)) editor.select([id])
                       const rootIds = orderedLayerRoots(editor.state.doc, editor.state.page, layerReorderIds(id))
                       void startLayerDragOut(editor, rootIds, {
-                        pdf: event.altKey || optionActive,
+                        pdf: event.altKey || optionActiveRef.current,
                         figmaMode: false,
                         dataTransfer: event.dataTransfer,
                       }).catch(error => {
