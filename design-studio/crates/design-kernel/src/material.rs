@@ -178,40 +178,136 @@ pub fn fifth_root(alpha: f32) -> f32 {
     f32::from_bits(lo + u32::from(cmp.is_lt() || (cmp.is_eq() && lo & 1 != 0)))
 }
 
-fn displacement(
-    x: i32,
-    y: i32,
+enum PreparedNoise {
+    Perlin,
+    Gabor,
+    Figma {
+        noise_size: [f32; 2],
+        radius: f32,
+        center: [f32; 2],
+        zero_radius: bool,
+        frequency: Option<[f32; 2]>,
+    },
+}
+/// Field-wide setup for the per-texel displacement graph. The Figma entry
+/// validates and reciprocates the noise size once per field instead of once per
+/// texel; valid inputs use the exact same binary32 reciprocal and arithmetic as
+/// `texture_noise::displacement`. Malformed inputs keep the original per-texel
+/// validation path so error stages and empty-field behavior stay unchanged.
+struct PreparedDisplacement<'a> {
     amount: f64,
-    t: &TextureParameters,
+    t: &'a TextureParameters,
     m: Transform,
     inverse: Transform,
-    center: [f64; 2],
-) -> Result<[f32; 2], String> {
-    let q = inverse.point(Point::new(f64::from(x) + 0.5, f64::from(y) + 0.5));
-    let (dx, dy) = if t.noise.as_deref() == Some("perlin") {
-        (
-            (fractal_noise(q.x / t.noise_size[0], q.y / t.noise_size[1], 0) - 0.5) * amount,
-            (fractal_noise(q.x / t.noise_size[0], q.y / t.noise_size[1], 1) - 0.5) * amount,
-        )
-    } else if t.noise.as_deref() == Some("gabor") {
-        // `amount` is the doubled authored radius (Effect::texture_amount).
-        let d = crate::texture_noise::gabor::displacement([q.x, q.y], t.noise_size, amount / 2.)?;
-        (d[0], d[1])
-    } else {
-        let q = [q.x as f32 - center[0] as f32, q.y as f32 - center[1] as f32];
-        let d = crate::texture_noise::displacement(
-            q,
-            t.noise_size.map(|v| v as f32),
-            (amount / 2.) as f32,
-        )
-        .map_err(|e| e.to_string())?
-        .offset;
-        (f64::from(d[0]), f64::from(d[1]))
-    };
-    Ok([
-        (m.0[0] * dx + m.0[2] * dy) as f32,
-        (m.0[1] * dx + m.0[3] * dy) as f32,
-    ])
+    noise: PreparedNoise,
+}
+impl<'a> PreparedDisplacement<'a> {
+    fn new(
+        amount: f64,
+        t: &'a TextureParameters,
+        m: Transform,
+        inverse: Transform,
+        center: [f64; 2],
+    ) -> Self {
+        let noise = match t.noise.as_deref() {
+            Some("perlin") => PreparedNoise::Perlin,
+            Some("gabor") => PreparedNoise::Gabor,
+            _ => {
+                let noise_size = t.noise_size.map(|v| v as f32);
+                let radius = (amount / 2.) as f32;
+                let valid = noise_size.iter().all(|v| v.is_finite() && *v > 0.0)
+                    && radius.is_finite()
+                    && radius >= 0.0;
+                let zero_radius = valid && radius == 0.0;
+                let frequency = if valid && !zero_radius {
+                    let frequency = noise_size.map(|v| 1.0_f32 / v);
+                    frequency
+                        .iter()
+                        .all(|v| v.is_finite() && *v > 0.0)
+                        .then_some(frequency)
+                } else {
+                    None
+                };
+                PreparedNoise::Figma {
+                    noise_size,
+                    radius,
+                    center: [center[0] as f32, center[1] as f32],
+                    zero_radius,
+                    frequency,
+                }
+            }
+        };
+        Self {
+            amount,
+            t,
+            m,
+            inverse,
+            noise,
+        }
+    }
+    fn at(&self, x: i32, y: i32) -> Result<[f32; 2], String> {
+        let q = self
+            .inverse
+            .point(Point::new(f64::from(x) + 0.5, f64::from(y) + 0.5));
+        let (dx, dy) = match &self.noise {
+            PreparedNoise::Perlin => (
+                (fractal_noise(q.x / self.t.noise_size[0], q.y / self.t.noise_size[1], 0) - 0.5)
+                    * self.amount,
+                (fractal_noise(q.x / self.t.noise_size[0], q.y / self.t.noise_size[1], 1) - 0.5)
+                    * self.amount,
+            ),
+            PreparedNoise::Gabor => {
+                // `amount` is the doubled authored radius (Effect::texture_amount).
+                let d = crate::texture_noise::gabor::displacement(
+                    [q.x, q.y],
+                    self.t.noise_size,
+                    self.amount / 2.,
+                )?;
+                (d[0], d[1])
+            }
+            PreparedNoise::Figma {
+                noise_size,
+                radius,
+                center,
+                zero_radius,
+                frequency,
+            } => {
+                let q = [q.x as f32 - center[0], q.y as f32 - center[1]];
+                let d = if *zero_radius {
+                    if q.iter().any(|v| !v.is_finite()) {
+                        return Err(crate::texture_noise::Error::InvalidInput(
+                            "coordinate/size/radius",
+                        )
+                        .to_string());
+                    }
+                    [0.0_f32; 2]
+                } else if let Some(frequency) = frequency {
+                    if q.iter().any(|v| !v.is_finite()) {
+                        return Err(crate::texture_noise::Error::InvalidInput(
+                            "coordinate/size/radius",
+                        )
+                        .to_string());
+                    }
+                    crate::texture_noise::displacement_with_reciprocal(
+                        q,
+                        *frequency,
+                        *radius,
+                    )
+                    .map_err(|e| e.to_string())?
+                    .offset
+                } else {
+                    crate::texture_noise::displacement(q, *noise_size, *radius)
+                        .map_err(|e| e.to_string())?
+                        .offset
+                };
+                (f64::from(d[0]), f64::from(d[1]))
+            }
+        };
+        Ok([
+            (self.m.0[0] * dx + self.m.0[2] * dy) as f32,
+            (self.m.0[1] * dx + self.m.0[3] * dy) as f32,
+        ])
+    }
 }
 pub fn texture_field_at(
     rect: Rect,
@@ -221,8 +317,9 @@ pub fn texture_field_at(
     center: [f64; 2],
 ) -> Result<Vec<f32>, String> {
     let inverse = m.inverse_composed(rect)?;
+    let displacement = PreparedDisplacement::new(amount, t, m, inverse, center);
     crate::sampling::parameter_grid(rect, |x, y| {
-        let d = displacement(x, y, amount, t, m, inverse, center)?;
+        let d = displacement.at(x, y)?;
         Ok([d[0], d[1], 0., 0.])
     })
 }
@@ -512,10 +609,11 @@ pub fn texture_at(
         return input.try_clone();
     }
     let inverse = m.inverse_composed(input.rect)?;
+    let displacement = PreparedDisplacement::new(amount, t, m, inverse, center);
     let mut out = input.new_like(input.rect)?;
     for y in input.rect.y..input.rect.bottom() {
         for x in input.rect.x..input.rect.right() {
-            let delta = displacement(x, y, amount, t, m, inverse, center)?;
+            let delta = displacement.at(x, y)?;
             let first = sample(input, x, y, delta, linear);
             let p = if t.clip_to_shape {
                 let original = input.at(x, y);
