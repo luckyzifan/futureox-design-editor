@@ -373,6 +373,7 @@ pub const FIELDS: &[&str] = &[
     "cornerStyles",
     "autoCorners",
     "smoothing",
+    "sketchFade",
     "arc",
     "cornerRadius",
     "constrainProportions",
@@ -1219,6 +1220,10 @@ fn apply_fields(n: &mut Node, fields: Option<&BTreeMap<String, Value>>) -> Resul
             "smoothing" => {
                 n.smoothing = f64::deserialize(v).map_err(err)?;
             }
+            "sketchFade" => {
+                n.sketch_fade =
+                    Option::<Box<crate::sketch_fade::Fade>>::deserialize(v).map_err(err)?;
+            }
             "arc" => {
                 n.arc = Option::<crate::scene::EllipseArc>::deserialize(v).map_err(err)?;
             }
@@ -1942,6 +1947,7 @@ impl Builder<'_> {
                     "cornerStyles",
                     "autoCorners",
                     "smoothing",
+                    "sketchFade",
                     "cornerRadius",
                 ]
                 .iter()

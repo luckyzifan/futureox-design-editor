@@ -1,7 +1,7 @@
 /** Sketch 2026.4.1 Size to Fill (both axes + Width/Height) & Width/Height Size to Fit. */
 import { selectionLocalBounds, selectionParentBounds } from './canvas-view'
 import type { Editor } from './engine'
-import { multiply } from './geometry'
+import { allParents, multiply } from './geometry'
 import { container, defaultSizing, type DesignDocument, type DesignNode, type Matrix } from './model'
 import { resizedNode } from './selection-properties'
 
@@ -100,12 +100,16 @@ export function canSizeToFill(
   if (!ids.length) return false
   return ids.every(id => {
     const node = doc.nodes[id]
-    if (!node || node.locked || node.instanceOrigin || node.kind === 'slice') return false
+    if (!node || node.instanceOrigin || node.kind === 'slice') return false
+    for (let at: string | undefined = id; at && doc.nodes[at]; at = parents.get(at)) {
+      const ancestor = doc.nodes[at]
+      if (ancestor.locked || ancestor.instanceOrigin) return false
+    }
     const parentId = parents.get(id)
     if (!parentId) return false
     const parent = doc.nodes[parentId]
     // Top-level canvas nodes have a page as parent (not in doc.nodes); keep disabled.
-    if (!parent || !container(parent) || parent.locked || parent.booleanOperation) return false
+    if (!parent || !container(parent) || parent.booleanOperation) return false
     return true
   })
 }
@@ -124,11 +128,18 @@ export function sizeSelectionToFill(
   const label = fillWidth && fillHeight ? '调整为填充' : fillWidth ? '宽度调整为填充' : '高度调整为填充'
 
   const res = editor.change(label, draft => {
+    const currentParents = allParents(draft)
     for (const id of ids) {
       const target = draft.nodes[id]
-      const parentId = parents.get(id)
+      const parentId = currentParents.get(id)
       const parent = parentId ? draft.nodes[parentId] : undefined
-      if (!target || !parent || target.locked || parent.locked) continue
+      if (!target || !parent) continue
+      let locked = false
+      for (let at: string | undefined = id; at && draft.nodes[at]; at = currentParents.get(at)) {
+        const ancestor = draft.nodes[at]
+        if (ancestor.locked || ancestor.instanceOrigin) { locked = true; break }
+      }
+      if (locked) continue
 
       const inActiveStack = isStackContainer(parent) && !target.sizing?.absolute
       if (inActiveStack) {
@@ -143,26 +154,17 @@ export function sizeSelectionToFill(
       // expand coordinates & size to fill parent inner bounds atomically.
       const targetW = Math.max(0.01, parent.width)
       const targetH = Math.max(0.01, parent.height)
-      const [a, b, c, d, tx, ty] = target.transform
-      const axisAligned = Math.abs(a - 1) < 1e-9 && Math.abs(b) < 1e-9 && Math.abs(c) < 1e-9 && Math.abs(d - 1) < 1e-9
-
-      if (axisAligned) {
-        target.transform = [a, b, c, d, fillWidth ? 0 : tx, fillHeight ? 0 : ty]
-        if (fillWidth) target.width = targetW
-        if (fillHeight) target.height = targetH
+      const box = selectionParentBounds(draft, target.id, target.transform)
+      const sx = fillWidth && box.width > 1e-9 ? targetW / box.width : 1
+      const sy = fillHeight && box.height > 1e-9 ? targetH / box.height : 1
+      if (!(sx > 0) || !(sy > 0) || !Number.isFinite(sx) || !Number.isFinite(sy)) continue
+      const dx = fillWidth ? -box.x * sx : 0
+      const dy = fillHeight ? -box.y * sy : 0
+      const nextTransform = multiply([sx, 0, 0, sy, dx, dy], target.transform)
+      if (target.kind === 'group') {
+        resizeGroupWithoutShear(draft, target, nextTransform, axes, fillWidth, fillHeight, targetW, targetH)
       } else {
-        const box = selectionParentBounds(draft, target.id, target.transform)
-        const sx = fillWidth && box.width > 1e-9 ? targetW / box.width : 1
-        const sy = fillHeight && box.height > 1e-9 ? targetH / box.height : 1
-        const dx = fillWidth ? -box.x * sx : 0
-        const dy = fillHeight ? -box.y * sy : 0
-        const nextTransform = multiply([sx, 0, 0, sy, dx, dy], target.transform)
-        if (target.kind === 'group') {
-          resizeGroupWithoutShear(draft, target, nextTransform, axes, fillWidth, fillHeight, targetW, targetH)
-        } else {
-          const resized = resizedNode(target, nextTransform, axes)
-          Object.assign(target, resized)
-        }
+        Object.assign(target, resizedNode(target, nextTransform, axes))
       }
 
       if (target.sizing) {

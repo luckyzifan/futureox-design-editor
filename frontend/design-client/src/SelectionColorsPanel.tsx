@@ -13,6 +13,8 @@ import { ColorInput } from './ColorInput'
 import { commitPendingEdits } from './pending-edits'
 import { interfacePreference, useInterfacePreferences } from './interface-preference'
 import { isEffectivelyLocked } from './layer-lock'
+import { instanceDescendantSource } from './components'
+import { sketchSourceDisabledFields } from './sketch-source-overrides'
 import {
   selectionColors,
   replaceSelectionColor,
@@ -24,6 +26,34 @@ import {
   shiftSelectionColorOpacity,
   type SelectionColor,
 } from './selection-colors'
+
+function selectionColorOverrideLocked(
+  doc: Parameters<typeof isEffectivelyLocked>[0],
+  nodeId: string,
+  field: string,
+): boolean {
+  const node = doc.nodes[nodeId]
+  if (!node) return false
+  const owner = node.instanceOrigin ? doc.nodes[node.instanceOrigin.owner] : node.instance ? node : undefined
+  const sourceRoot = owner?.instance ? doc.nodes[owner.instance.componentId] : undefined
+  if (!sourceRoot?.component) return false
+  const sourceNode = node.instanceOrigin
+    ? (instanceDescendantSource(doc, node.id) ?? doc.nodes[node.instanceOrigin.source])
+    : sourceRoot
+  if (!sourceNode) return false
+  const disabled = sketchSourceDisabledFields(doc, sourceRoot, sourceNode.id)
+  if (!disabled.size) return false
+  const fields = field === 'fills'
+    ? ['fillColor', 'tintColor', 'fills']
+    : field === 'textRuns'
+      ? ['textStyle', 'fillColor', 'stringValue']
+      : field === 'strokes'
+        ? ['strokes', 'layerStyle']
+        : field === 'effects'
+          ? ['effects', 'layerStyle']
+          : []
+  return fields.some(name => disabled.has(name))
+}
 
 export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor }: { editor: Editor }) {
   const { locale, tr } = usePropertyText()
@@ -202,7 +232,8 @@ export const SelectionColorsPanel = memo(function SelectionColorsPanel({ editor 
       // wholesale lock block. When an unlocked container is selected, skip its
       // locked descendants instead of failing the entire color batch.
       const editableUses = !selectionLocked
-        ? group.uses.filter(use => !isEffectivelyLocked(doc, use.id, parents))
+        ? group.uses.filter(use => !isEffectivelyLocked(doc, use.id, parents) &&
+          !selectionColorOverrideLocked(doc, use.id, use.field))
         : group.uses
       const editableIds = [...new Set(editableUses.map(use => use.id))]
       const allLocked = !selectionLocked && editableIds.length === 0

@@ -80,6 +80,7 @@ import { addSpatialEffect, PreserveDepthControl, SpatialEffectRow, type SpatialK
 import { frameSizePresetGate } from './frame-presets'
 import { canFitFrameContents, editableFrameCrop, figmaPositionOffset, frameCropPatches, resizeNodeDimension, selectionMetric, setNodePosition } from './selection-properties'
 import { setSketchFrameAdjustsContent, sketchFrameAdjustsContent, sketchFrameContentPatches } from './sketch-frame-resize'
+import { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
 import { canSizeToFill } from './sketch-sizing-commands'
 import {
   canReduceImageSize,
@@ -111,6 +112,7 @@ import {
   MAX_SHAPE_POINTS,
   figmaDefaultStroke,
   supportsIndividualStrokes,
+  type DesignDocument,
   type DesignNode,
   type Paint,
   type Stroke,
@@ -1595,8 +1597,19 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             />
           </label>
         )}
-        {n.booleanOperation && (
-          <section className="boolean-section" data-testid="boolean-inspector-section" data-boolean-operation={n.booleanOperation}>
+        {n.booleanOperation && (() => {
+          const compoundOption = uiMode !== 'sketch'
+            ? n.booleanOperation === 'compoundNonzero' || n.booleanOperation === 'compoundEvenodd'
+            : n.booleanOperation === 'compoundNonzero' || n.booleanOperation === 'compoundEvenodd' ||
+              readSketchNodeBinding(s.doc, n, 'sketchCompoundPathCapable') === 'true'
+          const keepCompoundOption = (target: DesignNode, doc: DesignDocument) => {
+            if (uiMode === 'sketch' &&
+                (target.booleanOperation === 'compoundNonzero' || target.booleanOperation === 'compoundEvenodd' ||
+                 readSketchNodeBinding(doc, target, 'sketchCompoundPathCapable') === 'true')) {
+              setSketchNodeBinding(doc, target, 'sketchCompoundPathCapable', 'true')
+            }
+          }
+          return <section className="boolean-section" data-testid="boolean-inspector-section" data-boolean-operation={n.booleanOperation}>
             <h3>{tr("可编辑布尔组合")}</h3>
             <div className="boolean-op-strip" role="group" aria-label={locale === 'en' ? 'Boolean operation' : '布尔运算'}>
               {(['union', 'subtract', 'intersect', 'exclude'] as const).map(op => (
@@ -1608,14 +1621,17 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   disabled={s.busy || editor.interactionActive || n.locked}
                   onClick={() => {
                     if (n.booleanOperation === op) return
-                    update(target => { target.booleanOperation = op }, '切换布尔运算')
+                    update((target, doc) => {
+                      keepCompoundOption(target, doc)
+                      target.booleanOperation = op
+                    }, '切换布尔运算')
                   }}
                 >
                   {booleanOperationLabel(op, locale, uiMode)}
                 </button>
               ))}
             </div>
-            {(n.booleanOperation === 'compoundNonzero' || n.booleanOperation === 'compoundEvenodd') && (
+            {compoundOption && (
               <AppSelect<NonNullable<DesignNode['booleanOperation']>>
                 ariaLabel={tr("布尔运算")}
                 minMenuWidth={180}
@@ -1629,7 +1645,8 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                   })),
                 ]}
                 onChange={(value) =>
-                  update((target) => {
+                  update((target, doc) => {
+                    keepCompoundOption(target, doc)
                     target.booleanOperation = value
                   })
                 }
@@ -1661,7 +1678,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
               </button>
             </div>
           </section>
-        )}
+          })()}
         {n.kind!=='slice' && <>
         {!n.spatial?.preserve3d && <section data-property-section="fill">
           <h3>{tr("填充")}<span className="inspector-heading-actions">{uiMode === 'figma' && <FigmaSharedStylePicker editor={editor} node={n} field="fills" />}{stackButton('fills', () => update(node => {

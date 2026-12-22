@@ -122,6 +122,14 @@ function scaledSpatial(spatial: NonNullable<DesignNode['spatial']>, factor: numb
     } : {}),
   }
 }
+const MAX_SKETCH_RADIUS = 1e7
+/** Sketch's Max radius sentinel stays Max at every scale factor. Ordinary
+ * radii scale with the geometry and clamp to the kernel's admitted range. */
+function scaleRadius(value: number, factor: number): number {
+  if (!Number.isFinite(value) || value <= 0) return 0
+  if (value >= MAX_SKETCH_RADIUS) return MAX_SKETCH_RADIUS
+  return clamp(value * factor, 0, MAX_SKETCH_RADIUS)
+}
 function bakedStyle(n: DesignNode, factor: number, parentScaled = false, frameAncestorScaled = false): Partial<DesignNode> {
   const patch: Partial<DesignNode> = { width: n.width * factor, height: n.height * factor }
   if (n.pathOffset !== undefined) patch.pathOffset = clamp(n.pathOffset * factor, -10000, 10000)
@@ -147,8 +155,8 @@ function bakedStyle(n: DesignNode, factor: number, parentScaled = false, frameAn
   if (n.spatial) patch.spatial = scaledSpatial(n.spatial, factor)
   const fills = scaledPaints(n.fills, factor)
   if (fills) patch.fills = fills
-  if (n.radii.some(value => value !== 0)) patch.radii = n.radii.map(value => value * factor) as DesignNode['radii']
-  if (n.cornerRadius) patch.cornerRadius = n.cornerRadius * factor
+  if (n.radii.some(value => value !== 0)) patch.radii = n.radii.map(value => scaleRadius(value, factor)) as DesignNode['radii']
+  if (n.cornerRadius) patch.cornerRadius = scaleRadius(n.cornerRadius, factor)
   if (n.strokeWeights) patch.strokeWeights = n.strokeWeights.map(value => clamp(value * factor, 0, 10000)) as NonNullable<DesignNode['strokeWeights']>
   if (n.network) patch.network = scaleNetwork(n.network, factor)
   if (n.vectorGeometry) {
@@ -161,7 +169,7 @@ function bakedStyle(n: DesignNode, factor: number, parentScaled = false, frameAn
         cornerSource: {
           ...geometry.cornerSource,
           network: scaleNetwork(geometry.cornerSource.network, factor),
-          radii: geometry.cornerSource.radii.map(radius => radius * factor),
+          radii: geometry.cornerSource.radii.map(radius => scaleRadius(radius, factor)),
         },
       } : {}),
     }

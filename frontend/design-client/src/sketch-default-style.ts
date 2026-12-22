@@ -57,11 +57,12 @@ function bounded(value: unknown): SketchDefaultStyle | null {
   const radii = Array.isArray(record.radii) && record.radii.length === 4 && record.radii.every(value => typeof value === 'number' && Number.isFinite(value) && value >= 0)
     ? record.radii as [number, number, number, number] : null
   if (!fills || !strokes || !effects || !radii) return null
-  const cornerStyles = ['angled', 'inside-square', 'inside-arc'] as const
-  const cornerStyle = cornerStyles.includes(record.cornerStyle as typeof cornerStyles[number])
+  const cornerStyleValues = ['angled', 'inside-square', 'inside-arc'] as const
+  const perCornerValues = ['rounded', ...cornerStyleValues] as const
+  const cornerStyle = cornerStyleValues.includes(record.cornerStyle as typeof cornerStyleValues[number])
     ? record.cornerStyle as DesignNode['cornerStyle'] : undefined
   const perCorner = Array.isArray(record.cornerStyles) && record.cornerStyles.length === 4 &&
-    record.cornerStyles.every(style => style === null || cornerStyles.includes(style as typeof cornerStyles[number]))
+    record.cornerStyles.every(style => style === null || perCornerValues.includes(style as typeof perCornerValues[number]))
     ? record.cornerStyles as NonNullable<DesignNode['cornerStyles']> : undefined
   const smoothing = typeof record.smoothing === 'number' && Number.isFinite(record.smoothing) && record.smoothing >= 0 && record.smoothing <= 100
     ? record.smoothing : 0

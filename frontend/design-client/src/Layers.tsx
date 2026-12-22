@@ -397,7 +397,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   const [revealSerial, setRevealSerial] = useState(0)
   const expansion = useMemo(() => ({ rootFramesOpen: uiMode === 'sketch', overrides: disclosure[uiMode] }), [disclosure, uiMode])
   const rowHeight = uiMode === 'sketch' ? 25 : 32
-  const maskCrops = useMemo(() => uiMode === 'figma' ? maskCropBySibling(s.doc, s.page) : undefined, [uiMode, s.doc, s.page])
+  const maskCrops = useMemo(() => maskCropBySibling(s.doc, s.page), [s.doc, s.page])
   const setLayerExpanded = (id: string, expanded: boolean, includeDescendants = false) => {
     const ids = includeDescendants ? visibleLayerBranch(s.doc, id) : [id]
     updateDisclosure(old => {
@@ -1714,9 +1714,10 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                 data-sketch-container={uiMode === 'sketch' && (n.kind === 'section' || n.kind === 'frame') || undefined}
                 data-sketch-variant-set={sketchSet || undefined}
                 data-figma-component={figmaComponent || undefined}
-                data-mask-role={uiMode === 'figma' && n.mask ? 'mask' : undefined}
+                data-mask-role={n.mask ? 'mask' : undefined}
                 data-mask-crop={crop ? 'up' : undefined}
                 data-mask-id={crop?.maskId}
+                data-slice-role={n.kind === 'slice' ? 'slice' : undefined}
                 data-sketch-template={uiMode === 'sketch' && n.sketchTemplate || undefined}
                 aria-description={sketchSet ? (locale==='en'?'Variant Set':'变体集') : uiMode==='sketch' && n.sketchTemplate
                   ? (n.graphic ? (locale==='en'?'Graphic Template':'图形模板') : (locale==='en'?'Frame Template':'画框模板')) : undefined}

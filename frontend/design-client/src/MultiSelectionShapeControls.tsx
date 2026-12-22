@@ -1,5 +1,7 @@
 import { useState, type ReactNode } from 'react'
 import { MixedNumberField } from './MixedNumberField'
+import { AppSelect } from './AppSelect'
+import { usePropertyText } from './property-interface-messages'
 import { propertyExpression } from './numeric-expression'
 import { MAX_SHAPE_POINTS, type DesignNode } from './model'
 import type { PropertyUnitReader } from './property-units'
@@ -25,6 +27,7 @@ export function MultiSelectionCornerControls({
   update: MultiUpdate
   leadingField: ReactNode
 }) {
+  const { locale } = usePropertyText()
   const selectionKey = nodes.map(node => node.id).join(',')
   const [toggleState, setToggleState] = useState<{ key: string; open: boolean } | null>(null)
   const cornerRadii = nodes.map(node => node.radii.map(radius => radius * readUnits(node.id).style))
@@ -34,6 +37,13 @@ export function MultiSelectionCornerControls({
   const smoothings = nodes.map(node => (node.smoothing ?? 0) * 100)
   const sharedSmoothing = commonValue(smoothings)
   const cornerOrder = sketch ? ([0, 1, 2, 3] as const) : ([0, 1, 3, 2] as const)
+  const styleOf = (node: DesignNode) => node.autoCorners ? 'auto'
+    : node.cornerStyles ? 'mixed'
+      : node.cornerStyle ?? (node.smoothing > 0 ? 'smooth' : 'rounded')
+  const sharedStyle = commonValue(nodes.map(styleOf))
+  const styleLabels = locale === 'en'
+    ? { auto: 'Auto', rounded: 'Rounded', smooth: 'Smooth', angled: 'Angled', 'inside-square': 'Inside Square', 'inside-arc': 'Inside Arc' }
+    : { auto: '自动', rounded: '圆角', smooth: '平滑', angled: '成角度的', 'inside-square': '内直角', 'inside-arc': '内弧' }
 
   return (
     <>
@@ -69,6 +79,34 @@ export function MultiSelectionCornerControls({
           <span /><span /><span /><span />
         </button>
       </div>
+      {sketch && <label className="labeled-select multi-corner-style">
+        <span>{locale === 'en' ? 'Corner style' : '圆角样式'}</span>
+        <AppSelect<string>
+          ariaLabel={locale === 'en' ? 'Corner style' : '圆角样式'}
+          minMenuWidth={140}
+          value={sharedStyle ?? 'mixed'}
+          options={[
+            ...(sharedStyle === undefined || sharedStyle === 'mixed'
+              ? [{ value: 'mixed', label: tr('混合'), disabled: true }] : []),
+            ...(['auto', 'rounded', 'smooth', 'angled', 'inside-square', 'inside-arc'] as const)
+              .map(value => ({ value, label: styleLabels[value] })),
+          ]}
+          onChange={value => {
+            if (value === 'mixed') return
+            update('更改圆角样式', node => {
+              delete node.cornerStyles
+              if (value === 'auto') {
+                node.autoCorners = true
+                return
+              }
+              delete node.autoCorners
+              if (value === 'smooth' || value === 'rounded') delete node.cornerStyle
+              else node.cornerStyle = value as DesignNode['cornerStyle']
+              node.smoothing = value === 'smooth' ? node.smoothing || 0.6 : 0
+            })
+          }}
+        />
+      </label>}
       {independent && (
         <div className="field-grid figma-independent-corners" data-testid="multi-independent-corners">
           {cornerOrder.map(index => {

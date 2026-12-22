@@ -35,7 +35,7 @@ import { PropertyVariableSlot } from './PropertyVariableSlot'
 import { LayoutGuidePanel } from './LayoutGuidePanel'
 import { SketchSmartLayoutEditor } from './SketchSmartLayoutEditor'
 import { safeAlignment, setAbsolutePositioning, setLayoutProperties } from './layout-properties'
-import { applyLayoutWrap, applyNodeSizing, notifySizingFixed, type SizingNotice } from './layout-sizing'
+import { applyLayoutWrap, applyNodeSizing, notifySizingFixed, sketchRelativeRatio, type SizingNotice } from './layout-sizing'
 import { Maximize, LayoutDashboard, Rows3, Columns3, Grid2X2 } from 'lucide-react'
 const packed = ['start', 'center', 'end'] as const
 type PackedAlignment = typeof packed[number]
@@ -198,12 +198,12 @@ export function LayoutPanel({
     }, '修改响应式尺寸')
     notifySizingFixed(editor, notices[0])
   }
-  const useFrameRelativeSize = (axis: 'width' | 'height') =>
+  const setRelativeSize = (axis: 'width' | 'height') =>
     editor.updateProperties(ids, (target, doc) => {
-      const frame = doc.nodes[parents.get(target.id) || '']
-      if (!isUnstackedFrame(frame)) return
-      const ratio = target[axis] / frame[axis]
-      if (!(ratio >= 0 && ratio <= 100)) return
+      const parent = doc.nodes[parents.get(target.id) || '']
+      if (!parent || (parent.layout?.mode === 'grid')) return
+      const ratio = sketchRelativeRatio(doc, target, axis, parent.id)
+      if (ratio === undefined) return
       const ratioKey = axis === 'width' ? 'widthRatio' : 'heightRatio'
       target.sizing = { ...defaultSizing(), ...target.sizing, [axis]: 'relative', [ratioKey]: ratio }
     }, '修改响应式尺寸')
@@ -287,7 +287,7 @@ export function LayoutPanel({
         return <Fragment key={axis}>
           <label className={uiMode === 'figma' ? 'labeled-select figma-sizing-mode-field' : 'labeled-select'} data-axis={axis}><span>{uiMode === 'figma' ? (axis === 'width' ? 'W' : 'H') : tr(modeLabel)}</span>
             <MenuSelect<Sizing['width']> label={tr(modeLabel)} value={sizing[axis]} options={modeOptions} onChange={mode => {
-              if (mode === 'relative' && frameRelativeItem) useFrameRelativeSize(axis)
+              if (mode === 'relative' && (frameRelativeItem || relativeItem)) setRelativeSize(axis)
               else updateSize(mode === 'relative' ? { [axis]: mode, [ratioKey]: sizing[ratioKey] ?? 1 } : { [axis]: mode })
             }} />
           </label>

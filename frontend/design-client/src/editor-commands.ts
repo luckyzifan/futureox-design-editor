@@ -90,6 +90,7 @@ import { setSelectionFillRule } from './vector-fill-rule'
 import { cloneValue } from './draft'
 import { clearStyleStack } from './style-stack'
 import { lockedSelectionIds, sketchSelectionCommands } from './canvas-menu-model'
+import { isEffectivelyHidden, isEffectivelyLocked } from './layer-lock'
 import { setMaskMode } from './mask-mode'
 import { deleteAndHealSelection, joinFigmaVectorEndpoints, requestFigmaVectorOperation, smoothJoinSelection, splitVectorSelection } from './figma-vector-menu'
 import { moveSketchLayersToFrame, promoteSketchLayers } from './sketch-hierarchy-commands'
@@ -97,7 +98,7 @@ import { allowSketchLayerRename, sketchComponentAction } from './sketch-variants
 import { figmaDefaultStyle, sketchDefaultStyle } from './sketch-default-style'
 import { canChangeSketchContainer, SKETCH_SECTION_PADDING } from './sketch-sections'
 import { arrangePatches, type ArrangeCommand } from './align-engine'
-import { applyNodeSizing } from './layout-sizing'
+import { applyNodeSizing, sketchRelativeRatio } from './layout-sizing'
 import { changeSketchContainerType, convertPageGroupsToFrames } from './sketch-container-commands'
 import { isMultiFrameSelection, multiFrameLocalTransform } from './multi-edit'
 import { requestSketchSend, sendCommands, type SendCommand } from './sketch-send'
@@ -678,31 +679,49 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
     return
   }
   if (command === 'sketch-text-on-path') {
-    if (!commitPendingEdits(editor)) return
+    if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
     const doc = editor.state.doc
-    const selected = editor.state.selection.map(id => doc.nodes[id]).filter((n): n is DesignNode => !!n && !n.locked)
-    const isPathShape = (n: DesignNode | undefined): n is DesignNode =>
-      !!n && !['text', 'frame', 'section', 'group', 'slice'].includes(n.kind)
-    const textLayer = selected.find(n => n.kind === 'text')
+    const parents = allParents(doc)
+    const insideInstance = (n: DesignNode) => {
+      for (let at: string | undefined = n.id; at && doc.nodes[at]; at = parents.get(at)) {
+        const node = doc.nodes[at]
+        if (node.instanceOrigin || node.instance) return true
+      }
+      return false
+    }
+    const usable = (n: DesignNode | undefined): n is DesignNode => {
+      if (!n || isEffectivelyLocked(doc, n.id, parents) || isEffectivelyHidden(doc, n.id, parents)) return false
+      if (insideInstance(n)) return false
+      return true
+    }
+    const isPathShapeBase = (n: DesignNode | undefined): n is DesignNode =>
+      !!n && !['text', 'frame', 'section', 'group', 'slice'].includes(n.kind) && !n.booleanOperation
+    const isUsablePathShape = (n: DesignNode | undefined): n is DesignNode => usable(n) && isPathShapeBase(n)
+    const selectedIds = editor.state.selection
+    const selectedNodes = selectedIds.map(id => doc.nodes[id]).filter((n): n is DesignNode => !!n)
+    const textLayer = selectedNodes.find(n => n.kind === 'text')
+    // Selected text, or an explicitly selected path candidate, must be an
+    // editable visible layer outside component instances and live booleans.
+    if (selectedNodes.some(n => n.kind !== 'text' && !isUsablePathShape(n))) return
+    if (textLayer && !usable(textLayer)) return
     if (textLayer?.textPath) {
       editor.update([textLayer.id], target => { delete target.textPath }, '解除路径文本')
       return
     }
     if (textLayer) {
-      const parents = allParents(doc)
       const rawParentId = parents.get(textLayer.id)
       const parentNode = rawParentId ? doc.nodes[rawParentId] : undefined
       const parentId = parentNode ? rawParentId : undefined
       const siblings = parentNode
         ? parentNode.children
         : (doc.pages.find(pg => pg.id === editor.state.page)?.children ?? [])
-      const explicitShape = selected.find(n => n.id !== textLayer.id && isPathShape(n))
+      const explicitShape = selectedNodes.find(n => n.id !== textLayer.id && isUsablePathShape(n))
       const textIdx = siblings.indexOf(textLayer.id)
       let belowShape: DesignNode | undefined
       if (!explicitShape && textIdx > 0) {
         for (let i = textIdx - 1; i >= 0; i--) {
           const cand = doc.nodes[siblings[i]]
-          if (isPathShape(cand)) { belowShape = cand; break }
+          if (isUsablePathShape(cand)) { belowShape = cand; break }
         }
       }
       const shape = explicitShape ?? belowShape
@@ -2313,13 +2332,14 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         const axis = command.includes('width') ? 'width' : 'height'
         const mode = command.endsWith('-fixed') ? 'fixed' : command.endsWith('-fit') ? 'hug'
           : command.endsWith('-fill') ? 'fill' : 'relative'
-        editor.update(ids, target => {
+        const parents = editor.parentMap(before)
+        editor.update(ids, (target, doc) => {
           const nextSizing = { ...defaultSizing(), ...target.sizing, [axis]: mode }
           if (mode === 'relative') {
-            if (axis === 'width') {
-              if (!nextSizing.widthRatio || !Number.isFinite(nextSizing.widthRatio)) nextSizing.widthRatio = 1
-            } else if (!nextSizing.heightRatio || !Number.isFinite(nextSizing.heightRatio)) {
-              nextSizing.heightRatio = 1
+            const ratioKey = axis === 'width' ? 'widthRatio' : 'heightRatio'
+            const currentRatio = nextSizing[ratioKey]
+            if (target.sizing?.[axis] !== 'relative' || typeof currentRatio !== 'number' || !Number.isFinite(currentRatio)) {
+              nextSizing[ratioKey] = sketchRelativeRatio(doc, target, axis, parents.get(target.id)) ?? 1
             }
           } else if (axis === 'width') {
             delete nextSizing.widthRatio

@@ -344,8 +344,25 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
     const inner = tr(wrapped[1])
     return inner === wrapped[1] ? shown : inner
   }
+  const slicePlacementBlocked = useMemo(() => {
+    if (figmaMode || node.kind === 'slice') return false
+    const doc = editor.state.doc, parents = editor.parentMap(doc)
+    for (let at: string | undefined = node.id; at && doc.nodes[at]; at = parents.get(at)) {
+      const current = doc.nodes[at]
+      if (at === node.id ? !!current.instanceOrigin : !!(current.instance || current.instanceOrigin)) return true
+      if (current.componentSet) return true
+    }
+    return false
+  }, [editor, figmaMode, node.id, node.kind, editor.state.doc])
   const createSliceFromLayer = () => {
-    if (busy || exportLocked || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
+    if (busy || exportLocked || slicePlacementBlocked || editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return
+    const currentDoc = editor.state.doc
+    const sourceParents = editor.parentMap(currentDoc)
+    for (let at: string | undefined = node.id; at && currentDoc.nodes[at]; at = sourceParents.get(at)) {
+      const current = currentDoc.nodes[at]
+      if (at === node.id ? !!current.instanceOrigin : !!(current.instance || current.instanceOrigin)) return
+      if (current.componentSet) return
+    }
     let sliceId = ''
     const result = editor.change('创建切片', draft => {
       const current = draft.nodes[node.id]
@@ -353,6 +370,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
       const parents = editor.parentMap(draft)
       const parentId = parents.get(current.id)
       const parentNode = parentId ? draft.nodes[parentId] : undefined
+      if (parentNode?.componentSet || parentNode?.instance || parentNode?.instanceOrigin) return
       let slice: DesignNode
       if (parentNode && container(parentNode) && (!parentNode.layout || parentNode.layout.mode === 'none')) {
         const box = selectionParentBounds(draft, current.id)
@@ -567,8 +585,10 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
             type="button"
             className="text-button create-slice-button"
             aria-label={en ? 'Create Slice' : '创建切片'}
-            title={en ? 'Create Slice from Layer' : '从图层创建切片'}
-            disabled={busy || exportLocked}
+            title={slicePlacementBlocked
+              ? (en ? 'Slices cannot be placed inside component instances or component sets' : '不能在组件实例或组件集内创建切片')
+              : (en ? 'Create Slice from Layer' : '从图层创建切片')}
+            disabled={busy || exportLocked || slicePlacementBlocked}
             onClick={createSliceFromLayer}
           >
             {en ? 'Slice' : '创建切片'}

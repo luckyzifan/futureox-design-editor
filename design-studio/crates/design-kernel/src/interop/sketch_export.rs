@@ -3556,7 +3556,7 @@ pub(super) fn export_prepared_layer(
                     if let Some(styles) = &n.corner_styles {
                         use crate::scene::CornerStyle::*;
                         entry["cornerStyle"] = json!(match styles[(i + 1) % 4] {
-                            None => 0, Some(InsideArc) => 1, Some(Angled) => 2, Some(InsideSquare) => 3,
+                            None | Some(Rounded) => 0, Some(InsideArc) => 1, Some(Angled) => 2, Some(InsideSquare) => 3,
                         });
                     } else if n.corner_style.is_some() {
                         entry["cornerStyle"] = json!(sketch_corner_code(n, true));

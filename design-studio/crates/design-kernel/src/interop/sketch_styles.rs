@@ -202,6 +202,7 @@ pub(super) fn sketch_corner_code(node: &Node, point: bool) -> u8 {
         Some(InsideSquare) => 3,
         Some(InsideArc) if point => 1,
         Some(InsideArc) => 4,
+        Some(Rounded) => 0,
         None => u8::from(!point && node.smoothing > 0.),
     }
 }

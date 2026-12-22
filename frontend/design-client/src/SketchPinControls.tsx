@@ -4,8 +4,8 @@ import { selectionLocalBounds } from './canvas-view'
 import { dispatchEditorCommand } from './editor-commands'
 import type { Editor } from './engine'
 import { allParents } from './geometry'
-import { editSketchPin, setSketchPinPreset } from './layout-constraints'
-import { applyNodeSizing } from './layout-sizing'
+import { editSketchPin, setSketchPinPreset, syncSketchUnpinnedAxes } from './layout-constraints'
+import { applyNodeSizing, sketchRelativeRatio } from './layout-sizing'
 import type { DesignNode } from './model'
 import { usePropertyText } from './property-interface-messages'
 
@@ -65,7 +65,8 @@ export function SketchPinControls({ editor, node, disabled }: { editor: Editor; 
         corners of the pin box, clear of edge pins and Auto Pin (#2933, #4619, #4620). */}
     {(['width', 'height'] as const).map(axis => {
       const cAxis = axis === 'width' ? 'horizontal' : 'vertical'
-      const isFixed = (node.sizing?.[axis] ?? 'fixed') === 'fixed' && node.constraints?.[cAxis] !== 'stretch'
+      const stretched = node.constraints?.[cAxis] === 'stretch'
+      const isFixed = (node.sizing?.[axis] ?? 'fixed') === 'fixed' && !stretched
       const ratioKey = axis === 'width' ? 'widthRatio' : 'heightRatio'
       return <button type="button" key={axis}
         className={`pin-sizing-toggle pin-sizing-${axis}`}
@@ -74,13 +75,23 @@ export function SketchPinControls({ editor, node, disabled }: { editor: Editor; 
         title={axis === 'width' ? tr('固定宽度') : tr('固定高度')} disabled={disabled}
         onClick={() => editor.updateProperties([node.id], (target, doc) => {
           const current = target.sizing?.[axis] ?? 'fixed'
+          if (target.constraints?.[cAxis] === 'stretch') {
+            // W/H fix the axis width/height; release the opposing-edge stretch
+            // (keep the leading edge pinned) instead of looping through
+            // fixed/relative with the button permanently unpressed.
+            target.constraints = { ...target.constraints, [cAxis]: 'start' }
+            syncSketchUnpinnedAxes(target)
+            applyNodeSizing(doc, target, { [axis]: 'fixed' })
+            return
+          }
           if (current === 'fixed') {
             const parent = doc.nodes[allParents(doc).get(target.id) || '']
-            const parentSpan = parent
-              ? (parent.kind === 'group' ? selectionLocalBounds(doc, parent.id)[axis] : parent[axis])
-              : 0
-            const ratio = parentSpan > 0 ? target[axis] / parentSpan : NaN
-            if (!Number.isFinite(ratio) || ratio < 0 || ratio > 100) return
+            const ratio = parent
+              ? (parent.kind === 'group'
+                ? target[axis] / selectionLocalBounds(doc, parent.id)[axis]
+                : sketchRelativeRatio(doc, target, axis, parent.id))
+              : undefined
+            if (ratio === undefined || !Number.isFinite(ratio) || ratio < 0 || ratio > 100) return
             applyNodeSizing(doc, target, { [axis]: 'relative', [ratioKey]: ratio })
           } else {
             applyNodeSizing(doc, target, { [axis]: 'fixed' })

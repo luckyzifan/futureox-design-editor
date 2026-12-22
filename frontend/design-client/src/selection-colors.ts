@@ -110,8 +110,9 @@ export function selectionColors(
       // but alpha, gamut space and distinct authored values stay separate.
       const canonical = canonicalColor(color)
       const binding = n.bindings?.[path]
+      const styleField = field === 'textRuns' ? 'textStyle' : field
       const variable = separateVariables && binding && document.designSystem?.variables[binding]?.kind === 'color' ? binding : undefined
-      const rawStyleId = !variable && separateStyles ? (field === 'textRuns' ? n.styleRefs?.text : n.styleRefs?.[field]) : undefined
+      const rawStyleId = !variable && separateStyles ? n.styleRefs?.[styleField] : undefined
       const styleId = rawStyleId && document.designSystem?.styles[rawStyleId] ? rawStyleId : undefined
       const finiteOpacity = paintOpacity !== undefined && Number.isFinite(paintOpacity)
       const normOpacity = finiteOpacity ? Number(paintOpacity!.toFixed(4)) : 1
@@ -135,7 +136,7 @@ export function selectionColors(
         id,
         path,
         field,
-        linked: !!binding || !!n.styleRefs?.[field] || (field === 'textRuns' && !!n.styleRefs?.text),
+        linked: !!binding || !!n.styleRefs?.[styleField],
         ...(finiteOpacity ? { paintOpacity: normOpacity } : {}),
       })
     }
@@ -169,7 +170,8 @@ export function replaceSelectionColor(node: DesignNode, uses: ColorUse[], color:
     if (use.linked && !detach) throw new Error('请先将引用颜色转为本地颜色')
     if (detach) {
       if (node.bindings) { delete node.bindings[use.path]; if (!Object.keys(node.bindings).length) delete node.bindings }
-      if (node.styleRefs) { delete node.styleRefs[use.field]; if (!Object.keys(node.styleRefs).length) delete node.styleRefs }
+      const styleField = use.field === 'textRuns' ? 'textStyle' : use.field
+      if (node.styleRefs) { delete node.styleRefs[styleField]; if (!Object.keys(node.styleRefs).length) delete node.styleRefs }
       if (use.field === 'fills') delete node.sketchLayerStyleOverridden
     }
     const path = use.path.split('.'), last = path.pop()!
