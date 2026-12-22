@@ -1,4 +1,5 @@
 import { canDetachSketchSymbols } from './sketch-detach'
+import { applySharedStyleInDraft } from './shared-style-apply'
 import { requestFindColor } from './sketch-find-color'
 import { resourceLimits } from './resource-budget'
 import { alignSelection } from './alignment-availability'
@@ -941,11 +942,32 @@ function explain(editor: Editor, action: CommandSearchAction, context: ShortcutC
     if (nodes[0].kind === 'slice') return phrase(locale, '切片不支持变换', 'Slices cannot be transformed')
     return mutable()
   }
+  if (command === 'copy-as-text' || command === 'hide-other-layers') return nodes.length ? undefined : none
+  if (command === 'set-default-properties') return nodes.length === 1 ? undefined : phrase(locale, '请选择一个图层', 'Select one layer')
+  if (command === 'pack-horizontal' || command === 'pack-vertical' || command === 'tidy-selection') {
+    const owned = mutable()
+    if (owned) return owned
+    return editor.topSelection().length >= 2 ? undefined : phrase(locale, '至少选择两个图层', 'Select at least two layers')
+  }
+  if (command === 'distribute-left' || command === 'distribute-horizontal-centers' || command === 'distribute-right'
+    || command === 'distribute-top' || command === 'distribute-vertical-centers' || command === 'distribute-bottom') {
+    const owned = mutable()
+    if (owned) return owned
+    return editor.topSelection().length >= 3 ? undefined : phrase(locale, '至少选择三个图层', 'Select at least three layers')
+  }
   if (command === 'group' || command === 'frame-selection' || command === 'create-component' || command === 'auto-layout'
+    || command === 'convert-frame' || command === 'convert-group' || command === 'toggle-aspect-ratio-lock'
     || command === 'cut' || command === 'delete' || command === 'duplicate' || command === 'paste-to-replace' || command === 'paste-properties'
     || command === 'bring-to-front' || command === 'bring-forward' || command === 'send-backward' || command === 'send-to-back'
     || command === 'flip-horizontal' || command === 'flip-vertical'
-    || command === 'rotate-180' || command === 'rotate-90-left' || command === 'rotate-90-right') {
+    || command === 'rotate-180' || command === 'rotate-90-left' || command === 'rotate-90-right'
+    || command === 'sketch-clip-content' || command === 'pin-left' || command === 'pin-right' || command === 'pin-top'
+    || command === 'pin-bottom' || command === 'pin-all' || command === 'pin-none' || command === 'reset-pins'
+    || command === 'sketch-width-fixed' || command === 'sketch-width-fit' || command === 'sketch-width-fill' || command === 'sketch-width-relative'
+    || command === 'sketch-height-fixed' || command === 'sketch-height-fit' || command === 'sketch-height-fill' || command === 'sketch-height-relative'
+    || command === 'toggle-sketch-fills' || command === 'toggle-sketch-borders' || command === 'style-move-fills-to-tints'
+    || command === 'style-copy-fills-to-tints' || command === 'style-set-default-style' || command === 'sketch-text-on-path'
+    || command === 'sketch-refresh-data' || command === 'toggle-text-underline') {
     return mutable()
   }
   return undefined
@@ -1655,21 +1677,19 @@ export async function runCommandSearch(editor: Editor, entry: CommandSearchEntry
         if (!target) continue
         if (style.kind === 'text') {
           if (target.kind !== 'text') continue
-          target.styleRefs = { ...target.styleRefs, textStyle: action.styleId }
+          applySharedStyleInDraft(draft, id, 'textStyle', action.styleId)
         } else if (style.kind === 'effect') {
-          target.styleRefs = { ...target.styleRefs, effects: action.styleId }
+          applySharedStyleInDraft(draft, id, 'effects', action.styleId)
         } else if (style.kind === 'grid') {
           if (target.kind !== 'frame') continue
-          target.styleRefs = { ...target.styleRefs, layoutGrids: action.styleId }
-          delete target.layoutGrid
+          applySharedStyleInDraft(draft, id, 'layoutGrids', action.styleId)
         } else {
-          const next = { ...target.styleRefs }
           if (Array.isArray(style.value) && style.value.length) {
-            next.fills = action.styleId
-            delete target.sketchLayerStyleOverridden
+            applySharedStyleInDraft(draft, id, 'fills', action.styleId)
           }
-          if (style.strokes?.length) next.strokes = action.styleId
-          target.styleRefs = next
+          if (style.strokes?.length) {
+            applySharedStyleInDraft(draft, id, 'strokes', action.styleId)
+          }
         }
       }
     })

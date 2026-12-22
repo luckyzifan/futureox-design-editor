@@ -64,17 +64,12 @@ function CommandSearchDialog({ editor, scope }: { editor: Editor; scope: Command
   const context = useMemo(() => ({ profile, platform: shortcutPlatform(), desktop: !!desktopBridge(), uiMode, figmaDraw: uiMode === 'figma' && figmaDraw, profileExplicit: profileMode !== 'follow-layout' }), [profile, profileMode, uiMode, figmaDraw])
   const entries = useMemo(() => inserting ? quickInsertEntries(editor, locale) : commandSearchEntries(editor, context, locale, { plugins }),
     [editor, context, locale, revision, inserting, plugins])
-  const groups = useMemo(() => [...new Set(entries.map(entry => entry.group))], [entries])
-  const scoped = useMemo(() => group ? entries.filter(entry => entry.group === group) : entries, [entries, group])
-  const filtered = useMemo(() => {
-    const list = filterCommandSearch(scoped, query)
-    // Figma Actions prioritize runnable rows: an empty query never pours out
-    // the catalog's disabled noise (Paste here, Ungroup, …). Sketch keeps its
-    // scoped rows visible but runnable matches lead via filterCommandSearch
-    // and keyboard focus skips disabled rows below.
-    if (uiMode === 'figma' && !inserting && !query.trim()) return list.filter(entry => !entry.disabled)
-    return list
-  }, [scoped, query, uiMode, inserting])
+  const hideDisabledInFigma = uiMode === 'figma' && !inserting && !query.trim()
+  const visiblePool = useMemo(() => hideDisabledInFigma ? entries.filter(entry => !entry.disabled) : entries, [entries, hideDisabledInFigma])
+  const groups = useMemo(() => [...new Set(visiblePool.map(entry => entry.group))], [visiblePool])
+  const effectiveGroup = group && groups.includes(group) ? group : null
+  const scoped = useMemo(() => effectiveGroup ? visiblePool.filter(entry => entry.group === effectiveGroup) : visiblePool, [visiblePool, effectiveGroup])
+  const filtered = useMemo(() => filterCommandSearch(scoped, query), [scoped, query])
   const enabledIndices = useMemo(() => filtered.flatMap((entry, entryIndex) => entry.disabled ? [] : [entryIndex]), [filtered])
   const index = useMemo(() => {
     if (!filtered.length) return 0

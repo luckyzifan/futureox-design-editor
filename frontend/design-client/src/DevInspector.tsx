@@ -503,15 +503,24 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
   const subtreeCount = useMemo(() => selectedSubtreeCount(document, selection), [document, selection])
   const largeSelection = subtreeCount > DEV_LIVE_NODE_LIMIT
   const effectivePlatform: CodeLanguage = language === 'tailwind' && reactComponentWrapper ? 'react-tailwind' : language
+  const preserveNextMessageRef = useRef(false)
+  const clearTransientMessage = useCallback(() => {
+    if (preserveNextMessageRef.current) {
+      preserveNextMessageRef.current = false
+      return
+    }
+    setMessage('')
+  }, [])
   const generateCode = useCallback((force = false, manual = false) => {
     setCustomGeneratedLabel(null)
     if (!selection.length) {
       setCode('')
-      setMessage('')
+      clearTransientMessage()
       return
     }
     if (!force && largeSelection) {
       setCode('')
+      preserveNextMessageRef.current = false
       setMessage(en
         ? `This selection contains more than ${DEV_LIVE_NODE_LIMIT} layers. Choose Generate to build code on demand.`
         : `所选子树超过 ${DEV_LIVE_NODE_LIMIT} 个图层，请点击“生成”按需构建代码。`)
@@ -528,12 +537,17 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
             unitScale,
           })
           setCode(generated)
-          setMessage('')
+          clearTransientMessage()
           return
         }
         const result = devHandoffCode(document, page, selection, 'css', devUnit)
         setCode(result.text)
-        setMessage(result.error ?? '')
+        if (result.error) {
+          preserveNextMessageRef.current = false
+          setMessage(result.error)
+        } else {
+          clearTransientMessage()
+        }
         if (result.error) setPreviewDoc(null)
         else setPreviewDoc(prev => {
           if (!prev) return null
@@ -551,7 +565,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
         setPreviewDoc(prev => (prev
           ? sandboxedCodePreview(exportDesignCode(document, { pageId: page, nodeIds: selection, maxNodes: EXPORT_LIMITS.nodes, keepBoxPaint: true }))
           : null))
-        setMessage('')
+        clearTransientMessage()
         return
       }
       if (language === 'html') {
@@ -564,7 +578,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
         })
         setCode(formatHtmlCssSnippet(result))
         setPreviewDoc(prev => (prev ? sandboxedCodePreview(result) : null))
-        setMessage('')
+        clearTransientMessage()
         return
       }
       const generated = generateDevCode(document, {
@@ -575,21 +589,25 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
         unitScale,
       })
       setCode(generated)
-      setMessage('')
+      clearTransientMessage()
     } catch (error) {
       setCode('')
       setPreviewDoc(null)
+      preserveNextMessageRef.current = false
       setMessage(error instanceof Error ? error.message : String(error))
     }
-  }, [document, page, selection, devUnit, language, effectivePlatform, codeUnit, unitScale, largeSelection, en])
+  }, [document, page, selection, devUnit, language, effectivePlatform, codeUnit, unitScale, largeSelection, en, clearTransientMessage])
   useEffect(() => { generateCode() }, [generateCode])
   useEffect(() => {
     if (syntax === lastEmittedSyntax.current) return
     lastEmittedSyntax.current = syntax
     setLanguage(syntax)
   }, [syntax])
-  const chooseLanguage = (next: CodeLanguage) => {
-    setMessage('')
+  const chooseLanguage = (next: CodeLanguage, preserveNotice = false) => {
+    if (!preserveNotice) {
+      preserveNextMessageRef.current = false
+      setMessage('')
+    }
     setLanguage(next)
     setReactComponentWrapper(next === 'react-tailwind')
     if (next === 'swiftui') setCodeUnit('pt')
@@ -807,22 +825,28 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
         )}
       </div>
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
-        <button
-          type="button"
-          onClick={() => chooseLanguage('html')}
-        >
-          {en ? 'Generate HTML' : '生成 HTML'}
-        </button>
+        {language !== 'html' && (
+          <button
+            type="button"
+            onClick={() => chooseLanguage('html')}
+          >
+            {en ? 'Generate HTML' : '生成 HTML'}
+          </button>
+        )}
         <button
           type="button"
           onClick={() => void (async () => {
             try {
               const { copyDesignHtml } = await import('./html-handoff')
               const { snippet } = await copyDesignHtml(document, { pageId: page, nodeIds: selection })
-              setLanguage('html')
+              if (language !== 'html' || codeUnit === 'pt' || codeUnit === 'dp') {
+                preserveNextMessageRef.current = true
+              }
+              chooseLanguage('html', true)
               setCode(snippet)
               setMessage(en ? 'HTML + CSS copied' : '已复制 HTML + CSS')
             } catch (error) {
+              preserveNextMessageRef.current = false
               setMessage(error instanceof Error ? error.message : String(error))
             }
           })()}

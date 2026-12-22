@@ -307,7 +307,14 @@ function ShortcutDock() {
 
   return <section ref={dock} role="dialog" className="shortcut-reference" data-ui-mode={uiMode} data-shortcut-profile={profile} aria-label={text.title} onKeyDown={event => {
     event.stopPropagation()
-    if (event.key !== 'Escape' || event.nativeEvent.isComposing) return
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return
+    if (event.ctrlKey && event.shiftKey && !event.metaKey && !event.altKey &&
+        (event.code === 'Slash' || event.key === '/' || event.key === '?')) {
+      event.preventDefault()
+      if (!event.repeat) closeShortcutReference()
+      return
+    }
+    if (event.key !== 'Escape') return
     event.preventDefault()
     if (!event.repeat) {
       if (query) setQuery('')
@@ -351,7 +358,7 @@ function ShortcutDock() {
     {/* Keyed per tab: the list is one scroll container, so without a remount a
         tab opened after scrolling another tab starts half a row down (#2910). */}
     <div ref={contentRef} key={activeTab} className="shortcut-reference-content" id={`${id}-panel`} role="tabpanel" aria-labelledby={`${id}-${activeTab}`}>
-      {activeTab === 'layout' ? <>
+      {activeTab === 'layout' && !needle ? <>
         <label>{text.keyboard}<AppSelect<DocumentedFigmaKeyboardLayout>
           value={figmaKeyboardLayout}
           ariaLabel={text.keyboard}
