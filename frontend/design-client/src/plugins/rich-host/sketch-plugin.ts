@@ -982,6 +982,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       get name() { return pageNode.name },
       set name(v) { pageNode.name = String(v) },
       get layers() { return makeLayerList(pageNode, (pageNode.children || []).map(wrapLayer)) },
+      get selectedLayers() { return makeSelection(pageNode) },
       get canvasLevelFrames() {
         // Reuse the Artboard classification without including nested Artboards in this Page query.
         return (pageNode.children || []).filter(node => sketchTypeOf(node) === 'Artboard').map(wrapLayer)
