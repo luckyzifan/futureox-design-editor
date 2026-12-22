@@ -64,6 +64,22 @@ export function allAssetPath(
   return formatLayerExportPath(nodeName, setting, mode)
 }
 
+/** Human-readable scale token for an All Assets task. Width/height presets
+ * keep their semantic `512w`/`512h` labels; multipliers are rounded to at most
+ * two decimals so raw IEEE-754 values never leak into the filter UI (#5192). */
+export function allAssetScaleLabel(task: Pick<AllAssetTask, 'absoluteSize' | 'scale'>): string {
+  if (task.absoluteSize) return `${task.absoluteSize.value}${task.absoluteSize.unit}`
+  if (!Number.isFinite(task.scale)) return `${task.scale}x`
+  const rounded = Math.round(task.scale * 100) / 100
+  return `${Object.is(rounded, -0) ? 0 : rounded}x`
+}
+
+/** Stable filter key matching either the semantic width/height token or the
+ * exact multiplier, so filtering never relies on the display rounding. */
+export function allAssetScaleFilterValue(task: Pick<AllAssetTask, 'absoluteSize' | 'scale'>): string {
+  return task.absoluteSize ? `${task.absoluteSize.value}${task.absoluteSize.unit}` : String(task.scale)
+}
+
 function classify(doc: DesignDocument, pageId: string, node: DesignNode, setting: ExportSetting, index: number, size: SketchExportSize, hidden: boolean, figmaMode: boolean, sessionScenes?: ExportSceneCache): Pick<AllAssetTask, 'executable' | 'blockReason' | 'pixelCount' | 'width' | 'height'> & { scale?: number } {
   if (hidden) return { executable: false, blockReason: ALL_ASSETS_HIDDEN_REASON, pixelCount: 0 }
   if (setting.format === 'eps') return { executable: false, blockReason: SKETCH_EPS_REASON, pixelCount: 0 }
