@@ -71,7 +71,7 @@ await withGhentWindow(async ({ page, app, expect, row, canvas, press, shot, came
   await expect(shell).toHaveAttribute('data-density', 'desk')
   const figmaWidths = await panelWidths()
   await selected()
-  await press('Meta+Alt+s')
+  await press('Meta+Alt+Shift+s')
   await mode('sketch')
   await size(1280, 800)
   for (const width of [1280, 1000, 900, 840, 800]) {
@@ -114,7 +114,7 @@ await withGhentWindow(async ({ page, app, expect, row, canvas, press, shot, came
   await size(1120, figmaMinimum)
   await selected()
   assert.deepEqual(await panelWidths(), figmaWidths)
-  await press('Meta+Alt+s')
+  await press('Meta+Alt+Shift+s')
   await mode('sketch')
   await size(800, 800)
   await selected()

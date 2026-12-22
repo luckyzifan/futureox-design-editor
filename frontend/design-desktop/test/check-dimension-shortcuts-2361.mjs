@@ -89,7 +89,7 @@ await withGhentWindow(async ({ page, app, expect, row, canvas, press }) => {
   await press('Meta+Alt+ArrowDown')
   after = await read()
   assert.deepEqual([after.nodes[ART].w, after.nodes[ART].h], [280, 260])
-  await press('Meta+Alt+s')
+  await press('Meta+Alt+Shift+s')
   await expect(page.locator('.editor-shell')).toHaveAttribute('data-ui-mode', 'sketch')
 
   // ---- A locked layer beside an editable one: the dimension chord and a plain

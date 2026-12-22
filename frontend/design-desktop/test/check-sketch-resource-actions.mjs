@@ -151,7 +151,7 @@ await withGhentWindow(
       await press('Meta+Alt+Shift+f')
       await expect(page.locator('[data-ui-mode=figma]').first()).toBeVisible()
       await expect(toggle).toHaveCount(0)
-      await press('Meta+Alt+s')
+      await press('Meta+Alt+Shift+s')
       await expect(toggle).toHaveAttribute('aria-pressed', 'false')
       await sel(21)
       console.log('PASS two replacement sizes, retained selection, layout switch and native reopen')
