@@ -25,10 +25,10 @@ export function findParentInDoc(doc: DesignDocument, id: string): { parentId?: s
   return lookupParent(doc, id, { parents: allParents(doc), pages: new Set(doc.pages.map(page => page.id)) })
 }
 
-/** Per-session topology cache for immutable authored/staged plugin snapshots. */
+/** Per-session topology cache. Invalidate before a mutable draft is edited. */
 export function createSnapshotParentFinder() {
   const topology = new WeakMap<DesignDocument, SnapshotTopology>()
-  return (doc: DesignDocument, id: string) => {
+  const find = (doc: DesignDocument, id: string) => {
     let index = topology.get(doc)
     if (!index) {
       index = { parents: allParents(doc), pages: new Set(doc.pages.map(page => page.id)) }
@@ -36,4 +36,5 @@ export function createSnapshotParentFinder() {
     }
     return lookupParent(doc, id, index)
   }
+  return Object.assign(find, { invalidate: (doc: DesignDocument) => topology.delete(doc) })
 }
