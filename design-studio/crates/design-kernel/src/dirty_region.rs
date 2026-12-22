@@ -1169,11 +1169,7 @@ fn backdrop_reads_edited_scope(
     let mut root = backdrop;
     let scope = loop {
         if let Some(parent) = parents.get(root).copied() {
-            if doc
-                .nodes
-                .get(parent)
-                .is_none_or(|n| !doc.node_passes_backdrop(n))
-            {
+            if doc.nodes.get(parent).is_none_or(|n| !doc.node_passes_backdrop(n)) {
                 break Some(parent);
             }
             root = parent;

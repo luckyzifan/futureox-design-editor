@@ -3911,22 +3911,16 @@ impl Painter<'_> {
                         false,
                     )?
                 } else if fx.sketch_backdrop && fx.kind == "glass" {
-                    // Sketch Liquid Glass uses zero blur for Clear glass (radius == 0)
-                    // and full `sketch_backdrop_sigma(scale)` for non-rect frosted glass;
-                    // never fall through to Figma's `backdrop_radius() * scale / 2.` (#5149).
+                    // Sketch Liquid Glass: zero blur for Clear (radius == 0), full sketch_backdrop_sigma otherwise (#5149).
                     let sigma = fx.sketch_backdrop_sigma(scale);
-                    let copy = if let NodeWindow::OwnedBackdrop { viewport, .. } = window {
-                        let destination = effects::copy_region(target, viewport)?;
-                        let capture = std::mem::replace(target, destination);
-                        effects::copy_region(&capture, r)?
-                    } else {
-                        effects::copy_region(target, r)?
+                    let copy = match window {
+                        NodeWindow::OwnedBackdrop { viewport, .. } => {
+                            let capture = std::mem::replace(target, effects::copy_region(target, viewport)?);
+                            effects::copy_region(&capture, r)?
+                        }
+                        _ => effects::copy_region(target, r)?,
                     };
-                    if sigma > 0. {
-                        effects::gaussian_backdrop(copy, sigma, self.compatible)?
-                    } else {
-                        copy
-                    }
+                    if sigma > 0. { effects::gaussian_backdrop(copy, sigma, self.compatible)? } else { copy }
                 } else if let NodeWindow::OwnedBackdrop { viewport, samples } = window {
                     // Keep the original destination pixels. The reverse pass
                     // proved the full Gaussian boundary and every ray's input.
@@ -3970,10 +3964,7 @@ impl Painter<'_> {
                     crate::optics::GlassShape::from_node(n).zip(resolved_glass.as_ref())
                 {
                     let shade = nonzero_coverage_bounds(&fill).unwrap_or(r);
-                    let (domain, output) = if bounded
-                        && frost.is_none()
-                        && !(fx.sketch_backdrop && fx.kind == "glass")
-                    {
+                    let (domain, output) = if bounded && frost.is_none() && !(fx.sketch_backdrop && fx.kind == "glass") {
                         (basis, shade)
                     } else {
                         (blurred.rect, shade.intersect(blurred.rect))
