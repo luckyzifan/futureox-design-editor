@@ -2436,7 +2436,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const editBaseDocument = useRef(renderedDocument)
   if (ownedDrag?.sourceDocument) editBaseDocument.current = ownedDrag.sourceDocument
   else if (!editPreviewVisible) editBaseDocument.current = renderedDocument
-  // Preview the paper-projected display document so a Sketch page-background
+  // Preview the paper-projected display document so a Figma/Sketch page-background
   // projection does not force committed edits to wait for the exact frame.
   const editPreviewDocument = paperDocument(renderedDocument, state.page, paper)
   const editPreviewBaseDocument = paperDocument(editBaseDocument.current, state.page, paper)
