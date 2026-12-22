@@ -20,7 +20,7 @@ import type { WorkspaceAutomationGuard } from './automation/workspace-bridge'
 import { prepareDocument, prepareDocumentJson, prepareDocumentJsonInWorker, takePreparedDocument, forkPreparedDocument, ensurePreparedDocument, preparedDocumentAdoptionOwner, preparedDocumentEncoding, retainPreparedDocument, retainImmutableDocument, type PreparedDocument } from './prepared-document'
 import { immutableDocument } from './immutable-document'
 import { readDesktopWorkspacePreview, validStartupPreview, writeDesktopWorkspacePreview, type PreviewPixels, type StartupPreview } from './startup-preview'
-import { isEmptyWorkspaceSaveDelta, workspaceSaveDelta } from './workspace-save-delta'
+import { isEmptyWorkspaceSaveDelta, workspaceSaveDelta, recoveryDelta } from './workspace-save-delta'
 import { documentStage, documentStageAsync, DocumentStage } from './document-lifecycle-diagnostics'
 import { nativeDesignJson } from './native-design-json'
 import { unwrapSourceError } from './source-error-text'
@@ -1379,13 +1379,13 @@ export class DesktopSession {
     }
   }
 
-  private async reconcileBaseline() {
+  private async reconcileBaseline(compute?: ReturnType<typeof recoveryDelta>) {
     if (hasPendingEdits(this.editor) || this.workspaceDeltaPending) return
     if (!this.dirty) {
       await this.reconcileSourceBaseline()
       return
     }
-    const delta = this.currentWorkspaceDelta()
+    const delta = this.currentWorkspaceDelta(compute)
     if (delta) {
       if (isEmptyWorkspaceSaveDelta(delta)) {
         this.baselineGeneration = this.generation
@@ -2548,13 +2548,13 @@ export class DesktopSession {
     })
   }
 
-  private currentWorkspaceDelta() {
+  private currentWorkspaceDelta(compute: ReturnType<typeof recoveryDelta> = workspaceSaveDelta) {
     const base = this.workspaceDeltaBase
     if (!base || !this.bridge.workspace?.commitDelta || this.workspacePending || base.document.id !== this.currentDocument.id ||
         this.workspaceHeads.get(base.document.id) !== base.revision) return
-    return workspaceSaveDelta(base.document, this.currentDocument)
+    return compute(base.document, this.currentDocument, base.revision, this.generation)
   }
-  private async persistCurrentWorkspace(checkpoint = false): Promise<boolean> {
+  private async persistCurrentWorkspace(checkpoint = false, compute?: ReturnType<typeof recoveryDelta>): Promise<boolean> {
     const store = this.bridge.workspace
     if (!store || this.disposed) return false
     if (this.portableFile || this.workspaceWritable === false || this.workspaceWriteBlocked) return false
@@ -2605,7 +2605,7 @@ export class DesktopSession {
       desktopPet.event('save')
       return true
     }
-    const delta = checkpoint && !this.dirty ? undefined : this.currentWorkspaceDelta()
+    const delta = checkpoint && !this.dirty ? undefined : this.currentWorkspaceDelta(compute)
     if (delta) {
       if (isEmptyWorkspaceSaveDelta(delta)) {
         this.baselineGeneration = generation
@@ -2936,10 +2936,11 @@ export class DesktopSession {
     // Compute the snapshot when this queued operation starts, not before an older write finishes.
     const next = this.recoveryQueue.then(() => documentStageAsync(DocumentStage.recovery, async () => {
       if (this.disposed || this.recoveryPaused) return
-      await this.reconcileBaseline()
+      const compute = recoveryDelta()
+      await this.reconcileBaseline(compute)
       if (this.bridge.workspace && !this.portableFile && this.dirty && discardSnapshot !== this.generation &&
           this.pristineBlankGeneration !== this.generation && !this.editor.state.busy && !this.editor.interactionActive && !hasPendingEdits(this.editor)) {
-        await this.persistCurrentWorkspace()
+        await this.persistCurrentWorkspace(false, compute)
       }
       let result: DesktopResult
       if (this.dirty && discardSnapshot !== this.generation) {

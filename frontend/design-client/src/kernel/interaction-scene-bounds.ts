@@ -284,13 +284,30 @@ export function buildInteractionDependencyScope(document: DesignDocument, pageId
   // Earlier filters have already sampled their backdrop before this branch.
   // Their read support cannot propagate a change in the final foreground.
   if (finalForeground) scope.dependencyPadding = 0
+  const local = new Map<string, SceneEntry[]>()
+  const blocked = new Map<string, boolean>()
   if (noBackdrop || finalForeground || guardedForeground) for (const id of selection) {
     const entry = byId.get(id), selected = document.nodes[id]
-    if (!entry || !entry.ancestors.length || selected.mask || entry.ancestors.some(id => {
-      const n = document.nodes[id]
-      return n.mask || n.effects.some(e => e.visible) || n.children.some(id => document.nodes[id]?.mask)
+    if (!entry || !entry.ancestors.length || selected.mask || entry.ancestors.some(parent => {
+      let unsafe = blocked.get(parent)
+      if (unsafe === undefined) {
+        const n = document.nodes[parent]
+        unsafe = !!n.mask || n.effects.some(e => e.visible) || n.children.some(child => document.nodes[child]?.mask)
+        blocked.set(parent, unsafe)
+      }
+      return unsafe
     })) continue
-    const affectedEntries = entries.filter(e => e.id === id || e.ancestors.includes(id))
+    local.set(id, [])
+  }
+  // Keep painter order and overlapping ancestor membership. Many siblings
+  // share the same container, whose mask chain was checked only once above.
+  if (local.size) for (const e of entries) {
+    local.get(e.id)?.push(e)
+    for (const parent of e.ancestors) if (parent !== e.id) local.get(parent)?.push(e)
+  }
+  for (const [id, affectedEntries] of local) {
+    const entry = byId.get(id), selected = document.nodes[id]
+    if (!entry) continue
     // Without descendant filters, source support is geometry plus the original
     // stroke envelope. Apply the root filter below exactly once; the old
     // union included its padding before adding the same halo a second time.

@@ -21,6 +21,7 @@ import {
   vector_tool_json,
   vector_fill_region_json,
   vector_translate_json,
+  VertexDrag,
 } from './generated/design-kernel/design_kernel'
 import { commitPendingEdits } from './pending-edits'
 import { creationToolStaysArmed } from './shape-creation'
@@ -837,4 +838,23 @@ export function translateVertices(
   delta: Point,
 ): NonNullable<DesignNode['network']> {
   return JSON.parse(vector_translate_json(JSON.stringify(network), JSON.stringify(ids), delta.x, delta.y))
+}
+
+/** One private WASM plan per active pointer gesture. Only touched coordinates
+ * cross the boundary after the first sample, always relative to the start. */
+export function beginVertexDrag(network: NonNullable<DesignNode['network']>, ids: string[]) {
+  const plan = new VertexDrag(JSON.stringify(network), JSON.stringify(ids))
+  return {
+    free: () => plan.free(),
+    sample(delta: Point) {
+      const changes = plan.sample(delta.x, delta.y)
+      const vertices = network.vertices.slice(), edges = network.edges.slice()
+      for (let i = 0; i < changes.length; i += 4) {
+        const index = changes[i], channel = changes[i + 1], x = changes[i + 2], y = changes[i + 3]
+        if (channel === 0) vertices[index] = { ...vertices[index], x, y }
+        else edges[index] = { ...edges[index], [channel === 1 ? 'c1' : 'c2']: { x, y } }
+      }
+      return { ...network, vertices, edges }
+    },
+  }
 }

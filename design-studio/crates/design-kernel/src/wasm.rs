@@ -428,15 +428,7 @@ pub fn geometry_bounds_json(node: &str, matrix: &str) -> Result<String, JsValue>
     serde_json::to_string(&bounds::paths_bounds(&fill, &stroke, m))
         .map_err(|e| JsValue::from_str(&e.to_string()))
 }
-#[wasm_bindgen]
-pub fn vector_translate_json(network: &str, ids: &str, x: f64, y: f64) -> Result<String, JsValue> {
-    let network = serde_json::from_str(network).map_err(|e| JsValue::from_str(&format!("{e}")))?;
-    let ids: Vec<String> =
-        serde_json::from_str(ids).map_err(|e| JsValue::from_str(&format!("{e}")))?;
-    let result = vector_tools::translate_vertices(network, &ids, math::Point::new(x, y))
-        .map_err(|e| JsValue::from_str(&e))?;
-    serde_json::to_string(&result).map_err(|e| JsValue::from_str(&format!("{e}")))
-}
+mod editor_geometry;
 #[wasm_bindgen]
 pub fn vector_fill_region_json(
     network: &str,
@@ -1910,16 +1902,6 @@ impl VectorEngine {
         let ids = query_page_viewport_nodes(&mut self.inner, page_id, [min_x, min_y, max_x, max_y])
             .map_err(|e| JsValue::from_str(&e))?;
         serde_json::to_string(&ids).map_err(|e| JsValue::from_str(&format!("{e}")))
-    }
-    pub fn text_layout(&self, node: &str) -> Result<String, JsValue> {
-        let node: scene::Node =
-            serde_json::from_str(node).map_err(|e| JsValue::from_str(&format!("{e}")))?;
-        let layout = self
-            .inner
-            .fonts
-            .node_layout(&node, font::node_wrap_limit(&node))
-            .map_err(|e| JsValue::from_str(&e))?;
-        layout.query_json().map_err(|e| e.to_string().into())
     }
     pub fn text_vertical_measurement(&self, node: &str) -> Result<String, JsValue> {
         let node: scene::Node =

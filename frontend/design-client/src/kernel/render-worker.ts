@@ -589,8 +589,8 @@ const managedImageLoader = managedSceneImageLoader(diskImageCache, () => {
 function sceneImageHydration(kernel: RenderKernel, current: () => boolean) {
   const lane = activeLane, state = laneState, generation = state.documentGeneration, resources = state.resourceGeneration, promise = state.enginePromise
   const owner = laneState.decodedImageOwner
-  const context: ImageContext = { kernel, resourceOwner: owner, settings: kernel.color_settings(),
-    scope: decodedImageScope(owner, kernel.color_settings()) }
+  const settings = kernel.color_settings()
+  const context: ImageContext = { kernel, resourceOwner: owner, settings, imageMips: executionPolicy?.imageMips, scope: decodedImageScope(owner, settings) }
   const ownerCurrent = () => lanes.get(lane) === state && state.documentGeneration === generation &&
     state.resourceGeneration === resources && state.enginePromise === promise && state.decodedImageOwner === owner &&
     kernel.color_settings() === context.settings

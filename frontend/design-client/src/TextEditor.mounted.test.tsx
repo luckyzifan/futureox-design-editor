@@ -694,3 +694,16 @@ test('Done commits a typed text link after the link field blurs (#4918)', async 
     expect.arrayContaining([expect.objectContaining({ start: 0, end: 10, link: 'https://example.com' })]),
   )
 })
+
+test('editing layout matches the full glyph and line geometry without SVG payloads', () => {
+  for (const content of ['Hello, 世界! 😀', 'abc אבג 123', 'a\n\nb\n', 'a\u0301 fi ﬃ']) {
+    const n = { ...text, text: content, width: 42, height: 150,
+      textStyle: { ...defaultTextStyle(), verticalAlign: 'center' as const } }
+    const full = kernelTextLayout(n), editing = kernelTextLayout(n, true)
+    expect(editing.glyphs).toEqual(full.glyphs)
+    expect(editing.lines).toEqual(full.lines)
+    expect(editing.width).toBe(full.width)
+    expect(editing.height).toBe(full.height)
+    expect(editing.spans).toEqual([])
+  }
+})

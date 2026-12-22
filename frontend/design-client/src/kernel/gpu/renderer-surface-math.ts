@@ -241,6 +241,7 @@ export type ManagedImageLoader = ((uri: string, byte?: boolean, level?: number) 
   linearRowReason?:1|2
   dispose?: () => void
 }) & {
+  dimensions?: (uri: string, byte: boolean) => [number, number]
   sampleWindow?: (uri:string,dims:readonly number[],window:Rect)=>Float32Array
   sampleGrid?: (uri:string,dims:readonly number[],xs:readonly number[],ys:readonly number[])=>Float32Array|undefined
   straightSrgb8?: (uri:string)=>{width:number;height:number;bytes:Uint8Array}|undefined

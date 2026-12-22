@@ -465,51 +465,6 @@ async fn issue_2165_bounded_revision_pruning_preserves_milestones_and_asset_inte
         })
         .unwrap();
 
-    let doc_with_image = |name: &str, payload: &str| {
-        use base64::Engine as _;
-        let page_id = "10000000-0000-4000-8000-000000000011";
-        let node_id = "10000000-0000-4000-8000-000000000022";
-        let mut png_bytes = Vec::new();
-        {
-            let mut encoder = png::Encoder::new(&mut png_bytes, 32, 32);
-            encoder.set_color(png::ColorType::Rgba);
-            encoder.set_depth(png::BitDepth::Eight);
-            let mut writer = encoder.write_header().unwrap();
-            let seed = payload.as_bytes();
-            let pixels: Vec<u8> = (0..(32 * 32 * 4))
-                .map(|i| {
-                    let s = u32::from(seed[i % seed.len()]);
-                    (((i as u32)
-                        .wrapping_mul(1_103_515_245)
-                        .wrapping_add(s * 12_345))
-                        >> 16) as u8
-                })
-                .collect();
-            writer.write_image_data(&pixels).unwrap();
-        }
-        let uri = format!(
-            "data:image/png;base64,{}",
-            base64::engine::general_purpose::STANDARD.encode(&png_bytes)
-        );
-        json!({
-            "schemaVersion": 10,
-            "id": ID,
-            "name": name,
-            "pages": [{ "id": page_id, "name": "Page 1", "children": [node_id], "background": "#ffffff" }],
-            "nodes": {
-                node_id: {
-                    "id": node_id,
-                    "kind": "rectangle",
-                    "name": name,
-                    "width": 100,
-                    "height": 100,
-                    "transform": [1, 0, 0, 1, 0, 0],
-                    "fills": [{ "id": "f1", "kind": "image", "color": "#000000", "image": uri, "visible": true, "opacity": 1, "blend": "normal", "stops": [], "angle": 0, "fit": "cover" }]
-                }
-            }
-        })
-    };
-
     // r1: auto revision with unique asset A1 (will be pruned once >3 auto revisions exist).
     let r1 = store
         .commit(&doc_with_image("Auto 1", "QUFBQUFBQUFBQUFB"), None, "m1")
@@ -616,4 +571,88 @@ async fn issue_2165_bounded_revision_pruning_preserves_milestones_and_asset_inte
 
     store.close().await;
     let _ = fs::remove_dir_all(&root);
+}
+
+fn doc_with_image(name: &str, payload: &str) -> Value {
+    use base64::Engine as _;
+    let page_id = "10000000-0000-4000-8000-000000000011";
+    let node_id = "10000000-0000-4000-8000-000000000022";
+    let mut png_bytes = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut png_bytes, 32, 32);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().unwrap();
+        let seed = payload.as_bytes();
+        let pixels: Vec<u8> = (0..(32 * 32 * 4))
+            .map(|i| {
+                let s = u32::from(seed[i % seed.len()]);
+                (((i as u32)
+                    .wrapping_mul(1_103_515_245)
+                    .wrapping_add(s * 12_345))
+                    >> 16) as u8
+            })
+            .collect();
+        writer.write_image_data(&pixels).unwrap();
+    }
+    let uri = format!(
+        "data:image/png;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(&png_bytes)
+    );
+    json!({
+        "schemaVersion": 10,
+        "id": ID,
+        "name": name,
+        "pages": [{ "id": page_id, "name": "Page 1", "children": [node_id], "background": "#ffffff" }],
+        "nodes": {
+            node_id: {
+                "id": node_id,
+                "kind": "rectangle",
+                "name": name,
+                "width": 100,
+                "height": 100,
+                "transform": [1, 0, 0, 1, 0, 0],
+                "fills": [{ "id": "f1", "kind": "image", "color": "#000000", "image": uri, "visible": true, "opacity": 1, "blend": "normal", "stops": [], "angle": 0, "fit": "cover" }]
+            }
+        }
+    })
+}
+
+#[tokio::test]
+async fn delta_reinserts_pruned_asset_when_it_returns() {
+    let root = tempfile::tempdir().unwrap();
+    let store = WorkspaceStore::open(&root.path().canonicalize().unwrap().join("workspace.sqlite3"))
+        .await
+        .unwrap();
+    store
+        .set_retention_policy(RetentionPolicy {
+            max_auto_revisions: 1,
+            max_milestone_revisions: 1,
+        })
+        .unwrap();
+    // A one-byte seed compresses below the extraction threshold. Use the
+    // same distinct, externally stored textures as the pruning test above.
+    let first = doc_with_image("image", "QTMzMzMzMzMzMzMz");
+    let other = doc_with_image("image", "QTQ0NDQ0NDQ0NDQ0");
+    store.commit(&first, None, "initial").await.unwrap();
+    let initial_hash: String = sqlx::query_scalar("SELECT hash FROM assets")
+        .fetch_one(&store.sqlite().await)
+        .await
+        .unwrap();
+    for (revision, doc) in [(1, &other), (2, &first)] {
+        let delta =
+            serde_json::from_value(json!({"nodes": {}, "upsertedNodes": doc["nodes"]})).unwrap();
+        store
+            .commit_delta(ID, revision, &format!("delta-{revision}"), delta)
+            .await
+            .unwrap();
+        assert_eq!(&store.read(ID, None).await.unwrap().document, doc);
+        let hashes: Vec<String> = sqlx::query_scalar("SELECT hash FROM assets")
+            .fetch_all(&store.sqlite().await)
+            .await
+            .unwrap();
+        assert_eq!(hashes.len(), 1);
+        assert_eq!(hashes[0] == initial_hash, revision == 2);
+    }
+    store.close().await;
 }

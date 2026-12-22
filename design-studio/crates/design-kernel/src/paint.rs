@@ -262,24 +262,22 @@ impl Images {
         data: &str,
         level: u32,
     ) -> Result<Arc<Surface>, String> {
-        if level == 0 {
-            return Ok(self.admitted(data)?.1.base.clone());
-        }
         let (hash, cached) = self.admitted(data)?;
+        if level == 0 {
+            return Ok(cached.base.clone());
+        }
         let level = level
-            .min(crate::image_mipmap::mip_levels([cached.base.rect.w, cached.base.rect.h]) - 1);
-        while self
-            .asset(hash, data)
-            .expect("decoded above")
-            .image
-            .chain
-            .len()
-            < level as usize
-        {
-            let source = {
-                let cached = &self.asset(hash, data).expect("decoded above").image;
-                cached.chain.last().unwrap_or(&cached.base).clone()
-            };
+            .min(crate::image_mipmap::mip_levels([cached.base.rect.w, cached.base.rect.h]) - 1)
+            as usize;
+        if level == 0 {
+            return Ok(cached.base.clone());
+        }
+        if let Some(surface) = cached.chain.get(level - 1) {
+            return Ok(surface.clone());
+        }
+        // Pin the chain across reclamation. Bucket positions may change.
+        let mut source = cached.chain.last().unwrap_or(&cached.base).clone();
+        for _ in cached.chain.len()..level {
             let [w, h] = crate::image_mipmap::level_dimensions([source.rect.w, source.rect.h], 1);
             if admit_image_pixels(w, h, self.settings, self.pixels).is_err() {
                 self.reclaim_unborrowed()?;
@@ -291,17 +289,14 @@ impl Images {
                 crate::image_mipmap::downsample_byte(&source)?
             };
             self.pixels += down.rect.pixels();
+            source = Arc::new(down);
             self.asset(hash, data)
-                .expect("decoded above")
+                .expect("pinned above")
                 .image
                 .chain
-                .push(Arc::new(down));
+                .push(source.clone());
         }
-        let cached = &self.asset(hash, data).expect("decoded above").image;
-        Ok(cached
-            .chain
-            .get(level as usize - 1)
-            .map_or(cached.base.clone(), |l| l.clone()))
+        Ok(source)
     }
     /// The bucket entry for `uri` under `hash`, compared as a whole URI.
     fn asset(&mut self, hash: u64, uri: &str) -> Option<&mut Asset> {

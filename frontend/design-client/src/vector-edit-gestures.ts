@@ -7,7 +7,7 @@ import { constrainToAngles, dragBezierHandle } from './pen-geometry'
 import type { DesignNode, Matrix, Point } from './model'
 import { vectorPointSnaps } from './canvas-view'
 import { nearestGeometrySnap } from './snap-to-geometry'
-import { translateVertices, vectorTool } from './utility-tools'
+import { beginVertexDrag, vectorTool } from './utility-tools'
 import { pointNetworkPatch } from './vector-point-corners'
 
 export type VectorVertexDragOptions = {
@@ -44,6 +44,23 @@ export function vectorVertexDragDelta(
   }
   const target = apply(inverse(matrix), targetWorld)
   return { x: target.x - anchor.x, y: target.y - anchor.y }
+}
+
+const vertexPlans = new WeakMap<Drag, ReturnType<typeof beginVertexDrag>>()
+
+/** Release even on pointer cancellation, page changes or unmount. */
+export function createDragSlot() {
+  let active: Drag | null = null
+  return {
+    get current() { return active },
+    set current(next: Drag | null) {
+      if (active && active !== next) {
+        vertexPlans.get(active)?.free()
+        vertexPlans.delete(active)
+      }
+      active = next
+    },
+  }
 }
 
 /** Live pointer update for dragging a vector anchor or Bézier control. */
@@ -99,7 +116,12 @@ export function previewVectorVertexDrag(
     }
     if (delta.x === 0 && delta.y === 0) return true
     const ids = drag.vertices || (anchorId ? [anchorId] : [])
-    network = translateVertices(network, ids, delta)
+    let plan = vertexPlans.get(drag)
+    if (!plan) {
+      plan = beginVertexDrag(network, ids)
+      vertexPlans.set(drag, plan)
+    }
+    network = plan.sample(delta)
   } else {
     const sourceEdge = node.network.edges.find(edge => edge.id === drag.edge)
     const anchorId = drag.control === 'c1' ? sourceEdge?.from : sourceEdge?.to

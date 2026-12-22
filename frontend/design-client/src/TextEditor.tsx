@@ -1,3 +1,4 @@
+import { indexTextGeometry, selectionRects } from './text-edit-geometry'
 import { ActionSource } from './canvas-action-diagnostics'
 import { createInputDiagnostics, InputFamily, InputPhase } from './input-diagnostics'
 import {apply,matrixString} from './geometry'
@@ -7,7 +8,7 @@ import { translateProperty } from './property-interface-messages'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { defaultTextStyle, type DesignDocument, type DesignNode, type Matrix, type TextRun } from './model'
 import { adjacentGraphemeBoundary, adjacentWordBoundary, graphemeBoundaries, paragraphRangeAt, replaceText, replaceTextRange, styleTextRange, wordRangeAt } from './text'
-import { activateDocumentFonts, kernelTextLayout } from './kernel/picking'
+import { activateDocumentFonts, kernelTextLayout, pickingGeometryEpoch } from './kernel/picking'
 import type { Editor } from './engine'
 import { registerPendingEdit, pendingEditsChanged } from './pending-edits'
 import { useProfessionalDialogText } from './professional-dialog-messages'
@@ -388,32 +389,37 @@ export function CanvasTextEditor({
     if (draftFonts.current) activateDocumentFonts(editor.state.doc)
     onPreview(null)
   }, [editor, onPreview])
-  let layout: ReturnType<typeof kernelTextLayout> | undefined
-  let liveMeasuredWidth = previewDraft.width
-  let liveMeasuredHeight = previewDraft.height
-  try {
-    if (previewFonts) activateDocumentFonts({ ...document, fonts: previewFonts })
-    layout = kernelTextLayout(previewDraft)
-    if (!previewDraft.textPath && layout) {
-      const s = previewDraft.sizing
-      if (s?.width === 'hug') {
-        const min = s.minWidth ?? 0.01, max = s.maxWidth ?? 1e7
-        liveMeasuredWidth = Math.min(max, Math.max(min, Math.max(layout.width, 0.01)))
+  const fontEpoch = pickingGeometryEpoch()
+  const {layout, liveMeasuredWidth, liveMeasuredHeight, layoutError} = useMemo(() => {
+    let layout: ReturnType<typeof kernelTextLayout> | undefined
+    let liveMeasuredWidth = previewDraft.width
+    let liveMeasuredHeight = previewDraft.height
+    try {
+      if (previewFonts) activateDocumentFonts({ ...document, fonts: previewFonts })
+      layout = kernelTextLayout(previewDraft, true)
+      if (!previewDraft.textPath && layout) {
+        const s = previewDraft.sizing
+        if (s?.width === 'hug') {
+          const min = s.minWidth ?? 0.01, max = s.maxWidth ?? 1e7
+          liveMeasuredWidth = Math.min(max, Math.max(min, Math.max(layout.width, 0.01)))
+        }
+        if (s?.height === 'hug') {
+          const min = s.minHeight ?? 0.01, max = s.maxHeight ?? 1e7
+          liveMeasuredHeight = Math.min(max, Math.max(min, Math.max(layout.height, 0.01)))
+        }
+        // Canvas.tsx shifts the rendered node using kernelLayout's resolved box
+        // dimensions. Recompute glyph positions at those live dimensions so
+        // centered/right auto-width text does not double-apply alignment shift.
+        if (Math.abs(liveMeasuredWidth - previewDraft.width) > 1e-6 || Math.abs(liveMeasuredHeight - previewDraft.height) > 1e-6) {
+          layout = kernelTextLayout({ ...previewDraft, width: liveMeasuredWidth, height: liveMeasuredHeight }, true)
+        }
       }
-      if (s?.height === 'hug') {
-        const min = s.minHeight ?? 0.01, max = s.maxHeight ?? 1e7
-        liveMeasuredHeight = Math.min(max, Math.max(min, Math.max(layout.height, 0.01)))
-      }
-      // Canvas.tsx shifts the rendered node using kernelLayout's resolved box
-      // dimensions. Recompute glyph positions at those live dimensions so
-      // centered/right auto-width text does not double-apply alignment shift.
-      if (Math.abs(liveMeasuredWidth - previewDraft.width) > 1e-6 || Math.abs(liveMeasuredHeight - previewDraft.height) > 1e-6) {
-        layout = kernelTextLayout({ ...previewDraft, width: liveMeasuredWidth, height: liveMeasuredHeight })
-      }
+      return { layout, liveMeasuredWidth, liveMeasuredHeight }
+    } catch (e) {
+      return { layout, liveMeasuredWidth, liveMeasuredHeight, layoutError: String(e) }
     }
-  } catch (e) {
-    if (!error) queueMicrotask(() => setError(String(e)))
-  }
+  }, [previewDraft, previewFonts, document.fonts, fontEpoch])
+  useEffect(() => { if (layoutError && !error) setError(layoutError) }, [layoutError, error])
   useLayoutEffect(() => {
     if (done.current || (isCurrent && !isCurrent())) return
     if (previewDraft.sizing?.width !== 'hug' && previewDraft.sizing?.height !== 'hug') return
@@ -931,27 +937,10 @@ export function CanvasTextEditor({
     if (!field || interfacePreference.getSnapshot().uiMode !== 'sketch') return
     return bindInlineTypography(editor, { field, apply: command => applyTypography(command, field) })
   })
+  const geometry = useMemo(() => indexTextGeometry(layout, !!draft.textPath), [layout, draft.textPath])
   const point = (offset: number, lineHint?: TextLine, affinity: CaretAffinity = caretAffinity) => {
-    const lines = layout?.lines ?? []
-    const l = lineHint ?? lineAtOffset(lines, offset, affinity)
-    const lineGlyphs = layout?.glyphs.filter((g) => !!draft.textPath || !l || (g.cluster >= l.start && g.cluster < l.end)) ?? []
-    type ClusterSpan = { cluster: number; clusterEnd: number; rtl: boolean; left: number; right: number; baselineY: number; top?: number; pathTransform?: Matrix }
-    const clusters: ClusterSpan[] = []
-    for (const g of lineGlyphs) {
-      const left = Math.min(g.x, g.x + g.advance), right = Math.max(g.x, g.x + g.advance)
-      const glyphLine = draft.textPath ? lineAtOffset(lines, g.cluster) : l
-      const top = glyphLine
-        ? glyphLine.baselineOffset !== undefined ? glyphLine.baselineOffset - glyphLine.height : glyphLine.y - g.y
-        : undefined
-      const prev = clusters[clusters.length - 1]
-      if (prev && prev.cluster === g.cluster && prev.clusterEnd === g.clusterEnd && prev.rtl === !!g.rtl) {
-        prev.left = Math.min(prev.left, left)
-        prev.right = Math.max(prev.right, right)
-      } else {
-        clusters.push({ cluster: g.cluster, clusterEnd: g.clusterEnd, rtl: !!g.rtl, left, right, baselineY: g.y, top, pathTransform: g.pathTransform })
-      }
-    }
-    const covering = clusters.find((c) => c.cluster <= offset && offset < c.clusterEnd)
+    const l = lineHint ?? geometry.line(offset, affinity)
+    const {covering, previous} = geometry.lookup(l, offset)
     let x: number
     let pose = covering?.pathTransform,
       poseY = covering?.baselineY,
@@ -959,10 +948,7 @@ export function CanvasTextEditor({
     if (covering) {
       x = covering.rtl ? covering.right : covering.left
     } else {
-      let prevCluster: ClusterSpan | undefined
-      for (const c of clusters) {
-        if (c.clusterEnd <= offset && (!prevCluster || c.clusterEnd > prevCluster.clusterEnd)) prevCluster = c
-      }
+      const prevCluster = previous
       if (prevCluster) {
         x = prevCluster.rtl ? prevCluster.left : prevCluster.right
         pose = prevCluster.pathTransform
@@ -994,8 +980,7 @@ export function CanvasTextEditor({
     const l = layout?.lines.reduce((best, l) =>
       Math.abs(l.y + l.height / 2 - p.y) < Math.abs(best.y + best.height / 2 - p.y) ? l : best,
     )
-    const candidates =
-      layout?.glyphs.filter((g) => !!draft.textPath || !l || (g.cluster >= l.start && g.cluster < l.end)) || []
+    const candidates = geometry.glyphs(l)
     let best = l?.start || 0,
       distance = Infinity
     for (const g of candidates) {
@@ -1567,14 +1552,12 @@ export function CanvasTextEditor({
           strokeWidth={borderWidth}
           pointerEvents="none"
         />
-        {layout?.glyphs
-          .filter((g) => g.cluster < selection[1] && g.clusterEnd > selection[0])
-          .map((g, i) => {
-            const p = point(g.cluster)
-            return (
-              <rect key={i} x={g.x} y={p.flat.y} width={g.advance} height={p.height} transform={g.pathTransform?matrixString(g.pathTransform):undefined} fill="#0d99ff" fillOpacity={.2} />
-            )
-          })}
+        {layout && selectionRects(layout.glyphs, selection, offset => {
+          const line = geometry.line(offset, caretAffinity)
+          return draft.textPath || !line ? point(offset) : { flat: { y: line.y }, height: line.height }
+        }).map(({ x, y, width, height, pose }, i) =>
+          <rect key={i} x={x} y={y} width={width} height={height} transform={pose ? matrixString(pose) : undefined} fill="#0d99ff" fillOpacity={.2} />
+        )}
         {selection[0] === selection[1] && (
           <rect x={caret.flat.x} y={caret.flat.y} width={caretWidth} height={caret.height} transform={caret.pose?matrixString(caret.pose):undefined} fill="#7755dd" />
         )}

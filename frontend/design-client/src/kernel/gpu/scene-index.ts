@@ -15,6 +15,10 @@ export type SceneIndex = {
   unknownEffectSubtrees: Set<string>; sources: Set<GpuNode>; images: Set<string>; hasReplay: boolean; hasFilters: boolean; hasPrefixFilter: boolean
   sampleIndependentNodes: Set<string>
 }
+// Scoped to the validated image set, also shared by translated previews.
+// The paint itself is always resolved against the current packet.
+const imageReferences = new WeakMap<Set<string>, NativeScenePlan['imageUses']>()
+export function imageUsesFor(images: Set<string>) { return imageReferences.get(images) ?? [] }
 const indices = new WeakMap<GpuScene['nodes'], { roots: GpuScene['roots']; index: SceneIndex }>()
 const opaqueGroups=new WeakMap<GpuScene['nodes'],Map<readonly string[],string>>()
 type SolidRun={start:number;end:number;color:string}
@@ -49,6 +53,7 @@ export function bindScenePlan(scene: GpuScene, plan: NativeScenePlan): SceneInde
     if (!paint?.image) throw Error('Compiled scene image binding missing')
     images.add(paint.image)
   }
+  imageReferences.set(images, plan.imageUses)
   const immutable=Object.isFrozen(plan)&&[plan.parents,plan.roots,plan.rootFor,plan.sampleIndependentNodes,plan.unknownEffectSubtrees].every(value=>value===undefined||Object.isFrozen(value))
   let logical=immutable?logicalPlans.get(plan):undefined
   if(!logical){
