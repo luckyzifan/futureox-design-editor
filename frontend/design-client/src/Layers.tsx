@@ -360,7 +360,17 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
       if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return
       const details = filterDetailsRef.current
       if (!details?.open) return
-      if (document.querySelector('[aria-modal="true"], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) return
+      const hasOpenOverlay = [...document.querySelectorAll<HTMLElement>(
+        '[aria-modal="true"], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]',
+      )].some(el => {
+        if (details.contains(el)) return false
+        if (el.hidden || el.getAttribute('aria-hidden') === 'true') return false
+        const hostDetails = el.closest('details')
+        if (hostDetails && !hostDetails.open) return false
+        if (el.closest('[hidden], [aria-hidden="true"]')) return false
+        return true
+      })
+      if (hasOpenOverlay) return
       event.preventDefault()
       event.stopPropagation()
       close(true)

@@ -882,6 +882,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       const p = node.parent
       return p && p.type === 'PAGE' ? 'Artboard' : 'Group'
     }
+    if (node.sketchSourceBitmap === true) return 'Image'
     return 'ShapePath'
   }
 
@@ -1154,6 +1155,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
     if (kind === 'SymbolInstance') return 'MSSymbolInstance'
     if (kind === 'Text') return 'MSTextLayer'
     if (kind === 'Slice') return 'MSSliceLayer'
+    if (kind === 'Image') return 'MSBitmapLayer'
     return 'MSShapeGroup'
   }
   function legacyClassToken(node) {
@@ -1841,6 +1843,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       return legacyLayer(r)
     },
   })
+  globalThis.MSBitmapLayer = __makeClassToken('MSBitmapLayer', {})
   globalThis.MSLayerGroup = __makeClassToken('MSLayerGroup', {
     new: function () {
       const g = Group({ name: 'Group' })

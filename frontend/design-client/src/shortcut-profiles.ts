@@ -134,7 +134,7 @@ function figmaLayoutSymbols(layout: FigmaKeyboardLayout, platform: ShortcutPlatf
   }
   return platform === 'mac' ? US_LAYOUT_SYMBOLS : { ...US_LAYOUT_SYMBOLS, removeFill: layoutCombo('Alt+,', 'Comma') }
 }
-function layoutBinding(binding: ShortcutBinding, symbols: LayoutSymbols): ShortcutBinding {
+function layoutBinding(binding: ShortcutBinding, symbols: LayoutSymbols, uiMode?: UiMode): ShortcutBinding {
   const { command, combo } = binding
   if (command === 'open-command-search') return combo === 'Mod+/'
     ? { ...binding, combo: `Mod+${symbols.commandSearch.key}`, physicalCode: symbols.commandSearch.physicalCode }
@@ -142,7 +142,9 @@ function layoutBinding(binding: ShortcutBinding, symbols: LayoutSymbols): Shortc
   if (command === 'select-parent') return combo === '\\'
     ? { ...binding, combo: symbols.selectParent.key, physicalCode: symbols.selectParent.physicalCode }
     : binding
-  if (command === 'toggle-ui') return combo === 'Mod+\\'
+  // In Sketch layout, Backquote belongs to hold-to-preview 100% actual size,
+  // so UK QWERTY's bare Backquote toggle-ui remap applies only outside Sketch (#5099).
+  if (command === 'toggle-ui') return combo === 'Mod+\\' && !(uiMode === 'sketch' && symbols.toggleUi.physicalCode === 'Backquote')
     ? { ...binding, ...symbols.toggleUi }
     : binding
   if (command === 'toggle-pixel-grid') return combo === "Shift+'"
@@ -581,7 +583,7 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
   const resolved: ShortcutBinding[] = []
   for (const binding of bindings) {
     if (binding.command !== 'open-command-search' && binding.combo === commandBar) continue
-    const layoutResolved = profile === 'figma-like' ? layoutBinding(binding, symbols) : binding
+    const layoutResolved = profile === 'figma-like' ? layoutBinding(binding, symbols, uiMode) : binding
     const override = Object.prototype.hasOwnProperty.call(overrides, layoutResolved.command)
       ? overrides[layoutResolved.command] : undefined
     let next: ShortcutBinding

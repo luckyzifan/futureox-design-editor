@@ -1,15 +1,33 @@
 import type { Editor } from './engine'
 import { commitPendingEdits } from './pending-edits'
 
+export type ActualSizePreviewTrigger = {
+  code?: string
+  key?: string
+}
+
 type Preview = {
   cleanup: () => void
 }
 
 const previews = new WeakMap<Editor, Preview>()
 
-/** Sketch holds ` (Backquote) to flash the canvas at 100% actual size and
- * restores the previous camera when the key is released. */
-export function beginSketchActualSizePreview(editor: Editor): boolean {
+function matchesPreviewRelease(event: KeyboardEvent, trigger?: ActualSizePreviewTrigger): boolean {
+  if (trigger && (trigger.code || trigger.key)) {
+    if (trigger.code && event.code) return event.code === trigger.code
+    if (trigger.key) {
+      if (event.key.toLowerCase() === trigger.key.toLowerCase()) return true
+      if (trigger.code === 'Backquote' && (event.key === '`' || event.key === '§' || event.key === '~')) return true
+    }
+    return false
+  }
+  return event.code === 'Backquote' || event.key === '`' || event.key === '§' || event.key === '~'
+}
+
+/** Sketch holds ` (Backquote) — or a user-rebound shortcut trigger key — to
+ * flash the canvas at 100% actual size and restores the previous camera when
+ * that trigger key is released (or on Escape / window blur). */
+export function beginSketchActualSizePreview(editor: Editor, trigger?: ActualSizePreviewTrigger): boolean {
   if (previews.has(editor)) return true
   if (editor.state.busy || editor.interactionActive || !commitPendingEdits(editor)) return false
   const size = editor.viewportSize()
@@ -20,7 +38,7 @@ export function beginSketchActualSizePreview(editor: Editor): boolean {
   if (!editor.beginTemporaryZoom(anchor)) return false
   const end = () => endSketchActualSizePreview(editor)
   const keyup = (event: KeyboardEvent) => {
-    if (event.code === 'Backquote' || event.key === '`' || event.key === '§') end()
+    if (matchesPreviewRelease(event, trigger)) end()
   }
   const keydown = (event: KeyboardEvent) => {
     if (event.key === 'Escape') { event.preventDefault(); end() }

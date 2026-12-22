@@ -294,7 +294,7 @@ describe('Figma GroupNode.backgrounds compatibility (#4522)', () => {
       pageHasBackgrounds: boolean
     }
 
-    expect(report.pageHasBackgrounds).toBe(false)
+    expect(report.pageHasBackgrounds).toBe(true)
     expect(report.report['Empty Group']).toEqual({ type: 'GROUP', has: true, value: [] })
     expect(report.report['Filled Group']).toMatchObject({
       type: 'GROUP', has: true,

@@ -6,7 +6,13 @@ import {
   pluginEntrySourcePaths, pluginSourceUnsupported, pluginUiPaths, pluginUiSourcePaths, type PluginBundle,
 } from './manifest'
 import { buildSketchPluginBundle, isSketchBundleSourceFile, isSketchPluginManifest } from './sketch-plugin'
-import { admitSketchBundleResource, sketchBundleResourceName } from './sketch-resources'
+import {
+  admitSketchBundleResource,
+  consumeSketchDebugSourceMap,
+  isSketchDebugSourceMapCandidate,
+  sketchBundleResourceName,
+  type SketchDebugSourceMapStats,
+} from './sketch-resources'
 
 export type PluginFile = {
   name: string
@@ -52,12 +58,28 @@ export async function pluginBundleFromFiles(files: Iterable<PluginFile>, compile
   if (isSketchPluginManifest(rawManifest, manifestRelPath)) {
     const sketchFiles = new Map<string, string>()
     const sketchResources = new Map<string, Uint8Array>()
+    const seenDebugMaps = new Set<string>()
+    const debugMaps: SketchDebugSourceMapStats = { count: 0, bytes: 0 }
     let remaining = PLUGIN_LIMITS.mainBytes
     for (const file of list) {
       const full = relativePath(file)
       const resource = sketchBundleResourceName(manifestRelPath, full)
       if (resource) {
+        if (seenDebugMaps.has(resource)) {
+          throw new PluginApiError('invalid_plugin', 'Sketch plugin has duplicate bundled resource names')
+        }
         if (!file.arrayBuffer) throw new PluginApiError('invalid_plugin', 'Sketch plugin resource cannot be read')
+        if (isSketchDebugSourceMapCandidate(resource, file.size, debugMaps)) {
+          const data = new Uint8Array(await file.arrayBuffer())
+          if (data.byteLength !== file.size) throw new PluginApiError('invalid_plugin', 'Sketch resource size changed during admission')
+          if (consumeSketchDebugSourceMap(resource, data, debugMaps)) {
+            seenDebugMaps.add(resource)
+            continue
+          }
+          admitSketchBundleResource(sketchResources, resource, data.byteLength)
+          sketchResources.set(resource, data)
+          continue
+        }
         admitSketchBundleResource(sketchResources, resource, file.size)
         const data = new Uint8Array(await file.arrayBuffer())
         if (data.byteLength !== file.size) throw new PluginApiError('invalid_plugin', 'Sketch resource size changed during admission')

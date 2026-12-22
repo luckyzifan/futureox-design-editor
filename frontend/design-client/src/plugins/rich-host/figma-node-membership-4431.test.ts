@@ -83,7 +83,9 @@ function isValidForSelection(node) {
 }
 function isValidForBackground(tree) {
   var flat = flatten(tree, 0)
-  var background = flat.filter(function (node) { return node.isSelected === false })
+  // Check explicit covering scene layers (topmost first) before falling back to
+  // the PageNode canvas background (#5104).
+  var background = flat.filter(function (node) { return node.isSelected === false }).reverse()
   var actual = background.find(function (node) {
     return node.visible === true && node.opacity > 0 && node.fills.length > 0 &&
       node.fills.some(function (fill) {
@@ -109,14 +111,15 @@ var invalidBackground = false
 selection.filter(isValidForSelection).forEach(function (node) {
   var actual = isValidForBackground(tree)
   if (actual) {
-    var original = figma.getNodeById(actual.id)
+    var isPageFallback = actual.id === figma.currentPage.id
+    var original = isPageFallback ? figma.currentPage : figma.getNodeById(actual.id)
     pairs.push({
       selectedId: node.id,
       backgroundId: actual.id,
       selectedBox: node.absoluteBoundingBox,
-      backgroundBox: original.absoluteBoundingBox,
+      backgroundBox: isPageFallback ? null : original.absoluteBoundingBox,
       selectedVisible: node.visible,
-      backgroundVisible: original.visible,
+      backgroundVisible: isPageFallback ? true : original.visible,
       selectedBlendMode: node.blendMode,
     })
   } else {
@@ -134,6 +137,7 @@ figma.ui.postMessage({
   page: {
     visibleIn: 'visible' in figma.currentPage,
     boxIn: 'absoluteBoundingBox' in figma.currentPage,
+    backgroundsIn: 'backgrounds' in figma.currentPage,
   },
   pairs: pairs,
 })
@@ -158,8 +162,9 @@ function folderFiles(entries: Record<string, Uint8Array>): PluginFile[] {
   }))
 }
 
-function polychromScene(backgroundVisible = true) {
+function polychromScene(backgroundVisible = true, pageBackground = '#eeeff3') {
   const document = blank('Polychrom membership')
+  document.pages[0].background = pageBackground
   const background = node('rectangle', 0, 0, 100, 100)
   background.name = 'Background'
   background.fills = [paint('#ffffff')]
@@ -172,11 +177,15 @@ function polychromScene(backgroundVisible = true) {
   document.pages[0].children.push(background.id, foreground.id)
   const editor = new Editor(document)
   editor.select([foreground.id])
-  return { editor, background, foreground }
+  return { editor, background, foreground, pageId: document.pages[0].id }
 }
 
-async function runPolychrom(bundle: Awaited<ReturnType<typeof pluginBundleFromZip>>, backgroundVisible = true) {
-  const { editor, background, foreground } = polychromScene(backgroundVisible)
+async function runPolychrom(
+  bundle: Awaited<ReturnType<typeof pluginBundleFromZip>>,
+  backgroundVisible = true,
+  pageBackground = '#eeeff3',
+) {
+  const { editor, background, foreground, pageId } = polychromScene(backgroundVisible, pageBackground)
   const before = editor.authoredDocument
   try {
     const posted: unknown[] = []
@@ -188,6 +197,7 @@ async function runPolychrom(bundle: Awaited<ReturnType<typeof pluginBundleFromZi
       canUndo: editor.canUndo,
       backgroundId: background.id,
       foregroundId: foreground.id,
+      pageId,
     }
   } finally {
     editor.dispose()
@@ -210,6 +220,7 @@ it('reports visible and absoluteBoundingBox membership with original values for 
       visible: item.visible,
       blendMode: kind === 'rectangle' ? 'MULTIPLY' : 'NORMAL',
       mixinVisible: kind !== 'slice' && kind !== 'section',
+      backgroundsIn: kind === 'frame' || kind === 'group',
       box: { x: 10 + index * 7, y: 20 + index * 3, width: 35 + index, height: 25 + index },
     }
   })
@@ -234,7 +245,8 @@ it('reports visible and absoluteBoundingBox membership with original values for 
             name: n.name,
             blendModeIn: 'blendMode' in n,
             blendMode: n.blendMode,
-            unsupported: ['backgrounds', 'layerBlur', 'notARealProperty'].map(function (key) { return key in n }),
+            backgroundsIn: 'backgrounds' in n,
+            unsupported: ['layerBlur', 'notARealProperty'].map(function (key) { return key in n }),
           }
         })
         figma.ui.postMessage({
@@ -243,6 +255,7 @@ it('reports visible and absoluteBoundingBox membership with original values for 
             visibleIn: 'visible' in figma.currentPage,
             boxIn: 'absoluteBoundingBox' in figma.currentPage,
             fillsIn: 'fills' in figma.currentPage,
+            backgroundsIn: 'backgrounds' in figma.currentPage,
           },
           root: {
             visibleIn: 'visible' in figma.root,
@@ -260,7 +273,7 @@ it('reports visible and absoluteBoundingBox membership with original values for 
       page: Record<string, boolean>
       root: Record<string, boolean>
     }
-    expect(report.page).toEqual({ visibleIn: false, boxIn: false, fillsIn: false })
+    expect(report.page).toEqual({ visibleIn: false, boxIn: false, fillsIn: false, backgroundsIn: true })
     expect(report.root).toEqual({ visibleIn: false, boxIn: false })
     expect(report.rows).toEqual(expected.map(item => ({
       id: item.id,
@@ -274,7 +287,8 @@ it('reports visible and absoluteBoundingBox membership with original values for 
       name: item.name,
       blendModeIn: item.mixinVisible,
       blendMode: item.blendMode,
-      unsupported: [false, false, false],
+      backgroundsIn: item.backgroundsIn,
+      unsupported: [false, false],
     })))
     expect(editor.authoredDocument === before).toBe(true)
     expect(editor.canUndo).toBe(false)
@@ -316,7 +330,7 @@ it.each(['zip', 'folder'] as const)('keeps the Polychrom-like single-selection b
   expect(outcome.report).toEqual({
     invalidBackground: false,
     membership: { visible: true, absoluteBoundingBox: true, backgrounds: false, unknown: false },
-    page: { visibleIn: false, boxIn: false },
+    page: { visibleIn: false, boxIn: false, backgroundsIn: true },
     pairs: [{
       selectedId: outcome.foregroundId,
       backgroundId: outcome.backgroundId,
@@ -331,15 +345,33 @@ it.each(['zip', 'folder'] as const)('keeps the Polychrom-like single-selection b
   expect(outcome.canUndo).toBe(false)
 })
 
-it('still reports invalidBackground when the only covering background is hidden', async () => {
+it('falls back to PageNode.backgrounds when covering layers are hidden and reports invalidBackground when page background is transparent', async () => {
   const bundle = await pluginBundleFromZip(zipSync(polychromEntries()))
-  const outcome = await runPolychrom(bundle, false)
-  expect(outcome.report).toEqual({
+  const pageFallback = await runPolychrom(bundle, false, '#eeeff3')
+  expect(pageFallback.report).toEqual({
+    invalidBackground: false,
+    membership: { visible: true, absoluteBoundingBox: true, backgrounds: false, unknown: false },
+    page: { visibleIn: false, boxIn: false, backgroundsIn: true },
+    pairs: [{
+      selectedId: pageFallback.foregroundId,
+      backgroundId: pageFallback.pageId,
+      selectedBox: { x: 10, y: 10, width: 35, height: 25 },
+      backgroundBox: null,
+      selectedVisible: true,
+      backgroundVisible: true,
+      selectedBlendMode: 'NORMAL',
+    }],
+  })
+  expect(pageFallback.unchanged).toBe(true)
+  expect(pageFallback.canUndo).toBe(false)
+
+  const noBackground = await runPolychrom(bundle, false, '#00000000')
+  expect(noBackground.report).toEqual({
     invalidBackground: true,
     membership: { visible: true, absoluteBoundingBox: true, backgrounds: false, unknown: false },
-    page: { visibleIn: false, boxIn: false },
+    page: { visibleIn: false, boxIn: false, backgroundsIn: true },
     pairs: [],
   })
-  expect(outcome.unchanged).toBe(true)
-  expect(outcome.canUndo).toBe(false)
+  expect(noBackground.unchanged).toBe(true)
+  expect(noBackground.canUndo).toBe(false)
 })

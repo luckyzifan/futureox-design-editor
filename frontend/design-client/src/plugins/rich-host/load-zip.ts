@@ -7,7 +7,7 @@ import {
   pluginEntrySourcePaths, pluginSourceUnsupported, pluginUiPaths, pluginUiSourcePaths, type PluginBundle,
 } from './manifest'
 import { buildSketchPluginBundle, isSketchBundleSourceFile, isSketchPluginManifest } from './sketch-plugin'
-import { admitSketchBundleResource, sketchBundleResourceName } from './sketch-resources'
+import { admitSketchBundleResource, consumeSketchDebugSourceMap, sketchBundleResourceName, type SketchDebugSourceMapStats } from './sketch-resources'
 import { crc32Update } from '../../shared/checksums'
 
 const EOCD_SIG = 0x06054b50
@@ -244,9 +244,11 @@ function decodeArchive(bytes: Uint8Array, compile?: CompileTypeScript): PluginBu
   if (isSketchPluginManifest(rawManifest, manifestPath)) {
     const sketchFiles = new Map<string, string>()
     const sketchResources = new Map<string, Uint8Array>()
+    const debugMaps: SketchDebugSourceMapStats = { count: 0, bytes: 0 }
     for (const [fullPath, data] of files) {
       const resource = sketchBundleResourceName(manifestPath, fullPath)
       if (resource) {
+        if (consumeSketchDebugSourceMap(resource, data, debugMaps)) continue
         admitSketchBundleResource(sketchResources, resource, data.byteLength)
         sketchResources.set(resource, data)
         continue

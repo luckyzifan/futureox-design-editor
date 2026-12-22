@@ -125,6 +125,16 @@ it('generic native replacement preserves its following-run default (unchanged)',
   const {text}=fixture()
   replaceTextRange(text,3,3,inserted)
   expect(text.text).toBe('A😀🧩中B')
-  expect(storageStyle(text.textRuns?.find(run=>run.start===3&&run.end===5))).toEqual(right)
+  // Adjacent identical runs merge on write: verify the entire inserted UTF-16
+  // range [3, 5) and both original sides [0, 3) and [5, 7) keep their styles (#5104).
+  expect(storageStyle(text.textRuns?.find(run=>run.start<=0&&run.end>=3))).toEqual(left)
+  expect(storageStyle(text.textRuns?.find(run=>run.start<=3&&run.end>=5))).toEqual(right)
+  expect(storageStyle(text.textRuns?.find(run=>run.start<=5&&run.end>=7))).toEqual(right)
+  for (let i = 0; i < 3; i++) {
+    expect(storageStyle(text.textRuns?.find(run => run.start <= i && i < run.end))).toEqual(left)
+  }
+  for (let i = 3; i < 7; i++) {
+    expect(storageStyle(text.textRuns?.find(run => run.start <= i && i < run.end))).toEqual(right)
+  }
   console.log('FIGMA_3885 '+JSON.stringify({case:'generic-native-following',exactOriginalBehavior:true}))
 })

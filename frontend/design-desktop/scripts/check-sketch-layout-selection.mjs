@@ -128,8 +128,17 @@ try {
   await search.press('Escape')
   await expect(search).toHaveValue('')
   await shell.getByTestId('sketch-pages-toggle').click()
-  const locale = shell.locator('select[aria-label="界面语言"]')
-  await locale.selectOption('en')
+  const selectMenuOption = async (trigger, value) => {
+    await expect(trigger).toBeVisible()
+    await trigger.click()
+    const option = page.locator(`.menu-select-menu[role="listbox"] [role="option"][data-value="${value}"]`)
+    await expect(option).toBeVisible()
+    await option.click()
+    await expect(trigger).toHaveAttribute('data-value', value)
+    await expect(trigger).toBeFocused()
+  }
+  const locale = shell.getByTestId('locale-switch')
+  await selectMenuOption(locale, 'en')
   await size(1040, 660)
   await checkSidebar()
   await expect(search).toHaveAttribute('aria-label', 'Search layers')
@@ -154,7 +163,7 @@ try {
     const x = inspector.locator('input[aria-label="X"]')
     const setWidth = async value => { await width.fill(String(value)); await width.press('Enter') }
     await selectRow(group)
-    await inspector.getByTestId('sketch-smart-layout-editor').selectOption('ltr')
+    await selectMenuOption(inspector.getByTestId('sketch-smart-layout-editor').locator('.menu-select-trigger'), 'ltr')
     await selectRow(middle)
     const siblingX = Number(await x.inputValue())
     await selectRow(back)

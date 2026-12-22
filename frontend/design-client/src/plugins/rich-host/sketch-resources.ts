@@ -3,9 +3,55 @@ import { PLUGIN_LIMITS } from './limits'
 
 export const SKETCH_RESOURCE_DIRECTORY = 'Contents/Resources/'
 export const SKETCH_RESOURCE_TOKEN_PREFIX = 'sketch-bundle-resource:'
+export const MAX_SKETCH_DEBUG_SOURCE_MAPS = 32
+export const MAX_SKETCH_DEBUG_SOURCE_MAP_FILE_BYTES = 2 * 1024 * 1024
+export const MAX_SKETCH_DEBUG_SOURCE_MAP_TOTAL_BYTES = 4 * 1024 * 1024
+
+export type SketchDebugSourceMapStats = { count: number; bytes: number }
 
 const bundleManifest = 'Contents/Sketch/manifest.json'
 const maxResourceNameChars = 512
+
+export function isSketchDebugSourceMapCandidate(name: string, size: number, stats: SketchDebugSourceMapStats): boolean {
+  return (
+    name.toLowerCase().endsWith('.js.map') &&
+    Number.isSafeInteger(size) &&
+    size > 0 &&
+    size <= MAX_SKETCH_DEBUG_SOURCE_MAP_FILE_BYTES &&
+    stats.count < MAX_SKETCH_DEBUG_SOURCE_MAPS &&
+    stats.bytes + size <= MAX_SKETCH_DEBUG_SOURCE_MAP_TOTAL_BYTES
+  )
+}
+
+/** Verify and account for a bundled JavaScript v3 source-map debug artifact
+ * under Contents/Resources/ so non-runtime debug maps do not consume the 2 MiB
+ * runtime resource budget while keeping outer archive, path, image, and runtime
+ * budgets strictly enforced (#5101). */
+export function consumeSketchDebugSourceMap(
+  name: string,
+  data: Uint8Array,
+  stats: SketchDebugSourceMapStats,
+): boolean {
+  if (!isSketchDebugSourceMapCandidate(name, data.byteLength, stats)) return false
+  try {
+    const parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(data)) as Record<string, unknown>
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      Array.isArray(parsed) ||
+      parsed.version !== 3 ||
+      !Array.isArray(parsed.sources) ||
+      typeof parsed.mappings !== 'string'
+    ) {
+      return false
+    }
+  } catch {
+    return false
+  }
+  stats.count += 1
+  stats.bytes += data.byteLength
+  return true
+}
 
 /** Normalize a package-relative resource name. Both `/` and Windows `\\`
  * separators are accepted, but the result is always a portable `/` path. */

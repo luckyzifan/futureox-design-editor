@@ -1857,6 +1857,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       ...(expanded !== undefined ? { expanded } : {}),
       ...(options.sketchCompatibility && type === 'FRAME' && readSketchNodeBinding(doc, node, sketchOrdinaryGroupBinding) === 'true'
         ? { sketchOrdinaryGroup: true } : {}),
+      ...(options.sketchCompatibility && node.kind === 'rectangle' && readSketchNodeBinding(doc, node, 'sketchSourceBitmap') === 'true'
+        ? { sketchSourceBitmap: true } : {}),
       ...(type === 'FRAME' || type === 'COMPONENT' || type === 'INSTANCE'
         ? { numberOfFixedChildren: fixedChildCount(node, doc), layoutGrids } : {}),
       width: node.width,
