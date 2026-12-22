@@ -663,21 +663,39 @@ export function createPluginUiHost({
       if (!isTrustedSender(event, child, true)) return
       try {
         const drop = value?.pluginDrop
-        if (!drop || typeof drop !== 'object' || !Array.isArray(drop.items) || drop.items.length === 0 || drop.items.length > 8) return
+        if (!drop || typeof drop !== 'object') return
+        const hasItems = Array.isArray(drop.items)
+        const hasFiles = !hasItems && Array.isArray(drop.files)
+        if (!hasItems && !hasFiles) return
+        const entries = hasItems ? drop.items : drop.files
+        if (entries.length === 0 || entries.length > 8) return
         const clientX = Number.isFinite(drop.clientX) ? drop.clientX : 0
         const clientY = Number.isFinite(drop.clientY) ? drop.clientY : 0
         const allowed = new Set(['image/svg+xml', 'text/plain'])
+        const maxBytes = 512 * 1024
+        const maxBase64Chars = 4 * Math.ceil(maxBytes / 3)
         const items = []
+        const files = []
         let bytes = 0
-        for (const entry of drop.items) {
-          if (!entry || typeof entry.type !== 'string' || typeof entry.data !== 'string' || !allowed.has(entry.type)) return
-          bytes += Buffer.byteLength(entry.data, 'utf8')
-          if (bytes > 512 * 1024) return
-          items.push({ type: entry.type, data: entry.data })
+        for (const entry of entries) {
+          if (!entry || typeof entry.type !== 'string' || !allowed.has(entry.type)) return
+          if (hasFiles) {
+            if (typeof entry.name !== 'string' || entry.name.length > 255 || typeof entry.base64 !== 'string' || entry.base64.length > maxBase64Chars) return
+            const data = Buffer.from(entry.base64, 'base64')
+            if (data.toString('base64') !== entry.base64) return
+            bytes += data.byteLength
+            if (bytes > maxBytes) return
+            files.push({ name: entry.name, type: entry.type, base64: entry.base64 })
+          } else {
+            if (typeof entry.data !== 'string') return
+            bytes += Buffer.byteLength(entry.data, 'utf8')
+            if (bytes > maxBytes) return
+            items.push({ type: entry.type, data: entry.data })
+          }
         }
         const dropMetadata = drop.dropMetadata === undefined ? undefined : jsonPluginMessage(drop.dropMetadata)
         send('design-desktop:plugin-ui-drop', {
-          pluginDrop: { clientX, clientY, items, ...(dropMetadata === undefined ? {} : { dropMetadata }) },
+          pluginDrop: { clientX, clientY, ...(hasItems ? { items } : { files }), ...(dropMetadata === undefined ? {} : { dropMetadata }) },
         })
       } catch { /* Drop malformed pluginDrop payloads. */ }
     })
