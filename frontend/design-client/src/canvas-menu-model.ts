@@ -18,6 +18,7 @@ import { selectedPaintSwap } from './sketch-paint-commands'
 import { selectTopLevelCanvasIds } from './canvas-workflow-shortcuts'
 import { canReplaceSketchSelection } from './sketch-replace-selection'
 import { sketchFrameMovePlan } from './sketch-hierarchy-commands'
+import { sketchLayoutShown } from './sketch-canvas-grids'
 import { pageMoveRoots } from './layer-drop'
 import { componentSourceId, containingSymbolId } from './component-navigation'
 import { canCloseSelectionPath, canJoinSelectionPaths, canOpenSelectionPath, canReverseSelectionOrder } from './sketch-path-commands'
@@ -434,7 +435,7 @@ function emptyCanvasMenu(editor: Editor, context: ShortcutContext, uiMode: UiMod
     row('zoom-fit', '适应画布', 'Fit Canvas', 'zoom'),
     row('toggle-rulers', '显示标尺', 'Show Rulers', 'view', { checked: !!editor.state.rulers }),
     row('toggle-grid', '网格', 'Grid', 'view', { checked: !!editor.state.grid }),
-    row('toggle-layout-grids', '布局', 'Layout', 'view', { checked: editor.state.showAuthoredLayout !== false, shortcut: layoutShortcut }),
+    row('toggle-layout-grids', '布局', 'Layout', 'view', { checked: uiMode === 'sketch' ? sketchLayoutShown(editor) : editor.state.showAuthoredLayout !== false, shortcut: layoutShortcut }),
     row('set-tool-frame', '插入画框', 'Insert Frame', 'insert'),
     row('set-tool-rectangle', '矩形', 'Rectangle', 'insert'),
     row('set-tool-ellipse', '椭圆', 'Oval', 'insert'),

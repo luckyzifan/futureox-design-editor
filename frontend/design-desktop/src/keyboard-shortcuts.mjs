@@ -10,6 +10,24 @@ export function nativeSettingsAccelerator(interfaceMode, figmaKeyboardLayout) {
   return interfaceMode === 'figma' && figmaKeyboardLayout === 'de-qwertz' ? undefined : 'CmdOrCtrl+,'
 }
 
+const SKETCH_COMMAND_BAR_KEY = /^(?:[A-Z0-9]|Space|[\/.,\[\]\\'\-=])$/
+const SKETCH_COMMAND_BAR_MODIFIERS = ['Mod', 'Ctrl', 'Alt', 'Shift']
+/** Structural validation for the renderer-owned Sketch Command Bar chord.
+ * Matches isSketchCommandBarCombo() without accepting reserved presentation mode. */
+export function isSketchCommandBarShortcut(value) {
+  if (typeof value !== 'string' || value.length > 64) return false
+  const parts = value.split('+')
+  const key = parts.pop()
+  if (!key || !SKETCH_COMMAND_BAR_KEY.test(key) || parts[0] !== 'Mod') return false
+  let last = -1
+  for (const part of parts) {
+    const index = SKETCH_COMMAND_BAR_MODIFIERS.indexOf(part)
+    if (index <= last) return false
+    last = index
+  }
+  return value !== 'Mod+.'
+}
+
 /**
  * Windows and Linux have no Command key, so an accelerator that names one never
  * parses there and the item silently loses its shortcut. A chord that exists

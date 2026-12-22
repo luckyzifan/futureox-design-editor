@@ -77,7 +77,7 @@ export function isPointInSafeTriangle(
 
 const sketchBranches = {
   layers: ['select-all', 'select-matching', 'select-children', 'select-parent', 'select-containing-symbol'],
-  copy: ['copy-properties', 'sketch-copy-css', 'copy-as-html', 'copy-as-svg', 'copy-as-png'],
+  copy: ['copy-properties', 'sketch-copy-css', 'copy-as-html', 'copy-as-tailwind', 'copy-as-swiftui', 'copy-as-compose', 'copy-as-svg', 'copy-as-png'],
   paste: [
     'paste-over-selection', 'paste-as-rich-text', 'paste-in-place',
     'paste-properties', 'paste-properties-no-corners',
@@ -88,8 +88,8 @@ const sketchBranches = {
   move: ['bring-forward', 'send-backward', 'bring-to-front', 'send-to-back', 'sketch-move-up', 'sketch-move-to-frame', 'sketch-move-to-top'],
   align: ['align-left', 'align-horizontal-center', 'align-right', 'align-top', 'align-vertical-center', 'align-bottom',
     'distribute-horizontal','distribute-vertical'],
-  transform: ['set-tool-scale', 'rotate-90-left', 'rotate-90-right', 'rotate-180', 'flip-horizontal', 'flip-vertical', 'rotate-copies'],
-  path: ['close-path', 'join-paths', 'reverse-order', 'outline-stroke', 'flatten', 'rotate-copies'],
+  transform: ['set-tool-scale', 'rotate-90-left', 'rotate-90-right', 'rotate-180', 'flip-horizontal', 'flip-vertical', 'resize-to-original-size'],
+  path: ['set-tool-cut', 'close-path', 'join-paths', 'reverse-order', 'outline-stroke', 'flatten', 'edit-bitmap', 'convert-vector', 'rotate-copies'],
   image: [
     'sketch-image-replace', 'sketch-image-remove-bg-people', 'sketch-image-remove-bg-object',
     'sketch-image-trim-transparency', 'sketch-image-reduce-size', 'sketch-image-replace-with-fill',
@@ -102,7 +102,7 @@ const sketchDirect: EditorCommand[] = [
   'auto-layout', 'remove-auto-layout',
   'rename', 'lock-selection', 'unlock-selection', 'hide-selection', 'show-selection', 'sketch-ignore-stack', 'sketch-set-thumbnail',
   'sketch-replace-layer-style', 'create-component', 'sketch-replace-with-component', 'detach-instance', 'sketch-detach-all-contents',
-  'mask-selection', 'ignore-underlying-mask',
+  'mask-selection', 'ignore-underlying-mask', 'swap-fills-and-strokes',
   'edit-selection', 'flatten-to-bitmap', 'fit-frame-content', 'size-to-fill', 'fit-pixel-bounds', 'round-to-pixel', 'make-grid',
   'set-prototype-start', 'convert-to-hotspot', 'remove-prototype-links',
   'export-selected',
@@ -632,7 +632,9 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
     {onCollapseLayers && <button type="button" role="menuitem" data-menu-command="collapse-layers"
       onClick={() => { onCollapseLayers(); restoreFocus.current = true; close.current() }}>
       <span className="context-label">{locale === 'en' ? 'Collapse layers' : '折叠图层'}</span>
-      <kbd>{shortcutPlatform() === 'mac' ? '⌥ L' : 'Alt+L'}</kbd>
+      {uiMode === 'sketch'
+        ? shortcutPlatform() === 'mac' && <kbd>{formatShortcutCombo('Ctrl+Mod+C', 'mac')}</kbd>
+        : <kbd>{formatShortcutCombo('Alt+L', shortcutPlatform())}</kbd>}
     </button>}
   </>
   let previousGroup = ''
@@ -662,7 +664,7 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
           {commandRows(['rename', 'lock-selection', 'unlock-selection', 'hide-selection', 'show-selection', 'sketch-ignore-stack', 'sketch-set-thumbnail'])}
           <div role="separator"/>
           {commandRows(['sketch-replace-layer-style', 'create-component', 'sketch-replace-with-component', 'detach-instance', 'sketch-detach-all-contents'])}
-          {commandRows(['mask-selection', 'ignore-underlying-mask'])}
+          {commandRows(['mask-selection', 'ignore-underlying-mask', 'swap-fills-and-strokes'])}
           <div role="separator"/>
           {commandRows(['edit-selection', 'flatten-to-bitmap', 'fit-frame-content', 'size-to-fill', 'fit-pixel-bounds', 'round-to-pixel', 'make-grid'])}
           {(byCommand.has('set-prototype-start') || byCommand.has('convert-to-hotspot') || byCommand.has('remove-prototype-links')) && <>

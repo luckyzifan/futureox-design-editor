@@ -194,6 +194,8 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
   const available: Partial<Record<EditorCommand, boolean>> = {
     'bring-forward': canBringForward, 'send-backward': canSendBackward,
     group: canGroup, 'frame-selection': canGroup, 'graphic-selection': canGroup, ungroup: canUngroup,
+    'boolean-add': canCombine, 'boolean-union': canCombine, 'boolean-subtract': canCombine,
+    'boolean-intersect': canCombine, 'boolean-exclude': canCombine,
   }
   const allowed = (id: EditorCommand) => available[id] ?? zoomAvailability[id] ?? commands.has(id)
   const focusCanvas = () => document.querySelector<HTMLElement>('[data-testid="canvas"]')?.focus({ preventScroll: true })
@@ -220,14 +222,7 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
       armSketchShape('rounded-rectangle')
     }
     window.addEventListener('keydown', onKeyDown)
-    const offCommand = desktopBridge()?.onCommand(command => {
-      if (command === 'insert-rounded-rectangle') armSketchShape('rounded-rectangle')
-      else if (command === 'insert-triangle') armSketchShape('triangle')
-    })
-    return () => {
-      window.removeEventListener('keydown', onKeyDown)
-      offCommand?.()
-    }
+    return () => window.removeEventListener('keydown', onKeyDown)
   }, [disabled, armSketchShape])
   const editLabel = label('编辑', 'Edit')
   const replaceLabel = label('替换画框模板…', 'Replace Frame Template…')
@@ -415,29 +410,32 @@ export function SketchWindowTools({ editor, disabled, onPresets, onInsertTextSty
         onClick={() => { setOpen(null); onPreview?.() }}><Play size={17} /></button>
     </div>
     )}
-    {menu('overflow', label('更多工具', 'More Tools'), <MoreHorizontal size={18}/>, <>
-      {insertMenuItems}
-      {menuTool('cut')}
-      {menuAction('bring-forward', label('向前移动', 'Move Forward'))}
-      {menuAction('send-backward', label('向后移动', 'Move Backward'))}
-      {menuAction('group', text.group)}{menuAction('ungroup', label('取消编组', 'Ungroup'))}
-      {menuAction('auto-layout', label('层叠', 'Stack'))}
-      {menuAction('mask-selection', text.maskGroup)}
-      {menuAction('rotate-copies', label('旋转副本', 'Rotate Copies'))}
-      {menuAction('create-component', componentLabel)}
-      {menuAction('boolean-add', label('添加形状', 'Add Shapes'))}
-      {menuAction('boolean-union', canvasPhrase('union', locale, 'sketch'))}
-      {menuAction('boolean-subtract', canvasPhrase('subtract', locale, 'sketch'))}
-      {menuAction('boolean-intersect', canvasPhrase('intersect', locale, 'sketch'))}
-      {menuAction('boolean-exclude', canvasPhrase('exclude', locale, 'sketch'))}
-      {menuAction('zoom-fit', label('缩放至全部内容', 'Zoom to Fit'))}
-      {menuAction('zoom-selection', label('缩放至选区', 'Zoom to Selection'))}
-      {menuAction('zoom-100', label('实际大小', 'Actual Size'))}
-      {onPreview && <button type="button" role="menuitem" tabIndex={-1} disabled={previewDisabled}
-        onClick={() => { setOpen(null); onPreview() }}>{label('预览', 'Preview')}</button>}
-      {onDataPopulate && <button type="button" role="menuitem" tabIndex={-1}
-        onClick={() => { setOpen(null); onDataPopulate() }}>{label('数据填充…', 'Data Populate…')}</button>}
-    </>, true, 'sketch-toolbar-overflow')}
+    <div className="tool-group" data-sketch-tools="overflow">
+      {menu('overflow', label('更多工具', 'More Tools'), <MoreHorizontal size={18}/>, <>
+        {insertMenuItems}
+        {menuTool('cut')}
+        <button type="button" role="menuitem" tabIndex={-1} disabled={!canEdit} onClick={edit}>{editLabel}</button>
+        {menuAction('bring-forward', label('向前移动', 'Move Forward'))}
+        {menuAction('send-backward', label('向后移动', 'Move Backward'))}
+        {menuAction('group', text.group)}{menuAction('ungroup', label('取消编组', 'Ungroup'))}
+        {menuAction('auto-layout', label('层叠', 'Stack'))}
+        {menuAction('mask-selection', text.maskGroup)}
+        {menuAction('rotate-copies', label('旋转副本', 'Rotate Copies'))}
+        {menuAction('create-component', componentLabel)}
+        {menuAction('boolean-add', label('添加形状', 'Add Shapes'))}
+        {menuAction('boolean-union', canvasPhrase('union', locale, 'sketch'))}
+        {menuAction('boolean-subtract', canvasPhrase('subtract', locale, 'sketch'))}
+        {menuAction('boolean-intersect', canvasPhrase('intersect', locale, 'sketch'))}
+        {menuAction('boolean-exclude', canvasPhrase('exclude', locale, 'sketch'))}
+        {menuAction('zoom-fit', label('缩放至全部内容', 'Zoom to Fit'))}
+        {menuAction('zoom-selection', label('缩放至选区', 'Zoom to Selection'))}
+        {menuAction('zoom-100', label('实际大小', 'Actual Size'))}
+        {onPreview && !visibleGroups.preview && <button type="button" role="menuitem" tabIndex={-1} disabled={previewDisabled}
+          onClick={() => { setOpen(null); onPreview() }}>{label('预览', 'Preview')}</button>}
+        {onDataPopulate && <button type="button" role="menuitem" tabIndex={-1}
+          onClick={() => { setOpen(null); onDataPopulate() }}>{label('数据填充…', 'Data Populate…')}</button>}
+      </>, true, 'sketch-toolbar-overflow')}
+    </div>
     {toolbarMenu && (
       <ActionContextMenu
         className="sketch-toolbar-context-menu"

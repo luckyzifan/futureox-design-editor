@@ -380,6 +380,26 @@ test('Issues #2240, #2245, #2246: Sketch 2026.4.1 File/View/Insert/Layer menus, 
   }
 })
 
+test('#5155.2 set-sketch-view-options accepts canonical command bar digits/punctuation/Space and rejects Mod+.', async () => {
+  const state = await startDesktopHost('darwin')
+  try {
+    await state.invoke('set-interface-locale', 'en')
+    await state.invoke('set-interface-mode', 'sketch')
+    const base = { commandBar: 'Mod+/', selection: true, highlight: true, guides: true, comments: true, resolved: false }
+    assert.deepEqual(await state.invoke('set-sketch-view-options', base), { status: 'ok' })
+    const file = () => state.menu.find(item => item.label === 'File').submenu
+    assert.equal(file().find(item => item.label === 'Command Bar').accelerator, 'CmdOrCtrl+/')
+    for (const commandBar of ['Mod+1', 'Mod+Space', 'Mod+Ctrl+W', 'Mod+Alt+Shift+/']) {
+      assert.deepEqual(await state.invoke('set-sketch-view-options', { ...base, commandBar }), { status: 'ok' })
+    }
+    for (const commandBar of ['Mod+.', 'Mod+;', 'Mod+ArrowUp', 'Mod+', 'Ctrl+K', 'Mod+KK']) {
+      assert.equal((await state.invoke('set-sketch-view-options', { ...base, commandBar })).status, 'error', commandBar)
+    }
+  } finally {
+    await state.dispose()
+  }
+})
+
 test('macOS Electron nativeShortcutRoute leaves Sketch ⌘1, ⌘2, ⌃J, ⌘J, and ⌥⌘P unconsumed for renderer routing', () => {
   const mk = (key, code, extra = {}) => ({
     type: 'keyDown',

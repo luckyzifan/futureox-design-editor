@@ -1,4 +1,4 @@
-import { interfacePreference, isShortcutCombo, type InterfaceLocale } from './interface-preference'
+import { interfacePreference, isShortcutCombo, isSketchCommandBarCombo, type InterfaceLocale } from './interface-preference'
 import {
   shortcutBindings, shortcutKeyFromKeyEvent, shortcutPlatform, type ShortcutContext, type ShortcutKey, type ShortcutPlatform,
 } from './shortcut-profiles'
@@ -67,6 +67,7 @@ const NATIVE_RESERVED_SHORTCUTS: readonly ReservedShortcutRule[] = [
   { combo: 'Mod+Shift+,', command: 'sketch-document-settings', uiMode: 'sketch' },
   { combo: 'Mod+P', command: 'print-document', uiMode: 'figma' },
   { combo: 'Mod+P', command: 'sketch-preview', uiMode: 'sketch' },
+  { combo: 'Mod+.', command: 'toggle-ui', uiMode: 'sketch' },
   { combo: 'Mod+Alt+S', command: 'save-version-history', uiMode: 'figma' },
   { combo: 'Mod+T', command: 'new-tab', uiMode: 'figma', desktopOnly: true },
   { combo: 'Mod+Alt+Shift+S', command: 'export-document', uiMode: 'sketch', desktopOnly: true },
@@ -86,6 +87,7 @@ const RESERVED_SHORTCUT_LABELS: Readonly<Record<string, Readonly<Record<Interfac
   'sketch-document-settings': { 'zh-CN': '文档设置', en: 'Document settings' },
   'print-document': { 'zh-CN': '打印', en: 'Print' },
   'sketch-preview': { 'zh-CN': '预览原型', en: 'Preview prototype' },
+  'toggle-ui': { 'zh-CN': '显示/隐藏界面（演示模式）', en: 'Show/Hide UI (presentation mode)' },
   'save-version-history': { 'zh-CN': '保存到版本历史', en: 'Save to version history' },
   'new-tab': { 'zh-CN': '新建标签页', en: 'New tab' },
   'export-document': { 'zh-CN': '导出文档', en: 'Export document' },
@@ -120,8 +122,12 @@ export function applyShortcutOverride(command: string, combo: string, context: S
   if (!isShortcutCombo(combo)) return { ok: false, reason: 'invalid' }
   const commandId = command.trim()
   if (commandId === 'opacity-digit' || !/^[a-z][a-z0-9-]{1,64}$/.test(commandId)) return { ok: false, reason: 'invalid' }
+  // The Sketch native Command Bar menu consumes the same canonical set the
+  // recorder accepts, so generic rebinding cannot persist a chord the host rejects.
   const conflict = shortcutConflictCommand(combo, commandId, context)
   if (conflict) return { ok: false, reason: 'conflict', command: conflict }
+  const activeMode = context.uiMode ?? (context.profile === 'sketch-like' ? 'sketch' : 'figma')
+  if (commandId === 'open-command-search' && activeMode === 'sketch' && !isSketchCommandBarCombo(combo)) return { ok: false, reason: 'invalid' }
   const current = interfacePreference.getSnapshot().shortcutOverrides
   const persisted = interfacePreference.set({ shortcutOverrides: { ...current, [commandId]: combo } })
   return persisted ? { ok: true } : { ok: false, reason: 'storage' }

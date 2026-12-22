@@ -5,6 +5,8 @@ export const PLUGIN_LIMITS = {
   mainBytes: 2 * 1024 * 1024,
   typeSourceBytes: 256 * 1024,
   uiBytes: 512 * 1024,
+  /** Host-owned bounded UI budget strictly for offline-only Dev codegen formatter plugins (#5136). */
+  codegenUiBytes: 2 * 1024 * 1024,
   uiFiles: 16,
   manifestBytes: 64 * 1024,
   /** Max guest execution slice without successful host progress (#4847, #4851). */

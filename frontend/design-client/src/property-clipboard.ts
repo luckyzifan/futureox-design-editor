@@ -105,9 +105,13 @@ function fields(kind: PropertyKind, text: boolean): string[] {
 }
 
 function keepReferences(n: DesignNode, allowed: string[]) {
-  n.bindings = Object.fromEntries(Object.entries(n.bindings || {}).filter(([key]) => allowed.includes(key.split('.')[0])))
-  n.styleRefs = Object.fromEntries(Object.entries(n.styleRefs || {}).filter(([key]) => allowed.includes(key)))
-  if (!n.styleRefs.fills) delete n.sketchLayerStyleOverridden
+  const nextBindings = Object.fromEntries(Object.entries(n.bindings || {}).filter(([key]) => allowed.includes(key.split('.')[0])))
+  if (Object.keys(nextBindings).length) n.bindings = nextBindings
+  else delete n.bindings
+  const nextStyleRefs = Object.fromEntries(Object.entries(n.styleRefs || {}).filter(([key]) => allowed.includes(key)))
+  if (Object.keys(nextStyleRefs).length) n.styleRefs = nextStyleRefs
+  else delete n.styleRefs
+  if (!n.styleRefs?.fills) delete n.sketchLayerStyleOverridden
 }
 
 function sourceStyleIncludesCorners(doc: DesignDocument, n: DesignNode): boolean {
@@ -530,14 +534,18 @@ export function pasteProperties(
     const bindingKeys = new Set(keys)
     if (copyCorners && sourceIsPrimitive && targetIsBox) bindingKeys.add('radii')
     if (copyCorners && sourceIsBox && targetIsPrimitive) bindingKeys.add('cornerRadius')
-    n.bindings = {
+    const nextBindings = {
       ...Object.fromEntries(Object.entries(n.bindings || {}).filter(([key]) => !bindingKeys.has(key.split('.')[0]))),
       ...Object.fromEntries(Object.entries(source.bindings || {}).filter(([key]) => keys.includes(key.split('.')[0]))),
     }
-    n.styleRefs = {
+    if (Object.keys(nextBindings).length) n.bindings = nextBindings
+    else delete n.bindings
+    const nextStyleRefs = {
       ...Object.fromEntries(Object.entries(n.styleRefs || {}).filter(([key]) => !keys.includes(key))),
       ...Object.fromEntries(Object.entries(source.styleRefs || {}).filter(([key]) => keys.includes(key))),
     }
+    if (Object.keys(nextStyleRefs).length) n.styleRefs = nextStyleRefs
+    else delete n.styleRefs
     if (target.schemaVersion < 7 && (n.cornerRadius ?? 0) !== 0) target.schemaVersion = 7
     if (keys.includes('fills')) {
       if (source.sketchLayerStyleOverridden) {
@@ -737,14 +745,17 @@ export function pasteSelectiveProperties(
         if (Object.keys(shifted).length) n.bindings = { ...n.bindings, ...shifted }
       } else {
         n.fills = source.fills.map(item => ({ ...cloneValue(item), id: uid() }))
-        n.bindings = {
+        const nextFillBindings = {
           ...Object.fromEntries(Object.entries(n.bindings || {}).filter(([k]) => !k.startsWith('fills.'))),
           ...Object.fromEntries(Object.entries(source.bindings || {}).filter(([k]) => k.startsWith('fills.'))),
         }
+        if (Object.keys(nextFillBindings).length) n.bindings = nextFillBindings
+        else delete n.bindings
         if (source.styleRefs?.fills) {
           n.styleRefs = { ...n.styleRefs, fills: source.styleRefs.fills }
         } else if (n.styleRefs) {
           delete n.styleRefs.fills
+          if (!Object.keys(n.styleRefs).length) delete n.styleRefs
         }
       }
       if (n.kind === 'text') clearWholeTextRunColor(n)
@@ -783,14 +794,17 @@ export function pasteSelectiveProperties(
           if (source.strokeWeights) n.strokeWeights = [...source.strokeWeights]
           else delete n.strokeWeights
         }
-        n.bindings = {
+        const nextBorderBindings = {
           ...Object.fromEntries(Object.entries(n.bindings || {}).filter(([k]) => !k.startsWith('strokes.') && !k.startsWith('strokeWeights.'))),
           ...Object.fromEntries(Object.entries(source.bindings || {}).filter(([k]) => k.startsWith('strokes.') || k.startsWith('strokeWeights.'))),
         }
+        if (Object.keys(nextBorderBindings).length) n.bindings = nextBorderBindings
+        else delete n.bindings
         if (source.styleRefs?.strokes) {
           n.styleRefs = { ...n.styleRefs, strokes: source.styleRefs.strokes }
         } else if (n.styleRefs) {
           delete n.styleRefs.strokes
+          if (!Object.keys(n.styleRefs).length) delete n.styleRefs
         }
       }
       sanitizePastedStrokeProfiles(n)
@@ -827,7 +841,10 @@ export function pasteSelectiveProperties(
       incoming.forEach((entry, slot) => sourceMapping.set(entry.index, kept.length + slot))
       n.effects = [...kept, ...incoming.map(entry => ({ ...cloneValue(entry.fx), id: uid() }))]
       mergeRemappedEffectBindings(n, oldMapping, source, sourceMapping)
-      if (!append && n.styleRefs) delete n.styleRefs.effects
+      if (!append && n.styleRefs) {
+        delete n.styleRefs.effects
+        if (!Object.keys(n.styleRefs).length) delete n.styleRefs
+      }
       if (source.variableModes) n.variableModes = { ...n.variableModes, ...cloneValue(source.variableModes) }
       promoteSchemaForNode(target, n, ['effects'])
     }
@@ -873,7 +890,10 @@ export function pasteSelectiveProperties(
         const minSchema = n.spatial.preserve3d ? 25 : 24
         if (target.schemaVersion < minSchema) target.schemaVersion = minSchema
       }
-      if (n.styleRefs) delete n.styleRefs.effects
+      if (n.styleRefs) {
+        delete n.styleRefs.effects
+        if (!Object.keys(n.styleRefs).length) delete n.styleRefs
+      }
       if (source.variableModes) n.variableModes = { ...n.variableModes, ...cloneValue(source.variableModes) }
       promoteSchemaForNode(target, n, ['effects', 'sketchFade', 'spatial'])
     }

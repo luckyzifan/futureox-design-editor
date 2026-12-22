@@ -134,7 +134,7 @@
     display: inline-flex; align-items: center; justify-content: center;
     width: auto; height: var(--sketch-tool-size); margin-left: 4px; padding: 0 11px; box-sizing: border-box;
     white-space: nowrap; flex: none; border-radius: 22px;
-    background: rgb(255 255 255 / 74%); backdrop-filter: saturate(180%) blur(18px);
+    background: rgb(255 255 255 / 92%); backdrop-filter: none;
     box-shadow: inset 0 1px 0 #ffffffd9, inset 0 0 0 1px #ffffff8a, 0 0 0 1px rgb(0 0 0 / 12%), 0 2px 9px #14141f12;
     font-size: 11px; font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums;
     color: var(--workspace-selected-ink, #4143d3);
@@ -235,6 +235,17 @@
   .layer-row[data-sketch-container][aria-level="1"] .layer-name { font-weight: 600; }
   .layers-panel .layer-row.selected { color: white; }
   .layers-panel .layer-row.selected .layer-name { color: inherit; }
+  .layers-panel .layer-list { overflow-x: auto; overflow-y: auto; }
+  .sketch-layer-breadcrumb {
+    display: flex; align-items: center; gap: 4px; flex: none;
+    overflow-x: auto; white-space: nowrap; scrollbar-width: thin;
+    padding: 6px 12px 0; font-size: 10.5px; color: var(--workspace-muted);
+  }
+  .sketch-layer-breadcrumb > span {
+    flex: 0 0 auto; max-width: 132px; overflow: hidden; text-overflow: ellipsis;
+  }
+  .sketch-layer-breadcrumb > span[aria-current="true"] { color: var(--workspace-text); font-weight: 600; }
+  .sketch-layer-breadcrumb .sketch-layer-breadcrumb-sep { opacity: .55; }
   .layers-panel .sketch-layer-search { padding: 12px 11px 14px 14px; display: flex; align-items: center; gap: 6px; }
   .sketch-layer-search .layer-search { flex: 1; height: 29px; background: #f3f3f4; border: 0; border-radius: 15px; }
   .sketch-layer-search .layer-search input { height: 27px; padding-block: 0; font-size: 11px; }
@@ -542,13 +553,13 @@
 @media (max-width: 900px) {
   .editor-shell[data-ui-mode="sketch"] {
     --sketch-tool-size: 30px;
-    & > .editor-header.sketch-window-toolbar, &[data-window-controls="inset"] > .editor-header.sketch-window-toolbar {
+    &:not([data-docked-sketch-compact]) > .editor-header.sketch-window-toolbar,
+    &:not([data-docked-sketch-compact])[data-window-controls="inset"] > .editor-header.sketch-window-toolbar {
       grid-template-columns: auto minmax(48px, 1fr) auto auto;
       overflow-x: auto;
     }
-    .editor-header .sketch-workspace-switch { gap: 0; background: transparent; }
-    .editor-header .header-right { gap: 6px; background: transparent; }
-    .editor-header .header-right { padding-inline: 3px; }
+    &:not([data-docked-sketch-compact]) .editor-header .sketch-workspace-switch { gap: 0; background: transparent; }
+    &:not([data-docked-sketch-compact]) .editor-header .header-right { gap: 6px; background: transparent; padding-inline: 3px; }
     .sketch-window-tools .tool-group.sketch-object-style { display: none; }
     .editor-header .header-right .workspace-actions-menu { position: fixed; top: 52px; right: 6px; }
     .editor-header .sketch-window-zoom .view-menu-body {
@@ -766,8 +777,8 @@
       background: transparent;
     }
     @media (max-width: 900px) {
-      .editor-header .sketch-workspace-switch,
-      .editor-header .header-right {
+      &:not([data-docked-sketch-compact]) .editor-header .sketch-workspace-switch,
+      &:not([data-docked-sketch-compact]) .editor-header .header-right {
         background: transparent;
       }
     }
@@ -786,7 +797,7 @@
       box-shadow: inset 0 1px 0 #ffffff1f, inset 0 0 0 1px #ffffff24, 0 2px 8px #0003;
     }
     .editor-header .sketch-window-zoom .pixel-preview-badge {
-      background: #1a1a1ac4; color: var(--sketch-ink); backdrop-filter: saturate(150%) blur(18px);
+      background: #1a1a1af2; color: var(--sketch-ink); backdrop-filter: none;
       box-shadow: inset 0 1px 0 #ffffff1f, inset 0 0 0 1px #ffffff24, 0 2px 8px #0003;
     }
     .editor-header .floating-toolbar.sketch-window-tools :is(.tool-group > button, .tool-popover > button),
@@ -1308,9 +1319,15 @@
    or zoom menu. Popovers and tooltips portal to the body, so the size
    container does not affect them. */
 .editor-header .floating-toolbar.sketch-window-tools { container-type: inline-size; min-width: 0; }
+/* Hidden tools stay reachable through the overflow menu as soon as any tier
+   collapses, not only at the smallest container width. */
+.editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools .tool-popover > button.sketch-toolbar-overflow {
+  display: none;
+}
 @container (width < 910px) {
   .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools button.sketch-tier-3,
   .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools .tool-popover:has(> button.sketch-tier-3) { display: none; }
+  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools .tool-popover > button.sketch-toolbar-overflow { display: inline-grid; }
 }
 @container (width < 700px) {
   .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools button.sketch-tier-3,
@@ -1325,11 +1342,7 @@
   .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools .tool-popover:has(> button.sketch-tier-2),
   .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools button.sketch-tier-1,
   .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools .tool-popover:has(> button.sketch-tier-1) { display: none; }
-}
-/* Collapsed creation tools stay reachable through an explicit overflow menu
-   instead of disappearing when the toolbar container gets narrow. */
-.editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools .tool-popover > button.sketch-toolbar-overflow {
-  display: none;
+  .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools .tool-popover > button.sketch-toolbar-overflow { display: inline-grid; }
 }
 @container (width < 410px) {
   .editor-shell[data-ui-mode="sketch"] .editor-header .floating-toolbar.sketch-window-tools .tool-group[data-sketch-tools="create"],

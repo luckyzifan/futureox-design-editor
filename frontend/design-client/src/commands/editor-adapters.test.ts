@@ -130,10 +130,10 @@ test('equal edge gaps have full parity and fixed outer objects', () => {
   const after = completeParity(doc, [c.id, b.id, a.id], ui => ui.align('x', 'distribute'), 'node.distribute', () => ({ ids: [c.id, b.id, a.id], axis: 'x' }))
   expect(after.nodes[a.id]).toEqual(a); expect(after.nodes[c.id]).toEqual(c); expect(after.nodes[b.id].transform[4]).toBe(45)
 })
-for (const { title, layouts, expectedMiddle, expectedLast } of [
-  { title: 'overlapping intervals', layouts: [[0, 40], [5, 40], [30, 40]], expectedMiddle: 15, expectedLast: 30 },
-  { title: 'a contained middle', layouts: [[0, 100], [10, 20], [150, 10]], expectedMiddle: 115, expectedLast: 150 },
-  { title: 'a contained trailing endpoint', layouts: [[0, 40], [20, 100], [80, 10]], expectedMiddle: 20, expectedLast: 100 },
+for (const { title, layouts, expectedMiddle, expectedLast, expectedGap } of [
+  { title: 'overlapping intervals', layouts: [[0, 40], [5, 40], [30, 40]], expectedMiddle: 15, expectedLast: 30, expectedGap: -25 },
+  { title: 'a contained middle', layouts: [[0, 100], [10, 20], [150, 10]], expectedMiddle: 115, expectedLast: 150, expectedGap: 15 },
+  { title: 'a contained trailing endpoint', layouts: [[0, 40], [20, 100], [80, 10]], expectedMiddle: 20, expectedLast: 100, expectedGap: -20 },
 ]) test(`distribution preserves selection span with ${title}`, () => {
   const doc = blank(), layers = layouts.map(([x, width]) => node('rectangle', x, 0, width, 20))
   for (const layer of layers) doc.nodes[layer.id] = layer
@@ -142,10 +142,13 @@ for (const { title, layouts, expectedMiddle, expectedLast } of [
   const after = completeParity(doc, ids, ui => ui.align('x', 'distribute'), 'node.distribute', () => ({ ids, axis: 'x' }))
   expect(after.nodes[ids[0]]).toEqual(layers[0])
   expect(after.nodes[ids[2]]).toEqual({...layers[2],transform:[...layers[2].transform.slice(0,4),expectedLast,layers[2].transform[5]]})
-  expect(Math.max(...ids.map(id=>after.nodes[id].transform[4]+after.nodes[id].width))).toBe(Math.max(...layouts.map(([x,w])=>x+w)))
+  const originalMaxEnd = Math.max(...layouts.map(([x,w])=>x+w))
+  expect(Math.max(...ids.map(id=>after.nodes[id].transform[4]+after.nodes[id].width))).toBe(originalMaxEnd)
+  expect(Math.min(...ids.map(id=>after.nodes[id].transform[4]))).toBe(layouts[0][0])
   const middle = after.nodes[ids[1]]
   expect(middle.transform[4]).toBe(expectedMiddle)
-  expect(middle.transform[4] - (layouts[0][0] + layouts[0][1])).toBe(expectedLast - (middle.transform[4] + middle.width))
+  expect(middle.transform[4] - (layouts[0][0] + layouts[0][1])).toBe(expectedGap)
+  expect(expectedLast - (middle.transform[4] + middle.width)).toBe(expectedGap)
 })
 test('batch simple vector measurements are fresh after earlier mutation, with one commit and exact retry', () => {
   const doc = figmaFixture('curve'), frame = doc.nodes[doc.pages[0].children[0]], id = frame.children[0], [ui, mcp] = pair(doc), api = createEditorDesignAutomation(mcp)

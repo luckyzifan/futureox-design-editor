@@ -260,7 +260,7 @@ export class DesktopSession {
       const next = this.tabsValue.find(t => t.id !== id && t.persisted)
       let navigated = false
       try {
-        navigated = await (next ? this.openWorkspace(next.id) : this.replace(blankForLocale(interfacePreference.getSnapshot().locale)))
+        const p = interfacePreference.getSnapshot(); navigated = await (next ? this.openWorkspace(next.id) : this.replace(blankForLocale(p.locale, undefined, p.uiMode === 'sketch' ? p.sketchNewDocumentColorProfile : undefined)))
       } finally { this.closeDiscardId = undefined }
       if (!navigated) return false
       if (discardDraft && !(await this.discardLocalDraft(id))) return false

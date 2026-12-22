@@ -8,17 +8,27 @@ export function supportsIndividualStrokes(n: Pick<DesignNode, 'kind' | 'network'
   return !!n && (n.kind === 'rectangle' || n.kind === 'frame' || n.kind === 'section') && !n.network
 }
 
+// Every scan of the node list reads a node through one named predicate. The
+// single-feature scans here and the one-pass scan in validateDocument share
+// them, so both make the same reads in the same order.
+
+/** The nodes of hasSchema15Features. */
+export function schema15Node(n: DesignNode): boolean {
+  return !!(n.repeat !== undefined || n.vectorBrush !== undefined || n.dynamicStroke !== undefined ||
+    (n.component?.slots && Object.keys(n.component.slots).length) || (n.instance?.slotContents && Object.keys(n.instance.slotContents).length) ||
+    (n.textStyle?.textCase !== undefined && n.textStyle.textCase !== 'original') ||
+    n.textRuns?.some(r => r.textCase !== undefined))
+}
+
+/** hasSchema15Features once no node carries it: prototype logic. */
+export const schema15AfterNodes = (d: DesignDocument): boolean =>
+  Object.values(d.prototype?.interactions || {}).some(events =>
+    events.some(event => event.actions.some(a => a.kind === 'if' || a.expression !== undefined)))
+
 /** Authored schema admission shared by edits and previews; not a renderer downgrade. */
 export function hasSchema15Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
-  for (const n of nodes) {
-    if (!n) continue
-    if (n.repeat !== undefined || n.vectorBrush !== undefined || n.dynamicStroke !== undefined ||
-      (n.component?.slots && Object.keys(n.component.slots).length) || (n.instance?.slotContents && Object.keys(n.instance.slotContents).length) ||
-      (n.textStyle?.textCase !== undefined && n.textStyle.textCase !== 'original') ||
-      n.textRuns?.some(r => r.textCase !== undefined)) return true
-  }
-  return Object.values(d.prototype?.interactions || {}).some(events =>
-    events.some(event => event.actions.some(a => a.kind === 'if' || a.expression !== undefined)))
+  for (const n of nodes) if (n && schema15Node(n)) return true
+  return schema15AfterNodes(d)
 }
 
 /** Interactive previews inject an uncommitted node beside the authored
@@ -41,24 +51,27 @@ export function previewSchemaVersion(
   return version as DesignDocument['schemaVersion']
 }
 
-/** SVG linear-gradient spreadMethod repeat/reflect (schema 42). */
-export function hasSchema42Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
-  const paintRequires42 = (p: unknown) =>
-    !!p && typeof p === 'object' && (p as { spreadMethod?: unknown }).spreadMethod != null
-  const strokeHas42 = (s: { paint?: unknown } | undefined) => paintRequires42(s?.paint)
-  for (const n of nodes) {
-    if (!n) continue
-    if (n.fills?.some(paintRequires42) || n.strokes?.some(strokeHas42)) return true
-    if (n.instance?.overrides) {
-      for (const ov of Object.values(n.instance.overrides)) {
-        if (!ov || typeof ov !== 'object') continue
-        const ovFills = (ov as { fills?: unknown[] }).fills
-        const ovStrokes = (ov as { strokes?: { paint?: unknown }[] }).strokes
-        if ((Array.isArray(ovFills) && ovFills.some(paintRequires42)) ||
-            (Array.isArray(ovStrokes) && ovStrokes.some(strokeHas42))) return true
-      }
+const paintRequires42 = (p: unknown) =>
+  !!p && typeof p === 'object' && (p as { spreadMethod?: unknown }).spreadMethod != null
+const strokeHas42 = (s: { paint?: unknown } | undefined) => paintRequires42(s?.paint)
+
+/** The nodes of hasSchema42Features. */
+export function schema42Node(n: DesignNode): boolean {
+  if (n.fills?.some(paintRequires42) || n.strokes?.some(strokeHas42)) return true
+  if (n.instance?.overrides) {
+    for (const ov of Object.values(n.instance.overrides)) {
+      if (!ov || typeof ov !== 'object') continue
+      const ovFills = (ov as { fills?: unknown[] }).fills
+      const ovStrokes = (ov as { strokes?: { paint?: unknown }[] }).strokes
+      if ((Array.isArray(ovFills) && ovFills.some(paintRequires42)) ||
+          (Array.isArray(ovStrokes) && ovStrokes.some(strokeHas42))) return true
     }
   }
+  return false
+}
+
+/** hasSchema42Features once no node carries it: shared styles, then animations. */
+export function schema42AfterNodes(d: DesignDocument): boolean {
   for (const style of Object.values(d.designSystem?.styles ?? {})) {
     if (style.strokes?.some(strokeHas42) ||
         (Array.isArray(style.value) && style.value.some(paintRequires42)) ||
@@ -66,6 +79,12 @@ export function hasSchema42Features(d: DesignDocument, nodes = Object.values(d.n
   }
   return !!d.animations?.some(clip => clip.tracks.some(t => t.keyframes.some(kf =>
     kf.value.fills.some(paintRequires42) || kf.value.strokes.some(strokeHas42))))
+}
+
+/** SVG linear-gradient spreadMethod repeat/reflect (schema 42). */
+export function hasSchema42Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
+  for (const n of nodes) if (n && schema42Node(n)) return true
+  return schema42AfterNodes(d)
 }
 
 export function hasTextRangeAxes(n: DesignDocument['nodes'][string] | null | undefined): boolean {
@@ -117,65 +136,68 @@ export function prototypeNeedsSchema38(doc: Pick<DesignDocument, 'prototype'>): 
     Array.isArray(events) && events.some(prototypeInteractionNeedsSchema38))
 }
 
-export function hasSchema38Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
-  if (Object.keys(d.designSystem?.sketchDatasets ?? {}).length) return true
-  const hasBinding = (bindings: unknown) =>
-    !!bindings && typeof bindings === 'object' && Object.keys(bindings as Record<string, unknown>).some(k => k.startsWith('strokeWeights.'))
-  const paintRequires38 = (p: unknown) =>
-    !!p && typeof p === 'object' && ((p as { kind?: unknown }).kind === 'mesh' ||
-      (p as { mesh?: unknown }).mesh != null || (p as { colorInterpolation?: unknown }).colorInterpolation != null)
-  const strokeHas38 = (s: { paint?: unknown; sideWeights?: unknown }) =>
-    s?.sideWeights !== undefined || paintRequires38(s?.paint)
-  const brushHas38 = (b: unknown) =>
-    !!b && typeof b === 'object' && (
-      (b as { sourceBounds?: unknown }).sourceBounds != null ||
-      ((b as { layers?: unknown[] }).layers?.length ?? 0) > 0 ||
-      ((b as { tiltSamples?: unknown[] }).tiltSamples?.length ?? 0) > 0 ||
-      Boolean((b as { tiltAngle?: number }).tiltAngle) ||
-      Boolean((b as { tiltScale?: number }).tiltScale)
-    )
-  for (const n of nodes) {
-    if (!n) continue
-    if (
-      hasTextRangeAxes(n) ||
-      n.sketchFade !== undefined ||
-      n.sketchData !== undefined ||
-      n.strokeWeights !== undefined || n.cornerStyle !== undefined || n.cornerStyles !== undefined || n.autoCorners ||
-      n.fills?.some(paintRequires38) ||
-      n.strokes?.some(strokeHas38) ||
-      brushHas38(n.vectorBrush) ||
-      n.layout?.alignContent !== undefined || n.layout?.sketchWrapAlignment !== undefined ||
-      (n.layout?.gridColumns?.length ?? 0) > 0 ||
-      (n.layout?.gridRows?.length ?? 0) > 0 ||
-      n.sizing?.columnStart !== undefined ||
-      n.sizing?.rowStart !== undefined ||
-      n.sizing?.justifySelf != null ||
-      hasBinding(n.bindings)
-    ) return true
-    if (n.instance?.overrides) {
-      for (const ov of Object.values(n.instance.overrides)) {
-        if (ov && typeof ov === 'object') {
-          const ovFills = (ov as { fills?: unknown[] }).fills
-          const ovStrokes = (ov as { strokes?: { paint?: unknown }[] }).strokes
-          const ovLayout = (ov as { layout?: { alignContent?: unknown; sketchWrapAlignment?: unknown; gridColumns?: unknown[]; gridRows?: unknown[] } }).layout
-          const ovSizing = (ov as { sizing?: { columnStart?: unknown; rowStart?: unknown; justifySelf?: unknown } }).sizing
-          if (
-            Object.hasOwn(ov, 'strokeWeights') || Object.hasOwn(ov, 'cornerStyle') || Object.hasOwn(ov, 'cornerStyles') || Object.hasOwn(ov, 'autoCorners') ||
-            (Array.isArray(ovFills) && ovFills.some(paintRequires38)) ||
-            (Array.isArray(ovStrokes) && ovStrokes.some(strokeHas38)) ||
-            brushHas38((ov as { vectorBrush?: unknown }).vectorBrush) ||
-            ovLayout?.alignContent !== undefined || ovLayout?.sketchWrapAlignment !== undefined ||
-            (ovLayout?.gridColumns?.length ?? 0) > 0 ||
-            (ovLayout?.gridRows?.length ?? 0) > 0 ||
-            ovSizing?.columnStart !== undefined ||
-            ovSizing?.rowStart !== undefined ||
-            ovSizing?.justifySelf != null ||
-            hasBinding((ov as { bindings?: unknown }).bindings)
-          ) return true
-        }
+const hasBinding = (bindings: unknown) =>
+  !!bindings && typeof bindings === 'object' && Object.keys(bindings as Record<string, unknown>).some(k => k.startsWith('strokeWeights.'))
+const paintRequires38 = (p: unknown) =>
+  !!p && typeof p === 'object' && ((p as { kind?: unknown }).kind === 'mesh' ||
+    (p as { mesh?: unknown }).mesh != null || (p as { colorInterpolation?: unknown }).colorInterpolation != null)
+const strokeHas38 = (s: { paint?: unknown; sideWeights?: unknown }) =>
+  s?.sideWeights !== undefined || paintRequires38(s?.paint)
+const brushHas38 = (b: unknown) =>
+  !!b && typeof b === 'object' && (
+    (b as { sourceBounds?: unknown }).sourceBounds != null ||
+    ((b as { layers?: unknown[] }).layers?.length ?? 0) > 0 ||
+    ((b as { tiltSamples?: unknown[] }).tiltSamples?.length ?? 0) > 0 ||
+    Boolean((b as { tiltAngle?: number }).tiltAngle) ||
+    Boolean((b as { tiltScale?: number }).tiltScale)
+  )
+
+/** The nodes of hasSchema38Features. */
+export function schema38Node(n: DesignNode): boolean {
+  if (
+    hasTextRangeAxes(n) ||
+    n.sketchFade !== undefined ||
+    n.sketchData !== undefined ||
+    n.strokeWeights !== undefined || n.cornerStyle !== undefined || n.cornerStyles !== undefined || n.autoCorners ||
+    n.fills?.some(paintRequires38) ||
+    n.strokes?.some(strokeHas38) ||
+    brushHas38(n.vectorBrush) ||
+    n.layout?.alignContent !== undefined || n.layout?.sketchWrapAlignment !== undefined ||
+    (n.layout?.gridColumns?.length ?? 0) > 0 ||
+    (n.layout?.gridRows?.length ?? 0) > 0 ||
+    n.sizing?.columnStart !== undefined ||
+    n.sizing?.rowStart !== undefined ||
+    n.sizing?.justifySelf != null ||
+    hasBinding(n.bindings)
+  ) return true
+  if (n.instance?.overrides) {
+    for (const ov of Object.values(n.instance.overrides)) {
+      if (ov && typeof ov === 'object') {
+        const ovFills = (ov as { fills?: unknown[] }).fills
+        const ovStrokes = (ov as { strokes?: { paint?: unknown }[] }).strokes
+        const ovLayout = (ov as { layout?: { alignContent?: unknown; sketchWrapAlignment?: unknown; gridColumns?: unknown[]; gridRows?: unknown[] } }).layout
+        const ovSizing = (ov as { sizing?: { columnStart?: unknown; rowStart?: unknown; justifySelf?: unknown } }).sizing
+        if (
+          Object.hasOwn(ov, 'strokeWeights') || Object.hasOwn(ov, 'cornerStyle') || Object.hasOwn(ov, 'cornerStyles') || Object.hasOwn(ov, 'autoCorners') ||
+          (Array.isArray(ovFills) && ovFills.some(paintRequires38)) ||
+          (Array.isArray(ovStrokes) && ovStrokes.some(strokeHas38)) ||
+          brushHas38((ov as { vectorBrush?: unknown }).vectorBrush) ||
+          ovLayout?.alignContent !== undefined || ovLayout?.sketchWrapAlignment !== undefined ||
+          (ovLayout?.gridColumns?.length ?? 0) > 0 ||
+          (ovLayout?.gridRows?.length ?? 0) > 0 ||
+          ovSizing?.columnStart !== undefined ||
+          ovSizing?.rowStart !== undefined ||
+          ovSizing?.justifySelf != null ||
+          hasBinding((ov as { bindings?: unknown }).bindings)
+        ) return true
       }
     }
   }
+  return false
+}
+
+/** hasSchema38Features once no node carries it: shared styles, animations, prototype. */
+export function schema38AfterNodes(d: DesignDocument): boolean {
   if (d.designSystem?.styles) {
     for (const style of Object.values(d.designSystem.styles)) {
       if (
@@ -190,4 +212,10 @@ export function hasSchema38Features(d: DesignDocument, nodes = Object.values(d.n
     kf.value.fills.some(paintRequires38) || kf.value.strokes.some(strokeHas38)
   )))) return true
   return prototypeNeedsSchema38(d)
+}
+
+export function hasSchema38Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
+  if (Object.keys(d.designSystem?.sketchDatasets ?? {}).length) return true
+  for (const n of nodes) if (n && schema38Node(n)) return true
+  return schema38AfterNodes(d)
 }

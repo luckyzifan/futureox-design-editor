@@ -30,10 +30,17 @@ export function kernelBudgetFailureText(message: string, locale: InterfaceLocale
   return match ? (locale === 'en' ? match[2] : match[1]) : undefined
 }
 
-/** Short Chinese for raw engine memory strings. A fixed conversion window is not an allocator failure. */
+/** Short Chinese for raw engine memory and kernel validation strings. A fixed conversion window is not an allocator failure. */
 export function canvasStatusLabel(message: string): string {
   if (sourceErrorKind(message) === 'window') return sourceErrorSummary(message)
   if (isPreviewCancelledError(message)) return '预览已取消'
+  const stripped = message.startsWith('Error: ') ? message.slice(7) : message
+  if (stripped === 'Tilt with perspective requires solid vector layers without other enabled effects') {
+    return '带透视的 3D 倾斜 / 挤出仅支持纯矢量图层，且不能与其他已启用的效果同时使用'
+  }
+  if (stripped === 'Text requires one continuous path') {
+    return '路径文本仅支持单条连续路径，不支持分叉或多轮廓路径'
+  }
   const budget = kernelBudgetFailureText(message, 'zh-CN')
   if (budget) return budget
   if (isDocumentCapacityError(message) || /memory allowance|working-memory|wasm memory|out of memory/i.test(message))

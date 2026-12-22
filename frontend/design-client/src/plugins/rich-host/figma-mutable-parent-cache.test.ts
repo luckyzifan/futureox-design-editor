@@ -5,7 +5,7 @@ import {decodeDocumentBinary,encodeDocumentBinary} from '../../kernel/binfmt'
 import {openPlugin,parsePluginManifest} from './index'
 
 const manifest=parsePluginManifest({name:'Temporary group topology check',id:'qa.temporary.group.topology',api:'1.0.0',main:'code.js',editorType:['figma']})
-for(const nested of [false,true])for(const angle of [0,30,-90])it('resolves parent after group and removal '+nested+'/'+angle,async()=>{
+for(const nested of [false,true])for(const angle of [0,15,-30,90,180])it('resolves parent after group and removal '+nested+'/'+angle,async()=>{
  const d=blank('Temporary group topology'),a=node('rectangle',20,30,15,18),b=node('rectangle',120,30,15,18),f=node('frame',50,70,300,300)
  const rad=angle*Math.PI/180;a.transform=[Math.cos(rad),Math.sin(rad),-Math.sin(rad),Math.cos(rad),20,30]
  a.name='A';b.name='B';f.name='Outer'

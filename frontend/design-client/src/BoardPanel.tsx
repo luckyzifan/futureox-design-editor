@@ -2,10 +2,10 @@ import { DraftInput } from './DraftInput'
 import { TextInput } from './TextEditor'
 import type { Editor } from './engine'
 import { useProfessionalDialogText } from './professional-dialog-messages'
-import type { ConnectorEndpoint, DesignNode } from './model'
+import { paint, type ConnectorEndpoint, type DesignNode } from './model'
 import { NumberField } from './fields'
 import { isEffectivelyLocked } from './layer-lock'
-import { boardToolLabel, boardToolNames, resizeTable, type BoardTool } from './board-tools'
+import { boardToolLabel, boardToolNames, figjamStickyPalette, resizeTable, type BoardTool } from './board-tools'
 import { isSpecification, specificationText } from './specifications'
 import { download } from './persistence'
 import { filename } from './export-names'
@@ -208,6 +208,47 @@ export function BoardPanel({ editor, node, onEditSpecification }: {
       {board && (
         <section aria-label={tr('白板内容')}>
           <h3>{defaultTitle}</h3>
+          {board.kind === 'sticky' && (() => {
+            const activeColor = node.fills.find(f => f.visible !== false && f.kind === 'solid')?.color?.toUpperCase()
+            return (
+              <div
+                className="sticky-palette-swatches"
+                role="group"
+                data-testid="sticky-color-palette"
+                aria-label={en ? 'Sticky note color' : '便签颜色'}
+              >
+                {figjamStickyPalette.map(swatch => {
+                  const selected = activeColor === swatch.toUpperCase()
+                  return (
+                    <button
+                      key={swatch}
+                      type="button"
+                      className={selected ? 'sticky-color-swatch active' : 'sticky-color-swatch'}
+                      data-testid={`sticky-swatch-${swatch.slice(1).toLowerCase()}`}
+                      data-color={swatch}
+                      aria-label={en ? `Sticky color ${swatch}` : `便签颜色 ${swatch}`}
+                      aria-pressed={selected}
+                      title={swatch}
+                      disabled={locked}
+                      style={{ backgroundColor: swatch }}
+                      onClick={() => {
+                        if (locked) return
+                        const first = node.fills[0]
+                        if (first && first.kind === 'solid' && first.visible !== false && first.color.toUpperCase() === swatch.toUpperCase()) return
+                        editor.updateProperties([node.id], draft => {
+                          if (draft.fills.length && draft.fills[0].kind === 'solid') {
+                            draft.fills[0] = { ...draft.fills[0], color: swatch, visible: true }
+                          } else {
+                            draft.fills = [paint(swatch)]
+                          }
+                        }, '修改便签颜色')
+                      }}
+                    />
+                  )
+                })}
+              </div>
+            )
+          })()}
           {board.kind === 'table' && (
             <>
               <div className="field-grid">

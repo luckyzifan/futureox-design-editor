@@ -202,4 +202,15 @@ test('#4687 prototype preview window syncs sketchAppearance and validated backgr
   await host.open({ ...base, owner: randomUUID(), sketchAppearance: 'system' })
   assert.equal(seenOptions[2].backgroundColor, '#eeeeef')
   host.close()
+
+  // #5152: reducedMotion syncs across open/update and rejects non-boolean values
+  const rmOwner = randomUUID()
+  await assert.rejects(host.open({ ...base, owner: rmOwner, reducedMotion: 'yes' }), /Invalid reduced motion preference/)
+  await host.open({ ...base, owner: rmOwner, reducedMotion: true })
+  const rmSender = { sender: child.webContents, senderFrame: child.webContents.mainFrame }
+  assert.equal(read(rmSender, null).reducedMotion, true)
+  assert.throws(() => host.update({ ...base, owner: rmOwner, reducedMotion: 1, snapshot: undefined }), /Invalid reduced motion preference/)
+  host.update({ ...base, owner: rmOwner, reducedMotion: false, snapshot: undefined })
+  assert.equal(read(rmSender, 1).reducedMotion, false)
+  host.close()
 })

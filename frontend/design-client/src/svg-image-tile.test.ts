@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest'
-import { apply, inverse, multiply, rotate } from './geometry'
-import type { Matrix, Paint, PatternTile } from './model'
+import { apply, inverse, rotate } from './geometry'
+import { blank, node, type Matrix, type Paint, type PatternTile } from './model'
+import { VectorEngine } from './generated/design-kernel/design_kernel'
 import { svgImageTile, svgTileExpressible } from './svg-image-tile'
 
 function imagePaint(tile: Partial<PatternTile>, transform?: Matrix): Paint {
@@ -18,9 +19,9 @@ function imagePaint(tile: Partial<PatternTile>, transform?: Matrix): Paint {
 /** Mirror of design-geometry/src/pattern_fill.rs (`tile_sample_in_fill`),
  * returned as the texture UV in [0,1]^2 or null inside the spacing gap. */
 function kernelUv(tile: PatternTile, point: { x: number; y: number }, fill: [number, number]): { x: number; y: number } | null {
-  const period: [number, number] = [tile.size[0], tile.size[1]]
   const spacing: [number, number] = [Math.max(0, tile.spacing?.[0] ?? 0), Math.max(0, tile.spacing?.[1] ?? 0)]
-  const content: [number, number] = [Math.max(1e-6, period[0] - spacing[0]), Math.max(1e-6, period[1] - spacing[1])]
+  const content: [number, number] = [tile.size[0], tile.size[1]]
+  const period: [number, number] = [content[0] + spacing[0], content[1] + spacing[1]]
   const radians = (-(tile.rotation ?? 0) * Math.PI) / 180
   const cos = Math.cos(radians), sin = Math.sin(radians)
   const turn = (p: { x: number; y: number }) => ({ x: cos * p.x - sin * p.y, y: sin * p.x + cos * p.y })
@@ -75,16 +76,21 @@ const cases: PatternTile[] = [
 test('SVG pattern geometry reproduces the kernel tile UV for every mode', () => {
   const fill: [number, number] = [120, 90]
   for (const tile of cases) {
-    for (const transform of [undefined, rotate(25), [1.5, 0.2, -0.1, 0.8, 12, -7] as Matrix]) {
+    for (const transform of [undefined, rotate(25), [1.5, 0.2, -0.1, 0.8, .1, -.08] as Matrix]) {
       for (let i = 0; i < 60; i++) {
-        const point = { x: (i * 13.7) % 200 - 40, y: (i * 7.3) % 160 - 30 }
-        const kernelPoint = transform ? apply(inverse(transform), point) : point
+        // Offset fractional sample positions from exact tile edges: the
+        // Rust fract and SVG remainder express equivalent half-open cells
+        // but floating-point rounding at an edge can differ by one ulp.
+        const point = { x: (i * 13.7) % 200 - 39.73, y: (i * 7.3) % 160 - 29.63 }
+        // Paint transforms are normalized UV coordinates, not pixel offsets.
+        const uv = transform ? apply(inverse(transform), { x: point.x / fill[0], y: point.y / fill[1] }) : null
+        const kernelPoint = uv ? { x: uv.x * fill[0], y: uv.y * fill[1] } : point
         const want = kernelUv(tile, kernelPoint, fill)
         const got = svgUv(tile, point, fill, transform)
         if (!want) {
-          expect(got).toBeNull()
+          expect(got, JSON.stringify({tile, transform, point, kernelPoint, want})).toBeNull()
         } else {
-          expect(got).not.toBeNull()
+          expect(got, JSON.stringify({tile, transform, point, kernelPoint, want})).not.toBeNull()
           expect(got!.x).toBeCloseTo(want.x, 9)
           expect(got!.y).toBeCloseTo(want.y, 9)
         }
@@ -101,9 +107,9 @@ test('a tiled pattern composes the paint transform into the pattern matrix', () 
   const plain = svgImageTile(imagePaint(tile), { width: 100, height: 50 })!
   expect(plain).toMatchObject({ width: 20, height: 10, transform: [1, 0, 0, 1, 0, 0] })
   expect(plain.images).toEqual([{ x: 0, y: 0, width: 20, height: 10 }])
-  const transform: Matrix = [1, 0, 0, 1, 30, 40]
+  const transform: Matrix = [1, 0, 0, 1, .3, .4]
   const placed = svgImageTile(imagePaint(tile, transform), { width: 100, height: 50 })!
-  expect(placed.transform).toEqual(multiply(transform, plain.transform))
+  expect(placed.transform).toEqual([1, 0, 0, 1, 30, 20])
 })
 
 test('only authored periods are expressible in strict vector SVG', () => {
@@ -112,4 +118,34 @@ test('only authored periods are expressible in strict vector SVG', () => {
   expect(svgTileExpressible({ mode: 'none', size: [10, 10], offset: [0, 0] } as PatternTile)).toBe(false)
   expect(svgTileExpressible({ mode: 'grid', size: [10, 10], offset: [0, 0] } as PatternTile)).toBe(true)
   expect(svgImageTile({ ...imagePaint({ size: [0, 0] }) }, { width: 1, height: 1 })).toBeNull()
+})
+
+test('actual WASM paint coverage agrees with exact SVG lattice and independent spacing', () => {
+  const fill: [number, number] = [120, 96]
+  const engine = new VectorEngine()
+  try {
+    for (const mode of ['grid', 'stagger_horizontal', 'stagger_vertical'] as const) {
+      const tile: PatternTile = { mode, size: [20, 12], spacing: [8, 6], offset: [0, 0], alignment: ['start', 'start'], scale: 1, rotation: 0 }
+      const doc = blank(), rect = node('rectangle', 0, 0, ...fill)
+      doc.schemaVersion = 14
+      const paint = imagePaint(tile)
+      paint.image = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg=='
+      rect.fills = [paint]
+      doc.nodes[rect.id] = rect
+      doc.pages[0].children = [rect.id]
+      engine.load_document(JSON.stringify(doc))
+      const pixels = engine.render_rgba(JSON.stringify({ pageId: doc.pages[0].id, width: fill[0], height: fill[1], view: { x: 0, y: 0, zoom: 1 }, transparent: true, grid: false, rasterProfile: 'analytic' }))
+      let covered = 0, empty = 0
+      for (let y = 2; y < fill[1] - 2; y += 3) {
+        for (let x = 2; x < fill[0] - 2; x += 3) {
+          const isCovered = svgUv(tile, { x: x + .5, y: y + .5 }, fill) !== null
+          const pixel = [...pixels.slice((y * fill[0] + x) * 4, (y * fill[0] + x) * 4 + 4)]
+          if (isCovered) { expect(pixel).toEqual([255, 0, 0, 255]); covered++ }
+          else { expect(pixel[3]).toBe(0); empty++ }
+        }
+      }
+      expect(covered).toBeGreaterThan(100)
+      expect(empty).toBeGreaterThan(100)
+    }
+  } finally { engine.free() }
 })

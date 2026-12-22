@@ -81,3 +81,86 @@ export function sketchBakedReadyText(count: number, locale: InterfaceLocale): st
     `Sketch copy exported with ${count} geometry item(s) baked into editable vectors; the editable source document is unchanged.`,
   )
 }
+
+export function sketchDedupedFontsReadyText(baked: number, locale: InterfaceLocale): string {
+  if (baked > 0) {
+    return bilingual(
+      locale,
+      `已导出 Sketch 兼容副本，重复的内嵌字体已自动去重，并把 ${baked} 处几何烘焙为可编辑矢量；可编辑源文档保持不变。`,
+      `Sketch compatibility copy exported with duplicate embedded fonts deduplicated and ${baked} geometry item(s) baked into editable vectors; the editable source document is unchanged.`,
+    )
+  }
+  return bilingual(
+    locale,
+    '已导出 Sketch 兼容副本，重复的内嵌字体已自动去重；可编辑源文档保持不变。',
+    'Sketch compatibility copy exported with duplicate embedded fonts deduplicated; the editable source document is unchanged.',
+  )
+}
+
+export function sketchSelectionDedupedFontsReadyText(name: string, baked: number, locale: InterfaceLocale): string {
+  if (baked > 0) {
+    return bilingual(
+      locale,
+      `已导出 ${name}，重复的内嵌字体已自动去重，并把 ${baked} 处几何烘焙为可编辑矢量；可编辑源文档保持不变。`,
+      `Exported ${name} with duplicate embedded fonts deduplicated and ${baked} geometry item(s) baked into editable vectors; the editable source document is unchanged.`,
+    )
+  }
+  return bilingual(
+    locale,
+    `已导出 ${name}，重复的内嵌字体已自动去重；可编辑源文档保持不变。`,
+    `Exported ${name} with duplicate embedded fonts deduplicated; the editable source document is unchanged.`,
+  )
+}
+
+export function exportRefusalChoiceCopy(
+  kind: 'fig' | 'sketch',
+  fallback: 'bake' | 'discard' | 'rasterize-png' | 'dedupe-fonts',
+  locale: InterfaceLocale,
+): Readonly<{
+  title: string
+  note: string
+  confirmLabel: string
+  affectedLayersHeading: string
+  cancelLabel: string
+  exportingLabel: string
+}> {
+  const title = kind === 'fig'
+    ? bilingual(locale, '原生 .fig 导出已被拒绝', 'Native .fig export was refused')
+    : bilingual(locale, 'Sketch 导出已被拒绝', 'Sketch export was refused')
+  const notes = {
+    discard: bilingual(
+      locale,
+      '保存兼容副本前，请核对下一步列出的所有差异。可编辑源文档保持不变。',
+      'Review all changes before saving the compatibility copy. Your editable document stays unchanged.',
+    ),
+    'rasterize-png': bilingual(
+      locale,
+      'Sketch 无法保留这些可编辑特性。可以栅格化当前页面并导出 PNG 以保留外观，或取消并保留 .fd 原生文件。源文档保持不变。',
+      'Sketch cannot keep these features editable. You can rasterize the current page to a PNG to preserve its appearance, or cancel and keep the native .fd document. Your source document stays unchanged.',
+    ),
+    'dedupe-fonts': bilingual(
+      locale,
+      '兼容副本会按引用频率自动保留一份同名内嵌字体并去重（同时按兼容规则转换 Sketch 无法直接保存的几何），保存前可核对全部兼容性说明。可编辑源文档保持不变。',
+      'The compatibility copy keeps one deterministic embedded font per conflicting PostScript name (and converts any unsupported Sketch geometry for compatibility). Review all compatibility notes before saving. Your source document stays unchanged.',
+    ),
+    bake: bilingual(
+      locale,
+      '兼容副本可能把圆弧和变换后的图层转换为矢量，让独立描边改用填充轮廓，并隐藏轮廓蒙版自身的样式。外观可能改变，源文档保持不变。',
+      'The copy can convert arcs and transformed layers to paths, fit separate strokes to fill outlines and hide outline mask styles. Appearance may change. Your source document stays unchanged.',
+    ),
+  } as const
+  const confirms = {
+    discard: bilingual(locale, '丢弃后继续导出', 'Discard and continue exporting'),
+    'rasterize-png': bilingual(locale, '栅格化并导出 PNG', 'Rasterize and export PNG'),
+    'dedupe-fonts': bilingual(locale, '去重字体并继续导出', 'Deduplicate fonts and continue exporting'),
+    bake: bilingual(locale, '烘焙为矢量并继续导出', 'Bake to vectors and continue exporting'),
+  } as const
+  return {
+    title,
+    note: notes[fallback],
+    confirmLabel: confirms[fallback],
+    affectedLayersHeading: bilingual(locale, '受阻图层：', 'Affected layers:'),
+    cancelLabel: bilingual(locale, '取消', 'Cancel'),
+    exportingLabel: bilingual(locale, '正在导出…', 'Exporting…'),
+  }
+}

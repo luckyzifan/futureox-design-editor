@@ -3099,7 +3099,7 @@ footer button {
 .ruler-origin::before{left:5px;right:5px;top:9px;height:1px}
 .ruler-origin::after{top:5px;bottom:5px;left:9px;width:1px}
 .ruler-origin[data-origin-custom="true"]::before,.ruler-origin[data-origin-custom="true"]::after{background:#0d99ff}
-.bitmap-edit-overlay{position:absolute;inset:0;z-index:45;display:flex;flex-direction:column;background:rgba(16,18,24,0.82);backdrop-filter:blur(4px);color:#f3f4f6}
+.bitmap-edit-overlay{position:absolute;inset:0;z-index:1700;display:flex;flex-direction:column;background:rgba(16,18,24,0.82);backdrop-filter:blur(4px);color:#f3f4f6}
 .bitmap-edit-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:10px;padding:10px 14px;background:var(--workspace-panel,#1f232c);color:var(--workspace-text,#1f2329);border-bottom:1px solid var(--workspace-border,#e2e4ea);font-size:12px}
 .bitmap-edit-title{font-size:12px;margin-right:4px}
 .bitmap-edit-group{display:inline-flex;align-items:center;gap:6px}
@@ -3168,6 +3168,11 @@ fieldset.geometry-position, fieldset.geometry-frame-edges { border: 0; padding: 
 .connector-endpoint-actions { display: flex; align-items: center; justify-content: space-between; gap: 6px; font-size: 11px; }
 .connector-bound-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--workspace-muted); }
 .connector-swap-btn { align-self: flex-start; }
+.sticky-palette-swatches { display: grid; grid-template-columns: repeat(5, 22px); gap: 6px; margin-bottom: 8px; }
+.sticky-color-swatch { width: 22px; height: 22px; min-height: 0; padding: 0; border-radius: 50%; border: 1px solid #00000028; box-sizing: border-box; cursor: pointer; transition: transform 100ms ease, box-shadow 120ms ease; }
+.sticky-color-swatch:hover:not(:disabled) { transform: scale(1.08); box-shadow: 0 0 0 1.5px var(--workspace-accent); }
+.sticky-color-swatch.active, .sticky-color-swatch[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--workspace-surface, #ffffff), 0 0 0 3.5px var(--workspace-accent); }
+.sticky-color-swatch:disabled { opacity: 0.45; cursor: default; }
 .property-variable-field { grid-template-columns: minmax(0, 1fr); }
 .property-variable-slot { position: relative; }
 /* Figma treats the variable action as a small diamond beside the value, not

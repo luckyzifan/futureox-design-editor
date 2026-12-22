@@ -214,12 +214,12 @@ export function SketchLibrariesManager({ editor, compact = false }: { editor: Ed
                   >
                     {tr('重新定位组件库文件…')}
                   </button>
-                  {entry.installedDigest && (
+                  {(entry.installedDigest || record) && (
                     <button
                       type="button"
                       className="dialog-btn"
                       disabled={busy || !hasEditSource}
-                      onClick={() => editLibrary(editor, { category: 'symbols', library: entry.id, id: '' })}
+                      onClick={() => editLibrary(editor, { category: 'symbols', library: entry.id, id: '' }, { fromHome: true })}
                     >
                       {tr('编辑组件库')}
                     </button>

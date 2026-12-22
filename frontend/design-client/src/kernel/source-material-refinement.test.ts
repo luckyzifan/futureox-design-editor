@@ -31,3 +31,25 @@ test('focal crops cover the fractional-phase material clip with the original gut
   expect(completeMaterialRegions(regions,crops,1)).toEqual(regions)
   expect(completeMaterialRegions(regions,crops.slice(1),1)).toEqual([])
 })
+
+test('material ordering preserves world intersections and tie order',()=>{
+ const missing=Array.from({length:8},(_,i)=>({key:`tile-${i}`,x:(i%4)*200-1,y:Math.floor(i/4)*200-1,
+  width:202,height:202,gutter:i%3,zoom:i%2?2:1,phaseX:i%2?.5:0,phaseY:i%3?.25:0}))
+ const regions=Array.from({length:3},(_,i)=>({material:{materialKey:`region-${i}`,x:i*200,y:0,width:200,height:400},
+  pixels:{x:i*200,y:0,width:200,height:400},world:{x:i*200,y:0,width:200,height:400}}))
+ const focus={x:100,y:100}
+ const reference=(tiles:typeof missing,areas:typeof regions)=>{
+  const distance=(region:typeof regions[number])=>Math.hypot(Math.max(region.world.x-focus.x,0,focus.x-region.world.x-region.world.width),
+   Math.max(region.world.y-focus.y,0,focus.y-region.world.y-region.world.height))
+  const result:typeof missing=[],seen=new Set<string>()
+  const ranked=areas.map(region=>({region,d:distance(region),tiles:tiles.filter(tile=>{
+   const g=tile.gutter??1
+   const a={x:(tile.x+g-(tile.phaseX??0))/tile.zoom,y:(tile.y+g-(tile.phaseY??0))/tile.zoom,
+    width:(tile.width-2*g)/tile.zoom,height:(tile.height-2*g)/tile.zoom}
+   return a.x<region.world.x+region.world.width&&region.world.x<a.x+a.width&&a.y<region.world.y+region.world.height&&region.world.y<a.y+a.height
+  })})).filter(entry=>entry.tiles.length).sort((a,b)=>a.d-b.d||a.tiles.length-b.tiles.length)
+  for(const entry of ranked)for(const tile of entry.tiles)if(!seen.has(tile.key)){seen.add(tile.key);result.push(tile)}
+  return [...result,...tiles.filter(tile=>!seen.has(tile.key))]
+ }
+ expect(orderMaterialTiles(missing,regions,focus)).toEqual(reference(missing,regions))
+})

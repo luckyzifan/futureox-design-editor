@@ -23,6 +23,28 @@ export function applySketchStyleValueAssignment(
     patch.strokes = working.strokes
     return
   }
+  if (spec.group === 'blur') {
+    const effect = working.effects[index]
+    if (!effect || (effect.kind !== 'blur' && effect.kind !== 'gaussian-blur' && effect.kind !== 'background-blur'))
+      throw new PluginApiError('invalid_value', 'Sketch blur no longer exists')
+    let changed: Effect
+    switch (spec.field) {
+      case 'enabled': changed = { ...effect, visible: boolean(spec.value, 'Sketch blur enabled') }; break
+      case 'radius': changed = { ...effect, radius: finite(spec.value, 'Sketch blur radius', 0, 1000) }; break
+      case 'blurType': {
+        const type = shortText(spec.value, 'Sketch blur type', 32).toLowerCase()
+        if (type !== 'background' && type !== 'gaussian')
+          throw new PluginApiError('invalid_value', 'Sketch blur type must be Gaussian or Background')
+        changed = { ...effect, kind: type === 'background' ? 'background-blur' : 'blur' }
+        break
+      }
+      default: throw new PluginApiError('invalid_value', 'Unknown Sketch blur field')
+    }
+    working.effects = working.effects.slice()
+    working.effects[index] = changed
+    patch.effects = working.effects
+    return
+  }
   if (spec.group !== 'shadow' && spec.group !== 'inner-shadow')
     throw new PluginApiError('invalid_value', 'Unknown Sketch style group')
   const effect = working.effects[index]

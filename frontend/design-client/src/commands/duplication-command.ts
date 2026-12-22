@@ -22,6 +22,9 @@ export type DuplicationIntent = { kind: 'default' } | { kind: 'world-offset'; x:
  * Ordinary objects, nested frames, groups, mixed selections, and Sketch layout
  * keep the +10,+10 step. */
 export const FIGMA_TOP_LEVEL_FRAME_DUPLICATE_GAP = 40
+/** Native Sketch places a duplicated top-level graphic to the right of its
+ * source with this gap, keeping its vertical position (#5163). */
+export const SKETCH_TOP_LEVEL_GRAPHIC_DUPLICATE_GAP = 50
 export function duplicationCanvas(uiMode: string | undefined): 'figma' | 'ordinary' {
   return uiMode === 'sketch' ? 'ordinary' : 'figma'
 }
@@ -34,6 +37,14 @@ export function sketchCopyName(name: string, suffix: string) {
   const number = match?.[2] ? Number(match[2]) : 0
   const next = match ? (Number.isSafeInteger(number) && number > 0 ? number + 1 : 2) : 1
   return (next === 1 ? `${stem}${suffix}` : `${stem}${suffix} ${next}`).slice(0, 200)
+}
+/** Sketch's auto-generated Graphic names advance their number on duplicate
+ * ("图形 3" → "图形 4"), while custom names keep the backup suffix (#5163). */
+export function sketchGraphicCopyName(name: string, suffix: string) {
+  const match = /^(图形|Graphic)(?: ([1-9]\d*))?$/.exec(name)
+  if (!match) return sketchCopyName(name, suffix)
+  const number = match[2] ? Number(match[2]) + 1 : 2
+  return Number.isSafeInteger(number) ? `${match[1]} ${number}`.slice(0, 200) : sketchCopyName(name, suffix)
 }
 /** An ordinary non-container, non-component layer. */
 function isOrdinaryLayer(node: DesignNode | undefined): boolean {
@@ -53,6 +64,13 @@ export function sketchNestedOrdinary(doc: DesignDocument, id: string, parents: P
 export function topLevelOrdinary(doc: DesignDocument, id: string, index: { parents: ParentMap; pageId: string }) {
   return index.parents.get(id) === index.pageId && isOrdinaryLayer(doc.nodes[id])
 }
+/** A page-root, authored Graphic container (Sketch's graphic-flagged single
+ * graphic). Components and instances keep their own duplicate behavior. */
+export function topLevelSketchGraphic(doc: DesignDocument, id: string, index: { parents: ParentMap; pageId: string }) {
+  const node = doc.nodes[id]
+  if (!node || node.kind !== 'frame' || node.graphic !== true || node.instance || node.component || node.componentSet || node.instanceOrigin) return false
+  return index.parents.get(id) === index.pageId
+}
 export interface DuplicationPlan {
   content: GraphCopy
   transforms: Map<string, Matrix>
@@ -65,6 +83,8 @@ export interface DuplicationPlan {
   sketchCopies: boolean
   copySuffix: string
   renameCopies: boolean
+  /** Sketch top-level graphic roots that use the generated numeric name sequence. */
+  sketchGraphicRoots?: ReadonlySet<string>
 }
 const reject = (code: string, message: string): never => { throw new SelectionCommandError(code, message) }
 /** Explicit MCP axes retain their established world-space meaning, including
@@ -171,12 +191,17 @@ export function prepareDuplication(doc: DesignDocument, selected: readonly strin
   const sketchCopies = state.canvas === 'ordinary' && intent.kind === 'default'
   const copySuffix = state.copySuffix ?? '备份'
   const frameShift = rightDuplicate ? figmaDuplicateShift(doc, index) : null
+  const sketchGraphicRoots = new Set(sketchCopies
+    ? index.ids.filter(id => topLevelSketchGraphic(doc, id, index)) : [])
+  const graphicShift = sketchCopies && !repeat && index.ids.length === 1 && sketchGraphicRoots.has(index.ids[0])
+    ? sketchGraphicDuplicateShift(doc, index.ids[0], index) : null
   const transforms = new Map<string, Matrix>()
   const sizeRatios = new Map<string, { sx: number; sy: number }>()
   for (const id of index.ids) {
     const delta = intent.kind === 'world-offset' ? translate(intent.x, intent.y) : repeat
       ? supportedRepeatDelta(worldMatrix(doc, id, index.parents), repeat.reference.get(id)!)
       : frameShift !== null ? translate(frameShift, 0)
+      : graphicShift !== null ? translate(graphicShift, 0)
       : inPlaceTopLevel || (sketchCopies && sketchNestedOrdinary(doc, id, index.parents)) ? identity()
       : translate(10, 10)
     if (!delta || !finite(delta)) throw new SelectionCommandError('unsupported_duplicate_transform', 'Duplicate repeat supports finite translation, rotation, scale and mirror transforms')
@@ -195,7 +220,13 @@ export function prepareDuplication(doc: DesignDocument, selected: readonly strin
   }
   return { content: copyForDuplication(doc, index.ids, state.mutable, index.parents), transforms,
     ...(sizeRatios.size ? { sizeRatios } : {}), pageId: index.pageId,
-    figmaDefault, sketchCopies, copySuffix, renameCopies: state.renameCopies !== false }
+    figmaDefault, sketchCopies, copySuffix, renameCopies: state.renameCopies !== false,
+    ...(sketchGraphicRoots.size ? { sketchGraphicRoots } : {}) }
+}
+function sketchGraphicDuplicateShift(doc: DesignDocument, id: string, index: { parents: ParentMap; pageId: string }) {
+  const n = doc.nodes[id], matrix = worldMatrix(doc, id, index.parents)
+  const box = bounds(boxPoints({ x: 0, y: 0, width: n.width, height: n.height }).map(point => apply(matrix, point)))
+  return box.width + SKETCH_TOP_LEVEL_GRAPHIC_DUPLICATE_GAP
 }
 function figmaDuplicateShift(doc: DesignDocument, index: { ids: string[]; parents: ParentMap; pageId: string }) {
   const box = unionBounds(index.ids.map(id => {
@@ -331,7 +362,10 @@ export function applyDuplication(doc: DesignDocument, plan: DuplicationPlan, beh
   if (plan.figmaDefault) accommodateFigmaDuplicateSections(doc, created, allParents(plan.content.document))
   if (plan.sketchCopies) created.roots.forEach((id, index) => {
     const copy = doc.nodes[id], source = doc.nodes[created.sourceRoots[index]]
-    if (copy && source && plan.renameCopies) copy.name = sketchCopyName(source.name, plan.copySuffix)
+    if (!copy || !source || !plan.renameCopies) return
+    copy.name = plan.sketchGraphicRoots?.has(created.sourceRoots[index])
+      ? sketchGraphicCopyName(source.name, plan.copySuffix)
+      : sketchCopyName(source.name, plan.copySuffix)
   })
   return created
 }

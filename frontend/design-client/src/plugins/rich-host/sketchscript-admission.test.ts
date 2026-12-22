@@ -2,7 +2,25 @@ import { strFromU8, strToU8, zipSync } from 'fflate'
 import { expect, it } from 'vitest'
 import { Editor } from '../../engine'
 import { blank } from '../../model'
-import { openPlugin, pluginBundleFromFiles, pluginBundleFromZip } from './index'
+import { openPlugin, parseSketchManifest, pluginBundleFromFiles, pluginBundleFromZip } from './index'
+import { isSketchBundleSourceFile } from './sketch-plugin'
+
+it('normalizes .sketchscript manifest entries while keeping path gates intact', () => {
+  const parsed = parseSketchManifest({
+    name: 'Legacy extension',
+    identifier: 'local.legacy.extension',
+    commands: [
+      { identifier: 'lower', name: 'Lower', script: './nested/run.sketchscript', handler: 'onRun' },
+      { identifier: 'upper', name: 'Upper', script: 'UPPER.SKETCHSCRIPT', handler: 'onRun' },
+    ],
+  })
+  expect(parsed.commands.map(command => command.script)).toEqual(['nested/run.sketchscript', 'UPPER.SKETCHSCRIPT'])
+  expect(() => parseSketchManifest({ commands: [{ script: '../escape.sketchscript' }] })).toThrow(/cannot leave/)
+  expect(() => parseSketchManifest({ commands: [{ script: '/absolute.sketchscript' }] })).toThrow(/relative path/)
+  expect(isSketchBundleSourceFile('nested/run.sketchscript')).toBe(true)
+  expect(isSketchBundleSourceFile('nested/run.SKETCHSCRIPT')).toBe(true)
+  expect(isSketchBundleSourceFile('nested/run.native')).toBe(false)
+})
 
 for (const mode of ['folder', 'zip']) {
   for (const suffix of ['sketchscript', 'SKETCHSCRIPT', 'cocoascript', 'js']) {
