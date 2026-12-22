@@ -1117,10 +1117,11 @@ function svgSourceFromAuthored(
   if (target.kind !== 'selection') {
     let omitChanged = false
     const nextNodes = { ...doc.nodes }
-    for (const entry of scene(doc, pageId)) {
-      const node = nextNodes[entry.id]
-      if (node?.kind === 'frame' && node.fills.length && !isSketchFrameFillIncludedInExport(doc, node)) {
-        nextNodes[entry.id] = { ...node, fills: [] }
+    // Descendant frames are visible content of the exported frame.
+    for (const id of pageFrameIds(doc, pageId)) {
+      const node = nextNodes[id]
+      if (node.fills.length && !isSketchFrameFillIncludedInExport(doc, node)) {
+        nextNodes[id] = { ...node, fills: [] }
         omitChanged = true
       }
     }

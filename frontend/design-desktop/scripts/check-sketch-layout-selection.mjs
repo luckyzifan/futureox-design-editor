@@ -136,8 +136,10 @@ try {
   await search.press('Escape')
   await expect(search).toHaveValue('')
   await shell.getByTestId('sketch-pages-toggle').click()
-  const locale = shell.locator('select[aria-label="界面语言"]')
-  await locale.selectOption('en')
+  const locale = shell.locator('[data-locale-switch] .menu-select-trigger')
+  await locale.click()
+  await page.locator('[role="listbox"] [role="option"][data-value="en"]').click()
+  await expect(locale).toHaveAttribute('data-value', 'en')
   await size(1040, 660)
   await checkSidebar()
   await expect(search).toHaveAttribute('aria-label', 'Search layers')
@@ -162,7 +164,10 @@ try {
     const x = inspector.locator('input[aria-label="X"]')
     const setWidth = async value => { await width.fill(String(value)); await width.press('Enter') }
     await selectRow(group)
-    await inspector.getByTestId('sketch-smart-layout-editor').selectOption('ltr')
+    const direction = inspector.getByTestId('sketch-smart-layout-editor').locator('.menu-select-trigger')
+    await direction.click()
+    await page.locator('[role="listbox"] [role="option"][data-value="ltr"]').click()
+    await expect(direction).toHaveAttribute('data-value', 'ltr')
     await selectRow(middle)
     const siblingX = Number(await x.inputValue())
     await selectRow(back)
@@ -186,5 +191,17 @@ try {
 } catch (error) {
   failure = error
 } finally {
-  await closeTestElectron(scratch, app, undefined, { priorError: failure })
+  // The newly drawn design is an unsaved local draft. Only the scratch
+  // profile's own window may receive this response to its close request.
+  const window = app?.windows()[0]
+  const discard = window?.locator('[data-desktop-dialog] [aria-labelledby="desktop-unsaved-title"]')
+    .getByRole('button', { name: /^(不保存|Don[’']t save)$/i })
+  const closing = closeTestElectron(scratch, app, undefined, { priorError: failure })
+  const answer = discard?.click({ timeout: 15000 }).catch(error => {
+    // The process may close directly if the check failed before the first edit.
+    if (!window.isClosed() && !failure) throw error
+  })
+  const [closed, answered] = await Promise.allSettled([closing, answer])
+  if (closed.status === 'rejected') throw closed.reason
+  if (answered.status === 'rejected') throw answered.reason
 }

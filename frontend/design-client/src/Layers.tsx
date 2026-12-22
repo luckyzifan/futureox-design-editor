@@ -363,7 +363,10 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
       if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return
       const details = filterDetailsRef.current
       if (!details?.open) return
-      if (document.querySelector('[aria-modal="true"], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')) return
+      // The workspace actions menu remains mounted inside closed details.
+      // Only an open overlay can take Escape away from this filter.
+      const overlays = document.querySelectorAll('[aria-modal="true"], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]')
+      if ([...overlays].some(el => !el.closest('details:not([open]), [hidden], [inert], [aria-hidden="true"]'))) return
       event.preventDefault()
       event.stopPropagation()
       close(true)
