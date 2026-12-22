@@ -3218,7 +3218,7 @@ impl Engine {
         }
         let parent_node = doc.nodes.get(&parent)?;
         if parent_node.mask
-            || parent_node.passes_backdrop()
+            || doc.node_passes_backdrop(parent_node)
             || parent_node.backdrop_effect().is_some()
             || parent_node.boolean_operation.is_some()
             || parent_node.repeat.is_some()

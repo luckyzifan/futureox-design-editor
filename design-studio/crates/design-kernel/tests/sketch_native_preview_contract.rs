@@ -190,7 +190,6 @@ fn owner_revision_close_and_unsupported_semantics_fail_closed() {
         assert_eq!(s.revision(), 0);
     }
 }
-
 fn alpha_gradient_fill() -> Value {
     json!({"fillType":1,"contextSettings":{"opacity":0.4},"gradient":{"gradientType":0,
         "from":"{0, 0.5}","to":"{1, 0.5}","elipseLength":0,
@@ -269,4 +268,79 @@ fn alpha_gradient_rejects_ambiguous_native_semantics() {
         ));
         assert_eq!(s.revision(), 0);
     }
+}
+
+#[test]
+fn clear_liquid_glass_inline_inner_shadow_and_markers_survive_fast_preview() {
+    let layer = json!({
+        "_class": "rectangle",
+        "do_objectID": "R",
+        "frame": { "x": 4, "y": 4, "width": 40, "height": 40 },
+        "style": {
+            "startMarkerType": 1,
+            "endMarkerType": 2,
+            "borders": [{
+                "isEnabled": true,
+                "thickness": 2,
+                "position": 0,
+                "fillType": 0,
+                "color": { "red": 0.1, "green": 0.2, "blue": 0.3, "alpha": 1 }
+            }],
+            "shadows": [
+                {
+                    "_class": "shadow",
+                    "isEnabled": true,
+                    "blurRadius": 4,
+                    "offsetX": 0,
+                    "offsetY": 2,
+                    "spread": 0,
+                    "contextSettings": { "opacity": 0.8, "blendMode": 2 },
+                    "color": { "red": 0, "green": 0, "blue": 0, "alpha": 0.5 }
+                },
+                {
+                    "_class": "innerShadow",
+                    "isEnabled": true,
+                    "isInnerShadow": true,
+                    "blurRadius": 3,
+                    "offsetX": 0,
+                    "offsetY": 1,
+                    "spread": 0,
+                    "contextSettings": { "opacity": 0.7, "blendMode": 5 },
+                    "color": { "red": 1, "green": 1, "blue": 1, "alpha": 0.6 }
+                }
+            ],
+            "blurs": [{
+                "_class": "blur",
+                "isEnabled": true,
+                "type": 4,
+                "radius": 0,
+                "saturation": 1,
+                "glassStyle": 0
+            }]
+        }
+    });
+    let s = session(json!([layer]));
+    let snap = display_snapshot(&s, "P").unwrap();
+    let node = &snap.document.nodes["R"];
+    assert!(
+        node.effects.iter().any(|fx| fx.kind == "glass"),
+        "Clear Liquid Glass (radius=0) must not be dropped in fast preview: {:?}",
+        node.effects
+    );
+    let outer = node
+        .effects
+        .iter()
+        .find(|fx| fx.kind == "shadow")
+        .expect("outer shadow");
+    assert_eq!(outer.blend, "multiply");
+    assert!((outer.opacity - 0.8).abs() < 1e-6);
+    let inner = node
+        .effects
+        .iter()
+        .find(|fx| fx.kind == "inner-shadow")
+        .expect("inline inner shadow must not become outer shadow");
+    assert_eq!(inner.blend, "screen");
+    assert!((inner.opacity - 0.7).abs() < 1e-6);
+    assert_eq!(node.strokes[0].start_marker, futureox_design_kernel::stroke::Marker::Arrow);
+    assert_eq!(node.strokes[0].end_marker, futureox_design_kernel::stroke::Marker::Triangle);
 }

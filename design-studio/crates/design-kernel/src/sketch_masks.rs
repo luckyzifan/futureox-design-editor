@@ -683,11 +683,13 @@ pub(crate) fn resolve(d: &mut Document, fonts: &crate::font::Fonts) -> Result<()
         // An enabled opacity ramp replaces the inactive uniform value,
         // including on an alpha mask. Preserve the latter in the archive.
         group.opacity = 1.;
-        // A backdrop effect must read the actual preceding siblings. The
-        // passthrough mask interpolates the result with the original target.
-        if interval_blend(&content.blend).is_some() && content.backdrop_effect().is_none() {
+        // A backdrop effect (on the node or any Sketch descendant) must read the
+        // actual preceding siblings. The passthrough mask interpolates the result
+        // with the original target (#5149).
+        let has_backdrop = content.backdrop_effect().is_some() || d.node_passes_backdrop(&content);
+        if interval_blend(&content.blend).is_some() && !has_backdrop {
             group.blend = std::mem::replace(&mut content.blend, "normal".into());
-        } else if content.backdrop_effect().is_some() || content.blend != "normal" {
+        } else if has_backdrop || content.blend != "normal" {
             group.blend = "pass-through".into();
         }
         group.transform = content.transform;

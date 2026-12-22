@@ -194,11 +194,12 @@ use sketch_gradient_export::*;
 mod sketch_styles;
 use sketch_styles::*;
 pub(crate) use sketch_styles::{
-    FADE_WARNING, SketchProgressiveBlur, legacy_sketch_group_blur, sketch_blur_enabled,
-    sketch_blurs, sketch_border_weights, sketch_center_dashes, sketch_container_corners,
-    sketch_fixed_line_baseline, sketch_frame_background_already_in_style, sketch_glass,
-    sketch_progressive_blur, sketch_radius, sketch_rectangle_style, sketch_smooth_corner_value,
-    sketch_style_miter_limit, sketch_vertical_alignment,
+    FADE_WARNING, SketchProgressiveBlur, blend_of as sketch_blend_of, legacy_sketch_group_blur,
+    marker_of as sketch_marker_of, sketch_blur_enabled, sketch_blurs, sketch_border_weights,
+    sketch_center_dashes, sketch_container_corners, sketch_fixed_line_baseline,
+    sketch_frame_background_already_in_style, sketch_glass, sketch_progressive_blur,
+    sketch_radius, sketch_rectangle_style, sketch_smooth_corner_value, sketch_style_miter_limit,
+    sketch_vertical_alignment,
 };
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod archive_image_tests;
