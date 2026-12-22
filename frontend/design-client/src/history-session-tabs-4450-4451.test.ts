@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { serializeDocumentJson } from './document-compact-json'
 import { AUTOSAVE_IDLE_MS } from './buffered-autosave'
-import { DesktopSession, type LeaveDecision } from './desktop-session'
+import { DesktopSession, type LeaveDecision, type LeaveReason } from './desktop-session'
 import type { DesktopBridge, WorkspaceBridge, WorkspaceDocument, WorkspaceOpened } from './desktop'
 import { Editor } from './engine'
 import { blank, blankForLocale } from './model'
@@ -109,7 +109,7 @@ function fixture(initial = blank()) {
     saveDocument: vi.fn(async () => ({ ...ok, handle: 'fixture', displayName: 'file.fd' })),
   } as unknown as DesktopBridge
   const editor = new Editor(initial)
-  const confirm = vi.fn(async (): Promise<LeaveDecision> => 'discard')
+  const confirm = vi.fn(async (_reason: LeaveReason): Promise<LeaveDecision> => 'discard')
   const session = new DesktopSession(bridge, editor, confirm)
   sessions.push(session)
   const rename = (name: string) => editor.change('Rename', draft => { draft.name = name })
@@ -206,6 +206,57 @@ describe('#4450 history restore lifecycle', () => {
     expect(f.editor.state.doc.name).toBe('Original')
     expect(f.editor.canUndo).toBe(false)
     expect(f.session.status).toMatchObject({ dirty: false, revision: 3 })
+  })
+
+  it('names the target history revision in the dirty restore prompt and saves the current version first when chosen', async () => {
+    const f = fixture()
+    await f.session.start()
+    f.rename('Original')
+    expect(await f.session.save()).toBe(true)
+    const id = f.editor.state.doc.id
+    f.rename('Second saved')
+    expect(await f.session.save()).toBe(true)
+    f.rename('Unwanted dirty edit')
+    let prompt: { reason: string; name?: string; targetRevision?: number } | undefined
+    f.confirm.mockImplementationOnce(async reason => {
+      prompt = {
+        reason,
+        name: f.session.pendingLeaveDocumentName,
+        targetRevision: f.session.pendingLeaveTargetRevision,
+      }
+      return 'save'
+    })
+    const commits = f.commit.mock.calls.length
+    const restored = await f.session.restoreWorkspace(id, 1, 2)
+    expect(prompt).toEqual({ reason: 'revert', name: 'Unwanted dirty edit', targetRevision: 1 })
+    expect(f.session.pendingLeaveTargetRevision).toBeUndefined()
+    expect(f.session.pendingLeaveDocumentName).toBeUndefined()
+    expect(f.commit.mock.calls.length).toBe(commits + 1)
+    expect(f.restore).toHaveBeenCalledWith(expect.objectContaining({ id, revision: 1, expectedRevision: 3 }))
+    expect(restored).toMatchObject({ revision: 4 })
+    expect(f.editor.state.doc.name).toBe('Original')
+  })
+
+  it('clears a stale history-list conflict and write block when the dialog refreshes', async () => {
+    const f = fixture()
+    await f.session.start()
+    f.rename('First')
+    expect(await f.session.save()).toBe(true)
+    const id = f.editor.state.doc.id
+    f.rename('Second')
+    expect(await f.session.save()).toBe(true)
+    expect(await f.session.restoreWorkspace(id, 1, 1)).toBe(false)
+    expect(f.session.status).toMatchObject({
+      conflict: true,
+      conflictSource: 'workspace',
+      error: '历史列表已过期，请刷新后再恢复；当前画布已保留',
+    })
+    f.session.clearHistoryConflict()
+    expect(f.session.status).toMatchObject({ conflict: false })
+    expect(f.session.status.error).toBeUndefined()
+    f.rename('After refresh')
+    expect(await f.session.save()).toBe(true)
+    expect(f.rows.get(id)?.name).toBe('After refresh')
   })
 
   it('clears a stale undo stack when restoring the history of an inactive tab', async () => {

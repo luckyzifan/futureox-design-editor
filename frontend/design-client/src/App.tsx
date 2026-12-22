@@ -1048,7 +1048,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       pan && editor.state.tool==='hand' && !!target.closest('[data-testid="canvas"]') &&
       !target.closest('button,input,select,textarea,[contenteditable="true"]'))
   const [desktopPrompt, setDesktopPrompt] = useState<{
-    reason: LeaveReason; targetName?: string; resolve: (decision: LeaveDecision) => void
+    reason: LeaveReason; targetName?: string; targetRevision?: number; resolve: (decision: LeaveDecision) => void
   } | null>(null)
   const desktopSessionRef = useRef<DesktopSession | undefined>(undefined)
   const [desktopSession] = useState(() => {
@@ -1058,6 +1058,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
       (reason) => new Promise<LeaveDecision>((resolve) => setDesktopPrompt({
         reason,
         targetName: desktopSessionRef.current?.pendingLeaveDocumentName,
+        targetRevision: desktopSessionRef.current?.pendingLeaveTargetRevision,
         resolve,
       })),
       next => {
@@ -3939,7 +3940,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
           } else await importDesignFile(f, importMode.current)
         }}
       />
-      {desktopPrompt && <DesktopLeaveDialog name={desktopPrompt.targetName ?? s.doc.name} reason={desktopPrompt.reason} onDecision={(decision) => {
+      {desktopPrompt && <DesktopLeaveDialog name={desktopPrompt.targetName ?? s.doc.name} reason={desktopPrompt.reason} targetRevision={desktopPrompt.targetRevision} onDecision={(decision) => {
         desktopPrompt.resolve(decision)
         setDesktopPrompt(null)
       }} />}
