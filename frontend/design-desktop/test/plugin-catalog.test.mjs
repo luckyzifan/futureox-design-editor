@@ -16,7 +16,7 @@ const SKETCH_URL = 'https://raw.githubusercontent.com/sketchplugins/plugin-direc
 const FIGMA_URL = 'https://raw.githubusercontent.com/figma/community-resources/main/plugins/README.md'
 const PUBLIC_ADDRESS = '93.184.216.34'
 const CATALOG_ERROR_CODES = [
-  'PLUGIN_CATALOG_NETWORK', 'PLUGIN_CATALOG_INVALID', 'PLUGIN_CATALOG_UNAVAILABLE',
+  'PLUGIN_CATALOG_NETWORK', 'PLUGIN_CATALOG_NETWORK_DENIED', 'PLUGIN_CATALOG_INVALID', 'PLUGIN_CATALOG_UNAVAILABLE',
   'PLUGIN_CATALOG_DOWNLOAD', 'PLUGIN_CATALOG_ARCHIVE', 'PLUGIN_CATALOG_MANIFEST',
   'PLUGIN_CATALOG_UNUSABLE', 'PLUGIN_CATALOG_CONFLICT', 'PLUGIN_CATALOG_LIMIT',
 ]
@@ -932,4 +932,38 @@ test('catalog error codes are localized in both interface languages without chan
     assert.notEqual(english.message, chinese.message)
   }
   assert.equal(resultError({ code: 'PLUGIN_NETWORK_DENIED' }, 'en').message, 'The plugin request is outside its network permissions.')
+})
+
+test('#4938 catalog loads under transparent-proxy 198.18.0.0/15 DNS and surfaces PLUGIN_CATALOG_NETWORK_DENIED distinctly when blocked by policy', async () => {
+  await withTempRoot(async root => {
+    const proxyCatalog = createPluginCatalog({
+      profileRoot: root,
+      lookup: async () => [{ address: '198.18.128.5', family: 4 }],
+      request(_address, _options, callback) {
+        return Object.assign(new EventEmitter(), {
+          end: () => callback(Object.assign(Readable.from([Buffer.from(figmaMarkdown({ title: 'Proxy Catalog' }), 'utf8')]), {
+            statusCode: 200,
+            headers: { 'content-type': 'text/markdown' },
+          })),
+        })
+      },
+    })
+    const listed = await proxyCatalog.list({ source: 'figma' })
+    assert.equal(listed.items.length, 1)
+    assert.equal(listed.items[0].title, 'Proxy Catalog')
+
+    const deniedCatalog = createPluginCatalog({
+      profileRoot: root,
+      lookup: async () => [{ address: '127.0.0.1', family: 4 }],
+      request() { throw new Error('must not connect to loopback') },
+    })
+    await assert.rejects(
+      () => deniedCatalog.list({ source: 'figma' }),
+      error => error.code === 'PLUGIN_CATALOG_NETWORK_DENIED',
+    )
+    const zhDenied = resultError({ code: 'PLUGIN_CATALOG_NETWORK_DENIED' }, 'zh-CN')
+    const zhNet = resultError({ code: 'PLUGIN_CATALOG_NETWORK' }, 'zh-CN')
+    assert.notEqual(zhDenied.message, zhNet.message)
+    assert.match(zhDenied.message, /安全策略|受限网段/)
+  })
 })

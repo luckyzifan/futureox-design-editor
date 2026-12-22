@@ -120,11 +120,14 @@ export type PluginHooks = {
 
 const BINARY_HOST_OPS = new Set(['imageCreate', 'base64Encode', 'base64Decode'])
 // Parameter input executes before the user elects to run the plugin. Only
-// these observation and local-listener operations are available in this phase.
+// these observation, hidden-UI message, timer, allowlisted fetch, and
+// local-listener operations are available in this phase (never visible UI or
+// document writes, #4933).
 const PARAMETER_DISCOVERY_OPS = new Set([
   'meta', 'listen', 'log', 'logClear', 'readDocument', 'readNode', 'children',
   'viewportRead', 'styleList', 'styleRead', 'collectionList', 'collectionRead',
-  'variableList', 'variableRead',
+  'variableList', 'variableRead', 'showUI', 'uiHide', 'uiClose', 'postMessage',
+  'timerSchedule', 'timerCancel', 'networkFetch',
 ])
 
 
@@ -147,6 +150,7 @@ export class PluginController {
   private cancelTimerWait: (() => void) | null = null
   private intervalWakeup: ReturnType<typeof setTimeout> | null = null
   private intervalTurnPending = false
+  private readonly uiMessageWaiters = new Set<() => void>()
   private readonly stopOnAbort = () => { queueMicrotask(() => this.close()) }
   private systemFaces: Promise<readonly import('./session').PluginSystemFontFace[] | null> | null = null
   private constructor(
@@ -160,6 +164,7 @@ export class PluginController {
     private readonly signal: AbortSignal | undefined,
     private readonly onError: PluginHooks['onError'],
     private readonly onPromptInput: PluginHooks['onPromptInput'],
+    private readonly parameterDiscovery: boolean,
   ) {
     this.runtime = runtime
     this.context = context
@@ -223,7 +228,7 @@ export class PluginController {
           sketchActionContext: hooks?.sketchActionContext,
           hooks,
         })
-        const controller = new PluginController(session, runtime, context, bundle.manifest.codegenPreferences ?? [], hooks?.fetch, effectiveDomains, hooks?.systemFonts, hooks?.signal, hooks?.onError, hooks?.onPromptInput)
+        const controller = new PluginController(session, runtime, context, bundle.manifest.codegenPreferences ?? [], hooks?.fetch, effectiveDomains, hooks?.systemFonts, hooks?.signal, hooks?.onError, hooks?.onPromptInput, parameterDiscovery)
         release = () => { session.abandonTurn(); controller.release() }
         const postMessagePayloadCap = Math.ceil(PLUGIN_LIMITS.messageBytes * 4 / 3) + 65536
         const host = context.newFunction('__host', (opHandle, payloadHandle) => {
@@ -236,6 +241,11 @@ export class PluginController {
             const limit = op === 'postMessage' ? postMessagePayloadCap : BINARY_HOST_OPS.has(op) ? PLUGIN_LIMITS.binaryPayloadBytes : PLUGIN_LIMITS.payloadBytes
             if (payloadText.length > limit) throw new PluginApiError('plugin_limit', 'Plugin payload is too large')
             const payload = JSON.parse(payloadText) as unknown
+            if (parameterDiscovery && op === 'showUI') {
+              const showPayload = payload && typeof payload === 'object' && !Array.isArray(payload) ? payload as Record<string, unknown> : null
+              if (showPayload?.visible !== false)
+                throw new PluginApiError('unsupported_api', 'Parameter suggestions can only open a hidden UI')
+            }
             const result = session.call(op, payload)
             // Successful host work is bounded by host-owned limits and is not
             // guest CPU; extend the execution slice for cooperative plugins.
@@ -507,7 +517,36 @@ export class PluginController {
     const json = JSON.stringify(packed)
     const limit = Math.ceil(PLUGIN_LIMITS.messageBytes * 4 / 3) + 65536
     if (json.length > limit) throw new PluginApiError('message_too_large', 'Plugin UI message is too large')
-    return this.dispatch(`globalThis.__deliverPluginMessage(JSON.parse(${JSON.stringify(json)}))`)
+    const pending = this.dispatch(`globalThis.__deliverPluginMessage(JSON.parse(${JSON.stringify(json)}))`)
+    if (pending) return pending.finally(() => this.notifyUiWaiters())
+    this.notifyUiWaiters()
+    return pending
+  }
+
+  private notifyUiWaiters() {
+    if (!this.uiMessageWaiters.size) return
+    const waiters = [...this.uiMessageWaiters]
+    this.uiMessageWaiters.clear()
+    for (const wake of waiters) wake()
+  }
+
+  private waitForUiMessage(deadline: number): Promise<void> {
+    const remaining = Math.max(0, Math.ceil(deadline - performance.now()))
+    if (remaining <= 0) return Promise.resolve()
+    return new Promise<void>(resolve => {
+      let done = false
+      const wake = () => {
+        if (done) return
+        done = true
+        clearTimeout(timer)
+        this.uiMessageWaiters.delete(wake)
+        this.signal?.removeEventListener('abort', wake)
+        resolve()
+      }
+      const timer = setTimeout(wake, remaining)
+      this.uiMessageWaiters.add(wake)
+      this.signal?.addEventListener('abort', wake, { once: true })
+    })
   }
 
   close() {
@@ -543,7 +582,7 @@ export class PluginController {
   private finishTurn() {
     if (!this.context) return
     this.session.flush()
-    if (!this.session.closed && !this.session.uiShown && !this.session.listening && !this.session.nextInterval())
+    if (!this.parameterDiscovery && !this.session.closed && !this.session.uiShown && !this.session.listening && !this.session.nextInterval())
       this.session.complete()
     if (this.session.closed) this.release()
     else this.scheduleInterval()
@@ -667,8 +706,23 @@ export class PluginController {
       const immediate = this.readGuestStringResult(result)
       if (immediate !== null) return immediate
       if (!this.context || this.session.closed) return null
-      if (this.session.hasNetwork() || this.session.hasFontJobs() || this.session.hasFontCatalogJobs() || this.session.hasExportJobs() || this.session.hasPromptJobs() || this.session.hasTimers() || this.session.hasStorageJobs()) {
-        await this.finishAsync(() => !this.promisePending(result))
+      const hasPendingHostJobs = () =>
+        this.session.hasNetwork() || this.session.hasFontJobs() || this.session.hasFontCatalogJobs() ||
+        this.session.hasExportJobs() || this.session.hasPromptJobs() || this.session.hasTimers() || this.session.hasStorageJobs()
+      const uiWaitDeadline = Math.min(this.turnDeadline, performance.now() + 8000)
+      for (;;) {
+        if (hasPendingHostJobs()) {
+          await this.finishAsync(() => !this.promisePending(result))
+        }
+        if (!this.context || this.session.closed) return null
+        this.drain()
+        this.observeIntervalResults()
+        const settled = this.readGuestStringResult(result)
+        if (settled !== null) return settled
+        if (!this.session.uiShown || this.signal?.aborted || performance.now() >= uiWaitDeadline) break
+        await this.waitForUiMessage(uiWaitDeadline)
+        if (!this.context || this.session.closed) return null
+        this.refreshCpuBudget()
       }
       if (!this.context || this.session.closed) return null
       this.drain()
@@ -957,6 +1011,7 @@ export class PluginController {
     const runtime = this.runtime
     this.context = null
     this.runtime = null
+    this.notifyUiWaiters()
     try { this.session.abandonTurn() } catch {}
     this.signal?.removeEventListener('abort', this.stopOnAbort)
     try { this.exportAbort.abort() } catch {}
@@ -1137,11 +1192,13 @@ export async function openPlugin(editor: Parameters<typeof createPluginSession>[
 }
 
 /** Load parameter handlers without starting the command or granting guest
- * writes, network, UI, storage, or file operations. Callers own the lifetime. */
+ * writes, visible UI, storage, or file operations. Hidden UI (`visible: false`)
+ * and allowlisted fetches are permitted so plugins such as Capital can supply
+ * parameter suggestions (#4933). Callers own the lifetime. */
 export async function openPluginParameterDiscovery(
   editor: Parameters<typeof createPluginSession>[0],
   bundle: PluginBundle,
-  hooks?: Pick<PluginHooks, 'command' | 'mode' | 'signal' | 'isModeCurrent'>,
+  hooks?: Pick<PluginHooks, 'command' | 'mode' | 'signal' | 'isModeCurrent' | 'onUi' | 'onPostMessage' | 'fetch' | 'onError'>,
 ) {
   const controller = await PluginController.open(bundle, editor, hooks, true)
   return {
@@ -1153,6 +1210,7 @@ export async function openPluginParameterDiscovery(
         item.name.length <= 512 && isPluginParameterValue(item.data))
       return { ...result, suggestions }
     },
+    deliver: (message: unknown) => controller.deliver(message),
     close: () => controller.close(),
   }
 }

@@ -6,6 +6,8 @@ import { detectCocoaScriptObjCSyntax } from './sketch-syntax'
 import type { PluginBundle, PluginCommand, PluginManifest } from './manifest'
 import { expandSketchCocoaImports } from './sketch-cocoa-imports'
 import { SKETCH_EVENTS_SHIM } from './sketch-events'
+import { SKETCH_BUFFER_SHIM } from './sketch-buffer'
+import { SKETCH_BLENDING_SOURCE } from './sketch-style-blending'
 import { SKETCH_COCOA_BRIDGE_SHIM } from './sketch-cocoa-bridge'
 import { SKETCH_PATH_SHIM } from './sketch-path-shim'
 import { SKETCH_LEGACY_FRAME_RESIZE_SOURCE } from './sketch-legacy-frame-resize'
@@ -770,9 +772,10 @@ function __createSketchRuntime(figma) {
     })
   }
 
-${SKETCH_RECTANGLE_SOURCE}  function applyStyleObject(node, styleObj) {
+${SKETCH_RECTANGLE_SOURCE}${SKETCH_BLENDING_SOURCE}  function applyStyleObject(node, styleObj) {
     if (!styleObj || typeof styleObj !== 'object') return
     if (typeof styleObj.opacity === 'number') node.opacity = Math.max(0, Math.min(1, styleObj.opacity))
+    if (styleObj.blendingMode !== undefined) node.blendMode = resolveSketchBlendingMode(styleObj.blendingMode)
     if (Array.isArray(styleObj.fills)) {
       node.fills = styleObj.fills.map(sketchFillToFigma)
     }
@@ -894,6 +897,7 @@ ${SKETCH_RECTANGLE_SOURCE}  function applyStyleObject(node, styleObj) {
     return new Proxy({}, {
       get: function (_t, prop) {
         if (prop === 'opacity') return node.opacity
+        if (prop === 'blendingMode') return FIGMA_TO_SKETCH_BLENDING[node.blendMode] || 'Normal'
         if (prop === 'fills') return makeLiveSketchFills(node)
         if (prop === 'borders') {
           return figmaFillsToSketch(node.strokes).map(function (border, index) {
@@ -1093,6 +1097,14 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       set parent(p) {
         const target = unwrapParent(p)
         if (target && typeof target.appendChild === 'function') target.appendChild(node)
+      },
+      getParentArtboard: function () {
+        for (let cur = node; cur && cur.type !== 'PAGE' && cur.type !== 'DOCUMENT'; cur = cur.parent) {
+          if (sketchTypeOf(cur) === 'Artboard' || sketchTypeOf(cur) === 'SymbolMaster') return wrapLayer(cur)
+        }
+      },
+      getParentPage: function () {
+        for (let cur = node; cur && cur.type !== 'DOCUMENT'; cur = cur.parent) if (cur.type === 'PAGE') return wrapPage(cur)
       },
       get index() { return host('readSketchLayerIndex', { id: node.id }) },
       set index(index) { host('setSketchLayerIndex', { id: node.id, index: index }) },
@@ -2130,7 +2142,6 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
     if (typeof opts.name === 'string') node.name = opts.name
     if (opts.frame) applyFrame(node, opts.frame)
     if (typeof opts.hidden === 'boolean') node.visible = !opts.hidden
-    if (typeof opts.locked === 'boolean') node.locked = opts.locked
     if (opts.style) applyStyleObject(node, opts.style)
     if (opts.masksSiblings !== undefined || opts.maskMode !== undefined || opts.breaksMaskChain !== undefined) {
       const maskPayload = { id: node.id }
@@ -2147,6 +2158,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
         }
       }
     }
+    if (typeof opts.locked === 'boolean') node.locked = opts.locked
     if (opts.selected) {
       const cur = (figma.currentPage.selection || []).slice()
       cur.push(node)
@@ -2350,6 +2362,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
     FillType: { Color: 'Color', Gradient: 'Gradient', Pattern: 'Pattern' },
     GradientType: { Linear: 'Linear', Radial: 'Radial', Angular: 'Angular' },
     PatternFillType: { Fill: 'Fill', Fit: 'Fit', Stretch: 'Stretch', Tile: 'Tile' },
+    BlendingMode: SKETCH_BLENDING_MODE_ENUM,
   }
 
   const ScaleOrigin = {
@@ -2767,6 +2780,7 @@ export function buildSketchPluginBundle(
   const supplier = parsed.commands[0].supplierActions
   const commandsJson = JSON.stringify(parsed.commands)
   const main = `${SKETCH_EVENTS_SHIM}
+${SKETCH_BUFFER_SHIM}
 ${SKETCH_COCOA_BRIDGE_SHIM}
 ${SKETCH_RUNTIME_SHIM}
 ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
@@ -2776,6 +2790,8 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
   const __childProcess = __createSketchChildProcess(host)
   const __fs = __createSketchFs(host)
   const __events = __createSketchEvents()
+  const __buffer = __createSketchBuffer()
+  if (typeof globalThis.Buffer === 'undefined') globalThis.Buffer = __buffer.Buffer
   const __builtins = Object.assign(Object.create(null), {
     'sketch': __rt.sketch,
     'sketch/dom': __rt.dom,
@@ -2784,6 +2800,8 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
     'sketch/async': __rt.async,
     'events': __events,
     'node:events': __events,
+    'buffer': __buffer,
+    'node:buffer': __buffer,
     'util': __createSketchUtil(),
     'path': __createSketchPath(),
     '@skpm/child_process': __childProcess,

@@ -746,21 +746,33 @@ export function createPluginUiHost({
       navigationPolicies.set(opened, navigation)
       pendingPosts.set(opened, [])
       opened.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+      let pendingAuthorizedNavigation = false
+      let settleLoad = null
+      let failLoad = null
       opened.webContents.on('will-navigate', (event, legacyUrl) => {
         const { url: nextUrl, isMainFrame } = frameEventInfo(event, legacyUrl)
-        if (isMainFrame && navigation.allows(nextUrl)) return
+        if (isMainFrame && navigation.allows(nextUrl)) {
+          pendingAuthorizedNavigation = true
+          return
+        }
         if (isMainFrame) blockedNavigations.add(opened)
         event.preventDefault()
       })
       opened.webContents.on('will-frame-navigate', (event, legacyUrl) => {
         const { url: nextUrl, isMainFrame } = frameEventInfo(event, legacyUrl)
-        if (isMainFrame && navigation.allows(nextUrl)) return
+        if (isMainFrame && navigation.allows(nextUrl)) {
+          pendingAuthorizedNavigation = true
+          return
+        }
         if (isMainFrame) blockedNavigations.add(opened)
         event.preventDefault()
       })
       opened.webContents.on('will-redirect', (event, legacyUrl) => {
         const { url: nextUrl, isMainFrame } = frameEventInfo(event, legacyUrl)
-        if (isMainFrame && navigation.allows(nextUrl)) return
+        if (isMainFrame && navigation.allows(nextUrl)) {
+          pendingAuthorizedNavigation = true
+          return
+        }
         if (isMainFrame) blockedNavigations.add(opened)
         event.preventDefault()
       })
@@ -779,7 +791,19 @@ export function createPluginUiHost({
         if (isMainFrame === false) return
         if (navigation.allows(nextUrl)) urls.set(opened, nextUrl)
       })
-      opened.webContents.on('did-finish-load', () => flushPending(opened))
+      opened.webContents.on('did-finish-load', () => {
+        pendingAuthorizedNavigation = false
+        flushPending(opened)
+        settleLoad?.()
+      })
+      opened.webContents.on('did-fail-load', (_event, errorCode, _description, _validatedUrl, isMainFrame) => {
+        if (isMainFrame === false) return
+        // Chromium aborts (-3) the superseded initial data: load when an
+        // authorized main-frame navigation starts before load completion (#4957).
+        if (errorCode === -3 && pendingAuthorizedNavigation && !blockedNavigations.has(opened)) return
+        pendingAuthorizedNavigation = false
+        failLoad?.()
+      })
       opened.on('closed', () => {
         const cancelLoad = loadCancels.get(opened)
         loadCancels.delete(opened)
@@ -816,6 +840,16 @@ export function createPluginUiHost({
         const fail = error => {
           if (finish(error)) reportError?.('plugin-ui-load')
         }
+        settleLoad = () => finish(null)
+        failLoad = () => {
+          if (settled) return
+          const blocked = blockedNavigations.has(opened)
+          fail(pluginUiLoadError(
+            blocked ? 'PLUGIN_UI_NAVIGATION_BLOCKED' : 'PLUGIN_UI_LOAD_FAILED',
+            blocked ? 'Plugin UI navigation was blocked by host policy' : 'Plugin UI failed to load',
+          ))
+          if (!opened.isDestroyed()) forceCloseWindow(opened)
+        }
         loadCancels.set(opened, error => finish(error))
         timer = setTimeout(() => {
           fail(pluginUiLoadError('PLUGIN_UI_LOAD_TIMEOUT', 'Plugin UI failed to load within the host timeout'))
@@ -832,13 +866,10 @@ export function createPluginUiHost({
           .then(() => {
             flushPending(opened)
             finish(null)
-          }, () => {
-            const blocked = blockedNavigations.has(opened)
-            fail(pluginUiLoadError(
-              blocked ? 'PLUGIN_UI_NAVIGATION_BLOCKED' : 'PLUGIN_UI_LOAD_FAILED',
-              blocked ? 'Plugin UI navigation was blocked by host policy' : 'Plugin UI failed to load',
-            ))
-            if (!opened.isDestroyed()) forceCloseWindow(opened)
+          }, error => {
+            const isAborted = error?.code === 'ERR_ABORTED' || error?.errno === -3 || /\bERR_ABORTED\b|\(-3\)/.test(String(error?.message ?? ''))
+            if (isAborted && pendingAuthorizedNavigation && !blockedNavigations.has(opened)) return
+            failLoad()
           })
       })
     },
