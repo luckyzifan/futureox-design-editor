@@ -3,6 +3,7 @@ import type { PluginCodegenPreferences, PluginCodegenUnit } from './session-jobs
 import { createSketchDateFormat } from './sketch-date-format'
 import { collectParents, createSnapshotParentFinder } from './document-tree'
 import { sketchTextFragments } from './sketch-text-fragments'
+import { readSketchBoundTextStyle, readSketchLegacyTextStyles } from './sketch-legacy-text-styles'
 import type { PluginPromptRequest, PluginPromptResult, PluginPromptJob, PluginSystemFontFace, PluginSystemFonts, PluginFontJob, PluginExportJob, PluginUiState, PluginCodegenSection, PluginCodegenOutput, PluginCodegenTarget } from './session-jobs'
 export type { PluginPromptRequest, PluginPromptResult, PluginPromptJob, PluginSystemFontFace, PluginSystemFonts, PluginFontJob, PluginExportJob, PluginUiState, PluginCodegenSection, PluginCodegenOutput, PluginCodegenTarget } from './session-jobs'
 import { requireSketchTextSpacing, sketchTextSpacing, sketchTextSpacingExtension, sketchTextSpacingStyle } from './sketch-text-spacing'
@@ -3254,16 +3255,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         markCommandsDirty()
         return null
       }
-      if (op === 'readSketchTextSharedStyle') {
+      if (op === 'readSketchTextSharedStyle' || op === 'readSketchLegacyTextStyles') {
         if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
-        const key = shortText(body.id, 'id', 80)
         const doc = stagedView().document
-        const layer = Object.hasOwn(doc.nodes, key) ? doc.nodes[key] : undefined
-        const id = layer?.kind === 'text' ? layer.styleRefs?.textStyle : undefined
-        const styles = doc.designSystem?.styles
-        const style = id && styles && Object.hasOwn(styles, id) ? styles[id] : undefined
-        if (!id || style?.kind !== 'text') return null
-        return { id, name: style.name, styleType: 'Text' }
+        return op === 'readSketchLegacyTextStyles' ? readSketchLegacyTextStyles(doc) : readSketchBoundTextStyle(doc, shortText(body.id, 'id', 80))
       }
       const sketchPath = handleSketchPathHostOp(op, body, { sketchCompatibility: options.sketchCompatibility === true, stagedDocument: () => stagedView().document })
       if (sketchPath.handled) return sketchPath.value
