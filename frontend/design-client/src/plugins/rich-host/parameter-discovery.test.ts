@@ -3,6 +3,7 @@ import { Editor } from '../../engine'
 import { blank, node } from '../../model'
 import { openPlugin, openPluginParameterDiscovery } from './runtime'
 import { parsePluginManifest, type PluginBundle } from './manifest'
+import { PLUGIN_LIMITS } from './limits'
 
 const editors: Editor[] = []
 afterEach(() => { for (const e of editors.splice(0)) e.dispose() })
@@ -97,6 +98,26 @@ it('fails closed for rejected or never-settling async input handlers',async()=>{
     await expect(x.suggest('country','reject')).rejects.toThrow(/suggestion lookup failed/)
     await expect(x.suggest('country','hang')).rejects.toThrow(/did not finish/)
     expect((await x.suggest('country','ok')).suggestions).toEqual([{name:'Ok',data:'Ok'}])
+  } finally { x.close() }
+})
+
+it('gives each suggestion request an independent bounded host-call budget',async()=>{
+  const perRequest=PLUGIN_LIMITS.hostCalls/2+1
+  const { e, bundle } = fixture(`
+    figma.parameters.on('input', ({query,result}) => {
+      const calls=query==='overflow'?${PLUGIN_LIMITS.hostCalls+1}:${perRequest}
+      for(let i=0;i<calls;i++) figma.getNodeById('missing')
+      result.setSuggestions([query])
+    })
+  `)
+  const x=await openPluginParameterDiscovery(e,bundle)
+  try {
+    for(const query of ['L','La','Label'])
+      expect((await x.suggest('name',query)).suggestions).toEqual([{name:query,data:query}])
+    await expect(x.suggest('name','overflow')).rejects.toMatchObject({
+      code:'plugin_limit',message:`Plugin exceeded ${PLUGIN_LIMITS.hostCalls} host calls`,
+    })
+    expect((await x.suggest('name','Recovered')).suggestions).toEqual([{name:'Recovered',data:'Recovered'}])
   } finally { x.close() }
 })
 

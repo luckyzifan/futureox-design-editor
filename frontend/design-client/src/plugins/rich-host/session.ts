@@ -2413,7 +2413,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       suspendedPrompt = null
       return request
     },
-    limits: hostLimits,
+    limits: hostLimits, beginParameterSuggestion() { calls = 0 },
     base64EncodeBytes(bytes: Uint8Array): string {
       assertCallable()
       if (bytes.byteLength > hostLimits.base64Bytes) throw new PluginApiError('plugin_limit', 'base64Encode input is too large')
