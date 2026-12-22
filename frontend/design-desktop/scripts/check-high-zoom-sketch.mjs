@@ -7,13 +7,15 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { electronAppDirectory, electronLaunchArgs, normalizeElectronAppPath } from './lib/electron-app-path.mjs'
 import { assertCurrentDesktopBuild } from './build-inputs.mjs'
-import { acceptExactCpuFallback, acceptStrictHostCpu, assertNativeZoomFrame, describeAcceptedZoomFrame, exactFrameTimeoutMs, waitForNativeZoomFrame, zoomReplayTargets } from './lib/high-zoom-contract.mjs'
+import { acceptExactCpuFallback, acceptStrictHostCpu, assertNativeZoomFrame, describeAcceptedZoomFrame, exactFrameTimeoutMs, summarizeMotionTrace, waitForNativeZoomFrame, wheelZoomStepDelta, zoomReplayTargets } from './lib/high-zoom-contract.mjs'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
 
 const desktop = electronAppDirectory(import.meta.url)
 const cliArgs = process.argv.slice(2)
 const option = name => cliArgs.find(arg => arg.startsWith(`--${name}=`))?.slice(name.length + 3)
-const zoomReplay = cliArgs.includes('--zoom-replay')
+const revisit = cliArgs.includes('--zoom-revisit')
+const traceImages = cliArgs.includes('--trace-image-uploads')
+const zoomReplay = cliArgs.includes('--zoom-replay') || revisit
 const editAfterZoom = cliArgs.includes('--edit-after-zoom')
 const acceptCpuFallback = acceptExactCpuFallback(cliArgs)
 const acceptStrictCpu = acceptStrictHostCpu(cliArgs)
@@ -21,6 +23,7 @@ const detailTimeoutMs = exactFrameTimeoutMs(acceptCpuFallback, acceptStrictCpu)
 if (cliArgs.includes('--help')) {
   console.log('node scripts/check-high-zoom-sketch.mjs --fixture=/absolute/file.sketch [--output=/absolute/directory] [--application=/absolute/app] [--layer-name=exact-layer-name] [--zoom-replay] [--edit-after-zoom] [--measure-motion] [--motion-only] [--accept-cpu-fallback] [--accept-strict-cpu]')
   console.log('--zoom-replay checks 32→1/2/3/4/5 readiness; --edit-after-zoom additionally requires --layer-name and checks X edit + undo at each low zoom. DOM publication and screenshots are not an independent pixel oracle.')
+  console.log('--zoom-revisit alternates 1×, 32× and 2× to exercise warm camera returns. --trace-image-uploads enables bounded worker samples during this run.')
   process.exit(0)
 }
 assert.ok(!editAfterZoom || (zoomReplay && option('layer-name')), '--edit-after-zoom requires --zoom-replay and --layer-name')
@@ -33,7 +36,7 @@ const application = normalizeElectronAppPath(option('application') || desktop)
 const requireClient = createRequire(path.join(application, '../design-client/package.json'))
 const electron = createRequire(path.join(application, 'package.json'))('electron')
 const { _electron } = requireClient('playwright')
-const report = { status: 'running', scope: 'Real Electron input and published renderer readiness contracts; screenshots retained for separate pixel review', pixelAcceptance: 'not-run', overallVisualAcceptance: 'incomplete-without-independent-pixel-oracle', profile: { zoomReplay, editAfterZoom }, fixture: path.basename(fixture), steps: [], errors: [] }
+const report = { status: 'running', scope: 'Real Electron input and published renderer readiness contracts; screenshots retained for separate pixel review', pixelAcceptance: 'not-run', overallVisualAcceptance: 'incomplete-without-independent-pixel-oracle', profile: { zoomReplay, editAfterZoom, revisit, traceImages }, fixture: path.basename(fixture), steps: [], errors: [] }
 const save = () => writeFile(path.join(output, 'result.json'), JSON.stringify(report, null, 2))
 const scratch = await createTestScratch('srcab-')
 let app, child
@@ -41,9 +44,13 @@ try {
   await assertCurrentDesktopBuild(application)
   app = await _electron.launch({
     executablePath: electron,
-    args: electronLaunchArgs(application, ['--desktop-isolated-profile']), cwd: application, env: scratch.environment(), chromiumSandbox: true, timeout: 45000,
+    args: electronLaunchArgs(application, ['--desktop-isolated-profile']), cwd: application, env: scratch.environment(traceImages ? { ...process.env, CORE_RENDER_DIAGNOSTICS: 'detail' } : process.env), chromiumSandbox: true, timeout: 45000,
   })
   child = app.process()
+  if (traceImages) {
+    const { observeUploads } = await import('./lib/zoom-upload-samples.mjs')
+    report.uploadSamples = observeUploads(child.stdout)
+  }
   const page = await app.firstWindow({ timeout: 20000 })
   await app.evaluate(({ BrowserWindow }) => {
     const window = BrowserWindow.getAllWindows().find(window => window.webContents.getURL().startsWith('design-app:'))
@@ -66,14 +73,14 @@ try {
     presentation: [...document.querySelectorAll('.kernel-presentation')].map(node => ({ ...node.dataset })),
     compositor: [...document.querySelectorAll('.kernel-compositor')].map(node => ({ ...node.dataset })),
   }))
-  const settle = async (label, zoom, afterRevision) => {
-    const { current, ms } = await waitForNativeZoomFrame(page, { zoom, afterRevision, timeoutMs: detailTimeoutMs, acceptCpuFallback, acceptStrictCpu })
+  const settle = async (label, zoom, afterRevision, { zoomTolerance = 0 } = {}) => {
+    const { current, ms } = await waitForNativeZoomFrame(page, { zoom, zoomTolerance, afterRevision, timeoutMs: detailTimeoutMs, acceptCpuFallback, acceptStrictCpu })
     const summary = describeAcceptedZoomFrame(current)
     const step = { label, milliseconds: ms, ...(summary ? { presentationBackend: summary.presentationBackend, fallbackPhase: summary.fallbackPhase, fallbackReason: summary.fallbackReason } : {}), state: current }
     report.steps.push(step)
     await page.screenshot({ path: path.join(output, `${label}.png`) })
     await save()
-    assertNativeZoomFrame(current, { zoom, afterRevision, acceptCpuFallback, acceptStrictCpu })
+    assertNativeZoomFrame(current, { zoom, zoomTolerance, afterRevision, acceptCpuFallback, acceptStrictCpu })
     console.log(JSON.stringify({ label, milliseconds: step.milliseconds, presentationBackend: summary?.presentationBackend, status: current.status }))
     return current
   }
@@ -93,12 +100,17 @@ try {
   if (process.argv.includes('--measure-motion')) {
     await page.evaluate(() => {
       window.__zoomTrace = []; window.__zoomRecording = true
-      let previous = performance.now()
+      // Compute consecutive rAF frame intervals starting from the 2nd callback
+      // so the first sample never compares a vsync timestamp against an earlier
+      // performance.now() call (#5049).
+      let previous = null
       const tick = now => {
         if (!window.__zoomRecording) return
-        const tile = document.querySelector('.kernel-tiles'), frame = document.querySelector('.kernel-presentation')
-        window.__zoomTrace.push({ milliseconds: now - previous, zoom: Number(tile?.dataset.requestedCameraZoom),
-          cameraLag: Math.abs(Number(frame?.dataset.requestedCameraX) - Number(frame?.dataset.visualCameraX)) })
+        if (previous !== null) {
+          const tile = document.querySelector('.kernel-tiles'), frame = document.querySelector('.kernel-presentation')
+          window.__zoomTrace.push({ milliseconds: now - previous, zoom: Number(tile?.dataset.requestedCameraZoom),
+            cameraLag: Math.abs(Number(frame?.dataset.requestedCameraX) - Number(frame?.dataset.visualCameraX)) })
+        }
         previous = now; requestAnimationFrame(tick)
       }
       requestAnimationFrame(tick)
@@ -108,20 +120,18 @@ try {
     await page.keyboard.down('Control')
     const snapshotInitial = await state()
     const initial = Number(snapshotInitial.presentation[0]?.requestedCameraZoom ?? snapshotInitial.tiles[0]?.requestedCameraZoom)
-    const delta = -Math.log(32 / initial) / .003 / 60
+    // Max zoom is 256×, not 32×; send exact wheel steps to 32× without an extra -1 overshoot (#5049).
+    const delta = wheelZoomStepDelta(initial, 32, 60)
     for (let i = 0; i < 60; i++) { await page.mouse.wheel(0, delta); await new Promise(resolve => setTimeout(resolve, 16)) }
-    // Cross the upper bound so a floating accumulation cannot stop one ulp
-    // below the exact 32x camera while the UI already rounds to "3200%".
-    await page.mouse.wheel(0, -1)
     await page.keyboard.up('Control')
     const trace = await page.evaluate(() => { window.__zoomRecording = false; return window.__zoomTrace })
-    const times = trace.map(frame => frame.milliseconds).sort((a, b) => a - b)
-    report.motion = { kind: 'main-thread-rAF-during-real-wheel-input', frames: times.length,
-      p50: times[Math.floor(times.length * .5)], p95: times[Math.floor(times.length * .95)],
-      max: times.at(-1), over33ms: times.filter(value => value > 33.5).length, trace }
+    const summary = summarizeMotionTrace(trace)
+    report.motion = { kind: 'main-thread-rAF-during-real-wheel-input', ...summary }
     console.log(JSON.stringify({ motion: { ...report.motion, trace: undefined } }))
     if (process.argv.includes('--motion-only')) { report.status = 'diagnostic-only'; await save(); }
-    else await settle('motion-settled-3200', 32)
+    // Verify wheel-motion convergence at its continuous float endpoint separately from
+    // the exact 3200% spinbutton frame check in the replay loop below (#5049).
+    else await settle('motion-settled-3200', 32, undefined, { zoomTolerance: 0.05 })
   }
   if (!cliArgs.includes('--motion-only')) {
     const renderedRevision = snapshot => {
@@ -147,7 +157,7 @@ try {
       await settle(`undo-after-zoom-${zoom}`, zoom, renderedRevision(edited))
       assert.equal(Number(await x.inputValue()), oldX, 'Undo did not restore the edited value')
     }
-    const targets = zoomReplayTargets(zoomReplay)
+    const targets = revisit ? [1, 32, 2, 32, 1, 32, 2, 32, 1, 32, 2, 32, 1] : zoomReplayTargets(zoomReplay)
     for (const [index, zoom] of targets.entries()) {
       const percent = zoom * 100
       const menu = page.getByLabel('缩放与视图设置')
@@ -161,6 +171,8 @@ try {
       if (editAfterZoom && zoom <= 5) await editAndUndo(zoom, settled)
     }
   }
+  // Let the final 250 ms diagnostic batch arrive outside the measured steps.
+  if (traceImages) await new Promise(resolve => setTimeout(resolve, 300))
   assert.equal(report.errors.length, 0, report.errors.join('\n'))
   report.status = process.argv.includes('--motion-only') ? 'diagnostic-only' : 'readiness-contracts-passed'
 } catch (error) {

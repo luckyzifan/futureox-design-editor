@@ -2,7 +2,7 @@ import { afterEach, beforeAll, expect, test, vi } from 'vitest'
 import { readFile } from 'node:fs/promises'
 import { blank, node } from './model'
 import { emptySystem } from './design-system'
-import { exportImage, exportPngBatch, targetBounds } from './export'
+import { exportImage, exportPngBatch, MAX_RASTER_BATCH_PIXELS, targetBounds } from './export'
 import { initializePicking, kernelExportPlan } from './kernel/picking'
 import type { KernelOptions } from './kernel/client'
 import { VectorEngine } from './generated/design-kernel/design_kernel'
@@ -226,10 +226,16 @@ test('invalid and aggregate over-budget requests allocate no workers', async () 
   for (const scales of [[], [1, 1], [NaN], [0], [129]]) {
     await expect(exportPngBatch(doc, page, scales)).rejects.toThrow()
   }
+  const scales = [1, 2, 3]
+  const scaleArea = scales.reduce((sum, scale) => sum + scale * scale, 0)
+  const side = Math.floor(Math.sqrt(MAX_RASTER_BATCH_PIXELS / scaleArea)) + 1
+  // Each individual export fits; only the aggregate must be rejected before allocation.
+  expect(side * side * 9).toBeLessThan(MAX_RASTER_BATCH_PIXELS)
+  expect(side * side * scaleArea).toBeGreaterThan(MAX_RASTER_BATCH_PIXELS)
   await expect(
-    exportPngBatch(doc, page, [1, 2, 3], {
+    exportPngBatch(doc, page, scales, {
       kind: 'slice',
-      bounds: { x: 0, y: 0, width: 2200, height: 2200 },
+      bounds: { x: 0, y: 0, width: side, height: side },
     }),
   ).rejects.toThrow('批量')
   expect(workers).toHaveLength(0)

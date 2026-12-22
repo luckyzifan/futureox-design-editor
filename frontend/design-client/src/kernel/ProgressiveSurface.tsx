@@ -1640,7 +1640,7 @@ export function ProgressiveSurfaceImpl(
     translationRefinement.update()
     translationCoverage.current = undefined
     nativeNavigationHandoff.stopWaiting()
-    coverageRetention.current.trim(contract.revision, displayBudget)
+    coverageRetention.current.trim(contract.revision, displayBudget, tileRef.current)
     const previousView = previousFillView.current
     previousFillView.current = view
     if (coverageDirection.current.contract !== contract) coverageDirection.current = { contract, zoomOut: false }
@@ -2180,8 +2180,7 @@ export function ProgressiveSurfaceImpl(
       focus?: SurfaceProps['overview'],
       clippedCommit = false, deferPrefetch = false, allowWholeViewport = false) => {
       const orderVisibleWork = (tiles: RasterTile[], priorities?: Map<RasterTile, import('./tile-cache').TileFillPriority>) => {
-        const residents = [...tileRef.current.values()].filter(tile => tile.document === doc &&
-          tile.revision === contract.revision && ready.current.has(tile.key))
+        const residents = validCoverage()
         if (!focus) return prioritizeUncoveredTiles(tiles, residents, viewport, priorities)
         const { onScreen, offScreen } = prioritizeTileFill(tiles, focus)
         return prioritizeUncoveredTiles([...onScreen, ...offScreen], residents, focus, priorities)
@@ -2461,7 +2460,9 @@ export function ProgressiveSurfaceImpl(
           // a later batch must beat already-covered center refinement. Keep
           // the submit-time residency check for tiles delivered while waiting
           // on the mailbox, and leave the shared prepare/halo extent intact.
-          const ordered = orderVisibleWork(tiles)
+          // A single batch is ranked inside the mailbox against fresh
+          // residents. Avoid doing the same union sweep before waiting.
+          const ordered = tiles.length <= batch ? tiles : orderVisibleWork(tiles)
           for (let i = 0; i < ordered.length && current(); i += batch)
             await submitChunk(ordered.slice(i, i + batch))
         },

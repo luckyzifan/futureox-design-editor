@@ -62,6 +62,7 @@ import {
   layerExportEncoder,
   layerExportFormatLabel,
   layerExportFormatOptions,
+  layerExportNamingSetting,
   matchingExportScalePreset,
   nextFigmaExportSuffix,
 } from './layer-export-choices'
@@ -150,6 +151,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
   const [openOptionsId, setOpenOptionsId] = useState<string | null>(null)
   const [showLivePreview, setShowLivePreview] = useState(false)
   const [livePreview, setLivePreview] = useState<{ url: string; width?: number; height?: number; label?: string } | null>(null)
+  const [livePreviewError, setLivePreviewError] = useState<string | null>(null)
   const livePreviewUrl = useRef<string | null>(null)
   const desktop = desktopBridge()
   const hasNativeSave = Boolean(desktop?.saveExportFile)
@@ -218,6 +220,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
     if (!showLivePreview || !hasSettings) {
       revokeLive()
       setLivePreview(null)
+      setLivePreviewError(null)
       return
     }
     const settings = node.exportSettings || []
@@ -225,20 +228,24 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
     if (firstIndex < 0) {
       revokeLive()
       setLivePreview(null)
+      setLivePreviewError(SKETCH_EPS_REASON)
       return
     }
     const setting = settings[firstIndex]
     if (!setting) {
       revokeLive()
       setLivePreview(null)
+      setLivePreviewError(null)
       return
     }
     const size = readSketchExportSize(editor.state.doc, node, firstIndex)
     if (size.value === 0) {
       revokeLive()
       setLivePreview(null)
+      setLivePreviewError('包含仅用于 Sketch 往返的格式或零倍率设置；请改用可执行格式和正倍率')
       return
     }
+    setLivePreviewError(null)
     let active = true
     let timer: ReturnType<typeof setTimeout> | undefined
     let controller: AbortController | undefined
@@ -252,8 +259,8 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
           if (!active || signal.aborted) return
           const format = layerExportEncoder(setting.format, figmaMode)
           const row = readLayerExportOptions(editor.state.doc, node, firstIndex)
-          const target = (!row.contentsOnly || row.useAbsoluteBounds)
-            ? layerExportTarget(editor.state.doc, editor.state.page, node, firstIndex)
+          const target = (node.kind === 'slice' || !row.contentsOnly || row.useAbsoluteBounds)
+            ? layerExportTarget(editor.state.doc, editor.state.page, node, firstIndex, figmaMode)
             : layerPresetTarget(editor.state.doc, node, setting, figmaMode)
           const box = rasterExportBounds(editor.state.doc, editor.state.page, target, format)
           const scale = sketchExportScale(size, box)
@@ -297,11 +304,13 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
           revokeLive()
           const url = URL.createObjectURL(blob)
           livePreviewUrl.current = url
+          setLivePreviewError(null)
           setLivePreview({ url, width: outW, height: outH, label: `${outW} × ${outH}` })
-        } catch {
-          if (active) {
+        } catch (error) {
+          if (active && !signal.aborted) {
             revokeLive()
             setLivePreview(null)
+            setLivePreviewError(error instanceof Error ? error.message : String(error))
           }
         }
       })()
@@ -391,8 +400,8 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
         const format = layerExportEncoder(setting.format, figmaMode)
         if (format === 'eps') throw new Error(SKETCH_EPS_REASON)
         const rowOpts = readLayerExportOptions(request.document, layer, i)
-        const target = (!rowOpts.contentsOnly || rowOpts.useAbsoluteBounds)
-          ? layerExportTarget(request.document, request.page, layer, i)
+        const target = (layer.kind === 'slice' || !rowOpts.contentsOnly || rowOpts.useAbsoluteBounds)
+          ? layerExportTarget(request.document, request.page, layer, i, figmaMode)
           : layerPresetTarget(request.document, layer, setting, figmaMode)
         const box = rasterExportBounds(request.document, request.page, target, format)
         const size = readSketchExportSize(request.document, layer, i)
@@ -467,7 +476,7 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
         if (pixels && rawAsset.width && rawAsset.height) remaining += pixels - rawAsset.width * rawAsset.height
         if(!request.isCurrent())throw new Error('导出已取消：图层或文档已变化')
         const affixMode = readSketchExportAffixMode(request.document, layer, settingIndex)
-        const naming = size.unit === 'x' && !(figmaMode && (format === 'svg' || format === 'pdf-vector')) ? setting : { ...setting, scale: 1 }
+        const naming = layerExportNamingSetting(setting, size, figmaMode, format)
         const name=formatLayerExportPath(layer.name,naming,affixMode)
         const url=URL.createObjectURL(blob);urls.current.push(url)
         if(next.some(p=>p.name.normalize('NFC').toLowerCase()===name.normalize('NFC').toLowerCase()))throw new Error('导出设置生成了同名文件，请填写不同后缀')
@@ -868,7 +877,12 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
             })
           }
           return <div className="node-export-options-popover" role="group" aria-label={indexed('导出选项面板', 'Export options panel', i)}>
-            {(supportsLayerRasterRegion(setting.format) || node.kind === 'slice') && <label className="check-row">
+            {node.kind === 'slice' && <label className="check-row">
+              <input type="checkbox" checked={rowOptions.includePageBackground} disabled={busy || exportLocked}
+                onChange={e => patchRow({ includePageBackground: e.currentTarget.checked })} />
+              {tr('包含背景色')}
+            </label>}
+            {node.kind !== 'slice' && supportsLayerRasterRegion(setting.format) && <label className="check-row">
               <input type="checkbox" checked={rowOptions.contentsOnly} disabled={busy || exportLocked}
                 onChange={e => patchRow({ contentsOnly: e.currentTarget.checked })} />
               {en ? 'Ignore overlapping layers' : '忽略重叠图层'}
@@ -1086,6 +1100,10 @@ export function NodeExportPanel({editor,node,figmaMode:figmaModeProp}:{editor:Ed
                 </div>
                 {livePreview.label && <span className="muted">{livePreview.label}</span>}
               </>
+            ) : livePreviewError ? (
+              <p className="muted node-export-live-preview-error" role="alert" data-testid="node-export-live-preview-error">
+                {present(livePreviewError)}
+              </p>
             ) : <span className="muted">{en ? 'Rendering preview…' : '正在生成预览…'}</span>}
           </div>
         )}

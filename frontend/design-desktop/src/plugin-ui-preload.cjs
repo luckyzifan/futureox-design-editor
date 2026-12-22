@@ -86,24 +86,32 @@ if (window.top === window && (pluginUiProtocol === 'data:' || pluginUiProtocol =
   const NOTICE_TEXT = {
     en: {
       networkBlocked: 'Local sandbox policy blocked external network resources requested by this plugin UI.',
+      networkWildcardUnsupported: 'This plugin declares wildcard network access allowedDomains ["*"], which is not supported by the local host policy. External network requests were blocked.',
       dismiss: 'Dismiss',
     },
     'zh-CN': {
       networkBlocked: '本机离线沙箱策略已阻止此插件界面加载外部网络资源。',
+      networkWildcardUnsupported: '此插件声明了通配网络权限 allowedDomains ["*"]，本机宿主安全策略不支持通配域名，外部网络请求已被拒绝。',
       dismiss: '知道了',
     },
   }
-  let noticeBannerShown = false
-  const mountNoticeBanner = locale => {
-    if (noticeBannerShown || typeof document === 'undefined' || !document) return
+  let shownNoticeKind = null
+  let noticeHost = null
+  const mountNoticeBanner = (locale, kind) => {
+    if (typeof document === 'undefined' || !document) return
+    if (shownNoticeKind === kind || (shownNoticeKind === 'network-wildcard-unsupported' && kind === 'network-blocked')) return
     const attach = () => {
-      if (noticeBannerShown) return
+      if (shownNoticeKind === kind || (shownNoticeKind === 'network-wildcard-unsupported' && kind === 'network-blocked')) return
       const parent = document.body || document.documentElement
       if (!parent) return
-      noticeBannerShown = true
+      if (noticeHost) {
+        try { noticeHost.remove() } catch {}
+        noticeHost = null
+      }
+      shownNoticeKind = kind
       const copy = NOTICE_TEXT[locale] ?? NOTICE_TEXT['zh-CN']
       const host = document.createElement('div')
-      host.setAttribute('data-futureox-plugin-notice', 'network-blocked')
+      host.setAttribute('data-futureox-plugin-notice', kind)
       const shadow = host.attachShadow({ mode: 'closed' })
       const style = document.createElement('style')
       style.textContent = [
@@ -118,15 +126,16 @@ if (window.top === window && (pluginUiProtocol === 'data:' || pluginUiProtocol =
       bar.setAttribute('role', 'status')
       const msg = document.createElement('span')
       msg.className = 'msg'
-      msg.textContent = copy.networkBlocked
+      msg.textContent = kind === 'network-wildcard-unsupported' ? copy.networkWildcardUnsupported : copy.networkBlocked
       const closeBtn = document.createElement('button')
       closeBtn.type = 'button'
       closeBtn.className = 'btn'
       closeBtn.textContent = copy.dismiss
-      closeBtn.addEventListener('click', () => { host.remove() })
+      closeBtn.addEventListener('click', () => { host.remove(); if (noticeHost === host) noticeHost = null })
       bar.append(msg, closeBtn)
       shadow.append(style, bar)
       parent.append(host)
+      noticeHost = host
     }
     if (document.body || document.documentElement) attach()
     else window.addEventListener('DOMContentLoaded', attach, { once: true })
@@ -134,8 +143,8 @@ if (window.top === window && (pluginUiProtocol === 'data:' || pluginUiProtocol =
 
   ipcRenderer.on('design-desktop:plugin-ui-notice', (_event, value) => {
     if (!value || typeof value !== 'object') return
-    if (value.kind === 'network-blocked') {
-      mountNoticeBanner(Object.hasOwn(NOTICE_TEXT, value.locale) ? value.locale : 'zh-CN')
+    if (value.kind === 'network-blocked' || value.kind === 'network-wildcard-unsupported') {
+      mountNoticeBanner(Object.hasOwn(NOTICE_TEXT, value.locale) ? value.locale : 'zh-CN', value.kind)
     }
   })
 

@@ -25,8 +25,7 @@ export function findParentInDoc(doc: DesignDocument, id: string): { parentId?: s
   return lookupParent(doc, id, { parents: allParents(doc), pages: new Set(doc.pages.map(page => page.id)) })
 }
 
-/** Per-session topology cache for immutable authored/staged plugin snapshots.
- * Call `invalidate(doc)` whenever a mutable plugin draft mutates in place. */
+/** Per-session topology cache. Invalidate before a mutable draft is edited. */
 export function createSnapshotParentFinder() {
   const topology = new WeakMap<DesignDocument, SnapshotTopology>()
   const find = (doc: DesignDocument, id: string) => {
@@ -37,8 +36,5 @@ export function createSnapshotParentFinder() {
     }
     return lookupParent(doc, id, index)
   }
-  find.invalidate = (doc?: DesignDocument) => {
-    if (doc) topology.delete(doc)
-  }
-  return find
+  return Object.assign(find, { invalidate: (doc: DesignDocument) => topology.delete(doc) })
 }

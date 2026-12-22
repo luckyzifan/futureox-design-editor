@@ -15,7 +15,10 @@ pub struct WidthPoint {
 }
 
 pub fn validate(s: &Stroke) -> Result<(), String> {
-    if s.side_weights.as_deref().is_some_and(|ws| ws.iter().any(|w| !(0. ..=10000.).contains(w))) {
+    if s.side_weights
+        .as_deref()
+        .is_some_and(|ws| ws.iter().any(|w| !(0. ..=10000.).contains(w)))
+    {
         return Err("Invalid border side weights".into());
     }
     if !s.width.is_finite()
@@ -312,6 +315,8 @@ fn marker_back(marker: crate::stroke::Marker, width: f64) -> f64 {
     match marker {
         // Triangle base lies at -3w (narrows to shaft width at -0.866w): -2.5w seats flush inside.
         Marker::Triangle => width * 2.5,
+        // ReversedTriangle flat base lies at tip 0 (apex at -3w): -1.0w seats flush inside without poking past base.
+        Marker::ReversedTriangle => width * 1.0,
         // Arrow is an open 45° chevron meeting at tip (inner miter at -0.707w): -0.5w joins seamlessly.
         Marker::Arrow => width * 0.5,
         // Diamond, Square, and Circle extend to -1.5w behind tip: -1.0w seats flush without seams.
@@ -391,7 +396,10 @@ fn retracted_contours(cs: &[Contour], s: &Stroke) -> Vec<Contour> {
         trim_front(&mut points, start_trim);
         trim_back(&mut points, end_trim);
         if points.len() >= 2 && (points[0] - *points.last().unwrap()).length() > 1e-12 {
-            out.push(Contour { points, closed: false });
+            out.push(Contour {
+                points,
+                closed: false,
+            });
         }
     }
     out
@@ -411,7 +419,12 @@ fn expand_body(
         return Err("Invalid stroke expansion tolerance".into());
     }
     let has_closed = double_open || cs.iter().any(|c| c.closed);
-    let width = s.width * if s.align == "center" || !has_closed { 1. } else { 2. };
+    let width = s.width
+        * if s.align == "center" || !has_closed {
+            1.
+        } else {
+            2.
+        };
     let synthesized_profile = s.width_profile.is_empty() && width + dilation * 2. > 20000.;
     let mut uniform;
     let s = if synthesized_profile {
@@ -433,7 +446,15 @@ fn expand_body(
         ..Budget::default()
     };
     if tolerance >= 1e-6 {
-        return expand_geometry(cs, s, tolerance, dilation, &pattern, &mut budget, double_open);
+        return expand_geometry(
+            cs,
+            s,
+            tolerance,
+            dilation,
+            &pattern,
+            &mut budget,
+            double_open,
+        );
     }
     // An absolute short-edge epsilon must not swallow a device-visible segment.
     // Use one exact power-of-two unit change for each ENTIRE contour, including
@@ -546,16 +567,15 @@ fn expand_geometry(
     let all_double = cs.iter().all(double_contour);
     if s.width_profile.is_empty() {
         if s.align == "center" || all_single || all_double {
-            let width = s.width * if s.align == "center" || all_single { 1. } else { 2. };
+            let width = s.width
+                * if s.align == "center" || all_single {
+                    1.
+                } else {
+                    2.
+                };
             let mut dots = Vec::new();
             let dashed = if s.center_dashes {
-                super::dash_centered(
-                    cs,
-                    pattern,
-                    s.dash_offset,
-                    &mut budget.dash,
-                    &mut dots,
-                )?
+                super::dash_centered(cs, pattern, s.dash_offset, &mut budget.dash, &mut dots)?
             } else {
                 super::dash_geometry_with_dots(
                     cs,
@@ -630,7 +650,12 @@ fn expand_geometry(
     }
     let mut out = Vec::new();
     for c in cs {
-        let width = s.width * if s.align == "center" || !double_contour(c) { 1. } else { 2. };
+        let width = s.width
+            * if s.align == "center" || !double_contour(c) {
+                1.
+            } else {
+                2.
+            };
         if width == 0. {
             continue;
         }
@@ -753,7 +778,11 @@ mod regression_2684_tests {
         let center = expand(&open, &make_stroke("center"), 0.01, 0.).unwrap();
         let inside = expand(&open, &make_stroke("inside"), 0.01, 0.).unwrap();
         let outside = expand(&open, &make_stroke("outside"), 0.01, 0.).unwrap();
-        for (name, out) in [("center", &center), ("inside", &inside), ("outside", &outside)] {
+        for (name, out) in [
+            ("center", &center),
+            ("inside", &inside),
+            ("outside", &outside),
+        ] {
             let (min_x, min_y, max_x, max_y) = bounds_of(out);
             assert!((min_x - 0.).abs() < 0.1, "{name} min_x={min_x}");
             assert!((max_x - 100.).abs() < 0.1, "{name} max_x={max_x}");
@@ -813,9 +842,7 @@ fn split_dashes(
     dots: &mut Vec<SampleDot>,
 ) -> Result<Vec<(Vec<Sample>, bool)>, String> {
     if centered && !pattern.is_empty() && pattern[0] > 0. {
-        if let Some(parts) =
-            split_centered_dashes(samples, closed, pattern, offset, count, dots)?
-        {
+        if let Some(parts) = split_centered_dashes(samples, closed, pattern, offset, count, dots)? {
             return Ok(parts);
         }
     }
@@ -868,7 +895,10 @@ fn split_centered_dashes(
         };
         if span.end_corner {
             if let Some((last, _)) = parts.last_mut() {
-                if last.last().is_some_and(|sample| (sample.p - end.p).length() < 1e-4) {
+                if last
+                    .last()
+                    .is_some_and(|sample| (sample.p - end.p).length() < 1e-4)
+                {
                     *last.last_mut().expect("end") = end;
                 }
             }
@@ -882,15 +912,18 @@ fn split_centered_dashes(
 }
 
 fn merge_sample_runs(parts: &mut Vec<(Vec<Sample>, bool)>, mut incoming: Vec<(Vec<Sample>, bool)>) {
-    let touch = parts.last().zip(incoming.first()).is_some_and(|(prev, first)| {
-        prev.0.len() > 1
-            && first.0.len() > 1
-            && prev
-                .0
-                .last()
-                .zip(first.0.first())
-                .is_some_and(|(a, b)| (a.p - b.p).length() < 1e-4)
-    });
+    let touch = parts
+        .last()
+        .zip(incoming.first())
+        .is_some_and(|(prev, first)| {
+            prev.0.len() > 1
+                && first.0.len() > 1
+                && prev
+                    .0
+                    .last()
+                    .zip(first.0.first())
+                    .is_some_and(|(a, b)| (a.p - b.p).length() < 1e-4)
+        });
     if touch {
         let (mut head, _) = incoming.remove(0);
         let prev = &mut parts.last_mut().expect("previous dash").0;
@@ -1242,7 +1275,14 @@ mod r5_marker_tests {
 
     #[test]
     fn r5_4584_arrow_diamond_square_markers_connect_continuously_without_air_gap() {
-        for marker in [Marker::Arrow, Marker::Diamond, Marker::Square, Marker::Circle, Marker::Triangle] {
+        for marker in [
+            Marker::Arrow,
+            Marker::Diamond,
+            Marker::Square,
+            Marker::Circle,
+            Marker::Triangle,
+            Marker::ReversedTriangle,
+        ] {
             let cs = stroked_line(120., 10., Marker::None, marker);
             // Sample every 1 px from x=10 to x=119 along the centerline y=0: zero air gap!
             for x in 10..=119 {
@@ -1255,9 +1295,17 @@ mod r5_marker_tests {
     #[test]
     fn r5_4584_short_double_marker_line_preserves_shaft_and_svg_marker_viewbox_unclipped() {
         let cs = stroked_line(50., 10., Marker::Arrow, Marker::Arrow);
-        assert_ne!(winding(Point::new(25., 0.), &cs), 0, "50px double-Arrow line must keep shaft at midpoint");
+        assert_ne!(
+            winding(Point::new(25., 0.), &cs),
+            0,
+            "50px double-Arrow line must keep shaft at midpoint"
+        );
         let short_tri = stroked_line(30., 10., Marker::Triangle, Marker::Triangle);
-        assert_ne!(winding(Point::new(15., 0.), &short_tri), 0, "30px double-Triangle line must keep midpoint ink");
+        assert_ne!(
+            winding(Point::new(15., 0.), &short_tri),
+            0,
+            "30px double-Triangle line must keep midpoint ink"
+        );
 
         let doc: crate::scene::Document = serde_json::from_value(serde_json::json!({
             "schemaVersion": 16,
@@ -1273,7 +1321,13 @@ mod r5_marker_tests {
         }))
         .unwrap();
         let svg = crate::svg_export::export_svg(&doc, "p").unwrap();
-        assert!(svg.contains("viewBox=\"-3.5 -2 5.5 4\""), "marker viewBox must cover positive X half");
-        assert!(svg.contains("overflow=\"visible\""), "marker must set overflow=visible");
+        assert!(
+            svg.contains("viewBox=\"-3.5 -2 5.5 4\""),
+            "marker viewBox must cover positive X half"
+        );
+        assert!(
+            svg.contains("overflow=\"visible\""),
+            "marker must set overflow=visible"
+        );
     }
 }

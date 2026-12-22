@@ -4,7 +4,7 @@ import { copyFile, lstat, rename, stat, unlink } from 'node:fs/promises'
 import path from 'node:path'
 import { desktopText } from './native-locale.mjs'
 import { PLUGIN_UI_BYTES } from './plugin-package.mjs'
-import { createPluginUiNavigationPolicy, createPluginUiNetwork } from './plugin-ui-network.mjs'
+import { createPluginUiNavigationPolicy, createPluginUiNetwork, hasWildcardAllowedDomain } from './plugin-ui-network.mjs'
 
 export const PLUGIN_MESSAGE_BYTES = 4 * 1024 * 1024
 const MAX_MESSAGE_DEPTH = 32
@@ -428,6 +428,8 @@ export function createPluginUiHost({
   const pendingPosts = new WeakMap()
   const loadCancels = new WeakMap()
   const networkNoticeSent = new WeakSet()
+  const wildcardDomains = new WeakSet()
+  const wildcardNoticeSent = new WeakSet()
   const messageNoticeSent = new WeakSet()
   const activeDownloads = new WeakMap()
   const closingDownloads = new Set()
@@ -473,6 +475,17 @@ export function createPluginUiHost({
     send('design-desktop:plugin-ui-notice', { kind: 'network-blocked' })
     try {
       owner.webContents?.send?.('design-desktop:plugin-ui-notice', { kind: 'network-blocked', locale })
+    } catch {}
+  }
+
+  function notifyWildcardNetworkUnsupported(owner) {
+    if (!owner || owner.isDestroyed() || navigatedAway.has(owner) || wildcardNoticeSent.has(owner)) return
+    wildcardNoticeSent.add(owner)
+    const rawLocale = getLocale?.()
+    const locale = Object.hasOwn(desktopText, rawLocale) ? rawLocale : 'zh-CN'
+    send('design-desktop:plugin-ui-notice', { kind: 'network-wildcard-unsupported' })
+    try {
+      owner.webContents?.send?.('design-desktop:plugin-ui-notice', { kind: 'network-wildcard-unsupported', locale })
     } catch {}
   }
 
@@ -649,7 +662,8 @@ export function createPluginUiHost({
         return
       }
       if (lower.startsWith('http://') || lower.startsWith('https://')) {
-        notifyNetworkBlocked(child)
+        if (owner && wildcardDomains.has(owner)) notifyWildcardNetworkUnsupported(owner)
+        else notifyNetworkBlocked(child)
       }
       callback({ cancel: true })
     })
@@ -721,7 +735,9 @@ export function createPluginUiHost({
         if (owner === child && !owner.isDestroyed() && !navigatedAway.has(owner)) return { ok: true, response }
       } catch (error) {
         const message = (error instanceof Error ? error.message : 'Plugin UI request failed').slice(0, 180)
-        if (error?.code === 'PLUGIN_NETWORK_DENIED' || /allowed|denied|permission|not allowed/i.test(message)) {
+        if (error?.reason === 'wildcard-unsupported' || (error?.code === 'PLUGIN_NETWORK_DENIED' && wildcardDomains.has(owner))) {
+          notifyWildcardNetworkUnsupported(owner)
+        } else if (error?.code === 'PLUGIN_NETWORK_DENIED' || /allowed|denied|permission|not allowed/i.test(message)) {
           notifyNetworkBlocked(owner)
         }
         return { ok: false, error: message }
@@ -791,6 +807,7 @@ export function createPluginUiHost({
       child = opened
       activeUrl = url
       scopes.set(opened, scope)
+      if (hasWildcardAllowedDomain(allowedDomains)) wildcardDomains.add(opened)
       urls.set(opened, url)
       navigationPolicies.set(opened, navigation)
       pendingPosts.set(opened, [])

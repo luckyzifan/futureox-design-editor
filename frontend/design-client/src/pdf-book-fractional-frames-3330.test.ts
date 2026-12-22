@@ -30,11 +30,11 @@ test('#3330: the frame book keeps fractional physical point sizes for the MediaB
   const doc = docWith([a, b])
   const frames = collectExportablePdfFrames(doc, { pageId: doc.pages[0].id, order: 'layer-order' })
   expect(frames.map(frame => [frame.name, frame.width, frame.height, frame.blocked])).toEqual([
-    ['A', 100.4, 50.4, undefined],
     ['B', 45, 32, undefined],
+    ['A', 100.4, 50.4, undefined],
   ])
-  expect(frames[0].width).not.toBe(Math.round(100.4))
-  expect(frames[0].height).not.toBe(Math.round(50.4))
+  expect(frames[1].width).not.toBe(Math.round(100.4))
+  expect(frames[1].height).not.toBe(Math.round(50.4))
 
   const book = await exportFramesToPdfBook(doc, {
     frameIds: [a.id, b.id],
@@ -72,9 +72,9 @@ test('#3330: bounds apply to the unrounded physical size instead of a rounded su
   const doc = docWith([one, tooSmall, tooLarge])
   const frames = collectExportablePdfFrames(doc, { pageId: doc.pages[0].id, order: 'layer-order' })
   expect(frames.map(frame => [frame.name, frame.width, frame.height, frame.blocked])).toEqual([
-    ['One', 1, 14400, undefined],
-    ['Too small', 0.8, 50, 'bounds'],
     ['Too large', 14400.49, 80, 'bounds'],
+    ['Too small', 0.8, 50, 'bounds'],
+    ['One', 1, 14400, undefined],
   ])
   await expect(
     exportFramesToPdfBook(doc, { frameIds: [tooSmall.id], pageId: doc.pages[0].id }),

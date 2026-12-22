@@ -1,7 +1,7 @@
 import { type PluginParameterValue } from './rich-host/parameter-values'
 import { bindLocalPngDrop } from './local-png-drop'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { AppSelect } from '../AppSelect'
+import { initialPromptFormValues, PluginPromptDialog, type PluginPromptFormValues } from './PluginPromptDialog'
 import type { Editor } from '../engine'
 import { desktopBridge, type DesktopBridge, type NativePluginHostRequest, type PluginCatalogItem, type PluginCatalogSource, type PluginStorageOrigin, type PluginUiDrop } from '../desktop'
 import { interfacePreference, useInterfacePreferences } from '../interface-preference'
@@ -27,7 +27,7 @@ import { isNativePluginManifest, parseNativePluginManifest, type NativePluginMan
 import { readNativeDocument, writeNativeDocument } from './native-plugin-rpc'
 import { pluginEditorEvents } from './rich-host/ui-document'
 import { samplePlugin } from './sample-plugin'
-import { rememberLastPlugin } from './last-plugin'
+import { clearLastPlugin, lastPluginLaunch, rememberLastPlugin } from './last-plugin'
 import './plugin-panel.css'
 
 const copy = {
@@ -44,6 +44,8 @@ const copy = {
     desktopUi: '插件界面在单独的沙箱窗口中打开。',
     webUi: '插件主程序已运行。插件界面窗口只在桌面版提供。',
     uiNetworkBlocked: '本机离线沙箱策略已阻止插件界面访问外部网络资源。',
+    uiNetworkWildcardUnsupported: '此插件声明了通配网络权限 allowedDomains ["*"]，本机宿主安全策略不支持通配域名，外部网络请求已被拒绝。',
+    wildcardNetworkBadge: '不支持通配域名 ["*"]',
     uiMessageRejected: '插件界面发送了宿主无法处理的消息，操作未完成。',
     downloadRejected: '插件导出下载未通过安全校验或已失败，未保存文件。',
     downloadCancelled: '已取消保存插件导出文件。',
@@ -59,6 +61,19 @@ const copy = {
     path: '示例文件夹：frontend/design-client/plugins/labeled-rectangles',
     enabled: '本机插件',
     run: '运行',
+    remove: '移除',
+    removing: '移除中…',
+    confirmRemoveTitle: '移除本机插件',
+    confirmRemovePrompt: (name: string) => `确认移除本机插件“${name}”？此操作会删除其本机插件文件夹及存储数据。`,
+    confirmRemoveAction: '确认移除',
+    pluginRemoved: (name: string) => `已移除插件：${name}`,
+    showFolder: '显示插件文件夹',
+    removeErrors: {
+      invalid: '无法移除所选插件。',
+      notFound: '该插件未安装或已被移除。',
+      busy: '请先停止正在运行的插件，再执行移除。',
+      failed: '移除本机插件失败。',
+    },
     generate: '生成代码',
     codegen: '生成的代码',
     codegenUnitLabel: '代码生成单位',
@@ -142,6 +157,8 @@ const copy = {
     desktopUi: 'The plugin interface opens in its own sandboxed window.',
     webUi: 'The plugin main script ran. The plugin UI window is available in the desktop app.',
     uiNetworkBlocked: 'Local sandbox policy blocked the plugin UI from accessing external network resources.',
+    uiNetworkWildcardUnsupported: 'This plugin declares wildcard network access allowedDomains ["*"], which is not supported by the local host policy. External network requests are blocked.',
+    wildcardNetworkBadge: 'Wildcard ["*"] unsupported',
     uiMessageRejected: 'The plugin UI sent a message the host could not process. The action did not complete.',
     downloadRejected: 'The plugin export download was rejected or failed; no file was saved.',
     downloadCancelled: 'Plugin export save was cancelled.',
@@ -157,6 +174,19 @@ const copy = {
     path: 'Sample folder: frontend/design-client/plugins/labeled-rectangles',
     enabled: 'Local plugins',
     run: 'Run',
+    remove: 'Remove',
+    removing: 'Removing…',
+    confirmRemoveTitle: 'Remove local plugin',
+    confirmRemovePrompt: (name: string) => `Remove local plugin “${name}”? This deletes its local plugin folder and stored data.`,
+    confirmRemoveAction: 'Remove plugin',
+    pluginRemoved: (name: string) => `Removed plugin: ${name}`,
+    showFolder: 'Show Plugins Folder',
+    removeErrors: {
+      invalid: 'The selected plugin cannot be removed.',
+      notFound: 'The plugin is no longer installed.',
+      busy: 'Stop the running plugin before removing it.',
+      failed: 'Could not remove the local plugin.',
+    },
     generate: 'Generate code',
     codegen: 'Generated code',
     codegenUnitLabel: 'Code generation units',
@@ -263,6 +293,24 @@ const FOLDER_INSTALL_ERROR_COPY: Record<string, keyof typeof copy.en.folderError
   PLUGIN_INSTALL_INVALID: 'invalid',
   PLUGIN_INSTALL_LIMIT: 'limit',
   PLUGIN_INSTALL_FAILED: 'failed',
+}
+
+const REMOVE_ERROR_COPY: Record<string, keyof typeof copy.en.removeErrors> = {
+  PLUGIN_REMOVE_INVALID: 'invalid',
+  PLUGIN_REMOVE_NOT_FOUND: 'notFound',
+  PLUGIN_REMOVE_BUSY: 'busy',
+  PLUGIN_REMOVE_FAILED: 'failed',
+}
+
+function manifestDeclaresWildcardNetwork(manifestText: string): boolean {
+  try {
+    const parsed = JSON.parse(manifestText) as { networkAccess?: { allowedDomains?: unknown } } | null
+    const domains = parsed?.networkAccess?.allowedDomains
+    return Array.isArray(domains) && domains.some(item => typeof item === 'string' && item.trim() === '*')
+  } catch (err) {
+    void err
+    return false
+  }
 }
 
 function formatCatalogError(code: string | undefined, message: string, text: PluginCopy, locale: 'zh-CN' | 'en'): string {
@@ -519,8 +567,11 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   const [promptState, setPromptState] = useState<{
     request: PluginPromptRequest
     value: string
+    formValues: PluginPromptFormValues
     resolve: (result: PluginPromptResult) => void
   } | null>(null)
+  const [confirmRemove, setConfirmRemove] = useState<DeclaredPlugin | null>(null)
+  const [removingGrant, setRemovingGrant] = useState<string | null>(null)
   const promptResolveRef = useRef<((result: PluginPromptResult) => void) | null>(null)
   const cancelPrompt = () => {
     if (!promptState) return
@@ -531,6 +582,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   }
   const closePanel = () => {
     if (promptState) cancelPrompt()
+    setConfirmRemove(null)
     onClose()
   }
   const closePanelRef = useRef(closePanel)
@@ -699,6 +751,10 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       }
       if (notice.kind === 'download-rejected') {
         setError(text.downloadRejected)
+        return
+      }
+      if (notice.kind === 'network-wildcard-unsupported') {
+        setWarnings(prev => prev.includes(text.uiNetworkWildcardUnsupported) ? prev : [...prev, text.uiNetworkWildcardUnsupported])
         return
       }
       if (notice.kind === 'network-blocked') {
@@ -920,7 +976,11 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     const initialSelection = { documentId: editor.authoredDocument?.id ?? editor.state?.doc?.id ?? '', generation: editor.sessionGeneration,
       pageId: editor.state?.page ?? '', oldIds: [...(editor.state?.selection ?? [])] }
     setError('')
-    setWarnings(notes)
+    const hasWildcardNetwork = bundle.manifest.networkDomains.some(domain => domain.trim() === '*')
+    const initialWarnings = hasWildcardNetwork && !notes.includes(text.uiNetworkWildcardUnsupported)
+      ? [...notes, text.uiNetworkWildcardUnsupported]
+      : notes
+    setWarnings(initialWarnings)
     try { pluginLaunchContext(bundle.manifest, launch, command) }
     catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); return }
     // A manifest menu is a choice. Loading the file must not run commands[0].
@@ -1054,7 +1114,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
               request.type === 'selection' && request.possibleValues?.length
                 ? request.initialValue ?? request.possibleValues[0]
                 : request.initialValue ?? ''
-            setPromptState({ request, value: initial, resolve })
+            setPromptState({ request, value: initial, formValues: initialPromptFormValues(request.fields), resolve })
           }),
         isModeCurrent: () => mode === (interfacePreference.getSnapshot().uiMode === 'figma' && figmaDevMode() ? 'inspect' : 'default'),
         onCodegen: output => { if (token === generation.current) setCodegen([output]) },
@@ -1105,7 +1165,12 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           }).then(opened => {
             if (token !== generation.current) return
             if (opened.status === 'error') setError(opened.message)
-            else if (visible && !notified) setStatus(text.desktopUi)
+            else {
+              if (opened.status === 'ok' && opened.warning === 'PLUGIN_NETWORK_WILDCARD_UNSUPPORTED') {
+                setWarnings(prev => prev.includes(text.uiNetworkWildcardUnsupported) ? prev : [...prev, text.uiNetworkWildcardUnsupported])
+              }
+              if (visible && !notified) setStatus(text.desktopUi)
+            }
           })
         },
         onPostMessage: message => {
@@ -1398,6 +1463,58 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); stop() }
   }
 
+  async function removeInstalledPlugin(plugin: DeclaredPlugin) {
+    const remove = desktop?.plugins?.remove
+    if (!remove || removingGrant !== null) return
+    if (running) {
+      setError(text.removeErrors.busy)
+      setConfirmRemove(null)
+      return
+    }
+    setRemovingGrant(plugin.grant)
+    setError('')
+    try {
+      const removed = await remove({ grant: plugin.grant })
+      if (removed.status === 'cancelled') return
+      if (removed.status !== 'ok') {
+        const key = removed.code ? REMOVE_ERROR_COPY[removed.code] : undefined
+        setError(key ? text.removeErrors[key] : removed.message)
+        return
+      }
+      setConfirmRemove(null)
+      if (pending?.source && 'folderGrant' in pending.source && pending.source.folderGrant === plugin.grant) {
+        setPending(null)
+      }
+      const remembered = lastPluginLaunch()
+      if (remembered && (remembered.grant === plugin.grant || remembered.pluginId === plugin.id)) {
+        clearLastPlugin()
+      }
+      const nextStored = Object.fromEntries(
+        Object.entries(installedCatalogRef.current).filter(([, installedId]) => installedId !== plugin.id),
+      )
+      installedCatalogRef.current = nextStored
+      writeInstalledCatalogMap(nextStored)
+      setInstalledKeys(new Set(Object.keys(nextStored)))
+      setStatus(text.pluginRemoved(removed.name || plugin.name))
+      setRescan(value => value + 1)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : text.removeErrors.failed)
+    } finally {
+      setRemovingGrant(current => current === plugin.grant ? null : current)
+    }
+  }
+
+  async function openPluginsFolder() {
+    const showFolder = desktop?.plugins?.showFolder
+    if (!showFolder) return
+    try {
+      const result = await showFolder()
+      if (result.status === 'error' || result.status === 'conflict') setError(result.message)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    }
+  }
+
   async function loadFolder() {
     const plugins = desktop?.plugins
     if (!plugins) return
@@ -1588,12 +1705,20 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   if (!open) return null
   return (
     <div ref={backdrop} className="plugin-panel-backdrop">
-      <section className="plugin-panel" role="dialog" aria-modal="true" aria-labelledby="plugin-panel-title" tabIndex={-1} onKeyDown={event => {
-        if (event.key === 'Escape' && promptState && !event.nativeEvent.isComposing) {
-          event.preventDefault()
-          event.stopPropagation()
-          if (!event.repeat) cancelPrompt()
-          return
+      <section className="plugin-panel" role="dialog" aria-modal="false" aria-labelledby="plugin-panel-title" tabIndex={-1} onKeyDown={event => {
+        if (event.key === 'Escape' && !event.nativeEvent.isComposing) {
+          if (promptState) {
+            event.preventDefault()
+            event.stopPropagation()
+            if (!event.repeat) cancelPrompt()
+            return
+          }
+          if (confirmRemove) {
+            event.preventDefault()
+            event.stopPropagation()
+            if (!event.repeat) setConfirmRemove(null)
+            return
+          }
         }
         modalKeyDown(event, closePanel)
       }}>
@@ -1738,62 +1863,93 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
               </button>
             </div>
           </form>}
-          {promptState && <form
-            className="dialog-card plugin-input-prompt"
-            data-testid="plugin-input-prompt"
-            onSubmit={event => {
-              event.preventDefault()
-              const resolve = promptState.resolve
-              const value = promptState.value
-              promptResolveRef.current = null
-              setPromptState(null)
-              resolve({ cancelled: false, value })
-            }}
-          >
-            <h3>{text.inputPrompt}</h3>
-            <p>{promptState.request.message}</p>
-            {promptState.request.type === 'selection' && promptState.request.possibleValues?.length ? (
-              <AppSelect
-                triggerTestId="plugin-prompt-input"
-                ariaLabel={promptState.request.message}
-                value={promptState.value}
-                options={promptState.request.possibleValues.map(opt => ({ value: opt, label: opt }))}
-                onChange={value => {
-                  setPromptState(prev => prev ? { ...prev, value } : null)
-                }}
-              />
-            ) : (
-              <input
-                type="text"
-                data-testid="plugin-prompt-input"
-                aria-label={promptState.request.message}
-                value={promptState.value}
-                onChange={event => {
-                  const value = event.currentTarget.value
-                  setPromptState(prev => prev ? { ...prev, value } : null)
-                }}
-              />
-            )}
-            <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-              <button type="submit" className="plugin-panel-primary" data-testid="plugin-prompt-confirm">{text.confirm}</button>
-              <button type="button" data-testid="plugin-prompt-cancel" onClick={cancelPrompt}>{text.cancel}</button>
+          {promptState ? (
+            <PluginPromptDialog
+              request={promptState.request}
+              value={promptState.value}
+              formValues={promptState.formValues}
+              headingFallback={text.inputPrompt}
+              confirmFallback={text.confirm}
+              cancelFallback={text.cancel}
+              onValueChange={next => setPromptState(prev => prev ? { ...prev, value: next } : null)}
+              onFormValueChange={(id, next) => setPromptState(prev => prev ? { ...prev, formValues: { ...prev.formValues, [id]: next } } : null)}
+              onConfirm={() => {
+                const resolve = promptState.resolve
+                const isForm = promptState.request.type === 'form' && Boolean(promptState.request.fields?.length)
+                const value = isForm ? JSON.stringify(promptState.formValues) : promptState.value
+                const values = isForm ? { ...promptState.formValues } : undefined
+                promptResolveRef.current = null
+                setPromptState(null)
+                resolve({ cancelled: false, value, ...(values ? { values } : {}) })
+              }}
+              onCancel={cancelPrompt}
+            />
+          ) : null}
+          {confirmRemove ? (
+            <div className="dialog-card plugin-remove-confirm" role="group" aria-label={text.confirmRemoveTitle} data-testid="plugin-remove-confirm-dialog">
+              <h3>{text.confirmRemoveTitle}</h3>
+              <p>{text.confirmRemovePrompt(confirmRemove.name)}</p>
+              <div className="plugin-prompt-actions">
+                <button
+                  type="button"
+                  className="plugin-remove-danger"
+                  data-testid="plugin-remove-confirm"
+                  disabled={running || removingGrant !== null}
+                  onClick={() => void removeInstalledPlugin(confirmRemove)}
+                >
+                  {removingGrant === confirmRemove.grant ? text.removing : text.confirmRemoveAction}
+                </button>
+                <button
+                  type="button"
+                  data-testid="plugin-remove-cancel"
+                  disabled={removingGrant !== null}
+                  onClick={() => setConfirmRemove(null)}
+                >
+                  {text.cancel}
+                </button>
+              </div>
             </div>
-          </form>}
+          ) : null}
           {visible && visible.length > 0 ? (
             <div>
               <h3>{text.enabled}</h3>
               <ul className="plugin-local-list" aria-label={text.enabled}>
-                {visible.map(plugin => (
-                  <li key={plugin.grant}>
-                    <span>{plugin.name}</span>
-                    <div style={{ display: 'flex', gap: 6 }}>
-                      <button type="button" disabled={running} onClick={() => void runListed(plugin)}>{text.run}</button>
-                      {mode !== 'default' && plugin.capabilities.includes('codegen')
-                        ? <button type="button" disabled={running} onClick={() => void runListed(plugin, 'codegen')}>{text.generate}</button>
-                        : null}
-                    </div>
-                  </li>
-                ))}
+                {visible.map(plugin => {
+                  const hasWildcard = manifestDeclaresWildcardNetwork(plugin.manifestText)
+                  return (
+                    <li key={plugin.grant}>
+                      <div className="plugin-local-meta">
+                        <span>{plugin.name}</span>
+                        {hasWildcard ? (
+                          <small
+                            className="plugin-wildcard-badge"
+                            data-testid={`plugin-wildcard-network-${plugin.id}`}
+                            title={text.uiNetworkWildcardUnsupported}
+                          >
+                            {text.wildcardNetworkBadge}
+                          </small>
+                        ) : null}
+                      </div>
+                      <div className="plugin-local-actions">
+                        <button type="button" disabled={running || removingGrant !== null} onClick={() => void runListed(plugin)}>{text.run}</button>
+                        {mode !== 'default' && plugin.capabilities.includes('codegen')
+                          ? <button type="button" disabled={running || removingGrant !== null} onClick={() => void runListed(plugin, 'codegen')}>{text.generate}</button>
+                          : null}
+                        {desktop?.plugins?.remove ? (
+                          <button
+                            type="button"
+                            className="plugin-remove-btn"
+                            data-testid={`plugin-remove-${plugin.id}`}
+                            disabled={running || removingGrant !== null}
+                            onClick={() => setConfirmRemove(plugin)}
+                          >
+                            {removingGrant === plugin.grant ? text.removing : text.remove}
+                          </button>
+                        ) : null}
+                      </div>
+                    </li>
+                  )
+                })}
               </ul>
             </div>
           ) : visible ? <div className="dialog-card plugin-empty-state">
@@ -1802,7 +1958,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
               <button type="button" onClick={() => setRescan(value => value + 1)}>{text.rescan}</button>
             </div>
           </div> : null}
-          {warnings.map(warning => <p key={warning}>{warning}</p>)}
+          {warnings.map(warning => <p key={warning} className="plugin-warning-banner" role="status" data-testid="plugin-warning">{warning}</p>)}
           {codegen.length ? <section className="dialog-card plugin-codegen" aria-label={text.codegen}>
             <h3>{text.codegen}</h3>
             {running && controller.current?.codegenUnitOption ? <label>
@@ -1866,6 +2022,9 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           <div className="dialog-footer-start">
             {desktop?.plugins ? <button type="button" disabled={running} onClick={() => void loadFolder()}>{text.load}</button> : null}
             <button type="button" disabled={running} onClick={() => void pickDesktopArchive()}>{text.archive}</button>
+            {desktop?.plugins?.showFolder ? (
+              <button type="button" data-testid="plugin-show-folder" onClick={() => void openPluginsFolder()}>{text.showFolder}</button>
+            ) : null}
             <input ref={archive} hidden type="file" accept=".zip,.figma,.sketchplugin,application/zip" data-testid="plugin-archive" onChange={event => {
               const file = event.target.files?.[0]
               event.target.value = ''

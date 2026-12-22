@@ -4,10 +4,10 @@ import path from 'node:path'
 import { mkdir } from 'node:fs/promises'
 import { desktopText } from './native-locale.mjs'
 import { createPluginCatalog } from './plugin-catalog.mjs'
-import { PLUGIN_ZIP_BYTES, createPluginCatalogWatcher, createPluginDirectoryHost, installLocalPluginFolder, scanDeclaredPlugins } from './plugin-package.mjs'
+import { PLUGIN_ZIP_BYTES, createPluginCatalogWatcher, createPluginDirectoryHost, installLocalPluginFolder, removeLocalPluginFolder, scanDeclaredPlugins } from './plugin-package.mjs'
 import { createPluginStorageHost } from './plugin-storage-host.mjs'
 import { compilePluginTypeScript } from './plugin-source.mjs'
-import { createPluginRuntimeNetwork } from './plugin-ui-network.mjs'
+import { createPluginRuntimeNetwork, hasWildcardAllowedDomain } from './plugin-ui-network.mjs'
 import { createPluginUiHost } from './plugin-ui.mjs'
 import { record, resultError } from './security.mjs'
 import { SQLITE_OFFTHREAD_BYTES } from './workspace-sqlite-worker-host.mjs'
@@ -70,6 +70,7 @@ export function createDesktopPluginHost({
   let pluginCatalogWatcher = null
   let pendingPluginLaunch = null
   let pluginCatalog = null
+  let activeUiGrant = null
   let folderInstallQueue = Promise.resolve()
   const pluginRuntimeNetwork = createPluginRuntimeNetwork()
   const nativeSessions = new Map()
@@ -168,6 +169,7 @@ export function createDesktopPluginHost({
       getLocale: () => getInterfaceLocale?.() === 'en' ? 'en' : 'zh-CN',
       recoveryDir: typeof app?.getPath === 'function' ? () => path.join(app.getPath('userData'), 'recovery') : null,
       send: (channel, value) => {
+        if (channel === 'design-desktop:plugin-ui-closed') activeUiGrant = null
         const win = getWindow()
         if (win && !win.isDestroyed()) win.webContents.send(channel, value)
       },
@@ -227,6 +229,27 @@ export function createDesktopPluginHost({
     if (value !== undefined) throw new Error('Unexpected arguments')
     await loadDeclaredPlugins()
     return { status: 'ok', plugins: localPlugins.map(publicDeclaredPlugin) }
+  }, false)
+  register('plugins-remove', async value => {
+    const { grant } = record(value, ['grant'])
+    if (typeof grant !== 'string' || !/^[0-9a-f-]{36}$/.test(grant)) {
+      throw Object.assign(new Error('The selected plugin cannot be removed.'), { code: 'PLUGIN_REMOVE_INVALID' })
+    }
+    const removal = folderInstallQueue.then(async () => {
+      const target = pluginDirectoryHost().declaredRemovalTarget(grant)
+      const nativeBusy = [...nativeSessions.values()].some(session => session.grant === grant)
+      if (pluginStorage.isScopeActive(target.storageScope) || activeUiGrant === grant || nativeBusy) {
+        throw Object.assign(new Error('Stop the running plugin before removing it.'), { code: 'PLUGIN_REMOVE_BUSY' })
+      }
+      await removeLocalPluginFolder(target.root, { profileRoot: getProfileRoot(), expectedId: target.id })
+      if (pendingPluginLaunch === grant) pendingPluginLaunch = null
+      await pluginStorage.purgeScope(target.storageScope).catch(() => { reportHostError('plugin-storage-purge') })
+      await loadDeclaredPlugins()
+      return { id: target.id, name: target.name }
+    })
+    folderInstallQueue = removal.then(() => undefined, () => undefined)
+    const removed = await removal
+    return { status: 'ok', id: removed.id, name: removed.name }
   }, false)
   register('plugins-show-folder', async value => {
     if (value !== undefined) throw new Error('Unexpected arguments')
@@ -290,7 +313,7 @@ export function createDesktopPluginHost({
     if (!win || win.isDestroyed() || !isRendererReady()) {
       throw Object.assign(new Error('Native plugin sender is not authorized'), { code: 'NATIVE_HOST_ERROR' })
     }
-    const session = { token: randomUUID(), webContents: win.webContents, pending: new Map(), sendEvent: null }
+    const session = { token: randomUUID(), grant, webContents: win.webContents, pending: new Map(), sendEvent: null }
     nativeSessions.set(session.token, session)
     try {
       const result = await pluginDirectoryHost().runNative(grant, input, {
@@ -372,6 +395,7 @@ export function createDesktopPluginHost({
     const allowedDomains = value.grant !== undefined
       ? pluginDirectoryHost().allowedDomains(value.grant)
       : []
+    const wildcardNetwork = hasWildcardAllowedDomain(allowedDomains)
     try {
       await pluginUiHost().open({
         html: value.html,
@@ -384,7 +408,9 @@ export function createDesktopPluginHost({
         parent: getWindow(),
         allowedDomains,
       })
+      activeUiGrant = typeof value.grant === 'string' ? value.grant : null
     } catch (error) {
+      activeUiGrant = null
       const known = new Set([
         'PLUGIN_UI_LOAD_FAILED', 'PLUGIN_UI_NAVIGATION_BLOCKED', 'PLUGIN_UI_LOAD_TIMEOUT', 'PLUGIN_UI_TOO_LARGE',
       ])
@@ -392,7 +418,9 @@ export function createDesktopPluginHost({
       reportHostError('plugin-ui-load')
       return resultError({ code }, getInterfaceLocale?.() === 'en' ? 'en' : 'zh-CN')
     }
-    return { status: 'ok' }
+    return wildcardNetwork
+      ? { status: 'ok', warning: 'PLUGIN_NETWORK_WILDCARD_UNSUPPORTED' }
+      : { status: 'ok' }
   }, false)
   register('plugins-ui-post', async value => {
     record(value, ['pluginMessage'])
@@ -401,6 +429,7 @@ export function createDesktopPluginHost({
   }, false)
   register('plugins-ui-close', async value => {
     if (value !== undefined) throw new Error('Unexpected arguments')
+    activeUiGrant = null
     if (pluginUi) pluginUi.close()
     return { status: 'ok' }
   }, false)
@@ -464,6 +493,7 @@ export function createDesktopPluginHost({
         session.pending.clear()
       }
       nativeSessions.clear()
+      activeUiGrant = null
       if (pluginUi) pluginUi.close()
       if (pluginDirectories) pluginDirectories.clear()
       pluginStorage.clear()

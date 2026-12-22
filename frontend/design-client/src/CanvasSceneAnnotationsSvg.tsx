@@ -9,6 +9,7 @@ import { layoutGridRectangles } from './grid-overlay'
 import { crispOutlinePath, crispScreenOutlinePath } from './kernel/gpu/canvas-overlay'
 import type { StrokeHandle } from './kernel/picking'
 import type { DesignDocument, DesignNode, Matrix, Point } from './model'
+import { useInterfacePreferences } from './interface-preference'
 import { COMPONENT_SET_PURPLE, MASK_OUTLINE_GREEN } from './page-frame-chrome'
 import { COMPONENT_PURPLE } from './selection-blue'
 import { componentChromeNode } from './component-chrome'
@@ -192,6 +193,7 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
       return `${index ? 'L' : 'M'}${world.x - ox} ${world.y - oy}`
     }).join(' ') + ' Z').join(' ')
   }, [hoverEntry, hoverAuthored, ox, oy])
+  const { figmaShowSlices, figmaFrameOutlines } = useInterfacePreferences()
   const authoredLayoutGrids = useMemo(() => {
     if (hidePanChrome || state.showAuthoredLayout === false) return null
     const sketchGrids = uiMode === 'sketch' ? sketchGridMap(state.doc) : undefined
@@ -206,7 +208,8 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
       const frame = state.doc.nodes[entry.id]
       if (!frame) return []
       const grids = frame.layoutGrids ?? (frame.layoutGrid ? [frame.layoutGrid] : [])
-      return grids.flatMap((grid, index) => {
+      const clipId = `layout-grid-clip-${entry.id}`
+      const bands = grids.flatMap((grid, index) => {
         if (!grid.visible) return []
         return layoutGridRectangles(grid, frame.id, state.doc).filter(rect => boundsInViewport(rect, viewport)).map((r, i) => {
           const key = `layout-grid-${entry.id}-${index}-${i}`
@@ -242,6 +245,17 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
           )
         })
       })
+      if (!bands.length) return []
+      return [(
+        <g key={`layout-grid-frame-${entry.id}`} pointerEvents="none">
+          <defs>
+            <clipPath id={clipId}>
+              <rect transform={matrixString(entry.matrix)} x={0} y={0} width={frame.width} height={frame.height} />
+            </clipPath>
+          </defs>
+          <g clipPath={`url(#${clipId})`}>{bands}</g>
+        </g>
+      )]
     })
   }, [hidePanChrome, state.showAuthoredLayout, uiMode, state.doc, currentScene, viewport, ox, oy])
   return (
@@ -290,7 +304,7 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
         transform={`translate(${rebasedViewX} ${rebasedViewY}) scale(${zoom})`}
         visibility={presentationScopeMatches ? 'visible' : 'hidden'}
       >
-        {visibleSlices.map((e) => {
+        {(uiMode !== 'figma' || figmaShowSlices) && visibleSlices.map((e) => {
           const sliceEntry = chromeScene === currentScene ? e : chromeScene.entry(e.id)
           if (!sliceEntry && !exactOverlayMatches) return null
           const slicePose = sliceEntry ?? e
@@ -310,6 +324,27 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
               <text x={0} y={-5 / zoom} fontSize={11 / zoom} fill="#c56e00">
                 {sliceNode.name}
               </text>
+            </g>
+          )
+        })}
+        {uiMode === 'figma' && figmaFrameOutlines && !hidePanChrome && currentScene.entries.map((entry) => {
+          if (!boundsInViewport(entry.bounds, viewport)) return null
+          const node = state.doc.nodes[entry.id]
+          if (!node || (node.kind !== 'frame' && node.kind !== 'section') || selection.has(entry.id)) return null
+          const pose = chromeScene === currentScene ? entry : (chromeScene.entry(entry.id) ?? entry)
+          return (
+            <g key={`frame-outline-${entry.id}`} pointerEvents="none" transform={matrixString(pose.matrix)}>
+              <rect
+                data-testid="figma-frame-outline"
+                data-node-id={entry.id}
+                width={node.width}
+                height={node.height}
+                fill="none"
+                stroke="#0d99ff"
+                strokeOpacity={0.45}
+                strokeWidth={1}
+                vectorEffect="non-scaling-stroke"
+              />
             </g>
           )
         })}
@@ -410,6 +445,8 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
                     height={18 / zoom}
                     rx={4 / zoom}
                     fill={label.chip}
+                    stroke="rgba(0, 0, 0, 0.14)"
+                    strokeWidth={1 / zoom}
                   />
                 )}
                 <text
@@ -431,6 +468,21 @@ export const CanvasSceneAnnotationsSvg = memo(function CanvasSceneAnnotationsSvg
                 >
                   {label.text}
                 </text>
+                {uiMode === 'figma' && state.doc.nodes[entry.id]?.devStatus === 'ready' && (() => {
+                  const badgeText = ({ en: 'Ready for dev', 'zh-CN': '待开发' })[locale]
+                  const titleEstPx = Math.max(label.text.length, 1) * 7.2 + (label.chip ? 16 : 8)
+                  const badgeW = badgeText.length * 7 + 14
+                  const bx = (label.offset.x + titleEstPx) / zoom
+                  const by = (label.offset.y - 13) / zoom
+                  return (
+                    <g data-testid="canvas-dev-ready-badge" data-node-id={entry.id} pointerEvents="none">
+                      <rect x={bx} y={by} width={badgeW / zoom} height={16 / zoom} rx={4 / zoom} fill="#14ae5c" />
+                      <text x={bx + 7 / zoom} y={(label.offset.y - 1.5) / zoom} fontSize={10 / zoom} fontWeight={600} fill="#ffffff">
+                        {badgeText}
+                      </text>
+                    </g>
+                  )
+                })()}
               </g>
             </g>
           )

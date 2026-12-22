@@ -424,14 +424,14 @@ export function CanvasContextMenu({ editor, x, y, worldPoint, origin = editor.st
         <kbd>{formatShortcutCombo('Mod+.', shortcutPlatform())}</kbd>
       </button>}
     </>
-    const rows = figma ? visible.map(item => ({ ...item, depth: 0 })) : sketchPickerRows(visible, parents)
+    const rows = sketchPickerRows(visible, parents)
     return <>
       {name === 'layers' ? rows.map(candidate => <button type="button" role="menuitem" key={candidate.id}
-        data-layer-candidate={candidate.id} style={figma ? undefined : { paddingLeft: 6 + 14 * Math.min(candidate.depth,8) }}
+        data-layer-candidate={candidate.id} style={{ paddingLeft: 6 + 14 * Math.min(candidate.depth, 8) }}
         aria-label={`${text.selectLayer} ${candidate.name}${candidate.locked ? text.lockedSuffix : ''}`}
         onPointerEnter={() => onLayerPreview?.(candidate.id)} onFocus={() => onLayerPreview?.(candidate.id)} onBlur={() => onLayerPreview?.(null)}
         onClick={() => { restoreFocus.current = true; editor.select([candidate.id]); close.current() }}>
-        {!figma && <Check aria-hidden size={13} style={{ visibility: state.selection.includes(candidate.id) ? 'visible' : 'hidden' }}/>}
+        <Check aria-hidden size={13} style={{ visibility: state.selection.includes(candidate.id) ? 'visible' : 'hidden' }}/>
         <span className="context-label">{candidate.name}</span>{candidate.locked && <Lock size={12} aria-hidden="true" />}
       </button>) : name === 'pages' && send ? <>
         {sendTargets(editor, send).map(t => <button type="button" role="menuitem" key={t.id}

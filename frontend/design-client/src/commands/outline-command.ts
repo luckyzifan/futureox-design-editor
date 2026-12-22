@@ -134,6 +134,9 @@ function buildGeometryOutlinePlan(
     outline.strokes = []
     outline.transform = multiply(source.transform, outline.transform)
     if (structuralSource(source)) {
+      outline.opacity = source.opacity
+      outline.blend = source.blend
+      outline.visible = source.visible
       const parent = doc.nodes[parents.get(source.id) ?? '']
       if (parent?.layout && parent.layout.mode !== 'none') {
         outline.sizing = { ...defaultSizing(), absolute: true }
@@ -247,6 +250,16 @@ export function applyOutlinePlan(draft: DesignDocument, plan: OutlineBuildPlan):
     } else {
       source.strokes = []
       delete source.strokeWeights
+      if (source.styleRefs?.strokes) {
+        delete source.styleRefs.strokes
+        if (!Object.keys(source.styleRefs).length) delete source.styleRefs
+      }
+      if (source.bindings) {
+        for (const key of Object.keys(source.bindings)) {
+          if (key.startsWith('strokes.') || key.startsWith('strokeWeights.')) delete source.bindings[key]
+        }
+        if (!Object.keys(source.bindings).length) delete source.bindings
+      }
       const at = list.indexOf(mutation.sourceId)
       list.splice(at < 0 ? list.length : at + 1, 0, ...mutation.outlines.map(outline => outline.id))
     }

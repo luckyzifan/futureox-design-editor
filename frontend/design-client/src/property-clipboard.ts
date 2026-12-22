@@ -28,6 +28,7 @@ import type { PrototypeAction } from './prototype'
 type PrototypeEvent = NonNullable<DesignDocument['prototype']>['interactions'][string][number]
 import { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
 import { sanitizeDesignSystemForUnmanaged, sanitizeNodeForUnmanaged } from './unmanaged-colors'
+import { copyReferencedRasterAssets } from './raster-assets'
 
 export const PROPERTY_PREFIX = 'FUTUREOX-DESGIN-PROPERTIES-V1\n'
 export type PropertyKind = 'all' | 'fills' | 'strokes' | 'effects'
@@ -85,6 +86,9 @@ const appearance = [
   'autoCorners',
   'smoothing',
   'cornerRadius',
+  'layoutGrids',
+  'clip',
+  'exportSettings',
 ] as const
 const cornerFields = new Set(['radii', 'cornerStyle', 'cornerStyles', 'autoCorners', 'smoothing', 'cornerRadius'])
 const typography = ['fontSize', 'textStyle'] as const
@@ -218,6 +222,7 @@ export function copyProperties(source: DesignDocument, id: string, kind: Propert
   document.rasterProfile = source.rasterProfile
   const deps = importDesignDependencies(document, source, [carrier])
   importFonts(document, source, [carrier])
+  copyReferencedRasterAssets(document, source, [carrier])
   remapDesignDependencies(carrier, deps)
   document.nodes[carrier.id] = carrier
   document.pages[0].children = [carrier.id]
@@ -282,6 +287,12 @@ function promoteSchemaForNode(target: DesignDocument, n: DesignNode, keys: reado
   }
   if (target.schemaVersion < 5 && n.effects.some(e => e.glass != null || e.texture != null)) {
     target.schemaVersion = 5
+  }
+  if (target.schemaVersion < 10 && n.exportSettings?.length) {
+    target.schemaVersion = 10
+  }
+  if (target.schemaVersion < 14 && n.layoutGrids?.length) {
+    target.schemaVersion = 14
   }
   if (target.schemaVersion < 17 && n.effects.some(e => e.kind === 'color-controls' || e.colorControls != null)) {
     target.schemaVersion = 17
@@ -468,6 +479,7 @@ export function pasteProperties(
   const deps = importDesignDependencies(target, packet.document, [source])
   if (!managed) sanitizeDesignSystemForUnmanaged(target.designSystem, false)
   importFonts(target, packet.document, [source])
+  copyReferencedRasterAssets(target, packet.document, [source])
   remapDesignDependencies(source, deps)
   const sourceIsPrimitive = ['polygon', 'star'].includes(source.kind)
   const sourceIsBox = ['rectangle', 'frame', 'section'].includes(source.kind)
@@ -490,12 +502,15 @@ export function pasteProperties(
         (key !== 'cornerRadius' || (targetIsPrimitive && sourceIsPrimitive)) &&
         (key !== 'radii' || (targetIsBox && sourceIsBox)) &&
         (!['cornerStyle', 'cornerStyles', 'autoCorners', 'smoothing'].includes(key) || targetIsBox) &&
-        (key !== 'strokeWeights' || targetIsBox),
+        (key !== 'strokeWeights' || targetIsBox) &&
+        (key !== 'layoutGrids' || (n.kind === 'frame' && source.kind === 'frame')) &&
+        (key !== 'clip' || (n.kind === 'frame' && source.kind === 'frame')),
     )
     for (const key of keys) {
       if ((source as any)[key] === undefined) delete (n as any)[key]
       else (n as any)[key] = cloneValue((source as any)[key])
     }
+    if (keys.includes('layoutGrids') && n.layoutGrids?.length) delete n.layoutGrid
     if (keys.includes('strokes')) sanitizePastedStrokeProfiles(n)
     // Bridge single-radius primitives (polygon/star) <-> 4-corner boxes (rectangle/frame/section).
     if (copyCorners && sourceIsPrimitive && targetIsBox) {
