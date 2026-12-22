@@ -645,7 +645,7 @@ export default function App({sourceWorkspace:source}:{sourceWorkspace?:SourceWor
     setPrintDialogMode(mode)
   }), [editor])
   const { generateExport, generateSketchExport, generateFigExport, generateSketchImageAppearanceExport, generateRefusalChoiceExport } = createExportActions({
-    editor, locale, exports, setSketchImageAppearance, setExportRefusalChoice, exportRefusalChoiceBusy, setExportRefusalChoiceBusy,
+    editor, uiMode, locale, exports, setSketchImageAppearance, setExportRefusalChoice, exportRefusalChoiceBusy, setExportRefusalChoiceBusy,
     figReview, sketchReview, sketchImageAppearanceBusy, setSketchImageAppearanceBusy,
     setMenu: open => setMenu(open), currentLibrary: () => libraryWorkspace.library,
   })

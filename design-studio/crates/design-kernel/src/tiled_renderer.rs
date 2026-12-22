@@ -174,6 +174,20 @@ fn effective_scale(instruction: &RenderInstruction) -> f64 {
     instruction.level_scale
 }
 
+fn ensure_source_revision(
+    source: &dyn TileRasterSource,
+    instruction: &RenderInstruction,
+) -> Result<(), String> {
+    if source.content_revision() != instruction.content_revision {
+        return Err(format!(
+            "Raster source revision {} does not match instruction revision {}",
+            source.content_revision(),
+            instruction.content_revision
+        ));
+    }
+    Ok(())
+}
+
 /// What the compositor should draw after `wait_for_content_render_semaphore`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PresentDecision {
@@ -841,13 +855,7 @@ impl TiledRenderer {
         if options.page_id != instruction.page_id {
             return Err("Frame options and instruction name different pages".into());
         }
-        if source.content_revision() != instruction.content_revision {
-            return Err(format!(
-                "Raster source revision {} does not match instruction revision {}",
-                source.content_revision(),
-                instruction.content_revision
-            ));
-        }
+        ensure_source_revision(source, instruction)?;
         crate::render_cancellation::checkpoint()?;
         if !self
             .tile_domain
@@ -984,6 +992,7 @@ impl TiledRenderer {
         }
         if !addresses.is_empty() {
             source.prepare(options)?;
+            ensure_source_revision(source, instruction)?;
             let requests = self.tile_requests(
                 index,
                 scale,

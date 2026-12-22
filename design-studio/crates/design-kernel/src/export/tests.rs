@@ -1505,3 +1505,80 @@ fn figma_texture_and_noise_region_png_preserve_correlated_samples_and_match_full
         "noise region PNG 1x"
     );
 }
+
+#[test]
+fn shared_raster_selection_export_is_page_scoped_and_restores_page() {
+    let document = json!({
+        "schemaVersion": 15,
+        "id": "shared-raster-region-export",
+        "name": "shared raster region export",
+        "pages": [
+            {"id": "cover", "name": "Cover", "children": ["cover-note"], "background": "#ffffff"},
+            {"id": "typography", "name": "Typography", "children": ["type-note", "sibling"], "background": "#eeeeee"}
+        ],
+        "designSystem": {
+            "rasterAssets": {
+                "fd-raster:00000000-0000-4000-8000-000000000001": "data:image/png;base64,iVBORw0KGgo="
+            }
+        },
+        "nodes": {
+            "cover-note": {
+                "id": "cover-note", "kind": "rectangle", "width": 32, "height": 32,
+                "transform": [1, 0, 0, 1, 4, 4],
+                "fills": [{"kind": "solid", "color": "#ff0000"}]
+            },
+            "type-note": {
+                "id": "type-note", "kind": "rectangle", "width": 32, "height": 32,
+                "transform": [1, 0, 0, 1, 8, 8],
+                "fills": [{"kind": "solid", "color": "#0000ff"}]
+            },
+            "sibling": {
+                "id": "sibling", "kind": "rectangle", "width": 16, "height": 16,
+                "transform": [1, 0, 0, 1, 56, 8],
+                "fills": [{"kind": "solid", "color": "#00ff00"}]
+            }
+        }
+    })
+    .to_string();
+    let request = |page: &str, node_ids: Option<Vec<String>>| RegionRequest {
+        page_id: page.into(),
+        bounds: ExportBounds { x: 8., y: 8., width: 32., height: 32. },
+        scale: 2.,
+        node_ids,
+        raster_profile: Some(RasterProfile::Analytic),
+        color_output: None,
+    };
+    let mut engine = Engine::new();
+    engine.load_document(&document).unwrap();
+    let selected = engine
+        .render_region_png(&request("typography", Some(vec!["type-note".into()])))
+        .unwrap();
+    let mut reference = Engine::new();
+    reference.load_document(&document).unwrap();
+    assert_eq!(
+        selected,
+        reference
+            .render_region_png(&request("typography", Some(vec!["type-note".into()])))
+            .unwrap()
+    );
+    let image = image::load_from_memory(&selected).unwrap().into_rgba8();
+    assert_eq!(image.dimensions(), (64, 64));
+    assert_eq!(image.get_pixel(32, 32).0, [0, 0, 255, 255]);
+    // The temporary selection projection must restore the page even after a
+    // scoped export, and a second export target switches pages at a fresh
+    // revision instead of reusing the previous page's resolved assets.
+    let full = engine
+        .render_region_png(&request("typography", None))
+        .unwrap();
+    let mut reference = Engine::new();
+    reference.load_document(&document).unwrap();
+    assert_eq!(full, reference.render_region_png(&request("typography", None)).unwrap());
+    let cover = engine
+        .render_region_png(&request("cover", Some(vec!["cover-note".into()])))
+        .unwrap();
+    let mut reference = Engine::new();
+    reference.load_document(&document).unwrap();
+    assert_eq!(cover, reference.render_region_png(&request("cover", Some(vec!["cover-note".into()]))).unwrap());
+    let cover_image = image::load_from_memory(&cover).unwrap().into_rgba8();
+    assert_eq!(cover_image.get_pixel(32, 32).0, [255, 0, 0, 255]);
+}

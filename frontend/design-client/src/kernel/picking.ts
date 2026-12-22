@@ -637,8 +637,10 @@ export function kernelSvgPaths(n: DesignNode) {
  * scene back so an export copy does not stay in the main-thread engine, with the
  * fonts the module tracked before it: install_document rebuilds named fonts from
  * its document, so the engine and loadedFonts have to move together. */
-function restoreResidentLayoutScene(fonts: DesignDocument['fonts']) {
-  const resident = componentBase && componentBase.engine === layoutEngine ? componentBase.document : undefined
+function restoreResidentLayoutScene(
+  fonts: DesignDocument['fonts'],
+  resident = componentBase && componentBase.engine === layoutEngine ? componentBase.document : undefined,
+) {
   try {
     layoutEngine?.load_document(resident ? layoutWire.get(resident) ?? serializeDocumentJson(resident) : RELEASED_LAYOUT_DOCUMENT)
     if (resident?.fonts !== fonts && fonts) layoutEngine?.load_document_fonts(JSON.stringify(fonts))
@@ -650,6 +652,25 @@ function restoreResidentLayoutScene(fonts: DesignDocument['fonts']) {
     loadedFonts = undefined
   }
   geometryEpoch = {}
+}
+/** Resolve one export snapshot for its target page without replacing the
+ * main-thread resident layout scene, fonts or component receipt. Export clones
+ * must never become the live editor's layout state. */
+export function kernelExportLayout(input: DesignDocument, activePage?: string): DesignDocument {
+  if (!ready || !layoutEngine)
+    return kernelLayout(input, immutableDocument(input) ? input : undefined, false, false, activePage)
+  const engine = layoutEngine
+  const savedBase = componentBase
+  const resident = savedBase && savedBase.engine === engine ? savedBase.document : undefined
+  const fonts = loadedFonts
+  try {
+    return kernelLayout(input, immutableDocument(input) ? input : undefined, false, false, activePage)
+  } finally {
+    if (layoutEngine === engine && (componentBase !== savedBase || loadedFonts !== fonts)) {
+      componentBase = undefined
+      restoreResidentLayoutScene(fonts, resident)
+    }
+  }
 }
 /** True-vector single-page PDF through the shared layout engine, whose
  * resident fonts also shape the exported text outlines. The caller prepares

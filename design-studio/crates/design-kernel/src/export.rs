@@ -370,7 +370,7 @@ impl Engine {
             return Err("Figma export scale exceeds its 64x supersampling budget".into());
         }
         self.prepare_frame(&options)?;
-        self.resolve_layout()?;
+        self.resolve_layout_for_page(&options.page_id)?;
         let doc = self
             .doc
             .as_ref()
@@ -1780,7 +1780,7 @@ fn render_tiled(
     rows: u32,
 ) -> Result<Vec<u8>, String> {
     validate_size(options.width, options.height)?;
-    engine.resolve_layout()?;
+    engine.resolve_layout_for_page(&options.page_id)?;
     // Decide sample correlation for the entire export, not independently per
     // tile. Changing it at a tile boundary can alter overlapping edge coverage.
     let coherent = options.raster_profile != RasterProfile::Analytic

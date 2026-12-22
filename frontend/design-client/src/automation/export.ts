@@ -11,7 +11,7 @@ import { encodeDocumentBinary, decodeDocumentBinary } from '../kernel/binfmt'
 import { svgSource } from '../export'
 import { appendDocument } from '../append-document'
 import { validateDocument } from '../model'
-import { kernelLayout, kernelExportPlan, kernelSvgPaths, prepareDocumentForEditing } from '../kernel/picking'
+import { kernelLayout, kernelExportLayout, kernelExportPlan, kernelSvgPaths, prepareDocumentForEditing } from '../kernel/picking'
 import { apply, bounds as pointBounds, boxPoints, intersectBounds, multiply, scene, shapeD, unionBounds } from '../geometry'
 import { figmaSliceIncludesPageBackground, sliceExportTarget } from '../export-metadata'
 import { stackOrder } from '../layer-order'
@@ -1544,7 +1544,7 @@ async function renderProductRegion(document: DesignDocument, options: ProductReg
   if (options.nodeIds && options.nodeIds.length > PREVIEW_LIMITS.nodeIds) throw new AutomationError('invalid_params', 'Preview supports at most 256 node ids')
   const { exportImage, exportRasterBatch, rasterExportBounds } = await import('../export')
   options.signal?.throwIfAborted()
-  const prepared = resolveAutomationLayout(document)
+  const prepared = kernelExportLayout(document, selection.page.id)
   const target = options.nodeIds ? { kind: 'selection' as const, nodeIds: selection.roots } : { kind: 'page' as const, padding: 0 }
   const bounds = rasterExportBounds(prepared, selection.page.id, target, format)
   const longest = Math.max(bounds.width, bounds.height)

@@ -17,6 +17,7 @@ import {
   pdfVectorIssues,
   readSliceBackgroundColor,
   readSliceExportGroupContentsOnly,
+  selectionExportTarget,
   sliceExportTarget,
   sliceParentContainerId,
   sliceRegionTarget,
@@ -166,17 +167,6 @@ export function motionExportRequestKey(input: {
     clipId: input.clipId,
     fps: input.fps,
   })
-}
-
-function selectionExportTarget(doc: DesignDocument, selection: readonly string[], figmaMode = false): ExportTarget {
-  if (selection.length === 1 && doc.nodes[selection[0]]?.kind === 'slice') {
-    const slice = sliceExportTarget(doc, selection[0])
-    if (slice.kind === 'slice' && figmaSliceIncludesPageBackground(doc, doc.nodes[selection[0]], figmaMode)) {
-      return { ...slice, includePageBackground: true }
-    }
-    return slice
-  }
-  return { kind: 'selection', nodeIds: [...selection] }
 }
 
 function snapshotExportDocument(doc: DesignDocument): DesignDocument {

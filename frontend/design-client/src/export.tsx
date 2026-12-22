@@ -28,7 +28,7 @@ export { pdfVectorIssues, sliceExportTarget, type ExportTarget } from './export-
 export { filename, sanitizeWindowsReservedFilename } from './export-names'
 import {
   kernelBounds,
-  kernelLayout,
+  kernelExportLayout,
   ensureKernelLayoutEngine,
   pickingGeometryEpoch,
   kernelTextLayout,
@@ -69,9 +69,9 @@ function unwrapExportSource(doc: DesignDocument): DesignDocument {
   return source && sameDocumentEnvelope(doc, source) ? source : doc
 }
 
-function resolveExportLayout(doc: DesignDocument): DesignDocument {
+function resolveExportLayout(doc: DesignDocument, pageId?: string): DesignDocument {
   const source = unwrapExportSource(doc)
-  return kernelLayout(source, immutableDocument(source) ? source : undefined)
+  return kernelExportLayout(source, pageId)
 }
 
 function repeatExport(doc: DesignDocument, target: ExportTarget): {doc: DesignDocument; target: ExportTarget} {
@@ -802,7 +802,7 @@ export function layerExportTarget(doc: DesignDocument, pageId: string, layer: De
   if (!setting || !supportsLayerRasterRegion(setting.format)) return target
   const options = readLayerExportOptions(doc, layer, index)
   if (options.contentsOnly && !options.useAbsoluteBounds) return target
-  const layout = resolveExportLayout(doc)
+  const layout = resolveExportLayout(doc, pageId)
   const laidOut = layout.nodes[layer.id]
   const resolved = options.useAbsoluteBounds && laidOut
     ? { ...target, bounds: pointBounds(boxPoints({ x: 0, y: 0, width: laidOut.width, height: laidOut.height })
@@ -1178,7 +1178,7 @@ function svgSourceFromAuthored(
 /** Opt-in, static vector approximation. Keep strict SVG and visual raster
  * exports on their original paths. No projection edits the input document. */
 export function compatibleSketchSvg(doc:DesignDocument,pageId:string,target:ExportTarget,scale=1):ExportImageAsset {
-  const authored=resolveExportLayout(doc)
+  const authored=resolveExportLayout(doc,pageId)
   const {source}=svgSourceFromAuthored(authored,pageId,target,scale,undefined,'outlines','references',
     false,0,undefined,undefined,true)
   return {name:svgExportFileName(targetName(authored,target)),blob:new Blob([source],{type:'image/svg+xml'})}
@@ -1186,7 +1186,7 @@ export function compatibleSketchSvg(doc:DesignDocument,pageId:string,target:Expo
 
 export function svgSource(doc: DesignDocument, pageId: string, target: ExportTarget = {kind:'page'}, scale = 1, precision?: number, textMode: 'outlines' | 'editable' = 'outlines', fontMode: 'references' | 'embed' = 'references', fontEmbeddingAllowed = false, fontByteLimit = 4 * 1024 * 1024, embeddedFonts?: DesignDocument['fonts']) {
   if (fontMode === 'embed' && (textMode !== 'editable' || !fontEmbeddingAllowed)) throw new Error('Explicit editable font redistribution permission is required')
-  const authored = resolveExportLayout(doc)
+  const authored = resolveExportLayout(doc, pageId)
   return svgSourceFromAuthored(authored, pageId, target, scale, precision, textMode, fontMode, fontEmbeddingAllowed, fontByteLimit, embeddedFonts)
 }
 
@@ -1330,13 +1330,14 @@ function targetCacheKey(pageId: string, target: ExportTarget): string {
 }
 
 /** Shared export session for multi-task batches (such as All Assets).
- * Runs `ensureKernelLayoutEngine()` + `kernelLayout()` at most once for the immutable
- * document snapshot, lazily allocates a single `KernelClient` only if raster
- * rendering is needed, reuses the worker's resident `load_document` snapshot
- * across presets/layers, and deterministically disposes the worker on abort or exit. */
+ * Runs `ensureKernelLayoutEngine()` + page-scoped `kernelLayout()` at most once
+ * per target page for the immutable document snapshot, lazily allocates a single
+ * `KernelClient` only if raster rendering is needed, reuses the worker's resident
+ * `load_document` snapshot across presets/layers, and deterministically disposes
+ * the worker on abort or exit. */
 export function createExportSession(inputDoc: DesignDocument, signal?: AbortSignal): ExportSession {
   let disposed = false
-  let prepared: { source: DesignDocument; authored: DesignDocument; repeatedVisual: boolean } | undefined
+  const prepared = new Map<string, { source: DesignDocument; authored: DesignDocument; repeatedVisual: boolean }>()
   let kernel: KernelClient | undefined
   const materialCache = new Map<string, ReturnType<typeof kernelSpatialRasterDocument>>()
   const axisProjections = new WeakMap<DesignDocument, Map<string, DesignDocument>>()
@@ -1361,6 +1362,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     kernel = undefined
     materialCache.clear()
     rasterTargetCache.clear()
+    prepared.clear()
   }
   signal?.addEventListener('abort', dispose, { once: true })
 
@@ -1368,15 +1370,18 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     if (disposed || signal?.aborted) throw new Error('已取消导出')
   }
 
-  const ensurePrepared = async () => {
+  const ensurePrepared = async (pageId?: string) => {
     assertActive()
-    if (prepared) return prepared
+    const key = pageId ?? ''
+    const cached = prepared.get(key)
+    if (cached) return cached
     await ensureKernelLayoutEngine()
     assertActive()
     const source = unwrapExportSource(inputDoc)
-    const authored = resolveExportLayout(source)
-    prepared = { source, authored, repeatedVisual: hasRepeats(source) }
-    return prepared
+    const authored = resolveExportLayout(source, pageId)
+    const next = { source, authored, repeatedVisual: hasRepeats(source) }
+    prepared.set(key, next)
+    return next
   }
 
   const ensureKernel = () => {
@@ -1419,7 +1424,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     if (!scales.length || scales.length > 16 || new Set(scales).size !== scales.length)
       throw new Error('请选择 1–16 个不重复的导出倍率')
     if (pageRegion && target.kind !== 'page') throw new Error('页面区域必须从完整页面内容导出')
-    const { authored: preparedAuthored } = await ensurePrepared()
+    const { authored: preparedAuthored } = await ensurePrepared(pageId)
     const authored = target.transparentBackground
       ? target.kind === 'selection'
         ? withTransparentSelectedFrames(preparedAuthored, target.nodeIds)
@@ -1555,7 +1560,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     target: ExportTarget = { kind: 'page' },
     colorOutput?: ColorOutput,
   ) => {
-    const { authored: preparedAuthored, repeatedVisual } = await ensurePrepared()
+    const { authored: preparedAuthored, repeatedVisual } = await ensurePrepared(pageId)
     const authored = target.transparentBackground
       ? target.kind === 'selection'
         ? withTransparentSelectedFrames(preparedAuthored, target.nodeIds)
@@ -1672,7 +1677,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       return (await runRasterBatch(pageId, [scale], target, colorOutput, format, undefined, undefined, pngDepth, quality))[0]
     if (inputDoc.colorManagement?.compositingSpace === 'display-p3' && colorOutput && colorOutput.space !== 'display-p3')
       throw new Error('矢量 SVG 保留文档的 Display P3 配置，请选择 Display P3 或导出 PNG')
-    const { authored } = await ensurePrepared()
+    const { authored } = await ensurePrepared(pageId)
     const { source: rawSource, issues } = svgSourceFromAuthored(
       authored,
       pageId,
