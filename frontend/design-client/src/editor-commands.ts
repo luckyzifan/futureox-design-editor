@@ -968,9 +968,14 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         assertSize(content.text)
         return readProperties(content.text)
       }
-      const encoded = content?.forma !== undefined
-        ? content.forma
-        : (content?.text?.startsWith(TEXT_PREFIX) ? content.text.slice(TEXT_PREFIX.length) : copiedPackets.get(editor))
+      // Only fall back to the in-memory copy cache when no OS/Web clipboard API
+      // is available (`content === null`). Once a live clipboard read succeeds,
+      // unrelated text or empty contents must not revive a stale copied packet.
+      const encoded = content === null
+        ? copiedPackets.get(editor)
+        : content.forma !== undefined
+          ? content.forma
+          : (content.text?.startsWith(TEXT_PREFIX) ? content.text.slice(TEXT_PREFIX.length) : undefined)
       if (encoded) {
         assertSize(encoded)
         return readSelectiveSourceFromGraph(encoded)
@@ -996,6 +1001,9 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       if(editor.state.selection.length!==1)throw Error('请选择一个来源图层')
       const kind:PropertyKind=command==='copy-properties'?'all':command.slice(5) as PropertyKind
       const text=copyProperties(editor.state.doc,editor.state.selection[0],kind);assertSize(text)
+      const writeSeq = (clipboardWriteSequence.get(editor) ?? 0) + 1
+      clipboardWriteSequence.set(editor, writeSeq)
+      copiedPackets.delete(editor)
       const native=desktopBridge()?.clipboard
       if(native){const result=await native.write({text});if(result.status!=='ok')throw Error(result.status==='cancelled'?'复制已取消':result.message)}
       else if(navigator.clipboard?.writeText)await navigator.clipboard.writeText(text)
@@ -1156,6 +1164,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       const versionBeforePaste = editor.state.version
       if (content) {
         if(content.text?.startsWith(PROPERTY_PREFIX)){
+          if (command === 'paste-to-replace') throw Error('粘贴替换需要图层、图片或文字内容，不支持属性剪贴板')
           if (command === 'paste-over-selection') throw Error('覆盖粘贴需要图层、图片或文字内容，不支持属性剪贴板')
           if (command === 'paste-here') throw Error('粘贴到此处需要图层、图片或文字内容')
           applyProperties(content.text);return

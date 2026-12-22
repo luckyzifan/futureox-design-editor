@@ -4022,7 +4022,30 @@ export class Editor {
           const { dx, dy } = pastePlacementOffset({ centerBox, replace, targetBounds, outsideX, outsideY, localBounds, box })
           for(const id of roots) {
             const n=d.nodes[id];n.transform[4]+=dx;n.transform[5]+=dy
-            if(replace){ n.constraints=cloneValue(box.constraints); const ns=cloneValue(box.sizing); if(ns&&n.kind!=='text'&&!(n.layout&&n.layout.mode!=='none')){if(ns.width==='hug')ns.width='fixed';if(ns.height==='hug')ns.height='fixed'} n.sizing=ns; if(n.kind==='text')n.textStyle={...defaultTextStyle(),...n.textStyle,wrap:(n.sizing?.width??'fixed')!=='hug'} }
+            if(replace){
+              n.constraints=cloneValue(box.constraints)
+              const canHug=n.kind==='text'||!!(n.layout&&n.layout.mode!=='none')
+              const prevWidth=n.sizing?.width??'fixed'
+              if(box.sizing){
+                const ns=cloneValue(box.sizing)
+                if(!canHug){if(ns.width==='hug')ns.width='fixed';if(ns.height==='hug')ns.height='fixed'}
+                else if(n.sizing){
+                  if(ns.width==='fixed'&&n.sizing.width==='hug'){ns.width='hug';ns.minWidth=n.sizing.minWidth;ns.maxWidth=n.sizing.maxWidth}
+                  if(ns.height==='fixed'&&n.sizing.height==='hug'){ns.height='hug';ns.minHeight=n.sizing.minHeight;ns.maxHeight=n.sizing.maxHeight}
+                }
+                n.sizing=ns
+              } else if(canHug&&n.sizing&&(n.sizing.width==='hug'||n.sizing.height==='hug')){
+                const ns=cloneValue(n.sizing)
+                if(ns.width!=='hug'){ns.width='fixed';delete ns.widthRatio}
+                if(ns.height!=='hug'){ns.height='fixed';delete ns.heightRatio}
+                ns.absolute=false;ns.alignSelf=null;delete ns.justifySelf;ns.columnSpan=1;ns.rowSpan=1;delete ns.columnStart;delete ns.rowStart
+                n.sizing=ns
+              } else delete n.sizing
+              if(n.kind==='text'){
+                const nextWidth=n.sizing?.width??'fixed'
+                if(nextWidth!==prevWidth||(nextWidth==='hug'&&n.textStyle?.wrap!==false)) n.textStyle={...defaultTextStyle(),...n.textStyle,wrap:nextWidth!=='hug'}
+              }
+            }
           }
           if (sketch && !replace && !inPlace) tileSketchSection(d, destination, roots, parents)
           if (!replace && !sketch) numberFigmaSiblingCopies(d, content.roots, roots)

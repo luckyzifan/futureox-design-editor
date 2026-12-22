@@ -1780,7 +1780,7 @@ export function CanvasTextEditor({
             if (applyTypography(shortcut, e.currentTarget)) e.preventDefault()
             return
           }
-          if (!sketch && (shortcut === 'bring-forward' || shortcut === 'send-backward')) {
+          if (!sketch && !snapshot.figmaIgnoreTextShortcuts && (shortcut === 'bring-forward' || shortcut === 'send-backward')) {
             e.preventDefault()
             if (e.repeat || done.current || (isCurrent && !isCurrent())) return
             const range: [number, number] = [e.currentTarget.selectionStart, e.currentTarget.selectionEnd]
