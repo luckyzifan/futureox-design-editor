@@ -39,6 +39,17 @@ describe('bounded client error diagnostics', () => {
     expect(lines.at(-1)).toBe('Local automation: clock reset')
   })
 
+  test('reporter includes only a valid local diagnostic request ID', () => {
+    const requestId = 'diag-0123456789abcdef-7'
+    const lines: string[] = []
+    const report = createBoundedFailureReporter({ label: 'Worker', record: () => requestId, sink: line => lines.push(line) })
+    report(new Error('failure'))
+    expect(lines).toEqual([`Worker: failure [${requestId}]`])
+    const uncorrelated = createBoundedFailureReporter({ label: 'Worker', record: () => '/Users/alice/private.fd', sink: line => lines.push(line) })
+    uncorrelated(new Error('other'))
+    expect(lines.at(-1)).toBe('Worker: other')
+  })
+
   test('reporter survives throwing sinks and records', () => {
     const report = createBoundedFailureReporter({
       label: 'Worker',

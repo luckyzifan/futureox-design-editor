@@ -87,6 +87,7 @@ test('Electron memory cleaner reclaims caches, sampler worker, large-doc scenes,
 
 test('Electron memory cleaner tolerates individual subsystem errors without failing overall reclaim', async () => {
   let notified = false
+  const reported = []
   const cleaner = createElectronMemoryCleaner({
     getWindow: () => ({ isDestroyed: () => false }),
     getSession: () => ({
@@ -95,9 +96,44 @@ test('Electron memory cleaner tolerates individual subsystem errors without fail
     }),
     closeSourceBitmapSampler: async () => { throw new Error('sampler terminated') },
     notifyRenderer: () => { notified = true },
+    reportError: operation => { reported.push(operation) },
   })
   const result = await cleaner.reclaim('manual')
   assert.equal(result.status, 'ok')
   assert.equal(notified, true)
+  assert.deepEqual(new Set(reported), new Set(['memory-cache-clear', 'memory-sampler-close']))
+  await cleaner.dispose()
+})
+
+test('Electron memory cleaner serializes destructive cleanup after ordinary reclaim', async () => {
+  const events = []
+  const reported = []
+  let releaseTrim
+  const cleaner = createElectronMemoryCleaner({
+    getWindow: () => ({ isDestroyed: () => false }),
+    getSession: () => ({ clearCache: async () => { events.push('cache') } }),
+    closeSourceBitmapSampler: async () => { events.push('sampler') },
+    trimLargeDocuments: async () => {
+      events.push('trim:start')
+      await new Promise(resolve => { releaseTrim = resolve })
+      events.push('trim:end')
+      throw new Error('trim failed')
+    },
+    disposeLargeDocuments: async () => { events.push('dispose:large') },
+    disposeSketchSessions: async () => { events.push('dispose:sketch') },
+    notifyRenderer: reason => { events.push(`notify:${reason}`) },
+    reportError: operation => { reported.push(operation) },
+  })
+  const ordinary = cleaner.reclaim('manual')
+  await new Promise(resolve => setImmediate(resolve))
+  const closing = cleaner.onWindowClosed()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(events.includes('dispose:large'), false)
+  assert.equal(events.includes('dispose:sketch'), false)
+  releaseTrim()
+  await Promise.all([ordinary, closing])
+  assert.ok(events.indexOf('trim:end') < events.indexOf('dispose:large'))
+  assert.ok(events.indexOf('trim:end') < events.indexOf('dispose:sketch'))
+  assert.deepEqual(reported, ['memory-large-document-trim'])
   await cleaner.dispose()
 })
