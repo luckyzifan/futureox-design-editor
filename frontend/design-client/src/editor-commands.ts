@@ -1434,11 +1434,15 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       case 'duplicate-without-interactions':
         editor.duplicate(false, true)
         break
-      case 'rename':
+      case 'rename': {
         if (!allowSketchLayerRename(editor,editor.state.selection)) break
         if (editor.state.selection.length > 1) requestBatchRename(editor)
-        else if (editor.state.selection.length === 1) editor.set({ renamingLayer: editor.state.selection[0] })
+        else if (editor.state.selection.length === 1) {
+          const targetId = editor.state.selection[0]
+          if (editor.state.doc.nodes[targetId]) editor.set({ renamingLayer: targetId })
+        }
         break
+      }
       case 'rename-all':
         if (!allowSketchLayerRename(editor,editor.state.selection)) break
         if (editor.state.selection.length) requestBatchRename(editor)
@@ -1817,6 +1821,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
           break
         }
         const roots = editor.topSelection()
+        if (roots.some(id => before.nodes[id]?.kind === 'section')) break
         if (selection.length > 1 && roots.length < 2) break
         const parents = editor.parentMap()
         if (selection.length > 1) {

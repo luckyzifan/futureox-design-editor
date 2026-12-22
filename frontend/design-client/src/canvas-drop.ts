@@ -100,7 +100,7 @@ export function canvasDropFrame(doc: DesignDocument, page: string, roots: readon
     }
     const n=doc.nodes[entry.id]
     if(!n || moving.has(n.id) || entry.ancestors.some(id=>moving.has(id)))continue
-    if (figmaSections && n.kind !== 'section') continue
+    if (figmaSections && (n.kind !== 'section' || n.componentSet)) continue
     if (sketchRoots && !canNestSketchRoots(n, sketchRoots)) continue
     const geometry = dropFrameGeometry(doc, page, n, parents, gesture ? entry : undefined)
     if (!geometry) continue

@@ -23,7 +23,7 @@ export function PrototypeFlowsPanel({ editor, doc, pageId, selection, onPreview 
   const id = useId()
   const flows = useMemo(() => prototypeFlowsOnPage(doc, pageId), [doc, pageId])
   const selected = selection.length === 1 ? doc.nodes[selection[0]] : undefined
-  const canAdd = selected?.kind === 'frame' && !selected.locked && !flows.some(flow => flow.startNode === selected.id) &&
+  const canAdd = selected?.kind === 'frame' && !selected.componentSet && !selected.locked && !flows.some(flow => flow.startNode === selected.id) &&
     outerPrototypeFrame(doc, selected.id, editor.parentMap()) === selected.id
   const occupied = new Set(flows.map(flow => flow.startNode))
   const page = doc.pages.find(page => page.id === pageId)

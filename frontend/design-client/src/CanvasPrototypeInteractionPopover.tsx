@@ -499,8 +499,9 @@ export function CanvasPrototypeInteractionPopover({
               } else if (DESTINATION_ACTION_KINDS.has(nextKind)) {
                 const candidates = destinationsForKind(nextKind)
                 if (!targetAction.target || (candidates.length > 0 && !candidates.includes(targetAction.target))) {
-                  const fallbackTarget = candidates.find(id => id !== sourceId) ?? candidates[0]
+                  const fallbackTarget = candidates.find(id => id !== sourceId)
                   if (fallbackTarget) targetAction.target = fallbackTarget
+                  else delete targetAction.target
                 }
               }
             })

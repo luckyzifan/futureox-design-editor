@@ -68,8 +68,67 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
       if (panel.doc.nodes[parent]?.locked) return null
     }
   }
-  if (!n.layout || !layoutGeometry) {
+  if (!layoutGeometry && (!selectedGridChild || !childGridGeometry?.parentOverlay)) return null
+  const renderChildGridEmptyCells = () => {
     if (!selectedGridChild || !childGridGeometry?.parentOverlay) return null
+    const colSpan = n.sizing?.columnSpan ?? 1
+    const rowSpan = n.sizing?.rowSpan ?? 1
+    const parentScreen = (p: Point) => {
+      const w = apply(childGridGeometry.parentMatrix, p)
+      return { x: w.x * view.zoom + view.x, y: w.y * view.zoom + view.y }
+    }
+    const emptyCells = childGridGeometry.parentOverlay.cells.filter(c => !c.occupied)
+    return emptyCells.map(cell => {
+      const tl = parentScreen({ x: cell.x, y: cell.y })
+      const br = parentScreen({ x: cell.x + cell.width, y: cell.y + cell.height })
+      const activeTarget = (dropTargetCell?.columnStart === cell.col + 1 && dropTargetCell?.rowStart === cell.row + 1)
+        || (hoverEmptyCell?.col === cell.col && hoverEmptyCell?.row === cell.row)
+      return (
+        <rect
+          key={`child-grid-empty-${cell.row}-${cell.col}`}
+          data-testid="grid-empty-cell"
+          data-col={cell.col + 1}
+          data-row={cell.row + 1}
+          data-drop-target={activeTarget ? 'true' : undefined}
+          x={Math.min(tl.x, br.x)}
+          y={Math.min(tl.y, br.y)}
+          width={Math.max(1, Math.abs(br.x - tl.x))}
+          height={Math.max(1, Math.abs(br.y - tl.y))}
+          fill={activeTarget ? 'rgba(12, 140, 233, 0.2)' : 'rgba(12, 140, 233, 0.06)'}
+          stroke={activeTarget ? '#0c8ce9' : 'rgba(12, 140, 233, 0.45)'}
+          strokeDasharray={activeTarget ? undefined : '4 3'}
+          strokeWidth={activeTarget ? 1.75 : 1}
+          pointerEvents="all"
+          style={{ cursor: 'pointer' }}
+          onPointerEnter={() => setHoverEmptyCell({ col: cell.col, row: cell.row })}
+          onPointerLeave={() => setHoverEmptyCell(cur => cur?.col === cell.col && cur?.row === cell.row ? null : cur)}
+          onPointerDown={e => {
+            e.stopPropagation()
+            if (e.button !== 0) return
+            editor.update([id], {
+              sizing: {
+                ...n.sizing,
+                width: n.sizing?.width ?? 'fixed',
+                height: n.sizing?.height ?? 'fixed',
+                minWidth: n.sizing?.minWidth ?? 0.01,
+                minHeight: n.sizing?.minHeight ?? 0.01,
+                maxWidth: n.sizing?.maxWidth ?? 1e7,
+                maxHeight: n.sizing?.maxHeight ?? 1e7,
+                absolute: false,
+                alignSelf: n.sizing?.alignSelf ?? null,
+                columnSpan: colSpan,
+                rowSpan,
+                columnStart: cell.col + 1,
+                rowStart: cell.row + 1,
+              },
+            }, '吸附到网格单元格')
+          }}
+        />
+      )
+    })
+  }
+  const renderChildGridSpanControls = () => {
+    if (!selectedGridChild || !childGridGeometry?.parentOverlay || !visible) return null
     const childScreen = (p: Point) => {
       const w = apply(childGridGeometry.childMatrix, p)
       return { x: w.x * view.zoom + view.x, y: w.y * view.zoom + view.y }
@@ -80,63 +139,8 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
     const maxRows = Math.max(childGridGeometry.parentOverlay.rows, 8)
     const colSpan = n.sizing?.columnSpan ?? 1
     const rowSpan = n.sizing?.rowSpan ?? 1
-    const parentScreen = (p: Point) => {
-      const w = apply(childGridGeometry.parentMatrix, p)
-      return { x: w.x * view.zoom + view.x, y: w.y * view.zoom + view.y }
-    }
-    const emptyCells = childGridGeometry.parentOverlay.cells.filter(c => !c.occupied)
     return (
-      <div ref={host} className="canvas-layout-handles canvas-grid-child-handles" data-ui-mode={uiMode} style={{ visibility: visible ? 'visible' : 'hidden' }}>
-        <svg width={size.width} height={size.height} style={{ visibility: visible ? 'visible' : 'hidden' }}>
-          {emptyCells.map(cell => {
-            const tl = parentScreen({ x: cell.x, y: cell.y })
-            const br = parentScreen({ x: cell.x + cell.width, y: cell.y + cell.height })
-            const activeTarget = (dropTargetCell?.columnStart === cell.col + 1 && dropTargetCell?.rowStart === cell.row + 1)
-              || (hoverEmptyCell?.col === cell.col && hoverEmptyCell?.row === cell.row)
-            return (
-              <rect
-                key={`child-grid-empty-${cell.row}-${cell.col}`}
-                data-testid="grid-empty-cell"
-                data-col={cell.col + 1}
-                data-row={cell.row + 1}
-                data-drop-target={activeTarget ? 'true' : undefined}
-                x={Math.min(tl.x, br.x)}
-                y={Math.min(tl.y, br.y)}
-                width={Math.max(1, Math.abs(br.x - tl.x))}
-                height={Math.max(1, Math.abs(br.y - tl.y))}
-                fill={activeTarget ? 'rgba(12, 140, 233, 0.2)' : 'rgba(12, 140, 233, 0.06)'}
-                stroke={activeTarget ? '#0c8ce9' : 'rgba(12, 140, 233, 0.45)'}
-                strokeDasharray={activeTarget ? undefined : '4 3'}
-                strokeWidth={activeTarget ? 1.75 : 1}
-                pointerEvents="all"
-                style={{ cursor: 'pointer' }}
-                onPointerEnter={() => setHoverEmptyCell({ col: cell.col, row: cell.row })}
-                onPointerLeave={() => setHoverEmptyCell(cur => cur?.col === cell.col && cur?.row === cell.row ? null : cur)}
-                onPointerDown={e => {
-                  e.stopPropagation()
-                  if (e.button !== 0) return
-                  editor.update([id], {
-                    sizing: {
-                      ...n.sizing,
-                      width: n.sizing?.width ?? 'fixed',
-                      height: n.sizing?.height ?? 'fixed',
-                      minWidth: n.sizing?.minWidth ?? 0.01,
-                      minHeight: n.sizing?.minHeight ?? 0.01,
-                      maxWidth: n.sizing?.maxWidth ?? 1e7,
-                      maxHeight: n.sizing?.maxHeight ?? 1e7,
-                      absolute: false,
-                      alignSelf: n.sizing?.alignSelf ?? null,
-                      columnSpan: colSpan,
-                      rowSpan,
-                      columnStart: cell.col + 1,
-                      rowStart: cell.row + 1,
-                    },
-                  }, '吸附到网格单元格')
-                }}
-              />
-            )
-          })}
-        </svg>
+      <>
         <div
           className="grid-span-control"
           data-testid="grid-span-col-controls"
@@ -181,6 +185,16 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
             onClick={() => editor.update([id], { sizing: updateGridChildSpan(n.sizing, 'row', 1, maxRows) }, '调整网格跨行')}
           >＋</button>
         </div>
+      </>
+    )
+  }
+  if (!n.layout || !layoutGeometry) {
+    return (
+      <div ref={host} className="canvas-layout-handles canvas-grid-child-handles" data-ui-mode={uiMode} style={{ visibility: visible ? 'visible' : 'hidden' }}>
+        <svg width={size.width} height={size.height} style={{ visibility: visible ? 'visible' : 'hidden' }}>
+          {renderChildGridEmptyCells()}
+        </svg>
+        {renderChildGridSpanControls()}
       </div>
     )
   }
@@ -236,9 +250,14 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
     const tracksKey = divider.axis === 'col' ? 'gridColumns' : 'gridRows'
     const count = divider.axis === 'col' ? grid.columns : grid.rows
     const existing = nodeLayout[tracksKey]
-    const updated = Array.from({ length: count }, (_, i) => existing?.[i] ? { ...existing[i] } : { mode: 'flex' as const, value: 1 })
-    updated[divider.index] = { mode: 'flex', value: 1 }
-    if (divider.index + 1 < count) updated[divider.index + 1] = { mode: 'flex', value: 1 }
+    const defaultFlex = divider.axis === 'col' || nodeLayout.fillRows === true
+    const defaultTrack = () => (defaultFlex ? { mode: 'flex' as const, value: 1 } : { mode: 'hug' as const })
+    const updated = Array.from({ length: count }, (_, i) => existing?.[i] ? { ...existing[i] } : defaultTrack())
+    const pairAlreadyFlex = updated[divider.index]?.mode === 'flex' &&
+      (divider.index + 1 >= count || updated[divider.index + 1]?.mode === 'flex')
+    const resetTrack = () => (defaultFlex || pairAlreadyFlex ? { mode: 'flex' as const, value: 1 } : { mode: 'hug' as const })
+    updated[divider.index] = resetTrack()
+    if (divider.index + 1 < count) updated[divider.index + 1] = resetTrack()
     editor.update([nodeId], { layout: { ...nodeLayout, [tracksKey]: updated } }, '重置网格轨道比例')
   }
   const move=(e:React.PointerEvent)=>{
@@ -292,11 +311,28 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
     }
     const a=active.current;if(!a||a.pointer!==e.pointerId)return;move(e);active.current=null;setFeedback(null);if(a.session!==editor.sessionGeneration||a.page!==editor.state.page){a.action.cancel(ActionReason.staleSession);return};const resolved=JSON.stringify(editor.state.doc.nodes[a.id]?.layout);editor.commit();a.action.finish(false,{motionObserved:a.moved,resolvedCommittedComparison:resolved===JSON.stringify(editor.state.doc.nodes[a.id]?.layout)?1:2});if(!a.moved)setInput({handle:a.handle,alt:e.altKey,shift:e.shiftKey})}
   const screen=(p:Point)=>{const w=apply(matrix,p);return{x:w.x*view.zoom+view.x,y:w.y*view.zoom+view.y}}
+  // Inset zero/tiny padding handles strictly inside the frame border so their
+  // 12x12 hit box never covers the outer 8px frame resize edge midpoint (#5023).
+  const handleScreenPoint = (h: LayoutHandle): Point | null => {
+    const p = screen(h.point)
+    if (h.padding === undefined) return p
+    const ax = (h.axis === 'x' ? matrix[0] : matrix[2]) * view.zoom * h.sign
+    const ay = (h.axis === 'x' ? matrix[1] : matrix[3]) * view.zoom * h.sign
+    const axisScale = Math.hypot(ax, ay)
+    if (!(axisScale > 1e-6)) return p
+    const distFromEdge = h.value * axisScale
+    const minClearance = 11
+    if (distFromEdge >= minClearance) return p
+    const extentPx = (h.axis === 'x' ? n.width : n.height) * axisScale
+    if (extentPx < minClearance * 2 + 2) return null
+    const inset = minClearance - distFromEdge
+    return { x: p.x + (ax / axisScale) * inset, y: p.y + (ay / axisScale) * inset }
+  }
   const readout=(value:number)=>String(Math.round(value*100)/100)
   const activeKey=drag?.id===nodeId?drag.handle.key:null
   const capsuleHandle=handles.find(handle=>handle.key===(activeKey??hoverKey))
   const capsuleText=activeKey&&feedback?feedback:capsuleHandle?readout(capsuleHandle.value):null
-  const capsulePoint=capsuleHandle?screen(capsuleHandle.point):null
+  const capsulePoint=capsuleHandle?handleScreenPoint(capsuleHandle):null
   const cursorFor=(axis:'x'|'y',m:Matrix)=>{
     const x=axis==='x'?m[0]:m[2],y=axis==='x'?m[1]:m[3]
     const angle=Math.abs(Math.atan2(y,x)*180/Math.PI)%180
@@ -310,12 +346,13 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
     return [band,{x:band.x+band.width,y:band.y},{x:band.x+band.width,y:band.y+band.height},{x:band.x,y:band.y+band.height}]
       .map(corner=>{const p=screen(corner);return `${p.x},${p.y}`}).join(' ')
   }
-  return <div ref={host} className="canvas-layout-handles" data-ui-mode={uiMode} onPointerMove={move} onPointerUp={end} onPointerCancel={cancel} onLostPointerCapture={()=>{if(active.current||activeGridDrag.current)cancel()}}>
+  return <div ref={host} className={selectedGridChild ? 'canvas-layout-handles canvas-grid-child-handles' : 'canvas-layout-handles'} data-ui-mode={uiMode} onPointerMove={move} onPointerUp={end} onPointerCancel={cancel} onLostPointerCapture={()=>{if(active.current||activeGridDrag.current)cancel()}}>
     <svg width={size.width} height={size.height} style={{visibility:visible?'visible':'hidden'}}>
       <defs><pattern id="layout-band-hatch" width="8" height="8" patternUnits="userSpaceOnUse">
         <rect width="8" height="8" fill={uiMode==='sketch'?'rgba(89,91,255,0.14)':'rgba(242,78,170,0.14)'}/>
         <path d="M-2,2 l4,-4 M0,8 l8,-8 M6,10 l4,-4" stroke={accent} strokeWidth="1.5"/>
       </pattern></defs>
+      {renderChildGridEmptyCells()}
       {handles.map(h=>{
         const points=h.key===(activeKey??hoverKey)?bandOf(h.band):null
         return points&&<polygon key={`band-${h.key}`} data-testid={`layout-highlight-${h.key}`} points={points} pointerEvents="none"
@@ -399,11 +436,12 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
           </g>
         )
       })}
-      {handles.map(h=>{const p=screen(h.point);return <g key={h.key} data-testid={`layout-handle-${h.key}`} pointerEvents="all" onPointerDown={e=>start(e,h)} onPointerEnter={()=>setHoverKey(h.key)} onPointerLeave={()=>setHoverKey(key=>key===h.key?null:key)} style={{cursor:cursorFor(h.axis,matrix)}}>
+      {handles.map(h=>{const p=handleScreenPoint(h);if(!p)return null;return <g key={h.key} data-testid={`layout-handle-${h.key}`} pointerEvents="all" onPointerDown={e=>start(e,h)} onPointerEnter={()=>setHoverKey(h.key)} onPointerLeave={()=>setHoverKey(key=>key===h.key?null:key)} style={{cursor:cursorFor(h.axis,matrix)}}>
       <rect x={p.x-6} y={p.y-6} width={12} height={12} fill="transparent"/>
       <line x1={p.x-(h.axis==='y'?5:0)} y1={p.y-(h.axis==='x'?5:0)} x2={p.x+(h.axis==='y'?5:0)} y2={p.y+(h.axis==='x'?5:0)} stroke={accent} strokeWidth={2.5}/>
     </g>})}
     </svg>
+    {renderChildGridSpanControls()}
     {layoutGeometry.grid && visible && (() => {
       const topRight = screen({ x: n.width, y: 0 })
       const bottomLeft = screen({ x: 0, y: n.height })
@@ -433,7 +471,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
           <div
             className="grid-track-header-controls"
             data-testid="grid-row-header-controls"
-            style={{ position: 'absolute', left: 0, top: 0, transform: `translate3d(${bottomLeft.x - 24}px, ${bottomLeft.y + 6}px, 0)`, display: 'flex', gap: 2 }}
+            style={{ position: 'absolute', left: 0, top: 0, transform: `translate3d(${bottomLeft.x + 4}px, ${bottomLeft.y + 8}px, 0)`, display: 'flex', gap: 2 }}
             onPointerDown={(e) => e.stopPropagation()}
           >
             <button
@@ -459,7 +497,7 @@ function CanvasLayoutHandlesImpl({editor,view,size,visible,uiMode='figma',dropTa
     })()}
     {visible&&capsuleText&&capsulePoint&&<div className="layout-handle-capsule" data-testid="layout-value-capsule" style={{left:0,top:0,transform:`translate3d(${Math.max(8,Math.min(capsulePoint.x+10,Math.max(8,size.width-64)))}px, ${Math.max((uiMode==='sketch'?60:8)+(panel.rulers?20:0)+28,Math.min(capsulePoint.y-28,Math.max(36,size.height-28-8-(uiMode==='figma'?64:0))))}px, 0) translate(10px, -28px)`}}>{capsuleText}</div>}
     {visible&&input&&(()=>{
-      const anchor=screen(input.handle.point)
+      const anchor=handleScreenPoint(input.handle)??screen(input.handle.point)
       const rulerInset=panel.rulers?20:0
       const minLeft=8+rulerInset
       const minTop=(uiMode==='sketch'?60:8)+rulerInset

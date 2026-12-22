@@ -16,7 +16,7 @@ export function outerPrototypeFrame(doc: DesignDocument, id: string, parents: Re
   let outer: string | undefined
   while (current && doc.nodes[current]) {
     const node = doc.nodes[current]
-    if (node.kind === 'frame' && !node.instanceOrigin) outer = current
+    if (node.kind === 'frame' && !node.instanceOrigin && !node.componentSet) outer = current
     current = parents.get(current)
   }
   return current ? outer : undefined
@@ -35,10 +35,10 @@ export function topLevelPrototypeTargets(doc: DesignDocument, pageId: string): D
     const node = doc.nodes[id]
     if (!node || node.instanceOrigin) return
     if (node.kind === 'frame') {
-      targets.push(node)
+      if (!node.componentSet) targets.push(node)
       return
     }
-    if (node.kind !== 'section') return
+    if (node.kind !== 'section' || node.componentSet) return
     targets.push(node)
     for (const child of node.children) visit(child, depth + 1)
   }
@@ -63,7 +63,7 @@ export function prototypeFlowsOnPage(doc: DesignDocument, pageId: string): Proto
   const legacy = prototype.startNode
   // An empty ID represents the existing single start until it is edited.
   // Authored flow IDs are always nonempty.
-  if (legacy && doc.nodes[legacy]?.kind === 'frame' && !doc.nodes[legacy].instanceOrigin &&
+  if (legacy && doc.nodes[legacy]?.kind === 'frame' && !doc.nodes[legacy].componentSet && !doc.nodes[legacy].instanceOrigin &&
       ownerPage(doc, legacy, parents) === pageId && !flows.some(flow => flow.startNode === legacy))
     flows.unshift({ id: '', name: 'Flow 1', startNode: legacy })
   return flows
@@ -148,6 +148,6 @@ export function defaultPrototypeStart(doc: DesignDocument, preferred?: string, p
 export function invalidatedFlowStarts(before: DesignDocument, after: DesignDocument): string[] {
   return (before.prototype?.flows ?? []).flatMap(({ startNode }) => {
     const node = after.nodes[startNode]
-    return node?.kind !== 'frame' || node.instanceOrigin ? [startNode] : []
+    return node?.kind !== 'frame' || node.componentSet || node.instanceOrigin ? [startNode] : []
   })
 }

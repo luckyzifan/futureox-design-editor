@@ -430,7 +430,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
           <button
             type="button"
             data-testid="figma-quick-create-component"
-            disabled={structureDisabled}
+            disabled={structureDisabled || hasSection}
             aria-label={tr('创建组件')}
             title={tr('创建组件')}
             onClick={() => void dispatchEditorCommand(editor, 'create-component')}
@@ -441,7 +441,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
           <button
             type="button"
             data-testid="figma-quick-mask"
-            disabled={structureDisabled}
+            disabled={structureDisabled || hasSection}
             aria-label={tr('用作蒙版')}
             title={tr('用作蒙版')}
             onClick={() => void dispatchEditorCommand(editor, 'mask-selection')}
@@ -464,7 +464,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
         {sketch && <>{dimensions}{textSizing}</>}
       </section>
       {!sketch && <section className="layout-panel" data-property-section="layout">
-        <h3>{tr('布局')}<span className="inspector-heading-actions">{nodes.some(node => node.kind === 'frame') && <FigmaMultiSharedStylePicker editor={editor} nodes={nodes.filter(node => node.kind === 'frame')} field="layoutGrids" />}<button type="button" disabled={structureDisabled}
+        <h3>{tr('布局')}<span className="inspector-heading-actions">{nodes.some(node => node.kind === 'frame') && <FigmaMultiSharedStylePicker editor={editor} nodes={nodes.filter(node => node.kind === 'frame')} field="layoutGrids" />}<button type="button" disabled={structureDisabled || hasSection}
           aria-label={tr('添加自动布局')} title={tr('添加自动布局')}
           onClick={() => void dispatchEditorCommand(editor, 'auto-layout')}><LayoutTemplate size={15} /></button></span></h3>
         {dimensions}<MultiSelectionLayoutControls editor={editor} nodes={nodes} />{textSizing}

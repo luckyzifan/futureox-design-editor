@@ -966,7 +966,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
             onClick={() => requestCheckDesigns(editor, [n.id])}>
             {locale === 'en' ? 'Check designs' : '检查设计'}
           </button>}
-          {uiMode === 'figma' && <>
+          {uiMode === 'figma' && n.kind !== 'section' && <>
             <button
               type="button"
               data-testid="figma-quick-create-component"
@@ -1138,8 +1138,22 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                           node.constraints = { horizontal: 'start', vertical: 'start', ...node.constraints, [axis]: nextConstraint(node.constraints?.[axis] || 'start', anchor, event.shiftKey) }
                         })} />
                     })}
+                    <button type="button" className="constraint-center-axis edge-center-horizontal"
+                      data-testid="constraint-center-horizontal" aria-label={tr('水平居中')}
+                      aria-pressed={hAnchor === 'center'}
+                      onClick={() => applyFigmaConstraint(node => {
+                        node.constraints = { vertical: 'start', ...node.constraints, horizontal: 'center' }
+                      })} />
+                    <button type="button" className="constraint-center-axis edge-center-vertical"
+                      data-testid="constraint-center-vertical" aria-label={tr('垂直居中')}
+                      aria-pressed={vAnchor === 'center'}
+                      onClick={() => applyFigmaConstraint(node => {
+                        node.constraints = { horizontal: 'start', ...node.constraints, vertical: 'center' }
+                      })} />
                     <button type="button" className="constraint-edge edge-center" aria-label={tr('居中')}
-                      aria-pressed={hAnchor === 'center' && vAnchor === 'center'}
+                      aria-pressed={hAnchor === 'center' && vAnchor === 'center' ? true : (hAnchor === 'center' || vAnchor === 'center' ? 'mixed' : false)}
+                      data-center-horizontal={hAnchor === 'center' ? 'true' : undefined}
+                      data-center-vertical={vAnchor === 'center' ? 'true' : undefined}
                       onClick={() => applyFigmaConstraint(node => {
                         node.constraints = { horizontal: 'center', vertical: 'center', ...node.constraints }
                         node.constraints.horizontal = 'center'
@@ -1197,7 +1211,7 @@ export const Inspector = memo(function Inspector({ editor, blurEffectIndex, blur
                 title={locale === 'en' ? 'Size to Fill' : '调整为填充'}
                 disabled={layerLocked || !canSizeToFill(s.doc, ids, parents)}
                 onClick={() => void dispatchEditorCommand(editor, 'size-to-fill')}><Maximize size={15} /></button>}
-              {n.kind !== 'slice' && !n.graphic && <button type="button" aria-label={autoLayoutLabel} title={autoLayoutLabel}
+              {n.kind !== 'slice' && !n.graphic && !(uiMode === 'figma' && n.kind === 'section' && !hasAutoLayout) && <button type="button" aria-label={autoLayoutLabel} title={autoLayoutLabel}
                 disabled={layerLocked || s.busy || editor.interactionActive} onClick={() => void dispatchEditorCommand(editor,
                   hasAutoLayout ? 'remove-auto-layout' : 'auto-layout')}>
                 {hasAutoLayout ? <Minus size={15} aria-hidden="true" /> : <Plus size={15} aria-hidden="true" />}

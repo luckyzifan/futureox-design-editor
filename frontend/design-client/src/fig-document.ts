@@ -86,3 +86,14 @@ export function canDeletePage(doc: DesignDocument, pageId: string): boolean {
     return visible.some(page => page.id !== pageId && !pageDivider(page))
   return doc.pages.some(page => page.id !== pageId && !pageDivider(page))
 }
+
+/** Renaming an empty page to a divider name (`---`) is only valid when at least
+ * one other real page remains so the document never ends up with zero selectable pages. */
+export function canRenamePageTo(doc: DesignDocument, pageId: string, nextName: string): boolean {
+  const trimmed = nextName.trim()
+  if (!trimmed) return false
+  const target = doc.pages.find(page => page.id === pageId)
+  if (!target) return false
+  if (!pageDivider({ ...target, name: trimmed })) return true
+  return realPages(doc).some(page => page.id !== pageId)
+}

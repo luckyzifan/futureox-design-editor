@@ -2570,7 +2570,9 @@ export class Editor {
   select(ids: string[]) {
     const action = beginEditorAction(this, CanvasAction.selection, ActionSource.unknown, 201)
     try {
-    this.set({ selection: [...new Set(ids)], editingVertex: null, editingVertices:[],
+    const next = [...new Set(ids)]
+    this.set({ selection: next, editingVertex: null, editingVertices:[],
+      ...(this.state.renamingLayer && !next.includes(this.state.renamingLayer) ? { renamingLayer: null } : {}),
       // Selection changes the entered hierarchy. The old canvas hit can now
       // refer to an ancestor; do not leave that outline behind a deeper select.
       ...(this.state.hoverSource === 'canvas' ? { hover: null, hoverSource: null } : {}),
@@ -3084,6 +3086,8 @@ export class Editor {
     const singleContainer = !!single && container(single)
     const singleSketchStack = sketch && !!single && !singleContainer && !single.booleanOperation && !single.mask &&
       requestedMode !== 'grid'
+    if (!sketch && requestedMode !== 'none' && ids.some(id => this.state.doc.nodes[id]?.kind === 'section'))
+      throw new SelectionCommandError('invalid_parent', 'Sections do not support Auto Layout')
     if (sketch && requestedMode !== 'none' && ids.length > 1 && ids.some(id => this.state.doc.nodes[id]?.kind === 'section'))
       throw new SelectionCommandError('invalid_parent', 'Sections cannot be nested in a frame')
     if (requestedMode === undefined && !singleSketchStack) {
@@ -3634,17 +3638,22 @@ export class Editor {
     } catch (error) { action.result(ActionOutcome.rejected, ActionReason.validation); throw error }
     finally { action.finish() }
   }
-  renamePage(name: string) {
+  renamePage(name: string, pageId = this.state.page) {
     const action = beginEditorAction(this, CanvasAction.page, ActionSource.unknown, 215)
     try {
     const trimmed = name.trim()
     if (!trimmed) return
-    const active = this.state.doc.pages.find(p => p.id === this.state.page)
-    if (!active) return
-    const becomesDivider = pageDivider({ ...active, name: trimmed })
-    if (becomesDivider && !realPages(this.state.doc).some(p => p.id !== active.id)) { this.notify('至少保留一个页面'); return }
-    const result = this.change('重命名页面', d => { d.pages.find(p => p.id === this.state.page)!.name = trimmed }, becomesDivider ? [] : undefined)
-    if (result.status !== 'committed' || !becomesDivider) return
+    const target = this.state.doc.pages.find(p => p.id === pageId)
+    if (!target) return
+    const becomesDivider = pageDivider({ ...target, name: trimmed })
+    if (becomesDivider && !realPages(this.state.doc).some(p => p.id !== target.id)) { this.notify('至少保留一个页面'); return }
+    const switchesActive = becomesDivider && target.id === this.state.page
+    const result = this.change('重命名页面', d => {
+      const intended = d.pages.find(p => p.id === pageId)
+      if (!intended) throw new Error('重命名目标页面已不存在')
+      intended.name = trimmed
+    }, switchesActive ? [] : undefined)
+    if (result.status !== 'committed' || !switchesActive) return
     const next = realPages(this.state.doc)[0]
     if (!next) return
     this.set({ page: next.id, selection: [], editingVertex: null, editingVertices: [] })

@@ -22,13 +22,13 @@ const active = (n: DesignNode) => !!n.layout && n.layout.mode !== 'none'
  * depend on solved geometry and stay rejected. Sketch/FIG receipts are not
  * executable geometry sources; `sketchNormalizedCoordinates` only changes how
  * a later resize writes the authored transform. */
-function geometryBinding(path: string, intent: 'add' | 'remove' = 'add') {
+function geometryBinding(path: string, _intent: 'add' | 'remove' = 'add') {
   if (/^(fills|strokes|effects)(\.|$)/.test(path) || path === 'opacity') return false
   if (path.startsWith('fig') || path.startsWith('sketch')) return false
-  // Removing auto layout deletes layout.gap/lineGap/padding themselves. Their
-  // bindings are cleared in the same atomic edit, so they cannot block the
-  // removal or be resolved against a missing layout object (#2622).
-  if (intent === 'remove' && (path === 'layout' || path.startsWith('layout.'))) return false
+  // Layout spacing and padding bindings (layout.gap, layout.lineGap,
+  // layout.padding.*) remain valid across mode/direction switches and are
+  // cleared atomically when removing auto layout (#2622, #5023).
+  if (path === 'layout' || path.startsWith('layout.')) return false
   return true
 }
 const boundGeometry = (n: DesignNode, intent: 'add' | 'remove' = 'add') =>
@@ -101,6 +101,8 @@ export function prepareLayoutAdd(doc: DesignDocument, ids: readonly string[], op
   const index = layoutCommandAdmission(doc, ids); fresh(state)
   if (!['horizontal', 'vertical'].includes(options.mode) || (options.order !== undefined && !['scene', 'axis'].includes(options.order))) reject('invalid_params', 'Invalid layout mode or child order')
   const selected = index.ids.map(id => doc.nodes[id]), target = selected[0]
+  if (!sketch && selected.some(n => n.kind === 'section')) reject('invalid_parent', 'Sections do not support Auto Layout')
+  if (sketch && selected.length > 1 && selected.some(n => n.kind === 'section')) reject('invalid_parent', 'Sections cannot be nested in a frame')
   if (selected.some(n => n.booleanOperation || (n.mask && n.children.length))) reject('unsupported_layout_topology', 'Boolean and mask containers require their dedicated operations')
   const inplace = selected.length === 1 && (target.kind === 'frame' || target.kind === 'group' || sketch && target.kind === 'section')
   if (inplace && (target.booleanOperation || target.mask)) reject('unsupported_layout_topology', 'Boolean and mask groups cannot be converted to layout frames')

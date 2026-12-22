@@ -101,7 +101,7 @@ export function editableFrameCrop(editor: Editor): string | undefined {
   const { doc, page, selection } = editor.state
   if (selection.length !== 1) return
   const id = selection[0], frame = doc.nodes[id], parents = editor.parentMap(doc)
-  if (!frame || frame.kind !== 'frame' || frame.instance || frame.instanceOrigin ||
+  if (!frame || (frame.kind !== 'frame' && frame.kind !== 'section') || frame.instance || frame.instanceOrigin ||
       frame.layout && frame.layout.mode !== 'none' || !interactivePath(doc, page, id, false, parents).length) return
   const parent = doc.nodes[parents.get(id) || '']
   if (parent?.layout && parent.layout.mode !== 'none' && !frame.sizing?.absolute) return
@@ -270,7 +270,7 @@ export function resizedNode(source: DesignNode, transform: Matrix, editedAxes?: 
     let bx0 = u0 * sxSign * sourceXLength, bx1 = u1 * sxSign * sourceXLength
     let by0 = v0 * sySign * sourceYLength, by1 = v1 * sySign * sourceYLength
     let translateX = transform[4], translateY = transform[5]
-    if (source.kind === 'text' || source.kind === 'frame') {
+    if (source.kind === 'text' || source.kind === 'frame' || source.kind === 'section') {
       const corners = (matrix: Matrix) => boxPoints({ x: 0, y: 0, width: source.width * scaleX, height: source.height * scaleY }).map(point => apply(matrix, point))
       const signed = bounds(corners([bx0, bx1, by0, by1, translateX, translateY]))
       // Flip back to source orientation so text/frame never mirrors its glyphs or child coordinate space.
@@ -296,7 +296,7 @@ export function resizedNode(source: DesignNode, transform: Matrix, editedAxes?: 
     let translateX = transform[4], translateY = transform[5]
     // Pulling a text or frame handle across the opposite edge moves the origin in
     // Figma/Sketch; it never mirrors glyphs or inverts the child coordinate space.
-    if ((source.kind === 'text' || source.kind === 'frame') && (mirrorX < 0 || mirrorY < 0)) {
+    if ((source.kind === 'text' || source.kind === 'frame' || source.kind === 'section') && (mirrorX < 0 || mirrorY < 0)) {
       const corners = (matrix: Matrix) => boxPoints({ x: 0, y: 0, width: source.width * scaleX, height: source.height * scaleY }).map(point => apply(matrix, point))
       const signed = bounds(corners([sourceLinear[0] * mirrorX, sourceLinear[1] * mirrorX, sourceLinear[2] * mirrorY, sourceLinear[3] * mirrorY, translateX, translateY]))
       const positive = bounds(corners([sourceLinear[0], sourceLinear[1], sourceLinear[2], sourceLinear[3], translateX, translateY]))

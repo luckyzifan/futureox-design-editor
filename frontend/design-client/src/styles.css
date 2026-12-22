@@ -2880,7 +2880,14 @@ footer button {
 .constraint-box .edge-left, .constraint-box .edge-right { top: 18px; bottom: 18px; width: 3px; }
 .constraint-box .edge-left { left: 8px; }
 .constraint-box .edge-right { right: 8px; }
-.constraint-box .edge-center { left: 50%; top: 50%; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%; }
+.constraint-box .edge-center { left: 50%; top: 50%; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%; z-index: 2; }
+.constraint-box .edge-center[aria-pressed=mixed] { background: var(--workspace-panel, #fff); box-shadow: 0 0 0 1.5px var(--workspace-accent); }
+.constraint-box .constraint-center-axis { position: absolute; padding: 0; border: 0; background: #c8cdd4; border-radius: 1px; transition: background-color 120ms ease; z-index: 1; }
+.constraint-box .constraint-center-axis:not([aria-pressed=true]):hover:not(:disabled) { background: color-mix(in srgb, var(--workspace-accent) 55%, #c8cdd4); }
+.constraint-box .constraint-center-axis[aria-pressed=true] { background: var(--workspace-accent); }
+.constraint-box .constraint-center-axis::before { content: ""; position: absolute; inset: -4px; }
+.constraint-box .edge-center-horizontal { left: 50%; top: 18px; bottom: 18px; width: 3px; margin-left: -1.5px; }
+.constraint-box .edge-center-vertical { top: 50%; left: 18px; right: 18px; height: 3px; margin-top: -1.5px; }
 .constraint-box.sketch-constraint-box .constraint-edge { background: transparent; --pin-color: #c8cdd4; }
 .constraint-box.sketch-constraint-box .constraint-edge[aria-pressed=true] { --pin-color: var(--workspace-accent); }
 .sketch-constraint-box .constraint-edge::after { position: absolute; border-radius: 1px; background: var(--pin-color); pointer-events: none; }
@@ -3068,7 +3075,7 @@ body[data-color-picking="true"] .feature-backdrop{visibility:hidden;pointer-even
 
 .canvas-smart-selection{position:absolute;inset:0;z-index:11;pointer-events:none}.canvas-smart-selection svg{position:absolute;inset:0;pointer-events:none}.canvas-tidy-up{position:absolute;z-index:2;width:28px;height:28px;display:grid;place-items:center;padding:0;border:1px solid var(--workspace-border,transparent);border-radius:6px;background:var(--workspace-panel,#fff);color:var(--workspace-text,#333);box-shadow:0 1px 4px #0003;pointer-events:auto;cursor:pointer}.canvas-tidy-up:hover{background:var(--workspace-hover,#f7f7f8)}
 
-.canvas-layout-handles{position:absolute;inset:0;z-index:14;pointer-events:none}.canvas-layout-handles svg{position:absolute;inset:0;pointer-events:none}.layout-handle-input{position:absolute;z-index:15;padding:6px 10px;border:1px solid #f24eaa;border-radius:6px;background:var(--workspace-panel,white);color:var(--workspace-text,#333);pointer-events:auto;display:flex;gap:8px;align-items:center;box-shadow:0 2px 8px #0002}.layout-handle-input input{background:var(--workspace-field,#f6f6f7);color:var(--workspace-text,#333);border-color:var(--workspace-border,#ddd)}.layout-handle-capsule{position:absolute;z-index:2;transform:translate(10px,-28px);padding:1px 8px;border-radius:999px;background:#f24eaa;color:#fff;font:12px/18px sans-serif;pointer-events:none;white-space:nowrap}.canvas-layout-handles[data-ui-mode="sketch"] .layout-handle-capsule{background:#595bff}.canvas-layout-handles[data-ui-mode="sketch"] .layout-handle-input{border-color:#595bff}
+.canvas-layout-handles{position:absolute;inset:0;z-index:14;pointer-events:none}.canvas-layout-handles svg{position:absolute;inset:0;pointer-events:none}.grid-track-header-controls,.grid-span-control{pointer-events:auto;z-index:16;align-items:center;padding:2px;border-radius:4px;background:var(--workspace-panel,#fff);color:var(--workspace-text,#333);border:1px solid var(--workspace-border,#ddd);box-shadow:0 1px 4px #0002;font-size:11px}.grid-track-header-controls button,.grid-span-control button{pointer-events:auto;cursor:pointer;min-width:18px;height:18px;padding:0 4px;border:0;border-radius:3px;background:transparent;color:inherit;line-height:1}.grid-track-header-controls button:hover:not(:disabled),.grid-span-control button:hover:not(:disabled){background:var(--workspace-hover,#f0f2f5)}.grid-track-header-controls button:disabled,.grid-span-control button:disabled{opacity:.35;cursor:default}.layout-handle-input{position:absolute;z-index:15;padding:6px 10px;border:1px solid #f24eaa;border-radius:6px;background:var(--workspace-panel,white);color:var(--workspace-text,#333);pointer-events:auto;display:flex;gap:8px;align-items:center;box-shadow:0 2px 8px #0002}.layout-handle-input input{background:var(--workspace-field,#f6f6f7);color:var(--workspace-text,#333);border-color:var(--workspace-border,#ddd)}.layout-handle-capsule{position:absolute;z-index:2;transform:translate(10px,-28px);padding:1px 8px;border-radius:999px;background:#f24eaa;color:#fff;font:12px/18px sans-serif;pointer-events:none;white-space:nowrap}.canvas-layout-handles[data-ui-mode="sketch"] .layout-handle-capsule{background:#595bff}.canvas-layout-handles[data-ui-mode="sketch"] .layout-handle-input{border-color:#595bff}
 
 .remote-modal.sketch-preview-dialog{width:min(1180px,calc(100vw - 64px));max-width:calc(100vw - 64px);max-height:calc(100vh - 48px);overflow:auto}.sketch-preview-controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.sketch-preview-controls label{display:flex;gap:8px;align-items:center}.sketch-preview-controls select{max-width:400px}.sketch-native-canvas{height:min(48vh,540px);min-height:240px;position:relative;overflow:hidden;background:var(--workspace-field,#f5f5f5);cursor:grab;touch-action:none;outline:none}.sketch-native-canvas:active{cursor:grabbing}.sketch-display-preview details{font-size:12px}.sketch-native-canvas .kernel-status{pointer-events:auto}
 .sketch-open-dialog{display:flex;flex-direction:column;width:min(1100px,calc(100vw - 40px));height:min(820px,calc(100dvh - 40px));max-height:calc(100dvh - 40px);padding:0;overflow:hidden;box-sizing:border-box}
@@ -3119,18 +3126,15 @@ fieldset.geometry-position, fieldset.geometry-frame-edges { border: 0; padding: 
 .property-variable-slot { position: relative; }
 /* Figma treats the variable action as a small diamond beside the value, not
    a second row that doubles the W/H field height. */
-.property-variable-field { position: relative; padding-right: 19px; }
+.property-variable-field { position: relative; padding-right: 16px; }
 .property-variable-field > button[aria-expanded] {
   position: absolute; right: 0; top: 50%; transform: translateY(-50%);
-  display: grid; place-items: center; width: 17px; height: 17px; min-height: 0;
+  display: grid; place-items: center; width: 15px; height: 15px; min-height: 0;
   padding: 0; border: 0; border-radius: 4px; background: transparent;
   color: var(--workspace-muted); font-size: 0 !important; line-height: 1;
   overflow: hidden; white-space: nowrap; text-indent: 100%;
 }
-.property-variable-field > button[aria-expanded]::before {
-  content: "◈"; position: absolute; inset: 0; display: grid; place-items: center;
-  text-indent: 0; font-size: 12px;
-}
+.property-variable-field > button[aria-expanded]::before { content: "◈"; position: absolute; inset: 0; display: grid; place-items: center; text-indent: 0; font-size: 11px; }
 .property-variable-field > button[aria-expanded]:is(:hover,:focus-visible) {
   color: var(--workspace-accent); background: var(--workspace-hover);
 }
@@ -3142,8 +3146,13 @@ fieldset.geometry-position, fieldset.geometry-frame-edges { border: 0; padding: 
   box-shadow: var(--workspace-shadow);
 }
 .property-variable-slot > button, .property-variable-field > button { justify-self: start; }
-.variable-capsule { display: flex; gap: 6px; align-items: center; max-width: 100%; min-width: 0; }
+.property-variable-bound { display: flex; align-items: center; gap: 3px; min-width: 0; max-width: 100%; }
+.variable-capsule { display: flex; flex: 1 1 auto; gap: 4px; align-items: center; max-width: 100%; min-width: 0; padding: 2px 5px; font-size: 11px; }
 .variable-capsule b, .variable-capsule span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.variable-capsule span { flex: 0 0 auto; color: var(--workspace-muted); }
+.variable-unbind-btn { flex: 0 0 auto; display: grid; place-items: center; width: 18px; height: 22px; min-height: 0; padding: 0; line-height: 1; }
+.properties-content .geometry-dimensions .property-variable-field .number-field { padding-inline: 3px; gap: 2px; }
+.properties-content .geometry-dimensions .property-variable-field .number-field input { font-size: 11px; padding-inline: 1px; }
 .variable-picker [role="listbox"] { display: grid; max-height: 160px; overflow: auto; }
 .variable-picker [role="option"] { justify-content: flex-start; text-align: left; }
 .variable-picker [role="option"][data-active="true"] { outline: 2px solid var(--workspace-accent, #4597f7); }

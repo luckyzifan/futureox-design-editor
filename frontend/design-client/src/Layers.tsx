@@ -16,7 +16,7 @@ import { ActionContextMenu } from './ActionContextMenu'
 import { PageList, type PageLinkResolver } from './PageList'
 import { usePageNameDialog } from './PageNameDialog'
 import { AssetsPanel } from './AssetsPanel'
-import { memo, useCallback, useDeferredValue, useMemo, useState, useSyncExternalStore, useRef, useEffect, useId, useLayoutEffect, type ReactNode } from 'react'
+import { memo, useCallback, useDeferredValue, useMemo, useState, useSyncExternalStore, useRef, useEffect, useId, useLayoutEffect, type ReactNode, type SVGProps } from 'react'
 import { layerScrollWindow, sameLayerScrollWindow } from './layer-scroll-window'
 import {
   ChevronsDownUp, List, ListFilter,
@@ -81,6 +81,11 @@ const PenTool = memo(PenToolGlyph)
 const Search = memo(SearchGlyph)
 const Folder = memo(FolderGlyph)
 const Diamond = memo(DiamondGlyph)
+const AutoLayoutWrapIcon = memo(function AutoLayoutWrapIcon({ size = 13, color, ...rest }: SVGProps<SVGSVGElement> & { size?: number; color?: string }) {
+  return <svg width={size} height={size} viewBox="0 0 16 16" fill="none" stroke={color ?? 'currentColor'} strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" {...rest}>
+    <path d="M2.5 4h11M2.5 8h8a2 2 0 1 1 0 4H7.5M9.5 10l-2 2 2 2M2.5 12h2.5" />
+  </svg>
+})
 
 import type { Editor } from './engine'
 import { desktopBridge, type SketchLayerAction } from './desktop'
@@ -98,6 +103,7 @@ import type { WorkspaceSection } from './EditorChrome'
 import { interfacePreference, type UiMode, useInterfacePreferences, useInterfaceText } from './interface-preference'
 import { useFigmaDevMode } from './figma-dev-mode'
 import { pageOfNode, readyForDevelopment } from './dev-status'
+import { canRenamePageTo } from './fig-document'
 import { LayerFindPanel } from './LayerFindPanel'
 import { closeLayerFind, layerFindRefocus, layerFindReturnTarget, layerFindSnapshot, requestLayerFind, subscribeLayerFind } from './layer-find-session'
 import { rememberDocumentEditor } from './sketch-document-editor'
@@ -157,7 +163,7 @@ function renderHighlightedLayerName(name: string, query: string, lower = name.to
 }
 
 function isImageLayer(node: DesignNode): boolean {
-  return node.fills.some(fill => fill.kind === 'image' || !!fill.image || !!fill.video)
+  return node.fills.some(fill => fill.visible !== false && (fill.kind === 'image' || !!fill.image || !!fill.video))
 }
 
 function layerGlyphForNode(n: DesignNode, uiMode: UiMode, sketchSet: boolean) {
@@ -174,6 +180,7 @@ function layerGlyphForNode(n: DesignNode, uiMode: UiMode, sketchSet: boolean) {
     if (n.kind === 'group') return { Icon: uiMode === 'sketch' ? Folder : LayersIcon, kind: 'group' }
     if (n.graphic) return { Icon: uiMode === 'sketch' ? Box : Square, kind: 'graphic' }
     if (n.kind === 'section') return { Icon: SquareDashed, kind: 'section' }
+    if ((n.layout?.mode === 'horizontal' || n.layout?.mode === 'vertical') && n.layout.wrap) return { Icon: AutoLayoutWrapIcon, kind: 'auto-layout-wrap' }
     if (n.layout?.mode === 'horizontal') return { Icon: Columns2, kind: 'auto-layout-horizontal' }
     if (n.layout?.mode === 'vertical') return { Icon: Rows2, kind: 'auto-layout-vertical' }
     if (n.layout?.mode === 'grid') return { Icon: LayoutGrid, kind: 'auto-layout-grid' }
@@ -217,7 +224,7 @@ const DrawLayerThumbnail = memo(function DrawLayerThumbnail({ layer, fallback }:
   const stroke = layer.strokes.find(stroke => stroke.visible)
   if ((!fill && !stroke) || layer.kind === 'text' || layer.children.length || layer.vectorBrush ||
       layer.network && layer.network.vertices.length > 128 || (layer.vectorGeometry?.fill.length ?? 0) > 128 ||
-      fill && fill.kind !== 'solid' || stroke && stroke.paint.kind !== 'solid' || layer.fills.some(paint => paint.image))
+      fill && fill.kind !== 'solid' || stroke && stroke.paint.kind !== 'solid' || layer.fills.some(paint => paint.visible !== false && paint.image))
     return <span className="draw-layer-thumbnail" data-layer-type-icon="" aria-hidden="true">{fallback}</span>
   const paths = kernelSvgPaths(layer)
   return <span className="draw-layer-thumbnail" data-layer-type-icon="" aria-hidden="true">
@@ -640,7 +647,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
         }
       }
       if (id && active.range.rows.includes(id)) {
-        const selection = layerSelection(active.range.rows, [], id, active.id, { range:true, toggle:false })
+        const selection = layerSelection(active.range.rows, [], id, active.id, { range: true, toggle: false, parents: editor.parentMap(editor.state.doc) })
         const current = editor.state.selection
         if (selection.length !== current.length || selection.some((node,index)=>node !== current[index]))
           editor.select(selection)
@@ -853,6 +860,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     return () => observer.disconnect()
   }, [findOpen])
   const [requestPageName, pageNameDialog] = usePageNameDialog()
+  const enLocale = locale === 'en'
   const renameIntendedPage = useCallback(async (pageId: string) => {
     if (devMode) return
     const session = editor.sessionGeneration, documentId = editor.state.doc.id, currentPage = editor.state.page
@@ -869,21 +877,21 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
       if (!commitPendingEdits(editor)) return
       check()
       if (invalidated) return
-      const name = await requestPageName(originalName)
+      const name = await requestPageName(originalName, candidate =>
+        canRenamePageTo(editor.state.doc, pageId, candidate)
+          ? null
+          : (enLocale ? 'Keep at least one page' : '至少保留一个页面'))
       check()
-      if (!name?.trim() || name.trim() === originalName || invalidated || editor.state.busy ||
+      const trimmed = name?.trim()
+      if (!trimmed || trimmed === originalName || invalidated || editor.state.busy ||
           editor.interactionActive || !commitPendingEdits(editor)) return
       check()
       if (invalidated) return
-      // Name the explicit page. Navigation can be vetoed; it is never authority
-      // to silently rename whichever page happens to remain selected.
-      editor.change('重命名页面', (document) => {
-        const intended = document.pages.find((page) => page.id === pageId)
-        if (!intended) throw new Error('重命名目标页面已不存在')
-        intended.name = name.trim()
-      })
+      // Name the explicit page through Editor.renamePage so the last real page
+      // cannot collapse into a divider and active empty pages switch cleanly.
+      editor.renamePage(trimmed, pageId)
     } finally { unsubscribe() }
-  }, [devMode, editor, renderSession, requestPageName, s.doc.id])
+  }, [devMode, editor, enLocale, renderSession, requestPageName, s.doc.id])
   const renameIntendedPageRef = useRef(renameIntendedPage)
   renameIntendedPageRef.current = renameIntendedPage
   const onRenamePage = useCallback((pageId: string) => renameIntendedPageRef.current(pageId), [])
@@ -933,7 +941,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     const visit = (ids: string[], path: string) => {
       for (const id of ids) {
         const node = s.doc.nodes[id]
-        if (node.kind !== 'section') continue
+        if (!node || node.kind !== 'section' || node.componentSet) continue
         const name = path + node.name
         result.push({ id, name })
         visit(node.children, name + ' / ')
@@ -1010,6 +1018,64 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     })
     if (scrollFrame.current === -1) scrollFrame.current = frame
   }
+  // Cmd+R on a collapsed or filtered layer must expand its ancestors, clear
+  // any blocking filter, and scroll it into the virtual window so the rename
+  // input actually mounts instead of leaving renamingLayer stuck (#5022).
+  const renamingRevealPending = useRef<string | null>(null)
+  useEffect(() => {
+    if (!renaming) {
+      renamingRevealPending.current = null
+      return
+    }
+    const parents = editor.parentMap(s.doc)
+    if (!s.doc.nodes[renaming] || pageOfNode(s.doc, renaming, parents) !== s.page) {
+      renamingRevealPending.current = null
+      editor.set({ renamingLayer: null })
+      return
+    }
+    const ancestors = new Set<string>()
+    for (let at = parents.get(renaming); at && s.doc.nodes[at]; at = parents.get(at)) ancestors.add(at)
+    let needsMountPass = false
+    if (tab !== 'layers') {
+      setTab('layers')
+      needsMountPass = true
+    }
+    if (findOpen) {
+      closeLayerFind()
+      needsMountPass = true
+    }
+    if (ancestors.size) {
+      updateDisclosure(old => {
+        if ([...ancestors].every(id => old[uiMode].get(id) === true)) return old
+        const next = new Map(old[uiMode])
+        for (const id of ancestors) next.set(id, true)
+        return { ...old, [uiMode]: next }
+      })
+      needsMountPass = true
+    }
+    if (!rowIndexRef.current.has(renaming)) {
+      if (search.trim()) { setSearch(''); needsMountPass = true }
+      if (typeFilters.size > 0) { setTypeFilters(new Set()); needsMountPass = true }
+      if (relatedOnly) { setRelatedOnly(false); needsMountPass = true }
+    }
+    reveal.current = renaming
+    if (needsMountPass || !rowIndexRef.current.has(renaming)) {
+      renamingRevealPending.current = renaming
+      setRevealSerial(value => value + 1)
+    }
+  }, [renaming, s.doc, s.page, editor, uiMode])
+  useEffect(() => {
+    if (!renaming) return
+    const onEscape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return
+      editor.set({ renamingLayer: null })
+    }
+    window.addEventListener('keydown', onEscape, true)
+    return () => window.removeEventListener('keydown', onEscape, true)
+  }, [editor, renaming])
+  useEffect(() => () => {
+    if (editor.state.renamingLayer) editor.set({ renamingLayer: null })
+  }, [editor])
   // If virtual scrolling or filtering removes the renaming row from the rendered
   // slice, clear renamingLayer so drag-and-drop across the tree never locks up.
   const renamingAt = renaming ? rowIndex.get(renaming) : undefined
@@ -1022,13 +1088,16 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     }
     if (renamingRendered) {
       hadRenamingRendered.current = renaming
+      renamingRevealPending.current = null
       return
     }
     if (hadRenamingRendered.current === renaming) {
       hadRenamingRendered.current = null
       setRenaming(null)
+    } else if (renamingAt === undefined && renamingRevealPending.current !== renaming) {
+      setRenaming(null)
     }
-  }, [renaming, renamingRendered])
+  }, [renaming, renamingRendered, renamingAt])
   // Keyboard ownership follows the visible virtual viewport. If the focused
   // row scrolled out of view, the first visible row in the viewport exposes tabindex=0.
   const focusedIndex = focused ? rowIndex.get(focused) ?? -1 : -1
@@ -1041,8 +1110,9 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     if (session !== editor.sessionGeneration || documentId !== editor.state.doc.id || page !== editor.state.page ||
       !editor.state.doc.nodes[id]) return
     reveal.current = id
-    const family = toggle ? selectionFamilyIds(editor.state.doc, id, editor.parentMap(editor.state.doc)) : undefined
-    editor.select(layerSelection(rowIds, editor.state.selection, id, selectionAnchor.current, { range, toggle, family, index: rowIndex }))
+    const parents = range || toggle ? editor.parentMap(editor.state.doc) : undefined
+    const family = toggle ? selectionFamilyIds(editor.state.doc, id, parents) : undefined
+    editor.select(layerSelection(rowIds, editor.state.selection, id, selectionAnchor.current, { range, toggle, family, parents: range ? parents : undefined, index: rowIndex }))
     // Figma pans this selection into view and keeps the current zoom.
     // Sketch keeps that zoom and viewport; Zoom to Selection frames the layer.
     // Canvas clicks do not route through here.
@@ -1200,10 +1270,13 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     const active = sweep.current
     if (!active || pointerId !== active.pointer) return
     cancelSweep()
-    // A release outside the list is not an authoritative batch toggle.
-    const bounds = list.current?.getBoundingClientRect()
-    if (bounds && bounds.width > 0 && bounds.height > 0 && (clientX < bounds.left || clientX > bounds.right ||
-        clientY < bounds.top || clientY > bounds.bottom)) return
+    // Releasing far outside in Sketch cancels the sweep (#2614), while Figma
+    // eye/lock scrubs commit even when the pointer drifts past the right edge (#5022).
+    if (uiMode === 'sketch') {
+      const bounds = list.current?.getBoundingClientRect()
+      if (bounds && bounds.width > 0 && bounds.height > 0 && (clientX < bounds.left || clientX > bounds.right + 24 ||
+          clientY < bounds.top || clientY > bounds.bottom)) return
+    }
     if (active.session !== editor.sessionGeneration || active.page !== editor.state.page || active.document !== editor.state.doc.id || active.revision !== editor.state.version || !commitPendingEdits(editor)) return
     const label = active.ids.length > 1
       ? (active.kind === 'locked' ? '批量切换锁定' : '批量切换可见性')
@@ -1573,7 +1646,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault()
                     e.stopPropagation()
-                    choose(id, e.shiftKey, e.key === ' ' || e.metaKey || e.ctrlKey)
+                    choose(id, e.shiftKey, e.key === ' ' || e.metaKey || e.ctrlKey, true)
                   }
                 }}
                 data-search-context={rows[start + offset]?.context || undefined}
