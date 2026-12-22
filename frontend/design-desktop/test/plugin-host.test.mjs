@@ -473,6 +473,23 @@ test('desktop folders resolve unbuilt dist entries inside a bounded source set',
   }
 })
 
+test('desktop folders reject unbuilt JavaScript module sources before QuickJS parses them', async () => {
+  const root = await mkdtemp(path.join(tmpdir(), 'futureox-plugin-js-source-'))
+  try {
+    await writePlugin(path.join(root, 'module-source'), {
+      name: 'Module source', id: 'unbuilt.js-module-source', api: '1.0.0', main: 'dist/code.js',
+    }, {
+      'src/code.js': "import { PLUGIN_HEIGHT } from '@/constants'; figma.showUI(__html__, { height: PLUGIN_HEIGHT })",
+    })
+    const found = await scanDeclaredPlugins(root)
+    assert.deepEqual(found.plugins.map(plugin => plugin.id), ['unbuilt.js-module-source'])
+    const host = createPluginDirectoryHost()
+    const [enabled] = host.enableDeclared(found.plugins)
+    await assert.rejects(() => host.read(enabled.grant, ['dist/code.js']), error =>
+      error.code === 'PLUGIN_SOURCE_UNSUPPORTED' && /built JavaScript bundle/.test(error.message))
+  } finally { await rm(root, { recursive: true, force: true }) }
+})
+
 test('#5307 desktop folders resolve Dominant Color-like build entries and UI html inside bounded sources', async () => {
   const root = await mkdtemp(path.join(tmpdir(), 'futureox-plugin-dominant-'))
   try {

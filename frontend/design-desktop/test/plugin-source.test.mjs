@@ -9,6 +9,7 @@ import {
   PLUGIN_SOURCE_CACHE_BYTES,
   PLUGIN_SOURCE_CACHE_ENTRIES,
   compilePluginTypeScript,
+  validatePluginJavaScript,
 } from '../src/plugin-source.mjs'
 import { createPluginDirectoryHost } from '../src/plugin-package.mjs'
 
@@ -56,6 +57,19 @@ function storedZip(files) {
   eocd.writeUInt32LE(offset >>> 0, 16)
   return Buffer.concat([...locals, centralDirectory, eocd])
 }
+
+test('plugin JavaScript fallback validation keeps classic scripts and rejects modules or malformed syntax', async () => {
+  const script = 'figma.closePlugin("plain source")'
+  assert.equal(await validatePluginJavaScript(script), script)
+  for (const invalid of [
+    "import { run } from './helper.js'; run()",
+    "export const value = 1",
+    'function broken( {',
+  ]) {
+    await assert.rejects(validatePluginJavaScript(invalid), error => error.code === 'PLUGIN_SOURCE_UNSUPPORTED')
+  }
+  await assert.rejects(validatePluginJavaScript(' '.repeat(PLUGIN_SOURCE_BYTES + 1)), error => error.code === 'PLUGIN_SOURCE_LIMIT')
+})
 
 test('plugin TypeScript compilation caches successful scripts and hits without spawning a worker', async () => {
   const source = "const cacheHitMarker: string = 'cache-hit-marker'; figma.closePlugin(cacheHitMarker)"
