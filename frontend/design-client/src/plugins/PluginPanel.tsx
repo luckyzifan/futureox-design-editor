@@ -112,6 +112,7 @@ const copy = {
       invalidSource: '不支持的插件目录来源',
       unavailable: '此版本不支持插件目录',
       network: '无法连接插件目录，请检查网络后重试',
+      networkDenied: '插件目录请求被本机网络安全策略拦截（目标域名解析到了受限网段或不在允许范围内）',
       fetchFailed: '加载插件目录失败，请重试',
       timeout: '插件目录请求超时',
       cancelled: '已取消插件目录请求',
@@ -209,6 +210,7 @@ const copy = {
       invalidSource: 'Unsupported plugin catalog source',
       unavailable: 'The plugin catalog is unavailable in this version',
       network: 'Could not reach the plugin catalog. Check your connection and try again.',
+      networkDenied: 'The plugin catalog request was blocked by host network policy (restricted IP or disallowed address).',
       fetchFailed: 'Could not load the plugin catalog. Try again.',
       timeout: 'The plugin catalog request timed out',
       cancelled: 'The plugin catalog request was cancelled',
@@ -235,6 +237,7 @@ const CATALOG_ERROR_COPY: Record<string, CatalogErrorKey> = {
   PLUGIN_CATALOG_UNAVAILABLE: 'unavailable',
   PLUGIN_CATALOG_NETWORK: 'network',
   PLUGIN_CATALOG_NETWORK_ERROR: 'network',
+  PLUGIN_CATALOG_NETWORK_DENIED: 'networkDenied',
   PLUGIN_CATALOG_FETCH_FAILED: 'fetchFailed',
   PLUGIN_CATALOG_TIMEOUT: 'timeout',
   PLUGIN_CATALOG_CANCELLED: 'cancelled',
@@ -386,23 +389,114 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   const [paramLabels, setParamLabels] = useState<Record<string, string>>({})
   const [paramChoices, setParamChoices] = useState<{key: string; items: Array<{name: string; data: PluginParameterValue}>; error: string | null} | null>(null)
   const discovery = useRef<Promise<Awaited<ReturnType<typeof openPluginParameterDiscovery>> | null> | null>(null)
+  const discoveryCleanup = useRef<(() => void) | null>(null)
   const discoverySequence = useRef(0)
   const parameterDialog = pending?.step === 'parameters' ? pending : null
+
+  const makeDesktopFetch = (grant?: string): PluginFetch | undefined => desktop?.plugins?.fetch
+    ? async (input, init) => {
+        const fetched = await desktop.plugins!.fetch!({
+          ...(grant ? { grant } : {}),
+          url: input,
+          method: init.method,
+          headers: init.headers,
+          body: init.body ?? null,
+        })
+        if (fetched.status !== 'ok') {
+          const message = fetched.status === 'cancelled' ? 'Plugin fetch cancelled' : fetched.message
+          throw new PluginApiError('network_denied', message)
+        }
+        const binary = atob(fetched.response.base64)
+        const bytes = new Uint8Array(binary.length)
+        for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index)
+        return {
+          status: fetched.response.status,
+          headers: fetched.response.headers,
+          url: fetched.response.url,
+          body: bytes,
+        }
+      }
+    : undefined
 
   useEffect(() => {
     if (!open || !parameterDialog || parameterDialog.bundle.sketchAdapter) return
     const abort = new AbortController()
+    const grant = parameterDialog.source && 'folderGrant' in parameterDialog.source ? parameterDialog.source.folderGrant : undefined
+    let activeDiscovery: Awaited<ReturnType<typeof openPluginParameterDiscovery>> | null = null
+    let discoveryUiOpen = false
+    const earlyMessages: unknown[] = []
+    let cleaned = false
+    const offMessage = desktop?.plugins?.onUiMessage?.(message => {
+      if (cleaned || abort.signal.aborted) return
+      if (!activeDiscovery) {
+        if (earlyMessages.length < PLUGIN_LIMITS.pendingTurns) earlyMessages.push(message.pluginMessage)
+        return
+      }
+      try {
+        const delivered = activeDiscovery.deliver(message.pluginMessage)
+        if (delivered) void delivered.catch(error => { void error })
+      } catch (error) { void error }
+    })
+    const cleanup = () => {
+      if (cleaned) return
+      cleaned = true
+      if (discoveryCleanup.current === cleanup) discoveryCleanup.current = null
+      offMessage?.()
+      if (discoveryUiOpen) {
+        discoveryUiOpen = false
+        closeUiQuietly()
+      }
+    }
+    discoveryCleanup.current = cleanup
     const handle = openPluginParameterDiscovery(editor, parameterDialog.bundle, {
-      command: parameterDialog.command, mode: parameterDialog.launch, signal: abort.signal,
+      command: parameterDialog.command,
+      mode: parameterDialog.launch,
+      signal: abort.signal,
+      fetch: makeDesktopFetch(grant),
+      onUi: ui => {
+        if (cleaned || abort.signal.aborted || !desktop?.plugins) return
+        if (ui.closed) {
+          if (discoveryUiOpen) {
+            discoveryUiOpen = false
+            closeUiQuietly()
+          }
+          return
+        }
+        if (ui.visible !== false) return
+        discoveryUiOpen = true
+        void desktop.plugins.openUi({
+          html: ui.html,
+          width: ui.width,
+          height: ui.height,
+          title: ui.title,
+          visible: false,
+          ...(ui.themeColors ? { themeColors: true } : {}),
+          ...(grant ? { grant } : {}),
+        }).catch(error => { void error })
+      },
+      onPostMessage: message => {
+        if (!cleaned && !abort.signal.aborted) void desktop?.plugins?.postUi?.({ pluginMessage: message })
+      },
+    }).then(context => {
+      if (cleaned || abort.signal.aborted) { context.close(); return null }
+      activeDiscovery = context
+      for (const msg of earlyMessages.splice(0)) {
+        try {
+          const delivered = context.deliver(msg)
+          if (delivered) void delivered.catch(error => { void error })
+        } catch (error) { void error }
+      }
+      return context
     }).catch(() => null)
     discovery.current = handle
     return () => {
       ++discoverySequence.current
       discovery.current = null
       abort.abort()
+      cleanup()
       void handle.then(context => context?.close())
     }
-  }, [editor, open, parameterDialog])
+  }, [desktop, editor, open, parameterDialog])
 
   async function lookupParam(key: string, query: string, values: Record<string, PluginParameterValue>) {
     const sequence = ++discoverySequence.current
@@ -565,6 +659,8 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     controller.current = null
     const releaseListeners = unlisten.current
     unlisten.current = null
+    const releaseDiscovery = discoveryCleanup.current
+    discoveryCleanup.current = null
     uiOpen.current = false
     uiState.current = null
     if (promptResolve) {
@@ -576,6 +672,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     try { releaseDrop?.() } catch {}
     try { activeController?.close() } catch {}
     try { releaseListeners?.() } catch {}
+    try { releaseDiscovery?.() } catch (error) { void error }
     closeUiQuietly()
     setPending(null)
     setCodegen([])
@@ -876,30 +973,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
         }
       }
       const execSketchCommand = desktop?.plugins?.execSync
-      const desktopFetch: PluginFetch | undefined = desktop?.plugins?.fetch
-        ? async (input, init) => {
-            const fetched = await desktop.plugins!.fetch!({
-              ...(grant ? { grant } : {}),
-              url: input,
-              method: init.method,
-              headers: init.headers,
-              body: init.body ?? null,
-            })
-            if (fetched.status !== 'ok') {
-              const message = fetched.status === 'cancelled' ? 'Plugin fetch cancelled' : fetched.message
-              throw new PluginApiError('network_denied', message)
-            }
-            const binary = atob(fetched.response.base64)
-            const bytes = new Uint8Array(binary.length)
-            for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index)
-            return {
-              status: fetched.response.status,
-              headers: fetched.response.headers,
-              url: fetched.response.url,
-              body: bytes,
-            }
-          }
-        : undefined
+      const desktopFetch = makeDesktopFetch(grant)
       const storageScope = source && 'sample' in source ? 'bundled:labeled-rectangles' : bundle.storageScope
       let activePlugin: PluginController | null = null
       let notified = false

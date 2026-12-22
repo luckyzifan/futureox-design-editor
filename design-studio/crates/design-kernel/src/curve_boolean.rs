@@ -1173,6 +1173,23 @@ fn resolve_with_cache(
                         &geometry.fill_rule,
                     )?)
                 };
+                let corner_r = doc.nodes[id].radii[0];
+                let geometry = if corner_r > 1e-6 {
+                    let (fill, stroke) = geometry.paths()?;
+                    let rounded_fill = crate::fig_geometry::round_path_uniform(&fill, corner_r);
+                    let rounded_stroke = crate::fig_geometry::round_path_uniform(&stroke, corner_r);
+                    if rounded_fill.is_some() || rounded_stroke.is_some() {
+                        Arc::new(crate::vector_geometry::VectorGeometry::from_paths(
+                            rounded_fill.as_ref().unwrap_or(&fill),
+                            rounded_stroke.as_ref().unwrap_or(&stroke),
+                            &geometry.fill_rule,
+                        )?)
+                    } else {
+                        geometry
+                    }
+                } else {
+                    geometry
+                };
                 let node = doc.nodes.get_mut(id).unwrap();
                 node.network = None;
                 node.vector_geometry = Some(geometry);
@@ -1226,6 +1243,23 @@ fn resolve_with_cache(
                         &stroke,
                         &geometry.fill_rule,
                     )?)
+                };
+                let corner_r = doc.nodes[id].radii[0];
+                let geometry = if corner_r > 1e-6 {
+                    let (fill, stroke) = geometry.paths()?;
+                    let rounded_fill = crate::fig_geometry::round_path_uniform(&fill, corner_r);
+                    let rounded_stroke = crate::fig_geometry::round_path_uniform(&stroke, corner_r);
+                    if rounded_fill.is_some() || rounded_stroke.is_some() {
+                        Arc::new(crate::vector_geometry::VectorGeometry::from_paths(
+                            rounded_fill.as_ref().unwrap_or(&fill),
+                            rounded_stroke.as_ref().unwrap_or(&stroke),
+                            &geometry.fill_rule,
+                        )?)
+                    } else {
+                        geometry
+                    }
+                } else {
+                    geometry
                 };
                 let node = doc.nodes.get_mut(id).unwrap();
                 node.network = None;

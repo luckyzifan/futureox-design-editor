@@ -17,10 +17,15 @@ export function buildSmartLayoutModelJson(
   const baseline = node.children.flatMap(childId => {
     const child = document.nodes[childId]
     if (!child) return []
-    const main = axis === 0 ? child.transform[4] : child.transform[5]
-    const size = axis === 0 ? child.width : child.height
-    const cross = axis === 0 ? child.transform[5] : child.transform[4]
-    const crossSize = axis === 0 ? child.height : child.width
+    const m = child.transform, w = child.width, h = child.height
+    const identity = m[0] === 1 && m[1] === 0 && m[2] === 0 && m[3] === 1
+    // Match Rust sketch_smart_layout::frame_placement (centre-based unrotated origin, #4947).
+    const originX = identity ? m[4] : m[4] + (m[0] * w + m[2] * h - w) / 2
+    const originY = identity ? m[5] : m[5] + (m[1] * w + m[3] * h - h) / 2
+    const main = axis === 0 ? originX : originY
+    const size = axis === 0 ? w : h
+    const cross = axis === 0 ? originY : originX
+    const crossSize = axis === 0 ? h : w
     return [{
       id: childId,
       visible: child.visible,
@@ -28,7 +33,7 @@ export function buildSmartLayoutModelJson(
       size,
       cross,
       crossSize,
-      ...(child.kind === 'text' ? { text: child.text } : {}),
+      ...(child.kind === 'text' ? { text: child.text, fontSize: child.fontSize } : {}),
     }]
   })
   const visible = baseline.filter(item => item.visible).sort((a, b) => a.main - b.main)

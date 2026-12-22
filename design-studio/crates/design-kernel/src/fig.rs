@@ -3886,9 +3886,7 @@ impl FigImporter<'_> {
             let mut constraints = Constraints {
                 horizontal,
                 vertical,
-                reference_width: None,
-                reference_height: None,
-                frame_scoped: None,
+                ..Default::default()
             };
             if let Some((w, h)) = reference {
                 // Binary32 0.01 decodes below the f64 constraint floor.

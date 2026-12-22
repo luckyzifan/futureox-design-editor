@@ -2084,9 +2084,7 @@ impl Builder<'_> {
                 let constraints = node.constraints.get_or_insert_with(|| layout::Constraints {
                     horizontal: layout::Anchor::Scale,
                     vertical: layout::Anchor::Scale,
-                    reference_width: None,
-                    reference_height: None,
-                    frame_scoped: None,
+                    ..Default::default()
                 });
                 constraints.reference_width.get_or_insert(template.width);
                 constraints.reference_height.get_or_insert(template.height);
@@ -2217,9 +2215,7 @@ fn prepare_sketch_constraints(node: &mut crate::scene::Node, parent: [f64; 2]) {
     let constraints = node.constraints.get_or_insert_with(|| layout::Constraints {
         horizontal: layout::Anchor::Scale,
         vertical: layout::Anchor::Scale,
-        reference_width: None,
-        reference_height: None,
-        frame_scoped: None,
+        ..Default::default()
     });
     constraints.reference_width.get_or_insert(parent[0]);
     constraints.reference_height.get_or_insert(parent[1]);

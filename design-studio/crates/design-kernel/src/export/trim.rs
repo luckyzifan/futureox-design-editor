@@ -270,7 +270,39 @@ pub(super) fn fit(
     if u64::from(planned.width) * u64::from(planned.height) > fit.remaining_pixels {
         return Err("Export batch exceeds its pixel budget".into());
     }
-    engine.render_region_png_with_depth(&request, bit_depth)
+    let rendered = engine.render_region_png_with_depth(&request, bit_depth)?;
+    // A 1x probe rounds subpixel bounds outward to whole pixels; when scaling
+    // up, re-check the rendered edges and refine/trim residual transparent margins (#4942).
+    if request.scale > 1. + 1e-6 {
+        let [ex0, ey0, ex1, ey1] = edges(&rendered)?;
+        if ex1 == 0 {
+            return transparent_edges(rendered);
+        }
+        if ex0 > 0 || ey0 > 0 || ex1 < planned.width as usize || ey1 < planned.height as usize {
+            let inv = 1. / request.scale;
+            let refined_w = (ex1 - ex0) as f64 * inv;
+            let refined_h = (ey1 - ey0) as f64 * inv;
+            if refined_w > 1e-6 && refined_h > 1e-6 {
+                request.bounds.x += ex0 as f64 * inv;
+                request.bounds.y += ey0 as f64 * inv;
+                request.bounds.width = refined_w;
+                request.bounds.height = refined_h;
+                request.scale = match fit.axis {
+                    Axis::Width => requested.width as f64 / request.bounds.width,
+                    Axis::Height => requested.height as f64 / request.bounds.height,
+                };
+                if let Ok(refined_plan) = super::region_plan(request.bounds, request.scale)
+                    && u64::from(refined_plan.width) * u64::from(refined_plan.height)
+                        <= fit.remaining_pixels
+                {
+                    let refined = engine.render_region_png_with_depth(&request, bit_depth)?;
+                    return transparent_edges(refined);
+                }
+            }
+            return transparent_edges(rendered);
+        }
+    }
+    Ok(rendered)
 }
 
 pub(super) fn transparent_edges(bytes: Vec<u8>) -> Result<Vec<u8>, String> {

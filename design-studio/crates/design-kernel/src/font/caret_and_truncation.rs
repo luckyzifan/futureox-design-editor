@@ -444,8 +444,10 @@ impl Fonts {
         if let Some(glyph) = sample {
             ellipsis_style.font_id.clone_from(&glyph.font_id);
             ellipsis_style.weight = glyph.weight;
-            ellipsis_style.letter_spacing = cluster_tracking(runs, glyph.cluster, style);
         }
+        // The ellipsis ends the truncated line; never add trailing letter spacing
+        // after it so right/center alignment and truncation budgets stay exact (#4952).
+        ellipsis_style.letter_spacing = 0.;
         let ellipsis_text = "…";
         let mut ellipsis_utf16 = vec![0; ellipsis_text.len() + 1];
         let mut position = 0usize;

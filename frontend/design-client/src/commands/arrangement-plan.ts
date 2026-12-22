@@ -49,13 +49,16 @@ export function planArrangement(profile: CommandProfile, rects: readonly Bounds[
     const order = rects.map((r, index) => ({ r, index })).sort((a, b) =>
       a.r[axis] - b.r[axis] || (a.r[axis] + a.r[size]) - (b.r[axis] + b.r[size]) || a.index - b.index)
     const first = order[0].r, last = order[order.length - 1].r
-    const span = last[axis] + last[size] - first[axis]
+    const maxEnd = Math.max(...order.map(({ r }) => r[axis] + r[size]))
+    const span = maxEnd - first[axis]
+    const lastOwnsEnd = Math.abs(last[axis] + last[size] - maxEnd) <= 1e-9
     const gap = (span - order.reduce((sum, { r }) => sum + r[size], 0)) / (order.length - 1)
     let cursor = first[axis]
     for (let at = 0; at < order.length; at++) {
       const { r, index } = order[at]
-      // Pin the original endpoints exactly, including fractional-gap roundoff.
-      offsets[index] = point(at === 0 || at === order.length - 1 ? 0 : cursor - r[axis])
+      // Pin endpoints when they own the span boundaries; if a wider inner layer
+      // defines maxEnd, place the final layer at cursor instead of leaving it behind (#4944).
+      offsets[index] = point(at === 0 || (at === order.length - 1 && lastOwnsEnd) ? 0 : cursor - r[axis])
       cursor += r[size] + gap
     }
     const pixelOffsets = fitPixels ? pixelDistribution(order, offsets, axis, gap < 0) : undefined

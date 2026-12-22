@@ -354,3 +354,96 @@ test('#4911 plugins-ui-open returns localized bounded failure without leaking a 
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('#4957 drag-and-drop-hosted stays open when themeColors initial data: load is aborted (-3) by authorized localhost:4004 navigation', async () => {
+  const reported = []
+  const windows = []
+  const { session } = makeSession()
+  class AbortedRedirectWindow extends EventEmitter {
+    constructor(options) {
+      super()
+      this.options = options
+      this.webContents = Object.assign(new EventEmitter(), {
+        mainFrame: { url: '' },
+        setWindowOpenHandler() {},
+        send() {},
+      })
+      this.destroyed = false
+      windows.push(this)
+    }
+    isDestroyed() { return this.destroyed }
+    loadURL(url) {
+      this.url = url
+      this.webContents.mainFrame.url = url
+      const navEvent = { url: 'http://localhost:4004/', isMainFrame: true, preventDefault() { this.prevented = true } }
+      this.webContents.emit('will-navigate', navEvent)
+      assert.equal(navEvent.prevented, undefined)
+      queueMicrotask(() => {
+        this.url = 'http://localhost:4004/'
+        this.webContents.mainFrame.url = 'http://localhost:4004/'
+        this.webContents.emit('did-fail-load', {}, -3, 'ERR_ABORTED', 'http://localhost:4004/', true)
+        this.webContents.emit('did-navigate', {}, 'http://localhost:4004/')
+        this.webContents.emit('did-finish-load')
+      })
+      return Promise.reject(Object.assign(new Error("ERR_ABORTED (-3) loading 'http://localhost:4004/'"), { code: 'ERR_ABORTED', errno: -3 }))
+    }
+    close() { this.destroyed = true; this.emit('closed') }
+    destroy() { this.destroyed = true; this.emit('closed') }
+  }
+  const host = createPluginUiHost({
+    BrowserWindow: AbortedRedirectWindow,
+    session,
+    ipcMain: { on() {}, handle() {} },
+    preloadPath: '/plugin-ui-preload.cjs',
+    send() {},
+    reportError: op => reported.push(op),
+  })
+  await host.open({
+    html: "<script>window.location = 'http://localhost:4004'</script>",
+    title: 'drag-and-drop-hosted',
+    themeColors: true,
+    allowedDomains: ['*'],
+  })
+  assert.equal(windows[0].destroyed, false)
+  assert.equal(windows[0].url, 'http://localhost:4004/')
+  assert.deepEqual(reported, [])
+  host.close()
+
+  // Real connection failure after authorized redirect still fails closed
+  const failedReported = []
+  const failedWindows = []
+  class FailedRedirectWindow extends EventEmitter {
+    constructor() {
+      super()
+      this.webContents = Object.assign(new EventEmitter(), { mainFrame: { url: '' }, setWindowOpenHandler() {}, send() {} })
+      this.destroyed = false
+      failedWindows.push(this)
+    }
+    isDestroyed() { return this.destroyed }
+    loadURL(url) {
+      this.url = url
+      const navEvent = { url: 'http://localhost:4004/', isMainFrame: true, preventDefault() { this.prevented = true } }
+      this.webContents.emit('will-navigate', navEvent)
+      queueMicrotask(() => {
+        this.webContents.emit('did-fail-load', {}, -102, 'ERR_CONNECTION_REFUSED', 'http://localhost:4004/', true)
+      })
+      return Promise.reject(Object.assign(new Error("ERR_ABORTED (-3) loading 'http://localhost:4004/'"), { code: 'ERR_ABORTED', errno: -3 }))
+    }
+    close() { this.destroyed = true; this.emit('closed') }
+    destroy() { this.destroyed = true; this.emit('closed') }
+  }
+  const failHost = createPluginUiHost({
+    BrowserWindow: FailedRedirectWindow,
+    session: makeSession().session,
+    ipcMain: { on() {}, handle() {} },
+    preloadPath: '/plugin-ui-preload.cjs',
+    send() {},
+    reportError: op => failedReported.push(op),
+  })
+  await assert.rejects(
+    () => failHost.open({ html: "<script>window.location = 'http://localhost:4004'</script>", themeColors: true, allowedDomains: ['*'] }),
+    error => error.code === 'PLUGIN_UI_LOAD_FAILED',
+  )
+  assert.equal(failedWindows[0].destroyed, true)
+  assert.deepEqual(failedReported, ['plugin-ui-load'])
+})

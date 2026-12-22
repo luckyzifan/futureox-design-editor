@@ -1,9 +1,11 @@
 import { expect, test } from 'vitest'
 import { applyNotationChannel, colorWithNotation, colorWithRgbChannel, commitPaintEntry, commitPaintReadout, contrastAgainst, convertEncoded, documentPickerColor, downgradeColorForDocument, eyedropperReadout, formatCssColor, formatPickerColor, nearestStopIndex, normalizePaintHex, notationChannels, opaqueHexColor, parseColorInput, parseCssColorEntry, parsePickerColor, reencodeParsed, rewriteDocumentColorsForSpace, rewriteUntaggedHex, swatchPaint } from './color-field'
 
-test('#4382 opaqueHexColor scales normalized 0..1 picker channels to bytes', () => {
+test('#4382 #4952 opaqueHexColor scales normalized 0..1 picker channels to bytes and converts Display P3 to sRGB', () => {
   expect(opaqueHexColor('color(srgb 0.1 0.8 0.3 / 0.5)')).toBe('#1acc4d')
-  expect(opaqueHexColor('color(display-p3 0.2 0.4 0.6)')).toBe('#336699')
+  // Display P3 (0.2, 0.4, 0.6) converts via P3 -> sRGB gamut matrix (#4952).
+  expect(opaqueHexColor('color(display-p3 0.2 0.4 0.6)')).toBe('#1b689d')
+  expect(opaqueHexColor('color(display-p3 0.9175 0.2003 0.1386)')).toBe('#ff0000')
   expect(opaqueHexColor('#0a0b0c')).toBe('#0a0b0c')
   expect(opaqueHexColor('color(srgb 1 1 1 / 0)')).toBe('#ffffff')
 })

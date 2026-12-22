@@ -1,6 +1,6 @@
 import type { Editor } from './engine'
 import { inverse, worldMatrix } from './geometry'
-import type { Matrix, Point } from './model'
+import type { DesignNode, Matrix, Point } from './model'
 import { movedQuad, quadTransformPatch, type Quad } from './quad-transform'
 
 export type QuadTransformState = {
@@ -11,6 +11,7 @@ export type QuadTransformState = {
   parentMatrix: Matrix
   toParent: Matrix
   corners: Quad
+  initialNode: DesignNode
   error?: string
 }
 
@@ -72,7 +73,7 @@ export function requestQuadTransform(editor: Editor): boolean {
   })) as unknown as Quad
   state = {
     id, session: editor.sessionGeneration, document: editor.state.doc.id, page: editor.state.page,
-    parentMatrix, toParent, corners,
+    parentMatrix, toParent, corners, initialNode: structuredClone(node),
   }
   dragging = false
   emit()
@@ -85,7 +86,9 @@ export function moveQuadCorner(editor: Editor, index: number, parentPoint: Point
   const node = editor.state.doc.nodes[current.id]
   if (!node) return
   const corners = movedQuad(current.corners, index, parentPoint)
-  const source = editor.authoredDocument.nodes[current.id] ?? node
+  // Always recompute homography from the session's initial undistorted geometry
+  // so subsequent corner drags never compound distortion (#4944).
+  const source = current.initialNode
   let patch
   try {
     patch = quadTransformPatch(source, corners)

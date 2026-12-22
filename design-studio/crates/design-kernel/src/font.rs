@@ -4158,7 +4158,7 @@ impl Fonts {
                             Some(effective_cap_height_px(face.borrow_face(), size))
                         })
                         .unwrap_or(size * 0.72);
-                    cap_top_trim = Some((baseline_y - cap_px).max(0.));
+                    cap_top_trim = Some(baseline_y - cap_px);
                 }
                 // Figma snaps the ink baseline in text-local points. Keep
                 // fractional layout, diacritic offsets and line advances.
@@ -4487,7 +4487,7 @@ impl Fonts {
             let top_trim = cap_top_trim.unwrap_or(0.);
             let last_baseline = *line_baselines.last().unwrap_or(&y);
             let bottom_trim = (y - last_baseline).max(0.);
-            if top_trim > 0. {
+            if top_trim != 0. {
                 for glyph in &mut glyphs {
                     glyph.y -= top_trim;
                     if snap_figma_ink && glyph.ink_offset.y != 0. {

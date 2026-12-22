@@ -590,7 +590,8 @@ describe('#2116 Multi-Edit, Typography & Auto Layout Grid Handles', () => {
     expect(overlay.columnDividers).toHaveLength(2)
 
     const resized = resizeGridTrack(gridFrame.layout!, 'col', 0, 20, overlay.colSizes)
-    expect(resized.gridColumns?.[0].mode).toBe('fixed')
+    expect(resized.gridColumns?.[0].mode).toBe('flex')
+    expect(resizeGridTrack(gridFrame.layout!, 'col', 0, 20, overlay.colSizes, { preserveFr: false }).gridColumns?.[0].mode).toBe('fixed')
     expect(mutateGridTrackCount(gridFrame.layout!, 'col', 1, overlay.rows).columns).toBe(4)
     expect(updateGridChildSpan(child.sizing, 'col', 1, 3).columnSpan).toBe(2)
 

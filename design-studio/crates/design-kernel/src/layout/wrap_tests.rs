@@ -306,9 +306,10 @@ fn negative_gap_hug_envelope_keeps_the_largest_child_floor() {
     doc.nodes.get_mut("c2").unwrap().visible = false;
     doc.nodes.get_mut("f").unwrap().width = 0.;
     resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
+    // Two 100px children with gap=-200 span [-100, 100] = 200px true envelope (#4939).
     assert!(
-        (doc.nodes["f"].width - 100.).abs() < 1e-9,
-        "negative gap Hug floor got {}",
+        (doc.nodes["f"].width - 200.).abs() < 1e-9,
+        "negative gap Hug envelope got {}",
         doc.nodes["f"].width
     );
     // Keeping the floor keeps a later wrapped pass from collapsing to 0.01px.
@@ -344,15 +345,16 @@ fn negative_line_gap_hug_cross_axis_does_not_collapse() {
         ..Default::default()
     });
     resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
+    // Two 20px rows with line_gap=-80 span [-60, 20] = 80px true envelope (#4939).
     assert!(
-        (doc.nodes["f"].height - 20.).abs() < 1e-9,
-        "negative line gap Hug floor got {}",
+        (doc.nodes["f"].height - 80.).abs() < 1e-9,
+        "negative line gap Hug envelope got {}",
         doc.nodes["f"].height
     );
 }
 
 #[test]
-fn quarter_turn_relative_children_keep_local_width_and_height_ratios() {
+fn quarter_turn_relative_children_keep_visual_width_and_height_ratios() {
     for transform in [
         serde_json::json!([0., 1., -1., 0., 100., 50.]),
         serde_json::json!([0., -1., 1., 0., 100., 50.]),
@@ -369,11 +371,11 @@ fn quarter_turn_relative_children_keep_local_width_and_height_ratios() {
                     "id": "child", "kind": "rectangle", "width": 40., "height": 50.,
                     "transform": transform,
                     "sizing": {
-                        "width": "relative", "widthRatio": 0.2,
-                        "height": "relative", "heightRatio": 0.5
+                        "width": "relative", "widthRatio": 0.25,
+                        "height": "relative", "heightRatio": 0.4
                     },
                     "constraints": {
-                        "horizontal": "start", "vertical": "start",
+                        "horizontal": "scale", "vertical": "scale",
                         "referenceWidth": 200., "referenceHeight": 100.
                     }
                 }
@@ -389,6 +391,19 @@ fn quarter_turn_relative_children_keep_local_width_and_height_ratios() {
         assert!(
             (doc.nodes["child"].height - 50.).abs() < 1e-6,
             "{}",
+            doc.nodes["child"].height
+        );
+        // Doubling parent width alone doubles visual X (local height) and keeps visual Y (local width) fixed (#4941, #4947).
+        doc.nodes.get_mut("frame").unwrap().width = 400.;
+        resolve(&mut doc, &crate::font::Fonts::default()).unwrap();
+        assert!(
+            (doc.nodes["child"].width - 40.).abs() < 1e-6,
+            "local width (visual Y) must not double: {}",
+            doc.nodes["child"].width
+        );
+        assert!(
+            (doc.nodes["child"].height - 100.).abs() < 1e-6,
+            "local height (visual X) should double: {}",
             doc.nodes["child"].height
         );
     }

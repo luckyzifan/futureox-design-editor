@@ -1,4 +1,5 @@
 import { requestSettingsSection } from './settings-section'
+import { requestTextLinkDialog } from './TextLinkDialog'
 import { editableNetwork } from './editable-network'
 import { deleteSketchSelection, detachSketchSymbols } from './sketch-detach'
 import { autoLinkLabel } from './sketch-auto-link'
@@ -1677,21 +1678,9 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       case 'text-create-link': {
         const textIds = editor.state.selection.filter(id => editor.state.doc.nodes[id]?.kind === 'text' && !editor.state.doc.nodes[id]?.locked)
         if (!textIds.length) break
-        const locale = interfacePreference.getSnapshot().locale
         const first = editor.state.doc.nodes[textIds[0]]
         const currentLink = first.textRuns?.find(r => r.link)?.link ?? ''
-        const url = typeof window !== 'undefined' && typeof window.prompt === 'function'
-          ? window.prompt(locale === 'en' ? 'Enter link URL' : '输入链接 URL', currentLink || 'https://')
-          : null
-        if (url === null) break
-        const trimmed = url.trim()
-        if (trimmed && !/^https?:\/\//i.test(trimmed)) {
-          editor.notify(locale === 'en' ? 'Only http:// and https:// links are supported' : '仅支持 http:// 或 https:// 链接')
-          break
-        }
-        editor.updateProperties(textIds, n => {
-          if (n.text.length > 0) styleTextRange(n, 0, n.text.length, { link: trimmed || undefined })
-        }, trimmed ? '创建文本链接' : '移除文本链接')
+        requestTextLinkDialog(editor, textIds, currentLink)
         break
       }
       case 'toggle-overview':

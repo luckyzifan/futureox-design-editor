@@ -1421,18 +1421,7 @@ impl<'a> FigExporter<'a> {
                     let gid = exp.alloc_guid(8);
                     exp.grid_track_guids.insert((cid.clone(), false, c), gid);
                 }
-                let max_row = doc.nodes[cid]
-                    .children
-                    .iter()
-                    .filter_map(|k| doc.nodes.get(k))
-                    .map(|n| {
-                        let s = n.sizing_value();
-                        s.row_start.unwrap_or(1).saturating_sub(1) + s.row_span
-                    })
-                    .max()
-                    .unwrap_or(1)
-                    .max(doc.nodes[cid].children.len().div_ceil(cols).max(1))
-                    .max(l.grid_rows.len());
+                let max_row = crate::layout::grid_placed_row_count(doc, cid);
                 for r in 0..max_row.min(64) {
                     let gid = exp.alloc_guid(8);
                     exp.grid_track_guids.insert((cid.clone(), true, r), gid);
@@ -4279,28 +4268,16 @@ impl<'a> FigExporter<'a> {
                             json!({ "id": guid_json(tgid), "trackSize": track_size_json(ct) }),
                         );
                     }
-                    let row_count = if !l.grid_rows.is_empty() {
-                        l.grid_rows.len()
-                    } else {
-                        n.children
-                            .iter()
-                            .filter_map(|k| self.doc.nodes.get(k))
-                            .map(|ch| {
-                                let cs = ch.sizing_value();
-                                cs.row_start.unwrap_or(1).saturating_sub(1) + cs.row_span
+                    let row_count = crate::layout::grid_placed_row_count(self.doc, node_id);
+                    let row_tracks: Vec<GridTrack> = (0..row_count)
+                        .map(|r| {
+                            l.grid_rows.get(r).copied().unwrap_or(if l.fill_rows {
+                                GridTrack::Flex { value: 1.0 }
+                            } else {
+                                GridTrack::Hug
                             })
-                            .max()
-                            .unwrap_or(1)
-                            .max(n.children.len().div_ceil(cols).max(1))
-                            .min(64)
-                    };
-                    let row_tracks: Vec<GridTrack> = if !l.grid_rows.is_empty() {
-                        l.grid_rows.clone()
-                    } else if l.fill_rows {
-                        vec![GridTrack::Flex { value: 1.0 }; row_count]
-                    } else {
-                        vec![GridTrack::Hug; row_count]
-                    };
+                        })
+                        .collect();
                     let mut row_pos = Vec::with_capacity(row_tracks.len());
                     let mut row_sz = Vec::with_capacity(row_tracks.len());
                     for (ri, rt) in row_tracks.into_iter().enumerate() {
