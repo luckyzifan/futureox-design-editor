@@ -13,6 +13,7 @@ const EXACT_EN: Readonly<Record<string, string>> = Object.freeze({
   'SVG XML 格式无效，无法导入': 'Invalid SVG XML format; unable to import.',
   '文件内容不是有效的 SVG 文档': 'File is not a valid SVG document.',
   'SVG 事件脚本不能导入': 'SVG event scripts cannot be imported.',
+  'SVG 链接地址不安全或不支持': 'Unsafe or unsupported SVG link URL.',
   'SVG 变换超出有限数值范围': 'SVG transform exceeds finite numeric bounds.',
   '图层嵌套最多支持 64 层；本次操作未应用': 'Layers can be nested at most 64 levels deep; this change was not applied.',
   '图层结构包含无效或重复引用；本次操作未应用': 'Layer hierarchy contains invalid or duplicate references; this change was not applied.',
