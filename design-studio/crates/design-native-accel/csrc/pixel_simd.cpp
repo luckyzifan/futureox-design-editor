@@ -21,6 +21,7 @@ static_assert(alignof(float[4]) == 4, "Pixel alignment must be 4 bytes, matching
 #elif defined(__x86_64__) || defined(_M_X64)
 #include <emmintrin.h>
 #include <immintrin.h>
+#include "unorm255_simd.hpp"
 #if defined(__GNUC__) || defined(__clang__)
 #include <cpuid.h>
 #elif defined(_MSC_VER)
@@ -227,16 +228,19 @@ inline void color_matrix_3x4_pixel_neon(
 #if defined(__clang__)
 #define FUTUREOX_TARGET_SSSE3 __attribute__((target("ssse3")))
 #define FUTUREOX_TARGET_AVX2 __attribute__((target("avx2,sse4.1")))
+#define FUTUREOX_TARGET_AVX2_FMA __attribute__((target("avx2,sse4.1,fma")))
 #define FUTUREOX_TARGET_AVX512F __attribute__((target("avx512f,evex512")))
 #define FUTUREOX_TARGET_FMA __attribute__((target("fma")))
 #elif defined(__GNUC__)
 #define FUTUREOX_TARGET_SSSE3 __attribute__((target("ssse3")))
 #define FUTUREOX_TARGET_AVX2 __attribute__((target("avx2,sse4.1")))
+#define FUTUREOX_TARGET_AVX2_FMA __attribute__((target("avx2,sse4.1,fma")))
 #define FUTUREOX_TARGET_AVX512F __attribute__((target("avx512f")))
 #define FUTUREOX_TARGET_FMA __attribute__((target("fma")))
 #else
 #define FUTUREOX_TARGET_SSSE3
 #define FUTUREOX_TARGET_AVX2
+#define FUTUREOX_TARGET_AVX2_FMA
 #define FUTUREOX_TARGET_AVX512F
 #define FUTUREOX_TARGET_FMA
 #endif
@@ -339,6 +343,88 @@ void rgba8_to_premul_f32_avx2(const uint8_t* src, float* dst, size_t pixel_count
     if (i < pixel_count) {
         rgba8_to_premul_f32_ssse3(
             src + i * 4, dst + i * 4, pixel_count - i);
+    }
+}
+
+FUTUREOX_TARGET_AVX2_FMA
+void rgba8_to_premul_f32_avx2_fma(
+    const uint8_t* src,
+    float* dst,
+    size_t pixel_count
+) noexcept {
+    const __m128i r_shuf128 = _mm_setr_epi8(0, -1, -1, -1, 4, -1, -1, -1, 8, -1, -1, -1, 12, -1, -1, -1);
+    const __m128i g_shuf128 = _mm_setr_epi8(1, -1, -1, -1, 5, -1, -1, -1, 9, -1, -1, -1, 13, -1, -1, -1);
+    const __m128i b_shuf128 = _mm_setr_epi8(2, -1, -1, -1, 6, -1, -1, -1, 10, -1, -1, -1, 14, -1, -1, -1);
+    const __m128i a_shuf128 = _mm_setr_epi8(3, -1, -1, -1, 7, -1, -1, -1, 11, -1, -1, -1, 15, -1, -1, -1);
+    const __m256i r_shuf = _mm256_broadcastsi128_si256(r_shuf128);
+    const __m256i g_shuf = _mm256_broadcastsi128_si256(g_shuf128);
+    const __m256i b_shuf = _mm256_broadcastsi128_si256(b_shuf128);
+    const __m256i a_shuf = _mm256_broadcastsi128_si256(a_shuf128);
+    size_t i = 0;
+    for (; i + 8 <= pixel_count; i += 8) {
+        const __m256i raw = _mm256_loadu_si256(
+            reinterpret_cast<const __m256i*>(src + i * 4));
+        const __m256i r_u32 = _mm256_shuffle_epi8(raw, r_shuf);
+        const __m256i g_u32 = _mm256_shuffle_epi8(raw, g_shuf);
+        const __m256i b_u32 = _mm256_shuffle_epi8(raw, b_shuf);
+        const __m256i a_u32 = _mm256_shuffle_epi8(raw, a_shuf);
+        const __m256 a = futureox::unorm255::f32x8_fma(_mm256_cvtepi32_ps(a_u32));
+        const __m256 r = _mm256_mul_ps(
+            futureox::unorm255::f32x8_fma(_mm256_cvtepi32_ps(r_u32)), a);
+        const __m256 g = _mm256_mul_ps(
+            futureox::unorm255::f32x8_fma(_mm256_cvtepi32_ps(g_u32)), a);
+        const __m256 b = _mm256_mul_ps(
+            futureox::unorm255::f32x8_fma(_mm256_cvtepi32_ps(b_u32)), a);
+        __m128 r0 = _mm256_castps256_ps128(r);
+        __m128 g0 = _mm256_castps256_ps128(g);
+        __m128 b0 = _mm256_castps256_ps128(b);
+        __m128 a0 = _mm256_castps256_ps128(a);
+        _MM_TRANSPOSE4_PS(r0, g0, b0, a0);
+        _mm_storeu_ps(dst + i * 4 + 0, r0);
+        _mm_storeu_ps(dst + i * 4 + 4, g0);
+        _mm_storeu_ps(dst + i * 4 + 8, b0);
+        _mm_storeu_ps(dst + i * 4 + 12, a0);
+        __m128 r1 = _mm256_extractf128_ps(r, 1);
+        __m128 g1 = _mm256_extractf128_ps(g, 1);
+        __m128 b1 = _mm256_extractf128_ps(b, 1);
+        __m128 a1 = _mm256_extractf128_ps(a, 1);
+        _MM_TRANSPOSE4_PS(r1, g1, b1, a1);
+        _mm_storeu_ps(dst + (i + 4) * 4 + 0, r1);
+        _mm_storeu_ps(dst + (i + 4) * 4 + 4, g1);
+        _mm_storeu_ps(dst + (i + 4) * 4 + 8, b1);
+        _mm_storeu_ps(dst + (i + 4) * 4 + 12, a1);
+    }
+    if (i < pixel_count) {
+        rgba8_to_premul_f32_ssse3(
+            src + i * 4, dst + i * 4, pixel_count - i);
+    }
+}
+
+FUTUREOX_TARGET_AVX2_FMA
+void quantize_rgba8_avx2_fma(float* rgba, size_t pixel_count) noexcept {
+    const __m256 zero = _mm256_setzero_ps();
+    const __m256 one = _mm256_set1_ps(1.0f);
+    const __m256 c255 = _mm256_set1_ps(255.0f);
+    size_t i = 0;
+    for (; i + 2 <= pixel_count; i += 2) {
+        float* ptr = rgba + i * 4;
+        const __m256 v = _mm256_loadu_ps(ptr);
+        const __m256 ge0 = _mm256_blendv_ps(v, zero, _mm256_cmp_ps(v, zero, _CMP_LT_OQ));
+        const __m256 clamped = _mm256_blendv_ps(ge0, one, _mm256_cmp_ps(ge0, one, _CMP_GT_OQ));
+        const __m256 scaled = _mm256_mul_ps(clamped, c255);
+        const __m256 rounded =
+            _mm256_round_ps(scaled, _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+        const __m256 nonfinite = _mm256_cmp_ps(rounded, rounded, _CMP_UNORD_Q);
+        const __m256 fast = futureox::unorm255::f32x8_fma(rounded);
+        _mm256_storeu_ps(ptr, _mm256_blendv_ps(
+            fast, _mm256_div_ps(rounded, c255), nonfinite));
+    }
+    for (; i < pixel_count; ++i) {
+        float* p = rgba + i * 4;
+        for (int c = 0; c < 4; ++c) {
+            const float v = clamp_unit_preserve_nan(p[c]);
+            p[c] = isnan(v) ? v : (round_ties_even_255(v * 255.0f) / 255.0f);
+        }
     }
 }
 
@@ -645,7 +731,14 @@ extern "C" void futureox_cpp_simd_quantize_rgba8_f32x4(
         }
     }
 #elif defined(FUTUREOX_PIXEL_X86_64)
-    if ((futureox_cpu_features() &
+    const uint64_t features = futureox_cpu_features();
+    if ((features &
+         (FUTUREOX_CPU_X86_AVX2 | FUTUREOX_CPU_X86_SSE41 | FUTUREOX_CPU_X86_FMA)) ==
+        (FUTUREOX_CPU_X86_AVX2 | FUTUREOX_CPU_X86_SSE41 | FUTUREOX_CPU_X86_FMA)) {
+        quantize_rgba8_avx2_fma(rgba_f32, pixel_count);
+        return;
+    }
+    if ((features &
          (FUTUREOX_CPU_X86_AVX2 | FUTUREOX_CPU_X86_SSE41)) ==
         (FUTUREOX_CPU_X86_AVX2 | FUTUREOX_CPU_X86_SSE41)) {
         quantize_rgba8_avx2(rgba_f32, pixel_count);
@@ -782,11 +875,36 @@ extern "C" void futureox_cpp_simd_premul_f32_to_rgba8(
         __m128 b = _mm_loadu_ps(sp + 8);
         __m128 a = _mm_loadu_ps(sp + 12);
         _MM_TRANSPOSE4_PS(r, g, b, a);
+        auto quantize_opaque = [&](__m128 v) -> __m128i {
+            const __m128 gt0 = _mm_cmpgt_ps(v, zero);
+            const __m128 pos = _mm_and_ps(v, gt0);
+            const __m128 clamped = x86_select_ps(_mm_cmpgt_ps(pos, one), one, pos);
+            const __m128 scaled = _mm_mul_ps(clamped, c255);
+            const __m128 ge_half = _mm_cmpge_ps(scaled, half);
+            return _mm_and_si128(
+                _mm_cvttps_epi32(_mm_add_ps(scaled, half)),
+                _mm_castps_si128(ge_half));
+        };
+        if (_mm_movemask_ps(_mm_cmpeq_ps(a, one)) == 0xF) {
+            const __m128i rb = pack4_u32_to_low_bytes(quantize_opaque(r));
+            const __m128i gb = pack4_u32_to_low_bytes(quantize_opaque(g));
+            const __m128i bb = pack4_u32_to_low_bytes(quantize_opaque(b));
+            const __m128i rg = _mm_unpacklo_epi8(rb, gb);
+            const __m128i ba = _mm_unpacklo_epi8(bb, _mm_set1_epi8(-1));
+            _mm_storeu_si128(
+                reinterpret_cast<__m128i*>(dp),
+                _mm_unpacklo_epi16(rg, ba));
+            continue;
+        }
         const __m128 a_gt0 = _mm_cmpgt_ps(a, zero);
         const __m128 a_pos = _mm_and_ps(a, a_gt0);
         const __m128 a_clamped = x86_select_ps(_mm_cmpgt_ps(a_pos, one), one, a_pos);
         const __m128 a_scaled = _mm_mul_ps(a_clamped, c255);
         const __m128 a_nonzero_ps = _mm_cmpge_ps(a_scaled, half);
+        if (_mm_movemask_ps(a_nonzero_ps) == 0) {
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(dp), _mm_setzero_si128());
+            continue;
+        }
         const __m128i a_nonzero = _mm_castps_si128(a_nonzero_ps);
         const __m128i alpha_i = _mm_and_si128(
             _mm_cvttps_epi32(_mm_add_ps(a_scaled, half)),
@@ -863,6 +981,13 @@ extern "C" void futureox_cpp_simd_rgba8_to_premul_f32(
     const uint64_t x86_features = futureox_cpu_features();
     if (pixel_count >= 8 &&
         (x86_features &
+         (FUTUREOX_CPU_X86_AVX2 | FUTUREOX_CPU_X86_SSSE3 | FUTUREOX_CPU_X86_FMA)) ==
+        (FUTUREOX_CPU_X86_AVX2 | FUTUREOX_CPU_X86_SSSE3 | FUTUREOX_CPU_X86_FMA)) {
+        rgba8_to_premul_f32_avx2_fma(src_rgba8, dst_f32x4, pixel_count);
+        return;
+    }
+    if (pixel_count >= 8 &&
+        (x86_features &
          (FUTUREOX_CPU_X86_AVX2 | FUTUREOX_CPU_X86_SSSE3)) ==
         (FUTUREOX_CPU_X86_AVX2 | FUTUREOX_CPU_X86_SSSE3)) {
         rgba8_to_premul_f32_avx2(src_rgba8, dst_f32x4, pixel_count);
@@ -900,6 +1025,13 @@ extern "C" void futureox_cpp_simd_composite_over_normal_f32x4(
     size_t i = 0;
     for (; i + 4 <= pixel_count; i += 4) {
         const float32x4x4_t s = vld4q_f32(src_f32x4 + i * 4);
+        if (vminvq_u32(vcleq_f32(s.val[3], zero)) != 0u) {
+            continue;
+        }
+        if (vminvq_u32(vceqq_f32(s.val[3], one)) != 0u) {
+            vst4q_f32(dst_f32x4 + i * 4, s);
+            continue;
+        }
         const float32x4x4_t d = vld4q_f32(dst_f32x4 + i * 4);
         const uint32x4_t copy = vorrq_u32(
             vceqq_f32(s.val[3], one),
@@ -934,6 +1066,13 @@ extern "C" void futureox_cpp_simd_composite_over_normal_f32x4(
         float* dp = dst_f32x4 + i * 4;
         __m128 sr = _mm_loadu_ps(sp), sg = _mm_loadu_ps(sp + 4), sb = _mm_loadu_ps(sp + 8), sa = _mm_loadu_ps(sp + 12);
         _MM_TRANSPOSE4_PS(sr, sg, sb, sa);
+        if (_mm_movemask_ps(_mm_cmple_ps(sa, zero)) == 0xF) {
+            continue;
+        }
+        if (_mm_movemask_ps(_mm_cmpeq_ps(sa, one)) == 0xF) {
+            memcpy(dp, sp, 16 * sizeof(float));
+            continue;
+        }
         __m128 dr = _mm_loadu_ps(dp), dg = _mm_loadu_ps(dp + 4), db = _mm_loadu_ps(dp + 8), da = _mm_loadu_ps(dp + 12);
         _MM_TRANSPOSE4_PS(dr, dg, db, da);
         const __m128 skip = _mm_cmple_ps(sa, zero);
@@ -1003,6 +1142,9 @@ extern "C" void futureox_cpp_simd_composite_over_normal_opacity_f32x4(
         for (int c = 0; c < 4; ++c) {
             s.val[c] = vmulq_f32(raw.val[c], op_v);
         }
+        if (vminvq_u32(vcleq_f32(s.val[3], zero)) != 0u) {
+            continue;
+        }
         const float32x4x4_t d = vld4q_f32(dst_f32x4 + i * 4);
         float32x4x4_t out;
         composite_over_normal_neon4(s, d, out, zero, one, vcleq_f32(d.val[3], zero));
@@ -1035,6 +1177,9 @@ extern "C" void futureox_cpp_simd_composite_over_normal_opacity_f32x4(
         __m128 sr = _mm_mul_ps(_mm_loadu_ps(sp), op_v), sg = _mm_mul_ps(_mm_loadu_ps(sp + 4), op_v);
         __m128 sb = _mm_mul_ps(_mm_loadu_ps(sp + 8), op_v), sa = _mm_mul_ps(_mm_loadu_ps(sp + 12), op_v);
         _MM_TRANSPOSE4_PS(sr, sg, sb, sa);
+        if (_mm_movemask_ps(_mm_cmple_ps(sa, zero)) == 0xF) {
+            continue;
+        }
         __m128 dr = _mm_loadu_ps(dp), dg = _mm_loadu_ps(dp + 4), db = _mm_loadu_ps(dp + 8), da = _mm_loadu_ps(dp + 12);
         _MM_TRANSPOSE4_PS(dr, dg, db, da);
         const __m128 skip = _mm_cmple_ps(sa, zero);
@@ -1112,6 +1257,9 @@ extern "C" void futureox_cpp_simd_composite_over_normal_masked_f32x4(
         for (int c = 0; c < 4; ++c) {
             s.val[c] = vmulq_f32(raw.val[c], alpha);
         }
+        if (vminvq_u32(vcleq_f32(s.val[3], zero)) != 0u) {
+            continue;
+        }
         const float32x4x4_t d = vld4q_f32(dst_f32x4 + i * 4);
         float32x4x4_t out;
         composite_over_normal_neon4(s, d, out, zero, one, vcleq_f32(d.val[3], zero));
@@ -1147,6 +1295,9 @@ extern "C" void futureox_cpp_simd_composite_over_normal_masked_f32x4(
         _MM_TRANSPOSE4_PS(sr, sg, sb, sa);
         sr = _mm_mul_ps(sr, alpha); sg = _mm_mul_ps(sg, alpha);
         sb = _mm_mul_ps(sb, alpha); sa = _mm_mul_ps(sa, alpha);
+        if (_mm_movemask_ps(_mm_cmple_ps(sa, zero)) == 0xF) {
+            continue;
+        }
         __m128 dr = _mm_loadu_ps(dp), dg = _mm_loadu_ps(dp + 4), db = _mm_loadu_ps(dp + 8), da = _mm_loadu_ps(dp + 12);
         _MM_TRANSPOSE4_PS(dr, dg, db, da);
         const __m128 skip = _mm_cmple_ps(sa, zero);

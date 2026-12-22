@@ -69,6 +69,13 @@ describe('FIG ZIP32 admission', () => {
     const a = archive([{ ...base, descriptor: 'unsigned' }, { name: 'metadata', data: new Uint8Array(4096), method: 8 }])
     expect(figArchive(a.bytes)['canvas.fig']).toEqual(canvas)
   })
+  it('returns stored members as views over the admitted archive bytes without copying', () => {
+    const a = archive([base, { name: 'images/p.png', data: new Uint8Array([1, 2, 3, 4]) }])
+    const files = figArchive(a.bytes)
+    expect(files['canvas.fig']?.buffer).toBe(a.bytes.buffer)
+    expect(files['images/p.png']?.buffer).toBe(a.bytes.buffer)
+    expect([...(files['images/p.png'] ?? [])]).toEqual([1, 2, 3, 4])
+  })
   it('validates ignored metadata CRC', () => {
     const a = archive([base, { name: 'metadata', data: text('ignored') }])
     a.bytes[a.locals[1] + 30 + 'metadata'.length] ^= 1

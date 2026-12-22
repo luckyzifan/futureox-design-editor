@@ -58,6 +58,7 @@ fn prefixRoundDyadic(input:PrefixInt,quantum:i32)->u32{
  return sign|(raw<<23u)|(mantissa&0x7fffffu);
 }
 fn prefixCertifiedPoint(index:u32,size:vec2<u32>)->vec2<i32>{
+ if(index<size.x){return vec2<i32>(i32(index),0);}
  return vec2<i32>(i32(index%size.x),i32(index/size.x));
 }
 fn prefixCertifiedNext(point:vec2<i32>,size:vec2<u32>)->vec2<i32>{
