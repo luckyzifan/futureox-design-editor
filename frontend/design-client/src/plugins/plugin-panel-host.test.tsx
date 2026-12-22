@@ -209,6 +209,26 @@ test('command schema overrides defaults, sends entered values only to the chosen
   await act(async()=>{await vi.waitFor(()=>expect(Object.values(editor.state.doc.nodes).some(n=>n.name==='skip::undefined')).toBe(true))})
 })
 
+test('a parameter suggestion rejection is visible in the parameter form', async () => {
+  await renderPanel()
+  await loadZip(pluginZip({
+    name: 'Suggestion failure', id: 'qa.panel.suggestion-failure', api: '1.0.0', main: 'code.js', editorType: ['figma'],
+    parameters: [{ name: 'Label', key: 'label' }],
+  }, `
+    figma.parameters.on('input', function () {
+      throw new Error('QA controlled suggestion failure')
+    })
+  `))
+  const input = document.querySelector<HTMLInputElement>('[data-testid="plugin-param-label"]')!
+  await act(async () => { input.focus() })
+  await act(async () => {
+    await vi.waitFor(() => {
+      expect(document.querySelector('[data-testid="plugin-parameters-form"] [role="status"]')?.textContent)
+        .toContain('QA controlled suggestion failure')
+    }, { timeout: 20_000 })
+  })
+})
+
 test('a one-shot plugin without closePlugin releases the panel, keeps its notification, and allows the next plugin', async () => {
   await renderPanel()
   await loadZip(pluginZip({

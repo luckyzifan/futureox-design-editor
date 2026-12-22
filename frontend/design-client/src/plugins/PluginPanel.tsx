@@ -404,8 +404,11 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       const found = await context.suggest(key, query, values)
       if (sequence !== discoverySequence.current || handle !== discovery.current) return
       setParamChoices({ key, items: found.suggestions, error: found.error?.slice(0, 512) ?? null })
-    } catch {
-      if (sequence === discoverySequence.current) setParamChoices(null)
+    } catch (cause) {
+      if (sequence === discoverySequence.current) {
+        const message = cause instanceof Error ? cause.message : String(cause)
+        setParamChoices({ key, items: [], error: message.slice(0, 512) })
+      }
     }
   }
 

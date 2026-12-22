@@ -468,6 +468,7 @@ export class PluginController {
   ): Promise<{ suggestions: Array<{ name: string; data: unknown }>; error: string | null; loadingMessage: string | null }> {
     const empty = { suggestions: [], error: null, loadingMessage: null }
     if (!this.context || this.session.closed) return empty
+    this.session.beginParameterSuggestion()
     const text = await this.evaluateStringResult(
       `globalThis.__deliverPluginParameterInput(${JSON.stringify(key)}, ${JSON.stringify(query)}, JSON.parse(${JSON.stringify(JSON.stringify(parameters))}))`,
       'plugin-parameters.js',
