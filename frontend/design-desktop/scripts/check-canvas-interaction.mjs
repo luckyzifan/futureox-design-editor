@@ -127,7 +127,7 @@ try {
   await page.getByTestId('home-new-design').click()
   await expect(canvas).toBeVisible()
   await settle()
-  await canvas.focus();await key('n');await expect(canvas).toHaveClass(/canvas-pencil/);await key('v');await expect(canvas).toHaveClass(/canvas-select/)
+  await canvas.focus();await key('Shift+p');await expect(canvas).toHaveClass(/canvas-pencil/);await key('v');await expect(canvas).toHaveClass(/canvas-select/)
   checked('packaged tool shortcuts dispatch through the initialized Rust shortcut table')
   await click('document name', title); await key('Meta+A')
   await recordInput('keyboard.type', { value: authoredName }); await page.keyboard.type(authoredName); await key('Enter')
