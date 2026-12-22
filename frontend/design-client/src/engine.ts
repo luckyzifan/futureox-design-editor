@@ -4022,7 +4022,18 @@ export class Editor {
           const { dx, dy } = pastePlacementOffset({ centerBox, replace, targetBounds, outsideX, outsideY, localBounds, box })
           for(const id of roots) {
             const n=d.nodes[id];n.transform[4]+=dx;n.transform[5]+=dy
-            if(replace){ n.constraints=cloneValue(box.constraints); const ns=cloneValue(box.sizing); if(ns&&n.kind!=='text'&&!(n.layout&&n.layout.mode!=='none')){if(ns.width==='hug')ns.width='fixed';if(ns.height==='hug')ns.height='fixed'} n.sizing=ns; if(n.kind==='text')n.textStyle={...defaultTextStyle(),...n.textStyle,wrap:(n.sizing?.width??'fixed')!=='hug'} }
+            if(replace){
+              n.constraints=cloneValue(box.constraints)
+              const copiedSizing=cloneValue(n.sizing)
+              const preserveSizing=!!copiedSizing&&(copiedSizing.width==='hug'||copiedSizing.height==='hug'||n.kind==='text')
+              if(preserveSizing) n.sizing=copiedSizing
+              else{
+                const ns=cloneValue(box.sizing)
+                if(ns&&n.kind!=='text'&&!(n.layout&&n.layout.mode!=='none')){if(ns.width==='hug')ns.width='fixed';if(ns.height==='hug')ns.height='fixed'}
+                n.sizing=ns
+              }
+              if(n.kind==='text')n.textStyle={...defaultTextStyle(),...n.textStyle,wrap:(n.sizing?.width??'fixed')!=='hug'}
+            }
           }
           if (sketch && !replace && !inPlace) tileSketchSection(d, destination, roots, parents)
           if (!replace && !sketch) numberFigmaSiblingCopies(d, content.roots, roots)

@@ -2,10 +2,10 @@ import { DraftInput } from './DraftInput'
 import { TextInput } from './TextEditor'
 import type { Editor } from './engine'
 import { useProfessionalDialogText } from './professional-dialog-messages'
-import type { ConnectorEndpoint, DesignNode } from './model'
+import { paint, type ConnectorEndpoint, type DesignNode } from './model'
 import { NumberField } from './fields'
 import { isEffectivelyLocked } from './layer-lock'
-import { boardToolLabel, boardToolNames, resizeTable, type BoardTool } from './board-tools'
+import { boardToolLabel, boardToolNames, figjamStickyDefaultFill, figjamStickyPalette, resizeTable, type BoardTool } from './board-tools'
 import { isSpecification, specificationText } from './specifications'
 import { download } from './persistence'
 import { filename } from './export-names'
@@ -199,6 +199,9 @@ export function BoardPanel({ editor, node, onEditSpecification }: {
   if (node.connector && !board) return <ConnectorInspector editor={editor} node={node} />
   const locked = isEffectivelyLocked(editor.state.doc, node.id, editor.parentMap())
   const text = node.children.map((id) => editor.state.doc.nodes[id]).find((n) => n?.kind === 'text')
+  const stickyColor = board?.kind === 'sticky'
+    ? (node.fills.find(fill => fill.visible !== false)?.color ?? figjamStickyDefaultFill)
+    : undefined
   const defaultTitle = board && board.kind in boardToolNames && node.name === boardToolNames[board.kind as BoardTool]
     ? boardToolLabel(board.kind as BoardTool, locale)
     : node.name
@@ -273,6 +276,36 @@ export function BoardPanel({ editor, node, onEditSpecification }: {
           {board.kind === 'code-block' && <label>{tr('代码语言')}<select aria-label={tr('代码语言')} disabled={locked} value={board.language || 'plain'} onChange={event => { if (locked) return; editor.updateProperties([node.id], n => { n.board!.language = event.target.value }, '设置代码语言') }}>
             {['plain', 'javascript', 'typescript', 'rust', 'python', 'json'].map(l => <option key={l} value={l}>{l}</option>)}
           </select></label>}
+          {board.kind === 'sticky' && (
+            <div className="sticky-palette" data-testid="sticky-palette" role="group" aria-label={en ? 'Sticky note color' : '便签颜色'}>
+              {figjamStickyPalette.map(color => {
+                const active = stickyColor?.toLowerCase() === color.toLowerCase()
+                return (
+                  <button
+                    key={color}
+                    type="button"
+                    className="sticky-color-swatch"
+                    data-testid={`sticky-color-${color.slice(1).toLowerCase()}`}
+                    data-color={color}
+                    aria-label={`${en ? 'Sticky note color' : '便签颜色'} ${color}`}
+                    aria-pressed={active}
+                    title={color}
+                    disabled={locked}
+                    style={{ background: color }}
+                    onClick={() => {
+                      if (locked) return
+                      editor.update([node.id], draft => {
+                        if (draft.board?.kind !== 'sticky') return
+                        const fill = draft.fills.find(item => item.visible !== false)
+                        if (fill) fill.color = color
+                        else draft.fills = [paint(color)]
+                      }, '修改便签颜色')
+                    }}
+                  />
+                )
+              })}
+            </div>
+          )}
           {board.kind === 'spec' && isSpecification(node) && (
             <div className="field-grid" data-testid="spec-inspector-actions">
               <button

@@ -70,7 +70,7 @@ function signature(n:DesignNode,kind:SelectionQuery){
     }
     case 'text':return n.kind==='text'?[n.fontSize,n.textStyle,n.textRuns?.map(r=>({...r,start:undefined,end:undefined}))]:undefined
     case 'instance':return n.instance?.componentId
-    case 'variant':return n.instance ? [n.instance.componentId, n.instance.propertyValues ?? null] : n.component?.variants && Object.keys(n.component.variants).length ? ['component-variant', n.component.variants] : undefined
+    case 'variant':return n.instance ? (n.instance.componentId !== undefined ? ['instance-variant', n.instance.componentId] : undefined) : n.component?.variants && Object.keys(n.component.variants).length ? ['component-variant', n.component.variants] : undefined
     // Appearance only: two equal-looking layers match regardless of size.
     default:return [n.kind,n.opacity,n.blend,visibleEntries(n.fills).map(normalizePaintValue),visibleEntries(n.strokes).map(s=>({...s,paint:normalizePaintValue(s.paint)})),visibleEntries(n.effects).map(e=>({...e,color:normalizeColorValue(e.color)})),
       n.radii,n.smoothing,n.fontSize,n.textStyle,n.bindings,n.styleRefs]
@@ -302,7 +302,7 @@ function writeTextRun(r:Record<string,unknown>,out:string[]):void {
   }
   out.push('}')
 }
-function fastSelectionKey(n:DesignNode,kind:SelectionQuery):string|undefined {
+function fastSelectionKey(n:DesignNode,kind:SelectionQuery,ownerId?:string):string|undefined {
   try{
     const out:string[]=[]
     switch(kind){
@@ -432,15 +432,18 @@ function fastSelectionKey(n:DesignNode,kind:SelectionQuery):string|undefined {
       }
       case 'variant':{
         if(n.instance){
-          out.push('[')
-          if(!writeCanonical(n.instance.componentId,out))return undefined
-          out.push(',')
-          if(!writeCanonical(n.instance.propertyValues ?? null,out))throw LEGACY_KEY
+          if(n.instance.componentId===undefined)return undefined
+          out.push('["instance-variant",')
+          if(!writeCanonical(n.instance.componentId,out))throw LEGACY_KEY
           out.push(']')
           return out.join('')
         }
         if(n.component?.variants && Object.keys(n.component.variants).length){
           out.push('["component-variant",')
+          if(ownerId!==undefined){
+            if(!writeCanonical(ownerId,out))throw LEGACY_KEY
+            out.push(',')
+          }
           if(!writeCanonical(n.component.variants,out))throw LEGACY_KEY
           out.push(']')
           return out.join('')
@@ -597,6 +600,10 @@ export function querySelection(d:DesignDocument,page:string,selected:string[],ki
   }
   const cache=createMatchingKeyCache()
   const key=(id:string, matchTextStyle = false):string|undefined=>{
+    if(kind==='variant'){
+      const n=d.nodes[id],owner=n?.component?variantOwner(d,id,parents):undefined
+      return fastSelectionKey(n,kind,owner?.componentSet?owner.id:undefined)
+    }
     if(kind!=='matching')return fastSelectionKey(d.nodes[id],kind)
     const value=(mode==='sketch' ? variantMatchingKey(d,id,parents,cache,matchTextStyle) : undefined) ?? hierarchyKey(d,id,parents,cache,matchTextStyle)
     return value
@@ -612,7 +619,7 @@ export function querySelection(d:DesignDocument,page:string,selected:string[],ki
     if (value !== undefined) (textStyle ? textKeys : keys).add(value)
   }
   if(!keys.size && !textKeys.size)return [...selected]
-  return entries.filter(e=>{
+  const matched=entries.filter(e=>{
     if (textKeys.size && d.nodes[e.id]?.kind === 'text') {
       const textKey = key(e.id,true)
       if (textKey !== undefined && textKeys.has(textKey)) return true
@@ -621,4 +628,7 @@ export function querySelection(d:DesignDocument,page:string,selected:string[],ki
     const value=key(e.id)
     return value!==undefined&&keys.has(value)
   }).map(e=>e.id)
+  const visibleIds=new Set(entries.map(e=>e.id))
+  for(const id of selected) if(d.nodes[id]&&!visibleIds.has(id)&&!matched.includes(id)) matched.push(id)
+  return matched
 }

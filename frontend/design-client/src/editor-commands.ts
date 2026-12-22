@@ -970,7 +970,9 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       }
       const encoded = content?.forma !== undefined
         ? content.forma
-        : (content?.text?.startsWith(TEXT_PREFIX) ? content.text.slice(TEXT_PREFIX.length) : copiedPackets.get(editor))
+        : (content?.text?.startsWith(TEXT_PREFIX)
+          ? content.text.slice(TEXT_PREFIX.length)
+          : (content === null ? copiedPackets.get(editor) : undefined))
       if (encoded) {
         assertSize(encoded)
         return readSelectiveSourceFromGraph(encoded)
@@ -1158,6 +1160,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         if(content.text?.startsWith(PROPERTY_PREFIX)){
           if (command === 'paste-over-selection') throw Error('覆盖粘贴需要图层、图片或文字内容，不支持属性剪贴板')
           if (command === 'paste-here') throw Error('粘贴到此处需要图层、图片或文字内容')
+          if (command === 'paste-to-replace') throw Error('粘贴替换需要图层、图片或文字内容，不支持属性剪贴板')
           applyProperties(content.text);return
         }
         const encoded = content.forma !== undefined ? content.forma : (content.text?.startsWith(TEXT_PREFIX) ? content.text.slice(TEXT_PREFIX.length) : undefined)

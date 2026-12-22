@@ -380,6 +380,31 @@ test('catalog follows the layout, and results from the other layout cannot execu
   expect(editor.canUndo).toBe(false)
 })
 
+test('Figma command search finds and runs the minimap toggle', async () => {
+  interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN' })
+  shortcutPreference.set('figma-like')
+  const editor = editorWith([])
+  const rows = commandSearchEntries(editor, figma, 'zh-CN')
+  const entry = filterCommandSearch(rows, '迷你地图').find(item => item.id === 'toggle-overview')
+  expect(entry).toBeDefined()
+  expect(entry?.disabled).toBe(false)
+  await runCommandSearch(editor, entry!, figma)
+  expect(editor.state.showOverview).toBe(true)
+})
+test('simplify-actions-focus keeps Shift+Tab on the command search field instead of the close button', async () => {
+  interfacePreference.set({ uiMode: 'figma', locale: 'zh-CN', figmaSimplifyActionsFocus: true })
+  shortcutPreference.set('figma-like')
+  const editor = editorWith([])
+  const input = await openSearch()
+  const close = document.querySelector<HTMLButtonElement>('button[aria-label="关闭命令搜索"]')!
+  expect(close).not.toBeNull()
+  expect(close.tabIndex).toBe(-1)
+  expect(document.activeElement).toBe(input)
+  let event!: KeyboardEvent
+  await act(async () => { event = press(input, 'Tab', { shiftKey: true }) })
+  expect(event.defaultPrevented).toBe(true)
+  expect(document.activeElement).toBe(input)
+})
 test('recently run commands lead the empty query without changing the catalog', async () => {
   const shape = node('rectangle', 10, 20, 30, 40)
   const editor = editorWith([shape])

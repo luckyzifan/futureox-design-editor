@@ -299,7 +299,7 @@ export function nextStickyNoteBounds(root: DesignNode): Bounds {
   return {
     x: root.transform[4] + root.width + stickyNoteNextGap,
     y: root.transform[5],
-    width: stickyNoteDefaultSize.width,
+    width: Math.max(40, root.width > 0 ? root.width : stickyNoteDefaultSize.width),
     height: stickyNoteDefaultSize.height,
   }
 }

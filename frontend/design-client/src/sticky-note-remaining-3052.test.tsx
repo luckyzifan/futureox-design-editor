@@ -236,6 +236,28 @@ test('#3052 sticky auto-grows its frame and text box when the text overflows', a
   expect(editor.canUndo).toBe(false)
 })
 
+test('#5125 Cmd/Ctrl+Enter next sticky inherits the current sticky color and width', async () => {
+  await renderCanvas()
+  const first = await placeSticky(100, 100)
+  await act(async () => {
+    editor.update([first.rootId], draft => {
+      draft.fills[0].color = '#FFA8DB'
+      draft.width = 320
+    }, 'customize sticky')
+  })
+  const enter = await pressKey(first.area, 'Enter', { metaKey: true })
+  expect(enter.defaultPrevented).toBe(true)
+  const page = editor.state.doc.pages.find(item => item.id === editor.state.page)!
+  const nextRootId = page.children.find(id => id !== first.rootId)!
+  const nextRoot = editor.state.doc.nodes[nextRootId]
+  const nextText = editor.state.doc.nodes[nextRoot.children[0]]
+  expect(nextRoot.board?.kind).toBe('sticky')
+  expect(nextRoot.width).toBe(320)
+  expect(nextRoot.fills[0].color).toBe('#FFA8DB')
+  expect(nextText.width).toBe(288)
+  expect(nextRoot.transform[4]).toBe(first.note.transform[4] + 320 + stickyNoteNextGap)
+})
+
 test('#3052 Cmd+Enter commits the note and creates the next sticky to its right in editing mode', async () => {
   await renderCanvas()
   const before = editor.state.doc

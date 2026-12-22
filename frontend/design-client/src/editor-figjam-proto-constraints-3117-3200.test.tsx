@@ -15,6 +15,7 @@ import { BoardPanel } from './BoardPanel'
 import {
   boardObjects,
   codeBlockHeightForText,
+  figjamStickyPalette,
   findTableCellContext,
   resizeBoardObjects,
   resizeTable,
@@ -594,6 +595,27 @@ describe('Batch 6A: Editor core, FigJam, Text-on-Path, Constraints, Prototyping 
       // group-relative geometry they were saved with.
       expect(editor.state.doc.nodes[child.id].transform[4]).toBe(60)
       expect(editor.state.doc.nodes[child.id].width).toBe(40)
+    } finally {
+      editor.dispose()
+    }
+  })
+
+  test('#5125 BoardPanel renders clickable sticky palette swatches that update the note color', async () => {
+    interfacePreference.set({ locale: 'zh-CN', uiMode: 'figma' })
+    const sticky = boardObjects('sticky', { x: 0, y: 0, width: 240, height: 240 }, 'zh-CN')
+    const doc = blank('StickyPalette')
+    doc.schemaVersion = 10
+    for (const n of sticky.nodes) doc.nodes[n.id] = n
+    doc.pages[0].children = [sticky.root]
+    const editor = new Editor(doc)
+    try {
+      await act(async () => { root.render(<BoardPanel editor={editor} node={editor.state.doc.nodes[sticky.root]} />) })
+      const swatches = [...mount.querySelectorAll<HTMLButtonElement>('[data-testid="sticky-palette"] button')]
+      expect(swatches).toHaveLength(figjamStickyPalette.length)
+      const pink = swatches.find(button => button.dataset.color === '#FFA8DB')
+      expect(pink).toBeDefined()
+      await act(async () => { pink!.click() })
+      expect(editor.state.doc.nodes[sticky.root].fills[0].color).toBe('#FFA8DB')
     } finally {
       editor.dispose()
     }

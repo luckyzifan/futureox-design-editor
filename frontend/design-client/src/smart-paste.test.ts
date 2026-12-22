@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from 'vitest'
 import { Editor } from './engine'
-import { blank, node, defaultSizing } from './model'
+import { blank, node, defaultLayout, defaultSizing, defaultTextStyle } from './model'
 import { allParents, worldMatrix } from './geometry'
 const editors:Editor[]=[]
 afterEach(()=>editors.splice(0).forEach(e=>e.dispose()))
@@ -91,6 +91,30 @@ test('paste replace adopts constraints, sizing and layer order and undoes atomic
  const copied=e.state.doc.nodes[e.state.selection[0]];expect(e.state.doc.nodes[target.id]).toBeUndefined();expect(copied.constraints).toEqual(target.constraints)
  expect(copied.sizing).toEqual(target.sizing);expect(copied.transform[4]).toBe(10.375);expect(copied.transform[5]).toBe(20.125);expect(copied.width).toBe(n.width)
  expect(e.state.doc.nodes[b.id].children).toEqual([copied.id]);e.undo();expect(e.state.doc).toEqual(before)
+})
+test('paste replace preserves copied Hug auto-layout sizing', () => {
+  const doc = blank(), target = node('rectangle', 20, 25, 100, 80), pill = node('frame', 0, 0, 48, 40)
+  pill.layout = { ...defaultLayout(), mode: 'horizontal' }
+  pill.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
+  doc.nodes = { [target.id]: target, [pill.id]: pill }; doc.pages[0].children = [target.id, pill.id]
+  const e = new Editor(doc); editors.push(e)
+  e.select([pill.id]); e.copy(); e.select([target.id]); e.pasteToSelection(true)
+  const pasted = e.state.doc.nodes[e.state.selection[0]]
+  expect(e.state.doc.nodes[target.id]).toBeUndefined()
+  expect(pasted.sizing).toMatchObject({ width: 'hug', height: 'hug' })
+})
+test('paste replace preserves auto-width text sizing and wrap semantics', () => {
+  const doc = blank(), target = node('rectangle', 20, 25, 100, 80), text = node('text', 0, 0, 120, 24)
+  text.text = 'Auto width text'
+  text.sizing = { ...defaultSizing(), width: 'hug', height: 'hug' }
+  text.textStyle = { ...defaultTextStyle(), wrap: false }
+  doc.nodes = { [target.id]: target, [text.id]: text }; doc.pages[0].children = [target.id, text.id]
+  const e = new Editor(doc); editors.push(e)
+  e.select([text.id]); e.copy(); e.select([target.id]); e.pasteToSelection(true)
+  const pasted = e.state.doc.nodes[e.state.selection[0]]
+  expect(pasted.kind).toBe('text')
+  expect(pasted.sizing).toMatchObject({ width: 'hug', height: 'hug' })
+  expect(pasted.textStyle?.wrap).toBe(false)
 })
 test('original out-of-frame coordinates survive clipboard roundtrip into a clipped frame',()=>{
  const {e,b,n}=fixture();e.update([n.id],{transform:[1,0,0,1,-20.125,-10.375]});e.select([n.id]);e.importClipboard(e.exportClipboard()!);e.select([b.id]);e.pasteToSelection()

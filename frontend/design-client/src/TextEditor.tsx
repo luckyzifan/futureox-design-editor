@@ -1648,7 +1648,9 @@ export function CanvasTextEditor({
         }}
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing || composing.current || e.nativeEvent.keyCode === 229) return
-          const sketch = interfacePreference.getSnapshot().uiMode === 'sketch'
+          const snapshot = interfacePreference.getSnapshot()
+          const sketch = snapshot.uiMode === 'sketch'
+          const ignoreFigmaShortcuts = !sketch && snapshot.figmaIgnoreTextShortcuts
           if (sketch && matchesTypefaceShortcut(e.nativeEvent)) {
             const { selectionStart, selectionEnd } = e.currentTarget
             if (openToolbarFontPicker()) {
@@ -1659,7 +1661,7 @@ export function CanvasTextEditor({
           }
           const letter = e.key.toLowerCase()
           const primary = shortcutPlatform() === 'mac' ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey
-          if (primary && !e.altKey && !e.shiftKey && letter === 'k' && e.nativeEvent.keyCode !== 229) {
+          if (!ignoreFigmaShortcuts && primary && !e.altKey && !e.shiftKey && letter === 'k' && e.nativeEvent.keyCode !== 229) {
             e.preventDefault()
             if (e.repeat || done.current || (isCurrent && !isCurrent())) return
             const field = e.currentTarget
@@ -1673,7 +1675,7 @@ export function CanvasTextEditor({
             }
             return
           }
-          if (primary && !e.altKey && e.nativeEvent.keyCode !== 229 && (
+          if (!ignoreFigmaShortcuts && primary && !e.altKey && e.nativeEvent.keyCode !== 229 && (
             (!e.shiftKey && ['b', 'i', 'u'].includes(letter)) ||
             (e.shiftKey && letter === 'x')
           )) {
@@ -1681,7 +1683,6 @@ export function CanvasTextEditor({
             if (!e.repeat && !done.current && (!isCurrent || isCurrent())) formatShortcut(letter, e.currentTarget)
             return
           }
-          const snapshot = interfacePreference.getSnapshot()
           if (e.key === 'Tab' && !e.metaKey && !e.ctrlKey && !e.altKey) {
             const range: [number, number] = [e.currentTarget.selectionStart, e.currentTarget.selectionEnd]
             const pendingPara = range[0] === range[1] && typingStyle.current?.offset === range[0]
@@ -1780,7 +1781,7 @@ export function CanvasTextEditor({
             if (applyTypography(shortcut, e.currentTarget)) e.preventDefault()
             return
           }
-          if (!sketch && (shortcut === 'bring-forward' || shortcut === 'send-backward')) {
+          if (!ignoreFigmaShortcuts && !sketch && (shortcut === 'bring-forward' || shortcut === 'send-backward')) {
             e.preventDefault()
             if (e.repeat || done.current || (isCurrent && !isCurrent())) return
             const range: [number, number] = [e.currentTarget.selectionStart, e.currentTarget.selectionEnd]

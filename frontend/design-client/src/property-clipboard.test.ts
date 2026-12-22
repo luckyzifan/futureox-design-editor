@@ -2,6 +2,7 @@ import {expect,test,vi,afterEach} from 'vitest'
 import {blank,node,paint,stroke,defaultLayout,defaultTextStyle,validateDocument,uid} from './model'
 import {defaultColorSettings} from './color'
 import {copyProperties,pasteProperties,readProperties} from './property-clipboard'
+import {querySelection} from './selection-queries'
 import {Editor} from './engine'
 import {dispatchEditorCommand} from './editor-commands'
 import {emptySystem} from './design-system'
@@ -174,6 +175,15 @@ test('#4487 P3 style/variable dependencies downgrade on unmanaged paste',()=>{
  expect(target.designSystem!.variables[variableId].values.Light).toBe('#ff0000')
  expect((target.designSystem!.styles[styleId].value as any)[0].color).toBe('#00ff00')
  expect(()=>validateDocument(target)).not.toThrow()
+})
+test('pasting properties omits empty bindings and styleRefs so matching queries keep both layers',()=>{
+ const d=blank(),source=node('rectangle',0,0,20,20),target=node('rectangle',40,0,20,20)
+ source.fills=[paint('#ff0000')];target.fills=[paint('#00ff00')]
+ d.nodes={[source.id]:source,[target.id]:target};d.pages[0].children=[source.id,target.id]
+ pasteProperties(d,[target.id],readProperties(copyProperties(d,source.id)))
+ expect(d.nodes[target.id].bindings).toBeUndefined()
+ expect(d.nodes[target.id].styleRefs).toBeUndefined()
+ expect(querySelection(d,d.pages[0].id,[target.id],'properties')).toEqual([source.id,target.id])
 })
 test('#4487 P3 property paste into an unmanaged document downgrades colors and validates',()=>{
  const source=blank('P3 property'),a=node('rectangle',0,0,20,20)

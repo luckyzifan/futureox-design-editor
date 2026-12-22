@@ -149,6 +149,20 @@ test.each([
   expect(editor.canUndo).toBe(false)
 })
 
+test('ignore-text-shortcuts blocks bracket layer reordering while editing text', async () => {
+  interfacePreference.set({ uiMode: 'figma', figmaIgnoreTextShortcuts: true })
+  const layer = open('Hello', true)
+  const input = await render()
+  const before = [...editor.state.doc.pages[0].children]
+  let event!: KeyboardEvent
+  await act(async () => {
+    event = new KeyboardEvent('keydown', { key: '[', code: 'BracketLeft', metaKey: true, bubbles: true, cancelable: true })
+    input.dispatchEvent(event)
+  })
+  expect(editor.state.doc.pages[0].children).toEqual(before)
+  expect(editor.state.doc.nodes[layer.id].textStyle?.list).toBeUndefined()
+  expect(event.defaultPrevented).toBe(false)
+})
 test('bracket chords reorder a layer that is not a list', async () => {
   const layer = open('Hello', true)
   const before = [...editor.state.doc.pages[0].children]

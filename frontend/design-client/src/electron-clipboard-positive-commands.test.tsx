@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { Editor } from './engine'
 import { blank, node, paint, stroke, effect, defaultLayout } from './model'
 import { dispatchEditorCommand } from './editor-commands'
-import { readProperties } from './property-clipboard'
+import { PROPERTY_PREFIX, readProperties } from './property-clipboard'
 import { emptySystem } from './design-system'
 import { allParents, apply, worldMatrix } from './geometry'
 const editors: Editor[] = []
@@ -52,6 +52,31 @@ it('copy-fills and paste-properties carry reachable authored variable resources 
   expect(ref).not.toBe('brand'); expect(after.designSystem!.variables.brand.values.Light).toBe('#00ff00')
   expect(after.designSystem!.variables[ref].values.Light).toBe('#ff0000'); expect(after.nodes[f.b.id].fills[0].color).toBe('#ff0000')
   f.e.undo(); expect(f.e.state.doc).toEqual(before); f.e.redo(); expect(f.e.state.doc).toEqual(after)
+})
+it('paste-properties does not revive a stale in-memory layer copy when the system clipboard holds plain text', async () => {
+  const f = fixture(), c = clipboard()
+  f.e.update([f.b.id], { fills: [paint('#00aa00')] }, 'paint destination')
+  f.e.select([f.a.id])
+  await dispatchEditorCommand(f.e, 'copy')
+  await c.write({ text: 'unrelated' })
+  f.e.select([f.b.id])
+  const before = f.e.state.doc
+  await dispatchEditorCommand(f.e, 'paste-properties')
+  expect(f.e.state.doc).toBe(before)
+  expect(f.e.state.doc.nodes[f.b.id].fills[0].color).toBe('#00aa00')
+  expect(f.e.state.message).toContain('剪贴板中没有属性')
+})
+it('paste-to-replace refuses a property clipboard packet without replacing the selected layer', async () => {
+  const f = fixture(), c = clipboard()
+  f.e.update([f.b.id], { fills: [paint('#00aa00')] }, 'paint destination')
+  f.e.select([f.a.id])
+  await dispatchEditorCommand(f.e, 'copy-properties')
+  expect(c.value.text.startsWith(PROPERTY_PREFIX)).toBe(true)
+  f.e.select([f.b.id])
+  const before = f.e.state.doc
+  await dispatchEditorCommand(f.e, 'paste-to-replace')
+  expect(f.e.state.doc).toBe(before)
+  expect(f.e.state.doc.nodes[f.b.id].fills[0].color).toBe('#00aa00')
 })
 it('successful cut writes the original graph before removal and uses one undo entry', async () => {
   const f = fixture(), before = f.e.state.doc, c = clipboard()

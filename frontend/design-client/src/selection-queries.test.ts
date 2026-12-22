@@ -138,6 +138,31 @@ test('malformed non-array text runs keep the legacy TypeError', () => {
  expect(()=>querySelection(d,d.pages[0].id,[a.id],'text')).toThrow(TypeError)
 })
 
+test('same variant matches instances with text and boolean overrides without crossing component sets', () => {
+ const d=blank()
+ const buttonSet=node('frame',0,0,300,200);buttonSet.componentSet=true
+ const buttonDefault=node('frame',0,0,100,40);buttonDefault.component={variants:{State:'Default'},properties:{}}
+ const buttonHover=node('frame',120,0,100,40);buttonHover.component={variants:{State:'Hover'},properties:{}}
+ buttonSet.children=[buttonDefault.id,buttonHover.id]
+ const badgeSet=node('frame',400,0,300,200);badgeSet.componentSet=true
+ const badgeDefault=node('frame',400,0,100,40);badgeDefault.component={variants:{State:'Default'},properties:{}}
+ badgeSet.children=[badgeDefault.id]
+ const inst1=node('frame',0,300,100,40);inst1.instance={componentId:buttonDefault.id,overrides:{},propertyValues:{label:'OK',disabled:false}}
+ const inst2=node('frame',120,300,100,40);inst2.instance={componentId:buttonDefault.id,overrides:{},propertyValues:{label:'Cancel',disabled:true}}
+ const hoverInst=node('frame',240,300,100,40);hoverInst.instance={componentId:buttonHover.id,overrides:{},propertyValues:{label:'OK',disabled:false}}
+ d.nodes={[buttonSet.id]:buttonSet,[buttonDefault.id]:buttonDefault,[buttonHover.id]:buttonHover,[badgeSet.id]:badgeSet,[badgeDefault.id]:badgeDefault,[inst1.id]:inst1,[inst2.id]:inst2,[hoverInst.id]:hoverInst}
+ d.pages[0].children=[buttonSet.id,badgeSet.id,inst1.id,inst2.id,hoverInst.id]
+ expect(new Set(querySelection(d,d.pages[0].id,[inst1.id],'variant'))).toEqual(new Set([inst1.id,inst2.id]))
+ expect(querySelection(d,d.pages[0].id,[buttonDefault.id],'variant')).toEqual([buttonDefault.id])
+ expect(querySelection(d,d.pages[0].id,[badgeDefault.id],'variant')).toEqual([badgeDefault.id])
+})
+test('locked selection keeps itself in same-fill queries', () => {
+ const d=blank(),locked=node('rectangle',0,0,20,20),other=node('rectangle',40,0,20,20)
+ locked.fills=[paint('#123456')];other.fills=[paint('#654321')];locked.locked=true
+ d.nodes={[locked.id]:locked,[other.id]:other};d.pages[0].children=[locked.id,other.id]
+ expect(querySelection(d,d.pages[0].id,[locked.id],'fill')).toEqual([locked.id])
+ expect(querySelection(d,d.pages[0].id,[other.id],'fill')).toEqual([other.id])
+})
 test('hidden groups and inherited locks stay out of matching queries', () => {
  const d=blank(),frame=node('frame',0,0,200,200),group=node('group',0,0,200,200),hidden=node('group',0,0,100,100)
  const inVisible=node('rectangle',10,10,20,20),inHidden=node('rectangle',10,10,20,20),inLocked=node('rectangle',50,10,20,20)
