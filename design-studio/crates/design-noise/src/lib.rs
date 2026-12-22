@@ -536,7 +536,7 @@ impl CachedLatticeGradient {
     };
 }
 
-const LATTICE_CACHE_SLOTS: usize = 1024;
+const LATTICE_CACHE_SLOTS: usize = 8192;
 type LatticeCachePlane = [CachedLatticeGradient; LATTICE_CACHE_SLOTS];
 type LatticeCacheTable = [[LatticeCachePlane; 3]; 2];
 
