@@ -31,6 +31,9 @@ export function EditableSvgText({ n, fonts, paintProps }: { n: DesignNode; fonts
   const faceItalic = (id: string) => /italic|oblique/i.test(fonts?.[id]?.style || '')
   const italicFor = (id: string, runItalic?: boolean) => runItalic ?? n.textStyle?.italic ?? faceItalic(id)
   return <text {...paintProps as unknown as React.SVGProps<SVGTextElement>} data-editable-text="1" data-text-model={metadata} fontFamily={cssFamily()} fontSize={n.fontSize} fontStyle={italicFor(nodeFontId) ? 'italic' : cssFontStyle(family(nodeFontId), fonts?.[nodeFontId]?.postscript)} fontWeight={n.textStyle?.weight || 400} letterSpacing={n.textStyle?.letterSpacing || 0} xmlSpace="preserve" style={{...paintProps.style, whiteSpace:'pre'}} direction={n.textStyle?.direction === 'rtl' ? 'rtl' : 'ltr'}>
+    {(layout.listMarkers ?? []).map((marker, idx) => (
+      <tspan key={`marker-${idx}`} x={marker.x} y={marker.y}>{marker.text}</tspan>
+    ))}
     {layout.lines.map((line, i) => {
       const glyphs = layout.glyphs.filter(g => g.cluster >= line.start && g.cluster < line.end)
       const glyph = glyphs[0]
@@ -42,7 +45,10 @@ export function EditableSvgText({ n, fonts, paintProps }: { n: DesignNode; fonts
       return <tspan key={i} x={x} y={glyph?.y ?? line.y + n.fontSize}>{cuts.slice(0,-1).map((start,j) => {
         const run = n.textRuns?.find(r => r.start <= start && r.end > start)
         const runFont = run?.fontId || n.textStyle?.fontId || 'default'
-        return <tspan key={j} fontFamily={cssFamily(run?.fontId)} fontSize={run?.fontSize || n.fontSize} fontStyle={italicFor(runFont, run?.italic) ? 'italic' : cssFontStyle(family(runFont), fonts?.[runFont]?.postscript)} fontWeight={run?.weight || n.textStyle?.weight || 400} letterSpacing={run?.letterSpacing} fill={run?.color || paintProps.fill} textDecoration={[run?.underline?'underline':'',run?.strikethrough?'line-through':''].filter(Boolean).join(' ') || undefined}>{n.text.slice(start,cuts[j+1]).replace(/\n/g,'')}</tspan>
+        const textStyleDeco = n.textStyle as (typeof n.textStyle & { underline?: boolean; strikethrough?: boolean }) | undefined
+        const hasUnderline = run?.underline ?? textStyleDeco?.underline
+        const hasStrike = run?.strikethrough ?? textStyleDeco?.strikethrough
+        return <tspan key={j} fontFamily={cssFamily(run?.fontId)} fontSize={run?.fontSize || n.fontSize} fontStyle={italicFor(runFont, run?.italic) ? 'italic' : cssFontStyle(family(runFont), fonts?.[runFont]?.postscript)} fontWeight={run?.weight || n.textStyle?.weight || 400} letterSpacing={run?.letterSpacing} fill={run?.color || paintProps.fill} textDecoration={[hasUnderline ? 'underline' : '', hasStrike ? 'line-through' : ''].filter(Boolean).join(' ') || undefined}>{n.text.slice(start,cuts[j+1]).replace(/\n/g,'')}</tspan>
       })}</tspan>
     })}
   </text>

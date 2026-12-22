@@ -7,9 +7,10 @@ import type { Expr } from './prototype-logic'
 const literal = ():Expr => ({kind:'literal',value:true})
 type LogicVariable = { kind: string; name: string }
 const logicVariables = (doc: DesignDocument): [string, LogicVariable][] =>
-  Object.entries(doc.designSystem?.variables || {}).filter(([, value]) => value.kind !== 'color')
+  Object.entries(doc.designSystem?.variables || {}).filter(([, value]) =>
+    value.kind === 'number' || value.kind === 'string' || value.kind === 'boolean' || value.kind === 'color')
 const literalValueFor = (kind: LogicVariable['kind'] | undefined) =>
-  kind === 'number' ? 0 : kind === 'boolean' ? true : ''
+  kind === 'number' ? 0 : kind === 'boolean' ? true : kind === 'color' ? '#000000' : ''
 const literalFor = (kind: LogicVariable['kind'] | undefined): Expr =>
   ({ kind: 'literal', value: literalValueFor(kind) })
 

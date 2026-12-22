@@ -1,5 +1,5 @@
 import { allParents, intersects, type ParentMap, type SceneEntry, type SpatialIndex } from './geometry'
-import type { Bounds, DesignDocument, Point } from './model'
+import { maskChild, type Bounds, type DesignDocument, type Point } from './model'
 import { kernelSpatialDocument } from './kernel/picking'
 import { interactivePath, marqueeScope } from './selection-hierarchy'
 import { createMatchingKeyCache, matchingLayerKey } from './selection-queries'
@@ -48,7 +48,21 @@ const insideBounds = (point: Point, bounds: Bounds) =>
   point.x <= bounds.x + bounds.width && point.y <= bounds.y + bounds.height
 
 function marqueeIntersects(document: DesignDocument, entry: SceneEntry, area: Bounds,
-  parents: ParentMap, clipCache: Map<string, SelectionConstraint>, skipClip: boolean): boolean {
+  parents: ParentMap, clipCache: Map<string, SelectionConstraint>, skipClip: boolean,
+  entriesById?: ReadonlyMap<string, SceneEntry>): boolean {
+  const node = document.nodes[entry.id]
+  if (!skipClip && node?.kind === 'group' && maskChild(document, node) && entriesById) {
+    // A mask group's bounds include clipped-away overflow of masked siblings.
+    // Intersect only when at least one visible child intersects after masking (#4968).
+    let hasVisibleChild = false
+    for (const childId of node.children) {
+      const childEntry = entriesById.get(childId)
+      if (!childEntry) continue
+      hasVisibleChild = true
+      if (marqueeIntersects(document, childEntry, area, parents, clipCache, skipClip, entriesById)) return true
+    }
+    if (hasVisibleChild) return false
+  }
   const outline = entryOutline(document, entry)
   const clips = skipClip ? [] : entryClipConstraints(document, entry, parents, clipCache)
   if (!outline && !clips.length) return intersects(entry.bounds, area)
@@ -56,7 +70,28 @@ function marqueeIntersects(document: DesignDocument, entry: SceneEntry, area: Bo
 }
 
 function marqueeContains(document: DesignDocument, entry: SceneEntry, area: Bounds,
-  parents: ParentMap, clipCache: Map<string, SelectionConstraint>, skipClip: boolean): boolean {
+  parents: ParentMap, clipCache: Map<string, SelectionConstraint>, skipClip: boolean,
+  entriesById?: ReadonlyMap<string, SceneEntry>): boolean {
+  const node = document.nodes[entry.id]
+  if (!skipClip && node?.kind === 'group' && maskChild(document, node) && entriesById) {
+    const mask = maskChild(document, node)!
+    const maskAt = node.children.indexOf(mask.id)
+    const breakAt = node.children.findIndex((child, index) => index > maskAt && document.nodes[child]?.maskChain === 'break')
+    const maskEntry = entriesById.get(mask.id)
+    let hasVisibleChild = false
+    for (let index = 0; index < node.children.length; index++) {
+      const childEntry = entriesById.get(node.children[index])
+      if (!childEntry) continue
+      hasVisibleChild = true
+      const masked = index > maskAt && (breakAt < 0 || index < breakAt)
+      if (masked && maskEntry) {
+        if (!marqueeContains(document, maskEntry, area, parents, clipCache, skipClip, entriesById)) return false
+      } else if (!marqueeContains(document, childEntry, area, parents, clipCache, skipClip, entriesById)) {
+        return false
+      }
+    }
+    if (hasVisibleChild) return true
+  }
   const outline = entryOutline(document, entry)
   const inside = outline
     ? outline.loops.every(loop => loop.points.every(point => insideBounds(point, area)))
@@ -95,12 +130,13 @@ function matchingMarqueeSelection(document: DesignDocument, page: string,
     return !key || !keys.has(key)
   })
   if (sameScope) return null
+  const entriesById = new Map(entries.map(entry => [entry.id, entry]))
   const ids: string[] = []
   const seen = new Set<string>()
   for (const entry of entries) {
     if (seen.has(entry.id) || ignored.has(entry.id) || entry.locked) continue
-    if (!(options.contained ? marqueeContains(document, entry, area, parents, clipCache, skipClip(entry))
-      : marqueeIntersects(document, entry, area, parents, clipCache, skipClip(entry)))) continue
+    if (!(options.contained ? marqueeContains(document, entry, area, parents, clipCache, skipClip(entry), entriesById)
+      : marqueeIntersects(document, entry, area, parents, clipCache, skipClip(entry), entriesById))) continue
     if (!interactivePath(document, page, entry.id, false, parents).length) continue
     const key = matchingLayerKey(document, entry.id, parents, cache)
     if (!key || !keys.has(key)) continue
@@ -154,10 +190,11 @@ export function canvasMarqueeSelection(document: DesignDocument, page: string,
     return parent === scope
   }
   const clipCache = new Map<string, SelectionConstraint>()
+  const entriesById = new Map(entries.map(entry => [entry.id, entry]))
   const candidates = entries.filter(entry => !ignored.has(entry.id) && !entry.locked && !openSections.has(entry.id) &&
     ((!options.topLevel && options.deep) || inScope(entry.id)) &&
-    (options.contained ? marqueeContains(document, entry, area, parents, clipCache, skipClip(entry))
-      : marqueeIntersects(document, entry, area, parents, clipCache, skipClip(entry))) &&
+    (options.contained ? marqueeContains(document, entry, area, parents, clipCache, skipClip(entry), entriesById)
+      : marqueeIntersects(document, entry, area, parents, clipCache, skipClip(entry), entriesById)) &&
     interactivePath(document, page, entry.id, false, parents).length > 0)
   const ancestors = new Set(options.deep && !options.topLevel ? candidates.flatMap(entry => entry.ancestors) : [])
   const ids = candidates.filter(entry => !ancestors.has(entry.id)).map(entry => entry.id)

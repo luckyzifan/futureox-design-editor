@@ -78,7 +78,7 @@ export interface PluginBridge {
   onUiMessage(callback: (message: { pluginMessage: unknown }) => void): () => void
   onUiDrop?(callback: (message: { pluginDrop: { clientX: number; clientY: number; items: Array<{ type: string; data: string }>; dropMetadata?: unknown } }) => void): () => void
   onUiClosed(callback: () => void): () => void
-  onUiNotice?(callback: (notice: { kind: 'network-blocked' | 'message-rejected' | 'download-saved' | 'download-cancelled' | 'download-rejected'; filename?: string }) => void): () => void
+  onUiNotice?(callback: (notice: { kind: 'network-blocked' | 'message-rejected' | 'download-saved' | 'download-cancelled' | 'download-rejected' | 'dismiss-host'; filename?: string }) => void): () => void
   onLaunch(callback: (message: { grant: string }) => void): () => void
   /** Catalog rescans rotate grants; refresh cached plugin lists. */
   onChanged?(callback: () => void): () => void
@@ -594,6 +594,7 @@ export interface DesktopBridge {
   setFigmaKeyboardLayout?(layout: import('./interface-preference').FigmaKeyboardLayout): Promise<DesktopResult>
   setFigmaPropertyLabels?(visible: boolean): Promise<DesktopResult>
   setShortcutRecording?(recording: boolean): Promise<DesktopResult>
+  setShortcutOverrides?(overrides: Readonly<Record<string, string>>): Promise<DesktopResult>
   setGuidesLocked?(locked: boolean): Promise<DesktopResult>
   setProgressBar?(progress: number): Promise<DesktopResult>
   clearRepresentedFile?(): Promise<DesktopResult>

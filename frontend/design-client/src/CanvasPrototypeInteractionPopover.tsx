@@ -249,11 +249,62 @@ export function CanvasPrototypeInteractionPopover({
     ? WIRE_ACTION_OPTIONS
     : [...WIRE_ACTION_OPTIONS, action.kind]
   const page = document.pages.find(p => p.id === editor.state.page) ?? document.pages[0]
-  const destinationIds: string[] = []
-  for (const childId of page?.children ?? []) {
-    const candidate = document.nodes[childId]
-    if (candidate?.kind === 'frame') destinationIds.push(childId)
+  const parents = editor.parentMap(document)
+  const findVariantSet = (nodeId: string): string | undefined => {
+    for (let at: string | undefined = nodeId; at; at = parents.get(at)) {
+      const cur = document.nodes[at]
+      const parentId = parents.get(at)
+      if (cur?.component && parentId && document.nodes[parentId]?.componentSet) return parentId
+    }
+    return undefined
   }
+  const collectFrameDestinations = (): string[] => {
+    const ids: string[] = []
+    const walk = (list: readonly string[]) => {
+      for (const childId of list) {
+        const candidate = document.nodes[childId]
+        if (!candidate) continue
+        if (candidate.kind === 'section' && !candidate.componentSet) walk(candidate.children)
+        else if (candidate.kind === 'frame' && !candidate.componentSet) ids.push(childId)
+      }
+    }
+    walk(page?.children ?? [])
+    return ids
+  }
+  const collectScrollDestinations = (): string[] => {
+    const ids: string[] = []
+    let rootFrame: string | undefined = sourceId
+    for (let at: string | undefined = sourceId; at; at = parents.get(at)) {
+      const cur = document.nodes[at]
+      const parentId = parents.get(at)
+      const parent = parentId ? document.nodes[parentId] : undefined
+      if (cur?.kind === 'frame' && (!parent || parent.kind === 'section')) rootFrame = at
+    }
+    const walk = (id: string) => {
+      const cur = document.nodes[id]
+      if (!cur) return
+      for (const childId of cur.children) {
+        if (document.nodes[childId]) {
+          ids.push(childId)
+          walk(childId)
+        }
+      }
+    }
+    if (rootFrame) walk(rootFrame)
+    return ids
+  }
+  const collectVariantDestinations = (): string[] => {
+    const setId = findVariantSet(sourceId)
+    if (!setId) return []
+    const setNode = document.nodes[setId]
+    return (setNode?.children ?? []).filter(id => !!document.nodes[id]?.component)
+  }
+  const destinationsForKind = (kind: PrototypeAction['kind']): string[] => {
+    if (kind === 'change-to') return collectVariantDestinations()
+    if (kind === 'scroll-to') return collectScrollDestinations()
+    return collectFrameDestinations()
+  }
+  const destinationIds: string[] = destinationsForKind(action.kind)
   if (action.target && document.nodes[action.target] && !destinationIds.includes(action.target)) {
     destinationIds.unshift(action.target)
   }
@@ -323,8 +374,9 @@ export function CanvasPrototypeInteractionPopover({
   useLayoutEffect(() => {
     const root = popoverRef.current
     if (!root) return
-    const target = root.querySelector<HTMLElement>('.prototype-interaction-fields [role="combobox"], .prototype-interaction-fields input, .prototype-interaction-fields select, .prototype-interaction-fields button') ?? root
-    target.focus({ preventScroll: true })
+    // Focus the popover container rather than a combobox so Backspace/Delete
+    // immediately deletes the selected wire while Escape still dismisses.
+    root.focus({ preventScroll: true })
   }, [sourceId, eventIdx, actionIdx])
   useEffect(() => {
     const onPointerDown = (event: Event) => {
@@ -395,6 +447,15 @@ export function CanvasPrototypeInteractionPopover({
           onChange={nextTrigger => {
             updateInteraction(en ? 'Change prototype trigger' : '修改原型触发方式', ev => {
               ev.trigger = nextTrigger
+              if (nextTrigger === 'key') ev.key = ev.key || 'Enter'
+              else delete ev.key
+              if (nextTrigger === 'after-delay') ev.delayMs = ev.delayMs ?? 300
+              else delete ev.delayMs
+              if (nextTrigger === 'on-media-hit') ev.mediaHitTimeMs = ev.mediaHitTimeMs ?? 0
+              else delete ev.mediaHitTimeMs
+              if (nextTrigger !== 'while-hovering' && nextTrigger !== 'while-pressing') {
+                delete ev.endActions
+              }
             })
           }}
         />
@@ -414,16 +475,52 @@ export function CanvasPrototypeInteractionPopover({
               } else {
                 delete targetAction.overlayPosition
               }
+              if (!WRITABLE_TRANSITION_KINDS.has(nextKind)) {
+                delete targetAction.transitionStyle
+              } else if (nextKind === 'change-to' && targetAction.transitionStyle &&
+                  targetAction.transitionStyle !== 'none' && targetAction.transitionStyle !== 'dissolve') {
+                delete targetAction.transitionStyle
+              }
+              if (!TRANSITION_KINDS.has(nextKind)) {
+                delete targetAction.durationMs
+                delete targetAction.easingCurve
+                delete targetAction.springPreset
+                delete targetAction.springParams
+                delete targetAction.transitionShouldSmartAnimate
+              }
+              if (nextKind === 'open-link') {
+                targetAction.url = targetAction.url || 'https://example.com'
+              } else {
+                delete targetAction.url
+                delete targetAction.openInNewTab
+              }
               if (nextKind === 'back' || nextKind === 'close-overlay' || nextKind === 'open-link') {
                 delete targetAction.target
-              } else if (DESTINATION_ACTION_KINDS.has(nextKind) && !targetAction.target) {
-                const fallbackTarget = destinationIds.find(id => id !== sourceId) ?? destinationIds[0]
-                if (fallbackTarget) targetAction.target = fallbackTarget
+              } else if (DESTINATION_ACTION_KINDS.has(nextKind)) {
+                const candidates = destinationsForKind(nextKind)
+                if (!targetAction.target || (candidates.length > 0 && !candidates.includes(targetAction.target))) {
+                  const fallbackTarget = candidates.find(id => id !== sourceId) ?? candidates[0]
+                  if (fallbackTarget) targetAction.target = fallbackTarget
+                }
               }
             })
           }}
         />
       </label>
+      {action.kind === 'open-link' && <label>
+        <span>{en ? 'URL' : '链接'}</span>
+        <input
+          type="url"
+          aria-label={en ? 'URL' : '链接'}
+          value={action.url ?? ''}
+          onChange={event => {
+            const url = event.currentTarget.value
+            updateInteraction(en ? 'Change prototype link URL' : '修改原型链接', (_, targetAction) => {
+              targetAction.url = url
+            })
+          }}
+        />
+      </label>}
       {showDestination && <label>
         <span>{en ? 'Destination' : '目标'}</span>
         <AppSelect

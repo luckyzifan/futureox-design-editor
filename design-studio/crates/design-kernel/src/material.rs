@@ -412,7 +412,10 @@ pub(crate) fn glass_pixel(
         if u >= 1. {
             0.
         } else {
-            m.refraction * 58.17 * (-(2.0815 * u + 5.1511 * u * u - 0.1975 * u * u * u)).exp()
+            m.refraction
+                * 58.17
+                * unit
+                * (-(2.0815 * u + 5.1511 * u * u - 0.1975 * u * u * u)).exp()
         }
     } else {
         // Match Figma's analytic optical refraction curve (t^3.5 + bevel rim transition).

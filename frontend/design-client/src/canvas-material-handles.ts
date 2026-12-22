@@ -76,8 +76,11 @@ export function cornerRadiiAfterDrag(
   if (start) {
     const dx = (local.x - start.x) * (index === 0 || index === 3 ? 1 : -1)
     const dy = (local.y - start.y) * (index < 2 ? 1 : -1)
-    const change = Math.abs(dx) >= Math.abs(dy) ? dx : dy
-    next = Number.isFinite(change) ? Math.max(0, Math.min(limit, radii[index] + change)) : radii[index]
+    // Continuous projection along the inward corner bisector starting from the
+    // visually clamped radius eliminates the 45° sign-flip cliff and shrunk-pill deadzone (#4972).
+    const change = dx + dy
+    const base = Math.max(0, Math.min(limit, radii[index] ?? 0))
+    next = Number.isFinite(change) ? Math.max(0, Math.min(limit, base + change)) : base
   }
   if (uniform) return [next, next, next, next]
   const copy: [number, number, number, number] = [

@@ -455,26 +455,27 @@ impl Engine {
         }
         let omitted_fills = {
             let doc = self.doc.as_mut().expect("document checked");
-            let ids = doc.pages[page_index]
-                .children
-                .iter()
-                .filter_map(|id| {
-                    let root = &doc.nodes[id];
-                    let node = if root.kind == "group"
-                        && root.children.len() == 2
-                        && root.children[1] == crate::sketch_fade::content_id(id)
-                    {
-                        &doc.nodes[&root.children[1]]
-                    } else {
-                        root
-                    };
-                    (node.kind == "frame"
-                        && !node.fills.is_empty()
-                        && crate::interop::sketch_binding(doc, node, "sketchOmitFrameFillInExport")
-                            == Some("true"))
-                    .then(|| node.id.clone())
-                })
-                .collect::<Vec<_>>();
+            let mut ids = Vec::new();
+            let mut stack: Vec<String> = doc.pages[page_index].children.clone();
+            let mut visited = std::collections::HashSet::new();
+            while let Some(id) = stack.pop() {
+                if !visited.insert(id.clone()) {
+                    continue;
+                }
+                let Some(node) = doc.nodes.get(&id) else {
+                    continue;
+                };
+                if node.kind == "frame"
+                    && !node.fills.is_empty()
+                    && crate::interop::sketch_binding(doc, node, "sketchOmitFrameFillInExport")
+                        == Some("true")
+                {
+                    ids.push(node.id.clone());
+                }
+                for child in &node.children {
+                    stack.push(child.clone());
+                }
+            }
             ids.into_iter()
                 .map(|id| {
                     let node = doc.nodes.get_mut(&id).expect("export root exists");

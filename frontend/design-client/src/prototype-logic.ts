@@ -55,7 +55,8 @@ export function expressionType(expr:Expr,doc:DesignDocument,budget={nodes:0},dep
   }else{
     const left=child(expr.left),right=child(expr.right)
     const wanted=['and','or'].includes(expr.op)?'boolean':expr.op==='concat'?'string':['add','subtract','multiply','divide','lt','lte','gt','gte'].includes(expr.op)?'number':undefined
-    if(left!==right||(wanted&&left!==wanted)||(!wanted&&!['eq','ne'].includes(expr.op)))throw new Error('Prototype binary type mismatch')
+    const colorStringEq=(expr.op==='eq'||expr.op==='ne')&&((left==='color'&&right==='string')||(left==='string'&&right==='color'))
+    if((left!==right&&!colorStringEq)||(wanted&&left!==wanted)||(!wanted&&!['eq','ne'].includes(expr.op)))throw new Error('Prototype binary type mismatch')
     result=['eq','ne','lt','lte','gt','gte','and','or'].includes(expr.op)?'boolean':left
   }
   seen.delete(expr);return result

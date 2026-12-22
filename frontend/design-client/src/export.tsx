@@ -204,7 +204,9 @@ function sliceVectorSnapshot(
     const node = doc.nodes[entry.id]
     if (!node || node.kind === 'slice') return false
     if (groupNodeId && entry.id !== groupNodeId && !entry.ancestors.includes(groupNodeId)) return false
-    return intersectBounds(entry.bounds, slice) !== null
+    const margin = effectMargin(doc, node, entry.matrix) + strokeMargin(node, entry.matrix)
+    const ink = margin > 0 ? grow(entry.hitBounds || entry.bounds, margin) : (entry.hitBounds || entry.bounds)
+    return intersectBounds(ink, slice) !== null
   })
   const keep = new Set<string>()
   const addAncestors = (entry: SceneEntry) => {
@@ -340,6 +342,76 @@ export function withTransparentSelectedFrames(
   return changed ? { ...doc, nodes } : doc
 }
 
+function pageFrameIds(doc: DesignDocument, pageId: string): string[] {
+  const page = doc.pages.find(item => item.id === pageId)
+  if (!page) return []
+  const ids: string[] = []
+  const seen = new Set<string>()
+  const stack = [...page.children]
+  while (stack.length) {
+    const id = stack.pop()!
+    if (seen.has(id)) continue
+    seen.add(id)
+    const cur = doc.nodes[id]
+    if (!cur) continue
+    if (cur.kind === 'frame') ids.push(id)
+    else if (cur.kind === 'section' || cur.kind === 'group') stack.push(...cur.children)
+  }
+  return ids
+}
+
+function effectExportMargin(effect: DesignNode['effects'][number], node?: DesignNode): number {
+  if (!effect.visible) return 0
+  if (
+    effect.kind === 'background-blur' ||
+    effect.kind === 'inner-shadow' ||
+    effect.kind === 'glass' ||
+    effect.kind === 'noise'
+  ) {
+    return 0
+  }
+  if (effect.kind === 'texture') {
+    if (effect.texture?.clipToShape !== false && effect.texture) return 0
+    return effect.texture ? effect.radius * 2 : Math.abs(effect.amount) * 2
+  }
+  if (effect.kind === 'zoom-blur') {
+    const amount = effect.zoomBlur?.amount ?? effect.radius
+    if (amount <= 0) return 0
+    const near = Math.max(1e-6, Math.min(Math.pow(0.98, amount), Math.exp(-amount / 50)))
+    const factor = Math.min(16, 1 / near - 1)
+    let maxDist = 0
+    if (node) {
+      const cx = (effect.zoomBlur?.center?.[0] ?? 0.5) * node.width
+      const cy = (effect.zoomBlur?.center?.[1] ?? 0.5) * node.height
+      maxDist = Math.max(
+        Math.hypot(0 - cx, 0 - cy),
+        Math.hypot(node.width - cx, 0 - cy),
+        Math.hypot(0 - cx, node.height - cy),
+        Math.hypot(node.width - cx, node.height - cy),
+      )
+    }
+    return Math.max(Math.min(2048, maxDist * factor), 3 * amount) + 2
+  }
+  if (effect.kind === 'gaussian-blur') {
+    if (effect.gradientBlur?.sketch) {
+      const strongest = effect.gradientBlur.sketch.stops.reduce((m, s) => Math.max(m, Math.max(0, Math.min(1, s.strength))), 0)
+      return Math.min(2048, effect.radius * strongest * 3 + 2)
+    }
+    return effect.radius > 0 ? effect.radius * 3 + 2 : 0
+  }
+  if (effect.kind === 'blur') {
+    if (effect.gradientBlur && !effect.gradientBlur.sketch) {
+      const peak = Math.max(effect.gradientBlur.startCount, effect.gradientBlur.endCount, 1)
+      return Math.min(2048, effect.radius * peak * 2)
+    }
+    return effect.radius * 2
+  }
+  if (effect.kind === 'motion-blur') {
+    return effect.radius > 0 ? effect.radius * 3 + 2 : 0
+  }
+  return effect.radius * 2 + Math.abs(effect.spread) + Math.abs(effect.x) + Math.abs(effect.y)
+}
+
 /** Page presentation retains its explicit historical 40-unit margin. */
 export function exportBounds(doc: DesignDocument, pageId: string, padding = 40) {
   return paintBounds(doc, pageId, padding, false)
@@ -374,26 +446,9 @@ function paintBounds(doc: DesignDocument, pageId: string, padding: number, vecto
   const effectBounds = (id: string, b: Bounds) => {
     const n = doc.nodes[id],
       m = byId.get(id)!.matrix
-    const margin =
-      n.effects
-        .filter((f) => f.visible)
-        .reduce(
-          (v, f) =>
-            v +
-            f.radius * 2 +
-            Math.abs(f.spread) +
-            Math.abs(f.x) +
-            Math.abs(f.y) +
-            (f.glass
-              ? Math.max(f.glass.depth, f.glass.bevelSize ?? 1) * (1 + 2 * (f.glass.refraction + f.glass.dispersion * 0.125))
-              : f.texture
-                ? f.radius * 2
-                : f.kind === 'glass' || f.kind === 'texture'
-                  ? Math.abs(f.amount) * 2
-                  : 0),
-          0,
-        ) * Math.hypot(m[0], m[1], m[2], m[3])
-    return expand(b, margin)
+    const scale = Math.max(Math.hypot(m[0], m[1]), Math.hypot(m[2], m[3]))
+    const margin = n.effects.reduce((v, f) => v + effectExportMargin(f, n), 0) * scale
+    return margin > 0 ? expand(b, margin) : b
   }
   const visible: Bounds[] = []
   for (const e of entries) {
@@ -491,19 +546,10 @@ function buildPageSceneIndex(doc: DesignDocument, pageId: string): PageSceneInde
   return { spatialDoc, entries, byId, bySourceId, strokeBounds: new Map() }
 }
 
-function effectMargin(doc: DesignDocument, node: DesignNode, matrix: Matrix): number {
+function effectMargin(_doc: DesignDocument, node: DesignNode, matrix: Matrix): number {
   if (!node.effects.some(effect => effect.visible)) return 0
-  return node.effects
-    .filter((effect) => effect.visible)
-    .reduce((value, effect) =>
-      value + effect.radius * 2 + Math.abs(effect.spread) + Math.abs(effect.x) + Math.abs(effect.y) +
-        (effect.glass
-          ? Math.max(effect.glass.depth, effect.glass.bevelSize ?? 1) * (1 + 2 * (effect.glass.refraction + effect.glass.dispersion * 0.125))
-          : effect.texture
-            ? effect.radius * 2
-            : effect.kind === 'glass' || effect.kind === 'texture'
-              ? Math.abs(effect.amount) * 2
-              : 0), 0) * Math.hypot(matrix[0], matrix[1], matrix[2], matrix[3])
+  const scale = Math.max(Math.hypot(matrix[0], matrix[1]), Math.hypot(matrix[2], matrix[3]))
+  return node.effects.reduce((value, effect) => value + effectExportMargin(effect, node), 0) * scale
 }
 
 function strokeMargin(node: DesignNode, matrix: Matrix): number {
@@ -1000,7 +1046,7 @@ function svgSourceFromAuthored(
   doc = expandConnectorLabelsForSvg(doc)
   const axes = exportAxes(doc, pageId, target)
   if (axes?.transform) doc = projectExportAxes(doc, pageId, axes.transform)
-  let b = axes?.transform && target.kind !== 'slice' ? axes.bounds : targetBoundsWithCache(doc, pageId, target, sessionScenes)
+  let b = targetBoundsWithCache(doc, pageId, target, sessionScenes)
   if (target.kind === 'slice') {
     const groupNodeId = target.exportGroupContentsOnly && target.groupNodeId ? target.groupNodeId : undefined
     doc = sliceVectorSnapshot(doc, pageId, target.bounds, hasRepeats(authored), groupNodeId)
@@ -1051,9 +1097,26 @@ function svgSourceFromAuthored(
       if (groupEntry) doc.nodes[groupEntry.id] = { ...doc.nodes[groupEntry.id], transform: [...groupEntry.matrix] }
       closeVectorExportSnapshot(doc, hasRepeats(authored), pageId)
     }
-    if (target.backgroundColor) {
+    if (target.backgroundColor && !target.transparentBackground) {
       doc = withExportBackdrop(doc, pageId, b, target.backgroundColor).doc
     }
+  }
+  if (target.kind === 'page' && target.transparentBackground) {
+    doc = withTransparentSelectedFrames(doc, pageFrameIds(doc, pageId))
+  }
+  // Honor Sketch "Include fill in export = false" across page and slice SVG
+  // exports too, matching the Rust PNG export path.
+  if (target.kind !== 'selection') {
+    let omitChanged = false
+    const nextNodes = { ...doc.nodes }
+    for (const entry of scene(doc, pageId)) {
+      const node = nextNodes[entry.id]
+      if (node?.kind === 'frame' && node.fills.length && !isSketchFrameFillIncludedInExport(doc, node)) {
+        nextNodes[entry.id] = { ...node, fills: [] }
+        omitChanged = true
+      }
+    }
+    if (omitChanged) doc = { ...doc, nodes: nextNodes }
   }
   const entries = scene(doc, pageId)
   if (entries.some((entry) => doc.nodes[entry.id].effects.some((e) => e.visible && ['motion-blur', 'zoom-blur'].includes(e.kind)))) throw new Error('运动模糊或缩放模糊需要保留视觉效果的 SVG 或位图导出')
@@ -1321,8 +1384,12 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       throw new Error('请选择 1–16 个不重复的导出倍率')
     if (pageRegion && target.kind !== 'page') throw new Error('页面区域必须从完整页面内容导出')
     const { authored: preparedAuthored } = await ensurePrepared()
-    const authored = target.transparentBackground && target.kind === 'selection'
-      ? withTransparentSelectedFrames(preparedAuthored, target.nodeIds)
+    const authored = target.transparentBackground
+      ? target.kind === 'selection'
+        ? withTransparentSelectedFrames(preparedAuthored, target.nodeIds)
+        : target.kind === 'page'
+          ? withTransparentSelectedFrames(preparedAuthored, pageFrameIds(preparedAuthored, pageId))
+          : preparedAuthored
       : preparedAuthored
     const clipboardPng = format === 'clipboard-png'
     if (clipboardPng && (colorOutput?.space !== 'srgb' || colorOutput.toneMap !== 'clip'))
@@ -1354,10 +1421,9 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
         ? cachedProjectAxes(materialView.document, pageId, axes?.transform)
         : exportDoc
       const explicitSelectionBounds = resolvedTarget.kind === 'selection' && !!resolvedTarget.bounds
-      const frameBounds = resolvedTarget.kind === 'selection' && !explicitSelectionBounds ? axes?.bounds : undefined
-      const rawBounds = pageRegion ?? frameBounds ?? targetBoundsWithCache(exportDoc, pageId, resolvedTarget, sessionScenes)
+      const rawBounds = pageRegion ?? targetBoundsWithCache(exportDoc, pageId, resolvedTarget, sessionScenes)
       const box = pageRegion ? rawBounds : (isPng && !explicitSelectionBounds ? sketchGroupPngBounds(exportDoc, resolvedTarget, rawBounds) : rawBounds)
-      const sliceBackdrop = resolvedTarget.kind === 'slice' && resolvedTarget.backgroundColor
+      const sliceBackdrop = resolvedTarget.kind === 'slice' && resolvedTarget.backgroundColor && !resolvedTarget.transparentBackground
         ? withExportBackdrop(renderInput, pageId, box, resolvedTarget.backgroundColor)
         : undefined
       resolved = {
@@ -1453,8 +1519,12 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
     target = { kind: 'page' },
   ) => {
     const { authored: preparedAuthored, repeatedVisual } = await ensurePrepared()
-    const authored = target.transparentBackground && target.kind === 'selection'
-      ? withTransparentSelectedFrames(preparedAuthored, target.nodeIds)
+    const authored = target.transparentBackground
+      ? target.kind === 'selection'
+        ? withTransparentSelectedFrames(preparedAuthored, target.nodeIds)
+        : target.kind === 'page'
+          ? withTransparentSelectedFrames(preparedAuthored, pageFrameIds(preparedAuthored, pageId))
+          : preparedAuthored
       : preparedAuthored
     const originalTarget = target
     const output = authored.colorManagement?.compositingSpace === 'display-p3'
@@ -1482,8 +1552,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
       const bitmap = (await runRasterBatch(pageId, [1], originalTarget, output, 'pdf'))[0]
       return { ...bitmap, scale: 1, vector: true, fallback: true }
     }
-    const frameBounds = target.kind === 'selection' ? axes?.bounds : undefined
-    const viewport = frameBounds ?? targetBoundsWithCache(doc, pageId, target, sessionScenes)
+    const viewport = targetBoundsWithCache(doc, pageId, target, sessionScenes)
     const clip = sketchSiblingClip(doc, target)
     const box = clip && clip !== 'complex' ? clippedSiblingBounds(viewport, clip) : viewport
     // PDF user space accepts fractional MediaBox sizes. Rounding changed a
@@ -1519,7 +1588,7 @@ export function createExportSession(inputDoc: DesignDocument, signal?: AbortSign
         ...shifted.nodes[entry.id],
         transform: multiply(translate(-box.x, -box.y), entry.matrix),
       }
-    if (target.kind === 'slice' && target.backgroundColor) {
+    if (target.kind === 'slice' && target.backgroundColor && !target.transparentBackground) {
       shifted = withExportBackdrop(shifted, pageId, { x: 0, y: 0, width: box.width, height: box.height }, target.backgroundColor).doc
     }
     closeVectorExportSnapshot(shifted, repeatedVisual, pageId)

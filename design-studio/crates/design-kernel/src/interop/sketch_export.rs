@@ -2512,7 +2512,14 @@ pub(super) fn export_prepared_layer(
     // must ride userInfo (written near the end of the node branch).
     let mut pending_user_prototype: Option<Value> = None;
     if let Some(n) = node {
-        if n.graphic || n.component_set {
+        if n.graphic
+            || n.component_set
+            || (n.kind == "frame"
+                && n.component.is_none()
+                && n.instance.is_none()
+                && !n.bindings.contains_key("symbolID")
+                && sketch_binding(doc, n, "sketchPluginOrdinaryGroup") == Some("true"))
+        {
             class = "group";
         }
         // Admission represents native bitmaps as ordinary image-filled

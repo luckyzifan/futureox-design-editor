@@ -589,6 +589,8 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
       if (emittedOverrides.has(layoutResolved.command)) continue
       emittedOverrides.add(layoutResolved.command)
       next = { ...layoutResolved, combo: override }
+      // Never inherit the old binding's physicalCode when custom-rebinding (#4983).
+      delete next.physicalCode
     } else next = { ...layoutResolved }
     const { key } = parseShortcutCombo(next.combo)
     const needsPhysicalCode = override

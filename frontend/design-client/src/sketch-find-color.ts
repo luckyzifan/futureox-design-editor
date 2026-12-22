@@ -208,7 +208,7 @@ export function colorPlan(doc:DesignDocument, options:FindColorOptions) {
       const channel=path.split('.')[0]
       const shared=n.styleRefs?.[channel] ||
         ((channel==='strokes'||channel==='effects') && n.styleRefs?.fills) ||
-        (channel==='textRuns' && n.styleRefs?.text)
+        (channel==='textRuns' && n.styleRefs?.textStyle)
       const targetOpacity=preserveOpacity ? before : dst.alpha*replace.opacity
       if(locked || shared || n.bindings?.[path.replace(/color$/,'opacity')] ||
           makeBinding && (!bindable || dst.alpha<targetOpacity)) {skipped++;return}

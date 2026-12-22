@@ -1,7 +1,7 @@
 import { allParents, type ParentMap } from './geometry'
 import { projectedNode } from './immutable-document'
 import { isEffectivelyLocked } from './layer-lock'
-import { layerFlowOrder, usesFigmaLayerFlow } from './layer-order'
+import { displayedLayerChildren, layerFlowOrder, usesFigmaLayerFlow } from './layer-order'
 import { container, type DesignDocument, type DesignNode } from './model'
 import { assertStructuralParent, indexSelection, SelectionCommandError } from './commands/selection-command'
 
@@ -16,6 +16,31 @@ export function orderedLayerRoots(doc: DesignDocument, page: string, selected: r
   }
   doc.pages.find(p => p.id === page)?.children.forEach(visit)
   return result
+}
+
+/** Order dragged layer roots for insertion into `targetParentId` so their
+ * top-to-bottom visual order in the layer tree is preserved across free
+ * containers (`layerFlowOrder = false`) and auto-layout containers (`true`) (#4982). */
+export function orderedLayerRootsForTarget(
+  doc: DesignDocument,
+  page: string,
+  selected: readonly string[],
+  targetParentId: string,
+  figmaFlow: boolean,
+): string[] {
+  const ids = new Set(selected), visual: string[] = []
+  const visit = (id: string) => {
+    if (ids.has(id)) visual.push(id)
+    const n = projectedNode(doc, id)
+    if (!n) return
+    for (const child of displayedLayerChildren(n, n.children, figmaFlow)) visit(child)
+  }
+  const pageNode = doc.pages.find(p => p.id === page)
+  if (pageNode) {
+    for (const rootId of displayedLayerChildren(undefined, pageNode.children, figmaFlow)) visit(rootId)
+  }
+  const targetNode = projectedNode(doc, targetParentId)
+  return layerFlowOrder(targetNode, figmaFlow) ? visual : visual.reverse()
 }
 
 export function layerDropPosition(isContainer: boolean, fraction: number, expanded = false): LayerDropPosition {

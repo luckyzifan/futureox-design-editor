@@ -243,13 +243,10 @@ pub(super) fn fit(
 ) -> Result<Vec<u8>, String> {
     let requested = super::region_plan(request.bounds, request.scale)?;
     request.scale = 1.;
-    // A default-depth probe can quantize faint 16-bit alpha down to zero
-    // before bounds are measured. Keep the legacy probe for other depths.
-    let probe = if bit_depth == Some(16) {
-        engine.render_region_png_with_depth(&request, bit_depth)?
-    } else {
-        engine.render_region_png(&request)?
-    };
+    // Probe at the target bit depth so an 8-bit export in a color-managed
+    // document does not keep < 1/510 alpha pixels that quantize to zero on the
+    // final 8-bit render, while 16-bit preserves faint alpha bounds.
+    let probe = engine.render_region_png_with_depth(&request, bit_depth)?;
     let [x0, y0, x1, y1] = edges(&probe)?;
     if x1 == 0 && fit.remaining_pixels >= 1 {
         return transparent_edges(probe);
@@ -270,7 +267,36 @@ pub(super) fn fit(
     if u64::from(planned.width) * u64::from(planned.height) > fit.remaining_pixels {
         return Err("Export batch exceeds its pixel budget".into());
     }
-    engine.render_region_png_with_depth(&request, bit_depth)
+    let rendered = engine.render_region_png_with_depth(&request, bit_depth)?;
+    // When upscaling (e.g., 1x probe scaled up to 200w), subpixel edge coverage
+    // at 1x can expand into empty transparent border pixels at the target scale.
+    // Refine once at target resolution if transparent border rows/columns remain.
+    if request.scale > 1. {
+        let [rx0, ry0, rx1, ry1] = edges(&rendered)?;
+        let pw = planned.width as usize;
+        let ph = planned.height as usize;
+        if rx1 > rx0 && ry1 > ry0 && (rx0 > 0 || ry0 > 0 || rx1 < pw || ry1 < ph) {
+            let mut refined = request.clone();
+            refined.bounds.x += rx0 as f64 / request.scale;
+            refined.bounds.y += ry0 as f64 / request.scale;
+            refined.bounds.width = (rx1 - rx0) as f64 / request.scale;
+            refined.bounds.height = (ry1 - ry0) as f64 / request.scale;
+            if refined.bounds.width > 0. && refined.bounds.height > 0. {
+                refined.scale = match fit.axis {
+                    Axis::Width => requested.width as f64 / refined.bounds.width,
+                    Axis::Height => requested.height as f64 / refined.bounds.height,
+                };
+                if let Ok(refined_plan) = super::region_plan(refined.bounds, refined.scale)
+                    && u64::from(refined_plan.width) * u64::from(refined_plan.height)
+                        <= fit.remaining_pixels
+                    && let Ok(tighter) = engine.render_region_png_with_depth(&refined, bit_depth)
+                {
+                    return Ok(tighter);
+                }
+            }
+        }
+    }
+    Ok(rendered)
 }
 
 pub(super) fn transparent_edges(bytes: Vec<u8>) -> Result<Vec<u8>, String> {

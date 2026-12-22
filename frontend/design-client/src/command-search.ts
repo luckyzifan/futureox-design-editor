@@ -71,7 +71,7 @@ import {
   type SelectionAiAction,
 } from './design-ai/selection-ai-actions'
 import type { DeclaredPlugin } from './plugins/catalog'
-import { pinyinSearchText } from './pinyin-search'
+import { pinyinSearchVariants } from './pinyin-search'
 
 export { OPEN_PANEL_EVENT, requestOpenPanel, commandSearchText, commandSearchCopy, type CommandPanelTarget } from './command-search-copy'
 import { commandSearchText, requestOpenPanel, type CommandPanelTarget } from './command-search-copy'
@@ -1397,7 +1397,7 @@ function foldedEntry(entry: CommandSearchEntry): FoldedCommandEntry {
     compact: fold(candidate).replace(/ /g, ''),
     initials: fold(initials(candidate)),
   }))
-  folded.pinyin = [entry.label, ...entry.aliases].map(candidate => pinyinSearchText(candidate))
+  folded.pinyin = [entry.label, ...entry.aliases].flatMap(candidate => pinyinSearchVariants(candidate))
   foldedEntryCache.set(entry, folded)
   return folded
 }

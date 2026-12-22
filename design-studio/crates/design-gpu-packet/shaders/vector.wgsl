@@ -1289,7 +1289,7 @@ fn materialGlass(p:vec2<f32>)->vec4<f32>{
   let su:f32=divideRN(inside,width);
   if(su<1.){
    let poly:f32=addRN(addRN(mulRN(2.0815,su),mulRN(5.1511,mulRN(su,su))),-mulRN(0.1975,mulRN(su,mulRN(su,su))));
-   shift=mulRN(mulRN(u(9).y,58.17),exp(-poly));
+   shift=mulRN(mulRN(mulRN(u(9).y,58.17),unit),exp(-poly));
   }
  }else{
   let t:f32=clamp(divideRN(addRN(addRN(depth,bevel),-dIn),depth),0.,1.);
@@ -1871,6 +1871,7 @@ fn tintAtopPixel(b:vec4<f32>)->vec4<f32>{
  let mixed=over(vec4<f32>(b.rgb/b.a,1.),s,mode);
  return vec4<f32>(mixed.rgb*b.a,b.a);
 }
+fn srgbNoiseDecode(c:f32)->f32{return select(pow((c+0.055)/1.055,2.4),c/12.92,c<=0.04045);}
 fn proceduralNoise(a:vec4<f32>,p:vec2<f32>)->vec4<f32>{
  if(u(11).x<0.5){let v=noise(vec2<i32>(floor(local(p)*max(0.01,u(10).x))),7u);let alpha=u(10).y*a.a;var source=vec4<f32>(vec3<f32>(v*alpha),alpha);if(u(60).x<0.5){source=round(source*255.)/255.;}return over(a,source,9);}
  let density=clamp(u(9).w,0.,1.);if(a.a<=0.||density<=0.){return a;}
@@ -1880,7 +1881,7 @@ fn proceduralNoise(a:vec4<f32>,p:vec2<f32>)->vec4<f32>{
  let kind=i32(u(11).x);var source:vec4<f32>;
  if(kind==1){let v=noise(cell,seed^0x517cc1b7u);let alpha=u(8).x*v*a.a;source=vec4<f32>(u(7).yzw*alpha,alpha);}
  else if(kind==2){let pick2=noise(cell,seed^0x2c1b3c6du)>=0.5;let v=0.5+0.5*noise(cell,seed^0x517cc1b7u);let rgb=select(u(7).yzw,u(8).yzw,pick2);let baseAlpha=select(u(8).x,u(9).x,pick2);let alpha=baseAlpha*v*a.a;source=vec4<f32>(rgb*alpha,alpha);}
- else{let r=noise(cell,seed^0x11111111u);let g=noise(cell,seed^0x22222222u);let b=noise(cell,seed^0x33333333u);let alpha=u(8).x*a.a;source=vec4<f32>(vec3<f32>(r,g,b)*alpha,alpha);}
+ else{let r=noise(cell,seed^0x11111111u);let g=noise(cell,seed^0x22222222u);let b=noise(cell,seed^0x33333333u);var rgb=vec3<f32>(r,g,b);if(u(60).x>0.5){rgb=vec3<f32>(srgbNoiseDecode(r),srgbNoiseDecode(g),srgbNoiseDecode(b));}let alpha=u(8).x*a.a;source=vec4<f32>(rgb*alpha,alpha);}
  if(u(60).x<0.5){source=round(source*255.)/255.;}
  return over(a,source,i32(u(11).z));
 }

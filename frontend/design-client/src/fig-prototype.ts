@@ -552,6 +552,8 @@ function classifyTrigger(trigger: string, maintained: boolean): Interaction['tri
     case 'ON_PRESS': return 'while-pressing'
     case 'ON_KEY_DOWN': return 'key'
     case 'AFTER_TIMEOUT': return 'after-delay'
+    case 'ON_MEDIA_HIT': return 'on-media-hit'
+    case 'ON_MEDIA_END': return 'on-media-end'
     default: return
   }
 }
@@ -1029,14 +1031,14 @@ function styled(action: PrototypeAction, source: Record<string, unknown>): Proto
     case 'SLIDE_OUT_TO_RIGHT': style = 'slide-out-right'; break
     case 'SLIDE_OUT_TO_TOP': style = 'slide-out-top'; break
     case 'SLIDE_OUT_TO_BOTTOM': style = 'slide-out-bottom'; break
-    case 'PUSH_FROM_LEFT': style = 'push-left'; break
-    case 'PUSH_FROM_RIGHT': style = 'push-right'; break
-    case 'PUSH_FROM_TOP': style = 'push-top'; break
-    case 'PUSH_FROM_BOTTOM': style = 'push-bottom'; break
-    case 'MOVE_FROM_LEFT': style = 'move-in-left'; break
-    case 'MOVE_FROM_RIGHT': style = 'move-in-right'; break
-    case 'MOVE_FROM_TOP': style = 'move-in-top'; break
-    case 'MOVE_FROM_BOTTOM': style = 'move-in-bottom'; break
+    case 'PUSH_FROM_LEFT': style = 'push-right'; break
+    case 'PUSH_FROM_RIGHT': style = 'push-left'; break
+    case 'PUSH_FROM_TOP': style = 'push-bottom'; break
+    case 'PUSH_FROM_BOTTOM': style = 'push-top'; break
+    case 'MOVE_FROM_LEFT': style = 'move-in-right'; break
+    case 'MOVE_FROM_RIGHT': style = 'move-in-left'; break
+    case 'MOVE_FROM_TOP': style = 'move-in-bottom'; break
+    case 'MOVE_FROM_BOTTOM': style = 'move-in-top'; break
     case 'MOVE_OUT_TO_LEFT': style = 'move-out-left'; break
     case 'MOVE_OUT_TO_RIGHT': style = 'move-out-right'; break
     case 'MOVE_OUT_TO_TOP': style = 'move-out-top'; break

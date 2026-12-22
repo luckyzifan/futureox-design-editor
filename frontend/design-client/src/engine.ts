@@ -15,7 +15,7 @@ import { copyFlattenStyleMetadata, flattenEditableNetworks, flattenMixedOperands
 import { runOutlineCommand } from './commands/outline-command'
 import { bakePaintsForTarget, bakeStrokesForTarget } from './commands/paint-bake'
 import { pastePlacementOffset } from './paste-placement'
-import { applyDuplication, prepareDuplication, continueDuplication, duplicationCanvas, type DuplicationRepeat } from './commands/duplication-command'
+import { applyDuplication, prepareDuplication, continueDuplication, duplicationCanvas, repeatMatches, type DuplicationRepeat } from './commands/duplication-command'
 import { sameLiveGeometry, selectionLocalBounds, type LiveGeometry } from './canvas-view'
 import { sketchComponentAction } from './sketch-variants'
 import { SKETCH_SECTION_PADDING, canNestSketchRoots, tileSketchSection } from './sketch-sections'
@@ -61,7 +61,7 @@ import { CameraState, savedCamera } from './camera-state'
 import { zoomAt } from './canvas-camera'
 import {
   type AutoLayout, type ComponentProperty, type DesignDocument, type DesignNode, type Kind, type Matrix, type Network, type Point,
-  blank, container, copyName, defaultLayout, defaultSizing, demo, duplicateName, hasExtendedPrototypeTriggers, hasGradientBlur,
+  blank, container, copyName, defaultLayout, defaultSizing, defaultTextStyle, demo, duplicateName, hasExtendedPrototypeTriggers, hasGradientBlur,
   hasAnimatedSpatialPose, hasImageAdjusts, hasLayerExports, hasLocalTools, hasLocalVariableModes, hasPatternTiles, hasRulerGuides, hasSchema12FrameProperties,
   hasSchema17Features, hasSchema18Features, hasSchema19Features, hasSchema20Features, hasSchema21Features, hasSchema22Features,
   hasSchema27Features, hasSchema33Features, hasSchema37Features, hasStrokeMarkers, identity, maskChild, node,
@@ -88,7 +88,7 @@ import { prunePrototypeReferences, prototypeNeedsSchema12, prototypeNeedsSchema3
 import { invalidatedFlowStarts } from './prototype-flows'
 import { applyClipboardSemantics, captureClipboardSemantics, clipboardDependencyNodes, dropUnavailableClipboardTargets, hasClipboardSemantics } from './clipboard-semantics'
 import { remapCopiedConnector } from './clipboard-core'
-import { editableNetwork } from './editable-network'
+import { editableNetwork, editablePointNetwork } from './editable-network'
 import { nextVectorEditLatch } from './figma-vector-edit'
 import { defaultPencil, defaultBrush, defaultMarker, defaultTape, freehandToolActionLabel, SKETCH_PENCIL_COLOR, type FreehandTool, type PencilSettings } from './freehand'
 import { drawBrushPresetId, reconcileDrawBrush } from './draw-brush-style'
@@ -2269,7 +2269,7 @@ export class Editor {
     if ((!saved && !current) || selection.length !== 1 || !doc.nodes[id]?.visible || doc.nodes[id].locked ||
         !['vector','rectangle','ellipse','line','polygon','star'].includes(doc.nodes[id].kind)) return {}
     let valid: Set<string>
-    try { valid = new Set(editableNetwork(doc.nodes[id],sketch).vertices.map(p => p.id)) }
+    try { valid = new Set(editablePointNetwork(doc.nodes[id],sketch).vertices.map(p => p.id)) }
     catch { return {} } // An unsupported source stays selected outside point edit.
     const points = edit && edit.layer === id ? (redo ? edit.after : edit.before) : state
     const editingVertices = (points.editingVertices ?? []).filter(id => valid.has(id))
@@ -3216,8 +3216,9 @@ export class Editor {
     else
       before = flow.find((child) => {
         const c = this.state.doc.nodes[child]
+        const b = bounds(boxPoints({ x: 0, y: 0, width: c.width, height: c.height }).map(pt => apply(c.transform, pt)))
         return (
-          (axis ? cursor.y : cursor.x) < c.transform[axis + 4] + (axis ? c.height : c.width) / 2
+          (axis ? cursor.y : cursor.x) < (axis ? b.y + b.height / 2 : b.x + b.width / 2)
         )
       })
     const children = p.children.filter((child) => child !== id)
@@ -4150,7 +4151,7 @@ export class Editor {
           const { dx, dy } = pastePlacementOffset({ centerBox, replace, targetBounds, outsideX, outsideY, localBounds, box })
           for(const id of roots) {
             const n=d.nodes[id];n.transform[4]+=dx;n.transform[5]+=dy
-            if(replace){n.constraints=cloneValue(box.constraints);n.sizing=cloneValue(box.sizing)}
+            if(replace){ n.constraints=cloneValue(box.constraints); const ns=cloneValue(box.sizing); if(ns&&n.kind!=='text'&&!(n.layout&&n.layout.mode!=='none')){if(ns.width==='hug')ns.width='fixed';if(ns.height==='hug')ns.height='fixed'} n.sizing=ns; if(n.kind==='text')n.textStyle={...defaultTextStyle(),...n.textStyle,wrap:(n.sizing?.width??'fixed')!=='hug'} }
           }
           if (sketch && !replace && !inPlace) tileSketchSection(d, destination, roots, parents)
           if (!replace && !sketch) numberFigmaSiblingCopies(d, content.roots, roots)
@@ -4683,6 +4684,7 @@ export class Editor {
         const destination=d.nodes[target]?.children || d.pages.find(p=>p.id===target)!.children
         destination.push(id);d.nodes[id].transform=multiply(basis,worlds.get(id)!)
         if(d.nodes[id].constraints)d.nodes[id].constraints={...d.nodes[id].constraints!,referenceWidth:null,referenceHeight:null}
+        if(!d.nodes[target] && d.nodes[id].mask){ d.nodes[id].mask=false; delete d.nodes[id].maskType; if(d.nodes[id].maskChain==='start')delete d.nodes[id].maskChain }
         if(d.nodes[target]?.layout && d.nodes[target].layout!.mode!=='none') {
           tx.placementSizing??=new Map()
           if(!tx.placementSizing.has(id))tx.placementSizing.set(id,cloneValue(d.nodes[id].sizing))
@@ -4765,11 +4767,12 @@ export class Editor {
     const repeat = this.repeatedDuplicate
     if (!repeat || repeat.document !== this.state.doc || repeat.session !== this.sessionGeneration ||
       repeat.revision !== this.state.version || repeat.pageId !== this.state.page) return null
-    return { roots: [...repeat.roots], reference: new Map([...repeat.reference].map(([id, matrix]) => [id, [...matrix] as Matrix])) }
+    return { roots: [...repeat.roots], reference: new Map([...repeat.reference].map(([id, matrix]) => [id, [...matrix] as Matrix])),
+      ...(repeat.referenceSizes ? { referenceSizes: new Map([...repeat.referenceSizes].map(([id, s]) => [id, { ...s }])) } : {}) }
   }
   /** Seed only from this Editor's actual accepted commit and current owner.
    * A copied/JSON/foreign receipt cannot publish context into a newer session. */
-  rememberDuplication(result: unknown, roots: readonly string[], reference: ReadonlyMap<string, Matrix>, publishedPage?: string) {
+  rememberDuplication(result: unknown, roots: readonly string[], reference: ReadonlyMap<string, Matrix>, publishedPage?: string, referenceSizes?: ReadonlyMap<string, { width: number; height: number }>) {
     const receipt = this.committedEditReceipt(result), pageId = publishedPage ?? receipt?.pageId
     if (!receipt || this.state.doc !== receipt.document || this.sessionGeneration !== receipt.session ||
       this.state.version !== receipt.revision || this.state.page !== pageId || !roots.length ||
@@ -4777,8 +4780,9 @@ export class Editor {
         !!receipt.document.nodes[id] && reference.get(id)?.every(Number.isFinite))) return false
     const parents = allParents(receipt.document)
     if (!roots.every(id => { let at = id; while (parents.has(at)) at = parents.get(at)!; return at === pageId })) return false
+    const sizes = new Map(roots.map(id => { const p = referenceSizes?.get(id), n = receipt.document.nodes[id]; return [id, p && Number.isFinite(p.width) && Number.isFinite(p.height) ? { ...p } : { width: n.width, height: n.height }] as const }))
     this.repeatedDuplicate = { document: receipt.document, session: receipt.session, revision: receipt.revision,
-      pageId: pageId!, roots: [...roots], reference: new Map(roots.map(id => [id, [...reference.get(id)!] as Matrix])) }
+      pageId: pageId!, roots: [...roots], reference: new Map(roots.map(id => [id, [...reference.get(id)!] as Matrix])), referenceSizes: sizes }
     return true
   }
   duplicate(behindSource = false, omitInteractions = false) {
@@ -4790,20 +4794,27 @@ export class Editor {
       const { uiMode, locale } = interfacePreference.getSnapshot()
       const sketch = uiMode === 'sketch'
       const duplicatePreference = sketchLayerPreference.getSnapshot()
+      const activeRepeat = this.duplicationRepeat()
+      const hasRepeat = repeatMatches(activeRepeat, this.state.selection)
       const plan = prepareDuplication(base, this.state.selection,
-        sketch && duplicatePreference.duplicateOffset ? { kind: 'world-offset', x: 10, y: 10 } : { kind: 'default' },
-        { fresh: true, singleStep: true, mutable: false, repeat: this.duplicationRepeat(),
+        sketch && duplicatePreference.duplicateOffset && !hasRepeat ? { kind: 'world-offset', x: 10, y: 10 } : { kind: 'default' },
+        { fresh: true, singleStep: true, mutable: false, repeat: activeRepeat,
           canvas: duplicationCanvas(uiMode), copySuffix: locale === 'en' ? ' Copy' : '备份',
           renameCopies: !sketch || duplicatePreference.renameDuplicates })
       const parents = this.parentMap(base)
       const selected: string[] = []
       let reference = new Map<string, Matrix>()
+      const referenceSizes = new Map<string, { width: number; height: number }>()
       const label = omitInteractions ? '复制但不含交互' : behindSource ? '在原图层后面创建副本' : '创建副本'
       const result = this.change(label, draft => {
         if (this.state.doc !== base || this.sessionGeneration !== session || this.state.version !== revision)
           throw new SelectionCommandError('superseded', 'Duplicate owner changed before commit')
         const created = applyDuplication(draft, plan, behindSource, omitInteractions)
         for (const id of created.roots) selected.push(id)
+        created.roots.forEach((id, index) => {
+          const src = plan.content.nodes[created.sourceRoots[index]]
+          if (src) referenceSizes.set(id, { width: src.width, height: src.height })
+        })
         if (interfacePreference.getSnapshot().uiMode === 'sketch') {
           const bySection = new Map<string, string[]>()
           const parents = allParents(draft)
@@ -4817,7 +4828,7 @@ export class Editor {
         }
         reference = created.reference
       }, selected, undefined, 'user', 'other', undefined, false)
-      this.rememberDuplication(result, selected, reference)
+      this.rememberDuplication(result, selected, reference, undefined, referenceSizes)
       return result
     } catch (error) {
       action.result(ActionOutcome.rejected, ActionReason.validation)

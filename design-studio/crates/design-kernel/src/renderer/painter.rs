@@ -3538,7 +3538,7 @@ impl Painter<'_> {
             target.composite_rgba8(&layer, n.opacity as f32, |x, y| {
                 clip.map_or(1., |m| m.at(x, y))
             });
-        } else if let Some(coverage) = backdrop_coverage {
+        } else if let Some((coverage, squared_coverage)) = backdrop_coverage {
             let backdrop_base = self.clipped_backdrop_base(n);
             let blend = crate::blend::BlendMode::from_name(n.composite_blend());
             let region = target.rect.intersect(layer.rect);
@@ -3551,9 +3551,9 @@ impl Painter<'_> {
                     let src = layer.at(x, y).opacity(opacity);
                     let mut value = crate::blend::over_mode(dst, src, blend);
                     // Replace the covered backdrop. Source-over would leave the
-                    // original opaque pixels under the filtered transparent edge.
+                    // original pixels under a semi-transparent blurred backdrop.
                     let cov = coverage.at(x, y);
-                    let bg_cov = if self.compatible { cov } else { cov * cov };
+                    let bg_cov = if squared_coverage && !self.compatible { cov * cov } else { cov };
                     let extra = (bg_cov * opacity - src.0[3]).max(0.);
                     for c in 0..4 {
                         value.0[c] -= dst.0[c] * extra;
@@ -3589,7 +3589,7 @@ impl Painter<'_> {
         window: NodeWindow,
         original_target: Rect,
         inherited_outline: bool,
-    ) -> Result<Option<(Surface, Option<AccountedMask>, Vec<(Surface, String)>)>, String> {
+    ) -> Result<Option<(Surface, Option<(AccountedMask, bool)>, Vec<(Surface, String)>)>, String> {
         let original = &self.doc.nodes[id];
         let geometric =
             inherited_outline || original.mask && original.mask_type.as_deref() == Some("outline");
@@ -3718,10 +3718,11 @@ impl Painter<'_> {
         if let Some(edges) = self.sketch_reduced_rectangle(n, prepared) {
             crate::coverage::sketch_reduced_rectangle_edges(&mut fill.mask, edges, scale);
         }
-        let mut progressive_backdrop = false;
+        let (mut progressive_backdrop, mut has_backdrop) = (false, false);
         if let Some(fx) = n.backdrop_effect().filter(|fx| {
             apply_effects && !(self.display_degrade && effect_exceeds_display_budget(fx, scale, r))
         }) {
+            has_backdrop = true;
             let (resolved_glass, glass_tint) = self.glass_state(fx)?;
             if (fx.sketch_backdrop && fx.kind == "background-blur") || fx.sketch_ramp().is_some() {
                 let rotated = (!self.compatible)
@@ -4559,7 +4560,7 @@ impl Painter<'_> {
         }
         Ok(Some((
             layer,
-            progressive_backdrop.then_some(fill),
+            (has_backdrop && !silhouette_blurred).then_some((fill, progressive_backdrop)),
             under_shadows,
         )))
     }

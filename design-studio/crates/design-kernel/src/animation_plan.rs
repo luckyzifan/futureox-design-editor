@@ -436,8 +436,55 @@ impl PlanTree {
                 output.nodes.get_mut(&id).unwrap().opacity *= (1. - t).clamp(0., 1.);
             }
         }
-        // Frame placement in the editor is not an animation travel distance.
+        // Frame placement in the editor is not an animation travel distance,
+        // but the root frame's own fills, radii, strokes, effects and opacity
+        // still smart-animate between source and target frames.
+        let old_pose = crate::animation::Pose::from(old_root);
+        let new_pose = crate::animation::Pose::from(new_root);
+        let root_pose = if crate::animation::compatible(&old_pose, &new_pose) {
+            crate::animation::interpolate(&old_pose, &new_pose, progress, 0.0, doc.color_management)
+        } else {
+            let mut styled_old = old_pose.clone();
+            styled_old.kind = new_pose.kind.clone();
+            let same_fills = old_pose.fills.len() == new_pose.fills.len()
+                && old_pose
+                    .fills
+                    .iter()
+                    .zip(&new_pose.fills)
+                    .all(|(x, y)| x.kind == y.kind && x.stops.len() == y.stops.len());
+            if !same_fills {
+                styled_old.fills = new_pose.fills.clone();
+            }
+            let same_strokes = old_pose.strokes.len() == new_pose.strokes.len()
+                && old_pose.strokes.iter().zip(&new_pose.strokes).all(|(x, y)| {
+                    x.paint.kind == y.paint.kind && x.paint.stops.len() == y.paint.stops.len()
+                });
+            if !same_strokes {
+                styled_old.strokes = new_pose.strokes.clone();
+            }
+            let same_effects = old_pose.effects.len() == new_pose.effects.len()
+                && old_pose
+                    .effects
+                    .iter()
+                    .zip(&new_pose.effects)
+                    .all(|(x, y)| x.kind == y.kind);
+            if !same_effects {
+                styled_old.effects = new_pose.effects.clone();
+            }
+            styled_old.network = new_pose.network.clone();
+            styled_old.vector_geometry = new_pose.vector_geometry.clone();
+            crate::animation::interpolate(
+                &styled_old,
+                &new_pose,
+                progress,
+                0.0,
+                doc.color_management,
+            )
+        };
         let root = output.nodes.get_mut(to).unwrap();
+        let preserved_transform = root.transform;
+        root_pose.apply(root);
+        root.transform = preserved_transform;
         root.width =
             (old_root.width + (new_root.width - old_root.width) * progress).clamp(0.01, 1e7);
         root.height =

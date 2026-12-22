@@ -745,6 +745,7 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
                 groupOnly: sliceGroupOnly,
                 backgroundColor: sliceUseBg ? normalizeMatteHex(sliceBgColor) : undefined,
                 format,
+                figmaMode: uiMode === 'figma',
               })
       if (kind === 'slice' && Object.values(region).some((value) => !value.trim()))
         throw new Error(tx('请填写完整的切片坐标和尺寸', 'Enter the full slice position and size.'))
@@ -847,7 +848,12 @@ export function ExportPanel({ editor, onClose, exportSelectedSketch, initialTarg
         }
         const artboardResults = []
         for (const id of artboardIds) {
-          const part = await exportRasterBatch(document, page, sortedScales, { kind: 'selection', nodeIds: [id] }, colorOutput, controller.signal, 'png', undefined, undefined, depth)
+          const artboardTarget: ExportTarget = {
+            kind: 'selection',
+            nodeIds: [id],
+            ...(transparentBackground ? { transparentBackground: true } : {}),
+          }
+          const part = await exportRasterBatch(document, page, sortedScales, artboardTarget, colorOutput, controller.signal, 'png', undefined, reference, depth)
           if (controller.signal.aborted || request.current !== controller) { trace.result(ActionOutcome.cancelled, ActionReason.superseded); return }
           artboardResults.push(...part)
         }

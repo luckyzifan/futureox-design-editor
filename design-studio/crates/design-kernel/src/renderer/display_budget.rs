@@ -7,6 +7,8 @@ pub(super) fn display_pressure(error: &str) -> bool {
         || error == "Zoom source filter halo exceeds 2048 device pixels"
         || error == "Frame compositing work budget exceeded"
         || error.starts_with("Gaussian sigma must be in")
+        || error == "Sketch progressive blur sigma must be in [0,512]"
+        || error == "Progressive background blur sigma must be in [0, 512]"
         || error == "Layer surface exceeds 16 million pixels"
 }
 

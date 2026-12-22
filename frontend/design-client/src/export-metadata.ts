@@ -559,14 +559,22 @@ export function sliceRegionTarget(
     groupOnly?: boolean
     backgroundColor?: string
     format?: string
+    figmaMode?: boolean
   } = {},
 ): Extract<ExportTarget, { kind: 'slice' }> {
+  const sliceNode = options.selectedSliceId ? doc.nodes[options.selectedSliceId] : undefined
   const groupNodeId = options.selectedSliceId && options.groupOnly && options.hasGroup
     ? sliceParentContainerId(doc, options.selectedSliceId)
     : undefined
+  const trim = sliceNode && sketchTrimsExport(doc, sliceNode) ? { trimTransparentPixels: true as const } : {}
+  const includePageBackground = sliceNode && figmaSliceIncludesPageBackground(doc, sliceNode, options.figmaMode)
+    ? { includePageBackground: true as const }
+    : {}
   return {
     kind: 'slice',
     bounds,
+    ...trim,
+    ...includePageBackground,
     ...(options.transform ? { transform: [...options.transform] } : {}),
     ...(groupNodeId ? { exportGroupContentsOnly: true, groupNodeId } : {}),
     ...(options.backgroundColor && options.format !== 'jpeg' ? { backgroundColor: options.backgroundColor } : {}),
@@ -576,7 +584,7 @@ export function sliceRegionTarget(
 /** A rotated frame still owns a rectangular clipping viewport. Keep its scale
  * and dimensions while expressing the output raster or vector in its axes. */
 export function rotatedFrameViewport(frame: DesignNode, matrix: Matrix): { bounds: Bounds; transform: Matrix } | undefined {
-  if (frame.kind !== 'frame' || (matrix[1] === 0 && matrix[2] === 0 && (matrix[0] > 0 || matrix[3] > 0))) return
+  if (frame.kind !== 'frame' || (matrix[1] === 0 && matrix[2] === 0 && matrix[0] > 0 && matrix[3] > 0)) return
   const sx = Math.hypot(matrix[0], matrix[1])
   const sy = Math.hypot(matrix[2], matrix[3])
   if (!sx || !sy || !Number.isFinite(sx) || !Number.isFinite(sy)) throw new Error('画框变换不可逆')
@@ -622,6 +630,10 @@ export function selectionViewport(
     if (ink && ink.width > 0 && ink.height > 0)
       return bounds(boxPoints(ink).map(point => apply(entry.matrix, point)))
   }
+  const hasOutwardInk = !node.clip ||
+    node.strokes.some(s => s.visible && s.paint.visible && s.align !== 'inside') ||
+    node.effects.some(e => e.visible && !['background-blur', 'inner-shadow', 'glass', 'noise'].includes(e.kind))
+  if (hasOutwardInk) return undefined
   return rotatedFrameViewport(node, entry.matrix)?.bounds
 }
 export function orderedSketchMask(n: DesignNode) {

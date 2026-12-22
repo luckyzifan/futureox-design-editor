@@ -87,6 +87,7 @@ export function sketchPreviewSnapshot(doc: DesignDocument, start: string): Desig
       ({ id, name, background, children: children.filter(child => nodes.has(child)) })),
     nodes: selected,
     prototype: proto && { ...proto, interactions: subset(proto.interactions, nodes) },
+    ...(doc.animations?.length ? { animations: doc.animations } : {}),
   }
   const system = doc.designSystem
   if (system) {

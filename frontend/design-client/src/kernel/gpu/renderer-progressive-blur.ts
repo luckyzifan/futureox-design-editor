@@ -34,8 +34,35 @@ export async function sketchBlurRamp(this: GpuRendererHost,
     clampEdges: boolean,
     matrix: readonly number[] = node.matrix,
   ): Promise<Surface>  {
-    if (!Number.isFinite(sigma) || sigma < 0 || sigma > 512) throw Error('Sketch progressive blur sigma must be in [0,512]')
+    if (!Number.isFinite(sigma) || sigma < 0 || sigma > 8192) throw Error('Sketch progressive blur sigma must be in [0,512]')
     if (sigma === 0 || input.texture.transparentZero) return input
+    if (sigma > 512) {
+      const levels = Math.min(8, Math.max(1, Math.ceil(Math.log2(sigma / 512))))
+      const factor = 2 ** levels
+      let small: Surface | undefined, filtered: Surface | undefined
+      try {
+        for (let i = 0; i < levels; i++) {
+          const src = small || input, b = src.rect, left = Math.floor(b.x / 2), top = Math.floor(b.y / 2)
+          const half: Rect = { x: left, y: top, w: Math.max(1, Math.ceil((b.x + b.w) / 2) - left), h: Math.max(1, Math.ceil((b.y + b.h) / 2) - top) }
+          if (this.surfaceNeedsAdmission(half)) await this.reclaimForSurface(half)
+          this.checkFrameCurrent()
+          const next = this.run(75, half, [src], u => { u[37] = Number(!!src.texture.scalarCoverage) })
+          if (small) this.release(small)
+          small = next
+        }
+        const scaledMatrix = matrix.map(v => v / factor)
+        filtered = await sketchBlurRamp.call(this, small!, node, effect, Math.min(512, sigma / factor), clampEdges, scaledMatrix)
+        if (this.surfaceNeedsAdmission(input.rect)) await this.reclaimForSurface(input.rect)
+        this.checkFrameCurrent()
+        return this.run(74, input.rect, [filtered], u => {
+          u[36] = factor
+          u[37] = Number(!!filtered!.texture.scalarCoverage)
+        })
+      } finally {
+        if (filtered && filtered !== small) this.release(filtered)
+        if (small) this.release(small)
+      }
+    }
     const field = sketch_blur_ramp_uniforms(
       guardedWindowJsonFor(input.rect), new Float64Array(matrix), cachedJson(effect.gradientBlur),
     )
@@ -223,9 +250,43 @@ export async function analyticGaussianBackdrop(this: GpuRendererHost, source: Su
     const factor = scale(n.matrix)
     const startSigma = fx.radius * ramp.startCount * factor / 2
     const endSigma = fx.radius * ramp.endCount * factor / 2
+    const maxSigma = Math.max(startSigma, endSigma)
     if (!Number.isFinite(startSigma) || !Number.isFinite(endSigma) ||
-        startSigma < 0 || startSigma > 512 || endSigma < 0 || endSigma > 512)
+        startSigma < 0 || endSigma < 0 || maxSigma > 8192)
       throw Error('Progressive background blur sigma must be in [0, 512]')
+    if (maxSigma > 512) {
+      const levels = Math.min(8, Math.max(1, Math.ceil(Math.log2(maxSigma / 512))))
+      const factor = 2 ** levels
+      let small: Surface | undefined, filtered: Surface | undefined
+      try {
+        for (let i = 0; i < levels; i++) {
+          const src = small || source, b = src.rect, left = Math.floor(b.x / 2), top = Math.floor(b.y / 2)
+          const half: Rect = { x: left, y: top, w: Math.max(1, Math.ceil((b.x + b.w) / 2) - left), h: Math.max(1, Math.ceil((b.y + b.h) / 2) - top) }
+          if (this.surfaceNeedsAdmission(half)) await this.reclaimForSurface(half)
+          this.checkFrameCurrent()
+          const next = this.run(75, half, [src], u => { u[37] = Number(!!src.texture.scalarCoverage) })
+          if (small) this.release(small)
+          small = next
+        }
+        const scaledNode: GpuNode = { ...n, matrix: n.matrix.map(v => v / factor) as GpuNode['matrix'] }
+        filtered = await analyticGaussianBackdrop.call(this, small!, scaledNode, fx)
+        if (this.surfaceNeedsAdmission(source.rect)) await this.reclaimForSurface(source.rect)
+        this.checkFrameCurrent()
+        const out = this.run(74, source.rect, [filtered], u => {
+          u[36] = factor
+          u[37] = Number(!!filtered!.texture.scalarCoverage)
+        })
+        this.release(source)
+        return out
+      } catch (error) {
+        if (filtered && filtered !== small) this.release(filtered)
+        if (small && small !== filtered) this.release(small)
+        throw error
+      } finally {
+        if (filtered && filtered !== small) this.release(filtered)
+        if (small && small !== filtered) this.release(small)
+      }
+    }
     const values = gradient_blur_composite_uniforms(
       guardedWindowJsonFor(source.rect), new Float64Array(n.matrix), cachedJson(ramp),
     )

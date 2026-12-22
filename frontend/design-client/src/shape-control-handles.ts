@@ -141,13 +141,19 @@ export function dragEllipseArc(state: ArcDragState, width: number, height: numbe
   // angle lets small per-frame moves accumulate instead of rounding each move
   // back to zero before the next sample arrives.
   const accumulated = state.accumulated + step
-  const applied = shift ? Math.round(accumulated / (Math.PI / 12)) * (Math.PI / 12) : accumulated
+  const snap = Math.PI / 12
   const arc = { ...state.arc }
-  if (field === 'arcStart') arc.startAngle = state.baseStart + applied
-  else if (Math.abs(Math.abs(state.baseSweep) - TAU) <= 1e-3) {
+  if (field === 'arcStart') {
+    const rawStart = state.baseStart + accumulated
+    arc.startAngle = shift ? Math.round(rawStart / snap) * snap : rawStart
+  } else if (Math.abs(Math.abs(state.baseSweep) - TAU) <= 1e-3) {
+    const applied = shift ? Math.round(accumulated / snap) * snap : accumulated
     const delta = Math.max(-TAU, Math.min(TAU, applied))
     arc.sweepAngle = Math.abs(delta) >= TAU - 1e-9 ? 0 : (delta >= 0 ? -1 : 1) * (TAU - Math.abs(delta))
-  } else arc.sweepAngle = Math.max(-TAU, Math.min(TAU, state.baseSweep + applied))
+  } else {
+    const rawSweep = Math.max(-TAU, Math.min(TAU, state.baseSweep + accumulated))
+    arc.sweepAngle = shift ? Math.max(-TAU, Math.min(TAU, Math.round(rawSweep / snap) * snap)) : rawSweep
+  }
   return { ...state, arc, lastAngle: angle, accumulated }
 }
 

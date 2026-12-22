@@ -1801,15 +1801,27 @@ fn apply_typed_binding(
     }
     match field {
         "width" => {
-            n.width = parse_f64(val)?;
+            let value = parse_f64(val)?;
+            if !value.is_finite() {
+                return Err("invalid number: expected finite width".into());
+            }
+            n.width = value.clamp(0.01, 1e7);
             return Ok(());
         }
         "height" => {
-            n.height = parse_f64(val)?;
+            let value = parse_f64(val)?;
+            if !value.is_finite() {
+                return Err("invalid number: expected finite height".into());
+            }
+            n.height = value.clamp(0.01, 1e7);
             return Ok(());
         }
         "opacity" => {
-            n.opacity = parse_f64(val)?;
+            let value = parse_f64(val)?;
+            if !value.is_finite() {
+                return Err("invalid number: expected finite opacity".into());
+            }
+            n.opacity = value.clamp(0., 1.);
             return Ok(());
         }
         "visible" => {
@@ -1817,11 +1829,19 @@ fn apply_typed_binding(
             return Ok(());
         }
         "fontSize" => {
-            n.font_size = parse_f64(val)?;
+            let value = parse_f64(val)?;
+            if !value.is_finite() {
+                return Err("invalid number: expected finite fontSize".into());
+            }
+            n.font_size = value.clamp(1., 4096.);
             return Ok(());
         }
         "cornerRadius" => {
-            let radius = parse_f64(val)?;
+            let value = parse_f64(val)?;
+            if !value.is_finite() {
+                return Err("invalid number: expected finite cornerRadius".into());
+            }
+            let radius = value.clamp(0., 1e7);
             if matches!(n.kind.as_str(), "rectangle" | "frame" | "section" | "slice") {
                 n.radii = [radius; 4];
             } else {

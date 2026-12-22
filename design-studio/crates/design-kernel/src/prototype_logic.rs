@@ -96,7 +96,9 @@ fn expression_type<'a>(
                 "eq" | "ne" => l,
                 _ => "",
             };
-            if l != r || l != want {
+            let color_string_eq = matches!(op.as_str(), "eq" | "ne")
+                && matches!((l, r), ("color", "string") | ("string", "color"));
+            if (!color_string_eq && l != r) || l != want {
                 return Err("Prototype binary type mismatch".into());
             }
             if matches!(

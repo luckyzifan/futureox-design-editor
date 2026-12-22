@@ -133,6 +133,65 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
   }
   const parse = (kind: string, value: string) =>
     kind === 'number' || kind === 'timing' ? Number(value) : kind === 'boolean' ? value === 'true' : value
+  const [typedDrafts, setTypedDrafts] = useState<Record<string, string>>({})
+  const renderTypedValueField = (
+    fieldKey: string,
+    kind: string,
+    value: unknown,
+    ariaLabel: string,
+    onCommit: (next: string | number | boolean) => void,
+  ) => {
+    if (kind === 'boolean') {
+      return (
+        <select
+          aria-label={ariaLabel}
+          value={value === true ? 'true' : 'false'}
+          onChange={(ev) => onCommit(ev.target.value === 'true')}
+        >
+          <option value="true">true</option>
+          <option value="false">false</option>
+        </select>
+      )
+    }
+    if (kind === 'number' || kind === 'timing') {
+      const draft = Object.hasOwn(typedDrafts, fieldKey) ? typedDrafts[fieldKey] : String(value ?? '')
+      return (
+        <input
+          aria-label={ariaLabel}
+          value={draft}
+          onChange={(ev) => {
+            const raw = ev.target.value
+            setTypedDrafts(prev => ({ ...prev, [fieldKey]: raw }))
+            const trimmed = raw.trim()
+            if (trimmed !== '' && trimmed !== '-' && trimmed !== '.' && trimmed !== '-.' && !trimmed.endsWith('.')) {
+              const parsed = Number(trimmed)
+              if (Number.isFinite(parsed)) onCommit(parsed)
+            }
+          }}
+          onBlur={() => {
+            const raw = typedDrafts[fieldKey]
+            setTypedDrafts(prev => {
+              if (!Object.hasOwn(prev, fieldKey)) return prev
+              const next = { ...prev }
+              delete next[fieldKey]
+              return next
+            })
+            if (raw !== undefined) {
+              const parsed = Number(raw.trim())
+              if (raw.trim() !== '' && Number.isFinite(parsed)) onCommit(parsed)
+            }
+          }}
+        />
+      )
+    }
+    return (
+      <input
+        aria-label={ariaLabel}
+        value={String(value ?? '')}
+        onChange={(ev) => onCommit(parse(kind, ev.target.value))}
+      />
+    )
+  }
   const interaction = (index: number, fn: (e: Interaction) => void, reportError = true) => {
     const result = editor.change('修改交互', (d) => {
       const prototype = d.prototype
@@ -675,19 +734,12 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                           ))}
                         </select>
                       </label>
-                      {e.condition && (
-                        <input
-                          aria-label={tr('条件等于')}
-                          value={String(e.condition.equals)}
-                          onChange={(ev) =>
-                            interaction(i, (e) => {
-                              e.condition!.equals = parse(
-                                system.variables[e.condition!.variable].kind,
-                                ev.target.value,
-                              )
-                            })
-                          }
-                        />
+                      {e.condition && system.variables[e.condition.variable] && renderTypedValueField(
+                        `cond-${n.id}-${i}`,
+                        system.variables[e.condition.variable].kind,
+                        e.condition.equals,
+                        tr('条件等于'),
+                        (next) => interaction(i, (ev) => { ev.condition!.equals = next }),
                       )}
                       <PrototypeLogicBuilder doc={doc} pageId={page} event={e} onChange={actions => interaction(i, e => { e.actions = actions })}/>
                       {e.actions.map((a, j) => a.kind === 'if' || a.expression ? null : (
@@ -928,19 +980,12 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                               <option value="hide">{locale === 'en' ? 'Hide' : '隐藏'}</option>
                             </select>
                           )}
-                          {a.kind === 'set-variable' && a.target && system.variables[a.target] && (
-                            <input
-                              aria-label={tr('变量新值')}
-                              value={String(a.value ?? '')}
-                              onChange={(ev) =>
-                                interaction(i, (e) => {
-                                  e.actions[j].value = parse(
-                                    system.variables[a.target!].kind,
-                                    ev.target.value,
-                                  )
-                                })
-                              }
-                            />
+                          {a.kind === 'set-variable' && a.target && system.variables[a.target] && renderTypedValueField(
+                            `setvar-${n.id}-${i}-${j}`,
+                            system.variables[a.target].kind,
+                            a.value,
+                            tr('变量新值'),
+                            (next) => interaction(i, (ev) => { ev.actions[j].value = next }),
                           )}
                           {['navigate', 'swap-with', 'back', 'overlay', 'swap-overlay', 'change-to'].includes(a.kind) && <select aria-label={tr('过渡方式')} value={a.transitionStyle ?? ''} onChange={ev=>action(i,j,x=>{
                             const next = (ev.target.value || undefined) as PrototypeAction['transitionStyle']
@@ -987,11 +1032,14 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                               type="number"
                               min={0}
                               max={10000}
-                              value={a.durationMs || 0}
+                              placeholder="300"
+                              value={a.durationMs ?? ''}
                               disabled={a.transitionStyle === 'none' || !!a.transitionDurationVar}
                               onChange={(ev) =>
                                 interaction(i, (e) => {
-                                  e.actions[j].durationMs = Number(ev.target.value)
+                                  const raw = ev.target.value.trim()
+                                  if (raw === '') delete e.actions[j].durationMs
+                                  else e.actions[j].durationMs = Number(raw)
                                 })
                               }
                             />
@@ -1222,11 +1270,10 @@ export function DesignTools({ editor, onClose, initialTab = 'variables', embedde
                               </div>}
                               <label className="check-row">
                                 <input type="checkbox" aria-label={locale === 'en' ? 'Close when clicking outside' : '点击外部关闭浮层'}
-                                  checked={a.overlayPosition?.closeOnOutsideClick === true}
+                                  checked={a.overlayPosition?.closeOnOutsideClick !== false}
                                   onChange={ev => interaction(i, e => {
                                     e.actions[j].overlayPosition ??= { origin: 'center', padding: 24, background: true }
-                                    if (ev.target.checked) e.actions[j].overlayPosition.closeOnOutsideClick = true
-                                    else delete e.actions[j].overlayPosition.closeOnOutsideClick
+                                    e.actions[j].overlayPosition.closeOnOutsideClick = ev.target.checked
                                   })} />
                                 {locale === 'en' ? 'Close when clicking outside' : '点击外部关闭'}
                               </label>

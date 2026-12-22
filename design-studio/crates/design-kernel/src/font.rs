@@ -859,8 +859,9 @@ struct ListItem {
 /// One painted list marker: the byte where its paragraph starts, the marker
 /// text and where its first glyph was placed. Tests read it; the glyph table
 /// keeps the authored text alone.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ListMarker {
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ListMarker {
     pub start: usize,
     pub text: String,
     pub x: f64,
@@ -930,9 +931,8 @@ pub struct TextLayout {
     first_baseline: Option<f64>,
     #[serde(skip)]
     measurement: Option<TextVerticalMeasurement>,
-    #[serde(skip)]
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-    pub(crate) list_markers: Vec<ListMarker>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty", rename = "listMarkers")]
+    pub list_markers: Vec<ListMarker>,
     #[serde(skip)]
     pub(crate) list_marker_glyphs: Vec<Glyph>,
 }

@@ -1347,17 +1347,34 @@ impl Effect {
         if (self.sketch_backdrop || self.sketch_ramp().is_some()) && self.radius > 0. {
             let sigma = self.sketch_backdrop_sigma(scale);
             // The uniform filter keeps the three-sigma pad. A progressive
-            // mask must also cover the full footprint of its upper octave.
-            let pad = 3. * sigma + if self.sketch_ramp().is_some() { 3. } else { 2. };
-            self.sketch_ramp().map_or(pad, |ramp| {
-                pad.max(
-                    f64::from(crate::sketch_progressive_blur::plate_read_reach(
-                        ramp, sigma, true,
-                    )) + 3.,
-                )
-            })
+            // mask must also cover the full footprint of its upper octave,
+            // scaled by strongest stop and bounded within the 2048px halo cap.
+            if let Some(ramp) = self.sketch_ramp() {
+                let strongest = ramp
+                    .sketch
+                    .as_ref()
+                    .map(|s| {
+                        s.stops
+                            .iter()
+                            .map(|stop| stop.strength.clamp(0., 1.))
+                            .fold(0., f64::max)
+                    })
+                    .unwrap_or(1.);
+                let pad = 3. * sigma * strongest + 3.;
+                let reach = f64::from(crate::sketch_progressive_blur::plate_read_reach(
+                    ramp, sigma, true,
+                )) + 3.;
+                pad.max(reach).min(2048.)
+            } else {
+                3. * sigma + 2.
+            }
         } else {
-            (self.blur_radius() * 2. + self.material_halo()) * scale
+            let raw = (self.blur_radius() * 2. + self.material_halo()) * scale;
+            if self.gradient_blur.is_some() {
+                raw.min(2048.)
+            } else {
+                raw
+            }
         }
     }
     /// Modern glass fields, or the legacy zero-refraction subset.
@@ -1502,32 +1519,55 @@ impl Node {
                     )
             })
             .map(|e| {
-                e.blur_radius() * 2. + e.spread.abs() + e.x.abs() + e.y.abs() + e.material_halo()
+                let raw = (e.blur_radius() * 2.
+                    + e.spread.abs()
+                    + e.x.abs()
+                    + e.y.abs()
+                    + e.material_halo())
+                    * scale;
+                if e.gradient_blur.is_some() {
+                    raw.min(2048.)
+                } else {
+                    raw
+                }
             })
-            .sum::<f64>()
-            * scale;
+            .sum::<f64>();
         old + self
             .effects
             .iter()
             .filter(|e| e.visible && matches!(e.kind.as_str(), "gaussian-blur" | "motion-blur"))
             .map(|e| {
-                let base = if e.radius > 0. {
+                if e.kind == "gaussian-blur"
+                    && let Some(ramp) = e.sketch_ramp()
+                {
+                    let strongest = ramp
+                        .sketch
+                        .as_ref()
+                        .map(|s| {
+                            s.stops
+                                .iter()
+                                .map(|stop| stop.strength.clamp(0., 1.))
+                                .fold(0., f64::max)
+                        })
+                        .unwrap_or(1.);
+                    let effective = e.radius * strongest;
+                    let base = if effective > 0. {
+                        3. * effective * scale + 2.
+                    } else {
+                        0.
+                    };
+                    let reach = f64::from(crate::sketch_progressive_blur::plate_read_reach(
+                        ramp,
+                        e.radius * scale,
+                        false,
+                    )) + 2.;
+                    return base.max(reach).min(2048.);
+                }
+                if e.radius > 0. {
                     3. * e.radius * scale + 2.
                 } else {
                     0.
-                };
-                if e.kind == "gaussian-blur" {
-                    if let Some(ramp) = e.sketch_ramp() {
-                        return base.max(
-                            f64::from(crate::sketch_progressive_blur::plate_read_reach(
-                                ramp,
-                                e.radius * scale,
-                                false,
-                            )) + 2.,
-                        );
-                    }
                 }
-                base
             })
             .sum::<f64>()
             + self

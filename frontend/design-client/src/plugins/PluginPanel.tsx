@@ -426,6 +426,8 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     if (promptState) cancelPrompt()
     onClose()
   }
+  const closePanelRef = useRef(closePanel)
+  closePanelRef.current = closePanel
   const [codegen, setCodegen] = useState<PluginCodegenOutput[]>([])
   const [enabled, setEnabled] = useState<DeclaredPlugin[] | null>(null)
   const [rescan, setRescan] = useState(0)
@@ -592,12 +594,16 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
         setWarnings(prev => prev.includes(text.uiNetworkBlocked) ? prev : [...prev, text.uiNetworkBlocked])
         return
       }
+      if (notice.kind === 'dismiss-host') {
+        if (open) closePanelRef.current()
+        return
+      }
       if (notice.kind === 'message-rejected') {
         setError(text.uiMessageRejected)
       }
     })
     return () => { offNotice?.() }
-  }, [desktop, text])
+  }, [desktop, open, text])
   stopRef.current = stop
   useEffect(() => {
     if (lastMode.current === mode) return

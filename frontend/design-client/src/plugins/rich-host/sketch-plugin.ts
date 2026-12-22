@@ -2741,7 +2741,7 @@ export function buildSketchPluginBundle(
     } else {
       const objc = detectCocoaScriptObjCSyntax(source)
       if (objc) {
-        const reason = `unsupported_api: Sketch script "${relPath}" uses CocoaScript Objective-C selector syntax (${objc.snippet} at line ${objc.line}), which is not supported in this isolated JavaScript host`
+        const reason = `unsupported_api: Original Sketch CocoaScript package is not compatible with this isolated JavaScript host: script "${relPath}" uses CocoaScript Objective-C selector syntax (${objc.snippet} at line ${objc.line})`
         moduleEntries.push(
           `${JSON.stringify(relPath)}: function() { throw new Error(${JSON.stringify(reason)}); }`,
         )
