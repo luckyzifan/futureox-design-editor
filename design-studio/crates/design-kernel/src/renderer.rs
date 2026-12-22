@@ -592,57 +592,41 @@ pub(crate) fn resolve_pattern_paint(
         sub_nodes.insert(id, cloned);
     }
 
+    let profile = if doc.color_management.is_some() { crate::fidelity::RasterProfile::Figma } else { crate::fidelity::RasterProfile::Analytic };
     let mini_doc = Document {
-        fd_compatibility: None,
-        reviews: Vec::new(),
-        design_system: None,
-        prototype: None,
-        schema_version: doc.schema_version.max(14),
-        color_management: doc.color_management,
-        raster_profile: Some(crate::fidelity::RasterProfile::Analytic),
-        id: "pattern-source".into(),
-        name: "pattern-source".into(),
+        fd_compatibility: None, reviews: Vec::new(), design_system: None, prototype: None,
+        schema_version: doc.schema_version.max(14), color_management: doc.color_management, raster_profile: Some(profile),
+        id: "pattern-source".into(), name: "pattern-source".into(),
         pages: vec![crate::scene::Page {
-            guides: Vec::new(),
-            variable_modes: Default::default(),
-            id: "pattern-page".into(),
-            name: "Pattern".into(),
-            children: vec![source_id.to_owned()],
-            background: "#ffffff".into(),
+            guides: Vec::new(), variable_modes: Default::default(), id: "pattern-page".into(),
+            name: "Pattern".into(), children: vec![source_id.to_owned()], background: "#ffffff".into(),
         }],
-        nodes: sub_nodes,
-        fonts: doc.fonts.clone(),
-        animations: Vec::new(),
+        nodes: sub_nodes, fonts: doc.fonts.clone(), animations: Vec::new(),
     };
     let mut engine = Engine::new();
     engine.install_document(mini_doc)?;
-    let rgba = engine.render(&RenderOptions {
-        animation: None,
-        page_id: "pattern-page".into(),
-        width,
-        height,
-        view: View {
-            x: 0.,
-            y: 0.,
-            zoom: raster_scale,
-        },
-        transparent: true,
-        grid: false,
-        pixel_preview: None,
-        raster_profile: crate::fidelity::RasterProfile::Analytic,
-        interactive_effects: false,
-        checkerboard: false,
-    })?;
-    let mut png_bytes = Vec::new();
-    let mut info = png::Info::with_size(width, height);
-    info.color_type = png::ColorType::Rgba;
-    info.bit_depth = png::BitDepth::Eight;
-    info.srgb = Some(png::SrgbRenderingIntent::Perceptual);
-    let encoder = png::Encoder::with_info(&mut png_bytes, info).map_err(|e| e.to_string())?;
-    encoder
-        .write_header()
-        .and_then(|mut w| w.write_image_data(&rgba))
-        .map_err(|e| e.to_string())?;
+    let opts = RenderOptions {
+        animation: None, page_id: "pattern-page".into(), width, height,
+        view: View { x: 0., y: 0., zoom: raster_scale }, transparent: true, grid: false,
+        pixel_preview: None, raster_profile: profile, interactive_effects: false, checkerboard: false,
+    };
+    let png_bytes = if let Some(cm) = doc.color_management {
+        let out = if cm.uses_encoded_p3() || cm.document_space == crate::color::ColorSpace::DisplayP3 {
+            crate::color::ColorOutput { space: crate::color::ColorSpace::DisplayP3, ..Default::default() }
+        } else {
+            crate::color::ColorOutput::default()
+        };
+        engine.render_color_png(&opts, out)?
+    } else {
+        let rgba = engine.render(&opts)?;
+        let mut bytes = Vec::new();
+        let mut info = png::Info::with_size(width, height);
+        info.color_type = png::ColorType::Rgba;
+        info.bit_depth = png::BitDepth::Eight;
+        info.srgb = Some(png::SrgbRenderingIntent::Perceptual);
+        png::Encoder::with_info(&mut bytes, info).map_err(|e| e.to_string())?.write_header().and_then(|mut w| w.write_image_data(&rgba)).map_err(|e| e.to_string())?;
+        bytes
+    };
     use base64::Engine as _;
     let uri = format!(
         "data:image/png;base64,{}",

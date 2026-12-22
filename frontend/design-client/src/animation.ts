@@ -1004,7 +1004,7 @@ const semanticKeyframeCache = new WeakMap<readonly Keyframe[], Keyframe[]>()
 
 /** Returns the authored whole-pose keyframes, excluding synthetic baked composite samples. */
 export function semanticTrackKeyframes(track: AnimationTrack): Keyframe[] {
-  if (track.authoredKeyframes?.length) return track.authoredKeyframes
+  if (track.authoredKeyframes !== undefined) return track.authoredKeyframes
   const cached = semanticKeyframeCache.get(track.keyframes)
   if (cached) return cached
   const authored = track.keyframes.some((k) => k.baked)
@@ -1016,7 +1016,7 @@ export function semanticTrackKeyframes(track: AnimationTrack): Keyframe[] {
 }
 
 function ensureAuthoredKeyframes(track: AnimationTrack): Keyframe[] {
-  if (!track.authoredKeyframes?.length) {
+  if (track.authoredKeyframes === undefined) {
     const authored = track.keyframes.filter((k) => !k.baked)
     const base = authored.length ? authored : track.keyframes.slice(0, 1)
     track.authoredKeyframes = base.map(copySemanticKeyframe)

@@ -19,7 +19,7 @@ import {
 import { alignSelection, type alignmentAvailability } from './alignment-availability'
 import { figmaCommandTools, figmaDrawDocksFreehandOptions, figmaDrawUtilityTools, figmaToolbarTools } from './app-tool-catalog'
 import { boardShortcutContext, boardToolNames, type BoardTool } from './board-tools'
-import type { canvasText } from './canvas-interface-messages'
+import { canvasPhrase, type canvasText } from './canvas-interface-messages'
 import { toolGlyph, type GlyphIcon } from './chrome-icons'
 import { requestCommandSearch } from './command-search-session'
 import type { DesignToolsTab } from './DesignTools'
@@ -194,13 +194,13 @@ export function AppDesignToolbar({
         {ready && !showHome && !source?.nativeCanvas && !source?.openingPreview && !editor.interactionActive && ['rectangle', 'ellipse', 'polygon', 'star', 'frame', 'section', 'slice', 'line', 'arrow', 'pen', 'eraser'].includes(s.tool) && (
           <div className="creation-tool-hint" role="status">
             <b>{localizedToolLabel(s.tool, locale)}</b>
-            <span>{s.tool === 'pen' ? toolbarText.penToolHint : s.tool === 'eraser' ? toolbarText.eraserToolHint : s.tool === 'line' || s.tool === 'arrow' ? toolbarText.creationHintLine : toolbarText.creationHint}</span>
+            <span>{s.tool === 'pen' ? canvasPhrase('penToolHint', locale, shortcutContext.uiMode ?? 'figma', shortcutContext.platform) : s.tool === 'eraser' ? toolbarText.eraserToolHint : s.tool === 'line' || s.tool === 'arrow' ? toolbarText.creationHintLine : toolbarText.creationHint}</span>
           </div>
         )}
         <div className="tool-group">
           <ToolPopover label={toolbarText.moveTools} icon={<MoveIcon size={18} />} open={showMove} onOpenChange={open => openToolbarMenu('move', open)}
             primary={{ label: moveTool.label, title: `${moveTool.label}${moveTool.key ? ` (${moveTool.key})` : ''}`, active: s.tool === moveTool.id, onClick: () => chooseTool(moveTool.id) }}>
-            {tools.filter(({ id }) => ['select', 'hand', 'scale', 'zoom'].includes(id)).map(({ id, label, key, icon: Icon }) => (
+            {tools.filter(({ id }) => ['select', 'hand', 'scale'].includes(id)).map(({ id, label, key, icon: Icon }) => (
               <button type="button" role="menuitemradio" tabIndex={-1} key={id} aria-label={label} aria-checked={moveTool.id === id} onClick={() => { chooseTool(id); setShowMove(false) }}><Icon size={16} /><span>{label}</span><kbd>{key}</kbd></button>
             ))}
           </ToolPopover>
@@ -335,7 +335,7 @@ export function AppDesignToolbar({
             }}>{locale === 'en' ? 'Quick insert' : '快速插入组件'} <kbd>Shift+I</kbd></button>
           </ToolPopover>
           <button type="button" className="command-search-trigger" aria-label={commandSearchLabel} aria-haspopup="dialog" aria-expanded={commandSearchOpen}
-            title={`${commandSearchLabel} (${shortcutLabels('open-command-search', shortcutContext)})`}
+            data-tooltip={`${commandSearchLabel} (${shortcutLabels('open-command-search', shortcutContext)})`}
             onClick={() => requestCommandSearch()}>
             <Search size={18} />
           </button>
@@ -375,13 +375,8 @@ export function AppDesignToolbar({
             return true
           }} />
       </div>
-      {figmaViewsFloat && <div className="figma-view-tools" data-testid="figma-view-tools" role="group"
-        aria-label={locale === 'en' ? 'Canvas navigation' : '画布导航'}>
-        {!figmaDev && <button type="button" aria-label={handToolLabel} aria-pressed={s.tool === 'hand'}
-          title={handToolLabel} disabled={toolbarDisabled} onClick={() => chooseTool('hand')}>
-          <toolGlyph.hand size={16} aria-hidden="true" />
-        </button>}
-      </div>}
+      {false && figmaViewsFloat && <div className="figma-view-tools" data-testid="figma-view-tools" role="group"
+        aria-label={handToolLabel} />}
       {!figmaDev && figmaDraw && !toolbarDisabled && (s.tool === 'pencil'
         ? <DrawPencilToolbar editor={editor} />
         : figmaDrawDocksFreehandOptions('figma', figmaDraw, s.tool) &&

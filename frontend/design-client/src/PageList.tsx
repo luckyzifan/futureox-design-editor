@@ -316,7 +316,7 @@ const PageListView = memo(function PageListView({
           if (open && filterOpen) { setFilterOpen(false); setSearch('') }
           else { setCollapsed(value => ({ ...value, [uiMode]: false })); setFilterOpen(true) }
         }}><Search size={15} /></button>
-      <button type="button" data-testid="add-page-divider" title={locale === 'en' ? 'Add page divider (---)' : '添加页面分隔线 (---)'} aria-label={locale === 'en' ? 'Add page divider' : '添加页面分隔线'} onClick={() => { if (canMutatePages() && commitPendingEdits(editor) && canMutatePages()) { setSearch(''); editor.addPage({ divider: true }) } }}>―</button>
+      <button type="button" data-testid="add-page-divider" disabled={devLock || !canMutatePages()} title={locale === 'en' ? 'Add page divider (---)' : '添加页面分隔线 (---)'} aria-label={locale === 'en' ? 'Add page divider' : '添加页面分隔线'} onClick={() => { if (canMutatePages() && commitPendingEdits(editor) && canMutatePages()) { setSearch(''); editor.addPage({ divider: true }) } }}>―</button>
       {uiMode === 'sketch' && <button type="button" className="sketch-pages-toggle" data-testid="sketch-pages-toggle"
         title={open ? text.collapsePages : text.expandPages}
         aria-label={locale === 'en' ? (open ? 'Collapse page list' : 'Expand page list') : (open ? '折叠页面列表' : '展开页面列表')}
@@ -324,7 +324,7 @@ const PageListView = memo(function PageListView({
         onClick={() => setCollapsed(value => ({ ...value, sketch: open }))}>
         {open ? <ChevronsDownUp size={15} /> : <ChevronsUpDown size={15} />}
       </button>}
-      <button type="button" title={text.addPage} aria-label={text.addPage} onClick={() => { if (canMutatePages() && commitPendingEdits(editor) && canMutatePages()) { setSearch(''); editor.addPage() } }}>{uiMode === 'sketch' ? <CirclePlus size={16}/> : <Plus size={15} />}</button>
+      <button type="button" disabled={devLock || !canMutatePages()} title={text.addPage} aria-label={text.addPage} onClick={() => { if (canMutatePages() && commitPendingEdits(editor) && canMutatePages()) { setSearch(''); editor.addPage() } }}>{uiMode === 'sketch' ? <CirclePlus size={16}/> : <Plus size={15} />}</button>
     </div>
     <div id={listId} className="page-list-body" hidden={!open} style={{ height: effectivePaneHeight }}>
     {filterOpen && <label className="layer-search page-search"><Search size={13} /><input ref={filterInput}
@@ -336,7 +336,8 @@ const PageListView = memo(function PageListView({
       }} /></label>}
     <nav ref={list} className="pages" aria-label={text.pageList}>
       {pages.map(page => {
-        if (pageDivider(page)) return <div className="page-row page-divider-row" key={page.id} data-page-divider={page.id} data-testid="page-divider-row"
+        if (pageDivider(page)) return <div className="page-row page-divider-row" key={page.id} draggable={!devLock} data-page-divider={page.id} data-testid="page-divider-row"
+          data-page-drop={pageDrop?.id === page.id ? pageDrop.after ? 'after' : 'before' : undefined}
           onContextMenu={event => {
             event.preventDefault()
             event.stopPropagation()
@@ -348,6 +349,28 @@ const PageListView = memo(function PageListView({
             event.preventDefault()
             event.stopPropagation()
             openRowContextMenu(page.id, event.currentTarget, 'button.page-divider')
+          }}
+          onDragStart={event => {
+            if (!canMutatePages() || !commitPendingEdits(editor) || !canMutatePages()) { event.preventDefault(); return }
+            setHoverPage(null)
+            dragging.current = { id: page.id, session: editor.sessionGeneration, document: editor.state.doc.id }
+            event.dataTransfer.setData('application/x-forma-page', page.id); event.dataTransfer.effectAllowed = 'move'
+          }} onDragEnd={() => { dragging.current = null; setPageDrop(null) }}
+          onDragOver={event => {
+            if (!dragging.current || !valid(dragging.current)) return
+            const box = event.currentTarget.getBoundingClientRect()
+            event.preventDefault()
+            event.dataTransfer.dropEffect = 'move'
+            setPageDrop({ id: page.id, after: event.clientY > box.y + box.height / 2 })
+          }}
+          onDragLeave={event => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setPageDrop(current => current?.id === page.id ? null : current) }}
+          onDrop={event => {
+            event.preventDefault(); const payload = dragging.current; dragging.current = null; setPageDrop(null)
+            if (!payload || !valid(payload) || payload.id === page.id || !canMutatePages() ||
+                !commitPendingEdits(editor) || !valid(payload) || !canMutatePages()) return
+            const after = event.clientY > event.currentTarget.getBoundingClientRect().y + event.currentTarget.getBoundingClientRect().height / 2
+            const at = editor.state.doc.pages.findIndex(value => value.id === page.id)
+            editor.reorderPage(payload.id, after ? editor.state.doc.pages[at + 1]?.id : page.id)
           }}>
           <button type="button" className="page-divider" role="separator" aria-label={locale === 'en' ? 'Page divider' : '页面分隔符'}
             title={locale === 'en' ? 'Page divider' : '页面分隔符'} onDoubleClick={() => { if (!devLock) onRename(page.id) }} />
@@ -583,12 +606,14 @@ const PageListView = memo(function PageListView({
         return items.map(item => <button key={item} type="button" role="menuitem"
           data-page-menu-action={item} data-page-command={item}
           disabled={
-            (item === 'rename' && menuTargets.length !== 1) ||
+            (item === 'rename' && (devLock || !canMutatePages() || menuTargets.length !== 1)) ||
+            (item === 'duplicate' && (devLock || !canMutatePages())) ||
             (item === 'add-divider' && (devLock || !canMutatePages())) ||
             (item === 'export-page' && (pageDivider(target) || !(target.children.length > 0))) ||
-            (item === 'move-up' && !canMoveUp) ||
-            (item === 'move-down' && !canMoveDown) ||
-            (item === 'delete' && real.every(page => deleteTargets.has(page.id)))
+            (item === 'move-up' && (devLock || !canMutatePages() || !canMoveUp)) ||
+            (item === 'move-down' && (devLock || !canMutatePages() || !canMoveDown)) ||
+            (item === 'move-to-top' && (devLock || !canMutatePages())) ||
+            (item === 'delete' && (devLock || !canMutatePages() || real.every(page => deleteTargets.has(page.id))))
           } onClick={() => run(item)}>{label(item)}</button>)
       })()}
     </div>, document.body)}

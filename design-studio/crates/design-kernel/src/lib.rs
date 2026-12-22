@@ -54,6 +54,7 @@ mod heic_decode;
 pub mod heic_export;
 pub mod noise_fill;
 pub mod sketch_fade;
+mod sketch_keys;
 pub mod svg_gradient;
 mod zoom_support;
 #[cfg(all(not(target_arch = "wasm32"), feature = "video-export"))]

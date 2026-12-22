@@ -255,3 +255,9 @@ test('zoom refine schedule traces stay numeric and a release bit is not a payloa
   {refineCohort:4,refineTrace:14,refineBatch:8,refinePriority:3,refineRelease:0})
  assert.deepEqual(sanitizeFields({refineCohort:5,refineTrace:15,refineBatch:9,refinePriority:4,refineRelease:1}),{})
 })
+
+test('cold image transfer timing keeps only bounded scalars, including fractional milliseconds', () => {
+  const fields = { imageUploadCount: 1, imageMipLevel: 3, imageUploadWallMs: 4.125 }
+  assert.deepEqual(sanitizeFields({ ...fields, imageKey: 'secret', uri: 'private' }), fields)
+  assert.deepEqual(sanitizeFields({ imageUploadCount: 2, imageMipLevel: -1, imageUploadWallMs: Infinity }), {})
+})

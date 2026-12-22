@@ -456,11 +456,13 @@ export type PrototypeState = {
     changeToReverts?: Array<{ stateKey: string; revertTo: string }>
     /** Synthesized `set-visibility` revert baselines for clean navigation unwind. */
     visibilityReverts?: Array<{ targetId: string; visible: boolean }>
+    /** Exact overlays opened by this maintained hold so end closes only them, never stacked click overlays. */
+    overlayCloses?: Array<{ token: number; targetId: string }>
   }[]>
   /** Controlled external URL awaiting explicit user confirmation in PrototypePlayer. */
   pendingLink?: PrototypePendingLink
   overlayPositions?: ((OverlayPosition & { sketchSource?: string; sketchAnchor?: Bounds; motion?: SketchOverlayMotion
-    sketchHold?: 'while-hovering' | 'while-pressing'; figmaHold?: 'while-hovering' | 'while-pressing'; toggle?: boolean; triggerId?: string; triggerAnchor?: Bounds }) | undefined)[]
+    sketchHold?: 'while-hovering' | 'while-pressing'; figmaHold?: 'while-hovering' | 'while-pressing'; overlayToken?: number; toggle?: boolean; triggerId?: string; triggerAnchor?: Bounds }) | undefined)[]
   navigation?: { serial: number; preserveScroll: boolean }
   scrollTarget?: string
   scrollRequest?: number
@@ -1266,6 +1268,7 @@ export function endPrototypeMaintainedTrigger(
   state: PrototypeState,
   id: string,
   trigger: 'while-hovering' | 'while-pressing',
+  input?: { animationTimeMs?: Record<string, number> },
 ): PrototypeState {
   // The same hover/press trigger navigates permanently to a screen, but
   // presents a Sketch overlay only for the lifetime of that gesture.
@@ -1321,7 +1324,26 @@ export function endPrototypeMaintainedTrigger(
   // the active `while-pressing` entry instead of reverting now and later letting
   // `pointerup` snap back into a deadlocked Hover state.
   const actionsToRun: Array<{ execId: string; actions: PrototypeAction[] }> = []
+  let closedTargetedOverlay = false
   for (const { key, entry } of entries) {
+    if (entry.overlayCloses?.length) {
+      for (const close of entry.overlayCloses) {
+        let slot = current.overlayPositions?.findIndex(pos => pos?.overlayToken === close.token) ?? -1
+        if (slot < 0) {
+          slot = current.overlays.findIndex((overlayId, idx) =>
+            overlayId === close.targetId &&
+            current.overlayPositions?.[idx]?.triggerId === key &&
+            current.overlayPositions?.[idx]?.figmaHold === trigger,
+          )
+        }
+        if (slot >= 0) {
+          const [removedOverlay] = current.overlays.splice(slot, 1)
+          current.overlayPositions?.splice(slot, 1)
+          if (removedOverlay) unwindMaintainedInteractions(doc, current, [removedOverlay])
+          closedTargetedOverlay = true
+        }
+      }
+    }
     let remainingActions = entry.endActions
     if (trigger === 'while-hovering' && entry.changeToReverts?.length && current.maintainedInteractions) {
       const handedOffTargets = new Set<string>()
@@ -1363,8 +1385,9 @@ export function endPrototypeMaintainedTrigger(
         : ownerNodeId ?? (entry.ownerKey && liveDoc.nodes[entry.ownerKey] ? entry.ownerKey : key)
     actionsToRun.push({ execId, actions: remainingActions })
   }
+  if (closedTargetedOverlay) current.eventCount = (current.eventCount ?? 0) + 1
   for (const { execId, actions } of actionsToRun) {
-    current = prototypeEvent(doc, current, execId, trigger, { trigger, actions })
+    current = prototypeEvent(doc, current, execId, trigger, { trigger, actions }, input)
   }
   return current
 }
@@ -1422,7 +1445,7 @@ export function prototypeEvent(
   id: string,
   trigger: Interaction['trigger'],
   only?: Interaction,
-  input?: { key?: string },
+  input?: { key?: string; animationTimeMs?: Record<string, number> },
 ): PrototypeState {
   if ((state.eventCount ?? 0) >= 1024) throw new Error('Prototype preview event budget exceeded; restart preview to reset')
   const next = structuredClone(state)
@@ -1454,6 +1477,7 @@ export function prototypeEvent(
     const synthesizedEndActions: PrototypeAction[] = []
     const synthesizedChangeToReverts: Array<{ stateKey: string; revertTo: string }> = []
     const synthesizedVisibilityReverts: Array<{ targetId: string; visible: boolean }> = []
+    const synthesizedOverlayCloses: Array<{ token: number; targetId: string }> = []
     const ownerKeyForHold = resolveNodeInstanceOwnerKey(initialLiveDoc, id)
     const execute = (actions: PrototypeAction[]) => { for (const authored of actions) {
       tick(budget)
@@ -1686,10 +1710,14 @@ export function prototypeEvent(
               serial: nextSerial,
             }
           } else if (a.kind === 'pause-animation') {
+            const liveTime = input?.animationTimeMs?.[clipId]
+            const resolvedTime = prev?.status === 'playing' && typeof liveTime === 'number' && Number.isFinite(liveTime)
+              ? Math.max(0, liveTime)
+              : (prev?.timeMs ?? 0)
             animMap[clipId] = {
               clipId,
               status: 'paused',
-              timeMs: prev?.timeMs ?? 0,
+              timeMs: resolvedTime,
               serial: nextSerial,
             }
           } else {
@@ -1773,23 +1801,26 @@ export function prototypeEvent(
           const triggerAnchor = boundsRelativeToFrame(initialLiveDoc, id, triggerRoot) ??
             boundsRelativeToFrame(initialLiveDoc, id, next.current)
           const figmaHold = !only && (trigger === 'while-hovering' || trigger === 'while-pressing') ? trigger : undefined
-          next.overlays.push(a.target!)
-          const position = resolveFigOverlayPosition(doc, a.target!, a.overlayPosition)
+          const overlayToken = serial
+          const targetId = a.target ?? ''
+          next.overlays.push(targetId)
+          const position = resolveFigOverlayPosition(doc, targetId, a.overlayPosition)
           const placedPosition = position
-            ? { ...position, triggerId: id, ...(triggerAnchor ? { triggerAnchor } : {}), ...(figmaHold ? { figmaHold } : {}) }
+            ? { ...position, overlayToken, triggerId: id, ...(triggerAnchor ? { triggerAnchor } : {}), ...(figmaHold ? { figmaHold } : {}) }
             : undefined
           ;(next.overlayPositions ??= []).push(
             placedPosition
               ? (motion ? { ...placedPosition, motion } : placedPosition)
               : (motion || figmaHold)
-                ? { origin: 'center', padding: 0, background: true, ...(motion ? { motion } : {}), triggerId: id, ...(triggerAnchor ? { triggerAnchor } : {}), ...(figmaHold ? { figmaHold } : {}) }
+                ? { origin: 'center', padding: 0, background: true, overlayToken, ...(motion ? { motion } : {}), triggerId: id, ...(triggerAnchor ? { triggerAnchor } : {}), ...(figmaHold ? { figmaHold } : {}) }
                 : undefined,
           )
           next.transitionTarget = 'overlay'
           next.transitionSerial = serial
-          // #3153: `while-hovering` and `while-pressing` close the overlay when the gesture ends.
+          // #3153 / #5057: `while-hovering` and `while-pressing` close ONLY the
+          // overlay they opened when the gesture ends, never popping stacked modals.
           if (!only && (trigger === 'while-hovering' || trigger === 'while-pressing') && !e.endActions?.length) {
-            synthesizedEndActions.push({ kind: 'close-overlay' })
+            synthesizedOverlayCloses.push({ token: overlayToken, targetId })
           }
           break
         }
@@ -1829,6 +1860,7 @@ export function prototypeEvent(
             const mergedBase = resolvedOverride
               ? {
                   ...resolvedOverride,
+                  ...(inheritedPosition?.overlayToken !== undefined ? { overlayToken: inheritedPosition.overlayToken } : {}),
                   ...(inheritedPosition?.triggerId ? { triggerId: inheritedPosition.triggerId } : {}),
                   ...(inheritedPosition?.triggerAnchor ? { triggerAnchor: inheritedPosition.triggerAnchor } : {}),
                   ...(inheritedPosition?.figmaHold ? { figmaHold: inheritedPosition.figmaHold } : {}),
@@ -1994,7 +2026,7 @@ export function prototypeEvent(
     execute(e.actions)
     if (!only && (trigger === 'while-hovering' || trigger === 'while-pressing')) {
       const endActions = e.endActions?.length ? e.endActions : synthesizedEndActions
-      if (endActions.length) {
+      if (endActions.length || synthesizedOverlayCloses.length) {
         const list = ((next.maintainedInteractions ??= {})[id] ??= [])
         const filtered = list.filter(entry => entry.trigger !== trigger)
         filtered.push({
@@ -2003,6 +2035,7 @@ export function prototypeEvent(
           ...(ownerKeyForHold ? { ownerKey: ownerKeyForHold } : {}),
           ...(synthesizedChangeToReverts.length ? { changeToReverts: structuredClone(synthesizedChangeToReverts) } : {}),
           ...(synthesizedVisibilityReverts.length ? { visibilityReverts: structuredClone(synthesizedVisibilityReverts) } : {}),
+          ...(synthesizedOverlayCloses.length ? { overlayCloses: structuredClone(synthesizedOverlayCloses) } : {}),
         })
         next.maintainedInteractions[id] = filtered
       }

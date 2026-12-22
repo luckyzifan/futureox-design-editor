@@ -21,8 +21,9 @@ export function parseFigStrokeCap(cap: unknown): { cap: Stroke['cap']; endMarker
     case 'TRIANGLE_FILLED':
     case 'TRIANGLE_ARROW':
     case 'TRIANGLE_OPEN':
-    case 'REVERSED_TRIANGLE':
       return { cap: 'butt', endMarker: 'triangle' }
+    case 'REVERSED_TRIANGLE':
+      return { cap: 'butt', endMarker: 'reversed-triangle' }
     case 'DIAMOND_FILLED':
     case 'DIAMOND_OPEN':
     case 'DIAMOND_EMPTY':

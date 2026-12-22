@@ -4,6 +4,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { electronAppDirectory, normalizeElectronAppPath } from './lib/electron-app-path.mjs'
+import { ensureEditorLayout, selectNodeExportFormat } from './lib/export-panel-controls.mjs'
 import { inflateSync } from 'node:zlib'
 import { assertCurrentDesktopBuild } from './build-inputs.mjs'
 import { closeTestElectron, createTestScratch } from '../../../scripts/lib/test-scratch.mjs'
@@ -497,8 +498,7 @@ try {
     openItem.click(openItem, win, win.webContents)
   }, fdPath)
   await expect(page.locator('.local-home')).toHaveCount(0, { timeout: 30000 })
-  const figmaModeBtn = page.locator('.ui-mode-switch').getByRole('button', { name: 'Figma', exact: true })
-  if (await figmaModeBtn.isVisible().catch(() => false)) await figmaModeBtn.click()
+  await ensureEditorLayout(page, expect, 'figma')
   const notice = page.getByRole('button', { name: '关闭导入提示', exact: true })
   if (await notice.isVisible()) await notice.click()
   await expect(page.locator('.save-status-label')).toHaveText(/^(已自动保存到工作副本|已保存到磁盘文件|已保存)$/, { timeout: 45000 })
@@ -566,12 +566,14 @@ try {
 
     await page.getByTestId(`layer-${target.frameId}`).click({ timeout: 30000 })
     const panel = page.getByRole('region', { name: '图层导出设置', exact: true })
+    await expect(panel).toHaveAttribute('data-ui-mode', 'figma')
     const remove = panel.getByRole('button', { name: /^删除导出设置/ })
     while (await remove.count()) await remove.first().click()
     await panel.getByRole('button', { name: '添加图层导出设置', exact: true }).click()
-    await panel.getByLabel('导出格式 1', { exact: true }).selectOption('png')
+    await selectNodeExportFormat(page, panel, expect, 'png')
     const scaleField = panel.getByRole('spinbutton', { name: '导出倍率 1', exact: true })
     const exportBtn = panel.getByRole('button', { name: `导出 ${target.frameName}`, exact: true })
+    await exportBtn.waitFor({ state: 'visible', timeout: 15000 })
 
     const exports = {}
     for (const scale of [1, 2]) {

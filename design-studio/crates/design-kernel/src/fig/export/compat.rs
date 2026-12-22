@@ -96,20 +96,16 @@ fn discard_actions(actions: &mut Vec<Action>, note: &mut bool, discarded: &mut B
         if matches!(action.kind.as_str(), "overlay" | "swap-overlay")
             && let Some(pos) = action.overlay_position.as_mut()
         {
-            let finite_xy = pos.x.is_some_and(|x| x.is_finite() && x.abs() <= 1e7)
-                && pos.y.is_some_and(|y| y.is_finite() && y.abs() <= 1e7);
-            let representable = pos.origin == "manual"
-                && pos.padding == 0.
-                && pos.background_color.is_none()
-                && pos.background_opacity.is_none()
-                && pos.close_on_outside_click.is_none()
-                && finite_xy;
-            if !representable {
-                if pos.origin == "manual" && finite_xy {
+            if !super::overlay::overlay_position_representable(pos) {
+                if pos.origin == "manual"
+                    && pos.x.is_some_and(|x| x.is_finite() && x.abs() <= 1e7)
+                    && pos.y.is_some_and(|y| y.is_finite() && y.abs() <= 1e7)
+                {
                     pos.padding = 0.;
-                    pos.background_color = None;
-                    pos.background_opacity = None;
-                    pos.close_on_outside_click = None;
+                } else if super::overlay::fig_overlay_origin(&pos.origin).is_some()
+                    && pos.origin != "manual"
+                {
+                    pos.padding = 0.;
                 } else {
                     action.overlay_position = None;
                 }

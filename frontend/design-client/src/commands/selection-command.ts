@@ -90,7 +90,7 @@ export function indexSelection(doc: DesignDocument, selected: readonly string[],
 function assertPositionable(doc: DesignDocument, index: SelectionIndex) {
   for (const id of index.ids) {
     const n = doc.nodes[id], parent = doc.nodes[index.parents.get(id)!]
-    if (activeLayout(parent) && !n.sizing?.absolute)
+    if (activeLayout(parent) && !n.sizing?.absolute && n.kind !== 'slice')
       reject('auto_layout_position', 'Auto-layout flow children must be positioned through layout controls')
   }
 }

@@ -1,6 +1,6 @@
 import { expect,it } from 'vitest'
 import { Editor } from '../../engine'
-import { blank,node,paint } from '../../model'
+import { blank,node,paint,validateDocument } from '../../model'
 import { encodePngDataUri } from '../../png-rgba'
 import { setSketchNodeBinding,readSketchNodeBinding } from '../../sketch-node-bindings'
 import { export_sketch_json,import_sketch_json } from '../../generated/design-kernel/design_kernel'
@@ -22,7 +22,9 @@ it.each(['native-model','actual-sketch-archive','cold-fd'] as const)('bitmap ide
  b.name='Bitmap';f.name='Image-filled shape';b.fills=[{...paint('#ffffff','image'),image,fit:'stretch'}];f.fills=[{...paint('#ffffff','image'),image}]
  source.nodes[b.id]=b;source.nodes[f.id]=f;source.pages[0].children=[b.id,f.id]
  setSketchNodeBinding(source,b,'sketchSourceBitmap','true')
- const doc=mode==='native-model'?source: mode==='cold-fd'?decodeDocumentBinary(encodeDocumentBinary(source)):parseDocumentJson(import_sketch_json(export_sketch_json(JSON.stringify(source)))).document
+ const doc = mode === 'native-model' ? source : validateDocument(mode === 'cold-fd'
+   ? decodeDocumentBinary(encodeDocumentBinary(source))
+   : parseDocumentJson<{ document: unknown }>(import_sketch_json(export_sketch_json(JSON.stringify(source)))).document)
  const bmp=Object.values(doc.nodes).find(n=>n.name==='Bitmap')!,shape=Object.values(doc.nodes).find(n=>n.name==='Image-filled shape')!
  expect(readSketchNodeBinding(doc,bmp,'sketchSourceBitmap')).toBe('true')
  expect(readSketchNodeBinding(doc,shape,'sketchSourceBitmap')).not.toBe('true')

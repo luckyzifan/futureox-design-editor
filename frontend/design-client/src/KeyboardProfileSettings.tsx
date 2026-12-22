@@ -5,7 +5,7 @@ import { AppSelect } from './AppSelect'
 import { desktopBridge } from './desktop'
 import { formatShortcutCombo, recordSketchCommandBar, shortcutBindings, shortcutLabel, shortcutPlatform, toolShortcutLabel, type ShortcutAction } from './shortcut-profiles'
 import { shortcutPreference, useShortcutProfile, useShortcutProfileMode, type ShortcutProfileMode } from './shortcut-preference'
-import { applyShortcutOverride, recordShortcutCombo, resetShortcutOverride, shortcutConflictCommand } from './shortcut-customization'
+import { applyShortcutOverride, recordShortcutCombo, reservedShortcutLabel, resetShortcutOverride, shortcutConflictCommand } from './shortcut-customization'
 import { shortcutReferenceTitle } from './ShortcutReference'
 import { localizedToolCommands } from './tool-registry'
 
@@ -113,7 +113,10 @@ export function KeyboardProfileSettings() {
   const visibleRows = useMemo(() => rows.filter(row => !normalizedQuery ||
     row.label.toLowerCase().includes(normalizedQuery) || row.command.includes(normalizedQuery) ||
     row.keys.some(key => key.toLowerCase().includes(normalizedQuery))), [rows, normalizedQuery])
-  const labelFor = (command: string) => rows.find(row => row.command === command)?.label ?? command
+  const labelFor = (command: string) =>
+    rows.find(row => row.command === command)?.label
+    ?? reservedShortcutLabel(command, locale)
+    ?? shortcutReferenceTitle(command as ShortcutAction, locale, tools, uiMode)
   const beginEdit = (command: string, trigger?: HTMLElement | null) => {
     editReturn.current = trigger ?? null
     setEditing(command)
@@ -204,14 +207,14 @@ export function KeyboardProfileSettings() {
             data-customized={row.overridden || undefined}>
             <span className="keyboard-shortcut-name">{row.label}</span>
             <span className="keyboard-shortcut-keys">{row.keys.join(' / ') || '—'}</span>
-            <button type="button" className="keyboard-shortcut-edit" data-testid={`shortcut-edit-${row.command}`}
+            {row.command !== 'opacity-digit' && <button type="button" className="keyboard-shortcut-edit" data-testid={`shortcut-edit-${row.command}`}
               data-shortcut-recorder={isEditing ? row.command : undefined}
               aria-label={`${local.edit} ${row.label}`}
               onClick={event => beginEdit(row.command, event.currentTarget)}
               onBlur={() => { if (editing === row.command) endEdit(false) }}
               onKeyDown={event => { if (isEditing) handleRecordKey(event, row.command) }}>
               {isEditing ? local.recording : local.edit}
-            </button>
+            </button>}
             {row.overridden && <button type="button" className="keyboard-shortcut-reset"
               data-testid={`shortcut-reset-${row.command}`} aria-label={`${local.resetCommand} ${row.label}`}
               onClick={() => { resetShortcutOverride(row.command); setError(null) }}>{local.reset}</button>}

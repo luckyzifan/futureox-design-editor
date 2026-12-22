@@ -2806,10 +2806,20 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
   const __actionContext = (function () {
     const raw = typeof __pluginMeta === 'object' && __pluginMeta && __pluginMeta.actionContext && typeof __pluginMeta.actionContext === 'object'
       ? Object.assign({}, __pluginMeta.actionContext) : null
-    if (__selectionEvent) return {
-      document: __doc,
-      oldSelection: __selectionEvent.oldIds.map(id => __doc.getLayerWithID(id)).filter(Boolean),
-      newSelection: __doc.selectedLayers.layers,
+    if (__selectionEvent) {
+      // Native Sketch selection actions use objectID(), but keep the existing
+      // modern wrappers/ids so mixed legacy and DOM plugins remain compatible.
+      const actionLayer = function (layer) {
+        if (layer && typeof layer.objectID !== 'function') {
+          Object.defineProperty(layer, 'objectID', { value: function () { return layer.id } })
+        }
+        return layer
+      }
+      return {
+        document: __doc,
+        oldSelection: __selectionEvent.oldIds.map(id => __doc.getLayerWithID(id)).filter(Boolean).map(actionLayer),
+        newSelection: __doc.selectedLayers.layers.map(actionLayer),
+      }
     }
     if (!raw) return { document: __doc, oldSelection: [], newSelection: __doc.selectedLayers.layers }
     if (Array.isArray(raw.exports)) {

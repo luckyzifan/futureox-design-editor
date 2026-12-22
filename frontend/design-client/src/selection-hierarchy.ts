@@ -213,6 +213,23 @@ export function sketchDeleteSuccessor(document: DesignDocument, page: string, de
   return [...new Set(chosen)]
 }
 
+/** Sketch 2026.4.2 (#5047): when canvas focus is on a single child inside a
+ * top-level plain group, unmodified Escape clears the selection instead of
+ * walking back to the parent group. Nested groups, frames, components, boolean
+ * groups, and multi-selection keep selectParent behavior. */
+export function sketchCanvasEscapeClearsSelection(
+  document: DesignDocument,
+  page: string,
+  selection: readonly string[],
+  parents: ParentMap = allParents(document),
+): boolean {
+  if (selection.length !== 1) return false
+  const parentId = parents.get(selection[0])
+  if (!parentId || parentId === page || parents.get(parentId) !== page) return false
+  const parent = projectedNode(document, parentId)
+  return !!parent && parent.kind === 'group' && !parent.component && !parent.instance && !parent.componentSet && !parent.booleanOperation
+}
+
 export function navigateSelection(document: DesignDocument, page: string, selection: readonly string[],
   action: 'children' | 'parent' | 'next' | 'previous', parents: ParentMap = allParents(document), sketch = false): string[] | null {
   const sketchSiblings = sketch && (action === 'next' || action === 'previous')
