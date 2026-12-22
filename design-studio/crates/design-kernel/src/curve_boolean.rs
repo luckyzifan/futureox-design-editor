@@ -920,6 +920,61 @@ fn container_operand(
     Ok((path, node.transform, evenodd))
 }
 
+/// Union visible descendant silhouettes into a plain group's local coordinate
+/// space so group-level Sketch Liquid Glass / backdrop effects fuse child
+/// layer outlines instead of rasterizing an empty path (#5149).
+pub(crate) fn group_backdrop_silhouette(
+    doc: &Document,
+    fonts: &Fonts,
+    node: &Node,
+) -> Result<LocalPaths, String> {
+    fn collect(
+        doc: &Document,
+        fonts: &Fonts,
+        container: &Node,
+        parent_rel: Transform,
+        depth: usize,
+        out: &mut Vec<(Path, Transform, bool)>,
+    ) -> Result<(), String> {
+        if depth > 64 {
+            return Ok(());
+        }
+        for child_id in container.render_children() {
+            let Some(child) = doc.nodes.get(child_id) else {
+                continue;
+            };
+            if !child.visible || child.opacity <= 0. {
+                continue;
+            }
+            let rel = parent_rel.concat(child.transform);
+            if child.kind == "group" && child.boolean_operation.is_none() {
+                collect(doc, fonts, child, rel, depth + 1, out)?;
+            } else {
+                let (mut fill, stroke) = operand_local_paths(child, fonts)?.into_pair();
+                if fill.commands.is_empty()
+                    && child.kind != "line"
+                    && crate::interop::sketch_binding(doc, child, "sketchOpenPath") == Some("true")
+                {
+                    append_open_fill_contours(&mut fill, &stroke);
+                }
+                if !fill.commands.is_empty() {
+                    out.push((fill, rel, operand_fill_even_odd(child)));
+                } else if !child.render_children().is_empty() {
+                    collect(doc, fonts, child, rel, depth + 1, out)?;
+                }
+            }
+        }
+        Ok(())
+    }
+    let mut inputs = Vec::new();
+    collect(doc, fonts, node, Transform::default(), 0, &mut inputs)?;
+    if inputs.is_empty() {
+        return Ok(LocalPaths::Uniform(Path::default()));
+    }
+    let (path, _) = union_operand_geometry(inputs)?;
+    Ok(LocalPaths::Uniform(path))
+}
+
 fn resolve_with_cache(
     doc: &mut Document,
     fonts: &Fonts,

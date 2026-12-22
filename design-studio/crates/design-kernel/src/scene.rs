@@ -1440,7 +1440,8 @@ impl Effect {
         None
     }
     fn uses_frost_capture(&self) -> bool {
-        self.kind == "glass"
+        !self.sketch_backdrop
+            && self.kind == "glass"
             && (self.glass.is_some()
                 || (self.amount == 0. && self.opacity == 0. && self.radius > 0.))
     }
@@ -2814,6 +2815,66 @@ impl Document {
     /// source receipt is that explicit declaration; it is not the absence of
     /// a color space. High-precision sRGB bitmaps may keep their source bytes
     /// in such a document. Documents without the receipt stay fail-closed.
+    /// Whether any visible descendant (directly or through non-isolating
+    /// containers / component definitions) carries a Sketch Liquid Glass or
+    /// Sketch Background Blur effect.
+    pub(crate) fn subtree_has_sketch_backdrop(&self, n: &Node) -> bool {
+        fn visit(doc: &Document, node: &Node, depth: usize) -> bool {
+            if depth > 64 {
+                return false;
+            }
+            let children = node.render_children();
+            if children.is_empty()
+                && let Some(inst) = &node.instance
+                && let Some(master) = doc.nodes.get(&inst.component_id)
+            {
+                return visit(doc, master, depth + 1);
+            }
+            for child_id in children {
+                let Some(child) = doc.nodes.get(child_id) else {
+                    continue;
+                };
+                if !child.visible || child.opacity <= 0. {
+                    continue;
+                }
+                if child
+                    .backdrop_effect()
+                    .is_some_and(|fx| fx.sketch_backdrop || fx.sketch_ramp().is_some())
+                {
+                    return true;
+                }
+                if matches!(child.blend.as_str(), "normal" | "pass-through")
+                    && child.boolean_operation.is_none()
+                    && matches!(child.kind.as_str(), "group" | "frame" | "section")
+                    && !child.effects.iter().any(|e| e.visible)
+                    && child.tint_paint().is_none()
+                    && visit(doc, child, depth + 1)
+                {
+                    return true;
+                }
+            }
+            false
+        }
+        visit(self, n, 0)
+    }
+
+    /// Document-aware backdrop passthrough check: preserves Figma's explicit
+    /// `blend: "normal"` isolation while honoring Sketch 2026.4.2 container
+    /// behavior where `blend: "normal"` groups/frames/stacks/symbol instances
+    /// never isolate child Sketch Liquid Glass or Sketch Background Blur (#5149).
+    pub(crate) fn node_passes_backdrop(&self, n: &Node) -> bool {
+        if n.passes_backdrop() {
+            return true;
+        }
+        n.blend == "normal"
+            && n.boolean_operation.is_none()
+            && matches!(n.kind.as_str(), "group" | "frame" | "section")
+            && !n.effects.iter().any(|e| e.visible)
+            && n.tint_paint().is_none()
+            && (!n.render_children().is_empty() || n.instance.is_some())
+            && self.subtree_has_sketch_backdrop(n)
+    }
+
     pub(crate) fn has_raster_assets(&self) -> bool {
         self.design_system
             .as_ref()

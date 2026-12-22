@@ -1625,12 +1625,18 @@ fn colorControlsPixel(p:vec4<f32>)->vec4<f32>{
  let encodedWorking=u(12).y>0.5;
  if(encodedWorking){straight=vec3<f32>(ccDecode(straight.r),ccDecode(straight.g),ccDecode(straight.b));}
  let local=ccRows(vec4<f32>(straight,0),13u);
- let encoded=vec3<f32>(ccEncode(local.r),ccEncode(local.g),ccEncode(local.b));
- let adjusted=ccRows(vec4<f32>(encoded,1),9u);
+ var encoded=vec3<f32>(ccEncode(local.r),ccEncode(local.g),ccEncode(local.b));
+ let brightness=u(12).w;
+ if(brightness!=0.){
+  encoded=clamp(vec3<f32>(addRN(encoded.r,brightness),addRN(encoded.g,brightness),addRN(encoded.b,brightness)),vec3<f32>(0.),vec3<f32>(1.));
+ }
+ var adjusted=ccRows(vec4<f32>(encoded,1),9u);
+ if(u(12).z>0.5){adjusted=clamp(adjusted,vec3<f32>(0.),vec3<f32>(1.));}
  let decoded=vec3<f32>(ccDecode(adjusted.r),ccDecode(adjusted.g),ccDecode(adjusted.b));
  var result=ccRows(vec4<f32>(decoded,0),16u);
  if(encodedWorking){result=vec3<f32>(ccEncode(result.r),ccEncode(result.g),ccEncode(result.b));}
- return vec4<f32>(mulRN(result.r,p.a),mulRN(result.g,p.a),mulRN(result.b,p.a),p.a);
+ let outAlpha=select(p.a,clamp(p.a,0.,1.),u(12).z>0.5);
+ return vec4<f32>(mulRN(result.r,outAlpha),mulRN(result.g,outAlpha),mulRN(result.b,outAlpha),outAlpha);
 }
 fn motionKernelTap(i:u32)->vec4<f32>{return textureLoad(sourceB,vec2<i32>(i32(i%256u),i32(i/256u)),0);}
 fn motionSample(p:vec2<f32>,tap:vec4<f32>)->vec4<f32>{

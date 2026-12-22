@@ -663,7 +663,7 @@ impl Painter<'_> {
             self.sample = None;
             return Ok(());
         }
-        if n.passes_backdrop()
+        if self.doc.node_passes_backdrop(n)
             && n.opacity == 1.
             && mask_id.is_none()
             && n.tint_paint().is_none()
@@ -852,7 +852,7 @@ impl Painter<'_> {
             return Ok(());
         }
         let mut layers = self.allocate_bundle(r)?;
-        let passthrough = n.passes_backdrop();
+        let passthrough = self.doc.node_passes_backdrop(n);
         if passthrough {
             for sample in 0..4 {
                 for y in r.y..r.bottom() {
@@ -3085,7 +3085,7 @@ impl Painter<'_> {
             && !n.effects.iter().any(|e| e.visible)
             && n.tint_paint().is_none()
             && self.inherited_tints.is_empty()
-            && !n.passes_backdrop()
+            && !self.doc.node_passes_backdrop(n)
             && !self.group_samples_backdrop(n)
             && n.render_children().iter().all(|id| {
                 !matches!(
@@ -3132,7 +3132,7 @@ impl Painter<'_> {
         }
         let mut class = self.local_regional_class(n);
         if class.bounded && n.visible && n.opacity > 0. {
-            let passes = n.passes_backdrop();
+            let passes = self.doc.node_passes_backdrop(n);
             for child in children {
                 let child = self.regional_class(child);
                 if !child.bounded {
@@ -3199,7 +3199,7 @@ impl Painter<'_> {
         }
         let (working, _) = self.regional_children(n.render_children(), output)?;
         let working = working.intersect(basis);
-        let input = if n.passes_backdrop() { working } else { output };
+        let input = if self.doc.node_passes_backdrop(n) { working } else { output };
         if let Some(fx) = n.backdrop_effect() {
             let resolved = fx.evaluated_glass();
             let samples = if let Some((shape, glass)) =
@@ -3520,7 +3520,7 @@ impl Painter<'_> {
                 target.quantize_rgba8_after_composite(shadow.rect);
             }
         }
-        if n.passes_backdrop() {
+        if self.doc.node_passes_backdrop(n) {
             target.interpolate(
                 &layer,
                 |x, y| n.opacity as f32 * clip.map_or(1., |m| m.at(x, y)),
@@ -3662,7 +3662,7 @@ impl Painter<'_> {
         };
         if self.compact_export_groups
             && !n.render_children().is_empty()
-            && !n.passes_backdrop()
+            && !self.doc.node_passes_backdrop(n)
             && !n.mask
             && self.doc.mask_child(n).is_none()
             && n.tint_paint().is_none()
@@ -3695,7 +3695,7 @@ impl Painter<'_> {
         }
         self.stats.nodes += usize::from(window.first_visit(basis));
         let mut layer = self.allocate(r)?;
-        let passthrough = n.passes_backdrop();
+        let passthrough = self.doc.node_passes_backdrop(n);
         if passthrough {
             let overlap = r.intersect(target.rect);
             if !overlap.empty() {
@@ -3910,6 +3910,23 @@ impl Painter<'_> {
                         crate::math::Point::default(),
                         false,
                     )?
+                } else if fx.sketch_backdrop && fx.kind == "glass" {
+                    // Sketch Liquid Glass uses zero blur for Clear glass (radius == 0)
+                    // and full `sketch_backdrop_sigma(scale)` for non-rect frosted glass;
+                    // never fall through to Figma's `backdrop_radius() * scale / 2.` (#5149).
+                    let sigma = fx.sketch_backdrop_sigma(scale);
+                    let copy = if let NodeWindow::OwnedBackdrop { viewport, .. } = window {
+                        let destination = effects::copy_region(target, viewport)?;
+                        let capture = std::mem::replace(target, destination);
+                        effects::copy_region(&capture, r)?
+                    } else {
+                        effects::copy_region(target, r)?
+                    };
+                    if sigma > 0. {
+                        effects::gaussian_backdrop(copy, sigma, self.compatible)?
+                    } else {
+                        copy
+                    }
                 } else if let NodeWindow::OwnedBackdrop { viewport, samples } = window {
                     // Keep the original destination pixels. The reverse pass
                     // proved the full Gaussian boundary and every ray's input.
@@ -3934,13 +3951,6 @@ impl Painter<'_> {
                         samples,
                         fx.backdrop_radius() * scale / 2.,
                     )?
-                } else if fx.sketch_backdrop && fx.kind == "glass" {
-                    let copy = effects::copy_region(target, r)?;
-                    effects::gaussian_backdrop(
-                        copy,
-                        fx.sketch_backdrop_sigma(scale),
-                        self.compatible,
-                    )?
                 } else {
                     let copy = effects::copy_region(target, r)?;
                     self.blur_filter(fx.backdrop_radius() * scale)
@@ -3960,7 +3970,10 @@ impl Painter<'_> {
                     crate::optics::GlassShape::from_node(n).zip(resolved_glass.as_ref())
                 {
                     let shade = nonzero_coverage_bounds(&fill).unwrap_or(r);
-                    let (domain, output) = if bounded && frost.is_none() {
+                    let (domain, output) = if bounded
+                        && frost.is_none()
+                        && !(fx.sketch_backdrop && fx.kind == "glass")
+                    {
                         (basis, shade)
                     } else {
                         (blurred.rect, shade.intersect(blurred.rect))

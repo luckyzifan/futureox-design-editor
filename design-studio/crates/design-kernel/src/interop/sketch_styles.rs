@@ -422,7 +422,7 @@ pub(crate) fn sketch_center_dashes(options: &Value) -> bool {
 /// 6=OpenSquare, 7=FilledSquare. Open circle/square variants approximate to their
 /// filled kernel shapes and record a lossy note; the raw source code is also
 /// preserved via `sketchSourceMarkerTypes` for lossless round-trip.
-pub(super) fn marker_of(code: i64, lossy: &mut Vec<String>) -> crate::stroke::Marker {
+pub(crate) fn marker_of(code: i64, lossy: &mut Vec<String>) -> crate::stroke::Marker {
     use crate::stroke::Marker;
     match code {
         0 => Marker::None,
@@ -774,7 +774,7 @@ pub(super) fn blend_from_code(code: u64) -> String {
     .into()
 }
 
-pub(super) fn blend_of(style: &Value) -> (f64, String) {
+pub(crate) fn blend_of(style: &Value) -> (f64, String) {
     let ctx = style.get("contextSettings").unwrap_or(&Value::Null);
     let opacity = ctx.get("opacity").and_then(Value::as_f64).unwrap_or(1.);
     let blend = match ctx.get("blendMode") {
@@ -884,7 +884,9 @@ pub(super) fn sketch_plain_group(layer: &Value) -> bool {
 pub(crate) fn legacy_sketch_group_blur(layer: &Value, style: &Value) -> bool {
     sketch_plain_group(layer)
         && style.get("blurs").and_then(Value::as_array).is_none()
-        && style.get("blur").is_some_and(sketch_blur_enabled)
+        && style.get("blur").is_some_and(|blur| {
+            sketch_blur_enabled(blur) && blur.get("type").and_then(Value::as_i64) != Some(4)
+        })
 }
 
 pub(crate) fn sketch_fixed_line_baseline(spacing: Option<i64>) -> &'static str {
