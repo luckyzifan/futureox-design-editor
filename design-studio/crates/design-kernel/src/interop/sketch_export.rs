@@ -2314,6 +2314,9 @@ fn export_layer_impl(
                     .map_err(Error::InvalidDocument)?
             }
         };
+        if let Some(source) = geometry.corner_source.as_deref() {
+            super::sketch_corner_source::attach_native_corner_points(n, source, &network)?;
+        }
         n.network = Some(network.into());
     }
     export_prepared_layer(doc, id, node, parent, images, descendants)

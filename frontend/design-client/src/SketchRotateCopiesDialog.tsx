@@ -54,11 +54,17 @@ function RotateCopies({ editor, target, onClose }: { editor: Editor; target: Ske
   const copies = Number(raw)
   const current = rotateCopiesTargetIsCurrent(editor, target)
   const valid = current && validRotateCopies(copies)
-  const center = preview && preview.target === target ? preview.center : target.center
+  const lastCenter = useRef({ target, center: target.center })
+  if (lastCenter.current.target !== target) lastCenter.current = { target, center: target.center }
+  const center = preview && preview.target === target ? preview.center : lastCenter.current.center
   const formatCoordinate = (value: number) => Number.isFinite(value) ? String(Math.round(value * 10) / 10) : ''
   const [centerXRaw, setCenterXRaw] = useState(() => formatCoordinate(center.x))
   const [centerYRaw, setCenterYRaw] = useState(() => formatCoordinate(center.y))
   const syncedCenter = useRef({ x: center.x, y: center.y })
+
+  useEffect(() => {
+    if (preview && preview.target === target) lastCenter.current = { target, center: preview.center }
+  }, [preview, target])
 
   useEffect(() => {
     if (center.x !== syncedCenter.current.x) {
@@ -84,7 +90,7 @@ function RotateCopies({ editor, target, onClose }: { editor: Editor; target: Ske
       return
     }
     const existing = getRotateCopiesPreview(editor)
-    const nextCenter = existing && existing.target === target ? existing.center : target.center
+    const nextCenter = existing && existing.target === target ? existing.center : lastCenter.current.center
     setRotateCopiesPreview(editor, { target, copies, center: nextCenter })
   }, [editor, target, copies, current])
 
@@ -139,6 +145,7 @@ function RotateCopies({ editor, target, onClose }: { editor: Editor; target: Ske
                 const parsed = parseCoordinateDraft(next)
                 if (parsed !== null) {
                   syncedCenter.current.x = parsed
+                  lastCenter.current = { target, center: { x: parsed, y: center.y } }
                   updateRotateCopiesCenter(editor, { x: parsed, y: center.y })
                 }
               }}
@@ -155,6 +162,7 @@ function RotateCopies({ editor, target, onClose }: { editor: Editor; target: Ske
                 const parsed = parseCoordinateDraft(next)
                 if (parsed !== null) {
                   syncedCenter.current.y = parsed
+                  lastCenter.current = { target, center: { x: center.x, y: parsed } }
                   updateRotateCopiesCenter(editor, { x: center.x, y: parsed })
                 }
               }}
@@ -165,6 +173,7 @@ function RotateCopies({ editor, target, onClose }: { editor: Editor; target: Ske
           {centerChanged && (
             <button type="button" className="dialog-btn" onClick={() => {
               syncedCenter.current = { x: target.center.x, y: target.center.y }
+              lastCenter.current = { target, center: target.center }
               setCenterXRaw(formatCoordinate(target.center.x))
               setCenterYRaw(formatCoordinate(target.center.y))
               updateRotateCopiesCenter(editor, target.center)

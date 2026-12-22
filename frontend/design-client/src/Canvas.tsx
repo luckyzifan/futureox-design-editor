@@ -3218,8 +3218,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         }
         return
       }
-      if (shortcut?.command === 'select-all' && mode === 'figma' && editor.state.tool === 'vector' && editor.state.selection.length === 1) {
-        const anchors = selectAllVectorAnchors(editor.state.doc.nodes[editor.state.selection[0]])
+      if (shortcut?.command === 'select-all' && (mode === 'figma' || mode === 'sketch') && editor.state.tool === 'vector' && editor.state.selection.length === 1) {
+        const anchors = selectAllVectorAnchors(editor.state.doc.nodes[editor.state.selection[0]], mode === 'sketch')
         if (anchors) {
           e.preventDefault()
           if (editor.state.busy || editor.interactionActive) return
