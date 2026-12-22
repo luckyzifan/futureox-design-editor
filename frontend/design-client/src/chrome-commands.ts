@@ -2,6 +2,8 @@
  * mounted App, not in the document model. Keyboard, native menu and ⌘K share
  * this one bridge so each chord runs exactly once. */
 export type ChromeCommand = 'toggle-ui' | 'minimize-ui' |
+  'toggle-left-sidebar' | 'toggle-right-inspector' | 'toggle-both-sidebars' |
+  'sketch-design-tab' | 'sketch-prototype-tab' |
   'show-layers-panel' | 'show-assets-panel' | 'show-libraries-panel' |
   'show-design-panel' | 'show-prototype-panel' | 'show-inspect-panel' |
   'interface-scale-in' | 'interface-scale-out' | 'interface-scale-reset' |
@@ -20,6 +22,8 @@ export function runChromeCommand(command: ChromeCommand): boolean {
 
 const chromeCommands = new Set<string>([
   'toggle-ui', 'minimize-ui',
+  'toggle-left-sidebar', 'toggle-right-inspector', 'toggle-both-sidebars',
+  'sketch-design-tab', 'sketch-prototype-tab',
   'show-layers-panel', 'show-assets-panel', 'show-libraries-panel',
   'show-design-panel', 'show-prototype-panel', 'show-inspect-panel',
   'interface-scale-in', 'interface-scale-out', 'interface-scale-reset',

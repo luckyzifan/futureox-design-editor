@@ -4,7 +4,7 @@ import { commandTitleForShortcuts } from './command-search'
 import { desktopBridge } from './desktop'
 import { FIGMA_KEYBOARD_LAYOUTS, interfacePreference, isFigmaKeyboardLayout, useInterfacePreferences, type DocumentedFigmaKeyboardLayout, type InterfaceLocale, type UiMode } from './interface-preference'
 import { AppSelect } from './AppSelect'
-import { formatShortcutCombo, shortcutBindings, shortcutPlatform, type ShortcutAction, type ShortcutBinding } from './shortcut-profiles'
+import { formatShortcutCombo, shortcutBindings, shortcutPlatform, type ShortcutAction, type ShortcutBinding, type ShortcutPlatform } from './shortcut-profiles'
 import { shortcutPreference, useShortcutProfile, useShortcutProfileMode, type ShortcutProfileMode } from './shortcut-preference'
 import { closeShortcutReference, shortcutReferenceOpen, shortcutUseKey, subscribeShortcutReference, subscribeUsedShortcuts, usedShortcutSnapshot } from './shortcut-reference-session'
 import { localizedToolCommands } from './tool-registry'
@@ -18,7 +18,8 @@ const copy = {
 } as const
 
 type ExtraRow = { command: string; zh: string; en: string; combos: readonly string[] }
-const extraRows: Partial<Record<Exclude<Tab, 'layout'>, readonly ExtraRow[]>> = {
+type ExtraRows = Partial<Record<Exclude<Tab, 'layout'>, readonly ExtraRow[]>>
+const figmaExtraRows: ExtraRows = {
   file: [
     { command: 'new', zh: '新建', en: 'New', combos: ['Mod+N'] },
     { command: 'open', zh: '打开…', en: 'Open…', combos: ['Mod+O'] },
@@ -33,6 +34,40 @@ const extraRows: Partial<Record<Exclude<Tab, 'layout'>, readonly ExtraRow[]>> = 
     { command: 'nudge-large', zh: '微调（大步长）', en: 'Nudge (large step)', combos: ['Shift+ArrowLeft', 'Shift+ArrowRight', 'Shift+ArrowUp', 'Shift+ArrowDown'] },
     { command: 'collapse-layers', zh: '折叠所有图层', en: 'Collapse layers', combos: ['Alt+L'] },
   ],
+}
+/** Sketch 2026.4.2 differs from Figma: Preview owns ⌘P, Open is ⇧⌘O, and
+ * collapse/panel chords are macOS Control combos or the Control+1/2 workspace. */
+const sketchExtraRows = (platform: ShortcutPlatform): ExtraRows => ({
+  file: [
+    { command: 'new', zh: '新建', en: 'New', combos: ['Mod+N'] },
+    { command: 'open', zh: '打开…', en: 'Open…', combos: ['Mod+Shift+O'] },
+    { command: 'save', zh: '保存', en: 'Save', combos: ['Mod+S'] },
+    { command: 'close-tab', zh: '关闭标签页', en: 'Close tab', combos: ['Mod+W'] },
+    { command: 'preview-prototype', zh: '预览原型', en: 'Preview prototype', combos: ['Mod+P'] },
+    { command: 'print-document', zh: '打印…', en: 'Print…', combos: [] },
+    { command: 'reopen-closed-tab', zh: '重新打开关闭的标签页', en: 'Reopen closed tab', combos: ['Mod+Shift+T'] },
+    { command: 'settings', zh: '设置…', en: 'Settings…', combos: ['Mod+,'] },
+  ],
+  edit: [
+    { command: 'nudge-small', zh: '微调（小步长）', en: 'Nudge (small step)', combos: ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'] },
+    { command: 'nudge-large', zh: '微调（大步长）', en: 'Nudge (large step)', combos: ['Shift+ArrowLeft', 'Shift+ArrowRight', 'Shift+ArrowUp', 'Shift+ArrowDown'] },
+    { command: 'collapse-layers', zh: '折叠所有编组', en: 'Collapse all groups', combos: platform === 'mac' ? ['Ctrl+Mod+C'] : [] },
+  ],
+  view: [
+    { command: 'toggle-ui', zh: '演示模式（显示/隐藏界面）', en: 'Presentation mode (Show/Hide UI)', combos: ['Mod+.'] },
+    { command: 'sketch-show-canvas', zh: '画布（资源视图）', en: 'Canvas (resource view)', combos: ['Ctrl+1'] },
+    { command: 'sketch-show-assets', zh: '资源视图', en: 'Assets view', combos: ['Ctrl+2'] },
+  ],
+})
+const extraRowsFor = (mode: UiMode, platform: ShortcutPlatform): ExtraRows =>
+  mode === 'sketch' ? sketchExtraRows(platform) : figmaExtraRows
+const extraCommandTitles: Readonly<Record<string, readonly [string, string]>> = {
+  'open': ['打开…', 'Open…'],
+  'print-document': ['打印…', 'Print…'],
+  'preview-prototype': ['预览原型', 'Preview prototype'],
+  'collapse-layers': ['折叠所有编组', 'Collapse all groups'],
+  'sketch-show-canvas': ['画布（资源视图）', 'Canvas (resource view)'],
+  'sketch-show-assets': ['资源视图', 'Assets view'],
 }
 const titles: Partial<Record<ShortcutAction, readonly [string, string]>> = {
   'open-shortcut-reference': ['键盘快捷键', 'Keyboard shortcuts'],
@@ -53,6 +88,7 @@ const titles: Partial<Record<ShortcutAction, readonly [string, string]>> = {
   'toggle-overview': ['显示或隐藏小地图', 'Toggle minimap'],
   'toggle-left-sidebar': ['显示或隐藏左侧图层栏', 'Toggle left sidebar'],
   'toggle-right-inspector': ['显示或隐藏右侧检查器', 'Toggle right inspector'],
+  'toggle-both-sidebars': ['显示或隐藏左右侧栏', 'Toggle left and right sidebars'],
   'show-layers-panel': ['打开图层面板', 'Open Layers panel'],
   'show-assets-panel': ['打开资源面板', 'Open Assets panel'],
   'show-libraries-panel': ['打开资源库面板', 'Open Libraries panel'],
@@ -180,6 +216,10 @@ const VIEW_COMMANDS = new Set<string>([
   'toggle-pixel-snapping',
   'toggle-left-sidebar',
   'toggle-right-inspector',
+  'toggle-both-sidebars',
+  'preview-prototype',
+  'sketch-show-canvas',
+  'sketch-show-assets',
   'show-layers-panel',
   'show-assets-panel',
   'show-libraries-panel',
@@ -216,6 +256,7 @@ export function shortcutReferenceGroup(command: string): Exclude<Tab, 'layout'> 
 export function shortcutReferenceTitle(command: ShortcutAction, locale: InterfaceLocale, tools: ReadonlyMap<string, string>, uiMode: UiMode = 'figma') {
   if (uiMode === 'sketch' && sketchTitles[command]) return sketchTitles[command]![locale === 'en' ? 1 : 0]
   if (titles[command]) return titles[command]![locale === 'en' ? 1 : 0]
+  if (extraCommandTitles[command]) return extraCommandTitles[command][locale === 'en' ? 1 : 0]
   if (command.startsWith('resize-')) {
     const [, axis, direction, large] = command.split('-')
     const zhAxis = axis === 'width' ? '宽度' : '高度'
@@ -274,6 +315,7 @@ function ShortcutDock() {
   const bindings = shortcutBindings({ profile, uiMode, platform,
     desktop: !!desktopBridge(), keyboardLayout: figmaKeyboardLayout, figmaDraw: uiMode === 'figma' && figmaDraw,
     profileExplicit: profileMode !== 'follow-layout' })
+  const extraRows = useMemo(() => extraRowsFor(uiMode, platform), [uiMode, platform])
   const extraTitle = new Map(visibleTabs.flatMap(value =>
     value === 'layout' ? [] : (extraRows[value] ?? []).map(row => [row.command, en ? row.en : row.zh] as const)))
   const needle = query.trim().toLocaleLowerCase(locale)
@@ -302,7 +344,7 @@ function ShortcutDock() {
       return title.toLocaleLowerCase(locale).includes(needle) ||
         keys.some(item => item.label.toLocaleLowerCase(locale).includes(needle))
     })
-  }, [bindings, activeTab, platform, extraTitle, needle, locale, tools, uiMode, visibleTabs])
+  }, [bindings, activeTab, platform, extraRows, extraTitle, needle, locale, tools, uiMode, visibleTabs])
   const layoutName = uiMode === 'sketch' ? 'Sketch' : 'Figma'
 
   return <section ref={dock} role="dialog" className="shortcut-reference" data-ui-mode={uiMode} data-shortcut-profile={profile} aria-label={text.title} onKeyDown={event => {
