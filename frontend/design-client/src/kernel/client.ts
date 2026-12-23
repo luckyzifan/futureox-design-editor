@@ -117,8 +117,17 @@ function shareCompiledKernelWithWorker(worker: { postMessage(message: unknown): 
     if (precompiledWasm) worker.postMessage({ command: 'wasm-module', wasmModule: precompiledWasm })
   }
 }
-const wasmHostFontSource = () =>
-  !desktopHost?.preparation && desktopHost?.fonts ? createDesktopHostFontSource(desktopHost.fonts) : undefined
+/** Production WASM lanes (the CPU tile pool, a direct render worker and the
+ * WASM preparation fallback when native preparation fails) read runtime host
+ * faces through the same `DesktopBridge.fonts` catalog. Native-prepared lanes
+ * keep their host-owned `host_fonts_v1` payload; see `wasmWorkerUsesLocalFonts`. */
+export const wasmHostFontSource = () =>
+  desktopHost?.fonts ? createDesktopHostFontSource(desktopHost.fonts) : undefined
+/** Native preparation already transfers the document's host font payload over
+ * `host_fonts_v1`. Resolve desktop catalog faces on the renderer only when the
+ * main worker actually runs a WASM path. */
+const wasmWorkerUsesLocalFonts = (nativePreparationFailed: boolean) =>
+  !desktopHost?.preparation || nativePreparationFailed
 
 /** HDR presentation is opt-in configuration, default off. Managed documents
  * retain linear computation for color correctness; this bit controls float
@@ -920,7 +929,7 @@ export class KernelClient {
       if (e.data.documentFallback === true) {
         const captured = this.synchronizationInputs.get(e.data.id)
         const serializer = this.serializeNative
-        const hostFonts = this.hostFonts
+        const hostFonts = wasmWorkerUsesLocalFonts(this.nativePreparationFailed) ? this.hostFonts : undefined
         void (async () => {
           try {
             if (!captured) throw Error('DERIVATION_CAPTURE_RETIRED')
@@ -1464,7 +1473,7 @@ export class KernelClient {
             const encoded = encode()
             serialized = typeof encoded === 'string' ? encoded : await encoded
           }
-          if (serialized !== undefined && this.hostFonts)
+          if (serialized !== undefined && wasmWorkerUsesLocalFonts(this.nativePreparationFailed) && this.hostFonts)
             localFonts = await resolveHostFontPayload(serialized, this.hostFonts, document)
           if (this.disposed || this.worker !== worker) throw new Error('渲染器已关闭')
           if (cancelled()) throw new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)

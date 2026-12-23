@@ -177,3 +177,7 @@ mod ending_truncation_tests;
 #[cfg(test)]
 #[path = "tests/typography_advanced_tests.rs"]
 mod typography_advanced_tests;
+
+#[cfg(test)]
+#[path = "tests/fallback_1263_tests.rs"]
+mod fallback_1263_tests;
