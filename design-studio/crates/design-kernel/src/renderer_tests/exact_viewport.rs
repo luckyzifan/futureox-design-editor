@@ -984,3 +984,43 @@ fn tiled_cross_level_revision_gaps_keep_older_tiles_stale_until_repaint() {
         .unwrap();
     assert_eq!(returned.rgba, fresh.render_unretained(&low).unwrap());
 }
+
+#[test]
+fn static_derived_rich_text_quantization_repaints_without_reloading_source() {
+    let font = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../frontend/design-client/public/fonts/NotoSansSC.ttf"
+    )).unwrap();
+    let document = json!({
+        "schemaVersion":4,"id":"rich-toggle","name":"rich-toggle",
+        "pages":[{"id":"p","name":"p","children":["text"],"background":"#ffffff"}],
+        "nodes":{"text":{"id":"text","kind":"text","text":"Figma 设计 · abc 123",
+            "transform":[1,0,0,1,19.375,21.125],"width":245,"height":87,"fontSize":23,
+            "fills":[{"kind":"solid","color":"#302c88"}],
+            "textRuns":[{"start":0,"end":5,"color":"#ff3300","underline":true}]}}
+    }).to_string();
+    let options = off_bucket(0.25, 0.375, 1.25, 384, 216);
+    let reference = |quantized: bool| {
+        let mut engine = Engine::new();
+        engine.load_font(&font).unwrap();
+        engine.set_text_quantization(quantized);
+        engine.load_document(&document).unwrap();
+        engine.render_unretained(&options).unwrap()
+    };
+    let expected = [reference(false), reference(true)];
+    assert_ne!(expected[0], expected[1]);
+    for initial in [false, true] {
+        let mut engine = Engine::new();
+        engine.load_font(&font).unwrap();
+        engine.set_text_quantization(initial);
+        engine.load_document(&document).unwrap();
+        let revision = engine.content_revision();
+        let source = engine.authored_document().unwrap().clone();
+        for quantized in [initial, !initial, initial, !initial] {
+            engine.set_text_quantization(quantized);
+            assert_eq!(engine.render_exact(&options).unwrap(), expected[if quantized { 1 } else { 0 }]);
+            assert_eq!(engine.authored_document(), Some(&source));
+            assert_eq!(engine.content_revision(), revision);
+        }
+    }
+}
