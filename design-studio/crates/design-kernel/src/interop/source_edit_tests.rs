@@ -200,7 +200,6 @@ fn new_source_layer_rejects_each_proven_omission_with_a_fixed_error() {
         ),
         ("polygon", "cornerRadius", json!(4.)),
         ("star", "cornerRadius", json!(4.)),
-        ("section", "radii", json!([1., 2., 3., 4.])),
         ("slice", "radii", json!([1., 2., 3., 4.])),
         (
             "rectangle",
@@ -235,7 +234,7 @@ fn new_source_layer_rejects_each_proven_omission_with_a_fixed_error() {
 }
 
 #[test]
-fn new_source_layer_allows_zero_defaults_and_rectangle_or_frame_radii() {
+fn new_source_layer_allows_zero_defaults_and_rectangle_frame_or_section_radii() {
     for kind in [
         "rectangle",
         "rect",
@@ -258,15 +257,17 @@ fn new_source_layer_allows_zero_defaults_and_rectangle_or_frame_radii() {
             node.radii = [zero; 4];
             validate_sketch_new_layer_for_source_save(&node).unwrap();
         }
-        if matches!(kind, "rectangle" | "rect" | "frame") {
+        if matches!(kind, "rectangle" | "rect" | "frame" | "section") {
             node.radii = [1., 2., 3., 4.];
             validate_sketch_new_layer_for_source_save(&node).unwrap();
-            node.smoothing = 0.6;
-            validate_sketch_new_layer_for_source_save(&node).unwrap();
-            node.smoothing = 0.;
+            if kind != "section" {
+                node.smoothing = 0.6;
+                validate_sketch_new_layer_for_source_save(&node).unwrap();
+                node.smoothing = 0.;
+            }
         }
     }
-    // Helper admission is deliberately not a claim that section kind or star
+    // Helper admission is deliberately not a claim that smoothing or star
     // innerRadius (known separate codec gaps) survive foreign interchange.
 }
 
@@ -292,7 +293,7 @@ fn new_source_guard_retains_fixed_field_precedence() {
     section.export_settings =
         serde_json::from_value(json!([{"id":"export","format":"png","scale":1.,"suffix":""}]))
             .unwrap();
-    for expected in ["smoothing", "clip", "radii", "exportSettings"] {
+    for expected in ["smoothing", "clip", "exportSettings"] {
         let error = validate_sketch_new_layer_for_source_save(&section).unwrap_err();
         assert_eq!(
             error.to_string(),
@@ -303,7 +304,6 @@ fn new_source_guard_retains_fixed_field_precedence() {
         match expected {
             "smoothing" => section.smoothing = 0.,
             "clip" => section.clip = false,
-            "radii" => section.radii = [0.; 4],
             _ => section.export_settings.clear(),
         }
     }

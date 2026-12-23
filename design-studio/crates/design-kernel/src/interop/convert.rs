@@ -1438,7 +1438,7 @@ impl<'a> Importer<'a> {
             }
         }
         let style = visual_style.as_ref();
-        if (kind == "frame"
+        if (matches!(kind, "frame" | "section")
             || class == "symbolInstance"
                 && sketch_bool(style.pointer("/corners/prefersConcentric")) == Some(true))
             && let Some(receipt) = sketch_container_corners(&mut node, style, &mut import_lossy)

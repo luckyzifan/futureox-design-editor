@@ -3449,7 +3449,8 @@ pub(super) fn export_prepared_layer(
         style.insert("colorControls".into(), color_controls);
         // Ghent renders the saved per-placement radius before its first
         // relayout. A source symbol's radius cannot describe every instance.
-        if (n.kind == "frame" && n.instance.is_none())
+        // Sections use the same container corner carrier as Frames.
+        if (matches!(n.kind.as_str(), "frame" | "section") && n.instance.is_none())
             || (class == "symbolInstance" && n.auto_corners)
         {
             let original = sketch_binding(doc, n, "sketchContainerCorners")
@@ -5781,9 +5782,9 @@ pub(super) fn sketch_layer_edit(
         // polygon/star fillet property Node.corner_radius.
         Some("cornerRadius")
     } else if old.radii != next.radii
-        && (matches!(next.kind.as_str(), "section" | "slice") || next.instance.is_some())
+        && (next.kind == "slice" || next.instance.is_some())
     {
-        // Sections, slices and instances have no supported corner carrier.
+        // Slices and instances have no supported corner carrier.
         Some("radii")
     } else if !whole_variant_set
         && old.component.as_ref().map(|c| &c.variants)
@@ -5933,9 +5934,9 @@ fn validate_sketch_new_source_layer(node: &Node, unsupported_preset: bool) -> Re
     } else if node.corner_radius != 0. && matches!(node.kind.as_str(), "polygon" | "star") {
         Some("cornerRadius")
     } else if node.radii.iter().any(|radius| *radius != 0.)
-        && (matches!(node.kind.as_str(), "section" | "slice") || node.instance.is_some())
+        && (node.kind == "slice" || node.instance.is_some())
     {
-        // Rectangles and Frames have native corner carriers.
+        // Rectangles, Frames and Sections have native corner carriers.
         Some("radii")
     } else if node.text_path.is_some() {
         Some("textPath")
