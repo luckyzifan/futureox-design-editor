@@ -98,19 +98,24 @@ async function findNoiseLutResource(targetRoot, triple, profile) {
 // Forward `--fast` (`desktop-dev`) and `--debug` (`dev`) to build-web.py so dev
 // iterations avoid full Thin LTO / single-CGU release WASM compilation.
 const wasmProfile = profile === 'debug' ? 'dev' : profile
-const kernelBuildFlags = [
-  ...(wasmProfile === 'release' ? [] : ['--profile', wasmProfile]),
-  ...(ifStale ? ['--if-stale'] : []),
-]
+// build:kernel always verifies the input fingerprint/output stamp and reuses
+// current bindings; the outer --if-stale flag still controls skipping the whole
+// desktop build above.
+const kernelBuildFlags = wasmProfile === 'release' ? [] : ['--profile', wasmProfile]
 const kernelBuildArgs = kernelBuildFlags.length
   ? ['run', 'build:kernel', '--', ...kernelBuildFlags]
   : ['run', 'build:kernel']
 // The kernel can replace an older, valid WASM in this checkout. Capture
 // the public asset only after its producer succeeds, before Vite copies it.
 const kernelBuild = runBuildCommandAsync(bun, kernelBuildArgs, path.join(core, 'frontend/design-client'))
+// Cargo takes an exclusive lock on the shared target directory. Finish the
+// WASM build before starting native Cargo so the lock cannot make the two
+// builds serialize in the wrong order or leave the renderer waiting behind a
+// native rebuild; renderer staging, host bundling and native Cargo then run
+// concurrently.
+await kernelBuild
 const identity = renderDiagnosticBuildIdentity(core, 'build', {
   sources: async () => inputs,
-  kernelReady: kernelBuild,
 })
 // 'debug' needs no flag (cargo dev profile); 'desktop-dev' and 'release' are
 // selected explicitly. Artifacts land in target/<profile>/ for all three, or

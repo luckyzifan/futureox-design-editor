@@ -7,7 +7,7 @@
   "type": "module",
   "scripts": {
     "build": "bun run build:kernel && tsc --noEmit -p tsconfig.build.json && vite build",
-    "build:kernel": "node ../../scripts/run-python.mjs ../../design-studio/scripts/build-web.py",
+    "build:kernel": "node ../../scripts/run-python.mjs ../../design-studio/scripts/build-web.py --if-stale",
     "build:kernel:reuse": "node ../../scripts/run-python.mjs ../../design-studio/scripts/build-web.py --profile desktop-dev --if-stale",
     "typecheck": "tsc --noEmit",
     "typecheck:build": "tsc --noEmit -p tsconfig.build.json",

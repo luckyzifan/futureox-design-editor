@@ -129,6 +129,9 @@ pub const BLEND_MODE_EXCLUSION: u32 = 8;
 pub const BLEND_MODE_LINEAR_BURN: u32 = 9;
 pub const BLEND_MODE_LINEAR_DODGE: u32 = 10;
 pub const BLEND_MODE_PLUS_LIGHTER: u32 = 11;
+pub const BLEND_MODE_COLOR_DODGE: u32 = 12;
+pub const BLEND_MODE_COLOR_BURN: u32 = 13;
+pub const BLEND_MODE_SOFT_LIGHT: u32 = 14;
 
 /// Blend modes handled by the native C++ kernels. `None` keeps the existing
 /// Rust paths: Normal has its own optimized kernels, Hue/Saturation/Color/
@@ -154,6 +157,9 @@ pub fn blend_mode_code(mode: BlendMode) -> Option<u32> {
             BlendMode::LinearBurn | BlendMode::PlusDarker => BLEND_MODE_LINEAR_BURN,
             BlendMode::LinearDodge => BLEND_MODE_LINEAR_DODGE,
             BlendMode::PlusLighter => BLEND_MODE_PLUS_LIGHTER,
+            BlendMode::ColorDodge => BLEND_MODE_COLOR_DODGE,
+            BlendMode::ColorBurn => BLEND_MODE_COLOR_BURN,
+            BlendMode::SoftLight => BLEND_MODE_SOFT_LIGHT,
             _ => return None,
         })
     }
@@ -173,6 +179,9 @@ fn blend_mode_from_code(code: u32) -> Option<BlendMode> {
         BLEND_MODE_LINEAR_BURN => BlendMode::LinearBurn,
         BLEND_MODE_LINEAR_DODGE => BlendMode::LinearDodge,
         BLEND_MODE_PLUS_LIGHTER => BlendMode::PlusLighter,
+        BLEND_MODE_COLOR_DODGE => BlendMode::ColorDodge,
+        BLEND_MODE_COLOR_BURN => BlendMode::ColorBurn,
+        BLEND_MODE_SOFT_LIGHT => BlendMode::SoftLight,
         _ => return None,
     })
 }
@@ -2029,13 +2038,16 @@ mod tests {
         );
     }
 
-    const SIMPLE_NATIVE_MODES: [(u32, BlendMode); 11] = [
+    const SIMPLE_NATIVE_MODES: [(u32, BlendMode); 14] = [
         (BLEND_MODE_MULTIPLY, BlendMode::Multiply),
         (BLEND_MODE_SCREEN, BlendMode::Screen),
         (BLEND_MODE_OVERLAY, BlendMode::Overlay),
         (BLEND_MODE_DARKEN, BlendMode::Darken),
         (BLEND_MODE_LIGHTEN, BlendMode::Lighten),
+        (BLEND_MODE_COLOR_DODGE, BlendMode::ColorDodge),
+        (BLEND_MODE_COLOR_BURN, BlendMode::ColorBurn),
         (BLEND_MODE_HARD_LIGHT, BlendMode::HardLight),
+        (BLEND_MODE_SOFT_LIGHT, BlendMode::SoftLight),
         (BLEND_MODE_DIFFERENCE, BlendMode::Difference),
         (BLEND_MODE_EXCLUSION, BlendMode::Exclusion),
         (BLEND_MODE_LINEAR_BURN, BlendMode::LinearBurn),
@@ -2265,16 +2277,13 @@ mod tests {
             BlendMode::Saturation,
             BlendMode::Color,
             BlendMode::Luminosity,
-            BlendMode::ColorDodge,
-            BlendMode::ColorBurn,
-            BlendMode::SoftLight,
             BlendMode::Other,
         ] {
             assert_eq!(blend_mode_code(mode), None, "{mode:?}");
         }
 
         let src = blend_test_finite_pixels(8, 0x1234_5679);
-        for code in [0u32, 12, 999, u32::MAX] {
+        for code in [0u32, 15, 999, u32::MAX] {
             let mut dst = blend_test_finite_pixels(8, 0xabcd_ef01);
             let before = dst.clone();
             assert!(!composite_pixels_over_mode(&mut dst, &src, code, 0.73));

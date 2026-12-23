@@ -2,6 +2,7 @@ name: Repository contracts and render invariants
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 concurrency:
@@ -185,6 +186,10 @@ jobs:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ hashFiles('frontend/design-desktop/bun.lock', 'frontend/design-client/bun.lock') }}
           restore-keys: bun-${{ runner.os }}-
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: design-studio
+          key: windows-2022-contracts
       - name: Check repository architecture, hygiene, and link contracts
         run: node scripts/check-repo-contracts.mjs
       - name: Check that recorded debt only falls and files respect their line budgets

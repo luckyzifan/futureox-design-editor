@@ -1956,11 +1956,14 @@ enum FutureoxBlendMode : uint32_t {
     FUTUREOX_BLEND_EXCLUSION = 8,
     FUTUREOX_BLEND_LINEAR_BURN = 9,
     FUTUREOX_BLEND_LINEAR_DODGE = 10,
-    FUTUREOX_BLEND_PLUS_LIGHTER = 11
+    FUTUREOX_BLEND_PLUS_LIGHTER = 11,
+    FUTUREOX_BLEND_COLOR_DODGE = 12,
+    FUTUREOX_BLEND_COLOR_BURN = 13,
+    FUTUREOX_BLEND_SOFT_LIGHT = 14
 };
 
 inline bool futureox_blend_mode_known(uint32_t mode) noexcept {
-    return mode >= FUTUREOX_BLEND_MULTIPLY && mode <= FUTUREOX_BLEND_PLUS_LIGHTER;
+    return mode >= FUTUREOX_BLEND_MULTIPLY && mode <= FUTUREOX_BLEND_SOFT_LIGHT;
 }
 
 inline bool blend_same_bits(float a, float b) noexcept {
@@ -2026,11 +2029,45 @@ inline float blend_scalar_channel(float b, float s, uint32_t mode, bool& retry) 
         return blend_min_checked(b, s, retry);
     case FUTUREOX_BLEND_LIGHTEN:
         return blend_max_checked(b, s, retry);
+    case FUTUREOX_BLEND_COLOR_DODGE:
+        if (b <= 0.0f) {
+            return b;
+        }
+        if (s >= 1.0f) {
+            return blend_max_checked(b, s, retry);
+        }
+        if (b > 1.0f) {
+            return b / (1.0f - s);
+        }
+        return blend_min_checked(b / (1.0f - s), 1.0f, retry);
+    case FUTUREOX_BLEND_COLOR_BURN:
+        if (b >= 1.0f) {
+            return b;
+        }
+        if (s <= 0.0f) {
+            return blend_min_checked(b, 0.0f, retry);
+        }
+        if (b < 0.0f) {
+            return 1.0f - blend_min_checked((1.0f - b) / s, 1.0f - b, retry);
+        }
+        return 1.0f - blend_min_checked((1.0f - b) / s, 1.0f, retry);
     case FUTUREOX_BLEND_HARD_LIGHT:
         if (s <= 0.5f) {
             return 2.0f * b * s;
         }
         return 1.0f - 2.0f * (1.0f - b) * (1.0f - s);
+    case FUTUREOX_BLEND_SOFT_LIGHT: {
+        if (b <= 0.0f || b >= 1.0f) {
+            return b;
+        }
+        if (s <= 0.5f) {
+            return b - (1.0f - 2.0f * s) * b * (1.0f - b);
+        }
+        const float d = b <= 0.25f
+            ? ((16.0f * b - 12.0f) * b + 4.0f) * b
+            : sqrtf(b);
+        return b + (2.0f * s - 1.0f) * (d - b);
+    }
     case FUTUREOX_BLEND_DIFFERENCE:
         return blend_abs_bits(b - s);
     case FUTUREOX_BLEND_EXCLUSION:
@@ -2140,6 +2177,7 @@ static inline blend_v4f bv_add(blend_v4f a, blend_v4f b) noexcept { return vaddq
 static inline blend_v4f bv_sub(blend_v4f a, blend_v4f b) noexcept { return vsubq_f32(a, b); }
 static inline blend_v4f bv_mul(blend_v4f a, blend_v4f b) noexcept { return vmulq_f32(a, b); }
 static inline blend_v4f bv_div(blend_v4f a, blend_v4f b) noexcept { return vdivq_f32(a, b); }
+static inline blend_v4f bv_sqrt(blend_v4f v) noexcept { return vsqrtq_f32(v); }
 static inline blend_v4f bv_abs(blend_v4f v) noexcept {
     return vreinterpretq_f32_u32(vandq_u32(vreinterpretq_u32_f32(v), vdupq_n_u32(0x7fffffffu)));
 }
@@ -2200,6 +2238,7 @@ static inline blend_v4f bv_add(blend_v4f a, blend_v4f b) noexcept { return _mm_a
 static inline blend_v4f bv_sub(blend_v4f a, blend_v4f b) noexcept { return _mm_sub_ps(a, b); }
 static inline blend_v4f bv_mul(blend_v4f a, blend_v4f b) noexcept { return _mm_mul_ps(a, b); }
 static inline blend_v4f bv_div(blend_v4f a, blend_v4f b) noexcept { return _mm_div_ps(a, b); }
+static inline blend_v4f bv_sqrt(blend_v4f v) noexcept { return _mm_sqrt_ps(v); }
 static inline blend_v4f bv_abs(blend_v4f v) noexcept {
     return _mm_and_ps(v, _mm_castsi128_ps(_mm_set1_epi32(0x7fffffff)));
 }
@@ -2283,6 +2322,7 @@ static inline blend_v4f bv_blend_channel(
     uint32_t mode,
     blend_v4m& retry
 ) noexcept {
+    const blend_v4f zero = bv_splat(0.0f);
     const blend_v4f one = bv_splat(1.0f);
     const blend_v4f two = bv_splat(2.0f);
     switch (mode) {
@@ -2303,6 +2343,28 @@ static inline blend_v4f bv_blend_channel(
         return bv_min_checked(b, s, retry);
     case FUTUREOX_BLEND_LIGHTEN:
         return bv_max_checked(b, s, retry);
+    case FUTUREOX_BLEND_COLOR_DODGE: {
+        const blend_v4f divided = bv_div(b, bv_sub(one, s));
+        const blend_v4f clamped = bv_min_checked(divided, one, retry);
+        const blend_v4f large = bv_select(bv_gt(b, one), divided, clamped);
+        const blend_v4f high_s = bv_select(
+            bv_le(one, s), bv_max_checked(b, s, retry), large
+        );
+        return bv_select(bv_le(b, zero), b, high_s);
+    }
+    case FUTUREOX_BLEND_COLOR_BURN: {
+        const blend_v4f one_minus_b = bv_sub(one, b);
+        const blend_v4f divided = bv_div(one_minus_b, s);
+        const blend_v4f positive = bv_sub(one, bv_min_checked(divided, one, retry));
+        const blend_v4f negative = bv_sub(
+            one, bv_min_checked(divided, one_minus_b, retry)
+        );
+        const blend_v4f by_backdrop = bv_select(bv_lt(b, zero), negative, positive);
+        const blend_v4f inner = bv_select(
+            bv_le(s, zero), bv_min_checked(b, zero, retry), by_backdrop
+        );
+        return bv_select(bv_le(one, b), b, inner);
+    }
     case FUTUREOX_BLEND_HARD_LIGHT: {
         const blend_v4m low = bv_le(s, bv_splat(0.5f));
         const blend_v4f lo = bv_mul(bv_mul(two, b), s);
@@ -2311,6 +2373,35 @@ static inline blend_v4f bv_blend_channel(
             bv_mul(bv_mul(two, bv_sub(one, b)), bv_sub(one, s))
         );
         return bv_select(low, lo, hi);
+    }
+    case FUTUREOX_BLEND_SOFT_LIGHT: {
+        const blend_v4f two_s = bv_mul(two, s);
+        const blend_v4f low = bv_sub(
+            b,
+            bv_mul(
+                bv_mul(bv_sub(one, two_s), b),
+                bv_sub(one, b)
+            )
+        );
+        const blend_v4f poly = bv_mul(
+            bv_add(
+                bv_mul(bv_sub(bv_mul(bv_splat(16.0f), b), bv_splat(12.0f)), b),
+                bv_splat(4.0f)
+            ),
+            b
+        );
+        const blend_v4f d = bv_select(
+            bv_le(b, bv_splat(0.25f)), poly, bv_sqrt(b)
+        );
+        const blend_v4f high = bv_add(
+            b, bv_mul(bv_sub(two_s, one), bv_sub(d, b))
+        );
+        const blend_v4f branch = bv_select(
+            bv_le(s, bv_splat(0.5f)), low, high
+        );
+        return bv_select(
+            bv_or(bv_le(b, zero), bv_le(one, b)), b, branch
+        );
     }
     case FUTUREOX_BLEND_DIFFERENCE:
         return bv_abs(bv_sub(b, s));

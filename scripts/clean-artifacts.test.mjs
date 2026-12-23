@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 import {
   cleanRepositoryArtifacts,
   DEFAULT_ARTIFACT_PATHS,
+  discoverCargoIncrementalTargets,
   GENERATED_KERNEL_PATHS,
   resolveContainedArtifactPath,
 } from './clean-artifacts.mjs'
@@ -102,6 +103,44 @@ test('resolveContainedArtifactPath and cleanRepositoryArtifacts enforce strict r
     cleanRepositoryArtifacts(repo),
     /symbolic link/,
   )
+  assert.equal(await readFile(path.join(outside, 'keep.txt'), 'utf8'), 'do-not-delete')
+})
+
+test('incremental cleanup removes only cargo incremental caches and preserves compiled dependencies', async t => {
+  const { repo, outside } = await makeTempRepo(t)
+  const cached = [
+    'design-studio/target/desktop-dev/incremental/crate/cache.bin',
+    'design-studio/target/wasm32-unknown-unknown/desktop-dev/incremental/kernel/cache.bin',
+    'design-studio/target/aarch64-apple-darwin/desktop-dev/incremental/cross/cache.bin',
+  ]
+  const keep = [
+    'design-studio/target/desktop-dev/deps/libfutureox.rlib',
+    'design-studio/target/wasm32-unknown-unknown/desktop-dev/deps/libkernel.rlib',
+    'design-studio/target/aarch64-apple-darwin/desktop-dev/deps/libcross.rlib',
+  ]
+  for (const rel of [...cached, ...keep]) {
+    const full = path.join(repo, rel)
+    await mkdir(path.dirname(full), { recursive: true })
+    await writeFile(full, 'cache')
+  }
+  const expected = [
+    'design-studio/target/aarch64-apple-darwin/desktop-dev/incremental',
+    'design-studio/target/desktop-dev/incremental',
+    'design-studio/target/wasm32-unknown-unknown/desktop-dev/incremental',
+  ]
+  assert.deepEqual(await discoverCargoIncrementalTargets(repo), expected)
+  const dry = await cleanRepositoryArtifacts(repo, { incremental: true, dryRun: true })
+  assert.deepEqual(dry.removed, expected)
+  for (const rel of cached) await access(path.join(repo, rel))
+  const run = await cleanRepositoryArtifacts(repo, { incremental: true })
+  assert.deepEqual(run.removed, expected)
+  for (const rel of cached) await assert.rejects(access(path.join(repo, rel)), { code: 'ENOENT' })
+  for (const rel of keep) await access(path.join(repo, rel))
+  assert.deepEqual(await discoverCargoIncrementalTargets(repo), [])
+
+  await mkdir(path.join(repo, 'design-studio/target/desktop-dev'), { recursive: true })
+  await symlink(outside, path.join(repo, 'design-studio/target/desktop-dev/incremental'))
+  await assert.rejects(cleanRepositoryArtifacts(repo, { incremental: true, dryRun: true }), /symbolic link/)
   assert.equal(await readFile(path.join(outside, 'keep.txt'), 'utf8'), 'do-not-delete')
 })
 
