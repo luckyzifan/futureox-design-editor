@@ -1,4 +1,5 @@
 /** Source-only fixtures. Not run in this candidate. Install alongside core. */
+import {Buffer,constants as bufferConstants} from 'node:buffer'
 import {test,expect,vi,afterEach} from 'vitest'
 import {blank,node,paint,stroke,effect,defaultTextStyle,validateDocument} from './model'
 import {defaultColorSettings} from './color'
@@ -8,7 +9,13 @@ guardPurePlanner()
 import {PROPERTY_PREFIX} from './property-clipboard'
 import {captureNodeGraph,serializeNodePacket,parsePortablePacket,planNodePaste,serializePropertyPacket,parsePropertyPacket,planPropertyPaste,MAX_PACKET_BYTES,MAX_NODE_ROOTS,MAX_PROPERTY_TARGETS} from './clipboard-core'
 function fixture(){const document=blank(),a=node('rectangle',10,20,30,40);document.nodes[a.id]=a;document.pages[0].children=[a.id];return {document,a}}
-afterEach(()=>vi.unstubAllGlobals())
+async function freshClipboardWithHostBudget(memoryBytes:number){
+ const previous=Object.getOwnPropertyDescriptor(globalThis,'window')
+ Object.defineProperty(globalThis,'window',{configurable:true,writable:true,value:{coreDesktop:{documentCapacity:Object.freeze({memoryBytes}),resourceBudget:Object.freeze({memoryBytes,diskAvailableBytes:64*1024**3,diskTotalBytes:128*1024**3})}}})
+ vi.resetModules()
+ try{return await import('./clipboard-core')}finally{if(previous)Object.defineProperty(globalThis,'window',previous);else Reflect.deleteProperty(globalThis,'window')}
+}
+afterEach(()=>{vi.unstubAllGlobals();vi.resetModules()})
 test('export closure excludes unrelated text, page and font; capture is detached',()=>{
  const {document,a}=fixture(),secret=node('text',0,0,5,5);secret.text='PRIVATE_NOT_SELECTED';document.nodes[secret.id]=secret;document.pages[0].children.push(secret.id)
  const encoded=serializeNodePacket(document,[a.id,a.id]);expect(encoded).not.toContain(secret.text);expect(encoded).not.toContain(secret.id)
@@ -27,11 +34,10 @@ test('ancestor normalization and explicit page-root here/inPlace preserve input'
 test.each(['sourceSession','owner','grant','url','handle'])('portable envelope rejects %s capability/indirection',key=>{
  const {document,a}=fixture(),packet=JSON.parse(serializeNodePacket(document,[a.id]));packet[key]='forged';expect(()=>parsePortablePacket(JSON.stringify(packet))).toThrow()
 })
-test('reject cyclic ownership, duplicate roots, deep unknown fields and bytes before native admission',()=>{
+test('reject cyclic ownership, duplicate roots and deep unknown fields before native admission',()=>{
  const {document,a}=fixture(),packet=JSON.parse(serializeNodePacket(document,[a.id]))
  packet.roots.push(a.id);expect(()=>parsePortablePacket(JSON.stringify(packet))).toThrow();packet.roots.pop()
  packet.document.nodes[a.id].children=[a.id];expect(()=>parsePortablePacket(JSON.stringify(packet))).toThrow()
- expect(()=>parsePortablePacket(' '.repeat(MAX_PACKET_BYTES+1))).toThrow(/Clipboard packet exceeds/)
  expect(()=>parsePortablePacket('{"extra":'+ '['.repeat(257)+'0'+']'.repeat(257)+'}')).toThrow(/deep/)
 })
 test('property carrier rejects hidden text, prototypes, animation and extra dictionaries',()=>{
@@ -81,8 +87,27 @@ test('actual style payload multiplied across distinct targets fails before apply
  for(let i=0;i<MAX_PROPERTY_TARGETS;i++){const n=node('rectangle',i,0,1,1);target.nodes[n.id]=n;target.pages[0].children.push(n.id);targets.push(n.id)}
  const before=JSON.stringify(target);expect(()=>planPropertyPaste(target,packet,targets)).toThrow(/expansion/);expect(JSON.stringify(target)).toBe(before)
 })
-test('packet byte budget counts UTF-8 rather than UTF-16 character length',()=>{
- expect(()=>parsePortablePacket('中'.repeat(Math.floor(MAX_PACKET_BYTES/3)+1))).toThrow(/Clipboard packet exceeds/)
+test('packet byte budget rejects at the exact byte threshold under an explicit valid host budget',async()=>{
+ const MiB=1024*1024
+ const fresh=await freshClipboardWithHostBudget(128*MiB)
+ const {selectResourceLimits}=await import('./resource-budget')
+ expect(fresh.MAX_PACKET_BYTES).toBe(32*MiB)
+ expect(fresh.MAX_PACKET_BYTES).toBeLessThan(bufferConstants.MAX_STRING_LENGTH)
+ // Small fixture budget only: production limits still scale up to 512 MiB.
+ expect(selectResourceLimits({memoryBytes:4*1024*MiB}).maxClipboardPacketBytes).toBe(512*MiB)
+ const {document,a}=fixture(),encoded=serializeNodePacket(document,[a.id])
+ const exact=encoded+' '.repeat(fresh.MAX_PACKET_BYTES-Buffer.byteLength(encoded))
+ expect(Buffer.byteLength(exact)).toBe(fresh.MAX_PACKET_BYTES)
+ expect(fresh.parsePortablePacket(exact).roots).toEqual([a.id])
+ const overBytes=exact+' '
+ expect(Buffer.byteLength(overBytes)).toBe(fresh.MAX_PACKET_BYTES+1)
+ expect(()=>fresh.parsePortablePacket(overBytes)).toThrow(/Clipboard packet exceeds 32 MiB/)
+ const overLength=' '.repeat(fresh.MAX_PACKET_BYTES+1)
+ expect(overLength.length).toBe(fresh.MAX_PACKET_BYTES+1)
+ expect(()=>fresh.parsePortablePacket(overLength)).toThrow(/Clipboard packet exceeds 32 MiB/)
+ const utf8Over='中'.repeat(Math.floor(fresh.MAX_PACKET_BYTES/3)+1)
+ expect(utf8Over.length).toBeLessThanOrEqual(fresh.MAX_PACKET_BYTES)
+ expect(()=>fresh.parsePortablePacket(utf8Over)).toThrow(/Clipboard packet exceeds 32 MiB/)
 })
 
 test('scene order wins over caller ID order; unrelated document metadata is rejected',()=>{
