@@ -32,6 +32,17 @@ export function tileBatchPrepareViewport(visible: readonly RasterTile[], rim: re
   return { x: batchUnion.x, y: batchUnion.y, w: batchUnion.right - batchUnion.x, h: batchUnion.bottom - batchUnion.y }
 }
 
+/** Validate a caller-supplied crop guard against the requested tile bounds. */
+function validatePrepareViewport(requested: Rect, x: number, y: number, right: number, bottom: number) {
+  if (!Number.isSafeInteger(requested.x) || !Number.isSafeInteger(requested.y) ||
+      !Number.isSafeInteger(requested.w) || !Number.isSafeInteger(requested.h) ||
+      requested.w <= 0 || requested.h <= 0 || requested.w > 1e7 || requested.h > 1e7 ||
+      Math.abs(requested.x) > 1e8 || Math.abs(requested.y) > 1e8 ||
+      requested.x > x || requested.y > y || requested.x + requested.w < right || requested.y + requested.h < bottom)
+    throw Error('Invalid tile prepare viewport: it must cover every requested tile')
+  return requested
+}
+
 /** A camera-wide geometry guard shared by bounded raster batches. Every
  * requested crop must fit; a smaller stale guard would silently omit paths. */
 export function tilePrepareViewport(tiles: readonly RasterTile[], view: { x: number; y: number }, requested?: Rect): Rect | undefined {
@@ -45,14 +56,8 @@ export function tilePrepareViewport(tiles: readonly RasterTile[], view: { x: num
     right = Math.max(right, left + tile.width)
     bottom = Math.max(bottom, top + tile.height)
   }
-  const union = { x, y, w: right - x, h: bottom - y }
-  if (!requested) return union
-  if (![requested.x, requested.y, requested.w, requested.h].every(Number.isSafeInteger) ||
-      requested.w <= 0 || requested.h <= 0 || requested.w > 1e7 || requested.h > 1e7 ||
-      Math.abs(requested.x) > 1e8 || Math.abs(requested.y) > 1e8 ||
-      requested.x > x || requested.y > y || requested.x + requested.w < right || requested.y + requested.h < bottom)
-    throw Error('Invalid tile prepare viewport: it must cover every requested tile')
-  return requested
+  if (requested) return validatePrepareViewport(requested, x, y, right, bottom)
+  return { x, y, w: right - x, h: bottom - y }
 }
 
 /** A small density tile can contain thousands of world-space objects. Keep
@@ -69,6 +74,8 @@ export function tileLocalPrepareViewport(tile:RasterTile,view:{x:number;y:number
   if(!shared||!local)return shared
   // Validate the original request before selecting the current crop. A local
   // optimization must not turn a malformed or incomplete guard into success.
-  tilePrepareViewport([tile],view,shared)
-  return tilePrepareViewport([tile],view)
+  const dx=Math.floor(view.x),dy=Math.floor(view.y)
+  const left=tile.x+dx,top=tile.y+dy,right=left+tile.width,bottom=top+tile.height
+  validatePrepareViewport(shared,left,top,right,bottom)
+  return {x:left,y:top,w:right-left,h:bottom-top}
 }

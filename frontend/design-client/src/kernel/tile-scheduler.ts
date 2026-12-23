@@ -56,12 +56,13 @@ function reserveFillScratch(required: number) {
 }
 
 const byVisibleDistance = (a: number, b: number) => visibleDistance[a] - visibleDistance[b] || a - b
-const byPrefetchOrder = (a: number, b: number) => {
+function prefetchCompare(a: number, b: number, tiles: readonly RasterTile[]) {
   const distance = prefetchDistance[a] - prefetchDistance[b]
   if (Math.abs(distance) > 1e-6) return distance
-  const left = fillTiles[a], right = fillTiles[b]
+  const left = tiles[a], right = tiles[b]
   return left.y - right.y || left.x - right.x || a - b
 }
+const byPrefetchOrder = (a: number, b: number) => prefetchCompare(a, b, fillTiles)
 
 export type TileFocusPoint = Readonly<{ x: number; y: number }>
 
@@ -86,25 +87,42 @@ export function prioritizeTileFill(
   const count = tiles.length
   if (count > fillCapacity) reserveFillScratch(count)
   let visibleCount = 0, prefetchCount = 0
+  let visibleSorted = true, prefetchSorted = true
   // Each partition uses a different metric. Only compute the one it sorts by.
   for (let index = 0; index < count; index++) {
     const tile = tiles[index]
     if (tile.prefetch !== true && tileOverlapsViewport(tile, viewport)) {
       const dx = (tile.x + tile.width / 2 - (tile.phaseX || 0)) / tile.zoom - centerX
       const dy = (tile.y + tile.height / 2 - (tile.phaseY || 0)) / tile.zoom - centerY
-      visibleDistance[index] = dx * dx + dy * dy
+      const distance = dx * dx + dy * dy
+      visibleDistance[index] = distance
+      if (visibleCount > 0 && !(visibleDistance[visibleOrder[visibleCount - 1]] <= distance)) visibleSorted = false
       visibleOrder[visibleCount++] = index
     } else {
-      prefetchDistance[index] = tileViewportDistance(tile, viewport)
+      const distance = tileViewportDistance(tile, viewport)
+      prefetchDistance[index] = distance
+      if (prefetchCount > 0) {
+        const previous = prefetchOrder[prefetchCount - 1]
+        if (!(prefetchDistance[previous] <= distance) || prefetchCompare(previous, index, tiles) > 0)
+          prefetchSorted = false
+      }
       prefetchOrder[prefetchCount++] = index
     }
   }
   visibleOrder.length = visibleCount
   prefetchOrder.length = prefetchCount
-  if (visibleCount > 1 || prefetchCount > 1) fillTiles = tiles
-  if (visibleCount > 1) visibleOrder.sort(byVisibleDistance)
-  if (prefetchCount > 1) prefetchOrder.sort(byPrefetchOrder)
-  fillTiles = NO_TILES
+  // A non-decreasing finite key sequence with increasing input indices (and
+  // the exact prefetch tie order) is already in comparator order: sorting it
+  // would return the same permutation. Non-finite keys keep the comparator
+  // path because its ordering depends on subtraction.
+  if (visibleCount > 1 && !(visibleSorted && Number.isFinite(visibleDistance[visibleOrder[visibleCount - 1]])))
+    visibleOrder.sort(byVisibleDistance)
+  if (prefetchCount > 1) {
+    fillTiles = tiles
+    if (!(prefetchSorted && Number.isFinite(prefetchDistance[prefetchOrder[prefetchCount - 1]])))
+      prefetchOrder.sort(byPrefetchOrder)
+    fillTiles = NO_TILES
+  }
   const onScreen: RasterTile[] = [], offScreen: RasterTile[] = []
   for (let i = 0; i < visibleCount; i++) onScreen.push(tiles[visibleOrder[i]])
   for (let i = 0; i < prefetchCount; i++) offScreen.push(tiles[prefetchOrder[i]])

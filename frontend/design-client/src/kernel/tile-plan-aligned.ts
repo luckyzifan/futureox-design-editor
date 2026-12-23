@@ -93,11 +93,13 @@ export function planTilesWithPrefetchRim(
     }
   ranked.sort((a, b) => a.ring - b.ring || a.tile.y - b.tile.y || a.tile.x - b.tile.x)
   const allowance = Math.max(0, limit - viewport.length)
-  const kept = ranked.slice(0, allowance)
+  const keptCount = allowance >= 0 ? Math.min(ranked.length, Math.floor(allowance)) : 0
+  const rim: RasterTile[] = []
+  for (let i = 0; i < keptCount; i++) rim.push(ranked[i].tile)
   return {
     viewport,
-    rim: kept.map((entry) => entry.tile),
-    cacheLimitSkipped: ranked.length - kept.length,
+    rim,
+    cacheLimitSkipped: ranked.length - rim.length,
   }
 }
 
@@ -123,7 +125,8 @@ function viewportHeightPrefetch(viewport: RasterTile[], bounds: { x: number; y: 
   const y1 = Math.ceil(((bounds.y + bounds.height + pad) * zoom + phase.y) / TILE_SIDE)
   const total = (x1 - x0) * (y1 - y0) - viewport.length
   const allowance = Math.max(0, limit - viewport.length)
-  const visited = new Set(viewport.map(t => `${(t.x + 1) / TILE_SIDE}:${(t.y + 1) / TILE_SIDE}`))
+  const visited = new Set<string>()
+  for (const t of viewport) visited.add(`${(t.x + 1) / TILE_SIDE}:${(t.y + 1) / TILE_SIDE}`)
   const queue: { tile: RasterTile; distance: number; x: number; y: number }[] = []
   const add = (x: number, y: number) => {
     const key = `${x}:${y}`
