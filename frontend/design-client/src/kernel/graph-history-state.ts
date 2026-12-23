@@ -69,14 +69,23 @@ export function createGraphHistoryState(
   const assertLive = () => {
     if (disposed) throw Error('编辑历史已释放')
   }
-  const result = (patch: DocumentPatch = { nodes: {}, fields: {} }): EditResult => ({
-    document: current,
-    revision,
-    patch,
-    changedIds: Object.keys(patch.nodes),
-    undoDepth: graph.undoDepth(),
-    redoDepth: graph.redoDepth(),
-  })
+  const result = (patch: DocumentPatch = { nodes: {}, fields: {} }, undoDepth?: number, redoDepth?: number): EditResult => {
+    const edit = {
+      document: current,
+      revision,
+      patch,
+      changedIds: undefined as unknown as string[],
+      undoDepth: undoDepth ?? graph.undoDepth(),
+      redoDepth: redoDepth ?? graph.redoDepth(),
+    }
+    let keys: string[] | undefined
+    Object.defineProperty(edit, 'changedIds', {
+      enumerable: true,
+      configurable: true,
+      get() { return keys ??= Object.keys(patch.nodes) },
+    })
+    return edit
+  }
   const free = () => {
     if (disposed) return
     graph.free()
@@ -176,16 +185,17 @@ export function createGraphHistoryState(
         ? prior && { full: materializeHistory(prior, current, graph) }
         : historyProjection(current, after, changed, !!graph.historyTransforms)
       commitOps(after, scope, changed)
+      const undoDepth = graph.undoDepth()
       if (scope.ignoreUndoRedo) {
         if (inverse) undoSnaps[undoSnaps.length - 1] = inverse
       } else if (inverse) {
         undoSnaps.push(inverse)
-        if (undoSnaps.length > graph.undoDepth()) undoSnaps.splice(0, undoSnaps.length - graph.undoDepth())
+        if (undoSnaps.length > undoDepth) undoSnaps.splice(0, undoSnaps.length - undoDepth)
       }
       redoSnaps.length = 0
       current = after
       revision++
-      return result(changed)
+      return result(changed, undoDepth)
     },
     amend(expectedRevision: number, candidate: DesignDocument, scope: EditScope = { source: 'user' }): EditResult {
       assertLive()

@@ -186,3 +186,43 @@ test('compact transport preserves exact field order and unknown metadata without
   expect(left).toBe(serializeEditorDocument(a))
   expect(right).toBe(serializeEditorDocument(b))
 })
+
+
+test('multi-row paged native projections restore exact transforms without materializing the table', () => {
+  const doc = scene(768), ids = ['row-3', 'row-200', 'row-767']
+  const next = produceNodeTransformsDraft(doc, Object.fromEntries(ids.map((id, i) => [id, [1, 0, 0, 1, i + 7, i + 9]])))
+  const entry = historyProjection(doc, next, documentPatch(doc, next), true)
+  if ('full' in entry) throw Error('unexpected snapshot')
+  expect(entry.transforms).toEqual(ids)
+  expect(entry.rows.size).toBe(0)
+  expect(projectionShape(next, doc)?.materialized).toBe(false)
+  const values = (requested: readonly string[], mismatch?: number) => {
+    const out = new Float64Array(requested.length * 6)
+    requested.forEach((id, i) => out.set(projectedNode(doc, id).transform, i * 6))
+    if (mismatch !== undefined) out[mismatch] += 1
+    return out
+  }
+  const graph = { historyTransforms(requested: readonly string[], redo: boolean) {
+    expect(redo).toBe(false)
+    return values(requested)
+  } }
+  expect(materializeHistory(entry, next, graph)).toBe(doc)
+  const expired = { ...entry, exact: { deref: () => undefined } as typeof entry.exact }
+  const restored = materializeHistory(expired, next, graph)
+  expect(projectionShape(restored, next)?.materialized).toBe(false)
+  for (const id of ids) expect(projectedNode(restored, id).transform).toEqual(projectedNode(doc, id).transform)
+  expect(projectedNode(restored, 'row-500')).toBe(projectedNode(next, 'row-500'))
+  const bad = { historyTransforms(requested: readonly string[]) { return values(requested, 7) } }
+  expect(() => materializeHistory(entry, next, bad)).toThrow(/Graph history projection mismatch/)
+  const altered = materializeHistory(expired, next, bad)
+  expect(projectionShape(altered, next)?.materialized).toBe(false)
+  expect(projectedNode(altered, 'row-200').transform[1]).toBe(projectedNode(doc, 'row-200').transform[1] + 1)
+  expect(projectedNode(altered, 'row-3').transform).toEqual(projectedNode(doc, 'row-3').transform)
+  const nonfinite = { historyTransforms(requested: readonly string[]) {
+    const out = values(requested)
+    out[1] = Number.NaN
+    return out
+  } }
+  expect(() => materializeHistory(entry, next, nonfinite)).toThrow(/Graph history projection mismatch/)
+  expect(() => materializeHistory(expired, next, nonfinite)).toThrow(/Graph history projection mismatch/)
+})
