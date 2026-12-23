@@ -4,8 +4,8 @@ from pathlib import Path
 
 if (os.getenv("GITHUB_ACTIONS"), os.getenv("RUNNER_ENVIRONMENT")) != (
     "true", "github-hosted"
-) or os.getenv("RUNNER_OS") not in ("Linux", "Windows"):
-    raise SystemExit("Expected a GitHub-hosted Linux or Windows runner")
+) or os.getenv("RUNNER_OS") not in ("Linux", "Windows", "macOS"):
+    raise SystemExit("Expected a GitHub-hosted Linux, Windows, or macOS runner")
 
 config = Path(".cargo/config.toml")
 if config.is_symlink() or not config.is_file():

@@ -697,10 +697,10 @@ function buildFfmpeg(root) {
     source: `${base}/source.json`,
     notices,
     correspondingSource: sources,
-    otherPlatforms: ['darwin-arm64', 'darwin-x64', 'win32-x64'].map(triple => ({
+    otherPlatforms: ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'win32-x64', 'win32-arm64'].map(triple => ({
       triple,
       binary: null,
-      status: 'stub_readme_only',
+      status: 'not_vendored_readme_only',
     })),
     distribution: 'extra_resource_bin',
     traceable: binarySha === source.sha256 && sources.every(item => item.matchesRecord) && notices.length === 9,

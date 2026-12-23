@@ -1,12 +1,14 @@
 // Copy the vendored FFmpeg for this OS/CPU into dist/bin. The packager already
 // publishes dist/bin as an extraResource, which lands at Resources/bin outside
-// app.asar. Linux x64 is required; Mac and Windows stay stubs until a binary
-// is added under vendor/ffmpeg/<triple>/.
+// app.asar. Linux x64 is required; Windows x64 can be fetched with
+// ffmpeg-fetch.mjs; other triples stay optional until a verified binary and its
+// notices exist under vendor/ffmpeg/<triple>/.
 import { constants } from 'node:fs'
 import { chmod, copyFile, mkdir, readFile, rm } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 import { sha256File } from './lib/hash-file.mjs'
+import { assertBinaryFileTarget, assertBinaryTargetBuffer } from './install-sidecar.mjs'
 
 export function ffmpegVendorTriple(platform = process.platform, arch = process.arch) {
   return `${platform}-${arch}`
@@ -35,17 +37,22 @@ export async function vendoredFfmpegDigest(desktop, triple = ffmpegVendorTriple(
     // A GPL notice may share the name in fixture trees; only a parsed record pins a digest.
     return null
   }
-  if (typeof record.exeSha256 !== 'string') return null
+  const expected = typeof record.exeSha256 === 'string'
+    ? record.exeSha256
+    : (typeof record.sha256 === 'string' ? record.sha256 : null)
+  if (!expected) return null
   const binary = path.join(directory, ffmpegExecutableName(triple.split('-')[0]))
   if (!existsSync(binary)) return null
-  if ((await sha256File(binary)) !== record.exeSha256) {
-    throw new Error(`Vendored FFmpeg at ${binary} does not match source.json exeSha256`)
+  if ((await sha256File(binary)) !== expected) {
+    throw new Error(`Vendored FFmpeg at ${binary} does not match source.json digest`)
   }
-  return record.exeSha256
+  return expected
 }
 
 // Packaged names stay beside the binary. The source tarballs are the
 // corresponding source for this GPL executable, not optional documentation.
+// Linux source builds carry the complete source/notice set; Windows and macOS
+// vendored binaries carry the pinned license texts and source record.
 export const FFMPEG_PACKAGE_NOTICES = [
   ['LICENSE.txt', 'ffmpeg-LICENSE.txt'],
   ['BUILD.txt', 'ffmpeg-BUILD.txt'],
@@ -63,6 +70,24 @@ export const FFMPEG_PACKAGE_NOTICES = [
 ]
 
 export const LINUX_NOTICES = FFMPEG_PACKAGE_NOTICES.map(([, packaged]) => packaged)
+export const WINDOWS_SOURCE_NOTICES = ['LICENSE.txt', 'COPYING.GPLv3', 'source.json']
+export const WINDOWS_NOTICES = FFMPEG_PACKAGE_NOTICES
+  .filter(([sourceName]) => WINDOWS_SOURCE_NOTICES.includes(sourceName))
+  .map(([, packaged]) => packaged)
+export const DARWIN_NOTICES = [...WINDOWS_NOTICES]
+
+/** Notices required beside one triple's FFmpeg binary. */
+export function ffmpegNoticeManifest(platform) {
+  if (platform === 'linux') return [...FFMPEG_PACKAGE_NOTICES]
+  if (platform === 'win32' || platform === 'darwin') {
+    return FFMPEG_PACKAGE_NOTICES.filter(([sourceName]) => WINDOWS_SOURCE_NOTICES.includes(sourceName))
+  }
+  throw new Error(`Unsupported FFmpeg platform: ${platform}`)
+}
+
+export function ffmpegNoticeNames(platform) {
+  return ffmpegNoticeManifest(platform).map(([, packaged]) => packaged)
+}
 
 export async function installBundledFfmpeg({
   desktop,
@@ -77,29 +102,28 @@ export async function installBundledFfmpeg({
   const source = path.join(sourceDir, exe)
   const destDir = path.join(output, 'bin')
   await mkdir(destDir, { recursive: true })
+  const notices = ffmpegNoticeManifest(platform)
   if (!existsSync(source)) {
     if (requiresBundledFfmpeg(platform, arch, env)) {
-      throw new Error(`Bundled FFmpeg is required at ${source}; run node frontend/design-desktop/scripts/ffmpeg-fetch.mjs --download`)
+      throw new Error(`Bundled FFmpeg is required at ${source}; run node frontend/design-desktop/scripts/ffmpeg-fetch.mjs --download (win32-x64) or vendor a verified ${triple} binary with its license notices`)
     }
     // A previous build (often another target or the vendored win32-x64 host)
     // may have left an ffmpeg beside this target's binaries. The packager
     // copies dist/bin wholesale, so remove it rather than ship the wrong one.
-    for (const name of [exe, ...FFMPEG_PACKAGE_NOTICES.map(([, packaged]) => packaged)]) {
+    for (const name of [exe, ...notices.map(([, packaged]) => packaged)]) {
       await rm(path.join(destDir, name), { force: true })
     }
     return { installed: false, triple, source }
   }
-  if (platform === 'win32' || platform === 'darwin') await vendoredFfmpegDigest(desktop, triple)
+  await assertBinaryFileTarget(source, { platform, arch, label: `${triple}/${exe}` })
+  await vendoredFfmpegDigest(desktop, triple)
   const dest = path.join(destDir, exe)
   await copyFile(source, dest, constants.COPYFILE_FICLONE)
   if (platform !== 'win32') await chmod(dest, 0o755)
-  for (const [fromName, toName] of FFMPEG_PACKAGE_NOTICES) {
+  for (const [fromName, toName] of notices) {
     const from = path.join(sourceDir, fromName)
     if (!existsSync(from)) {
-      if (requiresBundledFfmpeg(platform, arch, env)) {
-        throw new Error(`Bundled FFmpeg notice is required at ${from}`)
-      }
-      continue
+      throw new Error(`Bundled FFmpeg notice is required at ${from}`)
     }
     const noticeDest = path.join(destDir, toName)
     await copyFile(from, noticeDest)
@@ -130,25 +154,21 @@ export async function assertPackagedFfmpeg({
   if (Buffer.compare(packaged, built) !== 0) {
     throw new Error(`resources/bin/${exe} does not match dist/bin/${exe}`)
   }
-  if (platform === 'linux' && packaged.subarray(0, 4).toString('hex') !== '7f454c46') {
-    throw new Error('bundled ffmpeg must be an ELF executable')
-  }
-  if (platform === 'win32' && packaged.subarray(0, 2).toString('ascii') !== 'MZ') {
-    throw new Error('bundled ffmpeg.exe must be a PE executable')
-  }
-  if (platform === 'darwin') {
-    const magic = packaged.subarray(0, 4).toString('hex')
-    if (!['feedfacf', 'cffaedfe', 'feedface', 'cefaedfe', 'cafebabe', 'bebafeca'].includes(magic)) {
-      throw new Error('bundled darwin ffmpeg must be a Mach-O executable')
+  assertBinaryTargetBuffer(packaged, {
+    platform,
+    arch,
+    label: `resources/bin/${exe}`,
+  })
+  for (const [, name] of ffmpegNoticeManifest(platform)) {
+    let packagedNotice
+    try {
+      packagedNotice = await read(path.join(resourcesBin, name))
+    } catch {
+      throw new Error(`resources/bin/${name} must be packaged with ffmpeg`)
     }
-  }
-  if (required) {
-    for (const name of LINUX_NOTICES) {
-      const packagedNotice = await read(path.join(resourcesBin, name))
-      const builtNotice = await read(path.join(distBin, name))
-      if (!packagedNotice.length || Buffer.compare(packagedNotice, builtNotice) !== 0) {
-        throw new Error(`resources/bin/${name} must match the build output`)
-      }
+    const builtNotice = await read(path.join(distBin, name))
+    if (!packagedNotice.length || Buffer.compare(packagedNotice, builtNotice) !== 0) {
+      throw new Error(`resources/bin/${name} must match the build output`)
     }
   }
   return { present: true, bytes: packaged }

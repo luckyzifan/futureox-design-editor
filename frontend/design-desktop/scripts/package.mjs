@@ -1,5 +1,5 @@
 import { desktopProductName, PRODUCT_ID } from '../src/app-identity.mjs'
-import { assertCurrentDesktopBuild, BUNDLED_HOST_ENTRIES } from './build-inputs.mjs'
+import { assertCurrentDesktopBuild, BUNDLED_HOST_ENTRIES, desktopElectronArch } from './build-inputs.mjs'
 import { installSidecarLink } from './install-sidecar.mjs'
 import { stageMcp } from './mcp-bundle.mjs'
 import { packager } from '@electron/packager'
@@ -23,11 +23,16 @@ const local = process.argv.includes('--local')
 if ([exact, preview, local].filter(Boolean).length > 1) throw new Error('Select only one package variant')
 const product = desktopProductName()
 const packageName = exact ? `${product} Exact` : preview ? `${product} Preview` : product
-const bundleIdBase = process.platform === 'win32' ? PRODUCT_ID : 'com.futureox.desgin'
-const bundleId = local ? bundleIdBase + '.local' : exact ? bundleIdBase + '.exact' : preview ? bundleIdBase + '.preview' : bundleIdBase
 // Fail before touching the staging directory or prior package.
 const build = await assertCurrentDesktopBuild(root)
-if (process.platform === 'win32' && build.crt !== undefined && build.crt !== 'static-msvc') {
+// Package the target recorded by the verified build manifest rather than the
+// host that happens to run the packager.
+const targetPlatform = build.platform
+const targetArch = build.arch
+const electronArch = desktopElectronArch(targetArch)
+const bundleIdBase = targetPlatform === 'win32' ? PRODUCT_ID : 'com.futureox.desgin'
+const bundleId = local ? bundleIdBase + '.local' : exact ? bundleIdBase + '.exact' : preview ? bundleIdBase + '.preview' : bundleIdBase
+if (targetPlatform === 'win32' && build.crt !== undefined && build.crt !== 'static-msvc') {
   throw new Error(`Windows desktop packaging requires static MSVC CRT (found crt=${String(build.crt)})`)
 }
 if (!existsSync(path.join(root, 'third-party-notices/cargo')))
@@ -81,7 +86,7 @@ if (slimFontPack) {
 }
 assertCleanRendererStaging(staging)
 const metadata = JSON.parse(await readFile(path.join(root, 'package.json'), 'utf8'))
-const electronArchive = `electron-v${metadata.devDependencies.electron}-${process.platform}-${process.arch}.zip`
+const electronArchive = `electron-v${metadata.devDependencies.electron}-${targetPlatform}-${electronArch}.zip`
 async function readExpectedElectronSha(strict) {
   try {
     const checksums = JSON.parse(await readFile(path.join(path.dirname(require.resolve('electron')), 'checksums.json'), 'utf8'))
@@ -158,7 +163,7 @@ const mcp = path.join(root, 'dist/design-mcp')
 await stageMcp(path.resolve(root, '../..'), mcp)
 // The list rides inside app.asar. formalRelease stays false: this packager
 // does not sign, notarize, or launch an installer.
-const resourceList = writeUnsignedResourceList({ staging, desktop: root })
+const resourceList = writeUnsignedResourceList({ staging, desktop: root, platform: targetPlatform, arch: targetArch })
 if (resourceList.formalRelease !== false || resourceList.signature !== 'not_run') {
   throw new Error('Unsigned packager cannot write a formal release resource list')
 }
@@ -173,7 +178,7 @@ if (hashReadonlyFile(path.join(projectLicense, 'LICENSE')).sha256 !== hashReadon
 }
 const multiCallPackaged = Array.isArray(build.nativeFeatures) &&
   build.nativeFeatures.includes('futureox-design-desktop-backend/multi-call')
-const exeSuffix = process.platform === 'win32' ? '.exe' : ''
+const exeSuffix = targetPlatform === 'win32' ? '.exe' : ''
 const packagedAliases = new Set([`design-render${exeSuffix}`, `design-prepare${exeSuffix}`])
 // Multi-call aliases point at the 57 MiB primary sidecar. Packager recursively
 // copies extraResources without preserving hardlinks, so exclude the two alias
@@ -200,7 +205,7 @@ const outputs = await (async () => {
       dir: staging,
       name: packageName,
       appBundleId: bundleId,
-      icon: path.join(root, 'assets/branding', `futureox-desgin.${process.platform === 'darwin' ? 'icns' : process.platform === 'win32' ? 'ico' : 'png'}`),
+      icon: path.join(root, 'assets/branding', `futureox-desgin.${targetPlatform === 'darwin' ? 'icns' : targetPlatform === 'win32' ? 'ico' : 'png'}`),
       extendInfo: {
         CFBundleDisplayName: 'Futureox Design',
         CFBundleName: 'Futureox Design',
@@ -212,9 +217,9 @@ const outputs = await (async () => {
           UTTypeConformsTo: ['public.data', 'public.content'], UTTypeTagSpecification: { 'public.filename-extension': ['fd'], 'public.mime-type': ['application/vnd.futureox-desgin'] } }],
       },
       executableName: product,
-      platform: process.platform,
-      ...(process.platform === 'win32' ? { win32metadata: { CompanyName: 'Futureox' } } : {}),
-      arch: process.arch,
+      platform: targetPlatform,
+      ...(targetPlatform === 'win32' ? { win32metadata: { CompanyName: 'Futureox' } } : {}),
+      arch: electronArch,
       electronVersion: metadata.devDependencies.electron,
       download: { cacheRoot: process.env.ELECTRON_CACHE || process.env.electron_config_cache },
       electronZipDir,
@@ -234,12 +239,15 @@ const outputs = await (async () => {
 })()
 for (const output of outputs) {
   if (multiCallPackaged) {
-    const resourcesDir = process.platform === 'darwin'
+    const resourcesDir = targetPlatform === 'darwin'
       ? path.join(output, `${packageName}.app`, 'Contents', 'Resources')
       : path.join(output, 'resources')
     const packagedPrimary = path.join(resourcesDir, 'sidecar', `futureox-design-desktop-backend${exeSuffix}`)
     for (const alias of [`design-render${exeSuffix}`, `design-prepare${exeSuffix}`]) {
-      await installSidecarLink(packagedPrimary, path.join(resourcesDir, 'bin', alias))
+      await installSidecarLink(packagedPrimary, path.join(resourcesDir, 'bin', alias), {
+        expectedArch: targetArch,
+        expectedPlatform: targetPlatform,
+      })
     }
   }
   console.log(`Unsigned native development bundle: ${output}`)

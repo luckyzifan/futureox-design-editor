@@ -7,6 +7,7 @@ name: Windows SQLite workspace paths
 on:
   pull_request:
     paths:
+      - '.github/scripts/hosted-cargo-source.py'
       - '.github/workflows/windows-workspace-path.yml'
       - 'design-studio/crates/design-desktop-backend/src/workspace.rs'
       - 'design-studio/crates/design-desktop-backend/src/workspace_path.rs'
@@ -34,6 +35,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - name: Use the upstream Cargo registry on hosted Windows
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        run: python .github/scripts/hosted-cargo-source.py
       - name: Install the repository Rust toolchain
         shell: pwsh
         run: |
@@ -62,6 +67,10 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - name: Use the upstream Cargo registry on hosted Windows
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        run: python .github/scripts/hosted-cargo-source.py
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '26'

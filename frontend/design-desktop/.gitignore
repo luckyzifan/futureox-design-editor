@@ -5,4 +5,6 @@ release/
 # The Windows FFmpeg binary is fetched from vendor/ffmpeg/win32-x64/source.json,
 # verified by SHA256, and never committed.
 vendor/ffmpeg/win32-x64/ffmpeg.exe
+vendor/ffmpeg/win32-x64/LICENSE.txt
+vendor/ffmpeg/win32-x64/COPYING.GPLv3
 vendor/ffmpeg/win32-x64/fetched.json

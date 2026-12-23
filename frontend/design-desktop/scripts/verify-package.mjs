@@ -3,13 +3,14 @@ import { assertPackagedFfmpeg } from './ffmpeg-bundle.mjs'
 import { verifyMcp } from './mcp-bundle.mjs'
 import { verifyPackagedMcpTransport } from '../test/runtime/packaged-mcp-transport.mjs'
 import { verifyWasmIdentity } from './wasm-identity.mjs'
-import { BUNDLED_HOST_ENTRIES, buildInputs, hostBundleHashes, targetCrtContract } from './build-inputs.mjs'
+import { BUNDLED_HOST_ENTRIES, buildInputs, hostBundleHashes, targetCrtContract, validateDesktopTarget } from './build-inputs.mjs'
 import { hashFilesNode } from '../../../scripts/fastscan.mjs'
 import { documentChildEnvironment } from '../src/document-capacity.mjs'
 import { assertCleanRendererStaging, packageRendererFilter, packageSourceFilter } from './package-source.mjs'
 import { auditReleasePackageProblems, buildComponentInventory } from './release-component-inventory.mjs'
 import { verifyDeclaredResourceList, verifyPackagedAttribution } from './release-package-resources.mjs'
 import { assertStaticMsvcCrtBuffer, WINDOWS_NATIVE_PACKAGE_BINARIES } from './pe-imports.mjs'
+import { assertBinaryTargetBuffer } from './install-sidecar.mjs'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
@@ -37,16 +38,7 @@ if ([exact, preview, local].filter(Boolean).length > 1) throw new Error('Select 
 const product = desktopProductName()
 const packageName = exact ? `${product} Exact` : preview ? `${product} Preview` : product
 const outputRoot = path.join(desktop, 'release', ...(local ? ['local'] : exact ? ['exact'] : preview ? ['preview'] : []), ...(buildTag ? [buildTag] : []))
-const bundle = path.resolve(
-  process.argv.slice(2).find(value => !value.startsWith('--')) || path.join(outputRoot, `${packageName}-${process.platform}-${process.arch}`),
-)
-const resources =
-  process.platform === 'darwin'
-    ? path.join(bundle, `${packageName}.app/Contents/Resources`)
-    : path.join(bundle, 'resources')
-const archive = path.join(resources, 'app.asar')
-const binaryName = `futureox-design-desktop-backend${process.platform === 'win32' ? '.exe' : ''}`
-const binary = path.join(resources, 'sidecar', binaryName)
+const explicitBundle = process.argv.slice(2).find(value => !value.startsWith('--'))
 const temporary = await mkdtemp(path.join(os.tmpdir(), 'forma-package-verify-'))
 const sha = (bytes) => createHash('sha256').update(bytes).digest('hex')
 async function files(directory, prefix = '', filter = null) {
@@ -69,8 +61,8 @@ function version(command, args) {
 const manifest = {
   format: 1,
   createdAt: new Date().toISOString(),
-  platform: process.platform,
-  arch: process.arch,
+  platform: null,
+  arch: null,
   claims:
     'Source/artifact identity, unsigned resource-list bytes, and real subprocess contracts; not GUI, signing, notarization, installer launch, or formal release acceptance.',
   toolchain: {
@@ -89,9 +81,23 @@ const manifest = {
 const report = path.join(outputRoot, 'package-verification.json')
 try {
   const build = JSON.parse(await readFile(path.join(desktop, 'dist/build-manifest.json'), 'utf8'))
-  assert.equal(build.platform, process.platform)
-  assert.equal(build.arch, process.arch)
-  const windows = process.platform === 'win32'
+  const target = validateDesktopTarget(build)
+  const targetPlatform = target.platform
+  const targetArch = target.arch
+  manifest.platform = targetPlatform
+  manifest.arch = targetArch
+  const bundle = path.resolve(
+    explicitBundle || path.join(outputRoot, `${packageName}-${targetPlatform}-${targetArch}`),
+  )
+  const resources =
+    targetPlatform === 'darwin'
+      ? path.join(bundle, `${packageName}.app/Contents/Resources`)
+      : path.join(bundle, 'resources')
+  const archive = path.join(resources, 'app.asar')
+  const binaryName = `futureox-design-desktop-backend${targetPlatform === 'win32' ? '.exe' : ''}`
+  const binary = path.join(resources, 'sidecar', binaryName)
+  const crossTarget = targetPlatform !== process.platform || targetArch !== process.arch
+  const windows = targetPlatform === 'win32'
   if (windows) {
     const contract = targetCrtContract(build.rustTarget)
     assert.equal(contract.rustTarget, build.rustTarget, 'Windows build must declare its Rust target')
@@ -114,23 +120,27 @@ try {
       const packaged = await readFile(path.join(resources, ...relative.split('/')))
       const built = await readFile(path.join(desktop, 'dist', ...relative.split('/')))
       assert.equal(sha(packaged), sha(built), `${relative} must match the current build`)
-      const checked = assertStaticMsvcCrtBuffer(packaged, { label: relative, expectedArch: process.arch })
+      const checked = assertStaticMsvcCrtBuffer(packaged, { label: relative, expectedArch: targetArch })
       manifest.artifacts[relative] = sha(packaged)
       manifest.peImports[relative] = { arch: checked.arch, importCount: checked.importCount, crt: 'static-msvc' }
     }
     manifest.checks.push('Windows PE static MSVC CRT import table check (0 dynamic vcruntime140/msvcp140 imports)')
     manifest.status = 'passed'
   } else {
-  if (process.platform === 'darwin') {
-    const plist = path.join(bundle, `${packageName}.app/Contents/Info.plist`)
-    const result = spawnSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', plist], { encoding: 'utf8', shell: false })
-    assert.equal(result.status, 0, 'Packaged Info.plist must be readable')
-    const info = JSON.parse(result.stdout)
-    const expectedId = local ? 'com.futureox.desgin.local' : exact ? 'com.futureox.desgin.exact' : preview ? 'com.futureox.desgin.preview' : 'com.futureox.desgin'
-    assert.equal(info.CFBundleIdentifier, expectedId)
-    assert.ok(info.CFBundleDocumentTypes?.some(type => type.CFBundleTypeRole === 'Editor' && type.LSItemContentTypes?.includes('com.futureox.desgin.document')))
-    assert.ok(info.UTExportedTypeDeclarations?.some(type => type.UTTypeIdentifier === 'com.futureox.desgin.document' && type.UTTypeTagSpecification?.['public.filename-extension']?.includes('fd')))
-    manifest.checks.push('macOS bundle identity and .fd UTI document registration')
+  if (targetPlatform === 'darwin') {
+    if (process.platform === 'darwin') {
+      const plist = path.join(bundle, `${packageName}.app/Contents/Info.plist`)
+      const result = spawnSync('/usr/bin/plutil', ['-convert', 'json', '-o', '-', plist], { encoding: 'utf8', shell: false })
+      assert.equal(result.status, 0, 'Packaged Info.plist must be readable')
+      const info = JSON.parse(result.stdout)
+      const expectedId = local ? 'com.futureox.desgin.local' : exact ? 'com.futureox.desgin.exact' : preview ? 'com.futureox.desgin.preview' : 'com.futureox.desgin'
+      assert.equal(info.CFBundleIdentifier, expectedId)
+      assert.ok(info.CFBundleDocumentTypes?.some(type => type.CFBundleTypeRole === 'Editor' && type.LSItemContentTypes?.includes('com.futureox.desgin.document')))
+      assert.ok(info.UTExportedTypeDeclarations?.some(type => type.UTTypeIdentifier === 'com.futureox.desgin.document' && type.UTTypeTagSpecification?.['public.filename-extension']?.includes('fd')))
+      manifest.checks.push('macOS bundle identity and .fd UTI document registration')
+    } else {
+      manifest.checks.push('macOS Info.plist verification not run: host is not macOS')
+    }
   }
   asar.extractAll(archive, temporary)
   assertCleanRendererStaging(temporary)
@@ -172,20 +182,16 @@ try {
     sha(await readFile(path.join(desktop, 'dist/sidecar', binaryName))),
     'Sidecar must match build output',
   )
-  const magic = native.subarray(0, 4).toString('hex')
-  assert.ok(
-    process.platform === 'linux'
-      ? magic === '7f454c46'
-      : process.platform === 'darwin'
-        ? ['cffaedfe', 'feedfacf', 'cafebabe', 'bebafeca'].includes(magic)
-        : native.subarray(0, 2).toString() === 'MZ',
-    'Native executable format must match host',
-  )
+  assertBinaryTargetBuffer(native, {
+    platform: targetPlatform,
+    arch: targetArch,
+    label: `sidecar/${binaryName}`,
+  })
   if (staticMsvc) {
     manifest.peImports = {}
     const checked = assertStaticMsvcCrtBuffer(native, {
       label: `sidecar/${binaryName}`,
-      expectedArch: process.arch,
+      expectedArch: targetArch,
     })
     manifest.peImports[`sidecar/${binaryName}`] = {
       arch: checked.arch,
@@ -194,21 +200,29 @@ try {
     }
   }
   await verifyMcp(core, path.join(resources, 'design-mcp'))
-  const executable = process.platform === 'darwin' ? path.join(resources, '../MacOS/futureox-desgin')
-    : path.join(bundle, process.platform === 'win32' ? 'futureox-design.exe' : 'futureox-desgin')
-  await verifyPackagedMcpTransport({ resources, executable, hostSource: temporary })
-  manifest.checks.push('packaged Electron stdio + loopback HTTP discovery, reads and resource revocation')
+  const executable = targetPlatform === 'darwin' ? path.join(resources, '../MacOS/futureox-desgin')
+    : path.join(bundle, targetPlatform === 'win32' ? 'futureox-design.exe' : 'futureox-desgin')
+  if (!crossTarget) {
+    await verifyPackagedMcpTransport({ resources, executable, hostSource: temporary })
+    manifest.checks.push('packaged Electron stdio + loopback HTTP discovery, reads and resource revocation')
+  } else {
+    manifest.checks.push(`packaged Electron transport not run: ${targetPlatform}/${targetArch} package is cross-target on ${process.platform}/${process.arch}`)
+  }
   manifest.artifacts['app.asar'] = sha(await readFile(archive))
   manifest.artifacts[`sidecar/${binaryName}`] = sha(native)
   for (const name of ['design-render', 'design-prepare', 'futureox-design-agent', 'design-display-probe']) {
-    const filename = `${name}${process.platform === 'win32' ? '.exe' : ''}`
+    const filename = `${name}${targetPlatform === 'win32' ? '.exe' : ''}`
     const packaged = await readFile(path.join(resources, 'bin', filename))
     assert.equal(sha(packaged), sha(await readFile(path.join(desktop, 'dist/bin', filename))), `${name} must match the current build`)
-    assert.equal(packaged.subarray(0,4).toString('hex'), native.subarray(0,4).toString('hex'), `${name} must use the host executable format`)
+    assertBinaryTargetBuffer(packaged, {
+      platform: targetPlatform,
+      arch: targetArch,
+      label: `bin/${filename}`,
+    })
     if (staticMsvc) {
       const checked = assertStaticMsvcCrtBuffer(packaged, {
         label: `bin/${filename}`,
-        expectedArch: process.arch,
+        expectedArch: targetArch,
       })
       manifest.peImports[`bin/${filename}`] = {
         arch: checked.arch,
@@ -229,11 +243,13 @@ try {
     manifest.checks.push('Windows PE static MSVC CRT import table check (0 dynamic vcruntime140/msvcp140 imports)')
   }
   const ffmpegBytes = await assertPackagedFfmpeg({
+    platform: targetPlatform,
+    arch: targetArch,
     resourcesBin: path.join(resources, 'bin'),
     distBin: path.join(desktop, 'dist/bin'),
   })
   if (ffmpegBytes.present) {
-    const ffmpegName = process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'
+    const ffmpegName = targetPlatform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg'
     manifest.artifacts[`bin/${ffmpegName}`] = sha(ffmpegBytes.bytes)
     manifest.checks.push('bundled ffmpeg identity')
   } else {
@@ -280,8 +296,8 @@ try {
     appRoot: temporary,
     resourcesRoot: resources,
     profile: build.profile,
-    platform: process.platform,
-    arch: process.arch,
+    platform: targetPlatform,
+    arch: targetArch,
     ...(build.crt !== undefined ? { crt: build.crt } : {}),
   })
   manifest.checks.push('unsigned resource list matches packaged JS, WASM and native bytes')
@@ -291,7 +307,7 @@ try {
     core,
     desktop,
     expectedElectronVersion: manifest.toolchain.electron,
-    platform: process.platform,
+    platform: targetPlatform,
   })
   manifest.checks.push('Electron, Chromium, project MIT, font, and Cargo notices are present in the package')
   const inventory = buildComponentInventory({ root: core, releaseDir: bundle })
@@ -338,39 +354,45 @@ try {
     'native sidecar build identity and format',
     'public/packaged WASM identity',
   )
-  const tests = [
-    'test/preload.test.mjs',
-    'test/sidecar-lifecycle.test.mjs',
-    'test/runtime/sidecar-runtime.test.mjs',
-    'test/runtime/workspace-runtime.test.mjs',
-  ]
-  const result = spawnSync(process.execPath, ['--test', ...tests], {
-    cwd: desktop,
-    encoding: 'utf8',
-    maxBuffer: 8 * 1024 * 1024,
-    timeout: 60_000,
-    shell: false,
-    env: documentChildEnvironment({
-      ...process.env,
-      CORE_DESKTOP_SIDECAR: binary,
-      CORE_DESKTOP_TEST_SOURCE: pathToFileURL(path.join(temporary, 'src') + path.sep).href,
-    }),
-  })
-  const log = `${result.stdout || ''}${result.stderr || ''}`
-  process.stdout.write(log)
-  await mkdir(path.dirname(report), { recursive: true })
-  await writeFile(path.join(outputRoot, 'package-verification.log'), log)
-  manifest.artifacts['package-verification.log'] = sha(Buffer.from(log))
-  assert.equal(
-    result.status,
-    0,
-    'Packaged preload and real-child persistence/lifecycle tests must pass',
-  )
-  manifest.checks.push(
-    'packaged preload contract',
-    'real child timeout/termination',
-    'packaged Rust save/conflict/recovery/restart',
-  )
+  if (!crossTarget) {
+    const tests = [
+      'test/preload.test.mjs',
+      'test/sidecar-lifecycle.test.mjs',
+      'test/runtime/sidecar-runtime.test.mjs',
+      'test/runtime/workspace-runtime.test.mjs',
+    ]
+    const result = spawnSync(process.execPath, ['--test', ...tests], {
+      cwd: desktop,
+      encoding: 'utf8',
+      maxBuffer: 8 * 1024 * 1024,
+      timeout: 60_000,
+      shell: false,
+      env: documentChildEnvironment({
+        ...process.env,
+        CORE_DESKTOP_SIDECAR: binary,
+        CORE_DESKTOP_TEST_SOURCE: pathToFileURL(path.join(temporary, 'src') + path.sep).href,
+      }),
+    })
+    const log = `${result.stdout || ''}${result.stderr || ''}`
+    process.stdout.write(log)
+    await mkdir(path.dirname(report), { recursive: true })
+    await writeFile(path.join(outputRoot, 'package-verification.log'), log)
+    manifest.artifacts['package-verification.log'] = sha(Buffer.from(log))
+    assert.equal(
+      result.status,
+      0,
+      'Packaged preload and real-child persistence/lifecycle tests must pass',
+    )
+    manifest.checks.push(
+      'packaged preload contract',
+      'real child timeout/termination',
+      'packaged Rust save/conflict/recovery/restart',
+    )
+  } else {
+    manifest.runtimeVerification = 'not_run_cross_target'
+    manifest.claims = `${manifest.claims} Cross-target packages (${targetPlatform}/${targetArch} on ${process.platform}/${process.arch}) pass static byte and target checks only; runtime subprocesses were not executed.`
+    manifest.checks.push('cross-target package: runtime subprocess checks not run on this host')
+  }
   manifest.status = 'passed'
   }
 } catch (error) {

@@ -24,7 +24,7 @@ test('the identity matches the packager, installer, and host call site', async (
     assert.ok(modelId < main.indexOf(later), `the taskbar identity must precede ${later}`)
 
   const packager = await readFile(new URL('../scripts/package.mjs', import.meta.url), 'utf8')
-  assert.match(packager, /bundleIdBase = process\.platform === 'win32' \? PRODUCT_ID : 'com\.futureox\.desgin'/)
+  assert.match(packager, /bundleIdBase = targetPlatform === 'win32' \? PRODUCT_ID : 'com\.futureox\.desgin'/)
   assert.match(packager, /const product = desktopProductName\(\)/)
   assert.match(packager, /bundleIdBase \+ '\.preview'/)
   assert.match(packager, /bundleIdBase \+ '\.exact'/)

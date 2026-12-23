@@ -6,12 +6,16 @@ _Static_assert(sizeof(float) == 4, "f32 bit scanner requires 32-bit IEEE-754 flo
 _Static_assert(sizeof(uint32_t) == 4, "f32 bit scanner requires 32-bit uint32_t");
 
 #if defined(__aarch64__) || defined(_M_ARM64)
+#if defined(_MSC_VER) && !defined(__clang__) && defined(_M_ARM64)
+#include <arm64_neon.h>
+#else
 #include <arm_neon.h>
+#endif
 #define FUTUREOX_PNG_NEON 1
 #elif defined(__x86_64__) || defined(_M_X64)
 #include <emmintrin.h>
 #define FUTUREOX_PNG_SSE2 1
-#if (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER)
+#if defined(__GNUC__) || defined(__clang__) || defined(_MSC_VER)
 #include <immintrin.h>
 #define FUTUREOX_PNG_X86_DISPATCH 1
 #endif
@@ -48,6 +52,17 @@ static inline uint8_t paeth_scalar(uint8_t a_u8, uint8_t b_u8, uint8_t c_u8) {
 }
 
 #if defined(FUTUREOX_PNG_X86_DISPATCH)
+#if defined(__clang__)
+#define FUTUREOX_PNG_TARGET_AVX2 __attribute__((target("avx2")))
+#define FUTUREOX_PNG_TARGET_SSE41 __attribute__((target("sse4.1")))
+#elif defined(__GNUC__)
+#define FUTUREOX_PNG_TARGET_AVX2 __attribute__((target("avx2")))
+#define FUTUREOX_PNG_TARGET_SSE41 __attribute__((target("sse4.1")))
+#else
+#define FUTUREOX_PNG_TARGET_AVX2
+#define FUTUREOX_PNG_TARGET_SSE41
+#endif
+
 static inline int png_cpu_has_avx2(void) {
     return (futureox_cpu_features() & FUTUREOX_CPU_X86_AVX2) != 0u;
 }
@@ -56,7 +71,7 @@ static inline int png_cpu_has_sse41(void) {
     return (futureox_cpu_features() & FUTUREOX_CPU_X86_SSE41) != 0u;
 }
 
-__attribute__((target("avx2")))
+FUTUREOX_PNG_TARGET_AVX2
 static void unfilter_up_avx2(const uint8_t* src, const uint8_t* prev, uint8_t* dst, size_t len) {
     size_t i = 0;
     while (i + 64u <= len) {
@@ -79,7 +94,7 @@ static void unfilter_up_avx2(const uint8_t* src, const uint8_t* prev, uint8_t* d
     }
 }
 
-__attribute__((target("avx2")))
+FUTUREOX_PNG_TARGET_AVX2
 static int f32_unit_exponent_bounds_avx2(
     const uint8_t* bytes,
     size_t count,
@@ -144,7 +159,7 @@ static int f32_unit_exponent_bounds_avx2(
     return 1;
 }
 
-__attribute__((target("sse4.1")))
+FUTUREOX_PNG_TARGET_SSE41
 static int f32_unit_exponent_bounds_sse41(
     const uint8_t* bytes,
     size_t count,

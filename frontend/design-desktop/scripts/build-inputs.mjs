@@ -99,6 +99,8 @@ export const BUILD_FILES = [
   'frontend/design-desktop/vendor/ffmpeg/linux-x64/sources/x264-b35605ace3ddf7c1a5d67a2eb553f034aef41d55.tar.gz',
   'frontend/design-desktop/vendor/ffmpeg/darwin-arm64/README.md',
   'frontend/design-desktop/vendor/ffmpeg/darwin-x64/README.md',
+  'frontend/design-desktop/vendor/ffmpeg/linux-arm64/README.md',
+  'frontend/design-desktop/vendor/ffmpeg/win32-arm64/README.md',
   'frontend/design-desktop/vendor/ffmpeg/win32-x64/README.md',
   'frontend/design-desktop/vendor/ffmpeg/win32-x64/source.json',
 ]
@@ -164,6 +166,50 @@ const DEFAULT_RUST_TARGETS = {
   'darwin-x64': 'x86_64-apple-darwin',
   'linux-x64': 'x86_64-unknown-linux-gnu',
   'linux-arm64': 'aarch64-unknown-linux-gnu',
+}
+
+export const DESKTOP_TARGET_PLATFORMS = Object.freeze(['linux', 'darwin', 'win32'])
+export const DESKTOP_TARGET_ARCHES = Object.freeze(['x64', 'arm64', 'x86'])
+
+/** Electron packager names Node's x86 architecture "ia32". */
+export function desktopElectronArch(arch) {
+  return arch === 'x86' ? 'ia32' : arch
+}
+
+/**
+ * Validate a build manifest's target platform/architecture and optional explicit
+ * target. Cross-target manifests are accepted when their fields agree; callers
+ * that need the host target can pass expectedPlatform/expectedArch.
+ */
+export function validateDesktopTarget(manifest, { expectedPlatform, expectedArch } = {}) {
+  if (!manifest || typeof manifest !== 'object' ||
+      !DESKTOP_TARGET_PLATFORMS.includes(manifest.platform) ||
+      !DESKTOP_TARGET_ARCHES.includes(manifest.arch)) {
+    throw new Error('Unsupported desktop build platform or architecture')
+  }
+  if (expectedPlatform !== undefined && manifest.platform !== expectedPlatform) {
+    throw new Error(`Desktop build platform mismatch: ${manifest.platform} != ${expectedPlatform}`)
+  }
+  if (expectedArch !== undefined && manifest.arch !== expectedArch) {
+    throw new Error(`Desktop build architecture mismatch: ${manifest.arch} != ${expectedArch}`)
+  }
+  if (manifest.target !== undefined && manifest.target !== null) {
+    const details = targetDetails(manifest.target)
+    if (details.platform !== manifest.platform || details.arch !== manifest.arch) {
+      throw new Error('Desktop build target mismatch')
+    }
+  }
+  if (typeof manifest.rustTarget === 'string' && manifest.rustTarget) {
+    const details = targetDetails(manifest.rustTarget)
+    if (details.platform !== manifest.platform || details.arch !== manifest.arch) {
+      throw new Error('Desktop build target mismatch')
+    }
+    const contract = targetCrtContract(manifest.rustTarget)
+    if (manifest.crt !== undefined && manifest.crt !== contract.crt) {
+      throw new Error('Desktop build CRT contract mismatch')
+    }
+  }
+  return { platform: manifest.platform, arch: manifest.arch }
 }
 
 /** Resolve the effective Rust target triple and CRT linkage contract for build manifests. */
@@ -324,6 +370,8 @@ export async function assertCurrentDesktopBuild(
     output = path.join(desktop, 'dist'),
     expectedProfile,
     expectedTarget,
+    expectedPlatform,
+    expectedArch,
     expectedNativeFeatures,
     expectedRenderExperiments,
     expectedRendererSourceMaps,
@@ -363,8 +411,11 @@ export async function assertCurrentDesktopBuild(
   await check('build-manifest.json')
   const manifest = JSON.parse(await readFile(path.join(output, 'build-manifest.json'), 'utf8'))
   if (manifest?.format !== 1) reject('Unsupported desktop build manifest')
-  if (manifest.platform !== process.platform || manifest.arch !== process.arch)
-    reject('Desktop build platform or architecture mismatch')
+  try {
+    validateDesktopTarget(manifest, { expectedPlatform, expectedArch })
+  } catch (error) {
+    reject(error.message)
+  }
   if (!['debug', 'desktop-dev', 'release'].includes(manifest.profile) ||
       (expectedProfile !== undefined && manifest.profile !== expectedProfile)) reject('Desktop build profile mismatch')
   if (expectedTarget !== undefined && (manifest.target ?? null) !== expectedTarget)
@@ -375,7 +426,7 @@ export async function assertCurrentDesktopBuild(
     reject('Desktop build render experiment mismatch')
   if (expectedRendererSourceMaps !== undefined && manifest.rendererSourceMaps !== expectedRendererSourceMaps)
     reject('Desktop build renderer source maps mismatch')
-  for (const file of desktopRuntimeFiles()) await check(file)
+  for (const file of desktopRuntimeFiles(manifest.platform)) await check(file)
   if (!isDeepStrictEqual(manifest.hostBundles, await hostBundleHashes(output))) reject('Desktop host bundle hash mismatch')
   const inputs = expectedInputs ?? await buildInputs(core)
   if (!isDeepStrictEqual(manifest.sources, inputs)) reject('Desktop build is stale relative to source')

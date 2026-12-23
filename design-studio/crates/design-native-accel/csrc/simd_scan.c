@@ -17,12 +17,16 @@ int32_t futureox_asm_aarch64_rgba8_is_fully_opaque(const uint8_t *rgba, size_t b
 #endif
 
 #if defined(__aarch64__) || defined(_M_ARM64)
+#if defined(_MSC_VER) && !defined(__clang__) && defined(_M_ARM64)
+#include <arm64_neon.h>
+#else
 #include <arm_neon.h>
+#endif
 #define FUTUREOX_HAVE_NEON 1
 #elif defined(__x86_64__) || defined(_M_X64)
 #include <emmintrin.h>
 #define FUTUREOX_HAVE_SSE2 1
-#if (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER)
+#if defined(__GNUC__) || defined(__clang__) || defined(_MSC_VER)
 #include <immintrin.h>
 #define FUTUREOX_HAVE_AVX2_DISPATCH 1
 #endif
@@ -98,9 +102,17 @@ static const uint8_t FUTUREOX_B64_LO_NIBBLE[16] = {
 };
 #endif
 #if defined(__clang__)
+#define FUTUREOX_SCAN_TARGET_AVX2 __attribute__((target("avx2")))
+#define FUTUREOX_SCAN_TARGET_SSSE3 __attribute__((target("ssse3")))
 #define FUTUREOX_SCAN_TARGET_AVX512 __attribute__((target("avx512f,evex512")))
-#else
+#elif defined(__GNUC__)
+#define FUTUREOX_SCAN_TARGET_AVX2 __attribute__((target("avx2")))
+#define FUTUREOX_SCAN_TARGET_SSSE3 __attribute__((target("ssse3")))
 #define FUTUREOX_SCAN_TARGET_AVX512 __attribute__((target("avx512f")))
+#else
+#define FUTUREOX_SCAN_TARGET_AVX2
+#define FUTUREOX_SCAN_TARGET_SSSE3
+#define FUTUREOX_SCAN_TARGET_AVX512
 #endif
 
 #if defined(FUTUREOX_HAVE_AVX2_DISPATCH)
@@ -142,7 +154,7 @@ static inline int base64_sextet(uint8_t c) {
 }
 
 #if defined(FUTUREOX_HAVE_AVX2_DISPATCH)
-__attribute__((target("avx2")))
+FUTUREOX_SCAN_TARGET_AVX2
 static size_t json_plain_ascii_prefix_avx2(const uint8_t *buf, size_t len) {
     size_t i = 0;
     const __m256i v_quote = _mm256_set1_epi8('"');
@@ -170,7 +182,7 @@ static size_t json_plain_ascii_prefix_avx2(const uint8_t *buf, size_t len) {
     return i;
 }
 
-__attribute__((target("avx2")))
+FUTUREOX_SCAN_TARGET_AVX2
 static size_t json_whitespace_prefix_avx2(const uint8_t *buf, size_t len) {
     size_t i = 0;
     const __m256i v_space = _mm256_set1_epi8(' ');
@@ -194,7 +206,7 @@ static size_t json_whitespace_prefix_avx2(const uint8_t *buf, size_t len) {
     return i;
 }
 
-__attribute__((target("avx2")))
+FUTUREOX_SCAN_TARGET_AVX2
 static int64_t base64_body_valid_avx2(const uint8_t *buf, size_t body) {
     const __m128i hi_lut128 = _mm_loadu_si128((const __m128i *)FUTUREOX_B64_HI_NIBBLE);
     const __m128i lo_lut128 = _mm_loadu_si128((const __m128i *)FUTUREOX_B64_LO_NIBBLE);
@@ -218,7 +230,7 @@ static int64_t base64_body_valid_avx2(const uint8_t *buf, size_t body) {
     return (int64_t)i;
 }
 
-__attribute__((target("ssse3")))
+FUTUREOX_SCAN_TARGET_SSSE3
 static int64_t base64_body_valid_ssse3(const uint8_t *buf, size_t body) {
     const __m128i hi_lut = _mm_loadu_si128((const __m128i *)FUTUREOX_B64_HI_NIBBLE);
     const __m128i lo_lut = _mm_loadu_si128((const __m128i *)FUTUREOX_B64_LO_NIBBLE);
@@ -240,7 +252,7 @@ static int64_t base64_body_valid_ssse3(const uint8_t *buf, size_t body) {
     return (int64_t)i;
 }
 
-__attribute__((target("avx2")))
+FUTUREOX_SCAN_TARGET_AVX2
 static int64_t base64_decode_quads_avx2(
     const uint8_t *src,
     size_t quads_bytes,
@@ -293,7 +305,7 @@ static int64_t base64_decode_quads_avx2(
     return (int64_t)i;
 }
 
-__attribute__((target("ssse3")))
+FUTUREOX_SCAN_TARGET_SSSE3
 static int64_t base64_decode_quads_ssse3(
     const uint8_t *src,
     size_t quads_bytes,
@@ -338,7 +350,7 @@ static int64_t base64_decode_quads_ssse3(
     return (int64_t)i;
 }
 
-__attribute__((target("avx2")))
+FUTUREOX_SCAN_TARGET_AVX2
 static inline __m256i base64_encode_pack_avx2(__m256i in) {
     const __m256i shuf = _mm256_setr_epi8(
         1, 0, 2, 1, 4, 3, 5, 4, 7, 6, 8, 7, 10, 9, 11, 10,
@@ -355,7 +367,7 @@ static inline __m256i base64_encode_pack_avx2(__m256i in) {
     return _mm256_or_si256(t1, t3);
 }
 
-__attribute__((target("avx2")))
+FUTUREOX_SCAN_TARGET_AVX2
 static inline __m256i base64_encode_ascii_avx2(__m256i s) {
     const __m256i lut_offset = _mm256_setr_epi8(
         71, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -19, -16, 65, 0, 0,
@@ -370,7 +382,7 @@ static inline __m256i base64_encode_ascii_avx2(__m256i s) {
     return _mm256_add_epi8(s, _mm256_shuffle_epi8(lut_offset, idx));
 }
 
-__attribute__((target("avx2")))
+FUTUREOX_SCAN_TARGET_AVX2
 static size_t base64_encode_blocks_avx2(
     const uint8_t *src,
     size_t src_len,
@@ -407,7 +419,7 @@ static size_t base64_encode_blocks_avx2(
     return i;
 }
 
-__attribute__((target("ssse3")))
+FUTUREOX_SCAN_TARGET_SSSE3
 static inline __m128i base64_encode_pack_ssse3(__m128i in) {
     const __m128i shuf = _mm_setr_epi8(1, 0, 2, 1, 4, 3, 5, 4, 7, 6, 8, 7, 10, 9, 11, 10);
     const __m128i mask0 = _mm_set1_epi32(0x0FC0FC00);
@@ -422,7 +434,7 @@ static inline __m128i base64_encode_pack_ssse3(__m128i in) {
     return _mm_or_si128(t1, t3);
 }
 
-__attribute__((target("ssse3")))
+FUTUREOX_SCAN_TARGET_SSSE3
 static inline __m128i base64_encode_ascii_ssse3(__m128i s) {
     const __m128i lut_offset = _mm_setr_epi8(
         71, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -19, -16, 65, 0, 0);
@@ -436,7 +448,7 @@ static inline __m128i base64_encode_ascii_ssse3(__m128i s) {
     return _mm_add_epi8(s, _mm_shuffle_epi8(lut_offset, idx));
 }
 
-__attribute__((target("ssse3")))
+FUTUREOX_SCAN_TARGET_SSSE3
 static size_t base64_encode_blocks_ssse3(
     const uint8_t *src,
     size_t src_len,
@@ -468,7 +480,7 @@ static size_t base64_encode_blocks_ssse3(
     return i;
 }
 
-__attribute__((target("avx2")))
+FUTUREOX_SCAN_TARGET_AVX2
 static int32_t rgba8_is_fully_opaque_avx2(const uint8_t *rgba, size_t byte_len) {
     size_t i = 0;
     const __m256i alpha_mask = _mm256_set1_epi32((int)0xFF000000u);

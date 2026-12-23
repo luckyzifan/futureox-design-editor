@@ -294,14 +294,23 @@ jobs:
             test/journey-scratch.test.mjs
 
   desktop-macos:
-    # The macOS menu-bar, plugin host, and window integration paths had no
-    # automated PR coverage; these suites run without a packaged Electron app.
+    # The macOS menu-bar, plugin host, native acceleration, Metal/WGSL shader,
+    # and window integration paths run on a macOS host without a packaged app.
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - name: Use the upstream Cargo registry on hosted macOS
+        if: runner.environment == 'github-hosted'
+        run: python3 .github/scripts/hosted-cargo-source.py
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: design-studio
       - uses: actions/setup-node@v4
         with:
           node-version: '26'
@@ -313,6 +322,12 @@ jobs:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ hashFiles('frontend/design-desktop/bun.lock') }}
           restore-keys: bun-${{ runner.os }}-
+      - name: Compile and test native acceleration kernels on macOS
+        run: |
+          cargo test --locked --manifest-path design-studio/Cargo.toml -p futureox-design-native-accel --lib
+          node --test scripts/verify-native-accel-cross.test.mjs
+      - name: Check GPU shader contracts and Metal/WGSL sources
+        run: cargo test --locked --manifest-path design-studio/Cargo.toml -p futureox-design-gpu --test suite_gpu_shaders
       - name: Install the locked desktop dependencies
         run: bun install --cwd frontend/design-desktop --frozen-lockfile
       - name: Check the Electron host sources
@@ -324,6 +339,55 @@ jobs:
       - name: Run the release acceptance harness tests
         working-directory: frontend/design-desktop
         run: node --test test/release-acceptance-harness.test.mjs test/external-mcp-clients.test.mjs test/journey-scratch.test.mjs
+
+  desktop-platform-matrix:
+    # Native build/test coverage for the non-host triples that had no desktop
+    # pipeline: Linux arm64, Windows arm64 (MSVC ARM64 C/C++ + SHA), and macOS x64.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - triple: linux-arm64
+            runner: ubuntu-24.04-arm
+            rust-target: aarch64-unknown-linux-gnu
+          - triple: win32-arm64
+            runner: windows-11-arm
+            rust-target: aarch64-pc-windows-msvc
+          - triple: darwin-x64
+            runner: macos-15-intel
+            rust-target: x86_64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Use the upstream Cargo registry on hosted Unix
+        if: runner.environment == 'github-hosted' && runner.os != 'Windows'
+        run: python3 .github/scripts/hosted-cargo-source.py
+      - name: Use the upstream Cargo registry on hosted Windows
+        if: runner.environment == 'github-hosted' && runner.os == 'Windows'
+        shell: pwsh
+        run: python .github/scripts/hosted-cargo-source.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '26'
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+          targets: ${{ matrix.rust-target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: design-studio
+          key: ${{ matrix.triple }}
+      - name: Compile and test native acceleration for ${{ matrix.triple }}
+        run: cargo test --locked --manifest-path design-studio/Cargo.toml -p futureox-design-native-accel --lib
+      - name: Compile host C/C++ and AArch64 assembly contracts
+        if: runner.os != 'Windows'
+        run: node --test scripts/verify-native-accel-cross.test.mjs
+      - name: Run packaging architecture and FFmpeg host contracts
+        working-directory: frontend/design-desktop
+        run: node --test test/ffmpeg-bundle.test.mjs test/ffmpeg-fetch.test.mjs test/install-sidecar.test.mjs test/build-runner.test.mjs test/build-inputs.test.mjs
 
   go-tools:
     runs-on: ubuntu-latest

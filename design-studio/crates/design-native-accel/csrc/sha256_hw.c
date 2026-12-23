@@ -3,7 +3,11 @@
 #include <string.h>
 
 #if defined(__aarch64__) || defined(_M_ARM64)
+#if defined(_MSC_VER) && !defined(__clang__) && defined(_M_ARM64)
+#include <arm64_neon.h>
+#else
 #include <arm_neon.h>
+#endif
 #if defined(__APPLE__)
 #include <sys/sysctl.h>
 #elif defined(__linux__)
@@ -21,6 +25,9 @@
 #endif
 #endif
 #define FUTUREOX_SHA256_ARM64 1
+#if defined(__GNUC__) || defined(__clang__) || defined(_MSC_VER)
+#define FUTUREOX_SHA256_ARM64_HARDWARE 1
+#endif
 #elif defined(__x86_64__) || defined(_M_X64)
 #include <immintrin.h>
 #if defined(__GNUC__) || defined(__clang__)
@@ -147,10 +154,10 @@ static void sha256_blocks_legacy_shani(
     }
 }
 
-#if defined(FUTUREOX_SHA256_ARM64) && (defined(__GNUC__) || defined(__clang__))
+#if defined(FUTUREOX_SHA256_ARM64_HARDWARE)
 #if defined(__clang__)
 __attribute__((target("crypto")))
-#else
+#elif defined(__GNUC__)
 __attribute__((target("+crypto")))
 #endif
 static void sha256_blocks_arm64(uint32_t state[8], const uint8_t* data, size_t num_blocks) {
@@ -356,7 +363,7 @@ static void sha256_blocks_dispatch(
     size_t num_blocks,
     int use_hw
 ) {
-#if defined(FUTUREOX_SHA256_ARM64) && (defined(__GNUC__) || defined(__clang__))
+#if defined(FUTUREOX_SHA256_ARM64_HARDWARE)
     if (use_hw) {
         sha256_blocks_arm64(state, data, num_blocks);
     } else {
