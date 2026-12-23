@@ -132,20 +132,52 @@ for (const platform of ['darwin', 'win32', 'linux']) {
   })
 }
 
-test('Sketch Control+P is host-owned so Linux print cannot swallow Show Pixels on Zoom', () => {
-  for (const platform of ['darwin', 'linux', 'win32']) {
-    const control = platform === 'darwin' ? { control: true, meta: false } : { control: true, meta: false }
-    assert.equal(sketchPixelPreviewShortcut(input('p', control), 'sketch'), true)
-    assert.equal(sketchPixelPreviewShortcut(input('p', { ...control, meta: true }), 'sketch'), false)
-    assert.equal(sketchPixelPreviewShortcut(input('p', control), 'figma'), false)
-    const commands = []
-    let prevented = 0
-    forwardNativeEditorShortcut({ preventDefault() { prevented++ } }, input('p', control), {
-      platform, interfaceMode: 'sketch', sendCommand: command => commands.push(command), setIgnoreMenuShortcuts() {},
+test('Sketch Control+P is host-owned on macOS only so Win/Linux keep Ctrl+P for Preview Prototype', () => {
+  const control = { control: true, meta: false }
+  assert.equal(sketchPixelPreviewShortcut(input('p', control), 'sketch', 'darwin'), true)
+  assert.equal(sketchPixelPreviewShortcut(input('p', { ...control, meta: true }), 'sketch', 'darwin'), false)
+  assert.equal(sketchPixelPreviewShortcut(input('p', control), 'figma', 'darwin'), false)
+  const commands = []
+  let prevented = 0
+  forwardNativeEditorShortcut({ preventDefault() { prevented++ } }, input('p', control), {
+    platform: 'darwin', interfaceMode: 'sketch', sendCommand: command => commands.push(command), setIgnoreMenuShortcuts() {},
+  })
+  assert.deepEqual(commands, ['toggle-pixel-preview'])
+  assert.equal(prevented, 1)
+
+  for (const platform of ['linux', 'win32']) {
+    assert.equal(sketchPixelPreviewShortcut(input('p', control), 'sketch', platform), false)
+    assert.equal(sketchPixelPreviewShortcut(input('p', control), 'figma', platform), false)
+    const route = nativeShortcutRoute(input('p', control), platform, 'sketch')
+    assert.equal(route.suppressMenu, false)
+    assert.equal(route.consume, false)
+    assert.equal(route.command, undefined)
+    const nativeCommands = []
+    let nativePrevented = 0
+    forwardNativeEditorShortcut({ preventDefault() { nativePrevented++ } }, input('p', control), {
+      platform, interfaceMode: 'sketch', sendCommand: command => nativeCommands.push(command), setIgnoreMenuShortcuts() {},
     })
-    assert.deepEqual(commands, ['toggle-pixel-preview'])
-    assert.equal(prevented, 1)
+    assert.deepEqual(nativeCommands, [])
+    assert.equal(nativePrevented, 0)
   }
+})
+
+test('#5438 shortcut overrides defer the macOS Control+P host route and stale chords', () => {
+  const controlP = input('p', { control: true })
+  const overrides = { 'toggle-pixel-preview': 'Mod+Shift+J' }
+  assert.equal(sketchPixelPreviewShortcut(controlP, 'sketch', 'darwin', overrides), false)
+  const commands = []
+  let prevented = 0
+  forwardNativeEditorShortcut({ preventDefault() { prevented++ } }, controlP, {
+    platform: 'darwin', interfaceMode: 'sketch', shortcutOverrides: overrides,
+    sendCommand: command => commands.push(command), setIgnoreMenuShortcuts() {},
+  })
+  assert.deepEqual(commands, [])
+  assert.equal(prevented, 0)
+  const replacement = input('J', { meta: true, shift: true })
+  assert.deepEqual(nativeShortcutRoute(replacement, 'darwin', 'sketch', 'us-qwerty', false, overrides), { suppressMenu: true, consume: false })
+  const renameOverrides = { rename: 'Mod+Alt+R' }
+  assert.deepEqual(nativeShortcutRoute(input('r', { meta: true }), 'darwin', 'sketch', 'us-qwerty', false, renameOverrides), { suppressMenu: true, consume: false })
 })
 
 test('a macOS-only menu chord carries its non-macOS form instead of dying on Windows', async () => {

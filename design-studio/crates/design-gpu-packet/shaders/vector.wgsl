@@ -1313,7 +1313,7 @@ fn materialGlass(p:vec2<f32>)->vec4<f32>{
     let phase:f32=addRN(tt,addRN(0.5,-mulRN(f32(ch),0.5)));
     let s:f32=mulRN(shift,addRN(1.,mulRN(phase,disp)));
     let ray:vec4<f32>=materialSample(p,vec2<f32>(mulRN(nx,s),mulRN(ny,s)));
-    val[ch]=ray[ch];val.w=max(val.w,ray.w);
+    val=select(val,vec4<f32>(ray[ch]),vec4<bool>(ch==0u,ch==1u,ch==2u,ch==3u));val.w=max(val.w,ray.w);
    }
    result=addRN4(result,mulRN4(val,vec4<f32>(weight)));
    weights=addRN(weights,weight);

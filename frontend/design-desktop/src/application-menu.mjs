@@ -2,7 +2,8 @@
 // Keep platform explicit via arguments so unit tests mocking process.platform
 // inside main.mjs continue to exercise darwin, win32, and linux branches.
 
-import { crossPlatformAccelerator } from './keyboard-shortcuts.mjs'
+import { crossPlatformAccelerator, nativeAcceleratorFromShortcut, nativeMenuShortcut } from './keyboard-shortcuts.mjs'
+import { pixelPreviewShortcut, sketchPluginAccelerator } from './shortcut-platform.mjs'
 
 function sendIfEnabled(sendCommand, command) {
   return function (menuItem) {
@@ -208,7 +209,7 @@ export function applyFigmaMenuState(menu, state = {}) {
   return matched > 0
 }
 
-export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMenu, sketchMenu, sketchView, figmaView, figmaPropertyLabels, figmaReview = { comments: true, annotations: true }, guidesLocked = false, appearance = 'system', pixelPreview, sendCommand }) {
+export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMenu, sketchMenu, sketchView, figmaView, figmaPropertyLabels, figmaReview = { comments: true, annotations: true }, guidesLocked = false, appearance = 'system', pixelPreview, shortcutOverrides = {}, sendCommand }) {
   const review = { comments: true, annotations: true, maskOutlines: false, frameOutlines: false, showSlices: true, ...figmaReview }
   const figmaState = figmaView ?? {}
   const showPixels = pixelPreview ?? (figmaMenu && figmaView ? !!figmaState.pixelPreview : sketchView?.pixelPreview ?? false)
@@ -251,7 +252,9 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
         { label: 'Show/Hide Sidebar', click: () => sendCommand('toggle-left-sidebar') },
         { label: 'Show/Hide Inspector', click: () => sendCommand('toggle-right-inspector') },
         { label: 'Show Minimap', click: () => sendCommand('toggle-overview') },
-        { id: 'figma-view-pixel-preview', label: 'Show Pixels on Zoom', type: 'checkbox', checked: showPixels, click: item => { if (item) item.checked = showPixels; sendCommand('toggle-pixel-preview') } },
+        { id: 'figma-view-pixel-preview', label: 'Show Pixels on Zoom', type: 'checkbox', checked: showPixels,
+          ...nativeMenuShortcut('toggle-pixel-preview', nativeAcceleratorFromShortcut(pixelPreviewShortcut(platform), platform), { platform, shortcutOverrides, registerAccelerator: false }),
+          click: item => { if (item) item.checked = showPixels; sendCommand('toggle-pixel-preview') } },
         { label: 'Show/Hide UI', accelerator: 'CmdOrCtrl+\\', registerAccelerator: false, click: () => sendCommand('toggle-ui') },
         { label: 'Minimize UI', accelerator: 'Shift+\\', registerAccelerator: false, click: () => sendCommand('minimize-ui') },
         { label: 'Switch to Dev Mode', accelerator: 'Shift+D', registerAccelerator: false, click: () => sendCommand('toggle-dev-mode') },
@@ -311,7 +314,9 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
         { type: 'separator' },
         { label: 'Fit Canvas', accelerator: crossPlatformAccelerator('CmdOrCtrl+1', 'Shift+1', platform), registerAccelerator: false, click: () => sendCommand('zoom-fit') },
         { label: 'Zoom to Selection', accelerator: crossPlatformAccelerator('CmdOrCtrl+2', 'Shift+2', platform), registerAccelerator: false, click: () => sendCommand('zoom-selection') },
-        { id: 'sketch-view-pixel-preview', label: 'Show Pixels on Zoom', type: 'checkbox', checked: showPixels, accelerator: 'Control+P', registerAccelerator: false, click: item => { if (item) item.checked = showPixels; sendCommand('toggle-pixel-preview') } },
+        { id: 'sketch-view-pixel-preview', label: 'Show Pixels on Zoom', type: 'checkbox', checked: showPixels,
+          ...nativeMenuShortcut('toggle-pixel-preview', nativeAcceleratorFromShortcut(pixelPreviewShortcut(platform), platform), { platform, shortcutOverrides, registerAccelerator: false }),
+          click: item => { if (item) item.checked = showPixels; sendCommand('toggle-pixel-preview') } },
         // Sketch 2026.4 Control+X is Cut on Linux and Windows, so the pixel grid
         // takes the Alt form there, which the renderer also binds.
         { label: 'Toggle Pixel Grid', accelerator: crossPlatformAccelerator('Control+X', 'Alt+X', platform), registerAccelerator: false, click: () => sendCommand('toggle-pixel-grid') },
@@ -353,7 +358,7 @@ export function buildViewMenu({ platform, guiTest, captureGuiScreenshot, figmaMe
   }
 }
 
-export function buildSketchSelectSubmenu(sendCommand, renameFormat = false, platform = 'darwin') {
+export function buildSketchSelectSubmenu(sendCommand, renameFormat = false, platform = 'darwin', shortcutOverrides = {}) {
   return [
     { label: 'Select', submenu: [
       { label: 'Select All', accelerator: 'CmdOrCtrl+A', click: () => sendCommand('select-all') },
@@ -370,7 +375,7 @@ export function buildSketchSelectSubmenu(sendCommand, renameFormat = false, plat
       { label: 'Find Layer', accelerator: crossPlatformAccelerator('Alt+Command+F', 'CmdOrCtrl+Alt+F', platform), registerAccelerator: false, click: () => sendCommand('sketch-find-layer') },
     ] },
     { type: 'separator' },
-    { label: 'Rename', accelerator: 'CmdOrCtrl+R', click: () => sendCommand('rename') },
+    { label: 'Rename', ...nativeMenuShortcut('rename', 'CmdOrCtrl+R', { platform, shortcutOverrides, registerAccelerator: false }), click: () => sendCommand('rename') },
     // Sketch 2026 opens the batch sheet for one or many layers.
     { label: 'Rename All…', click: () => sendCommand('rename-all') },
     { id: 'sketch-rename-last-format', label: 'Rename with Last Format', enabled: renameFormat, click: sendIfEnabled(sendCommand, 'rename-with-last-format') },
@@ -389,6 +394,7 @@ export function buildSketchMenus({
   sketchThumbnailChecked = false,
   sketchStackState = null,
   sketchSharedStyleState = null,
+  shortcutOverrides = {},
   sendCommand,
 }) {
   const prototypeItems = family => Object.entries(sketchPrototypeMenu)
@@ -428,7 +434,9 @@ export function buildSketchMenus({
     label: 'Layer',
     submenu: [
       { id: 'sketch-edit-source', label: sketchLibraryEdit === 'none' ? 'Edit' : 'Edit in Library',
-        enabled: sketchLibraryEdit !== 'unavailable', accelerator: 'CmdOrCtrl+Enter', click: sendIfEnabled(sendCommand, 'edit-selection') },
+        enabled: sketchLibraryEdit !== 'unavailable',
+        ...nativeMenuShortcut('edit-selection', 'CmdOrCtrl+Enter', { platform, shortcutOverrides, registerAccelerator: false }),
+        click: sendIfEnabled(sendCommand, 'edit-selection') },
       { label: 'Size to Fit', accelerator: 'CmdOrCtrl+Shift+F', registerAccelerator: false, click: () => sendCommand('fit-frame-content') },
       { label: 'Size to Fill', click: () => sendCommand('size-to-fill') },
       { label: 'Width', submenu: [
@@ -679,7 +687,9 @@ export function buildSketchMenus({
   }, {
     label: 'Prototype',
     submenu: [
-      { label: 'Preview Prototype…', accelerator: 'CmdOrCtrl+P', registerAccelerator: false, click: () => sendCommand('preview-prototype') },
+      { label: 'Preview Prototype…',
+        ...nativeMenuShortcut('preview-prototype', 'CmdOrCtrl+P', { platform, shortcutOverrides, aliases: ['sketch-preview'], registerAccelerator: false }),
+        click: () => sendCommand('preview-prototype') },
       { label: 'Interaction', submenu: [
         { label: 'Create Interaction', accelerator: 'I', registerAccelerator: false, click: () => sendCommand('sketch-create-interaction') },
         { label: 'Link to Previous Frame', click: () => sendCommand('sketch-link-back') },
@@ -913,7 +923,7 @@ export function buildFigmaSecondaryMenus(sendCommand, platform) {
   }]
 }
 
-export function buildTrailingMenus({ platform, figmaMenu, sketchMenu, viewMenu, localPlugins, launchDeclaredPlugin, automationMenu, sendCommand }) {
+export function buildTrailingMenus({ platform, figmaMenu, sketchMenu, viewMenu, localPlugins, launchDeclaredPlugin, automationMenu, shortcutOverrides = {}, sendCommand }) {
   const localPluginItems = localPlugins.length ? [
     { type: 'separator' },
     ...localPlugins.map(plugin => ({
@@ -925,8 +935,8 @@ export function buildTrailingMenus({ platform, figmaMenu, sketchMenu, viewMenu, 
   const pluginsMenu = sketchMenu ? {
     label: 'Plugins',
     submenu: [
-      { label: 'Run Script…', accelerator: 'Control+Shift+K', click: () => sendCommand('sketch-run-script') },
-      { label: 'Run Last Plugin', accelerator: 'Control+Shift+R', click: () => sendCommand('sketch-run-last-plugin') },
+      { label: 'Run Script…', ...nativeMenuShortcut('sketch-run-script', sketchPluginAccelerator(platform, 'sketch-run-script'), { platform, shortcutOverrides }), click: () => sendCommand('sketch-run-script') },
+      { label: 'Run Last Plugin', ...nativeMenuShortcut('sketch-run-last-plugin', sketchPluginAccelerator(platform, 'sketch-run-last-plugin'), { platform, shortcutOverrides }), click: () => sendCommand('sketch-run-last-plugin') },
       { type: 'separator' },
       { label: 'Manage Plugins…', click: () => sendCommand('plugins') },
       { label: 'Show Plugins Folder', click: () => sendCommand('sketch-show-plugins-folder') },
@@ -946,7 +956,9 @@ export function buildTrailingMenus({ platform, figmaMenu, sketchMenu, viewMenu, 
     label: 'Plugins',
     submenu: [
       { label: 'Open plugin host…', click: () => sendCommand('plugins') },
-      { label: 'Run Last Plugin', accelerator: crossPlatformAccelerator('Alt+Command+P', 'Alt+Ctrl+P', platform), registerAccelerator: false, click: () => sendCommand('figma-run-last-plugin') },
+      { label: 'Run Last Plugin',
+        ...nativeMenuShortcut('figma-run-last-plugin', crossPlatformAccelerator('Alt+Command+P', 'Alt+Ctrl+P', platform), { platform, shortcutOverrides, registerAccelerator: false }),
+        click: () => sendCommand('figma-run-last-plugin') },
       { label: 'Show Plugins Folder', click: () => sendCommand('figma-show-plugins-folder') },
       ...localPluginItems,
     ],

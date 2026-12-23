@@ -23,7 +23,7 @@ import { createRenderDiagnostics, sanitizeRecord, sanitizeBatch, PREFIX } from '
 import { createPetHost } from './pet/host.mjs'
 import { diagnosticFileAdapter } from './diagnostic-file.mjs'
 import { HOST_ERROR_LOG_DIRECTORY, configureHostErrorLog, hostErrorLogEnabled } from './host-error-log.mjs'
-import { forwardNativeEditorShortcut, isMappedFigmaKeyboardLayout } from './keyboard-shortcuts.mjs'
+import { forwardNativeEditorShortcut, isMappedFigmaKeyboardLayout, isNativeShortcutCombo } from './keyboard-shortcuts.mjs'
 import { registerAutomationBridge } from './automation-bridge.mjs'
 import { desktopMcpClientConfig, startDesktopFigmaMcp } from './figma-mcp-host.mjs'
 import { SketchSessionHost } from './sketch-session.mjs'
@@ -1130,7 +1130,7 @@ register('linux-menu-model', value => {
     figmaReview, guidesLocked, editHistory, sketchLibrarySwap, sketchPrototypeMenu,
     sketchLibraryEdit, sketchFrameOrder, sketchSmartLayoutPause,
     sketchPathAction: sketchPathActionForMenu(true), sketchThumbnailChecked, sketchStackState,
-    sketchSharedStyleState, enabled: editorMenuState?.mode === interfaceMode ? editorMenuState.enabled : undefined,
+    sketchSharedStyleState, shortcutOverrides, enabled: editorMenuState?.mode === interfaceMode ? editorMenuState.enabled : undefined,
   })
   return { status: 'ok', mode: interfaceMode, locale: interfaceLocale, groups }
 }, false)
@@ -1237,12 +1237,15 @@ register('set-shortcut-overrides', value => {
   if (entries.length > 128) throw new RangeError('Too many shortcut overrides')
   const next = {}
   for (const [command, combo] of entries) {
-    if (!/^[a-z][a-z0-9-]{1,64}$/.test(command) || typeof combo !== 'string' || combo.length === 0 || combo.length > 64) {
+    if (!/^[a-z][a-z0-9-]{1,64}$/.test(command) || typeof combo !== 'string' || !isNativeShortcutCombo(combo)) {
       throw new TypeError('Invalid shortcut override entry')
     }
     next[command] = combo
   }
+  const changed = Object.keys(next).length !== Object.keys(shortcutOverrides).length ||
+    Object.entries(next).some(([command, combo]) => shortcutOverrides[command] !== combo)
   shortcutOverrides = next
+  if (changed && hostReady) rebuildApplicationMenu()
   return { status: 'ok' }
 }, false)
 register('set-progress-bar', value => {
@@ -3054,6 +3057,7 @@ async function buildWindow() {
       figmaReview,
       guidesLocked,
       appearance: appearanceState().themeSource,
+      shortcutOverrides,
       sendCommand,
     })
     const menu = Menu.buildFromTemplate(buildApplicationMenuTemplate({
@@ -3079,6 +3083,7 @@ async function buildWindow() {
       sketchThumbnailChecked,
       sketchStackState,
       sketchSharedStyleState,
+      shortcutOverrides,
       viewMenu,
       localPlugins: pluginHost.getLocalPlugins(),
       launchDeclaredPlugin: pluginHost.launchDeclaredPlugin,

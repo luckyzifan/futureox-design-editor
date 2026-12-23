@@ -3794,3 +3794,38 @@ test('#4681 GIF downloads are allowed while unvalidated ZIP downloads stay rejec
     await state.dispose()
   }
 })
+
+test('#5438 set-shortcut-overrides validates chords and rebuilds native menu accelerators', async () => {
+  const state = await host({ platform: 'linux' })
+  try {
+    await state.invoke('renderer-ready')
+    await state.invoke('set-interface-locale', 'en')
+    await state.invoke('set-interface-mode', 'sketch')
+    const before = state.menu
+    for (const value of [{ rename: 'not a chord' }, { rename: 'Mod+Alt+++' }, { 'bad id': 'Mod+Alt+R' }]) {
+      assert.equal((await state.invoke('set-shortcut-overrides', value)).status, 'error')
+    }
+    assert.equal(state.menu, before)
+    assert.equal((await state.invoke('set-shortcut-overrides', {
+      rename: 'Mod+Alt+R', 'edit-selection': 'Mod+Shift+Enter', 'toggle-pixel-preview': 'Mod+Shift+J',
+    })).status, 'ok')
+    assert.notEqual(state.menu, before)
+    const edit = state.menu.find(item => item.label === 'Edit').submenu
+    const rename = edit.find(item => item.label === 'Rename')
+    assert.equal(rename.accelerator, 'CmdOrCtrl+Alt+R')
+    assert.equal(rename.registerAccelerator, false)
+    const layer = state.menu.find(item => item.label === 'Layer').submenu
+    const editSelection = layer.find(item => item.label === 'Edit')
+    assert.equal(editSelection.accelerator, 'CmdOrCtrl+Shift+Enter')
+    assert.equal(editSelection.registerAccelerator, false)
+    const view = state.menu.find(item => item.label === 'View').submenu
+    const pixels = view.find(item => item.label === 'Show Pixels on Zoom')
+    assert.equal(pixels.accelerator, 'CmdOrCtrl+Shift+J')
+    assert.equal(pixels.registerAccelerator, false)
+    const plugins = state.menu.find(item => item.label === 'Plugins').submenu
+    assert.equal(plugins.find(item => item.label === 'Run Script…').accelerator, undefined)
+    assert.equal(plugins.find(item => item.label === 'Run Last Plugin').accelerator, undefined)
+  } finally {
+    await state.dispose()
+  }
+})

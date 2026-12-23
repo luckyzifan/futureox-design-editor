@@ -2,6 +2,7 @@ import type { EditorCommand } from './editor-commands'
 import { TOOL_COMMANDS } from './tool-registry'
 import { interfacePreference, isSketchCommandBarCombo, type FigmaKeyboardLayout, type UiMode } from './interface-preference'
 import { sketchBooleanCommands, sketchBooleanCommandIds } from './sketch-boolean-commands'
+import { pixelPreviewShortcut } from '../../design-desktop/src/shortcut-platform.mjs'
 
 export type ShortcutProfile = 'figma-like' | 'sketch-like'
 export type ShortcutPlatform = 'mac' | 'windows' | 'linux'
@@ -61,8 +62,6 @@ const figmaBindings: ShortcutBinding[] = [
   { command: 'detach-instance', combo: 'Mod+Alt+B' },
   { command: 'toggle-pixel-grid', combo: "Shift+'", physicalCode: 'Quote' },
   { command: 'toggle-pixel-snapping', combo: "Mod+Shift+'", physicalCode: 'Quote' },
-  // Figma's View menu offers 1× and 2× pixel preview on Control+P.
-  { command: 'toggle-pixel-preview', combo: 'Ctrl+P', physicalCode: 'KeyP' },
   // Figma UI3 hides chrome with ⌘\ and minimizes it with ⇧\ (one-handed) or ⇧⌘\.
   { command: 'toggle-ui', combo: 'Mod+\\', physicalCode: 'Backslash' },
   { command: 'minimize-ui', combo: 'Shift+\\', physicalCode: 'Backslash' },
@@ -168,6 +167,13 @@ function layoutBinding(binding: ShortcutBinding, symbols: LayoutSymbols): Shortc
   return binding
 }
 
+/** View > Show Pixels on Zoom: Control+P on macOS, Alt+Shift+P on Win/Linux so
+ * Ctrl+P stays available for Print / Preview Prototype and never collides with
+ * the Pen/Pencil keys or ignores Settings > Shortcuts overrides. */
+function pixelPreviewBinding(platform: ShortcutPlatform): ShortcutBinding {
+  return { command: 'toggle-pixel-preview', combo: pixelPreviewShortcut(platform), physicalCode: 'KeyP' }
+}
+
 /** Bindings belong to the active editor layout; portable editing keys are shared. */
 const bindingCache = new Map<string, readonly ShortcutBinding[]>()
 export function shortcutBindings(context: ShortcutContext): readonly ShortcutBinding[] {
@@ -208,7 +214,7 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
     .map(binding => ({ ...binding }))
   if (useSketchProfile) {
     for (const command of ['set-tool-brush', 'set-tool-annotate', 'set-tool-vector-lasso']) tools.delete(command)
-  } else bindings.push(...figmaBindings, {
+  } else bindings.push(...figmaBindings, pixelPreviewBinding(platform), {
     command: 'go-to-main-component',
     combo: platform === 'mac' ? 'Mod+Ctrl+Alt+K' : 'Mod+Alt+Shift+K',
     physicalCode: 'KeyK',
@@ -351,8 +357,9 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
         : { command: 'sketch-style-reset', combo: 'Mod+Shift+Alt+R', physicalCode: 'KeyR' }
       bindings.push(resetStyle)
     }
-    // Sketch 2026.4 Show Pixels on Zoom is Control+P, separate from Control+X.
-    bindings.push({ command: 'toggle-pixel-preview', combo: 'Ctrl+P', physicalCode: 'KeyP' })
+    // Sketch 2026.4 Show Pixels on Zoom is Control+P on macOS, separate from
+    // Control+X; Win/Linux use the shared non-Mac chord so Ctrl+P stays Preview.
+    bindings.push(pixelPreviewBinding(platform))
     // Control+X is Cut on Windows and Linux, so the pixel grid takes the Alt
     // form there. The native View menu shows the same chord.
     bindings.push(platform === 'mac'
