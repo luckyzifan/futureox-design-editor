@@ -221,3 +221,154 @@ fn name_candidate_rank_prioritizes_upright_regular_and_bold_within_cap() {
     assert!(stems.contains(&"segoeui.ttf"));
     assert!(stems.contains(&"segoeuib.ttf"));
 }
+
+fn repo_font_roots() -> Vec<PathBuf> {
+    vec![PathBuf::from(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../frontend/design-client/public/fonts"
+    ))]
+}
+
+fn wanted_names() -> BTreeSet<String> {
+    ["Poppins", "ABeeZee", "Inter", "Futureox Missing Family"]
+        .into_iter()
+        .map(String::from)
+        .collect()
+}
+
+fn serial_name_table_candidates(index: &Index, names: &BTreeSet<String>) -> Vec<(String, PathBuf)> {
+    let wanted: Vec<(String, String)> = names
+        .iter()
+        .filter_map(|name| {
+            let key = compact_font_name(name);
+            (key.chars().count() >= 4).then(|| (name.clone(), key))
+        })
+        .collect();
+    if wanted.is_empty() {
+        return Vec::new();
+    }
+    let mut per_name: std::collections::BTreeMap<String, Vec<PathBuf>> =
+        std::collections::BTreeMap::new();
+    for font in &index.fonts {
+        let keys = font.cached_names(&index.name_bytes);
+        if keys.is_empty() {
+            continue;
+        }
+        for (name, key) in &wanted {
+            if keys.contains(key) {
+                per_name
+                    .entry(name.clone())
+                    .or_default()
+                    .push(font.path.clone());
+            }
+        }
+    }
+    let mut output = Vec::new();
+    for (name, mut paths) in per_name {
+        paths.sort_by(|left, right| {
+            name_candidate_rank(left)
+                .cmp(&name_candidate_rank(right))
+                .then(left.cmp(right))
+        });
+        paths.dedup();
+        paths.truncate(MAX_CANDIDATES_PER_NAME);
+        output.extend(paths.into_iter().map(|path| (name.clone(), path)));
+    }
+    output.sort();
+    output
+}
+
+#[test]
+fn parallel_name_table_reads_match_serial_candidates_bytes_and_hot_reuse() {
+    let names = wanted_names();
+    let roots = repo_font_roots();
+    let serial = index(&roots);
+    let parallel = index(&roots);
+    let expected = serial_name_table_candidates(&serial, &names);
+    assert!(!expected.is_empty());
+    assert_eq!(parallel.name_table_candidates(&names), expected);
+    assert_eq!(parallel.name_bytes_read(), serial.name_bytes_read());
+
+    let cached = parallel.name_bytes_read();
+    assert_eq!(parallel.name_table_candidates(&names), expected);
+    assert_eq!(parallel.name_bytes_read(), cached);
+    assert!(
+        !expected
+            .iter()
+            .any(|(name, _)| name == "Futureox Missing Family")
+    );
+}
+
+#[test]
+#[ignore = "manual host font index benchmark"]
+fn name_table_parallel_cold_and_hot_abba_benchmark() {
+    let names = wanted_names();
+    let roots = if std::env::var_os("FUTUREOX_FONT_INDEX_BENCH_SYSTEM").is_some() {
+        system_roots()
+    } else {
+        repo_font_roots()
+    };
+    let mut serial_ms = Vec::new();
+    let mut parallel_ms = Vec::new();
+    for (round, parallel_first) in [false, true, true, false, false, true, true, false]
+        .into_iter()
+        .enumerate()
+    {
+        let serial = index(&roots);
+        let parallel = index(&roots);
+        let serial_at = std::time::Instant::now();
+        let parallel_at = std::time::Instant::now();
+        let (serial_result, parallel_result, serial_elapsed, parallel_elapsed) = if parallel_first {
+            let parallel_result = parallel.name_table_candidates(&names);
+            let parallel_elapsed = parallel_at.elapsed();
+            let serial_result = serial_name_table_candidates(&serial, &names);
+            let serial_elapsed = serial_at.elapsed();
+            (
+                serial_result,
+                parallel_result,
+                serial_elapsed,
+                parallel_elapsed,
+            )
+        } else {
+            let serial_result = serial_name_table_candidates(&serial, &names);
+            let serial_elapsed = serial_at.elapsed();
+            let parallel_result = parallel.name_table_candidates(&names);
+            let parallel_elapsed = parallel_at.elapsed();
+            (
+                serial_result,
+                parallel_result,
+                serial_elapsed,
+                parallel_elapsed,
+            )
+        };
+        assert_eq!(parallel_result, serial_result);
+        assert_eq!(parallel.name_bytes_read(), serial.name_bytes_read());
+        let serial_value = serial_elapsed.as_secs_f64() * 1000.;
+        let parallel_value = parallel_elapsed.as_secs_f64() * 1000.;
+        serial_ms.push(serial_value);
+        parallel_ms.push(parallel_value);
+        eprintln!(
+            "cold round={round} parallel_first={parallel_first} serial_ms={serial_value:.3} parallel_ms={parallel_value:.3} fonts={} bytes={}",
+            serial.fonts.len(),
+            serial.name_bytes_read()
+        );
+    }
+    let mean = |values: &[f64]| values.iter().sum::<f64>() / values.len() as f64;
+    eprintln!(
+        "cold means serial_ms={:.3} parallel_ms={:.3}",
+        mean(&serial_ms),
+        mean(&parallel_ms)
+    );
+
+    let serial = index(&roots);
+    let parallel = index(&roots);
+    let expected = serial_name_table_candidates(&serial, &names);
+    assert_eq!(parallel.name_table_candidates(&names), expected);
+    let serial_at = std::time::Instant::now();
+    assert_eq!(serial_name_table_candidates(&serial, &names), expected);
+    let serial_hot = serial_at.elapsed().as_secs_f64() * 1000.;
+    let parallel_at = std::time::Instant::now();
+    assert_eq!(parallel.name_table_candidates(&names), expected);
+    let parallel_hot = parallel_at.elapsed().as_secs_f64() * 1000.;
+    eprintln!("hot serial_ms={serial_hot:.3} parallel_ms={parallel_hot:.3}");
+}

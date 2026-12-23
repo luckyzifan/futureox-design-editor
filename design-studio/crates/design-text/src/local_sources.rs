@@ -130,6 +130,27 @@ impl Index {
         if wanted.is_empty() {
             return Vec::new();
         }
+        if self.fonts.len() >= 4 && self.fonts.iter().any(|font| font.names.get().is_none()) {
+            let chunk_size = (self.fonts.len() + 3) / 4;
+            std::thread::scope(|scope| {
+                let mut workers = Vec::new();
+                for fonts in self.fonts.chunks(chunk_size) {
+                    let counter = &self.name_bytes;
+                    workers.push(scope.spawn(move || {
+                        for font in fonts {
+                            font.cached_names(counter);
+                        }
+                    }));
+                }
+                for worker in workers {
+                    worker.join().expect("font name table reader panicked");
+                }
+            });
+        } else {
+            for font in &self.fonts {
+                font.cached_names(&self.name_bytes);
+            }
+        }
         let mut per_name: std::collections::BTreeMap<String, Vec<PathBuf>> =
             std::collections::BTreeMap::new();
         for font in &self.fonts {
