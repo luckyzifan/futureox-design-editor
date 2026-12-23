@@ -69,11 +69,20 @@ export function pxToRulerUnit(px: number, unit: RulerUnit): number {
   return unit === 'px' ? px : px / rulerPxPerUnit(unit)
 }
 
+/** Dev Mode inspector and logical mobile units: `pt`/`dp` mirror iOS/Android
+ * points 1:1. Physical CSS length output uses `convertCssLength` instead. */
 export function convertDevLength(px: number, unit: DevUnit, rootFontSize = 16): number {
   if (!Number.isFinite(px)) return 0
   if (unit === 'px' || unit === 'dp' || unit === 'pt') return px
   if (unit === 'rem') return px / rootFontSize
   return pxToRulerUnit(px, 'pt')
+}
+
+/** Physical CSS units: 1pt = 1/72in and 1px = 1/96in, so 96px = 72pt. */
+export function convertCssLength(px: number, unit: DevUnit, rootFontSize = 16): number {
+  if (!Number.isFinite(px)) return 0
+  if (unit === 'pt') return pxToRulerUnit(px, 'pt')
+  return convertDevLength(px, unit, rootFontSize)
 }
 
 const DEV_NUMBER_OPTIONS: Intl.NumberFormatOptions = Object.freeze({ maximumFractionDigits: 3 })
@@ -83,7 +92,7 @@ export function formatDevNumber(value: number, locale = 'en'): string {
 }
 
 export function formatDevCssLength(px: number, unit: DevUnit, rootFontSize = 16): string {
-  const converted = convertDevLength(px, unit, rootFontSize)
+  const converted = convertCssLength(px, unit, rootFontSize)
   const rounded = Math.round(converted * 1000) / 1000
   return `${Object.is(rounded, -0) ? 0 : rounded}${unit}`
 }
