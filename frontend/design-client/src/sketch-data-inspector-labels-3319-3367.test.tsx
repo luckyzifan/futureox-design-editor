@@ -16,6 +16,8 @@ import { interfacePreference } from './interface-preference'
 import { blank, node } from './model'
 import { listSketchDatasets } from './sketch-data'
 import { SketchDataDialog } from './SketchDataDialog'
+import { SketchFramePicker } from './PrototypeSketchFramePicker'
+import { sketchPreviewFrames } from './sketch-prototype-actions'
 
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -201,7 +203,7 @@ test('#3363/#3364/#3365 English Sketch data dialog keeps its English title and d
     .toEqual(['Names', 'Roles', 'Cities', 'Local Avatars', 'Team Member Cards (JSON)'])
 })
 
-test('#3367 Sketch frame picker rows fill the menu and truncate names on the right', () => {
+test('#3367 Sketch frame picker rows fill the menu and truncate names on the right', async () => {
   const prototyping = css('./sketch-prototyping.css')
   expect(declarations(prototyping, '.prototype-frame-picker-menu')).toMatchObject({
     display: 'grid',
@@ -232,5 +234,23 @@ test('#3367 Sketch frame picker rows fill the menu and truncate names on the rig
     'text-overflow': 'ellipsis',
     'white-space': 'nowrap',
   })
-  expect(source('./PrototypePlayer.tsx')).toContain('<span>{node.name || node.id}</span>')
+  const doc = blank('Frame picker')
+  const named = node('frame', 0, 0, 300, 200)
+  named.name = 'A long board name that should remain intact before visual ellipsis'
+  const unnamed = node('frame', 320, 0, 300, 200)
+  unnamed.name = ''
+  doc.nodes = { [named.id]: named, [unnamed.id]: unnamed }
+  doc.pages[0].children = [named.id, unnamed.id]
+  const choose = vi.fn()
+  const panel = mount()
+  await act(async () => {
+    root!.render(<SketchFramePicker picker={sketchPreviewFrames(doc, doc.pages[0].id)} current={named.id} locale="en" onSelect={choose} />)
+  })
+  const first = panel.querySelector<HTMLButtonElement>(`button[data-frame-id="${named.id}"]`)!
+  const second = panel.querySelector<HTMLButtonElement>(`button[data-frame-id="${unnamed.id}"]`)!
+  expect(first.querySelector('span')?.textContent).toBe(named.name)
+  expect(first.getAttribute('aria-current')).toBe('true')
+  expect(second.querySelector('span')?.textContent).toBe(unnamed.id)
+  await act(async () => { second.click() })
+  expect(choose).toHaveBeenCalledWith(unnamed.id)
 })
