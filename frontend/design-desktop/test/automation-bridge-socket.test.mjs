@@ -296,3 +296,33 @@ test('closing while the socket probe is pending cannot reopen automation', { ski
   await assert.rejects(pending, { code: 'STALE_SESSION' })
   assert.equal(bridge.active, null)
 })
+
+test('a real socket receives reply bytes identical to the old string write, however they are split', async t => {
+  const value = { text: '中文🚀\ud800x\udfff\u0001', empty: '', list: [], none: null, blob: '中'.repeat(400_000), ascii: 'x'.repeat(1024 * 1024) }
+  const { bridge } = await fixture(t, { dispatch: async request => request.kind === 'capabilities' ? capabilities : value })
+  const config = await bridge.enable('read')
+  const socket = net.connect(config.endpoint)
+  socket.on('error', () => {})
+  await once(socket, 'connect')
+  t.after(() => socket.destroy())
+  // Frame on raw bytes so a multi-byte character split across chunks is never decoded.
+  const frames = [], parts = []
+  socket.on('data', chunk => {
+    parts.push(chunk)
+    let buffer = Buffer.concat(parts); parts.length = 0
+    for (let newline = buffer.indexOf(10); newline !== -1; newline = buffer.indexOf(10)) {
+      frames.push(buffer.subarray(0, newline + 1)); buffer = buffer.subarray(newline + 1)
+    }
+    if (buffer.length) parts.push(buffer)
+  })
+  const received = async count => { while (frames.length < count) await once(socket, 'data') }
+  const line = (id, method, params) => `${JSON.stringify({ id, method, params })}\n`
+  socket.write(line('handshake', 'capabilities', { protocolVersion: 1, sessionId: config.sessionId, token: config.token }))
+  await received(1)
+  assert.ok(frames[0].equals(Buffer.from(JSON.stringify(JSON.parse(frames[0])) + '\n', 'utf8')))
+  socket.write(line('reply-1', 'execute', payload()))
+  await received(2)
+  assert.ok(frames[1].equals(Buffer.from(JSON.stringify({ id: 'reply-1', result: value }) + '\n', 'utf8')))
+  assert.equal(frames.length, 2)
+  const closed = once(socket, 'close'); await bridge.close(); await closed
+})
