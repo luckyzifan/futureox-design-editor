@@ -74,13 +74,9 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '26'
-      - name: Install Bun for the repository build
-        shell: pwsh
-        run: |
-          npm install --global bun@1.5.0
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          bun --version
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.5.0'
       - name: Install the repository Rust toolchain and WASM support
         shell: pwsh
         run: |
@@ -90,8 +86,13 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           rustup target add wasm32-unknown-unknown
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo install wasm-bindgen-cli --version 0.2.130 --locked
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: design-studio
+          key: windows-2025-workspace-sqlite
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@0.2.130
       - name: Create and reopen the same database through both path spellings
         shell: pwsh
         working-directory: ${{ runner.temp }}
@@ -109,14 +110,14 @@ jobs:
       - name: Install the locked client and desktop dependencies
         shell: pwsh
         run: |
-          npm exec --yes --package=bun@1.5.0 -- bun install --cwd frontend/design-client --frozen-lockfile
+          bun install --cwd frontend/design-client --frozen-lockfile
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          npm exec --yes --package=bun@1.5.0 -- bun install --cwd frontend/design-desktop --frozen-lockfile
+          bun install --cwd frontend/design-desktop --frozen-lockfile
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Build the base package from this checkout
         shell: pwsh
         run: |
-          npm exec --yes --package=bun@1.5.0 -- node frontend/design-desktop/scripts/build.mjs --release
+          node frontend/design-desktop/scripts/build.mjs --release
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           node frontend/design-desktop/scripts/package.mjs --build-tag=ci
           if ($LASTEXITCODE) { exit $LASTEXITCODE }

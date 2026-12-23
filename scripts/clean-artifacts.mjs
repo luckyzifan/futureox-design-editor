@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { lstat, realpath, rm } from 'node:fs/promises'
+import { lstat, readdir, realpath, rm } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { isMainScript } from './lib/invoked.mjs'
@@ -20,7 +20,7 @@ export const GENERATED_KERNEL_PATHS = Object.freeze([
   'frontend/design-client/src/generated',
 ])
 
-const ALLOWED_CLI_FLAGS = new Set(['--all', '--kernel', '--cargo', '--dry-run', '--help'])
+const ALLOWED_CLI_FLAGS = new Set(['--all', '--kernel', '--cargo', '--incremental', '--dry-run', '--help'])
 
 function isStrictSubpath(base, target) {
   const rel = path.relative(base, target)
@@ -70,9 +70,32 @@ export async function resolveContainedArtifactPath(repoRoot, relativeTarget) {
   return { full, exists: true }
 }
 
+export async function discoverCargoIncrementalTargets(repoRoot) {
+  const root = await resolveContainedArtifactPath(repoRoot, 'design-studio/target')
+  if (!root.exists) return []
+  const found = new Set()
+  const addIfPresent = async relative => {
+    const resolved = await resolveContainedArtifactPath(repoRoot, relative)
+    if (!resolved.exists) return false
+    found.add(relative)
+    return true
+  }
+  for (const child of await readdir(root.full, { withFileTypes: true })) {
+    if (!child.isDirectory()) continue
+    const base = `design-studio/target/${child.name}`
+    if (await addIfPresent(`${base}/incremental`)) continue
+    const nested = await readdir(path.join(root.full, child.name), { withFileTypes: true }).catch(() => [])
+    for (const profile of nested) {
+      if (!profile.isDirectory()) continue
+      await addIfPresent(`${base}/${profile.name}/incremental`)
+    }
+  }
+  return [...found].sort()
+}
+
 export async function cleanRepositoryArtifacts(
   repoRoot,
-  { kernel = false, cargo = false, dryRun = false } = {},
+  { kernel = false, cargo = false, incremental = false, dryRun = false } = {},
 ) {
   const root = path.resolve(repoRoot)
   const rootInfo = await lstat(root).catch((error) => {
@@ -86,6 +109,7 @@ export async function cleanRepositoryArtifacts(
   const targets = [
     ...DEFAULT_ARTIFACT_PATHS,
     ...(kernel ? GENERATED_KERNEL_PATHS : []),
+    ...(incremental ? await discoverCargoIncrementalTargets(root) : []),
   ]
   const removed = []
   for (const relative of targets) {
@@ -127,7 +151,7 @@ if (isMainScript(import.meta.url)) {
   }
   if (args.includes('--help')) {
     console.log(
-      'Usage: node scripts/clean-artifacts.mjs [--kernel] [--cargo] [--all] [--dry-run]',
+      'Usage: node scripts/clean-artifacts.mjs [--kernel] [--cargo] [--incremental] [--all] [--dry-run]',
     )
     process.exit(0)
   }
@@ -136,6 +160,7 @@ if (isMainScript(import.meta.url)) {
   const summary = await cleanRepositoryArtifacts(repoRoot, {
     kernel: all || args.includes('--kernel'),
     cargo: all || args.includes('--cargo'),
+    incremental: all || args.includes('--incremental'),
     dryRun: args.includes('--dry-run'),
   })
   console.log(JSON.stringify(summary))

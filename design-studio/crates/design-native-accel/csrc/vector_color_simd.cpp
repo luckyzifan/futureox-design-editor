@@ -2184,7 +2184,14 @@ int32_t futureox_cpp_simd_f32_straight_rgba8(
         }
         const __m128 ge0 = _mm_max_ps(v, zero);
         const __m128 clamped = _mm_min_ps(ge0, one);
-        const __m128i rounded = _mm_cvttps_epi32(_mm_add_ps(_mm_mul_ps(clamped, c255), half));
+        // Ties-away round for nonnegative clamped values: truncate, then add one
+        // when the exact fractional part is >= 0.5. Adding 0.5 before truncation
+        // rounds 0.49999997 up to 1 due to f32 addition rounding.
+        const __m128 scaled = _mm_mul_ps(clamped, c255);
+        const __m128i base = _mm_cvttps_epi32(scaled);
+        const __m128 fraction = _mm_sub_ps(scaled, _mm_cvtepi32_ps(base));
+        const __m128i round_up = _mm_castps_si128(_mm_cmpge_ps(fraction, half));
+        const __m128i rounded = _mm_add_epi32(base, _mm_and_si128(round_up, _mm_set1_epi32(1)));
         const __m128i packed = _mm_packus_epi16(_mm_packs_epi32(rounded, _mm_setzero_si128()), _mm_setzero_si128());
         const uint32_t out = static_cast<uint32_t>(_mm_cvtsi128_si32(packed));
         memcpy(dst + i * 4, &out, sizeof(out));

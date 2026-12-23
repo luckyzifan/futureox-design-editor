@@ -9,6 +9,7 @@ import { SharedTooltipHost, sharedTooltipPosition, tooltipParts } from './shared
 
 let dom: any, root: Root, host: HTMLDivElement
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'https://design.invalid/' })
   for (const name of ['window', 'document', 'navigator', 'HTMLElement', 'HTMLButtonElement', 'HTMLInputElement', 'Element', 'Node', 'Event', 'MouseEvent', 'KeyboardEvent', 'MutationObserver'])
     vi.stubGlobal(name, name === 'window' ? dom.window : dom.window[name])
@@ -21,13 +22,14 @@ beforeEach(() => {
   root = createRoot(host)
 })
 afterEach(async () => {
+  vi.useRealTimers()
   await act(async () => root.unmount())
   dom.window.close()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
-const settle = () => new Promise(resolve => setTimeout(resolve, 460))
+const settle = () => vi.advanceTimersByTimeAsync(420)
 
 test('shared tooltip upgrades native titles, restores them and renders a kbd capsule', async () => {
   await act(async () => root.render(<>
@@ -76,7 +78,7 @@ test('shared tooltip tears down when its control becomes disabled mid-hover', as
   await act(async () => button.dispatchEvent(new dom.window.MouseEvent('pointerover', { bubbles: true, relatedTarget: document.body })))
   await act(async () => { await settle() })
   expect(document.querySelector('[role="tooltip"]')).not.toBeNull()
-  await act(async () => { button.disabled = true; await new Promise(resolve => setTimeout(resolve, 0)) })
+  await act(async () => { button.disabled = true; await Promise.resolve() })
   expect(document.querySelector('[role="tooltip"]')).toBeNull()
 })
 

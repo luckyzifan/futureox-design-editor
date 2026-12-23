@@ -2,6 +2,7 @@ name: Core quality gates
 
 on:
   push:
+    branches: [main]
   pull_request:
 
 concurrency:
@@ -235,15 +236,19 @@ jobs:
       # it needs the locked amaro transformer, without an Electron download.
       - name: Install desktop parser dependencies
         run: bun install --cwd frontend/design-desktop --frozen-lockfile --ignore-scripts
-      - name: Run the render, renderer and Node entry contract suites
+      # The vitest shards only pick up `*.test.ts(x)`. The `.test.mjs` suites
+      # under design-client run through Node's test runner and have no other
+      # workflow that executes them. Spread them across three shards so one
+      # shard does not carry all contract work on top of its Vitest slice.
+      - name: Run render contract suites
         if: matrix.shard == 1
-        # The vitest shards only pick up `*.test.ts(x)`. The `.test.mjs` suites
-        # under design-client run through Node's test runner and have no other
-        # workflow that executes them.
-        run: |
-          bun run --cwd frontend/design-client test:render-contracts
-          bun run --cwd frontend/design-client test:renderer-contracts
-          bun run --cwd frontend/design-client test:node-entries
+        run: bun run --cwd frontend/design-client test:render-contracts
+      - name: Run renderer contract suites
+        if: matrix.shard == 2
+        run: bun run --cwd frontend/design-client test:renderer-contracts
+      - name: Run Node entry contract suites
+        if: matrix.shard == 3
+        run: bun run --cwd frontend/design-client test:node-entries
       - name: Run the renderer suites (shard ${{ matrix.shard }} of 4)
         working-directory: frontend/design-client
         env:
@@ -400,6 +405,11 @@ jobs:
         with:
           go-version: '1.21.x'
           cache: false
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/go-build
+          key: go-build-${{ runner.os }}-${{ hashFiles('tools/**/*.go', 'tools/**/go.mod') }}
+          restore-keys: go-build-${{ runner.os }}-
       - name: Vet and test the local Go tools under the race detector
         run: |
           (cd tools/fastscan && go vet ./... && go test -race ./...)

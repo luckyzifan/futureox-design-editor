@@ -141,7 +141,7 @@ fn unescape_rbsp(ebsp: &[u8]) -> Result<Cow<'_, [u8]>, String> {
         return Err("HEIC decode currently supports lossless I_PCM HEIC stills; convert compressed HEVC HEIC to PNG or JPEG".into());
     }
     let body = &ebsp[2..];
-    if !body.windows(3).any(|window| window == [0, 0, 3]) {
+    if memchr::memmem::find(body, &[0, 0, 3]).is_none() {
         return Ok(Cow::Borrowed(body));
     }
     let mut out = Vec::with_capacity(body.len());

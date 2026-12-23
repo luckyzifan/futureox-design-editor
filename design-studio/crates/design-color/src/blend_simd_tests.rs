@@ -2,13 +2,16 @@ use super::{BlendMode, Pixel, Surface, over_mode};
 use crate::math::Rect;
 use std::cell::RefCell;
 
-const NATIVE_MODES: [&str; 12] = [
+const NATIVE_MODES: [&str; 15] = [
     "multiply",
     "screen",
     "overlay",
     "darken",
     "lighten",
+    "color-dodge",
+    "color-burn",
     "hard-light",
+    "soft-light",
     "difference",
     "exclusion",
     "linear-burn",
@@ -17,16 +20,7 @@ const NATIVE_MODES: [&str; 12] = [
     "plus-lighter",
 ];
 
-const SCALAR_MODES: [&str; 8] = [
-    "normal",
-    "hue",
-    "saturation",
-    "color",
-    "luminosity",
-    "color-dodge",
-    "color-burn",
-    "soft-light",
-];
+const SCALAR_MODES: [&str; 5] = ["normal", "hue", "saturation", "color", "luminosity"];
 
 fn test_next(state: &mut u32) -> u32 {
     *state ^= *state << 13;

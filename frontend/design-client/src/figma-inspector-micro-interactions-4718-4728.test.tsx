@@ -132,6 +132,7 @@ test('#4718 the independent-corner grid places the bottom row on its canvas quad
 })
 
 test('#4718 the shared value bubble dismisses when its field is edited', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   const host = document.createElement('div')
   document.body.append(host)
   const tooltipRoot = createRoot(host)
@@ -142,13 +143,14 @@ test('#4718 the shared value bubble dismisses when its field is edited', async (
     </>) })
     const input = host.querySelector('input')!
     await act(async () => input.dispatchEvent(new MouseEvent('pointerover', { bubbles: true, relatedTarget: document.body })))
-    await act(async () => { await new Promise(resolve => setTimeout(resolve, 460)) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(420) })
     expect(document.querySelector('[role="tooltip"]')).not.toBeNull()
     // The first keystroke must take the stale "0" bubble with it.
     await act(async () => input.dispatchEvent(new Event('input', { bubbles: true })))
     expect(document.querySelector('[role="tooltip"]')).toBeNull()
     expect(input.getAttribute('title')).toBe('0')
   } finally {
+    vi.useRealTimers()
     await act(async () => tooltipRoot.unmount())
     host.remove()
   }

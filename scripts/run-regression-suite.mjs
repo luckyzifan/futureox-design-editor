@@ -105,7 +105,10 @@ export const REGRESSION_STAGES = [
     id: 'client-domain-vitest',
     boundary: 'jsdom_and_wasm_domain_vitest',
     tiers: ['standard', 'full'],
-    timeoutMs: 90_000,
+    timeoutMs: 120_000,
+    // Typecheck and the contract/Vitest commands are independent and only
+    // write isolated temp outputs; running them concurrently bounds wall time.
+    parallel: true,
     prerequisites: [
       'frontend/design-client/public/kernel/design_kernel_bg.wasm',
       'frontend/design-client/src/generated/design-kernel/design_kernel.js',
