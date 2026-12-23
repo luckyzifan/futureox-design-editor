@@ -508,6 +508,38 @@ test('an invalid multipart response cannot publish a queued success', async () =
   await client.stop()
 })
 
+test('startup timeout fails only the waiting request and keeps the slow child alive for retry', async () => {
+  const fixture = fake({ respond: false })
+  const client = new Sidecar('/trusted/backend', '/trusted/recovery', { ...fixture, timeoutMs: 30, startupTimeoutMs: 20 })
+  const first = client.request('health')
+  const [firstId] = client.pending.keys()
+  await assert.rejects(first, error => error.code === 'BACKEND_TIMEOUT' && error.recoverable === true)
+  assert.equal(client.stopped, false, 'startup timeout must not kill a still-opening backend')
+  assert.deepEqual(fixture.process.signals, [])
+
+  // The backend finishes opening and replies to the expired request first.
+  fixture.process.stdout.write(`${JSON.stringify({ id: firstId, result: { protocolVersion: 1 } })}\n`)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(client.startupPending, false)
+  assert.equal(client.pending.size, 0)
+
+  const retry = client.request('health')
+  const [retryId] = client.pending.keys()
+  fixture.process.stdout.write(`${JSON.stringify({ id: retryId, result: { protocolVersion: 1 } })}\n`)
+  assert.deepEqual(await retry, { protocolVersion: 1 })
+  assert.equal(client.stopped, false)
+  assert.equal(await client.stop(), true)
+})
+
+test('an expired startup request does not delay graceful stop', async () => {
+  const fixture = fake({ respond: false })
+  const client = new Sidecar('/trusted/backend', '/trusted/recovery', { ...fixture, timeoutMs: 20, startupTimeoutMs: 10 })
+  await assert.rejects(client.request('health'), { code: 'BACKEND_TIMEOUT' })
+  const started = Date.now()
+  assert.equal(await client.stop(), true)
+  assert.ok(Date.now() - started < 1_000, 'shutdown must not wait for the full request timeout')
+})
+
 test('cold-start grace ends on the first reply and cannot be extended by request fields', async t => {
   const fixture = fake({ respond: false })
   t.mock.timers.enable({ apis: ['setTimeout'] })

@@ -64,8 +64,14 @@ export class Sidecar extends EventEmitter {
     this.timeoutMs = timeoutMs
     // Set only by the host for a newly launched SQLite backend. The first
     // reply or scheduling receipt ends startup for all subsequent requests.
-    this.startupDeadline = Number.isSafeInteger(startupTimeoutMs) && startupTimeoutMs > 0
-      ? performance.now() + Math.min(startupTimeoutMs, 150_000) : 0
+    // A startup timeout fails only the waiting request without killing the
+    // child: database recovery can still be making progress, and a later
+    // request reuses that same process instead of restarting the work.
+    this.startupTimeoutMs = Number.isSafeInteger(startupTimeoutMs) && startupTimeoutMs > 0
+      ? Math.min(startupTimeoutMs, 150_000) : 0
+    this.startupDeadline = this.startupTimeoutMs > 0
+      ? performance.now() + this.startupTimeoutMs : 0
+    this.startupPending = this.startupTimeoutMs > 0
     this.maxPendingBytes = maxPendingBytes
     this.transferBudget = transferBudget
     this.transferLeases = new Set()
@@ -204,6 +210,7 @@ export class Sidecar extends EventEmitter {
 
   applyResponse(response) {
     this.startupDeadline = 0
+    this.startupPending = false
     if (Object.hasOwn(response, 'desktopScheduling')) {
       const event=response.desktopScheduling, pending=this.pending.get(event?.id)
       if(Object.keys(response).length!==1 || !event || Object.keys(event).length!==2 || !pending ||
@@ -363,12 +370,14 @@ export class Sidecar extends EventEmitter {
   enqueue(method, id, frame, bytes, { bestEffort = false, release } = {}) {
     if (release) this.transferLeases.add(release)
     return new Promise((resolve, reject) => {
+      const startupGrace = this.startupPending ? this.startupTimeoutMs : 0
       const timer = setTimeout(() => {
         if (bestEffort) return this.expireControl(pending)
+        if (this.startupPending) return this.expireStartup(pending)
         if (cancellableReads.has(method)) return this.expireRead(pending)
         // A transmitted commit may have reached disk. Never claim rollback or retry it.
         this.fail(failure('BACKEND_TIMEOUT', 'Backend timed out; verify files before retrying'))
-      }, Math.max(this.executionTimeout(method), this.startupDeadline - performance.now()))
+      }, Math.max(this.executionTimeout(method), this.startupDeadline - performance.now(), startupGrace))
       const pending = { id, resolve, reject, timer, bytes, release, method, bestEffort, phase:'submitted', sent: false, written: false, completed: false, allQueued: false, outstandingWrites: 0, expired: false }
       this.pendingBytes += bytes
       this.admittedCount++
@@ -377,6 +386,21 @@ export class Sidecar extends EventEmitter {
       this.writeQueue.push({ frames, next: frames.next(), pending })
       this.flushWrites()
     })
+  }
+
+  // The SQLite backend opens its workspace before it can read requests. A
+  // slow recovery must not be killed mid-way and restarted from zero on the
+  // next retry, so the waiting request gets a recoverable timeout while the
+  // process stays alive; its late scheduling/reply retires the expired entry.
+  expireStartup(pending) {
+    pending.expired = true
+    clearTimeout(pending.timer)
+    this.startupDeadline = 0
+    const outcomeUnknown = pending.sent && writeMethods.has(pending.method)
+    pending.reject(Object.assign(
+      failure('BACKEND_TIMEOUT', 'Backend startup did not finish within the startup window'),
+      { recoverable: !outcomeUnknown, ...(outcomeUnknown ? { outcomeUnknown: true } : {}) },
+    ))
   }
 
   // A bounded read-only enumeration that exceeded its deadline fails only that
@@ -494,7 +518,7 @@ export class Sidecar extends EventEmitter {
     this.stopPromise = (async () => {
       if (this.stopped) return this.terminate()
       this.closing = true
-      const hadPending = this.pending.size > 0
+      const hadPending = [...this.pending.values()].some(pending => !pending.expired)
       this.flushWrites()
       let timer
       const drained = await Promise.race([

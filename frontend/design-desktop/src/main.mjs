@@ -500,6 +500,14 @@ async function checkWorkspaceBackend(candidate, signal) {
 async function stopCandidate(candidate) {
   if (!(await candidate.stop())) throw Object.assign(new Error('Candidate backend did not stop'), { code: 'WORKSPACE_ROOT_BUSY' })
 }
+let pendingStartupCandidate
+let pendingStartupWorkspaceDb
+async function releasePendingStartupCandidate() {
+  const candidate = pendingStartupCandidate
+  pendingStartupCandidate = undefined
+  pendingStartupWorkspaceDb = undefined
+  if (candidate) await candidate.stop().catch(() => {})
+}
 const BACKEND_RESPAWN_WINDOW_MS = 60_000
 const BACKEND_RESPAWN_LIMIT = 3
 const BACKEND_RESPAWN_BACKOFF_MS = [200, 600, 1500]
@@ -1251,11 +1259,6 @@ register('app-quit', value => {
   if (value !== undefined) throw new Error('Unexpected arguments')
   app.quit()
   return { status: 'ok' }
-}, false)
-register('linux-menu-popup', () => {
-  // The Linux app menu is drawn entirely in the renderer; the native GTK menu
-  // is never popped up, including for recent files or window actions.
-  throw new Error('Menu unavailable')
 }, false)
 register('set-editor-menu-state', value => {
   const state = record(value, ['mode', 'enabled', 'sketchPathAction'])
@@ -3183,14 +3186,34 @@ else {
         const selected = await workspaceRoots.startup({
           isolated: !!desktopProfile || !!renderCheck,
           openStores: async (config, signal) => {
-            const candidate = await createSessionBackend(config)
+            if (pendingStartupCandidate && pendingStartupWorkspaceDb !== config.workspaceDb)
+              await releasePendingStartupCandidate()
+            const candidate = pendingStartupCandidate ?? await createSessionBackend(config)
             try { await checkWorkspaceBackend(candidate, signal) }
-            catch (error) { await stopCandidate(candidate); throw error }
+            catch (error) {
+              // A slow SQLite open keeps running after a timeout; retain the
+              // same child so Retry resumes waiting instead of restarting work.
+              if (error?.code === 'BACKEND_TIMEOUT' && !signal?.aborted) {
+                pendingStartupCandidate = candidate
+                pendingStartupWorkspaceDb = config.workspaceDb
+                throw error
+              }
+              if (pendingStartupCandidate === candidate) await releasePendingStartupCandidate()
+              else await stopCandidate(candidate)
+              throw error
+            }
+            if (pendingStartupCandidate === candidate) {
+              pendingStartupCandidate = undefined
+              pendingStartupWorkspaceDb = undefined
+            }
             verifiedBackend = candidate
             return async () => { verifiedBackend = undefined; await stopCandidate(candidate) }
           },
         })
-        if (!selected) { shutdownComplete = true; app.quit(); return }
+        if (!selected) {
+          await releasePendingStartupCandidate()
+          shutdownComplete = true; app.quit(); return
+        }
         // Own the accepted sidecar before later startup steps can fail.
         backend = verifiedBackend
         workspaceRoot = selected.storagePath
@@ -3246,6 +3269,7 @@ else {
     .catch(async () => {
       hostErrors('startup')
       await pluginHost.closeWatcher()
+      await releasePendingStartupCandidate()
       await backend?.stop()
       await sqliteCodec.close()
       if (peerProfilePath) cleanupLocalWindowProfile(workspaceRoot, peerProfilePath)
@@ -3275,6 +3299,7 @@ async function shutdown() {
       await Promise.all([...grants.keys()].map(handle => releaseGrant(handle)))
       let leaseTimer
       if(backend)try{await Promise.race([backend.request('workspace.leave',{id:localSessionId}),new Promise((_,reject)=>{leaseTimer=setTimeout(()=>reject(new Error('Local lease cleanup timed out')),3000)})])}catch{hostErrors('workspace-leave')}finally{clearTimeout(leaseTimer)}
+      await releasePendingStartupCandidate()
       if (backend && !(await backend.stop()))
         hostErrors('shutdown')
       // Detached peer windows own independent save/close flows and clean up their
