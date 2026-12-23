@@ -261,6 +261,7 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
     accumulated: number
     session?: number
     moved?: boolean
+    last?: number
     locked?: boolean
     raf?: number
   } | null>(null)
@@ -277,6 +278,7 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
     }
     if (!owner.moved || (editor && editor.sessionGeneration !== owner.session)) return
     const next = Math.min(max, Math.max(min, owner.base + owner.accumulated))
+    owner.last = next
     onChange(next)
     if (input.current) input.current.value = shown(next)
   }
@@ -315,7 +317,7 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
   const trackScrubModifiers = (event: { altKey: boolean; shiftKey: boolean }) => {
     scrubModifiers.current = { altKey: event.altKey, shiftKey: event.shiftKey }
   }
-  const finishScrub = (cancel: boolean) => {
+  const finishScrub = (cancel: boolean, restoreStandalone = true) => {
     const owner = scrub.current
     if (owner?.raf !== undefined) {
       cancelAnimationFrame(owner.raf)
@@ -332,6 +334,9 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
     }
     if (cancel) {
       if (editor && editor.sessionGeneration === owner.session) editor.cancel()
+      // Standalone controls own no Editor transaction. Revert only a value
+      // that reached onChange, like the range gesture below.
+      else if (restoreStandalone && owner.last !== undefined && owner.last !== owner.base) onChange(owner.base)
       draft.current = String(owner.base); dirty.current = false
       if (input.current) input.current.value = shown(owner.base)
     } else if (editor && editor.sessionGeneration === owner.session) editor.commit()
@@ -350,7 +355,7 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
     requestPointerLockQuietly(target)
     return true
   }
-  const stopScrub = (cancel: boolean) => finishScrub(cancel)
+  const stopScrub = (cancel: boolean, restoreStandalone = true) => finishScrub(cancel, restoreStandalone)
   const finishRange = (cancel: boolean) => {
     const owner = range.current
     range.current = null
@@ -460,7 +465,9 @@ export function NumberField({ label, value, onChange, resolveInput, liveDimensio
     if (!force && (scrub.current || range.current)) return
     gestureListeners.current?.()
   }
-  useEffect(() => () => { stopScrub(true); stopRangeRef.current(true); releaseGestureListeners(true) }, [editor])
+  // On teardown the surrounding standalone panel owns cleanup of its own
+  // preview. Calling onChange here could reopen a just-cancelled transaction.
+  useEffect(() => () => { stopScrub(true, false); stopRangeRef.current(true); releaseGestureListeners(true) }, [editor])
   const commit = useRef(finish); commit.current = finish
   useEffect(() => editor ? registerPendingEdit(editor, {
     dirty: () => dirty.current || composing.current,
