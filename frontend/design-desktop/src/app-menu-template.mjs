@@ -3,6 +3,7 @@ import { buildViewMenu, editorMenuCommands, buildFigmaSecondaryMenus, buildSketc
 import { crossPlatformAccelerator, nativeMenuShortcut, nativeSettingsAccelerator } from './keyboard-shortcuts.mjs'
 import { pendingNativeFileMenuLabel } from './linux-mime.mjs'
 import { localizeNativeMenu } from './native-locale.mjs'
+import { applyProfileMenuAccelerators } from './menu-shortcut-profiles.mjs'
 
 /** Settings is routed by the renderer, so the native item is display-only and
  * keeps its accelerator in the right-hand shortcut column (#3323). */
@@ -31,6 +32,7 @@ export function buildApplicationMenuTemplate({
   interfaceMode,
   interfaceLocale,
   figmaKeyboardLayout,
+  shortcutProfile,
   sketchMenu,
   figmaMenu,
   sketchView,
@@ -61,7 +63,7 @@ export function buildApplicationMenuTemplate({
   onCloseWindow,
 }) {
   const historyLabels = editHistoryMenuLabels(interfaceLocale, editHistory)
-  return localizeNativeMenu([
+  const template = [
     ...(platform === 'darwin' ? [{
       role: 'appMenu',
       submenu: [
@@ -377,7 +379,9 @@ export function buildApplicationMenuTemplate({
       shortcutOverrides,
       sendCommand,
     }),
-  ], interfaceLocale, interfaceMode)
+  ]
+  applyProfileMenuAccelerators(template, { interfaceMode, shortcutProfile, platform })
+  return localizeNativeMenu(template, interfaceLocale, interfaceMode)
 }
 
 /**
@@ -386,7 +390,7 @@ export function buildApplicationMenuTemplate({
  * recent file names, window handles, or the real automation menu.
  */
 export function linuxCommandMenu({
-  interfaceMode, interfaceLocale, figmaKeyboardLayout, sketchView, figmaView, figmaPropertyLabels,
+  interfaceMode, interfaceLocale, figmaKeyboardLayout, shortcutProfile, sketchView, figmaView, figmaPropertyLabels,
   figmaReview, guidesLocked, editHistory, sketchLibrarySwap, sketchPrototypeMenu,
   sketchLibraryEdit, sketchFrameOrder, sketchSmartLayoutPause, sketchPathAction,
   sketchThumbnailChecked, sketchStackState, sketchSharedStyleState, shortcutOverrides = {}, enabled,
@@ -400,7 +404,7 @@ export function linuxCommandMenu({
     figmaPropertyLabels, figmaReview, guidesLocked, shortcutOverrides, sendCommand,
   })
   const menus = buildApplicationMenuTemplate({
-    platform, interfaceMode, interfaceLocale, figmaKeyboardLayout, sketchMenu, figmaMenu,
+    platform, interfaceMode, interfaceLocale, figmaKeyboardLayout, shortcutProfile, sketchMenu, figmaMenu,
     sketchView, pendingFiles: [], editHistory, sketchLibrarySwap, sketchPrototypeMenu,
     sketchLibraryEdit, sketchFrameOrder, sketchSmartLayoutPause, sketchPathAction,
     sketchThumbnailChecked, sketchStackState, sketchSharedStyleState, shortcutOverrides, viewMenu,

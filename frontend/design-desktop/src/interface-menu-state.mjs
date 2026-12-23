@@ -130,6 +130,11 @@ export function sameEditHistory(a, b) {
     a.undoLabel === b.undoLabel && a.redoLabel === b.redoLabel
 }
 
+export function parseShortcutProfile(value) {
+  if (value !== 'figma-like' && value !== 'sketch-like') throw new TypeError('Unsupported shortcut profile')
+  return value
+}
+
 export function parseInterfaceModeUpdate(value, current) {
   if (typeof value === 'string') {
     if (value !== 'figma' && value !== 'sketch') throw new TypeError('Unsupported interface mode')
@@ -137,9 +142,10 @@ export function parseInterfaceModeUpdate(value, current) {
   }
   if (!value || typeof value !== 'object' || Array.isArray(value) ||
       (value.mode !== 'figma' && value.mode !== 'sketch') ||
-      Object.keys(value).some(key => !['mode', 'sketchView', 'sketchPause', 'figmaView', 'figmaReview', 'editHistory'].includes(key)))
+      Object.keys(value).some(key => !['mode', 'shortcutProfile', 'sketchView', 'sketchPause', 'figmaView', 'figmaReview', 'editHistory'].includes(key)))
     throw new TypeError('Unsupported interface mode')
   const update = { mode: value.mode, changed: false }
+  if (value.shortcutProfile !== undefined) update.shortcutProfile = parseShortcutProfile(value.shortcutProfile)
   if (value.sketchView !== undefined) {
     const parsed = parseSketchViewOptions(value.sketchView, {
       sketchView: current.sketchView,

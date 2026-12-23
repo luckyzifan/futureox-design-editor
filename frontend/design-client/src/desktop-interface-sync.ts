@@ -10,7 +10,8 @@ import type {
 import type { Editor } from './engine'
 import type { InterfaceLocale, SketchFrameOrder, UiMode } from './interface-preference'
 import { DEFAULT_SKETCH_COMMAND_BAR, sketchCommandBarCombo } from './interface-preference'
-import { shortcutPlatform } from './shortcut-profiles'
+import { shortcutPlatform, shortcutProfileForUiMode, type ShortcutProfile } from './shortcut-profiles'
+
 import { batchRenameFormatRevision, lastBatchRenameFormat, subscribeBatchRenameFormat } from './batch-rename-session'
 import { localizeEditHistoryLabel } from './professional-dialog-messages'
 import { sketchLayoutShown } from './sketch-canvas-grids'
@@ -24,6 +25,7 @@ export type DesktopInterfaceSyncInput = {
   desktop?: DesktopBridge | null
   editor: Editor
   uiMode: UiMode
+  shortcutProfile?: ShortcutProfile
   locale: InterfaceLocale
   sketchOutlines: boolean
   sketchHighlights: boolean
@@ -75,6 +77,7 @@ export function useDesktopInterfaceSync(input: DesktopInterfaceSyncInput) {
     snapPixels, grid, rulers, showOverview, pixelPreview, pixelGrid, showAuthoredLayout, outlines, doc, selection,
     figmaComments, figmaAnnotations, figmaMaskOutlines, figmaFrameOutlines, figmaShowSlices,
   } = input
+  const shortcutProfile = input.shortcutProfile ?? shortcutProfileForUiMode(uiMode)
   const renameFormatRevision = useSyncExternalStore(subscribeBatchRenameFormat, batchRenameFormatRevision, () => 0)
   const sketchDynamicOptions = useMemo(() => {
     if (uiMode !== 'sketch') return ''
@@ -120,6 +123,7 @@ export function useDesktopInterfaceSync(input: DesktopInterfaceSyncInput) {
   latest.current = { sketchView, sketchPause, figmaView, figmaReview, editHistory }
   const synced = useRef({
     mode: null as UiMode | null,
+    shortcutProfile: null as ShortcutProfile | null,
     sketchKey: '', sketchPause: null as boolean | null, figmaViewKey: '', figmaReviewKey: '', editHistoryKey: '',
   })
 
@@ -145,21 +149,30 @@ export function useDesktopInterfaceSync(input: DesktopInterfaceSyncInput) {
     }
     const previous = synced.current
     if (previous.mode === null) {
-      synced.current = { mode: uiMode, sketchKey: sketchViewKey, sketchPause, figmaViewKey, figmaReviewKey, editHistoryKey }
-      if (desktop.setInterfaceMode) send(desktop.setInterfaceMode(uiMode))
+      synced.current = { mode: uiMode, shortcutProfile, sketchKey: sketchViewKey, sketchPause, figmaViewKey, figmaReviewKey, editHistoryKey }
+      if (desktop.setInterfaceMode) {
+        if (uiMode === 'figma' && shortcutProfile === shortcutProfileForUiMode('figma')) send(desktop.setInterfaceMode(uiMode))
+        else send(desktop.setInterfaceMode(uiMode, { shortcutProfile }))
+      }
+      if (desktop.setShortcutProfile) send(desktop.setShortcutProfile(shortcutProfile))
       if (desktop.setEditHistory) send(desktop.setEditHistory(editHistory))
       sendModeState()
       return () => { active = false }
     }
     if (previous.mode !== uiMode) {
-      synced.current = { mode: uiMode, sketchKey: sketchViewKey, sketchPause, figmaViewKey, figmaReviewKey, editHistoryKey }
+      synced.current = { mode: uiMode, shortcutProfile, sketchKey: sketchViewKey, sketchPause, figmaViewKey, figmaReviewKey, editHistoryKey }
       if (desktop.setInterfaceMode) {
-        send(desktop.setInterfaceMode(uiMode, { sketchView, sketchPause, figmaView, figmaReview, editHistory }))
+        send(desktop.setInterfaceMode(uiMode, { shortcutProfile, sketchView, sketchPause, figmaView, figmaReview, editHistory }))
       } else {
         if (desktop.setEditHistory) send(desktop.setEditHistory(editHistory))
         sendModeState()
       }
       return () => { active = false }
+    }
+    if (shortcutProfile !== previous.shortcutProfile) {
+      previous.shortcutProfile = shortcutProfile
+      if (desktop.setShortcutProfile) send(desktop.setShortcutProfile(shortcutProfile))
+      else if (desktop.setInterfaceMode) send(desktop.setInterfaceMode(uiMode, { shortcutProfile }))
     }
     if (editHistoryKey !== previous.editHistoryKey) {
       previous.editHistoryKey = editHistoryKey
@@ -182,7 +195,7 @@ export function useDesktopInterfaceSync(input: DesktopInterfaceSyncInput) {
       if (uiMode === 'figma' && desktop.setFigmaViewOptions) send(desktop.setFigmaViewOptions(figmaView))
     }
     return () => { active = false }
-  }, [desktop, editor, uiMode, locale, sketchViewKey, sketchPause, figmaViewKey, figmaReviewKey, editHistoryKey])
+  }, [desktop, editor, uiMode, shortcutProfile, locale, sketchViewKey, sketchPause, figmaViewKey, figmaReviewKey, editHistoryKey])
 
   useEffect(() => {
     const setEditHistory = desktop?.setEditHistory

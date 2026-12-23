@@ -644,6 +644,7 @@ export interface DesktopBridge {
   setFigmaPropertyLabels?(visible: boolean): Promise<DesktopResult>
   setShortcutRecording?(recording: boolean): Promise<DesktopResult>
   setShortcutOverrides?(overrides: Readonly<Record<string, string>>): Promise<DesktopResult>
+  setShortcutProfile?(profile: import('./shortcut-profiles').ShortcutProfile): Promise<DesktopResult>
   setGuidesLocked?(locked: boolean): Promise<DesktopResult>
   setSavingPreferences?(value: { autosaveIntervalMs: number; recoveryLimit: number }): Promise<DesktopResult>
   setProgressBar?(progress: number): Promise<DesktopResult>
@@ -696,6 +697,9 @@ export interface DesktopBridge {
       sdrWhiteNits?: number
       iccSha256?: string
     }>
+    /** Trusted host Rust kernel opt-in flags (same environment inherited by
+     * native sidecars). Present only when the host enabled at least one. */
+    rustKernelFlags?: Readonly<Record<string, boolean>>
     gpuWorkingBudgetMiB?: number
     gpuAdapterPreference?: 'integrated' | 'discrete'
     /** Optional host-owned ceiling (1..16) for lazy CPU tile pool workers. */

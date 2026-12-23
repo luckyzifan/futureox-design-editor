@@ -140,6 +140,23 @@ const displayDitherArguments = process.argv.filter(value => value === '--desktop
 if (displayDitherArguments.length > 1 || (displayDitherArguments.length === 1 && displayDitherArguments[0] !== '--desktop-display-dither'))
   throw new TypeError('--desktop-display-dither must occur at most once without a value')
 const displayDither = displayDitherArguments.length === 1
+// Host-owned Rust kernel opt-in flags. Only the canonical allowlisted bare
+// value form is accepted; duplicates or unknown names fail closed.
+const rustKernelFlagPrefix = '--desktop-rust-kernel-flag='
+const rustKernelFlagNames = ['FUTUREOX_CUDA_PREVIEW', 'FUTUREOX_LINE_BASIS_STRICT', 'FUTUREOX_PARALLEL_TILE_GEOMETRY']
+if (process.argv.includes('--desktop-rust-kernel-flag'))
+  throw new TypeError('--desktop-rust-kernel-flag must use the canonical value form')
+const rustKernelFlagArguments = process.argv.filter(value => value.startsWith(rustKernelFlagPrefix))
+const rustKernelEnabled = new Set()
+for (const argument of rustKernelFlagArguments) {
+  const name = argument.slice(rustKernelFlagPrefix.length)
+  if (!rustKernelFlagNames.includes(name) || rustKernelEnabled.has(name))
+    throw new TypeError('--desktop-rust-kernel-flag must name one allowlisted flag at most once')
+  rustKernelEnabled.add(name)
+}
+const rustKernelFlags = rustKernelEnabled.size
+  ? Object.freeze(Object.fromEntries(rustKernelFlagNames.map(name => [name, rustKernelEnabled.has(name)])))
+  : undefined
 // Host-reported window display capability. Advisory and fail-closed: malformed
 // entries are dropped so the renderer keeps its CSS media-query behavior, and
 // Host reported values are normalized again by the renderer, so a bad argument
@@ -466,6 +483,7 @@ contextBridge.exposeInMainWorld(
     setFigmaPropertyLabels: visible => invoke('set-figma-property-labels', visible),
     setShortcutRecording: recording => invoke('set-shortcut-recording', recording),
     setShortcutOverrides: overrides => invoke('set-shortcut-overrides', overrides),
+    setShortcutProfile: profile => invoke('set-shortcut-profile', profile),
     setGuidesLocked: value => invoke('set-guides-locked', value),
     setSavingPreferences: value => invoke('saving-preferences-set', value),
     setProgressBar: value => invoke('set-progress-bar', value),
@@ -534,6 +552,7 @@ contextBridge.exposeInMainWorld(
       // allowed to dither; texture passes (exports/readbacks) stay exact.
       ...(displayDither ? { displayDither: true } : {}),
       ...(Object.keys(displayCapability).length ? { display: displayCapability } : {}),
+      ...(rustKernelFlags ? { rustKernelFlags } : {}),
       ...(cpuTileWorkers === undefined ? {} : { cpuTileWorkers }),
       ...(gpuWorkingBudgetMiB === undefined ? {} : { gpuWorkingBudgetMiB }),
       ...(gpuAdapterPreference === undefined ? {} : { gpuAdapterPreference }),
