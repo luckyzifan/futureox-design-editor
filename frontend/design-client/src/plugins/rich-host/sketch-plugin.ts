@@ -945,6 +945,13 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       get style() { return makeStyleProxy(node) },
       set style(v) { applyStyleObject(node, v) },
       get sharedStyleId() { return readLocalTextStyle()?.id },
+      set sharedStyleId(value) {
+        if (node.type !== 'TEXT') throw new Error('unsupported_api: Sketch non-text shared style assignment is not supported')
+        if (value !== null && typeof value !== 'string') throw new Error('invalid_value: sharedStyleId must be a style ID or null')
+        // Reuse the live plugin transaction so detach preserves resolved typography.
+        if ((value === null || value === '') && !readLocalTextStyle()) return
+        node.textStyleId = value === null ? '' : value
+      },
       get sharedStyle() {
         const info = readLocalTextStyle()
         return info ? Object.freeze(info) : undefined
