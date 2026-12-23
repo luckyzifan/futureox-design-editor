@@ -256,6 +256,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
    * flush imports with authored operations. A preload alone must not change
    * the document, create an undo entry or split a later text edit. */
   const pendingFonts = new Map<string, PendingFontImport>()
+  /** Pending faces already admitted into the current staged draft. They stay in
+   * pendingFonts until commit so family alias lookup still sees them, but must
+   * not be imported twice when a later sync runs in the same turn. */
+  const draftAppliedFontIds = new Set<string>()
   let fontJobSerial = 0
   let fontCatalogJobSerial = 0
   let exportJobSerial = 0
@@ -306,6 +310,12 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   const modeAliases = new Map<string, Map<string, string>>()
   const pendingExpanded = new Map<string, boolean>()
   const flushedGroupPrecompensated = new Set<string>()
+  function resetDraft() {
+    draft = null
+    laidOutDraft = null
+    draftAppliedFontIds.clear()
+    draftLayout.reset()
+  }
   function textSegmentHelpers(node: DesignNode): TextSegmentHelpers {
     const colorSpace = figmaDocumentColorSpace(stagedView(false).document)
     return {
@@ -328,6 +338,35 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   function pendingFontImportOps(): { method: string; params: Record<string, unknown> }[] {
     return [...pendingFonts.values()].map(font => ({ method: 'font.import', params: font.params }))
   }
+  const FONT_VALIDATION_DEFERRED_METHODS = new Set([
+    'node.move', 'node.update', 'node.create', 'node.delete', 'selection.set', 'page.setCurrent',
+    'component.instantiate', 'plugin.figma.group', 'plugin.sketch.createSymbolFromLayers', 'plugin.data.replace', 'font.import',
+  ])
+  function textStyleFontIds(value: unknown): string[] {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return []
+    const record = value as Record<string, unknown>
+    return [
+      ...(typeof record.fontId === 'string' ? [record.fontId] : []),
+      ...(Array.isArray(record.fallbacks) ? record.fallbacks.filter((id): id is string => typeof id === 'string') : []),
+    ]
+  }
+  /** Pending faces must be admitted into the staged draft before any design
+   * system validation can observe a text style that references them. Node-only
+   * / selection writes defer model validation to the turn commit, so they do not
+   * force an early full document clone carrying the font bytes. */
+  function operationsNeedPendingFonts(ops: readonly AutomationOp[], doc: DesignDocument): boolean {
+    const unapplied = new Set([...pendingFonts.keys()].filter(id => !draftAppliedFontIds.has(id)))
+    if (!unapplied.size) return false
+    const referencesUnapplied = (value: unknown) => textStyleFontIds(value).some(id => unapplied.has(id))
+    if (ops.some(op => {
+      if (op.method === 'style.create') return op.params?.kind === 'text' && referencesUnapplied(op.params.value)
+      if (op.method === 'style.update') return referencesUnapplied(op.params?.value)
+      return false
+    })) return true
+    const draftHasPendingTextStyle = Object.values(doc.designSystem?.styles ?? {})
+      .some(style => style.kind === 'text' && referencesUnapplied(style.value))
+    return draftHasPendingTextStyle && ops.some(op => !FONT_VALIDATION_DEFERRED_METHODS.has(op.method))
+  }
   function dropPendingFontState(fontIds: Iterable<string>) {
     const dropped = new Set(fontIds)
     if (!dropped.size) return
@@ -348,6 +387,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   function ensureDraft(): PluginDraft {
     if (draft) return draft
     draftLayout.reset()
+    draftAppliedFontIds.clear()
     draft = {
       base: editor.authoredDocument,
       document: editor.authoredDocument,
@@ -398,9 +438,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         // The mutable draft may have been partially advanced by earlier hot
         // operations in this batch. Discard it so a caught failure can never
         // publish half-applied structural state.
-        draft = null
-        laidOutDraft = null
-        draftLayout.reset()
+        resetDraft()
         if (error instanceof AutomationError) throw new PluginApiError(error.code, error.message)
         throw error
       }
@@ -411,8 +449,13 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   function previewDraftOps(operations: { method: string; params?: Record<string, unknown> }[]): { document: DesignDocument; pageId: string; selection: string[] } {
     const state = ensureDraft()
     const copy = structuredClone(state.document)
+    // Preview staged mutations on a cloned draft before a later sync; pending
+    // font faces must participate in validation exactly as they do on sync.
+    const previewFonts = [...pendingFonts.values()]
+      .filter(font => !state.document.fonts || !Object.hasOwn(state.document.fonts, font.id))
+      .map(font => ({ method: 'font.import', params: font.params }))
     try {
-      const applied = api.pluginDraftApply({ base: state.base, document: copy, pageId: state.pageId, selection: state.selection, newInstanceOverrides: new Map() }, operations)
+      const applied = api.pluginDraftApply({ base: state.base, document: copy, pageId: state.pageId, selection: state.selection, newInstanceOverrides: new Map() }, [...previewFonts, ...operations])
       return { document: applied.document, pageId: applied.pageId, selection: applied.selection }
     } catch (error) {
       if (error instanceof AutomationError) throw new PluginApiError(error.code, error.message)
@@ -426,13 +469,23 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     syncingDraft = true
     const list = commands.splice(0)
     const dirty = pluginStoreDirty
+    const authoredMutation = dirty || list.some(command => command.type !== 'selection' && command.type !== 'setPage') || Boolean(draft && draft.dirty)
     const nextPageSelections = new Map(pageSelections)
     const nextPrecompensated = new Set(flushedGroupPrecompensated)
     const state = ensureDraft()
     try {
-      const ops: AutomationOp[] = compile(list, state.pageId, nextPageSelections, nextPrecompensated, state.document)
-      if (dirty) ops.push({ method: 'plugin.data.replace', params: { json: JSON.stringify(pluginStore) } })
+      // Pending font faces are authored into the same draft before any queued
+      // operation validates against them. Pure reads / selection / page flushes
+      // still leave preloaded fonts out of the document (#4664).
+      const compiled = compile(list, state.pageId, nextPageSelections, nextPrecompensated, state.document)
+      if (dirty) compiled.push({ method: 'plugin.data.replace', params: { json: JSON.stringify(pluginStore) } })
+      const pendingToApply = authoredMutation && operationsNeedPendingFonts(compiled, state.document)
+        ? [...pendingFonts.values()].filter(font => !draftAppliedFontIds.has(font.id))
+        : []
+      const pendingOps = pendingToApply.map(font => ({ method: 'font.import', params: font.params }))
+      const ops: AutomationOp[] = [...pendingOps, ...compiled]
       if (ops.length) applyDraftOperations(ops)
+      for (const font of pendingToApply) draftAppliedFontIds.add(font.id)
       flushedGroupPrecompensated.clear()
       for (const id of nextPrecompensated) flushedGroupPrecompensated.add(id)
       pageSelections.clear()
@@ -449,9 +502,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       pendingExpanded.clear()
       pluginStoreDirty = false
       workingPreview.clear()
-      draft = null
-      laidOutDraft = null
-      draftLayout.reset()
+      resetDraft()
       markCommandsDirty()
       throw error
     } finally { syncingDraft = false }
@@ -811,7 +862,11 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     const hasAuthoredMutation = dirty || list.some(command => command.type !== 'selection' && command.type !== 'setPage') || Boolean(draft && draft.dirty)
     const pending = hasAuthoredMutation ? [...pendingFonts.values()] : []
     try {
-      if (pending.length) applyDraftOperations(pending.map(font => ({ method: 'font.import', params: font.params })))
+      const pendingToApply = pending.filter(font => !draftAppliedFontIds.has(font.id))
+      if (pendingToApply.length) {
+        applyDraftOperations(pendingToApply.map(font => ({ method: 'font.import', params: font.params })))
+        for (const font of pendingToApply) draftAppliedFontIds.add(font.id)
+      }
       syncQueued()
       if (draft && draft.dirty) {
         const label = `Plugin: ${pluginName}`.replace(/[\u0000-\u001f]/g, ' ').slice(0, 200)
@@ -822,9 +877,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
           throw error
         }
         flushes += 1
-        draft = null
-        laidOutDraft = null
-        draftLayout.reset()
+        resetDraft()
       }
       syncSelfLockedIds(true)
       for (const message of queuedNotices) {
@@ -856,9 +909,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       pendingExpanded.clear()
       pluginStoreDirty = false
       workingPreview.clear()
-      draft = null
-      laidOutDraft = null
-      draftLayout.reset()
+      resetDraft()
       markCommandsDirty()
       throw error
     } finally { flushing = false }
@@ -888,9 +939,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   function triggerUndoAction() {
     const target = undoCheckpoint ?? initialDocument
     commands.length = 0
-    draft = null
-    laidOutDraft = null
-    draftLayout.reset()
+    resetDraft()
     workingPreview.clear()
     flushedGroupPrecompensated.clear()
     pendingExpanded.clear()
@@ -1092,9 +1141,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
       if (closed) return
       closed = true
       closeMessage = ''
-      draft = null
-      laidOutDraft = null
-      draftLayout.reset()
+      resetDraft()
       turnRollbackTail = undefined
       undoGroupTail = undefined
       timers.clear()
@@ -1103,9 +1150,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     /** Drop the queued turn after a failed run. Already flushed history stays. */
     abandonTurn() {
       commands.splice(0)
-      draft = null
-      laidOutDraft = null
-      draftLayout.reset()
+      resetDraft()
       const droppedFonts = [...pendingFonts.keys()]
       pendingFonts.clear()
       dropPendingFontState(droppedFonts)
@@ -1128,7 +1173,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     release() {
       api.dispose()
       commands.splice(0)
-      draft = null; laidOutDraft = null; draftLayout.reset(); syncingDraft = false; flushing = false
+      resetDraft(); syncingDraft = false; flushing = false
       images.clear(); imageUrls.clear()
       networkJobs.length = 0; fontJobs.length = 0; fontCatalogJobs.length = 0; exportJobs.length = 0; promptJobs.length = 0
       storageJobs.length = 0; storageBytes = 0; storageWriter.clear()
