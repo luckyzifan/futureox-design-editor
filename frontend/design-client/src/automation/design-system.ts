@@ -243,7 +243,10 @@ function validateSample(d: DesignDocument, sample: DesignNode) {
   validateDocument({
     id: d.id, name: d.name, schemaVersion: Math.max(INDIVIDUAL_STROKE_SCHEMA, d.schemaVersion) as DesignDocument['schemaVersion'], fonts: d.fonts, colorManagement: d.colorManagement,
     rasterProfile: d.rasterProfile,
-    pages: [{ ...d.pages[0], children: [n.id], guides: undefined }], nodes: { [n.id]: n },
+    // The sample contains no design system and validates only literal style
+    // values. Do not carry page-level variable references into this sample;
+    // the real document's page modes remain validated by document admission.
+    pages: [{ ...d.pages[0], children: [n.id], guides: undefined, variableModes: undefined }], nodes: { [n.id]: n },
   })
 }
 function template(d: DesignDocument, root: string): Map<string, string> {
