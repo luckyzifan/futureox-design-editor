@@ -1540,26 +1540,39 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       return
     }
     if (isSketchPluginManifest(rawManifest, manifestPath ?? '')) {
+      let effectiveManifest = rawManifest
       const parsed = parseSketchManifest(rawManifest)
-      const paths = sketchFiles && sketchFiles.length > 0
+      const paths = [...(sketchFiles && sketchFiles.length > 0
         ? sketchFiles
         : [...new Set([
             ...parsed.commands.map(cmd => cmd.script),
             ...(parsed.selectionFinished ? [parsed.selectionFinished.script] : []),
-          ])]
+          ])])]
+      let effectiveSketchResources = sketchResources ?? []
       const files = new Map<string, string>()
       for (let first = 0; first < paths.length; first += 2) {
         const requested = paths.slice(first, first + 2)
         const read = await plugins.read({ grant, paths: requested })
         if (request !== generation.current || read.status === 'cancelled') return
         if (read.status !== 'ok') { setPending(null); setError(read.message); return }
+        if (typeof read.manifestText === 'string') {
+          try { effectiveManifest = JSON.parse(read.manifestText) } catch { /* keep initial manifest */ }
+        }
+        if (Array.isArray(read.sketchResources)) {
+          effectiveSketchResources = read.sketchResources
+        }
+        if (Array.isArray(read.sketchFiles)) {
+          for (const candidate of read.sketchFiles) {
+            if (typeof candidate === 'string' && !paths.includes(candidate)) paths.push(candidate)
+          }
+        }
         for (const path of requested) {
           const content = read.files[path]
           if (typeof content === 'string') files.set(path, content)
         }
       }
       const resources = new Map<string, Uint8Array>()
-      const resourcePaths = sketchResources ?? []
+      const resourcePaths = effectiveSketchResources
       if (resourcePaths.length && plugins.readResources) {
         for (let first = 0; first < resourcePaths.length; first += 16) {
           const requested = resourcePaths.slice(first, first + 16)
@@ -1577,7 +1590,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
         }
       }
       if (request !== generation.current) return
-      const bundle = buildSketchPluginBundle(rawManifest, files, resources)
+      const bundle = buildSketchPluginBundle(effectiveManifest, files, resources)
       await runBundle(bundle, [], { folderGrant: grant }, command, launch, undefined, undefined, explicitStart)
       return
     }
