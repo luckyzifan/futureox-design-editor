@@ -23,6 +23,7 @@ network fetch. The upstream MIT licences are kept beside the fixtures.
 | `sketch/resources` | https://github.com/sketch-hq/sketchapi/tree/develop/examples/resources | `5e8981d07be030512b2f9db7765112843fb059a2` | locally built `plugin.sketchplugin` (manifest + bundle + World.pdf) |
 | `sketch/svgo-export` | https://github.com/sketch-hq/sketchapi/tree/develop/examples/svgo-export | same | locally built `plugin.sketchplugin` bundle; the 1240-file `node_modules/svgo` tree is replaced by a tiny deterministic CLI stub in this fixture |
 | `sketch/paddy` | https://github.com/DWilliames/paddy-sketch-plugin | `6d2d3371bef49fa3cbfccc90bb60c6711320b899` | verbatim `Paddy.sketchplugin` and MIT `LICENSE` |
+| `sketch/page-numbers` | https://github.com/gotomedia/Sketch-PageNumbers/tree/9328b97338af1c931f9dccad8cc8e73815dc4810 | `9328b97338af1c931f9dccad8cc8e73815dc4810` | verbatim `Page Numbers.sketchplugin` (manifest + `pagenumbers.cocoascript`) and MIT `LICENSE` |
 | `sketch/layers-as-tile-pattern` | https://github.com/sketch-hq/layers-as-tile-pattern-sketchplugin/releases/tag/v1.0.3 | `v1.0.3` (archive SHA-256 `a6c9f830de510d271976a90cb3da7940167725a1d6fa811418efb29077442dcb`) | verbatim `plugin.sketchplugin` (manifest, built scripts, icon) |
 | `sketch/library-replacer` | https://github.com/sketch-hq/library-replacer-sketchplugin/releases/tag/v1.0.3 | `v1.0.3` (archive SHA-256 `27b8986926a6319deef5bfc6caaab688acb634df7c2f511ebccc9cce34365b28`) | verbatim `plugin.sketchplugin` (manifest, built script, icon) |
 
