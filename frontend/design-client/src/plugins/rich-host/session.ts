@@ -9,7 +9,7 @@ import type { PluginCodegenPreference } from './manifest'
 import type { PluginCodegenPreferences, PluginCodegenUnit } from './session-jobs'
 import { createSketchDateFormat } from './sketch-date-format'
 import { createSnapshotParentFinder } from './document-tree'
-import { figmaPluginCompatExtensions } from './figma-plugin-compat'
+import { figmaPluginCompatExtensions, figmaComponentPropertyReferencesView } from './figma-plugin-compat'
 import { createPluginLayoutTracker } from './plugin-draft-layout'
 import { sketchTextFragments } from './sketch-text-fragments'
 import { readSketchBoundTextStyle, readSketchLegacyTextStyles } from './sketch-legacy-text-styles'
@@ -1402,6 +1402,17 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         }
         return out
       }
+      if (op === 'componentPropertyReferences') {
+        const id = shortText(body.id, 'id', 80)
+        return figmaComponentPropertyReferencesView(stagedView(false).document, id)
+      }
+      if (op === 'writeComponentPropertyReferences') {
+        requireDesignWrite()
+        const id = shortText(body.id, 'id', 80)
+        syncQueued()
+        batch([{ method: 'plugin.figma.componentPropertyReferences', params: { nodeId: id, references: body.references ?? null } }])
+        return null
+      }
       if (op === 'instanceOverrides') {
         const id = shortText(body.id, 'id', 80)
         const instance = stagedView(false).document.nodes[id]
@@ -1458,6 +1469,12 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
             delete nextRootBindings[path]; rootBindingsChanged = true
           }
           if (instance.bindings?.[path]) ops.push({ method: 'variable.unbind', params: { nodeId: id, path } })
+          if (value === null) {
+            if (prop.kind !== 'text' && prop.kind !== 'boolean')
+              throw new PluginApiError('unsupported_api', 'Only TEXT and BOOLEAN component properties can unbind a variable')
+            ops.push({ method: 'component.setProperty', params: { nodeId: id, propertyId, value: null } })
+            continue
+          }
           const typed = prop.kind === 'boolean' ? boolean(value, `properties.${rawKey}`)
             : prop.kind === 'instance-swap'
               ? shortText(value, `properties.${rawKey}`, 128)

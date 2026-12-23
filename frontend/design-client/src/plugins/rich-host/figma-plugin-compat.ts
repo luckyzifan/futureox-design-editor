@@ -1,6 +1,10 @@
 import type { AutomationExtension } from '../../automation'
 import { flattenEditableNetworks } from '../../commands/flatten-command'
 import { allParents } from '../../geometry'
+import {
+  componentPropertyReferencesForNode,
+  removeComponentPropertyBinding,
+} from '../../component-property-variables'
 import { node as createNode, uid, type ComponentProperty, type DesignDocument } from '../../model'
 import { PluginApiError } from './errors'
 
@@ -137,10 +141,127 @@ export const figmaComponentPropertyExtension: AutomationExtension = {
             if (values && Object.hasOwn(values, found.propertyId)) delete values[found.propertyId]
           }
         }
+        removeComponentPropertyBinding(instance, found.propertyId)
       }
       return null
     }
     throw new PluginApiError('invalid_value', 'Unknown component property action')
+  },
+}
+
+export function figmaComponentPropertyReferencesView(document: DesignDocument, nodeId: string) {
+  return componentPropertyReferencesForNode(document, nodeId)
+}
+
+export const figmaComponentPropertyReferencesExtension: AutomationExtension = {
+  name: 'plugin.figma.componentPropertyReferences',
+  description: 'Attach or detach component property references on a component sublayer.',
+  mutates: true,
+  inputSchema: {
+    type: 'object', additionalProperties: false,
+    properties: {
+      nodeId: { type: 'string', minLength: 1, maxLength: 128 },
+      references: {},
+    },
+    required: ['nodeId', 'references'],
+  },
+  execute(document, params) {
+    const nodeId = id(params.nodeId, 'nodeId')
+    const node = document.nodes[nodeId]
+    if (!node) throw new PluginApiError('not_found', 'Component sublayer does not exist')
+    const parents = allParents(document)
+    let ownerId = parents.get(nodeId)
+    while (ownerId && !document.nodes[ownerId]?.component) ownerId = parents.get(ownerId)
+    if (!ownerId) throw new PluginApiError('invalid_kind', 'componentPropertyReferences requires a component sublayer')
+    const owner = document.nodes[ownerId]
+    let setId = parents.get(ownerId)
+    while (setId && !document.nodes[setId]?.componentSet) setId = parents.get(setId)
+    const set = setId ? document.nodes[setId] : undefined
+    const ownerProps = (owner.component!.properties ??= {})
+    const setProps = set ? (set.componentSetProperties ??= {}) : undefined
+    const raw = params.references
+    if (raw !== null && (typeof raw !== 'object' || Array.isArray(raw)))
+      throw new PluginApiError('invalid_value', 'componentPropertyReferences must be an object or null')
+    const wanted = raw === null ? {} : raw as Record<string, unknown>
+    const fieldKinds: Record<string, ComponentProperty['kind']> = {
+      characters: 'text', visible: 'boolean', mainComponent: 'instance-swap',
+    }
+    for (const field of Object.keys(wanted))
+      if (!Object.hasOwn(fieldKinds, field))
+        throw new PluginApiError('unsupported_api', `componentPropertyReferences.${field} is not available`)
+    const targetKey = node.componentKey || node.id
+    const findProperty = (wantedName: string) => {
+      for (const [map, isSet] of [[ownerProps, false], [setProps, true]] as const) {
+        if (!map) continue
+        for (const [propertyId, property] of Object.entries(map)) {
+          if (wantedName === propertyId || wantedName === property.name || wantedName === publicPropertyKey(propertyId, property))
+            return { propId: propertyId, property, isSet }
+        }
+      }
+      return undefined
+    }
+    const detach = (kind: ComponentProperty['kind']) => {
+      for (const [map, isSet] of [[ownerProps, false], [setProps, true]] as const) {
+        if (!map) continue
+        for (const property of Object.values(map)) {
+          if (property.kind !== kind) continue
+          if (property.targetKey === targetKey || property.targetKey === node.id) {
+            const rest = (property.alsoTargets ?? []).filter(key => key !== targetKey && key !== node.id)
+            property.targetKey = rest.shift() ?? ''
+            if (rest.length) property.alsoTargets = rest
+            else delete property.alsoTargets
+          } else if (property.alsoTargets?.length) {
+            const rest = property.alsoTargets.filter(key => key !== targetKey && key !== node.id)
+            if (rest.length) property.alsoTargets = rest
+            else delete property.alsoTargets
+          }
+          if (isSet && property.variantTargets?.[ownerId]) {
+            const rest = property.variantTargets[ownerId].filter(key => key !== targetKey && key !== node.id)
+            if (rest.length) property.variantTargets[ownerId] = rest
+            else delete property.variantTargets[ownerId]
+            if (!Object.keys(property.variantTargets).length) delete property.variantTargets
+            if (!property.targetKey) {
+              const remaining = Object.values(property.variantTargets ?? {}).flat()
+              if (remaining.length) property.targetKey = remaining[0]
+            }
+          }
+          if (!property.targetKey && !property.alsoTargets?.length &&
+              !Object.values(property.variantTargets ?? {}).some(list => list.length)) {
+            property.unbound = true
+          }
+        }
+      }
+    }
+    for (const [field, kind] of Object.entries(fieldKinds)) {
+      detach(kind)
+      const value = wanted[field]
+      if (value === undefined || value === null || value === '') continue
+      if (typeof value !== 'string')
+        throw new PluginApiError('invalid_value', `componentPropertyReferences.${field} must be a property name or null`)
+      if (field === 'characters' && node.kind !== 'text')
+        throw new PluginApiError('invalid_kind', 'characters references require a text layer')
+      if (field === 'mainComponent' && !node.instance)
+        throw new PluginApiError('invalid_kind', 'mainComponent references require an instance layer')
+      const found = findProperty(value)
+      if (!found) throw new PluginApiError('not_found', `Component property ${value} does not exist`)
+      if (found.property.kind !== kind)
+        throw new PluginApiError('invalid_value', `Component property ${found.property.name} does not match ${field}`)
+      if (found.isSet) {
+        const targets = (found.property.variantTargets ??= {})
+        const list = targets[ownerId] ?? []
+        if (!list.includes(targetKey)) targets[ownerId] = [...list, targetKey]
+        if (!found.property.targetKey) found.property.targetKey = targetKey
+        delete found.property.unbound
+      } else {
+        if (!found.property.targetKey) found.property.targetKey = targetKey
+        else if (found.property.targetKey !== targetKey) {
+          const also = found.property.alsoTargets ?? []
+          if (!also.includes(targetKey)) found.property.alsoTargets = [...also, targetKey]
+        }
+        delete found.property.unbound
+      }
+    }
+    return null
   },
 }
 
@@ -202,5 +323,6 @@ export const figmaFlattenExtension: AutomationExtension = {
 export const figmaPluginCompatExtensions: AutomationExtension[] = [
   figmaComponentSetExtension,
   figmaComponentPropertyExtension,
+  figmaComponentPropertyReferencesExtension,
   figmaFlattenExtension,
 ]

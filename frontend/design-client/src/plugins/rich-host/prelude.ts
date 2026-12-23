@@ -532,6 +532,7 @@ function wrap(id) {
         return snap.type !== 'SECTION' && snap.type !== 'SLICE' && Object.prototype.hasOwnProperty.call(snap, key)
       }
       if (key === 'explicitVariableModes' || key === 'setExplicitVariableModeForCollection') return true
+      if (key === 'componentPropertyReferences') return true
       if (key === 'blendMode') {
         const snap = read(id)
         return Boolean(BLEND_TYPES[snap.type]) && typeof snap.blendMode === 'string'
@@ -770,6 +771,7 @@ function wrap(id) {
         }
         return bound
       }
+      if (prop === 'componentPropertyReferences') return host('componentPropertyReferences', { id: nodeId }) || null
       if (prop === 'getRangeAllFontNames' && read(nodeId).type === 'TEXT') return function (start, end) {
         return host('textRangeFontNames', { id: nodeId, start: start, end: end })
       }
@@ -875,6 +877,10 @@ function wrap(id) {
     },
     set: function (target, prop, value) {
       if (value === figma.mixed) unsupported('figma.mixed')
+      if (prop === 'componentPropertyReferences') {
+        host('writeComponentPropertyReferences', { id: target.id, references: value == null ? null : value })
+        return true
+      }
       if (prop === 'annotations') {
         host('annotationsWrite', { id: target.id, annotations: value })
         return true

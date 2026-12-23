@@ -30,6 +30,14 @@ import {
   apply,
   type ParentMap,
 } from './geometry'
+import {
+  componentPropertyBindingPath,
+  componentPropertyBindingVariable,
+  componentPropertyBoundValue,
+  componentPropertyVariableError,
+  parseComponentPropertyVariableAlias,
+  type ComponentPropertyVariableAlias,
+} from './component-property-variables'
 /** Instance override fields shared with the kernel's `components::FIELDS`.
  * Most map to a DesignNode property; `prototypeInteractions` is stored by the
  * dedicated prototype subsystem (see `documentStoredOverrideFields`). */
@@ -1739,7 +1747,12 @@ function clearPropertyField(overrides: ComponentInstance['overrides'], keys: Set
     if (!Object.keys(fields).length) delete overrides[path]
   }
 }
-export function setProperty(d: DesignDocument, id: string, key: string, value: string | boolean) {
+export function setProperty(
+  d: DesignDocument,
+  id: string,
+  key: string,
+  value: string | boolean | null | ComponentPropertyVariableAlias,
+) {
   const n = d.nodes[id]
   if (!n.instance) throw new Error('请选择实例')
   const props = effectiveComponentProperties(d, n.instance.componentId)
@@ -1747,18 +1760,40 @@ export function setProperty(d: DesignDocument, id: string, key: string, value: s
   if (!p) throw new Error('组件属性不存在')
   const field = p.kind === 'text' ? 'text' : p.kind === 'boolean' ? 'visible' : 'swapComponent'
   const keys = p.unbound ? new Set<string>() : propertyOverrideKeys(d, n.instance.componentId, p)
+  const alias = parseComponentPropertyVariableAlias(value)
+  const unbind = value === null
+  if (value !== null && typeof value === 'object' && !alias)
+    throw new Error('无效的组件属性值')
+  if (alias) {
+    const error = componentPropertyVariableError(d, p, alias.id)
+    if (error) throw new Error(error.message)
+  } else if (unbind && p.kind !== 'text' && p.kind !== 'boolean')
+    throw new Error('Only TEXT and BOOLEAN component properties can unbind a variable')
+  let retained: string | boolean | undefined
+  if (unbind && componentPropertyBindingVariable(d, id, key)) {
+    try { retained = componentPropertyBoundValue(d, id, key, p)?.value }
+    catch { /* Clearing a stale or invalid binding still succeeds. */ }
+  }
+  const bindingPath = componentPropertyBindingPath(key)
   if (n.instanceOrigin) {
     const o = n.instanceOrigin
-    setOverride(d, o.owner, o.key, {
-      propertyValues: {
-        ...((d.nodes[o.owner].instance!.overrides[o.key]?.propertyValues || {}) as Record<
-          string,
-          string | boolean
-        >),
-        [key]: value,
-      },
-    })
     editInstance(d, o.owner, (i) => {
+      const fields: Record<string, unknown> = { ...(i.overrides[o.key] ?? {}) }
+      const bindingFields = { ...((fields.bindings && typeof fields.bindings === 'object' && !Array.isArray(fields.bindings))
+        ? fields.bindings as Record<string, string> : {}) }
+      if (alias) bindingFields[bindingPath] = alias.id
+      else delete bindingFields[bindingPath]
+      if (Object.keys(bindingFields).length) fields.bindings = bindingFields
+      else delete fields.bindings
+      const propertyValues = { ...((fields.propertyValues && typeof fields.propertyValues === 'object' && !Array.isArray(fields.propertyValues))
+        ? fields.propertyValues as Record<string, string | boolean> : {}) }
+      if (alias) delete propertyValues[key]
+      else if (unbind) { if (retained !== undefined) propertyValues[key] = retained }
+      else propertyValues[key] = value as string | boolean
+      if (Object.keys(propertyValues).length) fields.propertyValues = propertyValues
+      else delete fields.propertyValues
+      if (Object.keys(fields).length) i.overrides[o.key] = fields
+      else delete i.overrides[o.key]
       if (!keys.size) return
       // Only the edited nested instance's own scope can stale-shadow this
       // property. Sibling instances may legitimately share a template key.
@@ -1770,11 +1805,36 @@ export function setProperty(d: DesignDocument, id: string, key: string, value: s
       // Legacy/$root-prefixed spellings address the same nested target.
       clearPropertyField(i.overrides, new Set([...keys].map(target => `${o.key}/$root/${target}`)), field)
     })
-  } else
+  } else {
     editInstance(d, id, (i) => {
-      i.propertyValues[key] = value
+      const rootOverride = i.overrides.$root
+      const rootBindings = rootOverride && typeof rootOverride.bindings === 'object' && !Array.isArray(rootOverride.bindings)
+        ? { ...rootOverride.bindings as Record<string, string> } : undefined
+      if (rootBindings && Object.hasOwn(rootBindings, bindingPath)) {
+        delete rootBindings[bindingPath]
+        if (Object.keys(rootBindings).length) rootOverride.bindings = rootBindings
+        else delete rootOverride.bindings
+        if (!Object.keys(rootOverride).length) delete i.overrides.$root
+      }
+      if (alias) delete i.propertyValues[key]
+      else if (unbind) { if (retained !== undefined) i.propertyValues[key] = retained }
+      else i.propertyValues[key] = value as string | boolean
       if (keys.size) clearPropertyField(i.overrides, keys, field)
     })
+    const current = d.nodes[id]
+    const nextBindings = { ...(current.bindings ?? {}) }
+    const hadBinding = Object.hasOwn(nextBindings, bindingPath)
+    if (alias) nextBindings[bindingPath] = alias.id
+    else if (hadBinding) delete nextBindings[bindingPath]
+    if (alias || hadBinding) {
+      if (Object.keys(nextBindings).length) d.nodes[id] = { ...current, bindings: nextBindings }
+      else {
+        const next = { ...current }
+        delete next.bindings
+        d.nodes[id] = next
+      }
+    }
+  }
 }
 
 function findMatchingLayerInVariant(
