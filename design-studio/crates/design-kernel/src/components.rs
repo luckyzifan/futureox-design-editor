@@ -16,6 +16,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::ops::{Deref, DerefMut};
 
+mod variant_bindings;
+use variant_bindings::{
+    build_variant_key_map, remap_outer_override_keys, remap_override_keys,
+    resolve_variant_target_component, validate_variant_bindings,
+};
+
 pub type Overrides = BTreeMap<String, BTreeMap<String, Value>>;
 pub(crate) const SKETCH_FADE_OVERRIDE_KEY: &str = "sketchFade";
 #[cfg(test)]
@@ -1178,7 +1184,24 @@ fn validated_templates(d: &Document) -> Result<ValidatedTemplates<'_>, String> {
             }
         }
         if let Some(i) = &n.instance {
-            validate_instance(d, &sets, &mut templates, i)?
+            validate_instance(d, &sets, &mut templates, i)?;
+            validate_variant_bindings(d, &n.bindings, Some(i.component_id.as_str()), true)?;
+            for (path, fields) in &i.overrides {
+                let Some(value) = fields.get("bindings") else {
+                    continue;
+                };
+                let bindings: BTreeMap<String, String> =
+                    serde_json::from_value(value.clone()).map_err(|_| "Invalid instance override")?;
+                let root = path == "$root";
+                validate_variant_bindings(
+                    d,
+                    &bindings,
+                    root.then_some(i.component_id.as_str()),
+                    root,
+                )?;
+            }
+        } else {
+            validate_variant_bindings(d, &n.bindings, None, true)?;
         }
         if let Some(o) = &n.instance_origin {
             if !valid_key(&o.key)
@@ -1728,6 +1751,9 @@ struct Builder<'a> {
     // document expansion keeps the exact finite byte counter unchanged.
     remaining_bytes: Option<usize>,
     slots: BTreeMap<String, Vec<String>>,
+    /// Qualified root override paths remapped by variant switches inside
+    /// nested instances, applied to the authored root placement at the end.
+    override_remaps: Vec<(String, String)>,
 }
 impl Builder<'_> {
     fn authored(&mut self, id: &str, depth: usize, modes: &Modes) -> Result<String, String> {
@@ -1836,6 +1862,99 @@ impl Builder<'_> {
             return Err("Cyclic or oversized instance expansion".into());
         }
         let (root_id, origin) = target;
+        let base_template = self
+            .source
+            .nodes
+            .get(&spec.component_id)
+            .ok_or("Missing main component")?;
+        let root_key = qualify(prefix, "$root");
+        // componentOverrides.* and componentVariants.* bindings resolve from the
+        // placement, its $root override and any outer ancestor override before
+        // main-component selection and layer overrides run.
+        let base_owning_set = self.sets.get(spec.component_id.as_str()).copied();
+        let mut early_mode_map = base_owning_set
+            .map(|set| set.variable_modes.clone())
+            .unwrap_or_default();
+        early_mode_map.extend(base_template.variable_modes.clone());
+        early_mode_map.extend(placement.variable_modes.clone());
+        for fields in [
+            spec.overrides.get("$root"),
+            spec.overrides.get(&root_key),
+            outer.get(&root_key),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if let Some(modes) = fields.get("variableModes") {
+                early_mode_map =
+                    BTreeMap::<String, String>::deserialize(modes).map_err(|e| e.to_string())?;
+            }
+        }
+        let early_modes = inherited_modes.with(&early_mode_map);
+        let mut root_override_bindings: Option<BTreeMap<String, String>> = None;
+        for fields in [spec.overrides.get("$root"), outer.get(&root_key)]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(bindings) = fields.get("bindings") {
+                root_override_bindings =
+                    Some(Deserialize::deserialize(bindings).map_err(|e| e.to_string())?);
+            }
+        }
+        let mut effective_bindings = root_override_bindings.unwrap_or_else(|| {
+            base_template
+                .bindings
+                .iter()
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect()
+        });
+        if !placement.bindings.is_empty() {
+            effective_bindings.extend(placement.bindings.clone());
+        }
+        let target_component_id = resolve_variant_target_component(
+            self.source,
+            self.sets,
+            &spec.component_id,
+            &effective_bindings,
+            &early_modes,
+        )?;
+        let mut owned_spec: Option<Instance> = None;
+        let mut owned_outer: Option<Overrides> = None;
+        if target_component_id != spec.component_id {
+            let mut key_map = BTreeMap::new();
+            build_variant_key_map(
+                self.source,
+                &spec.component_id,
+                &target_component_id,
+                "",
+                "",
+                &mut key_map,
+                0,
+            )?;
+            let mut next = spec.clone();
+            next.component_id = target_component_id;
+            next.overrides = remap_override_keys(&next.overrides, &key_map);
+            owned_outer = Some(remap_outer_override_keys(outer, &root_key, &key_map));
+            let prefix = format!("{root_key}/");
+            for path in outer.keys() {
+                let Some(suffix) = path.strip_prefix(&prefix) else {
+                    continue;
+                };
+                let Some(mapped) = key_map.get(suffix) else {
+                    continue;
+                };
+                let mapped_path = format!("{prefix}{mapped}");
+                if &mapped_path != path {
+                    self.override_remaps.push((path.clone(), mapped_path));
+                }
+            }
+            owned_spec = Some(next);
+        }
+        let spec = owned_spec.as_ref().unwrap_or(spec);
+        let outer: &Overrides = owned_outer.as_ref().unwrap_or(outer);
+        if self.stack.contains(&spec.component_id) {
+            return Err("Cyclic or oversized instance expansion".into());
+        }
         let template = self
             .source
             .nodes
@@ -1918,7 +2037,6 @@ impl Builder<'_> {
             template_keys,
             &spec.component_id,
         )?;
-        let root_key = qualify(prefix, "$root");
         // componentOverrides.* bindings resolve the instance's property values
         // before bound overrides project those values onto target layers. The
         // placement, its $root override and any outer ancestor override can
@@ -2235,7 +2353,7 @@ impl Builder<'_> {
         } else {
             None
         };
-        n.instance = Some((actual).into());
+        let root_origin = origin.is_none();
         n.instance_origin = origin.map(Box::new);
         n.children.clear();
         self.stack.push(spec.component_id.clone());
@@ -2270,6 +2388,27 @@ impl Builder<'_> {
             }
             n.children.push(child);
         }
+        if depth == 0 && root_origin && !self.override_remaps.is_empty() {
+            let mut remapped = Overrides::new();
+            for (path, fields) in std::mem::take(&mut actual.overrides) {
+                let mut key = path;
+                for _ in 0..8 {
+                    let Some((_, next)) = self
+                        .override_remaps
+                        .iter()
+                        .rev()
+                        .find(|(old, _)| old == &key)
+                    else {
+                        break;
+                    };
+                    key = next.clone();
+                }
+                remapped.entry(key).or_default().extend(fields);
+            }
+            actual.overrides = remapped;
+            self.override_remaps.clear();
+        }
+        n.instance = Some((actual).into());
         self.stack.pop();
         self.insert(n)
     }
@@ -2677,6 +2816,7 @@ pub(crate) fn resolve_roots_budgeted(
                 .saturating_sub(result.len()),
             remaining_bytes: byte_limit.map(|limit| limit.saturating_sub(bytes)),
             slots: BTreeMap::new(),
+            override_remaps: Vec::new(),
         };
         builder.instance(
             placement,

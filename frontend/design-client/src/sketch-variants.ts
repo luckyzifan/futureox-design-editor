@@ -4,6 +4,7 @@ import { interactivePath } from './selection-hierarchy'
 import { allParents, type ParentMap } from './geometry'
 import type { DesignDocument, DesignNode } from './model'
 import { readSketchNodeBinding, setSketchNodeBinding } from './sketch-node-bindings'
+import { renameVariantAxisBindingPaths } from './variant-binding-paths'
 
 export const SKETCH_VARIANT_PROPERTIES = 'sketchVariantProperties'
 export const SKETCH_INACTIVE_SPECS = 'sketchInactiveVariantSpecs'
@@ -208,6 +209,7 @@ export function renameSketchVariantAxis(editor: Editor, setId: string, axis: str
       component.variants = Object.fromEntries(Object.entries(component.variants).map(([name, value]) =>
         [name === axis ? next : name, value]))
     }
+    renameVariantAxisBindingPaths(draft, axis, next)
   })
 }
 

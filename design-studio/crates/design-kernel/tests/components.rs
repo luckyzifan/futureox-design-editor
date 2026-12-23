@@ -1139,3 +1139,270 @@ fn corner_radius_binding_resolves_radii_and_polygon_scalar() {
     assert_eq!(result.nodes["rect"].radii, [12.0; 4]);
     assert_eq!(result.nodes["poly"].corner_radius, 12.0);
 }
+
+fn variant_axis_binding_fixture() -> Document {
+    let mut tone_set = shape("toneSet", "section");
+    tone_set["componentSet"] = json!(true);
+    tone_set["children"] = json!(["toneLight", "toneDark"]);
+    tone_set["fills"] = json!([]);
+    let mut tone_light = main_node("toneLight", &["toneLightBox"]);
+    tone_light["component"]["variants"] = json!({"Tone": "Light"});
+    let mut tone_dark = main_node("toneDark", &["toneDarkBox"]);
+    tone_dark["component"]["variants"] = json!({"Tone": "Dark"});
+    let mut light_box = shape("toneLightBox", "rectangle");
+    light_box["name"] = json!("Box");
+    light_box["fills"] = json!([{"kind": "solid", "color": "#ff0000"}]);
+    let mut dark_box = shape("toneDarkBox", "rectangle");
+    dark_box["name"] = json!("Box");
+    dark_box["fills"] = json!([{"kind": "solid", "color": "#0000ff"}]);
+
+    let mut count_set = shape("countSet", "section");
+    count_set["componentSet"] = json!(true);
+    count_set["children"] = json!(["countOne", "countTwo"]);
+    count_set["fills"] = json!([]);
+    let mut count_one = main_node("countOne", &[]);
+    count_one["component"]["variants"] = json!({"Count": "1"});
+    let mut count_two = main_node("countTwo", &[]);
+    count_two["component"]["variants"] = json!({"Count": "2"});
+
+    let mut enabled_set = shape("enabledSet", "section");
+    enabled_set["componentSet"] = json!(true);
+    enabled_set["children"] = json!(["enabledFalse", "enabledTrue"]);
+    enabled_set["fills"] = json!([]);
+    let mut enabled_false = main_node("enabledFalse", &[]);
+    enabled_false["component"]["variants"] = json!({"Enabled": "false"});
+    let mut enabled_true = main_node("enabledTrue", &[]);
+    enabled_true["component"]["variants"] = json!({"Enabled": "true"});
+
+    let mut tone_instance = instance("toneInstance", "toneLight");
+    tone_instance["bindings"] = json!({"componentVariants.Tone": "tone"});
+    tone_instance["instance"]["overrides"] = json!({
+        "toneLightBox": {"fills": [{"kind": "solid", "color": "#00ff00"}]}
+    });
+    let mut count_instance = instance("countInstance", "countOne");
+    count_instance["bindings"] = json!({"componentVariants.Count": "count"});
+    let mut enabled_instance = instance("enabledInstance", "enabledFalse");
+    enabled_instance["bindings"] = json!({"componentVariants.Enabled": "enabled"});
+
+    let mut d = doc(
+        vec![
+            tone_set,
+            tone_light,
+            tone_dark,
+            light_box,
+            dark_box,
+            count_set,
+            count_one,
+            count_two,
+            enabled_set,
+            enabled_false,
+            enabled_true,
+            tone_instance,
+            count_instance,
+            enabled_instance,
+        ],
+        &[
+            "toneSet",
+            "countSet",
+            "enabledSet",
+            "toneInstance",
+            "countInstance",
+            "enabledInstance",
+        ],
+    );
+    d.schema_version = 6;
+    d.design_system = Some(
+        serde_json::from_value(json!({
+            "collections": {"c": {"name": "Modes", "modes": ["A", "B"], "defaultMode": "A"}},
+            "activeModes": {"c": "A"},
+            "variables": {
+                "tone": {"name": "Tone", "collection": "c", "kind": "string", "values": {"A": "Light", "B": "Dark"}},
+                "count": {"name": "Count", "collection": "c", "kind": "number", "values": {"A": 1, "B": 2}},
+                "enabled": {"name": "Enabled", "collection": "c", "kind": "boolean", "values": {"A": false, "B": true}}
+            },
+            "styles": {}
+        }))
+        .unwrap(),
+    );
+    d
+}
+
+#[test]
+fn instance_variant_axis_bindings_select_scalar_variants_by_mode_and_remap_overrides() {
+    let mut d = variant_axis_binding_fixture();
+    d.validate().unwrap();
+    components::resolve(&mut d).unwrap();
+    d.validate().unwrap();
+    assert_eq!(
+        d.nodes["toneInstance"].instance.as_ref().unwrap().component_id,
+        "toneLight"
+    );
+    assert_eq!(
+        d.nodes["countInstance"].instance.as_ref().unwrap().component_id,
+        "countOne"
+    );
+    assert_eq!(
+        d.nodes["enabledInstance"].instance.as_ref().unwrap().component_id,
+        "enabledFalse"
+    );
+    assert_eq!(
+        d.nodes[&generated(&d, "toneInstance", "toneLightBox")].fills[0].color,
+        "#00ff00"
+    );
+
+    d.design_system
+        .as_mut()
+        .unwrap()
+        .active_modes
+        .insert("c".into(), "B".into());
+    components::resolve(&mut d).unwrap();
+    d.validate().unwrap();
+    assert_eq!(
+        d.nodes["toneInstance"].instance.as_ref().unwrap().component_id,
+        "toneDark"
+    );
+    assert_eq!(
+        d.nodes["countInstance"].instance.as_ref().unwrap().component_id,
+        "countTwo"
+    );
+    assert_eq!(
+        d.nodes["enabledInstance"].instance.as_ref().unwrap().component_id,
+        "enabledTrue"
+    );
+    // Overrides follow the semantic layer from the old variant to the new one.
+    let tone = d.nodes["toneInstance"].instance.as_ref().unwrap();
+    assert!(tone.overrides.contains_key("toneDarkBox"));
+    assert!(!tone.overrides.contains_key("toneLightBox"));
+    assert_eq!(tone.overrides["toneDarkBox"]["fills"][0]["color"], "#00ff00");
+    assert_eq!(
+        d.nodes[&generated(&d, "toneInstance", "toneDarkBox")].fills[0].color,
+        "#00ff00"
+    );
+    // The binding survives resolution and a second pass is stable.
+    assert_eq!(
+        d.nodes["toneInstance"].bindings["componentVariants.Tone"],
+        "tone"
+    );
+    let stable = d.clone();
+    components::resolve(&mut d).unwrap();
+    assert_eq!(d, stable);
+
+    // Unmatched values leave the authored variant selection in place.
+    let mut unmatched = variant_axis_binding_fixture();
+    unmatched
+        .design_system
+        .as_mut()
+        .unwrap()
+        .variables
+        .get_mut("tone")
+        .unwrap()
+        .values
+        .insert("B".into(), json!("Purple"));
+    unmatched
+        .design_system
+        .as_mut()
+        .unwrap()
+        .active_modes
+        .insert("c".into(), "B".into());
+    components::resolve(&mut unmatched).unwrap();
+    unmatched.validate().unwrap();
+    assert_eq!(
+        unmatched.nodes["toneInstance"].instance.as_ref().unwrap().component_id,
+        "toneLight"
+    );
+    assert_eq!(
+        unmatched.nodes["countInstance"].instance.as_ref().unwrap().component_id,
+        "countTwo"
+    );
+}
+
+#[test]
+fn variant_axis_bindings_reject_unknown_axes_non_instances_and_wrong_variable_kinds() {
+    let mut unknown = variant_axis_binding_fixture();
+    unknown
+        .nodes
+        .get_mut("toneInstance")
+        .unwrap()
+        .bindings
+        .insert("componentVariants.Missing".into(), "tone".into());
+    assert!(
+        unknown
+            .validate()
+            .unwrap_err()
+            .contains("Unknown variant axis")
+    );
+
+    let mut non_instance = variant_axis_binding_fixture();
+    non_instance
+        .nodes
+        .get_mut("toneLight")
+        .unwrap()
+        .bindings
+        .insert("componentVariants.Tone".into(), "tone".into());
+    assert!(
+        non_instance
+            .validate()
+            .unwrap_err()
+            .contains("Variant binding requires an instance")
+    );
+
+    let mut wrong_kind = variant_axis_binding_fixture();
+    wrong_kind
+        .design_system
+        .as_mut()
+        .unwrap()
+        .variables
+        .insert(
+            "accent".into(),
+            serde_json::from_value(json!({
+                "name": "Accent", "collection": "c", "kind": "color",
+                "values": {"A": "#112233", "B": "#445566"}
+            }))
+            .unwrap(),
+        );
+    wrong_kind
+        .nodes
+        .get_mut("toneInstance")
+        .unwrap()
+        .bindings
+        .insert("componentVariants.Tone".into(), "accent".into());
+    assert!(
+        wrong_kind
+            .validate()
+            .unwrap_err()
+            .contains("Variable/property type mismatch")
+    );
+}
+
+#[test]
+fn fig_roundtrip_preserves_instance_variant_axis_binding() {
+    let mut d = variant_axis_binding_fixture();
+    d.nodes
+        .get_mut("toneInstance")
+        .unwrap()
+        .variable_modes
+        .insert("c".into(), "B".into());
+    let bytes = futureox_design_kernel::fig::export_fig(&d).unwrap();
+    let mut reopened = futureox_design_kernel::fig::import_fig_native(&bytes).unwrap();
+    let instance = reopened
+        .nodes
+        .values()
+        .find(|node| {
+            node.instance.is_some()
+                && node
+                    .bindings
+                    .contains_key("componentVariants.Tone")
+        })
+        .cloned()
+        .expect("variant-bound instance survived FIG round trip");
+    let system = reopened.design_system.as_ref().unwrap();
+    let tone_variable = &system.variables[&instance.bindings["componentVariants.Tone"]];
+    assert_eq!(tone_variable.name, "Tone");
+    assert_eq!(tone_variable.kind, "string");
+    assert!(instance.variable_modes.values().any(|mode| mode == "B"));
+    components::resolve(&mut reopened).unwrap();
+    reopened.validate().unwrap();
+    let resolved = reopened.nodes[&instance.id].instance.as_ref().unwrap();
+    let target = &reopened.nodes[&resolved.component_id];
+    assert_eq!(target.component.as_ref().unwrap().variants["Tone"], "Dark");
+}

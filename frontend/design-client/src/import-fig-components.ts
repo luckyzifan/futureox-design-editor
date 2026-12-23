@@ -3,7 +3,7 @@ import { container, defaultLayout, defaultSizing, defaultTextStyle, node, suppor
 import type { FigReceipts } from './import-fig-nodes'
 import { figArcData, figBlendMode, figExportSettings, figLayoutGrids } from './import-fig-properties'
 import { parseFigDash, parseFigDashOffset, parseFigStrokeCap, parseFigStrokeJoin } from './import-fig-stroke'
-import { figBindingAccepts, figCollectionModes, figConsumptionFieldName, figIsPropertyRef, figReferenceGuid, figVariableKind, unwrapFigConsumptionData } from './import-fig-document'
+import { figBindingAccepts, figCollectionModes, figConsumptionFieldName, figIsPropertyRef, figReferenceGuid, figVariableKind, figVariantBindingPairs, unwrapFigConsumptionData } from './import-fig-document'
 import { applyFigTextLayout, figInstanceTextFace, figTextCase, importFigTextLists, importFigTextRuns, parseFigFontStyle, type FigInstanceTextLayout } from './import-fig-text'
 import { isFigImagePlaceholder } from './import-fig-image'
 const guid = (g: any): string => typeof g === 'string' ? g : g ? `${g.sessionID}:${g.localID}` : ''
@@ -1537,6 +1537,24 @@ function bindConsumption(entries: any[], prefix: string, fields: Record<string, 
     const field = figConsumptionFieldName(entry)
     if(!field || field === 'MISSING') {
       if(entry?.nodeField !== undefined) warnings?.add(`FIG 实例覆盖 ${prefix}.nodeField.${entry.nodeField} 暂不能执行，消费表已保留`)
+      continue
+    }
+    if(field === 'VARIANT_PROPERTIES') {
+      const pairs = figVariantBindingPairs(entry)
+      if(!pairs.length) {
+        warnings?.add(`FIG 实例覆盖 ${prefix}.${field} 暂不能执行，消费表已保留`)
+        continue
+      }
+      for(const pair of pairs) {
+        const path = `componentVariants.${pair.axis}`
+        const bound = aliasId(pair.data?.value ?? pair.data, variables)
+        if(!bound || !figBindingAccepts(path, variables.kindById.get(bound) || '')) {
+          warnings?.add(`FIG 实例覆盖 ${prefix}.${field} 暂不能执行，消费表已保留`)
+          continue
+        }
+        if(bindings[path]) continue
+        bindings[path] = bound
+      }
       continue
     }
     const paths = consumptionPaths(field, fields, target)

@@ -21,6 +21,8 @@ import { isEffectivelyLocked } from './layer-lock'
 import { embeddedRasterUri } from './raster-assets'
 import { usePropertyText } from './property-interface-messages'
 import { dispatchEditorCommand } from './editor-commands'
+import { renameVariantAxisBindingPaths } from './variant-binding-paths'
+import { VariantVariableBinding } from './VariantVariableBinding'
 
 function collectSubtreeDescendants(doc: DesignDocument, rootId: string): DesignNode[] {
   const result: DesignNode[] = []
@@ -1077,6 +1079,7 @@ export function ComponentPanel({
                       delete comp.variants[axis]
                       comp.variants[trimmed] = val
                     }
+                    renameVariantAxisBindingPaths(draft, axis, trimmed)
                     if (order.length) setVariantAxisOrder(draft, set, order)
                   })
                 }}
@@ -1359,19 +1362,22 @@ export function ComponentPanel({
             const pair = live.length === 2 ? toggleVariantValues(choices) : undefined
             const label = locale === 'en' ? `Variant ${axis}` : `变体 ${axis}`
             const value = source.component!.variants[axis]
-            return pair ? <label className="sketch-variant-switch" key={axis}>
-              {axis}<input type="checkbox" role="switch" checked={value===pair.on}
-                aria-label={label} disabled={instanceLocked} onChange={event=>
-                  editor.switchVariant(target.id,axis,event.currentTarget.checked ? pair.on : pair.off)}/>
-            </label> : <label className="labeled-select" key={axis}>
-              {axis}<AppSelect
-                ariaLabel={label}
-                value={value}
-                disabled={instanceLocked}
-                options={choices.filter(v => live.includes(v)).map(v => ({ value: v, label: v }))}
-                onChange={next => editor.switchVariant(target.id, axis, next)}
-              />
-            </label>
+            return <div className="variant-axis-control" key={axis} data-testid={`variant-axis-control-${axis}`}>
+              {pair ? <label className="sketch-variant-switch">
+                {axis}<input type="checkbox" role="switch" checked={value===pair.on}
+                  aria-label={label} disabled={instanceLocked} onChange={event=>
+                    editor.switchVariant(target.id,axis,event.currentTarget.checked ? pair.on : pair.off)}/>
+              </label> : <label className="labeled-select">
+                {axis}<AppSelect
+                  ariaLabel={label}
+                  value={value}
+                  disabled={instanceLocked}
+                  options={choices.filter(v => live.includes(v)).map(v => ({ value: v, label: v }))}
+                  onChange={next => editor.switchVariant(target.id, axis, next)}
+                />
+              </label>}
+              {!sketch && <VariantVariableBinding editor={editor} instanceId={target.id} axis={axis} disabled={instanceLocked} />}
+            </div>
           })}
           {Object.entries(sourceProps).filter(([, property]) => allowedProperty(property)).map(([id, p]) => (
             <div className="component-property" key={id}>
@@ -1417,24 +1423,27 @@ export function ComponentPanel({
                       const pair = live.length === 2 ? toggleVariantValues(live) : undefined
                       const val = nestedSource.component!.variants[axis]
                       const lbl = locale === 'en' ? `${nested.name} ${axis}` : `${nested.name} ${axis}`
-                      return pair ? (
-                        <label className="sketch-variant-switch" key={axis}>
-                          {axis}
-                          <input type="checkbox" role="switch" aria-label={lbl} checked={val === pair.on} disabled={nestedLocked}
-                            onChange={ev => editor.switchVariant(nested.id, axis, ev.currentTarget.checked ? pair.on : pair.off)} />
-                        </label>
-                      ) : (
-                        <label className="labeled-select" key={axis}>
-                          {axis}
-                          <AppSelect
-                            ariaLabel={lbl}
-                            value={val}
-                            disabled={nestedLocked}
-                            options={live.map(v => ({ value: v, label: v }))}
-                            onChange={next => editor.switchVariant(nested.id, axis, next)}
-                          />
-                        </label>
-                      )
+                      return <div className="variant-axis-control" key={axis} data-testid={`nested-variant-axis-control-${nested.id}-${axis}`}>
+                        {pair ? (
+                          <label className="sketch-variant-switch">
+                            {axis}
+                            <input type="checkbox" role="switch" aria-label={lbl} checked={val === pair.on} disabled={nestedLocked}
+                              onChange={ev => editor.switchVariant(nested.id, axis, ev.currentTarget.checked ? pair.on : pair.off)} />
+                          </label>
+                        ) : (
+                          <label className="labeled-select">
+                            {axis}
+                            <AppSelect
+                              ariaLabel={lbl}
+                              value={val}
+                              disabled={nestedLocked}
+                              options={live.map(v => ({ value: v, label: v }))}
+                              onChange={next => editor.switchVariant(nested.id, axis, next)}
+                            />
+                          </label>
+                        )}
+                        {!sketch && <VariantVariableBinding editor={editor} instanceId={nested.id} axis={axis} disabled={nestedLocked} />}
+                      </div>
                     })}
                     {Object.entries(nestedProps).map(([propId, prop]) => (
                       <ValueInput

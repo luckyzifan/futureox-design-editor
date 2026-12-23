@@ -7,6 +7,7 @@ import { emptySystem, isMotionVariable, MOTION_VARIABLE_SCHEMA, variableValue, t
 import { uid, type DesignDocument, type DesignNode } from './model'
 import { isPrototypeEasing, type PrototypeAction } from './prototype'
 import { utf8ByteLength } from './shared/encoding'
+import { VARIANT_BINDING_PREFIX, variantBindingAxis } from './variant-binding-paths'
 
 export type Variable = DesignSystem['variables'][string]
 export type VariableKind = Variable['kind']
@@ -62,6 +63,8 @@ export function bindingScopeNames(path: string, nodeKind?: DesignNode['kind']): 
   if (path === 'cornerRadius' || /^radii\.[0-3]$/.test(path)) return ['CORNER_RADIUS']
 }
 export function bindingAccepts(path: string, kind: string) {
+  if (path.startsWith(VARIANT_BINDING_PREFIX))
+    return variantBindingAxis(path) !== undefined && (kind === 'string' || kind === 'number' || kind === 'boolean')
   if (path === 'text') return kind === 'string' || kind === 'number'
   if (path === 'textStyle.fontId') return kind === 'string'
   if (COMPONENT_OVERRIDE_RE.test(path)) return kind === 'string' || kind === 'boolean' || kind === 'number'
@@ -86,6 +89,7 @@ function layerAcceptsPath(kind: DesignNode['kind'], path: string) {
  * checked against that layer instead of being offered on every node (#2622). */
 export function variableVisibleForBinding(variable: { kind: string; scopes?: string[] }, path: string, nodeKind?: DesignNode['kind']) {
   if (!bindingAccepts(path, variable.kind)) return false
+  if (path.startsWith(VARIANT_BINDING_PREFIX)) return true
   if (nodeKind !== undefined && !layerAcceptsPath(nodeKind, path)) return false
   if (variable.scopes === undefined || variable.scopes.includes('ALL_SCOPES')) return true
   if (variable.kind === 'boolean') return true
@@ -516,6 +520,10 @@ export function variableGroup(value: string) { const at = value.lastIndexOf('/')
 export const NUMBER_BINDING_PATHS = ['width', 'height', 'opacity', 'fontSize', 'cornerRadius', 'layout.gap', 'layout.lineGap', 'textStyle.weight', 'textStyle.lineHeight', 'textStyle.letterSpacing', 'textStyle.paragraphSpacing', 'textStyle.paragraphIndent', 'sizing.minWidth', 'sizing.maxWidth', 'sizing.minHeight', 'sizing.maxHeight'] as const
 /** Kinds a property can bind. Text content accepts string and number variables. */
 export function bindingKindsForProperty(path: string): VariableKind[] {
+  if (path.startsWith(VARIANT_BINDING_PREFIX)) {
+    if (variantBindingAxis(path) === undefined) throw new Error(`Unsupported variable binding path: ${path}`)
+    return ['string', 'number', 'boolean']
+  }
   if (FILL_COLOR_RE.test(path) || FILL_STOP_COLOR_RE.test(path) || STROKE_COLOR_RE.test(path) || STROKE_STOP_COLOR_RE.test(path) || EFFECT_COLOR_RE.test(path) || LAYOUT_GRID_COLOR_RE.test(path)) return ['color']
   if (path === 'text') return ['string', 'number']
   if (path === 'textStyle.fontId') return ['string']
