@@ -31,7 +31,7 @@ export function validSketchFrame(value) {
 }
 /** UTF-16 text bound and native ID/path envelope mirror the Sketch kernel. */
 export function validSketchTextOverride(value) {
-  const nativeId = id => typeof id === 'string' && !!id && new TextEncoder().encode(id).length <= 128 && !/[\u0000-\u001f\u007f-\u009f/]/u.test(id)
+  const nativeId = id => typeof id === 'string' && !!id && Buffer.byteLength(id, 'utf8') <= 128 && !/[\u0000-\u001f\u007f-\u009f/]/u.test(id)
   if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length !== 3 ||
       !nativeId(value.instanceId) || typeof value.targetPath !== 'string' || value.targetPath.length > 64 * 129 - 1 || typeof value.text !== 'string' || value.text.length > 100_000) return false
   const path = value.targetPath.split('/')
@@ -52,7 +52,7 @@ export function admitSketchTextTargets(value, owner, revision, instanceId) {
   let bytes = 0; const paths = new Set()
   const targets = value.targets.map(item => {
     if (!item || !validSketchTextOverride({ instanceId: item.layerId, targetPath: item.targetPath, text: '' }) || item.targetPath.split('/').at(-1) !== item.layerId || paths.has(item.targetPath)) throw new Error('Invalid native text target')
-    paths.add(item.targetPath); bytes += 6 * new TextEncoder().encode(item.targetPath + item.layerId).length + 64
+    paths.add(item.targetPath); bytes += 6 * Buffer.byteLength(item.targetPath + item.layerId, 'utf8') + 64
     if (bytes > 128 * 1024) throw new Error('Native text target response exceeds limit')
     return { targetPath: item.targetPath, layerId: item.layerId }
   })

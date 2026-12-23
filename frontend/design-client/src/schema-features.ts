@@ -1,3 +1,4 @@
+import { documentNodeValues } from './immutable-document'
 import type { DesignDocument, DesignNode } from './model'
 
 export const INDIVIDUAL_STROKE_SCHEMA = 38 as const
@@ -29,7 +30,7 @@ export const schema15AfterNodes = (d: DesignDocument): boolean =>
     events.some(event => event.actions.some(a => a.kind === 'if' || a.expression !== undefined)))
 
 /** Authored schema admission shared by edits and previews; not a renderer downgrade. */
-export function hasSchema15Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
+export function hasSchema15Features(d: DesignDocument, nodes = documentNodeValues(d)): boolean {
   for (const n of nodes) if (n && schema15Node(n)) return true
   return schema15AfterNodes(d)
 }
@@ -56,7 +57,7 @@ export function previewSchemaVersion(
 }
 
 /** Attributed-text baseline offset runs (schema 43). */
-export function hasSchema43Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
+export function hasSchema43Features(d: DesignDocument, nodes = documentNodeValues(d)): boolean {
   const runsHaveBaseline = (runs: unknown) =>
     Array.isArray(runs) && runs.some(run =>
       !!run && typeof run === 'object' && (run as { baselineOffset?: unknown }).baselineOffset !== undefined)
@@ -103,7 +104,7 @@ export function schema42AfterNodes(d: DesignDocument): boolean {
 }
 
 /** SVG linear-gradient spreadMethod repeat/reflect (schema 42). */
-export function hasSchema42Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
+export function hasSchema42Features(d: DesignDocument, nodes = documentNodeValues(d)): boolean {
   for (const n of nodes) if (n && schema42Node(n)) return true
   return schema42AfterNodes(d)
 }
@@ -117,7 +118,7 @@ export function hasTextRangeAxes(n: DesignDocument['nodes'][string] | null | und
 
 /** Per-vertex corner smoothing in VectorGeometry.cornerSource. The legacy
  * `smoothing` scalar remains the uniform fallback and needs no new schema. */
-export function hasSchema41Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
+export function hasSchema41Features(d: DesignDocument, nodes = documentNodeValues(d)): boolean {
   const geometryHasSmoothings = (geometry: unknown) =>
     !!geometry && typeof geometry === 'object' &&
     (geometry as { cornerSource?: { smoothings?: unknown } }).cornerSource?.smoothings !== undefined
@@ -236,7 +237,7 @@ export function schema38AfterNodes(d: DesignDocument): boolean {
   return prototypeNeedsSchema38(d)
 }
 
-export function hasSchema38Features(d: DesignDocument, nodes = Object.values(d.nodes)): boolean {
+export function hasSchema38Features(d: DesignDocument, nodes = documentNodeValues(d)): boolean {
   if (Object.keys(d.designSystem?.sketchDatasets ?? {}).length) return true
   for (const n of nodes) if (n && schema38Node(n)) return true
   return schema38AfterNodes(d)

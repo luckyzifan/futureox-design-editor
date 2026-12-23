@@ -114,6 +114,18 @@ pub(crate) enum Entry {
     },
 }
 
+fn entry_into_value(entry: Entry) -> Value {
+    match entry {
+        Entry::Json { json } => json!({ "kind": "json", "json": json }),
+        Entry::Undefined => json!({ "kind": "undefined" }),
+        Entry::Bytes { raw_bytes, parts } => json!({
+            "kind": "bytes",
+            "rawBytes": raw_bytes,
+            "parts": parts.into_iter().map(Value::String).collect::<Vec<_>>(),
+        }),
+    }
+}
+
 impl Entry {
     fn cost(&self) -> Result<usize> {
         match self {
@@ -345,7 +357,7 @@ impl PluginStorage {
                 .map_err(database)?;
                 value.map_or(Ok(Value::Null), |value| {
                     serde_json::from_str::<Entry>(&value)
-                        .map(|entry| json!(entry))
+                        .map(entry_into_value)
                         .map_err(|_| invalid("Invalid stored plugin value"))
                 })
             }
@@ -357,7 +369,7 @@ impl PluginStorage {
                 .fetch_all(&self.pool)
                 .await
                 .map_err(database)?;
-                Ok(json!(keys))
+                Ok(Value::Array(keys.into_iter().map(Value::String).collect()))
             }
             (Operation::Delete { key }, true) => {
                 key_bytes(&key)?;

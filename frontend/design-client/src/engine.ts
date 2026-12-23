@@ -131,7 +131,7 @@ import { shareDocument, documentPatch, documentTransitionNodeIds, inheritDocumen
 import { documentCodeBlockIds, documentFreeConnectorIds, documentHasSpatial } from './document-derived'
 import { createEditingHistory } from './kernel/graph-history'
 import { ensurePreparedDocument, takePreparedDocument, preparedDocumentEncoding, forgetPreparedDocumentEncoding, validatedPreparedPublication } from './prepared-document'
-import {captureImmutable,captureImmutableTransition,immutableDocument,tableIdentity,projectedNode} from './immutable-document'
+import {captureImmutable,captureImmutableTransition,documentNodeValues,immutableDocument,projectedNode,projectedIds,tableIdentity} from './immutable-document'
 import {poseDocumentSource,producePoseDocument,retirePoseDocument,scenePoseSource} from './pose-document'
 import { rigidSelectionTranslation, rigidSiblingInterval } from './kernel/rigid-sibling-repair'
 /** Text/image/visibility/instance fields whose native Sketch override can be
@@ -1345,7 +1345,7 @@ export class Editor {
           const posePatches: Record<string, Partial<DesignNode>> = {}
           let onlyTransform = changedIds.length > 0 && changedIds.length <= 256
           for (const id of changedIds) {
-            const old = before.doc.nodes[id], next = changed[id]
+            const old = projectedNode(before.doc, id), next = changed[id]
             if (!onlyTransform || !old || !next || Object.keys(old).length !== Object.keys(next).length ||
                 Object.keys(next).some(k => !Object.hasOwn(old, k) || (k !== 'transform' && !Object.is(old[k as keyof DesignNode], next[k as keyof DesignNode])))) {
               onlyTransform = false
@@ -1362,20 +1362,18 @@ export class Editor {
       const authoredWitness = !local && !scope && !certifiedPose && this.publicationValid(before.doc) && before.doc.pages === authored.pages
         ? documentTransitionNodeIds(before.doc, authored) : undefined
       const authoredTopologyPreserved = !!authoredWitness && [...authoredWitness].every(id => {
-        const oldNode = before.doc.nodes[id], nextNode = authored.nodes[id]
+        const oldNode = projectedNode(before.doc, id), nextNode = projectedNode(authored, id)
         return !!oldNode && !!nextNode && oldNode.children === nextNode.children
       })
       if (!local && !scope && !certifiedPose && !authoredTopologyPreserved) validateStructure(authored)
       let cachedFeatureNodes: DesignNode[] | undefined
       let cachedFeatureDoc: DesignDocument | undefined
       const featureScopeIds = scope?.ids ?? (authoredTopologyPreserved && authoredWitness ? [...authoredWitness] : undefined)
-      const featureNodesOf = (_doc: DesignDocument) => cachedFeatureNodes ??= (featureScopeIds ? featureScopeIds.map(id => authored.nodes[id]).filter((n): n is DesignNode => !!n) : Object.values(authored.nodes))
+      const featureNodesOf = (_doc: DesignDocument) => cachedFeatureNodes ??= (featureScopeIds ? featureScopeIds.map(id => projectedNode(authored, id)).filter((n): n is DesignNode => !!n) : documentNodeValues(authored))
       const featureDocOf = (_doc: DesignDocument) => cachedFeatureDoc ??= (featureScopeIds ? documentForSchema(authored, featureScopeIds) : authored)
       let components = false
       if (!local && !scope && !certifiedPose) {
-        const beforeNodes = before.doc.nodes
-        for (const id in beforeNodes) {
-          const n = beforeNodes[id]
+        for (const n of documentNodeValues(before.doc)) {
           if (n.component || n.instance || n.instanceOrigin || n.componentSet) { components = true; break }
         }
       }
@@ -1490,8 +1488,8 @@ export class Editor {
         // `connector`, so `connectors::resolve` never snaps it back.
         const syncConnectorIds: string[] = []
         if (!appendedScope) for (const id of documentFreeConnectorIds(before.doc)) {
-          const cur = authored.nodes[id]
-          const prev = before.doc.nodes[id]
+          const cur = projectedNode(authored, id)
+          const prev = projectedNode(before.doc, id)
           if (
             cur?.connector &&
             prev?.connector &&
@@ -1502,14 +1500,14 @@ export class Editor {
           }
         }
         const syncCodeBlock = (id: string) => {
-          const cur = authored.nodes[id]
-          const prev = before.doc.nodes[id]
+          const cur = projectedNode(authored, id)
+          const prev = projectedNode(before.doc, id)
           const board = cur?.board
           if (!cur || board?.kind !== 'code-block') return
           let codeChanged = cur.width !== prev?.width
           for (const cid of cur.children) {
-            const childCur = authored.nodes[cid]
-            const childPrev = before.doc.nodes[cid]
+            const childCur = projectedNode(authored, cid)
+            const childPrev = projectedNode(before.doc, cid)
             if (childCur?.kind === 'text' && childCur.text !== childPrev?.text) {
               codeChanged = true
               if (board.language && draft.nodes[cid]?.textRuns?.length) {
@@ -1531,7 +1529,7 @@ export class Editor {
             for (const id of authoredChanged) codeBlockCandidates.add(id)
             for (const id of codeBlockCandidates) syncCodeBlock(id)
           } else {
-            for (const id in authored.nodes) syncCodeBlock(id)
+            for (const id of projectedIds(authored)) syncCodeBlock(id)
           }
         }
         if (syncConnectorIds.length) {
@@ -1551,15 +1549,14 @@ export class Editor {
         }
         const skipDeletedScan = !!scope || (authoredTopologyPreserved && authored.animations === before.doc.animations && authored.prototype === before.doc.prototype)
         if (!skipDeletedScan) {
-          const authoredNodes = authored.nodes
-          for (const id in authoredNodes) {
-            const cn = authoredNodes[id].connector
+          for (const id of projectedIds(authored)) {
+            const cn = projectedNode(authored, id)?.connector
             if (!cn) continue
             for (const side of ['from', 'to'] as const) {
               const ep = cn[side]
-              if (ep.nodeId && !authoredNodes[ep.nodeId]) {
+              if (ep.nodeId && !projectedNode(authored, ep.nodeId)) {
                 const e = draft.nodes[id].connector![side]
-                const old = before.doc.nodes[ep.nodeId]
+                const old = projectedNode(before.doc, ep.nodeId)
                 if (old && e.anchor) e.point = apply(worldMatrix(before.doc, ep.nodeId), { x: old.width * e.anchor.x, y: old.height * e.anchor.y })
                 delete e.nodeId
                 delete e.anchor
@@ -1579,7 +1576,7 @@ export class Editor {
             }
           }
           draft.reviews=draft.reviews.filter(r=>draft.pages.some(p=>p.id===r.pageId))
-          for(const r of draft.reviews)if(r.nodeId&&!draft.nodes[r.nodeId]){if(before.doc.nodes[r.nodeId])r.position=apply(worldMatrix(before.doc,r.nodeId),r.position);delete r.nodeId}
+          for(const r of draft.reviews)if(r.nodeId&&!draft.nodes[r.nodeId]){if(projectedNode(before.doc,r.nodeId))r.position=apply(worldMatrix(before.doc,r.nodeId),r.position);delete r.nodeId}
         }
         if (draft.schemaVersion < 8 && (hasStrokeMarkers(featureDocOf(authored), featureNodesOf(authored)) || hasLayerExports(featureDocOf(authored), featureNodesOf(authored)))) draft.schemaVersion = Math.max(8,draft.schemaVersion) as 8 | 9 | 10
         if (!skipDeletedScan || hasInvalidMotionPathTrim(draft as DesignDocument)) pruneAnimations(draft as DesignDocument)
@@ -1596,18 +1593,18 @@ export class Editor {
       const laidWitness = !certifiedIds && !validationIds ? documentTransitionNodeIds(before.doc, laid) : undefined
       const inspectIds = certifiedIds ?? validationIds ?? (laidWitness ? [...laidWitness] : undefined)
       const inspect = inspectIds
-        ? inspectIds.map(id => laid.nodes[id]).filter((n): n is DesignNode => !!n)
-        : Object.values(laid.nodes)
+        ? inspectIds.map(id => projectedNode(laid, id)).filter((n): n is DesignNode => !!n)
+        : documentNodeValues(laid)
       for (const n of inspect)
-        if (n !== before.doc.nodes[n.id]) invalidateGeometry(n)
+        if (n !== projectedNode(before.doc, n.id)) invalidateGeometry(n)
       // Layout-independent edits still restore the correct native font owner.
       if (local || certifiedPose || strokeAppend || (scope && !scope.layout)) activateDocumentFonts(laid)
       let resolved = certifiedPose ?? shareDocument(before.doc, laid)
       for (const n of inspect)
-        if ((n.pathOffset || n.vectorBrush) && n !== before.doc.nodes[n.id]) kernelBounds(n)
+        if ((n.pathOffset || n.vectorBrush) && n !== projectedNode(before.doc, n.id)) kernelBounds(n)
       const resolvedTopologyPreserved = !!laidWitness && authoredTopologyPreserved && before.doc.pages === resolved.pages &&
         [...laidWitness].every(id => {
-          const oldNode = before.doc.nodes[id], nextNode = resolved.nodes[id]
+          const oldNode = projectedNode(before.doc, id), nextNode = projectedNode(resolved, id)
           return !!oldNode && !!nextNode && oldNode.children === nextNode.children
         })
       if (!local && !validationIds && !certifiedIds && !resolvedTopologyPreserved && !this.publicationValid(resolved)) validateStructure(resolved)
@@ -1623,11 +1620,11 @@ export class Editor {
         this.transaction.previewBase = resolved
         renewComponentResolution(resolved)
         this.lastChangeOutcome = 'committed'
-        this.set({ doc: resolved, selection: selection ?? (this.state.selection.every(id => !!resolved.nodes[id]) ? this.state.selection : this.state.selection.filter(id => !!resolved.nodes[id])), message: label })
+        this.set({ doc: resolved, selection: selection ?? (this.state.selection.every(id => !!projectedNode(resolved, id)) ? this.state.selection : this.state.selection.filter(id => !!projectedNode(resolved, id))), message: label })
         return { status: 'preview' as const, revision: this.state.version }
       }
-      const committedSelection = selection ?? this.state.selection.filter((id) => !!resolved.nodes[id])
-      const created = committedSelection.filter(id => !before.doc.nodes[id] && !!resolved.nodes[id])
+      const committedSelection = selection ?? this.state.selection.filter((id) => !!projectedNode(resolved, id))
+      const created = committedSelection.filter(id => !projectedNode(before.doc, id) && !!projectedNode(resolved, id))
       if (created.length) before.created = created
       const committed = this.push(before, resolved, source, amendLast)
       if (!committed) { this.lastChangeOutcome = 'unchanged'; finish('unchanged'); return { status: 'unchanged' as const, revision: this.state.version } }

@@ -1435,18 +1435,51 @@ pub(super) fn raw_object_units(
 fn branch_index(s: &Session, p: usize, n: usize, bytes: &[u8]) -> Result<DiskIndex> {
     s.parts[p].index.replace_branch(n, bytes, &s.directory)
 }
+fn compare_ascii_folded(key: &str, upper: &str) -> std::cmp::Ordering {
+    let left = key.as_bytes();
+    let right = upper.as_bytes();
+    let shared = left.len().min(right.len());
+    for index in 0..shared {
+        let folded = left[index].to_ascii_uppercase();
+        if folded != right[index] {
+            return folded.cmp(&right[index]);
+        }
+    }
+    left.len().cmp(&right.len())
+}
+
+pub(super) fn unloaded_source_conflict(s: &Session, new_ids: &HashSet<String>) -> bool {
+    if new_ids.is_empty() {
+        return false;
+    }
+    let mut sorted: Vec<&str> = new_ids.iter().map(String::as_str).collect();
+    sorted.sort_unstable();
+    s.parts
+        .iter()
+        .flat_map(|part| &part.index.entries)
+        .any(|entry| {
+            sorted
+                .binary_search_by(|candidate| compare_ascii_folded(&entry.id, candidate))
+                .is_ok()
+        })
+}
+
 fn preserve_dependency_scope(before: &Document, after: &Document) -> Result<()> {
-    let mut owned = HashSet::new();
-    let mut pending = before.pages[0].children.clone();
+    let mut owned: HashSet<&str> = HashSet::new();
+    let mut pending: Vec<&str> = before.pages[0]
+        .children
+        .iter()
+        .map(String::as_str)
+        .collect();
     while let Some(id) = pending.pop() {
-        if owned.insert(id.clone()) {
-            if let Some(node) = before.nodes.get(&id) {
-                pending.extend(node.children.clone());
+        if owned.insert(id) {
+            if let Some(node) = before.nodes.get(id) {
+                pending.extend(node.children.iter().map(String::as_str));
             }
         }
     }
     for (id, node) in &before.nodes {
-        if owned.contains(id) {
+        if owned.contains(id.as_str()) {
             continue;
         }
         let Some(next) = after.nodes.get(id) else {
@@ -1679,12 +1712,7 @@ fn validate_topology_changes(
             .map_err(issue)?;
         }
     }
-    if !new.is_empty()
-        && s.parts
-            .iter()
-            .flat_map(|part| &part.index.entries)
-            .any(|entry| new.iter().any(|id| entry.id.eq_ignore_ascii_case(id)))
-    {
+    if unloaded_source_conflict(s, &new) {
         return Err(issue(
             "New working node conflicts with an unloaded source node",
         ));
@@ -2051,12 +2079,7 @@ pub(super) fn commit_canvas(
             .filter(|id| !projection.document.nodes.contains_key(*id))
             .map(|id| id.to_ascii_uppercase())
             .collect();
-        if !new_ids.is_empty()
-            && s.parts
-                .iter()
-                .flat_map(|part| &part.index.entries)
-                .any(|entry| new_ids.iter().any(|id| entry.id.eq_ignore_ascii_case(id)))
-        {
+        if unloaded_source_conflict(s, &new_ids) {
             return Err(issue(
                 "New working node conflicts with an unloaded source node",
             ));

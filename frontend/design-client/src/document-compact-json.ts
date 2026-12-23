@@ -343,16 +343,6 @@ function hydrateDocumentExtras(doc: RecordValue): void {
           layouts[id] = entry
         }
       }
-      if (isRecord(containerRecord.nodeMetadata)) {
-        const nodeMetadata = containerRecord.nodeMetadata as RecordValue
-        for (const id in nodeMetadata) {
-          if (!Object.hasOwn(nodeMetadata, id)) continue
-          const raw = nodeMetadata[id]
-          if (!isRecord(raw)) continue
-          const entry = raw as RecordValue
-          nodeMetadata[id] = entry
-        }
-      }
     }
   }
   hydrateAnimations(doc.animations)

@@ -1084,7 +1084,10 @@ export class FigmaFacade {
       ids = [located.localId]
       if (this.methodNames.has('node.find')) {
         const found = await this.collectNodes({ rootId: located.localId }, context, identity)
-        if (found.ok) for (const node of found.nodes) if (typeof node?.id === 'string' && !ids.includes(node.id)) ids.push(node.id)
+        if (found.ok) {
+          const seen = new Set(ids)
+          for (const node of found.nodes) if (typeof node?.id === 'string' && !seen.has(node.id)) { seen.add(node.id); ids.push(node.id) }
+        }
       }
     }
     const walked = ids.slice(0, VARIABLE_WALK)
@@ -1110,8 +1113,9 @@ export class FigmaFacade {
     let resolutionTruncated = false
     let resolutionIncomplete = false
     if (this.methodNames.has('variable.resolve')) {
-      const chosen = sites.filter(site => byId.has(site.variableId)).slice(0, RESOLVE_LIMIT)
-      resolutionTruncated = sites.filter(site => byId.has(site.variableId)).length > chosen.length
+      const qualified = sites.filter(site => byId.has(site.variableId))
+      const chosen = qualified.slice(0, RESOLVE_LIMIT)
+      resolutionTruncated = qualified.length > chosen.length
       for (const site of chosen) {
         const literal = await this.call('variable.resolve', { variableId: site.variableId, nodeId: site.nodeId }, context, identity)
         if (!literal.ok) {

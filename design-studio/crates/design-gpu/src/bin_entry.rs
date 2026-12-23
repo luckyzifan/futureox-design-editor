@@ -551,7 +551,7 @@ pub fn main_with_args(argv: impl Iterator<Item = String>) -> Result<(), String> 
                         })
                         .collect();
                 }
-                linear = Some(pixels.into_iter().flat_map(|p| p.0).collect());
+                linear = Some(futureox_design_kernel::native_accel::pixels_into_f32_vec(pixels));
             } else {
                 rgba = engine.render(&options)?;
             }
@@ -559,11 +559,9 @@ pub fn main_with_args(argv: impl Iterator<Item = String>) -> Result<(), String> 
         }
         let parity = if compare && gpu.is_some() {
             if let Some(linear) = &linear {
-                let cpu: Vec<_> = engine
-                    .render_linear(&options)?
-                    .into_iter()
-                    .flat_map(|p| p.0)
-                    .collect();
+                let cpu = futureox_design_kernel::native_accel::pixels_into_f32_vec(
+                    engine.render_linear(&options)?,
+                );
                 if cpu.len() != linear.len() {
                     return Err("CPU/GPU dimensions differ".into());
                 }

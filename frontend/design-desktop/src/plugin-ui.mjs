@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { copyFile, lstat, rename, stat, unlink } from 'node:fs/promises'
 import path from 'node:path'
+import { canonicalBase64DecodedLength } from './canonical-base64.mjs'
 import { desktopText } from './native-locale.mjs'
 import { PLUGIN_CODEGEN_UI_BYTES, PLUGIN_SKETCH_UI_BYTES, PLUGIN_UI_BYTES } from './plugin-package.mjs'
 import { createPluginUiNavigationPolicy, createPluginUiNetwork, hasWildcardAllowedDomain } from './plugin-ui-network.mjs'
@@ -13,6 +14,7 @@ const MAX_PLUGIN_DOWNLOAD_BYTES = 64 * 1024 * 1024
 const DEFERRED_CLOSE_MS = 5000
 export const PLUGIN_UI_LOAD_TIMEOUT_MS = 10_000
 const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const UI_DROP_TYPES = new Set(['image/svg+xml', 'text/plain'])
 const SAFE_PLUGIN_DOWNLOAD_EXTENSIONS = new Set([
   '.zip', '.json', '.svg', '.png', '.jpg', '.jpeg', '.webp', '.pdf',
   '.css', '.scss', '.less', '.txt', '.csv', '.xml', '.md', '.yaml', '.yml', '.tokens',
@@ -727,19 +729,18 @@ export function createPluginUiHost({
         if (entries.length === 0 || entries.length > 8) return
         const clientX = Number.isFinite(drop.clientX) ? drop.clientX : 0
         const clientY = Number.isFinite(drop.clientY) ? drop.clientY : 0
-        const allowed = new Set(['image/svg+xml', 'text/plain'])
         const maxBytes = 512 * 1024
         const maxBase64Chars = 4 * Math.ceil(maxBytes / 3)
         const items = []
         const files = []
         let bytes = 0
         for (const entry of entries) {
-          if (!entry || typeof entry.type !== 'string' || !allowed.has(entry.type)) return
+          if (!entry || typeof entry.type !== 'string' || !UI_DROP_TYPES.has(entry.type)) return
           if (hasFiles) {
             if (typeof entry.name !== 'string' || entry.name.length > 255 || typeof entry.base64 !== 'string' || entry.base64.length > maxBase64Chars) return
-            const data = Buffer.from(entry.base64, 'base64')
-            if (data.toString('base64') !== entry.base64) return
-            bytes += data.byteLength
+            const byteLength = entry.base64 === '' ? 0 : canonicalBase64DecodedLength(entry.base64)
+            if (byteLength < 0) return
+            bytes += byteLength
             if (bytes > maxBytes) return
             files.push({ name: entry.name, type: entry.type, base64: entry.base64 })
           } else {

@@ -112,18 +112,40 @@ export function shareDocument(before: DesignDocument, candidate: DesignDocument)
   if (before === candidate) return before
   const witnessed = witnessedIds(before, candidate)
   if (witnessed && hasSharedRoster(before,candidate)) {
-    const roots=Object.keys(before) as (keyof DesignDocument)[]
-    if (roots.length === Object.keys(candidate).length && roots.every(k => k === 'nodes' ||
-        Object.hasOwn(candidate,k) && Object.is(before[k],candidate[k]))) {
-      let changed=false, restore=false
-      for (const id of witnessed) {
-        const a=projectedNode(before,id), b=projectedNode(candidate,id)
-        if (a===b) continue
-        if (equalNodeValue(a,b)) restore=true
-        else changed=true
+    let changed = false, restore = false, complete = true
+    const updates: [string, DesignNode][] = []
+    for (const id of witnessed) {
+      const a = projectedNode(before, id), b = projectedNode(candidate, id)
+      if (a === b) continue
+      if (equalNodeValue(a, b)) { restore = true; continue }
+      changed = true
+      if (!b) { complete = false; break }
+      updates.push([id, b])
+    }
+    if (complete) {
+      const beforeKeys = Object.keys(before) as (keyof DesignDocument)[]
+      const candidateKeys = Object.keys(candidate) as (keyof DesignDocument)[]
+      const rootsIdentical = beforeKeys.length === candidateKeys.length && beforeKeys.every(key =>
+        key === 'nodes' || (Object.hasOwn(candidate, key) && Object.is(before[key], candidate[key])))
+      if (rootsIdentical && !changed) return before
+      if (rootsIdentical && !restore) return candidate
+      const rootRecord: Record<string, unknown> = Object.create(null)
+      let rootsMatch = beforeKeys.length === candidateKeys.length
+      for (const key of candidateKeys) {
+        if (key === 'nodes') { rootRecord.nodes = undefined; continue }
+        let value = (candidate as unknown as Record<string, unknown>)[key]
+        const previous = (before as unknown as Record<string, unknown>)[key]
+        if (previous !== value && equalValue(previous, value)) value = previous
+        rootRecord[key] = value
+        if (!Object.hasOwn(before, key)) rootsMatch = false
       }
-      if (!changed) return before
-      if (!restore) return candidate
+      if (!changed && rootsMatch && beforeKeys.every(key =>
+        key === 'nodes' || Object.is(before[key], rootRecord[key]))) return before
+      const result = publishImmutableRows(before, rootRecord, updates)
+      if (result) {
+        rememberTransition(before, result, [...witnessed])
+        return result
+      }
     }
   }
   let nodes = candidate.nodes, changed = false
@@ -177,13 +199,13 @@ export function shareDocument(before: DesignDocument, candidate: DesignDocument)
 export const MAX_TRANSITION_IDS = 4096
 const MAX_TRANSITION_HOPS = 32
 const documentTransitions = new WeakMap<DesignDocument, {
-  before: WeakRef<DesignDocument>; ids: readonly string[]; structural: boolean; references: boolean
+  before: WeakRef<DesignDocument>; ids: readonly string[]; idsSet?: Set<string>; structural: boolean; references: boolean
 }>()
 /** Derived layout snapshots may reflow more than MAX_TRANSITION_IDS siblings.
  * Keep their complete witness separately so generic patch scans stay bounded. */
 const MAX_BULK_TRANSITION_IDS = 262144
 const bulkTransitions = new WeakMap<DesignDocument, {
-  before: WeakRef<DesignDocument>; ids: readonly string[]; structural: boolean; references: boolean
+  before: WeakRef<DesignDocument>; ids: readonly string[]; idsSet?: Set<string>; structural: boolean; references: boolean
 }>()
 function sameChildList(a: readonly string[] | undefined, b: readonly string[] | undefined) {
   return !!a && !!b && a.length === b.length && a.every((id, index) => id === b[index])
@@ -204,7 +226,8 @@ function transitionFlags(before: DesignDocument, after: DesignDocument, ids: rea
     if (!left || !right) { structural = true; references = true; continue }
     if (!sameChildList(left.children, right.children)) structural = true
     if (left.autoCorners !== right.autoCorners || left.connector !== right.connector || left.textPath !== right.textPath || left.repeat !== right.repeat ||
-      left.mask !== right.mask || left.maskType !== right.maskType || left.maskChain !== right.maskChain || left.spatial !== right.spatial ||
+      left.mask !== right.mask || left.maskType !== right.maskType || left.maskChain !== right.maskChain ||
+      left.visible !== right.visible || left.sketchFade !== right.sketchFade || left.spatial !== right.spatial ||
       left.instance !== right.instance || left.instanceOrigin !== right.instanceOrigin || left.component !== right.component ||
       left.componentSet !== right.componentSet || left.componentKey !== right.componentKey ||
       left.booleanOperation !== right.booleanOperation || left.bindings !== right.bindings ||
@@ -243,6 +266,7 @@ function witnessedIds(before: DesignDocument, after: DesignDocument): Set<string
     const transition = documentTransitions.get(cursor)
     const previous = transition?.before.deref()
     if (!transition || !previous) break
+    if (hop === 0 && previous === before) return transition.idsSet ??= new Set(transition.ids)
     afterChain.push({ doc: cursor, ids: transition.ids })
     for (const id of transition.ids) ids.add(id)
     if (ids.size > MAX_TRANSITION_IDS) return
@@ -306,7 +330,7 @@ export function documentTransitionNodeIds(before: DesignDocument, after: DesignD
   const witnessed = witnessedIds(before, after)
   if (witnessed) return witnessed
   const bulk = bulkTransitions.get(after)
-  if (bulk && bulk.before.deref() === before) return new Set(bulk.ids)
+  if (bulk && bulk.before.deref() === before) return bulk.idsSet ??= new Set(bulk.ids)
   return undefined
 }
 /** Preserve an existing producer witness when freezing an equivalent private publication copy. */
@@ -765,7 +789,10 @@ export function peekChangedNodes(before: DesignDocument, after: DesignDocument):
   const ids = tableIdentity(before) === tableIdentity(after) ? new Set<string>() :
     immutableDocument(before)&&immutableDocument(after)?witnessedIds(before, after) ?? projectedChanges(before, after):undefined
   if (ids) {
-    for (const id of ids) if (projectedNode(after,id) !== projectedNode(before,id)) nodes[id] = projectedNode(after,id) ?? null
+    for (const id of ids) {
+      const next = projectedNode(after, id)
+      if (next !== projectedNode(before, id)) nodes[id] = next ?? null
+    }
     return nodes
   }
   for (const id of Object.keys(after.nodes)) {
@@ -805,8 +832,10 @@ export function documentPatch(before: DesignDocument, after: DesignDocument): Do
     fields: DocumentPatch['fields'] = {}
   const ids = tableIdentity(before) === tableIdentity(after) ? new Set<string>() : witnessedIds(before, after) ?? projectedChanges(before, after)
   if (ids) {
-    for (const id of ids)
-      if (projectedNode(after,id) !== projectedNode(before,id)) nodes[id] = projectedNode(after,id) ?? null
+    for (const id of ids) {
+      const next = projectedNode(after, id)
+      if (next !== projectedNode(before, id)) nodes[id] = next ?? null
+    }
   } else {
     for (const [id, n] of Object.entries(after.nodes)) if (n !== before.nodes[id]) nodes[id] = n
     for (const id of Object.keys(before.nodes)) if (!after.nodes[id]) nodes[id] = null
@@ -814,34 +843,36 @@ export function documentPatch(before: DesignDocument, after: DesignDocument): Do
   }
   // Root fields are small, and include resources, pages and optional extensions.
   // Always inspect them rather than relying on an incomplete edit-field hint.
-  for (const key of new Set([...Object.keys(before), ...Object.keys(after)]))
-    if (
-      key !== 'nodes' &&
-      key !== 'id' &&
-      (before as unknown as Record<string, unknown>)[key] !==
-        (after as unknown as Record<string, unknown>)[key]
-    )
-      fields[key] = (after as unknown as Record<string, unknown>)[key] ?? null
+  const addField = (key: string) => {
+    if (key === 'nodes' || key === 'id') return
+    const previous = (before as unknown as Record<string, unknown>)[key]
+    const next = (after as unknown as Record<string, unknown>)[key]
+    if (previous !== next) fields[key] = next ?? null
+  }
+  for (const key of Object.keys(before)) addField(key)
+  for (const key of Object.keys(after))
+    if (!Object.prototype.propertyIsEnumerable.call(before, key)) addField(key)
   certifyLayerTransition(before, after, nodes)
   return { nodes, fields }
 }
+const NULLABLE_NODE_KEYS = [
+  'network',
+  'vectorGeometry',
+  'layout',
+  'sizing',
+  'constraints',
+  'component',
+  'instance',
+  'instanceOrigin',
+  'componentKey',
+  'textStyle',
+] as const
 /** Normalise a kernel-round-tripped node: drop explicit null optionals. */
 export function nodeFromKernel(n: DesignNode): DesignNode {
   // Transport records can also be shared authored snapshots. Normalize by
   // copy-on-write, never delete properties from the patch or an older snapshot.
   let result = n
-  for (const key of [
-    'network',
-    'vectorGeometry',
-    'layout',
-    'sizing',
-    'constraints',
-    'component',
-    'instance',
-    'instanceOrigin',
-    'componentKey',
-    'textStyle',
-  ] as const)
+  for (const key of NULLABLE_NODE_KEYS)
     if (n[key] === null) {
       if (result === n) result = { ...n }
       delete result[key]
@@ -872,7 +903,8 @@ export function applyDocumentPatch(doc: DesignDocument, patch: DocumentPatch): D
     else Object.assign(next, { [key]: value })
   }
   let count = ids.length && !replacesNodes ? documentNodeCount(doc.nodes) : 0
-  for (const [id, node] of Object.entries(patch.nodes)) {
+  for (let index = 0; index < ids.length; index++) {
+    const id = ids[index], node = patch.nodes[id]
     if (!replacesNodes) {
       const existed = Object.prototype.propertyIsEnumerable.call(doc.nodes, id)
       if (node) {

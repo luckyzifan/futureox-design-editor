@@ -1,5 +1,5 @@
 import { expect,test } from 'vitest'
-import { backgroundPaintRects,bindContentOwner,pageBackgroundProof,pageBackgroundSource,previewBackgroundPaintRects } from './page-background'
+import { backgroundPaintRects,bindContentOwner,pageBackgroundProof,pageBackgroundSource,pixelSourceContract,previewBackgroundPaintRects } from './page-background'
 import { physicalCoverageGaps } from './physical-coverage'
 import type { GpuScene } from './types'
 
@@ -44,4 +44,25 @@ test('previewBackgroundPaintRects projects page bounds across zoom-out with cons
   expect(previewBackgroundPaintRects(proof,{x:0,y:0,zoom:.5},2,100,100)).toEqual([{x:4,y:9,width:22,height:22}])
   expect(previewBackgroundPaintRects({...proof,pixel:undefined},{x:0,y:0,zoom:.5},2,100,100)).toBeUndefined()
   expect(previewBackgroundPaintRects(proof,{x:0,y:0,zoom:0},2,100,100)).toBeUndefined()
+})
+
+test('pixelSourceContract fast path matches legacy sorted JSON for all option shapes',()=>{
+  const legacy=(options:Record<string,unknown>)=>{
+    const placement=new Set(['width','height','view','gpuViewport','prepareViewport','captureViewport','frameResources','gpuRetainTileFragments','gpuCanonicalTileDemand','gpuCanonicalTileParts','gpuCullEmptyGaussian','gpuAnalyticRegions'])
+    const normalized:Record<string,unknown>={...options,checkerboard:options.checkerboard??false}
+    return JSON.stringify(Object.fromEntries(Object.keys(normalized).filter(key=>!placement.has(key)).sort().map(key=>[key,normalized[key]])))
+  }
+  const cases: Record<string,unknown>[] = [
+    {},
+    { checkerboard: true, width: 10, view: { x: 1 }, alpha: 2 },
+    { checkerboard: null, beta: undefined, fn: () => 1, symbol: Symbol('x'), nan: NaN, inf: Infinity, neg: -0 },
+    { nested: { a: [1, { b: 'x' }], toJSON: () => 7 }, text: 'quote"\\\n\u0000' },
+    JSON.parse('{"__proto__":{"x":1},"alpha":2}') as Record<string,unknown>,
+    { '2': 'two', '10': 'ten', zebra: true },
+    { toJSON: () => ({ replaced: true }), alpha: 1 },
+    { direct: { toJSON: () => 'direct' }, alpha: 1 },
+  ]
+  for (const options of cases) expect(pixelSourceContract(options)).toBe(legacy(options))
+  const inherited=Object.assign(Object.create({ checkerboard: true }), { alpha: 1 }) as Record<string,unknown>
+  expect(pixelSourceContract(inherited)).toBe(legacy(inherited))
 })

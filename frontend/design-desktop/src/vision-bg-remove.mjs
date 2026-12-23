@@ -6,6 +6,7 @@ import { existsSync } from 'node:fs'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
+import { canonicalBase64DecodedLength } from './canonical-base64.mjs'
 
 export const TRUSTED_SWIFT_PATH = '/usr/bin/swift'
 export const MIN_DARWIN_MAJOR_MACOS_14 = 23
@@ -196,18 +197,12 @@ export function validateVisionInputImage(dataUrl) {
   }
   const format = match[1]
   const encoded = match[2]
-  if (
-    !encoded.length ||
-    encoded.length > Math.ceil(MAX_VISION_IMAGE_BYTES / 3) * 4 ||
-    encoded.length % 4 !== 0 ||
-    !/^[A-Za-z0-9+/]*={0,2}$/.test(encoded)
-  ) {
+  const decodedLength = encoded.length > Math.ceil(MAX_VISION_IMAGE_BYTES / 3) * 4 || !encoded.length
+    ? -1 : canonicalBase64DecodedLength(encoded)
+  if (decodedLength < 0 || decodedLength > MAX_VISION_IMAGE_BYTES) {
     throw fail('DESIGN_AI_INVALID', '图片编码无效或超过 20 MiB 上限。')
   }
   const bytes = Buffer.from(encoded, 'base64')
-  if (bytes.length > MAX_VISION_IMAGE_BYTES || bytes.toString('base64') !== encoded) {
-    throw fail('DESIGN_AI_INVALID', '图片编码无效或超过 20 MiB 上限。')
-  }
   const header = format === 'png' ? parsePngHeader(bytes) : parseJpegHeader(bytes)
   return { format, bytes, width: header.width, height: header.height }
 }

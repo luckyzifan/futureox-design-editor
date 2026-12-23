@@ -1,5 +1,6 @@
 import { expect, test } from 'vitest'
-import { altMeasurementTarget, anchorPlacementBox, diagramFromLines, DISTANCE_PILL_BASELINE_LEAD, DISTANCE_PILL_EXTRA_HEIGHT, DISTANCE_PILL_FONT_SIZE, DISTANCE_PILL_GAP, DISTANCE_PILL_PAD_X, guidePositionReadout, guideSpacingAvailable, measureAnchors, measureBounds, measureGuideSpacing, measurementHoverTarget, measureToGuide, measurementLabel, measurementTicks, readoutAtPoint, selectionChromeChipWidth, spacingDiagram, spacingInteraction, SPACING_RED } from './canvas-measurements'
+import { blank, node } from './model'
+import { altMeasurementTarget, anchorPlacementBox, diagramFromLines, DISTANCE_PILL_BASELINE_LEAD, DISTANCE_PILL_EXTRA_HEIGHT, DISTANCE_PILL_FONT_SIZE, DISTANCE_PILL_GAP, DISTANCE_PILL_PAD_X, findCommonMeasurementFrame, guidePositionReadout, guideSpacingAvailable, measureAnchors, measureBounds, measureGuideSpacing, measurementHoverTarget, measureToGuide, measurementLabel, measurementTicks, readoutAtPoint, selectionChromeChipWidth, spacingDiagram, spacingInteraction, SPACING_RED } from './canvas-measurements'
 test('nested layer measurements report all four exact margins', () => {
   const outer = { x: 10, y: 20, width: 300, height: 200 }, inner = { x: 40, y: 65, width: 50, height: 60 }
   expect(measureBounds(inner, outer).map(item => item.distance)).toEqual([30, 220, 45, 95])
@@ -227,4 +228,28 @@ test('#4446 canvas measurement pills follow Dev Mode rem/pt units', () => {
   expect(readoutAtPoint(lines, [], { x: (gap.from.x + gap.to.x) / 2, y: (gap.from.y + gap.to.y) / 2 }, 1, 8, 'pt')).toBe('22.5pt')
   const padding = spacingDiagram({ x: 0, y: 0, width: 200, height: 160 }, { x: 40, y: 30, width: 50, height: 40 }, 1, 'rem')
   expect(padding.pills.map(pill => pill.text).sort()).toEqual(['1.88rem', '2.5rem', '5.63rem', '6.88rem'])
+})
+
+test('common measurement frame intersects ancestor chains once and preserves nearest frame order', () => {
+  const doc = blank('measure')
+  const outer = node('frame', 0, 0, 100, 100)
+  const section = node('section', 0, 0, 100, 100)
+  const inner = node('group', 0, 0, 50, 50)
+  const a = node('rectangle', 0, 0, 10, 10)
+  const b = node('rectangle', 0, 0, 10, 10)
+  const c = node('rectangle', 0, 0, 10, 10)
+  const loose = node('rectangle', 0, 0, 10, 10)
+  doc.nodes = { [outer.id]: outer, [section.id]: section, [inner.id]: inner, [a.id]: a, [b.id]: b, [c.id]: c, [loose.id]: loose }
+  const parents = new Map<string, string>([
+    [outer.id, 'page'], [section.id, outer.id], [inner.id, section.id],
+    [a.id, inner.id], [b.id, inner.id], [c.id, outer.id], [loose.id, 'page'],
+  ])
+  expect(findCommonMeasurementFrame(doc, [a.id], parents)?.id).toBe(section.id)
+  expect(findCommonMeasurementFrame(doc, [a.id, b.id], parents)?.id).toBe(section.id)
+  expect(findCommonMeasurementFrame(doc, [a.id, c.id], parents)?.id).toBe(outer.id)
+  expect(findCommonMeasurementFrame(doc, [a.id, loose.id], parents)).toBeUndefined()
+  expect(findCommonMeasurementFrame(doc, [a.id, a.id], parents)?.id).toBe(section.id)
+  expect(findCommonMeasurementFrame(doc, ['missing', a.id], parents)).toBeUndefined()
+  expect(findCommonMeasurementFrame(doc, [], parents)).toBeUndefined()
+  expect(findCommonMeasurementFrame(doc, [outer.id, a.id], parents)).toBeUndefined()
 })

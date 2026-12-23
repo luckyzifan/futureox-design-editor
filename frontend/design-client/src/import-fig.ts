@@ -1334,23 +1334,6 @@ export function importFig(bytes: Uint8Array, name = '导入 FIG'): ImportedDesig
     const inv = inverse(invUv)
     return inv.every(v => Number.isFinite(v) && Math.abs(v) <= 1e7) && !mayBeSingular(inv) ? inv : undefined
   }
-  const patternRepresentativeFill = (sourceKey: string, depth = 0): any | undefined => {
-    if (depth > 8) return undefined
-    const rec = records.get(sourceKey)
-    if (!rec) return undefined
-    const paints = Array.isArray(rec.fillPaints) && rec.fillPaints.length ? rec.fillPaints : rec.backgroundPaints
-    if (Array.isArray(paints)) {
-      const vis = paints.find((item: any) => item && item.visible !== false && item.type !== 'PATTERN')
-      if (vis) return vis
-    }
-    for (const [k, child] of records) {
-      if (guid(child.parentIndex?.guid) === sourceKey) {
-        const hit = patternRepresentativeFill(k, depth + 1)
-        if (hit) return hit
-      }
-    }
-    return undefined
-  }
   const toPaint = (p: any, note?: (message: string) => void, nodeIdForRetain?: string, nodeSize?: [number, number]): Paint | undefined => {
     let colorInterpolation: Paint['colorInterpolation'] | undefined
     if (p.interpolationColorSpace !== undefined && p.interpolationColorSpace !== 'DEFAULT' && p.interpolationColorSpace !== 'SRGB') {

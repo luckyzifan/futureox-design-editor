@@ -100,9 +100,10 @@ export function selectionSizePillTextBounds(
   const selected = new Set(selectedIds)
   const result: Bounds[] = []
   for (const entry of entries) {
-    if (selected.has(entry.id) || entry.ancestors.some(id => selected.has(id))) continue
+    if (selected.has(entry.id)) continue
     const node = document.nodes[entry.id]
     if (node?.kind !== 'text' || node.visible === false) continue
+    if (entry.ancestors.some(id => selected.has(id))) continue
     const bounds = entry.bounds
     if (![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite) ||
         !(bounds.width > 0) || !(bounds.height > 0)) continue

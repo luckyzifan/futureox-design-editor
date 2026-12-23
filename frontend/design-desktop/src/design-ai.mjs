@@ -1,5 +1,6 @@
 // Explicit, user-invoked image jobs. Credentials and provider transport stay in
 // the host; authored layers and history remain owned by the existing Editor.
+import { canonicalBase64DecodedLength } from './canonical-base64.mjs'
 import { probeLocalVisionAvailability, removeBackgroundWithLocalVision } from './vision-bg-remove.mjs'
 
 const ENDPOINT = 'https://ark.cn-beijing.volces.com/api/v3/images/generations'
@@ -35,11 +36,11 @@ function normalizeCount(value, decomposition) {
 }
 
 function base64Bytes(value) {
-  if (typeof value !== 'string' || !value.length || value.length > Math.ceil(MAX_IMAGE_BYTES / 3) * 4 ||
-      value.length % 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(value)) throw invalid('图片编码无效或超过 30 MiB。')
-  const bytes = Buffer.from(value, 'base64')
-  if (bytes.length > MAX_IMAGE_BYTES || bytes.toString('base64') !== value) throw invalid('图片编码无效或超过 30 MiB。')
-  return bytes
+  const decodedLength = typeof value === 'string' && value.length && value.length <= Math.ceil(MAX_IMAGE_BYTES / 3) * 4
+    ? canonicalBase64DecodedLength(value) : -1
+  if (decodedLength < 0 || decodedLength > MAX_IMAGE_BYTES)
+    throw invalid('图片编码无效或超过 30 MiB。')
+  return Buffer.from(value, 'base64')
 }
 
 function inputImage(value) {

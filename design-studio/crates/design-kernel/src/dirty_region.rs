@@ -1435,14 +1435,10 @@ fn patch_damage_impl(
     // clips, and any structural field beyond the document name. The mere
     // presence of colour settings, inert Sketch source metadata, or
     // animation clips does not make a local edit global.
-    if before.color_management != after.color_management {
-        return full("doc-level:color-management");
-    }
-    if before.design_system != after.design_system {
-        return full("doc-level:design-system");
-    }
-    if before.animations != after.animations {
-        return full("doc-level:animations-changed");
+    if !std::ptr::eq(before, after) {
+        if patch.fields.contains_key("colorManagement") && before.color_management != after.color_management { return full("doc-level:color-management"); }
+        if patch.fields.contains_key("designSystem") && before.design_system != after.design_system { return full("doc-level:design-system"); }
+        if patch.fields.contains_key("animations") && before.animations != after.animations { return full("doc-level:animations-changed"); }
     }
     let mut page_reordered_roots: Vec<String> = Vec::new();
     let mut final_page_stroke = false;

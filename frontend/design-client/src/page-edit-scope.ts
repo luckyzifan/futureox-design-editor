@@ -1,6 +1,7 @@
 import { editIndex, hasSketchSmartLayout } from './scene-dependencies'
 export { sceneDependencies, hasSketchSmartLayout } from './scene-dependencies'
 import { peekChangedNodes } from './document-patch'
+import { hasProjectedNode, projectedNode, projectedIds, projectionRoot } from './immutable-document'
 import type { ParentMap } from './geometry'
 import type { PoseTopology } from './kernel/translation-preview'
 import { hasInertSettledReferences } from './local-edit-proof'
@@ -96,7 +97,7 @@ function subtree(doc: DesignDocument, id: string, visit: (n: DesignNode) => bool
   const walk = (current: string): boolean => {
     if (seen.has(current)) return false
     seen.add(current)
-    const n = doc.nodes[current]
+    const n = projectedNode(doc, current)
     if (!n) return false
     if (visit(n)) return true
     return n.children.some(walk)
@@ -144,8 +145,11 @@ function coldPagesFrozen(before: DesignDocument, after: DesignDocument, added?: 
 /** Feature checks for a page-scoped edit. Cold nodes stay on the admitted schema. */
 export function documentForSchema(doc: DesignDocument, ids: readonly string[]): DesignDocument {
   const nodes: DesignDocument['nodes'] = {}
-  for (const id of ids) if (doc.nodes[id]) nodes[id] = doc.nodes[id]
-  return { ...doc, nodes }
+  for (const id of ids) {
+    const node = projectedNode(doc, id)
+    if (node) nodes[id] = node
+  }
+  return { ...projectionRoot(doc), nodes }
 }
 
 function scopeFrom(
@@ -159,11 +163,11 @@ function scopeFrom(
   if (before.animations?.length || after.animations?.length) return
   const index = editIndex(before)
   const pages = new Set(before.pages.map(page => page.id))
-  const added = new Set(ids.filter(id => !before.nodes[id] && !!after.nodes[id]))
+  const added = new Set(ids.filter(id => !projectedNode(before, id) && !!projectedNode(after, id)))
   let pageId: string | undefined
   let layout = false
   for (const id of ids) {
-    const old = before.nodes[id], next = after.nodes[id]
+    const old = projectedNode(before, id), next = projectedNode(after, id)
     if (next && !old) {
       const directParent = createdParents?.get(id)
       if (!directParent || crossNode(next)) return
@@ -173,15 +177,16 @@ function scopeFrom(
       if (pages.has(directParent)) {
         page = directParent
       } else {
-        const parent = after.nodes[directParent]
-        if (!parent || !before.nodes[directParent] || crossNode(parent)) return
+        const parent = projectedNode(after, directParent)
+        if (!parent || !projectedNode(before, directParent) || crossNode(parent)) return
         const ancestorChain: string[] = []
         let at: string | undefined = directParent
         const seen = new Set<string>([id])
-        while (at && after.nodes[at] && !seen.has(at)) {
+        while (at && projectedNode(after, at) && !seen.has(at)) {
           seen.add(at)
-          if (crossNode(after.nodes[at])) return
-          const ancOld = before.nodes[at], ancNext = after.nodes[at]
+          const nextAt = projectedNode(after, at)
+          if (!nextAt || crossNode(nextAt)) return
+          const ancOld = projectedNode(before, at), ancNext = nextAt
           if (!ancOld || !ancNext) return
           ancestorChain.push(at)
           at = index.parents.get(at)
@@ -190,7 +195,8 @@ function scopeFrom(
         page = at
         for (let i = ancestorChain.length - 1; i >= 0; i--) {
           const ancId = ancestorChain[i]
-          const ancOld = before.nodes[ancId], ancNext = after.nodes[ancId]
+          const ancOld = projectedNode(before, ancId), ancNext = projectedNode(after, ancId)
+          if (!ancOld || !ancNext) return
           if (!hasInertSettledReferences(before, ancOld, changedNodeFields(ancOld, ancNext), true, inheritedModes)) return
           if (ancNext.variableModes && Object.keys(ancNext.variableModes).length) {
             inheritedModes = { ...inheritedModes, ...ancNext.variableModes }
@@ -206,9 +212,10 @@ function scopeFrom(
       else {
         let cursor: string | undefined = directParent
         const visited = new Set<string>([id])
-        while (cursor && after.nodes[cursor] && !visited.has(cursor)) {
+        while (cursor && projectedNode(after, cursor) && !visited.has(cursor)) {
           visited.add(cursor)
-          if (needsLayout(after, after.nodes[cursor])) { layout = true; break }
+          const cursorNode = projectedNode(after, cursor)
+          if (cursorNode && needsLayout(after, cursorNode)) { layout = true; break }
           cursor = index.parents.get(cursor)
         }
       }
@@ -226,16 +233,17 @@ function scopeFrom(
     const ancestorChain: string[] = []
     let at = directParent
     const seen = new Set<string>([id])
-    while (at && after.nodes[at] && !seen.has(at)) {
+    while (at && projectedNode(after, at) && !seen.has(at)) {
       seen.add(at)
-      if (crossNode(after.nodes[at])) return
+      const nextAt = projectedNode(after, at)
+      if (!nextAt || crossNode(nextAt)) return
       ancestorChain.push(at)
       at = index.parents.get(at)
     }
     let inheritedModes: Record<string, string> | undefined
     for (let i = ancestorChain.length - 1; i >= 0; i--) {
       const ancId = ancestorChain[i]
-      const ancOld = before.nodes[ancId], ancNext = after.nodes[ancId]
+      const ancOld = projectedNode(before, ancId), ancNext = projectedNode(after, ancId)
       if (!ancOld || !ancNext) return
       if (!hasInertSettledReferences(before, ancOld, changedNodeFields(ancOld, ancNext), true, inheritedModes)) return
       if (ancNext.variableModes && Object.keys(ancNext.variableModes).length) {
@@ -247,7 +255,7 @@ function scopeFrom(
     if (!page) return
     if (!pageId) pageId = page
     else if (pageId !== page) return
-    const parentLayout = directParent ? after.nodes[directParent]?.layout : undefined
+    const parentLayout = directParent ? projectedNode(after, directParent)?.layout : undefined
     const strokeChanged = old.strokes !== next.strokes || old.strokeWeights !== next.strokeWeights
     const affectsStackBorder = strokeChanged && (
       (!!parentLayout?.bordersAffectLayout && parentLayout.mode !== 'none') ||
@@ -263,9 +271,10 @@ function scopeFrom(
       else {
         let parent = index.parents.get(id)
         const visited = new Set<string>()
-        while (parent && after.nodes[parent] && !visited.has(parent)) {
+        while (parent && projectedNode(after, parent) && !visited.has(parent)) {
           visited.add(parent)
-          if (needsLayout(after, after.nodes[parent])) { layout = true; break }
+          const parentNode = projectedNode(after, parent)
+          if (parentNode && needsLayout(after, parentNode)) { layout = true; break }
           parent = index.parents.get(parent)
         }
       }
@@ -298,18 +307,18 @@ export function pageEditScope(before: DesignDocument, after: DesignDocument): Pa
   const changed = peekChangedNodes(before, after)
   const ids = Object.keys(changed)
   for (const id of ids) if (!changed[id]) return
-  const added = new Set(ids.filter(id => !before.nodes[id] && !!after.nodes[id]))
+  const added = new Set(ids.filter(id => !projectedNode(before, id) && !!projectedNode(after, id)))
   let createdParents: Map<string, string> | undefined
   if (added.size) {
     // Keep the established full-document path for small edits; only large
     // documents benefit enough to justify extending island layout to creates.
-    if (Object.keys(after.nodes).length < 512) return
+    if (projectedIds(after).length < 512) return
     createdParents = new Map()
-    const containers = ids.filter(id => before.nodes[id] && after.nodes[id])
+    const containers = ids.filter(id => projectedNode(before, id) && projectedNode(after, id))
     for (const id of added) {
       let parent: string | undefined
       for (const candidate of containers) {
-        if (after.nodes[candidate]?.children.includes(id)) { parent = candidate; break }
+        if (projectedNode(after, candidate)?.children.includes(id)) { parent = candidate; break }
       }
       if (!parent) {
         for (let index = 0; index < after.pages.length; index++) {
@@ -336,8 +345,8 @@ export function independentStrokeAppend(before: DesignDocument, after: DesignDoc
 }
 
 function strokeAppendOwner(before: DesignDocument, after: DesignDocument, id: string): false | { frame?: string } {
-  const added = after.nodes[id]
-  if (!added || Object.hasOwn(before.nodes, id) || added.id !== id || added.children.length ||
+  const added = projectedNode(after, id)
+  if (!added || hasProjectedNode(before, id) || added.id !== id || added.children.length ||
       !(added.kind === 'vector' && added.network || added.kind === 'ellipse') ||
       before.id !== after.id || before.name !== after.name || rootFieldsChanged(before, after) ||
       before.animations?.length || before.pages.length !== after.pages.length) return false
@@ -345,10 +354,10 @@ function strokeAppendOwner(before: DesignDocument, after: DesignDocument, id: st
   if (!changedIds.includes(id) || changedIds.length > 2) return false
   let addedCount = 0
   for (const key of changedIds) {
-    if (!Object.hasOwn(before.nodes, key)) {
+    if (!hasProjectedNode(before, key)) {
       if (key !== id) return false
       addedCount++
-    } else if (!Object.hasOwn(after.nodes, key)) return false
+    } else if (!hasProjectedNode(after, key)) return false
   }
   if (addedCount !== 1) return false
   const index = editIndex(before)
@@ -377,9 +386,9 @@ function strokeAppendOwner(before: DesignDocument, after: DesignDocument, id: st
   }
   for (const key of changedIds) {
     if (key === id) continue
-    const a = before.nodes[key], b = after.nodes[key]
+    const a = projectedNode(before, key), b = projectedNode(after, key)
     if (a === b) continue
-    if (owner || !b || a.kind !== 'frame' || !pages.has(index.parents.get(key) ?? '') ||
+    if (owner || !a || !b || a.kind !== 'frame' || !pages.has(index.parents.get(key) ?? '') ||
         index.externalRefs.has(key) || !fixed(a) || !appended(a, b)) return false
     const metadata = before.designSystem?.sketchContainers?.nodeMetadata as Record<string, {bindings?: Record<string, unknown>}> | undefined
     if (metadata?.[key]?.bindings?.sketchInferredGroupLayout) return false

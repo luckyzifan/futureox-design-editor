@@ -3,6 +3,7 @@ import type { InterfaceLocale } from './interface-preference'
 import { blankForLocale, node, paint, stroke, uid, validateDocument, type DesignDocument, type DesignNode } from './model'
 import { documentFromHomeTemplate } from './home-templates'
 import { remapReferences } from './components'
+import { utf8ByteLength } from './shared/encoding'
 
 const isEnglish = (locale: InterfaceLocale) => locale !== 'zh-CN'
 
@@ -85,7 +86,7 @@ function storage(): Storage | undefined {
 }
 
 function bytesOf(value: string) {
-  return typeof TextEncoder === 'undefined' ? value.length : new TextEncoder().encode(value).length
+  return typeof TextEncoder === 'undefined' ? value.length : utf8ByteLength(value)
 }
 
 function addNode(document: DesignDocument, item: DesignNode, parent?: DesignNode) {

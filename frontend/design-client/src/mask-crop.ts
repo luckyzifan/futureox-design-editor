@@ -1,3 +1,4 @@
+import { projectedNode } from './immutable-document'
 import type { DesignDocument, DesignNode } from './model'
 
 export type MaskCrop = { maskId: string }
@@ -13,14 +14,14 @@ export function startsExplicitMaskChain(node: DesignNode | undefined): boolean {
   )
 }
 
-export function needsMaskIntervals(
-  nodes: Readonly<Record<string, DesignNode>>,
+function needsMaskIntervalsAt(
+  nodeAt: (id: string) => DesignNode | undefined,
   ids: readonly string[],
   isPage: boolean,
 ): boolean {
   let firstActive = false
   for (let index = 0; index < ids.length; index++) {
-    const node = nodes[ids[index]]
+    const node = nodeAt(ids[index])
     if (!node) continue
     if (startsExplicitMaskChain(node)) return true
     if (isActiveSiblingMask(node)) {
@@ -33,10 +34,26 @@ export function needsMaskIntervals(
   return false
 }
 
+export function needsMaskIntervals(
+  nodes: Readonly<Record<string, DesignNode>>,
+  ids: readonly string[],
+  isPage: boolean,
+): boolean {
+  return needsMaskIntervalsAt(id => nodes[id], ids, isPage)
+}
+
+export function needsMaskIntervalsInDocument(
+  document: DesignDocument,
+  ids: readonly string[],
+  isPage: boolean,
+): boolean {
+  return needsMaskIntervalsAt(id => projectedNode(document, id), ids, isPage)
+}
+
 export function documentNeedsMaskIntervals(doc: DesignDocument): boolean {
-  if (doc.pages.some(page => needsMaskIntervals(doc.nodes, page.children, true))) return true
+  if (doc.pages.some(page => needsMaskIntervalsInDocument(doc, page.children, true))) return true
   for (const node of Object.values(doc.nodes)) {
-    if (!node.booleanOperation && needsMaskIntervals(doc.nodes, node.children, false)) return true
+    if (!node.booleanOperation && needsMaskIntervalsInDocument(doc, node.children, false)) return true
   }
   return false
 }

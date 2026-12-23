@@ -17,10 +17,11 @@ import type { PluginCodegenUnit } from './session-jobs'
 import type { PluginDocumentChanges } from './document-changes'
 import type { PluginEditorEvent } from './ui-document'
 import type { SketchProcessRunner } from './sketch-process'
-import { bytesToBase64, canonicalBase64DecodedLength } from '../../shared/encoding'
+import { bytesToBase64, canonicalBase64DecodedLength, utf8ByteLength } from '../../shared/encoding'
 
 const CLOSED_PREFIX = '__futureox_plugin_closed__:'
 const PROMPT_SUSPEND_TOKEN = '__futureox_prompt_suspend__'
+const UI_DROP_TYPES = new Set(['image/svg+xml', 'text/plain'])
 let quickJsModule: Promise<QuickJSWASMModule> | null = null
 
 async function quickJs() {
@@ -669,15 +670,13 @@ export class PluginController {
     if (!hasItems && !hasFiles) return false
     const entries: ReadonlyArray<{ name?: string; type: string; data?: string; base64?: string }> = hasItems ? drop.items! : drop.files!
     if (entries.length === 0 || entries.length > 8) return false
-    const allowedTypes = new Set(['image/svg+xml', 'text/plain'])
     const maxBytes = hasFiles ? 512 * 1024 : PLUGIN_LIMITS.messageBytes
     const maxBase64Chars = 4 * Math.ceil(maxBytes / 3)
     const safeItems: Array<{ type: string; data: string }> = []
     const safeFiles: Array<{ name: string; type: string; base64: string }> = []
     let totalBytes = 0
-    const encoder = new TextEncoder()
     for (const entry of entries) {
-      if (!entry || typeof entry.type !== 'string' || !allowedTypes.has(entry.type)) return false
+      if (!entry || typeof entry.type !== 'string' || !UI_DROP_TYPES.has(entry.type)) return false
       if (hasFiles) {
         if (typeof entry.name !== 'string' || entry.name.length > 255 || typeof entry.base64 !== 'string' || entry.base64.length > maxBase64Chars) return false
         const byteLength = entry.base64 === '' ? 0 : canonicalBase64DecodedLength(entry.base64)
@@ -687,7 +686,7 @@ export class PluginController {
         safeFiles.push({ name: entry.name, type: entry.type, base64: entry.base64 })
       } else {
         if (typeof entry.data !== 'string') return false
-        totalBytes += encoder.encode(entry.data).byteLength
+        totalBytes += utf8ByteLength(entry.data)
         if (totalBytes > maxBytes) return false
         safeItems.push({ type: entry.type, data: entry.data })
       }

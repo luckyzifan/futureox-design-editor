@@ -1400,16 +1400,20 @@ pub(super) fn commit_nodes(
         }
         let mut variant_changes = BTreeMap::new();
         if !sets.is_empty() {
-            let mut owned = HashSet::new();
-            let mut pending = baseline.pages[0].children.clone();
+            let mut owned: HashSet<&str> = HashSet::new();
+            let mut pending: Vec<&str> = baseline.pages[0]
+                .children
+                .iter()
+                .map(String::as_str)
+                .collect();
             while let Some(id) = pending.pop() {
-                if owned.insert(id.clone()) {
-                    pending.extend(baseline.nodes[&id].children.iter().cloned());
+                if owned.insert(id) {
+                    pending.extend(baseline.nodes[id].children.iter().map(String::as_str));
                 }
             }
             let mut recorded: HashSet<_> = source_nodes.iter().map(|(id, _)| id.clone()).collect();
             for set in &sets {
-                if !owned.contains(set) {
+                if !owned.contains(set.as_str()) {
                     return Err(issue(
                         "Edit variants on the page that owns the complete set",
                     ));

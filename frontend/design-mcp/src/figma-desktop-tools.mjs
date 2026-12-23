@@ -233,7 +233,8 @@ function replayMutation(store, name, mutationId, fingerprint) {
   if (!previous) return null
   if (previous.fingerprint !== fingerprint)
     return failure(name, 'mutation_conflict', `mutationId ${mutationId} was already used with a different payload. Use a new mutationId.`)
-  return { ...structuredClone(previous.response), result: { ...structuredClone(previous.response.result), replayed: true } }
+  const response = structuredClone(previous.response)
+  return { ...response, result: { ...response.result, replayed: true } }
 }
 
 /** Connected clientFrameworks values are comma-separated framework names, not Code Connect label enums. */
