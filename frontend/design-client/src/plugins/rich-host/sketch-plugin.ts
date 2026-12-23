@@ -23,51 +23,16 @@ import { SKETCH_LEGACY_FRAME_RESIZE_SOURCE } from './sketch-legacy-frame-resize'
 import { buildSketchBundleFileMap, SKETCH_BUNDLE_DATA_SHIM } from './sketch-bundle-files'
 import { SKETCH_LEGACY_TOP_LEVEL_HELPER } from './sketch-legacy-entry'
 import { resolveSketchScriptPaths, type SketchCaseRepairOptions } from './sketch-script-case-repair'
+import { utf8ByteLength } from '../../shared/encoding'
+import {
+  buildSketchManifestAdmission, isSketchManifestObject, parseSketchManifestValue, validateSketchCommandIndex,
+  validateSketchManifestSubset, type SketchCommandIndex, type SketchCommandSpec, type SketchManifestSubsetInfo,
+} from '../../../../design-desktop/src/sketch-manifest-admission.mjs'
 
-type SketchCommandSpec = {
-  identifier: string
-  name: string
-  script: string
-  handler: string
-  defaultRunHandler?: boolean
-  actions?: Record<string, string>
-  supplierActions?: Record<string, string>
-}
-
-function cleanText(value: unknown, fallback: string, max: number): string {
-  if (typeof value !== 'string') return fallback
-  const trimmed = value.trim()
-  if (!trimmed || trimmed.length > max || /[\u0000-\u001f]/.test(trimmed)) return fallback
-  return trimmed
-}
-
-function normalizeScriptPath(raw: unknown): string {
-  if (typeof raw !== 'string') {
-    throw new PluginApiError('invalid_manifest', 'Sketch command script must be a string')
-  }
-  const trimmed = raw.trim().replaceAll('\\', '/').replace(/^\.\//, '')
-  if (!trimmed || trimmed.length > 180 || trimmed.startsWith('/') || trimmed.includes('\0')) {
-    throw new PluginApiError('invalid_manifest', 'Sketch command script must be a relative path')
-  }
-  const parts = trimmed.split('/')
-  if (parts.some(p => !p || p === '.' || p === '..')) {
-    throw new PluginApiError('invalid_manifest', 'Sketch command script cannot leave Contents/Sketch')
-  }
-  return parts.join('/')
-}
+export type { SketchCommandIndex, SketchCommandSpec, SketchManifestSubsetInfo }
 
 export function isSketchPluginManifest(raw: unknown, manifestPath = ''): boolean {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
-  const obj = raw as Record<string, unknown>
-  if (manifestPath.replaceAll('\\', '/').endsWith('Contents/Sketch/manifest.json')) return true
-  return (
-    obj.api === undefined &&
-    obj.main === undefined &&
-    Array.isArray(obj.commands) &&
-    obj.commands.some(
-      cmd => !!cmd && typeof cmd === 'object' && typeof (cmd as Record<string, unknown>).script === 'string',
-    )
-  )
+  return isSketchManifestObject(raw, manifestPath)
 }
 
 export function isSketchBundleSourceFile(path: string): boolean {
@@ -82,115 +47,9 @@ export function parseSketchManifest(raw: unknown): {
   selectionFinished?: SketchCommandSpec
   selectionActionOnly?: true
 } {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-    throw new PluginApiError('invalid_manifest', 'Sketch manifest.json must be an object')
-  }
-  const obj = raw as Record<string, unknown>
-  const name = cleanText(obj.name, 'Sketch Plugin', 120)
-  const id = cleanText(obj.identifier, `sketch.local.${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`, 160)
-  const version = typeof obj.version === 'number' && Number.isFinite(obj.version)
-    ? String(obj.version)
-    : cleanText(obj.version, '1.0.0', 80)
-  if (!Array.isArray(obj.commands) || obj.commands.length === 0 || obj.commands.length > 40) {
-    throw new PluginApiError('invalid_manifest', 'Sketch manifest must declare 1–40 commands')
-  }
-  let unsupportedSupplier = false
-  let unsupportedSelectionAction = false
-  const commands: SketchCommandSpec[] = []
-  const selectionHandlers: SketchCommandSpec[] = []
-  const seenIds = new Set<string>()
-  for (let i = 0; i < obj.commands.length; i++) {
-    const item = obj.commands[i]
-    if (!item || typeof item !== 'object' || Array.isArray(item)) {
-      throw new PluginApiError('invalid_manifest', 'Sketch command entry must be an object')
-    }
-    const entry = item as Record<string, unknown>
-    if (entry.script === undefined) continue
-    const script = normalizeScriptPath(entry.script)
-    const handlers = entry.handlers && typeof entry.handlers === 'object' && !Array.isArray(entry.handlers)
-      ? entry.handlers as { run?: unknown; actions?: Record<string, unknown> }
-      : undefined
-    const actionEntries = handlers?.actions && typeof handlers.actions === 'object' && !Array.isArray(handlers.actions)
-      ? Object.entries(handlers.actions).filter(([, value]) => typeof value === 'string')
-      : []
-    const selectionActions = actionEntries.filter(([action]) => /^SelectionChanged(?:[.](?:begin|finish))?$/.test(action))
-    const hasExplicitHandler = typeof entry.handler === 'string' && entry.handler.trim().length > 0
-    const hasRunHandler = typeof handlers?.run === 'string' && handlers.run.trim().length > 0
-    // Action-only declarations, including multi-action manifests that mix
-    // SelectionChanged with other actions (for example Paddy), are listeners,
-    // never synthetic menu commands such as "command-5".
-    if (!hasExplicitHandler && !hasRunHandler && selectionActions.length) {
-      unsupportedSelectionAction = true
-      const finish = actionEntries.find(([key]) => key === 'SelectionChanged.finish')?.[1]
-      if (typeof finish === 'string' && /^[A-Za-z_$][A-Za-z0-9_$]{0,79}$/.test(finish)) {
-        const actionIdentifier = cleanText(entry.identifier, 'SelectionChanged.finish', 80)
-        selectionHandlers.push({ identifier: actionIdentifier, name: cleanText(entry.name, actionIdentifier, 80), script, handler: finish })
-      }
-      continue
-    }
-    // Other action-only declarations are listeners too, not synthetic menu
-    // commands. Keep the legacy non-supplier Startup fixture behavior intact.
-    if (!hasExplicitHandler && !hasRunHandler && obj.suppliesData !== true && actionEntries.length &&
-        !actionEntries.some(([key]) => key === 'Startup') &&
-        !(actionEntries.length === 1 && actionEntries[0][0] === 'ExportSlices')) continue
-    const rawId = cleanText(entry.identifier, `command-${i + 1}`, 80)
-    const identifier = seenIds.has(rawId) ? `${rawId}-${i + 1}` : rawId
-    seenIds.add(identifier)
-    const cmdName = cleanText(entry.name, identifier, 80)
-    let handler = 'onRun'
-    let defaultRunHandler = true
-    if (hasExplicitHandler) {
-      handler = cleanText(entry.handler, 'onRun', 80)
-      defaultRunHandler = handler === 'onRun'
-    } else if (hasRunHandler) {
-      handler = cleanText(handlers?.run, 'onRun', 80)
-      defaultRunHandler = handler === 'onRun'
-    } else if (actionEntries.length) {
-      defaultRunHandler = false
-      const firstAction = actionEntries[0]?.[1]
-      if (typeof firstAction === 'string' && firstAction.trim()) {
-        handler = cleanText(firstAction, 'onRun', 80)
-      }
-    }
-    const actions = handlers?.actions
-    const parsedActions = actions && typeof actions === 'object' && !Array.isArray(actions) && Object.keys(actions).length <= 40
-      ? Object.fromEntries(Object.entries(actions).filter(([key, value]) =>
-        !['__proto__', 'constructor', 'prototype'].includes(key) && /^[A-Za-z_][A-Za-z0-9_.]{0,79}$/.test(key) &&
-        typeof value === 'string' && /^[A-Za-z_$][A-Za-z0-9_$]{0,79}$/.test(value),
-      )) as Record<string, string>
-      : undefined
-    const supplierActions = obj.suppliesData === true && obj.commands.length === 1 &&
-      entry.handler === undefined && handlers?.run === undefined && actions && typeof actions === 'object' && !Array.isArray(actions) && Object.keys(actions).length <= 24
-      ? Object.fromEntries(Object.entries(actions).filter(([key, value]) =>
-        !['__proto__', 'constructor', 'prototype'].includes(key) && /^[a-zA-Z_][a-zA-Z0-9_]{0,79}$/.test(key) && typeof value === 'string' && /^[a-zA-Z_$][a-zA-Z0-9_$]{0,79}$/.test(value),
-      )) as Record<string, string>
-      : undefined
-    // A supplier action is not a standalone menu command. The local
-    // adapter can run a single registered lifecycle through its Startup.
-    const manual = (typeof entry.handler === 'string' && entry.handler.trim()) ||
-      (typeof handlers?.run === 'string' && handlers.run.trim())
-    if (obj.suppliesData === true && actions && !manual && !supplierActions?.Startup) {
-      unsupportedSupplier = true
-      continue
-    }
-    commands.push({ identifier, name: cmdName, script, handler,
-      ...(defaultRunHandler && !obj.suppliesData ? { defaultRunHandler: true } : {}),
-      ...(!obj.suppliesData && parsedActions && Object.keys(parsedActions).length ? { actions: parsedActions } : {}),
-      ...(supplierActions?.Startup ? { supplierActions } : {}) })
-  }
-  if (!commands.length) {
-    if (unsupportedSupplier) throw new PluginApiError('unsupported_api', 'Sketch data supplier needs a single supported Startup lifecycle')
-    if (!obj.suppliesData && selectionHandlers.length === 1) {
-      return { name, id, version, commands: [], selectionFinished: selectionHandlers[0], selectionActionOnly: true }
-    }
-    if (unsupportedSelectionAction) {
-      throw new PluginApiError('unsupported_api', 'Sketch SelectionChanged action-only plugins require one supported SelectionChanged.finish handler; actions are not menu commands')
-    }
-    throw new PluginApiError('invalid_manifest', 'Sketch manifest has no runnable script commands')
-  }
-  return { name, id, version, commands,
-    ...(!obj.suppliesData && selectionHandlers.length === 1 ? { selectionFinished: selectionHandlers[0] } : {}),
-  }
+  const result = parseSketchManifestValue(raw)
+  if (!result.ok) throw new PluginApiError(result.code, result.message)
+  return result.parsed
 }
 
 const SKETCH_RUNTIME_SHIM = String.raw`${SKETCH_GUEST_FOUNDATION}
@@ -1196,6 +1055,8 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       },
       valueForKeyPath: { value: function (keyPath) { return __cocoaBridge.listValueForKeyPath(list, keyPath) } },
       filteredArrayUsingPredicate: { value: function (predicate) { return __cocoaBridge.filterListByPredicate(list, predicate) } },
+      mutableCopy: { value: function () { return legacyList(list.slice()) } },
+      copy: { value: function () { return legacyList(list.slice()) } },
     })
     return list
   }
@@ -1652,6 +1513,13 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
         }
       },
       isVisible: function () { return node.visible !== false },
+      isLocked: function () { return !!node.locked },
+      setIsLocked: function (value) { node.locked = Boolean(value); return obj },
+      isSelected: function () { return (figma.currentPage.selection || []).some(function (item) { return item && item.id === node.id }) },
+      containsLayers: function () {
+        return node.type === 'PAGE' || node.type === 'GROUP' || node.type === 'FRAME' ||
+          node.type === 'COMPONENT' || node.type === 'INSTANCE' || node.type === 'SECTION'
+      },
       sharedStyleID: function () { return host('readSketchSharedStyle', { id: node.id })?.id || null },
       stringValue: function () { return node.type === 'TEXT' ? node.characters : '' },
       insertLayer_atIndex: function (child, index) {
@@ -2594,13 +2462,68 @@ function cocoaScriptCompatibilityReason(relPath: string, objc: NonNullable<Retur
   return `${base}; ${detail}. Use the document Export panel or a restricted local JavaScript adaptation instead.`
 }
 
+export type SketchBundleBuildOptions = SketchCaseRepairOptions & {
+  /** Original manifest bytes before JSON parsing, used only for the bounded scan budget. */
+  originalManifestBytes?: number
+  sketchCommandPage?: number
+  sketchCommandSelection?: readonly string[]
+  sketchCommandIndex?: SketchCommandIndex
+  sketchCommandSubset?: SketchManifestSubsetInfo
+}
+
+export type SketchBundleLoadOptions = Pick<SketchBundleBuildOptions, 'sketchCommandPage' | 'sketchCommandSelection' | 'repairSketchCase'>
+
 export function buildSketchPluginBundle(
   manifestRaw: unknown,
   scriptFiles: ReadonlyMap<string, string>,
   sketchResources: ReadonlyMap<string, Uint8Array> = new Map(),
-  options: SketchCaseRepairOptions = {},
+  options: SketchBundleBuildOptions = {},
 ): PluginBundle {
-  const parsedInput = parseSketchManifest(manifestRaw)
+  let manifestForRuntime = manifestRaw
+  let sketchCommandIndex: SketchCommandIndex | undefined
+  let sketchCommandSubset: SketchManifestSubsetInfo | undefined
+  if (isSketchPluginManifest(manifestRaw)) {
+    const record = manifestRaw as Record<string, unknown>
+    const rawCommandCount = Array.isArray(record.commands) ? record.commands.length : 0
+    let originalBytes = options.originalManifestBytes
+    if (originalBytes === undefined) {
+      try {
+        originalBytes = utf8ByteLength(JSON.stringify(manifestRaw))
+      } catch {
+        originalBytes = Number.POSITIVE_INFINITY
+      }
+    }
+    if (options.sketchCommandIndex) {
+      const validated = validateSketchCommandIndex(options.sketchCommandIndex)
+      if (!validated.ok) throw new PluginApiError(validated.code, validated.message)
+      sketchCommandIndex = validated.value
+      sketchCommandSubset = validateSketchManifestSubset(options.sketchCommandSubset) ?? undefined
+    } else if (originalBytes > PLUGIN_LIMITS.manifestBytes || rawCommandCount > PLUGIN_LIMITS.sketchManifestCommands) {
+      const byLowercase = new Map<string, string | null>()
+      for (const path of scriptFiles.keys()) {
+        const lower = path.toLowerCase()
+        byLowercase.set(lower, byLowercase.has(lower) ? null : path)
+      }
+      const admitted = buildSketchManifestAdmission(manifestRaw, {
+        manifestBytes: PLUGIN_LIMITS.manifestBytes,
+        scanBytes: PLUGIN_LIMITS.sketchManifestScanBytes,
+        maxCommands: PLUGIN_LIMITS.sketchManifestCommands,
+        maxIndexEntries: PLUGIN_LIMITS.sketchManifestIndexEntries,
+        maxIndexBytes: PLUGIN_LIMITS.sketchManifestIndexBytes,
+        originalManifestBytes: originalBytes,
+        resolveScript: script => scriptFiles.has(script) ? script : byLowercase.get(script.toLowerCase()) ?? undefined,
+        ...(options.sketchCommandPage === undefined ? {} : { page: options.sketchCommandPage }),
+        ...(options.sketchCommandSelection === undefined ? {} : { selection: options.sketchCommandSelection }),
+      })
+      if (!admitted.ok) throw new PluginApiError(admitted.code, admitted.message)
+      manifestForRuntime = admitted.manifest
+      sketchCommandIndex = admitted.index
+      sketchCommandSubset = admitted.subset
+    } else if (originalBytes > PLUGIN_LIMITS.sketchManifestScanBytes) {
+      throw new PluginApiError('plugin_too_large', 'Sketch manifest exceeds the local manifest scan limit')
+    }
+  }
+  const parsedInput = parseSketchManifest(manifestForRuntime)
   const expandedScripts = new Map<string, string>()
   let totalBytes = 0
   const encoder = new TextEncoder()
@@ -2617,9 +2540,19 @@ export function buildSketchPluginBundle(
   scriptFiles = expandedScripts
   const resolved = resolveSketchScriptPaths(parsedInput, scriptFiles, options.repairSketchCase === true)
   const parsed = resolved.parsed
+  const runtimeCommands = sketchCommandIndex?.commands ?? parsed.commands
+  for (const cmd of runtimeCommands) {
+    if (!scriptFiles.has(cmd.script)) {
+      throw new PluginApiError(
+        'missing_source',
+        `Sketch plugin "${parsed.name}" is missing command script "${cmd.script}"`,
+      )
+    }
+  }
   const selectionSpec = parsed.selectionFinished ?? null
 
   const moduleEntries: string[] = []
+  const lazyModules: string[] = []
   for (const [relPath, source] of scriptFiles) {
     const isJson = /\.json$/i.test(relPath)
     if (isJson) {
@@ -2643,7 +2576,7 @@ export function buildSketchPluginBundle(
       }
       // Lexical exports take precedence over the selected script's receiver.
       // Never read arbitrary properties of the receiver during module initialization.
-      const handlerNames = parsed.commands
+      const handlerNames = runtimeCommands
         .filter(c => c.script === relPath)
         .flatMap(c => c.supplierActions ? Object.values(c.supplierActions) : [c.handler, ...Object.values(c.actions ?? {})])
       if (selectionSpec?.script === relPath) handlerNames.push(selectionSpec.handler)
@@ -2651,18 +2584,19 @@ export function buildSketchPluginBundle(
         .filter((h, idx, arr) => /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(h) && arr.indexOf(h) === idx)
         .map(h => {
           const key = JSON.stringify(h)
-          return `{ const __pluginExportDescriptor = __ownDescriptor(exports, ${key}); if (typeof ${h} === 'function' && (__pluginExportDescriptor === undefined || (__hasOwn(__pluginExportDescriptor, 'value') && __pluginExportDescriptor.value === undefined))) { exports[${key}] = ${h}; } else if (typeof ${h} !== 'undefined' && typeof ${h} !== 'function' && __selected.handler === ${key}) { __nonFunctionHandler = true; } }`
+          return `{ const __pluginExportDescriptor = __futureoxOwnDescriptor(exports, ${key}); if (typeof ${h} === 'function' && (__pluginExportDescriptor === undefined || (__futureoxHasOwn(__pluginExportDescriptor, 'value') && __pluginExportDescriptor.value === undefined))) { exports[${key}] = ${h}; } else if (typeof ${h} !== 'undefined' && typeof ${h} !== 'function' && __futureoxSelectedHandler === ${key}) { __futureoxMarkNonFunction(); } }`
         })
         .join('\n')
-      moduleEntries.push(
-        `${JSON.stringify(relPath)}: function(module, exports, require, context, log, print) {\n${source}\n${handlerHooks}\n}`,
-      )
+      // Unrequired sibling scripts must not parse-fail the whole package when
+      // one unrelated legacy file has malformed syntax. Each module factory is
+      // compiled lazily on require inside the same QuickJS sandbox.
+      lazyModules.push(`${JSON.stringify(relPath)}: ${JSON.stringify(`${source}\n${handlerHooks}\n`)}`)
     }
   }
 
-  const sketchBundleFiles = buildSketchBundleFileMap(manifestRaw, scriptFiles)
-  const supplier = parsed.commands[0]?.supplierActions
-  const commandsJson = JSON.stringify(parsed.commands)
+  const sketchBundleFiles = buildSketchBundleFileMap(manifestForRuntime, scriptFiles)
+  const supplier = runtimeCommands.find(c => c.supplierActions)?.supplierActions
+  const commandsJson = JSON.stringify(runtimeCommands)
   const sketchMetaJson = JSON.stringify({ name: parsed.name, id: parsed.id, version: parsed.version })
   const main = `${SKETCH_EVENTS_SHIM}
 ${SKETCH_BUFFER_SHIM}
@@ -2711,9 +2645,14 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
   const __modules = Object.assign(Object.create(null), {
     ${moduleEntries.join(',\n    ')}
   })
+  const __lazyModules = Object.assign(Object.create(null), {
+    ${lazyModules.join(',\n    ')}
+  })
+  const __moduleFactories = Object.create(null)
   const __cache = Object.create(null)
   ${supplier ? 'const __supplier = ' + JSON.stringify(supplier) + ';' + SKETCH_TEXT_SUPPLIER_SHIM : ''}
   const __apply = Reflect.apply
+  const __Function = Function
   const __ownDescriptor = Object.getOwnPropertyDescriptor
   const __hasOwn = Object.hasOwn
 
@@ -2739,7 +2678,7 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
       const candidates = [normalized, normalized + '.js', normalized + '.json', normalized + '/index.js']
       let resolved = null
       for (let i = 0; i < candidates.length; i++) {
-        if (Object.prototype.hasOwnProperty.call(__modules, candidates[i])) { resolved = candidates[i]; break }
+        if (Object.prototype.hasOwnProperty.call(__modules, candidates[i]) || Object.prototype.hasOwnProperty.call(__lazyModules, candidates[i])) { resolved = candidates[i]; break }
       }
       if (!resolved) throw new Error('Cannot find Sketch module "' + key + '"')
       if (Object.prototype.hasOwnProperty.call(__cache, resolved)) return __cache[resolved].module.exports
@@ -2754,7 +2693,25 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
       Object.assign(receiver, { exports: mod.exports, module: mod, require: requireFn, context })
       if (__entryTracker) __entryTracker.enterModule(resolved)
       try {
-        __apply(__modules[resolved], receiver, [mod, mod.exports, requireFn, context, logFn, logFn])
+        if (Object.prototype.hasOwnProperty.call(__lazyModules, resolved)) {
+          let factory = __moduleFactories[resolved]
+          if (!factory) {
+            try {
+              factory = __Function(
+                'module', 'exports', 'require', 'context', 'log', 'print',
+                '__futureoxOwnDescriptor', '__futureoxHasOwn', '__futureoxSelectedHandler', '__futureoxMarkNonFunction',
+                __lazyModules[resolved],
+              )
+            } catch (error) {
+              throw new Error('invalid_plugin: Sketch script "' + resolved + '" is not valid JavaScript: ' + String(error && error.message || error))
+            }
+            __moduleFactories[resolved] = factory
+          }
+          __apply(factory, receiver, [mod, mod.exports, requireFn, context, logFn, logFn,
+            __ownDescriptor, __hasOwn, __selected && __selected.handler, __futureoxMarkNonFunction])
+        } else {
+          __apply(__modules[resolved], receiver, [mod, mod.exports, requireFn, context, logFn, logFn])
+        }
       } finally {
         if (__entryTracker) __entryTracker.leaveModule()
       }
@@ -2866,8 +2823,11 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
     name: function () { return __legacyCommandValue(__selected.name) },
     pluginBundle: function () {
       return {
+        identifier: function () { return __sketchMeta.id },
         name: function () { return __sketchMeta.name },
+        version: function () { return __sketchMeta.version },
         icon: function () { return null },
+        alertIcon: function () { return null },
         urlForResourceNamed: function (name) {
           const resource = __sketchResourceUrl(name)
           return resource || { path: function () { return '' }, toString: function () { return '' } }
@@ -2906,6 +2866,7 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
 
   __entryTracker = __createSketchEntryActivityTracker(__selected.script)
   let __nonFunctionHandler = false
+  const __futureoxMarkNonFunction = function () { __nonFunctionHandler = true }
   const __exported = __makeRequire('', __context)(__selected.script)
   ${supplier ? 'return __invokeSupplier(__exported, __context, __wanted)' : ''}
   let __fn = null
@@ -2957,7 +2918,7 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
   const manifestCommands: PluginCommand[] = supplier
     ? Object.keys(supplier).filter(action => action !== 'Startup' && action !== 'Shutdown')
       .map(action => ({ name: action.replace(/([a-z])([A-Z])/g, '$1 $2'), command: action }))
-    : parsed.commands.length > 1 || selectionSpec
+    : parsed.commands.length > 1 || selectionSpec || (sketchCommandIndex !== undefined && sketchCommandIndex.total > 1)
       ? parsed.commands.map(c => ({ name: c.name, command: c.identifier }))
       : []
 
@@ -2989,5 +2950,7 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
     ...(sketchResources.size ? { sketchResources } : {}),
     ...(resolved.repairs.length ? { sketchScriptCaseRepairs: resolved.repairs } : {}),
     sketchBundleFiles,
+    ...(sketchCommandIndex ? { sketchCommandIndex } : {}),
+    ...(sketchCommandSubset ? { sketchCommandSubset } : {}),
   }
 }

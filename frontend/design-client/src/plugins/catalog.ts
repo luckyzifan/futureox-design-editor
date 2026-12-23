@@ -2,6 +2,9 @@ import { parsePluginManifest, type PluginEditorType, type PluginManifest } from 
 import { isSketchPluginManifest, parseSketchManifest } from './rich-host/sketch-plugin'
 import { isNativePluginManifest, parseNativePluginManifest } from './rich-host/native-plugin'
 import { utf8ByteLength } from '../shared/encoding'
+import {
+  validateSketchCommandIndex, validateSketchManifestSubset, type SketchCommandIndex, type SketchManifestSubsetInfo,
+} from '../../../design-desktop/src/sketch-manifest-admission.mjs'
 
 export type DeclaredPlugin = {
   grant: string
@@ -14,6 +17,8 @@ export type DeclaredPlugin = {
   capabilities: string[]
   sketchFiles?: string[]
   sketchResources?: string[]
+  sketchCommandIndex?: SketchCommandIndex
+  sketchCommandSubset?: SketchManifestSubsetInfo
   sketchSelectionActionOnly?: true
   native?: true
   nativePlatforms?: string[]
@@ -94,6 +99,15 @@ function parseDeclaredPluginRecord(
     let sketch: ReturnType<typeof parseSketchManifest>
     try { sketch = parseSketchManifest(raw) } catch { return null }
     if (!wanted.includes('figma')) return null
+    let sketchCommandIndex: SketchCommandIndex | undefined
+    if (record.sketchCommandIndex !== undefined) {
+      const validated = validateSketchCommandIndex(record.sketchCommandIndex)
+      if (!validated.ok) return null
+      sketchCommandIndex = validated.value
+    }
+    const sketchCommandSubset = record.sketchCommandSubset === undefined
+      ? undefined : validateSketchManifestSubset(record.sketchCommandSubset) ?? undefined
+    if (record.sketchCommandSubset !== undefined && !sketchCommandSubset) return null
     seen.add(grant)
     return {
       grant,
@@ -107,6 +121,8 @@ function parseDeclaredPluginRecord(
       ...(sketch.selectionActionOnly ? { sketchSelectionActionOnly: true as const } : {}),
       ...(sketchFiles ? { sketchFiles } : {}),
       ...(sketchResources ? { sketchResources } : {}),
+      ...(sketchCommandIndex ? { sketchCommandIndex } : {}),
+      ...(sketchCommandSubset ? { sketchCommandSubset } : {}),
       ...(manifestPath ? { manifestPath } : {}),
     }
   }

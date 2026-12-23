@@ -52,6 +52,14 @@ function __installSketchCocoaDialog(options) {
   }
 
   function defineFrameProperty(target, state) {
+    target.setFrame = function (rect) {
+      state.frame = normalizeRect(rect)
+      return target
+    }
+    target.bounds = function () {
+      const rect = normalizeRect(state.frame)
+      return { origin: { x: rect.x, y: rect.y }, size: { width: rect.width, height: rect.height } }
+    }
     Object.defineProperty(target, 'frame', {
       configurable: true,
       enumerable: true,

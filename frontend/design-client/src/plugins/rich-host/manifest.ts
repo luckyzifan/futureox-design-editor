@@ -2,6 +2,7 @@ import { PluginApiError, textReviewUnavailable } from './errors'
 import { utf8ByteLength } from '../../shared/encoding'
 import { PLUGIN_LIMITS } from './limits'
 import { boolean } from './value-guards'
+import type { SketchCommandIndex, SketchManifestSubsetInfo } from '../../../../design-desktop/src/sketch-manifest-admission.mjs'
 
 export type PluginCommand = { name: string; command: string; parameters?: PluginParameter[]; parameterOnly?: boolean }
 export type PluginRelaunchButton = { command: string; name: string; multipleSelection?: boolean }
@@ -79,6 +80,10 @@ export type PluginBundle = {
   sketchScriptCaseRepairs?: readonly { declared: string; resolved: string }[]
   /** Read-only in-memory Contents/Sketch bundle files (manifest + audited scripts/JSON) (#5053). */
   sketchBundleFiles?: ReadonlyMap<string, Uint8Array>
+  /** Bounded runnable command index for large Sketch manifests (#5534). */
+  sketchCommandIndex?: SketchCommandIndex
+  /** Explicit bounded manifest page counters when a Sketch package uses a subset manifest. */
+  sketchCommandSubset?: SketchManifestSubsetInfo
   manifest: PluginManifest
   main: string
   ui: string | null

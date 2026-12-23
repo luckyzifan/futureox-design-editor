@@ -23,7 +23,10 @@ import type { PluginFetch } from './rich-host/network'
 import { openPlugin, openPluginParameterDiscovery, type PluginController } from './rich-host/runtime'
 import { desktopSystemFontRead } from './rich-host/system-font-source'
 import type { PluginCodegenOutput, PluginPromptRequest, PluginPromptResult } from './rich-host/session'
-import { buildSketchPluginBundle, isSketchPluginManifest, parseSketchManifest } from './rich-host/sketch-plugin'
+import {
+  buildSketchPluginBundle, isSketchPluginManifest, parseSketchManifest,
+  type SketchCommandIndex, type SketchManifestSubsetInfo,
+} from './rich-host/sketch-plugin'
 import { SketchScriptCaseRepairRequiredError, type SketchScriptCaseRepair } from './rich-host/sketch-script-case-repair'
 import { createSketchSelectionListener, type SketchSelectionListener } from './rich-host/sketch-selection-listener'
 import { isNativePluginManifest, parseNativePluginManifest, type NativePluginManifest } from './rich-host/native-plugin'
@@ -94,6 +97,11 @@ const copy = {
     codegenPixels: '像素',
     codegenEmpty: '选中一个图层后生成代码。',
     commands: '选择要运行的命令',
+    previousPage: '上一页',
+    nextPage: '下一页',
+    commandPage: (page: number, pages: number, count: number, total: number) => `命令索引第 ${page}/${pages} 页（本页 ${count} 条，共 ${total} 条）`,
+    sketchCommandSubset: (admitted: number, total: number) =>
+      `该 Sketch 插件清单声明 ${total} 条可运行命令，超过本地 64 KiB / 40 条命令的准入上限。宿主用有界命令索引按每页 40 条显示（当前页 ${admitted} 条）；清单仍保持 64 KiB 预算，未放宽任何权限或执行限制。`,
     parameters: '填写插件参数',
     runWithParams: '使用参数运行',
     inputPrompt: '插件输入',
@@ -227,6 +235,11 @@ const copy = {
     codegenPixels: 'Pixels',
     codegenEmpty: 'Select a layer to generate code.',
     commands: 'Choose a command',
+    previousPage: 'Previous',
+    nextPage: 'Next',
+    commandPage: (page: number, pages: number, count: number, total: number) => `Command index page ${page} of ${pages} (${count} on this page, ${total} total)`,
+    sketchCommandSubset: (admitted: number, total: number) =>
+      `This Sketch manifest declares ${total} runnable commands, above the local 64 KiB / 40-command admission budget. The host exposes a bounded command index in pages of 40 (${admitted} on this page); the admitted manifest stays within the 64 KiB budget and no permission or execution limit is widened.`,
     parameters: 'Plugin parameters',
     runWithParams: 'Run with parameters',
     inputPrompt: 'Plugin input',
@@ -396,6 +409,7 @@ function safeCatalogExternalUrl(value: string | undefined): string | null {
 
 const CATALOG_SOURCES: readonly PluginCatalogSource[] = ['figma', 'sketch']
 const CATALOG_PAGE_SIZE = 60
+const COMMAND_PAGE_SIZE = 40
 const INSTALLED_CATALOG_KEY = 'futureox.plugin-catalog.installed.v1'
 const NO_CATALOG_ITEMS: PluginCatalogItem[] = []
 
@@ -539,6 +553,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     notes: string[]
     step: 'commands' | 'parameters' | 'selection-action'
   } | null>(null)
+  const [commandPage, setCommandPage] = useState(0)
   const [paramValues, setParamValues] = useState<Record<string, PluginParameterValue>>({})
   const [paramLabels, setParamLabels] = useState<Record<string, string>>({})
   const [paramChoices, setParamChoices] = useState<{key: string; items: Array<{name: string; data: PluginParameterValue}>; error: string | null} | null>(null)
@@ -571,6 +586,8 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
         }
       }
     : undefined
+
+  useEffect(() => { setCommandPage(0) }, [pending?.step, pending?.bundle])
 
   useEffect(() => {
     // Do not start parameter discovery for a queued plugin while another
@@ -1742,6 +1759,8 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     sketchResources?: string[],
     explicitStart = false,
     request: number = beginLaunchRequest(),
+    sketchCommandIndex?: SketchCommandIndex,
+    sketchCommandSubset?: SketchManifestSubsetInfo,
   ) {
     const plugins = desktop?.plugins
     if (!plugins || !isCurrentLaunchRequest(request)) return
@@ -1754,12 +1773,14 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     if (sketchManifest !== (uiMode === 'sketch')) { setError(text.missing); return }
     if (sketchManifest) {
       let effectiveManifest = rawManifest
+      let effectiveSketchCommandIndex = sketchCommandIndex
+      let effectiveSketchCommandSubset = sketchCommandSubset
       const parsed = parseSketchManifest(rawManifest)
       // Host folder scans may cap the auxiliary sketchFiles list; always include
       // declared command scripts authorized by the same grant so admission does
       // not drop declared local commands.
       const declaredPaths = [
-        ...parsed.commands.map(cmd => cmd.script),
+        ...(effectiveSketchCommandIndex?.commands.map(cmd => cmd.script) ?? parsed.commands.map(cmd => cmd.script)),
         ...(parsed.selectionFinished ? [parsed.selectionFinished.script] : []),
       ]
       const paths = [...new Set([...(sketchFiles ?? []), ...declaredPaths])]
@@ -1773,6 +1794,8 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
         if (typeof read.manifestText === 'string') {
           try { effectiveManifest = JSON.parse(read.manifestText) } catch { /* keep initial manifest */ }
         }
+        if (read.sketchCommandIndex) effectiveSketchCommandIndex = read.sketchCommandIndex
+        if (read.sketchCommandSubset) effectiveSketchCommandSubset = read.sketchCommandSubset
         if (Array.isArray(read.sketchResources)) {
           effectiveSketchResources = read.sketchResources
         }
@@ -1805,7 +1828,10 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
         }
       }
       if (!isCurrentLaunchRequest(request)) return
-      const bundle = buildSketchPluginBundle(effectiveManifest, files, resources)
+      const bundle = buildSketchPluginBundle(effectiveManifest, files, resources, {
+        ...(effectiveSketchCommandIndex ? { sketchCommandIndex: effectiveSketchCommandIndex } : {}),
+        ...(effectiveSketchCommandSubset ? { sketchCommandSubset: effectiveSketchCommandSubset } : {}),
+      })
       await runBundle(bundle, [], { folderGrant: grant }, command, launch, undefined, undefined, explicitStart, request)
       return
     }
@@ -1843,7 +1869,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
         await runNativeGrant(plugin.grant, parseNativePluginManifest(JSON.parse(plugin.manifestText)), command)
         return
       }
-      await runManifest(plugin.grant, plugin.manifestText, launch, plugin.sketchFiles, plugin.manifestPath, command, plugin.sketchResources, true, request)
+      await runManifest(plugin.grant, plugin.manifestText, launch, plugin.sketchFiles, plugin.manifestPath, command, plugin.sketchResources, true, request, plugin.sketchCommandIndex, plugin.sketchCommandSubset)
     }
     catch (cause) {
       if (!isCurrentLaunchRequest(request)) return
@@ -1979,7 +2005,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     setSketchCaseRepair(null)
     setRescan(value => value + 1)
     setStatus(text.folderInstalled(picked.displayName))
-    try { await runManifest(picked.grant, picked.manifestText, mode, picked.sketchFiles, picked.manifestPath, undefined, picked.sketchResources, false, request) }
+    try { await runManifest(picked.grant, picked.manifestText, mode, picked.sketchFiles, picked.manifestPath, undefined, picked.sketchResources, false, request, picked.sketchCommandIndex, picked.sketchCommandSubset) }
     catch (cause) {
       if (!isCurrentLaunchRequest(request)) return
       setStatus('')
@@ -2088,7 +2114,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     setSketchCaseRepair(null)
     setRescan(value => value + 1)
     setStatus(text.folderInstalled(picked.displayName))
-    try { await runManifest(picked.grant, picked.manifestText, mode, picked.sketchFiles, picked.manifestPath, undefined, picked.sketchResources, false, request) }
+    try { await runManifest(picked.grant, picked.manifestText, mode, picked.sketchFiles, picked.manifestPath, undefined, picked.sketchResources, false, request, picked.sketchCommandIndex, picked.sketchCommandSubset) }
     catch (cause) {
       if (!isCurrentLaunchRequest(request)) return
       setStatus('')
@@ -2400,18 +2426,50 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
               </button>
             </div>
           </div>}
-          {pending?.step === 'commands' && <div className="dialog-card plugin-command-list">
-            <div className="dialog-row" style={{ marginBottom: 6 }}>
-              <h3>{text.commands}</h3>
-              <button type="button" className="dialog-btn" onClick={() => setPending(null)}>{text.cancelCommands}</button>
+          {pending?.step === 'commands' && (() => {
+            const commandChoices = pending.bundle.sketchCommandIndex?.commands.map(item => ({ name: item.name, command: item.identifier }))
+              ?? pending.bundle.manifest.commands
+            const pageCount = Math.max(1, Math.ceil(commandChoices.length / COMMAND_PAGE_SIZE))
+            const page = Math.min(commandPage, pageCount - 1)
+            const visibleCommands = commandChoices.slice(page * COMMAND_PAGE_SIZE, (page + 1) * COMMAND_PAGE_SIZE)
+            const subset = pending.bundle.sketchCommandSubset
+            return <div className="dialog-card plugin-command-list">
+              <div className="dialog-row" style={{ marginBottom: 6 }}>
+                <h3>{text.commands}</h3>
+                <button type="button" className="dialog-btn" onClick={() => setPending(null)}>{text.cancelCommands}</button>
+              </div>
+              <p className="plugin-pending-plugin">{pending.bundle.manifest.name}</p>
+              {subset && subset.omitted > 0 ? (
+                <p className="plugin-warning-banner" data-testid="plugin-sketch-command-subset">
+                  {text.sketchCommandSubset(subset.admitted, subset.total)}
+                </p>
+              ) : null}
+              {pageCount > 1 ? (
+                <div className="dialog-row" style={{ alignItems: 'center', gap: 8, marginBottom: 6 }}>
+                  <button
+                    type="button"
+                    className="dialog-btn"
+                    data-testid="plugin-command-page-prev"
+                    disabled={page === 0}
+                    onClick={() => setCommandPage(Math.max(0, page - 1))}
+                  >{text.previousPage}</button>
+                  <span data-testid="plugin-command-page">{text.commandPage(page + 1, pageCount, visibleCommands.length, commandChoices.length)}</span>
+                  <button
+                    type="button"
+                    className="dialog-btn"
+                    data-testid="plugin-command-page-next"
+                    disabled={page >= pageCount - 1}
+                    onClick={() => setCommandPage(Math.min(pageCount - 1, page + 1))}
+                  >{text.nextPage}</button>
+                </div>
+              ) : null}
+              <ul className="plugin-local-list" aria-label={text.commands}>
+                {visibleCommands.map((item, index) => <li key={`${page}:${index}:${item.command}`}>
+                  <button type="button" style={{ width: '100%', textAlign: 'left', justifyContent: 'flex-start' }} onClick={() => void runBundle(pending.bundle, pending.notes, pending.source, item.command, pending.launch)}>{item.name}</button>
+                </li>)}
+              </ul>
             </div>
-            <p className="plugin-pending-plugin">{pending.bundle.manifest.name}</p>
-            <ul className="plugin-local-list" aria-label={text.commands}>
-              {pending.bundle.manifest.commands.map((item, index) => <li key={`${index}:${item.command}`}>
-                <button type="button" style={{ width: '100%', textAlign: 'left', justifyContent: 'flex-start' }} onClick={() => void runBundle(pending.bundle, pending.notes, pending.source, item.command, pending.launch)}>{item.name}</button>
-              </li>)}
-            </ul>
-          </div>}
+          })()}
           {pending?.step === 'parameters' && <form
             className="dialog-card plugin-parameters-form"
             data-testid="plugin-parameters-form"
