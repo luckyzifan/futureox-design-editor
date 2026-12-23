@@ -72,6 +72,8 @@ export function createDesktopPluginHost({
   let pluginCatalog = null
   let activeUiGrant = null
   let folderInstallQueue = Promise.resolve()
+  const legacyFigmaRepairAttempted = new Set()
+  const legacyFigmaRepairInFlight = new Map()
   const pluginRuntimeNetwork = createPluginRuntimeNetwork()
   const nativeSessions = new Map()
   const pluginCatalogNetwork = catalogNetwork ?? createPluginRuntimeNetwork({
@@ -275,9 +277,76 @@ export function createDesktopPluginHost({
     await loadDeclaredPlugins()
     return { status: 'ok', source: installed.source, id: installed.id, pluginId: installed.pluginId, name: installed.name }
   }, false)
+  async function maybeRepairLegacyFigmaGrant(grant) {
+    if (typeof grant !== 'string' || !grant) return null
+    const pluginsDir = path.join(getProfileRoot(), 'plugins')
+    let candidate
+    try {
+      candidate = await pluginDirectoryHost().legacyFigmaCatalogRepairCandidate(grant, pluginsDir)
+    } catch {
+      return null
+    }
+    if (!candidate) return null
+    const existingFlight = legacyFigmaRepairInFlight.get(candidate.catalogId)
+    if (existingFlight) {
+      const done = await existingFlight
+      if (!done?.plugin) return null
+      return pluginDirectoryHost().refreshDeclaredGrantInPlace(grant, done.plugin)
+    }
+    if (legacyFigmaRepairAttempted.has(candidate.catalogId)) return null
+    legacyFigmaRepairAttempted.add(candidate.catalogId)
+    const work = folderInstallQueue.then(async () => {
+      try {
+        const result = await pluginCatalogHost().repairLegacyFigmaBuiltBundle({
+          id: candidate.catalogId,
+          expectedManifestId: candidate.expectedManifestId,
+        })
+        if (!result?.repaired || !result.plugin) return null
+        return result
+      } catch {
+        return null
+      }
+    })
+    folderInstallQueue = work.then(() => undefined, () => undefined)
+    legacyFigmaRepairInFlight.set(candidate.catalogId, work)
+    let result = null
+    try {
+      result = await work
+    } finally {
+      if (legacyFigmaRepairInFlight.get(candidate.catalogId) === work) {
+        legacyFigmaRepairInFlight.delete(candidate.catalogId)
+      }
+    }
+    if (!result?.repaired || !result.plugin) return null
+    const refreshed = pluginDirectoryHost().refreshDeclaredGrantInPlace(grant, result.plugin)
+    if (!refreshed) return null
+    localPlugins = localPlugins.map(item => (item.grant === grant
+      ? {
+          ...item,
+          name: result.plugin.name,
+          displayName: result.plugin.name,
+          manifestText: refreshed.manifestText,
+        }
+      : item))
+    const target = getWindow()
+    if (target && !target.isDestroyed()) {
+      target.webContents.send('design-desktop:plugins-changed', { changed: true })
+    }
+    return refreshed
+  }
   register('plugins-read', async value => {
     record(value, ['grant', 'paths'])
-    return { status: 'ok', ...await pluginDirectoryHost().read(value.grant, value.paths) }
+    try {
+      return { status: 'ok', ...await pluginDirectoryHost().read(value.grant, value.paths) }
+    } catch (error) {
+      if (error?.code === 'PLUGIN_SOURCE_UNSUPPORTED' || error?.code === 'PLUGIN_FILE_MISSING') {
+        const repaired = await maybeRepairLegacyFigmaGrant(value.grant)
+        if (repaired) {
+          return { status: 'ok', ...await pluginDirectoryHost().read(value.grant, value.paths) }
+        }
+      }
+      throw error
+    }
   }, false)
   register('plugins-read-resources', async value => {
     record(value, ['grant', 'paths'])

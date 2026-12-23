@@ -1,9 +1,10 @@
 // Host-owned official plugin catalog: fixed public sources, bounded list
 // metadata, pinned HTTPS downloads, and atomic installs into a stable folder.
 import { createHash, randomUUID } from 'node:crypto'
-import { lstat, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { renameWithRetry } from './atomic-replace.mjs'
+import { adaptFigmaCatalogPackage } from './figma-catalog-adaptations.mjs'
 import {
   LOCAL_PLUGIN_ENABLE_LIMIT,
   PLUGIN_MANIFEST_BYTES,
@@ -911,13 +912,21 @@ export function createPluginCatalog({
     }
     if (entry.source === 'figma' && !prepared.parsed.sketch && !prepared.parsed.native &&
         !pluginPackageComplete(prepared.parsed, prepared.files)) {
+      adaptFigmaCatalogPackage(prepared.parsed, prepared.files)
+    }
+    if (entry.source === 'figma' && !prepared.parsed.sketch && !prepared.parsed.native &&
+        !pluginPackageComplete(prepared.parsed, prepared.files)) {
       try {
         await materializePluginSourceFallback(prepared.parsed, prepared.files)
       } catch {
         throw catalogError('PLUGIN_CATALOG_UNUSABLE')
       }
     }
-    const { parsed, files } = prepared
+    const committed = await commitPreparedPackage(folderName, prepared.parsed, prepared.files)
+    return { source, id, pluginId: committed.pluginId, name: committed.name }
+  }
+
+  async function commitPreparedPackage(folderName, parsed, files) {
     const pluginsDir = path.join(root, 'plugins')
     await checkExistingPlugins(pluginsDir, folderName, parsed.id)
 
@@ -974,7 +983,8 @@ export function createPluginCatalog({
           await rm(backupPath, { recursive: true, force: true }).catch(() => {})
           movedOld = false
         }
-        return { source, id, pluginId, name }
+        const canonicalRoot = await realpath(targetPath)
+        return { pluginId, name, plugin: { ...scanned.plugins[0], root: canonicalRoot } }
       } catch (error) {
         if (isCatalogError(error)) throw error
         throw catalogError('PLUGIN_CATALOG_UNUSABLE')
@@ -987,5 +997,33 @@ export function createPluginCatalog({
     }
   }
 
-  return { list, install }
+  // Host-owned one-shot repair for legacy unbuilt catalog-figma-<hash16>
+  // installs (for example Include installed before published release asset
+  // fetching landed, #5343). Keyed strictly by the host-owned folder hash and
+  // verified against the installed manifest id before atomic replacement.
+  async function repairLegacyFigmaBuiltBundle({ id, expectedManifestId } = {}) {
+    if (typeof id !== 'string' || !/^figma:[0-9a-f]{16}$/.test(id) ||
+        typeof expectedManifestId !== 'string' || !expectedManifestId.trim()) {
+      return { repaired: false }
+    }
+    let entry
+    try {
+      const loaded = await loadSource('figma')
+      entry = loaded.lookup.get(id)
+    } catch {
+      return { repaired: false }
+    }
+    if (!entry?.githubRepo) return { repaired: false }
+    const expectedId = expectedManifestId.trim()
+    const release = await fetchPublishedRelease(entry.githubRepo, expectedId)
+    if (!release || release.parsed.id !== expectedId || !pluginPackageComplete(release.parsed, release.files)) {
+      return { repaired: false }
+    }
+    const hash16 = id.slice('figma:'.length)
+    const folderName = `catalog-figma-${hash16}`
+    const committed = await commitPreparedPackage(folderName, release.parsed, release.files)
+    return { repaired: true, plugin: committed.plugin }
+  }
+
+  return { list, install, repairLegacyFigmaBuiltBundle }
 }
