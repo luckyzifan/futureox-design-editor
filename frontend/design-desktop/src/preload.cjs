@@ -372,6 +372,7 @@ contextBridge.exposeInMainWorld(
       readResources: value => invoke('plugins-read-resources', value),
       execSync: value => ipcRenderer.sendSync('design-desktop:plugins-exec', value),
       runNative: value => invoke('plugins-native-run', value),
+      cancelNative: value => invoke('plugins-native-cancel', value),
       onNativeHostRequest: callback => subscribe('design-desktop:native-plugin-host-request', callback,
         value => !!value && typeof value === 'object' && !Array.isArray(value) &&
           /^[0-9a-f-]{36}$/.test(value.token) && typeof value.id === 'string' && typeof value.method === 'string' &&

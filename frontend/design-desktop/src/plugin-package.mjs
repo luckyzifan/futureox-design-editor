@@ -1,4 +1,4 @@
-import { lstat, mkdir, mkdtemp, open, readdir, realpath, rm } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, open, readdir, realpath, rm, writeFile } from 'node:fs/promises'
 import { closeSync, constants, fstatSync, lstatSync, openSync, readFileSync, readSync, realpathSync, statSync, watch } from 'node:fs'
 import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
@@ -862,6 +862,147 @@ export async function installLocalPluginFolder(sourcePath, { profileRoot } = {})
     }
   } finally {
     if (stagingRoot) await rm(stagingRoot, { recursive: true, force: true }).catch(() => {})
+  }
+}
+
+const ARCHIVE_INSTALL_EXTENSION_RE = /\.(?:zip|figma)$/i
+
+function safeArchiveInstallPath(relative) {
+  if (typeof relative !== 'string' || relative.length < 1 || relative.length > 512 ||
+      relative.includes('\\') || /[\u0000-\u001f\u007f]/.test(relative)) {
+    throw new Error('Invalid plugin archive path')
+  }
+  const parts = relative.split('/')
+  if (parts.some(part => !part || part === '.' || part === '..' || part === '__proto__')) {
+    throw new Error('Invalid plugin archive path')
+  }
+  return parts.join('/')
+}
+
+function addArchiveInstallFile(files, relative, bytes, executable = false) {
+  const safe = safeArchiveInstallPath(relative)
+  if (files.has(safe)) throw new Error('Duplicate plugin archive path')
+  files.set(safe, { bytes: Buffer.from(bytes), executable })
+}
+
+function prepareLocalArchiveInstall(entries) {
+  const manifests = [...entries.keys()].filter(entry => entry === 'manifest.json' || entry.endsWith('/manifest.json'))
+  if (manifests.length !== 1) throw new Error('Plugin archive must contain one manifest.json')
+  const manifestPath = manifests[0]
+  const manifestBuf = entries.get(manifestPath)
+  if (manifestBuf.length > PLUGIN_MANIFEST_BYTES || manifestBuf.includes(0)) throw new Error('Invalid plugin manifest')
+  const manifestText = manifestBuf.toString('utf8')
+  const parsed = parseDeclaredPluginManifest(manifestText, { manifestPath })
+  const archiveRoot = manifestPath.slice(0, -'manifest.json'.length)
+  const sketchBundle = parsed.sketch && (manifestPath === 'Contents/Sketch/manifest.json' || manifestPath.endsWith('/Contents/Sketch/manifest.json'))
+  const files = new Map()
+  addArchiveInstallFile(files, sketchBundle ? 'Contents/Sketch/manifest.json' : 'manifest.json', manifestBuf)
+  if (parsed.native) {
+    const declaredPaths = new Set(Object.values(parsed.executables))
+    for (const [fullPath, buf] of entries) {
+      if (!fullPath.startsWith(archiveRoot) || fullPath === manifestPath) continue
+      const rel = fullPath.slice(archiveRoot.length)
+      if (!declaredPaths.has(rel)) continue
+      if (files.has(rel) || buf.length <= 0 || buf.length > NATIVE_PLUGIN_EXECUTABLE_BYTES) {
+        throw new Error('Invalid native plugin executable')
+      }
+      addArchiveInstallFile(files, rel, buf, true)
+    }
+    for (const rel of declaredPaths) {
+      if (!files.has(rel)) throw new Error('Native plugin archive is missing a declared executable')
+    }
+  } else if (parsed.sketch) {
+    const sketchPrefix = sketchBundle ? manifestPath.slice(0, -'manifest.json'.length) : archiveRoot
+    const debugSourceMaps = createSketchDebugSourceMapBudget()
+    let resourceCount = 0
+    let resourceBytes = 0
+    for (const [fullPath, buf] of entries) {
+      if (fullPath === manifestPath) continue
+      const resource = sketchBundleResourceName(manifestPath, fullPath)
+      if (resource) {
+        if (debugSourceMaps.tryExclude(resource, buf)) continue
+        if (files.has(`Contents/Resources/${resource}`) || buf.length > PLUGIN_SKETCH_RESOURCE_FILE_BYTES) {
+          throw new Error('Invalid Sketch plugin resource')
+        }
+        if (resourceCount >= PLUGIN_SKETCH_RESOURCES || resourceBytes + buf.length > PLUGIN_SKETCH_RESOURCE_BYTES) {
+          throw new Error('Sketch plugin resources exceed the host limit')
+        }
+        resourceCount += 1
+        resourceBytes += buf.length
+        addArchiveInstallFile(files, `Contents/Resources/${resource}`, buf)
+        continue
+      }
+      if (!fullPath.startsWith(sketchPrefix) || buf.includes(0)) continue
+      const rel = fullPath.slice(sketchPrefix.length)
+      let normalized
+      try { normalized = pluginRelativeParts(rel, false, true).join('/') } catch { continue }
+      addArchiveInstallFile(files, `${sketchBundle ? 'Contents/Sketch/' : ''}${normalized}`, buf)
+    }
+  } else {
+    for (const [fullPath, buf] of entries) {
+      if (fullPath === manifestPath || !fullPath.startsWith(archiveRoot)) continue
+      const rel = fullPath.slice(archiveRoot.length)
+      if (!rel) continue
+      addArchiveInstallFile(files, rel, buf)
+    }
+  }
+  if (files.size > LOCAL_PLUGIN_INSTALL_FILES) throw new Error('Plugin archive has too many files')
+  let totalBytes = 0
+  for (const file of files.values()) {
+    totalBytes += file.bytes.length
+    if (totalBytes > LOCAL_PLUGIN_INSTALL_BYTES) throw new Error('Plugin archive is too large')
+  }
+  return { parsed, files }
+}
+
+/**
+ * Extract one user-selected plugin archive into `<profileRoot>/plugins`
+ * atomically. The archive is validated and materialized into a bounded staging
+ * folder before the same install/update commit path used by folder installs.
+ */
+export async function installLocalPluginArchive(sourcePath, { profileRoot } = {}) {
+  if (typeof sourcePath !== 'string' || !sourcePath || typeof profileRoot !== 'string' || !profileRoot.trim()) {
+    throw pluginFolderInstallError('PLUGIN_INSTALL_FAILED', PLUGIN_FOLDER_INSTALL_FAILED_MESSAGE)
+  }
+  const root = path.resolve(profileRoot)
+  let stageRoot = null
+  try {
+    let real
+    let prepared
+    try {
+      const archive = await readArchiveFileBytes(sourcePath)
+      real = archive.real
+      prepared = prepareLocalArchiveInstall(extractPluginEntries(archive.bytes, true))
+    } catch (error) {
+      if (isPluginFolderInstallError(error)) throw error
+      throw pluginFolderInstallError('PLUGIN_INSTALL_INVALID', PLUGIN_FOLDER_INSTALL_INVALID_MESSAGE)
+    }
+    const strippedName = path.basename(real).replace(ARCHIVE_INSTALL_EXTENSION_RE, '')
+    const sourceBase = safePluginInstallBaseName(
+      path.join(path.dirname(real), strippedName || path.basename(real)),
+      { explicitId: prepared.parsed.id, name: prepared.parsed.name },
+    )
+    try {
+      await mkdir(root, { recursive: true, mode: 0o700 })
+      stageRoot = await mkdtemp(path.join(root, LOCAL_PLUGIN_INSTALL_TEMP_PREFIX))
+      const sourceFolder = path.join(stageRoot, sourceBase)
+      await mkdir(sourceFolder, { recursive: true, mode: 0o700 })
+      for (const [relative, file] of prepared.files) {
+        const destination = path.join(sourceFolder, ...relative.split('/'))
+        const rel = path.relative(sourceFolder, destination)
+        if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) {
+          throw pluginFolderInstallError('PLUGIN_INSTALL_INVALID', PLUGIN_FOLDER_INSTALL_INVALID_MESSAGE)
+        }
+        await mkdir(path.dirname(destination), { recursive: true, mode: 0o700 })
+        await writeFile(destination, file.bytes, { flag: 'wx', mode: file.executable ? 0o700 : 0o600 })
+      }
+      return await installLocalPluginFolder(sourceFolder, { profileRoot })
+    } catch (error) {
+      if (isPluginFolderInstallError(error)) throw error
+      throw pluginFolderInstallError('PLUGIN_INSTALL_FAILED', PLUGIN_FOLDER_INSTALL_FAILED_MESSAGE)
+    }
+  } finally {
+    if (stageRoot) await rm(stageRoot, { recursive: true, force: true }).catch(() => {})
   }
 }
 
@@ -2103,6 +2244,7 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
         manifest: entry.parsed, platformKey, executableBytes, executableName,
         policyPath: nativePolicyPath, input,
         services: { storagePath: nativeStoragePath, ...services },
+        signal: services.signal ?? null,
       })
     },
     /** Host-owned network allowlist derived strictly from the admitted manifest. */
