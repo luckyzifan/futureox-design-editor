@@ -386,23 +386,32 @@ function backdropLayers(canvas: HTMLCanvasElement): Backdrop[] {
   }
   return layers
 }
-function compositeRgb(pixel: ArrayLike<number>, layers: readonly Backdrop[]): [number, number, number] {
-  let alpha = pixel[3] / 255, rgb = [pixel[0] * alpha, pixel[1] * alpha, pixel[2] * alpha]
+function compositeRgb(pixel: ArrayLike<number>, layers: readonly Backdrop[], offset = 0): [number, number, number] {
+  let alpha = pixel[offset + 3]! / 255
+  let r = pixel[offset]! * alpha, g = pixel[offset + 1]! * alpha, b = pixel[offset + 2]! * alpha
   for (const layer of layers) {
     if (alpha >= 1) break
     const weight = (1 - alpha) * layer.a
-    rgb = rgb.map((value, index) => value + layer.rgb[index] * weight)
+    r += layer.rgb[0] * weight
+    g += layer.rgb[1] * weight
+    b += layer.rgb[2] * weight
     alpha += weight
   }
+  const backdrop = 255 * (1 - alpha)
   return [
-    Math.max(0, Math.min(255, rgb[0] + 255 * (1 - alpha))),
-    Math.max(0, Math.min(255, rgb[1] + 255 * (1 - alpha))),
-    Math.max(0, Math.min(255, rgb[2] + 255 * (1 - alpha))),
+    Math.max(0, Math.min(255, r + backdrop)),
+    Math.max(0, Math.min(255, g + backdrop)),
+    Math.max(0, Math.min(255, b + backdrop)),
   ]
 }
-function compositeHex(pixel: ArrayLike<number>, layers: readonly Backdrop[]) {
-  const rgb = compositeRgb(pixel, layers)
-  return '#' + rgb.map(value => Math.round(value).toString(16).padStart(2, '0')).join('')
+const HEX_BYTE = Array.from({ length: 256 }, (_, value) => value.toString(16).padStart(2, '0'))
+const hexByte = (value: number) => {
+  const rounded = Math.round(value)
+  return rounded >= 0 && rounded <= 255 ? HEX_BYTE[rounded]! : rounded.toString(16).padStart(2, '0')
+}
+function compositeHex(pixel: ArrayLike<number>, layers: readonly Backdrop[], offset = 0) {
+  const rgb = compositeRgb(pixel, layers, offset)
+  return '#' + hexByte(rgb[0]) + hexByte(rgb[1]) + hexByte(rgb[2])
 }
 function pixelColor(pixel: ArrayLike<number>, canvas: HTMLCanvasElement, documentSpace?: string) {
   if (documentSpace === 'display-p3') {
@@ -455,7 +464,7 @@ function publishedGridFromHit(hit: NonNullable<ReturnType<typeof locatePublished
   const radius = (span - 1) >> 1
   const pixels = readDeviceBlock(hit.canvas, hit.ix - radius, hit.iy - radius, span, span)
   const layers = backdropLayers(hit.canvas)
-  return Array.from({ length: span * span }, (_, index) => compositeHex(pixels.subarray(index * 4, index * 4 + 4), layers))
+  return Array.from({ length: span * span }, (_, index) => compositeHex(pixels, layers, index * 4))
 }
 
 async function contentPlaneCaptureGrid(hit: NonNullable<ReturnType<typeof locatePublished>>, reader: NonNullable<ReturnType<typeof contentPlane>>, x: number, y: number, span: number): Promise<string[] | null> {
@@ -484,7 +493,7 @@ async function contentPlaneCaptureGrid(hit: NonNullable<ReturnType<typeof locate
     if (capture?.bitmap && typeof capture.bitmap.close === 'function') capture.bitmap.close()
   }
   const layers = backdropLayers(hit.canvas)
-  return Array.from({ length: span * span }, (_, index) => compositeHex(pixels.subarray(index * 4, index * 4 + 4), layers))
+  return Array.from({ length: span * span }, (_, index) => compositeHex(pixels, layers, index * 4))
 }
 
 async function contentPlanePixelGrid(hit: NonNullable<ReturnType<typeof locatePublished>>, reader: NonNullable<ReturnType<typeof contentPlane>>, span: number): Promise<string[]> {
@@ -507,7 +516,7 @@ async function contentPlanePixelGrid(hit: NonNullable<ReturnType<typeof locatePu
     }
   }
   const layers = backdropLayers(hit.canvas)
-  return Array.from({ length: span * span }, (_, index) => compositeHex(pixels.subarray(index * 4, index * 4 + 4), layers))
+  return Array.from({ length: span * span }, (_, index) => compositeHex(pixels, layers, index * 4))
 }
 
 /** Magnified published pixels around the pointer. The center cell is the sampled pixel. */

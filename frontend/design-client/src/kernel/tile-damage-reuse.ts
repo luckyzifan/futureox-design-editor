@@ -691,7 +691,7 @@ function collectRelevantSceneEntries(
         b = unionBounds([b, ink.bounds])
       }
     }
-    if (![b.x, b.y, b.width, b.height].every(Number.isFinite)) return null
+    if (!Number.isFinite(b.x) || !Number.isFinite(b.y) || !Number.isFinite(b.width) || !Number.isFinite(b.height)) return null
     return b
   }
 
@@ -857,11 +857,13 @@ export function computeLocalizedDocumentDamage(
     return null
   }
 
-  for (const key of new Set([...Object.keys(prevDoc), ...Object.keys(nextDoc)])) {
-    if (allowedRootDiffKeys.has(key)) continue
-    const left = (prevDoc as unknown as Record<string, unknown>)[key]
-    const right = (nextDoc as unknown as Record<string, unknown>)[key]
-    if (left !== right && !equalValue(left, right)) return null
+  for (const document of [prevDoc, nextDoc]) {
+    for (const key in document) {
+      if (!Object.hasOwn(document, key) || allowedRootDiffKeys.has(key)) continue
+      const left = (prevDoc as unknown as Record<string, unknown>)[key]
+      const right = (nextDoc as unknown as Record<string, unknown>)[key]
+      if (left !== right && !equalValue(left, right)) return null
+    }
   }
 
   const prevPage = prevDoc.pages.find(page => page.id === pageId)
@@ -909,8 +911,9 @@ export function computeLocalizedDocumentDamage(
         if (!cn || !nn || hasMaskSemantic(cn) || hasMaskSemantic(nn)) return null
       }
       for (const cid of displaced) changedIds.push(cid)
-      childOrderOnly = Object.keys(prevNode).length === Object.keys(nextNode).length &&
-        Object.keys(nextNode).every(k => k === 'children' || Object.is(prevNode[k as keyof DesignNode], nextNode[k as keyof DesignNode]))
+      const prevKeys = Object.keys(prevNode), nextKeys = Object.keys(nextNode)
+      childOrderOnly = prevKeys.length === nextKeys.length &&
+        nextKeys.every(k => k === 'children' || Object.is(prevNode[k as keyof DesignNode], nextNode[k as keyof DesignNode]))
     }
     if (childOrderOnly || equalValue(prevNode, nextNode)) continue
     changedIds.push(id)
@@ -1049,20 +1052,11 @@ export function tileOutsideDamage(
     damageWorld.width < 0 ||
     damageWorld.height < 0 ||
     margin < 0 ||
-    ![
-      tile.x,
-      tile.y,
-      tile.width,
-      tile.height,
-      tile.zoom,
-      phaseX,
-      phaseY,
-      margin,
-      damageWorld.x,
-      damageWorld.y,
-      damageWorld.width,
-      damageWorld.height,
-    ].every(Number.isFinite)
+    !Number.isFinite(tile.x) || !Number.isFinite(tile.y) ||
+    !Number.isFinite(tile.width) || !Number.isFinite(tile.height) ||
+    !Number.isFinite(tile.zoom) || !Number.isFinite(phaseX) || !Number.isFinite(phaseY) ||
+    !Number.isFinite(margin) || !Number.isFinite(damageWorld.x) || !Number.isFinite(damageWorld.y) ||
+    !Number.isFinite(damageWorld.width) || !Number.isFinite(damageWorld.height)
   ) {
     return false
   }
@@ -1071,7 +1065,7 @@ export function tileOutsideDamage(
   const tileTop = (tile.y - phaseY - margin) / tile.zoom
   const tileRight = tileLeft + (tile.width + 2 * margin) / tile.zoom
   const tileBottom = tileTop + (tile.height + 2 * margin) / tile.zoom
-  if (![tileLeft, tileTop, tileRight, tileBottom].every(Number.isFinite)) return false
+  if (!Number.isFinite(tileLeft) || !Number.isFinite(tileTop) || !Number.isFinite(tileRight) || !Number.isFinite(tileBottom)) return false
 
   const damageRight = damageWorld.x + damageWorld.width
   const damageBottom = damageWorld.y + damageWorld.height

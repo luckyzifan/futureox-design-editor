@@ -208,6 +208,29 @@ export function lastKeyframeAtOrBefore<T extends { timeMs: number }>(keys: reado
 }
 
 /** Deterministic easing sampler matching design-kernel/src/animation.rs (exact analytical spring & 48-step cubic). */
+function cubicEaseCurve(a: number, b: number, t: number) {
+  const q = 1 - t
+  return 3 * q * q * t * a + 3 * q * t * t * b + t * t * t
+}
+function springEaseCurve(omega: number, zeta: number, velocity: number, t: number) {
+  let displacement: number
+  if (Math.abs(zeta - 1) < 1e-7) {
+    displacement = (-1 + (velocity - omega) * t) * Math.exp(-omega * t)
+  } else if (zeta < 1) {
+    const wd = omega * Math.sqrt(1 - zeta * zeta)
+    displacement =
+      Math.exp(-omega * zeta * t) *
+      (-Math.cos(wd * t) + ((velocity - zeta * omega) / wd) * Math.sin(wd * t))
+  } else {
+    const q = Math.sqrt(zeta * zeta - 1)
+    const r1 = -omega / (zeta + q)
+    const r2 = -omega * (zeta + q)
+    const a = (velocity + r2) / (r1 - r2)
+    displacement = a * Math.exp(r1 * t) + (-1 - a) * Math.exp(r2 * t)
+  }
+  return 1 + displacement
+}
+
 export function sampleEasing(easing: Easing, progress: number, durationMs = 1000): number {
   if (!Number.isFinite(progress) || progress <= 0) return 0
   if (progress >= 1) return 1
@@ -215,18 +238,14 @@ export function sampleEasing(easing: Easing, progress: number, durationMs = 1000
   if (easing.kind === 'hold') return 0
   if (easing.kind === 'named') return sampleNamedEasing(easing.name, progress)
   if (easing.kind === 'cubic') {
-    const curve = (a: number, b: number, t: number) => {
-      const q = 1 - t
-      return 3 * q * q * t * a + 3 * q * t * t * b + t * t * t
-    }
     let lo = 0
     let hi = 1
     for (let i = 0; i < 48; i++) {
       const mid = (lo + hi) * 0.5
-      if (curve(easing.x1, easing.x2, mid) < progress) lo = mid
+      if (cubicEaseCurve(easing.x1, easing.x2, mid) < progress) lo = mid
       else hi = mid
     }
-    return curve(easing.y1, easing.y2, (lo + hi) * 0.5)
+    return cubicEaseCurve(easing.y1, easing.y2, (lo + hi) * 0.5)
   }
   if (easing.kind !== 'spring') return progress
   const mass = Math.max(0.0001, easing.mass)
@@ -237,29 +256,11 @@ export function sampleEasing(easing: Easing, progress: number, durationMs = 1000
   if (!(Number.isFinite(seconds) && seconds > 0)) return 1
   const omega = Math.sqrt(stiffness / mass)
   const zeta = damping / (2 * Math.sqrt(stiffness * mass))
-  const curve = (t: number) => {
-    let displacement: number
-    if (Math.abs(zeta - 1) < 1e-7) {
-      displacement = (-1 + (velocity - omega) * t) * Math.exp(-omega * t)
-    } else if (zeta < 1) {
-      const wd = omega * Math.sqrt(1 - zeta * zeta)
-      displacement =
-        Math.exp(-omega * zeta * t) *
-        (-Math.cos(wd * t) + ((velocity - zeta * omega) / wd) * Math.sin(wd * t))
-    } else {
-      const q = Math.sqrt(zeta * zeta - 1)
-      const r1 = -omega / (zeta + q)
-      const r2 = -omega * (zeta + q)
-      const a = (velocity + r2) / (r1 - r2)
-      displacement = a * Math.exp(r1 * t) + (-1 - a) * Math.exp(r2 * t)
-    }
-    return 1 + displacement
-  }
   // Spring physics has not necessarily settled at the fixed segment end.
   // Add the missing end offset linearly so the curve stays continuous through
   // the final sample and still lands exactly on the target (mirrors Rust).
-  const end = curve(seconds)
-  return curve(progress * seconds) + progress * (1 - end)
+  const end = springEaseCurve(omega, zeta, velocity, seconds)
+  return springEaseCurve(omega, zeta, velocity, progress * seconds) + progress * (1 - end)
 }
 
 /** Sample (t, y) curve points for SVG easing visualization and CSS linear() / Lottie baking. */
@@ -662,9 +663,10 @@ export function validateMotionPath(path: MotionPath): boolean {
   const validCoord = (v: unknown) => typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= 1e7
   for (const pt of path.points) {
     if (!pt || !validCoord(pt.x) || !validCoord(pt.y)) return false
-    for (const opt of [pt.inX, pt.inY, pt.outX, pt.outY]) {
-      if (opt !== undefined && !validCoord(opt)) return false
-    }
+    if (pt.inX !== undefined && !validCoord(pt.inX)) return false
+    if (pt.inY !== undefined && !validCoord(pt.inY)) return false
+    if (pt.outX !== undefined && !validCoord(pt.outX)) return false
+    if (pt.outY !== undefined && !validCoord(pt.outY)) return false
   }
   return true
 }

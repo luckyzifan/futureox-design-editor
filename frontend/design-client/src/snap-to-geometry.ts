@@ -1,4 +1,4 @@
-import { apply, multiply } from './geometry'
+import { multiply } from './geometry'
 import type { CurveCommand, DesignDocument, DesignNode, Matrix, Point } from './model'
 
 export type GeometrySnapKind = 'vertex' | 'corner' | 'center'
@@ -24,16 +24,6 @@ function commandEndpoint(command: CurveCommand): [number, number] | null {
   // Only extract on-curve anchor endpoints from quad/cubic commands, never off-curve handles (#4944).
   if ('quad' in command) return command.quad.length >= 4 ? [command.quad[2], command.quad[3]] : null
   return command.cubic.length >= 6 ? [command.cubic[4], command.cubic[5]] : null
-}
-
-function commandPoints(commands: readonly CurveCommand[] | undefined): Point[] {
-  if (!commands) return []
-  const points: Point[] = []
-  for (const command of commands) {
-    const endpoint = commandEndpoint(command)
-    if (endpoint) points.push({ x: endpoint[0], y: endpoint[1] })
-  }
-  return points
 }
 
 function commandPointCount(commands: readonly CurveCommand[] | undefined): number {
@@ -118,19 +108,20 @@ export function geometrySnapCandidates(
   if (!page) return []
   const out: GeometryCandidate[] = []
   const seen = new Map<string, number>()
-  const push = (matrix: Matrix, point: Point, kind: GeometrySnapKind) => {
-    if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return
-    const mapped = apply(matrix, point)
-    if (!Number.isFinite(mapped.x) || !Number.isFinite(mapped.y)) return
-    const key = `${mapped.x.toFixed(6)},${mapped.y.toFixed(6)}`
+  const push = (matrix: Matrix, px: number, py: number, kind: GeometrySnapKind) => {
+    if (!Number.isFinite(px) || !Number.isFinite(py)) return
+    const x = matrix[0] * px + matrix[2] * py + matrix[4]
+    const y = matrix[1] * px + matrix[3] * py + matrix[5]
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return
+    const key = `${x.toFixed(6)},${y.toFixed(6)}`
     const existingIndex = seen.get(key)
     if (existingIndex !== undefined) {
-      if (KIND_RANK[kind] < KIND_RANK[out[existingIndex].kind]) out[existingIndex] = { point: mapped, kind }
+      if (KIND_RANK[kind] < KIND_RANK[out[existingIndex].kind]) out[existingIndex] = { point: { x, y }, kind }
       return
     }
     if (out.length >= limit) return
     seen.set(key, out.length)
-    out.push({ point: mapped, kind })
+    out.push({ point: { x, y }, kind })
   }
   const lookup = createMatrixLookup(doc, parents)
   const stack: MatrixStackEntry[] = page.children.map(id => ({
@@ -145,15 +136,17 @@ export function geometrySnapCandidates(
     const resolved = lookup(id, entry)
     if (!resolved) continue
     const matrix = resolved.matrix
-    for (const corner of [{ x: 0, y: 0 }, { x: node.width, y: 0 }, { x: node.width, y: node.height }, { x: 0, y: node.height }])
-      push(matrix, corner, 'corner')
-    push(matrix, { x: node.width / 2, y: node.height / 2 }, 'center')
-    if (node.network) for (const vertex of node.network.vertices) push(matrix, vertex, 'vertex')
+    push(matrix, 0, 0, 'corner')
+    push(matrix, node.width, 0, 'corner')
+    push(matrix, node.width, node.height, 'corner')
+    push(matrix, 0, node.height, 'corner')
+    push(matrix, node.width / 2, node.height / 2, 'center')
+    if (node.network) for (const vertex of node.network.vertices) push(matrix, vertex.x, vertex.y, 'vertex')
     if (node.vectorGeometry) {
-      for (const point of commandPoints(node.vectorGeometry.fill)) push(matrix, point, 'vertex')
-      for (const point of commandPoints(node.vectorGeometry.stroke)) push(matrix, point, 'vertex')
+      forEachCommandPoint(node.vectorGeometry.fill, (x, y) => push(matrix, x, y, 'vertex'))
+      forEachCommandPoint(node.vectorGeometry.stroke, (x, y) => push(matrix, x, y, 'vertex'))
       if (node.vectorGeometry.cornerSource?.network)
-        for (const vertex of node.vectorGeometry.cornerSource.network.vertices) push(matrix, vertex, 'vertex')
+        for (const vertex of node.vectorGeometry.cornerSource.network.vertices) push(matrix, vertex.x, vertex.y, 'vertex')
     }
     // Once the public candidate limit is reached, no later node can contribute.
     if (out.length >= limit) break
@@ -322,7 +315,9 @@ export function nearestGeometrySnap(options: GeometrySnapOptions): GeometrySnap 
       const [minX, minY, maxX, maxY] = geometry.bounds
       let wx0 = Infinity, wy0 = Infinity, wx1 = -Infinity, wy1 = -Infinity
       let finite = true
-      for (const [px, py] of [[minX, minY], [maxX, minY], [maxX, maxY], [minX, maxY]]) {
+      for (let corner = 0; corner < 4; corner++) {
+        const px = corner === 1 || corner === 2 ? maxX : minX
+        const py = corner >= 2 ? maxY : minY
         const wx = matrix[0] * px + matrix[2] * py + matrix[4]
         const wy = matrix[1] * px + matrix[3] * py + matrix[5]
         if (!Number.isFinite(wx) || !Number.isFinite(wy)) { finite = false; break }

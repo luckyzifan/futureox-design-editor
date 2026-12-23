@@ -101,16 +101,21 @@ function isAbsolutePlatformPath(candidate, platform) {
 }
 
 const ffmpegProbeCache = new Map()
-function defaultExecutableCheck(candidate, platform) {
+const ffmpegProbePending = new Map()
+function executableStamp(candidate, platform) {
   let info
   try {
     info = statSync(candidate)
-    if (!info.isFile()) return false
+    if (!info.isFile()) return null
     if (platform !== 'win32') accessSync(candidate, fsConstants.X_OK)
   } catch {
-    return false
+    return null
   }
-  const stamp = `${info.size}:${info.mtimeMs}`
+  return `${info.size}:${info.mtimeMs}`
+}
+function defaultExecutableCheck(candidate, platform) {
+  const stamp = executableStamp(candidate, platform)
+  if (stamp === null) return false
   const cached = ffmpegProbeCache.get(candidate)
   if (cached && cached.stamp === stamp) return cached.ok
   try {
@@ -123,6 +128,27 @@ function defaultExecutableCheck(candidate, platform) {
     ffmpegProbeCache.set(candidate, { stamp, ok: false })
     return false
   }
+}
+async function defaultExecutableCheckAsync(candidate, platform) {
+  const stamp = executableStamp(candidate, platform)
+  if (stamp === null) return false
+  const cached = ffmpegProbeCache.get(candidate)
+  if (cached && cached.stamp === stamp) return cached.ok
+  const key = `${candidate}\0${stamp}`
+  const pending = ffmpegProbePending.get(key)
+  if (pending) return pending
+  let probe
+  probe = run(candidate, ['-version'], { timeout: 2500, windowsHide: true }).then(
+    () => true,
+    () => false,
+  ).then(ok => {
+    ffmpegProbeCache.set(candidate, { stamp, ok })
+    return ok
+  }).finally(() => {
+    if (ffmpegProbePending.get(key) === probe) ffmpegProbePending.delete(key)
+  })
+  ffmpegProbePending.set(key, probe)
+  return probe
 }
 
 export function trustedStandardFfmpegPaths(platform = process.platform) {
@@ -177,6 +203,47 @@ export function resolveBundledFfmpegPath({
   if (!packaged) {
     const found = lookupOnPath(name, env ?? {}, check)
     if (found) return { path: found, source: 'path' }
+  }
+  return { path: null, source: 'missing' }
+}
+
+export async function resolveBundledFfmpegPathAsync({
+  packaged,
+  resourcesPath,
+  resourcesRoot,
+  platform = process.platform,
+  env = process.env,
+  exists,
+  isExecutable,
+} = {}) {
+  const name = ffmpegExecutableName(platform)
+  const check = isExecutable
+    ? async candidate => Boolean(await isExecutable(candidate))
+    : exists
+      ? async candidate => Boolean(await exists(candidate))
+      : candidate => defaultExecutableCheckAsync(candidate, platform)
+  const root = packaged ? resourcesPath : resourcesRoot
+  if (typeof root === 'string' && root) {
+    const bundled = path.join(root, 'bin', name)
+    if (await check(bundled)) return { path: bundled, source: 'bundled' }
+  }
+  const hostOverride = typeof env?.FUTUREOX_FFMPEG_PATH === 'string' ? env.FUTUREOX_FFMPEG_PATH.trim() : ''
+  if (hostOverride) {
+    if (isAbsolutePlatformPath(hostOverride, platform) && await check(hostOverride)) {
+      return { path: hostOverride, source: 'host-env' }
+    }
+    return { path: null, source: 'missing' }
+  }
+  for (const standardPath of trustedStandardFfmpegPaths(platform)) {
+    if (await check(standardPath)) return { path: standardPath, source: 'host-standard' }
+  }
+  if (!packaged) {
+    const pathEnv = env?.PATH || env?.Path || ''
+    for (const directory of pathEnv.split(path.delimiter)) {
+      if (!directory) continue
+      const candidate = path.join(directory, name)
+      if (await check(candidate)) return { path: candidate, source: 'path' }
+    }
   }
   return { path: null, source: 'missing' }
 }
@@ -435,13 +502,17 @@ export function createVideoEncoder({ getSidecar, resolvePath }) {
   return {
     status() {
       const resolved = resolvePath()
+      if (resolved && typeof resolved.then === 'function') {
+        return resolved.then(value => ({ status: 'ok', available: Boolean(value.path), source: value.source }))
+      }
       return { status: 'ok', available: Boolean(resolved.path), source: resolved.source }
     },
     async decodeAudio(value) {
       if (decoding) return { status: 'error', code: 'BUSY', message: 'Another audio source is already being decoded' }
       decoding = true
       try {
-        return await decodeMotionAudio(resolvePath().path, value)
+        const resolved = await Promise.resolve(resolvePath())
+        return await decodeMotionAudio(resolved.path, value)
       } catch (error) {
         return { status: 'error', code: error.code || 'AUDIO_DECODE_FAILED', message: 'Could not decode motion audio' }
       } finally { decoding = false }
@@ -450,7 +521,7 @@ export function createVideoEncoder({ getSidecar, resolvePath }) {
       if (active) return { status: 'error', code: 'BUSY', message: 'Another video encode is already running' }
       active = true
       try {
-        const resolved = resolvePath()
+        const resolved = await Promise.resolve(resolvePath())
         if (!resolved.path) throw fail('FFMPEG_UNAVAILABLE', 'Bundled FFmpeg is not installed')
         if (!value || typeof value !== 'object' || Array.isArray(value)) throw fail('INVALID_REQUEST', 'Invalid video encode request')
         const extra = Object.keys(value).filter(key => !['format', 'fps', 'frames', 'audio'].includes(key))
@@ -478,7 +549,7 @@ export function createVideoEncoder({ getSidecar, resolvePath }) {
 export function registerVideoEncode(ipcMain, { packaged, resourcesPath, resourcesRoot, getSidecar, assertSender }) {
   const encoder = createVideoEncoder({
     getSidecar,
-    resolvePath: () => resolveBundledFfmpegPath({
+    resolvePath: () => resolveBundledFfmpegPathAsync({
       packaged: typeof packaged === 'function' ? packaged() : packaged,
       resourcesPath: typeof resourcesPath === 'function' ? resourcesPath() : resourcesPath,
       resourcesRoot,

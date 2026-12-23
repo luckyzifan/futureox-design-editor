@@ -78,6 +78,7 @@ const STYLE_TRAILING_TOKENS = [
   'ExtraLight', 'UltraLight', 'Hairline', 'Medium', 'Regular', 'Normal', 'Roman',
   'Book', 'Black', 'Heavy', 'Bold', 'Light', 'Thin', 'Italic', 'Oblique',
 ]
+const STYLE_TRAILING_TOKENS_LOWER = STYLE_TRAILING_TOKENS.map(token => token.toLowerCase())
 
 /**
  * Splits a combined display string (such as `"Poppins SemiBold Italic"` or `"Custom Sans Bold"`)
@@ -102,8 +103,10 @@ export function splitFamilyAndStyle(
       italic: parsed.italic,
     }
   }
-  for (const suffix of STYLE_TRAILING_TOKENS) {
-    if (trimmed.length > suffix.length + 1 && trimmed.toLowerCase().endsWith(` ${suffix.toLowerCase()}`)) {
+  const trimmedLower = trimmed.toLowerCase()
+  for (let index = 0; index < STYLE_TRAILING_TOKENS.length; index++) {
+    const suffix = STYLE_TRAILING_TOKENS[index]!
+    if (trimmed.length > suffix.length + 1 && trimmedLower.endsWith(` ${STYLE_TRAILING_TOKENS_LOWER[index]}`)) {
       const baseFamily = trimmed.slice(0, trimmed.length - suffix.length - 1).trim()
       if (baseFamily) {
         const parsed = parseFontStyle(suffix)
@@ -121,7 +124,7 @@ export function splitFamilyAndStyle(
     const psTail = postscript.slice(dash + 1)
     if (psTail && recognizedFontStyle(psTail)) {
       const parsed = parseFontStyle(psTail)
-      if (trimmed.toLowerCase().endsWith(` ${psTail.toLowerCase()}`)) {
+      if (trimmedLower.endsWith(` ${psTail.toLowerCase()}`)) {
         const baseFamily = trimmed.slice(0, trimmed.length - psTail.length - 1).trim()
         if (baseFamily) {
           return { family: baseFamily, style: psTail, weight: parsed.weight ?? 400, italic: parsed.italic }
@@ -141,11 +144,11 @@ function aliasesForFamily(key: string): string[] {
 
 const EN_COLLATOR = new Intl.Collator('en')
 
+const sourceRank = (s: UnifiedFontStyleOption['source']) => (s === 'document' ? 0 : s === 'builtin' ? 1 : 2)
 function sortStyles(styles: UnifiedFontStyleOption[]): UnifiedFontStyleOption[] {
   return [...styles].sort((a, b) => {
     if (a.weight !== b.weight) return a.weight - b.weight
     if (a.italic !== b.italic) return Number(a.italic) - Number(b.italic)
-    const sourceRank = (s: UnifiedFontStyleOption['source']) => (s === 'document' ? 0 : s === 'builtin' ? 1 : 2)
     if (sourceRank(a.source) !== sourceRank(b.source)) return sourceRank(a.source) - sourceRank(b.source)
     return EN_COLLATOR.compare(a.label, b.label)
   })

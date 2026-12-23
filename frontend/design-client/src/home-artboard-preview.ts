@@ -136,18 +136,24 @@ export async function renderDocumentRegionPng(
   pageId: string,
   bounds: { x: number; y: number; width: number; height: number },
   scale: number,
+  signal?: AbortSignal,
 ): Promise<Uint8Array | undefined> {
-  if (![bounds.x, bounds.y, bounds.width, bounds.height, scale].every(Number.isFinite) ||
+  if (signal?.aborted || ![bounds.x, bounds.y, bounds.width, bounds.height, scale].every(Number.isFinite) ||
       bounds.width <= 0 || bounds.height <= 0 || scale <= 0 || scale > 4) return
   await initializeKernelModule()
-  const bytes = renderRegionPngSync(serializeDocumentJson(document), JSON.stringify({
+  if (signal?.aborted) return
+  const documentJson = serializeDocumentJson(document)
+  const requestJson = JSON.stringify({
     pageId,
     bounds,
     scale,
     rasterProfile: document.rasterProfile ?? 'analytic',
     bitDepth: 8,
-  }))
-  if (bytes.byteLength < 32 || bytes.byteLength > 4_194_304) return
+  })
+  const bytes = typeof Worker === 'function'
+    ? await renderInWorker(documentJson, requestJson, signal)
+    : await renderWithKernel(documentJson, requestJson, signal)
+  if (!bytes || signal?.aborted || bytes.byteLength < 32 || bytes.byteLength > 4_194_304) return
   return bytes
 }
 export async function renderHomeArtboardPreview(document: DesignDocument, signal?: AbortSignal): Promise<Blob | undefined> {

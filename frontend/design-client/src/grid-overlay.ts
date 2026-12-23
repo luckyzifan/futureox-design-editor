@@ -4,6 +4,26 @@ import { immutableDocument } from './immutable-document'
 import { authored_grid_spans_json, layout_grid_tracks_json, layout_grid_projection_json } from './generated/design-kernel/design_kernel'
 import { computeGridOccupancy, gridLayoutOverlay, snapPointToGridCell } from './canvas-layout-handles'
 export { snapPointToGridCell }
+function projectPoint(m: Matrix, x: number, y: number): Point {
+  return { x: m[0] * x + m[2] * y + m[4], y: m[1] * x + m[3] * y + m[5] }
+}
+function projectRect(m: Matrix, x: number, y: number, width: number, height: number) {
+  const points = [
+    projectPoint(m, x, y),
+    projectPoint(m, x + width, y),
+    projectPoint(m, x + width, y + height),
+    projectPoint(m, x, y + height),
+  ]
+  const left = Math.min(points[0]!.x, points[1]!.x, points[2]!.x, points[3]!.x)
+  const top = Math.min(points[0]!.y, points[1]!.y, points[2]!.y, points[3]!.y)
+  return {
+    points,
+    x: left,
+    y: top,
+    width: Math.max(points[0]!.x, points[1]!.x, points[2]!.x, points[3]!.x) - left,
+    height: Math.max(points[0]!.y, points[1]!.y, points[2]!.y, points[3]!.y) - top,
+  }
+}
 export type GridAxisSpans = {
   axis: { cutoff: number; stride: number; roundedSectionSize: number; unroundedSectionSize: number }
   spans: { start: number; end: number }[]
@@ -53,9 +73,8 @@ export function gridOverlayCells(plan: GridOverlay | undefined, viewport?: Bound
   for (const row of rows) for (const col of cols) {
     const x=padding[3]+col.start, y=padding[0]+row.start
     const width=col.end-col.start, height=row.end-row.start
-    const points=[{x,y},{x:x+width,y},{x:x+width,y:y+height},{x,y:y+height}].map(p=>apply(matrix,p))
-    const left=Math.min(...points.map(p=>p.x)), top=Math.min(...points.map(p=>p.y))
-    out.push({x:left,y:top,width:Math.max(...points.map(p=>p.x))-left,height:Math.max(...points.map(p=>p.y))-top,points})
+    const cell=projectRect(matrix,x,y,width,height)
+    out.push({x:cell.x,y:cell.y,width:cell.width,height:cell.height,points:cell.points})
   }
   return out
 }
@@ -99,18 +118,17 @@ export function gridOverlayCellStates(
         if (local && (padding[3] + col.end < local.x || padding[3] + col.start > local.x + local.width)) continue
         const x = padding[3] + col.start, y = padding[0] + row.start
         const width = col.end - col.start, height = row.end - row.start
-        const points = [{ x, y }, { x: x + width, y }, { x: x + width, y: y + height }, { x, y: y + height }].map(p => apply(matrix, p))
-        const left = Math.min(...points.map(p => p.x)), top = Math.min(...points.map(p => p.y))
+        const cell = projectRect(matrix, x, y, width, height)
         out.push({
           col: c,
           row: r,
           columnStart: c + 1,
           rowStart: r + 1,
-          x: left,
-          y: top,
-          width: Math.max(...points.map(p => p.x)) - left,
-          height: Math.max(...points.map(p => p.y)) - top,
-          points,
+          x: cell.x,
+          y: cell.y,
+          width: cell.width,
+          height: cell.height,
+          points: cell.points,
           occupied: Boolean(occupied[r]?.[c]),
         })
       }
@@ -121,23 +139,17 @@ export function gridOverlayCellStates(
   if (!overlay) return []
   const matrix = worldMatrix(doc, frameId)
   return overlay.cells.map(cell => {
-    const points = [
-      { x: cell.x, y: cell.y },
-      { x: cell.x + cell.width, y: cell.y },
-      { x: cell.x + cell.width, y: cell.y + cell.height },
-      { x: cell.x, y: cell.y + cell.height },
-    ].map(p => apply(matrix, p))
-    const left = Math.min(...points.map(p => p.x)), top = Math.min(...points.map(p => p.y))
+    const projected = projectRect(matrix, cell.x, cell.y, cell.width, cell.height)
     return {
       col: cell.col,
       row: cell.row,
       columnStart: cell.col + 1,
       rowStart: cell.row + 1,
-      x: left,
-      y: top,
-      width: Math.max(...points.map(p => p.x)) - left,
-      height: Math.max(...points.map(p => p.y)) - top,
-      points,
+      x: projected.x,
+      y: projected.y,
+      width: projected.width,
+      height: projected.height,
+      points: projected.points,
       occupied: cell.occupied,
     }
   })
@@ -179,23 +191,8 @@ export function layoutGridRectangles(grid: LayoutGrid, frameId: string, doc: Des
   const frame = doc.nodes[frameId]
   if (!frame || !grid.visible) return []
   const matrix = worldMatrix(doc, frameId)
-  const rect = (x: number, y: number, width: number, height: number): GridRect => {
-    const points = [
-      { x, y },
-      { x: x + width, y },
-      { x: x + width, y: y + height },
-      { x, y: y + height },
-    ].map((p) => apply(matrix, p))
-    const left = Math.min(...points.map((p) => p.x)),
-      top = Math.min(...points.map((p) => p.y))
-    return {
-      x: left,
-      y: top,
-      width: Math.max(...points.map((p) => p.x)) - left,
-      height: Math.max(...points.map((p) => p.y)) - top,
-      points,
-    }
-  }
+  const rect = (x: number, y: number, width: number, height: number): GridRect =>
+    projectRect(matrix, x, y, width, height)
   if (grid.axis === 'column')
     return authoredSpans(grid, frame.width).map(s => rect(s.start, 0, s.end - s.start, frame.height))
   if (grid.axis === 'row')

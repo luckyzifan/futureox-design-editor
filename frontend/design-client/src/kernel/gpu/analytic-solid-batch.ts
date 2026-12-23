@@ -42,7 +42,10 @@ export type AnalyticGradient = {
 
 const finiteUnit = (value: number) => Number.isFinite(value) && value >= 0 && value <= 1
 const lattice = (rect: Rect | undefined): rect is Rect => !!rect && rect.w > 0 && rect.h > 0 &&
-  [rect.x, rect.y, rect.w, rect.h].every(value => Number.isSafeInteger(value) && Math.abs(value) <= 1_048_576)
+  Number.isSafeInteger(rect.x) && Math.abs(rect.x) <= 1_048_576 &&
+  Number.isSafeInteger(rect.y) && Math.abs(rect.y) <= 1_048_576 &&
+  Number.isSafeInteger(rect.w) && Math.abs(rect.w) <= 1_048_576 &&
+  Number.isSafeInteger(rect.h) && Math.abs(rect.h) <= 1_048_576
 
 export function expandAnalyticSolid(rect: Rect): Rect {
   return { x: rect.x - 1, y: rect.y - 1, w: rect.w + 2, h: rect.h + 2 }
@@ -74,7 +77,7 @@ export function analyticSolidLeaf(node: GpuNode | undefined, target: Rect, curve
     !paint.visible || paint.kind !== 'solid' || paint.blend !== 'normal' || !finiteUnit(paint.opacity)) return
   const rgb = color(paint.color)
   const channel = alpha(paint.color)
-  if (rgb.length < 3 || !rgb.slice(0, 3).every(finiteUnit) || !finiteUnit(channel)) return
+  if (rgb.length < 3 || !finiteUnit(rgb[0]!) || !finiteUnit(rgb[1]!) || !finiteUnit(rgb[2]!) || !finiteUnit(channel)) return
   if (!lattice(node.rect) || !lattice(path.rect) || !lattice(target)) return
   const write = intersect(intersect(node.rect, path.rect), target)
   if (!lattice(write)) return
@@ -85,9 +88,16 @@ export function analyticSolidLeaf(node: GpuNode | undefined, target: Rect, curve
       rgb: [rgb[0], rgb[1], rgb[2]], alpha: channel, opacity: paint.opacity }
   }
   const edges = path.analyticRect
-  if (!path.area && edges && edges.length === 4 && edges.every(value => Number.isFinite(value) && Math.abs(value) <= 1_048_576)) {
-    const local = edges.map((value, index) => value - (index % 2 ? path.rect.y : path.rect.x)) as [number, number, number, number]
-    if (local.every(value => Number.isFinite(value))) {
+  if (!path.area && edges && edges.length === 4 &&
+      Number.isFinite(edges[0]) && Math.abs(edges[0]) <= 1_048_576 &&
+      Number.isFinite(edges[1]) && Math.abs(edges[1]) <= 1_048_576 &&
+      Number.isFinite(edges[2]) && Math.abs(edges[2]) <= 1_048_576 &&
+      Number.isFinite(edges[3]) && Math.abs(edges[3]) <= 1_048_576) {
+    const local: [number, number, number, number] = [
+      edges[0] - path.rect.x, edges[1] - path.rect.y,
+      edges[2] - path.rect.x, edges[3] - path.rect.y,
+    ]
+    if (Number.isFinite(local[0]) && Number.isFinite(local[1]) && Number.isFinite(local[2]) && Number.isFinite(local[3])) {
       return { path: path.rect, write, program: { kind: 'rect', edges: local },
         rgb: [rgb[0], rgb[1], rgb[2]], alpha: channel, opacity: paint.opacity }
     }
@@ -251,7 +261,7 @@ function paintChannels(paint: GpuPaint | undefined, color: (value: string) => re
   if (!paint?.visible || paint.kind !== 'solid' || paint.blend !== 'normal' || !finiteUnit(paint.opacity)) return
   const rgb = color(paint.color)
   const channel = alpha(paint.color)
-  if (rgb.length < 3 || !rgb.slice(0, 3).every(finiteUnit) || !finiteUnit(channel)) return
+  if (rgb.length < 3 || !finiteUnit(rgb[0]!) || !finiteUnit(rgb[1]!) || !finiteUnit(rgb[2]!) || !finiteUnit(channel)) return
   return { rgb: [rgb[0], rgb[1], rgb[2]] as const, alpha: channel, opacity: paint.opacity }
 }
 
@@ -344,7 +354,7 @@ export function analyticGradientLeaf(node: GpuNode | undefined, target: Rect, cu
   const channelsOf = (value: string) => {
     const rgb = color(value)
     const channel = alpha(value)
-    if (rgb.length < 3 || !rgb.slice(0, 3).every(finiteUnit) || !finiteUnit(channel)) return
+    if (rgb.length < 3 || !finiteUnit(rgb[0]!) || !finiteUnit(rgb[1]!) || !finiteUnit(rgb[2]!) || !finiteUnit(channel)) return
     if ([rgb[0], rgb[1], rgb[2], channel].some(entry => Object.is(entry, -0))) return
     return { rgb: [rgb[0], rgb[1], rgb[2]] as const, alpha: channel }
   }
@@ -385,19 +395,30 @@ export function packAnalyticGradients(items: readonly AnalyticSolid[]) {
     const at = index * ANALYTIC_GRADIENT_FLOATS
     const program = item.program
     const area = program.kind === 'area'
-    out.set([
-      item.path.x, item.path.y, item.path.w, item.path.h,
-      area ? program.first : 0, area ? program.count : 0, item.clip ?? 0, area ? 0 : 2,
-      ...(program.kind === 'rect' ? program.edges : [0, 0, 0, 0]),
-      gradient.node.x, gradient.node.y, gradient.node.w, gradient.node.h,
-      item.opacity, item.write.x, item.write.y, item.write.w,
-      item.write.h, item.group ?? 0, item.role ?? 0, gradient.field.width,
-      gradient.field.height, fieldAt, gradient.stops.length, gradient.base[3],
-      gradient.base[0], gradient.base[1], gradient.base[2], 0,
-    ], at)
-    gradient.stops.forEach((stop, stopIndex) => {
-      out.set([stop.offset, stop.rgb[0], stop.rgb[1], stop.rgb[2], stop.alpha, 0, 0, 0], at + 32 + stopIndex * 8)
-    })
+    out[at] = item.path.x; out[at + 1] = item.path.y; out[at + 2] = item.path.w; out[at + 3] = item.path.h
+    out[at + 4] = area ? program.first : 0; out[at + 5] = area ? program.count : 0
+    out[at + 6] = item.clip ?? 0; out[at + 7] = area ? 0 : 2
+    if (program.kind === 'rect') {
+      out[at + 8] = program.edges[0]; out[at + 9] = program.edges[1]
+      out[at + 10] = program.edges[2]; out[at + 11] = program.edges[3]
+    } else {
+      out[at + 8] = 0; out[at + 9] = 0; out[at + 10] = 0; out[at + 11] = 0
+    }
+    out[at + 12] = gradient.node.x; out[at + 13] = gradient.node.y
+    out[at + 14] = gradient.node.w; out[at + 15] = gradient.node.h
+    out[at + 16] = item.opacity; out[at + 17] = item.write.x; out[at + 18] = item.write.y
+    out[at + 19] = item.write.w; out[at + 20] = item.write.h
+    out[at + 21] = item.group ?? 0; out[at + 22] = item.role ?? 0
+    out[at + 23] = gradient.field.width; out[at + 24] = gradient.field.height
+    out[at + 25] = fieldAt; out[at + 26] = gradient.stops.length
+    out[at + 27] = gradient.base[3]; out[at + 28] = gradient.base[0]
+    out[at + 29] = gradient.base[1]; out[at + 30] = gradient.base[2]; out[at + 31] = 0
+    for (let stopIndex = 0; stopIndex < gradient.stops.length; stopIndex++) {
+      const stop = gradient.stops[stopIndex]!, base = at + 32 + stopIndex * 8
+      out[base] = stop.offset; out[base + 1] = stop.rgb[0]; out[base + 2] = stop.rgb[1]
+      out[base + 3] = stop.rgb[2]; out[base + 4] = stop.alpha
+      out[base + 5] = 0; out[base + 6] = 0; out[base + 7] = 0
+    }
     out.set(gradient.field.values, fieldAt * 4)
     fieldAt += gradient.field.width * gradient.field.height
   })
@@ -416,7 +437,8 @@ export function acceptAnalyticGradientBatch(data: Float32Array, count: number) {
   for (let index = 0; index < count; index++) {
     const at = index * ANALYTIC_GRADIENT_FLOATS
     const fieldW = data[at + 23], fieldH = data[at + 24], fieldOffset = data[at + 25], stops = data[at + 26], opacity = data[at + 16]
-    if (![fieldW, fieldH, fieldOffset, stops, opacity].every(Number.isFinite)) return false
+    if (!Number.isFinite(fieldW) || !Number.isFinite(fieldH) || !Number.isFinite(fieldOffset) ||
+        !Number.isFinite(stops) || !Number.isFinite(opacity)) return false
     if (!Number.isInteger(fieldW) || !Number.isInteger(fieldH) || !Number.isInteger(fieldOffset) || !Number.isInteger(stops)) return false
     if (fieldW < 1 || fieldH < 1 || fieldW * fieldH > ANALYTIC_GRADIENT_FIELD_TEXELS) return false
     if (stops < 2 || stops > ANALYTIC_GRADIENT_STOPS || opacity < 0 || opacity > 1) return false
@@ -426,7 +448,7 @@ export function acceptAnalyticGradientBatch(data: Float32Array, count: number) {
     for (let texel = 0; texel < texels; texel++) {
       const offset = (cursor + texel) * 4
       const x = data[offset], y = data[offset + 1], weight = data[offset + 2], extra = data[offset + 3]
-      if (![x, y, weight, extra].every(Number.isFinite)) return false
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(weight) || !Number.isFinite(extra)) return false
       if (x < 0) continue
       if (!Number.isInteger(x) || !Number.isInteger(y) || y < 0 || x >= stops || y >= stops || weight < 0 || weight > 1) return false
     }

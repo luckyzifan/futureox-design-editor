@@ -81,10 +81,9 @@ export async function renderHistoryPixelDiff(input: {
   signal?: AbortSignal
 }): Promise<PixelDiffSummary> {
   input.signal?.throwIfAborted()
-  const [leftPng, rightPng] = [
-    await renderDocumentRegionPng(input.before, input.pageId, input.bounds, input.scale),
-    await renderDocumentRegionPng(input.after, input.pageId, input.bounds, input.scale),
-  ]
+  const leftPng = await renderDocumentRegionPng(input.before, input.pageId, input.bounds, input.scale, input.signal)
+  input.signal?.throwIfAborted()
+  const rightPng = await renderDocumentRegionPng(input.after, input.pageId, input.bounds, input.scale, input.signal)
   input.signal?.throwIfAborted()
   if (!leftPng || !rightPng) throw new Error('无法渲染此页面的像素差异')
   const left = decodePngRgba(leftPng), right = decodePngRgba(rightPng)

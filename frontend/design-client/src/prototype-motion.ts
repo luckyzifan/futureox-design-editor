@@ -46,15 +46,14 @@ function capEffect(effect: Effect): Effect {
 }
 
 function capNode(node: DesignNode): DesignNode {
-  let effects = node.effects
-  let changed = false
-  const next = effects.map(effect => {
-    const capped = capEffect(effect)
-    if (capped !== effect) changed = true
-    return capped
-  })
-  if (!changed) return node
-  return { ...node, effects: next }
+  if (!node.effects.length) return node
+  let next: Effect[] | undefined
+  for (let index = 0; index < node.effects.length; index++) {
+    const effect = node.effects[index]!, capped = capEffect(effect)
+    if (capped !== effect && !next) next = node.effects.slice(0, index)
+    if (next) next.push(capped)
+  }
+  return next ? { ...node, effects: next } : node
 }
 
 /** Returns the same document when nothing was capped, so a surface can keep
@@ -62,7 +61,9 @@ function capNode(node: DesignNode): DesignNode {
 export function lightenPrototypeMotion(document: DesignDocument): DesignDocument {
   let nodes = document.nodes
   let changed = false
-  for (const [id, node] of Object.entries(document.nodes)) {
+  for (const id in document.nodes) {
+    if (!Object.hasOwn(document.nodes, id)) continue
+    const node = document.nodes[id]!
     const next = capNode(node)
     if (next === node) continue
     if (!changed) nodes = { ...document.nodes }
