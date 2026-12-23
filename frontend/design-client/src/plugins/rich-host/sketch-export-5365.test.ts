@@ -136,3 +136,23 @@ it('keeps refusing raster bytes without the mounted product CPU worker', async (
     }`)
   expect(r).toEqual({ error: 'export_failed: Product CPU export requires the mounted renderer Worker runtime; no substitute image was generated' })
 })
+
+it('keeps logging a pending export harmless', async () => {
+  installWorker()
+  const result = await openPlugin(fixture(), buildSketchPluginBundle(
+    { name: 'Sketch export fixture', identifier: 'local.sketch.export.buffer', commands: [{ identifier: 'run', name: 'Run', script: 'cmd.js', handler: 'onRun' }] },
+    new Map([['cmd.js', `
+      const sketch = require('sketch/dom')
+      async function onRun() {
+        ${SELECTED}
+        const image = sketch.export(layer, { formats: 'png', output: false })
+        console.log('pending', image)
+        await image
+      }
+    `]]),
+  ))
+  try {
+    // Only data use of the pending export fails closed; inspecting it still formats.
+    expect(result.logs).toEqual(['pending [object Promise]'])
+  } finally { result.close() }
+})
