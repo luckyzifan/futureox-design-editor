@@ -12,8 +12,8 @@ import { createSnapshotParentFinder } from './document-tree'
 import { figmaPluginCompatExtensions } from './figma-plugin-compat'
 import { createPluginLayoutTracker } from './plugin-draft-layout'
 import { sketchTextFragments } from './sketch-text-fragments'
-import { readSketchBoundTextStyle, readSketchLegacyTextStyles } from './sketch-legacy-text-styles'
-import { readSketchSharedStyles } from './sketch-shared-styles'
+import { readSketchLegacyTextStyles } from './sketch-legacy-text-styles'
+import { parseSketchSharedStyleWrite, readSketchBoundStyle, readSketchSharedStyles, sketchSharedStyleExtension } from './sketch-shared-styles'
 import { buildPluginPromptRequest, type PluginPromptRequest, type PluginPromptResult, type PluginPromptJob, type PluginSystemFontFace, type PluginSystemFonts, type PluginFontJob, type PluginExportJob, type PluginUiState, type PluginCodegenSection, type PluginCodegenOutput, type PluginCodegenTarget } from './session-jobs'
 export type { PluginPromptFormField, PluginPromptRequest, PluginPromptResult, PluginPromptJob, PluginSystemFontFace, PluginSystemFonts, PluginFontJob, PluginExportJob, PluginUiState, PluginCodegenSection, PluginCodegenOutput, PluginCodegenTarget } from './session-jobs'
 import { requireSketchTextSpacing, sketchTextSpacing, sketchTextSpacingExtension, sketchTextSpacingStyle } from './sketch-text-spacing'
@@ -207,7 +207,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   const api = createEditorDesignAutomation(editor, undefined, [
     pluginDataExtension, figmaPluginGroupExtension, figmaPluginCloneExtension, figmaPluginExportSettingsExtension,
     ...figmaPluginCompatExtensions,
-    ...(options.sketchCompatibility ? [sketchOrdinaryGroupExtension, sketchTextSpacingExtension, sketchSourceOverrideExtension, sketchInstanceOverrideExtension, sketchMaskExtension, sketchMaskWithShapeActionExtension, sketchSymbolCreateExtension] : []),
+    ...(options.sketchCompatibility ? [sketchOrdinaryGroupExtension, sketchTextSpacingExtension, sketchSourceOverrideExtension, sketchInstanceOverrideExtension, sketchMaskExtension, sketchMaskWithShapeActionExtension, sketchSymbolCreateExtension, sketchSharedStyleExtension] : []),
   ], {
     amendLast: amendLastForMutation,
     onMutationCommitted: noteMutationCommitted,
@@ -2333,11 +2333,21 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         queueInstanceOverride: params => { ensureRoom(); const command: Command = { type: 'sketchInstanceOverride', params }; previewDraftOps(compile([...commands, command], currentPageId())); commands.push(command); markCommandsDirty() },
       })
       if (sketchOverride.handled) return sketchOverride.value
-      if (op === 'readSketchTextSharedStyle' || op === 'readSketchLegacyTextStyles' || op === 'readSketchSharedStyles') {
+      if (op === 'readSketchTextSharedStyle' || op === 'readSketchSharedStyle' || op === 'readSketchLegacyTextStyles' || op === 'readSketchSharedStyles') {
         if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
         const doc = stagedView().document
         if (op === 'readSketchSharedStyles') return readSketchSharedStyles(doc)
-        return op === 'readSketchLegacyTextStyles' ? readSketchLegacyTextStyles(doc) : readSketchBoundTextStyle(doc, shortText(body.id, 'id', 80))
+        if (op === 'readSketchLegacyTextStyles') return readSketchLegacyTextStyles(doc)
+        return readSketchBoundStyle(doc, shortText(body.id, 'id', 80))
+      }
+      if (op === 'writeSketchSharedStyleId') {
+        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
+        requireDesignWrite()
+        const doc = stagedView(false).document
+        const target = parseSketchSharedStyleWrite(doc, body.id, body.styleId)
+        if ((doc.nodes[target.id]?.styleRefs?.[target.field] ?? null) !== target.styleId)
+          batch([{ method: 'plugin.sketch.sharedStyle', params: { id: target.id, styleId: target.styleId } }])
+        return null
       }
       const sketchTextBaseline = handleSketchTextBaselineHostOp(op, body, { sketchCompatibility: options.sketchCompatibility === true, stagedDocument: () => stagedView().document, requireDesignWrite, ensureRoom, queueTextResult })
       if (sketchTextBaseline.handled) return sketchTextBaseline.value

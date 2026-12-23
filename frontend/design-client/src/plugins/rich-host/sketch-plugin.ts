@@ -854,9 +854,8 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
   function wrapLayer(node) {
     if (!node) return null
     if (node.type === 'PAGE') return wrapPage(node)
-    const readLocalTextStyle = function () {
-      if (node.type !== 'TEXT') return undefined
-      return host('readSketchTextSharedStyle', { id: node.id }) || undefined
+    const readLocalSharedStyle = function () {
+      return host('readSketchSharedStyle', { id: node.id }) || undefined
     }
     const layer = {
       _figmaNode: node,
@@ -944,9 +943,10 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       set frame(v) { applyFrame(node, v) },
       get style() { return makeStyleProxy(node) },
       set style(v) { applyStyleObject(node, v) },
-      get sharedStyleId() { return readLocalTextStyle()?.id },
+      get sharedStyleId() { return readLocalSharedStyle()?.id ?? null },
+      set sharedStyleId(value) { host('writeSketchSharedStyleId', { id: node.id, styleId: value }) },
       get sharedStyle() {
-        const info = readLocalTextStyle()
+        const info = readLocalSharedStyle()
         return info ? Object.freeze(info) : undefined
       },
       get sketchObject() { return makeLayerSketchObject(node) },
@@ -1650,7 +1650,7 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
         }
       },
       isVisible: function () { return node.visible !== false },
-      sharedStyleID: function () { return node.type === 'TEXT' ? host('readSketchTextSharedStyle', { id: node.id })?.id || null : null },
+      sharedStyleID: function () { return host('readSketchSharedStyle', { id: node.id })?.id || null },
       stringValue: function () { return node.type === 'TEXT' ? node.characters : '' },
       insertLayer_atIndex: function (child, index) {
         if (!child || child.__transient) return
