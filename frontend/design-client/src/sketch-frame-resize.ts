@@ -16,7 +16,7 @@ function readLayerFlags(doc: DesignDocument, node: DesignNode): Record<string, u
 
 /** Sketch frames adjust their contents on resize unless explicitly disabled. */
 export function sketchFrameAdjustsContent(doc: DesignDocument, node: DesignNode | undefined): boolean {
-  if (!node || node.kind !== 'frame' || node.graphic) return true
+  if (!node || node.kind !== 'frame' || node.graphic || node.instance || node.instanceOrigin) return true
   const flags = readLayerFlags(doc, node)
   return flags?.resizesContent !== false
 }
@@ -36,7 +36,8 @@ export function sketchFrameContentPatches(
   patch: Partial<DesignNode>,
 ): Record<string, Partial<DesignNode>> | undefined {
   const frame = doc.nodes[id]
-  if (!frame || frame.kind !== 'frame' || frame.graphic || sketchFrameAdjustsContent(doc, frame)) return
+  if (!frame || frame.kind !== 'frame' || frame.graphic || frame.instance || frame.instanceOrigin ||
+      sketchFrameAdjustsContent(doc, frame)) return
   const width = patch.width ?? frame.width
   const height = patch.height ?? frame.height
   if (width === frame.width && height === frame.height) return

@@ -98,6 +98,8 @@ import { useCanvasColorPicker } from './canvas-color-picker'
 import { cancelPatternSourcePick, completePatternSourcePick, patternSourcePickSession } from './pattern-source-picker'
 import { captureContentPlane, previewContentCanvas } from './kernel/content-plane'
 import { useUtilityTools, translateVertices, type BoardPlacement } from './utility-tools'
+import { SelectionCommandError } from './commands/selection-command'
+import { selectionErrorNotice } from './selection-error-messages'
 import { boardTextEntryTarget, nextStickyNoteObjects, stickyNoteRootForText } from './board-tools'
 import { CommentDraftComposer, CommentThreadPopover } from './ReviewsPanel'
 import { formatShortcutCombo, shortcutLabel, shortcutPlatform } from './shortcut-profiles'
@@ -789,9 +791,19 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const editSpecification = useRef(onEditSpecification)
   editSpecification.current = onEditSpecification
   const ownsTextEntry = useCallback((entry: TextEditEntry | null) => {
-    return !!entry && textEntryOwner.current === entry &&
-      entry.session === editor.sessionGeneration && entry.page === editor.state.page &&
-      !!editor.state.doc.nodes[entry.id]
+    if (!entry || textEntryOwner.current !== entry ||
+        entry.session !== editor.sessionGeneration || entry.page !== editor.state.page ||
+        !editor.state.doc.nodes[entry.id]) return false
+    const { selection, doc } = editor.state
+    if (selection.includes(entry.id)) return true
+    if (!selection.length) return false
+    // Whiteboard objects keep their root selected while editing body text.
+    const boardRoots = selection.filter(id => !!doc.nodes[id]?.board)
+    if (!boardRoots.length) return false
+    const parents = editor.parentMap(doc)
+    for (let at = parents.get(entry.id); at; at = parents.get(at))
+      if (boardRoots.includes(at)) return true
+    return false
   }, [editor])
   const setTextEdit = useCallback((id: string | null) => {
     if (id && isSpecification(editor.state.doc.nodes[id])) {
@@ -5149,13 +5161,31 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         try {
           d.ids = editor.moveDuplication(duplicateMove, d.originalIds || d.ids)
           d.duplicating = duplicateMove
-          // Duplication changes topology; share one fresh map for this sample.
-          const parents = editor.parentMap()
-          d.matrices = Object.fromEntries(d.ids.map(id => [id, worldMatrix(editor.state.doc, id, parents)]))
-          d.parentMatrices = Object.fromEntries(d.ids.map(id=>[id,worldMatrix(editor.state.doc,parents.get(id)!,parents)]))
+          // Duplication swaps the gesture between original ids and fresh
+          // copies in another document. Rebind every source lookup to that
+          // owning scene so placement, live geometry and repeat bases agree.
+          const sourceDocument = editor.state.doc
+          const parents = editor.parentMap(sourceDocument)
+          d.sourceDocument = sourceDocument
+          d.sourceParents = parents
+          d.matrices = Object.fromEntries(d.ids.map(id => [id, worldMatrix(sourceDocument, id, parents)]))
+          d.parentMatrices = Object.fromEntries(d.ids.map(id=>[id,worldMatrix(sourceDocument,parents.get(id)!,parents)]))
+          d.sizes = Object.fromEntries(d.ids.map(id => {
+            const n = sourceDocument.nodes[id]
+            return [id, {
+              width: n.width,
+              height: n.height,
+              transform: [...n.transform] as Matrix,
+              sizing: n.sizing,
+              network: n.network,
+            }]
+          }))
           d.layoutPointerOrigin = undefined
         } catch (error) {
-          editor.notify(String(error)); editor.cancel(); finishDragTrace(drag.current, ActionOutcome.rejected, ActionReason.validation); drag.current = null; return
+          const notice = error instanceof SelectionCommandError
+            ? selectionErrorNotice(error.message, interfacePreference.getSnapshot().locale)
+            : String(error)
+          editor.notify(notice); editor.cancel(); finishDragTrace(drag.current, ActionOutcome.rejected, ActionReason.validation); drag.current = null; return
         }
       }
       // A grab far from the selection can start over an unrelated frame.
@@ -5213,7 +5243,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     const contentFrameNode = !cropFrame && d.kind === 'resize' && d.ids.length === 1 && d.sourceDocument
       ? d.sourceDocument.nodes[d.ids[0]] : undefined
     const contentFrame = uiMode === 'sketch' && d.sourceDocument && contentFrameNode?.kind === 'frame' &&
-      !contentFrameNode.graphic && !sketchFrameAdjustsContent(d.sourceDocument, contentFrameNode) ? contentFrameNode.id : undefined
+      !contentFrameNode.graphic && !contentFrameNode.instance && !contentFrameNode.instanceOrigin &&
+      !sketchFrameAdjustsContent(d.sourceDocument, contentFrameNode) ? contentFrameNode.id : undefined
     const patches = cropFrame && d.sourceDocument
       ? frameCropPatches(d.sourceDocument, cropFrame, basePatches[cropFrame])
       : contentFrame && d.sourceDocument && basePatches[contentFrame]
@@ -5675,11 +5706,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     } else if(d.kind==='pivot') {
       // The origin is an editing handle, not document geometry or undo state.
     } else if ((d.kind === 'vertex' || d.kind === 'handle' || d.kind === 'bend') &&
-        release.x === d.screen.x && release.y === d.screen.y) {
+        ((release.x === d.screen.x && release.y === d.screen.y) || d.vertexZeroOffset)) {
       // Restoring a derived network can leave optional own-properties with
-      // undefined values. The unchanged pointer gesture owns no authored edit;
-      // restore its original snapshot and redo branch instead of committing
-      // that representational difference as an empty history entry.
+      // undefined values. The unchanged pointer gesture (or a snap back to its
+      // authored pose) owns no authored edit; restore its original snapshot
+      // and redo branch instead of committing that representational difference
+      // as an empty history entry.
       editor.cancel()
       finishDragTrace(d, ActionOutcome.cancelled, ActionReason.none)
     } else if (d.kind === 'rotate' && d.rotateHotspotClickThrough &&

@@ -50,17 +50,16 @@ export function SketchSymbolDialog({ editor, target, onClose }: {
             setError(en ? 'The selection changed. Reopen Create Component.' : '选区已变化，请重新打开创建组件。')
             return
           }
-          let created = ''
+          const selected: string[] = []
           const result = editor.change('创建组件', doc => {
             const path = group.trim().replace(/\/+$/, '')
-            created = createSketchSymbol(doc, target.ids, target.page, path ? path + '/' + label : label,
-              destination, en ? 'Components' : '组件')
-          })
+            selected.push(createSketchSymbol(doc, target.ids, target.page, path ? path + '/' + label : label,
+              destination, en ? 'Components' : '组件'))
+          }, selected)
           if (result.status !== 'committed') {
             setError(result.status === 'rejected' ? result.message : (en ? 'Complete the current edit first.' : '请先完成当前编辑。'))
             return
           }
-          editor.select([created])
           onClose()
         }}>
           <div className="dialog-field">

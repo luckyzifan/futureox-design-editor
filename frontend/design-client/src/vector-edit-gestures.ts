@@ -75,11 +75,15 @@ export function previewVectorVertexDrag(
   if (drag.kind !== 'vertex' && drag.kind !== 'handle') return false
   const node = drag.node
   if (!node?.network) return true
-  if (pointerScreen.x === drag.screen.x && pointerScreen.y === drag.screen.y) {
+  const restoreBaselinePreview = () => {
     const originalNetwork = drag.sizes?.[node.id]?.network
     const live = editor.state.doc.nodes[node.id]
     if (live && (live.network !== originalNetwork || drag.sampledMovement && node.vectorGeometry?.cornerSource))
       editor.preview({ [node.id]: { ...node, network: originalNetwork } })
+  }
+  if (pointerScreen.x === drag.screen.x && pointerScreen.y === drag.screen.y) {
+    restoreBaselinePreview()
+    drag.vertexZeroOffset = true
     return true
   }
   let network = node.network
@@ -114,7 +118,11 @@ export function previewVectorVertexDrag(
       delta.x = moved.x
       delta.y = moved.y
     }
-    if (delta.x === 0 && delta.y === 0) return true
+    if (delta.x === 0 && delta.y === 0) {
+      restoreBaselinePreview()
+      drag.vertexZeroOffset = true
+      return true
+    }
     const ids = drag.vertices || (anchorId ? [anchorId] : [])
     let plan = vertexPlans.get(drag)
     if (!plan) {
@@ -133,11 +141,15 @@ export function previewVectorVertexDrag(
     const edited = dragBezierHandle(node.network, drag.edge, drag.control, handle, independent)
     const previous = node.network.edges.find(edge => edge.id === drag.edge)?.[drag.control]
     const current = edited.edges.find(edge => edge.id === drag.edge)?.[drag.control]
-    if (previous && current && previous.x === current.x && previous.y === current.y && !independent && !modifiers.shiftKey) return true
+    if (previous && current && previous.x === current.x && previous.y === current.y && !independent && !modifiers.shiftKey) {
+      restoreBaselinePreview()
+      drag.vertexZeroOffset = true
+      return true
+    }
     network = edited
   }
   try {
-    editor.preview({ [node.id]: pointNetworkPatch(node, network) })
+    if (editor.preview({ [node.id]: pointNetworkPatch(node, network) })) drag.vertexZeroOffset = false
   } catch {
     editor.notify('此位置无法保留矢量圆角')
   }

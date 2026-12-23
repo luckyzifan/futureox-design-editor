@@ -95,6 +95,8 @@ export type Drag = {
   >
   vertex?: string
   vertices?: string[]
+  /** The latest vector gesture sample resolved back to its authored pose. */
+  vertexZeroOffset?: boolean
   /** A pen handle drag has used Alt to break its mirrored pair; releasing Alt
    * before the next pointer move must keep the broken handle. */
   penAltBreak?: boolean
