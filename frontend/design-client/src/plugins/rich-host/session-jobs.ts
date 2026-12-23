@@ -106,4 +106,4 @@ export type PluginSystemFonts = {
   read(request: { id: string }): Promise<PluginSystemFontRead | null>
 }
 export type PluginFontJob = { id: string; family: string; style: string }
-export type PluginExportJob = { id: string; nodeId: string; pageId: string; format: 'png' | 'jpeg' | 'pdf'; scale: number }
+export type PluginExportJob = { id: string; nodeId?: string; pageId: string; format: 'png' | 'jpeg' | 'pdf'; scale: number }

@@ -14,8 +14,10 @@ if (window.top === window && (pluginUiProtocol === 'data:' || pluginUiProtocol =
   // Capture native postMessage before executeInMainWorld wraps main-world window.postMessage.
   const nativeIsolatedPostMessage = window.postMessage.bind(window)
 
-  const deliverIncoming = pluginMessage => {
-    nativeIsolatedPostMessage({ pluginMessage }, '*')
+  const deliverIncoming = (pluginMessage, pluginId) => {
+    const data = { pluginMessage }
+    if (typeof pluginId === 'string' && pluginId) data.pluginId = pluginId
+    nativeIsolatedPostMessage(data, '*')
   }
 
   const clearIncomingTimers = () => {
@@ -35,7 +37,8 @@ if (window.top === window && (pluginUiProtocol === 'data:' || pluginUiProtocol =
     incomingReady = true
     clearIncomingTimers()
     while (pendingIncoming.length > 0) {
-      deliverIncoming(pendingIncoming.shift())
+      const entry = pendingIncoming.shift()
+      deliverIncoming(entry.pluginMessage, entry.pluginId)
     }
   }
 
@@ -76,11 +79,12 @@ if (window.top === window && (pluginUiProtocol === 'data:' || pluginUiProtocol =
 
   ipcRenderer.on('design-desktop:plugin-ui-deliver', (_event, value) => {
     if (!value || typeof value !== 'object' || !Object.hasOwn(value, 'pluginMessage')) return
+    const pluginId = typeof value.pluginId === 'string' ? value.pluginId : undefined
     if (!incomingReady) {
-      if (pendingIncoming.length < MAX_PENDING_INCOMING) pendingIncoming.push(value.pluginMessage)
+      if (pendingIncoming.length < MAX_PENDING_INCOMING) pendingIncoming.push({ pluginMessage: value.pluginMessage, pluginId })
       return
     }
-    deliverIncoming(value.pluginMessage)
+    deliverIncoming(value.pluginMessage, pluginId)
   })
 
   const NOTICE_TEXT = {
@@ -158,8 +162,13 @@ if (window.top === window && (pluginUiProtocol === 'data:' || pluginUiProtocol =
   contextBridge.exposeInMainWorld('__futureoxPluginSendDrop', pluginDrop => {
     ipcRenderer.send('design-desktop:plugin-ui-drop', { pluginDrop })
   })
-  contextBridge.exposeInMainWorld('__futureoxPluginFetch', (url, method, accept) =>
-    ipcRenderer.invoke('design-desktop:plugin-ui-fetch', { url, method, accept }))
+  contextBridge.exposeInMainWorld('__futureoxPluginFetch', (url, method, headers, body, redirect) =>
+    ipcRenderer.invoke('design-desktop:plugin-ui-fetch', {
+      url, method,
+      ...(headers ? { headers } : {}),
+      ...(body === undefined ? {} : { body }),
+      ...(redirect ? { redirect } : {}),
+    }))
   contextBridge.executeInMainWorld({
     func: () => {
       const selfWindow = window
@@ -317,17 +326,23 @@ if (window.top === window && (pluginUiProtocol === 'data:' || pluginUiProtocol =
         const protocol = new URL(request.url).protocol
         if (protocol === 'data:' || protocol === 'blob:') return browserFetch(input, init)
         request.signal.throwIfAborted()
-        if (request.credentials === 'include' || request.mode !== 'cors' ||
-            [...request.headers.keys()].some(name => name !== 'accept'))
+        if (request.credentials === 'include' || request.mode !== 'cors')
           throw new TypeError('Plugin UI fetch supports public CORS requests without credentials')
-        const result = await ask(request.url, request.method, request.headers.get('accept') ?? '*/*')
+        const headers = {}
+        for (const [name, value] of request.headers.entries()) headers[name] = value
+        let body
+        if (request.method !== 'GET' && request.method !== 'HEAD' && request.body !== null) {
+          body = await request.clone().text()
+        }
+        const result = await ask(request.url, request.method, headers, body, request.redirect)
         request.signal.throwIfAborted()
         if (!result.ok) throw new TypeError(result.error)
-        const { status, headers, url, base64 } = result.response
+        const { status, headers: responseHeaders, url, base64 } = result.response
         const bytes = Uint8Array.from(atob(base64), character => character.charCodeAt(0))
-        const empty = request.method === 'HEAD' || status === 204 || status === 205
-        const response = new Response(empty ? null : bytes, { status, headers })
+        const empty = request.method === 'HEAD' || status === 204 || status === 205 || status === 304
+        const response = new Response(empty ? null : bytes, { status, headers: responseHeaders })
         Object.defineProperty(response, 'url', { value: url })
+        if (result.response.redirected) Object.defineProperty(response, 'redirected', { value: true })
         return response
       }
     },

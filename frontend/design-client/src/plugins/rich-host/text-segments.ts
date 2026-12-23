@@ -87,7 +87,7 @@ function makeReaders(node: DesignNode, helpers?: TextSegmentHelpers) {
 }
 
 const MIXED_TEXT_FIELDS = [
-  'fontSize', 'fontName', 'fills', 'textDecoration', 'letterSpacing', 'lineHeight', 'fillStyleId', 'textStyleId',
+  'fontSize', 'fontName', 'fills', 'textDecoration', 'textCase', 'letterSpacing', 'lineHeight', 'fillStyleId', 'textStyleId',
 ] as const
 
 /** Figma exposes figma.mixed for whole-node text properties when runs differ. */
@@ -316,8 +316,8 @@ export function applyPluginTextEdit(
   }
 }
 
-export function parseFigmaRangeTextCase(value: unknown): TextCase | undefined {
-  if (value === 'ORIGINAL') return undefined
+export function parseFigmaRangeTextCase(value: unknown): TextCase {
+  if (value === 'ORIGINAL') return 'original'
   if (value === 'UPPER') return 'upper'
   if (value === 'LOWER') return 'lower'
   if (value === 'TITLE') return 'title'

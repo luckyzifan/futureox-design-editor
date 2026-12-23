@@ -21,7 +21,8 @@ import {
 } from './sketch-debug-sourcemap.mjs'
 
 export const PLUGIN_MANIFEST_BYTES = 64 * 1024
-export const PLUGIN_FILE_BYTES = 1024 * 1024
+export const PLUGIN_FILE_BYTES = 2 * 1024 * 1024
+const PLUGIN_SKETCH_SCRIPT_BYTES = 1024 * 1024
 export const PLUGIN_UI_BYTES = 512 * 1024
 export const PLUGIN_SKETCH_UI_BYTES = 2 * 1024 * 1024
 export const PLUGIN_CODEGEN_UI_BYTES = 2 * 1024 * 1024
@@ -42,7 +43,15 @@ const LOCAL_PLUGIN_REMOVE_TEMP_PREFIX = '.plugin-remove-'
 const LOCAL_PLUGIN_INSTALL_COPY_CHUNK = 64 * 1024
 // A folder whose watch failed is watched again by the first scan after this long.
 const LOCAL_PLUGIN_WATCH_RETRY_MS = 5_000
-const suffixes = new Set(['js', 'mjs', 'html', 'json', 'css', 'svg'])
+const suffixes = new Set(['js', 'mjs', 'cjs', 'html', 'json', 'css', 'svg'])
+export function selectOutermostManifest(paths) {
+  const manifests = [...paths].filter(path => path === 'manifest.json' || path.endsWith('/manifest.json'))
+    .sort((left, right) => left.split('/').length - right.split('/').length || left.localeCompare(right))
+  const depth = manifests[0]?.split('/').length
+  const outermost = manifests.filter(path => path.split('/').length === depth)
+  if (outermost.length !== 1) throw new Error('Plugin archive must contain one manifest.json')
+  return outermost[0]
+}
 const sketchSuffixes = new Set(['js', 'mjs', 'cocoascript', 'sketchscript', 'json'])
 const NAMED_UI_LIMIT = 16
 const LOCAL_FOLDER_ID_PREFIX = 'futureox.local.folder:'
@@ -330,8 +339,9 @@ function parseSketchDeclaredManifest(value) {
 /** Same declaration rules as the client manifest parser. A valid manifest enables a plugin; it does not run it. */
 export function parseDeclaredPluginManifest(text, { manifestPath = 'manifest.json' } = {}) {
   if (typeof text !== 'string' || Buffer.byteLength(text, 'utf8') > PLUGIN_MANIFEST_BYTES) throw new Error('Invalid plugin manifest')
+  const normalizedText = text.replace(/^\uFEFF/, '')
   let value
-  try { value = JSON.parse(text) } catch { throw new Error('Invalid plugin manifest') }
+  try { value = JSON.parse(normalizedText) } catch { throw new Error('Invalid plugin manifest') }
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid plugin manifest')
   if (isNativePluginManifestObject(value)) {
     return parseNativePluginManifestValue(value)
@@ -340,8 +350,10 @@ export function parseDeclaredPluginManifest(text, { manifestPath = 'manifest.jso
     return parseSketchDeclaredManifest(value)
   }
   const name = requiredText(value.name, 80)
-  const id = typeof value.id === 'number' && Number.isSafeInteger(value.id) && value.id > 0
-    ? String(value.id) : requiredText(value.id, 128)
+  const id = value.id === undefined || value.id === null || value.id === ''
+    ? LOCAL_FOLDER_ID_PREFIX + createHash('sha256').update(normalizedText).digest('hex')
+    : typeof value.id === 'number' && Number.isSafeInteger(value.id) && value.id > 0
+      ? String(value.id) : requiredText(value.id, 128)
   if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(id)) throw new Error('Invalid plugin manifest')
   if (value.api !== '1.0.0') throw new Error('Invalid plugin manifest')
   const main = pluginRelativeParts(value.main, true).join('/')
@@ -383,7 +395,8 @@ async function readLocalManifestDescriptor(rootReal) {
     sketchPrefix = 'Contents/Sketch'
   }
   let manifest
-  try { manifest = JSON.parse(text) } catch { return { manifestText: text, manifestPath, sketchPrefix } }
+  const manifestText = text.replace(/^\uFEFF/, '')
+  try { manifest = JSON.parse(manifestText) } catch { return { manifestText, manifestPath, sketchPrefix } }
   if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
     return { manifestText: text, manifestPath, sketchPrefix }
   }
@@ -391,7 +404,7 @@ async function readLocalManifestDescriptor(rootReal) {
     if (typeof manifest.id === 'string' && manifest.id.trim().startsWith(LOCAL_FOLDER_ID_PREFIX)) {
       throw new Error('Reserved local plugin id')
     }
-    return { manifestText: text, manifestPath, sketchPrefix }
+    return { manifestText, manifestPath, sketchPrefix }
   }
   if (isSketchPluginManifestObject(manifest, manifestPath)) {
     if (typeof manifest.identifier === 'string' && manifest.identifier.trim().startsWith(LOCAL_FOLDER_ID_PREFIX)) {
@@ -399,12 +412,12 @@ async function readLocalManifestDescriptor(rootReal) {
     }
     if (!Object.hasOwn(manifest, 'identifier') || !String(manifest.identifier ?? '').trim()) {
       const identifier = LOCAL_FOLDER_ID_PREFIX + createHash('sha256').update(rootReal).digest('hex')
-      text = JSON.stringify({ ...manifest, identifier })
+      return { manifestText: JSON.stringify({ ...manifest, identifier }), manifestPath, sketchPrefix }
     }
-    return { manifestText: text, manifestPath, sketchPrefix }
+    return { manifestText, manifestPath, sketchPrefix }
   }
   if (typeof manifest.id === 'string' && manifest.id.trim().startsWith(LOCAL_FOLDER_ID_PREFIX)) throw new Error('Reserved local plugin id')
-  if (Object.hasOwn(manifest, 'id')) return { manifestText: text, manifestPath, sketchPrefix }
+  if (Object.hasOwn(manifest, 'id') && String(manifest.id ?? '').trim()) return { manifestText, manifestPath, sketchPrefix }
   const id = LOCAL_FOLDER_ID_PREFIX + createHash('sha256').update(rootReal).digest('hex')
   return { manifestText: JSON.stringify({ ...manifest, id }), manifestPath, sketchPrefix }
 }
@@ -502,7 +515,7 @@ export async function scanDeclaredPlugins(root, options = {}) {
           await watchSourceParent(folderReal, manifestPath, options.watchFolders, false)
         }
         const sketchRootReal = sketchPrefix ? await resolvePackageRoot(sketchRoot) : folderReal
-        let remaining = PLUGIN_FILE_BYTES
+        let remaining = PLUGIN_SKETCH_SCRIPT_BYTES
         for (const script of manifest.scripts) {
           const { stat } = await resolvePackageFile(sketchRootReal, script, false, true)
           remaining -= stat.size
@@ -1055,7 +1068,7 @@ function entryFlavor(relative) {
 }
 function entryStem(relative) {
   const base = relative.slice(relative.lastIndexOf('/') + 1)
-  return base.replace(/\.(?:m?js|tsx?)$/, '')
+  return base.replace(/\.(?:[cm]?js|tsx?)$/, '')
 }
 function entryDir(relative) {
   const index = relative.lastIndexOf('/')
@@ -1115,11 +1128,12 @@ async function resolvePackageRoot(root) {
   return rootReal
 }
 
-function packageFileLimit(relative, typeSource, uiLimit = PLUGIN_UI_BYTES) {
-  return typeSource ? PLUGIN_SOURCE_BYTES
-    : relative === 'manifest.json' || relative === 'Contents/Sketch/manifest.json'
-      ? PLUGIN_MANIFEST_BYTES
-      : relative.endsWith('.html') ? uiLimit : PLUGIN_FILE_BYTES
+function packageFileLimit(relative, typeSource, uiLimit = PLUGIN_UI_BYTES, sketchScript = false) {
+  return sketchScript ? PLUGIN_SKETCH_SCRIPT_BYTES
+    : typeSource ? PLUGIN_SOURCE_BYTES
+      : relative === 'manifest.json' || relative === 'Contents/Sketch/manifest.json'
+        ? PLUGIN_MANIFEST_BYTES
+        : relative.endsWith('.html') ? uiLimit : PLUGIN_FILE_BYTES
 }
 
 function packageSizeLimitError(relative, typeSource, limit) {
@@ -1138,7 +1152,7 @@ async function resolvePackageFile(rootReal, relative, typeSource, sketchScript, 
   try { fileReal = await realpath(candidate) }
   catch (error) {
     if (error?.code !== 'ENOENT') throw error
-    const compiled = /\.m?js$/i.test(relative)
+    const compiled = /\.(?:[cm]?js)$/i.test(relative)
     throw Object.assign(new Error(compiled
       ? `Missing built plugin entry ${relative}. Build the plugin to generate the JavaScript named by main.`
       : `Missing plugin file ${relative}`), { code: 'PLUGIN_FILE_MISSING' })
@@ -1147,7 +1161,7 @@ async function resolvePackageFile(rootReal, relative, typeSource, sketchScript, 
   if (rel === '' || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)) throw new Error('Plugin file escapes its folder')
   const stat = await lstat(fileReal)
   if (!stat.isFile()) throw new Error('Plugin file is not a file')
-  const limit = packageFileLimit(relative, typeSource, uiLimit)
+  const limit = packageFileLimit(relative, typeSource, uiLimit, sketchScript)
   if (stat.size > limit) throw packageSizeLimitError(relative, typeSource, limit)
   return { fileReal, stat, limit }
 }
@@ -1223,7 +1237,7 @@ async function readPluginEntry(rootReal, main, compile) {
   }
 }
 
-const BUNDLE_SOURCE_FILE = /\.(?:ts|tsx|js|mjs|json|css)$/i
+const BUNDLE_SOURCE_FILE = /\.(?:ts|tsx|js|mjs|cjs|json|css)$/i
 const LOCK_SOURCE_FILE = /(?:^|\/)(?:package-lock|pnpm-lock)\.json$/i
 
 function bundleSourceFileName(name) {
@@ -1270,8 +1284,80 @@ async function readBoundedBundleText(rootReal, relative, limit) {
       size += read.bytesRead
     }
     if (size > admitted.size) throw new Error('Plugin file changed while being read')
-    return data.toString('utf8', 0, size)
+    return data.toString('utf8', 0, size).replace(/^\uFEFF/, '')
   } finally { await file.close() }
+}
+
+function pluginAssetRelativeParts(value) {
+  if (typeof value !== 'string' || value.length < 1 || value.length > 180) return null
+  if (value.includes('\\') || value.includes('\0') || path.isAbsolute(value)) return null
+  const parts = value.split('/').filter(part => part !== '.')
+  if (!parts.length || parts.some(part => !part || part === '..')) return null
+  const fileName = parts.at(-1)
+  const dot = fileName.lastIndexOf('.')
+  if (dot <= 0) return null
+  const ext = `.${fileName.slice(dot + 1).toLowerCase()}`
+  if (!Object.hasOwn(ASSET_MIME, ext)) return null
+  return parts.join('/')
+}
+
+async function collectBoundedFolderAssets(rootReal) {
+  const assets = new Map()
+  let count = 0
+  let total = 0
+  const limit = PLUGIN_ZIP_UNCOMPRESSED_BYTES
+  async function walk(directory, prefix, depth) {
+    if (depth > 8) return
+    const entries = await readdir(directory, { withFileTypes: true })
+    entries.sort((left, right) => left.name.localeCompare(right.name, 'en'))
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) continue
+      if (entry.name.startsWith('.') || entry.name === 'node_modules' || entry.name === '__MACOSX') continue
+      const relative = prefix ? `${prefix}/${entry.name}` : entry.name
+      const full = path.join(directory, entry.name)
+      if (entry.isDirectory()) { await walk(full, relative, depth + 1); continue }
+      if (!entry.isFile()) continue
+      const normalized = pluginAssetRelativeParts(relative)
+      if (!normalized) continue
+      if (count >= PLUGIN_ZIP_ENTRIES) continue
+      const stat = await lstat(full)
+      if (!stat.isFile() || stat.isSymbolicLink()) continue
+      if (stat.size > PLUGIN_FILE_BYTES || total + stat.size > limit) continue
+      let bytes
+      try { bytes = await readBoundedBundleTextBytes(full, PLUGIN_FILE_BYTES) } catch { continue }
+      if (!bytes) continue
+      total += bytes.length
+      count += 1
+      assets.set(normalized, bytes)
+    }
+  }
+  await walk(rootReal, '', 0)
+  return assets
+}
+async function readBoundedBundleTextBytes(filePath, limit) {
+  const file = await open(filePath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0))
+  try {
+    const stat = await file.stat()
+    if (!stat.isFile() || stat.size > limit) return null
+    const data = Buffer.allocUnsafe(stat.size + 1)
+    let size = 0
+    while (size < data.length) {
+      const read = await file.read(data, size, data.length - size, size)
+      if (!read.bytesRead) break
+      size += read.bytesRead
+    }
+    if (size > stat.size) throw new Error('Plugin file changed while being read')
+    return data.subarray(0, size)
+  } finally { await file.close() }
+}
+function archiveUiAssets(archiveFiles) {
+  const assets = new Map()
+  if (!archiveFiles) return assets
+  for (const [name, value] of archiveFiles) {
+    const bytes = assetBuffer(value)
+    if (bytes) assets.set(name, bytes)
+  }
+  return assets
 }
 
 async function collectBoundedFolderSourceFiles(rootReal) {
@@ -1344,17 +1430,81 @@ function resolveHtmlScriptPath(htmlPath, source) {
   return parts.join('/')
 }
 
+function escapeInlineScript(script) {
+  return script.replace(/<\/script/gi, '<\\/script')
+}
+function escapeInlineStyle(style) {
+  return style.replace(/<\/style/gi, '<\\/style')
+}
+
+const ASSET_MIME = {
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif',
+  '.webp': 'image/webp', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.bmp': 'image/bmp',
+  '.avif': 'image/avif', '.woff': 'font/woff', '.woff2': 'font/woff2', '.ttf': 'font/ttf',
+  '.otf': 'font/otf', '.wasm': 'application/wasm', '.json': 'application/json', '.css': 'text/css',
+}
+function assetMime(name, value) {
+  const dot = name.lastIndexOf('.')
+  const ext = dot >= 0 ? name.slice(dot).toLowerCase() : ''
+  if (ASSET_MIME[ext]) return ASSET_MIME[ext]
+  return typeof value === 'string' ? 'text/plain;charset=utf-8' : 'application/octet-stream'
+}
+function assetBuffer(value) {
+  if (typeof value === 'string') return Buffer.from(value, 'utf8')
+  if (Buffer.isBuffer(value)) return value
+  if (value instanceof Uint8Array) return Buffer.from(value)
+  return null
+}
+function lookupAsset(assets, name) {
+  if (!assets) return null
+  if (assets instanceof Map) return assets.get(name) ?? null
+  return Object.hasOwn(assets, name) ? assets[name] : null
+}
+function probeAssetPath(files, assets, candidate) {
+  if (Object.hasOwn(files, candidate)) return { path: candidate, value: files[candidate] }
+  const direct = lookupAsset(assets, candidate)
+  if (direct !== null) return { path: candidate, value: direct }
+  if (!/\.[a-z0-9]+$/i.test(candidate)) {
+    for (const ext of ['.css', '.js', '.mjs', '.cjs', '.png', '.jpg', '.svg', '.woff2']) {
+      const path = `${candidate}${ext}`
+      if (Object.hasOwn(files, path)) return { path, value: files[path] }
+      const asset = lookupAsset(assets, path)
+      if (asset !== null) return { path, value: asset }
+    }
+  }
+  return null
+}
+function inlineCssUrls(css, cssPath, files, assets) {
+  return css.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/gi, (whole, quote, raw) => {
+    if (/^(?:data:|https?:|blob:|\/\/|#)/i.test(raw.trim())) return whole
+    let resolved
+    try { resolved = resolveHtmlScriptPath(cssPath, raw) } catch { return whole }
+    if (!resolved) return whole
+    const found = probeAssetPath(files, assets, resolved)
+    if (!found) return whole
+    const bytes = assetBuffer(found.value)
+    if (!bytes) return whole
+    return `url("data:${assetMime(found.path, found.value)};base64,${bytes.toString('base64')}")`
+  })
+}
+function applyHtmlReplacements(html, replacements) {
+  const ordered = [...replacements].sort((a, b) => a.start - b.start)
+  let output = ''
+  let cursor = 0
+  for (const entry of ordered) {
+    if (entry.start < cursor) continue
+    output += html.slice(cursor, entry.start) + entry.replacement
+    cursor = entry.end
+  }
+  return output + html.slice(cursor)
+}
 function probeUiScriptPath(files, candidate) {
   const options = [candidate]
   if (!/\.[a-z0-9]+$/i.test(candidate)) {
-    for (const ext of ['.ts', '.tsx', '.js', '.mjs']) options.push(`${candidate}${ext}`)
-    for (const ext of ['.ts', '.tsx', '.js', '.mjs']) options.push(`${candidate}/index${ext}`)
+    for (const ext of ['.ts', '.tsx', '.js', '.mjs', '.cjs']) options.push(`${candidate}${ext}`)
+    for (const ext of ['.ts', '.tsx', '.js', '.mjs', '.cjs']) options.push(`${candidate}/index${ext}`)
   }
   return options.find(option => Object.hasOwn(files, option)) ?? null
-}
-
-function escapeInlineScript(script) {
-  return script.replace(/<\/script/gi, '<\\/script')
 }
 
 function siblingUiScriptPaths(htmlPath) {
@@ -1364,13 +1514,13 @@ function siblingUiScriptPaths(htmlPath) {
   const stem = base.replace(/\.html?$/i, '')
   const paths = []
   if (stem && stem !== 'index') {
-    for (const ext of ['.ts', '.tsx', '.js', '.mjs']) paths.push(`${dir}${stem}${ext}`)
+    for (const ext of ['.ts', '.tsx', '.js', '.mjs', '.cjs']) paths.push(`${dir}${stem}${ext}`)
   }
-  for (const ext of ['.ts', '.tsx', '.js', '.mjs']) paths.push(`${dir}index${ext}`)
+  for (const ext of ['.ts', '.tsx', '.js', '.mjs', '.cjs']) paths.push(`${dir}index${ext}`)
   return paths
 }
 
-async function processPluginUiHtml({ html, htmlPath, files, uiLimit }) {
+async function processPluginUiHtml({ html, htmlPath, files, assets = null, uiLimit }) {
   if (typeof html !== 'string' || Buffer.byteLength(html, 'utf8') > uiLimit) {
     throw packageSizeLimitError(htmlPath, false, uiLimit)
   }
@@ -1385,8 +1535,8 @@ async function processPluginUiHtml({ html, htmlPath, files, uiLimit }) {
       return html
     }
   }
+  const replacements = []
   const tagRe = /<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi
-  const matches = []
   let match
   while ((match = tagRe.exec(html))) {
     const source = htmlAttribute(match[1], 'src')
@@ -1397,19 +1547,41 @@ async function processPluginUiHtml({ html, htmlPath, files, uiLimit }) {
     if (!found) continue
     try {
       const script = await bundlePluginSource({ entry: found, files, maxBytes: uiLimit })
-      matches.push({ start: match.index, end: match.index + match[0].length, replacement: `<script>${escapeInlineScript(script)}</script>` })
+      replacements.push({ start: match.index, end: match.index + match[0].length, replacement: `<script>${escapeInlineScript(script)}</script>` })
     } catch (error) {
       if (error?.reason === 'path' || error?.code === 'PLUGIN_SOURCE_LIMIT') throw error
     }
   }
-  if (!matches.length) return html
-  let output = ''
-  let cursor = 0
-  for (const entry of matches) {
-    output += html.slice(cursor, entry.start) + entry.replacement
-    cursor = entry.end
+  const linkRe = /<link\b([^>]*?)\/?>/gi
+  while ((match = linkRe.exec(html))) {
+    const rel = htmlAttribute(match[1], 'rel') || ''
+    const href = htmlAttribute(match[1], 'href')
+    if (!href || !/\bstylesheet\b/i.test(rel)) continue
+    const stylePath = resolveHtmlScriptPath(htmlPath, href)
+    if (!stylePath) continue
+    const found = probeAssetPath(files, assets, stylePath)
+    if (!found) continue
+    let css = assetBuffer(found.value)?.toString('utf8')
+    if (css === undefined) continue
+    css = inlineCssUrls(css, found.path, files, assets)
+    replacements.push({ start: match.index, end: match.index + match[0].length, replacement: `<style>${escapeInlineStyle(css)}</style>` })
   }
-  output += html.slice(cursor)
+  const imageRe = /<img\b([^>]*)>/gi
+  while ((match = imageRe.exec(html))) {
+    const src = htmlAttribute(match[1], 'src')
+    if (!src) continue
+    const assetPath = resolveHtmlScriptPath(htmlPath, src)
+    if (!assetPath) continue
+    const found = probeAssetPath(files, assets, assetPath)
+    if (!found) continue
+    const bytes = assetBuffer(found.value)
+    if (!bytes) continue
+    const dataUrl = `data:${assetMime(found.path, found.value)};base64,${bytes.toString('base64')}`
+    const attributes = match[1].replace(/(\bsrc\s*=\s*)(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+)/i, `$1"${dataUrl}"`)
+    replacements.push({ start: match.index, end: match.index + match[0].length, replacement: `<img${attributes}>` })
+  }
+  if (!replacements.length) return html
+  const output = applyHtmlReplacements(html, replacements)
   if (Buffer.byteLength(output, 'utf8') > uiLimit) throw packageSizeLimitError(htmlPath, false, uiLimit)
   return output
 }
@@ -1479,9 +1651,9 @@ export async function materializePluginSourceFallback(parsed, files) {
       const sourceUi = pluginUiSourcePaths(uiPath).find(candidate => files.has(candidate))
       if (!sourceUi) continue
       const value = files.get(sourceUi)
-      const html = typeof value === 'string' ? value : Buffer.isBuffer(value) || value instanceof Uint8Array ? Buffer.from(value).toString('utf8') : null
+      const html = typeof value === 'string' ? value.replace(/^\uFEFF/, '') : Buffer.isBuffer(value) || value instanceof Uint8Array ? Buffer.from(value).toString('utf8').replace(/^\uFEFF/, '') : null
       if (html === null || html.includes('\0')) continue
-      const processed = await processPluginUiHtml({ html, htmlPath: sourceUi, files: bundleFilesFromMap(files), uiLimit })
+      const processed = await processPluginUiHtml({ html, htmlPath: sourceUi, files: bundleFilesFromMap(files), assets: archiveUiAssets(files), uiLimit })
       if (processed.trim() !== '') files.set(uiPath, Buffer.from(processed, 'utf8'))
     }
   }
@@ -1499,13 +1671,13 @@ async function readPluginUiEntry(rootReal, ui, uiLimit = PLUGIN_UI_BYTES) {
       missing ??= error
       continue
     }
-    if (candidate === ui) return content
     try {
       const files = await collectBoundedFolderSourceFiles(rootReal)
-      return await processPluginUiHtml({ html: content, htmlPath: candidate, files, uiLimit })
+      const assets = await collectBoundedFolderAssets(rootReal)
+      return await processPluginUiHtml({ html: content, htmlPath: candidate, files, assets, uiLimit })
     } catch (error) {
       if (error?.reason === 'path' || error?.code === 'PLUGIN_SOURCE_LIMIT' || error?.code === 'PLUGIN_UI_TOO_LARGE') throw error
-      return content
+      if (candidate === ui) return content
     }
   }
   throw missing
@@ -1534,7 +1706,7 @@ async function readResolvedPackageFile(rootReal, relative, typeSource, sketchScr
       size += read.bytesRead
     }
     if (size > admitted.size) throw new Error('Plugin file changed while being read')
-    return data.toString('utf8', 0, size)
+    return data.toString('utf8', 0, size).replace(/^\uFEFF/, '')
   } finally { await file.close() }
 }
 
@@ -1591,11 +1763,13 @@ function extractPluginEntries(bytes, owned) {
     if (cursor + 46 + nameLen + extraLen + commentLen > cdEnd) throw new Error('Plugin archive is not a valid zip')
     const rawName = buf.toString('utf8', cursor + 46, cursor + 46 + nameLen)
     cursor += 46 + nameLen + extraLen + commentLen
-    if (rawName.endsWith('/')) continue
+    const normalizedRaw = rawName.replaceAll('\\', '/')
+    if (normalizedRaw.endsWith('/')) continue
+    if (normalizedRaw.split('/').some(part => part === '__MACOSX' || part.startsWith('._'))) continue
     if ((flags & 1) !== 0 || compSize === 0xffffffff || origSize === 0xffffffff || localOffset === 0xffffffff) {
       throw new Error('Plugin archive format is unsupported')
     }
-    const rel = safeZipEntryPath(rawName)
+    const rel = safeZipEntryPath(normalizedRaw)
     if (!rel || rel === '__proto__' || files.has(rel)) throw new Error('Plugin archive contains an unsafe or duplicate path')
     count += 1
     if (count > PLUGIN_ZIP_ENTRIES) throw new Error('Plugin archive has too many files')
@@ -1730,15 +1904,23 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
       const id = randomUUID()
       const { real, bytes } = await readArchiveFileBytes(filePath)
       const entries = extractPluginEntries(bytes, true)
-      const manifests = [...entries.keys()].filter(p => p === 'manifest.json' || p.endsWith('/manifest.json'))
-      if (manifests.length !== 1) throw new Error('Plugin archive must contain one manifest.json')
-      const manifestPath = manifests[0]
+      const manifestPath = selectOutermostManifest(entries.keys())
       const manifestBuf = entries.get(manifestPath)
       if (manifestBuf.length > PLUGIN_MANIFEST_BYTES || manifestBuf.includes(0)) throw new Error('Invalid plugin manifest')
-      const manifestText = manifestBuf.toString('utf8')
-      const parsed = parseDeclaredPluginManifest(manifestText, { manifestPath })
+      let manifestText = manifestBuf.toString('utf8').replace(/^\uFEFF/, '')
+      let parsed = parseDeclaredPluginManifest(manifestText, { manifestPath })
+      if (!parsed.sketch && !parsed.native) {
+        let raw
+        try { raw = JSON.parse(manifestText) } catch { throw new Error('Invalid plugin manifest') }
+        if (raw && typeof raw === 'object' && !Array.isArray(raw) &&
+            !(Object.hasOwn(raw, 'id') && String(raw.id ?? '').trim())) {
+          manifestText = JSON.stringify({ ...raw, id: parsed.id })
+          parsed = parseDeclaredPluginManifest(manifestText, { manifestPath })
+        }
+      }
       const archiveRoot = manifestPath.slice(0, -'manifest.json'.length)
       const archiveFiles = new Map()
+      const archiveAssets = new Map()
       const sketchFiles = parsed.sketch ? [] : undefined
       const sketchResources = parsed.sketch ? [] : undefined
       const resourceFiles = parsed.sketch ? new Map() : undefined
@@ -1777,15 +1959,16 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
         }
         if (!fullPath.startsWith(archiveRoot) || fullPath === manifestPath) continue
         const rel = fullPath.slice(archiveRoot.length)
-        if (buf.includes(0)) continue
         if (parsed.sketch) {
+          if (buf.includes(0)) continue
           try {
             const norm = pluginRelativeParts(rel, false, true).join('/')
-            archiveFiles.set(norm, buf.toString('utf8'))
+            archiveFiles.set(norm, buf.toString('utf8').replace(/^\uFEFF/, ''))
             sketchFiles.push(norm)
           } catch { /* ignore non-script assets */ }
         } else {
-          archiveFiles.set(rel, buf.toString('utf8'))
+          archiveAssets.set(rel, Buffer.from(buf))
+          if (!buf.includes(0)) archiveFiles.set(rel, buf.toString('utf8').replace(/^\uFEFF/, ''))
         }
       }
       if (sketchResources) sketchResources.sort((a, b) => a.localeCompare(b, 'en'))
@@ -1803,6 +1986,7 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
         resourceFiles,
         nativeFiles,
         archiveFiles,
+        archiveAssets,
         ...meta,
       })
       return {
@@ -2010,6 +2194,10 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
       const prefix = entry.kind === 'archive' ? 'archive-plugin\0' : 'folder-plugin\0'
       return createHash('sha256').update(prefix).update(entry.root).update('\0').update(entry.parsed.id).digest('hex')
     },
+    grantInstallIdentity(id) {
+      const entry = grants.get(id)
+      return entry ? { pluginId: entry.parsed.id, root: entry.root, kind: entry.kind } : null
+    },
     clear() {
       if (!picked) return
       grants.delete(picked)
@@ -2050,9 +2238,11 @@ async function readArchiveEntry(entry, relative) {
         if (Buffer.byteLength(content, 'utf8') > uiLimit) {
           throw packageSizeLimitError(candidate, false, uiLimit)
         }
-        if (candidate === relative) return content
         try {
-          return await processPluginUiHtml({ html: content, htmlPath: candidate, files: bundleFilesFromMap(archiveFiles), uiLimit })
+          return await processPluginUiHtml({
+            html: content, htmlPath: candidate, files: bundleFilesFromMap(archiveFiles),
+            assets: archiveUiAssets(entry.archiveAssets), uiLimit,
+          })
         } catch (error) {
           if (error?.reason === 'path' || error?.code === 'PLUGIN_SOURCE_LIMIT' || error?.code === 'PLUGIN_UI_TOO_LARGE') throw error
           return content

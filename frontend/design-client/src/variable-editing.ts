@@ -37,13 +37,15 @@ const STROKE_STOP_COLOR_RE = /^strokes\.(?:[0-9]|1[0-5])\.paint\.stops\.(?:[0-9]
 const STROKE_OPACITY_RE = /^strokes\.(?:[0-9]|1[0-5])\.paint\.opacity$/
 const EFFECT_COLOR_RE = /^effects\.(?:[0-9]|1[0-5])\.color$/
 const EFFECT_FLOAT_RE = /^effects\.(?:[0-9]|1[0-5])\.(?:radius|x|y|spread)$/
+const LAYOUT_GRID_COLOR_RE = /^layoutGrids\.(?:[0-9]|[12][0-9]|3[01])\.color$/
+const LAYOUT_GRID_FLOAT_RE = /^layoutGrids\.(?:[0-9]|[12][0-9]|3[01])\.(?:sectionSize|gutterSize|offset)$/
 const TEXT_RUN_COLOR_RE = /^textRuns\.(?:[0-9]|[1-5][0-9]|6[0-3])\.color$/
 const COMPONENT_OVERRIDE_RE = /^componentOverrides\.[^\u0000-\u001f\u007f.]{1,128}$/
 export function bindingScopeNames(path: string, nodeKind?: DesignNode['kind']): readonly string[] | undefined {
   if (FILL_COLOR_RE.test(path) || FILL_STOP_COLOR_RE.test(path) || TEXT_RUN_COLOR_RE.test(path)) return fillScopesForNodeKind(nodeKind)
   if (STROKE_COLOR_RE.test(path) || STROKE_STOP_COLOR_RE.test(path)) return ['STROKE_COLOR']
-  if (EFFECT_COLOR_RE.test(path)) return ['EFFECT_COLOR']
-  if (EFFECT_FLOAT_RE.test(path)) return ['EFFECT_FLOAT']
+  if (EFFECT_COLOR_RE.test(path) || LAYOUT_GRID_COLOR_RE.test(path)) return ['EFFECT_COLOR']
+  if (EFFECT_FLOAT_RE.test(path) || LAYOUT_GRID_FLOAT_RE.test(path)) return ['EFFECT_FLOAT']
   if (/^strokes\.(?:[0-9]|1[0-5])\.width$/.test(path) || /^strokeWeights\.[0-3]$/.test(path)) return ['STROKE_FLOAT']
   if (/^fills\.(?:[0-9]|1[0-5])\.opacity$/.test(path) || STROKE_OPACITY_RE.test(path)) return ['COLOR_OPACITY']
   if (path === 'width' || path === 'height' || path.startsWith('sizing.')) return ['WIDTH_HEIGHT']
@@ -64,8 +66,8 @@ export function bindingAccepts(path: string, kind: string) {
   if (path === 'textStyle.fontId') return kind === 'string'
   if (COMPONENT_OVERRIDE_RE.test(path)) return kind === 'string' || kind === 'boolean' || kind === 'number'
   if (path === 'visible') return kind === 'boolean'
-  if (FILL_COLOR_RE.test(path) || FILL_STOP_COLOR_RE.test(path) || TEXT_RUN_COLOR_RE.test(path) || STROKE_COLOR_RE.test(path) || STROKE_STOP_COLOR_RE.test(path) || EFFECT_COLOR_RE.test(path)) return kind === 'color'
-  if (bindingScopeNames(path) || /^(width|height|opacity|fontSize|cornerRadius|layout\.|textStyle\.|sizing\.|fills\.|strokes\.|effects\.|radii\.|strokeWeights\.)/.test(path)) return kind === 'number'
+  if (FILL_COLOR_RE.test(path) || FILL_STOP_COLOR_RE.test(path) || TEXT_RUN_COLOR_RE.test(path) || STROKE_COLOR_RE.test(path) || STROKE_STOP_COLOR_RE.test(path) || EFFECT_COLOR_RE.test(path) || LAYOUT_GRID_COLOR_RE.test(path)) return kind === 'color'
+  if (bindingScopeNames(path) || /^(width|height|opacity|fontSize|cornerRadius|layout\.|textStyle\.|sizing\.|fills\.|strokes\.|effects\.|radii\.|strokeWeights\.|layoutGrids\.)/.test(path)) return kind === 'number'
   return false
 }
 /** The fill scope a concrete layer can actually consume. Frames and sections
@@ -514,12 +516,12 @@ export function variableGroup(value: string) { const at = value.lastIndexOf('/')
 export const NUMBER_BINDING_PATHS = ['width', 'height', 'opacity', 'fontSize', 'cornerRadius', 'layout.gap', 'layout.lineGap', 'textStyle.weight', 'textStyle.lineHeight', 'textStyle.letterSpacing', 'textStyle.paragraphSpacing', 'textStyle.paragraphIndent', 'sizing.minWidth', 'sizing.maxWidth', 'sizing.minHeight', 'sizing.maxHeight'] as const
 /** Kinds a property can bind. Text content accepts string and number variables. */
 export function bindingKindsForProperty(path: string): VariableKind[] {
-  if (FILL_COLOR_RE.test(path) || FILL_STOP_COLOR_RE.test(path) || STROKE_COLOR_RE.test(path) || STROKE_STOP_COLOR_RE.test(path) || EFFECT_COLOR_RE.test(path)) return ['color']
+  if (FILL_COLOR_RE.test(path) || FILL_STOP_COLOR_RE.test(path) || STROKE_COLOR_RE.test(path) || STROKE_STOP_COLOR_RE.test(path) || EFFECT_COLOR_RE.test(path) || LAYOUT_GRID_COLOR_RE.test(path)) return ['color']
   if (path === 'text') return ['string', 'number']
   if (path === 'textStyle.fontId') return ['string']
   if (COMPONENT_OVERRIDE_RE.test(path)) return ['string', 'boolean', 'number']
   if (path === 'visible') return ['boolean']
-  if (NUMBER_BINDING_PATHS.some(candidate => candidate === path) || /^fills\.(?:[0-9]|1[0-5])\.opacity$/.test(path) || STROKE_OPACITY_RE.test(path) || EFFECT_FLOAT_RE.test(path) || /^strokes\.(?:[0-9]|1[0-5])\.width$/.test(path) || /^strokeWeights\.[0-3]$/.test(path) || /^radii\.[0-3]$/.test(path) || /^layout\.padding\.[0-3]$/.test(path)) return ['number']
+  if (NUMBER_BINDING_PATHS.some(candidate => candidate === path) || /^fills\.(?:[0-9]|1[0-5])\.opacity$/.test(path) || STROKE_OPACITY_RE.test(path) || EFFECT_FLOAT_RE.test(path) || LAYOUT_GRID_FLOAT_RE.test(path) || /^strokes\.(?:[0-9]|1[0-5])\.width$/.test(path) || /^strokeWeights\.[0-3]$/.test(path) || /^radii\.[0-3]$/.test(path) || /^layout\.padding\.[0-3]$/.test(path)) return ['number']
   throw new Error(`Unsupported variable binding path: ${path}`)
 }
 export function validVariableDescription(value: string) {

@@ -79,8 +79,8 @@ export interface PluginBridge {
     call(request: { token: string; operation: PluginStorageOperation }): Promise<DesktopResult<{ value: unknown }>>
     end(request: { token: string }): Promise<DesktopResult>
   }
-  openUi(request: { html: string; width?: number; height?: number; title?: string; visible?: boolean; themeColors?: boolean; grant?: string }): Promise<DesktopResult>
-  postUi(request: { pluginMessage: unknown }): Promise<DesktopResult>
+  openUi(request: { html: string; width?: number; height?: number; title?: string; visible?: boolean; themeColors?: boolean; grant?: string; pluginId?: string }): Promise<DesktopResult>
+  postUi(request: { pluginMessage: unknown; pluginId?: string }): Promise<DesktopResult>
   closeUi(): Promise<DesktopResult>
   resizeUi(request: { width: number; height: number }): Promise<DesktopResult>
   setUiVisible(request: { visible: boolean }): Promise<DesktopResult>

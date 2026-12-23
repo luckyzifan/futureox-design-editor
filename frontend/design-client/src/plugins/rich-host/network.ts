@@ -185,6 +185,10 @@ function hostnameOf(rule: string): ParsedRule | null {
   } else if (trimmed.startsWith('*.')) {
     wildcard = true
     normalized = `https://${trimmed.slice(2)}`
+  } else if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)) {
+    // Figma manifests commonly list bare domains (api.example.com or
+    // api.example.com/v1). Treat them as the default HTTPS origin.
+    normalized = `https://${trimmed}`
   }
   if (!/^https?:\/\//i.test(normalized)) return null
   let url: URL

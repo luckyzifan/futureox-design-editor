@@ -4,6 +4,7 @@ import { requireSketchTextSpacing, sketchTextSpacingStyle } from './sketch-text-
 import { parseEllipseArc, relativeMatrix, withRotation } from './figma-geometry'
 import { multiply, translate } from '../../geometry'
 import { defaultLayout, defaultSizing, defaultTextStyle, stroke, LAYOUT_GAP_LIMIT, type AutoLayout, type Constraints, type DesignDocument, type DesignNode, type Effect, type Kind, type Matrix, type Paint, type Sizing, type Stroke, type TextRun, type TextStyle } from '../../model'
+import { supportsIndividualStrokes } from '../../schema-features'
 import { FIGMA_ARROW_STROKE_CAPS, applyLineHeightStyle, letterSpacingOf, parseFigmaGridTracks, parseFigmaTextCase, resizeTrackList, type StrokeStylePrefs } from './figma-session-values'
 import { styleTextRange } from '../../text'
 import { figmaDocumentColorSpace } from './document-color-profile'
@@ -68,6 +69,8 @@ export type Working = {
   effects: Effect[]
   strokePrefs: StrokeStylePrefs
   layout: AutoLayout | null
+  strokeWeights?: [number, number, number, number]
+  smoothing: number
   counterAxisLinked: boolean
   sizing: Sizing | null
   pendingPrimaryAxisSizing?: 'fixed' | 'hug'
@@ -224,7 +227,7 @@ export function createCommandCompiler({
     return {
       kind, mask: false, transform: [1, 0, 0, 1, 0, 0], width, height, radii: [0, 0, 0, 0], strokes: defaultStrokes, fills: [], effects: [],
       strokePrefs: id ? { ...(committedStrokePrefs.get(id) ?? {}) } : {},
-      layout: null, counterAxisLinked: false, sizing: autoTextSizing, constraints: null, textStyle: kind === 'text' ? defaultTextStyle() : null,
+      layout: null, smoothing: 0, counterAxisLinked: false, sizing: autoTextSizing, constraints: null, textStyle: kind === 'text' ? defaultTextStyle() : null,
       fontSize: 28, text: '', italic: false, textDecoration: 'NONE',
       ...(kind === 'vector' ? { handleMirroring: id ? (committedHandleMirroring.get(id) ?? 'NONE') : 'NONE' } : {}),
     }
@@ -257,6 +260,8 @@ export function createCommandCompiler({
       effects: node.effects,
       strokePrefs,
       layout: node.layout ? structuredClone(node.layout) : null,
+      ...(node.strokeWeights ? { strokeWeights: [...node.strokeWeights] as Working['strokeWeights'] } : {}),
+      smoothing: node.smoothing ?? 0,
       counterAxisLinked: counterAxisSpacingLinked(pluginData(), id),
       sizing: node.sizing ? structuredClone(node.sizing) : null,
       explicitSize: true,
@@ -308,6 +313,10 @@ export function createCommandCompiler({
     } else if (key === 'fills') {
       working.fills = mapNodeFills(value, images, nodeId, working.fills, figmaDocumentColorSpace(currentDoc()), variableId => colorVariableAlphas(currentDoc(), variableCommands ?? commands, variableId, nodeId, figmaDocumentColorSpace(currentDoc())), nodeId ? currentDoc().nodes[nodeId]?.bindings : undefined)
       patch.fills = working.fills
+      if (working.kind === 'text' && working.textRuns?.length) {
+        working.textRuns = working.textRuns.map(run => { const { color: _color, ...rest } = run; return rest })
+        patch.textRuns = working.textRuns
+      }
     } else if (key === SKETCH_FILL_ENABLED_KEY) {
       applySketchFillEnabledAssignment(working, value, patch)
     } else if (key === SKETCH_STYLE_VALUE_KEY) {
@@ -333,7 +342,7 @@ export function createCommandCompiler({
         if (baseEndMarker && baseEndMarker !== 'none') made.endMarker = baseEndMarker
         made.join = baseJoin
         made.dash = baseDash
-        made.paint = mapStrokePaint(item, figmaDocumentColorSpace(currentDoc()))
+        made.paint = mapStrokePaint(item, figmaDocumentColorSpace(currentDoc()), images, variableId => colorVariableAlphas(currentDoc(), variableCommands ?? commands, variableId, nodeId, figmaDocumentColorSpace(currentDoc())))
         return made
       })
       patch.strokes = working.strokes
@@ -381,6 +390,19 @@ export function createCommandCompiler({
       const radius = finite(value, 'cornerRadius', 0, 1e7)
       working.radii = [radius, radius, radius, radius]
       patch.radii = [...working.radii]
+    } else if (key === 'cornerSmoothing') {
+      working.smoothing = finite(value, 'cornerSmoothing', 0, 1)
+      patch.smoothing = working.smoothing
+    } else if (key === 'strokeTopWeight' || key === 'strokeRightWeight' || key === 'strokeBottomWeight' || key === 'strokeLeftWeight') {
+      const index = { strokeTopWeight: 0, strokeRightWeight: 1, strokeBottomWeight: 2, strokeLeftWeight: 3 }[key]
+      const current = nodeId ? currentDoc().nodes[nodeId] : undefined
+      if ((current && !supportsIndividualStrokes(current)) || (!current && !['rectangle', 'frame', 'section'].includes(working.kind)))
+        throw new PluginApiError('invalid_kind', `${key} is only available on rectangles, frames, and sections without a vector network`)
+      const base = working.strokes[0]?.width ?? working.strokePrefs.weight ?? 1
+      const next: [number, number, number, number] = working.strokeWeights ? [...working.strokeWeights] as [number, number, number, number] : [base, base, base, base]
+      next[index] = finite(value, key, 0, 10000)
+      working.strokeWeights = next
+      patch.strokeWeights = [...next]
     } else if (key === 'topLeftRadius' || key === 'topRightRadius' || key === 'bottomRightRadius' || key === 'bottomLeftRadius') {
       const index = { topLeftRadius: 0, topRightRadius: 1, bottomRightRadius: 2, bottomLeftRadius: 3 }[key]
       working.radii[index] = finite(value, key, 0, 1e7)
@@ -398,6 +420,10 @@ export function createCommandCompiler({
       const style = ensureText(working)
       if (key === 'textCase') {
         style.textCase = parseFigmaTextCase(value)
+        if (working.textRuns?.length) {
+          working.textRuns = working.textRuns.map(run => { const { textCase: _textCase, ...rest } = run; return rest })
+          patch.textRuns = working.textRuns
+        }
       } else if (key === 'textDecoration') {
         if (value !== 'NONE' && value !== 'UNDERLINE' && value !== 'STRIKETHROUGH')
           throw new PluginApiError('unsupported_api', `textDecoration ${String(value)} is not available`)
@@ -414,6 +440,10 @@ export function createCommandCompiler({
       if (working.kind !== 'text') throw new PluginApiError('invalid_kind', 'fontSize is only available on text')
       working.fontSize = finite(value, 'fontSize', 1, 4096)
       patch.fontSize = working.fontSize
+      if (working.textRuns?.length) {
+        working.textRuns = working.textRuns.map(run => { const { fontSize: _fontSize, ...rest } = run; return rest })
+        patch.textRuns = working.textRuns
+      }
     } else if (key === 'textAlignHorizontal' || key === 'textAlignVertical' || key === 'lineHeight' || key === 'letterSpacing') {
       const style = ensureText(working)
       if (key === 'textAlignHorizontal') {
@@ -429,6 +459,13 @@ export function createCommandCompiler({
       } else if (key === 'lineHeight') applyLineHeightStyle(style, value, working.fontSize || 28)
       else style.letterSpacing = letterSpacingOf(value, working.fontSize || 28)
       patch.textStyle = style
+      if (working.textRuns?.length) {
+        const runField = key === 'lineHeight' ? 'lineHeight' : key === 'letterSpacing' ? 'letterSpacing' : null
+        if (runField) {
+          working.textRuns = working.textRuns.map(run => { const copy = { ...run }; delete (copy as Record<string, unknown>)[runField]; return copy })
+          patch.textRuns = working.textRuns
+        }
+      }
     } else if (key === 'fontName') {
       if (working.kind !== 'text') throw new PluginApiError('invalid_kind', 'fontName is only available on text')
       const font = record(value, 'fontName')

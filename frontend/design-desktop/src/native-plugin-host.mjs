@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { createHash, createPublicKey, randomUUID, timingSafeEqual, verify } from 'node:crypto'
+import { renameWithRetrySync } from './atomic-replace.mjs'
 
 export const NATIVE_PLUGIN_SCHEMA = 'futureox.native-plugin@1'
 export const NATIVE_PLUGIN_PROTOCOL = 1
@@ -350,11 +351,61 @@ function saveNativeStorage(storagePath, data) {
   const temp = `${storagePath}.${randomUUID()}.tmp`
   try {
     writeFileSync(temp, text, { mode: 0o600 })
-    renameSync(temp, storagePath)
+    renameWithRetrySync(temp, storagePath)
   } catch {
     try { rmSync(temp, { force: true }) } catch { /* best effort */ }
     throw nativePluginError('NATIVE_STORAGE_DENIED', 'Native plugin storage could not be saved')
   }
+}
+
+function purgePluginEntryFromState(filePath, pluginId, limit) {
+  if (typeof filePath !== 'string' || !filePath) return false
+  let stat
+  try { stat = lstatSync(filePath) } catch (error) {
+    if (error?.code === 'ENOENT' || error?.code === 'ENOTDIR') return false
+    throw nativePluginError('NATIVE_STORAGE_DENIED', 'Native plugin state is unavailable')
+  }
+  if (!stat.isFile() || stat.isSymbolicLink()) {
+    throw nativePluginError('NATIVE_STORAGE_DENIED', 'Native plugin state is invalid')
+  }
+  let bytes
+  try {
+    bytes = readBoundedBytes(filePath, limit, { missingCode: 'NATIVE_STORAGE_DENIED', sizeCode: 'NATIVE_STORAGE_DENIED' })
+  } catch {
+    throw nativePluginError('NATIVE_STORAGE_DENIED', 'Native plugin state is invalid')
+  }
+  let value
+  try { value = JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/, '')) } catch {
+    throw nativePluginError('NATIVE_STORAGE_DENIED', 'Native plugin state is invalid')
+  }
+  if (!plainRecord(value) || value.version !== 1 || !plainRecord(value.plugins)) {
+    throw nativePluginError('NATIVE_STORAGE_DENIED', 'Native plugin state is invalid')
+  }
+  if (!Object.hasOwn(value.plugins, pluginId)) return false
+  const plugins = { ...value.plugins }
+  delete plugins[pluginId]
+  const text = JSON.stringify({ ...value, plugins })
+  if (Buffer.byteLength(text, 'utf8') > limit) {
+    throw nativePluginError('NATIVE_STORAGE_DENIED', 'Native plugin state limit exceeded')
+  }
+  const temp = `${filePath}.${randomUUID()}.tmp`
+  try {
+    writeFileSync(temp, text, { mode: 0o600 })
+    renameWithRetrySync(temp, filePath)
+  } catch {
+    try { rmSync(temp, { force: true }) } catch { /* best effort */ }
+    throw nativePluginError('NATIVE_STORAGE_DENIED', 'Native plugin state could not be saved')
+  }
+  return true
+}
+
+/** Remove one plugin's state/policy entries during uninstall without touching other plugins. */
+export function purgeNativePluginState(pluginId, { storagePath = null, policyPath = null } = {}) {
+  if (typeof pluginId !== 'string' || !idPattern.test(pluginId)) return false
+  let changed = false
+  if (storagePath) changed = purgePluginEntryFromState(storagePath, pluginId, NATIVE_PLUGIN_STORAGE_FILE_BYTES) || changed
+  if (policyPath) changed = purgePluginEntryFromState(policyPath, pluginId, NATIVE_PLUGIN_POLICY_BYTES) || changed
+  return changed
 }
 
 function storageEntryBytes(entry) {

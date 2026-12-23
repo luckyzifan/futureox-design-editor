@@ -3,10 +3,11 @@ import { randomUUID } from 'node:crypto'
 import path from 'node:path'
 import { mkdir } from 'node:fs/promises'
 import { desktopText } from './native-locale.mjs'
-import { createPluginCatalog } from './plugin-catalog.mjs'
+import { catalogError, createPluginCatalog } from './plugin-catalog.mjs'
 import { PLUGIN_UI_BYTES, PLUGIN_ZIP_BYTES, createPluginCatalogWatcher, createPluginDirectoryHost, installLocalPluginFolder, removeLocalPluginFolder, scanDeclaredPlugins } from './plugin-package.mjs'
 import { createPluginStorageHost } from './plugin-storage-host.mjs'
 import { compilePluginTypeScript } from './plugin-source.mjs'
+import { purgeNativePluginState } from './native-plugin-host.mjs'
 import { createPluginRuntimeNetwork, hasWildcardAllowedDomain } from './plugin-ui-network.mjs'
 import { createPluginUiHost } from './plugin-ui.mjs'
 import { record, resultError } from './security.mjs'
@@ -243,6 +244,13 @@ export function createDesktopPluginHost({
       }
       await removeLocalPluginFolder(target.root, { profileRoot: getProfileRoot(), expectedId: target.id })
       if (pendingPluginLaunch === grant) pendingPluginLaunch = null
+      const profile = getProfileRoot()
+      try {
+        purgeNativePluginState(target.id, {
+          storagePath: path.join(profile, 'native-plugin-storage.json'),
+          policyPath: path.join(profile, 'native-plugin-policy.json'),
+        })
+      } catch { reportHostError('plugin-storage-purge') }
       await pluginStorage.purgeScope(target.storageScope).catch(() => { reportHostError('plugin-storage-purge') })
       await loadDeclaredPlugins()
       return { id: target.id, name: target.name }
@@ -271,8 +279,31 @@ export function createDesktopPluginHost({
   }, false)
   register('plugins-install-catalog', async value => {
     const { source, id } = record(value, ['source', 'id'])
-    const installed = await pluginCatalogHost().install({ source, id })
-    await loadDeclaredPlugins()
+    const install = folderInstallQueue.then(async () => {
+      const installed = await pluginCatalogHost().install({ source, id }, {
+        beforeCommit: ({ pluginId, targetPath }) => {
+          const targetReal = path.resolve(targetPath)
+          const grantInfo = grant => {
+            if (typeof grant !== 'string' || !grant) return null
+            try { return pluginDirectoryHost().grantInstallIdentity(grant) } catch { return null }
+          }
+          const matchesTarget = grant => {
+            const info = grantInfo(grant)
+            if (!info) return false
+            return info.pluginId === pluginId || path.resolve(info.root) === targetReal
+          }
+          const activeStorageGrant = pluginStorage.activeGrant?.()
+          if (matchesTarget(activeUiGrant) || matchesTarget(activeStorageGrant) ||
+              [...nativeSessions.values()].some(session => matchesTarget(session.grant))) {
+            throw catalogError('PLUGIN_CATALOG_BUSY')
+          }
+        },
+      })
+      await loadDeclaredPlugins()
+      return installed
+    })
+    folderInstallQueue = install.then(() => undefined, () => undefined)
+    const installed = await install
     return { status: 'ok', source: installed.source, id: installed.id, pluginId: installed.pluginId, name: installed.name }
   }, false)
   register('plugins-read', async value => {
@@ -385,7 +416,10 @@ export function createDesktopPluginHost({
   }, false)
   register('plugins-ui-open', async value => {
     // Host-owned policy: never accept caller-supplied allowedDomains. Derive strictly from grant manifest.
-    record(value, ['html', 'width', 'height', 'title', 'visible', 'grant', 'themeColors'])
+    record(value, ['html', 'width', 'height', 'title', 'visible', 'grant', 'themeColors', 'pluginId'])
+    if (value.pluginId !== undefined && (typeof value.pluginId !== 'string' || !value.pluginId || value.pluginId.length > 128 || /[\u0000-\u001f\u007f]/.test(value.pluginId))) {
+      throw new Error('Plugin UI plugin id is invalid')
+    }
     if (value.visible !== undefined && typeof value.visible !== 'boolean') {
       throw new Error('Plugin UI visibility must be boolean')
     }
@@ -411,6 +445,7 @@ export function createDesktopPluginHost({
         parent: getWindow(),
         allowedDomains,
         maxUiBytes,
+        pluginId: value.pluginId,
       })
       activeUiGrant = typeof value.grant === 'string' ? value.grant : null
     } catch (error) {
@@ -427,8 +462,11 @@ export function createDesktopPluginHost({
       : { status: 'ok' }
   }, false)
   register('plugins-ui-post', async value => {
-    record(value, ['pluginMessage'])
-    pluginUiHost().post(value.pluginMessage)
+    record(value, ['pluginMessage', 'pluginId'])
+    if (value.pluginId !== undefined && (typeof value.pluginId !== 'string' || !value.pluginId || value.pluginId.length > 128 || /[\u0000-\u001f\u007f]/.test(value.pluginId))) {
+      throw new Error('Plugin UI plugin id is invalid')
+    }
+    pluginUiHost().post(value.pluginMessage, value.pluginId)
     return { status: 'ok' }
   }, false)
   register('plugins-ui-close', async value => {

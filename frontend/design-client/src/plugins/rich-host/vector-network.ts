@@ -2,6 +2,7 @@ import { bounds, unionBounds } from '../../commands/affine'
 import { kernelBounds } from '../../kernel/picking'
 import { node, type Bounds, type DesignNode, type Network, type Point } from '../../model'
 import { PluginApiError } from './errors'
+import { finite } from './value-guards'
 import { PLUGIN_LIMITS } from './limits'
 import { utf8ByteLength } from '../../shared/encoding'
 
@@ -48,6 +49,32 @@ function point(value: unknown, label: string): Point {
   return { x: coordinate(x, `${label}.x`), y: coordinate(y, `${label}.y`) }
 }
 
+const VERTEX_HANDLE_MIRRORING: Record<string, 'straight' | 'mirrored' | 'independent' | 'asymmetric'> = {
+  NONE: 'straight', ANGLE: 'mirrored', ANGLE_AND_LENGTH: 'mirrored',
+}
+const VERTEX_READ_MIRRORING: Partial<Record<'straight' | 'mirrored' | 'independent' | 'asymmetric', string>> = {
+  straight: 'NONE', mirrored: 'ANGLE', asymmetric: 'ANGLE', independent: 'ANGLE',
+}
+const STROKE_CAPS = new Set(['NONE', 'BUTT', 'ROUND', 'SQUARE', 'ARROW_LINES', 'ARROW_EQUILATERAL', 'TRIANGLE_FILLED', 'REVERSED_TRIANGLE', 'DIAMOND_FILLED', 'CIRCLE_FILLED'])
+const STROKE_JOINS = new Set(['MITER', 'BEVEL', 'ROUND'])
+
+function vertex(value: unknown, label: string): { point: Point; curveMode?: 'straight' | 'mirrored' | 'independent' | 'asymmetric' } {
+  const fields = objectFields(value, label, ['x', 'y', 'handleMirroring', 'cornerRadius', 'strokeCap', 'strokeJoin'])
+  const local = { x: coordinate(fields.x, `${label}.x`), y: coordinate(fields.y, `${label}.y`) }
+  if (fields.cornerRadius !== undefined) finite(fields.cornerRadius, `${label}.cornerRadius`, 0, 1e7)
+  if (fields.strokeCap !== undefined && (typeof fields.strokeCap !== 'string' || !STROKE_CAPS.has(fields.strokeCap)))
+    throw new PluginApiError('unsupported_api', `${label}.strokeCap is not supported`)
+  if (fields.strokeJoin !== undefined && (typeof fields.strokeJoin !== 'string' || !STROKE_JOINS.has(fields.strokeJoin)))
+    throw new PluginApiError('unsupported_api', `${label}.strokeJoin is not supported`)
+  let curveMode
+  if (fields.handleMirroring !== undefined) {
+    if (typeof fields.handleMirroring !== 'string' || !Object.hasOwn(VERTEX_HANDLE_MIRRORING, fields.handleMirroring))
+      throw new PluginApiError('unsupported_api', `${label}.handleMirroring is not supported`)
+    curveMode = VERTEX_HANDLE_MIRRORING[fields.handleMirroring]
+  }
+  return { point: local, ...(curveMode ? { curveMode } : {}) }
+}
+
 function graphIndex(value: unknown, count: number, label: string) {
   if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value >= count)
     throw new PluginApiError('invalid_value', `${label} must reference an existing entry`)
@@ -85,32 +112,42 @@ function authorFill(value: unknown, segments: Segment[], vertexCount: number): P
   if (value !== undefined && !Array.isArray(value))
     throw new PluginApiError('invalid_value', 'Vector regions must be an array')
   if (!value?.length) {
-    // Implicit Figma fill covers every enclosed area. FD's implicit nonzero
-    // rule can subtract enclosed areas when cycles have opposing orientations.
-    if (hasCycle(segments, vertexCount))
-      throw new PluginApiError('unsupported_api', 'Closed vector networks need an explicit region')
+    // Implicit Figma fills cover every enclosed area. The kernel's unfiltered
+    // face walk fills closed rings without requiring an explicit region list.
+    void hasCycle(segments, vertexCount)
     return { fillRule: 'nonzero' }
   }
-  if (value.length !== 1) throw new PluginApiError('unsupported_api', 'Only one vector region is supported')
-  const { windingRule, loops } = objectFields(value[0], 'Vector region', ['windingRule', 'loops'])
-  if (windingRule !== 'EVENODD' && windingRule !== 'NONZERO')
-    throw new PluginApiError('invalid_value', 'Vector region windingRule must be EVENODD or NONZERO')
-  if (!Array.isArray(loops) || !loops.length || !Array.isArray(loops[0]) || !loops[0].length)
-    throw new PluginApiError('invalid_value', 'Vector region requires a nonempty loop')
-  if (loops.length !== 1) throw new PluginApiError('unsupported_api', 'Only one loop per vector region is supported')
-  if (loops[0].length > segments.length)
-    throw new PluginApiError('invalid_value', 'Vector region cannot repeat segments')
-  const loop = loops[0].map(index => graphIndex(index, segments.length, 'Vector loop index'))
-  if (!validateLoop(loop, segments))
-    throw new PluginApiError('invalid_value', 'Vector region needs an ordered, closed segment loop')
-
-  // The kernel chooses faces from a graph by segment IDs. A degree-two ring
-  // is one native face regardless of which direction the guest traced it.
+  if (value.length > 64) throw new PluginApiError('plugin_limit', 'Vector network supports at most 64 regions')
   const counts = Array<number>(vertexCount).fill(0)
   for (const { start, end } of segments) { counts[start]++; counts[end]++ }
-  if (loop.some(index => counts[segments[index].start] !== 2 || counts[segments[index].end] !== 2))
-    throw new PluginApiError('unsupported_api', 'A filled vector loop must have no branches')
-  return { fillRule: windingRule === 'EVENODD' ? 'evenodd' : 'nonzero', filledFaces: [loop.map(index => `e${index}`)] }
+  let fillRule: 'evenodd' | 'nonzero' | undefined
+  const filledFaces: string[][] = []
+  for (const rawRegion of value) {
+    const { windingRule, loops } = objectFields(rawRegion, 'Vector region', ['windingRule', 'loops'])
+    if (windingRule !== 'EVENODD' && windingRule !== 'NONZERO')
+      throw new PluginApiError('invalid_value', 'Vector region windingRule must be EVENODD or NONZERO')
+    const mappedRule = windingRule === 'EVENODD' ? 'evenodd' : 'nonzero'
+    if (fillRule && fillRule !== mappedRule)
+      throw new PluginApiError('unsupported_api', 'All vector regions must use the same winding rule')
+    fillRule = mappedRule
+    if (!Array.isArray(loops) || !loops.length || loops.some(loop => !Array.isArray(loop) || !loop.length))
+      throw new PluginApiError('invalid_value', 'Vector region requires nonempty loops')
+    if (loops.length > 256) throw new PluginApiError('plugin_limit', 'Vector region supports at most 256 loops')
+    for (const rawLoop of loops) {
+      if (rawLoop.length > segments.length)
+        throw new PluginApiError('invalid_value', 'Vector region cannot repeat segments')
+      const loop: number[] = rawLoop.map((index: unknown) => graphIndex(index, segments.length, 'Vector loop index'))
+      if (!validateLoop(loop, segments))
+        throw new PluginApiError('invalid_value', 'Vector region needs an ordered, closed segment loop')
+      if (loop.some(index => counts[segments[index].start] !== 2 || counts[segments[index].end] !== 2))
+        throw new PluginApiError('unsupported_api', 'A filled vector loop must have no branches')
+      const face = loop.map(index => `e${index}`)
+      if (filledFaces.some(existing => existing.length === face.length && existing.every((id, index) => id === face[index])))
+        throw new PluginApiError('invalid_value', 'Vector region repeats a loop')
+      filledFaces.push(face)
+    }
+  }
+  return { fillRule: fillRule ?? 'nonzero', filledFaces }
 }
 
 /** Convert guest indices and relative tangents to a fitted authored network. */
@@ -120,7 +157,12 @@ export function fitVectorNetwork(value: unknown): FittedVectorNetwork {
     throw new PluginApiError('invalid_value', 'Vector network requires vertices and segments arrays')
   if (vertices.length > MAX_VERTICES || segments.length > MAX_SEGMENTS)
     throw new PluginApiError('plugin_limit', `Vector network supports up to ${MAX_VERTICES} vertices and ${MAX_SEGMENTS} segments`)
-  const anchors = vertices.map((value, index) => ({ id: `v${index}`, ...point(value, 'Vector vertex') }))
+  const curveModes: Record<string, 'straight' | 'mirrored' | 'independent' | 'asymmetric'> = {}
+  const anchors = vertices.map((raw, index) => {
+    const parsed = vertex(raw, 'Vector vertex')
+    if (parsed.curveMode) curveModes[`v${index}`] = parsed.curveMode
+    return { id: `v${index}`, ...parsed.point }
+  })
   const links: Segment[] = []
   const edges = segments.map((value, index) => {
     const segment = objectFields(value, 'Vector segment', ['start', 'end', 'tangentStart', 'tangentEnd'])
@@ -132,7 +174,11 @@ export function fitVectorNetwork(value: unknown): FittedVectorNetwork {
     const c2 = handle(segment.tangentEnd, to, 'tangentEnd')
     return { id: `e${index}`, from: from.id, to: to.id, ...(c1 ? { c1 } : {}), ...(c2 ? { c2 } : {}) }
   })
-  return fitAuthoredNetwork({ vertices: anchors, edges, ...authorFill(regions, links, anchors.length) })
+  return fitAuthoredNetwork({
+    vertices: anchors, edges,
+    ...(Object.keys(curveModes).length ? { curveModes } : {}),
+    ...authorFill(regions, links, anchors.length),
+  })
 }
 
 /** Fit authored path and network edits identically using the kernel's curve extrema. */
@@ -173,7 +219,11 @@ export function readVectorNetwork(node: DesignNode) {
     throw new PluginApiError('unsupported_api', 'This layer has no directly editable vector network')
   const vertexIndices = new Map(network.vertices.map(({ id }, index) => [id, index]))
   const edgeIndices = new Map(network.edges.map(({ id }, index) => [id, index]))
-  const vertices = network.vertices.map(({ x, y }) => ({ x, y }))
+  const vertices = network.vertices.map(({ id, x, y }) => {
+    const curveMode = network.curveModes?.[id]
+    const handleMirroring = curveMode ? VERTEX_READ_MIRRORING[curveMode] : undefined
+    return { x, y, ...(handleMirroring ? { handleMirroring } : {}) }
+  })
   const segments = network.edges.map(edge => {
     const start = vertexIndices.get(edge.from), end = vertexIndices.get(edge.to)
     if (start === undefined || end === undefined) throw new PluginApiError('invalid_node', 'Vector segments must reference existing vertices')

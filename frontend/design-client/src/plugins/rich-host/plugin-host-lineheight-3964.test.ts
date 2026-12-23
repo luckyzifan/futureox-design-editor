@@ -105,7 +105,7 @@ describe('Figma plugin range PIXELS lineHeight (#3964)', () => {
     }
   })
 
-  it('rejects partial-range PIXELS lineHeight with unsupported_api without changing the document', async () => {
+  it('stores partial-range PIXELS lineHeight as a multiplier without changing unrelated runs', async () => {
     const document = blank('Partial pixel lineheight')
     const text = node('text', 0, 0, 100, 40)
     text.name = 'PartialPixelLineHeight'
@@ -118,14 +118,19 @@ describe('Figma plugin range PIXELS lineHeight (#3964)', () => {
     const current = editor(document)
     const before = current.state.doc, version = current.state.version
 
-    await expect(openPlugin(current, bundle('Reject partial pixel lineheight', `
+    const run = await openPlugin(current, bundle('Partial pixel lineheight', `
       const t = figma.getNodeById('${text.id}')
       t.setRangeLineHeight(0, 2, { unit: 'PIXELS', value: 44 })
-    `))).rejects.toMatchObject({ code: 'unsupported_api' })
-
-    expect(current.state.doc).toBe(before)
-    expect(current.state.version).toBe(version)
-    expect(current.canUndo).toBe(false)
+      figma.closePlugin('accepted')
+    `))
+    try {
+      expect(run.closeMessage).toBe('accepted')
+      expect(current.state.doc).not.toBe(before)
+      expect(current.state.version).toBeGreaterThan(version)
+      const updated = current.state.doc.nodes[text.id]
+      expect(updated.textRuns?.find(candidate => candidate.start === 0)?.lineHeight).toBeCloseTo(44 / 20)
+      expect(updated.textRuns?.find(candidate => candidate.start === 2)?.fontSize).toBe(40)
+    } finally { run.close() }
   })
 
   it('keeps full-range AUTO controls and PERCENT/AUTO range reads working', async () => {
