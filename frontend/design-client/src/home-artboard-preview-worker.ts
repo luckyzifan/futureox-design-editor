@@ -1,5 +1,6 @@
 import { initializeKernelModule, offerKernelModuleShare } from './kernel/module'
 import { renderRegionPngSync } from './kernel/bitmap-codecs'
+import { loadBundledKernelFont } from './kernel/kernel-resources'
 import { KERNEL_MODULE_SHARE_COMMAND } from './kernel/module-sharing'
 
 export type HomeArtboardPreviewRequest = {
@@ -34,8 +35,11 @@ self.onmessage = async event => {
         !Number.isSafeInteger(request.memoryBytes)) {
       throw new Error('Invalid preview request')
     }
-    await initializeKernelModule(undefined, request.memoryBytes)
-    const rendered = renderRegionPngSync(request.documentJson, request.requestJson)
+    const [, font] = await Promise.all([
+      initializeKernelModule(undefined, request.memoryBytes),
+      loadBundledKernelFont(),
+    ])
+    const rendered = renderRegionPngSync(request.documentJson, request.requestJson, font)
     const copy = rendered.slice()
     const reply: HomeArtboardPreviewReply = { protocol: 1, id: request.id, bytes: copy.buffer as ArrayBuffer }
     self.postMessage(reply, { transfer: [copy.buffer as ArrayBuffer] })

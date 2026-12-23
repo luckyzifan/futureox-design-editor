@@ -40,6 +40,8 @@ export function connectNativePreparation(bridge: NonNullable<DesktopBridge['prep
     onFailure?.(failure)
   }
   const session = bridge.open()
+  let sessionOwner: string | undefined
+  session.then(owner => { sessionOwner = owner }, () => {})
   session.catch(failed)
   if (bridge.terminalPortV1) void session.then(owner => {
     if (closed) return
@@ -176,6 +178,14 @@ export function connectNativePreparation(bridge: NonNullable<DesktopBridge['prep
     for (const pending of active.values()) pending.settle()
     for (const poll of polls) poll.stop()
     polls.clear()
+    // Release an admitted host session in this cleanup turn. Deferring the
+    // close to session.then(...) let a replacement surface open its session
+    // first on the same React commit, transiently exceeding the host's
+    // four-session budget and stranding the new surface with a blank canvas.
+    if (sessionOwner !== undefined) {
+      void Promise.resolve(bridge.close(sessionOwner)).catch(error => recordLocalError('runtime', error, 'OPERATION_FAILED'))
+      return
+    }
     void session.then(owner => bridge.close(owner)).catch(error => recordLocalError('runtime', error, 'OPERATION_FAILED'))
   }
   const serialize = async (value: unknown): Promise<string> => {

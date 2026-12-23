@@ -31,7 +31,7 @@ import { initializeKernelModule, validateKernelDocument, kernelModuleResourceIde
 import { documentStage, DocumentStage } from '../document-lifecycle-diagnostics'
 import { admitDocumentSync, admitDocumentJsonSync, admittedDocumentJson } from '../document-admission'
 import { InitializationGate, readKernelAsset } from './initialization'
-import { loadKernelResourcePair } from './kernel-resources'
+import { loadKernelResourcePair, rememberInjectedKernelFont } from './kernel-resources'
 import type { DesignNode, Point, DesignDocument, Bounds, Matrix, VectorGeometry } from '../model'
 import { defaultLayout, defaultSizing, validNodeTransform, validateVariableModes, validateDocument } from '../model'
 import { connectorIntoSubtree, hasAutoCorners, hasSketchSmartLayout, pageEditScope, snapshotParent, type PageEditScope } from '../page-edit-scope'
@@ -838,7 +838,10 @@ export function initializePicking(resources?: { wasm: Uint8Array; font: Uint8Arr
   // Explicit resources stay on one atomic gate: the caller handed over both
   // byte sources, so readiness still waits for the installed engine exactly
   // as before (desktop/test resource injection).
-  if (resources) return ensureKernelLayoutEngine(resources)
+  if (resources) {
+    rememberInjectedKernelFont(resources.font)
+    return ensureKernelLayoutEngine(resources)
+  }
   // The 17,772,300-byte bundled NotoSansSC.ttf is off the startup critical
   // path. Readiness publishes after the module commits; the layout font is
   // fetched only when a caller first needs the layout engine. Until then
@@ -864,6 +867,7 @@ export function kernelLayoutReady() {
  * text measurement and layout results are bit-identical — only the timing of
  * the first `load_font` moves. */
 export function ensureKernelLayoutEngine(resources?: { wasm: Uint8Array; font: Uint8Array }) {
+  if (resources) rememberInjectedKernelFont(resources.font)
   return layoutInitialization.run(async (lease) => {
     const limit = 32 * 1024 * 1024
     if (resources?.font && resources.font.byteLength > limit) throw new Error('布局字体超过大小限制')

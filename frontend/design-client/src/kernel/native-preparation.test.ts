@@ -52,6 +52,68 @@ test('native transport preserves request IDs and binary replies and closes an op
   } finally { connection.close(); channel.close() }
   await vi.waitFor(() => expect(close).toHaveBeenCalledWith('owned'))
 })
+
+test('closing resolved native sessions frees the host budget before replacement surfaces open', async () => {
+  const active = new Set<string>()
+  let next = 0, peak = 0
+  const bridge = {
+    open: vi.fn(async () => {
+      if (active.size >= 4) throw Error('Native preparation session limit exceeded')
+      const owner = `owner-${++next}`
+      active.add(owner)
+      peak = Math.max(peak, active.size)
+      return owner
+    }),
+    close: vi.fn(async (owner: string) => { active.delete(owner) }),
+    request: vi.fn(async (_owner: string, request: { args?: unknown[] }) => ({
+      id: 1, value: JSON.stringify(request.args?.[0] ?? null),
+    })),
+  }
+  const opened: {
+    connection: ReturnType<typeof connectNativePreparation>
+    channel: PreparationChannel
+    pair: MessageChannel
+  }[] = []
+  const openConnection = () => {
+    const pair = new MessageChannel()
+    const connection = connectNativePreparation(bridge, pair.port1)
+    const channel = new PreparationChannel(pair.port2)
+    opened.push({ connection, channel, pair })
+    return connection
+  }
+  try {
+    // One main canvas plus two history surfaces already occupy three of the
+    // host's four session slots. Their normal close must be visible to the
+    // replacement overlay's open calls in the same commit.
+    const main = openConnection()
+    const oldBase = openConnection()
+    const oldTarget = openConnection()
+    expect(await main.serialize({ role: 'main' })).toBe('{"role":"main"}')
+    expect(await oldBase.serialize({ role: 'old-base' })).toBe('{"role":"old-base"}')
+    expect(await oldTarget.serialize({ role: 'old-target' })).toBe('{"role":"old-target"}')
+    expect(active.size).toBe(3)
+
+    const base = opened[1], target = opened[2]
+    base.connection.close(); base.channel.close()
+    target.connection.close(); target.channel.close()
+    expect(bridge.close.mock.calls.map(([owner]) => owner)).toEqual(['owner-2', 'owner-3'])
+
+    const overlayBase = openConnection()
+    const overlayTarget = openConnection()
+    expect(await overlayBase.serialize({ role: 'overlay-base' })).toBe('{"role":"overlay-base"}')
+    expect(await overlayTarget.serialize({ role: 'overlay-target' })).toBe('{"role":"overlay-target"}')
+    expect(active.size).toBe(3)
+    expect(peak).toBe(3)
+  } finally {
+    for (const entry of opened) {
+      entry.connection.close()
+      entry.channel.close()
+      entry.pair.port1.close()
+      entry.pair.port2.close()
+    }
+  }
+  await vi.waitFor(() => expect(active.size).toBe(0))
+})
 test('native transport moves exact replies and copies a subview without detaching its pool', async () => {
   const pair = new MessageChannel(), channel = new PreparationChannel(pair.port2)
   const pool = new Uint8Array(64).fill(3)
