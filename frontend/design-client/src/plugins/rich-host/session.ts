@@ -286,7 +286,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
   let calls = 0
   let applying = 0
   const sketchHost = createSketchHostSupport({
-    editor, mode, command: options.command, sketchCompatibility: options.sketchCompatibility === true,
+    editor, mode, command: options.command, sketchCompatibility: options.sketchCompatibility === true, stagedDocument: () => stagedView().document,
     sketchResources: options.sketchResources, sketchBundleFiles: options.sketchBundleFiles, hostLimits,
     commandCount: () => pendingOpCount() + Number(pluginStoreDirty),
     apply: work => { applying += 1; try { work() } finally { applying -= 1 } },

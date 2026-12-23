@@ -765,6 +765,15 @@ export function kernelPdfVectorPageSets(
     })
   } finally { restoreResidentLayoutScene(trackedFonts) }
 }
+/** Small isolated CPU raster used by the bounded local Sketch TIFF bridge. */
+export function kernelSmallLocalRasterPng(doc: DesignDocument, width: number, height: number, zoom: number): Uint8Array {
+  if (!ready || width < 1 || height < 1 || width > 256 || height > 256) throw new Error('Unsupported local raster size')
+  const engine = new VectorEngine()
+  try {
+    engine.load_document(JSON.stringify(doc))
+    return engine.render_png(JSON.stringify({ pageId: doc.pages[0].id, width, height, view: { x: 0, y: 0, zoom }, transparent: true, grid: false, rasterProfile: 'analytic' }))
+  } finally { engine.free() }
+}
 export function kernelTranscodeExportPng(
   png: Uint8Array,
   format: string,

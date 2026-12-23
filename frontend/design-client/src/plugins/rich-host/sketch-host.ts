@@ -1,3 +1,5 @@
+import { localSketchSmallTiff } from './sketch-small-tiff'
+import type { DesignDocument } from '../../model'
 import type { Editor } from '../../engine'
 import { rasterizePdfFirstPagePng } from '../../pdf-first-page-png'
 import { validatePluginImageDataUrl } from '../../import-design-bytes'
@@ -17,6 +19,7 @@ import type { SketchProcessRequest, SketchProcessRunner } from './sketch-process
 
 type HostSupportOptions = {
   editor: Editor
+  stagedDocument: () => DesignDocument
   mode: PluginLaunchMode
   command?: string
   sketchCompatibility: boolean
@@ -138,6 +141,13 @@ export function createSketchHostSupport(options: HostSupportOptions) {
 
   return {
     handle(op: string, body: Record<string, unknown>): { handled: boolean; value?: unknown } {
+      if (op === 'sketchSmallTiff') {
+        if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch adapter')
+        const id = finiteText(body.id, 'layer id', 80)
+        const bytes = localSketchSmallTiff(options.stagedDocument(), id, body.scale)
+        if (bytes.byteLength > options.hostLimits.imageBytes) throw new PluginApiError('plugin_limit', 'Local TIFF exceeds plugin byte limit')
+        return { handled: true, value: bytesToBase64(bytes) }
+      }
       if (op === 'sketchTextSupplyPrepare' || op === 'sketchTextSupplyApply')
         return { handled: true, value: supplier(op, body) }
       if (op === 'sketchResourceUrl' || op === 'sketchResourceImage' || op === 'sketchResourceRead') {
