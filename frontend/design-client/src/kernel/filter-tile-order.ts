@@ -1,7 +1,7 @@
 import { fullSampleCoverage, HORIZONTAL_FILTER_CACHE_BYTES } from './gpu/horizontal-filter-cache'
 import { exactBlendLattice } from './gpu/effect-region'
-import { sceneScale } from './gpu/scene-index'
-import { intersect, type GpuScene } from './gpu/types'
+import { peekSceneIndex, sceneScale } from './gpu/scene-index'
+import { intersect, type GpuNode, type GpuScene } from './gpu/types'
 import { tileOverlapsViewport, type ViewportRect } from './tile-scheduler'
 import type { RasterTile, TileFillPriority } from './tile-cache'
 
@@ -11,6 +11,11 @@ export type FilterColumnSupport = { sourceScale: number; sourceRows: number }
  * AABB guess. This does not certify a cache hit: final upload finiteness,
  * memory admission and exact source identity remain renderer decisions. */
 export function compiledFilterColumnSupport(scene: GpuScene, tile: RasterTile): FilterColumnSupport | undefined {
+  const indexed = Array.isArray(scene.roots) ? peekSceneIndex(scene) : undefined
+  // A bound native scene plan already proves whether any visible filter or
+  // Gaussian bitmap region exists. Production tiles take this zero-scan path;
+  // synthetic/unbound fixtures keep the complete node scan below.
+  if (indexed?.hasFilters === false) return
   if(scene.floatCompositing&&scene.coherentSamples===false&&!scene.colorManagement&&
       !scene.interactionRetained&&!scene.softwareRaster&&!scene.resolve&&!scene.presentation&&
       scene.view.zoom===tile.zoom){
@@ -26,15 +31,33 @@ export function compiledFilterColumnSupport(scene: GpuScene, tile: RasterTile): 
       scene.interactionRetained || scene.softwareRaster || !exactBlendLattice([scene.extent])) return
   const sourceScale = scene.view.zoom / tile.zoom
   if (sourceScale !== 1 && sourceScale !== 2) return
+  // The native prefix flag covers every visible blur/shadow/glass from 32 to
+  // 2048 device pixels; this proof requires 64..2048. Without it no node can
+  // satisfy the radius gate, so avoid scanning a large scene.
+  if (indexed?.hasPrefixFilter === false) return
   for (const n of Object.values(scene.nodes)) {
+    // Most scene nodes carry no filter at all; reject them before touching
+    // layout/paint fields or allocating per-node filtered arrays.
+    const effects = n.effects
+    if (!effects.length) continue
+    let effect: GpuNode['effects'][number] | undefined, visibleEffects = 0
+    for (let i = 0; i < effects.length; i++) {
+      const entry = effects[i]
+      if (entry.visible) { visibleEffects++; effect = entry }
+    }
+    if (visibleEffects !== 1 || !effect || effect.kind !== 'blur' || effect.gradientBlur) continue
     if (n.opacity <= 0 || n.children.length || n.passthrough || n.clip || n.mask || n.maskId ||
         n.strokes.length || n.previewSource || !n.fill.area || !n.fill.count) continue
-    const effects = n.effects.filter(effect => effect.visible), fills = n.fills.filter(paint => paint.visible)
-    if (effects.length !== 1 || effects[0].kind !== 'blur' || effects[0].gradientBlur ||
-        fills.length !== 1 || fills[0].kind !== 'image' || !fills[0].image ||
-        fills[0].blend !== 'normal' || fills[0].opacity !== 1 ||
-        n.fills.some(paint => paint.kind !== 'image' && paint.kind !== 'solid')) continue
-    const radius = effects[0].radius * sceneScale(n.matrix)
+    const fills = n.fills
+    let fill: GpuNode['fills'][number] | undefined, visibleFills = 0, supportedFills = true
+    for (let i = 0; i < fills.length; i++) {
+      const paint = fills[i]
+      if (paint.kind !== 'image' && paint.kind !== 'solid') { supportedFills = false; break }
+      if (paint.visible) { visibleFills++; fill = paint }
+    }
+    if (!supportedFills || visibleFills !== 1 || !fill || fill.kind !== 'image' || !fill.image ||
+        fill.blend !== 'normal' || fill.opacity !== 1) continue
+    const radius = effect.radius * sceneScale(n.matrix)
     if (!(radius >= 64 && radius <= 2048)) continue
     const output = intersect(n.rect, scene.extent)
     // Partial clipped output columns can change their x/w at the next tile.

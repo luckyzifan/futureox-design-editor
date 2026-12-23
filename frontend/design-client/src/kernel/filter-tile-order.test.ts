@@ -2,6 +2,7 @@ import { expect, test } from 'vitest'
 import { compiledFilterColumnSupport, FilterTileOrder, validTileFillPriorities } from './filter-tile-order'
 import { PrepareAhead } from './prepare-ahead'
 import { planTiles, type RasterTile } from './tile-cache'
+import { bindScenePlan } from './gpu/scene-index'
 import type { GpuScene } from './gpu/types'
 
 const viewport = { x: 0, y: 0, width: 2560, height: 2048 }
@@ -99,6 +100,62 @@ test('ordering requires the actual large-image scene and exact full-sample inter
     (s:GpuScene)=>{s.nodes.image.effects[0].radius=38},(s:GpuScene)=>{s.nodes.image.fills[0].opacity=.5},
     (s:GpuScene)=>{s.nodes.image.fills[0].blend='multiply'},(s:GpuScene)=>{s.nodes.image.previewSource=s.nodes.image},
     (s:GpuScene)=>{s.nodes.image.rect={x:1,y:1,w:2,h:2}},
+    (s:GpuScene)=>{s.nodes.image.effects.push({...s.nodes.image.effects[0]})},
+    (s:GpuScene)=>{s.nodes.image.effects=[{...s.nodes.image.effects[0],visible:false},{...s.nodes.image.effects[0],kind:'color-controls'}]},
+    (s:GpuScene)=>{s.nodes.image.effects[0].gradientBlur={start:[0,0],end:[1,1],startCount:1,endCount:1,smooth:true}},
+    (s:GpuScene)=>{s.nodes.image.fills.push({...s.nodes.image.fills[0],kind:'linear'})},
     (s:GpuScene)=>{s.curves![4+(150*4+2)*4+1]=0},
   ]){const input=compiledScene();change(input);expect(compiledFilterColumnSupport(input,current)).toBeUndefined()}
+  // One visible blur beside an invisible effect, and an invisible solid beside
+  // the visible image, remain the original qualifying proof.
+  const pair=compiledScene()
+  pair.nodes.image.effects.push({...pair.nodes.image.effects[0],visible:false})
+  pair.nodes.image.fills.push({...pair.nodes.image.fills[0],kind:'solid',visible:false})
+  expect(compiledFilterColumnSupport(pair,current)).toEqual({sourceScale:1,sourceRows:138})
+})
+
+function boundScene(features: number, patch?: (scene: any) => void) {
+  const scene = compiledScene() as any
+  scene.roots = []
+  patch?.(scene)
+  bindScenePlan(scene, {
+    version: 1, nodes: Object.keys(scene.nodes), roots: [], parents: [], rootFor: [], unknownEffectSubtrees: [],
+    imageUses: [], features,
+  })
+  return scene
+}
+function effectVisits(scene: any) {
+  const node = scene.nodes.image, effects = node.effects
+  let visits = 0
+  Object.defineProperty(node, 'effects', { enumerable: true, configurable: true, get() { visits++; return effects } })
+  return () => visits
+}
+
+test('bound native scene plans skip impossible filter scans without touching node effects', () => {
+  const empty = boundScene(0, scene => { scene.nodes.image.effects = []; scene.nodes.image.fills = [
+    { ...scene.nodes.image.fills[0], kind: 'solid', image: undefined },
+  ] })
+  let visits = effectVisits(empty)
+  expect(compiledFilterColumnSupport(empty, tile(0, 0))).toBeUndefined()
+  expect(visits()).toBe(0)
+
+  const small = boundScene(2, scene => { scene.nodes.image.effects[0].radius = 16 })
+  visits = effectVisits(small)
+  expect(compiledFilterColumnSupport(small, tile(0, 0))).toBeUndefined()
+  expect(visits()).toBe(0)
+
+  const qualifying = boundScene(2 | 4)
+  visits = effectVisits(qualifying)
+  expect(compiledFilterColumnSupport(qualifying, tile(0, 0))).toEqual({ sourceScale: 1, sourceRows: 138 })
+  expect(visits()).toBe(1)
+})
+
+test('bound plans preserve the regional Gaussian proof when only the filter bit is set', () => {
+  const gaussian = boundScene(2, scene => {
+    scene.coherentSamples = false
+    scene.nodes.image.gaussianRegion = {
+      source: { x: -10, y: -10, w: 16, h: 24 }, output: { x: 0, y: 0, w: 8, h: 8 }, radii: [600, 4, 4],
+    }
+  })
+  expect(compiledFilterColumnSupport(gaussian, tile(0, 0))).toEqual({ sourceScale: 1, sourceRows: 24 })
 })
