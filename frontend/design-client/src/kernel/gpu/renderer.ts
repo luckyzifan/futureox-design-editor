@@ -1421,10 +1421,10 @@ export class GpuRenderer {
   private budgetError(message: string, allocationKind = 0, buildKind = 0, allocationSite = 0, passMode = -1): Error {
     const diagnostic = this.lastBudgetFailure
     this.lastBudgetFailure = undefined
+    // Fixed numeric allocation tags only: never log node IDs, document
+    // content/opacity, stack paths or raw error text.
     if(import.meta.env.VITE_DESIGN_ALLOCATION_STACK==='1'&&gpuDiagnosticsEnabled())
-      console.debug('DESIGN_ALLOCATION_SITE '+JSON.stringify({allocationKind,allocationSite,passMode,node:this.activeNode,
-        nodeOpacity:this.scene.nodes[this.activeNode]?.opacity,
-        stack:new Error().stack?.split('\n').slice(0,12).join('\n')}))
+      console.debug('DESIGN_ALLOCATION_SITE '+JSON.stringify({allocationKind,allocationSite,passMode}))
     const error = markRenderFailure(markRuntimeConfiguration(renderErrorWithBudget(message, undefined, diagnostic), this.activeRuntimeConfiguration),
       { failureStage: 13, failureCategory: 3, failureCode: 200 })
     if (gpuDiagnosticsEnabled()) try {

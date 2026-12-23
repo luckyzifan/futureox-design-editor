@@ -1,4 +1,5 @@
 import { useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { HostFileInput } from './HostFileInput'
 import { ImagePlus, Trash2 } from 'lucide-react'
 import { usePropertyText, blendModeLabel } from './property-interface-messages'
 import { PendingEditContext } from './pending-edit-context'
@@ -379,10 +380,9 @@ export function PaintEditor({
       if (p.kind === 'linear' || p.kind === 'radial' || p.kind === 'angular' || p.kind === 'diamond' || p.kind === 'mesh')
         beginGradientCanvasEdit(editor, nodeId, p.id)
     }}>
-      {chooseVideo && <input ref={videoFile} type="file" hidden accept={LOCAL_VIDEO_ACCEPT}
-        aria-label={tr('选择视频')} onChange={event => {
-          const selected = event.currentTarget.files?.[0]
-          event.currentTarget.value = ''
+      {chooseVideo && <HostFileInput ref={videoFile} hidden accept={LOCAL_VIDEO_ACCEPT}
+        aria-label={tr('选择视频')} onFiles={files => {
+          const selected = files[0]
           if (selected) void importVideo(selected)
         }} />}
       {videoError && <p role="alert">{tr(videoError)}</p>}
@@ -800,16 +800,13 @@ export function PaintEditor({
               </div>
             </div>
           )}
-          <input
+          <HostFileInput
             ref={file}
-            type="file"
             accept={RASTER_MIME_ACCEPT}
             title={GIF_FIRST_FRAME_RULE}
             hidden
-            onChange={async (e) => {
-              const input = e?.currentTarget ?? (e as { target?: HTMLInputElement } | undefined)?.target
-              const f = input?.files?.[0]
-              if (input) input.value = ''
+            onFiles={async (files) => {
+              const f = files[0]
               if (f) {
                 setImageError('')
                 const request = ++imageRequest.current, generation = editor?.sessionGeneration, page = editor?.state.page

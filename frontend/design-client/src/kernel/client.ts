@@ -548,7 +548,17 @@ declare global {
     __damageLog?: DamageLogEntry[]
   }
 }
+function damageDiagnosticsEnabled(): boolean {
+  try {
+    return (window as unknown as { coreDesktop?: { renderDiagnostics?: unknown } }).coreDesktop?.renderDiagnostics === true
+  } catch {
+    return false
+  }
+}
 function recordDamage(damage: TileDamage) {
+  // Opt-in only: default production builds must not allocate or populate a
+  // global damage ring when render diagnostics are disabled.
+  if (!damageDiagnosticsEnabled()) return
   const log = (window.__damageLog ??= [])
   log.push({ full: damage.full, reason: damage.reason, bounds: damage.bounds, rects: damage.rects })
   if (log.length > 50) log.splice(0, log.length - 50)

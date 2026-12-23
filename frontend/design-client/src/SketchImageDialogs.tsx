@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import type { Editor } from './engine'
+import { HostFileInput } from './HostFileInput'
 import { RASTER_MIME_ACCEPT } from './embedded-raster'
 import { imageData } from './image-import'
 import { useInterfacePreferences } from './interface-preference'
@@ -127,14 +128,13 @@ export function SketchImageDialogs({ editor }: { editor: Editor }) {
 
   return (
     <>
-      <input
+      <HostFileInput
         ref={replaceInput}
-        type="file"
         accept={RASTER_MIME_ACCEPT}
         hidden
         data-testid="sketch-image-replace-input"
-        onChange={async event => {
-          const file = event.currentTarget.files?.[0]
+        onFiles={async files => {
+          const file = files[0]
           const target = replaceTarget.current
           replaceTarget.current = null
           if (!file || !target) return

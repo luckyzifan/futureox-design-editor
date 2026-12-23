@@ -1,4 +1,5 @@
 import { BookOpen, FolderOpen, Ellipsis, CircleArrowOutUpRight, Scaling, Unlink } from 'lucide-react'
+import { HostFileInput } from './HostFileInput'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { formatShortcutCombo, shortcutPlatform } from './shortcut-profiles'
 import { canDetachSketchSymbols, detachSketchSymbols } from './sketch-detach'
@@ -122,15 +123,13 @@ export function SketchLibraryActions({
       </button>
       {link && unavailable && desktopBridge()?.workspace && (
         <>
-          <input
+          <HostFileInput
             hidden
-            type="file"
             ref={picker}
             aria-label={locateLabel}
             accept=".sketch"
-            onChange={e => {
-              const f = e.target.files?.[0]
-              e.target.value = ''
+            onFiles={files => {
+              const f = files[0]
               if (f) void locate(f)
             }}
           />

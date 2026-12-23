@@ -1,4 +1,5 @@
 import { useInterfaceText } from './interface-preference'
+import { HostFileInput } from './HostFileInput'
 import { sketchDatasetCountLabel, sketchDatasetOriginLabel } from './sketch-compat-messages'
 import { platformModifierText, type InterfaceMessageKey } from './interface-messages'
 import { shortcutPlatform } from './shortcut-profiles'
@@ -741,16 +742,13 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
               <h3>{text.dataTab}</h3>
               <p className="settings-help">{text.dataSettingsHelp}</p>
               <div className="settings-btn-row" data-testid="sketch-data-settings-actions">
-                <input
+                <HostFileInput
                   ref={dataFileInput}
-                  type="file"
                   data-testid="sketch-data-settings-file-input"
                   accept=".json,.txt,application/json,text/plain"
                   multiple
                   hidden
-                  onChange={async event => {
-                    const files = event.currentTarget.files ? Array.from(event.currentTarget.files) : []
-                    event.currentTarget.value = ''
+                  onFiles={async files => {
                     if (!files.length) return
                     setDataError('')
                     setDataStatus('')
@@ -767,16 +765,13 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                     }
                   }}
                 />
-                <input
+                <HostFileInput
                   ref={dataImagesInput}
-                  type="file"
                   data-testid="sketch-data-settings-images-input"
                   accept="image/png,image/jpeg,image/webp"
                   multiple
                   hidden
-                  onChange={async event => {
-                    const files = event.currentTarget.files ? Array.from(event.currentTarget.files) : []
-                    event.currentTarget.value = ''
+                  onFiles={async files => {
                     if (!files.length) return
                     setDataError('')
                     setDataStatus('')
@@ -789,16 +784,14 @@ export function SettingsDialog({ editor, onClose, desktop = false, returnFocus, 
                     }
                   }}
                 />
-                <input
+                <HostFileInput
                   ref={dataDirInput}
-                  type="file"
                   data-testid="sketch-data-settings-dir-input"
                   accept="image/png,image/jpeg,image/webp"
                   multiple
+                  directory
                   hidden
-                  onChange={async event => {
-                    const files = event.currentTarget.files ? Array.from(event.currentTarget.files) : []
-                    event.currentTarget.value = ''
+                  onFiles={async files => {
                     if (!files.length) return
                     setDataError('')
                     setDataStatus('')

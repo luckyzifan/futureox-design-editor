@@ -3066,6 +3066,77 @@ test('pick-import-files (#3412 #3430) uses localized host dialog filters and ret
   }
 })
 
+test('#5436 generic host picker returns bounded bytes and directory-relative names without leaking paths', async () => {
+  const state = await host()
+  const outside = await realpath(await mkdtemp(path.join(os.tmpdir(), 'forma-pick-files-')))
+  try {
+    const root = path.join(outside, 'root')
+    const nested = path.join(root, 'nested')
+    await mkdir(nested, { recursive: true })
+    const txtPath = path.join(outside, 'notes.txt')
+    const hiddenPath = path.join(root, '.secret.png')
+    const nestedImage = path.join(nested, 'photo.png')
+    const linkedImage = path.join(root, 'linked.png')
+    await writeFile(txtPath, 'plain text')
+    await writeFile(hiddenPath, Buffer.from([1, 2, 3]))
+    await writeFile(nestedImage, Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+    await symlink(nestedImage, linkedImage)
+
+    const dialogCalls = []
+    let response = { canceled: false, filePaths: [txtPath] }
+    state.electron.dialog.showOpenDialog = async (...args) => {
+      dialogCalls.push(args.at(-1))
+      return response
+    }
+    const picked = await state.invoke('pick-files', {
+      filters: [{ name: 'Text', extensions: ['txt'] }],
+    })
+    assert.equal(picked.status, 'ok')
+    assert.deepEqual(picked.files.map(file => file.displayName), ['notes.txt'])
+    assert.equal(Buffer.from(picked.files[0].bytes).toString('utf8'), 'plain text')
+    assert.ok(!('path' in picked.files[0]))
+    assert.equal(dialogCalls.at(-1).title, '选择文件')
+    assert.equal(dialogCalls.at(-1).buttonLabel, '打开')
+    assert.deepEqual(dialogCalls.at(-1).properties, ['openFile'])
+    assert.deepEqual(dialogCalls.at(-1).filters, [{ name: 'Text', extensions: ['txt'] }])
+
+    response = { canceled: false, filePaths: [root] }
+    const folder = await state.invoke('pick-files', {
+      directory: true,
+      filters: [{ name: 'Images', extensions: ['png'] }],
+    })
+    assert.equal(folder.status, 'ok')
+    assert.deepEqual(folder.files.map(file => file.relativePath), ['nested/photo.png'])
+    assert.equal(folder.files[0].displayName, 'photo.png')
+    assert.ok(folder.files.every(file => !('path' in file) && !file.displayName.startsWith('.')))
+    assert.deepEqual(dialogCalls.at(-1).properties, ['openDirectory'])
+
+    response = { canceled: false, filePaths: [txtPath] }
+    const invalidFilter = await state.invoke('pick-files', {
+      filters: [{ name: 'Bad', extensions: ['../escape'] }],
+    })
+    assert.equal(invalidFilter.status, 'error')
+
+    response = { canceled: false, filePaths: [linkedImage] }
+    const linked = await state.invoke('pick-files', {})
+    assert.equal(linked.status, 'error')
+    assert.equal(linked.code, 'INVALID_PATH')
+
+    response = { canceled: true, filePaths: [] }
+    assert.equal((await state.invoke('pick-files', { multiple: true })).status, 'cancelled')
+
+    await state.invoke('set-interface-locale', 'en')
+    response = { canceled: false, filePaths: [txtPath] }
+    await state.invoke('pick-files', { multiple: true })
+    assert.equal(dialogCalls.at(-1).title, 'Choose Files')
+    assert.equal(dialogCalls.at(-1).buttonLabel, 'Open')
+    assert.deepEqual(dialogCalls.at(-1).properties, ['openFile', 'multiSelections'])
+  } finally {
+    await rm(outside, { recursive: true, force: true })
+    await state.dispose()
+  }
+})
+
 test('#3399: Linux and Windows disable native menu Alt reveal while keeping the application menu for accelerators', async () => {
   for (const platform of ['linux', 'win32', 'darwin']) {
     const state = await host({ platform })

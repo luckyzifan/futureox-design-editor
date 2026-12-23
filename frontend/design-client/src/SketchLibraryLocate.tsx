@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { HostFileInput } from './HostFileInput'
 import { X } from 'lucide-react'
 import { modalKeyDown } from './modal-keyboard'
 import type { SketchOpenBlock } from './sketch-library-locate'
@@ -56,8 +57,8 @@ export function SketchLibraryLocate({ block, error, busy, onClose, onAttach, onO
       <p role="alert">{sourceErrorSummary(error, locale)}</p>
       <p>{tr(guidance)}</p>
       {block.canAttach && <label className="sketch-library-file">{tr('定位本地 .sketch 库')}
-        <input aria-label={tr('选择本地 Sketch 库')} type="file" accept=".sketch,application/zip" multiple disabled={busy}
-          onChange={event => { setFiles([...(event.currentTarget.files ?? [])]); setLocalError('') }} />
+        <HostFileInput aria-label={tr('选择本地 Sketch 库')} accept=".sketch,application/zip" multiple disabled={busy}
+          onFiles={files => { setFiles(files); setLocalError('') }} />
       </label>}
       {localError && <p role="alert">{tr(localError)}</p>}
       {block.canAttach && <div className="sketch-library-actions">

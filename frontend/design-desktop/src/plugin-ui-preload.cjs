@@ -240,20 +240,25 @@ if (window.top === window && (pluginUiProtocol === 'data:' || pluginUiProtocol =
         selfWindow.postMessage = wrappedPostMessage
       }
 
-      // Render plugin window.alert() as an app-owned in-window modal rather
-      // than a native OS message box with window chrome buttons (#4630).
-      const alertQueue = []
-      let alertHost = null
-      const showNextAlert = () => {
-        if (alertHost || alertQueue.length === 0) return
+      // Render plugin window.alert()/confirm()/prompt() as app-owned in-window
+      // modals instead of OS-native dialogs that block the renderer thread
+      // (#4630, #5436). Synthetic confirm/prompt cannot await a GUI choice in a
+      // synchronous JS call, so they fail closed (false/null) while showing the
+      // bounded app-owned notice; plugins never get a native dialog.
+      const dialogQueue = []
+      let dialogHost = null
+      const showNextDialog = () => {
+        if (dialogHost || dialogQueue.length === 0) return
         const mount = () => {
-          if (alertHost || alertQueue.length === 0) return
+          if (dialogHost || dialogQueue.length === 0) return
           const parent = document.body || document.documentElement
           if (!parent) return
-          const text = alertQueue.shift()
+          const request = dialogQueue.shift()
+          const text = request.text
           const host = document.createElement('div')
           host.setAttribute('data-futureox-plugin-alert', '1')
-          alertHost = host
+          if (request.kind !== 'alert') host.setAttribute('data-futureox-plugin-dialog', request.kind)
+          dialogHost = host
           const shadow = host.attachShadow({ mode: 'closed' })
           const style = document.createElement('style')
           style.textContent = [
@@ -261,9 +266,11 @@ if (window.top === window && (pluginUiProtocol === 'data:' || pluginUiProtocol =
             '.backdrop { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; padding: 16px; background: rgba(0, 0, 0, 0.38); }',
             '.card { box-sizing: border-box; width: 100%; max-width: 300px; background: var(--figma-color-bg, #ffffff); color: var(--figma-color-text, #1f2329); border: 1px solid var(--figma-color-border, #d8dde6); border-radius: 10px; box-shadow: 0 12px 32px rgba(0, 0, 0, 0.24); padding: 14px 16px; display: flex; flex-direction: column; gap: 12px; }',
             '.body { margin: 0; font-size: 13px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow: auto; }',
-            '.actions { display: flex; justify-content: flex-end; }',
+            '.input { box-sizing: border-box; width: 100%; border: 1px solid var(--figma-color-border, #d8dde6); border-radius: 6px; padding: 6px 8px; font: inherit; font-size: 12px; background: var(--figma-color-bg, #ffffff); color: var(--figma-color-text, #1f2329); }',
+            '.actions { display: flex; justify-content: flex-end; gap: 8px; }',
             '.ok { border: 0; border-radius: 6px; background: var(--figma-color-bg-brand, #0d99ff); color: var(--figma-color-text-onbrand, #ffffff); padding: 6px 16px; font-size: 12px; font-weight: 600; cursor: pointer; }',
-            '.ok:focus-visible { outline: 2px solid var(--figma-color-border-brand, #0d99ff); outline-offset: 2px; }',
+            '.cancel { border: 1px solid var(--figma-color-border, #d8dde6); border-radius: 6px; background: var(--figma-color-bg, #ffffff); color: var(--figma-color-text, #1f2329); padding: 6px 16px; font-size: 12px; font-weight: 600; cursor: pointer; }',
+            '.ok:focus-visible, .cancel:focus-visible { outline: 2px solid var(--figma-color-border-brand, #0d99ff); outline-offset: 2px; }',
           ].join('\n')
           const backdrop = document.createElement('div')
           backdrop.className = 'backdrop'
@@ -276,40 +283,85 @@ if (window.top === window && (pluginUiProtocol === 'data:' || pluginUiProtocol =
           body.textContent = text
           const actions = document.createElement('div')
           actions.className = 'actions'
+          const lang = (document.documentElement && document.documentElement.lang) || navigator.language || ''
+          const zh = /^zh\b/i.test(lang)
           const ok = document.createElement('button')
           ok.type = 'button'
           ok.className = 'ok'
-          const lang = (document.documentElement && document.documentElement.lang) || navigator.language || ''
-          ok.textContent = /^zh\b/i.test(lang) ? '确定' : 'OK'
+          ok.textContent = zh ? '确定' : 'OK'
+          let cancelButton = null
+          if (request.kind !== 'alert') {
+            cancelButton = document.createElement('button')
+            cancelButton.type = 'button'
+            cancelButton.className = 'cancel'
+            cancelButton.textContent = zh ? '取消' : 'Cancel'
+          }
           const dismiss = () => {
             selfWindow.removeEventListener('keydown', onKeyDown, true)
             host.remove()
-            if (alertHost === host) alertHost = null
-            showNextAlert()
+            if (dialogHost === host) dialogHost = null
+            showNextDialog()
           }
           const onKeyDown = event => {
-            if (event.key === 'Escape' || event.key === 'Enter') {
+            if (event.key === 'Escape') {
+              event.preventDefault()
+              event.stopPropagation()
+              if (request.kind === 'alert' || cancelButton) dismiss()
+              return
+            }
+            if (event.key === 'Enter') {
               event.preventDefault()
               event.stopPropagation()
               dismiss()
             }
           }
           ok.addEventListener('click', dismiss)
+          cancelButton?.addEventListener('click', dismiss)
           selfWindow.addEventListener('keydown', onKeyDown, true)
+          if (request.kind === 'prompt') {
+            const input = document.createElement('input')
+            input.type = 'text'
+            input.className = 'input'
+            input.value = request.value || ''
+            card.append(body, input, actions)
+            if (cancelButton) actions.append(cancelButton)
+            actions.append(ok)
+            shadow.append(style, backdrop)
+            parent.append(host)
+            backdrop.append(card)
+            try { input.focus({ preventScroll: true }) } catch {}
+            return
+          }
+          if (cancelButton) actions.append(cancelButton)
           actions.append(ok)
           card.append(body, actions)
           backdrop.append(card)
           shadow.append(style, backdrop)
           parent.append(host)
-          try { ok.focus({ preventScroll: true }) } catch {}
+          try { (cancelButton && request.kind === 'confirm' ? cancelButton : ok).focus({ preventScroll: true }) } catch {}
         }
         if (document.body || document.documentElement) mount()
         else selfWindow.addEventListener('DOMContentLoaded', mount, { once: true })
       }
+      const enqueueDialog = (kind, message, value = '') => {
+        if (dialogQueue.length >= 16) return
+        dialogQueue.push({
+          kind,
+          text: message === undefined ? '' : String(message).slice(0, 2000),
+          value: typeof value === 'string' ? value.slice(0, 2000) : value === undefined ? '' : String(value).slice(0, 2000),
+        })
+        showNextDialog()
+      }
       selfWindow.alert = function (message) {
-        if (alertQueue.length >= 16) return
-        alertQueue.push(message === undefined ? '' : String(message).slice(0, 2000))
-        showNextAlert()
+        enqueueDialog('alert', message)
+      }
+      selfWindow.confirm = function (message) {
+        enqueueDialog('confirm', message)
+        return false
+      }
+      selfWindow.prompt = function (message, value) {
+        enqueueDialog('prompt', message, value)
+        return null
       }
       const browserFetch = window.fetch.bind(window)
       window.fetch = async function (input, init) {

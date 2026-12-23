@@ -4,6 +4,7 @@ import { lstat, mkdir, open, realpath, unlink } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { renameWithRetry } from './atomic-replace.mjs'
 import { desktopText } from './native-locale.mjs'
+import { createHostMessageBox } from './dialog-box.mjs'
 
 export const WORKSPACE_DIRECTORY = '.futureox-workspace'
 export const WORKSPACE_SELECTION = 'workspace-selection-v1.json'
@@ -71,9 +72,10 @@ export function workspaceRootError(error, locale = 'zh-CN') {
 
 /** Only the main process constructs roots. Renderer input is an opaque, expiring selection ID. */
 export class WorkspaceRoots {
-  constructor({ profileRoot, dialog, getWindow = () => undefined, probe = async () => {}, canSwitch = () => true, getLocale, locale }) {
+  constructor({ profileRoot, dialog, messageBox, getWindow = () => undefined, probe = async () => {}, canSwitch = () => true, getLocale, locale }) {
     this.profileRoot = profileRoot
     this.dialog = dialog
+    this.messageBox = typeof messageBox === 'function' ? messageBox : createHostMessageBox({ dialog })
     this.getWindow = getWindow
     this.probe = probe
     this.canSwitch = canSwitch
@@ -204,7 +206,7 @@ export class WorkspaceRoots {
           // On macOS a parentless native dialog must be dismissed by the
           // user. Keep its text valid even if verification finishes meanwhile.
           const t = this.#text()
-          const choice = await this.dialog.showMessageBox({
+          const choice = await this.messageBox(undefined, {
             type: 'info', title: t.workspaceOpeningTitle,
             message: t.workspaceSlowMessage,
             detail: t.workspaceSlowDetail,
@@ -224,7 +226,7 @@ export class WorkspaceRoots {
       if (outcome === null) return discard
       if (outcome?.code !== 'BACKEND_TIMEOUT') throw outcome
       const t = this.#text()
-      const retry = await this.dialog.showMessageBox({
+      const retry = await this.messageBox(undefined, {
         type: 'warning', title: t.workspaceTimeoutTitle, message: workspaceRootError(outcome, this.#locale()).message,
         buttons: [t.workspaceRetry, t.workspaceBackToChoose], defaultId: 0, cancelId: 1, noLink: true,
       })
@@ -266,7 +268,7 @@ export class WorkspaceRoots {
       const hasPrevious = previous?.kind === 'directory'
       const choices = [...(hasPrevious ? ['resume'] : []), 'choose', 'default', 'quit']
       const buttons = choices.map(id => id === 'resume' ? t.workspaceResumePrevious : id === 'choose' ? t.workspaceChooseLocalDir : id === 'default' ? t.workspaceOpenDefault : t.quit)
-      const answer = await this.dialog.showMessageBox({
+      const answer = await this.messageBox(undefined, {
         type: 'question', title: t.workspaceStartupTitle, message: t.workspaceStartupMessage,
         detail: warning || (hasPrevious ? t.workspaceStartupPreviousDetail(previous.rootPath, WORKSPACE_DIRECTORY) : t.workspaceStartupFreshDetail(WORKSPACE_DIRECTORY)),
         buttons, defaultId: 0, cancelId: buttons.length - 1, noLink: true,
@@ -287,7 +289,7 @@ export class WorkspaceRoots {
         warning = workspaceRootError(error, this.#locale()).message
         if (!['BACKEND_TIMEOUT', 'WORKSPACE_PROBE_CANCELLED'].includes(error?.code)) {
           const t = this.#text()
-          await this.dialog.showMessageBox({ type: 'error', title: t.workspaceNotOpenedTitle, message: warning, buttons: [t.workspaceChooseAgain], noLink: true })
+          await this.messageBox(undefined, { type: 'error', title: t.workspaceNotOpenedTitle, message: warning, buttons: [t.workspaceChooseAgain], noLink: true })
         }
       }
     }

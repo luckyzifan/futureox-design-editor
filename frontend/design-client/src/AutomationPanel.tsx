@@ -1,4 +1,5 @@
 import { flushSync } from 'react-dom'
+import { HostFileInput } from './HostFileInput'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Editor } from './engine'
 import type { DesktopBridge } from './desktop'
@@ -186,7 +187,7 @@ export function AutomationDialog({editor,desktop,onClose,onHistory,returnFocus}:
                 so the input stays in the DOM for the picker and only the app trigger is visible. */}
             <span className="automation-import">
             <span className="automation-import-trigger" aria-hidden="true">{text.chooseFile}</span>
-            <input type="file" className="sr-only" aria-label={text.importLabel} accept=".fd,.sketch,.json,application/json" onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value='';if(!file)return;const revision=editor.state.version,session=editor.sessionGeneration;void task(async signal=>{const limit=Math.max(24*1024*1024,documentCapacity().documentBytes);if(file.size>limit)throw new Error(text.importTooLarge);const isFd=file.name.toLowerCase().endsWith('.fd'),isSketch=file.name.toLowerCase().endsWith('.sketch');const content=isFd||isSketch?bytesToBase64(new Uint8Array(await file.arrayBuffer())):await file.text();if(signal.aborted||!mounted.current||revision!==editor.state.version||session!==editor.sessionGeneration)throw new Error(text.importCancelled);if(isSketch)execute('sketch.import',{base64:content,name:file.name.slice(0,200),pageId:editor.state.page});else execute('document.import',{format:isFd?'fd':'native-json',...(isFd?{base64:content}:{content}),pageId:editor.state.page})})}}/>
+            <HostFileInput className="sr-only" aria-label={text.importLabel} accept=".fd,.sketch,.json,application/json" onFiles={files=>{const file=files[0];if(!file)return;const revision=editor.state.version,session=editor.sessionGeneration;void task(async signal=>{const limit=Math.max(24*1024*1024,documentCapacity().documentBytes);if(file.size>limit)throw new Error(text.importTooLarge);const isFd=file.name.toLowerCase().endsWith('.fd'),isSketch=file.name.toLowerCase().endsWith('.sketch');const content=isFd||isSketch?bytesToBase64(new Uint8Array(await file.arrayBuffer())):await file.text();if(signal.aborted||!mounted.current||revision!==editor.state.version||session!==editor.sessionGeneration)throw new Error(text.importCancelled);if(isSketch)execute('sketch.import',{base64:content,name:file.name.slice(0,200),pageId:editor.state.page});else execute('document.import',{format:isFd?'fd':'native-json',...(isFd?{base64:content}:{content}),pageId:editor.state.page})})}}/>
             </span>
           </label>
         </fieldset>

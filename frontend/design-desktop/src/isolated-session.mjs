@@ -5,6 +5,7 @@ import { copyFile, lstat, readFile, rename, rm, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { Readable } from 'node:stream'
 import { resolveAuthenticatedOfflineFont } from './offline-font-pack.mjs'
+import { createHostMessageBox } from './dialog-box.mjs'
 
 const ALLOWED_DOWNLOAD_EXTENSIONS = new Set([
   '.png', '.gif', '.svg', '.svgz', '.jpg', '.jpeg', '.webp', '.tiff', '.tif', '.heic', '.pdf', '.json', '.fdlib', '.sketch', '.fig', '.jam', '.deck', '.md',
@@ -41,6 +42,7 @@ export async function configureIsolatedSession({
   getLocale,
   desktopText,
   dialog,
+  messageBox,
   renderCheck,
   serveRenderCheck,
   serveSourceBitmap,
@@ -49,6 +51,7 @@ export async function configureIsolatedSession({
   maxArchiveDownloadBytes = MAX_ARCHIVE_DOWNLOAD_BYTES,
   onProtocolFailure,
 }) {
+  const showMessage = typeof messageBox === 'function' ? messageBox : createHostMessageBox({ dialog })
   const archiveDownloadCap = Number.isSafeInteger(maxArchiveDownloadBytes) && maxArchiveDownloadBytes > MAX_DOWNLOAD_BYTES
     ? Math.min(maxArchiveDownloadBytes, MAX_ARCHIVE_DOWNLOAD_BYTES)
     : MAX_DOWNLOAD_BYTES
@@ -82,19 +85,19 @@ export async function configureIsolatedSession({
     if ((!ALLOWED_DOWNLOAD_EXTENSIONS.has(extension) && !motionMime) ||
         (expectedMime && item.getMimeType?.()?.split(';', 1)[0] !== expectedMime)) {
       event.preventDefault()
-      void dialog.showMessageBox(currentWindow, { type: 'error', message: text.rejectedDownload(extension) })
+      void showMessage(currentWindow, { type: 'error', message: text.rejectedDownload(extension) })
       return
     }
     const downloadLimit = downloadLimitFor(extension)
     const total = item.getTotalBytes()
     if (!Number.isSafeInteger(total) || total <= 0) {
       event.preventDefault()
-      void dialog.showMessageBox(currentWindow, { type: 'error', message: text.exportUnknownSize })
+      void showMessage(currentWindow, { type: 'error', message: text.exportUnknownSize })
       return
     }
     if (total > downloadLimit) {
       event.preventDefault()
-      void dialog.showMessageBox(currentWindow, { type: 'error', message: tooLargeMessage(text, downloadLimit) })
+      void showMessage(currentWindow, { type: 'error', message: tooLargeMessage(text, downloadLimit) })
       return
     }
     // Existing React export buttons use Blob downloads. Retain them behind a Save
@@ -146,13 +149,13 @@ export async function configureIsolatedSession({
           } else if (state === 'interrupted') {
             const liveWindow = getWindow()
             if (liveWindow && !liveWindow.isDestroyed()) {
-              void dialog.showMessageBox(liveWindow, { type: 'error', message: desktopText[getLocale()].exportInterrupted })
+              void showMessage(liveWindow, { type: 'error', message: desktopText[getLocale()].exportInterrupted })
             }
           }
         } catch {
           const liveWindow = getWindow()
           if (liveWindow && !liveWindow.isDestroyed()) {
-            void dialog.showMessageBox(liveWindow, { type: 'error', message: desktopText[getLocale()].exportInterrupted })
+            void showMessage(liveWindow, { type: 'error', message: desktopText[getLocale()].exportInterrupted })
           }
         } finally {
           await rm(tempFile, { force: true }).catch(() => {})
@@ -171,14 +174,14 @@ export async function configureIsolatedSession({
       }
       const liveWindow = getWindow()
       if (state === 'interrupted' && liveWindow && !liveWindow.isDestroyed()) {
-        void dialog.showMessageBox(liveWindow, { type: 'error', message: desktopText[getLocale()].exportInterrupted })
+        void showMessage(liveWindow, { type: 'error', message: desktopText[getLocale()].exportInterrupted })
       }
     })
     item.on('updated', () => {
       if (!sizeFailed && (item.getReceivedBytes() > downloadLimit || item.getTotalBytes() > downloadLimit)) {
         sizeFailed = true
         item.cancel()
-        void dialog.showMessageBox(getWindow(), {
+        void showMessage(getWindow(), {
           type: 'error',
           message: tooLargeMessage(desktopText[getLocale()], downloadLimit),
         })
