@@ -121,7 +121,11 @@ function rectangularShape(node: DesignNode): boolean {
 function ancestorAllowsBackdrop(node: DesignNode, matrix: Matrix, nodes: RotationSourceInput['nodes']): boolean {
   if (!node.visible || !(node.opacity >= 1 - 1e-9)) return false
   if (node.blend !== 'normal' && node.blend !== 'pass-through') return false
-  if (node.mask || node.repeat) return false
+  if (node.mask || node.repeat || node.booleanOperation) return false
+  // A Stack/auto-layout ancestor reflows siblings while a child rotates; a
+  // boolean operand changes its parent's CSG. Neither can use a static sprite
+  // or own-paint preview that skips the live document preview.
+  if (node.layout && node.layout.mode !== 'none') return false
   if (!rectangularShape(node)) return false
   if ((node.cornerRadius ?? 0) > 1e-6 || node.radii.some(radius => radius > 1e-6) || node.smoothing > 1e-6) return false
   if (node.effects.some(effect => effect.visible)) return false
@@ -581,6 +585,22 @@ function finiteCompositeBox(box: Bounds): boolean {
   return [box.x, box.y, box.width, box.height].every(Number.isFinite) && box.width > AREA_EPS && box.height > AREA_EPS
 }
 
+function zoomBlurPad(node: DesignNode, effect: DesignNode['effects'][number]): number {
+  const amount = effect.zoomBlur?.amount ?? effect.radius
+  if (!(amount > 0)) return 0
+  const near = Math.max(1e-6, Math.min(Math.pow(0.98, amount), Math.exp(-amount / 50)))
+  const factor = Math.min(16, 1 / near - 1)
+  const cx = (effect.zoomBlur?.center?.[0] ?? 0.5) * node.width
+  const cy = (effect.zoomBlur?.center?.[1] ?? 0.5) * node.height
+  const maxDist = Math.max(
+    Math.hypot(0 - cx, 0 - cy),
+    Math.hypot(node.width - cx, 0 - cy),
+    Math.hypot(0 - cx, node.height - cy),
+    Math.hypot(node.width - cx, node.height - cy),
+  )
+  return Math.max(Math.min(2048, maxDist * factor), 3 * amount) + 2
+}
+
 function rotationPaintPad(node: DesignNode, matrix: Matrix): number {
   const scale = Math.max(Math.hypot(matrix[0], matrix[1]), Math.hypot(matrix[2], matrix[3]))
   if (!(scale > 0) || !Number.isFinite(scale)) return Number.NaN
@@ -593,7 +613,8 @@ function rotationPaintPad(node: DesignNode, matrix: Matrix): number {
   }
   for (const effect of node.effects) {
     if (!effect.visible) continue
-    const extent = Math.abs(effect.radius) * 3 + Math.abs(effect.spread || 0) + Math.abs(effect.x || 0) + Math.abs(effect.y || 0)
+    let extent = Math.abs(effect.radius) * 3 + Math.abs(effect.spread || 0) + Math.abs(effect.x || 0) + Math.abs(effect.y || 0)
+    if (effect.kind === 'zoom-blur') extent = Math.max(extent, zoomBlurPad(node, effect))
     if (extent > pad) pad = extent
   }
   const scaled = pad * scale
@@ -663,6 +684,10 @@ export function rotationCompositePlan(input: {
   if (!roots.length) return null
   for (const rootId of roots) {
     if (subtreeHasBackdropEffect(document, rootId)) return null
+    for (const ancestorId of byId.get(rootId)!.ancestors) {
+      const ancestor = document.nodes[ancestorId]
+      if (ancestor?.booleanOperation || (ancestor?.layout && ancestor.layout.mode !== 'none')) return null
+    }
   }
 
   const subtreeBounds = new Map<string, Bounds>()
@@ -691,6 +716,8 @@ export function rotationCompositePlan(input: {
     const entry = byId.get(rootId)!
     let box = subtreeBounds.get(rootId)
     if (!box || !finiteCompositeBox(box)) return null
+    const ownBox = paddedCompositeBounds(entry, node)
+    if (!ownBox || !finiteCompositeBox(ownBox)) return null
 
     let clip: Bounds | undefined
     const ancestors: RotationAncestor[] = []
@@ -708,11 +735,16 @@ export function rotationCompositePlan(input: {
       }
     }
     if (node.clip) {
+      // The node's own clip clips its descendants, not its own paint, shadow,
+      // blur or stroke outside the box. Preserve those effect margins while
+      // clipping children to the authored frame.
       const ownClip = axisAlignedBox(node, entry.matrix)
       if (ownClip) {
-        const clipped = intersectArea(box, ownClip)
-        if (clipped) box = clipped
-      }
+        const content = intersectArea(box, ownClip)
+        box = content ? unionBounds([ownBox, content]) : ownBox
+      } else box = unionBounds([box, ownBox])
+    } else {
+      box = unionBounds([box, ownBox])
     }
     if (clip) {
       const clipped = intersectArea(box, clip)
@@ -729,10 +761,17 @@ export function rotationCompositePlan(input: {
       parent: parentNode ?? null, ancestors, nodes: document.nodes,
       grid: false, checkerboard: false, pixelPreview: false,
     }, box, ancestors)
+    // Lifting a rectangular crop rotates every background pixel inside it.
+    // Accept the capture only when the proven backdrop behind the entire
+    // padded box is one opaque color; otherwise an artboard/page boundary or
+    // gradient would be baked into the sprite and swept across the document.
+    if (!proven?.holes.length) return null
+    const holeColor = proven.holes[0].color
+    if (proven.holes.some(hole => hole.color !== holeColor)) return null
     rawSprites.push({
       box,
       ...(clip ? { clip } : {}),
-      ...(proven?.holes.length ? { holes: proven.holes } : {}),
+      holes: proven.holes,
       fallbackHoleColor: gestureHoleColor(document, pageId, parentNode),
     })
   }
@@ -749,9 +788,13 @@ export function rotationCompositePlan(input: {
         const existing = merged[index]
         if (!intersects(existing.box, current.box)) continue
         if (!sameOptionalBounds(existing.clip, current.clip)) return null
+        const existingColor = existing.holes?.[0]?.color
+        const currentColor = current.holes?.[0]?.color
+        if (!existing.holes || !current.holes || existingColor !== currentColor) return null
         current = {
           box: unionBounds([existing.box, current.box]),
           ...(existing.clip ? { clip: existing.clip } : {}),
+          holes: [...existing.holes, ...current.holes],
           fallbackHoleColor: existing.fallbackHoleColor,
         }
         merged.splice(index, 1)

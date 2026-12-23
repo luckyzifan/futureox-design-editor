@@ -8,6 +8,7 @@ export function feedbackTransformForElement(
   element: Element,
   offset: { x: number; y: number },
   matrix?: readonly [number, number, number, number, number, number],
+  screenProjected = false,
 ): string {
   const screenGroup = typeof element.closest === 'function'
     ? element.closest<SVGElement>('.selection-screen-chrome')
@@ -18,6 +19,10 @@ export function feedbackTransformForElement(
     const vy = Number(screenGroup.getAttribute('data-screen-vy'))
     if (z > 0 && Number.isFinite(z) && Number.isFinite(vx) && Number.isFinite(vy)) {
       if (matrix) {
+        // `screenMatrix` is already conjugated by screenWarp(view, delta)
+        // into screen pixels. Conjugating it again multiplied translations by
+        // zoom at >1600% and threw the selection chrome off-canvas.
+        if (screenProjected || ('screenMatrix' in offset && offset.screenMatrix === matrix)) return `matrix(${matrix.join(',')})`
         const [a, b, c, d, tx, ty] = matrix
         const sx = vx * (1 - a) - vy * c + tx * z
         const sy = vy * (1 - d) - vx * b + ty * z
@@ -52,7 +57,7 @@ export function moveCanvasFeedback(host: ParentNode, ids: readonly string[], off
       : rotation && (testId === 'canvas-selection-outline' || testId === 'canvas-selection-member' ||
         testId?.startsWith('resize-') || isInset || testId?.startsWith('rotate-')) ? rotation : offset.matrix
     if (!originals.has(element)) originals.set(element, element.style.transform)
-    element.style.transform = feedbackTransformForElement(element, offset, matrix)
+    element.style.transform = feedbackTransformForElement(element, offset, matrix, matrix === offset.screenMatrix && inScreenChrome)
   }
 }
 

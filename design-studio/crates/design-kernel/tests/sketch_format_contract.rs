@@ -68,6 +68,30 @@ fn baked_export_converts_scaled_leaves_the_default_export_refuses(){
 }
 
 #[test]
+fn baked_export_rotated_leaf_keeps_mapped_axis_aligned_bounds(){
+ use futureox_design_kernel::math::Transform;
+ let mut doc=interop::import_sketch_report(&archive(json!({"_class":"star","do_objectID":ID,"name":"RotStar45","numberOfPoints":5,"radius":0.25,"points":[{"cornerRadius":8},{"cornerRadius":8},{"cornerRadius":8},{"cornerRadius":8},{"cornerRadius":8}],"frame":{"x":150,"y":50,"width":100,"height":100},"style":{"fills":[{"isEnabled":true,"fillType":0,"color":{"red":1,"green":0,"blue":0,"alpha":1}}]}}))).unwrap().document;
+ let node=doc.nodes.get_mut(ID).unwrap();
+ // 100x100 star rotated 45 degrees clockwise around its center (200, 100).
+ let c = std::f64::consts::FRAC_1_SQRT_2;
+ let transform = Transform([c,c,-c,c, 200., 100.-100.*c]);
+ node.transform=transform;
+ let [a,b,cc,d,tx,ty] = transform.0;
+ let corners = [(0.,0.), (a*100., b*100.), (cc*100., d*100.), (a*100.+cc*100., b*100.+d*100.)];
+ let min_x = corners.iter().map(|p| p.0 + tx).fold(f64::INFINITY, f64::min);
+ let min_y = corners.iter().map(|p| p.1 + ty).fold(f64::INFINITY, f64::min);
+ let max_x = corners.iter().map(|p| p.0 + tx).fold(f64::NEG_INFINITY, f64::max);
+ let max_y = corners.iter().map(|p| p.1 + ty).fold(f64::NEG_INFINITY, f64::max);
+ let (bytes,baked)=interop::export_sketch_baked(&doc).unwrap();
+ assert_eq!(baked,1,"the rotated painted star is baked");
+ let back=interop::import_sketch(&bytes).unwrap();
+ let baked_node=back.nodes.values().find(|n|n.name=="RotStar45").expect("baked node reimported");
+ assert!((baked_node.width-(max_x-min_x)).abs()<1e-6,"width {}",baked_node.width);
+ assert!((baked_node.height-(max_y-min_y)).abs()<1e-6,"height {}",baked_node.height);
+ assert!((baked_node.transform.0[4]-min_x).abs()<1e-6,"x {}",baked_node.transform.0[4]);
+ assert!((baked_node.transform.0[5]-min_y).abs()<1e-6,"y {}",baked_node.transform.0[5]);
+}
+#[test]
 fn baked_export_collapses_independent_stroke_topology(){
  use futureox_design_kernel::vector_geometry::{Curve,VectorGeometry};
  let mut doc=interop::import_sketch_report(&archive(json!({"_class":"rectangle","do_objectID":ID,"name":"Stroked","frame":{"x":0,"y":0,"width":40,"height":40},"style":{"fills":[{"isEnabled":true,"fillType":0,"color":{"red":0,"green":1,"blue":0,"alpha":1}}]}}))).unwrap().document;

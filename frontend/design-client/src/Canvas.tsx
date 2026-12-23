@@ -41,7 +41,7 @@ import { publishLiveGeometry as publishGeometry, publishLiveRotation } from './c
 import { kernelSpatialDocument } from './kernel/picking'
 import { rotationChromeHeldToTexture, rotationDocumentChromeSuppressed, rotationStartMemberCorners, rotationStartOutline } from './selection-chrome-pose'
 import { selectionMemberCorners, selectionOutlineMembers, sharedRotationFrame } from './selection-outline'
-import { normalizedPivotPoint, selectionPivotWorld, selectionRotationFrame } from './selection-pivot'
+import { normalizedPivotPoint, selectionPivotWorld, selectionRotationCenterWorld, selectionRotationFrame } from './selection-pivot'
 import { referenceOverlayCamera } from './kernel/reference-zoom-frame'
 import { canvasOverlayCommands, canvasGpuOverlayOwnsUi } from './canvas-overlay-commands'
 import { devUnitPreference, useDevUnit } from './ruler-units'
@@ -419,9 +419,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     : undefined
   const zoomFocusCanvas = view.zoom >= 32 && state.doc.rasterProfile === 'analytic' &&
     !state.doc.colorManagement && !!focusEffect?.visible && (focusEffect.zoomBlur?.amount || 0) > 0
-  const residentWebgpuEditSync = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
-    renderExecutionPolicy.desktopDisplay && !renderExecutionPolicy.hdrCompositing &&
-    presentationScopeMatches && presented.computeBackend === 'webgpu'
+  const residentWebgpuEditSync = import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' && renderExecutionPolicy.desktopDisplay && !renderExecutionPolicy.hdrCompositing &&
+    presentationScopeMatches && presented.computeBackend === 'webgpu' &&
+    !(drag.current?.kind === 'rotate' && drag.current.session === editor.sessionGeneration && drag.current.page === state.page)
   const progressiveBlurCanvas = renderExecutionPolicy.desktopDisplay && !renderExecutionPolicy.hdrCompositing &&
     presentationScopeMatches && presented.computeBackend === 'webgpu' && state.doc.rasterProfile === 'analytic' &&
     !state.doc.colorManagement && !!focusEffect?.visible && !!focusEffect.gradientBlur?.sketch && focusEffect.kind === 'background-blur'
@@ -2285,7 +2285,8 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     ? creationGhostWorldTransform(state.doc, creationGhost, shapePreview === creationGhost)
     : null
   const creationPolygonPoints = creationGhost && creationPreviewPoints(creationGhost)
-  const gpuOverlay = canvasGpuOverlayOwnsUi(presented,overlay,presentationScopeMatches)
+  const rotationCssFeedback = ownedDrag?.kind === 'rotate' && !!ownedDrag.sampledMovement && !gestureFollow.current && gpuMovedOverlays.current.size > 0
+  const gpuOverlay = !rotationCssFeedback && canvasGpuOverlayOwnsUi(presented,overlay,presentationScopeMatches)
   // Angle, size and other chrome can change before the new pixels arrive.
   // Keep the acknowledged outline with its pixels while its selection and
   // handles are still current, except during geometry-mutating non-pose
@@ -3200,7 +3201,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
             editor.state.selection.some(id => editor.state.doc.nodes[id]?.kind === 'section') || (!nudge.active && !commitPendingEdits(editor))) return
         const box = editor.selectionBounds()
         if (!box) return
-        const center = selectionPivotWorld(editor) ?? { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+        const center = selectionPivotWorld(editor) ?? selectionRotationCenterWorld(editor) ?? { x: box.x + box.width / 2, y: box.y + box.height / 2 }
         // Up increases the panel angle (positive is counterclockwise; Down
         // goes clockwise). Shift uses the documented 15° increment.
         const degrees = (e.key === 'ArrowDown' ? 1 : -1) * (e.shiftKey ? 15 : 1)
@@ -4390,7 +4391,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     const listed = d.sourceEntries || entries
     if (d.rotationCompositePlan === undefined) {
       const plan = rotationCompositePlan({
-        document: source, pageId: state.page, ids: d.ids, entries: listed,
+        document: paperDocument(source, state.page, paper), pageId: state.page, ids: d.ids, entries: listed,
       })
       if (!plan) {
         d.rotationCompositePlan = null
@@ -4459,7 +4460,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       const candidateBox = rotationSourceCandidateBox(
         node, world, documentSpace, state.grid, state.checkerboard, state.pixelPreview !== 0,
       )
-      const page = source.pages.find(item => item.id === state.page)
+      const page = paperDocument(source, state.page, paper).pages.find(item => item.id === state.page)
       if (!candidateBox || !node || !world || !page) {
         d.rotationSourceRejected = true
       } else {
@@ -6772,7 +6773,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         commandCamera={editor.isCommandView(camera)}
         panGestureActive={panning || wheelPanning}
         livePanCamera={import.meta.env.VITE_DESIGN_LIVE_RESIDENT_PAN === '1' ? editor : undefined}
-        overlay={overlay}
+        overlay={rotationCssFeedback ? undefined : overlay}
         // Nudges present the edited document through the canvas tile path.
         interaction={canvasFilterEdit || keyboardNudgeActive(editor) ||
           needsDocumentRotation(activeTransformKind ?? undefined, state.selection.length) ? undefined : gpuInteraction}

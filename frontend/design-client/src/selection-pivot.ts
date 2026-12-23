@@ -59,3 +59,17 @@ export function selectionPivotWorld(editor: Editor): Point | null {
     y: frame.box.y + frame.box.height * pivot.point.y,
   })
 }
+
+/** Center of the same rotation frame the canvas origin and drag use. Unlike a
+ * world AABB center this is the rotated layer's local center, matching Sketch's
+ * unrotated frame x/y anchor and the visible origin crosshair. */
+export function selectionRotationCenterWorld(editor: Editor): Point | null {
+  const ids = editor.topSelection()
+  if (!ids.length) return null
+  const frame = selectionRotationFrame(editor.state.doc, editor.state.page, ids, editor.parentMap())
+  if (![frame.box.x, frame.box.y, frame.box.width, frame.box.height].every(Number.isFinite)) return null
+  return apply(frame.basis, {
+    x: frame.box.x + frame.box.width / 2,
+    y: frame.box.y + frame.box.height / 2,
+  })
+}
