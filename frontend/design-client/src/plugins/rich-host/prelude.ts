@@ -2674,7 +2674,8 @@ globalThis.__deliverPluginEvent = function (type, changes) {
     // is readable again only when the current host snapshot confirms its ID.
     // Check existing tombstones in batches, rather than reviving unrelated
     // deleted nodes or fetching the whole document.
-    if (dead.size && event.documentChanges.some(function (change) { return change.type === 'CREATE' })) {
+    // Creating unrelated layers must not scan the removal history.
+    if (dead.size && event.documentChanges.some(function (change) { return change.type === 'CREATE' && dead.has(change.id) })) {
       const removedIds = Array.from(dead)
       ensureNodeSummaries(removedIds)
       for (let i = 0; i < removedIds.length; i++) if (nodeSummaries.has(removedIds[i])) dead.delete(removedIds[i])
