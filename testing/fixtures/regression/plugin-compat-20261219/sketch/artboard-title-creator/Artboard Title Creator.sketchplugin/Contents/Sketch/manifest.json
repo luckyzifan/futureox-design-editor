@@ -1,0 +1,72 @@
+{
+	"name" : "Artboard Title Creator",
+	"description" : "Create artboard titles for artboards on current page.",
+	"author" : "Jason Burns",
+	"homepage" : "https://github.com/sonburn/artboard-title-creator",
+	"version" : "0.9",
+	"identifier" : "com.sonburn.sketchplugins.artboard-title-creator",
+	"appcast" : "https://raw.githubusercontent.com/sonburn/artboard-title-creator/master/appcast.xml",
+	"icon" : "icon.png",
+	"commands" : [
+		{
+			"name" : "Create Titles for Artboards on Page",
+			"identifier" : "create",
+			"description" : "Create artboard titles for artboards on current page.",
+			"icon" : "icon.png",
+			"script" : "script.js",
+			"handler" : "create"
+		},
+		{
+			"name" : "Include Selected Artboards",
+			"identifier" : "include",
+			"description" : "Include selected artboards when creating artboard titles.",
+			"icon" : "icon.png",
+			"script" : "script.js",
+			"handler" : "include"
+		},
+		{
+			"name" : "Preclude Selected Artboards",
+			"identifier" : "preclude",
+			"description" : "Preclude selected artboards when creating artboard titles.",
+			"icon" : "icon.png",
+			"script" : "script.js",
+			"handler" : "preclude"
+		},
+		{
+			"name" : "Report Issue",
+			"identifier" : "report",
+			"description" : "Report an issue with Artboard Title Creator.",
+			"icon" : "icon.png",
+			"script" : "script.js",
+			"handler" : "report"
+		},
+		{
+			"name" : "Other Plugins",
+			"identifier" : "plugins",
+			"description" : "View all of Sonburn's plugins.",
+			"icon" : "icon.png",
+			"script" : "script.js",
+			"handler" : "plugins"
+		},
+		{
+			"name" : "Donate",
+			"identifier" : "donate",
+			"description" : "Donate to the development of Artboard Title Creator.",
+			"icon" : "icon.png",
+			"script" : "script.js",
+			"handler" : "donate"
+		}
+	],
+	"menu" : {
+		"title" : "Artboard Title Creator",
+		"items" : [
+			"create",
+			"include",
+			"preclude",
+			"-",
+			"report",
+			"plugins",
+			"donate"
+		]
+	}
+}

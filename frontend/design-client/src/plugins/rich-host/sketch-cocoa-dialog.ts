@@ -595,6 +595,10 @@ function __installSketchCocoaDialog(options) {
   globalThis.NSAlertThirdButtonReturn = 1002
   globalThis.NSModalResponseOK = 1
   globalThis.NSModalResponseCancel = 0
+  globalThis.NSRadioButton = 4
+  globalThis.NSRadioModeMatrix = 0
+  globalThis.NSSwitchButton = 3
+  globalThis.NSMomentaryPushInButton = 7
 
   function makeSuppressionButton() {
     const state = { title: '', state: 0 }
@@ -726,6 +730,89 @@ function __installSketchCocoaDialog(options) {
   globalThis.NSAlert = makeClassToken('NSAlert', {
     alloc: function () { return { init: makeAlert } },
     new: makeAlert,
+  })
+
+  function makeCOSAlertWindow() {
+    const alert = makeAlert()
+    const items = []
+    const root = makeView({ x: 0, y: 0, width: 360, height: 0 })
+
+    function layoutItems() {
+      let y = 0
+      const pendingLabels = []
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i]
+        const node = item.node
+        const state = node && node.__sketchDialogState ? node.__sketchDialogState : null
+        if (!state) continue
+        if (item.kind === 'label') {
+          pendingLabels.push(item)
+          continue
+        }
+        let x = 0
+        if (pendingLabels.length) {
+          const label = pendingLabels.shift()
+          const labelState = label.node.__sketchDialogState
+          const labelWidth = Math.max(60, Math.min(200, String(labelState.value || '').length * 8 + 12))
+          labelState.frame = normalizeRect({ x: 0, y: y, width: labelWidth, height: 17 })
+          x = labelWidth + 10
+        }
+        const width = state.frame.width > 0 ? state.frame.width : 120
+        const height = state.frame.height > 0 ? state.frame.height : 24
+        state.frame = normalizeRect({ x: x, y: y, width: width, height: height })
+        y += Math.max(height, 24) + 10
+      }
+      while (pendingLabels.length) {
+        const label = pendingLabels.shift()
+        const labelState = label.node.__sketchDialogState
+        const labelWidth = Math.max(60, Math.min(200, String(labelState.value || '').length * 8 + 12))
+        labelState.frame = normalizeRect({ x: 0, y: y, width: labelWidth, height: 17 })
+        y += 27
+      }
+      const rootState = root.__sketchDialogState
+      rootState.subviews = []
+      for (let i = 0; i < items.length; i++) {
+        if (items[i].node) rootState.subviews.push(items[i].node)
+      }
+      rootState.frame = normalizeRect({ x: 0, y: 0, width: 360, height: Math.max(40, y) })
+    }
+
+    const window = {
+      setMessageText: function (value) { alert.setMessageText(value); return window },
+      setInformativeText: function (value) { alert.setInformativeText(value); return window },
+      setIcon: function (value) { alert.setIcon(value); return window },
+      addAccessoryView: function (view) {
+        if (!view || typeof view !== 'object') return window
+        if (items.length >= MAX_SUBVIEWS) throw new Error('plugin_limit: COSAlertWindow exceeds maximum accessory count')
+        items.push({ kind: 'view', node: view })
+        return window
+      },
+      addTextLabelWithValue: function (value) {
+        if (items.length >= MAX_SUBVIEWS) throw new Error('plugin_limit: COSAlertWindow exceeds maximum accessory count')
+        const label = makeTextField({ x: 0, y: 0, width: 120, height: 17 })
+        label.setStringValue(value == null ? '' : value)
+        label.setEditable(false)
+        label.setSelectable(false)
+        label.setBezeled(false)
+        label.setDrawsBackground(false)
+        items.push({ kind: 'label', node: label })
+        return label
+      },
+      addButtonWithTitle: function (title) { return alert.addButtonWithTitle(title) },
+      alert: function () { return alert },
+      window: function () { return alert.window() },
+      runModal: function () {
+        layoutItems()
+        alert.setAccessoryView(root)
+        return alert.runModal()
+      },
+    }
+    return window
+  }
+
+  globalThis.COSAlertWindow = makeClassToken('COSAlertWindow', {
+    alloc: function () { return { init: makeCOSAlertWindow } },
+    new: makeCOSAlertWindow,
   })
 }
 `

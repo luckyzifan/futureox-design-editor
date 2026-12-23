@@ -25,6 +25,7 @@ network fetch. The upstream MIT licences are kept beside the fixtures.
 | `sketch/paddy` | https://github.com/DWilliames/paddy-sketch-plugin | `6d2d3371bef49fa3cbfccc90bb60c6711320b899` | verbatim `Paddy.sketchplugin` and MIT `LICENSE` |
 | `sketch/layers-as-tile-pattern` | https://github.com/sketch-hq/layers-as-tile-pattern-sketchplugin/releases/tag/v1.0.3 | `v1.0.3` (archive SHA-256 `a6c9f830de510d271976a90cb3da7940167725a1d6fa811418efb29077442dcb`) | verbatim `plugin.sketchplugin` (manifest, built scripts, icon) |
 | `sketch/library-replacer` | https://github.com/sketch-hq/library-replacer-sketchplugin/releases/tag/v1.0.3 | `v1.0.3` (archive SHA-256 `27b8986926a6319deef5bfc6caaab688acb634df7c2f511ebccc9cce34365b28`) | verbatim `plugin.sketchplugin` (manifest, built script, icon) |
+| `sketch/artboard-title-creator` | https://github.com/sonburn/artboard-title-creator/tree/2b77c1fee9d1dc997544fd97431f29523768fb67 | `2b77c1fee9d1dc997544fd97431f29523768fb67` (archive SHA-256 `0ab678d8722940275c247cb2891f72374d2c4b4ef27556f32acbb1ccf9cfd77a`) | verbatim `Artboard Title Creator.sketchplugin` (manifest, script, icon) and MIT `LICENSE` |
 
 The Sketch examples were built locally with their upstream `skpm-build`
 configuration (no source edits). The date-time example was built with
