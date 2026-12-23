@@ -50,8 +50,74 @@ export function setProviderQuota(limit: ProviderQuotaLimit): Record<string, Prov
   const all = getProviderQuotas()
   all[limit.providerId] = limit
   writeLocal(QUOTA_KEY, all)
+  // The desktop host mirrors the same limits into design-agent config so the
+  // Rust loop enforces them even for direct requests.
+  const bridge = typeof desktopBridge === 'function' ? desktopBridge() : null
+  const setConfig = bridge?.designAgent?.setConfig
+  if (typeof setConfig === 'function') {
+    try { void Promise.resolve(setConfig.call(bridge!.designAgent, { quotas: all })).catch(() => {}) } catch {}
+  }
   notifyChange()
   return all
+}
+
+export type ProviderQuotaEvaluation = ProviderQuotaLimit & {
+  exceeded: boolean
+  reason: 'token' | 'usd' | null
+  usedTokens: number
+  usedUsd: number
+}
+
+/** Evaluate one provider's configured monthly/all-time budget against the local ledger. */
+export function evaluateProviderQuota(
+  providerId: string,
+  summary: UsageSummary,
+  quotas: Record<string, ProviderQuotaLimit> = getProviderQuotas(),
+): ProviderQuotaEvaluation | null {
+  const quota = Object.hasOwn(quotas, providerId) ? quotas[providerId] : undefined
+  if (!quota) return null
+  const tokenLimit = Number.isFinite(quota.tokenLimit) && quota.tokenLimit > 0 ? quota.tokenLimit : 0
+  const usdLimit = Number.isFinite(quota.usdLimit) && quota.usdLimit > 0 ? quota.usdLimit : 0
+  if (tokenLimit === 0 && usdLimit === 0) return null
+  const bucket = summary.byProvider.find(item => item.key === providerId)
+  const usedTokens = Math.max(0, Number(bucket?.totalTokens ?? 0))
+  const usedUsd = Math.max(0, Number(bucket?.estimatedCostUsd ?? 0))
+  const tokenExceeded = tokenLimit > 0 && usedTokens >= tokenLimit
+  const usdExceeded = usdLimit > 0 && usedUsd >= usdLimit
+  return {
+    ...quota,
+    tokenLimit,
+    usdLimit,
+    usedTokens,
+    usedUsd,
+    exceeded: tokenExceeded || usdExceeded,
+    reason: tokenExceeded ? 'token' : usdExceeded ? 'usd' : null,
+  }
+}
+
+export function providerQuotaMessage(status: ProviderQuotaEvaluation, locale: 'zh-CN' | 'en' = 'zh-CN'): string {
+  if (locale === 'en') {
+    const detail = status.reason === 'usd'
+      ? `$${status.usedUsd.toFixed(2)} / $${status.usdLimit.toFixed(2)} budget reached`
+      : `${status.usedTokens} / ${status.tokenLimit} tokens limit reached`
+    return `Provider quota exceeded for ${status.providerId}: ${detail}. Raise or clear the limit in Settings → Design assistant.`
+  }
+  const detail = status.reason === 'usd'
+    ? `已使用 $${status.usedUsd.toFixed(2)} / $${status.usdLimit.toFixed(2)} 预算`
+    : `已使用 ${status.usedTokens} / ${status.tokenLimit} 词元`
+  return `供应商「${status.providerId}」配额已超额：${detail}。请在“设置 → 设计助手”中调整或清除额度上限。`
+}
+
+export async function checkProviderQuota(
+  providerId: string | undefined | null,
+  desktop?: DesktopBridge | null,
+): Promise<ProviderQuotaEvaluation | null> {
+  if (!providerId) return null
+  const quotas = getProviderQuotas()
+  if (!Object.hasOwn(quotas, providerId)) return null
+  const summary = await getUsageSummary(desktop)
+  const status = evaluateProviderQuota(providerId, summary, quotas)
+  return status?.exceeded ? status : null
 }
 
 const SECRET_LEAK_RE = /(?:sk-(?:ant-|proj-|or-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9_]{16,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)/

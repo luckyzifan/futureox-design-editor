@@ -90,6 +90,8 @@ export function PrintDialog({
     return 'current-page'
   })
   const [busy, setBusy] = useState(false)
+  const [printers, setPrinters] = useState<Array<{ name: string; isDefault?: boolean }>>([])
+  const [printerName, setPrinterName] = useState('')
   const [status, setStatus] = useState('')
   const [previews, setPreviews] = useState<RenderedPrintSheet[]>([])
   const [previewBusy, setPreviewBusy] = useState(false)
@@ -109,6 +111,18 @@ export function PrintDialog({
   )
   const dims = useMemo(() => pageDimensionsMm(setup), [setup])
   const desktop = desktopBridge()
+
+  useEffect(() => {
+    if (mode !== 'print' || !desktop?.listPrinters) return
+    let active = true
+    void desktop.listPrinters().then(result => {
+      if (!active || result.status !== 'ok') return
+      const list = Array.isArray(result.printers) ? result.printers : []
+      setPrinters(list)
+      setPrinterName(current => current || list.find(item => item.isDefault)?.name || list[0]?.name || '')
+    }).catch(() => {})
+    return () => { active = false }
+  }, [desktop, mode])
 
   useEffect(() => () => {
     abortRef.current?.abort()
@@ -359,6 +373,7 @@ export function PrintDialog({
             html,
             filename: `${s.doc.name || 'Untitled'}.pdf`,
             requestId,
+            ...(outputMode === 'print' && printerName ? { deviceName: printerName } : {}),
           })
           const result = await desktop.printDocument(request)
           if (controller.signal.aborted || documentChanged()) return rendered
@@ -682,6 +697,21 @@ export function PrintDialog({
                   {tx('生成预览', 'Preview')}
                 </button>
               </div>
+
+              {mode === 'print' && printers.length > 0 && (
+                <div className="dialog-field" style={{ marginTop: 8 }}>
+                  <span>{tx('打印机', 'Printer')}</span>
+                  <AppSelect
+                    value={printerName}
+                    options={printers.map(printer => ({ value: printer.name, label: printer.isDefault ? `${printer.name} (${tx('默认', 'Default')})` : printer.name }))}
+                    onChange={setPrinterName}
+                    ariaLabel={tx('打印机', 'Printer')}
+                    triggerTestId="print-printer"
+                    menuTestId="print-printer-menu"
+                    minMenuWidth={220}
+                  />
+                </div>
+              )}
 
               {previewError && (
                 <p className="dialog-status-note" role="alert" data-testid="print-preview-error" style={{ marginTop: 8 }}>

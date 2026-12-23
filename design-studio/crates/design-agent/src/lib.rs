@@ -45,7 +45,7 @@ pub use privacy::{PrivacyAction, PrivacyConfig, PrivacyConfigView, PrivacyHit};
 pub use providers::{
     FetchedModel, ProbeRequest, ProbeResponse, Provider, ProviderKind, ProviderView, Wire,
 };
-pub use router::{CooldownInfo, CooldownTracker, GatewayConfig, GatewayConfigView};
+pub use router::{CooldownInfo, CooldownTracker, GatewayConfig, GatewayConfigView, ProviderQuotaLimit};
 pub use skills::SkillId;
 pub use stream::{
     ChatMessage, ChatStreamRequest, ImageAttachment, SseChannelStream, StreamEvent, StreamToolCall,
@@ -526,6 +526,13 @@ impl AgentCore {
             }
             (provider, secrets)
         };
+        {
+            let cfg = self.inner.config.read().await;
+            let ledger = self.inner.usage.read().await;
+            if let Some(message) = provider_quota_violation(&cfg, &ledger, &provider.id) {
+                return Err(message);
+            }
+        }
         let privacy_cfg = self.inner.config.read().await.privacy.clone();
         let privacy = TurnPrivacy {
             config: privacy_cfg,
@@ -618,6 +625,28 @@ fn valid_session(id: &str) -> bool {
             .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
 }
 
+fn provider_quota_violation(
+    config: &GatewayConfig,
+    ledger: &UsageLedger,
+    provider_id: &str,
+) -> Option<String> {
+    let quota = config.quotas.get(provider_id)?;
+    let (tokens, usd) = ledger.provider_totals(provider_id);
+    if quota.token_limit > 0 && tokens >= quota.token_limit {
+        return Some(format!(
+            "QUOTA_EXCEEDED: provider {provider_id} reached its token limit ({tokens}/{})",
+            quota.token_limit
+        ));
+    }
+    if quota.usd_limit > 0.0 && usd >= quota.usd_limit {
+        return Some(format!(
+            "QUOTA_EXCEEDED: provider {provider_id} reached its USD budget (${usd:.4}/${:.4})",
+            quota.usd_limit
+        ));
+    }
+    None
+}
+
 fn health_body(set: &providers::ProviderSet) -> Value {
     let (mode, label) = providers::availability(set);
     json!({
@@ -677,6 +706,24 @@ async fn chat_stream_handler(
             }
         }
         (candidates, secrets)
+    };
+    let candidates = {
+        let ledger = core.inner.usage.read().await;
+        let mut allowed = Vec::with_capacity(candidates.len());
+        let mut violation = None;
+        for candidate in candidates {
+            if let Some(message) = provider_quota_violation(&config, &ledger, &candidate.id) {
+                violation = Some(message);
+            } else {
+                allowed.push(candidate);
+            }
+        }
+        if allowed.is_empty() {
+            if let Some(message) = violation {
+                return Err(ApiError::bad_request(message));
+            }
+        }
+        allowed
     };
     if candidates.is_empty() {
         return Err(ApiError::bad_request("no active provider".into()));
@@ -891,6 +938,8 @@ struct GatewayConfigUpdate {
     auto_compact_tokens: Option<u64>,
     #[serde(default)]
     privacy: Option<PrivacyConfigUpdate>,
+    #[serde(default)]
+    quotas: Option<HashMap<String, ProviderQuotaLimit>>,
 }
 
 async fn get_config(State(core): State<AgentCore>) -> Json<GatewayConfigView> {
@@ -903,6 +952,7 @@ async fn get_config(State(core): State<AgentCore>) -> Json<GatewayConfigView> {
         default_permission_mode,
         auto_compact_tokens,
         privacy,
+        quotas,
     ) = {
         let cfg = core.inner.config.read().await;
         (
@@ -912,6 +962,7 @@ async fn get_config(State(core): State<AgentCore>) -> Json<GatewayConfigView> {
             cfg.default_permission_mode.clone(),
             cfg.auto_compact_tokens,
             cfg.privacy.view(),
+            cfg.quotas.clone(),
         )
     };
     let cooldowns = core.inner.cooldowns.read().await.active_list();
@@ -923,6 +974,7 @@ async fn get_config(State(core): State<AgentCore>) -> Json<GatewayConfigView> {
         auto_compact_tokens,
         privacy,
         cooldowns,
+        quotas,
     })
 }
 
@@ -937,6 +989,7 @@ async fn update_config(
         default_permission_mode,
         auto_compact_tokens,
         privacy,
+        quotas,
     ) = {
         let mut guard = core.inner.config.write().await;
         if let Some(auto_fallback) = update.auto_fallback {
@@ -957,6 +1010,9 @@ async fn update_config(
             } else {
                 "auto".into()
             };
+        }
+        if let Some(quotas) = update.quotas {
+            guard.quotas = quotas;
         }
         if let Some(p) = update.privacy {
             if let Some(enabled) = p.enabled {
@@ -1004,6 +1060,7 @@ async fn update_config(
             guard.default_permission_mode.clone(),
             guard.auto_compact_tokens,
             guard.privacy.view(),
+            guard.quotas.clone(),
         )
     };
     let cooldowns = core.inner.cooldowns.read().await.active_list();
@@ -1015,6 +1072,7 @@ async fn update_config(
         auto_compact_tokens,
         privacy,
         cooldowns,
+        quotas,
     })
 }
 

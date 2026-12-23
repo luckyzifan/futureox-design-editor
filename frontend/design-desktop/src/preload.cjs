@@ -410,7 +410,15 @@ contextBridge.exposeInMainWorld(
       Number.isSafeInteger(value.reasonCode) && value.reasonCode >= 0 && value.reasonCode <= 8 &&
       Number.isSafeInteger(value.crashCount) && value.crashCount >= 0 && typeof value.gpuDisabled === 'boolean'),
     diagnostics: Object.freeze({ read: () => invoke('diagnostics-read'), write: value => invoke('diagnostics-write', value),
+      exportJSON: value => invoke('diagnostics-export', value),
       onError: callback => { if (typeof callback !== 'function') throw new TypeError('Expected a callback'); diagnosticListeners.add(callback); return () => diagnosticListeners.delete(callback) },
+      onRecord: callback => subscribe('design-desktop:diagnostics-record', callback,
+        value => !!value && typeof value === 'object' && !Array.isArray(value) &&
+          typeof value.time === 'number' && Number.isFinite(value.time) &&
+          ['error', 'warning'].includes(value.severity) &&
+          typeof value.component === 'string' && value.component.length <= 32 &&
+          typeof value.code === 'string' && value.code.length <= 64 &&
+          (value.operation === undefined || (typeof value.operation === 'string' && /^[a-z][a-z0-9-]{0,63}$/.test(value.operation)))),
     }),
     // Enabling always requires native confirmation; renderer requests cannot
     // grant external access without that per-document approval.
@@ -439,8 +447,12 @@ contextBridge.exposeInMainWorld(
     setInterfaceMode: (mode, layout) => invoke('set-interface-mode', layout === undefined ? mode : { mode, ...layout }),
     ...(process.platform === 'linux' ? {
       linuxMenuModel: () => invoke('linux-menu-model'),
-      linuxMenuPopup: index => invoke('linux-menu-popup', index),
     } : {}),
+    recentItems: () => invoke('recent-items'),
+    openRecent: index => invoke('open-recent', index),
+    clearRecentDocuments: () => invoke('clear-recent'),
+    requestWindowClose: intent => invoke('window-close', intent),
+    quitApplication: () => invoke('app-quit'),
     setEditorMenuState: state => invoke('set-editor-menu-state', state),
     setEditHistory: value => invoke('set-edit-history', value),
     setSketchViewOptions: value => invoke('set-sketch-view-options', value),
@@ -453,8 +465,10 @@ contextBridge.exposeInMainWorld(
     setShortcutRecording: recording => invoke('set-shortcut-recording', recording),
     setShortcutOverrides: overrides => invoke('set-shortcut-overrides', overrides),
     setGuidesLocked: value => invoke('set-guides-locked', value),
+    setSavingPreferences: value => invoke('saving-preferences-set', value),
     setProgressBar: value => invoke('set-progress-bar', value),
     clearRepresentedFile: () => invoke('clear-represented-file'),
+    listPrinters: () => invoke('printers-list'),
     printDocument: value => invoke('print-document', value),
     cancelPrintDocument: requestId => invoke('print-cancel', requestId),
     rendererReady: locale => invoke('renderer-ready', locale),
@@ -701,7 +715,7 @@ contextBridge.exposeInMainWorld(
       /^blob:design-app:\/\/app\/[0-9a-f-]{36}$/.test(value.url) && typeof value.completed === 'boolean'),
     onCommand: (callback) =>
       subscribe('design-desktop:command', callback, (value) =>
-        ['settings', 'automation-settings', 'plugins', 'new', 'new-page', 'open', 'openPending', 'save', 'saveAs', 'duplicate-document', 'revert', 'export-all-assets', 'export-frames-pdf', 'export-png', 'export-fig', 'export-sketch', 'place-image', 'page-setup', 'print-document', 'sketch-reduce-file-size', 'recover', 'reopen-closed-tab', 'detach-tab-window', 'merge-all-windows', 'appearance-system', 'appearance-light', 'appearance-dark', 'interface-scale-in', 'interface-scale-out', 'interface-scale-reset', 'zoomIn', 'zoomOut', 'zoom100', 'undo', 'redo', 'cut', 'copy', 'paste', 'copy-properties', 'paste-properties', 'paste-properties-no-corners', 'paste-as-rich-text',
+        ['settings', 'automation-settings', 'plugins', 'new', 'new-page', 'open', 'openPending', 'save', 'saveAs', 'duplicate-document', 'revert', 'export-all-assets', 'export-frames-pdf', 'export-png', 'export-fig', 'export-sketch', 'place-image', 'page-setup', 'print-document', 'sketch-reduce-file-size', 'recover', 'reopen-closed-tab', 'close-tab', 'close-window', 'quit-app', 'detach-tab-window', 'merge-all-windows', 'appearance-system', 'appearance-light', 'appearance-dark', 'interface-scale-in', 'interface-scale-out', 'interface-scale-reset', 'zoomIn', 'zoomOut', 'zoom100', 'undo', 'redo', 'cut', 'copy', 'paste', 'copy-properties', 'paste-properties', 'paste-properties-no-corners', 'paste-as-rich-text',
           'paste-fills', 'paste-replace-fills', 'paste-image-as-fill', 'paste-borders', 'paste-replace-borders', 'paste-shadows', 'paste-replace-shadows', 'paste-inner-shadows', 'paste-replace-inner-shadows', 'paste-effects', 'paste-position', 'paste-size', 'paste-layout', 'paste-interactions',
           'select-matching', 'select-inverse', 'select-properties', 'select-fill', 'select-stroke', 'select-effect', 'select-text', 'select-font', 'select-instance', 'copy-as-png', 'copy-as-svg', 'copy-as-css', 'copy-as-html', 'copy-as-tailwind', 'copy-as-swiftui', 'copy-as-compose', 'paste-to-replace', 'paste-over-selection', 'paste-in-place', 'select-all', 'duplicate', 'duplicate-behind', 'duplicate-without-interactions', 'group', 'frame-selection', 'ungroup', 'delete', 'zoom-fit', 'zoom-selection', 'center-selection', 'zoom-next-frame', 'zoom-previous-frame',
           'align-left', 'align-horizontal-center', 'align-right', 'align-top', 'align-vertical-center', 'align-bottom', 'distribute-horizontal', 'distribute-vertical',

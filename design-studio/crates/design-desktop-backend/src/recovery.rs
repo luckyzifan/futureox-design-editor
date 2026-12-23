@@ -7,6 +7,7 @@ use serde_json::Value;
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicUsize, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -15,6 +16,8 @@ const RECOVERY_DIRECTORY_ENTRIES: usize = 256;
 fn recovery_byte_limit() -> usize {
     document_byte_limit().saturating_add(64 * 1024)
 }
+
+const MAX_RECOVERY_LIMIT: usize = 64;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -99,6 +102,7 @@ pub struct RecoveryList {
 
 pub(crate) struct RecoveryStore {
     root: PathBuf,
+    limit: AtomicUsize,
 }
 
 impl RecoveryStore {
@@ -137,11 +141,20 @@ impl RecoveryStore {
             root: path
                 .canonicalize()
                 .map_err(|e| BackendError::io("Cannot resolve recovery directory", e))?,
+            limit: AtomicUsize::new(MAX_RECOVERIES),
         };
         // A crash after the temporary snapshot was synced, and before rename,
         // leaves the bytes beside the last published recovery file.
         store.publish_synced_temps()?;
         Ok(store)
+    }
+
+    pub fn set_limit(&self, limit: usize) {
+        self.limit.store(limit.clamp(1, MAX_RECOVERY_LIMIT), Ordering::Relaxed);
+    }
+
+    pub fn limit(&self) -> usize {
+        self.limit.load(Ordering::Relaxed)
     }
 
     fn check_entry_metadata(
@@ -305,7 +318,7 @@ impl RecoveryStore {
                 Err(error) if error.code == "NOT_FOUND" || error.code == "INVALID_RECOVERY" => {}
                 Err(_) => continue,
             }
-            if storage::checked_metadata(&dest)?.is_none() && self.files()?.len() >= MAX_RECOVERIES
+            if storage::checked_metadata(&dest)?.is_none() && self.files()?.len() >= self.limit()
             {
                 continue;
             }
@@ -359,7 +372,7 @@ impl RecoveryStore {
                 continue;
             };
             files.push((id.to_owned(), item.path()));
-            if files.len() > MAX_RECOVERIES {
+            if files.len() > MAX_RECOVERY_LIMIT {
                 return Err(BackendError::new(
                     "RECOVERY_LIMIT",
                     "Recovery snapshot limit exceeded; existing snapshots were retained",
@@ -402,10 +415,10 @@ impl RecoveryStore {
             }
             entry.sequence
         } else {
-            if self.files()?.len() >= MAX_RECOVERIES {
+            if self.files()?.len() >= self.limit() {
                 return Err(BackendError::new(
                     "RECOVERY_LIMIT",
-                    "16 recovery snapshots are retained. Explicitly restore or discard one before creating another.",
+                    format!("{} recovery snapshots are retained. Explicitly restore or discard one before creating another.", self.limit()),
                 ));
             }
             0

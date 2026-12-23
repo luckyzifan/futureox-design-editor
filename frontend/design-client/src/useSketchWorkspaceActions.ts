@@ -1,7 +1,7 @@
 import { useCallback, useEffect, type Dispatch, type MutableRefObject, type RefObject, type SetStateAction } from 'react'
 import { flushSync } from 'react-dom'
 import { startOrResumeAgentSession, toggleAgentDock } from './design-ai/design-agent-dock'
-import type { DesktopBridge } from './desktop'
+import type { DesktopBridge, SketchLayerAction } from './desktop'
 import type { WorkspaceSection } from './EditorChrome'
 import type { Editor } from './engine'
 import { frameSizePresetGate } from './frame-presets'
@@ -48,6 +48,7 @@ export type UseSketchWorkspaceActionsParams = {
   setWorkspaceSection: Dispatch<SetStateAction<WorkspaceSection>>
   setShowLayers: Dispatch<SetStateAction<boolean>>
   setSketchCategory: Dispatch<SetStateAction<SketchComponentCategory>>
+  sketchLayersAction?: MutableRefObject<((action: SketchLayerAction) => void) | undefined>
 }
 
 export function useSketchWorkspaceActions({
@@ -76,6 +77,7 @@ export function useSketchWorkspaceActions({
   setWorkspaceSection,
   setShowLayers,
   setSketchCategory,
+  sketchLayersAction,
 }: UseSketchWorkspaceActionsParams) {
   const canUseSketchSelectionCommand = useCallback(() =>
     uiMode === 'sketch' && ready && !switching && !showHome && !largeDocument && !source?.nativeCanvas &&
@@ -262,8 +264,10 @@ export function useSketchWorkspaceActions({
       else if (action === 'stop-mcp-server') handleSketchMcpServer('stop')
       else if (action === 'add-library') openSketchLibraryFilePicker(editor, locale)
       else if (action === 'manage-libraries') requestSettingsSection('libraries')
+      else if (action === 'sketch-focus-layers') sketchLayersAction?.current?.('sketch-focus-layers')
+      else if (action === 'sketch-collapse-layers') sketchLayersAction?.current?.('sketch-collapse-layers')
     })
-  }, [editor, handleSketchMcpServer, locale, openSketchAgentsSession, openSketchAgentsToggle, openSketchInsertion, showSelectedInAssetsView, uiMode])
+  }, [editor, handleSketchMcpServer, locale, openSketchAgentsSession, openSketchAgentsToggle, openSketchInsertion, showSelectedInAssetsView, sketchLayersAction, uiMode])
 
   return {
     canUseSketchSelectionCommand,

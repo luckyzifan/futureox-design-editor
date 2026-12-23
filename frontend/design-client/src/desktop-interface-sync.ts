@@ -9,7 +9,8 @@ import type {
 } from './desktop'
 import type { Editor } from './engine'
 import type { InterfaceLocale, SketchFrameOrder, UiMode } from './interface-preference'
-import { sketchCommandBarCombo } from './interface-preference'
+import { DEFAULT_SKETCH_COMMAND_BAR, sketchCommandBarCombo } from './interface-preference'
+import { shortcutPlatform } from './shortcut-profiles'
 import { batchRenameFormatRevision, lastBatchRenameFormat, subscribeBatchRenameFormat } from './batch-rename-session'
 import { localizeEditHistoryLabel } from './professional-dialog-messages'
 import { sketchLayoutShown } from './sketch-canvas-grids'
@@ -91,7 +92,7 @@ export function useDesktopInterfaceSync(input: DesktopInterfaceSyncInput) {
       librarySwap, libraryEdit,
       selection: sketchOutlines, highlight: sketchHighlights, guides: sketchGuides,
       comments: sketchComments, resolved: sketchResolved, prototyping: sketchPrototyping,
-      commandBar: sketchCommandBarCombo(shortcutOverrides['open-command-search'] ?? sketchCommandBar),
+      commandBar: shortcutPlatform() === 'mac' ? sketchCommandBarCombo(shortcutOverrides['open-command-search'] ?? sketchCommandBar) : DEFAULT_SKETCH_COMMAND_BAR,
       grid, rulers, layout: sketchLayoutVisibility, minimap: showOverview, pixelPreview,
       frameOrder: sketchFrameOrder, renameFormat: !!lastBatchRenameFormat(editor), ...extra,
     }

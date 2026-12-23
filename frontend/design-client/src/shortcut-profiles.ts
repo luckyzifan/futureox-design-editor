@@ -6,7 +6,7 @@ import { pixelPreviewShortcut } from '../../design-desktop/src/shortcut-platform
 
 export type ShortcutProfile = 'figma-like' | 'sketch-like'
 export type ShortcutPlatform = 'mac' | 'windows' | 'linux'
-export type ShortcutAction = EditorCommand | 'opacity-digit' | 'toggle-lock' | 'toggle-visibility' | 'open-command-search' | 'open-quick-insert' | 'open-sketch-components' | 'open-layer-find' | 'open-layer-find-replace' | 'toggle-layout-guides' | 'toggle-pixel-grid' | 'toggle-pixel-snapping' | 'select-parent' | 'open-shortcut-reference' | 'keyboard-box-select' | 'decrease-font-size' | 'increase-font-size' | 'decrease-font-weight' | 'increase-font-weight' | 'decrease-letter-spacing' | 'increase-letter-spacing' | 'decrease-line-height' | 'increase-line-height' | 'toggle-text-underline' | 'text-bullet-list' | 'text-numbered-list' | 'sketch-toggle-agents' | 'sketch-start-agent-session' | 'sketch-show-prototyping' | 'open-agent-entry' | 'show-layers-panel' | 'show-assets-panel' | 'show-libraries-panel' | 'show-design-panel' | 'show-prototype-panel' | 'show-inspect-panel' | 'interface-scale-in' | 'interface-scale-out' | 'interface-scale-reset' | 'preview-actual-size' | 'figma-run-last-plugin'
+export type ShortcutAction = EditorCommand | 'opacity-digit' | 'toggle-lock' | 'toggle-visibility' | 'open-command-search' | 'open-quick-insert' | 'open-sketch-components' | 'open-layer-find' | 'open-layer-find-replace' | 'toggle-layout-guides' | 'toggle-pixel-grid' | 'toggle-pixel-snapping' | 'select-parent' | 'open-shortcut-reference' | 'keyboard-box-select' | 'decrease-font-size' | 'increase-font-size' | 'decrease-font-weight' | 'increase-font-weight' | 'decrease-letter-spacing' | 'increase-letter-spacing' | 'decrease-line-height' | 'increase-line-height' | 'toggle-text-underline' | 'text-bullet-list' | 'text-numbered-list' | 'sketch-toggle-agents' | 'sketch-start-agent-session' | 'sketch-show-prototyping' | 'sketch-show-comments' | 'sketch-include-resolved' | 'sketch-focus-layers' | 'sketch-collapse-layers' | 'open-agent-entry' | 'show-layers-panel' | 'show-assets-panel' | 'show-libraries-panel' | 'show-design-panel' | 'show-prototype-panel' | 'show-inspect-panel' | 'interface-scale-in' | 'interface-scale-out' | 'interface-scale-reset' | 'preview-actual-size' | 'figma-run-last-plugin'
 export type ShortcutContext = { profile: ShortcutProfile; platform: ShortcutPlatform; desktop?: boolean; uiMode?: UiMode; keyboardLayout?: FigmaKeyboardLayout; figmaDraw?: boolean; /** Figma vector edit: B paints vector regions instead of inserting code. */ vectorEdit?: boolean; /** FigJam/whiteboard context: S arms Sticky note instead of Slice. */ figjam?: boolean; profileExplicit?: boolean }
 export type ShortcutBinding = { command: ShortcutAction; combo: string; repeat?: boolean; preserveFrameContents?: true; physicalCode?: string }
 export type ShortcutKey = Pick<KeyboardEvent, 'key' | 'code' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'repeat' | 'isComposing' | 'defaultPrevented'> & { keyCode?: number; getModifierState?: (key: string) => boolean }
@@ -83,6 +83,14 @@ type LayoutSymbols = Readonly<{
   bringForward: LayoutKey
   fontLess: LayoutKey
   fontMore: LayoutKey
+  /** Optional distinct pair for weight/spacing/line-height where Figma's table differs from font size. */
+  stepLess?: LayoutKey
+  stepMore?: LayoutKey
+  /** Layout-specific minimize UI chords when Backslash is reassigned. */
+  minimizeUi?: LayoutCombo
+  minimizeUiMod?: LayoutCombo
+  /** Portuguese's documented front/back keys collide with its text-size chord. */
+  omitShiftBring?: boolean
 }>
 const layoutKey = (key: string, physicalCode: string): LayoutKey => Object.freeze({ key, physicalCode })
 const layoutCombo = (combo: string, physicalCode: string): LayoutCombo => Object.freeze({ combo, physicalCode })
@@ -100,14 +108,67 @@ const US_LAYOUT_SYMBOLS: LayoutSymbols = Object.freeze({
   fontMore: layoutKey('.', 'Period'),
 })
 /**
- * Figma documents fifteen layouts but only remaps a small punctuation set.
- * Encode the mapped subset; unmapped layouts stay disabled in the Layout tab
- * rather than receiving US chords silently. Keep the ids in sync with
- * interface-preference's mapped entries.
+ * Figma documents fifteen keyboard layouts. Each row maps the punctuation
+ * shortcuts from Figma's layout table; physical codes preserve Alt/Option and
+ * symbol-key matching on real keyboards. Keep ids in sync with
+ * interface-preference's FIGMA_KEYBOARD_LAYOUTS.
  */
-function figmaLayoutSymbols(layout: FigmaKeyboardLayout, platform: ShortcutPlatform): LayoutSymbols {
-  if (layout === 'de-qwertz') return {
-    ...US_LAYOUT_SYMBOLS,
+const LAYOUT_SYMBOLS: Partial<Record<FigmaKeyboardLayout, LayoutSymbols>> = {
+  'da-danish': {
+    commandSearch: layoutKey(',', 'Comma'),
+    selectParent: layoutKey('′', 'Backslash'),
+    toggleUi: layoutCombo('$', 'Backquote'),
+    pixelGrid: layoutCombo('Shift+′', 'Quote'),
+    pixelSnapping: layoutCombo('Mod+Shift+′', 'Quote'),
+    removeFill: layoutCombo('Alt+,', 'Comma'),
+    removeStroke: layoutCombo('Shift+,', 'Comma'),
+    sendBackward: layoutKey('Æ', 'Semicolon'),
+    bringForward: layoutKey('Ø', 'Quote'),
+    fontLess: layoutKey('Å', 'Minus'),
+    fontMore: layoutKey('¨', 'Equal'),
+  },
+  'fi-finnish': {
+    commandSearch: layoutKey(',', 'Comma'),
+    selectParent: layoutKey('′', 'Backslash'),
+    toggleUi: layoutCombo('§', 'Backquote'),
+    pixelGrid: layoutCombo('Shift+′', 'Quote'),
+    pixelSnapping: layoutCombo('Mod+Shift+′', 'Quote'),
+    removeFill: layoutCombo('Alt+,', 'Comma'),
+    removeStroke: layoutCombo('Shift+,', 'Comma'),
+    sendBackward: layoutKey('Ö', 'Semicolon'),
+    bringForward: layoutKey('Ä', 'Quote'),
+    fontLess: layoutKey('>', 'Period'),
+    fontMore: layoutKey('<', 'Comma'),
+    stepLess: layoutKey('Å', 'Minus'),
+    stepMore: layoutKey('¨', 'Equal'),
+  },
+  'sv-swedish': {
+    commandSearch: layoutKey(',', 'Comma'),
+    selectParent: layoutKey('′', 'Backslash'),
+    toggleUi: layoutCombo('$', 'Backquote'),
+    pixelGrid: layoutCombo('Shift+′', 'Quote'),
+    pixelSnapping: layoutCombo('Mod+Shift+′', 'Quote'),
+    removeFill: layoutCombo('Alt+,', 'Comma'),
+    removeStroke: layoutCombo('Shift+,', 'Comma'),
+    sendBackward: layoutKey('Æ', 'Semicolon'),
+    bringForward: layoutKey('Ø', 'Quote'),
+    fontLess: layoutKey('Å', 'Minus'),
+    fontMore: layoutKey('¨', 'Equal'),
+  },
+  'fr-azerty': {
+    commandSearch: layoutKey(':', 'Slash'),
+    selectParent: layoutKey('£', 'Backslash'),
+    toggleUi: layoutCombo('Mod+#', 'Backslash'),
+    pixelGrid: layoutCombo('Mod+£', 'Quote'),
+    pixelSnapping: layoutCombo('Shift+Mod+£', 'Quote'),
+    removeFill: layoutCombo('Alt+:', 'Slash'),
+    removeStroke: layoutCombo('Shift+:', 'Slash'),
+    sendBackward: layoutKey('ˆ', 'BracketLeft'),
+    bringForward: layoutKey('$', 'BracketRight'),
+    fontLess: layoutKey(';', 'Semicolon'),
+    fontMore: layoutKey(',', 'Comma'),
+  },
+  'de-qwertz': {
     commandSearch: layoutKey(',', 'Comma'),
     selectParent: layoutKey('#', 'Backslash'),
     // Figma lists the circumflex too; the period chord is the one the shell
@@ -121,20 +182,132 @@ function figmaLayoutSymbols(layout: FigmaKeyboardLayout, platform: ShortcutPlatf
     bringForward: layoutKey('Ä', 'BracketRight'),
     fontLess: layoutKey('ß', 'Minus'),
     fontMore: layoutKey('´', 'Equal'),
-  }
-  if (layout === 'uk-qwerty') return {
+  },
+  'it-italian': {
+    commandSearch: layoutKey(',', 'Comma'),
+    selectParent: layoutKey('Ù', 'Backslash'),
+    toggleUi: layoutCombo('\\', 'Backslash'),
+    pixelGrid: layoutCombo('Shift+Ù', 'Quote'),
+    pixelSnapping: layoutCombo('Mod+Shift+Ù', 'Quote'),
+    removeFill: layoutCombo('Alt+,', 'Comma'),
+    removeStroke: layoutCombo('Shift+,', 'Comma'),
+    sendBackward: layoutKey('Ò', 'Semicolon'),
+    bringForward: layoutKey('À', 'Quote'),
+    fontLess: layoutKey('′', 'Minus'),
+    fontMore: layoutKey('Ì', 'Equal'),
+  },
+  'ja-kana': {
+    commandSearch: layoutKey('/', 'Slash'),
+    selectParent: layoutKey('￥', 'Backslash'),
+    toggleUi: layoutCombo('゛', 'Backslash'),
+    pixelGrid: layoutCombo('Shift+￥', 'Quote'),
+    pixelSnapping: layoutCombo('Mod+Shift+￥', 'Quote'),
+    removeFill: layoutCombo('Alt+/', 'Slash'),
+    removeStroke: layoutCombo('Shift+/', 'Slash'),
+    sendBackward: layoutKey('[', 'BracketLeft'),
+    bringForward: layoutKey(']', 'BracketRight'),
+    fontLess: layoutKey('>', 'Period'),
+    fontMore: layoutKey('<', 'Comma'),
+  },
+  'ko-korean': {
     ...US_LAYOUT_SYMBOLS,
+    selectParent: layoutKey('\\', 'Backslash'),
+    toggleUi: layoutCombo('Mod+\\', 'Backslash'),
+    removeFill: layoutCombo('Alt+/', 'Slash'),
+    removeStroke: layoutCombo('Shift+/', 'Slash'),
+    fontLess: layoutKey('>', 'Period'),
+    fontMore: layoutKey('<', 'Comma'),
+  },
+  'nb-norwegian': {
+    commandSearch: layoutKey(',', 'Comma'),
+    selectParent: layoutKey('@', 'Backslash'),
+    toggleUi: layoutCombo('′', 'Backquote'),
+    pixelGrid: layoutCombo('Shift+@', 'Quote'),
+    pixelSnapping: layoutCombo('Mod+Shift+@', 'Quote'),
+    removeFill: layoutCombo('Alt+,', 'Comma'),
+    removeStroke: layoutCombo('Shift+,', 'Comma'),
+    sendBackward: layoutKey('Ø', 'Semicolon'),
+    bringForward: layoutKey('Æ', 'Quote'),
+    fontLess: layoutKey('Å', 'Minus'),
+    fontMore: layoutKey('¨', 'Equal'),
+  },
+  'pt-portuguese': {
+    commandSearch: layoutKey(',', 'Comma'),
+    selectParent: layoutKey('\\', 'Backslash'),
+    toggleUi: layoutCombo('Mod+§', 'Backslash'),
+    pixelGrid: layoutCombo('Shift+\\', 'Quote'),
+    pixelSnapping: layoutCombo('Mod+Shift+\\', 'Quote'),
+    removeFill: layoutCombo('Alt+,', 'Comma'),
+    removeStroke: layoutCombo('Shift+,', 'Comma'),
+    sendBackward: layoutKey('ç', 'Semicolon'),
+    bringForward: layoutKey('~', 'Quote'),
+    fontLess: layoutKey('ç', 'Semicolon'),
+    fontMore: layoutKey('º', 'Equal'),
+    stepLess: layoutKey('′', 'Minus'),
+    stepMore: layoutKey('º', 'Equal'),
+    minimizeUi: layoutCombo('Shift+§', 'Backquote'),
+    minimizeUiMod: layoutCombo('Mod+Shift+§', 'Backquote'),
+    omitShiftBring: true,
+  },
+  'es-spanish': {
+    commandSearch: layoutKey(',', 'Comma'),
+    selectParent: layoutKey('`', 'Backquote'),
+    toggleUi: layoutCombo('º', 'Backquote'),
+    pixelGrid: layoutCombo('Shift+`', 'Backquote'),
+    pixelSnapping: layoutCombo('Mod+Shift+`', 'Backquote'),
+    removeFill: layoutCombo('Alt+,', 'Comma'),
+    removeStroke: layoutCombo('Shift+,', 'Comma'),
+    sendBackward: layoutKey('Ñ', 'Semicolon'),
+    bringForward: layoutKey('Ç', 'Quote'),
+    fontLess: layoutKey('′', 'Minus'),
+    fontMore: layoutKey('¡', 'Equal'),
+  },
+  'es-latam': {
+    commandSearch: layoutKey(',', 'Comma'),
+    selectParent: layoutKey('´', 'Backquote'),
+    toggleUi: layoutCombo('|', 'Backslash'),
+    pixelGrid: layoutCombo('Shift+´', 'Backquote'),
+    pixelSnapping: layoutCombo('Mod+Shift+´', 'Backquote'),
+    removeFill: layoutCombo('Alt+,', 'Comma'),
+    removeStroke: layoutCombo('Shift+,', 'Comma'),
+    sendBackward: layoutKey('{', 'BracketLeft'),
+    bringForward: layoutKey('}', 'BracketRight'),
+    fontLess: layoutKey('′', 'Minus'),
+    fontMore: layoutKey('¿', 'Equal'),
+  },
+  'uk-qwerty': {
+    ...US_LAYOUT_SYMBOLS,
+    // The U.K. table uses / for Remove fill on both platforms.
+    removeFill: layoutCombo('Alt+/', 'Slash'),
+  },
+  'us-qwerty': US_LAYOUT_SYMBOLS,
+  'zh-pinyin': US_LAYOUT_SYMBOLS,
+}
+function figmaLayoutSymbols(layout: FigmaKeyboardLayout, platform: ShortcutPlatform): LayoutSymbols {
+  if (layout === 'uk-qwerty') return {
+    ...LAYOUT_SYMBOLS['uk-qwerty']!,
     // U.K. PC moves # onto the ISO Backslash key; macOS keeps \ there.
     selectParent: platform === 'mac' ? layoutKey('\\', 'Backslash') : layoutKey('#', 'Backslash'),
     // § on macOS and ` on Windows share the Backquote physical key.
     toggleUi: layoutCombo(platform === 'mac' ? '§' : '`', 'Backquote'),
-    // The U.K. table uses / for Remove fill on both platforms.
-    removeFill: layoutCombo('Alt+/', 'Slash'),
+  }
+  if (layout === 'ja-kana' && platform !== 'mac') return {
+    ...LAYOUT_SYMBOLS['ja-kana']!,
+    removeFill: layoutCombo('Alt+,', 'Comma'),
+    removeStroke: layoutCombo('Shift+,', 'Comma'),
+  }
+  const mapped = LAYOUT_SYMBOLS[layout]
+  if (mapped) {
+    // US QWERTY/Chinese use Alt+, on Windows/Linux where Alt+/ collides with the browser/menu convention.
+    if (platform !== 'mac' && (layout === 'us-qwerty' || layout === 'zh-pinyin'))
+      return { ...mapped, removeFill: layoutCombo('Alt+,', 'Comma') }
+    return mapped
   }
   return platform === 'mac' ? US_LAYOUT_SYMBOLS : { ...US_LAYOUT_SYMBOLS, removeFill: layoutCombo('Alt+,', 'Comma') }
 }
-function layoutBinding(binding: ShortcutBinding, symbols: LayoutSymbols): ShortcutBinding {
+function layoutBinding(binding: ShortcutBinding, symbols: LayoutSymbols): ShortcutBinding | null {
   const { command, combo } = binding
+  if (symbols.omitShiftBring && (command === 'bring-to-front' || command === 'send-to-back') && combo.startsWith('Mod+Shift+')) return null
   if (command === 'open-command-search') return combo === 'Mod+/'
     ? { ...binding, combo: `Mod+${symbols.commandSearch.key}`, physicalCode: symbols.commandSearch.physicalCode }
     : binding
@@ -144,6 +317,11 @@ function layoutBinding(binding: ShortcutBinding, symbols: LayoutSymbols): Shortc
   if (command === 'toggle-ui') return combo === 'Mod+\\'
     ? { ...binding, ...symbols.toggleUi }
     : binding
+  if (command === 'minimize-ui') {
+    if (combo === 'Shift+\\' && symbols.minimizeUi) return { ...binding, ...symbols.minimizeUi }
+    if (combo === 'Mod+Shift+\\' && symbols.minimizeUiMod) return { ...binding, ...symbols.minimizeUiMod }
+    return binding
+  }
   if (command === 'toggle-pixel-grid') return combo === "Shift+'"
     ? { ...binding, ...symbols.pixelGrid }
     : binding
@@ -201,11 +379,12 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
   tools.set('set-tool-arrow', 'Shift+L')
   tools.set('set-tool-pencil', 'Shift+P')
   const sketchMacSelection = uiMode === 'sketch' && profile === 'sketch-like' && platform === 'mac'
+  const sketchSelection = uiMode === 'sketch' && profile === 'sketch-like'
   const useSketchProfile = layout.profileExplicit ? profile === 'sketch-like' : (uiMode === 'sketch' || (!uiMode && profile === 'sketch-like'))
   const sketchModeChrome = uiMode === 'sketch' && useSketchProfile
   const bindings = common.filter(binding =>
     (uiMode !== 'sketch' || binding.command !== 'select-matching') &&
-    (!sketchMacSelection || binding.command !== 'select-inverse') &&
+    (!sketchSelection || binding.command !== 'select-inverse') &&
     // Figma's frame-selection chord does not belong to the Sketch layout, and
     // macOS Sketch uses ⌘Y for Create Component. Windows/Linux keep the native
     // Ctrl+Alt+K menu chord (#4752).
@@ -294,7 +473,6 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
       bindings.push({ command: 'toggle-sketch-borders', combo: 'Shift+B' })
       bindings.push({ command: 'toggle-sketch-fills', combo: 'Shift+F' })
       bindings.push({ command: 'select-matching', combo: 'Mod+Shift+M' })
-      if (platform === 'mac') bindings.push({ command: 'sketch-ignore-stack', combo: 'Mod+Shift+I', physicalCode: 'KeyI' })
       bindings.push(
         { command: 'toggle-left-sidebar', combo: 'Mod+Alt+1', physicalCode: 'Digit1' },
         { command: 'toggle-right-inspector', combo: 'Mod+Alt+2', physicalCode: 'Digit2' },
@@ -324,7 +502,21 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
       { command: 'align-horizontal-center', combo: 'Alt+H' },
       { command: 'align-vertical-center', combo: 'Alt+V' },
       { command: 'sketch-move-up', combo: 'Mod+Alt+Shift+ArrowUp', physicalCode: 'ArrowUp' },
+      { command: 'paste-as-rich-text', combo: 'Mod+Alt+Shift+V', physicalCode: 'KeyV' },
+      { command: 'sketch-focus-layers', combo: 'Alt+Shift+F', physicalCode: 'KeyF' },
+      { command: 'sketch-collapse-layers', combo: 'Mod+Alt+Shift+C', physicalCode: 'KeyC' },
+      { command: 'toggle-rulers', combo: 'Alt+R', physicalCode: 'KeyR' },
+      { command: 'toggle-grid', combo: 'Alt+G', physicalCode: 'KeyG' },
+      { command: 'sketch-grid-settings', combo: 'Mod+Alt+Shift+G', physicalCode: 'KeyG' },
+      { command: 'toggle-layout-guides', combo: 'Alt+L', physicalCode: 'KeyL' },
+      { command: 'sketch-layout-settings', combo: 'Mod+Alt+Shift+P', physicalCode: 'KeyP' },
+      { command: 'toggle-overview', combo: 'Alt+M', physicalCode: 'KeyM' },
+      { command: 'sketch-show-comments', combo: 'Alt+N', physicalCode: 'KeyN' },
+      { command: 'sketch-include-resolved', combo: 'Alt+Shift+N', physicalCode: 'KeyN' },
+      { command: 'toggle-rotation-origin', combo: 'Alt+Shift+R', physicalCode: 'KeyR' },
+      { command: 'toggle-pixel-snapping', combo: 'Mod+Alt+Shift+X', physicalCode: 'KeyX' },
     )
+    bindings.push({ command: 'sketch-ignore-stack', combo: 'Mod+Shift+I', physicalCode: 'KeyI' })
     if (platform === 'mac' || desktop) {
       bindings.push(
         { command: 'auto-layout', combo: 'Mod+L' },
@@ -384,10 +576,8 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
     if (platform === 'mac') bindings.push(
       { command: 'toggle-rotation-origin', combo: 'Ctrl+Mod+R', physicalCode: 'KeyR' },
     )
-    if (sketchMacSelection) bindings.push(
-      { command: 'select-all-force', combo: 'Ctrl+Mod+A' },
-      { command: 'select-all-top-level', combo: 'Mod+Shift+A' },
-    )
+    if (sketchMacSelection) bindings.push({ command: 'select-all-force', combo: 'Ctrl+Mod+A' })
+    if (sketchSelection) bindings.push({ command: 'select-all-top-level', combo: 'Mod+Shift+A' })
     if (desktop) {
       bindings.unshift(
         { command: 'fit-frame-content', combo: 'Mod+Shift+F' },
@@ -549,6 +739,8 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
     const german = keyboardLayout === 'de-qwertz'
     const { key: less, physicalCode: lessCode } = symbols.fontLess
     const { key: more, physicalCode: moreCode } = symbols.fontMore
+    const { key: stepLess, physicalCode: stepLessCode } = symbols.stepLess ?? symbols.fontLess
+    const { key: stepMore, physicalCode: stepMoreCode } = symbols.stepMore ?? symbols.fontMore
     const size = german && platform !== 'mac' ? 'Mod' : 'Mod+Shift'
     // Figma 126.13.5 macOS US QWERTY uses Option+,/. (Alt+,/.) so it never
     // collides with Cmd+, Settings. Windows/Linux keeps Alt+, for Remove fill
@@ -558,9 +750,9 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
     const step = (command: ShortcutAction, combo: string, physicalCode: string): ShortcutBinding => ({ command, combo, physicalCode, repeat: true })
     bindings.push(
       step('decrease-font-size', `${size}+${less}`, lessCode), step('increase-font-size', `${size}+${more}`, moreCode),
-      step('decrease-font-weight', `Mod+Alt+${less}`, lessCode), step('increase-font-weight', `Mod+Alt+${more}`, moreCode),
-      step('decrease-letter-spacing', `${tracking}+${less}`, lessCode), step('increase-letter-spacing', `${tracking}+${more}`, moreCode),
-      step('decrease-line-height', `Shift+Alt+${less}`, lessCode), step('increase-line-height', `Shift+Alt+${more}`, moreCode),
+      step('decrease-font-weight', `Mod+Alt+${stepLess}`, stepLessCode), step('increase-font-weight', `Mod+Alt+${stepMore}`, stepMoreCode),
+      step('decrease-letter-spacing', `${tracking}+${stepLess}`, stepLessCode), step('increase-letter-spacing', `${tracking}+${stepMore}`, stepMoreCode),
+      step('decrease-line-height', `Shift+Alt+${stepLess}`, stepLessCode), step('increase-line-height', `Shift+Alt+${stepMore}`, stepMoreCode),
       ...(platform === 'mac' ? [{ command: 'toggle-text-underline' as const, combo: 'Alt+U', physicalCode: 'KeyU' }] : []),
       { command: 'text-bullet-list', combo: 'Mod+Shift+8', physicalCode: 'Digit8' },
       { command: 'text-numbered-list', combo: 'Mod+Shift+7', physicalCode: 'Digit7' },
@@ -595,6 +787,7 @@ export function shortcutBindings(context: ShortcutContext): readonly ShortcutBin
   for (const binding of bindings) {
     if (binding.command !== 'open-command-search' && binding.combo === commandBar) continue
     const layoutResolved = profile === 'figma-like' ? layoutBinding(binding, symbols) : binding
+    if (!layoutResolved) continue
     const override = Object.prototype.hasOwnProperty.call(overrides, layoutResolved.command)
       ? overrides[layoutResolved.command] : undefined
     let next: ShortcutBinding

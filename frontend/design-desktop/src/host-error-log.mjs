@@ -39,6 +39,9 @@ const operations = new Map([
   ['external-mcp-autoconnect', ['warn', 'Saved external MCP connections could not be restored']],
   ['linux-mime-register', ['warn', 'Could not register the desktop MIME type']],
   ['interface-locale-save', ['warn', 'Could not save the interface locale']],
+  ['appearance-preference-save', ['warn', 'Could not save the interface appearance preference']],
+  ['saving-preferences-save', ['warn', 'Could not save saving preferences']],
+  ['saving-preferences-apply', ['warn', 'Could not apply recovery retention to the backend']],
   ['startup', ['error', 'Desktop startup failed']],
   ['workspace-leave', ['warn', 'Local presence lease will expire']],
   ['shutdown', ['error', 'Backend termination did not complete within the timeout']],
@@ -90,7 +93,7 @@ function replaceSnapshot(directory, data) {
   }
 }
 
-function buildHostErrorReporter({ enabled = false, directory, sink = globalThis.console, now = Date.now } = {}) {
+function buildHostErrorReporter({ enabled = false, directory, sink = globalThis.console, now = Date.now, onRecord } = {}) {
   let persist = enabled === true && typeof directory === 'string' && path.isAbsolute(directory)
   const recent = new Map()
   const entries = []
@@ -114,6 +117,7 @@ function buildHostErrorReporter({ enabled = false, directory, sink = globalThis.
     try {
       sink?.[severity]?.(`[design-desktop] ${label}${suppressed ? ` (+${suppressed})` : ''}`)
     } catch {}
+    try { onRecord?.({ time, severity, operation, suppressed }) } catch {}
     if (!persist) return
     try {
       if (entries.length >= HOST_ERROR_LOG_MAX_ENTRIES) {

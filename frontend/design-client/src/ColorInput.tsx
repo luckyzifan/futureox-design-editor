@@ -1,4 +1,5 @@
 import { usePropertyText } from './property-interface-messages'
+import { desktopBridge } from './desktop'
 import { GamutBadge, InlineColorDialog, SolidFillColorInput } from './ColorPickerPopover'
 import type { PaintColorTarget } from './property-preview'
 import { createInputDiagnostics, InputFamily, InputPhase } from './input-diagnostics'
@@ -11,7 +12,7 @@ import {
 } from './color-field'
 import { PendingEditContext } from './pending-edit-context'
 import { commitPendingEdits } from './pending-edits'
-import { requestCanvasColor, sampledColorValue } from './canvas-color-picker'
+import { requestCanvasColor, requestScreenColor, sampledColorValue } from './canvas-color-picker'
 type ColorInputProps = { value: string; opacity?: number; opacityMixed?: boolean; onChange: (value: string, opacity?: number) => void; label: string; target?: PaintColorTarget; editableHex?: boolean }
 export function ColorInput(props: ColorInputProps) {
   return props.target ? <SolidFillColorInput target={props.target} value={props.value} label={props.label} /> : <LegacyColorInput {...props} />
@@ -316,12 +317,7 @@ export function useColorSample(value: string, onChange: (color: string, opacity?
   }, [])
   async function sample() {
     if (editor && (editor.interactionActive || !commitPendingEdits(editor))) return
-    const EyeDropper = (
-      globalThis as unknown as {
-        EyeDropper?: new () => { open(options: { signal: AbortSignal }): Promise<{ sRGBHex: string }> }
-      }
-    ).EyeDropper
-    if (!editor && !EyeDropper) {
+    if (!editor && typeof (desktopBridge() as { pickScreenColor?: unknown } | null | undefined)?.pickScreenColor !== 'function') {
       setError('此环境不支持屏幕吸管')
       return
     }
@@ -336,7 +332,7 @@ export function useColorSample(value: string, onChange: (color: string, opacity?
     diagnostic.start()
     try {
       setError('')
-      const result = editor ? await requestCanvasColor(editor,owner.signal) : await new EyeDropper!().open({ signal: owner.signal })
+      const result = editor ? await requestCanvasColor(editor,owner.signal) : await requestScreenColor(owner.signal)
       if (!mounted.current || owner.signal.aborted) { diagnostic.cancel(); return }
       if (
         editor

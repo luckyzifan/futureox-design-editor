@@ -22,6 +22,7 @@ export const AppMenuBar = memo(function AppMenuBar({ uiMode, locale, desktop, on
   const openId = openState?.mode === uiMode && openState.locale === locale ? openState.id : null
   const setOpenId = (id: string | null) => setOpenState(id === null ? null : { id, mode: uiMode, locale })
   const [snapshot, setSnapshot] = useState<{ mode: UiMode; locale: AppMenuLocale; menus: AppMenu[] }>()
+  const [recentItems, setRecentItems] = useState<Array<{ index: number; label: string }>>([])
   const menus = snapshot?.mode === uiMode && snapshot.locale === locale ? snapshot.menus : defaults
   useEffect(() => {
     if (openState && (openState.mode !== uiMode || openState.locale !== locale)) setOpenState(null)
@@ -61,6 +62,14 @@ export const AppMenuBar = memo(function AppMenuBar({ uiMode, locale, desktop, on
     load()
     return () => { live = false }
   }, [desktop, defaults, locale, uiMode, openId])
+  useEffect(() => {
+    if (openId !== 'file' || !desktop?.recentItems) { setRecentItems([]); return }
+    let live = true
+    void desktop.recentItems().then(result => {
+      if (live) setRecentItems(result.status === 'ok' ? result.items : [])
+    }).catch(() => { if (live) setRecentItems([]) })
+    return () => { live = false }
+  }, [openId, desktop, uiMode, locale])
   const root = useRef<HTMLDivElement>(null)
   const triggers = useRef(new Map<string, HTMLButtonElement>())
   const dropdowns = useRef(new Map<string, HTMLDivElement>())
@@ -171,7 +180,7 @@ export const AppMenuBar = memo(function AppMenuBar({ uiMode, locale, desktop, on
 
   return <nav ref={root} className="app-menu-bar" role="menubar"
     aria-label={locale === 'en' ? 'Application menu' : '应用菜单'} data-testid="app-menu-bar">
-    {menus.map((menu, index) => {
+    {menus.map(menu => {
       const open = openId === menu.id
       const label = appMenuLabel(menu.label, locale)
       const dropdownId = `${idPrefix}-${menu.id}-menu`
@@ -191,6 +200,23 @@ export const AppMenuBar = memo(function AppMenuBar({ uiMode, locale, desktop, on
           id={dropdownId} role="menu" aria-label={label}
           className="app-menu-dropdown"
           onKeyDown={event => dropdownKeyDown(event, menu.id)}>
+          {menu.id === 'file' && recentItems.length > 0 && <>
+            <div className="app-menu-section-label" role="presentation">{locale === 'en' ? 'Open Recent' : '打开最近'}</div>
+            {recentItems.map(item => <button key={`recent-${item.index}-${item.label}`} type="button" role="menuitem"
+              onClick={() => {
+                setOpenId(null)
+                triggers.current.get(menu.id)?.focus({ preventScroll: true })
+                void desktop?.openRecent?.(item.index)?.catch?.(() => {})
+              }}>
+              <span>{item.label}</span>
+            </button>)}
+            <button type="button" role="menuitem" onClick={() => {
+              setOpenId(null)
+              triggers.current.get(menu.id)?.focus({ preventScroll: true })
+              void desktop?.clearRecentDocuments?.().then(() => setRecentItems([])).catch(() => {})
+            }}>{locale === 'en' ? 'Clear Recent Documents' : '清除最近文档'}</button>
+            <div className="app-menu-separator" role="separator" />
+          </>}
           {menu.items.map((item, itemIndex) => item.type === 'separator'
             ? <div key={`separator-${itemIndex}`} className="app-menu-separator" role="separator" />
             : <button key={`${item.id}-${itemIndex}`} type="button"
@@ -210,10 +236,6 @@ export const AppMenuBar = memo(function AppMenuBar({ uiMode, locale, desktop, on
               <span>{item.checked && '✓ '}{item.group && <small>{appMenuLabel(item.group, locale)} › </small>}{appMenuLabel(item.label, locale)}</span>
               {item.shortcut && <kbd>{item.shortcut}</kbd>}
             </button>)}
-          {desktop?.linuxMenuPopup && <button type="button" role="menuitem" onClick={() => {
-            setOpenId(null)
-            void desktop.linuxMenuPopup?.(index)
-          }}>{locale === 'en' ? 'Full system menu…' : '完整系统菜单…'}</button>}
         </div>}
       </div>
     })}

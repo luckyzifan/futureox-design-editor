@@ -175,14 +175,17 @@ test('cross-window storage updates real Editor/checkboxes without echo writes an
   expect(write).toHaveBeenCalledTimes(1)
 })
 
-test.each([false, true])('saving explanation and root-owned workspace slot match desktop=%s without fake interval controls', async desktop => {
+test.each([false, true])('saving explanation, autosave interval and recovery retention controls match desktop=%s', async desktop => {
   await act(async () => root.render(<Harness desktop={desktop} />)); await tab('保存与范围')
   const panel = dialog().querySelector<HTMLElement>('[role="tabpanel"]:not([hidden])')!
   expect(panel.textContent).toContain(desktop ? '600 毫秒' : '350 毫秒')
-  expect(panel.textContent).toContain('间隔不可在此调整')
+  expect(panel.textContent).toContain('可在上方调整自动保存间隔与恢复版本保留数量')
   expect(panel.textContent).toContain(desktop ? '独立打开的本地窗口使用各自配置' : '使用其他浏览器或清除网站数据后，需要重新设置')
   expect(panel.querySelector('[data-workspace-control]')).not.toBeNull()
-  expect(panel.querySelector('input[type="number"]')).toBeNull()
+  const autosave = panel.querySelector<HTMLInputElement>('[data-testid="autosave-interval-seconds"]')!
+  const retention = panel.querySelector<HTMLInputElement>('[data-testid="recovery-retention-limit"]')!
+  expect(autosave.value).toBe('3'); expect(autosave.min).toBe('1'); expect(autosave.max).toBe('60')
+  expect(retention.value).toBe('16'); expect(retention.min).toBe('1'); expect(retention.max).toBe('64')
 })
 
 test('busy guard blocks every dismiss path and outside backdrop dismissal is clean after action finishes', async () => {

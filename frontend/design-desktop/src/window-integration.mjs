@@ -27,6 +27,7 @@ const PRINT_ALLOWED_KEYS = new Set([
   'html',
   'filename',
   'requestId',
+  'deviceName',
 ])
 const PRINT_MARGIN_KEYS = new Set(['top', 'bottom', 'left', 'right'])
 const FORBIDDEN_PRINT_TAG_RE = /<\s*(?:script|iframe|object|embed|applet|base|link)\b|<\s*meta\b[^>]*http-equiv\s*=\s*['"]?\s*refresh\b/i
@@ -220,7 +221,15 @@ export function validatePrintRequest(value) {
     : typeof value.requestId === 'string' && PRINT_REQUEST_ID_RE.test(value.requestId)
       ? value.requestId
       : (() => { throw new TypeError('Invalid print request id') })()
-  return { mode, landscape, pageSize, marginsType, margins, scaleFactor: Math.round(scaleFactor), printBackground, html, filename, requestId }
+  let deviceName
+  if (value.deviceName !== undefined) {
+    if (typeof value.deviceName !== 'string' || value.deviceName.length === 0 || value.deviceName.length > 256 ||
+        /[\u0000-\u001f\u007f]/.test(value.deviceName)) {
+      throw new TypeError('Invalid printer device name')
+    }
+    deviceName = value.deviceName
+  }
+  return { mode, landscape, pageSize, marginsType, margins, scaleFactor: Math.round(scaleFactor), printBackground, html, filename, requestId, deviceName }
 }
 
 function electronPageSizeForPdf(pageSize) {
@@ -430,7 +439,10 @@ export async function runHostPrint({
       if (active) active.cancel = () => resolve({ status: 'cancelled' })
       targetContents.print(
         {
-          silent: false,
+          // The app-owned PrintDialog selects the printer; never open the OS
+          // native print panel from the hidden print window.
+          silent: true,
+          ...(options.deviceName ? { deviceName: options.deviceName } : {}),
           printBackground: options.printBackground,
           landscape: options.landscape,
           pageSize: options.pageSize,
