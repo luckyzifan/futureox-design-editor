@@ -26,7 +26,9 @@ export function layoutGapMinimum(mode: AutoLayout['mode'], field: 'gap' | 'lineG
 /** On desktop, Mod+F frames the Sketch selection or opens Figma Find.
  * The Sketch layout and shortcut profile together assign Mod+Alt+F to
  * the layer search field. Figma keeps Mod+Alt+S for Save to Version History,
- * so switching layouts from Figma uses the Shift chord. */
+ * so switching layouts uses the Shift chords. The Sketch layout owns
+ * Mod+Alt+Shift+S; Sketch's export-design-copy menu row intentionally has no
+ * accelerator so the two never collide. */
 export const FIGMA_LAYOUT_COMBO = 'Mod+Alt+Shift+F'
 export const SKETCH_LAYOUT_COMBO = 'Mod+Alt+Shift+S'
 

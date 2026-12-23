@@ -325,7 +325,9 @@ function ShortcutDock() {
     return map
   }, [locale, uiMode])
   const bindings = shortcutBindings({ profile, uiMode, platform,
-    desktop: !!desktopBridge(), keyboardLayout: figmaKeyboardLayout, figmaDraw: uiMode === 'figma' && figmaDraw,
+    desktop: !!desktopBridge(),
+    ...(uiMode === 'figma' ? { keyboardLayout: figmaKeyboardLayout } : {}),
+    figmaDraw: uiMode === 'figma' && figmaDraw,
     figmaDev: uiMode === 'figma' && figmaDev, profileExplicit: profileMode !== 'follow-layout' })
   const extraRows = useMemo(() => extraRowsFor(uiMode, platform), [uiMode, platform])
   const extraTitle = new Map(visibleTabs.flatMap(value =>

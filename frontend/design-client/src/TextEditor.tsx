@@ -1888,7 +1888,8 @@ export function CanvasTextEditor({
           }
           const shortcut = resolveShortcut(e.nativeEvent, {
             profile: getShortcutProfile(), platform: shortcutPlatform(),
-            uiMode: snapshot.uiMode, keyboardLayout: snapshot.figmaKeyboardLayout,
+            uiMode: snapshot.uiMode,
+            ...(snapshot.uiMode === 'figma' ? { keyboardLayout: snapshot.figmaKeyboardLayout } : {}),
             profileExplicit: isShortcutProfileExplicit(),
           })?.command
           const ignoreFigmaTextShortcuts = snapshot.uiMode === 'figma' && snapshot.figmaIgnoreTextShortcuts

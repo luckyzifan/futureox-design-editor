@@ -1,14 +1,17 @@
 import type { Editor } from './engine'
-import { shortcutTargetOwnsKeyboard } from './editor-shortcuts'
+import { editableOwnsKeyboard } from './modal-keyboard'
+import { paintRowOwnsKeyboard } from './paint-row-keyboard'
 import { applyInterfaceLayout, interfaceLayoutFromShortcut, sketchLayerFindOwnsChord } from './interface-layout'
 import { interfacePreference } from './interface-preference'
 import { getShortcutProfile } from './shortcut-preference'
 
-/** Window bubble handler for the layout chords. Sketch find owns Option+Command+F
- * before this runs (capture). This still refuses the switch if that listener
- * is absent, and it leaves text, menus, and modals in possession of the key. */
+/** Global layout chords are handled in capture so open context menus, dialogs and
+ * popovers cannot swallow them (they only stop propagation). Focused text editing
+ * and paint rows keep possession of the keyboard. Sketch find owns
+ * Option+Command+F before this runs. */
 export function applyInterfaceLayoutShortcut(event: KeyboardEvent, editor?: Editor): boolean {
-  if (event.getModifierState?.('AltGraph') || event.defaultPrevented || event.isComposing || event.keyCode === 229 || shortcutTargetOwnsKeyboard(event.target)) return false
+  if (event.getModifierState?.('AltGraph') || event.defaultPrevented || event.isComposing || event.keyCode === 229 ||
+      editableOwnsKeyboard(event.target) || paintRowOwnsKeyboard(event.target)) return false
   if (sketchLayerFindOwnsChord(event, getShortcutProfile(), interfacePreference.getSnapshot().uiMode)) {
     event.preventDefault()
     return false
