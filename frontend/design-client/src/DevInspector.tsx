@@ -27,7 +27,7 @@ import {
   formatReviewCategoryLabel,
   resolveAnnotationCategory,
 } from './annotation-constants'
-import { propertyUnits } from './property-units'
+import { propertyUnitReader, type PropertyUnitReader } from './property-units'
 import { convertDevLength, DEV_UNITS, devUnitPreference, useDevUnit, type DevUnit } from './ruler-units'
 import { getNumberFormat } from './intl-text'
 import { useInterfacePreferences } from './interface-preference'
@@ -244,10 +244,10 @@ function summarizeDevEffect(
   return null
 }
 
-function BoxModel({ document, node, parents, locale, unit }: {
-  document: DesignDocument; node: DesignNode; parents: ParentMap; locale: string; unit: DevUnit
+function BoxModel({ document, node, parents, locale, unit, unitsFor }: {
+  document: DesignDocument; node: DesignNode; parents: ParentMap; locale: string; unit: DevUnit; unitsFor: PropertyUnitReader
 }) {
-  const box = devBoxModel(node, document, parents)
+  const box = devBoxModel(node, document, parents, unitsFor(node.id))
   const en = locale === 'en'
   const conv = (px: number) => convertDevLength(px, unit)
   const formatter = getNumberFormat(locale, DEV_INSPECTOR_NUMBER_OPTIONS)
@@ -272,9 +272,9 @@ function BoxModel({ document, node, parents, locale, unit }: {
   </div>
 }
 
-function pinnedPropertySummary(document: DesignDocument, node: DesignNode | undefined, prop: string, unit: DevUnit, locale: string, parents: ParentMap): string {
+function pinnedPropertySummary(document: DesignDocument, node: DesignNode | undefined, prop: string, unit: DevUnit, locale: string, unitsFor: PropertyUnitReader): string {
   if (!node) return prop
-  const units = propertyUnits(document, node.id, parents)
+  const units = unitsFor(node.id)
   const formatter = getNumberFormat(locale, DEV_INSPECTOR_NUMBER_OPTIONS)
   const fmt = (px: number) => `${formatter.format(convertDevLength(px, unit))}${unit}`
   switch (prop) {
@@ -297,8 +297,8 @@ function pinnedPropertySummary(document: DesignDocument, node: DesignNode | unde
   }
 }
 
-function DevAnnotationsSection({ editor, document, page, selection, locale, unit, parents }: {
-  editor: Editor; document: DesignDocument; page: string; selection: string[]; locale: string; unit: DevUnit; parents: ParentMap
+function DevAnnotationsSection({ editor, document, page, selection, locale, unit, unitsFor }: {
+  editor: Editor; document: DesignDocument; page: string; selection: string[]; locale: string; unit: DevUnit; unitsFor: PropertyUnitReader
 }) {
   const en = locale === 'en'
   const [draftText, setDraftText] = useState('')
@@ -391,7 +391,7 @@ function DevAnnotationsSection({ editor, document, page, selection, locale, unit
               <div className="annotation-pinned-properties" data-testid="annotation-pinned-properties">
                 {pinnedPropsList.map(prop => (
                   <span key={prop} className="annotation-property-chip">
-                    {pinnedPropertySummary(document, ownerNode, prop, unit, locale, parents)}
+                    {pinnedPropertySummary(document, ownerNode, prop, unit, locale, unitsFor)}
                   </span>
                 ))}
               </div>
@@ -487,6 +487,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
   const devUnit = useDevUnit()
   const en = locale === 'en'
   const parents = useMemo(() => allParents(document), [document])
+  const unitsFor = propertyUnitReader(document, parents)
   const codeDisplay = useMemo(() => (language === 'css' || language === 'scss' || language === 'html' ? breakableCode(code) : code), [code, language])
   const numberFormatter = getNumberFormat(locale, DEV_INSPECTOR_NUMBER_OPTIONS)
   const formatNumber = (value: number) => numberFormatter.format(value)
@@ -702,7 +703,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
   if (!layers.length) return <div className="dev-inspector" data-ui-mode={uiMode}>
     {unitSelector}
     <p>{en ? 'Select a layer to inspect its properties.' : '选择图层以检查属性。'}</p>
-    <DevAnnotationsSection key="dev-annotations" editor={editor} document={document} page={page} selection={selection} locale={locale} unit={devUnit} parents={parents} />
+    <DevAnnotationsSection key="dev-annotations" editor={editor} document={document} page={page} selection={selection} locale={locale} unit={devUnit} unitsFor={unitsFor} />
   </div>
   return <div className="dev-inspector" data-ui-mode={uiMode}>
     {unitSelector}
@@ -739,12 +740,12 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
     </section>}
     {layers.map(layer => <section key={layer.id} aria-label={layer.name}>
       <h3>{layer.name}</h3>
-      <BoxModel document={document} node={layer} parents={parents} locale={locale} unit={devUnit} />
+      <BoxModel document={document} node={layer} parents={parents} locale={locale} unit={devUnit} unitsFor={unitsFor} />
       <dl>
         {(() => {
           // Rotated and scaled layers expose their effective display units,
           // matching Inspector.tsx rather than raw unscaled local numbers.
-          const units = propertyUnits(document, layer.id, parents)
+          const units = unitsFor(layer.id)
           const bounds = selectionParentBounds(document, layer.id)
           const radii = layer.radii ?? [0, 0, 0, 0]
           const hasRadius = radii.some(r => r > 0)
@@ -790,7 +791,7 @@ export function DevInspector({ editor, document, page, selection, locale, syntax
         })()}
       </dl>
     </section>)}
-    <DevAnnotationsSection key="dev-annotations" editor={editor} document={document} page={page} selection={selection} locale={locale} unit={devUnit} parents={parents} />
+    <DevAnnotationsSection key="dev-annotations" editor={editor} document={document} page={page} selection={selection} locale={locale} unit={devUnit} unitsFor={unitsFor} />
     <section aria-label={en ? 'Code' : '代码'}>
       <h3>{en ? 'Code' : '代码'}</h3>
       <div className="dev-codegen-controls" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>

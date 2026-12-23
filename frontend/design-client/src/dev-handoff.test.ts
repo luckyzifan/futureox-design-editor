@@ -1,7 +1,9 @@
 import { expect, test } from 'vitest'
 import { devBoxModel, devHandoffCode, devTokenRows } from './dev-handoff'
 import { emptySystem } from './design-system'
+import { allParents } from './geometry'
 import { blank, defaultLayout, node, paint, stroke } from './model'
+import { propertyUnits } from './property-units'
 
 test('dev handoff shows padding, border, gap, live CSS, SwiftUI, and Compose from the layer', () => {
   const doc = blank('交接')
@@ -122,4 +124,122 @@ test('mobile snippets preserve quotes, interpolation characters and line breaks 
   expect(compose).toContain(String.raw`text = "He said \"price: \$value\"\\(name)\nsecond line\tend",`)
   expect(swift).toContain('// Text role\n')
   expect(compose).toContain('// Text role\n')
+})
+
+
+function nestedScaledFixture() {
+  const doc = blank('Nested handoff')
+  const group = node('group', 0, 0, 200, 150)
+  group.name = 'Scaled group'
+  group.transform = [1.2, 0.3, -0.1, 2.5, 40, 50]
+  const card = node('frame', 0, 0, 160, 90)
+  card.name = 'Card'
+  card.transform = [0.8, 0.2, -0.2, 1.1, 12, 18]
+  card.layout = { ...defaultLayout(), mode: 'horizontal', padding: [4, 6, 8, 10], gap: 12 }
+  card.fills = [paint('#ffffff')]
+  card.radii = [8, 8, 8, 8]
+  card.strokes = [stroke('#111111', 2)]
+  const heading = node('text', 0, 0, 80, 20)
+  heading.name = 'Heading'
+  heading.text = 'Hello'
+  heading.fontSize = 14
+  heading.fills = [paint('#ff0000'), paint('#00ff00'), { ...paint('#0000ff'), visible: false }]
+  const block = node('rectangle', 0, 0, 40, 30)
+  block.name = 'Block'
+  block.transform = [0.5, 0.1, -0.1, 0.7, 6, 8]
+  block.fills = [paint('#abcdef')]
+  card.children = [heading.id, block.id]
+  group.children = [card.id]
+  doc.nodes = { [group.id]: group, [card.id]: card, [heading.id]: heading, [block.id]: block }
+  doc.pages[0].children = [group.id]
+  return { doc, group, card, heading, block, parents: allParents(doc), pageId: doc.pages[0].id }
+}
+
+test('devBoxModel accepts precomputed units for rotated and scaled ancestors with identical output', () => {
+  const { doc, card, block, parents } = nestedScaledFixture()
+  for (const target of [card, block]) {
+    const oldBox = devBoxModel(target, doc, parents)
+    const units = propertyUnits(doc, target.id, parents)
+    expect(devBoxModel(target, doc, parents, units)).toEqual(oldBox)
+  }
+  expect(devBoxModel(card, doc, parents)).toEqual({
+    width: 191.41243428784873,
+    height: 244.140656179998,
+    padding: [10.850695830222133, 7.1779662857943265, 21.701391660444266, 11.963277142990545],
+    border: 5.5830492936066,
+    gap: 14.355932571588653,
+  })
+  expect(devBoxModel(block, doc, parents)).toEqual({
+    width: 30.920439841632266,
+    height: 55.214688263178665,
+    padding: [0, 0, 0, 0],
+    border: 0,
+    gap: null,
+  })
+})
+
+test('SwiftUI and Compose nested snippets stay byte-identical across rotated and scaled ancestors', () => {
+  const { doc, group, pageId } = nestedScaledFixture()
+  expect(devHandoffCode(doc, pageId, [group.id], 'swiftui').text).toBe(`// Scaled group
+ZStack(alignment: .topLeading) {
+    // Card
+    HStack(alignment: .top, spacing: 12) {
+        // Heading
+        Text(verbatim: "Hello")
+            .font(.system(size: 39.081))
+            .foregroundStyle(Color(red: 0, green: 1, blue: 0, opacity: 1))
+            .frame(width: 95.706, height: 54.253)
+        // Block
+            Rectangle()
+            .fill(Color(red: 0.671, green: 0.804, blue: 0.937, opacity: 1))
+            .frame(width: 30.92, height: 55.215)
+            .rotationEffect(.degrees(11.31))
+    }
+        .padding(EdgeInsets(top: 10.851, leading: 11.963, bottom: 21.701, trailing: 7.178))
+        .frame(width: 191.412, height: 244.141)
+        .background(RoundedRectangle(cornerRadius: 22.332, style: .continuous).fill(Color(red: 1, green: 1, blue: 1, opacity: 1)))
+        .overlay(RoundedRectangle(cornerRadius: 22.332, style: .continuous).stroke(Color(red: 0.067, green: 0.067, blue: 0.067, opacity: 1), lineWidth: 5.583))
+        .rotationEffect(.degrees(14.036)).offset(x: 12, y: 18)
+}
+    .frame(width: 247.386, height: 375.3)
+    .rotationEffect(.degrees(14.036))`)
+  expect(devHandoffCode(doc, pageId, [group.id], 'compose').text).toBe(`// Scaled group
+Box(
+    modifier = Modifier
+        .size(247.386.dp, 375.3.dp)
+        .rotate(14.036f)
+) {
+Box {
+    // Card
+    Box(
+        modifier = Modifier
+            .size(191.412.dp, 244.141.dp)
+            .offset(x = 12.dp, y = 18.dp)
+            .background(Color(0xFFFFFFFF), RoundedCornerShape(topStart = 22.332.dp, topEnd = 22.332.dp, bottomEnd = 22.332.dp, bottomStart = 22.332.dp))
+            .border(5.583.dp, Color(0xFF111111), RoundedCornerShape(topStart = 22.332.dp, topEnd = 22.332.dp, bottomEnd = 22.332.dp, bottomStart = 22.332.dp))
+            .rotate(14.036f)
+        .padding(start = 11.963.dp, top = 10.851.dp, end = 7.178.dp, bottom = 21.701.dp)
+    ) {
+    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        // Heading
+        Text(
+            text = "Hello",
+            fontSize = 39.081.sp,
+            color = Color(0xFF00FF00),
+            modifier = Modifier
+                .size(95.706.dp, 54.253.dp)
+                .background(Color(0xFF00FF00))
+        )
+        // Block
+        Box(
+            modifier = Modifier
+                .size(30.92.dp, 55.215.dp)
+                .background(Color(0xFFABCDEF))
+                .rotate(11.31f)
+        ) {
+        }
+    }
+    }
+}
+}`)
 })
