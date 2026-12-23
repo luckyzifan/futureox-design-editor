@@ -408,6 +408,9 @@ pub(crate) struct CameraResidency {
 }
 impl CameraResidency {
     const LIMIT: usize = 64 * 1024 * 1024;
+    pub(crate) fn bytes(&self) -> usize {
+        self.bytes
+    }
     fn activate(
         &mut self,
         active: &mut Option<CameraPrepare>,

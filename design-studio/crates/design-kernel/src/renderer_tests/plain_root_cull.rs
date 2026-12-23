@@ -71,6 +71,58 @@ fn offscreen_plain_rectangles_keep_visible_pixels_and_skip_their_paths() {
     );
 }
 
+fn text_scene(offscreen: usize) -> String {
+    let mut children = vec!["visible".to_string()];
+    let mut nodes = serde_json::Map::new();
+    nodes.insert(
+        "visible".into(),
+        json!({"id":"visible","kind":"rectangle","width":30,"height":20,
+        "transform":[1,0,0,1,8,8],"fills":[{"kind":"solid","color":"#224488"}]}),
+    );
+    for i in 0..offscreen {
+        let id = format!("text{i:04}");
+        children.push(id.clone());
+        nodes.insert(
+            id.clone(),
+            json!({"id":id,"kind":"text","text":"Figma 设计 · abc 123",
+            "width":245,"height":40,"textStyle":{"fontSize":23},
+            "transform":[1,0,0,1, 4000.0 + (i % 40) as f64 * 260.0, (i / 40) as f64 * 60.0],
+            "fills":[{"kind":"solid","color":"#302c88"}]}),
+        );
+    }
+    nodes.insert(
+        "board".into(),
+        json!({"id":"board","kind":"group","width":160,"height":90,"children":children}),
+    );
+    json!({"schemaVersion":21,"id":"text-cull","name":"text-cull",
+        "pages":[{"id":"p","name":"p","children":["board"],"background":"#ffffff"}],
+        "nodes":nodes})
+    .to_string()
+}
+
+#[test]
+fn cpu_tile_culls_offscreen_text_before_shaping_and_keeps_exact_pixels() {
+    let font = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../frontend/design-client/public/fonts/NotoSansSC.ttf"
+    ))
+    .unwrap();
+    let mut crowded = Engine::new();
+    crowded.load_font(&font).unwrap();
+    crowded.load_document(&text_scene(80)).unwrap();
+    let mut bare = Engine::new();
+    bare.load_font(&font).unwrap();
+    bare.load_document(&text_scene(0)).unwrap();
+    let crowded_options = view(&mut crowded, 0., 1.);
+    let bare_options = view(&mut bare, 0., 1.);
+    assert_eq!(
+        crowded.render(&crowded_options).unwrap(),
+        bare.render(&bare_options).unwrap()
+    );
+    assert!(crowded.world_support.is_some());
+    assert_eq!(crowded.stats().path_segments, bare.stats().path_segments);
+}
+
 #[test]
 fn selection_exports_do_not_share_root_culling_with_other_regions() {
     use crate::export::{ExportBounds, RegionRequest};
