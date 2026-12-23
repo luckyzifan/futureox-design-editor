@@ -8,6 +8,7 @@ import { SketchAssetInspector } from './SketchAssetInspector'
 import { SolidFillColorInput } from './ColorPickerPopover'
 import { PendingEditContext } from './pending-edit-context'
 import { Editor } from './engine'
+import { defaultColorSettings } from './color'
 import { blank, node, paint } from './model'
 import { emptySystem } from './design-system'
 import { interfacePreference } from './interface-preference'
@@ -236,6 +237,53 @@ test('Sketch color asset inspector offers and edits adaptive Light/Dark variable
   expect(makeSketchColorsAdaptive(editor, editor.authoredDocument)).toBe(true)
   expect(editor.authoredDocument.designSystem!.collections.SketchColors.modes).toEqual(['Light', 'Dark'])
   expect(shape.bindings?.['fills.0.color']).toBe(PRIMARY)
+})
+
+test('adaptive color swatches preserve translucent sRGB and Display P3 values', async () => {
+  const { doc } = swatchDoc()
+  doc.schemaVersion = 4
+  doc.rasterProfile = 'figma'
+  doc.colorManagement = { ...defaultColorSettings(), documentSpace: 'display-p3', compositingSpace: 'display-p3' }
+  const system = doc.designSystem!
+  system.collections.SketchColors = { name: 'Colors', modes: ['Light', 'Dark'], defaultMode: 'Light' }
+  system.activeModes.SketchColors = 'Light'
+  system.variables[SECONDARY].values = { Light: '#00ff00', Dark: '#008800' }
+  const light = 'color(srgb 1 0.2 0.4 / 0.5)'
+  const dark = 'color(display-p3 1 0.2 0.1)'
+  system.variables[PRIMARY] = {
+    name: 'Brand/Primary', collection: 'SketchColors', kind: 'color', values: { Light: light, Dark: dark },
+  }
+  syncSketchSwatchTables(doc)
+  const editor = makeEditor(doc)
+  await act(async () => {
+    root!.render(
+      <PendingEditContext.Provider value={editor}>
+        <SketchAssetInspector
+          items={[{ id: PRIMARY, name: 'Brand/Primary', color: light }]}
+          doc={editor.authoredDocument}
+          editor={editor}
+          en={false}
+          title="Colors"
+          nameRef={createRef<HTMLInputElement>()}
+          rename={() => true}
+          describe={() => true}
+          editable
+          finish={() => {}}
+        />
+      </PendingEditContext.Provider>,
+    )
+  })
+  const lightSwatch = host!.querySelector<HTMLButtonElement>('button[aria-label="浅色值"]')!
+  const darkSwatch = host!.querySelector<HTMLButtonElement>('button[aria-label="深色值"]')!
+  expect(lightSwatch.dataset.color).toBe(light)
+  expect(darkSwatch.dataset.color).toBe(dark)
+  const lightStyle = lightSwatch.getAttribute('style') ?? ''
+  const darkStyle = darkSwatch.getAttribute('style') ?? ''
+  expect(`${lightStyle} ${darkStyle}`).not.toMatch(/#000000|rgba?\(0,\s*0,\s*0/)
+  expect(lightStyle).toContain('color(srgb 1 0.2 0.4 / 0.5)')
+  expect(darkStyle).toContain('color(display-p3 1 0.2 0.1)')
+  expect(lightSwatch.closest('.asset-adaptive-mode')?.querySelector<HTMLInputElement>('input')?.value).toBe(light)
+  expect(darkSwatch.closest('.asset-adaptive-mode')?.querySelector<HTMLInputElement>('input')?.value).toBe(dark)
 })
 
 test('bound color picker keeps fill-type toolbar, switches variables, and protects library variables', async () => {

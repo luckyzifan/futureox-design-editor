@@ -1,6 +1,7 @@
 import { useState, type RefObject } from 'react'
 import { Copy } from 'lucide-react'
 import { notationChannels } from './color-field'
+import { validColor } from './color'
 import { desktopBridge } from './desktop'
 import { ActionContextMenu } from './ActionContextMenu'
 import { SketchSharedStyleEditor } from './SketchSharedStyleEditor'
@@ -194,7 +195,7 @@ export function SketchAssetInspector({
                   <h3>{t('浅色与深色', 'Light and Dark')}</h3>
                   {([SKETCH_LIGHT_MODE, SKETCH_DARK_MODE] as const).map(mode => {
                     const raw = localColorVariable.values[mode]
-                    const current = typeof raw === 'string' && !raw.startsWith('color(') ? raw : '#000000'
+                    const current = typeof raw === 'string' && validColor(raw, true) ? raw : '#000000'
                     return (
                       <label key={mode} className="asset-adaptive-mode">
                         <span>{mode === SKETCH_LIGHT_MODE ? t('浅色', 'Light') : t('深色', 'Dark')}</span>

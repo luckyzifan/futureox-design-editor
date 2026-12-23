@@ -391,6 +391,32 @@ test('a rejected grapheme batch reports its reason instead of a false "locked" n
   expect(editor.state.version).toBe(version)
 })
 
+test('Sketch reveal selection closes the active find panel and disables the inactive footer search', async () => {
+  interfacePreference.set({ uiMode: 'sketch' })
+  await renderLayers()
+  const target = ids().frame
+  await act(async () => { editor.select([target.id]) })
+  await act(async () => { document.querySelector<HTMLButtonElement>('[aria-label="搜索图层"]')!.click() })
+  expect(document.querySelector('.layer-find')).not.toBeNull()
+  const footer = document.querySelector<HTMLElement>('.sketch-layer-search')!
+  expect(footer.getAttribute('aria-disabled')).toBe('true')
+  const footerInput = footer.querySelector<HTMLInputElement>('input')!
+  expect(footerInput.disabled).toBe(true)
+  expect([...footer.querySelectorAll<HTMLButtonElement>('.sketch-layer-filter-pill')].every(button => button.disabled)).toBe(true)
+  expect(footer.querySelector<HTMLElement>('summary')?.getAttribute('aria-disabled')).toBe('true')
+  const findInput = document.querySelector<HTMLInputElement>('.layer-find input')!
+  findInput.focus()
+  const before = editor.state.doc
+  const event = await key(findInput, 'J', { code: 'KeyJ', metaKey: true, shiftKey: true })
+  expect(event.defaultPrevented).toBe(true)
+  expect(document.querySelector('.layer-find')).toBeNull()
+  expect(document.querySelector('[role="tree"]')).not.toBeNull()
+  expect(footerInput.disabled).toBe(false)
+  expect(document.querySelector(`[data-testid="layer-${target.id}"]`)).not.toBeNull()
+  expect(editor.state.doc).toBe(before)
+  expect(editor.state.selection).toEqual([target.id])
+})
+
 test('Option+L collapses an expanded frame without a document edit', async () => {
   await renderLayers()
   const frame = ids().frame

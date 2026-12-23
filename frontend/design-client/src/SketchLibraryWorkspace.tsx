@@ -106,7 +106,8 @@ export function useSketchLibraryWorkspace({ editor, session, imports, open, read
   function restore(origin: Origin) {
     if (origin.id !== editor.authoredDocument.id) return
     if (editor.switchPage(origin.page)) {
-      editor.select(origin.selection.filter(id => !!editor.authoredDocument.nodes[id]))
+      const materialized = editor.state.doc.nodes
+      editor.select(origin.selection.filter(id => !!materialized[id]))
       editor.set({ view: origin.view, tool: 'select' })
     }
     show(origin.category, origin.asset)

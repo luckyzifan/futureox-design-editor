@@ -2044,8 +2044,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
    * page roots and unrelated layers where it is already exact. */
   const measurementSpace = useMemo(() => {
     if (!measurementTarget || measurementDocument !== state.doc || !state.selection.length) return null
-    return localMeasurementSpace(state.doc, editor.parentMap(state.doc), state.selection, measurementTarget)
-  }, [editor, state.doc, state.selection, measurementTarget, measurementDocument])
+    const textMetrics = uiMode === 'sketch' && measureKeys.text && geometryReady
+      ? (node: DesignNode) => kernelTextVerticalMeasurement(node, state.doc.fonts) : undefined
+    return localMeasurementSpace(state.doc, editor.parentMap(state.doc), state.selection, measurementTarget, textMetrics)
+  }, [editor, state.doc, state.selection, measurementTarget, measurementDocument, uiMode, measureKeys.text, geometryReady])
   // Transform handles and guide intercepts share the exact selection chrome
   // corners used by both the SVG outline and GPU overlay vertices (#2964).
   const transformHandles = useMemo(() => selectionHandles(selectionChromeCorners, zoom), [selectionChromeCorners, zoom])

@@ -9,6 +9,7 @@ import {
   initialSketchGrids, layoutColumns, sketchGridFor, sketchGridMap, writeSketchGrid,
 } from './sketch-canvas-grids'
 import { createCanvasGuideIndex } from './canvas-guide-index'
+import { removePagesAtomic } from './page-batch-commands'
 import { layoutGridSnapTargets, smartGuidesSnapWorld } from './canvas-smart-guides'
 import { getRulerOrigin, resetRulerOrigin, setRulerOrigin } from './guides-preferences'
 import { interfacePreference } from './interface-preference'
@@ -120,6 +121,27 @@ test('ruler origin stays page-local and round-trips through .sketch including do
   editors.push(resetEditor)
   resetEditor.switchPage(first.id)
   expect(getRulerOrigin(resetEditor)).toEqual({ x: 0, y: 0 })
+})
+
+test('atomic batch page deletion restores the surviving page on redo', () => {
+  const doc = blank('Batch pages')
+  const editor = new Editor(doc)
+  editors.push(editor)
+  editor.addPage()
+  editor.addPage()
+  const originalPages = editor.state.doc.pages.map(page => page.id)
+  const active = editor.state.page
+  const deleted = new Set([active, originalPages[0]])
+  expect(removePagesAtomic(editor, [...deleted])).toBe(true)
+  const remaining = editor.state.doc.pages.map(page => page.id)
+  expect(remaining).toEqual(originalPages.filter(id => !deleted.has(id)))
+  expect(editor.state.page).toBe(remaining[0])
+  editor.undo()
+  expect(editor.state.doc.pages.map(page => page.id)).toEqual(originalPages)
+  expect(editor.state.page).toBe(active)
+  editor.redo()
+  expect(editor.state.doc.pages.map(page => page.id)).toEqual(remaining)
+  expect(editor.state.page).toBe(remaining[0])
 })
 
 test('Sketch canvas layout grids supply snap lines, hide legacy grids and stay out of dimension targets', () => {
