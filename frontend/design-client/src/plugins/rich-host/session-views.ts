@@ -20,7 +20,7 @@ import { toFigmaExportSettings } from './figma-export-settings'
 import { pluginStyleName } from './plugin-style-name'
 import { gridStyleView, legacyGridView } from './grid-style-host'
 import { figmaMaskType } from './figma-masks'
-import { attachFillBindings } from './figma-variable-bind'
+import { attachFillBindings, fillBindingWrites, colorVariableAlphas } from './figma-variable-bind'
 import type { Editor } from '../../engine'
 import type { PluginSessionOptions } from './session'
 import type { Working, Command } from './session-compiler'
@@ -339,21 +339,31 @@ export function createSessionViews(context: SessionViewContext) {
     if (style.kind === 'grid') return gridStyleView(style.id, { ...style, name: pluginStyleName(style.name) }, description, figmaDocumentColorSpace(stagedView().document))
     const text = style.kind === 'text' ? { ...defaultTextStyle(), ...(style.value as TextStyle) } : null
     const family = text ? familyOf(text.fontId) : ''
-    const paintList =
-      style.kind === 'paint'
-        ? Array.isArray(style.value) && style.value.length > 0
-          ? toFigmaFills(style.value as Paint[], images, imageUrls, undefined, figmaDocumentColorSpace(stagedView().document))
-          : Array.isArray(style.strokes) && style.strokes.length > 0
-            ? toFigmaFills(style.strokes.map(s => s.paint), images, imageUrls, undefined, figmaDocumentColorSpace(stagedView().document))
-            : []
-        : []
+    const doc = stagedView().document
+    const palette = style.kind === 'paint' && Array.isArray(style.value) ? style.value as Paint[] : []
+    const plain = style.kind === 'paint' && !style.strokes?.length && palette.every(p => p.kind === 'solid')
+      && Object.keys(style.bindings ?? {}).every(path => /^fills\.\d+\.(?:color|opacity)$/.test(path))
+    const projected = plain && doc.designSystem ? palette.map((p, index) => {
+      const variable = style.bindings?.[`fills.${index}.color`]
+      const resolved = variable ? resolveVariableValue(doc.designSystem!, variable, {}) : undefined
+      return typeof resolved === 'string' ? { ...p, color: resolved } : p
+    }) : palette
+    const paintList = style.kind !== 'paint' ? [] : projected.length
+      ? toFigmaFills(projected, images, imageUrls, undefined, figmaDocumentColorSpace(doc))
+      : style.strokes?.length ? toFigmaFills(style.strokes.map(s => s.paint), images, imageUrls, undefined, figmaDocumentColorSpace(doc)) : []
+    const stylePaints = plain ? attachFillBindings(paintList, style.bindings) : paintList
+    const colorIds = plain ? palette.flatMap((_p, i) => {
+      const id = style.bindings?.[`fills.${i}.color`]
+      return id ? [{ type: 'VARIABLE_ALIAS', id }] : []
+    }) : []
     const textMeta = style.kind === 'text' ? textStyleMetaGet(stored, style.id) : undefined
     return {
       id: style.id,
       type: style.kind === 'paint' ? 'PAINT' : style.kind === 'text' ? 'TEXT' : 'EFFECT',
       name: pluginStyleName(style.name),
       description,
-      paints: paintList,
+      paints: stylePaints,
+      ...(plain ? { boundVariables: colorIds.length ? { color: colorIds } : {} } : {}),
       effects: style.kind === 'effect' && Array.isArray(style.value) ? toFigmaEffects(style.value as Effect[], figmaDocumentColorSpace(stagedView().document)) : [],
       fontName: text ? { family, style: formatFontStyle(text.weight, Boolean(text.italic)) } : null,
       fontSize: text ? resolveTextStyleFontSize(style.id) : 16,
@@ -368,12 +378,13 @@ export function createSessionViews(context: SessionViewContext) {
       paragraphIndent: text?.paragraphIndent ?? 0,
     }
   }
-  function writeStyle(id: string, patch: { name?: string; value?: unknown; strokes?: Stroke[] }) {
+  function writeStyle(id: string, patch: { name?: string; value?: unknown; strokes?: Stroke[]; bindings?: Record<string, string> }) {
     const pending = pendingStyle(id)
     if (pending) {
       if (patch.name !== undefined) pending.name = patch.name
       if (patch.value !== undefined) pending.value = patch.value
       if (patch.strokes !== undefined) pending.strokes = patch.strokes
+      if (patch.bindings !== undefined) pending.bindings = patch.bindings
       markCommandsDirty()
       return
     }
@@ -398,7 +409,32 @@ export function createSessionViews(context: SessionViewContext) {
       return null
     }
     if (current.kind === 'paint' && body.paints !== undefined) {
-      const mapped = mapFills(body.paints, images, figmaDocumentColorSpace(stagedView().document))
+      const doc = stagedView().document
+      const colorSpace = figmaDocumentColorSpace(doc)
+      const previous = Array.isArray(current.value) ? current.value as Paint[] : []
+      const plain = !current.strokes?.length && previous.every(p => p.kind === 'solid')
+        && Object.keys(current.bindings ?? {}).every(path => /^fills\.\d+\.(?:color|opacity)$/.test(path))
+        && Array.isArray(body.paints) && body.paints.every(p => p && typeof p === 'object' && (p as { type?: unknown }).type === 'SOLID')
+      const mapped = mapFills(body.paints, images, colorSpace, plain ? variable => colorVariableAlphas(doc, commands, variable, undefined, colorSpace) : undefined)
+      let bindings: Record<string, string> | undefined
+      if (plain) {
+        bindings = { ...current.bindings }
+        for (const { path, variableId } of fillBindingWrites(body.paints as unknown[], current.bindings)) {
+          if (variableId === null) delete bindings[path]
+          else bindings[path] = variableId
+        }
+        // PaintStyle getters use the default variable mode. An unchanged guest
+        // view must preserve the authored fallback paint and local opacity.
+        const view = styleView(id)
+        const original = view && 'paints' in view ? view.paints as Array<Record<string, unknown>> : []
+        for (let index = 0; index < mapped.length; index++) {
+          const value = (body.paints as Array<Record<string, unknown>>)[index], old = original?.[index]
+          if (!old || !previous[index]) continue
+          if (JSON.stringify(value.boundVariables ?? {}) !== JSON.stringify(old.boundVariables ?? {})) continue
+          if (JSON.stringify(value.color) === JSON.stringify(old.color) && (value.opacity ?? 1) === old.opacity &&
+              (value.visible ?? true) === old.visible && (value.blendMode ?? 'NORMAL') === old.blendMode) mapped[index] = previous[index]
+        }
+      }
       const existing = Array.isArray(current.strokes) && current.strokes.length > 0 ? current.strokes : null
       let strokes: Stroke[] | undefined
       if (existing) {
@@ -412,7 +448,7 @@ export function createSessionViews(context: SessionViewContext) {
           strokes.push({ ...(base ? structuredClone(base) : blankStroke(1)), id: uid(), paint: structuredClone(mapped[index]) })
         }
       }
-      writeStyle(id, { value: mapped, ...(strokes ? { strokes } : {}) })
+      writeStyle(id, { value: mapped, ...(strokes ? { strokes } : {}), ...(bindings !== undefined ? { bindings } : {}) })
     }
     if (current.kind === 'effect' && body.effects !== undefined) writeStyle(id, { value: mapEffects(body.effects, figmaDocumentColorSpace(stagedView().document)) })
     if (current.kind === 'text') {
