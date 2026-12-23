@@ -44,9 +44,12 @@ export function visibleTitleEntries(entries: SceneEntry[], nodes: Record<string,
 }
 
 const titleFits = new Map<string, Map<number, string>>()
+type TitleMetrics = { full?: number; ellipsis?: number; prefixes: Map<number, number>; characters: string[] }
+const titleMetrics = new Map<string, TitleMetrics>()
+const clearTitleCaches = () => { titleFits.clear(); titleMetrics.clear() }
 if (typeof document !== 'undefined') {
-  document.fonts?.addEventListener?.('loadingdone', () => titleFits.clear())
-  document.fonts?.addEventListener?.('loadingerror', () => titleFits.clear())
+  document.fonts?.addEventListener?.('loadingdone', clearTitleCaches)
+  document.fonts?.addEventListener?.('loadingerror', clearTitleCaches)
 }
 export function fitFrameTitle(text: string, width: number): string {
   if (text.length > 512 || !Number.isFinite(width)) return measureTitle(text, width)
@@ -73,13 +76,38 @@ function measureTitle(text: string, width: number): string {
     const { width, actualBoundingBoxRight } = frameTitleMeasure.measureText(value)
     return Math.max(width, actualBoundingBoxRight)
   }
-  if (measure(text) <= width) return text
-  if (measure('…') > width) return ''
-  const characters = Array.from(text)
+  if (text.length > 512) {
+    if (measure(text) <= width) return text
+    if (measure('…') > width) return ''
+    const characters = Array.from(text)
+    let low = 0, high = characters.length - 1
+    while (low < high) {
+      const count = Math.ceil((low + high) / 2)
+      if (measure(characters.slice(0, count).join('') + '…') <= width) low = count
+      else high = count - 1
+    }
+    return characters.slice(0, low).join('') + '…'
+  }
+  let metrics = titleMetrics.get(text)
+  if (!metrics) {
+    if (titleMetrics.size >= 1024) titleMetrics.delete(titleMetrics.keys().next().value ?? '')
+    metrics = { prefixes: new Map(), characters: Array.from(text) }
+    titleMetrics.set(text, metrics)
+  }
+  metrics.full ??= measure(text)
+  if (metrics.full <= width) return text
+  metrics.ellipsis ??= measure('…')
+  if (metrics.ellipsis > width) return ''
+  const characters = metrics.characters
   let low = 0, high = characters.length - 1
   while (low < high) {
     const count = Math.ceil((low + high) / 2)
-    if (measure(characters.slice(0, count).join('') + '…') <= width) low = count
+    let prefixWidth = metrics.prefixes.get(count)
+    if (prefixWidth === undefined) {
+      prefixWidth = measure(characters.slice(0, count).join('') + '…')
+      metrics.prefixes.set(count, prefixWidth)
+    }
+    if (prefixWidth <= width) low = count
     else high = count - 1
   }
   return characters.slice(0, low).join('') + '…'

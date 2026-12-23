@@ -28,8 +28,7 @@ function ids(value:unknown):asserts value is string[]{if(!Array.isArray(value)||
 /** Bound arbitrary JSON nesting before schema recursion, including unknown fields. */
 function json(source:string){const value=JSON.parse(bounded(source));const values:unknown[]=[value],depths:number[]=[0];while(values.length){const v=values.pop()!,depth=depths.pop()!;if(depth>256)throw Error('Clipboard JSON too deep');if(typeof v==='number'&&!Number.isFinite(v))throw Error('Nonfinite clipboard number');if(v&&typeof v==='object')for(const key of Object.keys(v)){values.push((v as Record<string,unknown>)[key]);depths.push(depth+1)}}return value}
 
-export function captureNodeGraph(source:DesignDocument,nodeIds:string[]){
-  validateDocument(source);ids(nodeIds);source=cloneValue(source)
+function captureSelection(source:DesignDocument,nodeIds:string[]){
   const parents=allParents(source),selected=new Set(nodeIds)
   for(const id of selected)if(!source.nodes[id])throw Error('Source node missing')
   const sceneOrder:string[]=[];const order=(id:string)=>{sceneOrder.push(id);source.nodes[id].children.forEach(order)};source.pages.forEach(page=>page.children.forEach(order))
@@ -110,6 +109,11 @@ export function captureNodeGraph(source:DesignDocument,nodeIds:string[]){
     return { nodes, roots, document: source }
 }
 
+export function captureNodeGraph(source:DesignDocument,nodeIds:string[]){
+  validateDocument(source);ids(nodeIds)
+  return {...captureSelection(source,nodeIds),document:cloneValue(source)}
+}
+
 export function remapCopiedConnector(
   n: DesignNode,
   sourceDoc: DesignDocument,
@@ -157,7 +161,8 @@ export function selectedDocument(
   source: DesignDocument, nodeIds: string[], name: string, rootLimit = 1000,
   remappedSources?: Map<string, string>,
 ) {
-  const content=captureNodeGraph(source,nodeIds)
+  validateDocument(source);ids(nodeIds)
+  const content=captureSelection(source,nodeIds)
   if(content.roots.length>rootLimit)throw Error(`Selection exceeds ${rootLimit} roots`)
   const semantics=captureClipboardSemantics(content.document,Object.values(content.nodes),content.roots,{external:true})
   const safeName=typeof name==='string'?filename(name):'design'
@@ -172,10 +177,11 @@ export function selectedDocument(
       if (sourceId !== exportedId) remappedSources.set(exportedId, sourceId)
     }
   }
-  for(const [id,original]of Object.entries(content.nodes)){
-    const n=cloneValue(original);Components.remapReferences(n,dependencies.nodeIds,content.document);remapDesignDependencies(n,dependencies.designSystem)
+  for(const [id,n]of Object.entries(content.nodes)){
+    copySketchOrdinaryGroupBinding(content.document, n, document, n)
+    Components.remapReferences(n,dependencies.nodeIds,content.document);remapDesignDependencies(n,dependencies.designSystem)
     remapCopiedConnector(n, content.document, includedIds, dependencies.nodeIds)
-    copySketchOrdinaryGroupBinding(content.document, original, document, n);document.nodes[id]=n
+    document.nodes[id]=n
   }
   document.pages[0].children=[...content.roots]
   const remapped=applyClipboardSemantics(document,content.document,content.roots,dependencies.nodeIds,dependencies.designSystem,semantics,document.pages[0].id,0)
@@ -203,7 +209,9 @@ export function parsePortablePacket(source:string){
   // Closed-carrier proof: regenerate ONLY selected + reachable dependencies and
   // reject any additional document data. Generated resource identities alone
   // are reconciled; caller-chosen dictionary/node IDs are never rewritten.
-  const projected=JSON.parse(serializeNodePacket(document,roots)).document as DesignDocument
+  const projectedSelection=selectedDocument(document,roots,'剪贴板',MAX_NODE_ROOTS)
+  bounded(JSON.stringify({format:'forma-nodes',version:1,...projectedSelection}))
+  const projected=projectedSelection.document
   projected.id=document.id
   if(projected.pages.length!==document.pages.length)throw Error('Clipboard contains unrelated pages')
   const pageIds=new Map(projected.pages.map((page,index)=>[page.id,document.pages[index].id]))
@@ -283,7 +291,7 @@ export function parsePropertyPacket(serialized:string){
 }
 export function serializePropertyPacket(source:DesignDocument,nodeIds:string[],kind:PropertyKind='all'){
   validateDocument(source);ids(nodeIds);if(nodeIds.length!==1||!['all','fills','strokes','effects'].includes(kind))throw Error('Exactly one property source required')
-  return bounded(copyProperties(cloneValue(source),nodeIds[0],kind))
+  return bounded(copyProperties(source,nodeIds[0],kind))
 }
 export function planPropertyPaste(snapshot:DesignDocument,serialized:string,targetIds:string[]){
   validateDocument(snapshot);ids(targetIds);if(targetIds.length>MAX_PROPERTY_TARGETS||new Set(targetIds).size!==targetIds.length)throw Error('Invalid property targets')

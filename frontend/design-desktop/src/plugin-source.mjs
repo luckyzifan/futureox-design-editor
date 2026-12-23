@@ -602,7 +602,9 @@ function rewriteModuleSource(moduleId, code, resolveSpecifier, dependencies) {
         let nameAt = declaration + 1
         if (tokens[nameAt]?.type === 'punct' && tokens[nameAt].value === '*') nameAt++
         const nameToken = tokens[nameAt]
-        if (nameToken?.type === 'identifier') {
+        const named = nameToken?.type === 'identifier' &&
+          !(kind.value === 'class' && (nameToken.value === 'extends' || nameToken.value === 'implements'))
+        if (named) {
           edits.push({ start: token.start, end: next.end, text: '' })
           tail.push(`exports.default = ${nameToken.value};`)
           index++
@@ -780,8 +782,11 @@ function buildBundleSync({ entry, files, maxBytes }) {
     }
     const specifier = rawSpecifier.split('?')[0].split('#')[0]
     if (specifier.includes('node_modules/')) {
-      const packageName = specifier.split('node_modules/')[1].split('/')[0]
-      if (packageName && VIRTUAL_MODULES[packageName]) return `virtual:${packageName}`
+      const tail = specifier.slice(specifier.indexOf('node_modules/') + 'node_modules/'.length)
+      const match = Object.keys(VIRTUAL_MODULES)
+        .sort((a, b) => b.length - a.length)
+        .find(key => tail === key || tail.startsWith(key + '/'))
+      if (match) return `virtual:${match}`
     }
     if (specifier.startsWith('node:')) {
       const name = specifier.slice(5)

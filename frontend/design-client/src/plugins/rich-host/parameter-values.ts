@@ -28,9 +28,7 @@ export function parameterValues(value: Readonly<Record<string, PluginParameterVa
   if (!value || typeof value !== 'object' || Array.isArray(value))
     throw new PluginApiError('invalid_value', 'Plugin parameters must be an object')
   const entries = Object.entries(value)
-  for (const [, entry] of entries) {
-    if (typeof entry !== 'string' && !isPluginParameterValue(entry))
-      throw new PluginApiError('invalid_value', 'Plugin parameter values must be bounded JSON data')
-  }
+  if (!isPluginParameterValue(value))
+    throw new PluginApiError('invalid_value', 'Plugin parameter values must be bounded JSON data')
   return Object.fromEntries(entries)
 }

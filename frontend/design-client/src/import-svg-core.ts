@@ -60,6 +60,10 @@ import {
   uniformScaleOf,
   type SvgSubpath,
 } from './svg-import-helpers'
+const SVG_FILTER_PRIMITIVES = new Set([
+  'feDropShadow', 'feGaussianBlur', 'feOffset', 'feFlood', 'feColorMatrix',
+  'feComposite', 'feMerge', 'feBlend', 'feMorphology', 'feComponentTransfer',
+])
 export { pathNetwork } from './path-network'
 export type UnsupportedFeatureDiagnostic = {
   code: 'unsupported_feature'
@@ -718,11 +722,7 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
       return primitives.map(parseDropShadowPrimitive)
     }
 
-    const allowedPrimitives = new Set([
-      'feDropShadow', 'feGaussianBlur', 'feOffset', 'feFlood', 'feColorMatrix',
-      'feComposite', 'feMerge', 'feBlend', 'feMorphology', 'feComponentTransfer',
-    ])
-    if (primitives.some(p => !allowedPrimitives.has(p.localName))) {
+    if (primitives.some(p => !SVG_FILTER_PRIMITIVES.has(p.localName))) {
       throw unsupportedFilterError()
     }
 
@@ -899,9 +899,8 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
         flushShadow()
       } else if (pTag === 'feBlend') {
         const mode = (p.getAttribute('mode') || 'normal').trim()
-        const validModes = new Set(['normal', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'color-dodge', 'color-burn', 'hard-light', 'soft-light', 'difference', 'exclusion', 'hue', 'saturation', 'color', 'luminosity'])
         if (mode !== 'normal') {
-          if (cur?.inner && cur.hasShadowOp && validModes.has(mode)) {
+          if (cur?.inner && cur.hasShadowOp && SVG_BLEND_MODES.has(mode as Blend)) {
             cur.blend = mode as Effect['blend']
           } else {
             throw unsupportedFilterError()
@@ -1919,11 +1918,20 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
         warnings.add(editableFontWarning)
         warnings.add('Editable SVG imports its validated text model; unavailable font IDs use the built-in font. Visual equivalence is not guaranteed.')
       } else {
+        let embeddedFontMatches: Map<string, string> | undefined
         const resolveEmbeddedFontId = (family: string | undefined): string => {
           if (!family || !doc.fonts) return 'default'
-          const key = family.toLowerCase()
-          const hit = Object.entries(doc.fonts).find(([, f]) => f.family.toLowerCase() === key || f.postscript?.toLowerCase() === key)
-          return hit ? hit[0] : 'default'
+          if (!embeddedFontMatches) {
+            const matches = new Map<string, string>()
+            for (const [id, font] of Object.entries(doc.fonts)) {
+              const name = font.family.toLowerCase()
+              if (!matches.has(name)) matches.set(name, id)
+              const postscript = font.postscript?.toLowerCase()
+              if (postscript !== undefined && !matches.has(postscript)) matches.set(postscript, id)
+            }
+            embeddedFontMatches = matches
+          }
+          return embeddedFontMatches.get(family.toLowerCase()) ?? 'default'
         }
         const recordFontSource = (nodeId: string, styleFont?: string, runFonts?: Record<string, string>) => {
           const hasRuns = !!runFonts && Object.keys(runFonts).length > 0
@@ -2774,19 +2782,23 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
     const m = svgViewportTransform(vb, frame.width, frame.height, root.getAttribute('preserveAspectRatio'))
     for (const id of frame.children) doc.nodes[id].transform = multiply(m, doc.nodes[id].transform)
   }
-  const hasListText = Object.values(doc.nodes).some(item =>
-    Boolean(item.textStyle?.list) ||
-    item.textRuns?.some(r => r.paragraph?.list && r.paragraph.list !== 'none'))
-  const hasItalicRun = Object.values(doc.nodes).some(item => item.textRuns?.some(r => r.italic))
-  const hasVectorGeometry = Object.values(doc.nodes).some(item => item.vectorGeometry !== undefined)
-  const hasTextPath = Object.values(doc.nodes).some(item => item.textPath !== undefined)
+  const nodes = Object.values(doc.nodes)
+  let hasListText = false, hasItalicRun = false, hasVectorGeometry = false, hasTextPath = false
+  for (const item of nodes) {
+    if (!hasListText && (Boolean(item.textStyle?.list) ||
+        item.textRuns?.some(r => r.paragraph?.list && r.paragraph.list !== 'none'))) hasListText = true
+    if (!hasItalicRun && item.textRuns?.some(r => r.italic)) hasItalicRun = true
+    if (!hasVectorGeometry && item.vectorGeometry !== undefined) hasVectorGeometry = true
+    if (!hasTextPath && item.textPath !== undefined) hasTextPath = true
+    if (hasListText && hasItalicRun && hasVectorGeometry && hasTextPath) break
+  }
   doc.schemaVersion = hasListText
     ? 33
     : hasItalicRun
       ? 27
-    : hasSchema21Features(doc)
+    : hasSchema21Features(doc, nodes)
       ? 21
-      : hasSchema20Features(doc)
+      : hasSchema20Features(doc, nodes)
         ? 20
         : hasVectorGeometry
           ? 16
@@ -2794,10 +2806,10 @@ export function importSvg(source: string, name = '导入 SVG', fonts?: DesignDoc
             ? 15
             : hasTextPath
               ? 10
-              : hasStrokeMarkers(doc)
+              : hasStrokeMarkers(doc, nodes)
                 ? 8
                 : 4
   assignSvgProfile(doc)
-  if (doc.schemaVersion < GRADIENT_SPREAD_SCHEMA && hasSchema42Features(doc)) doc.schemaVersion = GRADIENT_SPREAD_SCHEMA
+  if (doc.schemaVersion < GRADIENT_SPREAD_SCHEMA && hasSchema42Features(doc, nodes)) doc.schemaVersion = GRADIENT_SPREAD_SCHEMA
   return { document: doc, warnings: [...warnings] }
 }

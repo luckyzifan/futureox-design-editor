@@ -403,6 +403,11 @@ function dropMissing(document: DesignDocument, store: PluginDataStore): PluginDa
     const kept = Object.fromEntries(Object.entries(store.pages).filter(([id]) => pages.has(id)))
     if (Object.keys(kept).length) next.pages = kept
   }
+  if (store.pageExportSettings) {
+    const kept = Object.fromEntries(Object.entries(store.pageExportSettings)
+      .filter(([id, value]) => pages.has(id) && Array.isArray(value)))
+    if (Object.keys(kept).length) next.pageExportSettings = kept
+  }
   if (store.paintStyles) {
     const styles = document.designSystem?.styles ?? {}
     const kept = Object.fromEntries(Object.entries(store.paintStyles)

@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { setSketchBlurMode, switchSketchBlurKind } from './blur-settings'
+import { setProgressiveMode, setSketchBlurMode, switchSketchBlurKind } from './blur-settings'
 import { blank, effect, node, validateDocument } from './model'
 import { VectorEngine } from './generated/design-kernel/design_kernel'
 
@@ -51,4 +51,36 @@ test('switching a Figma progressive blur to gaussian drops the non-Sketch ramp',
     sketch: { shape: 'linear', ellipse: 0, stops: [{ offset: 0, strength: 0 }, { offset: 1, strength: 1 }] } }
   switchSketchBlurKind(sketch, 'gaussian-blur')
   expect(sketch.gradientBlur?.sketch).toBeDefined()
+})
+
+test('toggling a decreasing Figma ramp off and on preserves its saved counts', () => {
+  const blur = effect('blur')
+  blur.radius = 10
+  blur.gradientBlur = {
+    start: [0, 0], end: [0, 100], startCount: 8, endCount: 2, smooth: true,
+  }
+  setProgressiveMode(blur, false, 200, 100)
+  expect(blur.radius).toBe(80)
+  setProgressiveMode(blur, true, 200, 100)
+  expect(blur.gradientBlur).toMatchObject({ startCount: 8, endCount: 2 })
+  expect(blur.radius).toBe(10)
+})
+
+test('toggling a Sketch blur ramp off and on restores its base radius and stops', () => {
+  const blur = effect('gaussian-blur')
+  blur.radius = 8
+  const ramp = {
+    start: [0, 0] as [number, number], end: [0, 100] as [number, number],
+    startCount: 1, endCount: 1, smooth: true,
+    sketch: {
+      shape: 'linear' as const, ellipse: 0,
+      stops: [{ offset: 0, strength: 0 }, { offset: 1, strength: 0.5 }],
+    },
+  }
+  blur.gradientBlur = ramp
+  setSketchBlurMode(blur, 'uniform', 200, 100)
+  expect(blur.radius).toBe(4)
+  setSketchBlurMode(blur, 'linear', 200, 100)
+  expect(blur.radius).toBe(8)
+  expect(blur.gradientBlur?.sketch?.stops).toEqual(ramp.sketch.stops)
 })

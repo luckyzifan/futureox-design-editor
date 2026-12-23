@@ -40,7 +40,9 @@ export function reuseExactSceneSources(previous: GpuScene, next: GpuScene, trans
     previous.nativeInteraction && next.nativeInteraction && previous.interactionLocalFootprint &&
     next.interactionLocalFootprint && next.coherentSamples === false
   let nodes=next.nodes
-  for (const [id,n] of Object.entries(next.nodes)) {
+  for (const id in next.nodes) {
+    if (!Object.hasOwn(next.nodes, id)) continue
+    const n = next.nodes[id]
     const before = previous.nodes[id]
     // The frame context already shared this exact immutable compiled node.
     if (!before || n.previewDynamic || n.captureReplay || n.textureReplay) continue

@@ -76,14 +76,6 @@ export function indexSelection(doc: DesignDocument, selected: readonly string[],
       }
       top.sort((a, b) => order.get(a)! - order.get(b)! || a.localeCompare(b))
     }
-  } else if (ordered) {
-    const stack = [...list(doc, pageId)].reverse()
-    while (stack.length) {
-      const id = stack.pop()!; order.set(id, order.size)
-      const children = doc.nodes[id].children
-      for (let i = children.length - 1; i >= 0; i--) stack.push(children[i])
-    }
-    top.sort((a, b) => order.get(a)! - order.get(b)! || a.localeCompare(b))
   }
   return { ids: top, parents, pageId, order }
 }

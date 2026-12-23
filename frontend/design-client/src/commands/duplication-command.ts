@@ -154,7 +154,7 @@ export function copyForDuplication(doc: DesignDocument, roots: string[], mutable
     nodes[id] = cloneValue(n)
     for (const child of n.children) stack.push(child)
   }
-  if (!mutable) return { nodes, roots, document: doc }
+  if (!mutable) return { nodes, roots, document: doc, parents }
   const source = { ...doc, nodes: { ...doc.nodes }, pages: doc.pages.map(p => ({ ...p, children: [...p.children] })) }
   // Parent child-lists are the only existing node fields this primitive edits.
   for (const parent of new Set(roots.map(id => parents.get(id)!))) {
@@ -163,7 +163,7 @@ export function copyForDuplication(doc: DesignDocument, roots: string[], mutable
   }
   if (doc.prototype) source.prototype = { ...doc.prototype, interactions: { ...doc.prototype.interactions } }
   if (doc.animations) source.animations = doc.animations.map(clip => ({ ...clip, tracks: [...clip.tracks] }))
-  return { nodes, roots, document: source }
+  return { nodes, roots, document: source, parents }
 }
 export function prepareDuplication(doc: DesignDocument, selected: readonly string[], intent: DuplicationIntent,
   state: { fresh: boolean; singleStep: boolean; mutable: boolean; repeat?: DuplicationRepeat | null; destination?: string; canvas?: 'figma' | 'ordinary'; copySuffix?: string; renameCopies?: boolean; sketchOffset?: boolean }): DuplicationPlan {
@@ -338,7 +338,7 @@ function accommodateFigmaDuplicateSections(doc: DesignDocument, created: Duplica
   }
 }
 export function applyDuplication(doc: DesignDocument, plan: DuplicationPlan, behindSource = false, omitInteractions = false): Duplication {
-  const created = duplicateGraph(doc, plan.content, { transforms: plan.transforms, behindSource, numberFigmaCopies: plan.figmaDefault, omitInteractions })
+  const created = duplicateGraph(doc, plan.content, { transforms: plan.transforms, behindSource, numberFigmaCopies: plan.figmaDefault, omitInteractions, ownedNodes: true })
   if (plan.sizeRatios?.size) {
     created.roots.forEach((id, index) => {
       const sourceId = created.sourceRoots[index]

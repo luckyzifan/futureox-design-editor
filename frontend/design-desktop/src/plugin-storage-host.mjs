@@ -18,7 +18,7 @@ export function createPluginStorageHost({
   reportError = reportDefaultStorageError,
 }) {
   let active
-  let registryLoaded = false
+  let registryLoad
   let registryWrites = Promise.resolve()
   let reconciles = Promise.resolve()
   const knownScopes = new Set()
@@ -67,32 +67,36 @@ export function createPluginStorageHost({
     return Object.assign(new Error('Plugin storage scope limit reached'), { code: 'PLUGIN_STORAGE_LIMIT' })
   }
 
-  async function ensureRegistryLoaded() {
-    if (registryLoaded) return
-    registryLoaded = true
-    const target = typeof registryPath === 'function' ? registryPath() : registryPath
-    if (!target) return
-    try {
-      const raw = await readFile(target, 'utf8')
-      const parsed = JSON.parse(raw)
-      if (Array.isArray(parsed?.known)) {
-        for (const item of parsed.known) if (typeof item === 'string' && SCOPE_RE.test(item)) knownScopes.add(item)
+  function ensureRegistryLoaded() {
+    if (!registryLoad) registryLoad = (async () => {
+      const target = typeof registryPath === 'function' ? registryPath() : registryPath
+      if (!target) return
+      try {
+        const raw = await readFile(target, 'utf8')
+        const parsed = JSON.parse(raw)
+        if (Array.isArray(parsed?.known)) {
+          for (const item of parsed.known) if (typeof item === 'string' && SCOPE_RE.test(item)) knownScopes.add(item)
+        }
+        if (Array.isArray(parsed?.declared)) {
+          for (const item of parsed.declared) if (typeof item === 'string' && SCOPE_RE.test(item)) declaredScopes.add(item)
+        }
+      } catch (error) {
+        if (error?.code !== 'ENOENT') reportStorageError('plugin-storage-registry')
       }
-      if (Array.isArray(parsed?.declared)) {
-        for (const item of parsed.declared) if (typeof item === 'string' && SCOPE_RE.test(item)) declaredScopes.add(item)
-      }
-    } catch (error) {
-      if (error?.code !== 'ENOENT') reportStorageError('plugin-storage-registry')
-    }
+    })()
+    return registryLoad
   }
 
   async function persistRegistry() {
-    const target = typeof registryPath === 'function' ? registryPath() : registryPath
-    if (!target) return
-    const write = registryWrites.then(() => writeFileAtomic(target, JSON.stringify({
-      known: [...knownScopes],
-      declared: [...declaredScopes],
-    }), { mode: 0o600 }))
+    const write = registryWrites.then(async () => {
+      await ensureRegistryLoaded()
+      const target = typeof registryPath === 'function' ? registryPath() : registryPath
+      if (!target) return
+      await writeFileAtomic(target, JSON.stringify({
+        known: [...knownScopes],
+        declared: [...declaredScopes],
+      }), { mode: 0o600 })
+    })
     registryWrites = write.then(() => undefined, () => { reportStorageError('plugin-storage-registry') })
     await registryWrites
   }

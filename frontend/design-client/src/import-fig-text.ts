@@ -262,8 +262,23 @@ export function importFigTextRuns(node: DesignNode, record: any, warnings: Impor
           align && Number.isFinite(spacing) && spacing >= 0 && spacing <= 10000 &&
           Number.isFinite(indent) && Math.abs(indent) <= 10000) {
         run.paragraph = { align, minimumLineHeight: pixels, maximumLineHeight: pixels, spacing, indent }
-      } else if (style.lineHeight !== undefined && (lineHeight === undefined || lineHeight < 0.1 || lineHeight > 10)) warnings.add('文字片段 lineHeight 尚需核对')
-      else if (lineHeight !== undefined) run.lineHeight = lineHeight
+      } else {
+        if (style.lineHeight !== undefined && (lineHeight === undefined || lineHeight < 0.1 || lineHeight > 10)) warnings.add('文字片段 lineHeight 尚需核对')
+        else if (lineHeight !== undefined) run.lineHeight = lineHeight
+        if (style.textAlignHorizontal !== undefined || style.paragraphSpacing !== undefined || style.paragraphIndent !== undefined) {
+          const paragraphAlign = style.textAlignHorizontal === undefined ? (node.textStyle?.align ?? 'start') : align
+          const paragraphSpacing = style.paragraphSpacing ?? node.textStyle?.paragraphSpacing ?? 0
+          const paragraphIndent = style.paragraphIndent ?? node.textStyle?.paragraphIndent ?? 0
+          if (paragraphAlign && Number.isFinite(paragraphSpacing) && paragraphSpacing >= 0 && paragraphSpacing <= 10000 &&
+              Number.isFinite(paragraphIndent) && Math.abs(paragraphIndent) <= 10000) {
+            run.paragraph = {
+              align: paragraphAlign,
+              minimumLineHeight: 0, maximumLineHeight: 0,
+              spacing: paragraphSpacing, indent: paragraphIndent,
+            }
+          }
+        }
+      }
       const tracking = letterSpacingPixels(style.letterSpacing, metricSize)
       if (style.letterSpacing !== undefined && (tracking === undefined || Math.abs(tracking) > 1000)) warnings.add('文字片段 letterSpacing 尚需核对')
       else if (tracking !== undefined) run.letterSpacing = tracking
@@ -317,7 +332,7 @@ export function importFigTextRuns(node: DesignNode, record: any, warnings: Impor
         }
       }
       if (validOt && otFeatures.length <= 16) {
-        if (otFeatures.length) run.features = otFeatures
+        if (otFeatures.length || hasExplicitClearFontVariant(entry)) run.features = otFeatures
       } else {
         warnings.add('无法应用此 FIG 文字区段的 OpenType 特性。请保留原始 .fig 文件。')
       }
@@ -426,6 +441,11 @@ function hasFontVariantKeys(source: any): boolean {
   if (!source || typeof source !== 'object') return false
   return FONT_VARIANT_BOOL_TAGS.some(([k]) => source[k] !== undefined) ||
     FONT_VARIANT_ENUM_KEYS.some(k => source[k] !== undefined)
+}
+
+function hasExplicitClearFontVariant(source: any): boolean {
+  if (!source || typeof source !== 'object') return false
+  return FONT_VARIANT_ENUM_KEYS.some(k => source[k] === 'NORMAL')
 }
 
 function pushOtFeature(features: string[], tag: string, on: boolean) {

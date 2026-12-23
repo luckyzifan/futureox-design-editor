@@ -47,7 +47,7 @@ export function setProgressiveMode(effect: Effect, progressive: boolean, width: 
     effect.radius = saved?.baseRadius ?? 1
     delete effect.inactiveGradientBlur
     delete effect.sketchBackdrop
-    if (!saved || uniform !== effect.radius * effect.gradientBlur.endCount) {
+    if (!saved || uniform !== effect.radius * Math.max(effect.gradientBlur.startCount, effect.gradientBlur.endCount)) {
       setProgressiveRadius(effect, 'endCount', uniform)
     }
   } else if (effect.gradientBlur) {
@@ -102,6 +102,10 @@ export function setSketchBlurMode(effect: Effect, mode: 'uniform' | SketchBlurRa
     let gradient: GradientBlur
     if (previous?.sketch) {
       gradient = previous
+      if (!effect.gradientBlur) {
+        const strongest = gradient.sketch!.stops.reduce((max, stop) => Math.max(max, stop.strength), 0)
+        effect.radius = strongest > 0 ? Math.min(1000, effect.radius / strongest) : base
+      }
     } else if (previous) {
       const start = base * previous.startCount
       const end = base * previous.endCount

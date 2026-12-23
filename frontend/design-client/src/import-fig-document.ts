@@ -1,6 +1,6 @@
-import type { DesignDocument, Effect, Paint, RulerGuide, Stroke, TextStyle } from './model'
+import type { DesignDocument, DesignNode, Effect, Paint, RulerGuide, Stroke, TextStyle } from './model'
 import { defaultTextStyle } from './model'
-import { applyFigTextLayout, figTextCase, parseFigFontStyle } from './import-fig-text'
+import { applyFigTextLayout, figTextCase, hasFigAutomaticLineHeight, importFigTextExtras, parseFigFontStyle } from './import-fig-text'
 import { figLayoutGrids } from './import-fig-properties'
 import { isFigCodeLayerRecord, isFigShaderPaint } from './import-fig-nodes'
 import type { UnsupportedFeatureDiagnostic } from './import-svg'
@@ -70,6 +70,8 @@ function textStyleOf(record: FigRecord, warnings: Warnings) {
     wrap: record.textAutoResize !== 'WIDTH_AND_HEIGHT',
     paragraphSpacing: record.paragraphSpacing || 0,
     paragraphIndent: record.paragraphIndent || 0,
+    ...(Number.isFinite(record.listSpacing) && record.listSpacing >= 0 && record.listSpacing <= 10000
+      ? { listSpacing: record.listSpacing } : {}),
     align: record.textAlignHorizontal === 'CENTER' ? 'center' as const
       : record.textAlignHorizontal === 'RIGHT' ? 'end' as const
         : record.textAlignHorizontal === 'JUSTIFIED' ? 'justify' as const
@@ -78,17 +80,24 @@ function textStyleOf(record: FigRecord, warnings: Warnings) {
   const parsedFont = parseFigFontStyle(typeof record.fontName?.style === 'string' ? record.fontName.style : undefined)
   if (parsedFont.weight) style.weight = parsedFont.weight
   if (parsedFont.italic) style.italic = true
-  if (record.lineHeight?.units === 'PIXELS' && fontSize >= 1 && Number.isFinite(record.lineHeight.value)) {
+  if (record.lineHeight?.units === 'PIXELS' && Number.isFinite(record.lineHeight.value)) {
     style.lineHeight = Math.max(0.1, Math.min(10, record.lineHeight.value / fontSize))
     if (record.lineHeight.value >= 0.1 && record.lineHeight.value <= 40960) {
       style.lineHeightPixels = record.lineHeight.value
-      style.lineBoxBaseline = 'figma-pixel-leading'
     }
+    style.lineBoxBaseline = 'figma-pixel-leading'
   }
-  if (record.lineHeight?.units === 'PERCENT' && Number.isFinite(record.lineHeight.value))
+  if (record.lineHeight?.units === 'PERCENT' && Number.isFinite(record.lineHeight.value)) {
     style.lineHeight = Math.max(0.1, Math.min(10, record.lineHeight.value / 100))
-  if (record.lineHeight?.units === 'RAW' && Number.isFinite(record.lineHeight.value))
+    if (hasFigAutomaticLineHeight(record, fontSize)) {
+      style.lineHeightAuto = true
+      style.lineBoxBaseline = 'figma-font-metrics'
+    } else style.lineBoxBaseline = 'figma-pixel-leading'
+  }
+  if (record.lineHeight?.units === 'RAW' && Number.isFinite(record.lineHeight.value)) {
     style.lineHeight = Math.max(0.1, Math.min(10, record.lineHeight.value))
+    style.lineBoxBaseline = 'figma-pixel-leading'
+  }
   if (record.letterSpacing?.units === 'PIXELS') style.letterSpacing = record.letterSpacing.value
   if (record.letterSpacing?.units === 'PERCENT') style.letterSpacing = record.letterSpacing.value * fontSize / 100
   const textCase = figTextCase(record.textCase)
@@ -98,6 +107,7 @@ function textStyleOf(record: FigRecord, warnings: Warnings) {
   else if (record?.hangingPunctuation === false) style.hangingPunctuation = false
   if (record?.hangingList === true) style.hangingList = true
   else if (record?.hangingList === false) style.hangingList = false
+  importFigTextExtras({ text: '', textStyle: style } as DesignNode, record, warnings)
   const lines = record?.textData?.lines
   if (Array.isArray(lines) && lines.length) {
     let hasRtl = false
@@ -170,11 +180,26 @@ export function applyFigDocumentSemantics(
   doc.name = tools.fallbackName
   const internalPageIds = new Set<string>()
   let document: FigRecord | undefined
+  let codeLayers = 0, shaderFills = 0
   for (const [key, record] of records) {
+    if (!record) continue
     if (!document && record.type === 'DOCUMENT') document = record
     if (record.internalOnly === true) {
       const mapped = ids.get(key)
       if (mapped !== undefined) internalPageIds.add(mapped)
+    }
+    if (record.type === 'DOCUMENT' || record.type === 'CANVAS' || record.internalOnly === true) continue
+    if (isFigCodeLayerRecord(record)) codeLayers += 1
+    for (const field of ['fillPaints', 'strokePaints', 'backgroundPaints'] as const) {
+      const paints = record[field]
+      if (!Array.isArray(paints)) continue
+      for (const paint of paints) if (isFigShaderPaint(paint)) shaderFills += 1
+    }
+    if (Array.isArray(record.strokeData?.strokes)) {
+      for (const strokeEntry of record.strokeData.strokes) {
+        if (!Array.isArray(strokeEntry?.strokePaint)) continue
+        for (const paint of strokeEntry.strokePaint) if (isFigShaderPaint(paint)) shaderFills += 1
+      }
     }
   }
   const internalPages = internalPageIds.size
@@ -337,7 +362,9 @@ export function applyFigDocumentSemantics(
     node.componentSet = true
   }
 
-  const diagnostics = detectFigUnsupportedFeatures(records)
+  const diagnostics: UnsupportedFeatureDiagnostic[] = []
+  if (codeLayers > 0) diagnostics.push({ code: 'unsupported_feature', feature: 'figma_code_layer', count: codeLayers })
+  if (shaderFills > 0) diagnostics.push({ code: 'unsupported_feature', feature: 'figma_shader_fill', count: shaderFills })
   for (const diag of diagnostics) {
     if (diag.feature === 'figma_code_layer') {
       remember(notes, `unsupported_feature: figma_code_layer (${diag.count} layer(s) imported as non-executable placeholders; Figma Code Layers are not executed)`)
@@ -660,9 +687,23 @@ function parseFigVersionTuple(record: FigRecord): readonly [number, number] {
 export type FigPaintSlots = Map<string, { fills?: Array<number | undefined>; strokes?: Array<number | undefined> }>
 
 export function importFigVariableNodes(doc: DesignDocument, records: Map<string, FigRecord>, ids?: Map<string, string>, paintSlots?: FigPaintSlots) {
+  const systemDoc = system(doc)
+  let hasVariableData = Object.keys(systemDoc.variables).length > 0
+  if (!hasVariableData) {
+    for (const record of records.values()) {
+      if (!record) continue
+      if (record.type === 'VARIABLE' || record.type === 'VARIABLE_SET' ||
+          record.variableConsumptionMap?.entries?.length ||
+          record.parameterConsumptionMap?.entries?.length ||
+          record.variableModeBySetMap?.entries?.length) {
+        hasVariableData = true
+        break
+      }
+    }
+  }
+  if (!hasVariableData) return
   const modeNames = new Map<string, string>()
   const collectionBySet = new Map<string, string>()
-  const systemDoc = system(doc)
   const groupedSets = new Map<string, Array<{ id: string; record: FigRecord; index: number }>>()
   let setIndex = 0
   for (const [id, record] of records) {
@@ -1152,6 +1193,7 @@ function percentNumberVariable(variable: NonNullable<DesignDocument['designSyste
 export function normalizeFigOpacityBindings(doc: DesignDocument) {
   const system = doc.designSystem
   if (!system) return
+  if (!Object.values(system.variables).some(variable => variable.kind === 'number')) return
   const uses = new Map<string, Set<string>>()
   const sites: Array<{ map: Record<string, string>; field: string }> = []
   const take = (map: Record<string, unknown> | undefined) => {
@@ -1166,7 +1208,7 @@ export function normalizeFigOpacityBindings(doc: DesignDocument) {
   }
   for (const node of Object.values(doc.nodes)) {
     take(node.bindings)
-    for (const fields of Object.values(node.instance?.overrides || {})) {
+    if (node.instance) for (const fields of Object.values(node.instance.overrides)) {
       const bindings = fields.bindings
       if (bindings && typeof bindings === 'object' && !Array.isArray(bindings)) take(bindings as Record<string, unknown>)
     }

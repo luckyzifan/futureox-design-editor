@@ -374,7 +374,9 @@ export function replaceText(node: DesignNode, text: string, source?: FontSourceR
     end++
     nextEnd++
   }
-  const inherited = node.textRuns?.findIndex(run => run.start <= start && start <= run.end) ?? -1
+  const inherited = node.textRuns?.findIndex(run => start === old.length
+    ? run.end === start
+    : run.start <= start && start < run.end) ?? -1
   const pieces = replaceRunRanges(node, start, end, nextEnd, inherited)
     .filter(({ run }) => run.start < run.end)
   node.text = text

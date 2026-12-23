@@ -43,6 +43,61 @@ export function admitDocumentSync(value: unknown): DesignDocument {
   return snapshot.document
 }
 
+/** Prove from JSON source tokens that parse cannot yield -0 or non-finite
+ * numbers. Any uncertain token keeps the complete graph check below. */
+function sourceRoundtripStable(source: string): boolean {
+  const length = source.length
+  for (let index = 0; index < length;) {
+    const code = source.charCodeAt(index)
+    if (code === 34) { // string
+      index++
+      while (index < length) {
+        const next = source.charCodeAt(index++)
+        if (next === 92) index++
+        else if (next === 34) break
+      }
+      continue
+    }
+    if (code !== 45 && (code < 48 || code > 57)) { index++; continue }
+    const start = index
+    if (code === 45) {
+      index++
+      if (index >= length || source.charCodeAt(index) < 48 || source.charCodeAt(index) > 57) return false
+    }
+    let integerDigits = 0
+    while (index < length) {
+      const digit = source.charCodeAt(index)
+      if (digit < 48 || digit > 57) break
+      integerDigits++
+      index++
+    }
+    let decimalDigits = 0, leadingZeros = 0, firstSignificant = -1
+    if (source.charCodeAt(index) === 46) {
+      index++
+      while (index < length) {
+        const digit = source.charCodeAt(index)
+        if (digit < 48 || digit > 57) break
+        decimalDigits++
+        if (firstSignificant < 0) {
+          if (digit === 48) leadingZeros++
+          else firstSignificant = decimalDigits
+        }
+        index++
+      }
+    }
+    const exponent = source.charCodeAt(index) === 101 || source.charCodeAt(index) === 69
+    if (exponent) return false
+    const negative = source.charCodeAt(start) === 45
+    if (integerDigits >= 309) return false
+    if (negative) {
+      if (integerDigits === 1 && source.charCodeAt(start + 1) === 48) {
+        if (firstSignificant < 0 || leadingZeros >= 323) return false
+      }
+    }
+  }
+  return true
+}
+
 /** Only JSON.parse-created private graphs qualify. Check every JSON value,
  * including unknown schema fields: stringify normalizes -0 and overflowed
  * numbers, and the old snapshot path must remain authoritative in those cases. */
@@ -103,7 +158,8 @@ export function admitDocumentJsonSync(source: string, syntaxFailureAttempt?: obj
     const document = validateDocument(parsed)
     const json = serializeDocumentJson(parsed)
     assertDocumentJson(json)
-    const snapshot = isJsonRoundtripStable(parsed) ? document : validateDocument(parseDocumentJson(json))
+    const snapshot = sourceRoundtripStable(source) || isJsonRoundtripStable(parsed)
+      ? document : validateDocument(parseDocumentJson(json))
     admittedJsonByDocument.set(snapshot, json)
     validateKernelDocument(json)
     return snapshot

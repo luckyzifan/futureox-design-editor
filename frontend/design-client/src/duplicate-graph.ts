@@ -1,13 +1,13 @@
 import { cloneValue } from './draft'
 import { adoptDuplicatedVariant, insertInstance, remapReferences, stripCopiedComponentKeys } from './components'
-import { allParents, apply, inverse, multiply, worldMatrix } from './geometry'
+import { allParents, apply, inverse, multiply, worldMatrix, type ParentMap } from './geometry'
 import { defaultNodeNames, identity, node, uid, type DesignDocument, type DesignNode, type Matrix } from './model'
 import { MOTION_TRACKS_SCHEMA } from './motion-tracks'
 import { allActions } from './prototype-logic'
 import { readSketchNodeBinding, setSketchNodeBinding, sketchInheritedCopyBindings } from './sketch-node-bindings'
 import { remapPrototypeClipIds } from './prototype-clip-remap'
 
-function owningComponentSet(doc: DesignDocument, parentId: string | undefined, parents: ReturnType<typeof allParents>) {
+function owningComponentSet(doc: DesignDocument, parentId: string | undefined, parents: ParentMap) {
   let at = parentId
   for (let depth = 0; at && doc.nodes[at] && depth < 128; depth++) {
     const n = doc.nodes[at]
@@ -17,7 +17,7 @@ function owningComponentSet(doc: DesignDocument, parentId: string | undefined, p
   }
   return undefined
 }
-export type GraphCopy = { nodes: Record<string, DesignNode>; roots: string[]; document: DesignDocument }
+export type GraphCopy = { nodes: Record<string, DesignNode>; roots: string[]; document: DesignDocument; parents?: ParentMap }
 export type Duplication = { roots: string[]; ids: Map<string, string>; sourceRoots: string[]; reference: Map<string, Matrix> }
 
 /** Lift generated instance children in a detached copy graph, never the source.
@@ -122,11 +122,12 @@ export function numberFigmaSiblingCopies(doc: DesignDocument, sources: readonly 
 /** Copy inside one native document. Existing resource/variable references stay
  * local, copied component/interaction targets are remapped together. */
 export function duplicateGraph(target: DesignDocument, content: GraphCopy,
-  options: { page?: string; sourcePageId?: string; wrapAnimated?: boolean; transforms?: Map<string, Matrix>; behindSource?: boolean; numberFigmaCopies?: boolean; omitInteractions?: boolean; preserveComponents?: boolean } = {}): Duplication {
-  const source = content.document, parents = allParents(source)
+  options: { page?: string; sourcePageId?: string; wrapAnimated?: boolean; transforms?: Map<string, Matrix>; behindSource?: boolean; numberFigmaCopies?: boolean; omitInteractions?: boolean; preserveComponents?: boolean; ownedNodes?: boolean } = {}): Duplication {
+  const source = content.document, parents = content.parents ?? allParents(source)
   const siblingOffset = options.behindSource ? 0 : 1
   const master = content.roots.length === 1 ? source.nodes[content.roots[0]] : undefined
-  const behavior = (!options.omitInteractions && (
+  const masterInSet = !!master && !!owningComponentSet(source, parents.get(master.id), parents)
+  const masterBehavior = () => (!options.omitInteractions && (
     Object.keys(source.prototype?.interactions || {}).some(id => content.nodes[id]) ||
     source.prototype?.flows?.some(flow => content.nodes[flow.startNode])
   )) ||
@@ -135,16 +136,15 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
       clip.motion?.pathTrims?.some(track => content.nodes[track.nodeId]) ||
       clip.motion?.textAnimations?.some(track => content.nodes[track.nodeId]),
     )
-  const masterInSet = !!master && !!owningComponentSet(source, parents.get(master.id), parents)
   // Duplicating an ordinary master creates a linked instance. A page copy, a
   // set member duplicate, an explicit node clone, or a master carrying authored
   // motion/behavior keeps its complete component definition.
-  if (!options.page && !options.preserveComponents && master?.component && !behavior && !masterInSet) {
+  if (!options.page && !options.preserveComponents && master?.component && !masterInSet && !masterBehavior()) {
     const parent = parents.get(master.id)!, page = source.pages.find(page => page.children.includes(parent) || page.id === parent)
     const created = insertInstance(target, master.id, page?.id || source.pages[0].id,
       { x: 0, y: 0 }, target.nodes[parent] ? parent : undefined)
     const delta = options.transforms?.get(master.id) || identity()
-    target.nodes[created].transform = delta.every((v, i) => v === identity()[i]) ? cloneValue(master.transform)
+    target.nodes[created].transform = delta.every((v, i) => v === identity()[i]) ? [...master.transform]
       : multiply(inverse(worldMatrix(target, parent)), multiply(delta, worldMatrix(source, master.id)))
     const list = target.nodes[parent]?.children || target.pages.find(page => page.id === parent)!.children
     list.splice(list.indexOf(created), 1)
@@ -158,13 +158,11 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
   // lets the kernel use the fresh copied node id as a unique template key.
   const clearKeyIds = new Set<string>()
   {
-    let sourceParents: ReturnType<typeof allParents> | undefined
     for (const root of content.roots) {
       const original = source.nodes[root]
       if (!original || original.component || original.componentSet) continue
-      sourceParents ??= allParents(source)
       let inside = false
-      for (let at = sourceParents.get(root); at && source.nodes[at]; at = sourceParents.get(at))
+      for (let at = parents.get(root); at && source.nodes[at]; at = parents.get(at))
         if (source.nodes[at].component) { inside = true; break }
       if (!inside) continue
       const stack = [root]
@@ -178,14 +176,23 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
       }
     }
   }
-  const animated = new Set((source.animations || []).flatMap(clip => clip.tracks.map(track => track.nodeId)))
+  const animated = new Set<string>()
+  for (const clip of source.animations ?? []) for (const track of clip.tracks)
+    if (rootSet.has(track.nodeId)) animated.add(track.nodeId)
+  let copiedConnector = false
+  const ownedNodes = options.ownedNodes === true
   for (const [id, value] of Object.entries(content.nodes)) {
-    const copy = cloneValue(value)
+    const inheritedBindings = ownedNodes
+      ? sketchInheritedCopyBindings.map(key => readSketchNodeBinding(source, value, key)) : undefined
+    const copy = ownedNodes ? value : cloneValue(value)
     remapReferences(copy, ids, source)
-    if(copy.connector)for(const endpoint of [copy.connector.from,copy.connector.to])if(endpoint.nodeId){
-      const n=source.nodes[endpoint.nodeId];if(n&&endpoint.anchor)endpoint.point=apply(worldMatrix(source,n.id,parents),{x:n.width*endpoint.anchor.x,y:n.height*endpoint.anchor.y})
-      if(ids.has(endpoint.nodeId))endpoint.nodeId=ids.get(endpoint.nodeId)!
-      else if(source.id!==target.id || options.page){delete endpoint.nodeId;delete endpoint.anchor}
+    if(copy.connector){
+      copiedConnector = true
+      for(const endpoint of [copy.connector.from,copy.connector.to])if(endpoint.nodeId){
+        const n=source.nodes[endpoint.nodeId];if(n&&endpoint.anchor)endpoint.point=apply(worldMatrix(source,n.id,parents),{x:n.width*endpoint.anchor.x,y:n.height*endpoint.anchor.y})
+        if(ids.has(endpoint.nodeId))endpoint.nodeId=ids.get(endpoint.nodeId)!
+        else if(source.id!==target.id || options.page){delete endpoint.nodeId;delete endpoint.anchor}
+      }
     }
     copy.id = ids.get(id)!
     copy.children = copy.children.map(child => ids.get(child)!)
@@ -193,17 +200,77 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
     if (copy.instanceOrigin) copy.instanceOrigin.owner = ids.get(copy.instanceOrigin.owner) || copy.instanceOrigin.owner
     // Clipboard roots are in world coordinates; an in-document duplicate keeps
     // the original parent coordinate system, including animated ancestors.
-    if (rootSet.has(id)) copy.transform = cloneValue(source.nodes[id].transform)
-    for (const key of sketchInheritedCopyBindings) {
-      const binding = readSketchNodeBinding(source, value, key)
-      if (binding !== undefined) setSketchNodeBinding(target, copy, key, binding)
+    if (rootSet.has(id)) copy.transform = [...source.nodes[id].transform]
+    for (let index = 0; index < sketchInheritedCopyBindings.length; index++) {
+      const binding = inheritedBindings
+        ? inheritedBindings[index]
+        : readSketchNodeBinding(source, value, sketchInheritedCopyBindings[index])
+      if (binding !== undefined) setSketchNodeBinding(target, copy, sketchInheritedCopyBindings[index], binding)
     }
     target.nodes[copy.id] = copy
   }
-  const targetParents = allParents(target)
+  let targetParents: Map<string, string> | undefined
+  const targetParentMap = () => targetParents ??= allParents(target)
   const sourcePageIds = new Set(source.pages.map(page => page.id))
   const targetPagesById = new Map(target.pages.map(page => [page.id, page]))
+  const matchesSourceParents = (id: string) => {
+    let at: string | undefined = id
+    for (; at && source.nodes[at]; at = parents.get(at)) {
+      const next = target.nodes[at], previous = source.nodes[at]
+      if (!next || !previous.transform.every((value, index) => Object.is(value, next.transform[index]))) return false
+    }
+    return !!at && sourcePageIds.has(at) && targetPagesById.has(at)
+  }
+  const targetWorld = (id: string) => !target.nodes[id] ? identity()
+    : source.id === target.id && matchesSourceParents(id)
+      ? worldMatrix(source, id, parents)
+      : worldMatrix(target, id, targetParentMap())
   const roots: string[] = [], reference = new Map<string, Matrix>()
+  const pendingLists = new Map<string[], { sourceId?: string; root: string }[]>()
+  const listMembers = content.roots.length > 8 ? new Map<string[], Set<string>>() : undefined
+  const containsRoot = (list: string[], id: string) => {
+    if (!listMembers) return list.includes(id)
+    let set = listMembers.get(list)
+    if (!set) listMembers.set(list, set = new Set(list))
+    return set.has(id)
+  }
+  const queueRoot = (list: string[], sourceId: string | undefined, root: string) => {
+    let entries = pendingLists.get(list)
+    if (!entries) pendingLists.set(list, entries = [])
+    entries.push({ sourceId, root })
+  }
+  const appendAll = (list: string[], values: readonly string[]) => {
+    for (let i = 0; i < values.length; i++) list.push(values[i])
+  }
+  const flushList = (list: string[]) => {
+    const entries = pendingLists.get(list)
+    if (!entries) return
+    pendingLists.delete(list)
+    const after = new Map<string, string[]>()
+    const missing: string[] = []
+    for (const entry of entries) {
+      if (entry.sourceId === undefined) missing.push(entry.root)
+      else {
+        const values = after.get(entry.sourceId)
+        if (values) values.push(entry.root)
+        else after.set(entry.sourceId, [entry.root])
+      }
+    }
+    if (!after.size) {
+      appendAll(list, missing)
+      return
+    }
+    const next: string[] = []
+    for (const item of list) {
+      const copies = after.get(item)
+      if (copies && siblingOffset === 0) next.push(...copies)
+      next.push(item)
+      if (copies && siblingOffset === 1) next.push(...copies)
+    }
+    next.push(...missing)
+    list.length = 0
+    appendAll(list, next)
+  }
   for (const id of content.roots) {
     const copied = ids.get(id)!, original = source.nodes[id]
     const parent = options.page || parents.get(id)!
@@ -216,26 +283,26 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
       (sourcePageIds.has(sourceParent) && targetPagesById.has(parent))
     let root: string = copied
     const parentNode = target.nodes[parent]
-    const copySet = original.component && !options.page ? owningComponentSet(target, parent, targetParents) : undefined
+    const copySet = original.component && !options.page ? owningComponentSet(target, parent, targetParentMap()) : undefined
     if (animated.has(id) && (options.wrapAnimated || options.transforms?.has(id)) && !copySet) {
       const wrapper = node('group', 0, 0, original.width, original.height)
       wrapper.name = `${original.name} · 运动位置`.slice(0, 200)
       wrapper.fills = []; wrapper.strokes = []; wrapper.effects = []; wrapper.blend = 'pass-through'
       wrapper.children = [copied]
       const sourceParentWorld = worldMatrix(source, sourceParent, parents)
-      wrapper.transform = unchanged && sameParentSpace ? identity() : multiply(inverse(worldMatrix(target, parent, targetParents)), multiply(transform, sourceParentWorld))
+      wrapper.transform = unchanged && sameParentSpace ? identity() : multiply(inverse(targetWorld(parent)), multiply(transform, sourceParentWorld))
       target.nodes[wrapper.id] = wrapper; root = wrapper.id
       reference.set(root, sourceParentWorld)
     } else {
       const sourceWorld = worldMatrix(source, id, parents)
-      target.nodes[copied].transform = unchanged && sameParentSpace ? cloneValue(original.transform)
-        : multiply(inverse(worldMatrix(target, parent, targetParents)), multiply(transform, sourceWorld))
+      target.nodes[copied].transform = unchanged && sameParentSpace ? [...original.transform]
+        : multiply(inverse(targetWorld(parent)), multiply(transform, sourceWorld))
       reference.set(root, sourceWorld)
     }
-    const at = options.page ? -1 : list.indexOf(id)
-    list.splice(at < 0 ? list.length : at + siblingOffset, 0, root)
+    queueRoot(list, options.page || !containsRoot(list, id) ? undefined : id, root)
     roots.push(root)
     if (!options.page && copySet && original.component && target.nodes[root]?.component) {
+      flushList(list)
       adoptDuplicatedVariant(target, copySet.id, id, root)
       const copy = target.nodes[root]
       if (unchanged && sameParentSpace) copy.transform[4] += original.width + 32
@@ -245,20 +312,23 @@ export function duplicateGraph(target: DesignDocument, content: GraphCopy,
       }
     }
   }
+  for (const list of [...pendingLists.keys()]) flushList(list)
   // Synchronize free (and newly detached) connector world endpoints to match
   // the copied connector's translated/transformed world pose so subsequent
   // `connectors::resolve` never snaps duplicated connectors back to the source.
-  const afterTargetParents = allParents(target)
-  for (const [origId, copiedId] of ids) {
-    const copy = target.nodes[copiedId]
-    if (!copy?.connector) continue
-    const beforeWorld = worldMatrix(source, origId, parents)
-    const afterWorld = worldMatrix(target, copiedId, afterTargetParents)
-    if (beforeWorld.every((v, i) => Math.abs(v - afterWorld[i]) <= 1e-9)) continue
-    const deltaWorld = multiply(afterWorld, inverse(beforeWorld))
-    for (const endpoint of [copy.connector.from, copy.connector.to]) {
-      if (!endpoint.nodeId) {
-        endpoint.point = apply(deltaWorld, endpoint.point)
+  if (copiedConnector) {
+    const afterTargetParents = allParents(target)
+    for (const [origId, copiedId] of ids) {
+      const copy = target.nodes[copiedId]
+      if (!copy?.connector) continue
+      const beforeWorld = worldMatrix(source, origId, parents)
+      const afterWorld = worldMatrix(target, copiedId, afterTargetParents)
+      if (beforeWorld.every((v, i) => Math.abs(v - afterWorld[i]) <= 1e-9)) continue
+      const deltaWorld = multiply(afterWorld, inverse(beforeWorld))
+      for (const endpoint of [copy.connector.from, copy.connector.to]) {
+        if (!endpoint.nodeId) {
+          endpoint.point = apply(deltaWorld, endpoint.point)
+        }
       }
     }
   }

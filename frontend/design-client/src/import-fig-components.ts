@@ -1643,16 +1643,31 @@ function applyUniformScaleOverrides(doc: DesignDocument, componentId: string, fa
         const s = { ...tpl.textStyle }
         s.letterSpacing = clamp(s.letterSpacing * factor, -1000, 1000)
         if (s.paragraphSpacing !== undefined) s.paragraphSpacing = clamp(s.paragraphSpacing * factor, 0, 10000)
-        if (s.paragraphIndent !== undefined) s.paragraphIndent = clamp(s.paragraphIndent * factor, 0, 10000)
+        if (s.paragraphIndent !== undefined) s.paragraphIndent = clamp(s.paragraphIndent * factor, -10000, 10000)
+        if (s.listSpacing !== undefined) s.listSpacing = clamp(s.listSpacing * factor, 0, 10000)
         if (s.lineHeightPixels !== undefined) s.lineHeightPixels = clamp(s.lineHeightPixels * factor, 0.1, 40960)
         entry.textStyle = s
       }
       if (!Object.hasOwn(entry, 'textRuns') && tpl.textRuns?.length) {
-        entry.textRuns = tpl.textRuns.map(run => ({
-          ...run,
-          ...(run.fontSize !== undefined ? { fontSize: clamp(run.fontSize * factor, 1, 4096) } : {}),
-          ...(run.letterSpacing !== undefined ? { letterSpacing: clamp(run.letterSpacing * factor, -1000, 1000) } : {}),
-        }))
+        entry.textRuns = tpl.textRuns.map(run => {
+          const p = run.paragraph
+          const paragraph = p ? (() => {
+            const minimumLineHeight = clamp(p.minimumLineHeight * factor, 0, 10000)
+            const maximumLineHeight = p.maximumLineHeight === 0 ? 0
+              : clamp(p.maximumLineHeight * factor, minimumLineHeight, 10000)
+            return {
+              ...p, minimumLineHeight, maximumLineHeight,
+              spacing: clamp(p.spacing * factor, 0, 10000),
+              indent: clamp(p.indent * factor, -10000, 10000),
+            }
+          })() : undefined
+          return {
+            ...run,
+            ...(run.fontSize !== undefined ? { fontSize: clamp(run.fontSize * factor, 1, 4096) } : {}),
+            ...(run.letterSpacing !== undefined ? { letterSpacing: clamp(run.letterSpacing * factor, -1000, 1000) } : {}),
+            ...(paragraph ? { paragraph } : {}),
+          }
+        })
       }
     }
     if (!Object.hasOwn(entry, 'radii') && tpl.radii.some(r => r > 0)) {
