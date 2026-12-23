@@ -354,6 +354,62 @@ fn negative_line_gap_hug_cross_axis_does_not_collapse() {
 }
 
 #[test]
+fn wrapped_hug_frame_measures_fill_height_child_from_current_height() {
+    let mut doc: Document = serde_json::from_value(serde_json::json!({
+        "schemaVersion": 1, "id": "d", "name": "d",
+        "pages": [{"id": "p", "name": "P", "background": "#ffffff", "children": ["f"]}],
+        "nodes": {
+            "f": {
+                "id": "f", "name": "Auto layout", "kind": "frame",
+                "width": 80.0, "height": 29.434059143066406,
+                "layout": {
+                    "mode": "horizontal", "wrap": true, "gap": 499.0,
+                    "lineGap": 12.0, "padding": [0.0, 0.0, 0.0, 0.0]
+                },
+                "sizing": {"width": "fixed", "height": "hug"},
+                "children": ["rect3", "rect4"]
+            },
+            "rect3": {
+                "id": "rect3", "name": "rect3", "kind": "rectangle",
+                "width": 33.44486618041992, "height": 19.43405914306641
+            },
+            "rect4": {
+                "id": "rect4", "name": "rect4", "kind": "rectangle",
+                "width": 33.44486618041992, "height": 29.434059143066406,
+                "transform": [-1.0, 0.0, 0.0, 1.0, 33.44486618041992, 0.0],
+                "sizing": {"width": "fixed", "height": "fill", "minHeight": 0.01}
+            }
+        }
+    }))
+    .unwrap();
+    let fonts = crate::font::Fonts::default();
+    resolve(&mut doc, &fonts).unwrap();
+    assert!((doc.nodes["f"].height - (19.43405914306641 + 12. + 29.434059143066406)).abs() < 1e-6);
+    assert!((doc.nodes["rect4"].height - 29.434059143066406).abs() < 1e-6);
+    let (x, y) = place_of(&doc, "rect4");
+    assert!((x - 0.).abs() < 1e-6 && (y - (19.43405914306641 + 12.)).abs() < 1e-6);
+    let settled = doc.clone();
+    resolve(&mut doc, &fonts).unwrap();
+    assert_eq!(doc, settled, "wrapped hug/fill solve remains idempotent");
+
+    let mut padded = settled;
+    padded
+        .nodes
+        .get_mut("f")
+        .unwrap()
+        .layout
+        .as_mut()
+        .unwrap()
+        .padding = [16.; 4];
+    resolve(&mut padded, &fonts).unwrap();
+    assert!(
+        (padded.nodes["f"].height - (19.43405914306641 + 12. + 29.434059143066406 + 32.)).abs()
+            < 1e-6
+    );
+    assert!((place_of(&padded, "rect4").1 - (16. + 19.43405914306641 + 12.)).abs() < 1e-6);
+}
+
+#[test]
 fn quarter_turn_relative_children_keep_visual_width_and_height_ratios() {
     for transform in [
         serde_json::json!([0., 1., -1., 0., 100., 50.]),

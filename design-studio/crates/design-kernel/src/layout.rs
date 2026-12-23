@@ -1414,6 +1414,9 @@ fn flex<F: TextMetrics>(
                 .any(|child| mode(&doc.nodes[child].sizing_value(), cross) == SizeMode::Fill)
         })
         .collect();
+    // A Hug cross axis has no definite line capacity to distribute: measure
+    // wrapped rows from current child extents instead of Fill minimums.
+    let hug_cross = hug_fill_cycle[cross] || mode(&sizing, cross) == SizeMode::Hug;
     let wrapped_cross_fill = lines.len() > 1
         && mode(&sizing, cross) != SizeMode::Hug
         && !relative_axes[cross]
@@ -1424,7 +1427,7 @@ fn flex<F: TextMetrics>(
         .iter()
         .enumerate()
         .map(|(row, line)| {
-            let row_fills = wrapped_cross_fill && fill_lines[row];
+            let row_fills = wrapped_cross_fill && fill_lines[row] && !hug_cross;
             let sketch_hug_row_has_non_fill = sketch_hug_cross
                 && line
                     .iter()
