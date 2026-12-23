@@ -40,7 +40,7 @@ function validTool(tool) {
  * All design validation, transactions and actual mutations belong to that backend.
  */
 export class DesignMcpServer {
-  constructor({ backend, input = process.stdin, output = process.stdout, diagnostics = process.stderr, limits = {}, instructions, artifactCount, designPrompts = true, responseSink }) {
+  constructor({ backend, input = process.stdin, output = process.stdout, diagnostics = process.stderr, limits = {}, instructions, artifactCount, designPrompts = true, responseSink, artifactStore }) {
     if (!backend || typeof backend.listTools !== 'function' || typeof backend.callTool !== 'function') {
       throw new TypeError('A real design operation backend is required')
     }
@@ -55,7 +55,8 @@ export class DesignMcpServer {
     for (const [name, value] of Object.entries(this.limits)) {
       if (!Number.isSafeInteger(value) || value < 1) throw new TypeError(`Invalid limit: ${name}`)
     }
-    this.artifacts = new ArtifactResources({ maxArtifacts: artifactCount, maxResponseBytes: this.limits.messageBytes })
+    this.artifacts = artifactStore ?? new ArtifactResources({ maxArtifacts: artifactCount, maxResponseBytes: this.limits.messageBytes })
+    this.ownsArtifacts = artifactStore === undefined
     this.phase = 'new'
     this.era = 'undecided'
     this.activeWork = new Set()
@@ -433,7 +434,7 @@ export class DesignMcpServer {
     this.requests.clear()
     this.activeWork.clear()
     this.pendingBytes = 0; this.heavyRequests = 0
-    this.artifacts.clear()
+    if (this.ownsArtifacts) this.artifacts.clear()
     try { await this.backend.close?.() } catch { this.log('Backend close failed') }
     // Do not wait indefinitely for a client that stopped reading stdout.
     let timer

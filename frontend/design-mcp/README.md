@@ -43,13 +43,15 @@ Start Codex with the current session variables already present. This example for
 
 ## Explicit protocol compatibility
 
-The adapter implements two explicit stdio modes. Legacy mode keeps the **2025-11-25** handshake: `initialize`, then `notifications/initialized`, followed by ordinary requests. Its negotiated version remains `2025-11-25`; clients unable to support it should disconnect.
+The stdio adapter and the loopback Streamable HTTP adapter implement two explicit protocol eras. Legacy mode keeps the **2025-11-25** handshake: `initialize`, then `notifications/initialized`, followed by ordinary requests. Its negotiated version remains `2025-11-25`; clients unable to support it should disconnect.
 
 The added modern mode uses the **2026-07-28** identifier from `src/modern-protocol.mjs`. Each request carries `params._meta["io.modelcontextprotocol/protocolVersion"]: "2026-07-28"` and an object at `params._meta["io.modelcontextprotocol/clientCapabilities"]`; metadata is validated per request and never grants access. `server/discover` is a backend-free discovery route. Modern mode does not use `initialize` or `ping`, and a stdio connection cannot mix the two eras. Modern results add `resultType: "complete"` and server metadata; catalog/resource responses use `ttlMs: 0` and `cacheScope: "private"`. The implementation and its tests are not a claim of universal current-client compatibility or official certification.
 
+On loopback Streamable HTTP, a legacy `initialize` POST creates a distinct `Mcp-Session-Id`; subsequent requests send it with the negotiated `MCP-Protocol-Version`, `GET` opens one notification stream and `DELETE` ends the session. Modern HTTP is stateless per the 2026-07-28 transport: `server/discover` and every other modern POST work without `initialize` or `Mcp-Session-Id`, and no session ID is minted or required. Standard `MCP-Protocol-Version`, `Mcp-Method` and `Mcp-Name` headers are validated against the body; missing or mismatched headers receive HTTP `400` / JSON-RPC `-32020`, unsupported versions receive HTTP `400` / `-32022`, and unknown modern methods receive HTTP `404` / `-32601`. Modern requests run in one bounded listener-wide authorization context (one shared export-resource store, up to 32 concurrent POSTs) rather than a protocol session; legacy sessions keep separate stores and the eight-session limit. Both are still behind the loopback Host/Origin checks and `Authorization: Bearer` grant, and both clear state on terminal revocation.
+
 Both modes implement `tools/list`, `tools/call`, `resources/list`, `resources/read`, empty `resources/templates/list`, `prompts/list`, `prompts/get`, `notifications/cancelled`, EOF and signal shutdown. Tools/results use JSON Schema 2020-12-compatible schema metadata from the real registry; the shared API validates the actual published schema vocabulary and native model. Modern export links are explicit resource handles and are omitted from `resources/list`; legacy mode retains its export listing. Both retain the same bounded process-local cache and terminal revocation boundary.
 
-Not advertised: HTTP, remote access, resource subscriptions, list-change notifications, sampling, elicitation, tasks, arbitrary code execution or a server-side AI model. Catalogs are bounded and returned whole; invented catalog cursors are rejected. Actual node/context query pagination belongs to the shared API with its revision-bound cursors.
+Not advertised: resource subscriptions, list-change notifications, sampling, elicitation, tasks, arbitrary code execution or a server-side AI model. Catalogs are bounded and returned whole; invented catalog cursors are rejected. Actual node/context query pagination belongs to the shared API with its revision-bound cursors.
 
 No third-party SDK or install step is required. The existing repository `.mjs` / `node:test` convention is used. There is no dependency lockfile to drift and no official SDK-conformance-certification claim.
 
@@ -192,8 +194,9 @@ cd frontend/design-mcp
 npm run check
 npm test                 # protocol, subprocess and loopback HTTP contracts
 npm run test:integration # real temporary Unix sockets + spawned stdio CLI
-npm run test:modern      # production modern-protocol dispatch with test backends
+npm run test:modern      # production modern-protocol + loopback HTTP dispatch with test backends
 npm run test:modern:official # requires MCP_OFFICIAL_SDK_ROOT; actual SDK/stdio, fixture backend
+npm run test:modern:http     # requires MCP_OFFICIAL_SDK_ROOT; actual SDK/HTTP, fixture backend
 cd ../design-client
 node_modules/.bin/vitest run src/automation/mcp-e2e.test.ts
 ```
@@ -202,12 +205,12 @@ Real-Editor tests use existing WASM/font setup: native node creation, layout/tex
 
 The ordinary integration suite creates real temporary Unix sockets and a stdio CLI subprocess against a deterministic bridge fixture; it does not launch Electron or a real Editor/SQLite backend. Official-SDK stdio tests are separate and skip when `MCP_OFFICIAL_SDK_ROOT` is absent; a skip is not acceptance. [Local test commands](../../testing/README.md) · Historical validation
 
-Run both official SDK suites with a temporary dependency directory from `frontend/design-mcp`. They exercise auto negotiation, pinned modern, and legacy stdio against the protocol fixture and the production desktop bridge with a deterministic editor fixture. [Official SDK 2.4.0](https://github.com/modelcontextprotocol/typescript-sdk/releases/tag/v2.4.0)
+Run the official SDK suites with a temporary dependency directory from `frontend/design-mcp`. They exercise auto negotiation, pinned modern, and legacy stdio against the protocol fixture and the production desktop bridge with a deterministic editor fixture, plus Streamable HTTP auto/pinned-modern/legacy against the loopback HTTP adapter and a deterministic fixture backend. [Official SDK 2.4.0](https://github.com/modelcontextprotocol/typescript-sdk/releases/tag/v2.4.0)
 
 ```sh
 sdk_root="$(mktemp -d)"
 npm install --prefix "$sdk_root" --ignore-scripts --save-exact @modelcontextprotocol/client@2.4.0
-MCP_OFFICIAL_SDK_ROOT="$sdk_root" node --test test/modern-official-stdio.test.mjs test/modern-official-sdk.test.mjs
+MCP_OFFICIAL_SDK_ROOT="$sdk_root" node --test test/modern-official-stdio.test.mjs test/modern-official-sdk.test.mjs test/modern-official-http.test.mjs
 ```
 
 ### Reproduce the original example
