@@ -107,16 +107,17 @@ import { editSketchPrototype, isSketchPrototypeEdit, sketchPrototypeEditIds, typ
 import { editSketchStack, isSketchStackCommand, sketchStackCommandIds, type SketchStackCommand } from './sketch-stack-commands'
 import { fitSelectedBounds, fitSelectionWithHandles, fitSketchTopLevelFrameBounds, worldToScreen, zoomAt, zoomStep, type CanvasCamera } from './canvas-camera'
 import { animateCanvasCamera } from './canvas-camera-animation'
+export { cancelCanvasCameraAnimation } from './canvas-camera-animation'
 import { recordSketchCanvasPosition, takeSketchCanvasPosition } from './sketch-zoom-back'
 import { jumpFrame, stepSketchFrame, jumpPage, jumpToNode, selectedTopLevelFrameBounds } from './canvas-navigation'
 import { togglePrototypeTab } from './prototype-chrome'
-import { allParents, around, apply, bounds, boxPoints, inverse, multiply, scene, unionBounds, worldMatrix, type SceneEntry } from './geometry'
+import { allParents, around, apply, bounds, boxPoints, hiddenActiveMaskSelectionEntry, intersectBounds, inverse, multiply, scene, unionBounds, worldMatrix, type SceneEntry } from './geometry'
 import { selectionMemberCorners, selectionOutlineMembers, sharedRotationFrame } from './selection-outline'
 import { selectionHandles } from './selection-handles'
 import { SELECTION_HANDLE_PX } from './selection-blue'
 import { selectionChromeChipWidth } from './canvas-measurements'
 import { selectionSizeLabel } from './selection-size-label'
-import { selectionParentBounds } from './canvas-view'
+import { selectionLocalBounds, selectionParentBounds } from './canvas-view'
 import { selectionPivotWorld, selectionRotationCenterWorld } from './selection-pivot'
 import { sketchAutoPin } from './sketch-auto-pin'
 import { syncSketchUnpinnedAxes } from './layout-constraints'
@@ -124,6 +125,9 @@ import { swapSelectionPaints, toggleSketchPaintVisibility } from './sketch-paint
 import { canFitFrameContents, editableFrameCrop, frameCropPatches } from './selection-properties'
 import { interfacePreference, type UiMode } from './interface-preference'
 import { figmaDevMode } from './figma-dev-mode'
+import { isActiveSiblingMask } from './mask-crop'
+import { hasSketchSmartLayout } from './page-edit-scope'
+import { SKETCH_RULER_SIZE } from './sketch-layout-metrics'
 import { interactivePath } from './selection-hierarchy'
 import { applySelectionUnwrap, applySelectionWrap, configureSelectionWrapper, prepareSelectionUnwrap, prepareSelectionWrap } from './commands/selection-command'
 import {querySelection,type SelectionQuery} from './selection-queries'
@@ -306,7 +310,15 @@ export function selectionCameraBox(editor: Editor): Bounds | undefined {
   if (!ids.length) return
   const selected = new Set(ids)
   const entries = editor.entries().filter(entry => selected.has(entry.id))
-  const sceneBox = entries.length ? unionBounds(entries.map(entry => entry.bounds)) : undefined
+  if (entries.length < selected.size) {
+    const found = new Set(entries.map(entry => entry.id))
+    for (const id of ids) {
+      if (found.has(id)) continue
+      const entry = hiddenActiveMaskSelectionEntry(editor.state.doc, editor.state.page, id, parents)
+      if (entry) { entries.push(entry); found.add(id) }
+    }
+  }
+  const sceneBox = entries.length ? unionBounds(entries.map(entry => entryFitBounds(editor.state.doc, entry))) : undefined
   const directBoxes = ids.flatMap(id => {
     const box = nodeWorldBox(editor, id, parents)
     return box ? [box] : []
@@ -350,12 +362,51 @@ function sketchToolbarInset(mode: UiMode) {
   if (!canvas || !header) return 0
   return Math.max(0, header.getBoundingClientRect().bottom - canvas.getBoundingClientRect().top)
 }
+/** A mask group's visible region is clipped to its active sibling mask.
+ * Scene/group bounds intentionally retain clipped-away overflow for hit tests,
+ * so camera fitting intersects the clipped siblings instead. */
+function maskedGroupVisibleLocalBounds(doc: DesignDocument, id: string): Bounds | null {
+  const node = doc.nodes[id]
+  if (!node || node.kind !== 'group' || node.booleanOperation || hasSketchSmartLayout(doc, node)) return null
+  let mask: Bounds | undefined, result: Bounds | undefined, hasMask = false
+  for (const childId of node.children) {
+    const child = doc.nodes[childId]
+    if (!child) continue
+    if (isActiveSiblingMask(child)) {
+      mask = bounds(boxPoints(selectionLocalBounds(doc, child.id)).map(point => apply(child.transform, point)))
+      hasMask = true
+      if (child.visible) result = result ? unionBounds([result, mask]) : mask
+      continue
+    }
+    if (child.maskChain === 'break') mask = undefined
+    if (!child.visible) continue
+    let box: Bounds | null = bounds(boxPoints(selectionLocalBounds(doc, child.id)).map(point => apply(child.transform, point)))
+    if (mask) box = intersectBounds(box, mask)
+    if (box) result = result ? unionBounds([result, box]) : box
+  }
+  return hasMask && result ? result : null
+}
+
+function fitSelectionLocalBounds(doc: DesignDocument, id: string): Bounds {
+  return maskedGroupVisibleLocalBounds(doc, id) ?? selectionLocalBounds(doc, id)
+}
+
+function entryFitBounds(doc: DesignDocument, entry: SceneEntry): Bounds {
+  const local = maskedGroupVisibleLocalBounds(doc, entry.id)
+  return local ? bounds(boxPoints(local).map(point => apply(entry.matrix, point))) : entry.bounds
+}
+
 function fitSelectionCorners(doc: DesignDocument, selected: readonly SceneEntry[]) {
   const spatial = selected.some(entry => [entry.id, ...entry.ancestors].some(id =>
     doc.nodes[id]?.spatial?.pose?.visible || doc.nodes[id]?.spatial?.preserve3d))
-  const oriented = spatial ? null : selected.length === 1
-    ? selectionMemberCorners(doc, selected[0].id, selected[0].matrix)
-    : sharedRotationFrame(selectionOutlineMembers(doc, selected))?.corners
+  let oriented: Point[] | null = null
+  if (!spatial && selected.length === 1) {
+    const entry = selected[0], local = fitSelectionLocalBounds(doc, entry.id)
+    oriented = entry.matrix.every(Number.isFinite) && [local.x, local.y, local.width, local.height].every(Number.isFinite)
+      ? boxPoints(local).map(point => apply(entry.matrix, point)) : null
+  } else if (!spatial) {
+    oriented = sharedRotationFrame(selectionOutlineMembers(doc, selected))?.corners ?? null
+  }
   return oriented ?? boxPoints(unionBounds(selected.map(entry => entry.bounds)))
 }
 function fitFigmaEditorCamera(editor: Editor, box: Bounds, size: { width: number; height: number }, selected: readonly SceneEntry[]) {
@@ -397,8 +448,9 @@ function fitSketchEditorSelection(editor: Editor, box: Bounds, size: { width: nu
   const rect = canvas?.getBoundingClientRect()
   if (!canvas || !window || !rect?.width || !rect.height) return view
 
-  const x = Math.max(0, -rect.left)
-  const y = Math.max(0, -rect.top, toolbarInset)
+  const ruler = editor.state.rulers ? SKETCH_RULER_SIZE : 0
+  const x = Math.max(0, -rect.left) + ruler
+  const y = Math.max(0, -rect.top, toolbarInset + ruler)
   const vertical = canvas.querySelector('.canvas-scrollbar.vertical')?.getBoundingClientRect()
   const horizontal = canvas.querySelector('.canvas-scrollbar.horizontal')?.getBoundingClientRect()
   const right = Math.min(size.width, window.innerWidth - rect.left, vertical?.width ? vertical.left - rect.left : Infinity)
@@ -437,8 +489,18 @@ export function fitEditorCamera(editor: Editor, size: { width: number; height: n
   const sceneEntries = editor.entries()
   const visibleSelection = onlySelection ? scene(editor.state.doc, editor.state.page, undefined, true).filter(entry => selected.has(entry.id)) : []
   const entries = onlySelection ? visibleSelection : sceneEntries.filter(entry => entry.depth === 0)
+  if (onlySelection) {
+    const found = new Set(entries.map(entry => entry.id))
+    for (const id of selected) {
+      if (found.has(id)) continue
+      const entry = hiddenActiveMaskSelectionEntry(editor.state.doc, editor.state.page, id)
+      if (entry) { entries.push(entry); found.add(id) }
+    }
+  }
   if (!entries.length) return
-  const box = unionBounds(entries.map(entry => entry.bounds))
+  const box = onlySelection
+    ? unionBounds(entries.map(entry => entryFitBounds(editor.state.doc, entry)))
+    : unionBounds(entries.map(entry => entry.bounds))
   const apply = (target: CanvasCamera) => {
     if (onlySelection) {
       // A tiny backdrop can sample far outside its geometry. Keep its three-radius

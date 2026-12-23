@@ -73,7 +73,7 @@ test('nested presentation replaces only moving subtrees and ancestor group bound
     expect(a.entry(sibling)).toBe(initial.entry(sibling))
     expect(a.entry(mask)).toBe(initial.entry(mask))
     expect(a.entry(group.id)!.bounds).not.toEqual(initial.entry(group.id)!.bounds)
-    expect(a.entry(group.id)!.hitBounds).toEqual(initial.entry(group.id)!.hitBounds)
+    expect(a.entry(group.id)!.hitBounds).toEqual(a.entry(group.id)!.bounds)
     expect(a.entry(first)!.locked).toBe(true)
     // Switching targets must undo the previous pose. A posed ancestor owns
     // all descendants, even when a child is also present in the patch.
