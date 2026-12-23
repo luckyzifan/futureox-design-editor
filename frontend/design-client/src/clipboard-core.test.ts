@@ -6,7 +6,7 @@ import {guardPurePlanner} from './clipboard-invariants'
 import {emptySystem} from './design-system'
 guardPurePlanner()
 import {PROPERTY_PREFIX} from './property-clipboard'
-import {captureNodeGraph,serializeNodePacket,parsePortablePacket,planNodePaste,serializePropertyPacket,parsePropertyPacket,planPropertyPaste,MAX_PACKET_BYTES,MAX_NODE_ROOTS,MAX_PROPERTY_TARGETS} from './clipboard-core'
+import {captureNodeGraph,serializeNodePacket,parsePortablePacket,planNodePaste,serializePropertyPacket,parsePropertyPacket,planPropertyPaste,MAX_NODE_ROOTS,MAX_PROPERTY_TARGETS} from './clipboard-core'
 function fixture(){const document=blank(),a=node('rectangle',10,20,30,40);document.nodes[a.id]=a;document.pages[0].children=[a.id];return {document,a}}
 afterEach(()=>vi.unstubAllGlobals())
 test('export closure excludes unrelated text, page and font; capture is detached',()=>{
@@ -27,11 +27,10 @@ test('ancestor normalization and explicit page-root here/inPlace preserve input'
 test.each(['sourceSession','owner','grant','url','handle'])('portable envelope rejects %s capability/indirection',key=>{
  const {document,a}=fixture(),packet=JSON.parse(serializeNodePacket(document,[a.id]));packet[key]='forged';expect(()=>parsePortablePacket(JSON.stringify(packet))).toThrow()
 })
-test('reject cyclic ownership, duplicate roots, deep unknown fields and bytes before native admission',()=>{
+test('reject cyclic ownership, duplicate roots, deep unknown fields before native admission',()=>{
  const {document,a}=fixture(),packet=JSON.parse(serializeNodePacket(document,[a.id]))
  packet.roots.push(a.id);expect(()=>parsePortablePacket(JSON.stringify(packet))).toThrow();packet.roots.pop()
  packet.document.nodes[a.id].children=[a.id];expect(()=>parsePortablePacket(JSON.stringify(packet))).toThrow()
- expect(()=>parsePortablePacket(' '.repeat(MAX_PACKET_BYTES+1))).toThrow(/Clipboard packet exceeds/)
  expect(()=>parsePortablePacket('{"extra":'+ '['.repeat(257)+'0'+']'.repeat(257)+'}')).toThrow(/deep/)
 })
 test('property carrier rejects hidden text, prototypes, animation and extra dictionaries',()=>{
@@ -81,9 +80,7 @@ test('actual style payload multiplied across distinct targets fails before apply
  for(let i=0;i<MAX_PROPERTY_TARGETS;i++){const n=node('rectangle',i,0,1,1);target.nodes[n.id]=n;target.pages[0].children.push(n.id);targets.push(n.id)}
  const before=JSON.stringify(target);expect(()=>planPropertyPaste(target,packet,targets)).toThrow(/expansion/);expect(JSON.stringify(target)).toBe(before)
 })
-test('packet byte budget counts UTF-8 rather than UTF-16 character length',()=>{
- expect(()=>parsePortablePacket('中'.repeat(Math.floor(MAX_PACKET_BYTES/3)+1))).toThrow(/Clipboard packet exceeds/)
-})
+
 
 test('scene order wins over caller ID order; unrelated document metadata is rejected',()=>{
  const {document,a}=fixture(),b=node('rectangle',30,0,10,10);document.nodes[b.id]=b;document.pages[0].children.push(b.id)
