@@ -306,6 +306,7 @@ pub enum MaskChain {
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "kebab-case")]
 pub enum CornerStyle {
+    Rounded,
     Angled,
     InsideSquare,
     InsideArc,

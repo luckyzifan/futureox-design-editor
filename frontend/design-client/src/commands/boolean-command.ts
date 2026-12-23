@@ -130,7 +130,9 @@ export function prepareBooleanCreate(doc: DesignDocument, ids: readonly string[]
   wrapper.booleanOperation = options.operation
   // Scene children are bottom-to-top. Figma semantics: only subtract takes the
   // bottom base style; union/intersect/exclude inherit the front-most operand.
-  const styleSourceId = options.operation === 'subtract' ? wrap.ids[0] : wrap.ids[wrap.ids.length - 1]
+  // Sketch 2026.4.2 booleans always inherit the bottom operand's style.
+  const styleSourceId = uiMode === 'sketch' || options.operation === 'subtract'
+    ? wrap.ids[0] : wrap.ids[wrap.ids.length - 1]
   const source = doc.nodes[styleSourceId]
   const parents = allParents(doc)
   wrapper.fills = bakePaintsForTarget(doc, wrap.parent, parents, source, source.fills, wrapper)

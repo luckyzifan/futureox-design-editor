@@ -23,18 +23,44 @@ const labels = ['左上', '右上', '右下', '左下'] as const
 function changeCornerStyle(node: DesignNode, corner: number, next: CornerStyle | 'rounded' | 'smooth') {
   const base = node.cornerStyle ?? null
   const styles: NonNullable<DesignNode['cornerStyles']> = node.cornerStyles
-    ? [...node.cornerStyles] : [base, base, base, base]
-  const shape: CornerStyle | null = next === 'rounded' || next === 'smooth' ? null : next
-  styles[corner] = shape
-  if (next === 'smooth') {
-    node.smoothing = node.smoothing > 0 ? node.smoothing : 0.6
-  } else if (next === 'rounded') {
-    node.smoothing = 0
+    ? [...node.cornerStyles]
+    : [base, base, base, base]
+  if (next === 'rounded') {
+    styles[corner] = 'rounded'
+    if (styles.every(style => style === 'rounded' || (style === null && node.smoothing === 0))) {
+      delete node.cornerStyles
+      delete node.cornerStyle
+      node.smoothing = 0
+      return
+    }
+    node.cornerStyles = styles
+    if (styles.every(style => style !== null)) node.smoothing = 0
+    return
   }
-  if (styles.every(s => s === shape)) {
+  if (next === 'smooth') {
+    if (node.smoothing === 0) {
+      // Preserve currently rounded corners while making only the chosen corner
+      // smooth; otherwise raising global smoothing would change all four.
+      for (let i = 0; i < 4; i++) {
+        if (i !== corner && (styles[i] === null || styles[i] === 'rounded')) styles[i] = 'rounded'
+      }
+      node.smoothing = 0.6
+    }
+    styles[corner] = null
+    if (styles.every(style => style === null)) {
+      delete node.cornerStyles
+      delete node.cornerStyle
+    } else {
+      node.cornerStyles = styles
+      delete node.cornerStyle
+    }
+    return
+  }
+  styles[corner] = next
+  if (styles.every(style => style === next)) {
     delete node.cornerStyles
-    if (shape) { node.cornerStyle = shape; node.smoothing = 0 }
-    else delete node.cornerStyle
+    node.cornerStyle = next
+    node.smoothing = 0
   } else {
     node.cornerStyles = styles
   }
@@ -168,7 +194,8 @@ export function SketchCornerControls({ node, update, unitDescription, unitScale 
         {styles.map(([key, english, chinese]) => {
           if (key === 'auto') return null
           const currentRaw = node.cornerStyles ? node.cornerStyles[activeMenu.index] : node.cornerStyle ?? null
-          const currentKey = currentRaw ?? (node.smoothing > 0 ? 'smooth' : 'rounded')
+          const currentKey = currentRaw === 'rounded' ? 'rounded'
+            : currentRaw ?? (node.smoothing > 0 ? 'smooth' : 'rounded')
           const name = en ? english : chinese
           return <button key={key} role="menuitem" aria-label={name} type="button"
             onClick={() => {

@@ -149,7 +149,21 @@ export function quadTransformPatch(node: DesignNode, quad: Quad): Partial<Design
   }
 }
 
+/** Drag one corner while its opposite corner moves symmetrically about the
+ * quad center. That keeps the layer an affine parallelogram, so single-corner
+ * Sketch Transform drags can skew/scale frames, groups, text, images and
+ * rounded or gradient shapes instead of dead-ending in the perspective path. */
 export function movedQuad(quad: Quad, index: number, point: Point): Quad {
-  return quad.map((corner, at) => at === index ? point : corner) as unknown as Quad
+  if (index < 0 || index > 3 || !Number.isFinite(point.x) || !Number.isFinite(point.y)) {
+    return quad.map(corner => ({ ...corner })) as unknown as Quad
+  }
+  const opposite = (index + 2) % 4
+  const dx = point.x - quad[index].x
+  const dy = point.y - quad[index].y
+  return quad.map((corner, at) => {
+    if (at === index) return { x: point.x, y: point.y }
+    if (at === opposite) return { x: corner.x - dx, y: corner.y - dy }
+    return { x: corner.x, y: corner.y }
+  }) as unknown as Quad
 }
 

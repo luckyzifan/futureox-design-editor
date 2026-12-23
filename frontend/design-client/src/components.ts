@@ -58,6 +58,7 @@ export const overrideFields = [
   'cornerStyles',
   'autoCorners',
   'smoothing',
+  'sketchFade',
   'arc',
   'cornerRadius',
   'constrainProportions',
@@ -329,6 +330,35 @@ export function setOverride(
 ) {
   editInstance(d, owner, (i) => {
     i.overrides[key] = { ...i.overrides[key], ...cloneValue(values) }
+  })
+}
+
+/** Read the authored override record for one materialized instance descendant. */
+export function instanceOverrideFields(d: DesignDocument, childId: string): Record<string, unknown> | undefined {
+  const origin = d.nodes[childId]?.instanceOrigin
+  if (!origin) return
+  return d.nodes[origin.owner]?.instance?.overrides[origin.key]
+}
+
+/** Edit only the override record; the kernel rematerializes inherited fields
+ * instead of freezing resolved values back into a new diff. */
+export function editInstanceOverride(
+  d: DesignDocument,
+  childId: string,
+  edit: (fields: Record<string, unknown>) => void,
+) {
+  const origin = d.nodes[childId]?.instanceOrigin
+  if (!origin) return
+  const owner = d.nodes[origin.owner]
+  if (!owner?.instance) return
+  editInstance(d, origin.owner, (instance) => {
+    const next = { ...(instance.overrides[origin.key] ?? {}) }
+    edit(next)
+    if (Object.keys(next).length) {
+      instance.overrides[origin.key] = next
+      if (d.schemaVersion < 38 && ['sketchFade', 'strokeWeights', 'cornerStyle', 'cornerStyles', 'autoCorners']
+        .some(key => Object.hasOwn(next, key))) d.schemaVersion = 38 as DesignDocument['schemaVersion']
+    } else delete instance.overrides[origin.key]
   })
 }
 

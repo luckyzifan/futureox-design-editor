@@ -44,6 +44,10 @@ export function sketchFrameContentPatches(
     transform: patch.transform ?? frame.transform,
     width, height, sizing: patch.sizing ?? frame.sizing,
   })
+  const stack = frame.layout?.mode === 'horizontal' || frame.layout?.mode === 'vertical'
+  const padding = frame.layout?.padding
+  const capacityX = stack && padding ? width - padding[1] - padding[3] : width
+  const capacityY = stack && padding ? height - padding[0] - padding[2] : height
   for (const childId of frame.children) {
     const child = doc.nodes[childId]
     if (!child?.sizing) continue
@@ -51,13 +55,16 @@ export function sketchFrameContentPatches(
     const heightRelative = child.sizing.height === 'relative'
     if (!widthRelative && !heightRelative) continue
     const sizing = { ...child.sizing }
-    if (widthRelative) {
-      sizing.width = 'fixed'
-      delete sizing.widthRatio
+    // Keep the child's resolved size while preserving its relative mode by
+    // rebasing the ratio onto the new frame span/capacity. Converting to fixed
+    // here would permanently destroy responsive sizing.
+    if (widthRelative && width !== frame.width) {
+      const ratio = capacityX > 0 ? child.width / capacityX : NaN
+      if (Number.isFinite(ratio) && ratio >= 0 && ratio <= 100) sizing.widthRatio = ratio
     }
-    if (heightRelative) {
-      sizing.height = 'fixed'
-      delete sizing.heightRatio
+    if (heightRelative && height !== frame.height) {
+      const ratio = capacityY > 0 ? child.height / capacityY : NaN
+      if (Number.isFinite(ratio) && ratio >= 0 && ratio <= 100) sizing.heightRatio = ratio
     }
     patches[childId] = { ...patches[childId], sizing }
   }

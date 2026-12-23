@@ -90,11 +90,12 @@ function bounded(value: unknown): SketchDefaultStyle | null {
   if (record.fontSize !== undefined &&
       (typeof record.fontSize !== 'number' || !Number.isFinite(record.fontSize) || record.fontSize < 1 || record.fontSize > 4096)) return null
   if (record.textStyle !== undefined && !validTextStyle(record.textStyle)) return null
-  const cornerStyles = ['angled', 'inside-square', 'inside-arc'] as const
-  const cornerStyle = cornerStyles.includes(record.cornerStyle as typeof cornerStyles[number])
+  const cornerStyleValues = ['angled', 'inside-square', 'inside-arc'] as const
+  const perCornerValues = ['rounded', ...cornerStyleValues] as const
+  const cornerStyle = cornerStyleValues.includes(record.cornerStyle as typeof cornerStyleValues[number])
     ? record.cornerStyle as DesignNode['cornerStyle'] : undefined
   const perCorner = Array.isArray(record.cornerStyles) && record.cornerStyles.length === 4 &&
-    record.cornerStyles.every(style => style === null || cornerStyles.includes(style as typeof cornerStyles[number]))
+    record.cornerStyles.every(style => style === null || perCornerValues.includes(style as typeof perCornerValues[number]))
     ? record.cornerStyles as NonNullable<DesignNode['cornerStyles']> : undefined
   const smoothing = typeof record.smoothing === 'number' && Number.isFinite(record.smoothing) && record.smoothing >= 0 && record.smoothing <= 100
     ? record.smoothing : 0

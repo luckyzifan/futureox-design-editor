@@ -1,6 +1,6 @@
 import { selectionLocalBounds, selectionParentBounds } from './canvas-view'
 import type { Editor } from './engine'
-import { canAutoPinChild, inferPins } from './layout-constraints'
+import { canAutoPinChild, inferPins, syncSketchUnpinnedAxes } from './layout-constraints'
 import type { Bounds, Constraints } from './model'
 
 type PinEdit = [id: string, pins: Constraints | undefined]
@@ -34,6 +34,7 @@ export function sketchAutoPin(editor: Editor, mode: 'selection' | 'contents') {
     for (const [id, pins] of updates) {
       if (pins) draft.nodes[id].constraints = { ...pins }
       else delete draft.nodes[id].constraints
+      syncSketchUnpinnedAxes(draft.nodes[id])
     }
   })
   // A second Shift+A restores the exact prior pins for the same selection.
