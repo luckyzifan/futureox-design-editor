@@ -6,7 +6,7 @@ import {
   assertPluginSource, missingPluginSource, parsePluginManifest, pluginBundleFromSources, pluginEntryFlavor,
   pluginEntrySourcePaths, pluginSourceUnsupported, pluginUiLimitBytes, pluginUiPaths, pluginUiSourcePaths, type PluginBundle,
 } from './manifest'
-import { buildSketchPluginBundle, isSketchBundleSourceFile, isSketchPluginManifest } from './sketch-plugin'
+import { buildSketchPluginBundle, isSketchBundleSourceFile, isSketchPluginManifest, sketchRepositoryManifest, assertSketchRepositoryIdentity } from './sketch-plugin'
 import { admitSketchBundleResource, createSketchDebugSourceMapBudget, sketchBundleResourceName } from './sketch-resources'
 import { crc32Update } from '../../shared/checksums'
 
@@ -229,7 +229,8 @@ function decodeArchive(bytes: Uint8Array, compile?: CompileTypeScript): PluginBu
   const topManifests = manifests.filter(path => path.split('/').length === topDepth)
   if (topManifests.length !== 1)
     throw new PluginApiError('invalid_manifest', 'The archive must contain one manifest.json')
-  const manifestPath = topManifests[0]
+  const outerManifest = topManifests[0]
+  const manifestPath = sketchRepositoryManifest(manifests, outerManifest)
   const manifestBytes = files.get(manifestPath)!
   if (manifestBytes.byteLength > PLUGIN_LIMITS.manifestBytes)
     throw new PluginApiError('plugin_too_large', 'manifest.json is too large')
@@ -240,6 +241,14 @@ function decodeArchive(bytes: Uint8Array, compile?: CompileTypeScript): PluginBu
   } catch (error) {
     if (error instanceof PluginApiError) throw error
     throw invalidPluginManifestJson(manifestPath)
+  }
+  if (manifestPath !== outerManifest) {
+    const original = files.get(outerManifest)!
+    if (original.byteLength > PLUGIN_LIMITS.manifestBytes) throw new PluginApiError('plugin_too_large', 'manifest.json is too large')
+    let sourceManifest: unknown
+    try { sourceManifest = JSON.parse(textFile(original, 'manifest.json')) }
+    catch (error) { if (error instanceof PluginApiError) throw error; throw invalidPluginManifestJson(outerManifest) }
+    assertSketchRepositoryIdentity(sourceManifest, rawManifest)
   }
   if (isSketchPluginManifest(rawManifest, manifestPath)) {
     const sketchFiles = new Map<string, string>()
