@@ -11,6 +11,7 @@ import { createSnapshotParentFinder } from './document-tree'
 import { createPluginLayoutTracker } from './plugin-draft-layout'
 import { sketchTextFragments } from './sketch-text-fragments'
 import { readSketchBoundTextStyle, readSketchLegacyTextStyles } from './sketch-legacy-text-styles'
+import { readSketchSharedStyles } from './sketch-shared-styles'
 import { buildPluginPromptRequest, type PluginPromptRequest, type PluginPromptResult, type PluginPromptJob, type PluginSystemFontFace, type PluginSystemFonts, type PluginFontJob, type PluginExportJob, type PluginUiState, type PluginCodegenSection, type PluginCodegenOutput, type PluginCodegenTarget } from './session-jobs'
 export type { PluginPromptFormField, PluginPromptRequest, PluginPromptResult, PluginPromptJob, PluginSystemFontFace, PluginSystemFonts, PluginFontJob, PluginExportJob, PluginUiState, PluginCodegenSection, PluginCodegenOutput, PluginCodegenTarget } from './session-jobs'
 import { requireSketchTextSpacing, sketchTextSpacing, sketchTextSpacingExtension, sketchTextSpacingStyle } from './sketch-text-spacing'
@@ -2400,9 +2401,10 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
         queueInstanceOverride: params => { ensureRoom(); const command: Command = { type: 'sketchInstanceOverride', params }; previewDraftOps(compile([...commands, command], currentPageId())); commands.push(command); markCommandsDirty() },
       })
       if (sketchOverride.handled) return sketchOverride.value
-      if (op === 'readSketchTextSharedStyle' || op === 'readSketchLegacyTextStyles') {
+      if (op === 'readSketchTextSharedStyle' || op === 'readSketchLegacyTextStyles' || op === 'readSketchSharedStyles') {
         if (!options.sketchCompatibility) throw new PluginApiError('unsupported_api', 'Available only to the local Sketch plugin adapter')
         const doc = stagedView().document
+        if (op === 'readSketchSharedStyles') return readSketchSharedStyles(doc)
         return op === 'readSketchLegacyTextStyles' ? readSketchLegacyTextStyles(doc) : readSketchBoundTextStyle(doc, shortText(body.id, 'id', 80))
       }
       const sketchTextBaseline = handleSketchTextBaselineHostOp(op, body, { sketchCompatibility: options.sketchCompatibility === true, stagedDocument: () => stagedView().document, requireDesignWrite, ensureRoom, queueTextResult })

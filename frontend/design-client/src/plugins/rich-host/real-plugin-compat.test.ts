@@ -376,9 +376,14 @@ describe('real Figma and Sketch plugin compatibility', () => {
       expect(toggled.closeMessage).toBe('')
       expect(toggled.notifications).toContain('Paddy automation: disabled ❌')
     } finally { toggled.close() }
-    const selection = await openPlugin(editor(), bundle, { command: 'SelectionChanged.finish' })
-    expect(selection.closed).toBe(true)
-    selection.close()
+    expect(bundle.manifest.commands.map(command => command.command)).toEqual([
+      'promptToApplyPadding', 'autoApplyPadding', 'applySpacing', 'toggleAutomaticUpdating',
+    ])
+    expect(bundle.sketchSelectionFinished).toEqual([
+      'promptToApplyPadding', 'autoApplyPadding', 'applySpacing', 'toggleAutomaticUpdating',
+    ])
+    await expect(openPlugin(editor(), bundle, { command: 'SelectionChanged.finish' }))
+      .rejects.toMatchObject({ code: 'unsupported_api', message: expect.stringContaining('SelectionChanged') })
     await expect(openPlugin(editor(), bundle, { command: 'promptToApplyPadding' }))
       .rejects.toThrow(/getStringFromUser prompts are unavailable/)
   })

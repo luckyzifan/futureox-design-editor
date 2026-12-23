@@ -198,4 +198,83 @@ export const SKETCH_STYLE_SOURCE = `
       },
     })
   }
+
+  function makeSketchSharedStyleView(info) {
+    if (info.styleType === 'Text') {
+      const value = info.value && typeof info.value === 'object' ? info.value : {}
+      const view = {}
+      if (typeof value.fontSize === 'number') view.fontSize = value.fontSize
+      if (typeof value.fontId === 'string') view.fontFamily = value.fontId
+      if (typeof value.weight === 'number') view.fontWeight = value.weight
+      if (typeof value.letterSpacing === 'number') view.kerning = value.letterSpacing
+      if (typeof value.lineHeight === 'number') view.lineHeight = value.lineHeight
+      if (typeof value.color === 'string') view.textColor = value.color
+      if (typeof value.align === 'string') {
+        view.alignment = value.align === 'center' ? 'center' : value.align === 'end' ? 'right' : value.align === 'justify' ? 'justify' : 'left'
+      }
+      return view
+    }
+    const shadows = []
+    const innerShadows = []
+    const blurs = []
+    const effects = Array.isArray(info.effects) ? info.effects : []
+    for (let i = 0; i < effects.length; i++) {
+      const effect = effects[i]
+      if (!effect || typeof effect !== 'object') continue
+      if (effect.type === 'DROP_SHADOW' || effect.type === 'INNER_SHADOW') {
+        const color = effect.color && typeof effect.color === 'object' ? effect.color : { r: 0, g: 0, b: 0, a: 1 }
+        const item = {
+          color: rgbaToSketchHex(color, typeof color.a === 'number' ? color.a : 1),
+          isInnerShadow: effect.type === 'INNER_SHADOW',
+          enabled: effect.visible !== false,
+          x: effect.offset && typeof effect.offset.x === 'number' ? effect.offset.x : 0,
+          y: effect.offset && typeof effect.offset.y === 'number' ? effect.offset.y : 0,
+          blur: typeof effect.radius === 'number' ? effect.radius : 0,
+          spread: typeof effect.spread === 'number' ? effect.spread : 0,
+        }
+        ;(effect.type === 'INNER_SHADOW' ? innerShadows : shadows).push(item)
+      } else if (effect.type === 'LAYER_BLUR' || effect.type === 'BACKGROUND_BLUR') {
+        blurs.push({
+          enabled: effect.visible !== false,
+          radius: typeof effect.radius === 'number' ? effect.radius : 0,
+          blurType: effect.type === 'BACKGROUND_BLUR' ? 'Background' : 'Gaussian',
+        })
+      }
+    }
+    const borders = (Array.isArray(info.borders) ? info.borders : []).map(function (border) {
+      const item = figmaFillsToSketch([border])[0]
+      item.thickness = typeof border.thickness === 'number' ? border.thickness : 1
+      return item
+    })
+    return {
+      fills: figmaFillsToSketch(Array.isArray(info.fills) ? info.fills : []),
+      borders: borders,
+      shadows: shadows,
+      innerShadows: innerShadows,
+      blurs: blurs,
+    }
+  }
+
+  function makeSketchSharedStyles(records) {
+    const list = Array.isArray(records) ? records : []
+    return list.map(function (info) {
+      if (!info || typeof info !== 'object' || typeof info.id !== 'string') return null
+      const style = Object.freeze(makeSketchSharedStyleView(info))
+      return Object.freeze({
+        id: info.id,
+        name: typeof info.name === 'string' ? info.name : info.id,
+        styleType: info.styleType === 'Text' ? 'Text' : 'Layer',
+        style: style,
+        getAllInstancesLayers: function () {
+          const ids = Array.isArray(info.layerIds) ? info.layerIds : []
+          const out = []
+          for (let i = 0; i < ids.length; i++) {
+            const found = figma.getNodeById(ids[i])
+            if (found) out.push(wrapLayer(found))
+          }
+          return out
+        },
+      })
+    }).filter(Boolean)
+  }
 `
