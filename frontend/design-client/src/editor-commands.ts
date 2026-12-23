@@ -288,6 +288,44 @@ export function resolveDesktopEditorCommand(name: string): EditorCommand | undef
 const copiedPackets = new WeakMap<Editor, string>()
 const pendingClipboardWrites = new WeakMap<Editor, Promise<void>>()
 const clipboardWriteSequence = new WeakMap<Editor, number>()
+const clipboardWriteAbort = new WeakMap<Editor, AbortController>()
+function beginClipboardWrite(editor: Editor) {
+  const sequence = (clipboardWriteSequence.get(editor) ?? 0) + 1
+  clipboardWriteSequence.set(editor, sequence)
+  clipboardWriteAbort.get(editor)?.abort()
+  const controller = new AbortController()
+  clipboardWriteAbort.set(editor, controller)
+  return { sequence, signal: controller.signal }
+}
+function cancelableClipboard<T>(promise: Promise<T>, signal: AbortSignal): Promise<T | undefined> {
+  if (signal.aborted) {
+    void promise.then(() => undefined, () => undefined)
+    return Promise.resolve(undefined)
+  }
+  return new Promise<T | undefined>((resolve, reject) => {
+    let settled = false
+    const onAbort = () => {
+      if (settled) return
+      settled = true
+      resolve(undefined)
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      value => {
+        if (settled) return
+        settled = true
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      error => {
+        if (settled) return
+        settled = true
+        signal.removeEventListener('abort', onAbort)
+        reject(error)
+      },
+    )
+  })
+}
 function packet(document: DesignDocument) { return JSON.stringify({ format:'forma-nodes', version:1, document, roots:document.pages[0].children }) }
 function finiteBox(box: Bounds | undefined): box is Bounds {
   return !!box && [box.x, box.y, box.width, box.height].every(Number.isFinite) && box.width > 0 && box.height > 0
@@ -1061,6 +1099,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
         editor.notify(interfacePreference.getSnapshot().locale === 'en' ? 'No text in selection' : '所选图层中没有文字')
         return
       }
+      beginClipboardWrite(editor)
       const native = desktopBridge()?.clipboard
       if (native) {
         const res = await native.write({ text })
@@ -1122,6 +1161,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       if (!ids.length) throw Error('请选择图层')
       const text = ids.map(id => `futureox-design:${editor.state.doc.id}?node-id=${encodeURIComponent(id)}`).join('\n')
       if (text.length > 4096) throw Error('链接过长')
+      beginClipboardWrite(editor)
       const native = desktopBridge()?.clipboard
       if (native) {
         const result = await native.write({ text })
@@ -1136,8 +1176,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       if(editor.state.selection.length!==1)throw Error('请选择一个来源图层')
       const kind:PropertyKind=command==='copy-properties'?'all':command.slice(5) as PropertyKind
       const text=copyProperties(editor.state.doc,editor.state.selection[0],kind);assertSize(text)
-      const writeSeq = (clipboardWriteSequence.get(editor) ?? 0) + 1
-      clipboardWriteSequence.set(editor, writeSeq)
+      beginClipboardWrite(editor)
       copiedPackets.delete(editor)
       const native=desktopBridge()?.clipboard
       if(native){const result=await native.write({text});if(result.status!=='ok')throw Error(result.status==='cancelled'?'复制已取消':result.message)}
@@ -1211,17 +1250,23 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
     }
     if (command === 'sketch-copy-css') {
       if (interfacePreference.getSnapshot().uiMode === 'sketch' && editor.state.selection.length) {
+        const { sequence, signal } = beginClipboardWrite(editor)
         const { copySelectionAsset } = await import('./clipboard-export')
-        await copySelectionAsset(editor, 'css')
-        action.result(ActionOutcome.observed)
+        if (clipboardWriteSequence.get(editor) === sequence && !signal.aborted) {
+          await copySelectionAsset(editor, 'css', signal)
+          if (clipboardWriteSequence.get(editor) === sequence) action.result(ActionOutcome.observed)
+        }
       }
       return
     }
     if (command === 'copy-as-css') {
       if (editor.state.selection.length) {
+        const { sequence, signal } = beginClipboardWrite(editor)
         const { copySelectionAsset } = await import('./clipboard-export')
-        await copySelectionAsset(editor, 'css')
-        action.result(ActionOutcome.observed)
+        if (clipboardWriteSequence.get(editor) === sequence && !signal.aborted) {
+          await copySelectionAsset(editor, 'css', signal)
+          if (clipboardWriteSequence.get(editor) === sequence) action.result(ActionOutcome.observed)
+        }
       }
       return
     }
@@ -1232,9 +1277,12 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
           : command === 'copy-as-html' ? 'html'
             : command === 'copy-as-tailwind' ? 'tailwind'
               : command === 'copy-as-swiftui' ? 'swiftui' : 'compose'
+      const { sequence, signal } = beginClipboardWrite(editor)
       const { copySelectionAsset } = await import('./clipboard-export')
-      await copySelectionAsset(editor, format)
-      action.result(ActionOutcome.observed)
+      if (clipboardWriteSequence.get(editor) === sequence && !signal.aborted) {
+        await copySelectionAsset(editor, format, signal)
+        if (clipboardWriteSequence.get(editor) === sequence) action.result(ActionOutcome.observed)
+      }
       return
     }
     if (command === 'copy' || command === 'cut') {
@@ -1254,13 +1302,18 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       const representationPage = exportedSnapshot?.page ?? copyPage
       const representationSelection = exportedSnapshot?.selection ?? copySelection
       const plainText = copySelection.map(id => { const n = copyDoc.nodes[id]; return n?.kind === 'text' ? n.text : n?.name || '' }).join('\n')
-      const writeSeq = (clipboardWriteSequence.get(editor) ?? 0) + 1
-      clipboardWriteSequence.set(editor, writeSeq)
+      const { sequence: writeSeq, signal } = beginClipboardWrite(editor)
       const writeClipboard = async () => {
         let externalAssets: { svg?: string; image?: string } = {}
-        const { renderSketchClipboardRepresentations } = await import('./clipboard-export')
-        externalAssets = await renderSketchClipboardRepresentations(representationDoc, representationPage, representationSelection)
+        const { renderSketchClipboardRepresentations, cancelClipboardAsset } = await import('./clipboard-export')
+        if (signal.aborted || clipboardWriteSequence.get(editor) !== writeSeq) return
+        cancelClipboardAsset(editor)
+        externalAssets = await cancelableClipboard(
+          renderSketchClipboardRepresentations(representationDoc, representationPage, representationSelection, signal),
+          signal,
+        ) ?? {}
         if (command === 'cut' && !current()) throw new Error('复制期间选择已变化，原图层已保留')
+        if (signal.aborted || clipboardWriteSequence.get(editor) !== writeSeq) return
         // Keep combined clipboard payload under the 32 MiB host limit; internal `forma` always wins.
         const encoder = new TextEncoder()
         const baseBytes = encoder.encode(forma).byteLength + encoder.encode(plainText).byteLength
@@ -1289,6 +1342,7 @@ export async function dispatchEditorCommand(editor: Editor, command: EditorComma
       action.result(command === 'copy' ? ActionOutcome.observed : ActionOutcome.unchanged)
       if (command === 'cut') {
         if (!current()) throw new Error('复制期间选择已变化，原图层已保留')
+        if (signal.aborted || clipboardWriteSequence.get(editor) !== writeSeq) return
         const version = editor.state.version
         editor.remove()
         action.result(editor.state.version !== version ? ActionOutcome.committed : ActionOutcome.unchanged)
