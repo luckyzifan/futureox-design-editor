@@ -1,4 +1,5 @@
 import { allParents } from '../../geometry'
+import { projectedIds, projectedNode } from '../../immutable-document'
 import type { DesignDocument } from '../../model'
 
 type SnapshotTopology = {
@@ -17,7 +18,10 @@ function lookupParent(doc: DesignDocument, id: string, { parents, pages }: Snaps
 export function collectParents(doc: DesignDocument): Map<string, string> {
   const parents = new Map<string, string>()
   for (const page of doc.pages) for (const id of page.children) parents.set(id, page.id)
-  for (const item of Object.values(doc.nodes)) for (const id of item.children) parents.set(id, item.id)
+  for (const nodeId of projectedIds(doc)) {
+    const item = projectedNode(doc, nodeId)
+    for (const id of item.children) parents.set(id, item.id)
+  }
   return parents
 }
 

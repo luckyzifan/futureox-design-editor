@@ -1,5 +1,6 @@
 import type { DesignDocument, DesignNode } from '../../model'
-import { equalValue } from '../../document-patch'
+import { documentTransitionNodeIds, equalValue } from '../../document-patch'
+import { hasProjectedNode, hasSharedRoster, pagedDocument, projectedChanges, projectedIds, projectedNode, projectedOrder, tableIdentity } from '../../immutable-document'
 import { figmaType } from './node-type'
 
 export type PluginNodeChange =
@@ -39,12 +40,26 @@ function changedProperties(previous: DesignNode, next: DesignNode) {
   return properties
 }
 
-function subtreeRoots(ids: string[], nodes: DesignDocument['nodes']) {
+function subtreeRoots(ids: string[], childrenOf: (id: string) => readonly string[]) {
   const roots = new Set(ids)
   for (const id of ids) {
-    for (const child of nodes[id].children) roots.delete(child)
+    for (const child of childrenOf(id)) roots.delete(child)
   }
   return roots
+}
+
+function changedIds(previous: DesignDocument, next: DesignDocument): Iterable<string> {
+  const witnessed = documentTransitionNodeIds(previous, next)
+  if (witnessed) return witnessed
+  if (hasSharedRoster(previous, next)) return projectedChanges(previous, next) ?? []
+  const ids = new Set<string>()
+  for (const id of projectedIds(next)) {
+    if (!hasProjectedNode(previous, id) || projectedNode(previous, id) !== projectedNode(next, id)) ids.add(id)
+  }
+  for (const id of projectedIds(previous)) {
+    if (!hasProjectedNode(next, id)) ids.add(id)
+  }
+  return ids
 }
 
 /** Diff immutable authored snapshots only when a plugin listens to documentchange. */
@@ -55,7 +70,37 @@ export function pluginDocumentChanges(previous: DesignDocument, next: DesignDocu
     if (documentChanges.length < LIMIT) documentChanges.push(change)
     else truncated = true
   }
-  if (previous.nodes !== next.nodes) {
+  if (pagedDocument(previous) || pagedDocument(next)) {
+    if (tableIdentity(previous) !== tableIdentity(next)) {
+      const present: string[] = []
+      const removed = new Set<string>()
+      const seen = new Set<string>()
+      for (const id of changedIds(previous, next)) {
+        if (seen.has(id)) continue
+        seen.add(id)
+        if (hasProjectedNode(next, id)) present.push(id)
+        else if (hasProjectedNode(previous, id)) removed.add(id)
+      }
+      const created: string[] = []
+      for (const id of projectedOrder(next, present)) {
+        const before = hasProjectedNode(previous, id) ? projectedNode(previous, id) : undefined
+        const after = projectedNode(next, id)
+        if (before === after) continue
+        if (!before) created.push(id)
+        else {
+          const properties = changedProperties(before, after)
+          if (properties.length) {
+            record({ type: 'PROPERTY_CHANGE', id, properties })
+            if (truncated) return { documentChanges, truncated: true }
+          }
+        }
+      }
+      const deleted = projectedOrder(previous, [...removed])
+      for (const id of subtreeRoots(created, id => projectedNode(next, id).children)) record({ type: 'CREATE', id })
+      for (const id of subtreeRoots(deleted, id => projectedNode(previous, id).children))
+        record({ type: 'DELETE', id, nodeType: figmaType(projectedNode(previous, id)) })
+    }
+  } else if (previous.nodes !== next.nodes) {
     const created: string[] = []
     const deleted: string[] = []
     for (const id in next.nodes) {
@@ -74,8 +119,8 @@ export function pluginDocumentChanges(previous: DesignDocument, next: DesignDocu
     for (const id in previous.nodes) {
       if (!next.nodes[id]) deleted.push(id)
     }
-    for (const id of subtreeRoots(created, next.nodes)) record({ type: 'CREATE', id })
-    for (const id of subtreeRoots(deleted, previous.nodes))
+    for (const id of subtreeRoots(created, id => next.nodes[id].children)) record({ type: 'CREATE', id })
+    for (const id of subtreeRoots(deleted, id => previous.nodes[id].children))
       record({ type: 'DELETE', id, nodeType: figmaType(previous.nodes[id]) })
   }
   const previousStyles = previous.designSystem?.styles

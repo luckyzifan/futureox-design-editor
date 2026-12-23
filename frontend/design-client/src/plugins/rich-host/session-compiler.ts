@@ -3,6 +3,7 @@ import { collectParents } from './document-tree'
 import { requireSketchTextSpacing, sketchTextSpacingStyle } from './sketch-text-spacing'
 import { parseEllipseArc, relativeMatrix, withRotation } from './figma-geometry'
 import { multiply, translate } from '../../geometry'
+import { projectedIds, projectedNode } from '../../immutable-document'
 import { defaultLayout, defaultSizing, defaultTextStyle, stroke, LAYOUT_GAP_LIMIT, type AutoLayout, type Constraints, type DesignDocument, type DesignNode, type Effect, type Kind, type Matrix, type Paint, type Sizing, type Stroke, type TextRun, type TextStyle } from '../../model'
 import { supportsIndividualStrokes } from '../../schema-features'
 import { FIGMA_ARROW_STROKE_CAPS, applyLineHeightStyle, letterSpacingOf, parseFigmaGridTracks, parseFigmaTextCase, resizeTrackList, type StrokeStylePrefs } from './figma-session-values'
@@ -93,7 +94,8 @@ const CREATE_SIZE: Partial<Record<Kind, [number, number]>> = {
 const FIGMA_TO_ALIGN: Record<string, Constraints['horizontal']> = { MIN: 'start', CENTER: 'center', MAX: 'end', STRETCH: 'stretch', SCALE: 'scale' }
 export function documentNeedsDerivedLayout(doc: DesignDocument): boolean {
   if (Object.keys(doc.designSystem?.variables ?? {}).length) return true
-  for (const node of Object.values(doc.nodes)) {
+  for (const id of projectedIds(doc)) {
+    const node = projectedNode(doc, id)
     if (node.kind === 'text') return true
     if (node.layout && node.layout.mode !== 'none') return true
     if (node.sizing && (node.sizing.width === 'hug' || node.sizing.height === 'hug' ||
@@ -276,7 +278,7 @@ export function createCommandCompiler({
     }
   }
   function fromDocument(id: string, doc: DesignDocument = currentDoc()): Working {
-    const node = doc.nodes[id]
+    const node = projectedNode(doc, id)
     if (!node) throw new PluginApiError('not_found', 'Node does not exist')
     return workingFromNode(id, node)
   }
@@ -311,7 +313,7 @@ export function createCommandCompiler({
       if (!blend) throw new PluginApiError('unsupported_api', `Blend mode ${String(value)} is not available`)
       patch.blend = blend
     } else if (key === 'fills') {
-      working.fills = mapNodeFills(value, images, nodeId, working.fills, figmaDocumentColorSpace(currentDoc()), variableId => colorVariableAlphas(currentDoc(), variableCommands ?? commands, variableId, nodeId, figmaDocumentColorSpace(currentDoc())), nodeId ? currentDoc().nodes[nodeId]?.bindings : undefined)
+      working.fills = mapNodeFills(value, images, nodeId, working.fills, figmaDocumentColorSpace(currentDoc()), variableId => colorVariableAlphas(currentDoc(), variableCommands ?? commands, variableId, nodeId, figmaDocumentColorSpace(currentDoc())), nodeId ? projectedNode(currentDoc(), nodeId)?.bindings : undefined)
       patch.fills = working.fills
       if (working.kind === 'text' && working.textRuns?.length) {
         working.textRuns = working.textRuns.map(run => { const { color: _color, ...rest } = run; return rest })
@@ -395,7 +397,7 @@ export function createCommandCompiler({
       patch.smoothing = working.smoothing
     } else if (key === 'strokeTopWeight' || key === 'strokeRightWeight' || key === 'strokeBottomWeight' || key === 'strokeLeftWeight') {
       const index = { strokeTopWeight: 0, strokeRightWeight: 1, strokeBottomWeight: 2, strokeLeftWeight: 3 }[key]
-      const current = nodeId ? currentDoc().nodes[nodeId] : undefined
+      const current = nodeId ? projectedNode(currentDoc(), nodeId) : undefined
       if ((current && !supportsIndividualStrokes(current)) || (!current && !['rectangle', 'frame', 'section'].includes(working.kind)))
         throw new PluginApiError('invalid_kind', `${key} is only available on rectangles, frames, and sections without a vector network`)
       const base = working.strokes[0]?.width ?? working.strokePrefs.weight ?? 1
@@ -705,13 +707,13 @@ export function createCommandCompiler({
     const parentById = collectParents(doc)
     const childOrder = createFigmaChildOrder(doc, id => synthetic.has(id))
     const groupRemaining = new Map<string, Set<string>>()
-    const kindOf = (nodeId: string): Kind | undefined => synthetic.get(nodeId)?.kind ?? doc.nodes[nodeId]?.kind
+    const kindOf = (nodeId: string): Kind | undefined => synthetic.get(nodeId)?.kind ?? projectedNode(doc, nodeId)?.kind
     const parentLayoutModeOf = (nodeId: string): AutoLayout['mode'] | null => {
       const parentId = parentById.get(nodeId)
       if (!parentId) return null
       const pendingParent = synthetic.get(parentId)
       if (pendingParent) return pendingParent.layout?.mode ?? null
-      return doc.nodes[parentId]?.layout?.mode ?? null
+      return projectedNode(doc, parentId)?.layout?.mode ?? null
     }
     let page = pageId
     for (let listIndex = 0; listIndex < list.length; listIndex++) {
