@@ -119,7 +119,8 @@ import { commitPendingEdits, pendingOperationEpoch, registerPendingEdit, pending
 import { MemoizedViewControls } from './ViewControls'
 import { CanvasTextEditor } from './TextEditor'
 import { clearLiveTextGeometry, setLiveTextGeometry } from './live-text-geometry'
-import { createBox, localClockwiseAfter, resizeAnchorPoint, resizeBasisIsAxisAligned, resizeInBasis, resizeSnapEnd, SKETCH_POINT_SNAP_STEPS, snapLocalClockwise, snapMove, selectionLocalBounds, selectionChromeLocalBounds, vectorPointSnaps, type LiveGeometryPatch, type ResizeDimensionMatch } from './canvas-view'
+import { createBox, localClockwiseAfter, resizeAnchorPoint, resizeBasisIsAxisAligned, resizeInBasis, resizeSnapEnd, SKETCH_POINT_SNAP_STEPS, snapLocalClockwise, snapMove, selectionLocalBounds, selectionParentBounds, selectionChromeLocalBounds, vectorPointSnaps, type LiveGeometryPatch, type ResizeDimensionMatch } from './canvas-view'
+import { figmaConstraintGuideSegments } from './figma-constraint-guides'
 import { fitBounds, fitSelectedBounds, isNativePinch, revealInView, screenToWorld, worldToScreen, zoomAt, zoomStep, type CanvasCamera } from './canvas-camera'
 import { WheelCameraGesture, WheelModifierHistory } from './wheel-camera-gesture'
 import { PenPriority, TouchContacts, decidePointerDown, pairCentroid, pinchCamera, pointerKind } from './pointer-gestures'
@@ -5201,7 +5202,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
         } else { d.scaleFactor = undefined; d.scaleAnchorWorld = undefined }
       }
       if (d.kind === 'resize' || d.kind === 'scale') moveGuides = visual.guides
-      if (d.kind === 'rotate') d.rotationDegrees = visual.degrees
+      if (d.kind === 'rotate') {
+        d.moved = dragThresholdPassed(d.screen, pointerScreen, !!d.moved)
+        d.rotationDegrees = visual.degrees
+      }
       // Keep the direction cursor on the captured host for the whole gesture.
       publishGestureCursor(d, transform, p)
     }
@@ -6926,20 +6930,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
                 if (!parent || parent.kind !== 'frame') return null
                 const parentEntry = chromeScene.entry(parent.id)
                 if (!parentEntry) return null
-                const pMinX = parentEntry.bounds.x, pMaxX = parentEntry.bounds.x + parentEntry.bounds.width
-                const pMinY = parentEntry.bounds.y, pMaxY = parentEntry.bounds.y + parentEntry.bounds.height
-                const cMinX = entry.bounds.x, cMaxX = entry.bounds.x + entry.bounds.width
-                const cMinY = entry.bounds.y, cMaxY = entry.bounds.y + entry.bounds.height
-                const cMidX = (cMinX + cMaxX) / 2, cMidY = (cMinY + cMaxY) / 2
-                const h = chromeDocument.nodes[entry.id]?.constraints?.horizontal || 'start'
-                const v = chromeDocument.nodes[entry.id]?.constraints?.vertical || 'start'
-                const segments: { key: string; x1: number; y1: number; x2: number; y2: number; axis: string }[] = []
-                if (h === 'start' || h === 'stretch' || h === 'scale') segments.push({ key: 'h-left', x1: pMinX, y1: cMidY, x2: cMinX, y2: cMidY, axis: h })
-                if (h === 'end' || h === 'stretch' || h === 'scale') segments.push({ key: 'h-right', x1: cMaxX, y1: cMidY, x2: pMaxX, y2: cMidY, axis: h })
-                if (h === 'center') segments.push({ key: 'h-center', x1: (pMinX + pMaxX) / 2, y1: Math.min(pMinY, cMinY), x2: (pMinX + pMaxX) / 2, y2: Math.max(pMaxY, cMaxY), axis: h })
-                if (v === 'start' || v === 'stretch' || v === 'scale') segments.push({ key: 'v-top', x1: cMidX, y1: pMinY, x2: cMidX, y2: cMinY, axis: v })
-                if (v === 'end' || v === 'stretch' || v === 'scale') segments.push({ key: 'v-bottom', x1: cMidX, y1: cMaxY, x2: cMidX, y2: pMaxY, axis: v })
-                if (v === 'center') segments.push({ key: 'v-center', x1: Math.min(pMinX, cMinX), y1: (pMinY + pMaxY) / 2, x2: Math.max(pMaxX, cMaxX), y2: (pMinY + pMaxY) / 2, axis: v })
+                const segments = figmaConstraintGuideSegments(
+                  { width: parent.width, height: parent.height, matrix: parentEntry.matrix },
+                  selectionParentBounds(chromeDocument, entry.id),
+                  chromeDocument.nodes[entry.id]?.constraints,
+                )
                 if (!segments.length) return null
                 return <g data-testid="figma-constraint-guides" pointerEvents="none" fill="none">
                   {segments.map(seg => (

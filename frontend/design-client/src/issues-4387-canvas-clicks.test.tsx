@@ -61,6 +61,26 @@ async function flushFrames() {
   })
 }
 
+test('#5427 rotating a frame child and releasing near the start keeps the child selected', async () => {
+  const parent = node('frame', 80, 60, 360, 280)
+  const child = node('rectangle', 100, 80, 100, 70)
+  parent.children = [child.id]
+  await render([parent, child], [parent.id])
+  await act(async () => editor.select([child.id]))
+  const handle = mount.querySelector<SVGElement>('[data-testid="rotate-corner-2"]')!
+  expect(handle).toBeTruthy()
+  const anchor = { x: Number(handle.getAttribute('data-anchor-x')), y: Number(handle.getAttribute('data-anchor-y')) }
+  await act(async () => pointer('pointerdown', anchor.x, anchor.y, {}, handle))
+  await act(async () => pointer('pointermove', anchor.x + 80, anchor.y + 100))
+  await flushFrames()
+  const back = { x: anchor.x + 1, y: anchor.y }
+  await act(async () => pointer('pointermove', back.x, back.y))
+  await flushFrames()
+  await act(async () => pointer('pointerup', back.x, back.y))
+  expect(editor.state.selection).toEqual([child.id])
+  expect(editor.interactionActive).toBe(false)
+})
+
 test('#4387 Figma rotation hotspot swallows neither a blank click nor an intentional rotation drag', async () => {
   const shape = node('rectangle', 100, 100, 80, 60)
   const before = await render([shape])
