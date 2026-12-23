@@ -953,7 +953,7 @@ impl Fonts {
             .cloned()
             .collect();
         if !missing.is_empty() {
-            let mut second = index.name_table_candidates(&missing);
+            let mut second = index.name_table_candidates_indexed(&missing);
             second.sort_by_key(|(name, _)| priority(name));
             installed += self.install_source_candidates_mode(second, platform_fallback);
         }
@@ -984,7 +984,7 @@ impl Fonts {
             .collect();
         if !missing.is_empty() {
             installed += self.install_source_candidates_mode(
-                index.name_table_candidates(&missing),
+                index.name_table_candidates_indexed(&missing),
                 platform_fallback,
             );
         }
@@ -1385,7 +1385,7 @@ fn pick_regular_system_fallback(
         let compact = compact_font_name(family);
         let mut candidates = index.candidates(&wanted);
         if candidates.is_empty() {
-            candidates = index.name_table_candidates(&wanted);
+            candidates = index.name_table_candidates_indexed(&wanted);
         }
         let mut best: Option<(u8, u16, Arc<Vec<u8>>, u32)> = None;
         for (_, path) in candidates {
