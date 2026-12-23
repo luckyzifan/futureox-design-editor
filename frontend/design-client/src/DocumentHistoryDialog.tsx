@@ -881,7 +881,7 @@ function VisualRevisionCompare({
     }).then((result) => {
       if (!controller.signal.aborted) setPixelDiff({ status: 'ready', result })
     }).catch((error: unknown) => {
-      if (!controller.signal.aborted) setPixelDiff({ status: 'error', message: error instanceof Error ? error.message : '' })
+      if (!controller.signal.aborted) setPixelDiff({ status: 'error', message: error instanceof Error ? error.message : String(error) })
     })
     return () => controller.abort()
   }, [mode, fromDoc, toDoc, activePageId, fromPageId, toPageId, geometry])

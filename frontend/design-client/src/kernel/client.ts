@@ -44,6 +44,7 @@ import { isOptInFlagEnabled } from './render-flag-policy'
 import { compiledKernelModule, kernelModuleShareDescriptor } from './module'
 import { subscribeDesktopMemoryPressure } from './memory-pressure'
 import { clearVerifiedBundledFontCache } from '../bundled-import-fonts'
+import { clearBundledKernelFontCache } from './kernel-resources'
 import { certifiedKernelModuleSha256, postKernelModuleShare } from './module-sharing'
 import { retireWorker } from './retired-worker'
 import { GPU_CONTENTION_FALLBACK_MESSAGE, isSessionGpuUnavailable, markSessionGpuUnavailable } from './cpu-fallback'
@@ -847,6 +848,7 @@ export class KernelClient {
     this.stopMemoryPressure = subscribeDesktopMemoryPressure(desktopHost?.memory, () => {
       this.releaseRetainedDocument()
       clearVerifiedBundledFontCache()
+      clearBundledKernelFontCache()
     })
   }
   get fatalError(): Error | undefined {

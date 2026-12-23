@@ -83,3 +83,32 @@ test('failed bounded font read aborts its lease and cannot publish after WASM co
   await Promise.resolve()
   expect(publish).not.toHaveBeenCalled()
 })
+
+test('preview pixel renders share one bundled default-font download and retry after failure', async () => {
+  vi.resetModules()
+  const { clearBundledKernelFontCache, loadBundledKernelFont, rememberInjectedKernelFont } =
+    await import('./kernel-resources')
+  let finish!: (response: Response) => void
+  const fetchFont = vi.fn(() => new Promise<Response>(resolve => { finish = resolve }))
+  const first = loadBundledKernelFont(fetchFont)
+  const second = loadBundledKernelFont(fetchFont)
+  expect(first).toBe(second)
+  expect(fetchFont).toHaveBeenCalledExactlyOnceWith('/fonts/NotoSansSC.ttf')
+  finish(new Response(new Uint8Array([1, 2, 3])))
+  expect(await first).toEqual(new Uint8Array([1, 2, 3]))
+
+  clearBundledKernelFontCache()
+  await expect(loadBundledKernelFont(async () => new Response('', { status: 404 })))
+    .rejects.toThrow('无法载入矢量字形字体')
+  const retry = vi.fn(async () => new Response(new Uint8Array([4, 5])))
+  expect(await loadBundledKernelFont(retry)).toEqual(new Uint8Array([4, 5]))
+  expect(retry).toHaveBeenCalledOnce()
+
+  clearBundledKernelFontCache()
+  const injected = new Uint8Array([9, 8])
+  rememberInjectedKernelFont(injected)
+  const unused = vi.fn(async () => new Response(new Uint8Array([7])))
+  expect(await loadBundledKernelFont(unused)).toBe(injected)
+  expect(unused).not.toHaveBeenCalled()
+  rememberInjectedKernelFont(undefined)
+})

@@ -1,6 +1,7 @@
 import { documentCapacity } from './document-capacity'
 import { serializeDocumentJson } from './document-compact-json'
 import { initializeKernelModule, kernelModuleShareDescriptor } from './kernel/module'
+import { loadBundledKernelFont } from './kernel/kernel-resources'
 import { renderRegionPngSync } from './kernel/bitmap-codecs'
 import { postKernelModuleShare } from './kernel/module-sharing'
 import type { DesignDocument } from './model'
@@ -120,9 +121,9 @@ function renderInWorker(documentJson: string, requestJson: string, signal?: Abor
 }
 
 async function renderWithKernel(documentJson: string, requestJson: string, signal?: AbortSignal): Promise<Uint8Array | undefined> {
-  await initializeKernelModule()
+  const [, font] = await Promise.all([initializeKernelModule(), loadBundledKernelFont()])
   if (signal?.aborted) return
-  return renderRegionPngSync(documentJson, requestJson)
+  return renderRegionPngSync(documentJson, requestJson, font)
 }
 
 /** One CPU PNG of the first artboard. The Electron renderer runs the software
@@ -136,18 +137,20 @@ export async function renderDocumentRegionPng(
   pageId: string,
   bounds: { x: number; y: number; width: number; height: number },
   scale: number,
+  signal?: AbortSignal,
 ): Promise<Uint8Array | undefined> {
-  if (![bounds.x, bounds.y, bounds.width, bounds.height, scale].every(Number.isFinite) ||
+  if (signal?.aborted || ![bounds.x, bounds.y, bounds.width, bounds.height, scale].every(Number.isFinite) ||
       bounds.width <= 0 || bounds.height <= 0 || scale <= 0 || scale > 4) return
-  await initializeKernelModule()
+  const [, font] = await Promise.all([initializeKernelModule(), loadBundledKernelFont()])
+  if (signal?.aborted) return
   const bytes = renderRegionPngSync(serializeDocumentJson(document), JSON.stringify({
     pageId,
     bounds,
     scale,
     rasterProfile: document.rasterProfile ?? 'analytic',
     bitDepth: 8,
-  }))
-  if (bytes.byteLength < 32 || bytes.byteLength > 4_194_304) return
+  }), font)
+  if (signal?.aborted || bytes.byteLength < 32 || bytes.byteLength > 4_194_304) return
   return bytes
 }
 export async function renderHomeArtboardPreview(document: DesignDocument, signal?: AbortSignal): Promise<Blob | undefined> {
