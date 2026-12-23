@@ -1279,7 +1279,7 @@ fn materialGlass(p:vec2<f32>)->vec4<f32>{
  let sketch:bool=u(10).w>1.5;
  var shift:f32=0.;
  if(sketch){
-  let center=u(11).zw;
+  let center:vec2<f32>=u(11).zw;
   let rx:f32=addRN(p.x,-center.x);let ry:f32=addRN(p.y,-center.y);
   let rlen:f32=sqrtRN(addRN(mulRN(rx,rx),mulRN(ry,ry)));
   if(rlen>0.){nx=divideRN(-rx,rlen);ny=divideRN(-ry,rlen);}else{nx=0.;ny=0.;}
@@ -1606,7 +1606,7 @@ fn fourBytes(tex:texture_2d<f32>,p:vec2<f32>,r:vec4<f32>)->vec4<f32>{return roun
 fn resolveFour(input:vec4<f32>,tex:texture_2d<f32>,p:vec2<f32>,r:vec4<f32>)->vec4<f32>{var sum=input;for(var y=0;y<2;y=y+1){for(var x=0;x<2;x=x+1){sum=addRN4(sum,mulRN4(at(tex,p+vec2<f32>(f32(x),f32(y)),r),vec4<f32>(0.0625)));}}return sum;}
 fn ccEncode(v:f32)->f32 {let x=abs(v);if(x<=0.0031308){return v*12.92;}return sign(v)*(1.055*pow(x,1./2.4)-0.055);}
 fn ccDecode(v:f32)->f32 {let x=abs(v);if(x<=0.04045){return v/12.92;}return sign(v)*pow((x+0.055)/1.055,2.4);}
-fn ccRows(p:vec4<f32>,base:u32)->vec3<f32>{var result=vec3<f32>(0);for(var i=0u;i<3u;i=i+1u){let row=u(base+i);result[i]=addRN(addRN(addRN(mulRN(p.r,row.x),mulRN(p.g,row.y)),mulRN(p.b,row.z)),mulRN(p.a,row.w));}return result;}
+fn ccRows(p:vec4<f32>,base:u32)->vec3<f32>{let r0=u(base);let r1=u(base+1u);let r2=u(base+2u);return vec3<f32>(addRN(addRN(addRN(mulRN(p.r,r0.x),mulRN(p.g,r0.y)),mulRN(p.b,r0.z)),mulRN(p.a,r0.w)),addRN(addRN(addRN(mulRN(p.r,r1.x),mulRN(p.g,r1.y)),mulRN(p.b,r1.z)),mulRN(p.a,r1.w)),addRN(addRN(addRN(mulRN(p.r,r2.x),mulRN(p.g,r2.y)),mulRN(p.b,r2.z)),mulRN(p.a,r2.w)));}
 fn colorControlsPixel(p:vec4<f32>)->vec4<f32>{
  if(p.a==0.){return p;}
  if(u(12).x<0.5){

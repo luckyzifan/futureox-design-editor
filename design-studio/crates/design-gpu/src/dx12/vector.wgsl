@@ -160,7 +160,7 @@ fn materialGlass(p:vec2<f32>)->vec4<f32>{
  let sketch:bool=u(10).w>1.5;
  var shift:f32=0.;
  if(sketch){
-  let center=u(11).zw;
+  let center:vec2<f32>=u(11).zw;
   let rx:f32=addRN(p.x,-center.x);let ry:f32=addRN(p.y,-center.y);
   let rlen:f32=sqrtRN(addRN(mulRN(rx,rx),mulRN(ry,ry)));
   if(rlen>0.){nx=divideRN(-rx,rlen);ny=divideRN(-ry,rlen);}else{nx=0.;ny=0.;}
