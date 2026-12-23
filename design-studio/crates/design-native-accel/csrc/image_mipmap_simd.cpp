@@ -97,6 +97,15 @@ inline void mipmap_linear_scalar(const float* const points[4], int count, float*
     }
 }
 
+#if defined(FUTUREOX_HAVE_AARCH64_ASM) && defined(__aarch64__)
+extern "C" int futureox_asm_aarch64_mipmap_byte_2x2(
+    const float* top,
+    const float* bottom,
+    float* dst,
+    size_t pair_count
+);
+#endif
+
 #if defined(FUTUREOX_MIPMAP_NEON)
 using v4 = float32x4_t;
 
@@ -233,34 +242,64 @@ int mipmap_tight(
         dst_pixels > static_cast<uint64_t>(SIZE_MAX) / (4u * sizeof(float))) {
         return 0;
     }
-    for (uint32_t y = 0; y < out_h; ++y) {
+    uint32_t done_rows = 0u;
+    uint32_t done_cols = 0u;
+#if defined(FUTUREOX_HAVE_AARCH64_ASM) && defined(__aarch64__)
+    if constexpr (BYTE_DOMAIN) {
+        const uint32_t full_rows = src_h / 2u;
+        const uint32_t pairs = (src_w / 2u) / 2u;
+        if (full_rows > 0u && pairs > 0u) {
+            bool ok = true;
+            for (uint32_t y = 0; y < full_rows; ++y) {
+                const size_t top = static_cast<size_t>(2u * y) * src_w * 4u;
+                const float* top_row = src + top;
+                const float* bottom_row = top_row + static_cast<size_t>(src_w) * 4u;
+                float* out_row = dst + static_cast<size_t>(y) * out_w * 4u;
+                if (futureox_asm_aarch64_mipmap_byte_2x2(
+                        top_row, bottom_row, out_row, pairs) != 0) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok) {
+                done_rows = full_rows;
+                done_cols = pairs * 2u;
+            }
+        }
+    }
+#endif
+    const auto write_pixel = [&](uint32_t x, uint32_t y) {
         const uint32_t sy = 2u * y;
         const bool has_bottom = sy + 1u < src_h;
-        for (uint32_t x = 0; x < out_w; ++x) {
-            const uint32_t sx = 2u * x;
-            const bool has_right = sx + 1u < src_w;
-            const float* points[4];
-            int count = 0;
-            const size_t top = static_cast<size_t>(sy) * src_w + sx;
-            points[count++] = src + top * 4u;
-            if (has_right) points[count++] = src + (top + 1u) * 4u;
-            if (has_bottom) {
-                const size_t bottom = static_cast<size_t>(sy + 1u) * src_w + sx;
-                points[count++] = src + bottom * 4u;
-                if (has_right) points[count++] = src + (bottom + 1u) * 4u;
-            }
-            float* out = dst + (static_cast<size_t>(y) * out_w + x) * 4u;
+        const uint32_t sx = 2u * x;
+        const bool has_right = sx + 1u < src_w;
+        const float* points[4];
+        int count = 0;
+        const size_t top = static_cast<size_t>(sy) * src_w + sx;
+        points[count++] = src + top * 4u;
+        if (has_right) points[count++] = src + (top + 1u) * 4u;
+        if (has_bottom) {
+            const size_t bottom = static_cast<size_t>(sy + 1u) * src_w + sx;
+            points[count++] = src + bottom * 4u;
+            if (has_right) points[count++] = src + (bottom + 1u) * 4u;
+        }
+        float* out = dst + (static_cast<size_t>(y) * out_w + x) * 4u;
 #if defined(FUTUREOX_MIPMAP_NEON) || defined(FUTUREOX_MIPMAP_X86_64)
-            const bool handled = BYTE_DOMAIN
-                ? mipmap_byte_pixel(points, count, out)
-                : mipmap_linear_pixel(points, count, out);
-            if (handled) continue;
+        const bool handled = BYTE_DOMAIN
+            ? mipmap_byte_pixel(points, count, out)
+            : mipmap_linear_pixel(points, count, out);
+        if (handled) return;
 #endif
-            if (BYTE_DOMAIN) {
-                mipmap_byte_scalar(points, count, out);
-            } else {
-                mipmap_linear_scalar(points, count, out);
-            }
+        if (BYTE_DOMAIN) {
+            mipmap_byte_scalar(points, count, out);
+        } else {
+            mipmap_linear_scalar(points, count, out);
+        }
+    };
+    for (uint32_t y = 0; y < out_h; ++y) {
+        const uint32_t first_x = y < done_rows ? done_cols : 0u;
+        for (uint32_t x = first_x; x < out_w; ++x) {
+            write_pixel(x, y);
         }
     }
     return 1;

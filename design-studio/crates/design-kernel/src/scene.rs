@@ -2991,13 +2991,14 @@ impl Document {
     /// representation while large multi-bitmap documents avoid 2x-3x JSON bloat.
     pub(crate) fn share_repeated_rasters(&mut self) {
         const REPEAT_THRESHOLD_BYTES: usize = 8 * 1024 * 1024;
-        let mut counts: HashMap<std::sync::Arc<str>, usize> = HashMap::new();
-        fn count_uri(counts: &mut HashMap<std::sync::Arc<str>, usize>, uri: &std::sync::Arc<str>) {
+        use foldhash::HashMapExt as _;
+        let mut counts: foldhash::HashMap<std::sync::Arc<str>, usize> = foldhash::HashMap::new();
+        fn count_uri(counts: &mut foldhash::HashMap<std::sync::Arc<str>, usize>, uri: &std::sync::Arc<str>) {
             if uri.len() >= 4096 && uri.starts_with("data:image/") {
                 *counts.entry(uri.clone()).or_insert(0) += 1;
             }
         }
-        fn count_uri_str(counts: &mut HashMap<std::sync::Arc<str>, usize>, uri: &str) {
+        fn count_uri_str(counts: &mut foldhash::HashMap<std::sync::Arc<str>, usize>, uri: &str) {
             if let Some(count) = counts.get_mut(uri) {
                 *count += 1;
             } else {
@@ -3005,7 +3006,7 @@ impl Document {
             }
         }
         fn count_json_paints(
-            counts: &mut HashMap<std::sync::Arc<str>, usize>,
+            counts: &mut foldhash::HashMap<std::sync::Arc<str>, usize>,
             value: &serde_json::Value,
         ) {
             let Some(arr) = value.as_array() else {
@@ -3084,7 +3085,8 @@ impl Document {
             return;
         }
         let system = self.design_system.get_or_insert_with(Default::default);
-        let mut uri_to_key: HashMap<std::sync::Arc<str>, std::sync::Arc<str>> = HashMap::new();
+        let mut uri_to_key: foldhash::HashMap<std::sync::Arc<str>, std::sync::Arc<str>> =
+            foldhash::HashMap::new();
         for (uri, count) in counts {
             if count < 2 {
                 continue;

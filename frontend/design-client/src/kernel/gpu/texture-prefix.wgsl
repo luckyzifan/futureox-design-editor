@@ -152,9 +152,10 @@ fn prefixScan(@builtin(workgroup_id) group:vec3<u32>,@builtin(local_invocation_i
   return;
  }
  workgroupBarrier();
+ if(workgroupUniformLoad(&scanAccepted)==0u){return;}
  for(var chunk=0u;chunk<length;chunk=chunk+256u){
   let j=chunk+lane;var value=PrefixInt(0u);
-  if(j<length&&scanAccepted!=0u){let bits=bitcast<u32>(textureLoad(sourceA,prefixPixel(j,first+localLine+u32(u(50u).z)),0)[channel]);value=prefix_sample(bits,minimum);}
+  if(j<length){let bits=bitcast<u32>(textureLoad(sourceA,prefixPixel(j,first+localLine+u32(u(50u).z)),0)[channel]);value=prefix_sample(bits,minimum);}
   scanSums[lane]=value;let moment=prefix_mul_u32(value,j);scanMoments[lane]=moment;workgroupBarrier();
   // Work-efficient Blelloch scan. Each level owns disjoint index pairs;
   // signed-128 addition is associative under the admitted bound. Preserve the

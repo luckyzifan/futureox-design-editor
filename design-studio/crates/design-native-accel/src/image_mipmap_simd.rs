@@ -96,3 +96,96 @@ pub fn downsample_linear_tight(
         false
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futureox_design_foundation::pixel::Pixel;
+
+    fn scalar_mipmap(src: &[Pixel], width: u32, height: u32, byte_domain: bool) -> Vec<Pixel> {
+        let out_w = width / 2 + (width & 1);
+        let out_h = height / 2 + (height & 1);
+        let mut out = vec![Pixel([0.0; 4]); (out_w * out_h) as usize];
+        for y in 0..out_h {
+            for x in 0..out_w {
+                let sy = 2 * y;
+                let sx = 2 * x;
+                let mut sum = [0.0_f32; 4];
+                let mut count = 0u32;
+                let mut add = |px: Pixel| {
+                    count += 1;
+                    for c in 0..4 {
+                        let v = px.0[c];
+                        if byte_domain {
+                            let clamped = if v < 0.0 { 0.0 } else if v > 1.0 { 1.0 } else { v };
+                            sum[c] += (clamped * 255.0).round_ties_even();
+                        } else {
+                            sum[c] += v;
+                        }
+                    }
+                };
+                add(src[(sy * width + sx) as usize]);
+                if sx + 1 < width {
+                    add(src[(sy * width + sx + 1) as usize]);
+                }
+                if sy + 1 < height {
+                    add(src[((sy + 1) * width + sx) as usize]);
+                    if sx + 1 < width {
+                        add(src[((sy + 1) * width + sx + 1) as usize]);
+                    }
+                }
+                let scale = 1.0_f32 / count as f32;
+                for c in 0..4 {
+                    let average = sum[c] * scale;
+                    out[(y * out_w + x) as usize].0[c] = if byte_domain {
+                        average.round_ties_even() / 255.0
+                    } else {
+                        average
+                    };
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn tight_byte_and_linear_downsample_match_scalar_across_sizes_and_tails() {
+        let mut seed = 0x9e37_79b9_u32;
+        for (width, height) in [(1, 1), (2, 1), (1, 2), (2, 2), (3, 2), (2, 3), (5, 5), (7, 4), (8, 9), (17, 13), (32, 24)] {
+            let mut src = vec![Pixel([0.0; 4]); (width * height) as usize];
+            for pixel in &mut src {
+                pixel.0 = std::array::from_fn(|_| {
+                    seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                    let value = ((seed >> 16) % 1024) as f32 / 768.0 - 0.1;
+                    value
+                });
+            }
+            let out_w = width / 2 + (width & 1);
+            let out_h = height / 2 + (height & 1);
+            for byte_domain in [false, true] {
+                let expected = scalar_mipmap(&src, width, height, byte_domain);
+                let mut actual = vec![Pixel([7.0; 4]); (out_w * out_h) as usize];
+                let ok = if byte_domain {
+                    downsample_byte_tight(&src, width, height, &mut actual)
+                } else {
+                    downsample_linear_tight(&src, width, height, &mut actual)
+                };
+                assert!(ok, "native path must accept tight dimensions {width}x{height}");
+                for (i, (a, e)) in actual.iter().zip(&expected).enumerate() {
+                    for c in 0..4 {
+                        assert_eq!(a.0[c].to_bits(), e.0[c].to_bits(), "byte={byte_domain} {width}x{height} pixel {i} lane {c}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tight_dimension_mismatch_leaves_destination_untouched() {
+        let src = vec![Pixel([0.25; 4]); 4];
+        let mut dst = vec![Pixel([3.0; 4]); 1];
+        assert!(!downsample_byte_tight(&src, 2, 1, &mut dst));
+        assert!(!downsample_linear_tight(&src, 0, 2, &mut dst));
+        assert_eq!(dst[0].0, [3.0; 4]);
+    }
+}

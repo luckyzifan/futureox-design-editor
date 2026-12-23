@@ -2400,7 +2400,7 @@ impl Fonts {
         }
         Ok(result)
     }
-    fn node_measure_shared(&self, node: &Node, width: Option<f64>) -> Result<Arc<TextLayout>, String> {
+    pub(crate) fn node_measure_shared(&self, node: &Node, width: Option<f64>) -> Result<Arc<TextLayout>, String> {
         validate_node(node)?;
         let fallback;
         let style = match &node.text_style {

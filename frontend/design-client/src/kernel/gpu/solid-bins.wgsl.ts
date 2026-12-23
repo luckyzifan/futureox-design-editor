@@ -39,7 +39,7 @@ var<workgroup> sharedBounds:array<vec4<i32>,64>;
   workgroupBarrier();
   let grid=vec2<u32>(params.values[9].zw);
   let inBounds=all(index.xy<grid);
-  var mask=vec2<u32>(0u);
+  var mask0=0u;var mask1=0u;
   var slot=0u;
   ${indirect ? 'var visible=false; var localSlot=0u;' : ''}
   if(inBounds) {
@@ -48,9 +48,10 @@ var<workgroup> sharedBounds:array<vec4<i32>,64>;
     for(var i=0u;i<count;i++) {
       let bounds=sharedBounds[i];
       if(all(bounds.xy<hi)&&all(bounds.zw>lo)) {
-        mask[i/32u] |= 1u<<(i%32u);
+        if(i<32u){mask0|=1u<<i;}else{mask1|=1u<<(i-32u);}
       }
     }
+    let mask=vec2<u32>(mask0,mask1);
     slot=index.y*grid.x+index.x;
     bins[slot]=mask;
     ${indirect ? `

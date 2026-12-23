@@ -108,5 +108,6 @@ test('unsupported-row classification and scalar fallback remain outside the opti
   expect(shader.slice(0,begin)).toContain('if(span>40u){reason=3u;}')
   expect(shader.slice(0,begin)).toContain('if(rfLoad(0u)>4u||prefix_high(prefixDenominator())>95){reason=4u;}')
   expect(shader.slice(0,begin)).toContain('if(24+i32(span)+weightedBits+3>123){reason=5u;}')
+  expect(shader).toContain('if(workgroupUniformLoad(&scanAccepted)==0u){return;}')
   expect(shader.slice(end)).toContain('return vec4<f32>(exactFilterChannel(p,direction,PREFIX_CHANNEL));')
 })

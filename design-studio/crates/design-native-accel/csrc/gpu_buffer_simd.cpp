@@ -36,6 +36,7 @@ extern "C" size_t futureox_asm_aarch64_last_mismatch_end(
 #else
 #include <arm_neon.h>
 #endif
+#include "unorm255_simd.hpp"
 #define FUTUREOX_GPUBUF_NEON 1
 #elif defined(__x86_64__) || defined(_M_X64)
 #include <emmintrin.h>
@@ -551,16 +552,15 @@ extern "C" void futureox_simd_unorm8_to_f32(const uint8_t* src, float* dst, size
 #if defined(FUTUREOX_HAVE_AARCH64_ASM)
     futureox_asm_aarch64_unorm8_to_f32(src, dst, count);
 #elif defined(FUTUREOX_GPUBUF_NEON)
-    const float32x4_t denom = vdupq_n_f32(255.0f);
     size_t i = 0;
     for (; i + 16 <= count; i += 16) {
         const uint8x16_t b = vld1q_u8(src + i);
         const uint16x8_t lo16 = vmovl_u8(vget_low_u8(b));
         const uint16x8_t hi16 = vmovl_u8(vget_high_u8(b));
-        const float32x4_t f0 = vdivq_f32(vcvtq_f32_u32(vmovl_u16(vget_low_u16(lo16))), denom);
-        const float32x4_t f1 = vdivq_f32(vcvtq_f32_u32(vmovl_u16(vget_high_u16(lo16))), denom);
-        const float32x4_t f2 = vdivq_f32(vcvtq_f32_u32(vmovl_u16(vget_low_u16(hi16))), denom);
-        const float32x4_t f3 = vdivq_f32(vcvtq_f32_u32(vmovl_u16(vget_high_u16(hi16))), denom);
+        const float32x4_t f0 = futureox::unorm255::f32x4_unorm8(vcvtq_f32_u32(vmovl_u16(vget_low_u16(lo16))));
+        const float32x4_t f1 = futureox::unorm255::f32x4_unorm8(vcvtq_f32_u32(vmovl_u16(vget_high_u16(lo16))));
+        const float32x4_t f2 = futureox::unorm255::f32x4_unorm8(vcvtq_f32_u32(vmovl_u16(vget_low_u16(hi16))));
+        const float32x4_t f3 = futureox::unorm255::f32x4_unorm8(vcvtq_f32_u32(vmovl_u16(vget_high_u16(hi16))));
         vst1q_f32(dst + i, f0);
         vst1q_f32(dst + i + 4, f1);
         vst1q_f32(dst + i + 8, f2);

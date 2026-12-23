@@ -40,8 +40,7 @@ fn seedPlan(channel:u32,octave:u32)->vec3<f32>{
  return vec3<f32>(bitcast<f32>(1051721728u),bitcast<f32>(1058471936u),bitcast<f32>(1051721728u));
 }
 
-fn texGrad(point:vec2<f32>,channel:u32,octave:u32)->vec2<f32>{
- let plan=seedPlan(channel,octave);
+fn texGrad(point:vec2<f32>,plan:vec3<f32>)->vec2<f32>{
  let phase=fma(point.y,COORD_Y,point.x*COORD_X);
  let cycles=floor(phase*INV_MODULUS);
  let remainder=fma(-cycles,MODULUS,phase);
@@ -67,10 +66,11 @@ fn texPerlin(point:vec2<f32>,channel:u32,octave:u32)->f32{
  let base=floor(point);
  let f=point-base;
  let ease=f*f*(3.0-2.0*f);
- let g00=texGrad(base,channel,octave);
- let g10=texGrad(base+vec2<f32>(1.0,0.0),channel,octave);
- let g01=texGrad(base+vec2<f32>(0.0,1.0),channel,octave);
- let g11=texGrad(base+vec2<f32>(1.0,1.0),channel,octave);
+ let plan=seedPlan(channel,octave);
+ let g00=texGrad(base,plan);
+ let g10=texGrad(base+vec2<f32>(1.0,0.0),plan);
+ let g01=texGrad(base+vec2<f32>(0.0,1.0),plan);
+ let g11=texGrad(base+vec2<f32>(1.0,1.0),plan);
  let v00=fma(f.y,g00.y,f.x*g00.x);
  let v10=fma(f.y,g10.y,(f.x-1.0)*g10.x);
  let v01=fma(f.y-1.0,g01.y,f.x*g01.x);

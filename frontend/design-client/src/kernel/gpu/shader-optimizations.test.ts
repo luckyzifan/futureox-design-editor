@@ -41,6 +41,8 @@ describe('shader optimizations & regression guards', () => {
         expect(wgsl).toContain('var<workgroup> wgCount:atomic<u32>;')
         expect(wgsl).toContain('wgBase=atomicAdd(&args.instances,n);')
       }
+      expect(wgsl).not.toContain('mask[i/32u]')
+      expect(wgsl).toContain('let mask=vec2<u32>(mask0,mask1);')
     }
   })
 
