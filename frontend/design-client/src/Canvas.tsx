@@ -1909,7 +1909,15 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const selection = useMemo(() => new Set(state.selection), [state.selection])
   const selectionFeedback = useMemo(() => canvasLayerFeedback(state.doc, state.page, state.selection, editor.parentMap(state.doc)),
     [editor, state.doc, state.version, state.page, state.selection])
-  const selected = useMemo(() => currentScene.selected(selectionFeedback.ids), [currentScene, selectionFeedback.ids])
+  const selected = useMemo(() => {
+    const resolved = currentScene.selected(selectionFeedback.ids)
+    if (!selectionFeedback.ids.length || resolved.length >= selectionFeedback.ids.length) return resolved
+    // Undo/redo can restore a snapshot whose published scene has not caught up
+    // with the authored selection yet. Keep chrome on the live document rows
+    // instead of letting a stale scene make the selection disappear.
+    const live = scene(state.doc, state.page, new Set(selectionFeedback.ids))
+    return live.length > resolved.length ? live : resolved
+  }, [currentScene, selectionFeedback.ids, state.doc, state.page])
   const looseSelectionBox = useMemo(() => unionBounds(selected.map(e => e.bounds)), [selected])
   const zoom = displayView.zoom
   const resizeNode = selected.length === 1 ? state.doc.nodes[selected[0].id] : null
@@ -2079,8 +2087,11 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     }
   }, [chromeDocument])
   const chromeScene = chromeDocument === state.doc ? currentScene : snapshots.displayedScene(chromeDocument, state.page)!
-  const chromeSelected = useMemo(() => chromeScene === currentScene ? selected : chromeScene.selected(selectionFeedback.ids),
-    [chromeScene, currentScene, selected, selectionFeedback.ids])
+  const chromeSelected = useMemo(() => {
+    if (chromeScene === currentScene) return selected
+    const resolved = chromeScene.selected(selectionFeedback.ids)
+    return resolved.length >= selectionFeedback.ids.length ? resolved : selected
+  }, [chromeScene, currentScene, selected, selectionFeedback.ids])
   const chromeParents = useMemo(() => editor.parentMap(chromeDocument), [editor, chromeDocument])
   const soleChrome = chromeSelected.length === 1 ? chromeDocument.nodes[chromeSelected[0].id] : undefined
   const chromeComponentSelection = componentChromeSelection(uiMode, chromeSelected.map(entry => chromeDocument.nodes[entry.id]))
@@ -2270,7 +2281,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     : null
   const creationPolygonPoints = creationGhost && creationPreviewPoints(creationGhost)
   const rotationCssFeedback = ownedDrag?.kind === 'rotate' && !!ownedDrag.sampledMovement && !gestureFollow.current && gpuMovedOverlays.current.size > 0
-  const gpuOverlay = !rotationCssFeedback && canvasGpuOverlayOwnsUi(presented,overlay,presentationScopeMatches)
+  // CPU reference frames never own DOM selection chrome. Ignore stale GPU
+  // ownership metadata that can survive a presentation timeout/fallback.
+  const gpuPresentation = presented?.computeBackend !== 'cpu'
+  const gpuOverlay = !rotationCssFeedback && gpuPresentation && canvasGpuOverlayOwnsUi(presented,overlay,presentationScopeMatches)
   // Angle, size and other chrome can change before the new pixels arrive.
   // Keep the acknowledged outline with its pixels while its selection and
   // handles are still current, except during geometry-mutating non-pose
@@ -2278,7 +2292,7 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   const nonPoseGesture = !!ownedDrag && (
     !NON_POSE_DRAGS.has(ownedDrag.kind) || liveRotating
   )
-  const gpuBakedSelection = presentationScopeMatches &&
+  const gpuBakedSelection = presentationScopeMatches && gpuPresentation &&
     overlay.selectionIdentity !== undefined &&
     presented.gpuSelectionIdentity === overlay.selectionIdentity
   const gpuSelectionOwnsOutline = !nonPoseGesture && gpuBakedSelection
