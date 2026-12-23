@@ -51,14 +51,12 @@ import {
 import { animationPreviewOwner, animationSampleIsValid, type AnimationPreviewOwner } from './animation-preview'
 import {
   decodePngRgba,
-  encodeAnimatedGif,
-  encodeAnimatedPng,
   encodePngFromRgba,
   exportAnimationCss,
   exportAnimationLottieJson,
   exportAnimationSvgSmil,
-  exportPngSequenceZip,
 } from './animation-export'
+import { encodeMotionExport } from './motion-export-client'
 import {
   startOrchestratedPlayback,
   type OrchestratedPlaybackStart,
@@ -1521,40 +1519,16 @@ export function AnimationPreview({
         isCancelled: () => exportClient.current !== client,
       })
       if (exportClient.current !== client) return
-      let bytes: Uint8Array
-      let mime: string
-      let ext: string
-      if (format === 'zip') {
-        bytes = exportPngSequenceZip({ name: clip.name, fps: rendered.plan.fps, frames: rendered.pngFrames })
-        mime = 'application/zip'
-        ext = '.zip'
-      } else {
-        const delayMs = Math.max(10, Math.round(1000 / Math.max(1, rendered.plan.fps)))
-        const decodedFrames = rendered.rgbaFrames ?? rendered.pngFrames.map((png) => ({
-          rgba: decodePngRgba(png).rgba,
-          delayMs,
-        }))
-        const firstInfo = decodePngRgba(rendered.pngFrames[0])
-        if (format === 'gif') {
-          bytes = encodeAnimatedGif({
-            width: firstInfo.width,
-            height: firstInfo.height,
-            frames: decodedFrames,
-            repeat: clip.repeat === 'once' ? 1 : 0,
-          })
-          mime = 'image/gif'
-          ext = '.gif'
-        } else {
-          bytes = encodeAnimatedPng({
-            width: firstInfo.width,
-            height: firstInfo.height,
-            frames: decodedFrames,
-            plays: clip.repeat === 'once' ? 1 : 0,
-          })
-          mime = 'image/apng'
-          ext = '.png'
-        }
-      }
+      const encoded = await encodeMotionExport({
+        format,
+        name: clip.name,
+        fps: rendered.plan.fps,
+        repeatOnce: clip.repeat === 'once',
+        pngFrames: rendered.pngFrames,
+        ...(rendered.rgbaFrames ? { rgbaFrames: rendered.rgbaFrames } : {}),
+      })
+      if (exportClient.current !== client) return
+      const { bytes, mime, ext } = encoded
       const payload = new Uint8Array(bytes)
       const blob = new Blob([payload], { type: mime })
       const name = motionFileName(clip.name, format)
@@ -2081,36 +2055,19 @@ export function AnimationPanel({
         bytes = encoded.bytes
         mime = encoded.mime
         ext = `.${format}`
-      } else if (format === 'zip') {
-        bytes = exportPngSequenceZip({ name: clip.name, fps: rendered.plan.fps, frames: rendered.pngFrames })
-        mime = 'application/zip'
-        ext = '.zip'
       } else {
-        const delayMs = Math.max(10, Math.round(1000 / Math.max(1, rendered.plan.fps)))
-        const frames = rendered.rgbaFrames ?? rendered.pngFrames.map((png) => ({
-          rgba: decodePngRgba(png).rgba,
-          delayMs,
-        }))
-        const firstInfo = decodePngRgba(rendered.pngFrames[0])
-        if (format === 'gif') {
-          bytes = encodeAnimatedGif({
-            width: firstInfo.width,
-            height: firstInfo.height,
-            frames,
-            repeat: clip.repeat === 'once' ? 1 : 0,
-          })
-          mime = 'image/gif'
-          ext = '.gif'
-        } else {
-          bytes = encodeAnimatedPng({
-            width: firstInfo.width,
-            height: firstInfo.height,
-            frames,
-            plays: clip.repeat === 'once' ? 1 : 0,
-          })
-          mime = 'image/apng'
-          ext = '.png'
-        }
+        const encoded = await encodeMotionExport({
+          format,
+          name: clip.name,
+          fps: rendered.plan.fps,
+          repeatOnce: clip.repeat === 'once',
+          pngFrames: rendered.pngFrames,
+          ...(rendered.rgbaFrames ? { rgbaFrames: rendered.rgbaFrames } : {}),
+        })
+        if (panelExportClient.current !== client) return
+        bytes = encoded.bytes
+        mime = encoded.mime
+        ext = encoded.ext
       }
       const payload = new Uint8Array(bytes)
       const blob = new Blob([payload], { type: mime })

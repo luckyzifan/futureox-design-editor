@@ -1,4 +1,5 @@
 import { zipSync, strToU8 } from 'fflate'
+import { zipOffThread } from './zip-offload'
 import { base64ToBytes } from './shared/encoding'
 import type { exportDesignCode } from './automation/export'
 
@@ -34,7 +35,7 @@ export function fitHtmlPreview(sceneWidth: number, sceneHeight: number, containe
   }
 }
 
-export function codeExportZip(result: DesignCodeResult): Uint8Array {
+function codeExportFiles(result: DesignCodeResult): Record<string, Uint8Array> {
   const files: Record<string, Uint8Array> = {
     'index.html': strToU8(result.html),
     'styles.css': strToU8(result.css),
@@ -58,7 +59,15 @@ export function codeExportZip(result: DesignCodeResult): Uint8Array {
     if (!base64) throw new Error('Invalid embedded asset')
     files[asset.path] = base64ToBytes(base64)
   }
-  return zipSync(files)
+  return files
+}
+
+export function codeExportZip(result: DesignCodeResult): Uint8Array {
+  return zipSync(codeExportFiles(result))
+}
+
+export function codeExportZipAsync(result: DesignCodeResult): Promise<Uint8Array> {
+  return zipOffThread(codeExportFiles(result))
 }
 
 /** Inline shipped image assets into HTML/CSS for standalone preview and

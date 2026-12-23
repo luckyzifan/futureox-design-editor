@@ -11,7 +11,7 @@ import { captureDesignPreview, exportDesignCode, exportNativeDocument, exportDes
 import type { AutomationBridgeStatus, AutomationConfig, AutomationAuditRecord } from './automation/bridge'
 import { base64ToBytes, bytesToBase64 } from './shared/encoding'
 import { modalKeyDown, useModalOwnership } from './modal-keyboard'
-import { codeExportZip, sandboxedCodePreview } from './html-handoff-utils'
+import { codeExportZip, codeExportZipAsync, sandboxedCodePreview } from './html-handoff-utils'
 
 export { codeExportZip, sandboxedCodePreview }
 
@@ -94,7 +94,7 @@ export function AutomationDialog({editor,desktop,onClose,onHistory,returnFocus}:
     const data=exportDesignCode(editor.state.doc,{pageId:editor.state.page,nodeIds:scopeSelection?editor.state.selection:undefined,maxNodes:500,localOrigin:scopeSelection})
     setResult(JSON.stringify({warnings:data.warnings,bounds:data.bounds,assets:data.assets.map(a=>({...a,dataUrl:undefined}))},null,2))
     if(view){setHtml(sandboxedCodePreview(data));setHtmlSize({width:Math.max(1,data.bounds.width),height:Math.max(1,data.bounds.height)})}
-    else await publishProduct('html-zip','design-html.zip',codeExportZip(data))
+    else await publishProduct('html-zip','design-html.zip', await codeExportZipAsync(data))
   }
   return <div className="modal-backdrop" onPointerDown={e=>{if(e.target===e.currentTarget&&!busy)onClose()}}>
     <section ref={dialogRef} tabIndex={-1} className="remote-modal dialog-structured automation-dialog" role="dialog" aria-modal="true" aria-label={text.title} onKeyDown={e=>modalKeyDown(e, onClose)}>
