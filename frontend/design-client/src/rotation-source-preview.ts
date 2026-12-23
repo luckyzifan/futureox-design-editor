@@ -237,7 +237,322 @@ export function rotationSourceCandidateBox(
   return axisAlignedBox(node, world)
 }
 
-export function rotationSourcePlan(input: RotationSourceInput): RotationSourcePlan | null {
+/** Static proof result shared across pointer samples for one rotation source.
+ * Degrees and the kernel's `rotation_source_preview_allowed` verdict are
+ * deliberately not part of it. */
+export type PreparedRotationSource = {
+  readonly box: Bounds
+  readonly holes: readonly RotationBackdropPatch[]
+  readonly clip?: Bounds
+  readonly paint: RotationSourcePlan['paint']
+  readonly fillColor: string
+  readonly fillOpacity: number
+  readonly image: boolean
+  readonly backdrop: boolean
+  readonly effects: boolean
+  readonly strokes: boolean
+}
+
+const IMAGE_ADJUST_KEYS = [
+  'exposure', 'contrast', 'temperature', 'tint', 'highlights', 'shadows', 'color',
+  'detail', 'vignette', 'brightness', 'highlightShadowThreshold',
+] as const
+
+type StaticFillSnapshot = {
+  visible: boolean
+  opacity: number
+  kind: string
+  blend: string
+  color: string
+  image: string | null
+  fit: string
+  transform: boolean
+  adjust: (number | undefined)[] | null
+  tile: boolean
+}
+
+type StaticEffectSnapshot = { visible: boolean; kind: string }
+type StaticStrokeSnapshot = { visible: boolean; width: number }
+
+type StaticNodeSnapshot = {
+  node: DesignNode
+  kind: string
+  visible: boolean
+  opacity: number
+  blend: string
+  width: number
+  height: number
+  children: string[]
+  mask: boolean
+  repeat: boolean
+  network: boolean
+  vectorGeometry: boolean
+  booleanOperation: boolean
+  arc: boolean
+  textPath: boolean
+  pathOffsetNull: boolean
+  cornerRadius: number | undefined
+  radii: number[]
+  smoothing: number
+  clip: boolean
+  layoutReject: boolean
+  fills: StaticFillSnapshot[]
+  effects: StaticEffectSnapshot[]
+  strokes: StaticStrokeSnapshot[]
+}
+
+type StaticAncestorSnapshot = { node: StaticNodeSnapshot; matrix: number[] }
+type StaticNodeLookup = { id: string; node: DesignNode | null; visible: boolean; mask: boolean }
+type StaticNodesSnapshot = { ref: RotationSourceInput['nodes']; lookups: StaticNodeLookup[] }
+
+type StaticOthersSnapshot = {
+  view: boolean
+  ref: unknown
+  values: number[]
+}
+
+type StaticSourceSnapshot = {
+  node: StaticNodeSnapshot
+  world: number[]
+  center: number[]
+  pageBackground: string
+  documentSpace: ColorSpace
+  parent: DesignNode | null
+  ancestors: StaticAncestorSnapshot[]
+  nodes: StaticNodesSnapshot
+  others: StaticOthersSnapshot
+  grid: boolean
+  checkerboard: boolean
+  pixelPreview: boolean
+}
+
+type RotationSourceCacheEntry = {
+  snapshot: StaticSourceSnapshot
+  prepared: PreparedRotationSource | null
+}
+
+const MAX_ROTATION_SOURCE_CACHE = 8
+const rotationSourceCache: RotationSourceCacheEntry[] = []
+const preparedRotationSnapshots = new WeakMap<PreparedRotationSource, StaticSourceSnapshot>()
+
+function captureMatrix(matrix: Matrix): number[] {
+  return [matrix[0], matrix[1], matrix[2], matrix[3], matrix[4], matrix[5]]
+}
+
+function sameMatrix(matrix: Matrix, snapshot: readonly number[]): boolean {
+  return Object.is(matrix[0], snapshot[0]) && Object.is(matrix[1], snapshot[1]) &&
+    Object.is(matrix[2], snapshot[2]) && Object.is(matrix[3], snapshot[3]) &&
+    Object.is(matrix[4], snapshot[4]) && Object.is(matrix[5], snapshot[5])
+}
+
+function captureStaticFill(fill: DesignNode['fills'][number]): StaticFillSnapshot {
+  const adjust = fill.adjust
+  return {
+    visible: Boolean(fill.visible),
+    opacity: fill.opacity,
+    kind: fill.kind,
+    blend: fill.blend,
+    color: fill.color,
+    image: fill.image ?? null,
+    fit: fill.fit,
+    transform: Boolean(fill.transform),
+    adjust: adjust ? IMAGE_ADJUST_KEYS.map(key => adjust[key]) : null,
+    tile: Boolean(fill.tile && fill.tile.mode !== 'none'),
+  }
+}
+
+function sameStaticAdjust(adjust: DesignNode['fills'][number]['adjust'], snapshot: readonly (number | undefined)[] | null): boolean {
+  if (!adjust) return snapshot === null
+  if (!snapshot) return false
+  for (let index = 0; index < IMAGE_ADJUST_KEYS.length; index += 1) {
+    if (!Object.is(adjust[IMAGE_ADJUST_KEYS[index]], snapshot[index])) return false
+  }
+  return true
+}
+
+function sameStaticFill(fill: DesignNode['fills'][number], snapshot: StaticFillSnapshot): boolean {
+  return Boolean(fill.visible) === snapshot.visible &&
+    Object.is(fill.opacity, snapshot.opacity) &&
+    fill.kind === snapshot.kind && fill.blend === snapshot.blend && fill.color === snapshot.color &&
+    (fill.image ?? null) === snapshot.image && fill.fit === snapshot.fit &&
+    Boolean(fill.transform) === snapshot.transform &&
+    sameStaticAdjust(fill.adjust, snapshot.adjust) &&
+    Boolean(fill.tile && fill.tile.mode !== 'none') === snapshot.tile
+}
+
+function captureStaticNode(node: DesignNode): StaticNodeSnapshot {
+  return {
+    node,
+    kind: node.kind,
+    visible: Boolean(node.visible),
+    opacity: node.opacity,
+    blend: node.blend,
+    width: node.width,
+    height: node.height,
+    children: node.children.slice(),
+    mask: Boolean(node.mask),
+    repeat: Boolean(node.repeat),
+    network: Boolean(node.network),
+    vectorGeometry: Boolean(node.vectorGeometry),
+    booleanOperation: Boolean(node.booleanOperation),
+    arc: Boolean(node.arc),
+    textPath: Boolean(node.textPath),
+    pathOffsetNull: node.pathOffset == null,
+    cornerRadius: node.cornerRadius,
+    radii: node.radii.slice(),
+    smoothing: node.smoothing,
+    clip: Boolean(node.clip),
+    layoutReject: Boolean(node.layout && node.layout.mode !== 'none'),
+    fills: node.fills.map(captureStaticFill),
+    effects: node.effects.map(effect => ({ visible: Boolean(effect.visible), kind: effect.kind })),
+    strokes: node.strokes.map(stroke => ({ visible: Boolean(stroke.visible), width: stroke.width })),
+  }
+}
+
+function sameStaticNode(snapshot: StaticNodeSnapshot, node: DesignNode): boolean {
+  if (node !== snapshot.node || node.kind !== snapshot.kind ||
+      Boolean(node.visible) !== snapshot.visible || !Object.is(node.opacity, snapshot.opacity) ||
+      node.blend !== snapshot.blend || !Object.is(node.width, snapshot.width) ||
+      !Object.is(node.height, snapshot.height) || Boolean(node.mask) !== snapshot.mask ||
+      Boolean(node.repeat) !== snapshot.repeat || Boolean(node.network) !== snapshot.network ||
+      Boolean(node.vectorGeometry) !== snapshot.vectorGeometry ||
+      Boolean(node.booleanOperation) !== snapshot.booleanOperation || Boolean(node.arc) !== snapshot.arc ||
+      Boolean(node.textPath) !== snapshot.textPath || (node.pathOffset == null) !== snapshot.pathOffsetNull ||
+      !Object.is(node.cornerRadius, snapshot.cornerRadius) ||
+      !Object.is(node.smoothing, snapshot.smoothing) || Boolean(node.clip) !== snapshot.clip ||
+      Boolean(node.layout && node.layout.mode !== 'none') !== snapshot.layoutReject) return false
+  if (node.children.length !== snapshot.children.length) return false
+  for (let index = 0; index < snapshot.children.length; index += 1) {
+    if (node.children[index] !== snapshot.children[index]) return false
+  }
+  if (node.radii.length !== snapshot.radii.length) return false
+  for (let index = 0; index < snapshot.radii.length; index += 1) {
+    if (!Object.is(node.radii[index], snapshot.radii[index])) return false
+  }
+  if (node.fills.length !== snapshot.fills.length) return false
+  for (let index = 0; index < snapshot.fills.length; index += 1) {
+    const fill = node.fills[index]
+    if (!fill || !sameStaticFill(fill, snapshot.fills[index])) return false
+  }
+  if (node.effects.length !== snapshot.effects.length) return false
+  for (let index = 0; index < snapshot.effects.length; index += 1) {
+    const effect = node.effects[index]
+    if (!effect || Boolean(effect.visible) !== snapshot.effects[index].visible ||
+        effect.kind !== snapshot.effects[index].kind) return false
+  }
+  if (node.strokes.length !== snapshot.strokes.length) return false
+  for (let index = 0; index < snapshot.strokes.length; index += 1) {
+    const stroke = node.strokes[index]
+    if (!stroke || Boolean(stroke.visible) !== snapshot.strokes[index].visible ||
+        !Object.is(stroke.width, snapshot.strokes[index].width)) return false
+  }
+  return true
+}
+
+function captureStaticNodes(input: RotationSourceInput, chain: readonly RotationAncestor[]): StaticNodesSnapshot {
+  const lookups: StaticNodeLookup[] = []
+  for (const ancestor of chain) {
+    for (const id of ancestor.node.children) {
+      const child = input.nodes?.[id]
+      lookups.push({
+        id,
+        node: child ?? null,
+        visible: Boolean(child?.visible),
+        mask: Boolean(child?.mask),
+      })
+    }
+  }
+  return { ref: input.nodes, lookups }
+}
+
+function sameStaticNodes(snapshot: StaticNodesSnapshot, input: RotationSourceInput): boolean {
+  if (input.nodes !== snapshot.ref) return false
+  for (const lookup of snapshot.lookups) {
+    const child = input.nodes?.[lookup.id]
+    if ((child ?? null) !== lookup.node) return false
+    if (Boolean(child?.visible) !== lookup.visible || Boolean(child?.mask) !== lookup.mask) return false
+  }
+  return true
+}
+
+function captureStaticOthers(others: RotationSourceInput['others']): StaticOthersSnapshot {
+  if (ArrayBuffer.isView(others)) {
+    const source = others as unknown as ArrayLike<number>
+    const length = typeof source.length === 'number' ? source.length : 0
+    const values = new Array<number>(length)
+    for (let index = 0; index < length; index += 1) values[index] = source[index]
+    return { view: true, ref: others, values }
+  }
+  const values = new Array<number>(others.length * 4)
+  for (let index = 0; index < others.length; index += 1) {
+    const rect = others[index]
+    const offset = index * 4
+    values[offset] = rect.x
+    values[offset + 1] = rect.y
+    values[offset + 2] = rect.width
+    values[offset + 3] = rect.height
+  }
+  return { view: false, ref: others, values }
+}
+
+function sameStaticOthers(snapshot: StaticOthersSnapshot, others: RotationSourceInput['others']): boolean {
+  if (snapshot.ref !== others) return false
+  if (ArrayBuffer.isView(others)) {
+    if (!snapshot.view) return false
+    const source = others as unknown as ArrayLike<number>
+    const length = typeof source.length === 'number' ? source.length : 0
+    if (length !== snapshot.values.length) return false
+    for (let index = 0; index < length; index += 1) {
+      if (!Object.is(source[index], snapshot.values[index])) return false
+    }
+    return true
+  }
+  if (snapshot.view || others.length * 4 !== snapshot.values.length) return false
+  for (let index = 0; index < others.length; index += 1) {
+    const rect = others[index]
+    const offset = index * 4
+    if (!Object.is(rect.x, snapshot.values[offset]) || !Object.is(rect.y, snapshot.values[offset + 1]) ||
+        !Object.is(rect.width, snapshot.values[offset + 2]) || !Object.is(rect.height, snapshot.values[offset + 3])) return false
+  }
+  return true
+}
+
+function captureStaticSnapshot(input: RotationSourceInput): StaticSourceSnapshot {
+  const chain = input.ancestors ?? []
+  return {
+    node: captureStaticNode(input.node),
+    world: captureMatrix(input.world),
+    center: [input.center.x, input.center.y],
+    pageBackground: input.pageBackground,
+    documentSpace: input.documentSpace,
+    parent: input.parent,
+    ancestors: chain.map(ancestor => ({ node: captureStaticNode(ancestor.node), matrix: captureMatrix(ancestor.matrix) })),
+    nodes: captureStaticNodes(input, chain),
+    others: captureStaticOthers(input.others),
+    grid: input.grid,
+    checkerboard: input.checkerboard,
+    pixelPreview: input.pixelPreview,
+  }
+}
+
+function sameStaticSnapshot(snapshot: StaticSourceSnapshot, input: RotationSourceInput): boolean {
+  if (!sameStaticNode(snapshot.node, input.node)) return false
+  if (!sameMatrix(input.world, snapshot.world)) return false
+  if (!Object.is(input.center.x, snapshot.center[0]) || !Object.is(input.center.y, snapshot.center[1])) return false
+  if (input.pageBackground !== snapshot.pageBackground || input.documentSpace !== snapshot.documentSpace ||
+      input.parent !== snapshot.parent || input.grid !== snapshot.grid ||
+      input.checkerboard !== snapshot.checkerboard || input.pixelPreview !== snapshot.pixelPreview) return false
+  const chain = input.ancestors ?? []
+  if (chain.length !== snapshot.ancestors.length) return false
+  for (let index = 0; index < chain.length; index += 1) {
+    const ancestor = chain[index]
+    const saved = snapshot.ancestors[index]
+    if (!sameStaticNode(saved.node, ancestor.node) || !sameMatrix(ancestor.matrix, saved.matrix)) return false
+  }
+  return sameStaticNodes(snapshot.nodes, input) && sameStaticOthers(snapshot.others, input.others)
+}
+
+function buildPreparedRotationSource(input: RotationSourceInput): PreparedRotationSource | null {
   const { node } = input
   // CSS paint has sRGB semantics. A parent is allowed only when the backdrop
   // under the visible footprint is a proven partition of opaque rectangles.
@@ -252,7 +567,7 @@ export function rotationSourcePlan(input: RotationSourceInput): RotationSourcePl
   if (node.children.length || node.mask || node.repeat || node.network || node.vectorGeometry || node.booleanOperation || node.arc || node.textPath || node.pathOffset != null) return null
   if ((node.cornerRadius ?? 0) > 1e-6 || node.radii.some(radius => radius > 1e-6) || node.smoothing > 1e-6) return null
   const box = axisAlignedBox(node, input.world)
-  if (!box || !Number.isFinite(input.degrees) || !Number.isFinite(input.center.x) || !Number.isFinite(input.center.y)) return null
+  if (!box || !Number.isFinite(input.center.x) || !Number.isFinite(input.center.y)) return null
   const proven = proveRotationBackdrop(input, box, chain)
   if (!proven) return null
   const fills = node.fills.filter(paint => paint.visible && paint.opacity > 0)
@@ -275,12 +590,64 @@ export function rotationSourcePlan(input: RotationSourceInput): RotationSourcePl
   } else {
     return null
   }
+  return {
+    box,
+    holes: proven.holes,
+    ...(proven.clip ? { clip: proven.clip } : {}),
+    paint,
+    fillColor: fill.color,
+    fillOpacity: fill.opacity,
+    image,
+    backdrop,
+    effects,
+    strokes,
+  }
+}
+
+function cachedRotationSource(input: RotationSourceInput): PreparedRotationSource | null {
+  for (let index = rotationSourceCache.length - 1; index >= 0; index -= 1) {
+    const entry = rotationSourceCache[index]
+    if (!sameStaticSnapshot(entry.snapshot, input)) continue
+    if (index !== rotationSourceCache.length - 1) {
+      rotationSourceCache.splice(index, 1)
+      rotationSourceCache.push(entry)
+    }
+    return entry.prepared
+  }
+  const snapshot = captureStaticSnapshot(input)
+  const prepared = buildPreparedRotationSource(input)
+  if (prepared) preparedRotationSnapshots.set(prepared, snapshot)
+  rotationSourceCache.push({ snapshot, prepared })
+  if (rotationSourceCache.length > MAX_ROTATION_SOURCE_CACHE) rotationSourceCache.shift()
+  return prepared
+}
+
+/** Build and memoize the static part of a rotation-source plan. Callers that
+ * sample degrees repeatedly can prepare once and pass it to rotationSourcePlan;
+ * the plan still validates the static snapshot and re-runs the kernel check. */
+export function prepareRotationSource(input: RotationSourceInput): PreparedRotationSource | null {
+  return cachedRotationSource(input)
+}
+
+export function rotationSourcePlan(input: RotationSourceInput, prepared?: PreparedRotationSource | null): RotationSourcePlan | null {
+  let data: PreparedRotationSource | null
+  if (prepared) {
+    const snapshot = preparedRotationSnapshots.get(prepared)
+    data = snapshot && sameStaticSnapshot(snapshot, input) ? prepared : cachedRotationSource(input)
+  } else {
+    data = cachedRotationSource(input)
+  }
+  if (!data) return null
+  if (!Number.isFinite(input.degrees) || !Number.isFinite(input.center.x) || !Number.isFinite(input.center.y)) return null
   const others = ArrayBuffer.isView(input.others) ? input.others : flatRects(input.others)
   if (!rotation_source_preview_allowed(
-    fill.color, fill.opacity, image, backdrop, effects, strokes,
-    box.x, box.y, box.width, box.height, input.center.x, input.center.y, input.degrees, others,
+    data.fillColor, data.fillOpacity, data.image, data.backdrop, data.effects, data.strokes,
+    data.box.x, data.box.y, data.box.width, data.box.height,
+    input.center.x, input.center.y, input.degrees, others,
   )) return null
-  return proven.clip ? { box, holes: proven.holes, clip: proven.clip, paint } : { box, holes: proven.holes, paint }
+  return data.clip
+    ? { box: data.box, holes: data.holes, clip: data.clip, paint: data.paint }
+    : { box: data.box, holes: data.holes, paint: data.paint }
 }
 
 function pointInConvex(point: Point, corners: readonly Point[]): boolean {
@@ -677,37 +1044,55 @@ export function rotationCompositePlan(input: {
   const { document, pageId, ids, entries } = input
   const page = document.pages.find(item => item.id === pageId)
   if (!page || ids.length < 1 || ids.length > MAX_COMPOSITE_ROOTS || new Set(ids).size !== ids.length) return null
-  const byId = new Map(entries.map(entry => [entry.id, entry]))
   const selected = new Set(ids)
+  const byId = new Map<string, RotationCompositeEntry>()
+  for (const entry of entries) {
+    if (selected.has(entry.id)) byId.set(entry.id, entry)
+  }
   if (ids.some(id => !byId.has(id) || !document.nodes[id]?.visible)) return null
-  const roots = ids.filter(id => !byId.get(id)!.ancestors.some(ancestor => selected.has(ancestor)))
+  const wanted = new Set<string>(ids)
+  for (const id of ids) {
+    const entry = byId.get(id)
+    if (entry) for (const ancestor of entry.ancestors) wanted.add(ancestor)
+  }
+  for (const entry of entries) {
+    if (wanted.has(entry.id)) byId.set(entry.id, entry)
+  }
+  const roots = ids.filter(id => !byId.get(id)?.ancestors.some(ancestor => selected.has(ancestor)))
   if (!roots.length) return null
   for (const rootId of roots) {
     if (subtreeHasBackdropEffect(document, rootId)) return null
-    for (const ancestorId of byId.get(rootId)!.ancestors) {
+    const entry = byId.get(rootId)
+    if (!entry) return null
+    for (const ancestorId of entry.ancestors) {
       const ancestor = document.nodes[ancestorId]
       if (ancestor?.booleanOperation || (ancestor?.layout && ancestor.layout.mode !== 'none')) return null
     }
   }
 
+  const rootSet = new Set(roots)
   const subtreeBounds = new Map<string, Bounds>()
   const addBounds = (id: string, box: Bounds) => {
     const previous = subtreeBounds.get(id)
     subtreeBounds.set(id, previous ? unionBounds([previous, box]) : box)
   }
   for (const entry of entries) {
+    if (!rootSet.has(entry.id) && !entry.ancestors.some(ancestor => rootSet.has(ancestor))) continue
     const node = document.nodes[entry.id]
     if (!node?.visible) continue
     const box = paddedCompositeBounds(entry, node)
     if (!box) continue
-    addBounds(entry.id, box)
-    for (const ancestor of entry.ancestors) addBounds(ancestor, box)
+    if (rootSet.has(entry.id)) addBounds(entry.id, box)
+    for (const ancestor of entry.ancestors) {
+      if (rootSet.has(ancestor)) addBounds(ancestor, box)
+    }
   }
 
-  const rootSet = new Set(roots)
   const ancestorIds = new Set<string>()
   for (const rootId of roots) {
-    for (const ancestorId of byId.get(rootId)!.ancestors) ancestorIds.add(ancestorId)
+    const entry = byId.get(rootId)
+    if (!entry) return null
+    for (const ancestorId of entry.ancestors) ancestorIds.add(ancestorId)
   }
 
   const rawSprites: RotationCompositeSprite[] = []
@@ -806,11 +1191,24 @@ export function rotationCompositePlan(input: {
 
   // Never capture pixels belonging to a stationary unselected sibling sitting
   // inside any sprite's initial bounding box.
+  const STATIONARY_REACH = 4098
   for (const entry of entries) {
     if (rootSet.has(entry.id) || ancestorIds.has(entry.id)) continue
     if (entry.ancestors.some(ancestor => rootSet.has(ancestor))) continue
     const stationary = document.nodes[entry.id]
     if (!stationary?.visible) continue
+    const base = entry.hitBounds ?? entry.bounds
+    if (![base.x, base.y, base.width, base.height].every(Number.isFinite) ||
+        base.width < 0 || base.height < 0) continue
+    // rotationPaintPad is bounded to 4096 world px, and the minimum-span
+    // expansion can add at most 1 px on each side. A stationary entry whose
+    // base cannot reach any sprite within this margin cannot overlap after
+    // padding; otherwise keep the exact padded intersection decision.
+    const reach = {
+      x: base.x - STATIONARY_REACH, y: base.y - STATIONARY_REACH,
+      width: base.width + STATIONARY_REACH * 2, height: base.height + STATIONARY_REACH * 2,
+    }
+    if (!merged.some(sprite => intersects(sprite.box, reach))) continue
     const bounds = paddedCompositeBounds(entry, stationary)
     if (!bounds) continue
     if (merged.some(sprite => intersects(sprite.box, bounds))) return null
@@ -824,9 +1222,27 @@ export type CapturedPresentationSnapshot = {
   width: number
   height: number
   pixelRatio: number
+  /** Device-pixel offset of this canvas region inside the full viewport.
+   * Omitted custom snapshots start at the viewport origin. */
+  origin?: { x: number; y: number }
+  /** Full viewport device-pixel dimensions. Custom snapshots default to the
+   * canvas dimensions when omitted. */
+  fullWidth?: number
+  fullHeight?: number
 }
 
-function snapshotRotationPresentation(host: HTMLElement): CapturedPresentationSnapshot | null {
+type RetainedCaptureGeometry = NonNullable<ReturnType<typeof retainedCaptureGeometry>>
+
+type RotationPresentationCapture = {
+  snapshot: CapturedPresentationSnapshot
+  geometries: RetainedCaptureGeometry[]
+}
+
+function snapshotRotationPresentation(
+  host: HTMLElement,
+  view: FollowCamera,
+  sprites: readonly RotationCompositeSprite[],
+): RotationPresentationCapture | null {
   const presentation = host.querySelector('.kernel-presentation[data-presentation-ready="true"]')
   if (!presentation) return null
   const hostBox = host.getBoundingClientRect()
@@ -835,24 +1251,65 @@ function snapshotRotationPresentation(host: HTMLElement): CapturedPresentationSn
   const pixelWidth = Math.ceil(hostBox.width * pixelRatio)
   const pixelHeight = Math.ceil(hostBox.height * pixelRatio)
   if (pixelWidth * pixelHeight > 8_388_608) return null
-  const canvas = document.createElement('canvas')
-  canvas.width = pixelWidth
-  canvas.height = pixelHeight
-  const context = canvas.getContext('2d')
-  if (!context) return null
-  context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0)
+  const width = pixelWidth / pixelRatio
+  const height = pixelHeight / pixelRatio
+  const geometries: RetainedCaptureGeometry[] = []
+  for (const sprite of sprites) {
+    const geometry = retainedCaptureGeometry(width, height, sprite.box, view, pixelRatio)
+    if (!geometry) return null
+    geometries.push(geometry)
+  }
   const computed = (host.ownerDocument.defaultView ?? window).getComputedStyle
+  const styles = new Map<HTMLCanvasElement, CSSStyleDeclaration>()
+  const styleFor = (source: HTMLCanvasElement) => {
+    let style = styles.get(source)
+    if (!style) {
+      style = computed(source)
+      styles.set(source, style)
+    }
+    return style
+  }
   const sources = Array.from(presentation.querySelectorAll('canvas')).filter(source => {
-    const style = computed(source)
+    const style = styleFor(source)
     return source.width > 0 && source.height > 0 && style.visibility !== 'hidden' &&
       style.display !== 'none' && source.getAttribute('aria-hidden') !== 'true'
-  }).sort((a, b) => (Number(computed(a).zIndex) || 0) - (Number(computed(b).zIndex) || 0))
+  }).sort((a, b) => (Number(styleFor(a).zIndex) || 0) - (Number(styleFor(b).zIndex) || 0))
   if (!sources.length) return null
+  let left = Number.POSITIVE_INFINITY
+  let top = Number.POSITIVE_INFINITY
+  let right = Number.NEGATIVE_INFINITY
+  let bottom = Number.NEGATIVE_INFINITY
+  for (const geometry of geometries) {
+    const crop = geometry.pixelCrop
+    if (crop.x < left) left = crop.x
+    if (crop.y < top) top = crop.y
+    if (crop.x + crop.width > right) right = crop.x + crop.width
+    if (crop.y + crop.height > bottom) bottom = crop.y + crop.height
+  }
+  const originX = Math.max(0, left - 1)
+  const originY = Math.max(0, top - 1)
+  const regionWidth = Math.min(pixelWidth, right + 1) - originX
+  const regionHeight = Math.min(pixelHeight, bottom + 1) - originY
+  if (!(regionWidth > 0) || !(regionHeight > 0)) return null
+  const canvas = document.createElement('canvas')
+  canvas.width = regionWidth
+  canvas.height = regionHeight
+  const context = canvas.getContext('2d')
+  if (!context) return null
+  context.setTransform(pixelRatio, 0, 0, pixelRatio, -originX, -originY)
   for (const source of sources) {
     const rect = source.getBoundingClientRect()
     context.drawImage(source, rect.x - hostBox.x, rect.y - hostBox.y, rect.width, rect.height)
   }
-  return { canvas, width: pixelWidth / pixelRatio, height: pixelHeight / pixelRatio, pixelRatio }
+  return {
+    snapshot: {
+      canvas, width, height, pixelRatio,
+      origin: { x: originX, y: originY },
+      fullWidth: pixelWidth,
+      fullHeight: pixelHeight,
+    },
+    geometries,
+  }
 }
 
 /** Lift the rendered pixels of single or multi-selected layers and rotate them
@@ -878,12 +1335,39 @@ export function mountRotationComposite(host: HTMLElement, options: {
   const warp0 = screenWarp(view, [1, 0, 0, 1, 0, 0])
   if (!warp0) return null
   let shot: CapturedPresentationSnapshot | null = null
-  try { shot = (options.capturePresentation ?? snapshotRotationPresentation)(host) }
-  catch { return null }
+  let geometries: RetainedCaptureGeometry[] | undefined
+  if (options.capturePresentation) {
+    try { shot = options.capturePresentation(host) }
+    catch { return null }
+    if (!shot) return null
+  } else {
+    let captured: RotationPresentationCapture | null = null
+    try { captured = snapshotRotationPresentation(host, view, plan.sprites) }
+    catch { return null }
+    if (!captured) return null
+    shot = captured.snapshot
+    geometries = captured.geometries
+  }
   if (!shot) return null
+  if (!geometries) {
+    geometries = []
+    for (const sprite of plan.sprites) {
+      const geometry = retainedCaptureGeometry(shot.width, shot.height, sprite.box, view, shot.pixelRatio)
+      if (!geometry) return null
+      geometries.push(geometry)
+    }
+  }
   const { canvas: background, width, height, pixelRatio } = shot
   const backgroundContext = background.getContext('2d')
   if (!backgroundContext) return null
+  const originX = shot.origin?.x ?? 0
+  const originY = shot.origin?.y ?? 0
+  const fullWidth = shot.fullWidth ?? (shot.origin
+    ? Math.round(shot.width * shot.pixelRatio)
+    : background.width)
+  const fullHeight = shot.fullHeight ?? (shot.origin
+    ? Math.round(shot.height * shot.pixelRatio)
+    : background.height)
 
   const worldView = {
     x: -view.x / view.zoom, y: -view.y / view.zoom,
@@ -893,8 +1377,9 @@ export function mountRotationComposite(host: HTMLElement, options: {
   const layers: HTMLElement[] = []
   const placed: Array<{ element: HTMLElement; origin: Point }> = []
 
-  for (const sprite of plan.sprites) {
-    const geometry = retainedCaptureGeometry(width, height, sprite.box, view, pixelRatio)
+  for (let spriteIndex = 0; spriteIndex < plan.sprites.length; spriteIndex += 1) {
+    const sprite = plan.sprites[spriteIndex]
+    const geometry = geometries[spriteIndex]
     if (!geometry) return null
     const foreground = document.createElement('canvas')
     foreground.width = geometry.pixelCrop.width
@@ -903,7 +1388,8 @@ export function mountRotationComposite(host: HTMLElement, options: {
     if (!foregroundContext) return null
     foregroundContext.drawImage(
       background,
-      geometry.pixelCrop.x, geometry.pixelCrop.y, geometry.pixelCrop.width, geometry.pixelCrop.height,
+      geometry.pixelCrop.x - originX, geometry.pixelCrop.y - originY,
+      geometry.pixelCrop.width, geometry.pixelCrop.height,
       0, 0, geometry.pixelCrop.width, geometry.pixelCrop.height,
     )
     foreground.dataset.testid = 'rotation-composite-sprite'
@@ -926,10 +1412,13 @@ export function mountRotationComposite(host: HTMLElement, options: {
     } else {
       let eraseColor = sprite.fallbackHoleColor
       if (geometry.pixelCrop.x >= 1 && geometry.pixelCrop.y >= 1 &&
-          geometry.pixelCrop.x + geometry.pixelCrop.width < background.width &&
-          geometry.pixelCrop.y + geometry.pixelCrop.height < background.height) {
+          geometry.pixelCrop.x + geometry.pixelCrop.width < fullWidth &&
+          geometry.pixelCrop.y + geometry.pixelCrop.height < fullHeight) {
         try {
-          const sampled = uniformCropColor(backgroundContext, geometry.pixelCrop)
+          const sampled = uniformCropColor(backgroundContext, {
+            x: geometry.pixelCrop.x - originX, y: geometry.pixelCrop.y - originY,
+            width: geometry.pixelCrop.width, height: geometry.pixelCrop.height,
+          })
           if (sampled) eraseColor = `rgb(${sampled[0]}, ${sampled[1]}, ${sampled[2]})`
         } catch { /* Fall back to documented page/parent fill color. */ }
       }

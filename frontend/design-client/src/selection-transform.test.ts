@@ -64,6 +64,37 @@ test('changing layout parents resolves current matrices, while duplicated moves 
   expect(Object.keys(moved)).toEqual(copy.ids)
 })
 
+test.each(['rotate', 'resize', 'scale'] as const)(
+  'small %s gestures reuse captured parent columns only while document and parents stay identical',
+  kind => {
+    const { doc, parents, drag, ids, matrices, parentMatrices } = fixture(1, kind)
+    const id = ids[0]
+    const parentId = doc.pages[0].children[0]
+    const capturedParent: Matrix = [2, 0.5, -0.25, 1.5, 7, -3]
+    parentMatrices[id] = capturedParent
+    const transform: Matrix = [-0.75, 0.125, 0.5, 1.25, -4, 8]
+    const expectedFor = (current: typeof doc, parent: Matrix) => {
+      const local = multiply(inverse(parent), multiply(transform, matrices[id]))
+      return kind === 'resize'
+        ? resizedNode(current.nodes[id], local, resizeGestureAxes(0, true, matrices[id]))
+        : { transform: local }
+    }
+    expect(selectionGesturePatches(drag, transform, doc, parents, modifiers)[id])
+      .toStrictEqual(expectedFor(doc, capturedParent))
+    expect(drag.transformBatch).toBeUndefined()
+
+    const changedDoc = structuredClone(doc)
+    changedDoc.nodes[parentId].transform[4] += 25
+    expect(selectionGesturePatches(drag, transform, changedDoc, parents, modifiers)[id])
+      .toStrictEqual(expectedFor(changedDoc, worldMatrix(changedDoc, parentId, parents)))
+
+    const changedParents = new Map(parents)
+    const parentWorld = worldMatrix(doc, parentId, changedParents)
+    expect(selectionGesturePatches(drag, transform, doc, changedParents, modifiers)[id])
+      .toStrictEqual(expectedFor(doc, parentWorld))
+  },
+)
+
 test('small or incomplete captures keep live scalar lookup and inverse failure never installs partial columns', () => {
   const { doc, parents, drag, parentMatrices, ids } = fixture(8, 'move')
   const singular: Matrix = [1, 1, 1, 1, 0, 0]

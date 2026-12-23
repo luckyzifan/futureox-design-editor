@@ -97,7 +97,11 @@ export function selectionGesturePatches(drag: Capture, transform: Matrix, docume
       local = batch.at(i, transform)
     } else {
       const parentId = parents.get(id)
-      const parent = drag.kind === 'move' && drag.parentMatrices?.[id] ||
+      const captured = drag.parentMatrices?.[id]
+      const reuseCaptured = drag.kind === 'move' ||
+        ((drag.kind === 'rotate' || drag.kind === 'resize' || drag.kind === 'scale') &&
+          drag.sourceDocument === document && drag.sourceParents === parents)
+      const parent = reuseCaptured && captured ||
         (parentId === undefined ? identity() : worldMatrix(document, parentId, parents))
       local = multiply(inverse(parent), multiply(transform, drag.matrices[id]))
     }
