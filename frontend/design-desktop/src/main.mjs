@@ -3410,7 +3410,7 @@ else {
     })
     .catch(async () => {
       hostErrors('startup')
-      pluginHost.closeWatcher()
+      await pluginHost.closeWatcher()
       await backend?.stop()
       await sqliteCodec.close()
       if (peerProfilePath) cleanupLocalWindowProfile(workspaceRoot, peerProfilePath)
@@ -3424,7 +3424,7 @@ async function shutdown() {
   if (!shutdownPromise)
     shutdownPromise = (async () => {
       await activePluginLoadPromise
-      pluginHost.closeWatcher()
+      await pluginHost.closeWatcher()
       petHost?.dispose()
       powerHost?.dispose()
       await automationBridge.close()

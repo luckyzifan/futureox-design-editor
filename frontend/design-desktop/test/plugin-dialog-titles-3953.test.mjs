@@ -101,7 +101,7 @@ test('#3953: plugin folder and archive dialogs use distinct localized titles, la
     assert.doesNotMatch(EXPECTED.en.sketch.folderTitle, /figma/i)
   } finally {
     host.onWindowClosed()
-    host.closeWatcher()
+    await host.closeWatcher()
   }
 })
 
@@ -123,6 +123,6 @@ test('#3953: plugin dialog callbacks remain backward-compatible when no layout c
     assert.equal(calls[1].filters[0].name, EXPECTED.en.figma.filter)
   } finally {
     host.onWindowClosed()
-    host.closeWatcher()
+    await host.closeWatcher()
   }
 })

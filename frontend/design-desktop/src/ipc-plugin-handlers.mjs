@@ -68,6 +68,8 @@ export function createDesktopPluginHost({
   let localPlugins = []
   let pluginScan = null
   let pluginCatalogWatcher = null
+  let pluginWatcherClosed = false
+  let pluginWatcherClosePromise = null
   let pendingPluginLaunch = null
   let pluginCatalog = null
   let activeUiGrant = null
@@ -115,13 +117,14 @@ export function createDesktopPluginHost({
   })
 
   function loadDeclaredPlugins() {
+    if (pluginWatcherClosed) return Promise.resolve()
     if (pluginScan) return pluginScan
     pluginScan = (async () => {
       const profile = getProfileRoot()
       pluginCatalogWatcher ??= createPluginCatalogWatcher(profile, async () => {
         try {
           await pluginScan
-          if (!isQuitRequested()) await loadDeclaredPlugins()
+          if (!pluginWatcherClosed && !isQuitRequested()) await loadDeclaredPlugins()
         } catch {
           reportHostError('plugin-refresh')
         }
@@ -504,7 +507,16 @@ export function createDesktopPluginHost({
       pendingPluginLaunch = null
     },
     closeWatcher() {
+      if (pluginWatcherClosePromise) return pluginWatcherClosePromise
+      pluginWatcherClosed = true
       pluginCatalogWatcher?.close()
+      // Stop new scans first, then finish their asynchronous registry writes
+      // before callers remove the local profile or close its database.
+      pluginWatcherClosePromise = (async () => {
+        try { await pluginScan } catch { reportHostError('plugin-scan') }
+        await pluginStorage.flush()
+      })()
+      return pluginWatcherClosePromise
     },
   }
 }

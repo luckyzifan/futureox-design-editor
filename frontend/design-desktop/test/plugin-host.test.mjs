@@ -1030,7 +1030,7 @@ test('#2678 plugins-ui-open and plugins-fetch derive allowedDomains strictly fro
       /network permissions/,
     )
     desktopHost.onWindowClosed()
-    desktopHost.closeWatcher()
+    await desktopHost.closeWatcher()
   } finally {
     await rm(root, { recursive: true, force: true })
   }

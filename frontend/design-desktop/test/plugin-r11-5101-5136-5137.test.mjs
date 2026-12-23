@@ -292,7 +292,7 @@ test('#5136 desktop admits ~1.1 MiB offline codegen UI and enforces 512 KiB for 
       assert.equal(withoutGrant.code, 'PLUGIN_UI_TOO_LARGE')
     } finally {
       desktopHost.onWindowClosed()
-      desktopHost.closeWatcher()
+      await desktopHost.closeWatcher()
     }
   } finally {
     await rm(root, { recursive: true, force: true })

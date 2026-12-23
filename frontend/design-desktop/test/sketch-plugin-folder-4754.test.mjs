@@ -49,11 +49,11 @@ test('#4754 plugins-show-folder creates and opens the profile plugins directory 
       assert.deepEqual(await fallback.handlers.get('plugins-show-folder')(undefined), { status: 'ok' })
       assert.deepEqual(shown, [path.join(fallbackRoot, 'plugins')])
     } finally {
-      fallback.host.onWindowClosed(); fallback.host.closeWatcher()
+      fallback.host.onWindowClosed(); await fallback.host.closeWatcher()
       await rm(fallbackRoot, { recursive: true, force: true })
     }
   } finally {
-    host.onWindowClosed(); host.closeWatcher()
+    host.onWindowClosed(); await host.closeWatcher()
     await rm(root, { recursive: true, force: true })
   }
 })
