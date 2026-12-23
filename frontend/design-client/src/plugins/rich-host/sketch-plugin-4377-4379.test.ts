@@ -250,7 +250,7 @@ describe('Sketch plugin compatibility regressions (#4377, #4379)', () => {
         expect(run.closed).toBe(true)
         expect(run.closeMessage).toBe('')
         expect(run.notifications).toEqual(['Library Replacer: No instances of shared Symbols and Styles to replace.'])
-        expect(run.logs).toEqual(['[Sketch Alert] Library Replacer: No instances of shared Symbols and Styles to replace.'])
+        expect(run.logs).toEqual([])
         expect(prompts).toBe(0)
         expect(encodeDocumentBinary(editor.authoredDocument)).toEqual(before)
         expect(editor.state.version).toBe(version)
@@ -267,7 +267,7 @@ describe('Sketch plugin compatibility regressions (#4377, #4379)', () => {
     doc.schemaVersion = 4
     doc.designSystem = {
       collections: {}, variables: {}, activeModes: {}, libraries: {},
-      styles: { localText: { name: 'Local Text', kind: 'text', value: {} } },
+      styles: { localText: { name: 'Local Text', kind: 'text', value: {} }, localLayer: { name: 'Local Layer', kind: 'paint', value: [] } },
     }
     const editor = makeEditor(doc)
     const before = encodeDocumentBinary(editor.authoredDocument)
@@ -286,6 +286,40 @@ describe('Sketch plugin compatibility regressions (#4377, #4379)', () => {
       }
     }
   })
+})
+
+it.each([false, true])('#5530 local SharedStyle.getLibrary returns null; external styles still refuse (%s)', async external => {
+  const doc = blank('Local shared style library')
+  doc.schemaVersion = 4
+  doc.designSystem = {
+    collections: {}, variables: {}, activeModes: {}, libraries: {},
+    styles: {
+      localText: { name: 'Local Text', kind: 'text', value: {} },
+      [external ? 'foreign/style' : 'localLayer']: { name: 'Layer style', kind: 'paint', value: [] },
+    },
+  }
+  const editor = makeEditor(doc)
+  const before = encodeDocumentBinary(editor.authoredDocument)
+  const bundle = buildSketchPluginBundle(
+    { name: 'Shared style library probe', identifier: 'local.style.library', commands: [{ identifier: 'run', name: 'Run', script: 'command.js', handler: 'onRun' }] },
+    new Map([['command.js', `
+      function onRun() {
+        const sketch = require('sketch')
+        const doc = sketch.getSelectedDocument()
+        const styles = doc.sharedTextStyles.concat(doc.sharedLayerStyles)
+        if (styles.length !== 2 || !styles.every(style => style.getLibrary() === null)) throw new Error('Local Library contract failed')
+        sketch.UI.message('local only')
+      }
+    `]]),
+  )
+  if (external) {
+    await expect(openPlugin(editor, bundle)).rejects.toThrow('external libraries')
+  } else {
+    const run = await openPlugin(editor, bundle)
+    try { expect(run.notifications).toEqual(['local only']) } finally { run.close() }
+  }
+  expect(encodeDocumentBinary(editor.authoredDocument)).toEqual(before)
+  expect(editor.canUndo).toBe(false)
 })
 
 function selectedLayersDocument(count: 1 | 2) {
@@ -342,9 +376,7 @@ describe('Sketch plugin compatibility regression (#4394)', () => {
         expect(run.notifications).toEqual([
           'Layers as Tile Pattern: Now select the shape you want to fill with the layers with.',
         ])
-        expect(run.logs).toEqual([
-          '[Sketch Alert] Layers as Tile Pattern: Now select the shape you want to fill with the layers with.',
-        ])
+        expect(run.logs).toEqual([])
         expect(encodeDocumentBinary(editor.authoredDocument)).toEqual(before)
         expect(editor.state.version).toBe(version)
         expect(editor.canUndo).toBe(false)
@@ -387,9 +419,7 @@ describe('Sketch plugin compatibility regression (#4394)', () => {
         expect(run.notifications).toEqual([
           'Error: Select one or more layers you want to use as a tile pattern.',
         ])
-        expect(run.logs).toEqual([
-          '[Sketch Alert] Error: Select one or more layers you want to use as a tile pattern.',
-        ])
+        expect(run.logs).toEqual([])
         expect(encodeDocumentBinary(editor.authoredDocument)).toEqual(before)
         expect(editor.state.version).toBe(version)
         expect(editor.canUndo).toBe(false)
