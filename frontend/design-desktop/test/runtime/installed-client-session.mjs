@@ -6,7 +6,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import path from 'node:path'
-import { commandPath } from './external-mcp-clients.mjs'
+import { commandPath, interpreterFromLauncher, resolveKimiCli1Command } from './external-mcp-clients.mjs'
 import { codexConfigToml } from './external-mcp-live.mjs'
 import { exerciseCodex } from './codex-mcp-session.mjs'
 import { checkLiveResource, imageSize, inlinePngMatches, previewUri, refused, sendModelResponse, toolResult, unfetchedResourceUrlBlock } from './scripted-model-wire.mjs'
@@ -91,11 +91,28 @@ async function uploadedFile(request, bytes, response, uploads) {
     size_bytes: data.length, created_at: new Date().toISOString() }))
 }
 
-export async function runExternalClientSession(id, { config, temp, observer, revoke }) {
+export function resolveInstalledClientCommand(id, { env = process.env, lookup = commandPath } = {}) {
+  if (!Object.hasOwn(binaries, id)) throw new Error('Unknown model-driven acceptance client')
+  if (id === 'kimi-cli') return resolveKimiCli1Command(lookup, env)
+  if (id === 'kimi-code') {
+    const command = lookup('kimi', env)
+    return command && !interpreterFromLauncher(command) ? command : null
+  }
+  return lookup(binaries[id], env)
+}
+
+export async function runExternalClientSession(id, { config, temp, observer, revoke, env = process.env, lookup = commandPath } = {}) {
   if (!Object.hasOwn(binaries, id)) throw new Error('Unknown model-driven acceptance client')
   const steps = Object.fromEntries(['handshake', 'read', 'edit', 'screenshot', 'undo', 'revoke'].map(step => [step, 'not_run']))
-  const command = commandPath(binaries[id], process.env)
-  if (!command) return { id, steps, reason: 'client unavailable' }
+  const command = resolveInstalledClientCommand(id, { env, lookup })
+  if (!command) {
+    let reason = 'client unavailable'
+    if (id === 'kimi-code') {
+      const kimi = lookup('kimi', env)
+      if (kimi && interpreterFromLauncher(kimi)) reason = 'kimi on PATH is a Python launcher (Kimi CLI 1.x), not Kimi Code CLI 2.x'
+    }
+    return { id, status: 'missing_environment', command: binaries[id], steps, reason }
+  }
   const directory = await mkdtemp(path.join(temp, 'chat-'))
   if (id === 'codex') {
     await writeFile(path.join(directory, 'config.toml'), codexConfigToml(config), privateFile)
@@ -103,8 +120,9 @@ export async function runExternalClientSession(id, { config, temp, observer, rev
     await exerciseCodex({ home: directory, codex: command, revokeLive: revoke, send: result => { observed = result } })
     const fields = { handshake: 'connected', read: 'read', edit: 'edit', screenshot: 'screenshot', undo: 'undo', revoke: 'resourceRejected' }
     for (const [step, field] of Object.entries(fields)) steps[step] = observed[field] ? 'passed' : 'failed'
-    return { id, steps, driver: 'codex app-server', model: 'no model turn', resourceBeforeRevoke: !!observed.resourceBeforeRevoke,
-      revokeKind: 'captured-resource', ...(Object.values(steps).every(status => status === 'passed') ? {} : { reason: 'Codex did not complete the resource lifecycle' }) }
+    const passed = Object.values(steps).every(status => status === 'passed')
+    return { id, status: passed ? 'passed' : 'failed', command: binaries[id], steps, driver: 'codex app-server', model: 'no model turn', resourceBeforeRevoke: !!observed.resourceBeforeRevoke,
+      revokeKind: 'captured-resource', ...(passed ? {} : { reason: 'Codex did not complete the resource lifecycle' }) }
   }
   const initial = await observer.read(), nodeId = randomUUID(), label = 'Release acceptance ' + id
   const uploads = new Map(), requests = []
@@ -228,7 +246,9 @@ export async function runExternalClientSession(id, { config, temp, observer, rev
           : uri
             ? 'uri-text-only'
             : 'none'
-    return { id, steps, discoveredDesignTools: toolCount, model: 'local scripted Messages endpoint', modelCalls: requests.length, modelImage,
+    const passed = position === stepsInOrder.length && exitCode === 0 && !reason &&
+      Object.values(steps).every(status => status === 'passed')
+    return { id, status: passed ? 'passed' : 'failed', command: binaries[id], steps, discoveredDesignTools: toolCount, model: 'local scripted Messages endpoint', modelCalls: requests.length, modelImage,
       resourceDelivery, revokeKind: resourceBeforeRevoke ? 'captured-resource' : 'old-config-read', resourceBeforeRevoke: resourceBeforeRevoke ?? null,
       sourcePngSha256: png && createHash('sha256').update(png).digest('hex'), exitCode, reason }
   } finally {

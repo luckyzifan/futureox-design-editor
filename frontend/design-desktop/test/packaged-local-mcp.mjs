@@ -311,6 +311,9 @@ try {
     assert.equal(session.platform, process.platform)
     assert.equal(session.arch, process.arch)
     assert.equal(await realpath(session.observation.install.executable), executablePath)
+    assert.equal(session.observation.install.executableWithinInstall, true)
+    assert.equal(session.observation.install.resourcesWithinInstall, true)
+    assert.equal(session.observation.install.launchedFromInstall, true)
     assert.ok(
       session.observation.verification.status === 'matched_release_verification' ||
       (session.observation.verification.status === 'passed' && session.observation.verification.profile === 'release'),
@@ -319,6 +322,18 @@ try {
     assert.equal(packageIdentity.appAsarSha256, session.observation.verification.appAsar)
     assert.match(session.package.sha256, /^[a-f0-9]{64}$/)
     packageIdentity.releaseArtifactSha256 = session.package.sha256
+    let verification = null
+    if (typeof session.observation.verification.path === 'string') {
+      try { verification = JSON.parse(await readFile(session.observation.verification.path, 'utf8')) } catch { verification = null }
+    }
+    packageIdentity.releaseVerification = {
+      status: session.observation.verification.status,
+      profile: session.observation.verification.profile ?? verification?.build?.profile ?? null,
+      sourceCommit: typeof verification?.sourceCommit === 'string' ? verification.sourceCommit : null,
+      buildInputSha256: typeof verification?.buildInputSha256 === 'string' ? verification.buildInputSha256 : null,
+      electron: typeof verification?.build?.electron === 'string' ? verification.build.electron : null,
+      packager: typeof verification?.build?.packager === 'string' ? verification.build.packager : null,
+    }
   }
   if (requested) {
     const { runExternalClientSession } = await import('./runtime/installed-client-session.mjs')

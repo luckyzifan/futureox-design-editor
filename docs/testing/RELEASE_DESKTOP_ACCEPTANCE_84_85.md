@@ -74,7 +74,7 @@ same signed artifact; a missing client stays `missing_environment`:
 
 ```bash
 node frontend/design-desktop/test/packaged-local-mcp.mjs \
-  --live-clients \
+  --live-clients --clients \
   --client-sessions=claude,codex,kimi-cli,kimi-code,dsh \
   --installed-session=<absolute/session.json>
 node --test frontend/design-mcp/test/external-client-profiles-acceptance.test.mjs
@@ -129,10 +129,27 @@ above.
 exits non-zero. `external-mcp-clients.test.mjs` proves missing clients and
 non-exercised binaries are not passes and that tokens are redacted.
 
-## Current status in the bootstrap environment
+## Current status on this verification host
 
-The bootstrap environment has no signed/notarized release artifact and no
-installed external AI clients. Both items therefore remain **not run** here.
-The committed `release-component-inventory-0.0.0.1-*.json` records are
+The host has the published `v0.0.0.1` macOS arm64 DMG (source commit
+`58f0d754`, unsigned/ad-hoc and not notarized) and Claude Code `2.1.86`, but no
+usable Codex, Kimi CLI 1.x, Kimi Code CLI 2.x, or DeepSeek Harness binary. A
+2026-12-24 run installed the DMG into an isolated prefix and completed the
+desktop flow with `releaseAcceptance: not_closed`; the installed-package MCP
+session passed handshake/read/edit with Claude Code but failed the screenshot
+evidence step (`resourceDelivery: uri-text-only`), leaving undo and revocation
+`not_run`. The other four clients are recorded as `missing_environment`. See
+[INSTALLED_PACKAGE_MCP_ACCEPTANCE_20261224.zh-CN.md](../verification/INSTALLED_PACKAGE_MCP_ACCEPTANCE_20261224.zh-CN.md).
+
+No signed/notarized current release artifact exists on this host, and the
+published v0.0.0.1 package predates the current main commit. Both items remain
+open. The committed `release-component-inventory-0.0.0.1-*.json` records are
 historical outputs from real packages; they are not evidence for the current
 commit and do not close #84, #85, or #88.
+
+The MCP client resolver now classifies Python-launcher Kimi CLI 1.x separately
+from native Kimi Code CLI 2.x in both PATH probing and installed-package live
+sessions, and `packaged-local-mcp.mjs --installed-session` binds the release
+verification source/build fields plus the installed-prefix flags into its
+report. Missing clients stay `missing_environment` rather than borrowing
+another client's evidence.

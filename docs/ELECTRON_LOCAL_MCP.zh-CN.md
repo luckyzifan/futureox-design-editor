@@ -143,3 +143,13 @@ node frontend/design-desktop/test/packaged-local-mcp.mjs "/absolute/path/to/inst
 ```
 
 旧包的 HTTP 初始化在该次复测仍缺少会话 ID。两种 Kimi 的远端资源 URI、Windows 与 Linux 上这一组相同的五客户端测量仍待独立验证，严格汇总 `externalClientAcceptance` 保持 false。
+
+### 2026-12-24 同一 v0.0.0.1 DMG 在当前主机的复测
+
+当前主机（macOS 15.5 arm64）只有 `v0.0.0.1` 已发布的未签名/未公证 DMG（源码提交 `58f0d754`，非当前主线），PATH 中仅有 Claude Code `2.1.86` 可执行；`codex` 是断链，`kimi-cli`、`kimi`、`dsh` 均未安装。使用 `release-desktop-session.mjs` 将 DMG 只读挂载并复制到隔离安装前缀后，桌面流程 12 步通过，但 `signature.status: failed`、`releaseAcceptance: not_closed`。随后用 `packaged-local-mcp.mjs --installed-session=<session.json> --live-clients --clients --client-sessions=claude` 实连：
+
+- Claude Code：`claude mcp get` 握手通过，读取和编辑通过；截图步骤未取得可验证的模型图像证据（`resourceDelivery: uri-text-only`），撤销与撤权为 `not_run`，因此该客户端本轮未通过六步验收；
+- Codex、Kimi CLI 1.x、Kimi Code CLI 2.x、DeepSeek Harness：明确记为 `missing_environment`，未运行会话；
+- 旧包 Figma HTTP 初始化仍缺少 `Mcp-Session-Id`，`externalClientAcceptance` 保持 false。
+
+完整命令、哈希与逐客户端记录见 [INSTALLED_PACKAGE_MCP_ACCEPTANCE_20261224.zh-CN.md](verification/INSTALLED_PACKAGE_MCP_ACCEPTANCE_20261224.zh-CN.md)。验收工具同时修复了 Kimi CLI 1.x Python 启动器与 Kimi Code CLI 2.x 原生二进制在路径探测和安装包实连中的混淆；缺失客户端不会借用其他客户端结果。

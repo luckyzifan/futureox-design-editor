@@ -64,6 +64,33 @@ test('PATH lookup finds a real executable file without launching a client', asyn
   } finally { await rm(directory, { recursive: true, force: true }) }
 })
 
+test('Kimi probe classifies Python legacy launcher and native Kimi Code separately (#84)', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'fx client kimi probe '))
+  try {
+    const legacy = path.join(directory, 'kimi')
+    await writeFile(legacy, '#!/usr/bin/python3\n', { mode: 0o755 })
+    const legacyReport = probeExternalClients({
+      env: { PATH: directory },
+      lookup: command => command === 'kimi' ? legacy : null,
+    })
+    assert.equal(legacyReport.find(client => client.id === 'kimi-cli-1').status, 'present_not_exercised')
+    assert.equal(legacyReport.find(client => client.id === 'kimi-cli-1').command, 'kimi')
+    assert.equal(legacyReport.find(client => client.id === 'kimi-code').status, 'missing_environment')
+    assert.match(legacyReport.find(client => client.id === 'kimi-code').evidence, /Python launcher/)
+
+    const native = path.join(directory, 'kimi-native')
+    await writeFile(native, Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0x00, 0x00, 0x01]), { mode: 0o755 })
+    const nativeReport = probeExternalClients({
+      env: { PATH: directory },
+      lookup: command => command === 'kimi' ? native : null,
+    })
+    assert.equal(nativeReport.find(client => client.id === 'kimi-code').status, 'present_not_exercised')
+    assert.equal(nativeReport.find(client => client.id === 'kimi-code').command, 'kimi')
+    assert.equal(nativeReport.find(client => client.id === 'kimi-cli-1').status, 'missing_environment')
+    assert.match(nativeReport.find(client => client.id === 'kimi-cli-1').evidence, /native binary/)
+  } finally { await rm(directory, { recursive: true, force: true }) }
+})
+
 test('Windows command discovery respects semicolon PATH and case-insensitive PATHEXT keys', () => {
   const normalize = value => value.replaceAll(String.fromCharCode(92), '/')
   const found = commandPath('codex', { Path: 'C:/missing;C:/Tool Space', PathExt: '.EXE;.CMD' }, {

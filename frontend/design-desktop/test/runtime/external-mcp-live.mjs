@@ -4,10 +4,12 @@
 // screenshot and undo use only the client transport (Claude reports the
 // connection health check; Kimi's bundled fastmcp client calls the tools).
 import { spawn as defaultSpawn, spawnSync as defaultSpawnSync } from 'node:child_process'
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { commandPath, redact } from './external-mcp-clients.mjs'
+import { commandPath, interpreterFromLauncher, redact, resolveKimiCli1Command } from './external-mcp-clients.mjs'
+
+export { interpreterFromLauncher, resolveKimiCli1Command }
 
 const actionsFixture = fileURLToPath(new URL('kimi_mcp_actions.py', import.meta.url))
 
@@ -51,14 +53,6 @@ export function kimiConfig(config) {
       },
     },
   }
-}
-
-export function interpreterFromLauncher(file) {
-  let first = ''
-  try { first = readFileSync(file, 'utf8').split('\n', 1)[0] } catch { return null }
-  if (!first.startsWith('#!')) return null
-  const value = first.slice(2).trim().split(/\s+/)[0]
-  return path.isAbsolute(value) ? value : null
 }
 
 function writePrivateJson(file, value) {
@@ -204,16 +198,6 @@ function formatKimiActions(tools, actions, token) {
       step('revoke_rejects_old_resource', 'not_run', 'requires a client session held across revocation; the packaged GUI session records the resource check'),
     ],
   }
-}
-
-export function resolveKimiCli1Command(lookup, env) {
-  const legacy = lookup('kimi-cli', env)
-  if (legacy) return legacy
-  const kimi = lookup('kimi', env)
-  // Legacy Kimi CLI 1.x ships as a Python launcher with an absolute shebang
-  // and supports `mcp test`. Kimi Code CLI 2.x (`kimi`) is a native binary
-  // without an `mcp` subcommand and must be exercised via --client-sessions=kimi-code.
-  return kimi && interpreterFromLauncher(kimi) ? kimi : null
 }
 
 function kimiCodeReport({ lookup, env }) {
