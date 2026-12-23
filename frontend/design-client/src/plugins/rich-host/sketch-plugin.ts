@@ -8,6 +8,7 @@ import { expandSketchCocoaImports } from './sketch-cocoa-imports'
 import { SKETCH_EVENTS_SHIM } from './sketch-events'
 import { SKETCH_TEXT_SUPPLIER_SHIM } from './sketch-text-supplier'
 import { SKETCH_BUFFER_SHIM } from './sketch-buffer'
+import { SKETCH_QUERYSTRING_SHIM } from './sketch-querystring'
 import { SKETCH_BLENDING_SOURCE } from './sketch-style-blending'
 import { SKETCH_STYLE_SOURCE } from './sketch-style-runtime'
 import { SKETCH_COCOA_BRIDGE_SHIM } from './sketch-cocoa-bridge'
@@ -252,7 +253,10 @@ function __createSketchRuntime(figma, onApiActivity, meta) {
   globalThis.BCSketchInfo = { shared: function () { return { metadata: function () { return { appVersion: '101.0' } } } } }
   globalThis.NSOnState = 1
   globalThis.NSOffState = 0
-  globalThis.NSImage = { alloc: function () { return { initByReferencingFile: function (path) { return { path: String(path) } } } } }
+  globalThis.NSImage = {
+    alloc: function () { return { initByReferencingFile: function (path) { return { path: String(path) } } } },
+    imageNamed: function () { return null },
+  }
   globalThis.NSSavePanel = {
     savePanel: function () { return {
       canChooseFiles: true, canChooseDirectories: false, allowsMultipleSelection: false,
@@ -2543,6 +2547,7 @@ export function buildSketchPluginBundle(
   const sketchMetaJson = JSON.stringify({ name: parsed.name, id: parsed.id, version: parsed.version })
   const main = `${SKETCH_EVENTS_SHIM}
 ${SKETCH_BUFFER_SHIM}
+${SKETCH_QUERYSTRING_SHIM}
 ${SKETCH_COCOA_BRIDGE_SHIM}
 ${SKETCH_COCOA_DIALOG_SHIM}
 ${SKETCH_COCOA_PANEL_SHIM}
@@ -2558,6 +2563,7 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
   const __fs = __createSketchFs(host)
   const __events = __createSketchEvents()
   const __buffer = __createSketchBuffer()
+  const __querystring = __createSketchQuerystring()
   const __os = __createSketchOs()
   if (typeof globalThis.Buffer === 'undefined') globalThis.Buffer = __buffer.Buffer
   const __builtins = Object.assign(Object.create(null), {
@@ -2570,6 +2576,8 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
     'node:events': __events,
     'buffer': __buffer,
     'node:buffer': __buffer,
+    'querystring': __querystring,
+    'node:querystring': __querystring,
     'os': __os,
     'node:os': __os,
     'util': __createSketchUtil(),
@@ -2734,6 +2742,7 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
     pluginBundle: function () {
       return {
         name: function () { return __sketchMeta.name },
+        icon: function () { return null },
         urlForResourceNamed: function (name) {
           const resource = __sketchResourceUrl(name)
           return resource || { path: function () { return '' }, toString: function () { return '' } }
