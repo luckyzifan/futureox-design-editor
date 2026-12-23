@@ -9,8 +9,13 @@ on:
   pull_request:
     paths:
       - '.cargo/config.toml'
+      - '.github/scripts/hosted-cargo-source.py'
       - '.github/workflows/release-windows-desktop.yml'
+      - 'design-studio/crates/design-native-accel/build.rs'
+      - 'design-studio/crates/design-native-accel/csrc/**'
       - 'frontend/design-desktop/scripts/build.mjs'
+      - 'frontend/design-desktop/scripts/ffmpeg-bundle.mjs'
+      - 'frontend/design-desktop/scripts/ffmpeg-fetch.mjs'
       - 'frontend/design-desktop/scripts/build-inputs.mjs'
       - 'frontend/design-desktop/scripts/package.mjs'
       - 'frontend/design-desktop/scripts/pe-imports.mjs'
@@ -24,6 +29,9 @@ on:
       - 'frontend/design-desktop/scripts/release-package-resources.mjs'
       - 'frontend/design-desktop/scripts/windows-sign.mjs'
       - 'frontend/design-desktop/scripts/windows-installer.mjs'
+      - 'frontend/design-desktop/vendor/ffmpeg/**'
+      - 'frontend/design-desktop/test/ffmpeg-bundle.test.mjs'
+      - 'frontend/design-desktop/test/ffmpeg-fetch.test.mjs'
       - 'frontend/design-desktop/test/release-session.test.mjs'
       - 'frontend/design-desktop/test/release-windows-zip.test.mjs'
       - 'frontend/design-desktop/test/release-windows-current.test.mjs'
@@ -45,10 +53,15 @@ jobs:
     env:
       PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
       FREETYPE2_NO_PKG_CONFIG: '1'
+      FUTUREOX_RELEASE_PACKAGING: '1'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - name: Use the upstream Cargo registry on hosted Windows
+        if: runner.environment == 'github-hosted'
+        shell: pwsh
+        run: python .github/scripts/hosted-cargo-source.py
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '26'
@@ -77,6 +90,11 @@ jobs:
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm exec --yes --package=bun@1.5.0 -- bun install --cwd frontend/design-desktop --frozen-lockfile
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Fetch the pinned Windows x64 FFmpeg archive
+        shell: pwsh
+        run: |
+          node frontend/design-desktop/scripts/ffmpeg-fetch.mjs --download
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Build the current source into a release package
         shell: pwsh
         run: |
@@ -89,6 +107,16 @@ jobs:
         run: |
           node frontend/design-desktop/scripts/verify-package.mjs --build-tag=ci --pe-imports-only
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Verify the packaged FFmpeg binary and notices
+        shell: pwsh
+        run: |
+          $package = Get-ChildItem frontend/design-desktop/release/ci -Directory | Where-Object Name -like '*-win32-x64' | Select-Object -First 1
+          if (-not $package) { throw 'The packaging step produced no Windows directory' }
+          $bin = Join-Path $package.FullName 'resources/bin'
+          foreach ($name in @('ffmpeg.exe','ffmpeg-LICENSE.txt','ffmpeg-COPYING.GPLv3','ffmpeg-source.json')) {
+            $file = Join-Path $bin $name
+            if (!(Test-Path -LiteralPath $file) -or (Get-Item -LiteralPath $file).Length -le 0) { throw "Missing packaged FFmpeg resource: $name" }
+          }
       - name: Sign the packaged binaries when this workflow is given a certificate
         # Without a certificate the package stays explicitly unsigned; the script
         # never reports a signature it did not verify.

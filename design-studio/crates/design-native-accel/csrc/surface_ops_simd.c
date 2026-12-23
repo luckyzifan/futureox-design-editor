@@ -21,15 +21,32 @@ extern void futureox_asm_aarch64_dct8x8_quantize_zigzag_f64(
 #endif
 
 #if defined(__aarch64__) || defined(_M_ARM64)
+#if defined(_MSC_VER) && !defined(__clang__) && defined(_M_ARM64)
+#include <arm64_neon.h>
+#else
 #include <arm_neon.h>
+#endif
 #define FUTUREOX_HAVE_NEON 1
 #elif defined(__x86_64__) || defined(_M_X64)
 #include <emmintrin.h>
-#if defined(__GNUC__) || defined(__clang__)
+#if defined(__GNUC__) || defined(__clang__) || defined(_MSC_VER)
 #include <immintrin.h>
 #define FUTUREOX_HAVE_X86_RUNTIME_AVX 1
 #endif
 #define FUTUREOX_HAVE_SSE2 1
+#endif
+
+#if defined(FUTUREOX_HAVE_X86_RUNTIME_AVX)
+#if defined(__clang__)
+#define FUTUREOX_SURFACE_TARGET_AVX __attribute__((target("avx")))
+#define FUTUREOX_SURFACE_TARGET_AVX2 __attribute__((target("avx2")))
+#elif defined(__GNUC__)
+#define FUTUREOX_SURFACE_TARGET_AVX __attribute__((target("avx")))
+#define FUTUREOX_SURFACE_TARGET_AVX2 __attribute__((target("avx2")))
+#else
+#define FUTUREOX_SURFACE_TARGET_AVX
+#define FUTUREOX_SURFACE_TARGET_AVX2
+#endif
 #endif
 
 static inline uint32_t futureox_load_u32_unaligned(const void* ptr) {
@@ -59,7 +76,7 @@ static inline int futureox_f32_bits_is_finite(uint32_t bits) {
 // ============================================================================
 
 #if defined(FUTUREOX_HAVE_X86_RUNTIME_AVX)
-__attribute__((target("avx2")))
+FUTUREOX_SURFACE_TARGET_AVX2
 static int futureox_alpha_all_finite_avx2(const uint8_t* bytes, size_t pixel_count) {
     // Lane mask selecting ONLY the alpha exponent bits (lane 3 & lane 7 of 8xf32).
     const __m256i exp_mask = _mm256_setr_epi32(
@@ -174,7 +191,7 @@ int futureox_simd_surface_alpha_all_finite_f32x4(
 // ============================================================================
 
 #if defined(FUTUREOX_HAVE_X86_RUNTIME_AVX)
-__attribute__((target("avx")))
+FUTUREOX_SURFACE_TARGET_AVX
 static void futureox_shadow_alpha_tint_avx(
     const float* src_alpha_rgba,
     float* dst_rgba,
@@ -435,7 +452,7 @@ static inline int16_t futureox_round_clamp_i16(double x) {
 #endif
 
 #if defined(FUTUREOX_HAVE_X86_RUNTIME_AVX)
-__attribute__((target("avx")))
+FUTUREOX_SURFACE_TARGET_AVX
 static void futureox_dct8x8_quantize_zigzag_avx(
     const double block[64],
     const double cos_tab[64],

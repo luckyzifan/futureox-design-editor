@@ -797,8 +797,8 @@ export function writeUnsignedResourceList({ staging, desktop, platform = process
   let crt = null
   if (existsSync(manifestPath) && lstatSync(manifestPath).isFile()) {
     const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'))
-    if (manifest.platform && manifest.platform !== platform) throw new Error(`build manifest platform ${manifest.platform} does not match package host ${platform}`)
-    if (manifest.arch && manifest.arch !== arch) throw new Error(`build manifest arch ${manifest.arch} does not match package host ${arch}`)
+    if (manifest.platform && manifest.platform !== platform) throw new Error(`build manifest platform ${manifest.platform} does not match package target ${platform}`)
+    if (manifest.arch && manifest.arch !== arch) throw new Error(`build manifest arch ${manifest.arch} does not match package target ${arch}`)
     profile = typeof manifest.profile === 'string' ? manifest.profile : null
     rustTarget = typeof manifest.rustTarget === 'string' ? manifest.rustTarget : null
     crt = typeof manifest.crt === 'string' ? manifest.crt : null

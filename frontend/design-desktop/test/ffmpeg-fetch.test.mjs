@@ -10,6 +10,15 @@ import { fetchWindowsFfmpeg, ffmpegResolution, readFfmpegSource } from '../scrip
 const archiveBytes = Buffer.from('pinned ffmpeg archive bytes')
 const archiveSha256 = createHash('sha256').update(archiveBytes).digest('hex')
 
+function peBinary(machine = 0x8664) {
+  const header = Buffer.alloc(4096)
+  header.writeUInt16LE(0x5a4d, 0)
+  header.writeUInt32LE(0x80, 60)
+  header.writeUInt32LE(0x4550, 0x80)
+  header.writeUInt16LE(machine, 0x84)
+  return header
+}
+
 async function vendor(t, overrides = {}) {
   const root = await mkdtemp(path.join(tmpdir(), 'fx-ffmpeg-fetch-'))
   t.after(() => rm(root, { recursive: true, force: true }))
@@ -46,12 +55,25 @@ test('the source record is validated before any download is attempted', async t 
   assert.match(resolution.instruction, /ffmpeg-fetch\.mjs --download/)
 })
 
-test('default macOS resolution reports the host binary instead of the Windows archive', () => {
-  const resolution = ffmpegResolution({ platform: 'darwin', arch: 'arm64' })
-  assert.equal(resolution.triple, 'darwin-arm64')
-  assert.equal(resolution.binary, 'ffmpeg')
-  assert.equal(Object.hasOwn(resolution, 'archiveSha256'), false)
-  assert.match(resolution.instruction, /Homebrew/)
+test('default host resolution reports each triple without borrowing the Windows x64 archive', () => {
+  const mac = ffmpegResolution({ platform: 'darwin', arch: 'arm64' })
+  assert.equal(mac.triple, 'darwin-arm64')
+  assert.equal(mac.binary, 'ffmpeg')
+  assert.equal(Object.hasOwn(mac, 'archiveSha256'), false)
+  assert.match(mac.instruction, /Homebrew/)
+
+  const linux = ffmpegResolution({ platform: 'linux', arch: 'arm64' })
+  assert.equal(linux.triple, 'linux-arm64')
+  assert.equal(linux.binary, 'ffmpeg')
+  assert.equal(Object.hasOwn(linux, 'archiveSha256'), false)
+  assert.match(linux.instruction, /vendor linux-x64|package manager/)
+
+  const windowsArm = ffmpegResolution({ platform: 'win32', arch: 'arm64' })
+  assert.equal(windowsArm.triple, 'win32-arm64')
+  assert.equal(windowsArm.binary, 'ffmpeg.exe')
+  assert.equal(windowsArm.present, false)
+  assert.equal(Object.hasOwn(windowsArm, 'archiveSha256'), false)
+  assert.match(windowsArm.instruction, /no pinned FFmpeg archive|vendor/)
 })
 
 test('a downloaded archive is verified and its executable lands in the vendor directory', async t => {
@@ -68,8 +90,9 @@ test('a downloaded archive is verified and its executable lands in the vendor di
     extract: (target) => {
       const bin = path.join(target, 'ffmpeg-9.1-essentials_build', 'bin')
       mkdirSync(bin, { recursive: true })
-      writeFileSync(path.join(bin, 'ffmpeg.exe'), 'MZ ffmpeg')
+      writeFileSync(path.join(bin, 'ffmpeg.exe'), peBinary(0x8664))
       writeFileSync(path.join(target, 'ffmpeg-9.1-essentials_build', 'LICENSE.txt'), 'license')
+      writeFileSync(path.join(target, 'ffmpeg-9.1-essentials_build', 'COPYING.GPLv3'), 'gpl')
       return { status: 0 }
     },
   })
@@ -77,6 +100,42 @@ test('a downloaded archive is verified and its executable lands in the vendor di
   assert.match(observed.extractedExeSha256, /^[a-f0-9]{64}$/)
   const fetched = JSON.parse(await readFile(path.join(vendorDir, 'fetched.json'), 'utf8'))
   assert.equal(fetched.archiveSha256, archiveSha256)
+  assert.equal(await readFile(path.join(vendorDir, 'LICENSE.txt'), 'utf8'), 'license')
+  assert.equal(await readFile(path.join(vendorDir, 'COPYING.GPLv3'), 'utf8'), 'gpl')
+})
+
+test('wrong-architecture binaries and missing notices fail closed instead of being vendored', async t => {
+  const { vendorDir } = await vendor(t)
+  const extract = binary => target => {
+    const bin = path.join(target, 'ffmpeg-9.1-essentials_build', 'bin')
+    mkdirSync(bin, { recursive: true })
+    writeFileSync(path.join(bin, 'ffmpeg.exe'), binary)
+    writeFileSync(path.join(target, 'ffmpeg-9.1-essentials_build', 'LICENSE.txt'), 'license')
+    writeFileSync(path.join(target, 'ffmpeg-9.1-essentials_build', 'COPYING.GPLv3'), 'gpl')
+    return { status: 0 }
+  }
+  const fetchArchive = (_url, file) => {
+    writeFileSync(file, archiveBytes)
+    return { status: 0 }
+  }
+  await assert.rejects(fetchWindowsFfmpeg({
+    vendorDir, platform: 'win32', proxy: undefined, fetchArchive,
+    extract: extract(peBinary(0xaa64)),
+  }), /is a arm64 image, expected x64/)
+  await assert.rejects(fetchWindowsFfmpeg({
+    vendorDir, platform: 'win32', proxy: undefined, fetchArchive,
+    extract: extract(Buffer.from('not a PE image at all')),
+  }), /not a valid PE image/)
+  await assert.rejects(fetchWindowsFfmpeg({
+    vendorDir, platform: 'win32', proxy: undefined, fetchArchive,
+    extract: (target) => {
+      const bin = path.join(target, 'ffmpeg-9.1-essentials_build', 'bin')
+      mkdirSync(bin, { recursive: true })
+      writeFileSync(path.join(bin, 'ffmpeg.exe'), peBinary(0x8664))
+      writeFileSync(path.join(target, 'ffmpeg-9.1-essentials_build', 'LICENSE.txt'), 'license')
+      return { status: 0 }
+    },
+  }), /missing required notice COPYING\.GPLv3/)
 })
 
 test('a changed upstream archive fails closed instead of being vendored', async t => {
@@ -91,4 +150,5 @@ test('a changed upstream archive fails closed instead of being vendored', async 
     },
   }), /does not match the pinned/)
   await assert.rejects(fetchWindowsFfmpeg({ vendorDir, platform: 'linux' }), /win32 hosts/)
+  await assert.rejects(fetchWindowsFfmpeg({ vendorDir, platform: 'win32', arch: 'arm64' }), /only recorded for win32-x64/)
 })

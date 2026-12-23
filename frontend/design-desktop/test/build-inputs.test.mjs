@@ -379,3 +379,47 @@ test('the presentation switches used for stale checks match the exact Vite envir
     assert.deepEqual(rendererSwitchEnvironment(disabled), { ...defaults, [name]: '0' })
   }
 })
+
+test('build preflight validates the manifest target rather than rejecting a cross target on the host', async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'forma-cross-target-'))
+  try {
+    const { desktop, output, manifest } = await writeDesktopFixture(root)
+    const otherArch = process.arch === 'x64' ? 'arm64' : 'x64'
+    const triple = process.platform === 'win32'
+      ? (otherArch === 'x64' ? 'x86_64-pc-windows-msvc' : 'aarch64-pc-windows-msvc')
+      : process.platform === 'darwin'
+        ? (otherArch === 'x64' ? 'x86_64-apple-darwin' : 'aarch64-apple-darwin')
+        : (otherArch === 'x64' ? 'x86_64-unknown-linux-gnu' : 'aarch64-unknown-linux-gnu')
+    const receipt = path.join(output, 'build-manifest.json')
+    const cross = {
+      ...manifest,
+      arch: otherArch,
+      target: triple,
+      rustTarget: triple,
+      crt: process.platform === 'win32' ? 'static-msvc' : 'system',
+    }
+    await writeFile(receipt, JSON.stringify(cross))
+    const checked = await assertCurrentDesktopBuild(desktop, {
+      expectedInputs: cross.sources,
+    })
+    assert.equal(checked.arch, otherArch)
+    await assert.rejects(
+      assertCurrentDesktopBuild(desktop, { expectedInputs: cross.sources, expectedArch: process.arch }),
+      /architecture mismatch/,
+    )
+    await assert.rejects(
+      assertCurrentDesktopBuild(desktop, {
+        expectedInputs: cross.sources,
+        expectedPlatform: process.platform === 'linux' ? 'darwin' : 'linux',
+      }),
+      /platform mismatch/,
+    )
+    await writeFile(receipt, JSON.stringify({ ...cross, target: 'x86_64-unknown-freebsd' }))
+    await assert.rejects(assertCurrentDesktopBuild(desktop, { expectedInputs: cross.sources }), /Unsupported Rust target platform/)
+    const wrongRustTarget = process.platform === 'linux' ? 'aarch64-apple-darwin' : 'aarch64-unknown-linux-gnu'
+    await writeFile(receipt, JSON.stringify({ ...manifest, rustTarget: wrongRustTarget }))
+    await assert.rejects(assertCurrentDesktopBuild(desktop, { expectedInputs: manifest.sources }), /target mismatch/)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

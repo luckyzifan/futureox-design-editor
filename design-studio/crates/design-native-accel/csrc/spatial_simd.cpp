@@ -13,7 +13,11 @@ static_assert(sizeof(uint32_t) == 4 && alignof(uint32_t) == 4, "Spatial kernels 
 static_assert(sizeof(uint64_t) == 8, "Spatial kernels require 64-bit uint64_t");
 
 #if defined(__aarch64__) || defined(_M_ARM64)
+#if defined(_MSC_VER) && !defined(__clang__) && defined(_M_ARM64)
+#include <arm64_neon.h>
+#else
 #include <arm_neon.h>
+#endif
 #define FUTUREOX_SPATIAL_NEON 1
 #elif defined(__x86_64__) || defined(_M_X64)
 #include <emmintrin.h>

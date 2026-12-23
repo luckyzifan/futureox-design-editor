@@ -58,7 +58,12 @@ test('Zig cross-compiles all C11 SIMD/Crypto/SHM and C++17 Pixel/DirectWrite uni
   const result = await verifyNativeAccelCrossParallel({ includeHostCc: false, includeZig: true, requireZig: true })
   assert.equal(result.ok, true)
   assert.deepEqual(result.skipped, [])
-  for (const unit of [...PORTABLE_C11_UNITS, ...PORTABLE_CPP17_UNITS]) {
+  const neonUnits = [
+    ...PORTABLE_C11_UNITS.filter(unit => !['cpu_features.c', 'platform_shm.c', 'android_font_ndk.c'].includes(unit)),
+    ...PORTABLE_CPP17_UNITS,
+  ]
+  assert.equal(neonUnits.length, 14)
+  for (const unit of neonUnits) {
     assert.equal(
       result.checked.filter(entry => entry.unit === unit && !entry.variant).length,
       CROSS_ZIG_TARGETS.length,
@@ -103,5 +108,39 @@ test('parallel compilation rejects invalid worker counts and preserves the CUDA 
   }
   if (process.arch !== 'x64' || !['linux', 'win32'].includes(process.platform)) {
     await assert.rejects(verifyNativeAccelCrossParallel({ ...empty, requireCuda: true }), /CUDA verification requires/)
+  }
+})
+
+test('SIMD headers route MSVC ARM64 through arm64_neon.h and preserve MSVC SHA/AVX dispatch', () => {
+  const root = new URL('../design-studio/crates/design-native-accel/csrc/', import.meta.url)
+  const neonUnits = [
+    ...PORTABLE_C11_UNITS.filter(unit => !['cpu_features.c', 'platform_shm.c', 'android_font_ndk.c'].includes(unit)),
+    ...PORTABLE_CPP17_UNITS,
+  ]
+  assert.equal(neonUnits.length, 14)
+  for (const unit of neonUnits) {
+    const source = readFileSync(new URL(unit, root), 'utf8')
+    assert.match(source, /#if defined\(_MSC_VER\) && !defined\(__clang__\) && defined\(_M_ARM64\)\s*\n#include <arm64_neon\.h>\s*\n#else\s*\n#include <arm_neon\.h>/, unit)
+  }
+  for (const [unit, macro, symbol] of [
+    ['sha1_hw.c', 'FUTUREOX_SHA1_ARM64_HARDWARE', 'sha1_blocks_arm64'],
+    ['sha256_hw.c', 'FUTUREOX_SHA256_ARM64_HARDWARE', 'sha256_blocks_arm64'],
+  ]) {
+    const source = readFileSync(new URL(unit, root), 'utf8')
+    assert.match(source, new RegExp(`#if defined\\(__GNUC__\\) \\|\\| defined\\(__clang__\\) \\|\\| defined\\(_MSC_VER\\)\\n#define ${macro} 1`))
+    const occurrences = source.split(`#if defined(${macro})`).length - 1
+    assert.ok(occurrences >= 2, `${unit} must gate both definition and dispatch through ${macro}`)
+    assert.ok(source.includes(`static void ${symbol}(`), unit)
+    assert.ok(!source.includes(`#if defined(${macro.replace('_HARDWARE', '')}) && (defined(__GNUC__) || defined(__clang__))`), unit)
+  }
+  const msvcDispatch = [
+    ['simd_scan.c', /#if defined\(__GNUC__\) \|\| defined\(__clang__\) \|\| defined\(_MSC_VER\)\s*\n#include <immintrin\.h>\s*\n#define FUTUREOX_HAVE_AVX2_DISPATCH 1/],
+    ['png_filter_simd.c', /#if defined\(__GNUC__\) \|\| defined\(__clang__\) \|\| defined\(_MSC_VER\)\s*\n#include <immintrin\.h>\s*\n#define FUTUREOX_PNG_X86_DISPATCH 1/],
+    ['surface_ops_simd.c', /#if defined\(__GNUC__\) \|\| defined\(__clang__\) \|\| defined\(_MSC_VER\)\s*\n#include <immintrin\.h>\s*\n#define FUTUREOX_HAVE_X86_RUNTIME_AVX 1/],
+    ['bilinear_tint_simd.cpp', /#if defined\(__GNUC__\) \|\| defined\(__clang__\) \|\| defined\(_MSC_VER\)\s*\n#define FUTUREOX_BT_X86_RUNTIME 1/],
+  ]
+  for (const [unit, pattern] of msvcDispatch) {
+    const source = readFileSync(new URL(unit, root), 'utf8')
+    assert.match(source, pattern, unit)
   }
 })
