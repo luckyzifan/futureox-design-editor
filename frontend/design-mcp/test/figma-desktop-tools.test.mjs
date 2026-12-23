@@ -427,3 +427,29 @@ test('Code Connect state is isolated per facade and per session, and cleared on 
   await first.api.close()
   assert.equal((await first.api.callTool('get_code_connect_map', { nodeId: 'comp-iso' }, { localSessionId: 'session-a' })).error.code, 'unsupported_remote_capability')
 })
+test('multi-framework instance reads retain other inherited labels and suggestions are independent', async () => {
+  const nodes = { 'comp': component('comp'), 'inst': instance('inst', 'comp') }
+  const { api } = facade({ 'node.get': request => ({ node: nodes[request.params.id] }) })
+  const map = (nodeId, label, source) => ({ nodeId, fileKey: 'figma-file', source, componentName: 'Card', label })
+  const react = map('comp','React','Card.tsx')
+  const swift = map('comp','SwiftUI','Card.swift')
+  const instReact = map('inst','React','Other.tsx')
+  for (const m of [react,swift,instReact]) assert.equal(ok(await api.callTool('add_code_connect_map',m,{})).result.stored,true)
+  const result = ok(await api.callTool('get_code_connect_map',{nodeId:'inst'},{})).result
+  assert.deepEqual(result.mappings.map(x=>[x.label,x.source]),[['React','Other.tsx'],['SwiftUI','Card.swift']])
+  const main = ok(await api.callTool('get_code_connect_map',{nodeId:'comp'},{})).result
+  assert.deepEqual(main.mappings.map(x=>x.source),['Card.tsx','Card.swift'])
+  const {fileKey,...confirmed}=instReact
+  ok(await api.callTool('send_code_connect_mappings',{fileKey,mappings:[confirmed]},{}))
+  const suggestions = ok(await api.callTool('get_code_connect_suggestions',{nodeId:'inst'},{})).result
+  assert.deepEqual(suggestions.suggestions.map(x=>x.label),['SwiftUI'])
+})
+
+test('multi-framework results retain their previous 100-entry output bound and report truncation', async () => {
+  const { api } = facade({ 'node.get': request => ({ node: component(request.params.id) }) })
+  for(let i=0;i<103;i++) ok(await api.callTool('add_code_connect_map',{nodeId:'comp',fileKey:'figma-file',source:'src/Card'+i,componentName:'Card',label:'Framework '+i},{}))
+  const read=ok(await api.callTool('get_code_connect_map',{nodeId:'comp'},{})).result
+  assert.equal(read.mappings.length,100);assert.equal(read.truncated,true);assert.equal(read.totalMappingCount,103)
+  const suggest=ok(await api.callTool('get_code_connect_suggestions',{nodeId:'comp'},{})).result
+  assert.equal(suggest.suggestions.length,100);assert.equal(suggest.truncated,true);assert.equal(suggest.totalSuggestionCount,103)
+})
