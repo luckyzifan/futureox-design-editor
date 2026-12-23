@@ -18,12 +18,12 @@ afterEach(() => {
   interfacePreference.reset()
 })
 
-function sketchMenus() {
+function sketchMenus(sendCommand: (command: string) => void = () => {}) {
   return buildSketchMenus({
     platform: 'darwin', interfaceLocale: 'en', sketchPrototypeMenu: {},
     sketchLibraryEdit: 'none', sketchFrameOrder: 'ltr', sketchPathAction: 'none',
-    sendCommand: () => {},
-  }) as { label: string; submenu: { label?: string; submenu?: { label?: string }[] }[] }[]
+    sendCommand,
+  }) as { label: string; submenu: { label?: string; submenu?: { label?: string; click?: () => void }[] }[] }[]
 }
 function labels(submenu: { label?: string }[] | undefined) {
   return (submenu ?? []).map(item => item.label)
@@ -38,8 +38,17 @@ test('Sketch 2026.4 Layer menu exposes Style tints, Pin directions, Width/Height
   expect(style).toEqual(expect.arrayContaining(['Move Fills to Tints', 'Copy Fills to Tints', 'Set as Default Style', 'Remove Unused Styles']))
   const pin = labels(submenu('Layer', 'Pin'))
   expect(pin).toEqual(expect.arrayContaining(['Pin to Left', 'Pin to Right', 'Pin to Top', 'Pin to Bottom', 'Pin to All', 'Pin to None', 'Reset Pins to Default']))
-  expect(labels(submenu('Layer', 'Width'))).toEqual(['Fixed', 'Fit', 'Fill', 'Relative'])
-  expect(labels(submenu('Layer', 'Height'))).toEqual(['Fixed', 'Fit', 'Fill', 'Relative'])
+  const sizingLabels = ['Fixed', 'Fit', 'Fill', 'Relative', undefined, 'Size to Fit', 'Size to Fill']
+  expect(labels(submenu('Layer', 'Width'))).toEqual(sizingLabels)
+  expect(labels(submenu('Layer', 'Height'))).toEqual(sizingLabels)
+  const commands: string[] = []
+  const menu = sketchMenus(command => commands.push(command)).find(entry => entry.label === 'Layer')
+  for (const axis of ['Width', 'Height']) {
+    const items = menu?.submenu.find(item => item.label === axis)?.submenu
+    items?.find(item => item.label === 'Size to Fit')?.click?.()
+    items?.find(item => item.label === 'Size to Fill')?.click?.()
+  }
+  expect(commands).toEqual(['fit-frame-width', 'size-to-fill-width', 'fit-frame-height', 'size-to-fill-height'])
   expect(labels(sketchMenus().find(entry => entry.label === 'Layer')?.submenu)).toContain('Clip Content')
   expect(labels(submenu('Layer', 'Path'))).toContain('Offset…')
 })
