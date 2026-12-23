@@ -94,6 +94,7 @@ const copy = {
     },
     generate: '生成代码',
     codegen: '生成的代码',
+    codegenLanguageLabel: '代码生成语言',
     codegenUnitLabel: '代码生成单位',
     codegenPixels: '像素',
     codegenEmpty: '选中一个图层后生成代码。',
@@ -232,6 +233,7 @@ const copy = {
     },
     generate: 'Generate code',
     codegen: 'Generated code',
+    codegenLanguageLabel: 'Code generation language',
     codegenUnitLabel: 'Code generation units',
     codegenPixels: 'Pixels',
     codegenEmpty: 'Select a layer to generate code.',
@@ -2707,6 +2709,22 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
           {warnings.map(warning => <p key={warning} className="plugin-warning-banner" role="status" data-testid="plugin-warning">{warning}</p>)}
           {codegen.length ? <section className="dialog-card plugin-codegen" aria-label={text.codegen}>
             <h3>{text.codegen}</h3>
+            {running && controller.current?.mode === 'codegen' && controller.current.codegenLanguages.length > 1 ? <label>
+              {text.codegenLanguageLabel}{' '}
+              <select value={controller.current.codegenLanguage} onChange={event => {
+                const active = controller.current
+                if (!active || active.closed) return
+                void active.requestCodegen(undefined, event.currentTarget.value).then(() => {
+                  if (controller.current === active && !active.closed) setCodegen(output => [...output])
+                }).catch(cause => {
+                  if (controller.current !== active) return
+                  setError(cause instanceof Error ? cause.message : String(cause))
+                  stop()
+                })
+              }}>
+                {controller.current.codegenLanguages.map(language => <option key={language.value} value={language.value}>{language.label}</option>)}
+              </select>
+            </label> : null}
             {running && controller.current?.codegenUnitOption ? <label>
               {text.codegenUnitLabel}{' '}
               <select value={controller.current.codegenUnit} onChange={event => {

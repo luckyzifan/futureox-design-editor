@@ -6,7 +6,7 @@ import {
 } from './session-compiler'
 import { base64ToBytes, bytesToBase64, utf8ByteLength } from '../../shared/encoding'
 import type { PluginCodegenPreference } from './manifest'
-import type { PluginCodegenPreferences, PluginCodegenUnit } from './session-jobs'
+import { createCodegenSelection } from './codegen-selection'
 import { createSketchDateFormat } from './sketch-date-format'
 import { createSnapshotParentFinder } from './document-tree'
 import { figmaPluginCompatExtensions, figmaComponentPropertyReferencesView } from './figma-plugin-compat'
@@ -128,7 +128,7 @@ export type PluginSessionOptions = {
   storageScope?: string
   command?: string
   mode?: PluginLaunchMode
-  /** Manifest codegen language values. The first one becomes the event language. */
+  /** Manifest codegen language values; the first is the default. */
   codegenLanguages?: readonly string[]
   codegenPreferences?: readonly PluginCodegenPreference[]
   /** Host-owned flag: true only for offline-only Dev codegen formatter plugins (#5136). */
@@ -225,22 +225,8 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     },
   })
   const mode = options.mode ?? 'default'
-  const codegenLanguage = options.codegenLanguages?.[0] ?? 'plaintext'
-  const codegenUnit = mode === 'codegen' ? options.codegenPreferences?.find((pref): pref is Extract<PluginCodegenPreference, { itemType: 'unit' }> =>
-    pref.itemType === 'unit' && (!pref.includedLanguages || pref.includedLanguages.includes(codegenLanguage))) : undefined
-  let useScaledUnit = codegenUnit?.default === true
-  const codegenSelectOptions = mode === 'codegen' ? (options.codegenPreferences ?? []).filter(
-    (pref): pref is Extract<PluginCodegenPreference, { itemType: 'select' }> =>
-      pref.itemType === 'select' && (!pref.includedLanguages || pref.includedLanguages.includes(codegenLanguage)),
-  ) : []
-  const codegenSelectValues = new Map(codegenSelectOptions.map(pref =>
-    [pref.propertyName, (pref.options.find(option => option.isDefault) ?? pref.options[0]).value] as const))
-  function currentCodegenPreferences(): PluginCodegenPreferences {
-    const customSettings = Object.fromEntries(codegenSelectValues)
-    return codegenUnit && useScaledUnit
-      ? { unit: 'SCALED', scaleFactor: codegenUnit.defaultScaleFactor, customSettings }
-      : { unit: 'PIXEL', customSettings }
-  }
+  const codegenSelection = createCodegenSelection(mode === 'codegen', options.codegenLanguages, options.codegenPreferences)
+  const currentCodegenPreferences = codegenSelection.currentPreferences
   const storage = options.storage ?? (options.storageRequest ? memoryPluginStorage() : defaultPluginStorage())
   const storageWriter = createClientStorageWriter()
   const storageJobs: { id: number; operation: PluginStorageOperation; bytes: number }[] = []
@@ -1132,7 +1118,7 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     if (!nodeId || !nodeView(nodeId)) return null
     return {
       nodeId,
-      language: codegenLanguage,
+      language: codegenSelection.language,
       preferences: currentCodegenPreferences(),
     }
   }
@@ -1145,21 +1131,14 @@ export function createPluginSession(editor: Editor, options: PluginSessionOption
     get codegenOutputs() { return codegenOutputs },
     takeCodegenRefresh() { const wanted = codegenRefresh; codegenRefresh = false; return wanted },
     codegenTarget: currentCodegenTarget,
-    get codegenSelectOptions() { return codegenSelectOptions },
-    get codegenCustomSettings() { return Object.fromEntries(codegenSelectValues) },
-    chooseCodegenSelect(propertyName: string, value: string) {
-      const pref = codegenSelectOptions.find(option => option.propertyName === propertyName)
-      if (!pref || !pref.options.some(option => option.value === value))
-        throw new PluginApiError('invalid_value', 'This codegen preference value is not available')
-      codegenSelectValues.set(propertyName, value)
-    },
-    get codegenUnitOption() { return codegenUnit },
-    get codegenUnit() { return currentCodegenPreferences().unit },
-    chooseCodegenUnit(unit: PluginCodegenUnit) {
-      if (!codegenUnit || (unit !== 'PIXEL' && unit !== 'SCALED'))
-        throw new PluginApiError('invalid_value', 'This codegen unit is not available')
-      useScaledUnit = unit === 'SCALED'
-    },
+    get codegenLanguage() { return codegenSelection.language },
+    chooseCodegenLanguage: codegenSelection.chooseLanguage,
+    get codegenSelectOptions() { return codegenSelection.selectOptions },
+    get codegenCustomSettings() { return codegenSelection.customSettings },
+    chooseCodegenSelect: codegenSelection.chooseSelect,
+    get codegenUnitOption() { return codegenSelection.unitOption },
+    get codegenUnit() { return codegenSelection.unit },
+    chooseCodegenUnit: codegenSelection.chooseUnit,
     get closed() { return closed }, get closeMessage() { return closeMessage }, get flushes() { return flushes },     get pluginId() { return pluginId },
     flush,
     /** The guest finished without calling closePlugin; release the run as a normal close. */
