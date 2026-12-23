@@ -136,3 +136,89 @@ test('DTCG color objects, scopes and native width scopes survive import/export',
   expect(variables.find(v => v.name === 'Srgb Blue')?.values['Mode 1']).toBe('#0000ff')
   expect(variables.find(v => v.name === 'Accent QA 4')?.scopes).toEqual(['STROKE_COLOR'])
 })
+
+test('many dotted aliases resolve against a large existing variable set', () => {
+  const { doc } = fixture()
+  const system = doc.designSystem!
+  for (let i = 0; i < 1000; i++) {
+    system.variables[`base-${i}`] = {
+      name: `base/v${i}`, kind: 'number', collection: 'c',
+      values: { 'Mode 1': i, 'Mode 2': i + 1 },
+    }
+  }
+  const aliases: Record<string, unknown> = {}
+  for (let i = 0; i < 100; i++) aliases[`a${i}`] = { $type: 'number', $value: `{base.v${i}}` }
+  importVariableModeTokens(doc, 'c', JSON.stringify({
+    $extensions: { 'com.figma.modeName': 'Mode 1' },
+    alias: aliases,
+  }))
+  const byName = new Map(Object.values(system.variables).map(variable => [variable.name, variable]))
+  expect([...byName.keys()].filter(name => name.startsWith('alias/'))).toHaveLength(100)
+  for (let i = 0; i < 100; i++) {
+    expect(byName.get(`alias/a${i}`)?.values['Mode 1']).toEqual({ alias: `base-${i}` })
+    expect(byName.get(`alias/a${i}`)?.values['Mode 2']).toBe(0)
+  }
+  expect(system.variables['base-999'].values['Mode 1']).toBe(999)
+})
+
+test('cross-collection dotted aliases resolve through collection names', () => {
+  const { doc } = fixture()
+  const system = doc.designSystem!
+  system.collections.sem = { name: 'Semantic', modes: ['Mode 1'], defaultMode: 'Mode 1' }
+  system.activeModes.sem = 'Mode 1'
+  system.variables.brandPrimary = {
+    name: 'brand/primary', kind: 'color', collection: 'sem',
+    values: { 'Mode 1': '#112233' },
+  }
+  importVariableModeTokens(doc, 'c', JSON.stringify({
+    $extensions: { 'com.figma.modeName': 'Mode 1' },
+    'Accent QA 4': { $type: 'color', $value: '{Semantic.brand.primary}' },
+  }))
+  expect(system.variables.accent.values['Mode 1']).toEqual({ alias: 'brandPrimary' })
+})
+
+test('duplicate dotted paths still throw the same error', () => {
+  const { doc } = fixture()
+  const system = doc.designSystem!
+  system.variables.slash = { name: 'a/b/c', kind: 'number', collection: 'c', values: { 'Mode 1': 1, 'Mode 2': 2 } }
+  system.variables.dotted = { name: 'a.b/c', kind: 'number', collection: 'c', values: { 'Mode 1': 3, 'Mode 2': 4 } }
+  expect(() => importVariableModeTokens(doc, 'c', JSON.stringify({
+    $extensions: { 'com.figma.modeName': 'Mode 1' },
+    Alias: { $type: 'number', $value: '{a.b.c}' },
+  }))).toThrow('集合内有多个令牌路径为「a.b.c」的变量')
+})
+
+test('exact variable names keep priority over colliding dotted paths', () => {
+  const { doc } = fixture()
+  const system = doc.designSystem!
+  system.variables.slash = { name: 'a/b', kind: 'number', collection: 'c', values: { 'Mode 1': 1, 'Mode 2': 2 } }
+  system.variables.dotted = { name: 'a.b', kind: 'number', collection: 'c', values: { 'Mode 1': 3, 'Mode 2': 4 } }
+  importVariableModeTokens(doc, 'c', JSON.stringify({
+    $extensions: { 'com.figma.modeName': 'Mode 1' },
+    Alias: { $type: 'number', $value: '{a.b}' },
+  }))
+  const alias = Object.values(system.variables).find(variable => variable.name === 'Alias')
+  expect(alias?.values['Mode 1']).toEqual({ alias: 'dotted' })
+})
+
+test('imports without aliases do not validate unrelated invalid token names', () => {
+  const { doc } = fixture()
+  const system = doc.designSystem!
+  system.variables.weird = { name: 'Bad/$token', kind: 'number', collection: 'c', values: { 'Mode 1': 1, 'Mode 2': 2 } }
+  expect(() => importVariableModeTokens(doc, 'c', JSON.stringify({
+    $extensions: { 'com.figma.modeName': 'Mode 1' },
+    Fresh: { $type: 'number', $value: 7 },
+  }))).not.toThrow()
+  const fresh = Object.values(system.variables).find(variable => variable.name === 'Fresh')
+  expect(fresh?.values['Mode 1']).toBe(7)
+  expect(system.variables.weird.values['Mode 1']).toBe(1)
+})
+
+test('dotted alias import still rejects invalid existing token paths', () => {
+  const { doc } = fixture()
+  doc.designSystem!.variables.weird = { name: 'Bad/$token', kind: 'number', collection: 'c', values: { 'Mode 1': 1, 'Mode 2': 2 } }
+  expect(() => importVariableModeTokens(doc, 'c', JSON.stringify({
+    $extensions: { 'com.figma.modeName': 'Mode 1' },
+    Alias: { $type: 'number', $value: '{missing.path}' },
+  }))).toThrow('变量名称「Bad/$token」不能作为令牌路径')
+})
