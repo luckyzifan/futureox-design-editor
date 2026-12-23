@@ -441,7 +441,7 @@ function generateDesignCode(document: DesignDocument, input: CodeExportOptions,
   warn('APPROXIMATE_HTML', 'HTML/CSS is an editable approximation. Use preview.capture or native export for renderer-faithful pixels; no pixel-equivalence claim is made.')
   if (document.colorManagement) warn('COLOR_MANAGEMENT', 'Browser CSS does not reproduce native HDR, tone mapping or color-managed compositing.')
   if (document.animations?.length || document.prototype) warn('INTERACTIONS_NOT_EXPORTED', 'Animation timelines and prototype interactions remain in the native document; no executable script is generated.')
-  if (Object.values(document.prototype?.interactions || {}).some(events => events.some(e => hasLogic(e.actions)))) warn('PROTOTYPE_LOGIC_NOT_EXPORTED', 'Typed expressions, nested branches and runtime variable assignments run only in the native Web/Electron prototype preview. HTML/CSS export is static; native .fd retains this logic.')
+  if (Object.values(document.prototype?.interactions || {}).some(events => events.some(e => hasLogic(e.actions) || hasLogic(e.endActions ?? [])))) warn('PROTOTYPE_LOGIC_NOT_EXPORTED', 'Typed expressions, nested branches and runtime variable assignments run only in the native Web/Electron prototype preview. HTML/CSS export is static; native .fd retains this logic.')
   const assetIdentities = new Map<string, string>()
   const assets = collectAssetReferences(entries, assetIdentities).map<CodeAsset>(asset => ({ ...asset, path: `assets/${asset.id}.${asset.mediaType?.split('/')[1] === 'jpeg' ? 'jpg' : asset.mediaType?.split('/')[1] ?? 'image'}`, emitted: false }))
   const assetsById = new Map(assets.map(asset => [asset.id, asset]))
