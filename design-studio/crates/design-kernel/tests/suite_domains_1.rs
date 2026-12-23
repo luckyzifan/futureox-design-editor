@@ -22,6 +22,9 @@ mod color;
 #[path = "components.rs"]
 mod components;
 
+#[path = "component_property_variables.rs"]
+mod component_property_variables;
+
 #[path = "coverage64.rs"]
 mod coverage64;
 

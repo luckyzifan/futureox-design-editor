@@ -21,6 +21,7 @@ import { pluginStyleName } from './plugin-style-name'
 import { gridStyleView, legacyGridView } from './grid-style-host'
 import { figmaMaskType } from './figma-masks'
 import { attachFillBindings } from './figma-variable-bind'
+import { COMPONENT_PROPERTY_BINDING_PREFIX, componentPropertyBindingVariable } from '../../component-property-variables'
 import type { Editor } from '../../engine'
 import type { PluginSessionOptions } from './session'
 import type { Working, Command } from './session-compiler'
@@ -131,6 +132,7 @@ export function createSessionViews(context: SessionViewContext) {
     const fillAliases: Array<{ index: number; id: string }> = []
     const strokeAliases: Array<{ index: number; id: string }> = []
     for (const [path, varId] of Object.entries(node.bindings ?? {})) {
+      if (path.startsWith(COMPONENT_PROPERTY_BINDING_PREFIX)) continue
       const mapped =
         path === 'text' ? 'characters'
           : path === 'layout.gap' ? 'itemSpacing'
@@ -161,6 +163,20 @@ export function createSessionViews(context: SessionViewContext) {
     if (strokeAliases.length) {
       strokeAliases.sort((a, b) => a.index - b.index)
       boundVariables.strokes = strokeAliases.map(item => ({ type: 'VARIABLE_ALIAS', id: item.id }))
+    }
+    if (type === 'INSTANCE' && node.instance) {
+      const component = doc.nodes[node.instance.componentId]
+      const set = component?.componentSet
+        ? component
+        : component && doc.nodes[parents.get(component.id) ?? '']?.componentSet
+          ? doc.nodes[parents.get(component.id)!] : undefined
+      const props = { ...(set?.componentSetProperties ?? {}), ...(component?.component?.properties ?? {}) }
+      const componentProperties: Record<string, { type: 'VARIABLE_ALIAS'; id: string }> = {}
+      for (const [propertyId, prop] of Object.entries(props)) {
+        const variableId = componentPropertyBindingVariable(doc, id, propertyId)
+        if (variableId) componentProperties[`${prop.name}#${propertyId}`] = { type: 'VARIABLE_ALIAS', id: variableId }
+      }
+      if (Object.keys(componentProperties).length) boundVariables.componentProperties = componentProperties
     }
     const boundGridStyleId = node.styleRefs?.layoutGrids ?? nodeGridStyleGet(storedPluginData, node.id)
     const sharedGridStyle = boundGridStyleId ? doc.designSystem?.styles?.[boundGridStyleId] : undefined

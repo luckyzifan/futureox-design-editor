@@ -21,6 +21,11 @@ import { allParents } from '../geometry'
 import { unmatchedSourceFonts } from '../font-matching'
 import { applyWholeTextStyle } from '../text'
 import { materializePaintStyleStrokes } from '../shared-style-apply'
+import {
+  componentPropertyVariableError,
+  parseComponentPropertyVariableAlias,
+  type ComponentPropertyVariableAlias,
+} from '../component-property-variables'
 import { font_faces_json } from '../generated/design-kernel/design_kernel'
 import { AutomationError, type AutomationContext, type AutomationExtension } from './types'
 import { utf8ByteLength } from '../shared/encoding'
@@ -670,10 +675,23 @@ export const designSystemExtensions: AutomationExtension[] = [
     if (Object.hasOwn(p, 'defaultValue')) property.defaultValue = propertyValue(d, property, p.defaultValue)
     return { componentId: n.id, propertyId: p.propertyId }
   }),
-  extension('component.setProperty', 'Set a typed instance property, including nested-instance property overrides.', { nodeId: str, propertyId: str, value: {} }, ['nodeId', 'propertyId', 'value'], true, (d, p) => {
+  extension('component.setProperty', 'Set a typed literal, variable alias, or unbind for an instance property, including nested-instance property overrides.', { nodeId: str, propertyId: str, value: {} }, ['nodeId', 'propertyId', 'value'], true, (d, p) => {
     const n = instance(d, p.nodeId), source = component(d, n.instance!.componentId), id = key(p.propertyId, 'propertyId')
     const property = resource(source.component!.properties, id, 'property')
-    Components.setProperty(d, n.id, id, propertyValue(d, property, p.value)); return { id: n.id, propertyId: id }
+    let value: string | boolean | null | ComponentPropertyVariableAlias
+    if (p.value === null) {
+      if (property.kind !== 'text' && property.kind !== 'boolean')
+        throw new Error('Only TEXT and BOOLEAN component properties can unbind a variable')
+      value = null
+    } else {
+      const alias = parseComponentPropertyVariableAlias(p.value)
+      if (alias) {
+        const error = componentPropertyVariableError(d, property, alias.id)
+        if (error) throw new Error(error.message)
+        value = alias
+      } else value = propertyValue(d, property, p.value)
+    }
+    Components.setProperty(d, n.id, id, value); return { id: n.id, propertyId: id }
   }),
   extension('component.combineVariants', 'Combine main components into a variant set, optionally inside a parent container.', { componentIds: ids, pageId: str, parentId: str, index: { type: 'integer', minimum: 0 }, name: str }, ['componentIds'], true, (d, p, c) => {
     const selected = strings(p.componentIds, 'componentIds')
