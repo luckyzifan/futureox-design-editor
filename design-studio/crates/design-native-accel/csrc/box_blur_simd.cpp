@@ -32,6 +32,7 @@ void futureox_asm_aarch64_premultiplied_srgb8_to_f32(
 #else
 #include <arm_neon.h>
 #endif
+#include "unorm255_simd.hpp"
 #define FUTUREOX_BOXBLUR_NEON 1
 #elif defined(__x86_64__) || defined(_M_X64)
 #include <emmintrin.h>
@@ -387,7 +388,6 @@ extern "C" void futureox_cpp_simd_premultiplied_srgb8_to_f32(
     futureox_asm_aarch64_premultiplied_srgb8_to_f32(src_rgba8, dst_f32x4, pixel_count);
 #elif defined(FUTUREOX_BOXBLUR_NEON)
     const uint16x8_t c128 = vdupq_n_u16(128u);
-    const float32x4_t v255 = vdupq_n_f32(255.0f);
     size_t i = 0;
     for (; i + 16u <= pixel_count; i += 16u) {
         const uint8x16x4_t in = vld4q_u8(src_rgba8 + i * 4u);
@@ -412,10 +412,10 @@ extern "C" void futureox_cpp_simd_premultiplied_srgb8_to_f32(
         float32x4x4_t out2;
         float32x4x4_t out3;
         for (size_t ch = 0; ch < 4u; ++ch) {
-            out0.val[ch] = vdivq_f32(vcvtq_f32_u32(vmovl_u16(vget_low_u16(lo16[ch]))), v255);
-            out1.val[ch] = vdivq_f32(vcvtq_f32_u32(vmovl_u16(vget_high_u16(lo16[ch]))), v255);
-            out2.val[ch] = vdivq_f32(vcvtq_f32_u32(vmovl_u16(vget_low_u16(hi16[ch]))), v255);
-            out3.val[ch] = vdivq_f32(vcvtq_f32_u32(vmovl_u16(vget_high_u16(hi16[ch]))), v255);
+            out0.val[ch] = futureox::unorm255::f32x4_unorm8(vcvtq_f32_u32(vmovl_u16(vget_low_u16(lo16[ch]))));
+            out1.val[ch] = futureox::unorm255::f32x4_unorm8(vcvtq_f32_u32(vmovl_u16(vget_high_u16(lo16[ch]))));
+            out2.val[ch] = futureox::unorm255::f32x4_unorm8(vcvtq_f32_u32(vmovl_u16(vget_low_u16(hi16[ch]))));
+            out3.val[ch] = futureox::unorm255::f32x4_unorm8(vcvtq_f32_u32(vmovl_u16(vget_high_u16(hi16[ch]))));
         }
         vst4q_f32(dst_f32x4 + (i + 0u) * 4u, out0);
         vst4q_f32(dst_f32x4 + (i + 4u) * 4u, out1);

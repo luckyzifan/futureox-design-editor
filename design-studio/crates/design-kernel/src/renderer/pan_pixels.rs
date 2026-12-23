@@ -74,17 +74,21 @@ pub fn shift_viewport_bytes_in_place(
     // dy > 0 reads lower rows, so write from the bottom up; dy < 0 reads
     // higher rows, so write from the top down. Each source row is then read
     // before it can be overwritten.
-    let rows: Box<dyn Iterator<Item = i32>> = if dy > 0 {
-        Box::new((dest_y0..dest_y1).rev())
-    } else {
-        Box::new(dest_y0..dest_y1)
-    };
-    for y in rows {
+    let copy_row = |frame: &mut [u8], y: i32| {
         let src_y = y - dy;
         let dst = y as usize * stride + dest_x0 as usize * 4;
         let src = src_y as usize * stride + src_x as usize * 4;
         if dst != src {
             frame.copy_within(src..src + row_bytes, dst);
+        }
+    };
+    if dy > 0 {
+        for y in (dest_y0..dest_y1).rev() {
+            copy_row(frame, y);
+        }
+    } else {
+        for y in dest_y0..dest_y1 {
+            copy_row(frame, y);
         }
     }
     // Zero every byte the shift does not overwrite: full rows outside the

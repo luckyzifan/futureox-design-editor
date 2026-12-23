@@ -1375,7 +1375,7 @@ impl<'a, 'f> Runner<'a, 'f> {
             ..Default::default()
         }));
         let fonts = self.builder.text_fonts()?;
-        let layout = fonts.node_measure(&measure_node, None)?;
+        let layout = fonts.node_measure_shared(&measure_node, None)?;
         let Some(first) = layout.glyphs.first() else {
             return Ok(());
         };
@@ -1488,7 +1488,7 @@ impl<'a, 'f> Runner<'a, 'f> {
             ..Default::default()
         }));
         let fonts = self.builder.text_fonts()?;
-        let layout = fonts.node_measure(&node, None)?;
+        let layout = fonts.node_measure_shared(&node, None)?;
         let Some(first) = layout.glyphs.first() else {
             return Ok(());
         };

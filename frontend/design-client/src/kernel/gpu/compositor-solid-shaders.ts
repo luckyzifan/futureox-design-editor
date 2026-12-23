@@ -125,7 +125,7 @@ fn analyticGradientBatch(p:vec2<f32>,base:u32,count:u32)->vec4<f32>{
   if(!hit){acc=integerSample(sourceA,p,u(1));hit=true;}
   acc=over(acc,mulRN4(sampled,vec4<f32>(factor)),0);
  }
- if(!hit){return select(at(sourceA,p,u(1)),integerSample(sourceA,p,u(1)),u(9).z>0.5);}
+ if(!hit){if(u(9).z>0.5){return integerSample(sourceA,p,u(1));}return at(sourceA,p,u(1));}
  return acc;
 }
 ${viewportSolids ? viewportSolidWgsl : ''}
@@ -179,7 +179,7 @@ ${viewportSolids ? viewportSolidWgsl : ''}
   var flushFactor=1.;if(u(4).w>0.5){flushFactor=mulRN(flushFactor,at(sourceC,p,u(3)).a);}
   acc=over(acc,mulRN4(local,vec4<f32>(flushFactor)),0);
  }
- if(!hit){return select(at(sourceA,p,u(1)),integerSample(sourceA,p,u(1)),u(9).z>0.5);}
+ if(!hit){if(u(9).z>0.5){return integerSample(sourceA,p,u(1));}return at(sourceA,p,u(1));}
  return acc;
 }
 `

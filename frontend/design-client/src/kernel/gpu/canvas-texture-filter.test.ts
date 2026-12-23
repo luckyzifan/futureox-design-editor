@@ -38,6 +38,8 @@ test('canvasTextureWgsl exposes expected bindings and avoids reserved WGSL keywo
   expect(canvasTextureWgsl).toContain('@vertex fn quad(')
   expect(canvasTextureWgsl).toContain('@fragment fn fragment(')
   expect(canvasTextureWgsl).not.toMatch(/\bcommon\b/)
+  expect(canvasTextureWgsl).toContain('fn texGrad(point:vec2<f32>,plan:vec3<f32>)->vec2<f32>{')
+  expect(canvasTextureWgsl.match(/seedPlan\(channel,octave\)/g)?.length).toBe(1)
 })
 
 test('canUseCanvasTexture stays default-off and admits only explicit opt-in SDR WebGPU canvas presentation', () => {

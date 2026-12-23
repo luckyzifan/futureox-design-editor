@@ -299,7 +299,222 @@ FO_SYM(futureox_asm_aarch64_premultiplied_srgb8_to_f32):
     b .Lpm_tail
 .Lpm_done:
     ret
+
+// -----------------------------------------------------------------------------
+// int futureox_asm_aarch64_mipmap_byte_2x2(
+//     const float* top, const float* bottom, float* dst, size_t pair_count)
+// Two adjacent 2x2 byte-domain mipmap outputs per iteration. AA64 leaf:
+// only caller-saved registers x0-x6 and v0-v7/v16-v31 are touched. Returns 0
+// after writing pair_count pairs, or 1 before touching a non-finite input
+// pair (the C++ caller then recomputes that image through the exact scalar
+// fallback, preserving NaN/Inf/subnormal behavior bit-for-bit).
+// -----------------------------------------------------------------------------
+.p2align 4
+.globl FO_SYM(futureox_asm_aarch64_mipmap_byte_2x2)
 #if !defined(__APPLE__)
+.type FO_SYM(futureox_asm_aarch64_mipmap_byte_2x2), %function
+#endif
+FO_SYM(futureox_asm_aarch64_mipmap_byte_2x2):
+    // x0=top row, x1=bottom row, x2=dst, x3=output pair count.
+    movi v24.16b, #0
+    movz w5, #0
+    movk w5, #0x3f80, lsl #16
+    fmov s0, w5
+    dup v25.4s, v0.s[0]
+    movz w5, #0
+    movk w5, #0x437f, lsl #16
+    fmov s0, w5
+    dup v26.4s, v0.s[0]
+    movz w5, #0xfeff
+    movk w5, #0xaf7e, lsl #16
+    fmov s0, w5
+    dup v27.4s, v0.s[0]
+    movz w5, #0x8081
+    movk w5, #0x3b80, lsl #16
+    fmov s0, w5
+    dup v28.4s, v0.s[0]
+    movz w5, #0
+    movk w5, #0x7f80, lsl #16
+    fmov s0, w5
+    dup v29.4s, v0.s[0]
+    mov w6, w5
+    movz w5, #0
+    movk w5, #0x3e80, lsl #16
+    fmov s0, w5
+    dup v30.4s, v0.s[0]
+    cbz x3, .Lmip_done
+.Lmip_pair_loop:
+    ldp q16, q17, [x0]
+    ldp q18, q19, [x0, #32]
+    add x0, x0, #64
+    ldp q20, q21, [x1]
+    ldp q22, q23, [x1, #32]
+    add x1, x1, #64
+
+    // Any input with exponent 0x7f800000 is NaN/Inf: fail before writing.
+    and v1.16b, v16.16b, v29.16b
+    mov v0.16b, v1.16b
+    and v1.16b, v17.16b, v29.16b
+    umax v0.4s, v0.4s, v1.4s
+    and v1.16b, v18.16b, v29.16b
+    umax v0.4s, v0.4s, v1.4s
+    and v1.16b, v19.16b, v29.16b
+    umax v0.4s, v0.4s, v1.4s
+    and v1.16b, v20.16b, v29.16b
+    umax v0.4s, v0.4s, v1.4s
+    and v1.16b, v21.16b, v29.16b
+    umax v0.4s, v0.4s, v1.4s
+    and v1.16b, v22.16b, v29.16b
+    umax v0.4s, v0.4s, v1.4s
+    and v1.16b, v23.16b, v29.16b
+    umax v0.4s, v0.4s, v1.4s
+    umaxv s1, v0.4s
+    fmov w5, s1
+    cmp w5, w6
+    b.hs .Lmip_fail
+
+    // C++ v_clamp_unit (finite inputs), *255, round-to-nearest-even.
+    fmax v16.4s, v16.4s, v24.4s
+    fmin v16.4s, v16.4s, v25.4s
+    fmul v16.4s, v16.4s, v26.4s
+    frintn v16.4s, v16.4s
+    fmax v17.4s, v17.4s, v24.4s
+    fmin v17.4s, v17.4s, v25.4s
+    fmul v17.4s, v17.4s, v26.4s
+    frintn v17.4s, v17.4s
+    fmax v18.4s, v18.4s, v24.4s
+    fmin v18.4s, v18.4s, v25.4s
+    fmul v18.4s, v18.4s, v26.4s
+    frintn v18.4s, v18.4s
+    fmax v19.4s, v19.4s, v24.4s
+    fmin v19.4s, v19.4s, v25.4s
+    fmul v19.4s, v19.4s, v26.4s
+    frintn v19.4s, v19.4s
+    fmax v20.4s, v20.4s, v24.4s
+    fmin v20.4s, v20.4s, v25.4s
+    fmul v20.4s, v20.4s, v26.4s
+    frintn v20.4s, v20.4s
+    fmax v21.4s, v21.4s, v24.4s
+    fmin v21.4s, v21.4s, v25.4s
+    fmul v21.4s, v21.4s, v26.4s
+    frintn v21.4s, v21.4s
+    fmax v22.4s, v22.4s, v24.4s
+    fmin v22.4s, v22.4s, v25.4s
+    fmul v22.4s, v22.4s, v26.4s
+    frintn v22.4s, v22.4s
+    fmax v23.4s, v23.4s, v24.4s
+    fmin v23.4s, v23.4s, v25.4s
+    fmul v23.4s, v23.4s, v26.4s
+    frintn v23.4s, v23.4s
+
+    // Output 0: ((top-left + top-right) + bottom-left) + bottom-right.
+    fadd v0.4s, v16.4s, v17.4s
+    fadd v0.4s, v0.4s, v20.4s
+    fadd v0.4s, v0.4s, v21.4s
+    fmul v0.4s, v0.4s, v30.4s
+    frintn v0.4s, v0.4s
+    // Output 1.
+    fadd v1.4s, v18.4s, v19.4s
+    fadd v1.4s, v1.4s, v22.4s
+    fadd v1.4s, v1.4s, v23.4s
+    fmul v1.4s, v1.4s, v30.4s
+    frintn v1.4s, v1.4s
+
+    // Exact unorm255: fl(x * r_lo + x * r_hi), preserve signed zero.
+    // BSL uses the destination as the mask: v3 = (v0==0) ? v0 : fast.
+    fmul v2.4s, v0.4s, v27.4s
+    fmla v2.4s, v0.4s, v28.4s
+    fcmeq v3.4s, v0.4s, #0.0
+    bsl v3.16b, v0.16b, v2.16b
+    fmul v4.4s, v1.4s, v27.4s
+    fmla v4.4s, v1.4s, v28.4s
+    fcmeq v5.4s, v1.4s, #0.0
+    bsl v5.16b, v1.16b, v4.16b
+    stp q3, q5, [x2], #32
+    sub x3, x3, #1
+    cbnz x3, .Lmip_pair_loop
+.Lmip_done:
+    mov w0, #0
+    ret
+.Lmip_fail:
+    mov w0, #1
+    ret
+// -----------------------------------------------------------------------------
+// int futureox_asm_aarch64_mipmap_linear_2x2(
+//     const float* top, const float* bottom, float* dst, size_t pair_count)
+// Two adjacent 2x2 linear-light mipmap outputs per iteration. Same leaf
+// contract as the byte-domain kernel; each reduction starts from +0.0 and
+// adds top-left, top-right, bottom-left, bottom-right in that exact order,
+// then multiplies by 0.25f (exact power-of-two scale).
+// -----------------------------------------------------------------------------
+.p2align 4
+.globl FO_SYM(futureox_asm_aarch64_mipmap_linear_2x2)
+#if !defined(__APPLE__)
+.type FO_SYM(futureox_asm_aarch64_mipmap_linear_2x2), %function
+#endif
+FO_SYM(futureox_asm_aarch64_mipmap_linear_2x2):
+    movi v24.16b, #0
+    movz w5, #0
+    movk w5, #0x7f80, lsl #16
+    fmov s0, w5
+    dup v29.4s, v0.s[0]
+    mov w6, w5
+    movz w5, #0
+    movk w5, #0x3e80, lsl #16
+    fmov s0, w5
+    dup v30.4s, v0.s[0]
+    cbz x3, .Lmipl_done
+.Lmipl_pair_loop:
+    ldp q16, q17, [x0]
+    ldp q18, q19, [x0, #32]
+    add x0, x0, #64
+    ldp q20, q21, [x1]
+    ldp q22, q23, [x1, #32]
+    add x1, x1, #64
+
+    and v1.16b, v16.16b, v29.16b
+    mov v0.16b, v1.16b
+    and v1.16b, v17.16b, v29.16b
+    umax v0.4s, v0.4s, v1.4s
+    and v1.16b, v18.16b, v29.16b
+    umax v0.4s, v0.4s, v1.4s
+    and v1.16b, v19.16b, v29.16b
+    umax v0.4s, v0.4s, v1.4s
+    and v1.16b, v20.16b, v29.16b
+    umax v0.4s, v0.4s, v1.4s
+    and v1.16b, v21.16b, v29.16b
+    umax v0.4s, v0.4s, v1.4s
+    and v1.16b, v22.16b, v29.16b
+    umax v0.4s, v0.4s, v1.4s
+    and v1.16b, v23.16b, v29.16b
+    umax v0.4s, v0.4s, v1.4s
+    umaxv s1, v0.4s
+    fmov w5, s1
+    cmp w5, w6
+    b.hs .Lmipl_fail
+
+    fadd v0.4s, v24.4s, v16.4s
+    fadd v0.4s, v0.4s, v17.4s
+    fadd v0.4s, v0.4s, v20.4s
+    fadd v0.4s, v0.4s, v21.4s
+    fmul v0.4s, v0.4s, v30.4s
+    fadd v1.4s, v24.4s, v18.4s
+    fadd v1.4s, v1.4s, v19.4s
+    fadd v1.4s, v1.4s, v22.4s
+    fadd v1.4s, v1.4s, v23.4s
+    fmul v1.4s, v1.4s, v30.4s
+    stp q0, q1, [x2], #32
+    sub x3, x3, #1
+    cbnz x3, .Lmipl_pair_loop
+.Lmipl_done:
+    mov w0, #0
+    ret
+.Lmipl_fail:
+    mov w0, #1
+    ret
+#if !defined(__APPLE__)
+.size FO_SYM(futureox_asm_aarch64_mipmap_byte_2x2), .-FO_SYM(futureox_asm_aarch64_mipmap_byte_2x2)
+.size FO_SYM(futureox_asm_aarch64_mipmap_linear_2x2), .-FO_SYM(futureox_asm_aarch64_mipmap_linear_2x2)
 .size FO_SYM(futureox_asm_aarch64_premultiplied_srgb8_to_f32), .-FO_SYM(futureox_asm_aarch64_premultiplied_srgb8_to_f32)
 .section .note.GNU-stack,"",%progbits
 #endif

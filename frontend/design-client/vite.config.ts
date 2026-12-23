@@ -77,6 +77,12 @@ export default defineConfig(async ({ command }) => {
     server: { port: 1430 },
     build: {
       sourcemap: process.env.VITE_SOURCEMAP !== '0',
+      // The packaged renderer runs only in the pinned Electron 44.7.0 runtime
+      // (Chromium 152). Targeting that engine avoids lowering syntax/CSS for
+      // older browsers, and native modulepreload is available without the
+      // Vite modulepreload polyfill.
+      target: 'chrome152',
+      modulePreload: { polyfill: false },
       // Pure-local Electron desktop builds package uncompressed assets into
       // app.asar; skip per-chunk gzip size reporting that only burns build CPU.
       reportCompressedSize: false,

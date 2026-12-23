@@ -20,3 +20,9 @@ test('viewport solids WGSL is injected only by an explicit host opt-in', () => {
     expect(analyticSolidBatchWgsl(true, false)).not.toContain('fn viewportSolid(')
   }
 })
+
+test('analytic solid miss path branches instead of eagerly evaluating both texture samples', () => {
+  const source = analyticSolidBatchWgsl(true, false)
+  expect(source).not.toContain('select(at(sourceA')
+  expect(source.match(/if\(!hit\)\{if\(u\(9\)\.z>0\.5\)\{return /g)?.length).toBe(2)
+})

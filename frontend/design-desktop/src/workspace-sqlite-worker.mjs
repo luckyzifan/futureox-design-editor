@@ -336,7 +336,6 @@ parentPort.on('message', (message) => {
         if (inflated.engine.bytesWritten !== bytes.byteLength) throw Error('Invalid compressed document')
         documentBytes = Buffer.from(inflated.buffer.buffer, inflated.buffer.byteOffset, inflated.buffer.byteLength)
         documentLength = documentBytes.length
-        assertValidJsonObjectBytes(documentBytes, DOCUMENT_BYTE_LIMIT)
       } else if (Object.hasOwn(params, 'documentJson')) {
         const text = params.documentJson
         delete params.documentJson
@@ -379,6 +378,7 @@ parentPort.on('message', (message) => {
           assertValidJsonObjectBytes(frame.subarray(prefix.length, prefix.length + documentLength), DOCUMENT_BYTE_LIMIT, false, true)
         } else {
           documentBytes.copy(frame, prefix.length)
+          assertValidJsonObjectBytes(frame.subarray(prefix.length, prefix.length + documentLength), DOCUMENT_BYTE_LIMIT)
         }
         suffix.copy(frame, prefix.length + documentLength)
         postOwnedFrame(message.id, total, frame)

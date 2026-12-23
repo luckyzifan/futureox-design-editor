@@ -9,7 +9,8 @@ use crate::{
 };
 use base64::Engine as _;
 use image::{ImageDecoder, ImageEncoder};
-use std::{collections::HashMap, io::Cursor, sync::Arc};
+use foldhash::{HashMap, HashMapExt as _};
+use std::{io::Cursor, sync::Arc};
 
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub struct NavigationImage {

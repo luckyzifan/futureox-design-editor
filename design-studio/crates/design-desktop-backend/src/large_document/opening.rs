@@ -214,7 +214,6 @@ impl Opening {
             Arc::clone(job)
         };
         let (
-            c,
             changed,
             end,
             images_raw,
@@ -232,22 +231,28 @@ impl Opening {
             rendered,
             material_snapshot,
             window_limit,
+            bounds,
+            pages,
+            items,
+            total,
         ) = {
             let mut s = job.state.lock().map_err(issue)?;
-            let Some(c) = s.catalog.clone() else {
-                return Ok(json!({"phase":if s.finished{"unavailable"}else{"pending"}}));
-            };
-            if r.offset > c.items.len() || r.cursor > s.images.len() {
-                return Err(issue("Invalid preview cursor"));
-            }
-            if let Some(id) = &r.page_id {
-                if !c.pages.iter().any(|(v, _, _)| v == id) {
-                    return Err(issue("Unknown preview page"));
+            {
+                let Some(c) = s.catalog.as_ref() else {
+                    return Ok(json!({"phase":if s.finished{"unavailable"}else{"pending"}}));
+                };
+                if r.offset > c.items.len() || r.cursor > s.images.len() {
+                    return Err(issue("Invalid preview cursor"));
                 }
-            }
-            if let Some(n) = r.material {
-                if n >= c.items.len() {
-                    return Err(issue("Unknown preview material"));
+                if let Some(id) = &r.page_id {
+                    if !c.pages.iter().any(|(v, _, _)| v == id) {
+                        return Err(issue("Unknown preview page"));
+                    }
+                }
+                if let Some(n) = r.material {
+                    if n >= c.items.len() {
+                        return Err(issue("Unknown preview material"));
+                    }
                 }
             }
             if r.viewport.is_some_and(|b| {
@@ -285,7 +290,11 @@ impl Opening {
                 return Err(issue("Invalid detail preview cursor"));
             }
             let detail_cursor = r.detail_cursor.max(s.detail_base);
-            let end = (r.offset + 128).min(c.items.len());
+            let Some(c) = s.catalog.as_ref() else {
+                return Ok(json!({"phase":if s.finished{"unavailable"}else{"pending"}}));
+            };
+            let total = c.items.len();
+            let end = (r.offset + 128).min(total);
             let mut bytes = 0;
             let mut images_raw = Vec::new();
             for (ordinal, data) in &s.images[r.cursor..] {
@@ -333,8 +342,10 @@ impl Opening {
                 .filter(|(i, _)| Some(*i) == r.material && !s.admitted)
                 .map(|(_, snapshot)| snapshot.clone());
             let window_limit = s.window_limit.clone();
+            let bounds = c.bounds.clone();
+            let pages = (r.offset == 0).then(|| c.pages.clone());
+            let items = c.items[r.offset..end].to_vec();
             (
-                c,
                 changed,
                 end,
                 images_raw,
@@ -352,6 +363,10 @@ impl Opening {
                 rendered,
                 material_snapshot,
                 window_limit,
+                bounds,
+                pages,
+                items,
+                total,
             )
         };
         if changed {
@@ -366,11 +381,11 @@ impl Opening {
             "phase": "available",
             "owner": r.owner,
             "revision": 0,
-            "bounds": c.bounds,
-            "total": c.items.len(),
-            "pages": if r.offset == 0 { Some(&c.pages) } else { None },
+            "bounds": bounds,
+            "total": total,
+            "pages": pages,
             "offset": r.offset,
-            "items": &c.items[r.offset..end],
+            "items": items,
             "nextOffset": end,
             "materialSnapshot": material_snapshot,
             "indexing": indexing,

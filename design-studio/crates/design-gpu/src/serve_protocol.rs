@@ -127,23 +127,29 @@ impl ChunkedLoadAssembler {
         if chunk_b64.is_empty() || chunk_b64.len() > max_b64 {
             return Err("Chunked load chunk exceeds per-frame chunk limit".into());
         }
-        let decoded_len = futureox_design_kernel::native_accel::canonical_base64_decoded_len(
-            chunk_b64.as_bytes(),
-        )
-        .ok_or("Invalid base64 in chunked load")?;
+        let chunk_bytes = chunk_b64.as_bytes();
+        if chunk_bytes.len() < 4 || chunk_bytes.len() % 4 != 0 {
+            return Err("Invalid base64 in chunked load".into());
+        }
+        let pad = if chunk_bytes[chunk_bytes.len() - 1] == b'=' {
+            if chunk_bytes[chunk_bytes.len() - 2] == b'=' { 2 } else { 1 }
+        } else {
+            0
+        };
+        let decoded_len = (chunk_bytes.len() / 4) * 3 - pad;
         if decoded_len == 0 || decoded_len > MAX_LOAD_CHUNK_BYTES {
             return Err("Decoded load chunk exceeds per-chunk byte limit".into());
         }
-        let decode_chunk = |chunk: &str, len: usize| -> Result<Vec<u8>, String> {
-            let mut data = vec![0_u8; len];
-            let written = futureox_design_kernel::native_accel::canonical_base64_decode_slice(
-                chunk.as_bytes(),
-                &mut data,
+        let decode_into = |dst: &mut Vec<u8>, len: usize| -> Result<(), String> {
+            // One validated decode appends directly into spare capacity; no
+            // zero-fill pass and no second base64 scan.
+            let written = futureox_design_kernel::native_accel::canonical_base64_decode_append(
+                chunk_bytes, dst,
             );
             if written != Some(len) {
                 return Err("Invalid base64 in chunked load".into());
             }
-            Ok(data)
+            Ok(())
         };
 
         let is_last = index + 1 == total_chunks;
@@ -183,7 +189,8 @@ impl ChunkedLoadAssembler {
                 if decoded_len != total_bytes {
                     return Err("Chunked load totalBytes mismatch".into());
                 }
-                let decoded = decode_chunk(chunk_b64, decoded_len)?;
+                let mut decoded = Vec::new();
+                decode_into(&mut decoded, decoded_len)?;
                 let document = String::from_utf8(decoded)
                     .map_err(|_| "Chunked load document is not valid UTF-8".to_string())?;
                 return Ok(ChunkedLoadOutcome::Completed {
@@ -195,7 +202,8 @@ impl ChunkedLoadAssembler {
             if received_bytes == total_bytes {
                 return Err("Chunked load reached totalBytes before final chunk".into());
             }
-            let decoded = decode_chunk(chunk_b64, decoded_len)?;
+            let mut decoded = Vec::new();
+            decode_into(&mut decoded, decoded_len)?;
             self.active = Some(ActiveChunkedLoad {
                 upload_id: upload_id.to_owned(),
                 total_chunks,
@@ -231,12 +239,7 @@ impl ChunkedLoadAssembler {
             .buffer
             .try_reserve(decoded_len)
             .map_err(|_| "Chunked load allocation failed".to_string())?;
-        state.buffer.resize(next_len, 0);
-        let written = futureox_design_kernel::native_accel::canonical_base64_decode_slice(
-            chunk_b64.as_bytes(),
-            &mut state.buffer[old_len..],
-        );
-        if written != Some(decoded_len) {
+        if decode_into(&mut state.buffer, decoded_len).is_err() {
             state.buffer.truncate(old_len);
             return Err("Invalid base64 in chunked load".into());
         }
@@ -976,5 +979,19 @@ mod tests {
                 .is_err()
         );
         assert!(!assembler.is_active());
+
+        // Non-canonical trailing pad bits are rejected instead of decoding aliases.
+        for chunk in ["AB==", "YR=="] {
+            let mut strict = ChunkedLoadAssembler::new(1024);
+            assert!(
+                strict
+                    .accept(&json!({
+                        "cmd": "loadChunk", "uploadId": "u-pad", "index": 0, "totalChunks": 1,
+                        "totalBytes": 1, "chunk": chunk,
+                    }))
+                    .is_err()
+            );
+            assert!(!strict.is_active());
+        }
     }
 }
