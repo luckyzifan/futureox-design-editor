@@ -190,31 +190,39 @@ func scanJSONStringEnd(data []byte, start int) (int, bool) {
 	return 0, false
 }
 
-// nextJSONStructureByte returns the next byte among `"`, `{`, `}`, `[`, `]` or
-// -1. Each later SIMD search is capped at the best offset found so far, so long
-// non-structural runs (large strings are handled separately, numeric arrays or
-// whitespace runs) are scanned with short slices after an early hit.
+// nextJSONStructureByte returns the next quote or bracket, or -1.
+// The scalar prefix avoids scanning the remaining frame repeatedly when
+// structural characters are dense (e.g. arrays of vector coordinates).
+// SIMD searches use bounded windows on long sparse runs, so every call
+// examines only a constant extra number of bytes beyond the next hit.
 func nextJSONStructureByte(data []byte) int {
-	best := bytes.IndexByte(data, '"')
-	if best < 0 {
-		best = len(data)
+	const prefix = 32
+	const window = 1024
+	i := 0
+	for ; i < len(data) && i < prefix; i++ {
+		switch data[i] {
+		case '"', '{', '}', '[', ']':
+			return i
+		}
 	}
-	if p := bytes.IndexByte(data[:best], '}'); p >= 0 {
-		best = p
+	for i < len(data) {
+		end := i + window
+		if end > len(data) {
+			end = len(data)
+		}
+		part := data[i:end]
+		best := len(part)
+		for _, c := range [...]byte{'"', '}', ']', '{', '['} {
+			if p := bytes.IndexByte(part[:best], c); p >= 0 {
+				best = p
+			}
+		}
+		if best != len(part) {
+			return i + best
+		}
+		i = end
 	}
-	if p := bytes.IndexByte(data[:best], ']'); p >= 0 {
-		best = p
-	}
-	if p := bytes.IndexByte(data[:best], '{'); p >= 0 {
-		best = p
-	}
-	if p := bytes.IndexByte(data[:best], '['); p >= 0 {
-		best = p
-	}
-	if best == len(data) {
-		return -1
-	}
-	return best
+	return -1
 }
 
 func scanJSONValueEnd(data []byte, start int) (int, bool) {
