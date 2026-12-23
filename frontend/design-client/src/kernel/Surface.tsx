@@ -246,7 +246,8 @@ export function ReferenceSurface(
     const camera = props.requestedView || view
     props.onPresentation?.(displayed ? {
       view: camera,
-      preview: displayed.request.viewportView.x !== camera.x || displayed.request.viewportView.y !== camera.y ||
+      preview: displayed.request.document !== document ||
+        displayed.request.viewportView.x !== camera.x || displayed.request.viewportView.y !== camera.y ||
         displayed.request.viewportView.zoom !== camera.zoom,
       document: displayed.request.document,
       pageId: displayed.request.options.pageId,
@@ -264,7 +265,7 @@ export function ReferenceSurface(
       animation: displayed.request.options.animation,
       displayCapability: displayed.request.displayCapability,
     } : null)
-  }, [displayed, props.onPresentation, props.requestedView, view])
+  }, [displayed, document, props.onPresentation, props.requestedView, view])
   const pump = useCallback(async () => {
     if (active.current || !client.current) return
     active.current = true

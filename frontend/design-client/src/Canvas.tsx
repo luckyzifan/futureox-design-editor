@@ -384,7 +384,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       clearFallbackMove()
       return
     }
-    if (host.current) concealCanvasFeedback(host.current, pending.ids, fallbackHiddenOverlays.current)
+    if (host.current) {
+      if (frame?.preview) restoreCanvasFeedbackVisibility(fallbackHiddenOverlays.current)
+      else concealCanvasFeedback(host.current, pending.ids, fallbackHiddenOverlays.current)
+    }
   }
   const awaitFallbackMove = () => {
     fallbackMove.current = { document: editor.state.doc, epoch: editor.sessionGeneration, pageId: editor.state.page, ids: [...editor.state.selection] }
@@ -2060,7 +2063,10 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     domEditPreviewActive ||
     liveRotationChrome ||
     (!!gestureFollow.current && !gestureFollow.current.holding)
-  const chromeDocument = !domPreviewShowsLiveDoc && shownPixelDocument !== null && shownPixelDocument !== state.doc &&
+  // A retained/refused CPU picture carries preview: true when it no longer
+  // matches the live document. Selection chrome must follow that live document
+  // (drag, commit, undo) instead of freezing on the stale retained frame.
+  const chromeDocument = !presented?.preview && !domPreviewShowsLiveDoc && shownPixelDocument !== null && shownPixelDocument !== state.doc &&
     shownPixelDocument.pages.some(page => page.id === state.page) &&
     selectionFeedback.ids.every(id => !!shownPixelDocument.nodes[id])
     ? shownPixelDocument
@@ -4648,8 +4654,12 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
               restoreGpuOverlays()
             },
           })
-          if (!mounted && host.current.dataset.boardCapture !== 'not-ready') d.leafFollow = null
-          else if (mounted) gestureFollow.current = layer = mounted
+          // If the presentation canvas cannot supply a follow capture (for
+          // example a retained CPU picture that is not presentation-ready),
+          // publish the live document preview instead of holding the gesture
+          // on a frozen capture path that never advances pixels or chrome.
+          if (!mounted) d.leafFollow = null
+          else gestureFollow.current = layer = mounted
         }
         if (layer && d.leafFollow) { layer.place(matrix, screen, degrees); return }
       }
