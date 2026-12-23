@@ -1,4 +1,5 @@
 import { sketchAlignment } from '../layout-properties'
+import { clearGridPlacement } from '../layout-sizing'
 import { restoreSketchContainerFit } from '../sketch-container-sizing'
 import { allParents } from '../geometry'
 import { defaultLayout, defaultSizing, LAYOUT_GAP_LIMIT, node, type AutoLayout, type DesignDocument, type DesignNode, type Sizing } from '../model'
@@ -238,6 +239,7 @@ export function applyLayoutRemove(doc: DesignDocument, plan: LayoutRemovePlan) {
           height: sizing.height === 'fill' || (heightAssigned && sizing.height === 'hug') ? 'fixed' : sizing.height }
         if (nextChildSizing.width !== 'relative') delete nextChildSizing.widthRatio
         if (nextChildSizing.height !== 'relative') delete nextChildSizing.heightRatio
+        clearGridPlacement(nextChildSizing)
         child.sizing = nextChildSizing
       }
       if (child.constraints) child.constraints = { ...child.constraints, referenceWidth: n.width, referenceHeight: n.height }
