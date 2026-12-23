@@ -130,7 +130,11 @@ test('an irregular two-dimensional selection is not treated as a line', () => {
   const page = doc.pages[0]
   page.children = ids
   expect(smartSelection(doc, page.id, ids)).toBeNull()
-  expect(smartSelection(doc, page.id, ids, undefined, true)).toBeNull()
+  const sketch = smartSelection(doc, page.id, ids, undefined, true)
+  expect(sketch?.x).toHaveLength(3)
+  expect(sketch?.y).toHaveLength(2)
+  expect(sketch?.gapsX).toEqual([10, 30])
+  expect(sketch?.gapsY).toEqual([20])
 })
 
 test('an even grid stays a grid when the Sketch line field is allowed', () => {
@@ -304,4 +308,31 @@ test('a 2D grid swap recomputes row heights so a tall cell never overlaps the ne
   expect(a.transform[5]).toBeCloseTo(105, 5)
   expect(d.transform[5]).toBeCloseTo(100, 5)
   expect(d.transform[5] + d.height).toBeCloseTo(140, 5)
+})
+
+test('#5363 Sketch grid keeps both axes after a single gap changes and undoes each drag', () => {
+ const doc=blank()
+ const nodes=[0,70,140].flatMap(x=>[0,80].map(y=>node('rectangle',x,y,50,50)))
+ doc.nodes=Object.fromEntries(nodes.map(n=>[n.id,n]))
+ const page=doc.pages[0],ids=nodes.map(n=>n.id)
+ page.children=ids
+ const editor=new Editor(doc), initial=editor.state.doc
+ const model=()=>smartSelection(editor.state.doc,page.id,ids,undefined,true)!
+ try {
+  editor.begin('column gap')
+  editor.preview(smartSpacing(editor.state.doc,model(),'x',50,0))
+  editor.commit()
+  expect(model().gapsX).toEqual([50,20])
+  expect(model().gapsY).toEqual([30])
+  const first=editor.state.doc
+  editor.begin('row gap')
+  editor.preview(smartSpacing(editor.state.doc,model(),'y',24,0))
+  editor.commit()
+  expect(model().gapsX).toEqual([50,20])
+  expect(model().gapsY).toEqual([24])
+  editor.undo()
+  expect(editor.state.doc).toEqual(first)
+  editor.undo()
+  expect(editor.state.doc).toEqual(initial)
+ } finally { editor.dispose() }
 })

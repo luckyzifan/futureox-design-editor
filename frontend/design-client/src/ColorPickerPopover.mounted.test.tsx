@@ -393,10 +393,10 @@ test('color variable search filters by name and collection, then arrow and enter
   expect(editor.state.doc.nodes[id].bindings).toBeUndefined()
 })
 
-test('I inside the picker starts the canvas sampler without committing', async () => {
+test('I on a non-editable picker control starts the canvas sampler without committing', async () => {
   const base = editor.state.doc
   await open()
-  await key(field('填充颜色值'), 'i')
+  await key(button('颜色模型'), 'i')
   expect(editor.state.tool).toBe('eyedropper')
   expect(editor.state.doc).toBe(base)
   expect(editor.state.version).toBe(0)
@@ -789,4 +789,16 @@ test('#4487 recent P3 swatch in an unmanaged document downgrades instead of free
   } finally {
     recentColorsStore.clear()
   }
+})
+
+test('#5363 typing i in the picker input does not start the canvas eyedropper', async () => {
+  await open()
+  const input = field('填充颜色值')
+  await act(async () => input.focus())
+  const typed = new KeyboardEvent('keydown', { key: 'i', code: 'KeyI', bubbles: true, cancelable: true })
+  await act(async () => { input.dispatchEvent(typed) })
+  expect(typed.defaultPrevented).toBe(false)
+  expect(editor.state.tool).not.toBe('eyedropper')
+  expect(document.activeElement).toBe(input)
+  expect(dialog()).toBeTruthy()
 })

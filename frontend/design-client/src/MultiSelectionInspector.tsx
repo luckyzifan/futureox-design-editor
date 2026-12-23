@@ -32,7 +32,8 @@ import { useEditorPanelSlice } from './editor-selectors'
 import { createPortal } from 'react-dom'
 import { clampAnchoredMenu } from './anchored-menu'
 import { bodyPortalScale } from './menu-placement-scale'
-import { selectionLocalBounds, rotateNode, rotateNodeAroundWorld } from './canvas-view'
+import { sketchAnchorPosition, sketchAnchorSize, sketchNumericAnchor } from './sketch-numeric-anchor'
+import { selectionParentBounds, selectionLocalBounds, rotateNode, rotateNodeAroundWorld } from './canvas-view'
 import { selectionPivotWorld } from './selection-pivot'
 import { formatAngleDegrees } from './selection-handles'
 import { nodeDegreesForPanelAngle, panelRotationDegrees } from './rotation-field'
@@ -229,13 +230,37 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
       : figmaPositionOffset(doc, node.id, map)[field]
     return offset * (field === 'x' ? units.parentX : units.parentY)
   }
+  const resolveAnchor = (node: DesignNode, field: SelectionMetric, input: string, base: number,
+    doc: typeof baseDoc, units: ReturnType<PropertyUnitReader>) => {
+    if (!sketch || field === 'rotation' || field === 'opacity') return
+    const suffix = sketchNumericAnchor(input, field)
+    if (!suffix) return
+    const map = doc === geometryDocument ? parents : editor.parentMap(doc)
+    const parent = doc.nodes[map.get(node.id) ?? '']
+    const flow = parent?.layout && parent.layout.mode !== 'none' && !node.sizing?.absolute
+    const horizontal = field === 'x' || field === 'width'
+    const scale = horizontal ? units.parentX : units.parentY
+    if (field === 'width' || field === 'height') {
+      if (suffix.anchor && flow) throw Error('层叠布局控制该图层的位置')
+      const parentSize = parent?.kind === 'frame' && !flow ? parent[field] * scale : undefined
+      return { value: sketchAnchorSize(suffix.expression, base, parentSize), anchor: suffix.anchor }
+    }
+    if (flow) throw Error('层叠布局控制该图层的位置')
+    const edge = sketchFrameDistance(doc, node.id, map)
+    if (!edge) throw Error('该图层没有可换算的画框坐标')
+    const axis = horizontal ? 'width' : 'height'
+    const value = sketchAnchorPosition(suffix.expression, suffix.anchor, base,
+      doc.nodes[edge.frameId][axis] * scale, selectionParentBounds(doc, node.id)[axis] * scale)
+    return { value, anchor: suffix.anchor }
+  }
   const metric = (field: SelectionMetric, input: number | string) => update('修改所选图层属性', (node, units) => {
     const resolved = field === 'rotation' || field === 'opacity' ? undefined : units(node.id)
     const offset = positionOffset(node, field, editor.state.doc, resolved)
     const base = field === 'rotation'
       ? panelRotationDegrees(node.transform, uiMode, node.id)
       : selectionMetric(node, field, editor.state.doc, resolved) + offset
-    const value = typeof input === 'string' ? propertyExpression(input, base, field === 'opacity' ? 'percent' : field === 'rotation' ? 'angle' : 'length') : input
+    const anchored = typeof input === 'string' && resolved ? resolveAnchor(node, field, input, base, editor.state.doc, resolved) : undefined
+    const value = anchored?.value ?? (typeof input === 'string' ? propertyExpression(input, base, field === 'opacity' ? 'percent' : field === 'rotation' ? 'angle' : 'length') : input)
     if (field === 'x' || field === 'y') setNodePosition(node, field, value - offset, editor.state.doc, resolved)
     else if (field === 'rotation') anglePivot
       ? rotateNodeAroundWorld(editor.state.doc, node, nodeDegreesForPanelAngle(value, uiMode), anglePivot, editor.parentMap())
@@ -245,7 +270,7 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
       const doc = editor.state.doc
       const parent = sketch ? doc.nodes[editor.parentMap(doc).get(node.id) ?? ''] : undefined
       const pins = parent && canAutoPinChild(parent, node) ? node.constraints : undefined
-      resizeNodeDimension(node, field, value, doc, resolved, pins)
+      resizeNodeDimension(node, field, value, doc, resolved, anchored?.anchor ?? pins)
     }
   })
   const anyLocked = useMemo(() => nodes.some(node => isEffectivelyLocked(baseDoc, node.id, parents)), [baseDoc, nodes, parents])
@@ -304,6 +329,8 @@ export const MultiSelectionInspector = memo(function MultiSelectionInspector({ e
       diagnosticFamily={opacity ? 10 : field === 'width' ? 3 : field === 'height' ? 4 : 2}
       label={tr(label)} caption={shortCaption} formatValue={rotation ? formatAngleDegrees : undefined} value={shared}
       min={dimension ? 0.01 : opacity ? 0 : -1e6} max={opacity ? 100 : 1e6} clampRelative={opacity}
+      resolveExpression={sketch && !rotation && !opacity ? (text, base, i) =>
+        resolveAnchor(liveNodes[i], field, text, base, geometryDocument, readUnits(liveNodes[i].id))?.value : undefined}
       bases={values} onExpression={value => metric(field, value)} onChange={value => metric(field, value)} />
   }
   const hasSection = nodes.some(node => node.kind === 'section')

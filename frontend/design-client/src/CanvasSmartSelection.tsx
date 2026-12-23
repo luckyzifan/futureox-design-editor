@@ -191,7 +191,8 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
       { x: band.x, y: band.y + band.height },
     ].map(corner => { const p = screen(corner); return `${p.x},${p.y}` }).join(' ')
     const center = screen({ x: band.x + band.width / 2, y: band.y + band.height / 2 })
-    const gap = axis === 'x' ? band.width : band.height
+    const previous = model[axis][index].bounds
+    const gap = track.bounds[axis] - previous[axis] - (axis === 'x' ? previous.width : previous.height)
     return [<g key={`band-${preview ? 'hover' : 'drag'}-${axis}-${index}`} pointerEvents="none">
       <polygon data-testid={preview ? `smart-gap-preview-${axis}` : `smart-gap-band-${axis}`} points={points}
         fill={accent} fillOpacity={preview ? 0.18 : 0.28} />

@@ -450,4 +450,13 @@ test('#5381 nested selection edits in frame coordinates and clean step fields ro
   expect(current.canUndo).toBe(false)
   await act(async () => dispatchEditorCommand(current, 'redo'))
   expect(positions()).toEqual([11, 211])
+  await act(async () => {
+    x.focus()
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(x, '+10r')
+    x.dispatchEvent(new Event('input', { bubbles: true }))
+    x.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+  })
+  expect(positions()).toEqual([1, 201])
+  await act(async () => current.undo())
+  expect(positions()).toEqual([11, 211])
 })

@@ -1900,6 +1900,7 @@ test('Sketch inspector resolves frame distances and anchored dimensions before w
     return input
   }
   for (const [label, input, x, y, width, height] of [
+    ['X', '+10r', -5, 7, 60, 50], ['Y', '+5b', 5, 2, 60, 50],
     ['X', '20r', 180, 7, 60, 50], ['X', '30L', -10, 7, 60, 50], ['X', '0c', 80, 7, 60, 50],
     ['Y', '15b', 5, 130, 60, 50], ['Y', '9T', 5, -16, 60, 50], ['Y', '12m', 5, 72, 60, 50],
     ['W', '(40 * 2)R', -15, 7, 80, 50], ['W', '80l', 5, 7, 80, 50],
