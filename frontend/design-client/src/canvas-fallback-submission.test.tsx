@@ -182,25 +182,25 @@ test('losing preview support cancels an existing eighty millisecond refinement t
  }finally{vi.useRealTimers()}
 })
 
-test('fallback selection stays with old content until the matching frame, including release and cancel',async()=>{
+test('fallback selection stays visible with displayed content until the matching frame, including release and cancel',async()=>{
  const n=node('rectangle',100,100,100,100),before=await render([n])
  await act(async()=>editor.select([n.id]));presentationControl.hold=true
  const outline=()=>mount.querySelector<HTMLElement>('[data-testid="canvas-selection-outline"]')!
  await act(async()=>pointer('pointerdown',150,150))
  await act(async()=>{pointer('pointermove',180,170);const queued=[...frames.values()];frames.clear();queued.forEach(fn=>fn(performance.now()))})
  expect(editor.state.doc.nodes[n.id].transform.slice(4)).toEqual([130,120])
- expect(outline().style.visibility).toBe('hidden')
+ expect(outline().style.visibility).toBe('')
  await act(async()=>pointer('pointerup',180,170))
- expect(outline().style.visibility).toBe('hidden')
+ expect(outline().style.visibility).toBe('')
  expect(editor.state.doc.pages[0].children).toEqual(before.pages[0].children)
  await act(async()=>presentationControl.presenters[0]())
- expect(outline().style.visibility).toBe('hidden')
+ expect(outline().style.visibility).toBe('')
  await act(async()=>presentationControl.present())
  expect(outline().style.visibility).toBe('')
  const committed=editor.state.doc
  await act(async()=>pointer('pointerdown',180,170))
  await act(async()=>{pointer('pointermove',200,190);const queued=[...frames.values()];frames.clear();queued.forEach(fn=>fn(performance.now()))})
- expect(outline().style.visibility).toBe('hidden')
+ expect(outline().style.visibility).toBe('')
  await act(async()=>pointer('pointercancel',200,190))
  expect(editor.state.doc).toBe(committed)
  expect(outline().style.visibility).toBe('')

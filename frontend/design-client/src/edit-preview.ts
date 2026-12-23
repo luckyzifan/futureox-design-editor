@@ -21,7 +21,10 @@ export function supportsEditPreview(doc: DesignDocument, pageId?: string): boole
     seen.add(id); nodes.push(n); n.children.forEach(visit)
   }
   for (const page of doc.pages) if (!pageId || page.id === pageId) page.children.forEach(visit)
-  return nodes.length <= 5000 && nodes.every(n => !n.visible || (
+  // Scene culls definitions to the viewport, so large pages still get live
+  // editing feedback on CPU reference surfaces while exact frames render.
+  // Keep the paint-semantics gate; node count alone must not disable preview.
+  return nodes.every(n => !n.visible || (
     !['linear-burn', 'linear-dodge'].includes(n.blend) &&
     n.effects.every(e => !e.visible || (!e.gradientBlur && ['blur', 'shadow', 'inner-shadow', 'background-blur'].includes(e.kind))) &&
     [...n.fills, ...n.strokes.filter(s => s.visible).map(s => s.paint)].every(p => !p.visible || (

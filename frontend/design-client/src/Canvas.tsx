@@ -183,7 +183,7 @@ import { PEN_HIT_PX, constrainToAngles, penAffordance, penHandleMove, penHitsNet
 
 import { dragThresholdPassed, multiSelectionContains, selectedGroupDragIntent, selectedGroupHoverHit, selectedChildDragIntent, selectedOwnedDragIntent, selectedHitBehind, selectionPointerDown, frameTitleHit, frameTitleTargetId } from './canvas-pointer-intent'
 import { isInnerShadowFill } from './kernel/interaction-patch-transforms'
-import { moveCanvasFeedback, concealCanvasFeedback, restoreCanvasFeedbackVisibility } from './canvas-move-feedback'
+import { moveCanvasFeedback } from './canvas-move-feedback'
 import { clampRotationHintPosition, formatRotationHint, mountGestureFollow, isolatedGestureCrop, cpuLeafTranslationPlan, visibleFollowBox, screenWarp, type GestureFollowLayer } from './gesture-follow'
 import { groupDragDeviceOffset, groupDragFits, groupDragPreviewPlan, isGroupDragLayer, mountGroupDragPreview } from './group-drag-preview'
 import { isRotationCompositeLayer, mountRotationComposite, mountRotationSource, rotationCompositePlan, rotationSourceCandidateBox, rotationSourcePlan } from './rotation-source-preview'
@@ -363,33 +363,9 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       restoreGpuOverlays()
     }
   }
-  const fallbackMove = useRef<{ document: typeof state.doc; epoch: number; pageId: string; ids: string[] } | null>(null)
-  const fallbackHiddenOverlays = useLazyRef(() => new Map<SVGElement, string>())
-  const clearFallbackMove = () => {
-    fallbackMove.current = null
-    restoreCanvasFeedbackVisibility(fallbackHiddenOverlays.current)
-  }
   const presentedRef = useRef<PresentedSignal | null>(null)
   presentedRef.current ??= new PresentedSignal()
   const presentedSignal = presentedRef.current
-  const syncFallbackMove = (frame: PresentedFrame | null = presentedSignal.getSnapshot().frame) => {
-    const pending = fallbackMove.current
-    if (!pending) return
-    if (pending.epoch !== editor.sessionGeneration || pending.pageId !== editor.state.page ||
-        pending.ids.length !== editor.state.selection.length || pending.ids.some((id, index) => id !== editor.state.selection[index])) {
-      clearFallbackMove()
-      return
-    }
-    if (frame && !frame.preview && frame.epoch === pending.epoch && frame.pageId === pending.pageId && frame.document === pending.document) {
-      clearFallbackMove()
-      return
-    }
-    if (host.current) concealCanvasFeedback(host.current, pending.ids, fallbackHiddenOverlays.current)
-  }
-  const awaitFallbackMove = () => {
-    fallbackMove.current = { document: editor.state.doc, epoch: editor.sessionGeneration, pageId: editor.state.page, ids: [...editor.state.selection] }
-    syncFallbackMove()
-  }
   const recordPresentation = useCallback((frame: PresentedFrame | null) => {
     if (frame) {
       const document = authoredPageDocument(frame.document)
@@ -403,7 +379,6 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       : null
     editor.observeCanvasPresentation(frame)
     presentedSignal.set(frame)
-    syncFallbackMove(frame)
     syncHeldGpuRelease(frame)
     gestureFollow.current?.releaseIfPresented(frame)
   }, [editor, presentedSignal])
@@ -585,9 +560,6 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   }, [editor, uiMode])
   const pendingBoardMove = useRef<Parameters<Editor['preview']>|null>(null)
   useLayoutEffect(() => {
-    if (fallbackMove.current?.epoch === editor.sessionGeneration && fallbackMove.current.pageId === state.page)
-      fallbackMove.current.document = state.doc
-    syncFallbackMove()
     syncHeldGpuRelease()
   }, [state.doc, state.selection, state.page, editor.sessionGeneration, presented, paper])
   useLayoutEffect(() => {
@@ -606,10 +578,6 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
           clearMouseCaptureRecovery()
           drag.current = null
         }
-        if (fallbackMove.current) {
-          fallbackMove.current.document = editor.state.doc
-          syncFallbackMove()
-        } else clearFallbackMove()
         retainedMove.current?.restore(); endGpuMove()
         if (!heldGpuRelease.current) restoreGpuOverlays()
         else syncHeldGpuRelease()
@@ -621,14 +589,14 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
   }, [editor, endGpuMove])
   useEffect(() => editor.subscribeEdits(event => {
     if ((event.kind === 'undo' || event.kind === 'redo') && event.session === editor.sessionGeneration) {
-      restoreGpuOverlays(); clearFallbackMove(); editor.hoverLayer(null, 'canvas')
+      restoreGpuOverlays(); editor.hoverLayer(null, 'canvas')
       if (gestureFollow.current) dropGestureFollow()
       gpuMove.current?.applyHistoryDocument?.(paperDocument(editor.state.doc, editor.state.page, paper))
       setRefineDocument(editor.state.doc)
     }
   }), [editor, paper])
-  const subscribeHistoryChanges = useCallback((listener: () => void) => editor.subscribeEdits(event => {
-    if (event.session === editor.sessionGeneration && (event.kind === 'undo' || event.kind === 'redo')) listener()
+  const subscribeHistoryChanges = useCallback((listener: (document?: DesignDocument) => void) => editor.subscribeEdits(event => {
+    if (event.session === editor.sessionGeneration && (event.kind === 'undo' || event.kind === 'redo')) listener(editor.state.doc)
   }), [editor])
   const prepareStroke = useRef<((geometry: string) => void) | null>(null)
   const documentCommitListeners = useLazyRef(() => new Set<(event: { kind: 'edit' | 'undo' | 'redo'; document: DesignDocument; pageId: string; session: number }) => void>())
@@ -5255,14 +5223,13 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
       // Own paint is already on the pointer. A native capture here would
       // convert, upload and redraw the same image on every sample.
       if (d.kind === 'rotate' && gestureFollow.current && !gestureFollow.current.holding) {
-        clearFallbackMove()
         pendingBoardMove.current = [patches, placement]
         return
       }
       const offset = gpuMove.current?.apply(paperDocument(editor.state.doc, editor.state.page, paper), retainsParents ? (movePreview?.patches||patches) : patches, d.actionToken ? actionTrace.token(d.actionToken) : undefined,
         [moveGuides.x,moveGuides.y].filter((guide):guide is SmartGuideSegment=>!!guide), d.kind === 'rotate' ? transform : undefined)
       if (offset) {
-        clearFallbackMove(); retainedMove.current?.restore()
+        retainedMove.current?.restore()
         moveGuides = { ...moveGuides, surface:gpuMove.current?.guidesInSurface?.() === true }
         if (gpuMove.current?.feedbackPending?.()) {
           const sequence = gpuMove.current.inputSequence?.() || 0
@@ -5295,7 +5262,6 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (!outlines && !residentWebgpuEditSync && !d.cropFrame && d.kind === 'move' && retainsParents && !d.duplicating && !duplicateMove && d.ids.length === 1 &&
       retainedMove.current?.apply(editor.state.doc, d.ids[0], (movePreview?.patches||patches)[d.ids[0]].transform!)) {
       endGpuMove(); restoreGpuOverlays()
-      clearFallbackMove()
       guidePoses.current.clear(); showMoveGuides(moveGuides)
       if(d.actionToken)actionTrace.sample(d.actionToken,{renderRouteCode:4})
       pendingBoardMove.current = [patches, placement]
@@ -5308,7 +5274,6 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     if (d.kind === 'move' && d.groupFollow && !retainsParents) dropGestureFollow()
     const followMove = !d.cropFrame && d.kind === 'move' && retainsParents && !d.duplicating && !duplicateMove
     if (followMove && (d.leafFollow || groupDragSkipsPreview(d, transform, pointerScreen))) {
-      clearFallbackMove()
       guidePoses.current.clear()
       showMoveGuides(moveGuides)
       pendingBoardMove.current = [patches, placement]
@@ -5322,8 +5287,6 @@ export function Canvas({ editor, checkVisual, vectorToolbarDocked = false, zoomC
     guidePoses.current.clear()
     guideDocuments.current.set(editor.state.doc, { drag:d, guides:moveGuides })
     if (d.kind === 'resize' || d.kind === 'scale' || (geometryReady && !gpuPreviewAvailable && vectorPreviewSupported)) showMoveGuides(moveGuides)
-    if (!d.cropFrame && d.kind === 'move' && !residentWebgpuEditSync && !(geometryReady && !gpuPreviewAvailable && vectorPreviewSupported)) awaitFallbackMove()
-    else clearFallbackMove()
     restoreGpuOverlays()
     if (host.current && (import.meta.env.DEV || actionTrace.enabled)) host.current.dataset.inputTiming = JSON.stringify(editor.lastPreviewTiming)
   }

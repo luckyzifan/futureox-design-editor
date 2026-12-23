@@ -127,6 +127,35 @@ test('a selected Sketch layer exposes and edits the rest of its evenly spaced ro
   expect(editor.state.doc).toBe(before)
 })
 
+// #5504: undo restores the selection but must clear inferred hover handles.
+test('Sketch smart selection hover handles clear on undo instead of lingering outside the box', async () => {
+  const { CanvasSmartSelection } = await import('./CanvasSmartSelection')
+  interfacePreference.set({ uiMode: 'sketch' })
+  const shapes = [
+    node('rectangle', 10, 12, 30, 40),
+    node('rectangle', 50, 18, 50, 30),
+    node('rectangle', 110, 4, 20, 60),
+  ]
+  editor.change('row fixture', doc => {
+    for (const shape of shapes) {
+      doc.nodes[shape.id] = shape
+      doc.pages[0].children.push(shape.id)
+    }
+  })
+  await act(async () => editor.change('move row', doc => {
+    for (const shape of shapes) doc.nodes[shape.id].transform = [1, 0, 0, 1, shape.transform[4] + 5, 12]
+  }))
+  editor.select([shapes[0].id])
+  const render = () => act(async () => root.render(<CanvasSmartSelection editor={editor} view={view} size={size} visible />))
+  await render()
+  await hoverSmart(45, 30)
+  const handles = () => host.querySelectorAll('[data-testid="smart-reorder"],[data-testid="smart-gap-x"]')
+  expect(handles().length).toBeGreaterThan(0)
+  await act(async () => editor.undo())
+  await render()
+  expect(handles()).toHaveLength(0)
+})
+
 test('smart selection gap handle supports negative spacing without clamping to zero and undoes in one step', async () => {
   const { CanvasSmartSelection } = await import('./CanvasSmartSelection')
   interfacePreference.set({ uiMode: 'sketch' })
