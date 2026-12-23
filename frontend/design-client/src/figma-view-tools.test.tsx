@@ -201,7 +201,7 @@ test('Figma keeps zoom in the inspector tabs and the hand tool above the toolbar
 test('Figma toolbelt has four keyboard modes and keeps the selection through Dev Mode', async () => {
   await openEditor()
   const radios = () => [...document.querySelectorAll<HTMLButtonElement>('.figma-toolbelt-mode [role="radio"]')]
-  expect(radios().map(r => r.getAttribute('aria-label'))).toEqual(['绘制', '设计', '动效', '开发模式'])
+  expect(radios().map(r => r.getAttribute('aria-label'))).toEqual(['设计', '绘制', '动效', '开发模式'])
   const frame = node('frame', 30, 40, 100, 90)
   await act(async () => {
     editor!.change('frame', doc => { doc.nodes[frame.id] = frame; doc.pages[0].children.push(frame.id) })
@@ -221,7 +221,7 @@ test('Figma toolbelt has four keyboard modes and keeps the selection through Dev
   await move('ArrowRight', 2)
   await move('End', 3)
   await move('ArrowRight', 0)
-  await act(async () => radios()[1].click())
+  await act(async () => radios()[0].click())
   expect(editor!.state.selection).toEqual(before)
 })
 
