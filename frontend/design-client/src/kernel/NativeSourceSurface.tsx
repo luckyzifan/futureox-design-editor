@@ -737,15 +737,27 @@ export function NativeSourceSurface(props:Props){
     }
     const decideRefine=(planned:ReturnType<typeof plan>,mode:'run'|'wake')=>{
       const {p,ratio,raster,tiles,prefetch,exact}=planned
-      const missing=tiles.filter(tile=>!cache.has(tile.key)||cpuRepairs.has(tile.key))
+      const missing:RasterTile[]=[]
+      let shownCount=0
+      for(const tile of tiles){
+        const cached=cache.has(tile.key)
+        if(!cached||cpuRepairs.has(tile.key))missing.push(tile)
+        if(cached&&tileIntersectsView(tile,p.view,p))shownCount++
+      }
       const panWorld={x:-p.view.x/p.view.zoom,y:-p.view.y/p.view.zoom,width:p.width/p.view.zoom,height:p.height/p.view.zoom}
-      const panResidents=[...cache.values()].filter(tile=>(tile.gpuTile!=null||!!tile.bytes?.byteLength)&&tileIntersectsView(tile,p.view,p))
-      const residentsCover=panResidents.length>0&&tilesCoverBounds(panResidents,panWorld)
+      let residentsCover=false
+      if(translationFollow){
+        // The kernel only reads the residents-cover flag in its translation
+        // follow branch; skip the cache sweep when an ordinary move cannot use it.
+        const panResidents:Tile[]=[]
+        for(const tile of cache.values())
+          if((tile.gpuTile!=null||!!tile.bytes?.byteLength)&&tileIntersectsView(tile,p.view,p))panResidents.push(tile)
+        residentsCover=panResidents.length>0&&tilesCoverBounds(panResidents,panWorld)
+      }
       const translated=!!backing&&backing.view.zoom===p.view.zoom&&(backing.view.x!==p.view.x||backing.view.y!==p.view.y)
       const firstNative=!useCpu&&!source.materialKeys&&source.openingMaterial===undefined&&
         source.revision===0&&!backing&&!moving&&!continuousZoom&&!!p.underlay?.current?.(p.view,p.width,p.height,'any')
       const costlyOverview=!!(seededOverview&&projection.history.completeFrame&&nativeTileMs>SOURCE_QUIET_MS)
-      const shownCount=tiles.filter(tile=>cache.has(tile.key)&&tileIntersectsView(tile,p.view,p)).length
       const nextOptional=Math.max(optionalNotBefore,source.materialKeys?lastInputAt+200:0,costlyOverview?lastInputAt+Math.min(nativeTileMs,1000):0)
       const wake=mode==='wake'
       stripOverview=undefined
@@ -787,6 +799,19 @@ export function NativeSourceSurface(props:Props){
         },
       })
       return {decision,missing,panWorld,translated,p,ratio,raster,tiles,exact,staged}
+    }
+    let prepareViewportCache:{tiles:readonly RasterTile[];x:number;y:number;zoom:number;guard:ReturnType<typeof tileBatchPrepareViewport>}|undefined
+    const batchPrepareViewport=(decision:ReturnType<typeof scheduleZoomRefine>,tiles:readonly RasterTile[],batch:readonly RasterTile[],camera:CanvasCamera)=>{
+      if(decision.suppressPrepare)return tileBatchPrepareViewport([], [], batch, camera)
+      if(decision.cohort!=='exact'||!tiles.length)return tileBatchPrepareViewport(tiles, [], batch, camera)
+      // Every exact cohort batch is a subset of the full plan tiles, so the
+      // union guard only depends on that stable plan and camera. Reuse it
+      // across batches instead of rescanning every planned tile each time.
+      const cached=prepareViewportCache
+      if(cached&&cached.tiles===tiles&&cached.x===camera.x&&cached.y===camera.y&&cached.zoom===camera.zoom)return cached.guard
+      const guard=tileBatchPrepareViewport(tiles, [], batch, camera)
+      prepareViewportCache={tiles,x:camera.x,y:camera.y,zoom:camera.zoom,guard}
+      return guard
     }
     const run=async()=>{
       if(!alive||!initialized||running||failed||suspended||latest.current.parked)return
@@ -858,7 +883,7 @@ export function NativeSourceSurface(props:Props){
           try{
             await client.renderSource(source,{pageId:source.pageId,width:Math.ceil(p.width*ratio),height:Math.ceil(p.height*ratio),
               view:camera,transparent:false,grid:false,rasterProfile:profile,
-              sourceMaterialOverview:overviewMode||undefined,tileViewport:batch,tilePrepareViewport:tileBatchPrepareViewport(decision.suppressPrepare?[]:tiles,[],batch,camera),renderIntent:'preview',
+              sourceMaterialOverview:overviewMode||undefined,tileViewport:batch,tilePrepareViewport:batchPrepareViewport(decision,tiles,batch,camera),renderIntent:'preview',
               tileOwner:{documentId:source.owner.documentId,sessionEpoch:source.owner.sessionEpoch}},tile=>{
                 // Stage each accepted tile while the rest of its viewport is being drawn.
                 if(!alive||!workQueue.accepts(work,tile.key)){

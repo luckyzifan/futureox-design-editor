@@ -109,9 +109,17 @@ export function exactBucketScale(scale: number): number {
   return bucket
 }
 export function sortTilesByDistance<T>(tiles: readonly T[], distance: (tile: T) => number): T[] {
-  return tiles.map((tile, index) => ({ tile, index, distance: distance(tile) }))
-    .sort((a, b) => a.distance - b.distance || a.index - b.index)
-    .map(entry => entry.tile)
+  const count = tiles.length
+  const distances = new Float64Array(count)
+  const order = new Array<number>(count)
+  for (let index = 0; index < count; index++) {
+    distances[index] = distance(tiles[index])
+    order[index] = index
+  }
+  order.sort((a, b) => distances[a] - distances[b] || a - b)
+  const sorted = new Array<T>(count)
+  for (let index = 0; index < count; index++) sorted[index] = tiles[order[index]]
+  return sorted
 }
 
 /** Mirror of the kernel's `raster_addresses`. Whole-pixel pans retain the

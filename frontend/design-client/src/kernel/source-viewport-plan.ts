@@ -97,12 +97,22 @@ export function coveredSourceDetail<T extends RasterTile & {used: number}>(
 
 function completeSourceTier<T extends RasterTile>(tiles:T[],world:{x:number;y:number;width:number;height:number}):T[]|undefined {
   const tiers=new Map<string,T[]>()
+  const groups:T[][]=[]
   for(const tile of tiles){
-    const key=[tile.zoom,tile.phaseX??0,tile.phaseY??0].join('/')
-    const tier=tiers.get(key)
-    if(tier)tier.push(tile);else tiers.set(key,[tile])
+    const key=`${tile.zoom}/${tile.phaseX??0}/${tile.phaseY??0}`
+    let tier=tiers.get(key)
+    if(!tier){tier=[];tiers.set(key,tier);groups.push(tier)}
+    tier.push(tile)
   }
-  return [...tiers.values()].sort((a,b)=>b[0].zoom-a[0].zoom).find(tier=>tilesCoverBounds(tier,world))
+  if(groups.length>1){
+    let sorted=true
+    for(let i=1;i<groups.length;i++){
+      const previous=groups[i-1][0].zoom,current=groups[i][0].zoom
+      if(!Number.isFinite(previous)||!Number.isFinite(current)||previous<current){sorted=false;break}
+    }
+    if(!sorted)groups.sort((a,b)=>b[0].zoom-a[0].zoom)
+  }
+  for(let i=0;i<groups.length;i++)if(tilesCoverBounds(groups[i],world))return groups[i]
 }
 
 /** During an outward wheel gesture finer resident source pixels can already
@@ -132,6 +142,8 @@ export function retainedSourceReturn<T extends RasterTile & {used:number}>(cache
   return retainedZoomOut(cache,view,size,dpr*(1-1/(256*Math.max(1,pixels))),wholeTier)
 }
 
+let detailScratch:RasterTile[]=[]
+let detailScratchBusy=false
 export function sourceTileBringsDetail(tile:RasterTile,view:CanvasCamera,size:{width:number;height:number},resident:Iterable<RasterTile>){
   const g=tile.gutter??1,tileInv=1/tile.zoom
   const bx=(tile.x+g-(tile.phaseX??0))*tileInv,by=(tile.y+g-(tile.phaseY??0))*tileInv
@@ -140,8 +152,22 @@ export function sourceTileBringsDetail(tile:RasterTile,view:CanvasCamera,size:{w
   const right=Math.min(bx+(tile.width-2*g)*tileInv,(size.width-view.x)*viewInv)
   const bottom=Math.min(by+(tile.height-2*g)*tileInv,(size.height-view.y)*viewInv)
   if(right<=x||bottom<=y)return false
-  const list: readonly RasterTile[] = Array.isArray(resident) ? resident : [...resident]
-  return !tilesCoverBounds(list,{x,y,width:right-x,height:bottom-y},tile.zoom)
+  const bounds={x,y,width:right-x,height:bottom-y}
+  if(Array.isArray(resident))return !tilesCoverBounds(resident,bounds,tile.zoom)
+  // Preserve iterable order for the sweep while reusing one bounded buffer.
+  // A reentrant iterable falls back to a private copy instead of clobbering it.
+  if(!detailScratchBusy){
+    detailScratchBusy=true
+    try{
+      detailScratch.length=0
+      for(const item of resident)detailScratch.push(item)
+      return !tilesCoverBounds(detailScratch,bounds,tile.zoom)
+    }finally{
+      detailScratch.length=0
+      detailScratchBusy=false
+    }
+  }
+  return !tilesCoverBounds([...resident],bounds,tile.zoom)
 }
 
 /** A scheduling hint from already displayed source pixels. Sample the visible
