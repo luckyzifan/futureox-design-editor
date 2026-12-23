@@ -2852,6 +2852,11 @@ ${SKETCH_LEGACY_FRAME_RESIZE_SOURCE}
     api: function() { return __rt.sketch },
   }
   globalThis.context = __context
+  // CocoaScript's scriptURL is bundle-relative metadata, not an OS path.
+  // Reuse the selected command's validated virtual path and the existing URL object.
+  globalThis.coscript.env = function () {
+    return Object.freeze({ scriptURL: __makeSketchResourceUrl('Contents/Sketch/' + __selected.script) })
+  }
   globalThis.log = function() { console.log.apply(console, arguments) }
   globalThis.print = globalThis.log
   globalThis.__command = {
