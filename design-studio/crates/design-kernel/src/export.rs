@@ -272,9 +272,8 @@ fn transcode_png_depth(bytes: &[u8], depth: u8) -> Result<Vec<u8>, String> {
         if wide {
             // The byte-based renderer supplies the authoritative samples for
             // unmanaged documents. Expand their storage without recoloring.
-            for &channel in row.data() {
-                converted.extend_from_slice(&(u16::from(channel) * 257).to_be_bytes());
-            }
+            converted.resize(row.data().len() * 2, 0);
+            futureox_design_native_accel::rgba8_to_rgba16be(row.data(), &mut converted);
         } else {
             converted.extend(row.data().chunks_exact(2).map(|pair| {
                 ((u32::from(u16::from_be_bytes([pair[0], pair[1]])) * 255 + 32767) / 65535) as u8

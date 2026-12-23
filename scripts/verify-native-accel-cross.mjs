@@ -41,6 +41,8 @@ export const PORTABLE_CPP17_UNITS = Object.freeze([
   'vector_color_simd.cpp',
   'blur_transpose_simd.cpp',
   'bilinear_tint_simd.cpp',
+  'image_row_simd.cpp',
+  'figma_gradient_simd.cpp',
 ])
 
 export const DWRITE_ZIG_TARGETS = Object.freeze([
@@ -71,6 +73,7 @@ export const AARCH64_ASM_UNITS = Object.freeze([
   'aarch64_vector_color_kernels.S',
   'aarch64_resample_tint_kernels.S',
   'aarch64_dct_kernels.S',
+  'aarch64_image_row_kernels.S',
 ])
 
 export const AARCH64_ASM_CONSUMERS = Object.freeze([
@@ -82,6 +85,7 @@ export const AARCH64_ASM_CONSUMERS = Object.freeze([
   'vector_color_simd.cpp',
   'blur_transpose_simd.cpp',
   'bilinear_tint_simd.cpp',
+  'image_row_simd.cpp',
 ])
 
 function planAssemblyDispatch({ csrcDir, scratch, add, target, cc, cxx, cross }) {
@@ -253,6 +257,8 @@ function buildCheckPlan({
     path.join(csrcDir, 'vector_color_simd.hpp'),
     path.join(csrcDir, 'surface_ops_simd.h'),
     path.join(csrcDir, 'bilinear_tint_simd.hpp'),
+    path.join(csrcDir, 'image_row_simd.hpp'),
+    path.join(csrcDir, 'figma_gradient_simd.hpp'),
     path.join(csrcDir, 'sha1_hw.h'),
     path.join(csrcDir, 'sha256_hw.h'),
     path.join(csrcDir, 'platform_shm.h'),

@@ -201,7 +201,7 @@ impl Coordinates {
         u_values
             .try_reserve_exact(rect.w as usize)
             .map_err(|_| "Parameter field allocation failed".to_string())?;
-        let mut x_phases = Vec::new();
+        let mut x_phases: Vec<u32> = Vec::new();
         x_phases
             .try_reserve_exact(rect.w as usize)
             .map_err(|_| "Parameter field allocation failed".to_string())?;
@@ -213,13 +213,13 @@ impl Coordinates {
             }
             let qx = x_part + m[4];
             u_values.push(qx as f32 / self.size[0]);
-            x_phases.push(x.rem_euclid(DITHER_PHASE) as usize);
+            x_phases.push(x.rem_euclid(DITHER_PHASE) as u32);
         }
         let mut v_values = Vec::new();
         v_values
             .try_reserve_exact(rect.h as usize)
             .map_err(|_| "Parameter field allocation failed".to_string())?;
-        let mut y_phases = Vec::new();
+        let mut y_phases: Vec<u32> = Vec::new();
         y_phases
             .try_reserve_exact(rect.h as usize)
             .map_err(|_| "Parameter field allocation failed".to_string())?;
@@ -231,29 +231,49 @@ impl Coordinates {
             }
             let qy = y_part + m[5];
             v_values.push(qy as f32 / self.size[1]);
-            y_phases.push(y.rem_euclid(DITHER_PHASE) as usize);
+            y_phases.push(y.rem_euclid(DITHER_PHASE) as u32);
         }
         let table = dither_table(self.software);
         let direction = self.direction;
-        let values = crate::sampling::parameter_grid(rect, |x, y| {
-            let col = (x - rect.x) as usize;
-            let row = (y - rect.y) as usize;
-            let u = u_values[col];
-            let v = v_values[row];
-            let t = match direction {
-                0 => u,
-                1 => (u + v) * 0.5,
-                2 => v,
-                3 => ((1. - u) + v) * 0.5,
-                4 => 1. - u,
-                5 => ((1. - u) + (1. - v)) * 0.5,
-                6 => 1. - v,
-                _ => (u + (1. - v)) * 0.5,
-            };
-            let noise = table[y_phases[row] * DITHER_PHASE_SIDE + x_phases[col]];
-            Ok([t, noise, 0., 0.])
-        })?;
-        Ok(Some(values))
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            return futureox_design_native_accel::figma_gradient_dense_field(
+                rect.w as usize,
+                rect.h as usize,
+                direction,
+                &u_values,
+                &v_values,
+                &x_phases,
+                &y_phases,
+                table,
+                DITHER_PHASE_SIDE,
+            )
+            .map(Some)
+            .map_err(str::to_string);
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let values = crate::sampling::parameter_grid(rect, |x, y| {
+                let col = (x - rect.x) as usize;
+                let row = (y - rect.y) as usize;
+                let u = u_values[col];
+                let v = v_values[row];
+                let t = match direction {
+                    0 => u,
+                    1 => (u + v) * 0.5,
+                    2 => v,
+                    3 => ((1. - u) + v) * 0.5,
+                    4 => 1. - u,
+                    5 => ((1. - u) + (1. - v)) * 0.5,
+                    6 => 1. - v,
+                    _ => (u + (1. - v)) * 0.5,
+                };
+                let noise =
+                    table[y_phases[row] as usize * DITHER_PHASE_SIDE + x_phases[col] as usize];
+                Ok([t, noise, 0., 0.])
+            })?;
+            Ok(Some(values))
+        }
     }
 }
 
