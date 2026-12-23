@@ -1225,11 +1225,14 @@ fn flex<F: TextMetrics>(
     let outset = |id: &str| borders.get(id).copied().unwrap_or([0.; 4]);
     // Resolve the hug/fill dependency explicitly, as a fixed parent axis for
     // this pass. Keep the authored Hug mode on the node: the inspector and
-    // Sketch export must still see Hug, and the geometry is identical because
-    // `sizing` is the local, resolved view of that axis.
+    // Sketch export must still see Hug. When a cycle axis cannot contain its
+    // children plus padding at the authored size, grow it to the measured
+    // content instead of collapsing Fill children to their minimum (#5592,
+    // #5601); otherwise the authored extent stays the fixed resolution.
     // In Sketch Stacks (#4618), a Fit cross-axis with at least one non-Fill
     // sibling still hugs the non-Fill siblings (and Fill min bounds) before
     // stretching Fill siblings to match.
+    let mut hug_fill_cycle = [false; 2];
     for a in 0..2 {
         let has_fill = ids
             .iter()
@@ -1239,9 +1242,9 @@ fn flex<F: TextMetrics>(
             && ids
                 .iter()
                 .any(|id| mode(&doc.nodes[id].sizing_value(), a) != SizeMode::Fill);
-        if mode(&sizing, a) == SizeMode::Hug
-            && ((has_fill && !sketch_cross_hug_with_non_fill) || (l.wrap && a == axis))
-        {
+        let fill_cycle = has_fill && !sketch_cross_hug_with_non_fill;
+        if mode(&sizing, a) == SizeMode::Hug && (fill_cycle || (l.wrap && a == axis)) {
+            hug_fill_cycle[a] = fill_cycle;
             if a == 0 {
                 sizing.width = SizeMode::Fixed
             } else {
@@ -1335,16 +1338,20 @@ fn flex<F: TextMetrics>(
     // In Sketch Stacks (#4618), hiding all flow children collapses the Fit main
     // axis down to padding while leaving the cross axis at its current extent.
     let sketch_all_hidden_main = sketch_stack && !has_flow_children && has_hidden_flow_children;
+    let main_hug = mode(&sizing, axis) == SizeMode::Hug;
     if (has_flow_children || sketch_all_hidden_main)
-        && mode(&sizing, axis) == SizeMode::Hug
+        && (main_hug || hug_fill_cycle[axis])
         && !relative_axes[axis]
     {
         let extent = intrinsic_main + pad_start[axis] + pad_end[axis];
         let p = doc.nodes.get_mut(id).unwrap();
-        if axis == 0 {
-            resize(p, extent, p.height)
-        } else {
-            resize(p, p.width, extent)
+        let current = if axis == 0 { p.width } else { p.height };
+        if main_hug || extent > current {
+            if axis == 0 {
+                resize(p, extent, p.height)
+            } else {
+                resize(p, p.width, extent)
+            }
         }
     }
     let main = if axis == 0 {
@@ -1411,6 +1418,9 @@ fn flex<F: TextMetrics>(
                 .any(|child| mode(&doc.nodes[child].sizing_value(), cross) == SizeMode::Fill)
         })
         .collect();
+    // A Hug cross axis has no definite line capacity to distribute: measure
+    // wrapped rows from current child extents instead of Fill minimums.
+    let hug_cross = hug_fill_cycle[cross] || mode(&sizing, cross) == SizeMode::Hug;
     let wrapped_cross_fill = lines.len() > 1
         && mode(&sizing, cross) != SizeMode::Hug
         && !relative_axes[cross]
@@ -1421,7 +1431,7 @@ fn flex<F: TextMetrics>(
         .iter()
         .enumerate()
         .map(|(row, line)| {
-            let row_fills = wrapped_cross_fill && fill_lines[row];
+            let row_fills = wrapped_cross_fill && fill_lines[row] && !hug_cross;
             let sketch_hug_row_has_non_fill = sketch_hug_cross
                 && line
                     .iter()
@@ -1502,13 +1512,17 @@ fn flex<F: TextMetrics>(
     }
     let (cross_min_edge, cross_max_edge) = line_envelope(line_cross.iter().copied(), line_gap);
     let intrinsic_cross = cross_max_edge - cross_min_edge;
-    if has_flow_children && mode(&sizing, cross) == SizeMode::Hug && !relative_axes[cross] {
+    let cross_hug = mode(&sizing, cross) == SizeMode::Hug;
+    if has_flow_children && (cross_hug || hug_fill_cycle[cross]) && !relative_axes[cross] {
         let extent = intrinsic_cross + pad_start[cross] + pad_end[cross];
         let p = doc.nodes.get_mut(id).unwrap();
-        if cross == 0 {
-            resize(p, extent, p.height)
-        } else {
-            resize(p, p.width, extent)
+        let current = if cross == 0 { p.width } else { p.height };
+        if cross_hug || extent > current {
+            if cross == 0 {
+                resize(p, extent, p.height)
+            } else {
+                resize(p, p.width, extent)
+            }
         }
     }
     let cross_extent = if cross == 0 {
