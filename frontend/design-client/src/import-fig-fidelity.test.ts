@@ -1322,7 +1322,7 @@ test('117.sketch still exports its 106 editable strings despite native line boxe
   expect(source).toHaveLength(106)
   const bytes = geometryKernel.export_fig_json(JSON.stringify(document))
   // The native archive preserves six right-aligned layers, emits explicit
-  // line-height ratios in RAW units, and writes the inverted FIG transform
+  // fixed line heights in PIXELS units (#5261), and writes the inverted FIG transform
   // for 117.sketch's radial gradient (#2645). Pin the full canvas as well as those fields.
   // The hidden Sketch mask becomes an active FIG outline; vector endpoint
   // arrowheads remain native FIG vertex strokeCap styles (#2865).
@@ -1335,10 +1335,8 @@ test('117.sketch still exports its 106 editable strings despite native line boxe
   // `inheritGridStyleID` (170) and `styleIdForGrid` (336) for executable
   // grid styles, growing only the embedded schema to 6214 deflated bytes
   // while keeping the message payload and all 575 blobs byte-identical.
-  // Pin the schema, message payload and blobs separately so a future move
-  // identifies which layer drifted. #5445 changed component text override
-  // serialization to only emit fields that differ from the template, so the
-  // message payload hash changed while the schema and blobs stayed identical.
+  // #5261 preserves fixed Sketch advances and #5445 emits only changed override
+  // fields. Pin each payload independently from the schema and image blobs.
   const canvas = figArchive(bytes)['canvas.fig']
   expect(createHash('sha256').update(canvas).digest('hex'))
     .toBe('a17104dd2eaeb9449d4cc92ff2f14ba38f5587374f7c0998e2f6516d1428d672')
@@ -1390,7 +1388,19 @@ test('117.sketch still exports its 106 editable strings despite native line boxe
   const output = message.nodeChanges.filter((n: { type: string }) => n.type === 'TEXT')
   expect(output.map((n: { textData: { characters: string } }) => n.textData.characters).sort()).toEqual(source)
   expect(output.filter((n: { textAlignHorizontal: string }) => n.textAlignHorizontal === 'RIGHT')).toHaveLength(6)
-  expect(output.every((n: { lineHeight: { units: string } }) => n.lineHeight.units === 'RAW')).toBe(true)
+  const nativePixelLines = (Object.values(document.nodes) as {
+    kind: string; name: string; text: string; textStyle?: { lineHeightPixels?: number }
+  }[]).filter(n => n.kind === 'text').map(n => {
+    expect(Number.isFinite(n.textStyle?.lineHeightPixels)).toBe(true)
+    return JSON.stringify([n.name, n.text, Math.fround(n.textStyle!.lineHeightPixels!)])
+  }).sort()
+  const figPixelLines = output.map((n: {
+    name: string; textData: { characters: string }; lineHeight: { units: string; value: number }
+  }) => {
+    expect(n.lineHeight.units).toBe('PIXELS')
+    return JSON.stringify([n.name, n.textData.characters, Math.fround(n.lineHeight.value)])
+  }).sort()
+  expect(figPixelLines).toEqual(nativePixelLines)
   expect(output.filter((n: { fontName?: { family?: string; style?: string; postscript?: string } }) =>
     n.fontName?.family === 'DINPro' && n.fontName?.style === 'Medium' && n.fontName?.postscript === 'DINPro-Medium')).toHaveLength(45)
 }, 30000)
