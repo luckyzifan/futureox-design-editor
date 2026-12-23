@@ -40,7 +40,7 @@ import { DEEP_LINK_SCHEME, deepLinksFromArgv, parseDeepLinkUrl } from './deep-li
 import { mergePeerWindows, parsePeerLifecycleMessage, requestPeerChildrenQuit, sanitizePeerMergeDocuments, sendPeerLifecycleMessage } from './local-peer-lifecycle.mjs'
 import { readDesignClipboard, writeDesignClipboard } from './clipboard.mjs'
 import { createLinuxDialogFacade } from './linux-file-dialog.mjs'
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell, utilityProcess } from 'electron'
+import { app, BrowserWindow, WebContentsView, dialog, ipcMain, Menu, nativeTheme, protocol, session, clipboard, screen, nativeImage, ClipboardItem, powerMonitor, safeStorage, shell, utilityProcess } from 'electron'
 import path from 'node:path'
 import { constants as fsConstants, existsSync, mkdtempSync, realpathSync, statSync, watch } from 'node:fs'
 import { spawn } from 'node:child_process'
@@ -108,6 +108,7 @@ let interfaceLocale = detectSystemLocale(app)
 const fileDialog = createLinuxDialogFacade({
   dialog,
   BrowserWindow,
+  WebContentsView,
   session,
   ipcMain,
   nativeTheme,

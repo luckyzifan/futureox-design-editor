@@ -248,6 +248,8 @@ contextBridge.exposeInMainWorld(
     getSystemAppearance: () => invoke('appearance-get'),
     onSystemAppearanceChange: callback => subscribe('design-desktop:appearance-updated', callback,
       value => typeof value?.shouldUseDarkColors === 'boolean' && ['system', 'light', 'dark'].includes(value.themeSource)),
+    onFileDialogState: callback => subscribe('design-desktop:file-dialog-state', callback,
+      value => !!value && typeof value === 'object' && typeof value.active === 'boolean'),
     prototypePreview: Object.freeze({
       open: value => invoke('prototype-open', value),
       update: value => invoke('prototype-update', value),

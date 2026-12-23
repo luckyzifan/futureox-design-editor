@@ -739,6 +739,7 @@ export interface DesktopBridge {
   reloadDocument?(request: { handle: string }): Promise<DesktopResult<DesktopFile>>
   releaseDocument?(request: { handle: string; forget?: boolean }): Promise<DesktopResult>
   onFileAccess?(callback: (access: FileAccessNotice) => void): () => void
+  onFileDialogState?(callback: (state: { active: boolean }) => void): () => void
   saveDocument(request: {
     handle?: string
     documentJson: string
