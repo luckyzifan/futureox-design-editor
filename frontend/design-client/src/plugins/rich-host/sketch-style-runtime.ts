@@ -265,6 +265,8 @@ export const SKETCH_STYLE_SOURCE = `
         name: typeof info.name === 'string' ? info.name : info.id,
         styleType: info.styleType === 'Text' ? 'Text' : 'Layer',
         style: style,
+        // The bridge admits local styles only; external-library traversal still fails closed.
+        getLibrary: function () { return null },
         getAllInstancesLayers: function () {
           const ids = Array.isArray(info.layerIds) ? info.layerIds : []
           const out = []
