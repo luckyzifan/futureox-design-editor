@@ -16,7 +16,7 @@ type FileJob = { name: string; format: PreparedImportFormat | 'sketch-library'; 
   | { document: DesignDocument; format: 'sketch-export' }
   | { document: DesignDocument; format: 'sketch-export-report'; meshRasterSize?: number }
   | { document: DesignDocument; format: 'sketch-export-baked'; meshRasterSize?: number }
-  | { document: DesignDocument; format: 'sketch-export-image-appearance' }
+  | { document: DesignDocument; format: 'sketch-export-image-appearance'; resolveFontConflicts?: boolean; meshRasterSize?: number }
   | { document: DesignDocument; format: 'fig-export'; pageId?: string; cancellation?: SharedArrayBuffer }
   | { document: DesignDocument; format: 'fig-export-relaxed'; pageId?: string; cancellation?: SharedArrayBuffer }
   | { format: 'editable-files'; job: import('./automation/design-files').DesignFilesJob }
@@ -138,11 +138,14 @@ self.onmessage = async (event: MessageEvent<FileJob & { memoryBytes?: number; co
     }
     if (event.data.format === 'sketch-export-image-appearance') {
       await initializeKernelModule()
-      const { export_sketch_image_appearance_json } = await import('./generated/design-kernel/design_kernel')
-      const [archive, diagnostics] = export_sketch_image_appearance_json(serializeDocumentJson(event.data.document))
+      const kernel = await import('./generated/design-kernel/design_kernel')
+      const source = serializeDocumentJson(event.data.document)
+      const [archive, diagnostics, notices] = event.data.resolveFontConflicts
+        ? kernel.export_sketch_image_appearance_compatible_json(source, JSON.stringify({ meshRasterSize: event.data.meshRasterSize }))
+        : kernel.export_sketch_image_appearance_json(source)
       const bytes = ownedArrayBuffer(archive)
       const affectedLayers = JSON.parse(diagnostics)
-      self.postMessage({ bytes, affectedLayers }, { transfer: [bytes] })
+      self.postMessage({ bytes, affectedLayers, ...(notices === undefined ? {} : { notices }) }, { transfer: [bytes] })
       return
     }
     if (event.data.format === 'editable-files') {

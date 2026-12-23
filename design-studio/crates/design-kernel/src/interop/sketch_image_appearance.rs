@@ -155,6 +155,23 @@ fn reachable_nodes(doc: &Document) -> BTreeSet<&str> {
 pub fn export_sketch_preserve_image_appearance(
     doc: &Document,
 ) -> Result<(Vec<u8>, Vec<SketchImageAppearanceDiagnostic>)> {
+    let (bytes, diagnostics, _) = export_sketch_image_appearance_report(doc, None)?;
+    Ok((bytes, diagnostics))
+}
+
+/// Explicitly opt in to font deduplication in addition to appearance baking.
+pub fn export_sketch_image_appearance_compatible(
+    doc: &Document,
+    mut options: SketchExportOptions,
+) -> Result<(Vec<u8>, Vec<SketchImageAppearanceDiagnostic>, Vec<String>)> {
+    options.resolve_font_conflicts = true;
+    export_sketch_image_appearance_report(doc, Some(options))
+}
+
+fn export_sketch_image_appearance_report(
+    doc: &Document,
+    options: Option<SketchExportOptions>,
+) -> Result<(Vec<u8>, Vec<SketchImageAppearanceDiagnostic>, Vec<String>)> {
     let reachable = reachable_nodes(doc);
     let mut projected = doc.clone();
     if projected.has_raster_assets() {
@@ -258,7 +275,12 @@ pub fn export_sketch_preserve_image_appearance(
             paint.fit = "stretch".into();
         }
     }
-    let bytes = export_sketch(&projected).map_err(|error| match error {
+    let encoded = if let Some(options) = options {
+        export_sketch_report_with_options(&projected, options)
+    } else {
+        export_sketch(&projected).map(|bytes| (bytes, Vec::new()))
+    };
+    let (bytes, notices) = encoded.map_err(|error| match error {
         Error::SketchRefusal(SketchExportRefusal::ImageTransformAdjust)
         | Error::SketchRefusal(SketchExportRefusal::ImageAppearanceProperty)
         | Error::SketchRefusal(SketchExportRefusal::ImageTransformReceipt) => appearance_refusal(
@@ -269,5 +291,5 @@ pub fn export_sketch_preserve_image_appearance(
         }
         other => other,
     })?;
-    Ok((bytes, diagnostics))
+    Ok((bytes, diagnostics, notices))
 }

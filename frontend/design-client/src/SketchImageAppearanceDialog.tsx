@@ -9,6 +9,7 @@ export type SketchImageAppearancePrompt = Readonly<{
   document: DesignDocument
   session: number
   version: number
+  fontConflict?: string
   completed?: readonly SketchImageAppearanceDiagnostic[]
 }>
 
@@ -51,11 +52,14 @@ export function SketchImageAppearanceDialog({prompt, busy, onCancel, onConfirm}:
           <p className="dialog-status-note">{en
             ? 'The default export was refused. Preserve Appearance bakes supported image adjustments, crops and transforms at the current layer size into a Sketch copy. Other unsupported content still refuses export. The editable source document and original images remain unchanged.'
             : '默认导出已拒绝。选择“保留外观”会把支持的图片调整、裁剪与变换按当前图层尺寸烘焙到 Sketch 副本；其他不支持的内容仍会拒绝。可编辑源文档和原始图片保持不变。'}</p>
+          {prompt.fontConflict && <p className="dialog-status-note">{en
+            ? `The image-preserving copy also contains conflicting embedded fonts named ${prompt.fontConflict}. A compatible copy can deduplicate them, which may change text appearance. Review the losses before saving.`
+            : `保留外观的副本中还有重名嵌入字体 ${prompt.fontConflict}。兼容副本可去重字体，但文字外观可能改变；保存前请查看损失提示。`}</p>}
           <div className="sketch-dialog-actions">
             <button ref={cancel} className="dialog-btn" disabled={busy} onClick={onCancel}>{en ? 'Cancel' : '取消'}</button>
             <button className="dialog-btn primary" disabled={busy} onClick={onConfirm}>{busy
               ? (en ? 'Exporting…' : '正在导出…')
-              : (en ? 'Preserve Appearance and Export' : '保留外观并导出')}</button>
+              : prompt.fontConflict ? (en ? 'Preserve Appearance and Review Font Deduplication' : '保留外观并审核字体去重') : (en ? 'Preserve Appearance and Export' : '保留外观并导出')}</button>
           </div>
         </>}
       </div>
