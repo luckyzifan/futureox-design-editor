@@ -417,7 +417,7 @@ export class Editor {
     }
     return next
   }
-  private transaction: (History & { placement?: CanvasMoveIntent & { document: DesignDocument }; movePreview?: {source:DesignDocument;document:DesignDocument;published:DesignDocument;key:string;parents:ParentMap;epoch:object;translation:TranslationPreviewPlan}; dropIndex?: CanvasDropIndex; placementSizing?: Map<string, DesignNode['sizing']>; flow?: { base: DesignDocument; sizing: Map<string, DesignNode['sizing']> }; previewBase?: DesignDocument; copy?: { document: DesignDocument; roots: string[]; originals: string[]; flowSizing: Map<string, DesignNode['sizing']> } }) | null = null
+  private transaction: (History & { placement?: CanvasMoveIntent & { document: DesignDocument }; movePreview?: {source:DesignDocument;document:DesignDocument;published:DesignDocument;key:string;parents:ParentMap;epoch:object;translation:TranslationPreviewPlan}; dropIndex?: CanvasDropIndex; placementSizing?: Map<string, DesignNode['sizing']>; flow?: { base: DesignDocument; sizing: Map<string, DesignNode['sizing']> }; previewBase?: DesignDocument; copy?: { document: DesignDocument; roots: string[]; originals: string[]; flowSizing: Map<string, DesignNode['sizing']> }; subscriberFailure?: { error: unknown } }) | null = null
   private propertyPreview: {
     lease: PropertyPreviewLease; history: History; session: number; revision: number
     targets: readonly PaintColorTarget[]; document: DesignDocument; draft: SolidFillDraft
@@ -911,6 +911,11 @@ export class Editor {
   set(patch: Partial<EditorState>) {
     if (patch.pencil && !this.applyingPencilLayout && this.pencilAppearanceEdited(this.state.pencil, patch.pencil))
       this.pencilAppearanceTuned = true
+    if (this.transaction && !this.propertyPreview) {
+      const transaction = this.transaction
+      this.setState(patch, error => { transaction.subscriberFailure ??= { error } }, undefined, true)
+      return
+    }
     this.setState(patch)
   }
   private pencilAppearanceEdited(previous: PencilSettings, next: PencilSettings) {
@@ -935,6 +940,7 @@ export class Editor {
     patch: Partial<EditorState>,
     onSubscriberError?: (error: unknown) => void,
     cameraWrite?: 'command' | 'coalesced',
+    continueAfterSubscriberError = false,
   ) {
     let propertyNavigationCurrent: (() => boolean) | undefined
     if (this.transientPreview && !this.transientPreviewWrite) {
@@ -1096,9 +1102,18 @@ export class Editor {
     // Notification callbacks do not inherit the internal preview capability.
     const propertyWrite = this.propertyPreviewWrite
     this.propertyPreviewWrite = 0
-    try { for (const fn of this.listeners) fn() }
-    catch (error) { if (onSubscriberError) onSubscriberError(error); else throw error }
+    let deferredFailure: { error: unknown } | undefined
+    try {
+      for (const fn of this.listeners) {
+        try { fn() }
+        catch (error) {
+          if (!continueAfterSubscriberError) throw error
+          deferredFailure ??= { error }
+        }
+      }
+    } catch (error) { if (onSubscriberError) onSubscriberError(error); else throw error }
     finally { this.propertyPreviewWrite = propertyWrite }
+    if (deferredFailure) onSubscriberError?.(deferredFailure.error)
   }
   private publishCommittedState(patch: Partial<EditorState>) {
     let failure: { error: unknown } | undefined
@@ -1110,7 +1125,8 @@ export class Editor {
    * which snapshot that is without depending on when they read. */
   private publishCommittedRelease(patch: Partial<EditorState>) {
     const before = this.state
-    const failure = this.publishCommittedState(patch)
+    let failure: { error: unknown } | undefined
+    this.setState(patch, error => { failure = { error } }, undefined, true)
     this.panelReleaseState = this.state !== before ? this.state : undefined
     return failure
   }
@@ -2102,6 +2118,7 @@ export class Editor {
     if (this.propertyPreview && !this.propertyPreviewWrite) return
     if (!this.transaction) return
     const before = this.transaction
+    const previewFailure = before.subscriberFailure
     const operation = this.diagnosticOperation
     this.diagnosticOperation = null
     const finish = (outcome: 'committed' | 'unchanged' | 'rejected') => { if (operation !== null) this.operationDiagnostics.finish(operation, outcome, this.sessionGeneration, this.state.version, this.state.doc, this.state.page) }
@@ -2131,7 +2148,7 @@ export class Editor {
         const notificationFailure = measureCpuStage(CpuStage.commitPublish, () => this.publishCommittedRelease({ doc: committed.document, version: editIdentity.revision, message: before.label }))
         if (operation !== null) this.operationDiagnostics.finish(operation, 'committed', editIdentity.session, editIdentity.revision, committed.document, committedPage)
         this.publishEdit('edit', before.label, 'user', editIdentity)
-        if (notificationFailure) reportPostcommitSubscriberError(notificationFailure.error)
+        if (notificationFailure ?? previewFailure) reportPostcommitSubscriberError((notificationFailure ?? previewFailure)?.error)
         return result
       } else { if (doc !== this.state.doc) this.set({ doc }); finish('unchanged') }
     } catch (error) {
@@ -2148,7 +2165,8 @@ export class Editor {
       if (this.diagnosticOperation !== null) this.operationDiagnostics.finish(this.diagnosticOperation, 'cancelled', this.sessionGeneration, this.state.version)
       this.diagnosticOperation = null
       this.transaction = null
-      this.set({ doc: h.doc, selection: h.selection })
+      try { this.set({ doc: h.doc, selection: h.selection }) }
+      finally { if (h.subscriberFailure) reportPostcommitSubscriberError(h.subscriberFailure.error) }
     }
   }
   private pointHistoryState(doc: DesignDocument, page: string, selection: string[], edit?: PointEditHistory, redo = false): Partial<EditorState> {
