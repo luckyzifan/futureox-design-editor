@@ -89,6 +89,8 @@ async function choose(controlLabel: string, value: string) {
 }
 
 test('#3562-#3565 format, rendering reference, color space and color depth are app listboxes in both layouts and drive the export request', async () => {
+  // Exercise menu order on a host reporting AVIF capability; jsdom cannot encode it.
+  vi.spyOn(exportApi, 'supportsAvifEncode').mockReturnValue(true)
   mountEditor()
   let objects = 0
   vi.spyOn(URL, 'createObjectURL').mockImplementation(() => `blob:export-${++objects}`)
@@ -250,6 +252,8 @@ test('#3566-#3569 #3572 SVG text mode, coordinate precision and compression are 
 })
 
 test('#3727 page export format is an in-app AppSelect listbox in both layouts and disables Sketch without a selection', async () => {
+  // Exercise menu order on a host reporting AVIF capability; jsdom cannot encode it.
+  vi.spyOn(exportApi, 'supportsAvifEncode').mockReturnValue(true)
   mountEditor()
   editor!.select([])
 
@@ -284,6 +288,8 @@ test('#3727 page export format is an in-app AppSelect listbox in both layouts an
 })
 
 test('English export-image listbox labels and option order stay intact', async () => {
+  // Exercise menu order on a host reporting AVIF capability; jsdom cannot encode it.
+  vi.spyOn(exportApi, 'supportsAvifEncode').mockReturnValue(true)
   mountEditor()
   interfacePreference.set({ locale: 'en', uiMode: 'figma' })
   await act(async () => root!.render(<ExportPanel editor={editor!} onClose={() => {}} />))
@@ -319,4 +325,19 @@ test('English export-image listbox labels and option order stay intact', async (
     'Outlines (keep appearance)', 'Editable text (needs the font)',
   ])
   await act(async () => { options(textModeMenu)[0].click() })
+})
+
+test('Both layouts hide AVIF in image export when host encoding is unavailable',async()=>{
+  vi.spyOn(exportApi,'supportsAvifEncode').mockReturnValue(false)
+  mountEditor()
+  for(const uiMode of ['figma','sketch'] as const){
+    interfacePreference.set({locale:'zh-CN',uiMode})
+    await act(async()=>root!.render(<ExportPanel key={uiMode} editor={editor!} onClose={()=>{}}/>))
+    await flush()
+    const menu=await openMenu('导出图像格式')
+    expect(options(menu).map(option=>option.dataset.value)).toEqual([
+      'png','jpeg','webp','svg','pdf-vector','pdf','tiff','heic','fig','sketch',
+    ])
+    await act(async()=>options(menu)[0].click())
+  }
 })

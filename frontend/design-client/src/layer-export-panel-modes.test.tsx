@@ -6,6 +6,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Editor } from './engine'
+import * as exportApi from './export'
 import { setSketchExportSize } from './export-metadata'
 import { interfacePreference } from './interface-preference'
 import {
@@ -38,6 +39,7 @@ afterEach(async () => {
   editors.splice(0).forEach(editor => editor.dispose())
   interfacePreference.reset()
   dom.window.close()
+  vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
@@ -53,10 +55,15 @@ function layer(format: 'png' | 'eps' | 'webp' = 'png') {
 }
 
 test('format lists stay on their mode, and an imported foreign format stays visible', () => {
+  const support=vi.spyOn(exportApi,'supportsAvifEncode').mockReturnValue(true)
   expect(layerExportFormatOptions(false, 'png')).toEqual([...SKETCH_LAYER_EXPORT_FORMATS])
   expect(layerExportFormatOptions(true, 'png')).toEqual([...FIGMA_LAYER_EXPORT_FORMATS])
   expect(layerExportFormatOptions(true, 'eps')).toEqual([...FIGMA_LAYER_EXPORT_FORMATS, 'eps'])
   expect(layerExportFormatOptions(true, 'webp')).toEqual([...FIGMA_LAYER_EXPORT_FORMATS, 'webp'])
+  support.mockReturnValue(false)
+  expect(layerExportFormatOptions(false,'png')).toEqual(SKETCH_LAYER_EXPORT_FORMATS.filter(format=>format!=='avif'))
+  expect(layerExportFormatOptions(false,'avif')).toEqual([...SKETCH_LAYER_EXPORT_FORMATS])
+  expect(layerExportFormatOptions(true,'avif')).toEqual([...FIGMA_LAYER_EXPORT_FORMATS,'avif'])
   expect(nextFigmaExportSuffix('', { unit: 'x', value: 1 }, { unit: 'x', value: 2 })).toBe('@2x')
   expect(nextFigmaExportSuffix('@2x', { unit: 'x', value: 2 }, { unit: 'x', value: 1 })).toBe('')
   expect(nextFigmaExportSuffix('-detail', { unit: 'x', value: 1 }, { unit: 'x', value: 2 })).toBe('-detail')
@@ -65,6 +72,7 @@ test('format lists stay on their mode, and an imported foreign format stays visi
 })
 
 test('Figma hides Sketch formats and shows an imported 512w preset instead of scale 0', async () => {
+  vi.spyOn(exportApi,'supportsAvifEncode').mockReturnValue(true)
   const { editor, shape } = layer()
   setSketchExportSize(editor.state.doc, editor.state.doc.nodes[shape.id], 0, { unit: 'w', value: 512 })
   const figma = renderToStaticMarkup(createElement(NodeExportPanel, {
