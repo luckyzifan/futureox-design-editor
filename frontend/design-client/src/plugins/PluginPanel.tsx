@@ -369,6 +369,10 @@ function writeInstalledCatalogMap(map: Record<string, string>) {
     if (typeof window !== 'undefined') window.localStorage?.setItem(INSTALLED_CATALOG_KEY, JSON.stringify(map))
   } catch { return }
 }
+
+function normalizeCatalogPluginName(value: string): string {
+  return value.trim().replace(/\s+/g, ' ').toLowerCase()
+}
 type CatalogLoadState =
   | { state: 'loading' }
   | { state: 'ready'; items: PluginCatalogItem[]; truncated: boolean; fetchedAt: number }
@@ -638,6 +642,31 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   const [installSuccessName, setInstallSuccessName] = useState<string | null>(null)
   const installedCatalogRef = useRef<Record<string, string>>(readInstalledCatalogMap())
   const [installedKeys, setInstalledKeys] = useState<Set<string>>(() => new Set(Object.keys(installedCatalogRef.current)))
+  const installedCatalogNames = useMemo(() => {
+    const names = new Set<string>()
+    for (const plugin of enabled ?? []) {
+      for (const value of [plugin.id, plugin.name, plugin.displayName]) {
+        if (typeof value === 'string' && value.trim()) names.add(normalizeCatalogPluginName(value))
+      }
+    }
+    return names
+  }, [enabled])
+  function reconcileInstalledCatalog(plugins: DeclaredPlugin[]) {
+    const live = new Set<string>()
+    for (const plugin of plugins) {
+      if (plugin.id) live.add(plugin.id)
+      if (plugin.name) live.add(plugin.name)
+      if (plugin.displayName) live.add(plugin.displayName)
+    }
+    const current = installedCatalogRef.current
+    const entries = Object.entries(current).filter(([, value]) => live.has(value))
+    if (entries.length !== Object.keys(current).length) {
+      const next = Object.fromEntries(entries)
+      installedCatalogRef.current = next
+      writeInstalledCatalogMap(next)
+    }
+    setInstalledKeys(new Set(Object.keys(installedCatalogRef.current)))
+  }
   const catalogRequests = useRef<Record<PluginCatalogSource, number>>({ figma: 0, sketch: 0 })
   const catalogAlive = useRef(true)
   const catalogAvailable = Boolean(desktop?.plugins?.catalog)
@@ -662,6 +691,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
   const controller = useRef<PluginController | null>(null)
   const selectionListener = useRef<SketchSelectionListener | null>(null)
   const runAbort = useRef<AbortController | null>(null)
+  const nativeRun = useRef<{ grant: string } | null>(null)
   const endStorage = useRef<(() => void) | null>(null)
   const backdrop = useRef<HTMLDivElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
@@ -777,6 +807,8 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     promptResolveRef.current = null
     const abortController = runAbort.current
     runAbort.current = null
+    const activeNative = nativeRun.current
+    nativeRun.current = null
     const releaseStorage = endStorage.current
     endStorage.current = null
     const releaseDrop = unbindDrop.current
@@ -806,6 +838,12 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     // No-UI plugins (for example layout-kit) never created a sandbox window;
     // do not send a spurious closeUi request through the desktop host.
     if (hadUi) closeUiQuietly()
+    if (activeNative) {
+      try {
+        const pending = desktop?.plugins?.cancelNative?.({ grant: activeNative.grant })
+        if (pending && typeof pending.catch === 'function') void pending.catch(error => { void error })
+      } catch (error) { void error }
+    }
     setPending(null)
     setCodegen([])
     if (clearStatus) {
@@ -937,13 +975,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       if (result.status === 'ok') {
         const accepted = acceptedDeclaredPluginsForHost(result.plugins, editorType)
         setEnabled(accepted)
-        const ids = new Set(accepted.map(plugin => plugin.id))
-        const stored = installedCatalogRef.current
-        const storedKeys = Object.keys(stored).filter(key => ids.has(stored[key]))
-        setInstalledKeys(previous => new Set([
-          ...[...previous].filter(key => !Object.hasOwn(stored, key) || storedKeys.includes(key)),
-          ...storedKeys,
-        ]))
+        reconcileInstalledCatalog(accepted)
       }
       else if (result.status === 'error' || result.status === 'conflict') { setEnabled([]); setError(result.message) }
       else setEnabled([])
@@ -1483,6 +1515,8 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     }
     const offRequest = plugins?.onNativeHostRequest?.(request => { void handleRequest(request) })
     changeRunning(true)
+    const activeNative = { grant }
+    nativeRun.current = activeNative
     rememberLastPlugin({ grant, pluginId: manifest.id, ...(command === undefined ? {} : { command }) })
     try {
       const reply = await runNative({ grant, input: command === undefined ? {} : { command } })
@@ -1496,6 +1530,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     } finally {
       offRequest?.()
       cleanupNative()
+      if (nativeRun.current === activeNative) nativeRun.current = null
       if (token === generation.current) changeRunning(false)
     }
   }
@@ -1678,10 +1713,17 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
     const request = generation.current
     const picked = await pickArchive()
     if (request !== generation.current || picked.status === 'cancelled') return
-    if (picked.status !== 'ok') { setError(picked.message); return }
+    if (picked.status !== 'ok') {
+      const key = picked.code ? FOLDER_INSTALL_ERROR_COPY[picked.code] : undefined
+      setError(key ? text.folderErrors[key] : picked.message)
+      return
+    }
+    setRescan(value => value + 1)
+    setStatus(text.folderInstalled(picked.displayName))
     try { await runManifest(picked.grant, picked.manifestText, mode, picked.sketchFiles, picked.manifestPath, undefined, picked.sketchResources) }
     catch (cause) {
       if (request !== generation.current) return
+      setStatus('')
       setError(cause instanceof Error ? cause.message : String(cause))
       stop()
     }
@@ -1713,12 +1755,7 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
       if (remembered && (remembered.grant === plugin.grant || remembered.pluginId === plugin.id)) {
         clearLastPlugin()
       }
-      const nextStored = Object.fromEntries(
-        Object.entries(installedCatalogRef.current).filter(([, installedId]) => installedId !== plugin.id),
-      )
-      installedCatalogRef.current = nextStored
-      writeInstalledCatalogMap(nextStored)
-      setInstalledKeys(new Set(Object.keys(nextStored)))
+      reconcileInstalledCatalog((enabled ?? []).filter(entry => entry.id !== plugin.id))
       setStatus(text.pluginRemoved(removed.name || plugin.name))
       setRescan(value => value + 1)
     } catch (cause) {
@@ -1862,7 +1899,10 @@ export function PluginPanel({ editor, desktop = desktopBridge(), launch = null, 
                   {visibleCatalog.map(({ item }) => {
                     const key = `${item.source}:${item.id}`
                     const activeInstall = installing?.key === key
-                    const installed = installedKeys.has(key)
+                    const normalizedTitle = normalizeCatalogPluginName(item.title)
+                    const installed = installedKeys.has(key) ||
+                      installedCatalogNames.has(normalizedTitle) ||
+                      installedCatalogNames.has(normalizeCatalogPluginName(item.id))
                     const pageUrl = safeCatalogExternalUrl(item.homepage) ?? safeCatalogExternalUrl(item.communityUrl)
                     return (
                       <li

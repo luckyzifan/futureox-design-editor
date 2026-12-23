@@ -70,6 +70,11 @@ process.stdin.on('end', () => {
     setTimeout(() => process.stdout.write(JSON.stringify({ protocol: 1, ok: true })), 3000)
     return
   }
+  if (mode === 'hold') {
+    require('node:fs').writeFileSync(request.input.pidFile, String(process.pid))
+    setInterval(() => {}, 1000)
+    return
+  }
   if (mode === 'bad') { process.stdout.write('not json'); return }
   if (mode === 'exit') { process.exit(2) }
   if (mode === 'huge') { process.stdout.write('x'.repeat(2000)); return }
@@ -467,6 +472,90 @@ test('native host policy can require a host-owned platform sandbox wrapper', { s
     raw.plugins[manifest.id].platforms[platformKey].sandbox = { command: ['relative-sandbox'] }
     writeFileSync(policyPath, JSON.stringify(raw))
     await assert.rejects(() => host.runNative(opened.grant, {}), error => error.code === 'NATIVE_POLICY_DENIED')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('#5424 desktop IPC cancels native plugin subprocesses on stop and window close and allows removal', posix, async () => {
+  const root = mkdtempSync(path.join(tmpdir(), 'futureox-native-cancel-'))
+  try {
+    const pluginsRoot = path.join(root, 'plugins')
+    mkdirSync(pluginsRoot)
+    const manifest = nativeManifest({ id: 'com.example.native.cancel' })
+    const plugin = makePlugin(pluginsRoot, { manifest })
+    writePolicy(path.join(root, 'native-plugin-policy.json'), manifest, plugin.bytes, { timeoutMs: 30000 })
+    const handlers = new Map()
+    const desktopHost = createDesktopPluginHost({
+      app: { getPath: () => root },
+      BrowserWindow: class {},
+      dialog: { showOpenDialog: async () => ({ canceled: true, filePaths: [] }) },
+      ipcMain: { on() {}, handle() {} },
+      session: {},
+      here: root,
+      register: (name, fn) => handlers.set(name, fn),
+      sqliteCodec: null,
+      getBackend: () => ({ request: async () => [] }),
+      getWindow: () => ({ isDestroyed: () => false, webContents: { send() {} } }),
+      getProfileRoot: () => root,
+      getInterfaceLocale: () => 'en',
+      isRendererReady: () => true,
+      isClosingOrQuitting: () => false,
+      isQuitRequested: () => false,
+      rebuildApplicationMenu: () => {},
+      sendCommand: () => {},
+    })
+    const waitForPidFile = async file => {
+      const deadline = Date.now() + 5000
+      while (Date.now() < deadline) {
+        try {
+          const pid = Number(readFileSync(file, 'utf8'))
+          if (Number.isInteger(pid) && pid > 0) return pid
+        } catch {}
+        await new Promise(resolve => setTimeout(resolve, 10))
+      }
+      assert.fail('native plugin subprocess did not report its pid')
+    }
+    const waitForProcessExit = async pid => {
+      const deadline = Date.now() + 5000
+      while (Date.now() < deadline) {
+        try { process.kill(pid, 0) } catch (error) {
+          if (error?.code === 'ESRCH') return
+          throw error
+        }
+        await new Promise(resolve => setTimeout(resolve, 10))
+      }
+      assert.fail('native plugin subprocess stayed alive after cancellation')
+    }
+    try {
+      let listed = await handlers.get('plugins-list')(undefined)
+      const grant = listed.plugins[0].grant
+      const pidFile = path.join(root, 'first.pid')
+      const pending = handlers.get('plugins-native-run')({ grant, input: { mode: 'hold', pidFile } })
+      const pid = await waitForPidFile(pidFile)
+      await assert.rejects(() => handlers.get('plugins-native-cancel')({ grant, extra: true }), /Invalid desktop request/)
+      await assert.rejects(() => handlers.get('plugins-native-cancel')({ grant: 'bad' }), /Invalid native plugin grant/)
+      assert.deepEqual(await handlers.get('plugins-native-cancel')({ grant }), { status: 'ok' })
+      assert.deepEqual(await pending, { status: 'cancelled' })
+      await waitForProcessExit(pid)
+      const removed = await handlers.get('plugins-remove')({ grant })
+      assert.equal(removed.status, 'ok')
+
+      // A second run is still terminated by the window lifecycle cleanup.
+      const recreated = makePlugin(pluginsRoot, { manifest })
+      listed = await handlers.get('plugins-list')(undefined)
+      const nextGrant = listed.plugins[0].grant
+      const nextPidFile = path.join(root, 'second.pid')
+      const nextPending = handlers.get('plugins-native-run')({ grant: nextGrant, input: { mode: 'hold', pidFile: nextPidFile } })
+      const nextPid = await waitForPidFile(nextPidFile)
+      desktopHost.onWindowClosed()
+      assert.deepEqual(await nextPending, { status: 'cancelled' })
+      await waitForProcessExit(nextPid)
+      assert.ok(recreated)
+    } finally {
+      desktopHost.onWindowClosed()
+      desktopHost.closeWatcher()
+    }
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

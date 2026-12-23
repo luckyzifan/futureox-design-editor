@@ -4,7 +4,7 @@ import path from 'node:path'
 import { mkdir } from 'node:fs/promises'
 import { desktopText } from './native-locale.mjs'
 import { createPluginCatalog } from './plugin-catalog.mjs'
-import { PLUGIN_UI_BYTES, PLUGIN_ZIP_BYTES, createPluginCatalogWatcher, createPluginDirectoryHost, installLocalPluginFolder, removeLocalPluginFolder, scanDeclaredPlugins } from './plugin-package.mjs'
+import { PLUGIN_UI_BYTES, PLUGIN_ZIP_BYTES, createPluginCatalogWatcher, createPluginDirectoryHost, installLocalPluginArchive, installLocalPluginFolder, removeLocalPluginFolder, scanDeclaredPlugins } from './plugin-package.mjs'
 import { createPluginStorageHost } from './plugin-storage-host.mjs'
 import { compilePluginTypeScript } from './plugin-source.mjs'
 import { createPluginRuntimeNetwork, hasWildcardAllowedDomain } from './plugin-ui-network.mjs'
@@ -189,8 +189,7 @@ export function createDesktopPluginHost({
       ? dialog.showOpenDialog(parent, options)
       : dialog.showOpenDialog(options)
   }
-  async function installPickedPluginFolder(sourcePath) {
-    const installed = await installLocalPluginFolder(sourcePath, { profileRoot: getProfileRoot() })
+  async function installedPluginEntry(installed) {
     await loadDeclaredPlugins()
     let entry = localPlugins.find(plugin => plugin.id === installed.pluginId)
     if (!entry) {
@@ -202,6 +201,12 @@ export function createDesktopPluginHost({
       throw Object.assign(new Error('Could not install the local plugin. Existing plugins were kept.'), { code: 'PLUGIN_INSTALL_FAILED' })
     }
     return entry
+  }
+  async function installPickedPluginFolder(sourcePath) {
+    return installedPluginEntry(await installLocalPluginFolder(sourcePath, { profileRoot: getProfileRoot() }))
+  }
+  async function installPickedPluginArchive(sourcePath) {
+    return installedPluginEntry(await installLocalPluginArchive(sourcePath, { profileRoot: getProfileRoot() }))
   }
   register('plugins-pick', async () => {
     const { text, sketch } = pluginDialogText()
@@ -223,7 +228,10 @@ export function createDesktopPluginHost({
       filters: [{ name: text.pluginArchiveFilter, extensions: ['zip', 'figma', 'sketchplugin', 'nativeplugin'] }],
     })
     if (selected.canceled || selected.filePaths.length !== 1) return { status: 'cancelled' }
-    return { status: 'ok', ...await pluginDirectoryHost().takeArchive(selected.filePaths[0]) }
+    const install = folderInstallQueue.then(() => installPickedPluginArchive(selected.filePaths[0]))
+    folderInstallQueue = install.then(() => undefined, () => undefined)
+    const entry = await install
+    return { status: 'ok', ...publicPluginDirectoryGrant(entry) }
   }, false)
   register('plugins-list', async value => {
     if (value !== undefined) throw new Error('Unexpected arguments')
@@ -313,15 +321,25 @@ export function createDesktopPluginHost({
     if (!win || win.isDestroyed() || !isRendererReady()) {
       throw Object.assign(new Error('Native plugin sender is not authorized'), { code: 'NATIVE_HOST_ERROR' })
     }
-    const session = { token: randomUUID(), grant, webContents: win.webContents, pending: new Map(), sendEvent: null }
+    const controller = new AbortController()
+    let settleDone
+    const done = new Promise(resolve => { settleDone = resolve })
+    const session = {
+      token: randomUUID(), grant, webContents: win.webContents, pending: new Map(), sendEvent: null,
+      controller, done,
+    }
     nativeSessions.set(session.token, session)
     try {
       const result = await pluginDirectoryHost().runNative(grant, input, {
         networkFetch: (request, domains) => pluginRuntimeNetwork.fetch(request, domains),
         hostRequest: (method, params) => requestNativeHost(session, method, params),
         onEventWriter: writer => { session.sendEvent = writer },
+        signal: controller.signal,
       })
       return { status: 'ok', ...result }
+    } catch (error) {
+      if (error?.code === 'NATIVE_CANCELLED') return { status: 'cancelled' }
+      throw error
     } finally {
       for (const pending of session.pending.values()) {
         clearTimeout(pending.timer)
@@ -329,7 +347,16 @@ export function createDesktopPluginHost({
       }
       session.pending.clear()
       nativeSessions.delete(session.token)
+      settleDone()
     }
+  }, false)
+  register('plugins-native-cancel', async value => {
+    const { grant } = record(value, ['grant'])
+    if (typeof grant !== 'string' || !/^[0-9a-f-]{36}$/.test(grant)) throw new Error('Invalid native plugin grant')
+    const sessions = [...nativeSessions.values()].filter(session => session.grant === grant)
+    for (const session of sessions) session.controller.abort()
+    await Promise.all(sessions.map(session => session.done))
+    return { status: 'ok' }
   }, false)
   register('plugins-native-host-response', async value => {
     const { token, id, ok, result, error } = record(value, ['token', 'id', 'ok', 'result', 'error'])
@@ -490,6 +517,7 @@ export function createDesktopPluginHost({
     clearStorage: () => pluginStorage.clear(),
     onWindowClosed() {
       for (const session of nativeSessions.values()) {
+        session.controller.abort()
         for (const pending of session.pending.values()) {
           clearTimeout(pending.timer)
           pending.reject(Object.assign(new Error('Native plugin session ended'), { code: 'NATIVE_HOST_ERROR' }))

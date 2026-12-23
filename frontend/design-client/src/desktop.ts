@@ -69,6 +69,7 @@ export interface PluginBridge {
   readResources?(request: { grant: string; paths: string[] }): Promise<DesktopResult<{ files: Record<string, string> }>>
   execSync?(request: { grant?: string; file: string; args: string[]; cwd?: string; timeoutMs?: number; input?: string; encoding?: string }): PluginProcessReply
   runNative?(request: { grant: string; input?: unknown }): Promise<DesktopResult<NativePluginRunResult>>
+  cancelNative?(request: { grant: string }): Promise<DesktopResult>
   onNativeHostRequest?(callback: (request: NativePluginHostRequest) => void): () => void
   respondNativeHostRequest?(request: NativePluginHostResponse): Promise<DesktopResult>
   sendNativeHostEvent?(request: NativePluginHostEvent): Promise<DesktopResult>
