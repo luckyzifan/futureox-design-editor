@@ -1,29 +1,19 @@
 import type { Bounds } from '../model'
-import { tilesCoverBounds, type RasterTile, type TileFillPriority } from './tile-cache'
+import type { RasterTile, TileFillPriority } from './tile-cache'
+import { PreparedCoverage } from './coverage-stack'
 
-/** Resident world boxes for one repair pass. Every candidate tile walks the
- * whole resident history, so the boxes live in reusable numeric buffers rather
- * than one wrapper object per resident per pass. */
-let residentCapacity = 0
-let residentX = new Float64Array(0)
-let residentY = new Float64Array(0)
-let residentRight = new Float64Array(0)
-let residentBottom = new Float64Array(0)
-
-function reserveResidentBounds(required: number) {
-  const capacity = Math.max(required, residentCapacity * 2, 64)
-  residentX = new Float64Array(capacity)
-  residentY = new Float64Array(capacity)
-  residentRight = new Float64Array(capacity)
-  residentBottom = new Float64Array(capacity)
-  residentCapacity = capacity
-}
+/** Resident boxes and candidate bounds for one repair pass are reused across
+ *  every candidate instead of being rebuilt per tile. */
+const residentCoverage = new PreparedCoverage()
+const candidateBounds = { x: 0, y: 0, width: 0, height: 0 }
+const localIndices: number[] = []
 
 // Per-plan 2D broad phase. Each axis has eight buckets of resident
 // ordinals. Intersecting the column/row masks preserves the original order
 // and includes boundary neighbours; the exact test below owns all decisions.
 let masks = new Uint32Array(0)
-function residentGrid(view: Bounds, count: number, candidates: number) {
+function residentGrid(view: Bounds, coverage: PreparedCoverage, candidates: number) {
+  const count = coverage.size
   if (count < 64 || candidates < 8 || count > 32768 ||
       ![view.x, view.y, view.width, view.height].every(Number.isFinite) ||
       !(view.width > 0 && view.height > 0)) return
@@ -33,9 +23,10 @@ function residentGrid(view: Bounds, count: number, candidates: number) {
   const bucket = (value: number) => Math.min(7, Math.max(0, Math.floor(value * 8)))
   const column = (x: number) => bucket((x - view.x) / view.width)
   const row = (y: number) => 8 + bucket((y - view.y) / view.height)
+  const xs = coverage.xs, ys = coverage.ys, rights = coverage.rights, bottoms = coverage.bottoms
   for (let i = 0; i < count; i++) {
-    const left = column(residentX[i]), right = column(residentRight[i])
-    const top = row(residentY[i]), bottom = row(residentBottom[i])
+    const left = column(xs[i]), right = column(rights[i])
+    const top = row(ys[i]), bottom = row(bottoms[i])
     if (!(left <= right && top <= bottom)) return
     const word = i >>> 5, bit = 1 << (i & 31)
     for (let j = left; j <= right; j++) masks[j * words + word] |= bit
@@ -60,20 +51,12 @@ export function prioritizeUncoveredTiles(tiles: RasterTile[], residents: RasterT
     if (priorities) for (const tile of tiles) priorities.set(tile, 0)
     return tiles
   }
-  const residentCount = residents.length
-  if (residentCount > residentCapacity) reserveResidentBounds(residentCount)
-  for (let i = 0; i < residentCount; i++) {
-    const tile = residents[i]
-    const g = tile.gutter ?? 1, phaseX = tile.phaseX || 0, phaseY = tile.phaseY || 0
-    residentX[i] = (tile.x + g - phaseX) / tile.zoom
-    residentY[i] = (tile.y + g - phaseY) / tile.zoom
-    residentRight[i] = (tile.x + tile.width - g - phaseX) / tile.zoom
-    residentBottom[i] = (tile.y + tile.height - g - phaseY) / tile.zoom
-  }
+  const coverage = residentCoverage.reset(residents)
+  const residentCount = coverage.size
+  const xs = coverage.xs, ys = coverage.ys, rights = coverage.rights, bottoms = coverage.bottoms
   const uncovered: RasterTile[] = [], coarse: RasterTile[] = [], sharp: RasterTile[] = []
   const outside: RasterTile[] = []
-  const local: RasterTile[] = []
-  const grid = residentGrid(viewport, residentCount, tiles.length)
+  const grid = residentGrid(viewport, coverage, tiles.length)
   for (let index = 0; index < tiles.length; index++) {
     const tile = tiles[index]
     const gutter = tile.gutter ?? 1
@@ -81,16 +64,19 @@ export function prioritizeUncoveredTiles(tiles: RasterTile[], residents: RasterT
     const y = Math.max(viewport.y, (tile.y + gutter - (tile.phaseY || 0)) / tile.zoom)
     const right = Math.min(viewport.x + viewport.width, (tile.x + tile.width - gutter - (tile.phaseX || 0)) / tile.zoom)
     const bottom = Math.min(viewport.y + viewport.height, (tile.y + tile.height - gutter - (tile.phaseY || 0)) / tile.zoom)
-    const bounds = { x, y, width: right - x, height: bottom - y }
+    candidateBounds.x = x
+    candidateBounds.y = y
+    candidateBounds.width = right - x
+    candidateBounds.height = bottom - y
     if (right <= x || bottom <= y) { outside.push(tile); priorities?.set(tile, 2); continue }
     // Reject off-region residents before the union walk. The bounded history
     // can contain many tiles elsewhere on a large page; they cannot help this
     // candidate and must not multiply its coverage-sweep cost.
-    local.length = 0
+    localIndices.length = 0
     let sameDensity = tile.zoom >= 0
     const collect = (i: number) => {
-      if (residentX[i] < right && residentRight[i] > x && residentY[i] < bottom && residentBottom[i] > y) {
-        local.push(residents[i])
+      if (xs[i] < right && rights[i] > x && ys[i] < bottom && bottoms[i] > y) {
+        localIndices.push(i)
         sameDensity &&= residents[i].zoom >= tile.zoom
       }
     }
@@ -108,12 +94,16 @@ export function prioritizeUncoveredTiles(tiles: RasterTile[], residents: RasterT
     }
     // For normal-sized visible bounds an empty resident set cannot cover any
     // slab; tiny degenerate bounds retain the exact sweep semantics.
-    if (!local.length && right - x > 1e-9 && bottom - y > 1e-7) {
+    if (!localIndices.length && right - x > 1e-9 && bottom - y > 1e-7) {
       uncovered.push(tile); priorities?.set(tile, 0); continue
     }
-    if (!tilesCoverBounds(local, bounds)) { uncovered.push(tile); priorities?.set(tile, 0) }
-    else if (!sameDensity && !tilesCoverBounds(local, bounds, tile.zoom)) { coarse.push(tile); priorities?.set(tile, 1) }
-    else { sharp.push(tile); priorities?.set(tile, 2) }
+    if (!coverage.coversIndices(localIndices, candidateBounds)) {
+      uncovered.push(tile); priorities?.set(tile, 0)
+    } else if (!sameDensity && !coverage.coversIndices(localIndices, candidateBounds, tile.zoom)) {
+      coarse.push(tile); priorities?.set(tile, 1)
+    } else {
+      sharp.push(tile); priorities?.set(tile, 2)
+    }
   }
   // Keep the allocation-free, original-order path when all work has one tier.
   if (uncovered.length === tiles.length || coarse.length === tiles.length || sharp.length === tiles.length) return tiles

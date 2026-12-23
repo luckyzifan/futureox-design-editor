@@ -1,5 +1,5 @@
 import type { CanvasCamera } from '../canvas-camera'
-import { tilesCoverBounds, type RasterTile } from './tile-cache'
+import type { RasterTile } from './tile-cache'
 import { ORDINARY_SOURCE_TILE } from './source-display-band'
 import { MAX_PREVIEW_SCALE_RATIO, previewCameraScaleWithinLimit, tileIntersectsView } from './tile-preview'
 
@@ -12,7 +12,7 @@ export function tileVisibleWorld(tile: RasterTile, view: CanvasCamera, size: { w
 
 /** Same geometry without the per-call rectangle, for sweeps that probe one
  *  tile many times. The single source of truth for the visible-core maths. */
-function tileVisibleWorldInto(tile: RasterTile, view: CanvasCamera, size: { width: number; height: number },
+export function tileVisibleWorldInto(tile: RasterTile, view: CanvasCamera, size: { width: number; height: number },
   out: { x: number; y: number; width: number; height: number }) {
   const g = tile.gutter ?? 1
   const x0 = (tile.x + g - (tile.phaseX ?? 0)) / tile.zoom
@@ -31,38 +31,306 @@ function tileVisibleWorldInto(tile: RasterTile, view: CanvasCamera, size: { widt
   return true
 }
 
+/** Reusable sweep scratch for prepared coverage. It mirrors tile-cache's
+ *  tilesCoverBounds sweep, including its edge tolerances and stable ordering,
+ *  but reads precomputed world boxes instead of dividing each tile again. */
+const PREPARED_SWEEP_INITIAL = 64
+const PREPARED_SWEEP_SMALL = 32
+let preparedSweepCapacity = 0
+let preparedSweepX = new Float64Array(0)
+let preparedSweepY = new Float64Array(0)
+let preparedSweepRight = new Float64Array(0)
+let preparedSweepBottom = new Float64Array(0)
+let preparedSweepEdges = new Float64Array(0)
+let preparedSweepSorted = new Float64Array(0)
+const preparedSweepOrder: number[] = []
+const preparedSweepSlab: number[] = []
+const byPreparedSweepY = (a: number, b: number) => preparedSweepY[a] - preparedSweepY[b]
+
+function reservePreparedSweep(required: number, used: number) {
+  const capacity = Math.max(required, preparedSweepCapacity * 2, PREPARED_SWEEP_INITIAL)
+  const x = new Float64Array(capacity)
+  const y = new Float64Array(capacity)
+  const right = new Float64Array(capacity)
+  const bottom = new Float64Array(capacity)
+  x.set(preparedSweepX.subarray(0, used))
+  y.set(preparedSweepY.subarray(0, used))
+  right.set(preparedSweepRight.subarray(0, used))
+  bottom.set(preparedSweepBottom.subarray(0, used))
+  preparedSweepX = x
+  preparedSweepY = y
+  preparedSweepRight = right
+  preparedSweepBottom = bottom
+  preparedSweepEdges = new Float64Array(capacity * 2 + 2)
+  preparedSweepSorted = new Float64Array(capacity * 2 + 2)
+  preparedSweepCapacity = capacity
+}
+
+function insertPreparedSweepEdge(edge: number, count: number) {
+  let at = count
+  while (at && preparedSweepSorted[at - 1] > edge) at--
+  if (at && preparedSweepSorted[at - 1] === edge) return count
+  for (let j = count; j > at; j--) preparedSweepSorted[j] = preparedSweepSorted[j - 1]
+  preparedSweepSorted[at] = edge
+  return count + 1
+}
+
+function finishPreparedSweep(
+  count: number,
+  finiteY: boolean,
+  bounds: { x: number; y: number; width: number; height: number },
+  right: number,
+  bottom: number,
+) {
+  const ordered = finiteY
+  if (ordered) {
+    if (count <= PREPARED_SWEEP_SMALL) {
+      for (let i = 0; i < count; i++) {
+        let at = i
+        while (at && preparedSweepY[preparedSweepOrder[at - 1]] > preparedSweepY[i]) {
+          preparedSweepOrder[at] = preparedSweepOrder[at - 1]
+          at--
+        }
+        preparedSweepOrder[at] = i
+      }
+    } else {
+      preparedSweepOrder.length = count
+      let sorted = true
+      for (let i = 0; i < count; i++) {
+        preparedSweepOrder[i] = i
+        if (i && preparedSweepY[i] < preparedSweepY[i - 1]) sorted = false
+      }
+      if (!sorted) preparedSweepOrder.sort(byPreparedSweepY)
+    }
+  }
+  let edgeCount = 0
+  if (bounds.x >= bounds.x && bounds.x <= right) preparedSweepEdges[edgeCount++] = bounds.x
+  if (right >= bounds.x && right <= right) preparedSweepEdges[edgeCount++] = right
+  for (let i = 0; i < count; i++) {
+    const low = Math.max(bounds.x, preparedSweepX[i])
+    const high = Math.min(right, preparedSweepRight[i])
+    if (low >= bounds.x && low <= right) preparedSweepEdges[edgeCount++] = low
+    if (high >= bounds.x && high <= right) preparedSweepEdges[edgeCount++] = high
+  }
+  let uniqueCount = 0
+  if (count <= PREPARED_SWEEP_SMALL) {
+    for (let i = 0; i < edgeCount; i++) uniqueCount = insertPreparedSweepEdge(preparedSweepEdges[i], uniqueCount)
+  } else {
+    const sorted = preparedSweepEdges.subarray(0, edgeCount).sort()
+    for (let i = 0; i < sorted.length; i++) {
+      if (i > 0 && sorted[i] === sorted[i - 1]) continue
+      preparedSweepSorted[uniqueCount++] = sorted[i]
+    }
+  }
+  for (let i = 0; i + 1 < uniqueCount; i++) {
+    if (preparedSweepSorted[i + 1] - preparedSweepSorted[i] <= 1e-9 && right - bounds.x > 1e-9) continue
+    const x = (preparedSweepSorted[i] + preparedSweepSorted[i + 1]) / 2
+    let y = bounds.y
+    if (ordered) {
+      for (let k = 0; k < count; k++) {
+        const index = preparedSweepOrder[k]
+        if (!(preparedSweepX[index] <= x && preparedSweepRight[index] >= x)) continue
+        if (preparedSweepY[index] > y + 1e-7) break
+        y = Math.max(y, preparedSweepBottom[index])
+        if (y >= bottom - 1e-7) break
+      }
+    } else {
+      preparedSweepSlab.length = 0
+      for (let index = 0; index < count; index++) {
+        if (preparedSweepX[index] <= x && preparedSweepRight[index] >= x) preparedSweepSlab.push(index)
+      }
+      preparedSweepSlab.sort(byPreparedSweepY)
+      for (let k = 0; k < preparedSweepSlab.length; k++) {
+        const index = preparedSweepSlab[k]
+        if (preparedSweepY[index] > y + 1e-7) break
+        y = Math.max(y, preparedSweepBottom[index])
+        if (y >= bottom - 1e-7) break
+      }
+    }
+    if (y < bottom - 1e-7) return false
+  }
+  return uniqueCount >= 2
+}
+
+/** Prepared resident world boxes. Box expressions match tile-cache's
+ *  tilesCoverBounds exactly; appending preserves insertion order and the
+ *  sweep reads these arrays without recomputing or allocating per call. */
+export class PreparedCoverage {
+  xs = new Float64Array(0)
+  ys = new Float64Array(0)
+  rights = new Float64Array(0)
+  bottoms = new Float64Array(0)
+  zooms = new Float64Array(0)
+  private capacity = 0
+  private count = 0
+
+  constructor(tiles?: Iterable<RasterTile>) {
+    if (tiles) this.appendAll(tiles)
+  }
+
+  get size() {
+    return this.count
+  }
+
+  reset(tiles?: Iterable<RasterTile>) {
+    this.count = 0
+    if (tiles) this.appendAll(tiles)
+    return this
+  }
+
+  append(tile: RasterTile) {
+    if (this.count === this.capacity) this.reserve(this.count + 1)
+    const index = this.count++
+    const gutter = tile.gutter ?? 1
+    const phaseX = tile.phaseX || 0
+    const phaseY = tile.phaseY || 0
+    const zoom = tile.zoom
+    this.xs[index] = (tile.x + gutter - phaseX) / zoom
+    this.rights[index] = (tile.x + tile.width - gutter - phaseX) / zoom
+    this.ys[index] = (tile.y + gutter - phaseY) / zoom
+    this.bottoms[index] = (tile.y + tile.height - gutter - phaseY) / zoom
+    this.zooms[index] = zoom
+  }
+
+  appendAll(tiles: Iterable<RasterTile>) {
+    for (const tile of tiles) this.append(tile)
+  }
+
+  covers(bounds: { x: number; y: number; width: number; height: number }, minZoom = 0) {
+    const right = bounds.x + bounds.width
+    const bottom = bounds.y + bounds.height
+    if (preparedSweepCapacity === 0) reservePreparedSweep(PREPARED_SWEEP_INITIAL, 0)
+    let count = 0
+    let finiteY = true
+    for (let index = 0; index < this.count; index++) {
+      if (!(this.zooms[index] >= minZoom)) continue
+      const x = this.xs[index]
+      const xEnd = this.rights[index]
+      if (xEnd < bounds.x || x > right) continue
+      const y = this.ys[index]
+      const yEnd = this.bottoms[index]
+      if (x <= bounds.x && xEnd >= right && y <= bounds.y && yEnd >= bottom &&
+          right > bounds.x && bottom > bounds.y &&
+          Number.isFinite(right * 2) && Number.isFinite(bounds.x * 2)) return true
+      if (count === preparedSweepCapacity) reservePreparedSweep(count + 1, count)
+      preparedSweepX[count] = x
+      preparedSweepY[count] = y
+      preparedSweepRight[count] = xEnd
+      preparedSweepBottom[count] = yEnd
+      if (!Number.isFinite(y)) finiteY = false
+      count++
+    }
+    return finishPreparedSweep(count, finiteY, bounds, right, bottom)
+  }
+
+  coversIndices(indices: readonly number[], bounds: { x: number; y: number; width: number; height: number }, minZoom = 0) {
+    const right = bounds.x + bounds.width
+    const bottom = bounds.y + bounds.height
+    if (preparedSweepCapacity === 0) reservePreparedSweep(PREPARED_SWEEP_INITIAL, 0)
+    let count = 0
+    let finiteY = true
+    for (let k = 0; k < indices.length; k++) {
+      const index = indices[k]
+      if (!(this.zooms[index] >= minZoom)) continue
+      const x = this.xs[index]
+      const xEnd = this.rights[index]
+      if (xEnd < bounds.x || x > right) continue
+      const y = this.ys[index]
+      const yEnd = this.bottoms[index]
+      if (x <= bounds.x && xEnd >= right && y <= bounds.y && yEnd >= bottom &&
+          right > bounds.x && bottom > bounds.y &&
+          Number.isFinite(right * 2) && Number.isFinite(bounds.x * 2)) return true
+      if (count === preparedSweepCapacity) reservePreparedSweep(count + 1, count)
+      preparedSweepX[count] = x
+      preparedSweepY[count] = y
+      preparedSweepRight[count] = xEnd
+      preparedSweepBottom[count] = yEnd
+      if (!Number.isFinite(y)) finiteY = false
+      count++
+    }
+    return finishPreparedSweep(count, finiteY, bounds, right, bottom)
+  }
+
+  /** Coverage over boxes strictly finer than `threshold`, omitting `skipIndex`.
+   *  Mirrors tilesCoverBounds over a prefiltered finer tile list. */
+  coversAbove(bounds: { x: number; y: number; width: number; height: number }, threshold: number, skipIndex = -1) {
+    const right = bounds.x + bounds.width
+    const bottom = bounds.y + bounds.height
+    if (preparedSweepCapacity === 0) reservePreparedSweep(PREPARED_SWEEP_INITIAL, 0)
+    let count = 0
+    let finiteY = true
+    for (let index = 0; index < this.count; index++) {
+      if (index === skipIndex || !(this.zooms[index] > threshold)) continue
+      const x = this.xs[index]
+      const xEnd = this.rights[index]
+      if (xEnd < bounds.x || x > right) continue
+      const y = this.ys[index]
+      const yEnd = this.bottoms[index]
+      if (x <= bounds.x && xEnd >= right && y <= bounds.y && yEnd >= bottom &&
+          right > bounds.x && bottom > bounds.y &&
+          Number.isFinite(right * 2) && Number.isFinite(bounds.x * 2)) return true
+      if (count === preparedSweepCapacity) reservePreparedSweep(count + 1, count)
+      preparedSweepX[count] = x
+      preparedSweepY[count] = y
+      preparedSweepRight[count] = xEnd
+      preparedSweepBottom[count] = yEnd
+      if (!Number.isFinite(y)) finiteY = false
+      count++
+    }
+    return finishPreparedSweep(count, finiteY, bounds, right, bottom)
+  }
+
+  private reserve(required: number) {
+    const capacity = Math.max(required, this.capacity * 2, PREPARED_SWEEP_INITIAL)
+    const xs = new Float64Array(capacity)
+    const ys = new Float64Array(capacity)
+    const rights = new Float64Array(capacity)
+    const bottoms = new Float64Array(capacity)
+    const zooms = new Float64Array(capacity)
+    xs.set(this.xs.subarray(0, this.count))
+    ys.set(this.ys.subarray(0, this.count))
+    rights.set(this.rights.subarray(0, this.count))
+    bottoms.set(this.bottoms.subarray(0, this.count))
+    zooms.set(this.zooms.subarray(0, this.count))
+    this.xs = xs
+    this.ys = ys
+    this.rights = rights
+    this.bottoms = bottoms
+    this.zooms = zooms
+    this.capacity = capacity
+  }
+}
+
+const coverageRect = { x: 0, y: 0, width: 0, height: 0 }
+const coverageWorld = { x: 0, y: 0, width: 0, height: 0 }
+const preparedCoverage = new PreparedCoverage()
+
+function backingWorldInto(view: CanvasCamera, size: { width: number; height: number },
+  out: { x: number; y: number; width: number; height: number }) {
+  out.x = -view.x / view.zoom
+  out.y = -view.y / view.zoom
+  out.width = size.width / view.zoom
+  out.height = size.height / view.zoom
+  return out
+}
+
 /** True when this tile would paint a viewport pixel that `resident` does not
  *  already paint at any density. Scale ratio is not a reason to ignore it. */
 export function coversUnpaintedViewport(tile: RasterTile, view: CanvasCamera, size: { width: number; height: number },
   resident: readonly RasterTile[]) {
-  const rect = tileVisibleWorld(tile, view, size)
-  if (!rect) return false
-  return !tilesCoverBounds(resident, rect)
-}
-
-/** Finer than every resident that already paints this rect. Same predicate as
- *  sourceTileBringsDetail, kept here so coverage selection does not import the
- *  viewport planner (and its kernel address binding) at module load. */
-function bringsSamplingDetail(tile: RasterTile, view: CanvasCamera, size: { width: number; height: number },
-  resident: readonly RasterTile[]) {
-  const rect = tileVisibleWorld(tile, view, size)
-  if (!rect) return false
-  return !tilesCoverBounds(resident, rect, tile.zoom)
+  if (!tileVisibleWorldInto(tile, view, size, coverageRect)) return false
+  preparedCoverage.reset(resident)
+  return !preparedCoverage.covers(coverageRect)
 }
 
 /** Coarsest first, then address order. Tiles of one density never reorder. */
 const byCoverageOrder = <T extends RasterTile>(a: T, b: T) => a.zoom - b.zoom || a.x - b.x || a.y - b.y
 const byCoverageDetail = <T extends RasterTile>(a: T, b: T) => b.zoom - a.zoom || a.x - b.x || a.y - b.y
 
-/** Coarsest residents that still paint a hole in `shown`. Drawn underneath the
- * sharper set. A bitmap more than 2× away is not a certified frame, but a
- *  finer one is still the picture when nothing closer paints that viewport.
- *  A coarse thumbnail is not stretched up to fill a zoom-in. One wide overview
- *  beats a stack of fragments that cover less. The previous picture stays up
- *  until this stack covers. */
-export function selectCoverageUnderlay<T extends RasterTile>(candidates: readonly T[], view: CanvasCamera,
-  size: { width: number; height: number; dpr?: number }, shown: readonly RasterTile[], limit = 24, coarseHoles = false): T[] {
-  if (!Number.isSafeInteger(limit) || limit < 1) return []
+function coverageUnderlay<T extends RasterTile>(candidates: readonly T[], view: CanvasCamera,
+  size: { width: number; height: number; dpr?: number }, shown: readonly RasterTile[], limit: number,
+  coarseHoles: boolean): { chosen: T[]; visible?: T[] } {
+  if (!Number.isSafeInteger(limit) || limit < 1) return { chosen: [] }
   const shownSet = new Set(shown)
   // Tile zoom is physical pixel density (zoom * dpr) when dpr is supplied;
   // fall back to CSS zoom when callers operate in unit-DPR space.
@@ -84,27 +352,43 @@ export function selectCoverageUnderlay<T extends RasterTile>(candidates: readonl
   for (let i = 0; i < finer.length && pool.length < 64; i++) pool.push(finer[i])
   const chosen: T[] = []
   // Every acceptance test runs against the same growing resident list, so the
-  // residents are built once instead of rebuilt per candidate.
-  const residents = shown.slice()
+  // residents are prepared once and accepted boxes append in insertion order.
+  preparedCoverage.reset(shown)
   for (const tile of pool) {
     if (chosen.length >= limit) break
-    if (!coversUnpaintedViewport(tile, view, size, residents)) continue
+    if (!tileVisibleWorldInto(tile, view, size, coverageRect) || preparedCoverage.covers(coverageRect)) continue
     chosen.push(tile)
-    residents.push(tile)
+    preparedCoverage.append(tile)
   }
   // A zoom-out crop leaves world the 2× near set does not own. The closest
   // coarser resident may fill only that hole. It is not a certified frame and
   // is never the picture for a zoom-in that has no finer resident.
-  if (coarseHoles && !tilesCoverBounds(residents, backingWorld(view, size))) {
-    const coarse = visible.filter(tile => tile.zoom * MAX_PREVIEW_SCALE_RATIO < targetZoom).sort(byCoverageDetail)
+  if (coarseHoles && !preparedCoverage.covers(backingWorldInto(view, size, coverageWorld))) {
+    const coarse: T[] = []
+    for (let i = 0; i < visible.length; i++) {
+      const tile = visible[i]
+      if (tile.zoom * MAX_PREVIEW_SCALE_RATIO < targetZoom) coarse.push(tile)
+    }
+    coarse.sort(byCoverageDetail)
     for (const tile of coarse) {
       if (chosen.length >= limit) break
-      if (!coversUnpaintedViewport(tile, view, size, residents)) continue
+      if (!tileVisibleWorldInto(tile, view, size, coverageRect) || preparedCoverage.covers(coverageRect)) continue
       chosen.push(tile)
-      residents.push(tile)
+      preparedCoverage.append(tile)
     }
   }
-  return chosen
+  return { chosen, visible }
+}
+
+/** Coarsest residents that still paint a hole in `shown`. Drawn underneath the
+ *  sharper set. A bitmap more than 2× away is not a certified frame, but a
+ *  finer one is still the picture when nothing closer paints that viewport.
+ *  A coarse thumbnail is not stretched up to fill a zoom-in. One wide overview
+ *  beats a stack of fragments that cover less. The previous picture stays up
+ *  until this stack covers. */
+export function selectCoverageUnderlay<T extends RasterTile>(candidates: readonly T[], view: CanvasCamera,
+  size: { width: number; height: number; dpr?: number }, shown: readonly RasterTile[], limit = 24, coarseHoles = false): T[] {
+  return coverageUnderlay(candidates, view, size, shown, limit, coarseHoles).chosen
 }
 
 /** Underlay plus every finer resident that actually raises detail, but only
@@ -113,29 +397,40 @@ export function selectCoverageUnderlay<T extends RasterTile>(candidates: readonl
 export function selectCoverageStack<T extends RasterTile>(candidates: readonly T[], view: CanvasCamera,
   size: { width: number; height: number }, limit = 48, coarseHoles = false): T[] | undefined {
   if (![view.x, view.y, view.zoom, size.width, size.height].every(Number.isFinite) || view.zoom <= 0) return
-  const under = selectCoverageUnderlay(candidates, view, size, [], limit, coarseHoles)
+  const underlay = coverageUnderlay(candidates, view, size, [], limit, coarseHoles)
+  const under = underlay.chosen
   const underSet = new Set(under)
   const rest: T[] = []
-  for (let i = 0; i < candidates.length; i++) {
-    const tile = candidates[i]
-    if (!underSet.has(tile) && tileIntersectsView(tile, view, size)) rest.push(tile)
+  if (underlay.visible) {
+    for (let i = 0; i < underlay.visible.length; i++) {
+      const tile = underlay.visible[i]
+      if (!underSet.has(tile)) rest.push(tile)
+    }
+  } else {
+    for (let i = 0; i < candidates.length; i++) {
+      const tile = candidates[i]
+      if (tileIntersectsView(tile, view, size)) rest.push(tile)
+    }
+    preparedCoverage.reset()
   }
   rest.sort(byCoverageDetail)
-  // `stack` grows as the detail set does; it is the resident list every
-  // acceptance test reads and the exact array the caller receives.
+  // `stack` grows as the detail set does; the prepared boxes are appended in
+  // the same order and answer every acceptance test and the final check.
   const stack = under.slice()
   for (const tile of rest) {
     if (stack.length >= limit) break
-    if (!bringsSamplingDetail(tile, view, size, stack)) continue
+    if (!tileVisibleWorldInto(tile, view, size, coverageRect) ||
+        preparedCoverage.covers(coverageRect, tile.zoom)) continue
     stack.push(tile)
+    preparedCoverage.append(tile)
   }
-  const world = { x: -view.x / view.zoom, y: -view.y / view.zoom, width: size.width / view.zoom, height: size.height / view.zoom }
-  return tilesCoverBounds(stack, world) ? stack : undefined
+  const world = backingWorldInto(view, size, coverageWorld)
+  return preparedCoverage.covers(world) ? stack : undefined
 }
 
 /** World rectangle of a viewport bitmap. Pan and zoom-out expose area outside it. */
 export function backingWorld(view: CanvasCamera, size: { width: number; height: number }) {
-  return { x: -view.x / view.zoom, y: -view.y / view.zoom, width: size.width / view.zoom, height: size.height / view.zoom }
+  return backingWorldInto(view, size, { x: 0, y: 0, width: 0, height: 0 })
 }
 
 /** Stack for a camera that has moved outside the displayed bitmap. It must
@@ -150,13 +445,14 @@ export function coverageBeyondBacking<T extends RasterTile>(candidates: readonly
   if (!stack) return
   const old = backingWorld(previous.view, previous)
   const tol = 1 / Math.max(view.zoom, 1e-6)
-  const spills = stack.some(tile => {
-    const rect = tileVisibleWorld(tile, view, size)
-    if (!rect) return false
-    return rect.x < old.x - tol || rect.y < old.y - tol ||
-      rect.x + rect.width > old.x + old.width + tol || rect.y + rect.height > old.y + old.height + tol
-  })
-  return spills ? stack : undefined
+  for (let i = 0; i < stack.length; i++) {
+    if (!tileVisibleWorldInto(stack[i], view, size, coverageRect)) continue
+    const rect = coverageRect
+    if (rect.x < old.x - tol || rect.y < old.y - tol ||
+        rect.x + rect.width > old.x + old.width + tol || rect.y + rect.height > old.y + old.height + tol)
+      return stack
+  }
+  return undefined
 }
 
 /** A current or nearly current sample can replace a stretched region while
@@ -176,32 +472,31 @@ export function selectSharperCoverage<T extends RasterTile>(candidates: readonly
   }
   pool.sort(byCoverageDetail)
   const chosen: T[] = []
-  // The shown set plus the accepted tiles is rebuilt for every candidate
-  // otherwise; keep one list and let it grow with the selection.
-  const residents = shown.slice()
+  // The shown set plus the accepted tiles is prepared once and appended in
+  // insertion order while the selection grows.
+  preparedCoverage.reset(shown)
   for (const tile of pool) {
     if (chosen.length >= limit) break
-    const rect = tileVisibleWorld(tile, view, size)
-    if (!rect) continue
+    if (!tileVisibleWorldInto(tile, view, size, coverageRect)) continue
     const requiredDensity = tile.zoom >= screenDensity ? tile.zoom : tile.zoom / MAX_PREVIEW_SCALE_RATIO * (1 + 1e-9)
-    if (tilesCoverBounds(residents, rect, requiredDensity)) {
+    if (preparedCoverage.covers(coverageRect, requiredDensity)) {
       // A tile may finish one wheel step late. A backing already at least
       // halfway to native density does not need a marginal update.
       const halfwayToNative = 2 * tile.zoom - screenDensity
       const acceptableBacking = Math.min(halfwayToNative,
         screenDensity * (1 - 1 / (2 * MAX_PREVIEW_SCALE_RATIO)))
-      if (acceptableBacking <= requiredDensity || tilesCoverBounds(residents, rect, acceptableBacking)) continue
+      if (acceptableBacking <= requiredDensity || preparedCoverage.covers(coverageRect, acceptableBacking)) continue
     }
     chosen.push(tile)
-    residents.push(tile)
+    preparedCoverage.append(tile)
   }
   return chosen
 }
 
 /** A finished motion lattice is still the stretched picture when a finer
- * resident is already cached. The union has to cover: a partial sharper
- * region stays with the backing, and a covering finer set can stand alone
- * after that backing texture has been released. Undefined keeps the lattice. */
+ *  resident is already cached. The union has to cover: a partial sharper
+ *  region stays with the backing, and a covering finer set can stand alone
+ *  after that backing texture has been released. Undefined keeps the lattice. */
 export function zoomInFramePastPlan<T extends RasterTile>(cached: Iterable<T>, backing: readonly RasterTile[],
   view: CanvasCamera, size: { width: number; height: number }, planScale: number): T[] | undefined {
   if (!(planScale > 0) || !Number.isFinite(planScale)) return
@@ -213,8 +508,8 @@ export function zoomInFramePastPlan<T extends RasterTile>(cached: Iterable<T>, b
 }
 
 /** Backing residents plus every ready tile that replaces a stretched region,
- * when that union still covers the viewport. Undefined leaves the previous
- * image up; a partial set is not published as a hole. */
+ *  when that union still covers the viewport. Undefined leaves the previous
+ *  image up; a partial set is not published as a hole. */
 export function sharperCoverageFrame<T extends RasterTile>(cached: Iterable<T>, backing: readonly RasterTile[],
   view: CanvasCamera, size: { width: number; height: number }): T[] | undefined {
   if (![view.x, view.y, view.zoom, size.width, size.height].every(Number.isFinite) || view.zoom <= 0) return
@@ -230,10 +525,13 @@ export function sharperCoverageFrame<T extends RasterTile>(cached: Iterable<T>, 
   const seen = new Set<string>()
   for (let i = 0; i < base.length; i++) seen.add(base[i].key)
   const stack = base.slice()
+  let matchesPrepared = true
   for (let i = 0; i < extra.length; i++) {
     if (!seen.has(extra[i].key)) stack.push(extra[i])
+    else matchesPrepared = false
   }
-  return tilesCoverBounds(stack, backingWorld(view, size)) ? stack : undefined
+  if (!matchesPrepared) preparedCoverage.reset(stack)
+  return preparedCoverage.covers(backingWorldInto(view, size, coverageWorld)) ? stack : undefined
 }
 
 /** Five interior probes as flat [x, y] pairs; a probe with no tile is a hole. */
@@ -286,9 +584,9 @@ export function acceptTranslatedCoverage(input: {
 }
 
 /** The current exact lattice owns the raster slot. A wider same-density
- * capture, or one more than 8× finer than a demand that is still missing
- * tiles, is not that lattice. An in-plan key stays. Exactly 8× stays too:
- * a fast zoom-out still keeps the hole filler at that bound. */
+ *  capture, or one more than 8× finer than a demand that is still missing
+ *  tiles, is not that lattice. An in-plan key stays. Exactly 8× stays too:
+ *  a fast zoom-out still keeps the hole filler at that bound. */
 export function releaseInFlightForDemand(tile: Pick<RasterTile, 'key' | 'width' | 'height' | 'zoom'>, demand: {
   scale: number
   keys: ReadonlySet<string>
@@ -312,8 +610,9 @@ export function retainInFlightTile(tile: RasterTile, view: CanvasCamera, size: {
   if (tile.prefetch) return wanted.has(tile.key) || prefetch.has(tile.key)
   if (!tileIntersectsView(tile, view, size) || !(targetScale > 0) || !(tile.zoom > 0)) return false
   if (wanted.has(tile.key)) return true
-  const painted = [...resident]
-  const hole = coversUnpaintedViewport(tile, view, size, painted)
+  preparedCoverage.reset(resident)
+  const visible = tileVisibleWorldInto(tile, view, size, coverageRect)
+  const hole = visible && !preparedCoverage.covers(coverageRect)
   // A speculative full-viewport capture that does not fill a hole only delays
   // the tile that would. Coverage tiles are kept at any size.
   if ((tile.width > 514 || tile.height > 514) && continuousZoomIn && !hole) return false
@@ -323,5 +622,6 @@ export function retainInFlightTile(tile: RasterTile, view: CanvasCamera, size: {
   if (settling) return false
   const relative = targetScale / tile.zoom
   if (relative <= 2 && relative >= 0.5) return true
-  return continuousZoomIn && relative > 2 && relative <= 8 && bringsSamplingDetail(tile, view, size, painted)
+  return continuousZoomIn && relative > 2 && relative <= 8 &&
+    visible && !preparedCoverage.covers(coverageRect, tile.zoom)
 }
