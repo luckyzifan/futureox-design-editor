@@ -5,6 +5,9 @@ import { certifiedPixels, exactFrame, importLocal } from './window.mjs'
 
 const undo = process.platform === 'darwin' ? 'Meta+z' : 'Control+z'
 const targets = {
+  turnover: [
+    { path: ['117', 'Turnover:144,400.00'], verifySteps: true, leaf: true },
+  ],
   printIcon: [
     { path: ['15_ToDo_Add_Task', 'Background', 'Products', 'Print', 'Print icon'], verifySteps: true },
   ],
@@ -162,8 +165,12 @@ async function exercise({ page, expect, note }, canvas, target) {
     assert.deepEqual(restored, before, 'CHILD_UNDO_PIXELS_DIFFER')
     if (target.verifySteps) {
       note('paste')
-      const pasteMs = await verifyIconPaste(page, expect, canvas, original.zoom, before, nextFrame)
-      return { releaseMs, zoom: original.zoom, pasteMs }
+      const check = duplicate => verifyClipboardEdit(page, expect, canvas, original.zoom, before, nextFrame, target, duplicate)
+      const pasteMs = await check(false)
+      if (!target.leaf) return { releaseMs, zoom: original.zoom, pasteMs }
+      note('duplicate')
+      const duplicateMs = await check(true)
+      return { releaseMs, zoom: original.zoom, pasteMs, duplicateMs }
     }
     return { releaseMs, zoom: original.zoom }
   } finally {
@@ -171,17 +178,19 @@ async function exercise({ page, expect, note }, canvas, target) {
   }
 }
 
-// The fixture contains several Print icons. Check parentage and the original
-// three children as well as the count, without exporting any identities.
-async function verifyIconPaste(page, expect, canvas, zoom, before, nextFrame) {
-  const snapshot = await canvas.evaluateHandle(element => {
+// Check the source geometry, sibling placement and hierarchy without
+// exporting identifiers or clipboard data from the renderer.
+async function verifyClipboardEdit(page, expect, canvas, zoom, before, nextFrame, target, duplicate) {
+  const childCount = target.leaf ? 0 : 3
+  const snapshot = await canvas.evaluateHandle((element, leaf) => {
     let fiber = element[Object.keys(element).find(key => key.startsWith('__reactFiber$'))]
     while (fiber && !fiber.memoizedProps?.editor) fiber = fiber.return
     const editor = fiber.memoizedProps.editor
     const original = editor.state.selection[0]
     const parent = editor.parentMap(editor.state.doc).get(original)
     const first = editor.state.doc.nodes[original]
-    if (first.width !== 16 || first.height !== 16 || first.children.length !== 3) throw Error('PRINT_ICON_FIXTURE_MISMATCH')
+    if (leaf ? first.kind !== 'text' || first.children.length !== 0 :
+      first.width !== 16 || first.height !== 16 || first.children.length !== 3) throw Error('CLIPBOARD_SOURCE_MISMATCH')
     return () => {
       const { doc, selection } = editor.state
       const id = selection[0]
@@ -193,27 +202,27 @@ async function verifyIconPaste(page, expect, canvas, zoom, before, nextFrame) {
         childCount: node?.children.length,
       }
     }
-  })
+  }, !!target.leaf)
   try {
     const inspect = () => snapshot.evaluate(read => read())
     const initial = await inspect()
     const mod = process.platform === 'darwin' ? 'Meta' : 'Control'
     await canvas.focus()
-    await page.keyboard.press(mod + '+c')
+    if (!duplicate) await page.keyboard.press(mod + '+c')
     const started = performance.now()
-    await page.keyboard.press(mod + '+v')
+    await page.keyboard.press(mod + (duplicate ? '+d' : '+v'))
     await expect.poll(async () => (await inspect()).count, { timeout: 60_000 }).toBeGreaterThan(initial.count)
     await nextFrame()
     const pasteMs = Math.round(performance.now() - started)
     assert.deepEqual(await inspect(), {
-      count: initial.count + 4, distinct: true, sameParent: true, childCount: 3,
-    }, 'PRINT_ICON_NESTED_PASTE')
-    assert.notEqual((await certifiedPixels(canvas, page, zoom)).hash, before.hash, 'PRINT_ICON_PASTE_NOT_PAINTED')
+      count: initial.count + childCount + 1, distinct: true, sameParent: true, childCount,
+    }, 'UNEXPECTED_PASTE_HIERARCHY')
+    assert.notEqual((await certifiedPixels(canvas, page, zoom)).hash, before.hash, 'CLIPBOARD_EDIT_NOT_PAINTED')
     await canvas.focus()
     await page.keyboard.press(undo)
     await expect.poll(async () => (await inspect()).count).toBe(initial.count)
     await nextFrame()
-    assert.deepEqual(await certifiedPixels(canvas, page, zoom), before, 'PRINT_ICON_PASTE_UNDO_PIXELS_DIFFER')
+    assert.deepEqual(await certifiedPixels(canvas, page, zoom), before, 'CLIPBOARD_EDIT_UNDO_PIXELS_DIFFER')
     return pasteMs
   } finally {
     await snapshot.dispose()
@@ -222,7 +231,7 @@ async function verifyIconPaste(page, expect, canvas, zoom, before, nextFrame) {
 
 export async function childEdits(window, fixture, kind, mode) {
   const { page } = window
-  const { canvas } = await importLocal(window, fixture, kind === 'sketch117' ? '117.sketch' : 'review.fig', mode)
+  const { canvas } = await importLocal(window, fixture, kind === 'sketch117' || kind === 'turnover' ? '117.sketch' : 'review.fig', mode)
   await page.locator('.layer-list [data-layer-id]').first().waitFor({ timeout: 60_000 })
   await dismissImportNotice(page)
   await canvas.focus()
