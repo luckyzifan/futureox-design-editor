@@ -171,10 +171,16 @@ export const CanvasEditPreview = memo(function CanvasEditPreview({ document, bas
     })
     return () => cancelAnimationFrame(frame)
   }, [document, visible, inputAt])
-  const layer = (doc: DesignDocument, foreground = false) => <svg width={size.width} height={size.height}
-    style={{ position:'absolute', inset:0, overflow:'visible', ...(foreground ? { willChange:'transform', transform:`translate(${offset!.x * view.zoom}px, ${offset!.y * view.zoom}px)` } : {}) }}>
-    <g transform={`translate(${view.x} ${view.y}) scale(${view.zoom})`}><EditScene doc={doc} pageId={pageId} viewport={offset ? undefined : viewport} exporting/></g>
-  </svg>
+  const layer = (doc: DesignDocument, foreground = false) => {
+    // Keep the drag offset inside the SVG scene instead of promoting the
+    // outer <svg> to a CSS-composited layer: the frame fill and its clipped
+    // descendants must share one transform chain on software Electron (#5302).
+    const dx = foreground && offset ? offset.x * view.zoom : 0
+    const dy = foreground && offset ? offset.y * view.zoom : 0
+    return <svg width={size.width} height={size.height} style={{ position:'absolute', inset:0, overflow:'visible' }}>
+      <g transform={`translate(${view.x + dx} ${view.y + dy}) scale(${view.zoom})`}><EditScene doc={doc} pageId={pageId} viewport={offset ? undefined : viewport} exporting/></g>
+    </svg>
+  }
   return <div ref={host} data-testid="canvas-edit-preview" data-active={String(visible && hasContent)} data-can-capture={String(canCapture)} data-layered={String(!!offset)} data-retained-board={String(!!retainedOffset)} aria-hidden="true"
     style={{ position: 'absolute', inset: 0, overflow:'hidden', pointerEvents: 'none', visibility: visible && hasContent ? 'visible' : 'hidden',
       background: document.pages.find(p => p.id === pageId)?.background || '#ffffff' }}>
