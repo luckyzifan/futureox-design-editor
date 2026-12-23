@@ -18,12 +18,12 @@ afterEach(() => {
   interfacePreference.reset()
 })
 
-function sketchMenus() {
+function sketchMenus(sendCommand: (command: string) => void = () => {}) {
   return buildSketchMenus({
     platform: 'darwin', interfaceLocale: 'en', sketchPrototypeMenu: {},
     sketchLibraryEdit: 'none', sketchFrameOrder: 'ltr', sketchPathAction: 'none',
-    sendCommand: () => {},
-  }) as { label: string; submenu: { label?: string; submenu?: { label?: string }[] }[] }[]
+    sendCommand,
+  }) as { label: string; submenu: { label?: string; submenu?: { label?: string; click?: () => void }[] }[] }[]
 }
 function labels(submenu: { label?: string }[] | undefined) {
   return (submenu ?? []).map(item => item.label)
@@ -38,8 +38,8 @@ test('Sketch 2026.4 Layer menu exposes Style tints, Pin directions, Width/Height
   expect(style).toEqual(expect.arrayContaining(['Move Fills to Tints', 'Copy Fills to Tints', 'Set as Default Style', 'Remove Unused Styles']))
   const pin = labels(submenu('Layer', 'Pin'))
   expect(pin).toEqual(expect.arrayContaining(['Pin to Left', 'Pin to Right', 'Pin to Top', 'Pin to Bottom', 'Pin to All', 'Pin to None', 'Reset Pins to Default']))
-  expect(labels(submenu('Layer', 'Width'))).toEqual(['Fixed', 'Fit', 'Fill', 'Relative'])
-  expect(labels(submenu('Layer', 'Height'))).toEqual(['Fixed', 'Fit', 'Fill', 'Relative'])
+  expect(labels(submenu('Layer', 'Width'))).toEqual(['Fixed', 'Fit', 'Fill', 'Relative', undefined, 'Size to Fit', 'Size to Fill'])
+  expect(labels(submenu('Layer', 'Height'))).toEqual(['Fixed', 'Fit', 'Fill', 'Relative', undefined, 'Size to Fit', 'Size to Fill'])
   expect(labels(sketchMenus().find(entry => entry.label === 'Layer')?.submenu)).toContain('Clip Content')
   expect(labels(submenu('Layer', 'Path'))).toContain('Offset…')
 })
@@ -147,4 +147,20 @@ test('Sketch duplicate preferences preserve the default behavior and opt into na
   const offsetId = editor.state.selection[0]
   expect(editor.state.doc.nodes[offsetId].transform.slice(4)).toEqual([original.transform[4] + 10, original.transform[5] + 10])
   expect(editor.state.doc.nodes[offsetId].name).toBe(original.name)
+})
+
+test('Sketch width and height fit/fill menu items invoke the exact axis commands (#4621)', () => {
+  const send=vi.fn()
+  const layer=sketchMenus(send).find(entry=>entry.label==='Layer')
+  for (const [name, axis] of [['Width','width'],['Height','height']] as const) {
+    const submenu=layer?.submenu.find(entry=>entry.label===name)?.submenu
+    const fit=submenu?.find(entry=>entry.label==='Size to Fit')
+    const fill=submenu?.find(entry=>entry.label==='Size to Fill')
+    expect(fit?.click).toBeTypeOf('function')
+    expect(fill?.click).toBeTypeOf('function')
+    fit?.click?.()
+    fill?.click?.()
+    expect(send).toHaveBeenNthCalledWith(axis==='width'?1:3,`fit-frame-${axis}`)
+    expect(send).toHaveBeenNthCalledWith(axis==='width'?2:4,`size-to-fill-${axis}`)
+  }
 })
