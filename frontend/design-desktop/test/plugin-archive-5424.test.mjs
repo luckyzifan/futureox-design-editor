@@ -79,7 +79,7 @@ function createHost(profileRoot, selection) {
 
 async function disposeHost(state) {
   state.host.onWindowClosed()
-  state.host.closeWatcher()
+  await state.host.closeWatcher()
 }
 
 async function removeRoot(root) {
