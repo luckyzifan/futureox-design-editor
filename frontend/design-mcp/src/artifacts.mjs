@@ -153,8 +153,21 @@ export class ArtifactResources {
       candidates.push({ field: 'dataUrl', name: `preview.${previewMedia[result.mimeType]}`, mimeType: result.mimeType, encoding: 'data-url', blob: data })
       delete metadata.dataUrl
     }
+    // Read-only document metadata can exceed the MCP model-context budget
+    // even when nodes and embedded fonts were not requested. Preserve a small
+    // identity/summary inline and the exact original snapshot as a bounded
+    // session resource, rather than dropping document data or raising limits.
+    if (response.method === 'document.get' && !candidates.length) {
+      const snapshot = JSON.stringify(metadata)
+      if (Buffer.byteLength(snapshot) > metadataBytes) {
+        candidates.push({ field: '$metadata', name: 'metadata.json', mimeType: 'application/json', encoding: 'json', text: snapshot })
+        const keep = new Set(['id', 'name', 'schemaVersion', 'nodeCount'])
+        if (jsonBytes(metadata.pages ?? []) <= 16 * 1024) keep.add('pages')
+        for (const key of Object.keys(metadata)) if (!keep.has(key)) delete metadata[key]
+      }
+    }
     if (!candidates.length) return { value: response, links: [] }
-    if (jsonBytes(metadata) > metadataBytes) {
+    if (!candidates.some(candidate => candidate.field === '$metadata') && jsonBytes(metadata) > metadataBytes) {
       candidates.push({ field: '$metadata', name: 'metadata.json', mimeType: 'application/json', encoding: 'json', text: JSON.stringify(metadata) })
       const keep = new Set(['format', 'language', 'nativeFormat', 'encoding', 'mimeType', 'filename', 'bytes', 'schemaVersion', 'lossless', 'fidelity', 'sourceDocumentId', 'documentId', 'pageId', 'session', 'revision', 'width', 'height', 'scale', 'bounds', 'backend', 'renderer', 'screenshot', 'target', 'assetCount', 'sourceNodeCount', 'options', 'precisionLossy'])
       for (const key of Object.keys(metadata)) if (!keep.has(key)) delete metadata[key]
