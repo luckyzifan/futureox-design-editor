@@ -5,11 +5,17 @@ import { boundedBackdropRead, guardedForegroundSafe } from './guarded-foreground
 import { isInnerShadowFill } from './interaction-patch-transforms'
 import type { Bounds, DesignDocument, DesignNode, Matrix } from '../model'
 import { scene, unionBounds, type SceneEntry } from '../geometry'
+import { projectedIds, projectedNode } from '../immutable-document'
+
+function someDocumentNode(document: DesignDocument, predicate: (node: DesignNode) => unknown) {
+  for (const id of projectedIds(document)) if (predicate(projectedNode(document, id))) return true
+  return false
+}
 
 /** Keep the existing world-space effect/stroke envelope exactly. Grouping
  * changes only membership lookup, never the arithmetic or union order. */
 function paddedBounds(document: DesignDocument, entry: SceneEntry, omitOwnEffects=false): Bounds {
-  const node = document.nodes[entry.id]
+  const node = projectedNode(document, entry.id)
   const scale = Math.max(Math.hypot(entry.matrix[0], entry.matrix[1]), Math.hypot(entry.matrix[2], entry.matrix[3]))
   const pad = Math.max(0, ...node.effects.filter(effect => !omitOwnEffects && effect.visible).map(effect =>
     effect.radius * 3 + Math.abs(effect.x || 0) + Math.abs(effect.y || 0) + Math.abs(effect.spread || 0)),
@@ -66,24 +72,24 @@ const hugs = (node: DesignNode) => node.sizing?.width === 'hug' || node.sizing?.
 function stationaryBitmapMask(document: DesignDocument, entry: SceneEntry | undefined, byId: Map<string, SceneEntry>,
   allowVector = false) {
   if (!entry || !entry.ancestors.length || document.animations?.length ||
-      Object.values(document.nodes).some(node => node.connector || node.textPath)) return
-  const image = document.nodes[entry.id], group = document.nodes[entry.parent]
+      someDocumentNode(document, node => node.connector || node.textPath)) return
+  const image = projectedNode(document, entry.id), group = projectedNode(document, entry.parent)
   if (!image || image.mask || image.maskChain === 'break' || image.children.length || derived(image) || hugs(image) ||
       image.blend !== 'normal' || !image.fills.some(fill => fill.visible && fill.kind === 'image') ||
       image.effects.some(effect => effect.visible && effect.kind !== 'color-controls') ||
       group?.kind !== 'group' || group.children.length !== 2 || group.children[1] !== entry.id) return
   if (entry.ancestors.some(id => {
-    const node = document.nodes[id]
+    const node = projectedNode(document, id)
     return !node || node.mask || derived(node) || hugs(node) || node.effects.some(effect => effect.visible)
   })) return
-  const mask = document.nodes[group.children[0]]
+  const mask = projectedNode(document, group.children[0])
   const vectorMask = allowVector && mask?.kind === 'vector' && !!mask.network && !mask.vectorGeometry
   if (!mask || !mask.mask || mask.maskType !== 'shape' ||
       !(vectorMask || mask.kind === 'rectangle' && !mask.network && !mask.vectorGeometry) ||
       mask.children.length || derived(mask) || hugs(mask) ||
       mask.strokes.some(stroke => stroke.visible) || mask.effects.some(effect => effect.visible)) return
-  for (const node of [image, mask, ...entry.ancestors.map(id => document.nodes[id])]) {
-    const parent = node===mask ? group : document.nodes[byId.get(node.id)?.parent || '']
+  for (const node of [image, mask, ...entry.ancestors.map(id => projectedNode(document, id))]) {
+    const parent = node===mask ? group : projectedNode(document, byId.get(node.id)?.parent || '')
     if (parent && ((node.constraints?.referenceWidth ?? parent.width) !== parent.width ||
         (node.constraints?.referenceHeight ?? parent.height) !== parent.height)) return
   }
@@ -104,7 +110,7 @@ function maskedRotationCapture(document: DesignDocument, pageId: string, imageId
   const rootId = image?.ancestors[0], page = document.pages.find(page => page.id === pageId)
   if (!rootId || page?.children.length !== 1 || page.children[0] !== rootId ||
       !stationaryBitmapMask(document, image, byId, true)) return
-  const root = document.nodes[rootId], entry = byId.get(rootId)
+  const root = projectedNode(document, rootId), entry = byId.get(rootId)
   if (!entry || root.kind !== 'frame' || !root.clip || root.mask || root.blend !== 'normal' ||
       root.opacity !== 1 || root.strokes.some(stroke => stroke.visible) || root.effects.some(effect => effect.visible)) return
   const bounds = entry.bounds
@@ -115,8 +121,8 @@ function maskedRotationCapture(document: DesignDocument, pageId: string, imageId
 export function fixedSketchMaskWindow(document: DesignDocument, pageId: string, imageId: string,
   view: { x: number; y: number; zoom: number }, window: { x: number; y: number; w: number; h: number }) {
   const entries = scene(document, pageId)
-  if (entries.some(entry => !effectsAreKnown(document.nodes[entry.id].effects))) return false
-  const noBackdrop = entries.every(entry => !document.nodes[entry.id].effects.some(effect =>
+  if (entries.some(entry => !effectsAreKnown(projectedNode(document, entry.id).effects))) return false
+  const noBackdrop = entries.every(entry => !projectedNode(document, entry.id).effects.some(effect =>
     effect.visible && ['background-blur', 'glass'].includes(effect.kind)))
   const byId = new Map(entries.map(entry => [entry.id, entry]))
   const box = maskedRotationCapture(document, pageId, imageId, byId, noBackdrop)
@@ -146,7 +152,7 @@ function finalForegroundBranch(document: DesignDocument, pageId: string,
   entries: readonly SceneEntry[], entry: SceneEntry | undefined, exclusions?: Bounds[]): boolean {
   const page = document.pages.find(page => page.id === pageId)
   if (!page || !entry?.ancestors.length || document.animations?.length ||
-      Object.values(document.nodes).some(node => node.connector || node.textPath)) return false
+      someDocumentNode(document, node => node.connector || node.textPath)) return false
   // Inner-shadow/color-control chains cannot grow source output alpha. Their
   // internal reads still belong to the compiler; nested/spatially varying
   // filters and chains that grow output retain the full dependency path.
@@ -167,7 +173,7 @@ function finalForegroundBranch(document: DesignDocument, pageId: string,
     const known=independentLater.get(id);if(known!==undefined)return known
     const pending=[id],visited=new Set<string>()
     while(pending.length){
-      const next=pending.pop()!,n=document.nodes[next]
+      const next=pending.pop()!,n=projectedNode(document, next)
       if(!n)return false
       if(!n.visible)continue
       const cached=independentLater.get(next);if(cached===false)return false;if(cached===true)continue
@@ -193,13 +199,13 @@ function finalForegroundBranch(document: DesignDocument, pageId: string,
     return true
   }
   const foregroundChild = (children: readonly string[], id: string) => {
-    if (children.some(child => !document.nodes[child] || document.nodes[child].mask)) return false
+    if (children.some(child => !projectedNode(document, child) || projectedNode(document, child).mask)) return false
     const at=children.indexOf(id)
     return at>=0&&children.slice(at+1).every(laterBranch)
   }
   for (const candidate of entries) {
     if (candidate.id !== entry.id && !candidate.ancestors.includes(entry.id)) continue
-    const node = document.nodes[candidate.id]
+    const node = projectedNode(document, candidate.id)
     // Leaf text's own hug sizing stays within this same ordinary subtree.
     // Container sizing/layout could change authored descendant placement.
     if (!ordinary(node, candidate.id === entry.id) || node.kind !== 'text' && hugs(node)) return false
@@ -212,7 +218,7 @@ function finalForegroundBranch(document: DesignDocument, pageId: string,
   }
   let branch = entry.id
   for (const id of [...entry.ancestors].reverse()) {
-    const parent = document.nodes[id]
+    const parent = projectedNode(document, id)
     if (!ordinary(parent) || parent.opacity !== 1 || hugs(parent) || !foregroundChild(parent.children, branch)) return false
     branch = id
   }
@@ -241,13 +247,13 @@ export function buildInteractionDependencyScope(document: DesignDocument, pageId
   scope.parentLinear = new Map(selection.map(id =>
     [id, byId.get(byId.get(id)?.parent || '')?.matrix.slice(0, 4) || [1, 0, 0, 1]]))
   scope.localizedBounds = new Set()
-  const knownEffects = entries.every(entry => effectsAreKnown(document.nodes[entry.id].effects))
-  const noBackdrop = knownEffects && entries.every(entry => !document.nodes[entry.id].effects.some(e =>
+  const knownEffects = entries.every(entry => effectsAreKnown(projectedNode(document, entry.id).effects))
+  const noBackdrop = knownEffects && entries.every(entry => !projectedNode(document, entry.id).effects.some(e =>
     e.visible && ['background-blur', 'glass'].includes(e.kind)))
   scope.maskedRotationBounds = knownEffects && selection.length === 1
     ? maskedRotationCapture(document, pageId, selection[0], byId, noBackdrop) : undefined
-  const selectedEffects=selection.length===1?document.nodes[selection[0]]?.effects.filter(effect=>effect.visible)||[]:[]
-  const selectedNode = selection.length === 1 ? document.nodes[selection[0]] : undefined
+  const selectedEffects=selection.length===1?projectedNode(document, selection[0])?.effects.filter(effect=>effect.visible)||[]:[]
+  const selectedNode = selection.length === 1 ? projectedNode(document, selection[0]) : undefined
   const containedRoot = !!selectedNode && containedLeafEffects(selectedNode, selectedEffects)
   const finalForeground = (!noBackdrop||containedRoot) && knownEffects && selection.length === 1 &&
     finalForegroundBranch(document, pageId, entries, byId.get(selection[0]))
@@ -264,11 +270,11 @@ export function buildInteractionDependencyScope(document: DesignDocument, pageId
       selectedEffects.every(effect => !effect.gradientBlur && !effect.shadowKnockout &&
         Number.isFinite(effect.radius) && (effect.blend ?? 'normal') === 'normal') &&
       !document.animations?.length &&
-      !Object.values(document.nodes).some(node => node.connector || node.textPath || node.sketchFade || node.spatial || node.repeat)) {
+      !someDocumentNode(document, node => node.connector || node.textPath || node.sketchFade || node.spatial || node.repeat)) {
     const entry = byId.get(selectedNode.id)
-    const ancestry = entry?.ancestors.map(id => document.nodes[id]) ?? []
+    const ancestry = entry?.ancestors.map(id => projectedNode(document, id)) ?? []
     const stable = (node: DesignNode) => !node.mask && !derived(node) && !hugs(node) && !node.constraints
-    const stationaryMasks = ancestry.flatMap(node => node.children.map(id => document.nodes[id]).filter(child => child?.mask))
+    const stationaryMasks = ancestry.flatMap(node => node.children.map(id => projectedNode(document, id)).filter(child => child?.mask))
     if (entry && stable(selectedNode) && stationaryMasks.length > 0 &&
         stationaryMasks.every(mask => mask.maskType === 'shape' && !mask.children.length) &&
         ancestry.every(node => stable(node) && node.effects.every(effect => !effect.visible))) {
@@ -287,12 +293,12 @@ export function buildInteractionDependencyScope(document: DesignDocument, pageId
   const local = new Map<string, SceneEntry[]>()
   const blocked = new Map<string, boolean>()
   if (noBackdrop || finalForeground || guardedForeground) for (const id of selection) {
-    const entry = byId.get(id), selected = document.nodes[id]
+    const entry = byId.get(id), selected = projectedNode(document, id)
     if (!entry || !entry.ancestors.length || selected.mask || entry.ancestors.some(parent => {
       let unsafe = blocked.get(parent)
       if (unsafe === undefined) {
-        const n = document.nodes[parent]
-        unsafe = !!n.mask || n.effects.some(e => e.visible) || n.children.some(child => document.nodes[child]?.mask)
+        const n = projectedNode(document, parent)
+        unsafe = !!n.mask || n.effects.some(e => e.visible) || n.children.some(child => projectedNode(document, child)?.mask)
         blocked.set(parent, unsafe)
       }
       return unsafe
@@ -306,7 +312,7 @@ export function buildInteractionDependencyScope(document: DesignDocument, pageId
     for (const parent of e.ancestors) if (parent !== e.id) local.get(parent)?.push(e)
   }
   for (const [id, affectedEntries] of local) {
-    const entry = byId.get(id), selected = document.nodes[id]
+    const entry = byId.get(id), selected = projectedNode(document, id)
     if (!entry) continue
     // Without descendant filters, source support is geometry plus the original
     // stroke envelope. Apply the root filter below exactly once; the old
@@ -315,7 +321,7 @@ export function buildInteractionDependencyScope(document: DesignDocument, pageId
     // existing 4*width column-scale envelope also covers affine stretch.
     // Other alignments retain the previous conservative envelope.
     const singleHalo = finalForeground && selected.effects.some(effect=>effect.visible) &&
-      affectedEntries.every(e=>document.nodes[e.id].strokes.every(stroke=>!stroke.visible||stroke.align==='center'))
+      affectedEntries.every(e=>projectedNode(document, e.id).strokes.every(stroke=>!stroke.visible||stroke.align==='center'))
     const affected = affectedEntries.map(e => paddedBounds(document,e,singleHalo&&e.id===id))
     let bounds = unionBounds(affected)
     if (finalForeground && selected.effects.some(effect => effect.visible)) {
@@ -343,13 +349,13 @@ export function buildInteractionDependencyScope(document: DesignDocument, pageId
   // a large Retina viewport must not force a small board to half density.
   // Optical reads and ancestor layout remain on the conservative path.
   scope.fixedBounds = new Set()
-  const finiteBackdrop = !allowsReducedSampling(zoom) || !entries.some(entry => document.nodes[entry.id].effects.some(e => e.visible && e.kind === 'glass'))
+  const finiteBackdrop = !allowsReducedSampling(zoom) || !entries.some(entry => projectedNode(document, entry.id).effects.some(e => e.visible && e.kind === 'glass'))
   if (knownEffects && !noBackdrop && finiteBackdrop && allowFixedBackdrop) for (const id of selection) {
     if (scope.localizedBounds.has(id)) continue
-    const entry=byId.get(id), rootId=entry?.ancestors[0], root=rootId&&document.nodes[rootId], rootEntry=rootId&&byId.get(rootId)
+    const entry=byId.get(id), rootId=entry?.ancestors[0], root=rootId&&projectedNode(document, rootId), rootEntry=rootId&&byId.get(rootId)
     if(!entry||!root||!rootEntry||root.kind!=='frame'||!root.clip||root.mask||
       root.effects.some(e=>e.visible&&e.kind!=='background-blur'&&e.kind!=='glass')||entry.ancestors.some(id=>{
-        const n=document.nodes[id]
+        const n=projectedNode(document, id)
         return n.layout&&n.layout.mode!=='none'||n.sizing?.width==='hug'||n.sizing?.height==='hug'||
           !!n.instance||!!n.instanceOrigin||!!n.component||!!n.componentSet||!!n.componentKey||
           Object.keys(n.bindings||{}).length>0||Object.keys(n.variableModes||{}).length>0

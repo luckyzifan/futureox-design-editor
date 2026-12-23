@@ -1,5 +1,6 @@
 import type { CanvasCamera } from '../canvas-camera'
 import type { Bounds, DesignDocument, Matrix } from '../model'
+import { projectedIds, projectedNode, projectionRoot } from '../immutable-document'
 import { validColor } from '../color'
 import { boardViewportBounds, clippedBoardSource, containsBoardSource, sameBoardViewport, visibleBoardSource, type BoardViewport } from './clipped-board-drag'
 import { translateOverlay, type CanvasOverlay } from './gpu/canvas-overlay'
@@ -222,7 +223,7 @@ if (this.clippedInputClosed) return null
     if(this.reportPhase){
       // Uniform translation was checked by the caller. Inspect one transform
       // and the bounded resident list; diagnostics never clone the document.
-      const id=this.plan!.ids[0],before=this.plan!.document.nodes[id].transform,after=patches[id]?.transform||document.nodes[id].transform
+      const id=this.plan!.ids[0],before=projectedNode(this.plan!.document,id).transform,after=patches[id]?.transform||projectedNode(document,id).transform
       let error=0
       for(const tile of this.residents)for(const shift of [(after[4]-before[4])*tile.zoom,(after[5]-before[5])*tile.zoom])
         error=Math.max(error,Math.abs(shift-Math.round(shift)))
@@ -241,13 +242,23 @@ if (this.clippedInputClosed) return null
     // native receipt instead of cloning every node and forcing a full bridge
     // serialization merely to hand the first fractional pose to the kernel.
     if (offset.x === 0 && offset.y === 0) return document
-    return { ...document, nodes: { ...document.nodes,
-      ...Object.fromEntries(this.plan!.ids.map(id => {
-        const node = document.nodes[id], transform = [...node.transform] as typeof node.transform
-        transform[4] += offset.x; transform[5] += offset.y
-        return [id, { ...node, transform }]
-      })),
-    } }
+    const overrides = Object.fromEntries(this.plan!.ids.map(id => {
+      const node = projectedNode(document, id), transform = [...node.transform] as typeof node.transform
+      transform[4] += offset.x; transform[5] += offset.y
+      return [id, { ...node, transform }]
+    }))
+    const nodes: DesignDocument['nodes'] = {}
+    for (const id of projectedIds(document)) {
+      Object.defineProperty(nodes, id, {
+        value: projectedNode(document, id), enumerable: true, writable: true, configurable: true,
+      })
+    }
+    for (const id of Object.keys(overrides)) {
+      Object.defineProperty(nodes, id, {
+        value: overrides[id], enumerable: true, writable: true, configurable: true,
+      })
+    }
+    return { ...projectionRoot(document), nodes }
   }
   private poseIntersectsViewport(offset: { x: number; y: number }) {
     return !!this.board && !!this.srgbBoard && !!visibleBoardSource(this.board, this.srgbBoard.viewport, offset)
@@ -318,9 +329,9 @@ if (this.clippedInputClosed) return null
       // Do not clone/enumerate a 20,000-node document for every mouse event.
       let offset: { x: number; y: number } | undefined
       for (const id of this.plan.ids) {
-        const patch = patches[id], before = this.plan.document.nodes[id].transform
+        const patch = patches[id], before = projectedNode(this.plan.document, id).transform
         if (!transformPatchOnly(patch)) return null
-        const after = patch?.transform || document.nodes[id].transform
+        const after = patch?.transform || projectedNode(document, id).transform
         if (!validTranslationTransform(after, before)) return null
         const next = { x: after[4] - before[4], y: after[5] - before[5] }
         if (offset && (Math.abs(next.x - offset.x) > 1e-7 || Math.abs(next.y - offset.y) > 1e-7)) return null
@@ -351,7 +362,7 @@ if (this.clippedInputClosed) return null
         return this.rebase(document, patches, guides)
       }
       const id = this.plan.ids[0],
-        before = document.nodes[id].transform,
+        before = projectedNode(document, id).transform,
         after = patches[id]?.transform || before
       const wasActive = this.active
       this.offset = presentedOffset
@@ -360,7 +371,7 @@ if (this.clippedInputClosed) return null
       this.moves++
       this.input = { sequence: this.moves, at: performance.now(), guides:guides?.slice(0,2).map(g=>({...g})) }
       this.pendingPose = { document, patches: Object.fromEntries(this.plan.ids.map(id =>
-        [id, { transform: [...(patches[id]?.transform || document.nodes[id].transform)] }])) }
+        [id, { transform: [...(patches[id]?.transform || projectedNode(document, id).transform)] }])) }
       const feedback = {
         x: after[4] - before[4] + (presentedOffset.x - offset.x),
         y: after[5] - before[5] + (presentedOffset.y - offset.y),
@@ -433,7 +444,7 @@ if (this.clippedInputClosed) return null
     }
     const document = this.active && this.plan ? this.plan.document : props?.document
     const page = document?.pages.find((page) => page.id === pageId)
-    const roots = page?.children.filter((id) => document?.nodes[id]?.visible) || []
+    const roots = page?.children.filter((id) => document ? projectedNode(document, id)?.visible : undefined) || []
     const selected = new Set(props?.selection)
     const all = roots.length === props?.selection.length && roots.every(id => selected.has(id))
     const allowSrgb = !!camera && props?.figmaBoardPreview === true && !document?.colorManagement
@@ -518,9 +529,9 @@ const coveredBoard = !!board && (this.active && !!this.board || boardTilesCover(
     if (!this.delta(document)) return false
     let offset: { x: number; y: number } | undefined
     for (const id of this.plan.ids) {
-      const patch = patches[id], before = this.plan.document.nodes[id].transform
+      const patch = patches[id], before = projectedNode(this.plan.document, id).transform
       if (!transformPatchOnly(patch)) return false
-      const after = patch?.transform || document.nodes[id].transform
+      const after = patch?.transform || projectedNode(document, id).transform
       if (!validTranslationTransform(after, before)) return false
       const next = { x: after[4] - before[4], y: after[5] - before[5] }
       if (offset && (Math.abs(next.x - offset.x) > 1e-7 || Math.abs(next.y - offset.y) > 1e-7)) return false
@@ -539,7 +550,7 @@ const coveredBoard = !!board && (this.active && !!this.board || boardTilesCover(
     if (snapped) {
       const base = this.delta(document)!
       this.pendingPose = { document, patches: Object.fromEntries(this.plan.ids.map(id =>
-        [id, { transform: [...(patches[id]?.transform || document.nodes[id].transform)] }])) }
+        [id, { transform: [...(patches[id]?.transform || projectedNode(document, id).transform)] }])) }
       this.feedback.submit(this.input.sequence, { x: snapped.x - base.x, y: snapped.y - base.y }, document)
     }
     if (notify) this.changed()
@@ -659,8 +670,8 @@ const coveredBoard = !!board && (this.active && !!this.board || boardTilesCover(
   }
   private poseDelta(document: DesignDocument) {
     const id = this.plan?.ids[0]
-    const before = id ? this.plan?.document.nodes[id]?.transform : undefined
-    const after = id ? document.nodes[id]?.transform : undefined
+    const before = id && this.plan ? projectedNode(this.plan.document, id)?.transform : undefined
+    const after = id ? projectedNode(document, id)?.transform : undefined
     if (!before || !after || after.length !== 6 || before.slice(0, 4).some((value, index) => value !== after[index])) return
     return { x: after[4] - before[4], y: after[5] - before[5] }
   }
@@ -686,7 +697,7 @@ export function isolatedOpaqueBoard(document: DesignDocument, roots: string[], i
 
 export function isolatedSrgbBoard(document: DesignDocument, pageId: string, id: string) {
   if (document.colorManagement) return
-  const roots = document.pages.find(page => page.id === pageId)?.children.filter(key => document.nodes[key]?.visible)
+  const roots = document.pages.find(page => page.id === pageId)?.children.filter(key => projectedNode(document, key)?.visible)
   if (!roots) return
   const proof = opaqueBoardProof(document, roots, id, true)
   return proof?.srgb ? proof.box : undefined
@@ -695,14 +706,14 @@ export function isolatedSrgbBoard(document: DesignDocument, pageId: string, id: 
 function opaqueBoardProof(document: DesignDocument, roots: string[], id: string, allowSrgb: boolean) {
   if (!roots.includes(id)) return
   const boxes = roots.map(key => {
-    const n = document.nodes[key], m = n.transform
+    const n = projectedNode(document, key), m = n.transform
     if (n.kind !== 'frame' || !n.clip || n.blend !== 'normal' || n.mask || (allowSrgb && n.spatial) ||
       m[0] !== 1 || m[1] !== 0 || m[2] !== 0 || m[3] !== 1 ||
       n.effects.some(e => e.visible) || n.strokes.some(s => s.visible && s.width > 0)) return undefined
     return { x: m[4], y: m[5], width: n.width, height: n.height }
   })
   if (boxes.some(box => !box)) return
-  const n = document.nodes[id], box = boxes[roots.indexOf(id)]!
+  const n = projectedNode(document, id), box = boxes[roots.indexOf(id)]!
   if (n.opacity !== 1 || n.radii.some(r => r !== 0)) return
   const solids = n.fills.filter(p => p.kind === 'solid').filter(p => p.visible && p.opacity === 1 && p.blend === 'normal')
   const hex = solids.some(p => /^#[\da-f]{6}$/i.test(p.color))

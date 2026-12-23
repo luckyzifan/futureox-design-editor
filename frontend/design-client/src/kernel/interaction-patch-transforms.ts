@@ -2,6 +2,7 @@ import type { DesignDocument, DesignNode, Matrix } from '../model'
 import { equalValue, type DocumentPatch } from '../document-patch'
 import { boundedPatchWire, supportsExactTransformPatch } from './authored-patch-transition'
 import { MAX_LIVE_SELECTION } from './interaction-limit'
+import { hasProjectedNode, projectedNode } from '../immutable-document'
 
 /** Rendering-lane optimization only. Native validates semantic dependency and
  * transform admission; a miss takes the ordinary authoritative patch route. */
@@ -12,7 +13,7 @@ export function interactionPatchTransforms(before: DesignDocument, patch: Docume
       ids.some(id => !selection.includes(id))) return null
   const transforms: Record<string, Matrix> = {}
   for (const id of ids) {
-    const old = before.nodes[id], next = patch.nodes[id]
+    const old = projectedNode(before, id), next = patch.nodes[id]
     if (!old || !next || Object.keys(old).length !== Object.keys(next).length ||
         Object.keys(next).some(key => key !== 'transform' && !equalValue(old[key as keyof typeof old], next[key as keyof typeof next])) ||
         next.transform.length !== 6 || !next.transform.every(Number.isFinite)) return null
@@ -38,7 +39,7 @@ export function isBitmapPoseLayer(node: DesignNode | undefined): boolean {
 export function bitmapRotationPatch(before: DesignDocument, patch: DocumentPatch) {
   const ids = Object.keys(patch.nodes)
   if (ids.length !== 1 || !supportsExactTransformPatch(before, patch)) return
-  const [id] = ids, old = before.nodes[id], next = patch.nodes[id]
+  const [id] = ids, old = projectedNode(before, id), next = patch.nodes[id]
   if (next && isBitmapPoseLayer(old) && next.transform.slice(0, 4).some((value, i) => !Object.is(value, old.transform[i])))
     return { [id]: next.transform }
 }
@@ -48,7 +49,7 @@ export function expandBitmapRotationPatch(before: DesignDocument | undefined, tr
   const entries = Object.entries(transforms)
   if (entries.length !== 1) throw Error('Invalid bitmap rotation patch')
   const [[id, transform]] = entries
-  const old = Object.hasOwn(before.nodes, id) ? before.nodes[id] : undefined
+  const old = hasProjectedNode(before, id) ? projectedNode(before, id) : undefined
   if (!old || !isBitmapPoseLayer(old) || !Array.isArray(transform) || transform.length !== 6 ||
       !transform.every(Number.isFinite) || transform.slice(0, 4).every((value, i) => Object.is(value, old.transform[i])))
     throw Error('Invalid bitmap rotation patch')
@@ -91,7 +92,7 @@ export function transformOnlyPatch(before: DesignDocument, patch: DocumentPatch)
   const transforms: Record<string, Matrix> = {}
   let changed = false
   for (const id of ids) {
-    const old = before.nodes[id], next = patch.nodes[id]
+    const old = projectedNode(before, id), next = patch.nodes[id]
     if (!old || !next) return
     if (next.transform.some((value, i) => !Object.is(value, old.transform[i]))) changed = true
     transforms[id] = next.transform
@@ -107,7 +108,7 @@ export function expandTransformOnlyPatch(before: DesignDocument | undefined, tra
   let changed = false
   for (const [id, transform] of entries) {
     if (['__proto__', 'constructor', 'prototype'].includes(id)) throw Error('Invalid transform-only patch')
-    const old = Object.hasOwn(before.nodes, id) ? before.nodes[id] : undefined
+    const old = hasProjectedNode(before, id) ? projectedNode(before, id) : undefined
     if (!old || !Array.isArray(transform) || transform.length !== 6 || !transform.every(Number.isFinite))
       throw Error('Invalid transform-only patch')
     if (transform.some((value, i) => !Object.is(value, old.transform[i]))) changed = true
@@ -123,7 +124,7 @@ export function isBitmapTranslationPatch(before: DesignDocument, after: DesignDo
   const ids = Object.keys(patch.nodes)
   if (ids.length !== 1 || Object.keys(patch.fields).length) return false
   const [id] = ids
-  const old = before.nodes[id], next = after.nodes[id]
+  const old = projectedNode(before, id), next = projectedNode(after, id)
   if (!patch.nodes[id] || !next || !isBitmapPoseLayer(old) ||
       !old.transform.slice(0, 4).every((value, i) => Object.is(value, next.transform[i]))) return false
   return !!interactionPatchTransforms(before, { nodes: { [id]: next }, fields: {} }, ids)
@@ -134,8 +135,8 @@ export function isBitmapTranslationPatch(before: DesignDocument, after: DesignDo
 export function isInnerShadowPosePatch(before:DesignDocument, after:DesignDocument, patch:DocumentPatch):boolean {
   const ids=Object.keys(patch.nodes)
   if (ids.length!==1 || Object.keys(patch.fields).length) return false
-  const [id]=ids, next=after.nodes[id]
-  if (!patch.nodes[id] || !next || !isInnerShadowFill(before.nodes[id])) return false
+  const [id]=ids, next=projectedNode(after, id)
+  if (!patch.nodes[id] || !next || !isInnerShadowFill(projectedNode(before, id))) return false
   return !!interactionPatchTransforms(before,{nodes:{[id]:next},fields:{}},ids)
 }
 
@@ -145,7 +146,7 @@ export function isInnerShadowPosePatch(before:DesignDocument, after:DesignDocume
 export function isProgressiveBlurEditPatch(before: DesignDocument, after: DesignDocument, patch: DocumentPatch) {
   const ids = Object.keys(patch.nodes)
   if (ids.length !== 1 || Object.keys(patch.fields).length) return false
-  const [id] = ids, old = before.nodes[id], next = after.nodes[id]
+  const [id] = ids, old = projectedNode(before, id), next = projectedNode(after, id)
   if (!patch.nodes[id] || !old || !next || old.effects.length !== next.effects.length ||
       !equalValue(old, { ...next, effects: old.effects })) return false
   let changed = false
