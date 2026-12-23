@@ -1,5 +1,6 @@
 import type { DesktopBridge, DesktopOpenDialogResult, DesktopResult, LargeDocumentStatus } from './desktop'
 import type { DesktopSession } from './desktop-session'
+import { bytesForFile } from './host-picked-files'
 import { rasterMimeFromName } from './image-import'
 import { importFailureText } from './import-failure-text'
 import type { InterfaceLocale } from './interface-preference'
@@ -28,9 +29,7 @@ export type AppImportDialogContext = Readonly<{
 }>
 
 function bytesToPickedFile(displayName: string, rawBytes: Uint8Array, mime?: string | null): File {
-  const bytes = new Uint8Array(rawBytes.byteLength)
-  bytes.set(rawBytes)
-  return new File([bytes], displayName, mime ? { type: mime } : undefined)
+  return new File([bytesForFile(rawBytes)], displayName, mime ? { type: mime } : undefined)
 }
 
 function appendLargeUnsupportedMessage(locale: InterfaceLocale): string {
