@@ -23,7 +23,7 @@ mod grid;
 mod retention;
 use bindings::{
     attach_color_binding, attach_effect_bindings, attach_paint_bindings,
-    has_unrepresentable_paint_binding,
+    has_unrepresentable_paint_binding, override_bindings_attached,
 };
 use grid::*;
 
@@ -1289,6 +1289,7 @@ impl<'a> FigExporter<'a> {
         let (overlay_frames, overlay_conflicts) = overlay::collect_overlay_frame_settings(doc);
         exp.overlay_frame_settings = overlay_frames;
         exp.overlay_frame_conflicts = overlay_conflicts;
+        exp.note_unrepresentable_export_features();
         if doc
             .nodes
             .values()
@@ -4883,9 +4884,11 @@ impl<'a> FigExporter<'a> {
                         let bindings: BTreeMap<String, String> =
                             serde_json::from_value(value.clone()).map_err(|_| unsupported(key))?;
                         let mut bound = target.clone();
-                        bound.bindings = bindings;
+                        bound.bindings = bindings.clone();
                         self.encode_variable_bindings(&bound, &mut ov);
-                        if !ov.contains_key("variableConsumptionMap") {
+                        if !ov.contains_key("variableConsumptionMap")
+                            && !override_bindings_attached(&bindings, fields)
+                        {
                             return Err(unsupported(key));
                         }
                     }
