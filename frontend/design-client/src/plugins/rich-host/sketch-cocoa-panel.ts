@@ -22,6 +22,8 @@ function __installSketchCocoaPanel(options) {
   const MAX_DYNAMIC_METHODS = 64
   const MAX_USER_SCRIPTS = 32
   const MAX_INLINE_SCRIPTS = 8
+  const MAX_INLINE_STYLES = 8
+  const MAX_PENDING_EVALS = 32
   const MAX_RESOURCE_HTML_CHARS = 2 * 1024 * 1024
   const MAX_RESOURCE_SCRIPT_CHARS = 2 * 1024 * 1024
   const MAX_BRIDGE_BODY_CHARS = 4 * 1024 * 1024
@@ -488,6 +490,30 @@ function __installSketchCocoaPanel(options) {
     })
   }
 
+  function inlinePanelLocalStyles(html, resourceName) {
+    let count = 0
+    let totalChars = 0
+    return html.replace(/<link\b([^>]*)>/gi, function (match, attrs) {
+      if (!/\brel\s*=\s*(?:"stylesheet"|'stylesheet'|stylesheet)(?:\s|$|\/)/i.test(attrs)) return match
+      const href = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs)
+      if (!href) return match
+      const sourceRef = String(href[1] != null ? href[1] : (href[2] != null ? href[2] : href[3]))
+      if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(sourceRef)) return match
+      if (count >= MAX_INLINE_STYLES) return match
+      const resolved = resolveRelativeResourceName(resourceName, sourceRef)
+      if (!resolved) return match
+      const css = readResourceText(resolved)
+      if (css.length > MAX_RESOURCE_SCRIPT_CHARS) throw new Error('plugin_limit: Sketch panel stylesheet exceeds the host resource budget')
+      count += 1
+      totalChars += css.length
+      if (totalChars > MAX_RESOURCE_SCRIPT_CHARS) throw new Error('plugin_limit: Sketch panel stylesheets exceed the host resource budget')
+      const mediaMatch = /\bmedia\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i.exec(attrs)
+      const media = mediaMatch ? String(mediaMatch[1] != null ? mediaMatch[1] : (mediaMatch[2] != null ? mediaMatch[2] : mediaMatch[3])) : ''
+      const safe = css.replace(/<\/style/gi, '<\\/style')
+      return '<style' + (media ? ' media="' + media.replace(/["<>&]/g, '') + '"' : '') + '>' + safe + '</style>'
+    })
+  }
+
   function escapeInlineScript(source) {
     return String(source == null ? '' : source).replace(/<\/script/gi, '<\\/script')
   }
@@ -498,13 +524,15 @@ function __installSketchCocoaPanel(options) {
       'var hostPost=window.postMessage.bind(window);' +
       'var sent=false;' +
       'function send(payload){try{hostPost({pluginMessage:{__futureoxSketchPanel:payload}},"*")}catch(error){void error}}' +
+      'function encodeEvalValue(value){try{var text=JSON.stringify(value);return typeof text==="string"?text:"null"}catch(error){return "null"}}' +
+      'function sendEvalResult(id,value){send({panelId:panelId,kind:"evalResult",id:id,value:encodeEvalValue(value)})}' +
       'var bridge={postMessage:function(body){var text=String(body==null?"":body);if(text.length>4194304)return;send({panelId:panelId,kind:"bridge",body:text})}};' +
       'window.webkit=window.webkit||{};window.webkit.messageHandlers=window.webkit.messageHandlers||{};window.webkit.messageHandlers.__skpm_sketchBridge=bridge;' +
       'window.addEventListener("message",function(event){var data=event&&event.data;if(!data||typeof data!=="object"||!data.pluginMessage||typeof data.pluginMessage!=="object")return;' +
       'var msg=data.pluginMessage.__futureoxSketchPanel;if(!msg||typeof msg!=="object"||msg.panelId!==panelId)return;' +
-      'if(msg.kind==="eval"){try{var script=String(msg.script==null?"":msg.script);if(script.length>4194304)throw new Error("plugin_limit");' +
-      'var result=(0,eval)(script);if(result&&typeof result.then==="function")result.catch(function(error){void error})}' +
-      'catch(error){send({panelId:panelId,kind:"evalError",id:typeof msg.id==="string"?msg.id:"",message:String(error&&error.message||error).slice(0,500)})}}});' +
+      'if(msg.kind==="eval"){var id=typeof msg.id==="string"?msg.id:"";try{var script=String(msg.script==null?"":msg.script);if(script.length>4194304)throw new Error("plugin_limit");' +
+      'var result=(0,eval)(script);if(result&&typeof result.then==="function"){result.then(function(value){sendEvalResult(id,value)},function(error){send({panelId:panelId,kind:"evalError",id:id,message:String(error&&error.message||error).slice(0,500)})})}else{sendEvalResult(id,result)}}' +
+      'catch(error){send({panelId:panelId,kind:"evalError",id:id,message:String(error&&error.message||error).slice(0,500)})}}});' +
       'function ready(){if(sent)return;sent=true;send({panelId:panelId,kind:"ready"})}' +
       'if(document.readyState==="loading"){document.addEventListener("DOMContentLoaded",ready,{once:true});window.addEventListener("load",ready,{once:true})}else{ready()}' +
       '})();'
@@ -607,6 +635,14 @@ function __installSketchCocoaPanel(options) {
     st.closing = false
     st.visible = false
     st.key = false
+    const webState = st.webview && st.webview.__sketchWebViewState
+    if (webState && webState.pendingEvals) {
+      const pending = webState.pendingEvals
+      webState.pendingEvals = Object.create(null)
+      Object.keys(pending).forEach(function (id) {
+        try { pending[id](undefined, new Error('plugin_closed: Sketch panel is closed')) } catch (error) { void error }
+      })
+    }
     if (st.panelId && panels[st.panelId]) {
       delete panels[st.panelId]
       activePanelCount = Math.max(0, activePanelCount - 1)
@@ -854,6 +890,7 @@ function __installSketchCocoaPanel(options) {
             frame: normalizeRect(frame),
             config: configuration && configuration.__sketchUserContentController ? configuration : makeWebViewConfiguration(),
             navigationDelegate: null,
+            pendingEvals: Object.create(null),
             panel: null,
             resourceName: null,
             panelId: null,
@@ -948,6 +985,7 @@ function __installSketchCocoaPanel(options) {
     const resourceName = resolvePanelResourceName(location)
     if (!resourceName) throw new Error('unsupported_api: Sketch panel loadURL only supports bundled Contents/Resources HTML files')
     let html = readResourceText(resourceName)
+    html = inlinePanelLocalStyles(html, resourceName)
     html = inlinePanelLocalScripts(html, resourceName)
     const panelId = 'sketch-panel-' + String(++panelSerial)
     const scripts = state.config.__sketchUserContentController.__scripts
@@ -1008,17 +1046,22 @@ function __installSketchCocoaPanel(options) {
       throw new Error('invalid_value: Sketch panel UI is not open')
     }
     const id = 'eval-' + String(++evalSerial)
+    if (typeof callback === 'function') {
+      if (!state.pendingEvals) state.pendingEvals = Object.create(null)
+      if (Object.keys(state.pendingEvals).length >= MAX_PENDING_EVALS) {
+        throw new Error('plugin_limit: Sketch panel has too many pending JavaScript evaluations')
+      }
+      state.pendingEvals[id] = callback
+    }
     try {
       sendPanelToHost(state.panelId, { kind: 'eval', id: id, script: script })
     } catch (error) {
       if (typeof callback === 'function') {
-        try { callback(null, error instanceof Error ? error : new Error(String(error))) } catch (callbackError) { void callbackError }
+        delete state.pendingEvals[id]
+        try { callback(undefined, error instanceof Error ? error : new Error(String(error))) } catch (callbackError) { void callbackError }
         return
       }
       throw error
-    }
-    if (typeof callback === 'function') {
-      try { callback(undefined, null) } catch (error) { void error }
     }
   }
 
@@ -1047,9 +1090,29 @@ function __installSketchCocoaPanel(options) {
       handler['userContentController:didReceiveScriptMessage:'](null, scriptMessage)
       return
     }
+    if (message.kind === 'evalResult') {
+      const id = typeof message.id === 'string' ? message.id : ''
+      const callback = state.pendingEvals && state.pendingEvals[id]
+      if (typeof callback !== 'function') return
+      delete state.pendingEvals[id]
+      let value
+      if (typeof message.value === 'string') {
+        try { value = JSON.parse(message.value) } catch (error) { void error; value = message.value }
+      } else if (Object.prototype.hasOwnProperty.call(message, 'value')) {
+        value = message.value
+      }
+      try { callback(value, null) } catch (error) { void error }
+      return
+    }
     if (message.kind === 'evalError') {
       const detail = String(message.message == null ? 'Sketch panel script failed' : message.message).slice(0, 500)
+      const id = typeof message.id === 'string' ? message.id : ''
+      const callback = state.pendingEvals && state.pendingEvals[id]
       console.warn('[Sketch panel] ' + detail)
+      if (typeof callback === 'function') {
+        delete state.pendingEvals[id]
+        try { callback(undefined, new Error(detail)) } catch (error) { void error }
+      }
     }
   }
 

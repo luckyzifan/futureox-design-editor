@@ -63,7 +63,7 @@ it('finds only the exact copied layer ID, even with duplicate names and nested l
   })
 })
 
-it('retains exact bracketed ID, name and type lookup and does not match invalid hash selectors', async () => {
+it('retains exact bracketed ID, name, type and comma-union lookup and does not match invalid hash selectors', async () => {
   expect(await query(`
     return {
       bracket: idsOf('[id="' + ids.second + '"]', page),
@@ -85,6 +85,6 @@ it('retains exact bracketed ID, name and type lookup and does not match invalid 
     partial: [],
     bare: [],
     extraHash: [],
-    compound: [],
+    compound: [ids.first, ids.second],
   })
 })

@@ -10,6 +10,7 @@ import { SKETCH_TEXT_SUPPLIER_SHIM } from './sketch-text-supplier'
 import { SKETCH_BUFFER_SHIM } from './sketch-buffer'
 import { SKETCH_BLENDING_SOURCE } from './sketch-style-blending'
 import { SKETCH_STYLE_SOURCE } from './sketch-style-runtime'
+import { SKETCH_FIND_SOURCE } from './sketch-find'
 import { SKETCH_COCOA_BRIDGE_SHIM } from './sketch-cocoa-bridge'
 import { SKETCH_COCOA_DIALOG_SHIM } from './sketch-cocoa-dialog'
 import { SKETCH_COCOA_PANEL_SHIM } from './sketch-cocoa-panel'
@@ -103,39 +104,50 @@ export function parseSketchManifest(raw: unknown): {
     const entry = item as Record<string, unknown>
     if (entry.script === undefined) continue
     const script = normalizeScriptPath(entry.script)
+    const handlers = entry.handlers && typeof entry.handlers === 'object' && !Array.isArray(entry.handlers)
+      ? entry.handlers as { run?: unknown; actions?: Record<string, unknown> }
+      : undefined
+    const actionEntries = handlers?.actions && typeof handlers.actions === 'object' && !Array.isArray(handlers.actions)
+      ? Object.entries(handlers.actions).filter(([, value]) => typeof value === 'string')
+      : []
+    const selectionActions = actionEntries.filter(([action]) => /^SelectionChanged(?:[.](?:begin|finish))?$/.test(action))
+    const hasExplicitHandler = typeof entry.handler === 'string' && entry.handler.trim().length > 0
+    const hasRunHandler = typeof handlers?.run === 'string' && handlers.run.trim().length > 0
+    // Action-only declarations, including multi-action manifests that mix
+    // SelectionChanged with other actions (for example Paddy), are listeners,
+    // never synthetic menu commands such as "command-5".
+    if (!hasExplicitHandler && !hasRunHandler && selectionActions.length) {
+      unsupportedSelectionAction = true
+      const finish = actionEntries.find(([key]) => key === 'SelectionChanged.finish')?.[1]
+      if (typeof finish === 'string' && /^[A-Za-z_$][A-Za-z0-9_$]{0,79}$/.test(finish)) {
+        const actionIdentifier = cleanText(entry.identifier, 'SelectionChanged.finish', 80)
+        selectionHandlers.push({ identifier: actionIdentifier, name: cleanText(entry.name, actionIdentifier, 80), script, handler: finish })
+      }
+      continue
+    }
+    // Other action-only declarations are listeners too, not synthetic menu
+    // commands. Keep the legacy non-supplier Startup fixture behavior intact.
+    if (!hasExplicitHandler && !hasRunHandler && obj.suppliesData !== true && actionEntries.length &&
+        !actionEntries.some(([key]) => key === 'Startup')) continue
     const rawId = cleanText(entry.identifier, `command-${i + 1}`, 80)
     const identifier = seenIds.has(rawId) ? `${rawId}-${i + 1}` : rawId
     seenIds.add(identifier)
     const cmdName = cleanText(entry.name, identifier, 80)
     let handler = 'onRun'
     let defaultRunHandler = true
-    if (typeof entry.handler === 'string' && entry.handler.trim()) {
+    if (hasExplicitHandler) {
       handler = cleanText(entry.handler, 'onRun', 80)
       defaultRunHandler = handler === 'onRun'
-    } else if (entry.handlers && typeof entry.handlers === 'object' && !Array.isArray(entry.handlers)) {
-      const h = entry.handlers as Record<string, unknown>
-      if (typeof h.run === 'string' && h.run.trim()) {
-        handler = cleanText(h.run, 'onRun', 80)
-        defaultRunHandler = handler === 'onRun'
-      } else if (h.actions && typeof h.actions === 'object' && !Array.isArray(h.actions)) {
-        defaultRunHandler = false
-        const actions = Object.entries(h.actions).filter(([, value]) => typeof value === 'string')
-        // Selection listeners do not have a regular command context.
-        if (actions.length && actions.every(([action]) => /^SelectionChanged(?:[.](?:begin|finish))?$/.test(action))) {
-          unsupportedSelectionAction = true
-          const finish = actions.find(([key]) => key === 'SelectionChanged.finish')?.[1]
-          if (typeof finish === 'string' && /^[A-Za-z_$][A-Za-z0-9_$]{0,79}$/.test(finish)) {
-            selectionHandlers.push({ identifier, name: cmdName, script, handler: finish })
-          }
-          continue
-        }
-        const firstAction = actions[0]?.[1]
-        if (typeof firstAction === 'string' && firstAction.trim()) {
-          handler = cleanText(firstAction, 'onRun', 80)
-        }
+    } else if (hasRunHandler) {
+      handler = cleanText(handlers?.run, 'onRun', 80)
+      defaultRunHandler = handler === 'onRun'
+    } else if (actionEntries.length) {
+      defaultRunHandler = false
+      const firstAction = actionEntries[0]?.[1]
+      if (typeof firstAction === 'string' && firstAction.trim()) {
+        handler = cleanText(firstAction, 'onRun', 80)
       }
     }
-    const handlers = entry.handlers as { run?: unknown; actions?: Record<string, unknown> } | undefined
     const actions = handlers?.actions
     const parsedActions = actions && typeof actions === 'object' && !Array.isArray(actions) && Object.keys(actions).length <= 40
       ? Object.fromEntries(Object.entries(actions).filter(([key, value]) =>
@@ -243,7 +255,21 @@ function __createSketchRuntime(figma, onApiActivity, meta) {
   globalThis.NSHomeDirectory = function () { return '/futureox-home' }
   globalThis.NSClassFromString = function () { return null }
   globalThis.Mocha = { sharedRuntime: function () { return { loadFrameworkWithName_inDirectory: function () { return true } } } }
-  globalThis.COScript = { currentCOScript: function () { return { setShouldKeepAround: function () {}, shouldKeepAround: true } } }
+  let __sketchShouldKeepAround = false
+  const __sketchCOScript = {
+    setShouldKeepAround: function (value) {
+      const next = value === undefined ? true : Boolean(value)
+      if (__sketchShouldKeepAround === next) return
+      __sketchShouldKeepAround = next
+      if (!__sketchShouldKeepAround && typeof flushAndMaybeClose === 'function') flushAndMaybeClose()
+    },
+  }
+  Object.defineProperty(__sketchCOScript, 'shouldKeepAround', {
+    enumerable: true,
+    get: function () { return __sketchShouldKeepAround },
+    set: function (value) { __sketchCOScript.setShouldKeepAround(value) },
+  })
+  globalThis.COScript = { currentCOScript: function () { return __sketchCOScript } }
   globalThis.AppController = { sharedInstance: function () { return {
     pluginManager: function () { return { plugins: function () { return { objectForKey: function () { return null } } } } },
     librariesController: function () { return { userLibraries: function () { host('readSketchLegacyTextStyles', {}); return legacyList([]) } } },
@@ -434,7 +460,7 @@ function __createSketchRuntime(figma, onApiActivity, meta) {
   let drainError = null
 
   function hasPendingWork() {
-    return keepAliveCount > 0 || pendingPrompts > 0 || activeTimeouts.size > 0
+    return keepAliveCount > 0 || pendingPrompts > 0 || activeTimeouts.size > 0 || __sketchShouldKeepAround
   }
 
   function isPluginClosedError(error) {
@@ -639,20 +665,23 @@ function __createSketchRuntime(figma, onApiActivity, meta) {
       }
     }
     if (item.fillType === 'Gradient' || item.fill === 'Gradient' || item.gradient) {
-      const g = item.gradient || {}
-      const gType = g.gradientType === 'Radial' ? 'GRADIENT_RADIAL' : g.gradientType === 'Angular' ? 'GRADIENT_ANGULAR' : 'GRADIENT_LINEAR'
-      const rawStops = Array.isArray(g.stops) && g.stops.length >= 2
-        ? g.stops
-        : [{ position: 0, color: '#000000ff' }, { position: 1, color: '#ffffffff' }]
+      const g = item.gradient && typeof item.gradient === 'object' ? item.gradient : {}
+      if (!Array.isArray(g.stops) || g.stops.length < 2) {
+        throw new Error('invalid_value: Sketch Gradient fill requires at least two gradient stops')
+      }
+      const gTypeName = String(g.gradientType || g.type || 'Linear').toLowerCase()
+      const gType = gTypeName === 'radial' ? 'GRADIENT_RADIAL' : gTypeName === 'angular' ? 'GRADIENT_ANGULAR' : gTypeName === 'diamond' ? 'GRADIENT_DIAMOND' : 'GRADIENT_LINEAR'
+      const rawStops = g.stops
+      const storedTransform = typeof sketchGradientTransforms === 'object' ? sketchGradientTransforms.get(item) : null
       return {
         type: gType,
         visible: enabled,
-        opacity: 1,
-        gradientTransform: [[1, 0, 0], [0, 1, 0]],
+        opacity: typeof item.opacity === 'number' ? Math.max(0, Math.min(1, item.opacity)) : 1,
+        gradientTransform: Array.isArray(storedTransform) ? storedTransform.map(function (row) { return Array.isArray(row) ? row.slice() : row }) : [[1, 0, 0], [0, 1, 0]],
         gradientStops: rawStops.map(function (s, idx) {
-          const sc = parseSketchColor(s.color || '#000000ff')
+          const sc = parseSketchColor(s && s.color ? s.color : '#000000ff')
           return {
-            position: typeof s.position === 'number' ? Math.max(0, Math.min(1, s.position)) : idx / Math.max(1, rawStops.length - 1),
+            position: s && typeof s.position === 'number' ? Math.max(0, Math.min(1, s.position)) : idx / Math.max(1, rawStops.length - 1),
             color: { r: sc.r, g: sc.g, b: sc.b, a: sc.a },
           }
         }),
@@ -662,6 +691,7 @@ function __createSketchRuntime(figma, onApiActivity, meta) {
     return { type: 'SOLID', visible: enabled, opacity: c.a, color: { r: c.r, g: c.g, b: c.b } }
   }
 
+  const sketchGradientTransforms = new WeakMap()
   function figmaFillsToSketch(fills) {
     if (!Array.isArray(fills)) return []
     return fills.map(function (f) {
@@ -677,8 +707,31 @@ function __createSketchRuntime(figma, onApiActivity, meta) {
           },
         }
       }
+      if (f.type && f.type.indexOf('GRADIENT_') === 0) {
+        const gradientType = f.type === 'GRADIENT_RADIAL' ? 'Radial' : f.type === 'GRADIENT_ANGULAR' ? 'Angular' : 'Linear'
+        const stops = Array.isArray(f.gradientStops) ? f.gradientStops : []
+        const item = {
+          fillType: 'Gradient',
+          enabled: f.visible !== false,
+          opacity: typeof f.opacity === 'number' ? f.opacity : 1,
+          gradient: {
+            gradientType: gradientType,
+            from: { x: 0.5, y: 0 },
+            to: { x: 0.5, y: 1 },
+            stops: stops.map(function (s, idx) {
+              const sc = s && s.color && typeof s.color === 'object' ? s.color : { r: 0, g: 0, b: 0, a: 1 }
+              return {
+                position: s && typeof s.position === 'number' ? Math.max(0, Math.min(1, s.position)) : idx / Math.max(1, stops.length - 1),
+                color: rgbaToSketchHex(sc, typeof sc.a === 'number' ? sc.a : 1),
+              }
+            }),
+          },
+        }
+        if (Array.isArray(f.gradientTransform)) sketchGradientTransforms.set(item, f.gradientTransform)
+        return item
+      }
       return {
-        fillType: f.type && f.type.indexOf('GRADIENT_') === 0 ? 'Gradient' : 'Color',
+        fillType: 'Color',
         enabled: f.visible !== false,
         color: rgbaToSketchHex(f.color, f.opacity),
       }
@@ -1865,8 +1918,8 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
         }
         return out
       },
-      get sharedLayerStyles() { return [] },
-      get sharedTextStyles() { return [] },
+      get sharedLayerStyles() { __touchApi(); return makeSketchSharedStyles(host('readSketchSharedStyles', {}).layerStyles) },
+      get sharedTextStyles() { __touchApi(); return makeSketchSharedStyles(host('readSketchSharedStyles', {}).textStyles) },
     }
   }
 
@@ -2224,20 +2277,18 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
     hasActiveFibers: function () { return hasPendingWork() },
   }
 
+${SKETCH_FIND_SOURCE}
   function findLayers(query, container) {
     __touchApi()
     const q = String(query || '').trim()
     const root = container && container._figmaNode ? container._figmaNode : figma.currentPage
     const pages = root.type === 'DOCUMENT' ? (figma.root.children || []) : [root]
+    const parsed = sketchFindParseSelector(q)
+    if (!parsed) return []
     const out = []
-    const nameMatch = /^\[name=["']?([^"'\]]+)["']?\]$/i.exec(q)
-    const idMatch = /^\[id=["']?([^"'\]]+)["']?\]$/i.exec(q) || /^#([\w.-]+)$/.exec(q)
     for (let i = 0; i < pages.length; i++) {
       const matches = pages[i].findAll(function (node) {
-        if (!q || q === '*') return true
-        if (nameMatch) return node.name === nameMatch[1]
-        if (idMatch) return node.id === idMatch[1]
-        return sketchTypeOf(node) === q
+        return sketchFindNodeMatches(node, parsed)
       })
       for (let j = 0; j < matches.length; j++) out.push(wrapLayer(matches[j]))
     }
@@ -2392,6 +2443,14 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
     getLegacySelection: legacySelection,
     createFiber: Async.createFiber,
   })
+  if (globalThis.coscript && typeof Object.defineProperty === 'function') {
+    Object.defineProperty(globalThis.coscript, 'shouldKeepAround', {
+      configurable: true,
+      enumerable: true,
+      get: function () { return __sketchShouldKeepAround },
+      set: function (value) { __sketchCOScript.setShouldKeepAround(value) },
+    })
+  }
   __installSketchCocoaDialog({
     host: host,
     textOf: __cocoaTextOf,
