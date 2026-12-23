@@ -1,6 +1,6 @@
 import { describe, expect, test, vi } from 'vitest'
 import { accessibilitySelectionSummary } from './accessibility-summary'
-import { documentNodeCount, rememberDocumentNodeCount } from './document-node-count'
+import { createSceneNodeTally, documentNodeCount, rememberDocumentNodeCount } from './document-node-count'
 import { applyDocumentPatch, type DocumentPatch } from './document-patch'
 import {
   captureImmutableTransforms,
@@ -161,4 +161,19 @@ describe('incremental node counts', () => {
       keys.mockRestore()
     }
   })
+})
+
+
+test('createSceneNodeTally reuses one table count and unions distinct tables', () => {
+  const first = { a: 1, b: 2 }, second = { b: 3, c: 4 }
+  const tally = createSceneNodeTally()
+  expect(tally.count()).toBe(0)
+  tally.add(first)
+  expect(tally.count()).toBe(2)
+  tally.add(first)
+  expect(tally.count()).toBe(2)
+  tally.add(second)
+  expect(tally.count()).toBe(3)
+  tally.add(first)
+  expect(tally.count()).toBe(3)
 })

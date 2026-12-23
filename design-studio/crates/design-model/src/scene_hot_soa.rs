@@ -1,11 +1,11 @@
-//! `NodeId(u32)` String Interning, 64-byte Cache-Line-Aligned `SceneHotSoA`,
-//! and Hardware-SIMD Morton Z-Order Two-Level Flat LBVH (`FlatLbvh` / `TwoLevelLbvh`).
+//! `NodeId(u32)` String Interning, contiguous `SceneHotSoA`, and Hardware-SIMD
+//! Morton Z-Order Two-Level Flat LBVH (`FlatLbvh` / `TwoLevelLbvh`).
 //!
 //! Compresses hot spatial/tree columns out of ~400-byte heap-chased `Node` records
-//! into contiguous 64-byte cache lines (`16 x f32` per line) and 32-byte flat LBVH
-//! branch records (`2` nodes per cache line), replacing `String` key comparisons
-//! with single `u32` register comparisons and accelerating leaf culling with
-//! `AVX2` (8-way) / `NEON` / `SSE2` / `wasm32::v128` (4-way) SIMD.
+//! into contiguous SoA vectors and 32-byte flat LBVH branch records (`2` nodes per
+//! cache line), replacing `String` key comparisons with single `u32` register
+//! comparisons and accelerating leaf culling with `AVX2` (8-way) / `NEON` / `SSE2`
+//! / `wasm32::v128` (4-way) SIMD.
 //!
 //! Conservative exactness contract (`AGENTS.md` Rule 1):
 //! - Double-precision `f64` world bounds are outward-rounded (`next_down` on minima,
@@ -180,16 +180,10 @@ pub struct SceneHotSoA {
     pub first_child: Vec<NodeId>,
     pub next_sibling: Vec<NodeId>,
     pub world_affine: Vec<[f64; 6]>,
-    /// Packed 64-byte-aligned blocks (`16` lanes per block) for cache-line streaming.
-    aligned_min_x: Vec<CacheLineF32x16>,
-    aligned_min_y: Vec<CacheLineF32x16>,
-    aligned_max_x: Vec<CacheLineF32x16>,
-    aligned_max_y: Vec<CacheLineF32x16>,
 }
 
 impl SceneHotSoA {
     pub fn with_capacity(cap: usize) -> Self {
-        let blocks = cap.div_ceil(16);
         Self {
             min_x: Vec::with_capacity(cap),
             min_y: Vec::with_capacity(cap),
@@ -203,10 +197,6 @@ impl SceneHotSoA {
             first_child: Vec::with_capacity(cap),
             next_sibling: Vec::with_capacity(cap),
             world_affine: Vec::with_capacity(cap),
-            aligned_min_x: Vec::with_capacity(blocks),
-            aligned_min_y: Vec::with_capacity(blocks),
-            aligned_max_x: Vec::with_capacity(blocks),
-            aligned_max_y: Vec::with_capacity(blocks),
         }
     }
 
@@ -245,19 +235,6 @@ impl SceneHotSoA {
                 node_hot_flags::UNKNOWN_BOUNDS,
             ),
         };
-        if slot % 16 == 0 {
-            self.aligned_min_x.push(CacheLineF32x16::default());
-            self.aligned_min_y.push(CacheLineF32x16::default());
-            self.aligned_max_x.push(CacheLineF32x16::default());
-            self.aligned_max_y.push(CacheLineF32x16::default());
-        }
-        let block = slot / 16;
-        let lane = slot % 16;
-        self.aligned_min_x[block].0[lane] = x0;
-        self.aligned_min_y[block].0[lane] = y0;
-        self.aligned_max_x[block].0[lane] = x1;
-        self.aligned_max_y[block].0[lane] = y1;
-
         self.min_x.push(x0);
         self.min_y.push(y0);
         self.max_x.push(x1);

@@ -75,9 +75,9 @@ int futureox_shm_read_bytes(
 // Silicon macOS, 4096 on x86_64 Linux/Windows).
 size_t futureox_os_page_size(void);
 
-#if defined(__APPLE__)
-// Read-only Mach VM statistics query returning reclaimable free + inactive
-// bytes (matching `/usr/bin/vm_stat` accounting), or 0 when unavailable.
+#if defined(__APPLE__) || defined(_WIN32)
+// Read-only OS memory query: Mach free + inactive bytes on Apple platforms,
+// or available physical bytes via GlobalMemoryStatusEx on Windows; 0 when unavailable.
 uint64_t futureox_host_available_memory_bytes(void);
 #endif
 

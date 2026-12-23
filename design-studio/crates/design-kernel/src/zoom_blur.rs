@@ -112,13 +112,14 @@ pub fn coordinates_sampled(
         } else {
             rect.w as usize * count
         };
+        let local_center = focal - f64::from(origin) - 0.5;
         for pixel in 0..length as usize {
             if pixel % 64 == 0 {
                 crate::render_cancellation::checkpoint()?;
             }
+            let pixel_f = pixel as f64;
             for (tap, scale) in scales[..count].iter().copied().enumerate() {
-                let local_center = focal - f64::from(origin) - 0.5;
-                let q = pixel as f64 + (local_center - pixel as f64) * (1. - scale);
+                let q = pixel_f + (local_center - pixel_f) * (1. - scale);
                 // Keep both neighbours outside when the true footprint is
                 // outside, including zero-weight neighbours and nonfinites.
                 let q = if q < -1. {
@@ -252,9 +253,7 @@ pub(crate) fn apply_sampled(
             at(ix, iy + 1),
             at(ix + 1, iy + 1),
         ];
-        Pixel(std::array::from_fn(|c| {
-            crate::sampling::bilinear(pixels.map(|p| p.0[c]), table[xc + 1], table[yc + 1])
-        }))
+        crate::blend::sample_bilinear_texels(pixels, table[xc + 1], table[yc + 1])
     };
     crate::scanline_parallel::map_rows(
         &mut output.pixels,

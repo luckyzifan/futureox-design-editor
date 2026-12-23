@@ -26,14 +26,22 @@ for (let a = 0; a < 128; a++) {
     BASE64_PAIR_INVALID[a | (b << 8)] = 0
   }
 }
-const base64Scratch = Buffer.allocUnsafeSlow(MAX_CHUNK_BASE64_CHARS)
-const base64Words = new Uint32Array(base64Scratch.buffer, 0, MAX_CHUNK_BASE64_CHARS / 4)
+// Allocate the chunk-sized validation scratch only when a process actually
+// validates multi-kilobyte base64; ordinary sessions never retain it.
+let base64Scratch, base64Words
+function ensureBase64Scratch() {
+  if (!base64Scratch) {
+    base64Scratch = Buffer.allocUnsafeSlow(MAX_CHUNK_BASE64_CHARS)
+    base64Words = new Uint32Array(base64Scratch.buffer, 0, MAX_CHUNK_BASE64_CHARS / 4)
+  }
+}
 
 export function canonicalBase64DecodedLength(data) {
   if (typeof data !== 'string') return -1
   const len = data.length
   if (len < 4 || len % 4 !== 0) return -1
   if (len >= 64 && len <= MAX_CHUNK_BASE64_CHARS) {
+    ensureBase64Scratch()
     if (base64Scratch.utf8Write(data, 0, len) !== len) return -1
     const pad = base64Scratch[len - 1] === 61 ? (base64Scratch[len - 2] === 61 ? 2 : 1) : 0
     const fullQuads = (len >>> 2) - (pad ? 1 : 0)

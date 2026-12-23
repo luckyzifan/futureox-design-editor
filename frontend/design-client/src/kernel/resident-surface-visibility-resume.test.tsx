@@ -8,6 +8,8 @@ import { ResidentCompositeSurface } from './ResidentCompositeSurface'
 vi.mock('./resident-presentation', () => ({
   ResidentPresentation: class {
     stage() { return undefined }
+    claim() { return undefined }
+    commit() {}
     resolve() {}
     snapshotResolver() { return () => undefined }
     setPanActive() { return false }

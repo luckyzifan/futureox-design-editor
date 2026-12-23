@@ -3600,19 +3600,7 @@ impl PlainLinearImage {
             self.texel(x.ix, y.ix + 1),
             self.texel(x.ix + 1, y.ix + 1),
         ];
-        Pixel(std::array::from_fn(|channel| {
-            crate::sampling::bilinear_finite(
-                [
-                    p[0].0[channel],
-                    p[1].0[channel],
-                    p[2].0[channel],
-                    p[3].0[channel],
-                ],
-                x.frac,
-                y.frac,
-            )
-        }))
-        .opacity(self.opacity)
+        crate::blend::sample_bilinear_finite_texels(p, x.frac, y.frac).opacity(self.opacity)
     }
 
     #[inline(always)]

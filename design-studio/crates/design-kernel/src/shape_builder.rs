@@ -100,6 +100,7 @@ struct ClosedOperand {
 struct CubicPoly {
     x: [f64; 4],
     y: [f64; 4],
+    y_stops: Vec<f64>,
     bounds: [f64; 4],
 }
 
@@ -272,9 +273,14 @@ fn compile_region(region: &Region) -> Result<CachedRegion, String> {
         let min_y = a.y.min(b.y).min(c.y).min(d.y);
         let max_x = a.x.max(b.x).max(c.x).max(d.x);
         let max_y = a.y.max(b.y).max(c.y).max(d.y);
+        let y = poly_coeffs(a.y, b.y, c.y, d.y);
+        let mut y_stops = vec![0.];
+        y_stops.extend(poly_turns(&y));
+        y_stops.push(1.);
         curves.push(CubicPoly {
             x: poly_coeffs(a.x, b.x, c.x, d.x),
-            y: poly_coeffs(a.y, b.y, c.y, d.y),
+            y,
+            y_stops,
             bounds: [min_x, min_y, max_x, max_y],
         });
     }
@@ -301,10 +307,7 @@ fn cubic_contains(curves: &[CubicPoly], p: Point, checks: &mut usize) -> Result<
         if p.y < c.bounds[1] || p.y > c.bounds[3] || c.bounds[2] < p.x {
             continue;
         }
-        let mut stops = vec![0.];
-        stops.extend(poly_turns(&c.y));
-        stops.push(1.);
-        for pair in stops.windows(2) {
+        for pair in c.y_stops.windows(2) {
             let (mut lo, mut hi) = (pair[0], pair[1]);
             let y0 = poly_eval(&c.y, lo);
             let y1 = poly_eval(&c.y, hi);

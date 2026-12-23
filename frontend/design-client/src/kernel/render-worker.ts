@@ -82,7 +82,7 @@ import { recoverPreviewBudget, isRecoverablePreviewBudget } from './preview-budg
 import { MAX_PREVIEW_TILE_SIDE, PreviewAdmission, isCompilerSpatialBudget, isSamplingFieldBudget, prepareWindowRetriable } from './preview-tiles'
 import { isDisplayBudgetError, isFloatImageBudgetError } from './gpu/display-budget'
 import { equalValue, applyDocumentPatch, documentPatch, type DocumentPatch } from '../document-patch'
-import { documentNodeCount } from '../document-node-count'
+import { documentNodeCount, createSceneNodeTally } from '../document-node-count'
 import { sceneNodeCount } from './gpu/scene-node-count'
 import type { DesignDocument, Matrix } from '../model'
 import { preparePreviewSelection, previewTranslationDelta, translatePreviewScene } from './gpu/translated-scene'
@@ -199,10 +199,11 @@ let navigationTextureSet: number[] = [], navigationTextureSequence = 0
 // immediately after queue.submit, not GPU completion or physical scanout.
 const reportDisplay = (presentation: Record<string, unknown>) => {
   if(terminalDiagnostics.enabled && presentation.gridVisible !== undefined)gridMeasurements.record({gridKind:5,gridVisible:Number(presentation.gridVisible),gridSpacingClass:Number(presentation.gridVisible)?2:1,gridRedrawReason:0,dpr:Number(presentation.dpr)})
-  const presented = presentation.presented as {view?:{x:number;y:number;zoom:number};width?:number;height?:number;dpr?:number} | undefined
-  terminalDiagnostics.record(presentation.error ? 'error' : presentation.pageCommitStage ? 'cache' : presentation.alphaFrame ? 'frame-alpha' : presentation.coverageDeferred ? 'skip' : 'camera-submit',{...(presentation.error ? { ...renderFailureFields(presentation.error), failureStage:10 } : {}),...presentation,...presented?.view,width:presented?.width,height:presented?.height,dpr:presented?.dpr,sequence:displayOrderSequence,reasonCode:presentation.error?4:0})
-  // Preserve the one forced terminal sample before another burst fills the bounded journal.
-  if (presentation.qualityTerminal === true) terminalDiagnostics.flush()
+  if (terminalDiagnostics.enabled) {
+    const presented = presentation.presented as {view?:{x:number;y:number;zoom:number};width?:number;height?:number;dpr?:number} | undefined
+    terminalDiagnostics.record(presentation.error ? 'error' : presentation.pageCommitStage ? 'cache' : presentation.alphaFrame ? 'frame-alpha' : presentation.coverageDeferred ? 'skip' : 'camera-submit',{...(presentation.error ? { ...renderFailureFields(presentation.error), failureStage:10 } : {}),...presentation,...presented?.view,width:presented?.width,height:presented?.height,dpr:presented?.dpr,sequence:displayOrderSequence,reasonCode:presentation.error?4:0})
+    if (presentation.qualityTerminal === true) terminalDiagnostics.flush()
+  }
   if (navigationJournal.recording) {
     if (typeof presentation.compositorFrames === 'number') {
       const ids = (presentation.presented as {ids?:unknown} | undefined)?.ids
@@ -407,8 +408,8 @@ function splicePoseLeafScene(
 function withPoseLeafOption(options: string, leafId: string): string {
   return JSON.stringify({ ...JSON.parse(options), gpuPoseLeaf: leafId })
 }
-function compilePacket(kernel: RenderKernel, options: string, signal?: AbortSignal, transport: boolean | ScenePacketTransport = false, arena?: CurveArenaSlot) {
-  return journalCompile(async () => (await kernel.prepare_gpu_scene(options, signal, transport, arena)).consume())
+function compilePacket(kernel: RenderKernel, options: string, signal?: AbortSignal, transport: boolean | ScenePacketTransport = false, arena?: CurveArenaSlot, parsedOptions?: Record<string, unknown>) {
+  return journalCompile(async () => (await kernel.prepare_gpu_scene(options, signal, transport, arena, parsedOptions)).consume())
 }
 let reportedResidentAttachment = ''
 function prepareDisplay(capture = true) {
@@ -2688,7 +2689,7 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
       }
       // Canvas chrome is never authored/exported content.
       if (request.png || exportFormat || renderOptions.exportRegion) renderOptions.checkerboard = false
-      const disableExactCache = request.debug?.disableExactTileCache === true
+      const pixelContract = pixelSourceContract(renderOptions), disableExactCache = request.debug?.disableExactTileCache === true
       const poseTransportSetting = import.meta.env.VITE_DESIGN_CLIPPED_POSE_CURVE_RESOURCES
       const reuseCurvePrograms = (poseTransportSetting === undefined || poseTransportSetting === '1') &&
         channel === 'interaction' && retainInteraction && interactionNative === true &&
@@ -3210,7 +3211,7 @@ tilePrepareViewport: requestedPrepareViewport, sourceMaterialOverview, tileFillP
               if (admitAction(liveChoice(false)) === 'cancel') throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
               let snapshot:ReturnType<NonNullable<typeof gpu.driver.snapshotPageTranslation>>
               try{snapshot=gpu.driver.snapshotPageTranslation(translatedPageCommit.sourceOwner,translatedPageCommit.targetOwner,
-                translatedPageCommit.offset,renderOptions.width,renderOptions.height,renderOptions.view.zoom,pixelSourceContract(renderOptions))}
+                translatedPageCommit.offset,renderOptions.width,renderOptions.height,renderOptions.view.zoom,pixelContract)}
               catch(error){if(!isDisplayBudgetError(error))throw error}
               if(snapshot){
                 const {view,dpr,width,height}=snapshot.frame
@@ -3357,7 +3358,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 const predicted=viewportDamage({full:false,bounds:[x-2,y-2,w+4,h+4]},windowCamera,width,height)
                 if (predicted && predicted.w*predicted.h<=262144) {
                   const captureViewport={...predicted,x:predicted.x+origin.x,y:predicted.y+origin.y}
-                  const options=JSON.stringify({...renderOptions,captureViewport}),contract=pixelSourceContract(renderOptions)
+                  const options=JSON.stringify({...renderOptions,captureViewport}),contract=pixelContract
                   const currentWarm=()=>previewCurrent() && owner===kernel.contentIdentity && gpu?.driver===driver &&
                     !!displayFrame && sameDisplayViewport(frame,displayFrame)
                   let captured:TileRender|undefined
@@ -3408,7 +3409,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 !canvasImageSource && !canvasMaterialSource && gpu?.driver.beginViewportRepair &&
                 !(filteredEdit && renderOptions.rasterProfile === 'analytic' && laneState.synchronizedInteractionDocument && pageHasSketchBackdrop(laneState.synchronizedInteractionDocument, renderOptions.pageId))) {
               const {width,height,view}=renderOptions, frame=displayFrame, driver=gpu.driver
-              const contract=pixelSourceContract(renderOptions), owner=kernel.contentIdentity
+              const contract=pixelContract, owner=kernel.contentIdentity
               const sameView=()=>displayFrame?.view.x===frame.view.x && displayFrame?.view.y===frame.view.y &&
                 displayFrame?.view.zoom===frame.view.zoom && displayFrame?.width===frame.width &&
                 displayFrame?.height===frame.height && displayFrame?.dpr===frame.dpr
@@ -3581,7 +3582,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                     peakTextureBytes = Math.max(peakTextureBytes, result.peakTextureBytes ?? 0)
                   }
                   for (const { region, result, driver } of rendered) {
-                    driver?.tagExactTile?.(result.gpuTile!, owner, pixelSourceContract(renderOptions), 0)
+                    driver?.tagExactTile?.(result.gpuTile!, owner, pixelContract, 0)
                     self.postMessage({ id: request.id, tile: { key: `commit-capture:${request.id}:${result.gpuTile}`,
                       x: wholeViewportCapture ? region.x - view.x : region.x - physical.x,
                       y: wholeViewportCapture ? region.y - view.y : region.y - physical.y,
@@ -3651,7 +3652,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 })
                 if (!repairParts.length) continue
                 const repairDemand = { ...repairRegion, x: repairRegion.x + crop.x, y: repairRegion.y + crop.y }
-                const repairContract = pixelSourceContract(tileOptions)
+                const repairContract = pixelContract
                 const pose = localRepairSource(poseSession, laneState.interactionDocument, repairDriver,
                   tileOptions.view, repairContract, repairDemand, repairPlan.after, false)
                 if (!pose) continue
@@ -3833,10 +3834,10 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                       return Promise.resolve(unused.packet)
                     }
                   }
-                  return compilePacket(kernel, serialized, signal, reuseTileCurves ? 'curves' : 'exact')
+                  return compilePacket(kernel, serialized, signal, reuseTileCurves ? 'curves' : 'exact', undefined, options)
                 }
                 const allowSourceFilterRetry = import.meta.env.VITE_DESIGN_SOURCE_FILTER_LOD !== '0'
-                const inBands=()=>compilePacket(kernel,JSON.stringify({...options,gpuGaussianRegions:true,...(allowSourceFilterRetry?{gpuSourceFilterFields:true}:{}),gpuGaussianReduction:0}),signal)
+                const inBands=()=>{const bandOptions={...options,gpuGaussianRegions:true,...(allowSourceFilterRetry?{gpuSourceFilterFields:true}:{}),gpuGaussianReduction:0};return compilePacket(kernel,JSON.stringify(bandOptions),signal,false,undefined,bandOptions)}
                 // One admission hint for this owner, revision, scale and visible
                 // window. Every tile is still compiled and validated independently.
                 const windowKey=canStreamGaussian && sourcePreviewTile && prepareViewport
@@ -3900,7 +3901,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
               let witness:(()=>CompilationWitness)|undefined, preparedScene: GpuScene | undefined
               const pendingRepair = canonicalTileRepair
               const repairDriver = gpu?.driver
-              const repairContract = pixelSourceContract(tileOptions)
+              const repairContract = pixelContract
               const origin = {x:crop.x,y:crop.y}
               const repairPlan = pendingRepair && pendingRepair.pageId === renderOptions.pageId &&
                 pendingRepair.after === kernel.contentIdentity && repairDriver?.beginViewportRepair &&
@@ -4012,7 +4013,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                   !request.readback&&!request.png&&!exportFormat&&!renderOptions.transparent&&!renderOptions.grid&&!renderOptions.checkerboard&&
                   !renderOptions.pixelPreview&&!canvasImageSource&&!canvasMaterialSource&&!disableExactCache&&!request.debug?.disableCertifiedTileReuse&&
                   !request.debug?.forceFirstTileBudgetFailure&&!executionPolicy.hdrCompositing){
-                const id=gpu?.driver.backgroundTile?.(kernel.contentIdentity,pixelSourceContract(tileOptions),tileOptions.view,
+                const id=gpu?.driver.backgroundTile?.(kernel.contentIdentity,pixelContract,tileOptions.view,
                   {x:crop.x,y:crop.y,w:crop.width,h:crop.height})
                 if(id){result=backgroundTileResult(id,color);undelivered=result;reportRasterProgress()}
               }
@@ -4146,7 +4147,7 @@ const overviewBitmapCommit = bitmapViewportCommit && !!displayFrame && allowsRed
                 if (result.gpuTile && preparedScene && renderIntent==='canvas' && channel==='canvas' && !request.sourceSnapshot &&
                     !request.png && !request.readback && !exportFormat && !canvasDisplayFilters && !canvasMath && !canvasTentRadius &&
                     !canvasImageSource && !canvasMaterialSource && !renderOptions.animation && !renderOptions.grid && !renderOptions.checkerboard && !renderOptions.pixelPreview)
-                  gpu?.driver.tagExactTile?.(result.gpuTile,kernel.contentIdentity,pixelSourceContract(tileOptions),tile.gutter??1)
+                  gpu?.driver.tagExactTile?.(result.gpuTile,kernel.contentIdentity,pixelContract,tile.gutter??1)
                 undelivered = result
                 if (tileFence(false) === 'cancel') throw new Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
                 // Only the exact scene actually rendered once certifies these pixels.
@@ -5092,8 +5093,7 @@ async function renderTiledPreview(
     regionAdmissions.set(admissionKey, failed)
     if (regionAdmissions.size > 64) regionAdmissions.delete(regionAdmissions.keys().next().value!)
   })
-  const start = performance.now(),
-    nodes = new Set<string>()
+  const start = performance.now(), nodeTally = createSceneNodeTally()
   let compileMs = 0,
     graphMs = 0,
     finishMs = 0,
@@ -5178,7 +5178,7 @@ async function renderTiledPreview(
         checkCurrent()
         onRegionComplete?.()
         if (!result.bitmap && !result.gpuTile) throw new Error('present fast path unavailable')
-        Object.keys(scene.nodes).forEach((id) => nodes.add(id))
+        nodeTally.add(scene.nodes)
         description = result.description
         hybridEffects += result.hybridEffects
         materialFieldHits += result.materialFieldHits
@@ -5299,7 +5299,7 @@ async function renderTiledPreview(
         scene.filterBatchLease = filterBatchLease
         checkCurrent()
         compileMs += performance.now() - t
-        Object.keys(scene.nodes).forEach((id) => nodes.add(id))
+        nodeTally.add(scene.nodes)
         scene.floatCompositing = requiresFloatCompositing(executionPolicy!, scene)
         // Budget splitting changes transport, not the caller's canvas intent.
         // Keep the same filter contract on every child region.
@@ -5481,7 +5481,7 @@ async function renderTiledPreview(
       colorManagement: color,
       intermediateFormat: 'rgba8unorm',
       stats: {
-        nodes: nodes.size,
+        nodes: nodeTally.count(),
         culled: 0,
         effectLayers: 0,
         backdropReads: 0,
@@ -5524,7 +5524,7 @@ async function renderTiledPreview(
     colorManagement: color,
     intermediateFormat: floatingFrame ? 'rgba32float' : 'rgba8unorm',
     stats: {
-      nodes: nodes.size,
+      nodes: nodeTally.count(),
       culled: 0,
       effectLayers: 0,
       backdropReads: 0,

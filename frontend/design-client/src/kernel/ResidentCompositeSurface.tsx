@@ -752,7 +752,8 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
           const actual = stats.presented as ResidentAcknowledgement
           cadence?.accept(currentHistoryScope.current, actual.presentationId, actual.view, performance.now())
           const rejected=presentation.current.rejectsAcknowledgement(actual)
-          const source=presentation.current.resolve(actual)
+          const claimed=presentation.current.claim(actual)
+          const source=claimed?.frame
           // Rejected display ACKs must not replace the readback expectation or
           // downstream exact ACK. Other message payloads were handled above.
           if(rejected||bitmap&&!source)return
@@ -777,6 +778,10 @@ const panOwner = props.navigationInputOwner as PanFollowOwner | undefined
               bitmapAcknowledged=true
             }
           }
+          // Commit presentation ownership only after the accepted frame is
+          // actually applied (or carried without a pending bitmap). A frame
+          // rejected above leaves older history and ACK state untouched.
+          if(claimed&&(!bitmap||bitmapApplied))presentation.current.commit(claimed)
           actualPresentation.current=actual
           acceptedChrome.current=source?.gpuOverlay&&actual.gpuOverlay?{source,actual,client:p.client}:undefined
           // Use the exact displayed input and its owner, not the latest pointer

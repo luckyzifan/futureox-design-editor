@@ -115,8 +115,8 @@ export class SocketDesignBackend {
     if (signal?.aborted) return Promise.reject(signal.reason)
     if (this.pending.size >= 8) return Promise.reject(bridgeError('Too many outstanding bridge requests', 'bridge_busy'))
     const id = `mcp-${++this.sequence}`
-    const line = JSON.stringify({ id, method, params }) + '\n'
-    const lineBytes = Buffer.byteLength(line)
+    const line = Buffer.from(JSON.stringify({ id, method, params }) + '\n', 'utf8')
+    const lineBytes = line.length
     if (lineBytes > this.maxBytes) return Promise.reject(bridgeError('Operation exceeds bridge message limit', 'request_too_large'))
     if (this.socket.writableLength + lineBytes > 40 * 1024 * 1024) return Promise.reject(bridgeError('Desktop bridge output queue is full', 'bridge_busy'))
     return new Promise((resolve, reject) => {

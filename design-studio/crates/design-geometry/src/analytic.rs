@@ -23,10 +23,13 @@ fn roots(a: f64, b: f64, c: f64) -> ([f64; 2], usize) {
         ([q / a, c / q], 2)
     }
 }
-fn cubic(a: Point, b: Point, c: Point, d: Point, t: f64) -> Point {
-    a.lerp(b, t)
-        .lerp(b.lerp(c, t), t)
-        .lerp(b.lerp(c, t).lerp(c.lerp(d, t), t), t)
+fn cubic_y(ay: f64, by: f64, cy: f64, dy: f64, t: f64) -> f64 {
+    let ab = ay + (by - ay) * t;
+    let bc = by + (cy - by) * t;
+    let cd = cy + (dy - cy) * t;
+    let abc = ab + (bc - ab) * t;
+    let bcd = bc + (cd - bc) * t;
+    abc + (bcd - abc) * t
 }
 pub fn segments(path: &Path, m: Transform, r: Rect) -> Result<Vec<f32>, String> {
     segments_with_tolerance(path, m, r, 1. / 8192.)
@@ -192,19 +195,11 @@ pub fn segments_with_tolerance(
                     }
                 }
                 ts_len = write;
+                let mut y0 = cubic_y(a.y, b.y, c.y, d.y, ts[0]);
                 for t in ts[..ts_len].windows(2) {
-                    emit(
-                        1.,
-                        a,
-                        b,
-                        c,
-                        d,
-                        t[0],
-                        t[1],
-                        cubic(a, b, c, d, t[0]).y,
-                        cubic(a, b, c, d, t[1]).y,
-                        &mut contour,
-                    );
+                    let y1 = cubic_y(a.y, b.y, c.y, d.y, t[1]);
+                    emit(1., a, b, c, d, t[0], t[1], y0, y1, &mut contour);
+                    y0 = y1;
                 }
                 pen = d;
             }
@@ -259,4 +254,39 @@ pub fn segments_with_tolerance(
         }
     }
     Ok(result)
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cubic_y_matches_point_lerp_bits() {
+        let curves = [
+            (
+                Point::new(-1e9, 3.25),
+                Point::new(1e9, -7.5),
+                Point::new(0.3, 1e-12),
+                Point::new(42., -3.75),
+            ),
+            (
+                Point::new(0., -0.),
+                Point::new(1e-12, 0.1),
+                Point::new(-2.5, -1e-12),
+                Point::new(0.5, 2.75),
+            ),
+        ];
+        for (a, b, c, d) in curves {
+            for t in [0., 0.1, 1. / 3., 0.5, 1., f64::NAN, -0.25, 1.25] {
+                let expected = a
+                    .lerp(b, t)
+                    .lerp(b.lerp(c, t), t)
+                    .lerp(b.lerp(c, t).lerp(c.lerp(d, t), t), t)
+                    .y;
+                let actual = cubic_y(a.y, b.y, c.y, d.y, t);
+                assert_eq!(actual.to_bits(), expected.to_bits());
+            }
+        }
+    }
 }

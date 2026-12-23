@@ -2313,7 +2313,7 @@ impl Painter<'_> {
             .collect();
         let image = Arc::clone(plain.surface());
         self.image_planes.prune();
-        let capture = match (key, phase_x, phase_y) {
+        let mut capture = match (key, phase_x, phase_y) {
             (Some(key), Some((floor_x, _)), Some((floor_y, _))) => area
                 .x
                 .checked_sub(floor_x)
@@ -2327,16 +2327,16 @@ impl Painter<'_> {
                 .map(|((x, y), count)| (key, x, y, count)),
             _ => None,
         };
+        let plane = key.as_ref().and_then(|key| self.image_planes.lookup_translated(&image, key, phase_x, phase_y));
+        if let Some((plane, floor_x, floor_y)) = plane.as_ref()
+            && capture.is_some()
+            && plane.covers(area, *floor_x, *floor_y, |i| columns[i].q_bits, |y| plain.y_sample(y as f64 + sy).q_bits)
+        {
+            capture = None;
+        }
         let mut stored =
             capture.map_or_else(Vec::new, |(_, _, _, count)| Vec::with_capacity(count));
         let mut rows = capture.map_or_else(Vec::new, |_| Vec::with_capacity(area.h as usize));
-        let plane = key.as_ref().zip(phase_x).zip(phase_y).and_then(
-            |((key, (floor_x, _)), (floor_y, _))| {
-                self.image_planes
-                    .lookup(&image, key)
-                    .map(|p| (p, floor_x, floor_y))
-            },
-        );
         for y in area.y..area.bottom() {
             let row = plain.y_sample(y as f64 + sy);
             let cache_row = plane.as_ref().and_then(|(plane, floor_x, floor_y)| {

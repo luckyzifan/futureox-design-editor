@@ -94,10 +94,9 @@ fn available_memory_budget(available: u64) -> u64 {
 
 #[cfg(target_os = "windows")]
 fn windows_available_memory_bytes() -> Option<u64> {
-    // sysinfo wraps GlobalMemoryStatusEx without unsafe code in this crate.
-    let mut system = sysinfo::System::new().ok()?;
-    system.refresh_memory();
-    Some(system.available_memory()).filter(|bytes| *bytes > 0)
+    // Query GlobalMemoryStatusEx through the audited native-accel C bridge;
+    // this crate stays `#![forbid(unsafe_code)]` and allocates no system probe.
+    futureox_design_native_accel::host_available_memory_bytes()
 }
 
 pub fn configure(memory_bytes: u64) -> Result<(), String> {

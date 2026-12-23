@@ -48,7 +48,7 @@ pub fn translation_phase(value: f64) -> Option<(i32, u64)> {
 
 pub struct ImagePlaneCache {
     slots: [Option<Plane>; SLOTS],
-    clock: u8,
+    clock: u64,
 }
 
 struct Plane {
@@ -61,7 +61,7 @@ struct Plane {
     pixels: Vec<Pixel>,
     qx: Vec<u64>,
     qy: Vec<u64>,
-    used: u8,
+    used: u64,
 }
 
 /// A cache plane resolved once for a paint. The borrow must end before
@@ -71,6 +71,38 @@ pub struct PlaneLookup<'a> {
 }
 
 impl PlaneLookup<'_> {
+    /// Whether every pixel of `area` is already present with matching source
+    /// coordinate bits. A fully covered placement needs no replacement capture.
+    pub fn covers(
+        &self,
+        area: crate::math::Rect,
+        floor_x: i32,
+        floor_y: i32,
+        x_bits: impl Fn(usize) -> u64,
+        y_bits: impl Fn(i32) -> u64,
+    ) -> bool {
+        for y in area.y..area.bottom() {
+            let Some(iy) = y.checked_sub(floor_y) else {
+                return false;
+            };
+            let Some(row) = self.row(iy, y_bits(y)) else {
+                return false;
+            };
+            for (i, x) in (area.x..area.right()).enumerate() {
+                if row
+                    .pixel(
+                        x.checked_sub(floor_x).unwrap_or(i32::MIN),
+                        x_bits(i),
+                    )
+                    .is_none()
+                {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     /// Resolve one row by its device-relative coordinate and source-y bits.
     pub fn row(&self, iy: i32, qy: u64) -> Option<PlaneRow<'_>> {
         let plane = self.plane;
@@ -143,6 +175,18 @@ impl ImagePlaneCache {
                     .is_some_and(|stored| Arc::ptr_eq(&stored, image))
         })?;
         Some(PlaneLookup { plane })
+    }
+
+    pub fn lookup_translated(
+        &self,
+        image: &Arc<Surface>,
+        key: &PlaneKey,
+        phase_x: Option<(i32, u64)>,
+        phase_y: Option<(i32, u64)>,
+    ) -> Option<(PlaneLookup<'_>, i32, i32)> {
+        let (floor_x, _) = phase_x?;
+        let (floor_y, _) = phase_y?;
+        Some((self.lookup(image, key)?, floor_x, floor_y))
     }
 
     pub fn has(&self, image: &Arc<Surface>, key: &PlaneKey) -> bool {
@@ -371,5 +415,35 @@ mod tests {
         assert!(cache.lookup(&image, &other_key).is_none());
         let other_image = Arc::new(Surface::new(Rect::new(0, 0, 2, 2)).unwrap());
         assert!(cache.lookup(&other_image, &key).is_none());
+    }
+
+    #[test]
+    fn lru_clock_survives_more_than_256_stores() {
+        let mut cache = ImagePlaneCache::default();
+        let image = Arc::new(Surface::new(Rect::new(0, 0, 2, 2)).unwrap());
+        for index in 0..260u64 {
+            let mut key = key();
+            key.fract_x = index;
+            cache.store(
+                Arc::clone(&image),
+                key,
+                0,
+                0,
+                1,
+                1,
+                vec![Pixel::default()],
+                vec![0],
+                vec![0],
+            );
+        }
+        let mut oldest_kept = key();
+        oldest_kept.fract_x = 258;
+        let mut newest = key();
+        newest.fract_x = 259;
+        assert!(cache.has(&image, &oldest_kept));
+        assert!(cache.has(&image, &newest));
+        let mut evicted = key();
+        evicted.fract_x = 257;
+        assert!(!cache.has(&image, &evicted));
     }
 }

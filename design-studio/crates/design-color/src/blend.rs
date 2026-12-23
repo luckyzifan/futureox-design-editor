@@ -167,6 +167,25 @@ pub fn sample_bilinear_texels(p: [Pixel; 4], u: f32, v: f32) -> Pixel {
     out
 }
 
+/// Exact bilinear interpolation for callers that have proved finite colors
+/// and fractions in `[0, 1]`. Certified channels use the native RGBA kernel;
+/// uncertified or exceptional channels keep the exact `bilinear_finite`
+/// expression, including its handling of non-finite values.
+#[inline]
+pub fn sample_bilinear_finite_texels(p: [Pixel; 4], u: f32, v: f32) -> Pixel {
+    let (mut out, mask) = futureox_design_native_accel::bilinear_certified_rgba(p, u, v);
+    if mask == 0xF {
+        return out;
+    }
+    for channel in 0..4 {
+        if (mask & (1u32 << channel)) == 0 {
+            out.0[channel] =
+                crate::sampling::bilinear_finite(p.map(|pixel| pixel.0[channel]), u, v);
+        }
+    }
+    out
+}
+
 pub fn sample_linear_from(x: f64, y: f64, at: impl Fn(i32, i32) -> Pixel) -> Pixel {
     let (x, y) = (x - 0.5, y - 0.5);
     let (fx, fy) = (x.floor(), y.floor());

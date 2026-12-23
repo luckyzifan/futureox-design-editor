@@ -42,3 +42,26 @@ test('complete-line fast path carries exact wire byte counts for CRLF and multib
   for (const byte of input) splitReader.push(Buffer.from([byte]))
   assert.deepEqual(split, frames)
 })
+
+
+test('large split lines release the oversized growth buffer after completion or discard', () => {
+  const line = 'x'.repeat(400 * 1024)
+  const lines = [], errors = []
+  const reader = new JsonLineReader({ maxBytes: 2 * 1024 * 1024, onLine: (value, bytes) => lines.push([value.length, bytes]), onError: (error, kind) => errors.push({ message: error.message, kind }) })
+  const bytes = Buffer.from(line + '\n')
+  reader.push(bytes.subarray(0, 300 * 1024))
+  assert(reader.buffer.length > 256 * 1024)
+  reader.push(bytes.subarray(300 * 1024))
+  assert.deepEqual(lines, [[line.length, line.length]])
+  assert.equal(errors.length, 0)
+  assert(reader.buffer.length <= 64 * 1024)
+
+  const oversized = new JsonLineReader({ maxBytes: 1024 * 1024, onLine: () => assert.fail('unexpected line'), onError: (error, kind) => errors.push({ message: error.message, kind }) })
+  oversized.push(Buffer.alloc(400 * 1024, 97))
+  assert(oversized.buffer.length <= 1024 * 1024)
+  oversized.push(Buffer.alloc(700 * 1024, 97))
+  assert(oversized.discarding)
+  oversized.push(Buffer.from('\n'))
+  assert(oversized.buffer.length <= 64 * 1024)
+  assert.equal(errors.at(-1).kind, 'size')
+})

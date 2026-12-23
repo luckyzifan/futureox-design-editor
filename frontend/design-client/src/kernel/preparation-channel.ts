@@ -162,7 +162,8 @@ export class PreparationChannel {
           (p.boundaryDurationMs === undefined || (Number.isFinite(p.boundaryDurationMs) && p.boundaryDurationMs >= 0 && p.boundaryDurationMs <= 120000))) {
           this.observedBackendCode = p.backendCode
           job.backendCode = p.backendCode; job.boundaryCode = p.boundaryCode
-          this.trace(job, 5, { ...bridgeTiming(p.bridgeBoundaryAt), backendCode: p.backendCode, boundaryCode: p.boundaryCode, ...(p.boundaryDurationMs === undefined ? {} : { boundaryDurationMs: p.boundaryDurationMs }) })
+          if (this.diagnostics?.enabled())
+            this.trace(job, 5, { ...bridgeTiming(p.bridgeBoundaryAt), backendCode: p.backendCode, boundaryCode: p.boundaryCode, ...(p.boundaryDurationMs === undefined ? {} : { boundaryDurationMs: p.boundaryDurationMs }) })
         }
         return
       }
@@ -174,14 +175,16 @@ export class PreparationChannel {
           (fontPayload.faces as number) >= 0 && (fontPayload.faces as number) <= 64 &&
           (fontPayload.dropped as number) >= 0 && (fontPayload.dropped as number) <= 64)
         this.diagnostics?.record('preparation', { count: fontPayload.faces as number, dropped: fontPayload.dropped as number })
-      const geometry = reply.compileStats?.nativeGeometryMs, encode = reply.compileStats?.nativeEncodeMs
-      this.trace(job, 4, {
-        ...bridgeTiming(reply.bridgeBoundaryAt),
-        durationMs: performance.now() - (job.startedAt ?? performance.now()),
-        documentFork: reply.documentFork === true,
-        ...(typeof geometry === 'number' && typeof encode === 'number' && reply.value instanceof Uint8Array ?
-          {nativeGeometryMs: geometry, nativeEncodeMs: encode, scenePacketBytes: reply.value.byteLength} : {}),
-      })
+      if (this.diagnostics?.enabled()) {
+        const geometry = reply.compileStats?.nativeGeometryMs, encode = reply.compileStats?.nativeEncodeMs
+        this.trace(job, 4, {
+          ...bridgeTiming(reply.bridgeBoundaryAt),
+          durationMs: performance.now() - (job.startedAt ?? performance.now()),
+          documentFork: reply.documentFork === true,
+          ...(typeof geometry === 'number' && typeof encode === 'number' && reply.value instanceof Uint8Array ?
+            {nativeGeometryMs: geometry, nativeEncodeMs: encode, scenePacketBytes: reply.value.byteLength} : {}),
+        })
+      }
       this.inFlight.delete(job.id)
       if (PreparationChannel.mutates(job.method)) {
         if (!reply.error && reply.stateReceipt) this.receipts.set(job.lane, reply.stateReceipt)
@@ -291,8 +294,10 @@ export class PreparationChannel {
     // accepts it (both backends still execute one compile at a time).
     if (overlapped && job.terminal && this.hasInFlightOnPort(job.terminal)) job.terminal = undefined
     this.inFlight.set(job.id, job)
-    if (this.diagnostics?.enabled()) job.startedAt = performance.now()
-    this.trace(job, 2, { waitMs: (job.startedAt ?? 0) - (job.queuedAt ?? 0) })
+    if (this.diagnostics?.enabled()) {
+      job.startedAt = performance.now()
+      this.trace(job, 2, { waitMs: (job.startedAt ?? 0) - (job.queuedAt ?? 0) })
+    }
     this.watch(job)
     if((job.terminal===this.terminalPort && !this.terminalReady) ||
         (job.terminal===this.canvasPatchPort && !this.canvasPatchReady) ||

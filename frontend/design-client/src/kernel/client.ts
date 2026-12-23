@@ -571,6 +571,22 @@ function recordDamage(damage: TileDamage) {
 // Keep nativeSerializer for small font-free payloads and serialize larger or
 // embedded-font documents directly with the exact same JSON.stringify codec.
 const NATIVE_SERIALIZER_MAX_NODES = 512
+function hasFewerOwnKeys(value: object, limit: number): boolean {
+  let count = 0
+  for (const key in value) {
+    if (!Object.hasOwn(value, key)) continue
+    if (++count >= limit) return false
+  }
+  return true
+}
+function hasAnyOwnKey(value: object): boolean {
+  for (const key in value) if (Object.hasOwn(value, key)) return true
+  return false
+}
+function allOwnKeys(value: object, predicate: (key: string) => boolean): boolean {
+  for (const key in value) if (Object.hasOwn(value, key) && !predicate(key)) return false
+  return true
+}
 function serializeDocumentForWorker(
   document: DesignDocument,
   serializer?: (value: unknown) => Promise<string>,
@@ -579,7 +595,7 @@ function serializeDocumentForWorker(
   if (prepared !== undefined) return prepared
   if (
     serializer &&
-    Object.keys(document.nodes).length < NATIVE_SERIALIZER_MAX_NODES &&
+    hasFewerOwnKeys(document.nodes, NATIVE_SERIALIZER_MAX_NODES) &&
     (!document.fonts || Object.keys(document.fonts).length === 0)
   ) {
     return serializer(document)
@@ -590,7 +606,7 @@ function serializePatchForWorker(
   patch: ReturnType<typeof documentPatch>,
   serializer?: (value: unknown) => Promise<string>,
 ): string | Promise<string> {
-  if (serializer && Object.keys(patch.nodes).length < NATIVE_SERIALIZER_MAX_NODES) {
+  if (serializer && hasFewerOwnKeys(patch.nodes, NATIVE_SERIALIZER_MAX_NODES)) {
     return serializer(patch)
   }
   return JSON.stringify(patch)
@@ -1418,9 +1434,9 @@ export class KernelClient {
             // Full synchronization establishes actual native source authority
             // once; any partial edit/append keeps the incremental path.
             const completeNativeWorkset = !!nativeSerializer && !interaction && Object.hasOwn(transition.patch.fields, 'pages') &&
-              Object.keys(document.nodes).length > 0 &&
-              Object.keys(snapshot.nodes).every(id => Object.hasOwn(transition.patch.nodes, id)) &&
-              Object.keys(document.nodes).every(id => !!transition.patch.nodes[id])
+              hasAnyOwnKey(document.nodes) &&
+              allOwnKeys(snapshot.nodes, id => Object.hasOwn(transition.patch.nodes, id)) &&
+              allOwnKeys(document.nodes, id => !!transition.patch.nodes[id])
             if (completeNativeWorkset) {
               const encoded = encode()
               serialized = typeof encoded === 'string' ? encoded : await encoded

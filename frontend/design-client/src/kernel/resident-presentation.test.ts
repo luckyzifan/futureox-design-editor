@@ -185,3 +185,23 @@ test('releasing a bitmap pan rejects delayed edge frames without invalidating a 
   expect(tracker.resolve(acknowledgement(settled, initial.view))?.preview).toBe(false)
   expect(tracker.rejectsAcknowledgement(old)).toBe(true)
 })
+
+
+test('claiming a frame does not retire contexts until the display gate commits it', () => {
+  const tracker = new ResidentPresentation()
+  const first = source(), second = { ...source(), epoch: 2 }
+  const firstId = tracker.stage(first)!
+  tracker.resolve(acknowledgement(firstId))
+  const secondId = tracker.stage(second)!
+  const claimed = tracker.claim(acknowledgement(secondId))
+  expect(claimed?.frame.document).toBe(second.document)
+  // Without commit, the older receipt still resolves and the newer claim was
+  // not silently acknowledged.
+  expect(tracker.resolve(acknowledgement(firstId))?.document).toBe(first.document)
+  expect(tracker.resolve(acknowledgement(secondId))?.document).toBe(second.document)
+  // A fresh claim can be committed explicitly and retires the older context.
+  const secondClaim = tracker.claim(acknowledgement(secondId))!
+  tracker.commit(secondClaim)
+  expect(tracker.resolve(acknowledgement(firstId))).toBeUndefined()
+  expect(tracker.resolve(acknowledgement(secondId))?.document).toBe(second.document)
+})

@@ -1576,8 +1576,21 @@ fn small_gaussian_owned(mut out: Surface, weights: &[u32], byte: bool) -> Result
         "small Gaussian support exceeds its tap buffer"
     );
     let max_scan = width.max(height) + 2 * reach;
-    let _scratch = out.reserve_scratch::<Pixel>(max_scan)?;
-    let mut line = vec![Pixel::default(); max_scan];
+    // Byte targets keep one pre-quantized scanline instead of repeating the
+    // same clamp/round conversion inside every tap window; float targets keep
+    // the exact rational scanline. Either path reserves the same scratch
+    // extent it used before.
+    let mut line = Vec::new();
+    let mut line_bytes = Vec::new();
+    let _scratch = if byte {
+        let scratch = out.reserve_scratch::<[u32; 4]>(max_scan)?;
+        line_bytes = vec![[0_u32; 4]; max_scan];
+        scratch
+    } else {
+        let scratch = out.reserve_scratch::<Pixel>(max_scan)?;
+        line = vec![Pixel::default(); max_scan];
+        scratch
+    };
     for horizontal in [true, false] {
         let (lines, len) = if horizontal {
             (height, width)
@@ -1585,7 +1598,11 @@ fn small_gaussian_owned(mut out: Surface, weights: &[u32], byte: bool) -> Result
             (width, height)
         };
         // The shorter pass can inherit samples in its transparent tail.
-        line[len + reach..len + 2 * reach].fill(Pixel::default());
+        if byte {
+            line_bytes[len + reach..len + 2 * reach].fill([0; 4]);
+        } else {
+            line[len + reach..len + 2 * reach].fill(Pixel::default());
+        }
         for scan in 0..lines {
             crate::render_cancellation::checkpoint()?;
             let index = |i| {
@@ -1595,35 +1612,45 @@ fn small_gaussian_owned(mut out: Surface, weights: &[u32], byte: bool) -> Result
                     i * width + scan
                 }
             };
-            for i in 0..len {
-                line[i + reach] = out.pixels[index(i)];
+            if byte {
+                for i in 0..len {
+                    line_bytes[i + reach] = out.pixels[index(i)].0.map(|sample| {
+                        (sample.clamp(0., 1.) * 255.).round_ties_even() as u32
+                    });
+                }
+            } else {
+                for i in 0..len {
+                    line[i + reach] = out.pixels[index(i)];
+                }
             }
             for i in 0..len {
                 let mut result = [0.; 4];
-                for (channel, value) in result.iter_mut().enumerate() {
-                    let samples = line[i..i + 2 * reach + 1]
-                        .iter()
-                        .map(|pixel| pixel.0[channel]);
-                    *value = if let Some(kernel) = &kernel {
-                        let taps = &mut taps[..2 * reach + 1];
-                        for (tap, sample) in taps.iter_mut().zip(samples) {
-                            *tap = sample;
-                        }
-                        kernel.convolve(taps)?
-                    } else {
-                        let sum: u32 = samples
+                if byte {
+                    for (channel, value) in result.iter_mut().enumerate() {
+                        let sum: u32 = line_bytes[i..i + 2 * reach + 1]
+                            .iter()
                             .enumerate()
-                            .map(|(tap, sample)| {
-                                let byte = (sample.clamp(0., 1.) * 255.).round_ties_even() as u32;
-                                byte * weights[tap.abs_diff(reach)]
-                            })
+                            .map(|(tap, bytes)| bytes[channel] * weights[tap.abs_diff(reach)])
                             .sum();
                         let whole = sum / TENT_WEIGHT_SCALE;
                         let remainder = sum % TENT_WEIGHT_SCALE;
                         let up = remainder > TENT_WEIGHT_SCALE / 2
                             || remainder == TENT_WEIGHT_SCALE / 2 && whole & 1 == 1;
-                        (whole + u32::from(up)) as f32 / 255.
-                    };
+                        *value = (whole + u32::from(up)) as f32 / 255.;
+                    }
+                } else if let Some(kernel) = &kernel {
+                    for (channel, value) in result.iter_mut().enumerate() {
+                        let samples = line[i..i + 2 * reach + 1]
+                            .iter()
+                            .map(|pixel| pixel.0[channel]);
+                        let taps = &mut taps[..2 * reach + 1];
+                        for (tap, sample) in taps.iter_mut().zip(samples) {
+                            *tap = sample;
+                        }
+                        *value = kernel.convolve(taps)?;
+                    }
+                } else {
+                    unreachable!("small Gaussian domain is either byte or kernel-backed");
                 }
                 out.pixels[index(i)] = Pixel(result);
             }

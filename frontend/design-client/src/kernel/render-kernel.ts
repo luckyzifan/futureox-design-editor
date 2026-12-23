@@ -331,10 +331,10 @@ export class RenderKernel {
   async compile_gpu_packet(options: string, signal?: AbortSignal) {
     return this.compileOwned(options,signal,(bytes,shared)=>shared?copyScenePacket(bytes):bytes)
   }
-  private async compileOwned<T>(options:string,signal:AbortSignal|undefined,own:(bytes:Uint8Array,shared:boolean)=>T,transport: boolean | ScenePacketTransport = false, sceneConsumer = false, arena?: CurveArenaSlot):Promise<T> {
+  private async compileOwned<T>(options:string,signal:AbortSignal|undefined,own:(bytes:Uint8Array,shared:boolean)=>T,transport: boolean | ScenePacketTransport = false, sceneConsumer = false, arena?: CurveArenaSlot, parsedOptions?: Record<string, unknown>):Promise<T> {
     if (signal?.aborted) throw Error(KERNEL_ERROR_CODES.PREVIEW_CANCELLED)
     const mode = sceneTransport(transport)
-    const renderOptions = JSON.parse(options)
+    const renderOptions = parsedOptions ?? JSON.parse(options)
     const childLists = !!this.preparation && sceneConsumer && renderOptions.gpuAnalyticRegions === true
     // Raw packet consumers keep their original wire format. Only the scene
     // reader that can resolve child-table leases advertises this capability.
@@ -372,10 +372,10 @@ export class RenderKernel {
     if (!current()) throw Error('STALE_PREPARED_PACKET')
     return new PreparedPacket({ lane: this.lane, revision, options, settings }, bytes, current, signal)
   }
-  async prepare_gpu_scene(options: string, signal?: AbortSignal, transport: boolean | ScenePacketTransport = false, arena?: CurveArenaSlot): Promise<PreparedPacket<CompiledScenePacket>> {
+  async prepare_gpu_scene(options: string, signal?: AbortSignal, transport: boolean | ScenePacketTransport = false, arena?: CurveArenaSlot, parsedOptions?: Record<string, unknown>): Promise<PreparedPacket<CompiledScenePacket>> {
     if(this.pendingMutations)throw Error('DOCUMENT_PREPARATION_PENDING')
     const revision=this.revision,settings=this.settings
-    const scene=await this.compileOwned(options,signal,(bytes,shared)=>CompiledScenePacket.from(bytes,shared),transport,true,arena)
+    const scene=await this.compileOwned(options,signal,(bytes,shared)=>CompiledScenePacket.from(bytes,shared),transport,true,arena,parsedOptions)
     const current=()=>revision===this.revision&&!this.pendingMutations&&settings===this.settings
     if(!current())throw Error('STALE_PREPARED_PACKET')
     return new PreparedPacket({lane:this.lane,revision,options,settings},scene,current,signal)
