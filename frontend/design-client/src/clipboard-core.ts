@@ -14,6 +14,8 @@ import {copyProperties,readProperties,pasteProperties,PROPERTY_PREFIX,type Prope
 import {sanitizeDocumentColorsForUnmanaged} from './unmanaged-colors'
 import { utf8ByteLength } from './shared/encoding'
 import { resourceLimits } from './resource-budget'
+import { copyReferencedRasterAssets } from './raster-assets'
+import { filename } from './export-names'
 
 const clipboardLimits=resourceLimits()
 export const MAX_PACKET_BYTES=clipboardLimits.maxClipboardPacketBytes
@@ -148,11 +150,13 @@ export function selectedDocument(
   const content=captureNodeGraph(source,nodeIds)
   if(content.roots.length>rootLimit)throw Error(`Selection exceeds ${rootLimit} roots`)
   const semantics=captureClipboardSemantics(content.document,Object.values(content.nodes),content.roots,{external:true})
-  const document=blank(name);document.schemaVersion=source.schemaVersion
+  const safeName=typeof name==='string'?filename(name):'design'
+  const document=blank(safeName);document.schemaVersion=source.schemaVersion
   document.colorManagement=cloneValue(source.colorManagement);document.rasterProfile=source.rasterProfile
   const includedIds=new Set(Object.keys(content.nodes))
   const mapping=new Map(Object.keys(content.nodes).map(id=>[id,id]))
   const dependencies=Components.importClipboardDependencies(document,content.document,clipboardDependencyNodes(Object.values(content.nodes),semantics),mapping)
+  copyReferencedRasterAssets(document,content.document,[...Object.values(content.nodes),...Object.values(document.nodes)])
   if (remappedSources) {
     for (const [sourceId, exportedId] of dependencies.nodeIds) {
       if (sourceId !== exportedId) remappedSources.set(exportedId, sourceId)

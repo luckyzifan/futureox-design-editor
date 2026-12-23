@@ -8,6 +8,7 @@ import { lstat, mkdir, open, readdir, readFile, realpath, rename, rm, rmdir } fr
 import path from 'node:path'
 import { syncExportDirectory } from './product-export.mjs'
 import { hostResourceLimits } from './resource-budget.mjs'
+import { fileExtension, hasKnownFileExtension } from './save-filename.mjs'
 
 const hostLimits = hostResourceLimits()
 export const MAX_EXPORT_FILE_BYTES = hostLimits.maxExportFileBytes
@@ -165,7 +166,8 @@ export function normalizeSingleExportChoice(filePath, allowedExtensions, default
   }
   let selected = filePath
   let appended = false
-  if (!path.extname(selected)) {
+  const currentExt = fileExtension(selected)
+  if (!currentExt || (!allowedExtensions.has(currentExt) && !hasKnownFileExtension(selected))) {
     selected += `.${defaultExt}`
     appended = true
   } else {
@@ -287,7 +289,7 @@ async function writeAtomicExportFile(target, bytes) {
   }
 }
 
-export async function publishSingleExportFile(choice, bytes) {
+export async function publishSingleExportFile(choice, bytes, { confirmReplace } = {}) {
   const directory = await realpath(choice.directory)
   const directoryInfo = await lstat(directory)
   if (!directoryInfo.isDirectory()) reject('path')
@@ -297,7 +299,14 @@ export async function publishSingleExportFile(choice, bytes) {
   try { existing = await lstat(target) }
   catch (error) { if (error?.code !== 'ENOENT') throw error }
   if (existing && (existing.isSymbolicLink() || !existing.isFile())) reject('path')
-  if (existing && choice.appended) reject('exists')
+  if (existing && choice.appended) {
+    if (typeof confirmReplace !== 'function') reject('exists')
+    if (!(await confirmReplace())) reject('cancelled')
+    existing = null
+    try { existing = await lstat(target) }
+    catch (error) { if (error?.code !== 'ENOENT') throw error }
+    if (existing && (existing.isSymbolicLink() || !existing.isFile())) reject('path')
+  }
   await writeAtomicExportFile(target, bytes)
   await syncExportDirectory(directory)
   return target
