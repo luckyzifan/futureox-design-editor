@@ -9,6 +9,7 @@ import {
   HTML_PREVIEW_FALLBACK_WIDTH,
   HTML_PREVIEW_VIEWPORT_HEIGHT,
   codeExportZip,
+  codeExportZipAsync,
   fitHtmlPreview,
   formatHtmlCssSnippet,
   sandboxedCodePreview,
@@ -23,6 +24,7 @@ export {
   HTML_PREVIEW_FALLBACK_WIDTH,
   HTML_PREVIEW_VIEWPORT_HEIGHT,
   codeExportZip,
+  codeExportZipAsync,
   fitHtmlPreview,
   formatHtmlCssSnippet,
   sandboxedCodePreview,
@@ -53,7 +55,7 @@ export async function exportDesignHtmlZip(
 }> {
   const result = exportDesignCode(doc, { maxNodes: resourceLimits().maxHtmlExportNodes, ...options })
   const filename = sanitizeHtmlZipName(filenameBase)
-  const bytes = codeExportZip(result)
+  const bytes = await codeExportZipAsync(result)
   const desktop = desktopBridge()
   if (desktop?.exportProductFile) {
     const saved = await desktop.exportProductFile({ kind: 'html-zip', filename, bytes })

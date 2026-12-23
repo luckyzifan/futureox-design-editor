@@ -1,3 +1,4 @@
+import { zipOffThread } from './zip-offload'
 import { strToU8, zipSync } from 'fflate'
 import { desktopBridge } from './desktop'
 import { saveSingleExport } from './export-delivery'
@@ -765,8 +766,8 @@ export async function copyDesignTailwindHtml(
   return result
 }
 
-export function tailwindExportZip(result: TailwindExportResult): Uint8Array {
-  return zipSync({
+function tailwindExportFiles(result: TailwindExportResult): Record<string, Uint8Array> {
+  return {
     'index.html': strToU8(result.html),
     'tailwind-classes.json': strToU8(
       JSON.stringify(
@@ -779,7 +780,15 @@ export function tailwindExportZip(result: TailwindExportResult): Uint8Array {
         2,
       ),
     ),
-  })
+  }
+}
+
+export function tailwindExportZip(result: TailwindExportResult): Uint8Array {
+  return zipSync(tailwindExportFiles(result))
+}
+
+export function tailwindExportZipAsync(result: TailwindExportResult): Promise<Uint8Array> {
+  return zipOffThread(tailwindExportFiles(result))
 }
 
 export async function exportDesignTailwindZip(
@@ -798,7 +807,7 @@ export async function exportDesignTailwindZip(
     .replace(/^-+|-+$/g, '')
     .slice(0, 64)
   const filename = `${cleaned || 'design'}-tailwind.zip`
-  const bytes = tailwindExportZip(result)
+  const bytes = await tailwindExportZipAsync(result)
   const desktop = desktopBridge()
   if (desktop?.exportProductFile) {
     const saved = await desktop.exportProductFile({ kind: 'tailwind-zip', filename, bytes })

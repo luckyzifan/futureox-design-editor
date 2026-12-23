@@ -51,14 +51,12 @@ import {
 import { animationPreviewOwner, animationSampleIsValid, type AnimationPreviewOwner } from './animation-preview'
 import {
   decodePngRgba,
-  encodeAnimatedGif,
-  encodeAnimatedPng,
   encodePngFromRgba,
   exportAnimationCss,
   exportAnimationLottieJson,
   exportAnimationSvgSmil,
-  exportPngSequenceZip,
 } from './animation-export'
+import { encodeMotionExport } from './motion-export-client'
 import {
   startOrchestratedPlayback,
   type OrchestratedPlaybackStart,
@@ -1214,6 +1212,7 @@ async function renderMotionFramesWithBlur({
   exportView,
   fps,
   transparent,
+  retainRgbaFrames,
   isCancelled,
 }: {
   client: KernelClient
@@ -1223,6 +1222,7 @@ async function renderMotionFramesWithBlur({
   exportView: ReturnType<typeof fitBounds>
   fps: number
   transparent: boolean
+  retainRgbaFrames: boolean
   isCancelled: () => boolean
 }): Promise<{
   plan: ReturnType<typeof motionClipExportPlan>
@@ -1273,11 +1273,11 @@ async function renderMotionFramesWithBlur({
         subRgba.push(decoded.rgba)
       }
       const accumulated = accumulateRgbaFrames(subRgba, width, height)
-      rgbaFrames.push({ rgba: accumulated, delayMs })
+      if (retainRgbaFrames) rgbaFrames.push({ rgba: accumulated, delayMs })
       pngFrames.push(encodePngFromRgba(accumulated, width, height))
     }
   }
-  return { plan, pngFrames, rgbaFrames: rgbaFrames.length === pngFrames.length ? rgbaFrames : undefined }
+  return { plan, pngFrames, rgbaFrames: retainRgbaFrames && rgbaFrames.length === pngFrames.length ? rgbaFrames : undefined }
 }
 
 export function AnimationPreview({
@@ -1518,47 +1518,23 @@ export function AnimationPreview({
         exportView,
         fps: videoFps,
         transparent,
+        retainRgbaFrames: format !== 'zip',
         isCancelled: () => exportClient.current !== client,
       })
       if (exportClient.current !== client) return
-      let bytes: Uint8Array
-      let mime: string
-      let ext: string
-      if (format === 'zip') {
-        bytes = exportPngSequenceZip({ name: clip.name, fps: rendered.plan.fps, frames: rendered.pngFrames })
-        mime = 'application/zip'
-        ext = '.zip'
-      } else {
-        const delayMs = Math.max(10, Math.round(1000 / Math.max(1, rendered.plan.fps)))
-        const decodedFrames = rendered.rgbaFrames ?? rendered.pngFrames.map((png) => ({
-          rgba: decodePngRgba(png).rgba,
-          delayMs,
-        }))
-        const firstInfo = decodePngRgba(rendered.pngFrames[0])
-        if (format === 'gif') {
-          bytes = encodeAnimatedGif({
-            width: firstInfo.width,
-            height: firstInfo.height,
-            frames: decodedFrames,
-            repeat: clip.repeat === 'once' ? 1 : 0,
-          })
-          mime = 'image/gif'
-          ext = '.gif'
-        } else {
-          bytes = encodeAnimatedPng({
-            width: firstInfo.width,
-            height: firstInfo.height,
-            frames: decodedFrames,
-            plays: clip.repeat === 'once' ? 1 : 0,
-          })
-          mime = 'image/apng'
-          ext = '.png'
-        }
-      }
-      const payload = new Uint8Array(bytes)
-      const blob = new Blob([payload], { type: mime })
+      const encoded = await encodeMotionExport({
+        format,
+        name: clip.name,
+        fps: rendered.plan.fps,
+        repeatOnce: clip.repeat === 'once',
+        pngFrames: rendered.pngFrames,
+        ...(format !== 'zip' && rendered.rgbaFrames ? { rgbaFrames: rendered.rgbaFrames } : {}),
+      })
+      if (exportClient.current !== client) return
+      const { bytes, mime, ext } = encoded
+      const blob = new Blob([bytes as BlobPart], { type: mime })
       const name = motionFileName(clip.name, format)
-      await saveMotionExportBlob(blob, name, mime, ext, payload)
+      await saveMotionExportBlob(blob, name, mime, ext, bytes)
       if (exportClient.current !== client) return
       setAsset({ url: URL.createObjectURL(blob), name })
       setError('')
@@ -1594,6 +1570,7 @@ export function AnimationPreview({
         exportView,
         fps: videoFps,
         transparent: format === 'webm',
+        retainRgbaFrames: false,
         isCancelled: () => exportClient.current !== client,
       })
       if (exportClient.current !== client) return
@@ -2063,6 +2040,7 @@ export function AnimationPanel({
         exportView,
         fps: panelFps,
         transparent: format === 'apng' || format === 'zip' || format === 'webm',
+        retainRgbaFrames: format === 'gif' || format === 'apng',
         isCancelled: () => panelExportClient.current !== client,
       })
       if (panelExportClient.current !== client) return
@@ -2081,41 +2059,23 @@ export function AnimationPanel({
         bytes = encoded.bytes
         mime = encoded.mime
         ext = `.${format}`
-      } else if (format === 'zip') {
-        bytes = exportPngSequenceZip({ name: clip.name, fps: rendered.plan.fps, frames: rendered.pngFrames })
-        mime = 'application/zip'
-        ext = '.zip'
       } else {
-        const delayMs = Math.max(10, Math.round(1000 / Math.max(1, rendered.plan.fps)))
-        const frames = rendered.rgbaFrames ?? rendered.pngFrames.map((png) => ({
-          rgba: decodePngRgba(png).rgba,
-          delayMs,
-        }))
-        const firstInfo = decodePngRgba(rendered.pngFrames[0])
-        if (format === 'gif') {
-          bytes = encodeAnimatedGif({
-            width: firstInfo.width,
-            height: firstInfo.height,
-            frames,
-            repeat: clip.repeat === 'once' ? 1 : 0,
-          })
-          mime = 'image/gif'
-          ext = '.gif'
-        } else {
-          bytes = encodeAnimatedPng({
-            width: firstInfo.width,
-            height: firstInfo.height,
-            frames,
-            plays: clip.repeat === 'once' ? 1 : 0,
-          })
-          mime = 'image/apng'
-          ext = '.png'
-        }
+        const encoded = await encodeMotionExport({
+          format,
+          name: clip.name,
+          fps: rendered.plan.fps,
+          repeatOnce: clip.repeat === 'once',
+          pngFrames: rendered.pngFrames,
+          ...(format !== 'zip' && rendered.rgbaFrames ? { rgbaFrames: rendered.rgbaFrames } : {}),
+        })
+        if (panelExportClient.current !== client) return
+        bytes = encoded.bytes
+        mime = encoded.mime
+        ext = encoded.ext
       }
-      const payload = new Uint8Array(bytes)
-      const blob = new Blob([payload], { type: mime })
+      const blob = new Blob([bytes as BlobPart], { type: mime })
       const name = motionFileName(clip.name, format)
-      await saveMotionExportBlob(blob, name, mime, ext, payload)
+      await saveMotionExportBlob(blob, name, mime, ext, bytes)
     } catch (e) {
       if (panelExportClient.current === client) editor.notify(e instanceof Error ? tr(e.message) : tr(String(e)))
     } finally {
