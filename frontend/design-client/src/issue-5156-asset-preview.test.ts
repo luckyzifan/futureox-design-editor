@@ -169,7 +169,7 @@ describe('Sketch asset preview performance contracts', () => {
     }
   })
 
-  test('Sketch source override inspector data is indexed once with exact legacy semantics', () => {
+  test('Sketch source override inspector indexes exact authored fields and fails closed for malformed metadata', () => {
     const doc = blank('Override index 5156')
     const source = node('frame', 0, 0, 100, 60)
     source.component = { variants: {}, properties: {} }
@@ -196,6 +196,11 @@ describe('Sketch asset preview performance contracts', () => {
     setSketchNodeBinding(malformed, malformedSource, 'sketchOverrideProperties', '{not-json')
     const malformedIndex = sketchSourceDisabledFieldIndex(malformed, malformedSource)
     expect(malformedIndex.inventory).toBeUndefined()
-    expect([...(malformedIndex.all ?? [])].sort()).toEqual(['image', 'isVisible', 'stringValue', 'symbolID'])
+    const allFields = ['effects', 'fillColor', 'fills', 'image', 'isVisible', 'layerStyle',
+      'stringValue', 'strokes', 'symbolID', 'textStyle', 'tintColor']
+    expect([...(malformedIndex.all ?? [])].sort()).toEqual(allFields)
+    expect([...sketchSourceDisabledFields(malformed, malformedSource, 'any-layer')].sort()).toEqual(allFields)
+    expect(index.all).toBeUndefined()
+    expect([...(index.bySourceNode.get(label.id) ?? [])]).toEqual(['stringValue'])
   })
 })
