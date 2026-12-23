@@ -217,14 +217,16 @@ try {
   await key('Escape');await selection();const noSelection=(await stored()).document
   const oldClipboard=await page.evaluate(()=>window.coreDesktop.clipboard.read())
   try{
-    await key('i');await mouse('move',samplePoint);await expect(page.getByTestId('color-sample-label')).toContainText('#F5F5F5')
-    await key('Tab');await expect(page.getByTestId('color-sample-label')).toContainText('rgb(245, 245, 245)')
+    const sampleLabel=page.getByTestId('color-sample-label')
+    await key('i');await mouse('move',samplePoint);await expect(sampleLabel).toHaveText('#F5F5F5')
+    await key('Tab');await expect(sampleLabel).toHaveText('RGB 245 245 245')
     await mouse('click',samplePoint);await expect(canvas).toHaveClass(/canvas-select/)
-    await expect.poll(()=>page.evaluate(async()=>(await window.coreDesktop.clipboard.read()).text)).toBe('rgb(245, 245, 245)')
+    await expect.poll(()=>page.evaluate(async()=>(await window.coreDesktop.clipboard.read()).text)).toBe('RGB 245 245 245')
     assert.deepEqual((await stored()).document,noSelection)
-    await key('i');await mouse('move',samplePoint);await key('Tab');await expect(page.getByTestId('color-sample-label')).toContainText('hsl(0, 0%, 96%)')
-    await key('Tab');await expect(page.getByTestId('color-sample-label')).toContainText('hsb(0, 0%, 96%)')
-    await key('Tab');await expect(page.getByTestId('color-sample-label')).toContainText('#F5F5F5');await key('Escape')
+    await key('i');await mouse('move',samplePoint);await expect(sampleLabel).toHaveText('RGB 245 245 245')
+    await key('Tab');await expect(sampleLabel).toHaveText('HSL 0° 0 96')
+    await key('Tab');await expect(sampleLabel).toHaveText('HSB 0° 0 96')
+    await key('Tab');await expect(sampleLabel).toHaveText('#F5F5F5');await key('Escape')
     checked('unselected eyedropper copies the sampled value to the real clipboard; Tab cycles HEX/RGB/HSL/HSB without document edits')
   }finally{
     if(oldClipboard.status==='ok')await page.evaluate(value=>window.coreDesktop.clipboard.write(value),Object.fromEntries(Object.entries(oldClipboard).filter(([key])=>['text','svg','image','forma'].includes(key))))
