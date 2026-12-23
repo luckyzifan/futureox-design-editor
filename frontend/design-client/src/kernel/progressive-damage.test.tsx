@@ -3201,6 +3201,53 @@ test.each([
     expect(surfaceParts(h.render(edit)).wrapper.props['data-detail-ready']).toBe('false')
   })
 
+test('quick undo/redo releases a preflight and levels the worker again before the next edit', async () => {
+  nativeNavigationHost()
+  vi.stubEnv('VITE_DESIGN_NATIVE_NAVIGATION', '0')
+  worker.dynamicPlan = true
+  const doc = blank()
+  const shape = makeNode('rectangle', 10, 10, 40, 40)
+  doc.nodes[shape.id] = shape
+  doc.pages[0].children = [shape.id]
+  const view = { x: 0, y: 0, zoom: 1 }
+  const size = { width: 768, height: 512 }
+  const seeds = planTiles({ x: 0, y: 0, ...size }, 2).map((tile, i) => ({ ...tile, gpuTile: 1700 + i }))
+  const h = harness(seeds, doc)
+  const interaction = { document: doc, selection: [shape.id], active: false, epoch: 0, control: { current: null }, onReady() {} }
+  let commit!: (event: unknown) => void
+  const subscribeDocumentCommits = (receive: typeof commit) => { commit = receive; return () => {} }
+  const base = { ...size, view, rasterProfile: 'analytic', interaction, subscribeDocumentCommits }
+  h.render(base)
+  await flushRasterWork()
+  const { compositor } = surfaceParts(h.render(base))
+  compositor.props.onPresented({ ...size, view, dpr: 2, interaction: false, ids: seeds.map(tile => tile.gpuTile) },
+    compositor.props.presentation, { client: worker.clients[0], deviceWorkerScope: 1, deviceIncarnation: 1, deviceOwner: 1 })
+  expect(surfaceParts(h.render(base)).wrapper.props['data-detail-ready']).toBe('true')
+
+  const edited = structuredClone(doc)
+  edited.nodes[shape.id].transform[4] += 20
+  const before = worker.calls.length
+  commit!({ document: edited, pageId: doc.pages[0].id, session: 0, kind: 'undo' })
+  expect(worker.calls).toHaveLength(before + 1)
+  expect(worker.calls[before].document).toBe(edited)
+  // Redo returns to the already displayed document before React commits the undo.
+  commit!({ document: doc, pageId: doc.pages[0].id, session: 0, kind: 'redo' })
+  expect(worker.calls).toHaveLength(before + 1)
+  worker.calls[before].resolve()
+  await settleRejected()
+  expect(worker.calls).toHaveLength(before + 2)
+  expect(worker.calls[before + 1].document).toBe(doc)
+  worker.calls[before + 1].resolve()
+  await settleRejected()
+
+  // The next edit snapshots from the leveled document, never the stale undo preflight.
+  const next = structuredClone(doc)
+  next.nodes[shape.id].width = 60
+  commit!({ document: next, pageId: doc.pages[0].id, session: 0, kind: 'edit' })
+  expect(worker.calls).toHaveLength(before + 3)
+  expect(worker.calls[before + 2].document).toBe(next)
+})
+
 test('wholeViewportCommit budget fallback delivers replacement tiles atomically without piecemeal partial exposure', async () => {
   installWebGl()
   vi.stubGlobal('navigator', { gpu: {} })

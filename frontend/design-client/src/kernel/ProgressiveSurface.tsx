@@ -504,6 +504,7 @@ export function ProgressiveSurfaceImpl(
     silentEvicted?: boolean
   } | null>(null)
   const pendingHistorySync = useRef<{ client: KernelClient; silentEvicted: boolean } | null>(null)
+  const pendingReconcileSync = useRef<{ client: KernelClient } | null>(null)
   const lastExactPlanTiles = useRef<{
     pageId: string
     camera: { x: number; y: number; zoom: number }
@@ -532,6 +533,8 @@ export function ProgressiveSurfaceImpl(
     syncDamageState?: NonNullable<typeof pendingLocalizedDamage.current> | null
     bufferedTiles: TileResult[]
     disposed: boolean
+    /** The mailbox turn already dispatched this scene to the worker. */
+    submitted?: boolean
     dispose: () => void
   }
   const preflightSync = useRef<PreflightSync | null>(null)
@@ -1126,6 +1129,10 @@ export function ProgressiveSurfaceImpl(
     }
   }).current
   const damageHandler = useRef((damage: TileDamage) => {
+    // Returning to the already displayed document only levels the worker
+    // scene; its inverse patch damage must not evict those valid residents.
+    if (import.meta.env.VITE_DESIGN_EARLY_AUTHORITATIVE_SYNC !== '0' &&
+        pendingReconcileSync.current?.client === client.current) return
     const local = pendingLocalizedDamage.current
     const matchesLocal = !!local && client.current === local.client &&
       pageOwner.current.scope === local.scope && pageOwner.current.pageId === local.pageId
@@ -1211,6 +1218,7 @@ export function ProgressiveSurfaceImpl(
       preflightSync.current?.dispose()
       preflightSync.current = null
       pendingHistorySync.current = null
+      pendingReconcileSync.current = null
       editHistoryFrame.current = null
       owner.dispose()
       lodSnapshots.clear()
@@ -1410,12 +1418,111 @@ export function ProgressiveSurfaceImpl(
           preflightSync.current || pageOwner.current.scope !== ctx.pageScope || pageOwner.current.pageId !== ctx.pageId) return
       client.current?.prepareStretch(geometry)
     }
+    const scheduleReconcile = (
+      target: SurfaceProps['document'],
+      ctx: typeof preflightContext.current,
+      c: KernelClient,
+    ): PreflightSync => {
+      const reconcileToken = { client: c }
+      pendingReconcileSync.current = reconcileToken
+      const entry: PreflightSync = {
+        kind: 'commit', client: c, doc: target, pageId: ctx.pageId, pageScope: ctx.pageScope,
+        epoch: ctx.presentationEpoch, backend: ctx.backend, rasterProfile: ctx.rasterProfile,
+        renderCamera: { ...ctx.renderCamera }, width: ctx.width, height: ctx.height, dpr: ctx.dpr,
+        syncDamageState: null, bufferedTiles: [], disposed: false, submitted: false,
+        job: Promise.resolve() as unknown as Promise<import('./client').KernelResult>,
+        dispose: () => {
+          entry.disposed = true
+          if (pendingReconcileSync.current === reconcileToken) pendingReconcileSync.current = null
+          for (const tile of entry.bufferedTiles.splice(0)) {
+            tile.bitmap?.close()
+            if (tile.gpuTile) c.releasePresented([tile.gpuTile])
+          }
+        },
+      }
+      entry.job = mailbox.runImmediate(() => !entry.disposed && !latestContext.current.paused && client.current === c, () => {
+        entry.submitted = true
+        lastSubmittedSyncDoc.current = target
+        const clearReconcile = () => {
+          if (pendingReconcileSync.current === reconcileToken) pendingReconcileSync.current = null
+        }
+        const job = c.render(target, {
+          pageId: ctx.pageId, width: Math.ceil(ctx.width * ctx.dpr), height: Math.ceil(ctx.height * ctx.dpr),
+          view: ctx.renderCamera, transparent: false, grid: ctx.grid, checkerboard: ctx.checkerboard,
+          pixelPreview: ctx.pixelPreview || undefined, rasterProfile: ctx.rasterProfile,
+          tileViewport: [], renderIntent: 'canvas',
+          ...(ctx.presentationEpoch === undefined ? {} : {
+            tileOwner: { documentId: target.id, sessionEpoch: ctx.presentationEpoch },
+          }),
+        }, false, ctx.backend, false, false, undefined, tile => {
+          if (entry.disposed) {
+            tile.bitmap?.close()
+            if (tile.gpuTile) c.releasePresented([tile.gpuTile])
+            return
+          }
+          entry.bufferedTiles.push(tile)
+        })
+        job.then(() => {
+          clearReconcile()
+          if (!entry.disposed && client.current === c && syncedDoc.current === null &&
+              lastSubmittedSyncDoc.current === target) syncedDoc.current = target
+        }, () => {
+          clearReconcile()
+          if (client.current === c && lastSubmittedSyncDoc.current === target) lastSubmittedSyncDoc.current = null
+        })
+        return job
+      })
+      const clearToken = () => {
+        if (pendingReconcileSync.current === reconcileToken) pendingReconcileSync.current = null
+        if (preflightSync.current === entry) preflightSync.current = null
+      }
+      void entry.job.then(clearToken, clearToken)
+      return entry
+    }
     const unsubscribe = props.subscribeDocumentCommits(event => {
       const c = client.current, ctx = preflightContext.current
       if (!c || !available(ctx)) return
       const nextDoc = event.document
-      if (event.pageId !== ctx.pageId || nextDoc.id !== ctx.doc.id || event.session !== (ctx.presentationEpoch || 0) ||
-          nextDoc === syncedDoc.current || nextDoc === lastSubmittedSyncDoc.current) return
+      if (event.pageId !== ctx.pageId || nextDoc.id !== ctx.doc.id || event.session !== (ctx.presentationEpoch || 0)) return
+      const pendingPreflight = preflightSync.current
+      if (nextDoc === syncedDoc.current) {
+        const stalePreflight = pendingPreflight && pendingPreflight.doc !== nextDoc ? pendingPreflight : undefined
+        const divergent = !!stalePreflight?.submitted || lastSubmittedSyncDoc.current !== nextDoc
+        if (stalePreflight) {
+          stalePreflight.dispose()
+          if (preflightSync.current === stalePreflight) preflightSync.current = null
+          pendingHistorySync.current = null
+        }
+        if (divergent) {
+          // A fast undo/redo returned to the scene the main thread already
+          // displays while a preflight may have advanced the worker elsewhere.
+          // Drop that result and level the worker back to this exact document.
+          if (pendingPreflight && preflightSync.current === pendingPreflight) {
+            pendingPreflight.dispose()
+            preflightSync.current = null
+          }
+          pendingHistorySync.current = null
+          syncedDoc.current = null
+          lastSubmittedSyncDoc.current = null
+          pendingLocalizedDamage.current = null
+          preflightSync.current = scheduleReconcile(nextDoc, ctx, c)
+        }
+        return
+      }
+      if (nextDoc === lastSubmittedSyncDoc.current) {
+        if (!pendingPreflight || pendingPreflight.doc === nextDoc) return
+        const submitted = !!pendingPreflight.submitted
+        pendingPreflight.dispose()
+        if (preflightSync.current === pendingPreflight) preflightSync.current = null
+        pendingHistorySync.current = null
+        if (submitted) {
+          syncedDoc.current = null
+          lastSubmittedSyncDoc.current = null
+          pendingLocalizedDamage.current = null
+          preflightSync.current = scheduleReconcile(nextDoc, ctx, c)
+        }
+        return
+      }
       preflightSync.current?.dispose()
       preflightSync.current = null
       pendingHistorySync.current = null
@@ -1446,6 +1553,7 @@ export function ProgressiveSurfaceImpl(
             },
           }
           entry.job = mailbox.runImmediate(() => !entry.disposed && !latestContext.current.paused && client.current === c, () => {
+            entry.submitted = true
             pendingHistorySync.current = historyToken
             const clearHistory = () => {
               if (pendingHistorySync.current === historyToken) pendingHistorySync.current = null
@@ -1508,6 +1616,7 @@ export function ProgressiveSurfaceImpl(
         job: Promise.resolve() as unknown as Promise<import('./client').KernelResult>,
         dispose: () => {
           entry.disposed = true
+          if (pendingLocalizedDamage.current === localState) pendingLocalizedDamage.current = null
           if (localState.silentEvicted) setTiles(new Map(tileRef.current))
           for (const tile of bufferedTiles.splice(0)) {
             tile.bitmap?.close()
@@ -1516,6 +1625,7 @@ export function ProgressiveSurfaceImpl(
         },
       }
       entry.job = mailbox.runImmediate(() => !entry.disposed && !latestContext.current.paused && client.current === c, () => {
+        entry.submitted = true
         pendingLocalizedDamage.current = localState
         lastSubmittedSyncDoc.current = nextDoc
         const clearPending = () => {

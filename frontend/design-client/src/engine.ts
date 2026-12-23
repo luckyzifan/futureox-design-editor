@@ -26,7 +26,7 @@ import { multiFramePasteTargets } from './multi-edit'
 import { restoreSketchContainerFit } from './sketch-container-sizing'
 import { prepareLayoutAdd, applyLayoutAdd, prepareLayoutRemove, applyLayoutRemove, layoutCommandAdmission } from './commands/layout-command'
 import { reportPostcommitSubscriberError } from './postcommit-subscriber-error'
-import { SelectionCommandError, directChildInParent, lowestCommonParent, prepareSelectionArrangement, prepareSelectionWrap, configureSelectionWrapper, applySelectionWrap, prepareSelectionUnwrap, applySelectionUnwrap, type SelectionArrangement } from './commands/selection-command'
+import { SelectionCommandError, assertStructuralParent, directChildInParent, lowestCommonParent, prepareSelectionArrangement, prepareSelectionWrap, configureSelectionWrapper, applySelectionWrap, prepareSelectionUnwrap, applySelectionUnwrap, type SelectionArrangement } from './commands/selection-command'
 
 import { absoluteSizing, clearNonLayoutSizing, restoreCanvasDropSizing } from './layout-sizing'
 import { uprightTransformPatches } from './text-transform'
@@ -3167,10 +3167,11 @@ export class Editor {
     const ids = this.topSelection()
     const figma = interfacePreference.getSnapshot().uiMode === 'figma'
     let root = ''
+    const selected: string[] = []
     this.change('创建主组件', (d) => {
       root = Components.createMain(d, ids, this.state.page, figma)
-    })
-    if (this.state.doc.nodes[root]?.component) this.select([root])
+      if (d.nodes[root]?.component) selected.push(root)
+    }, selected)
     return root
   }
   createSelectedComponents(asSet: boolean) {
@@ -3178,7 +3179,7 @@ export class Editor {
     const figma = interfacePreference.getSnapshot().uiMode === 'figma'
     const ids = this.topSelection(true)
     const parents = this.parentMap(doc)
-    let created: string[] = []
+    const selected: string[] = []
     const result = this.change(asSet ? '创建组件集' : '分别创建组件', draft => {
       if (ids.length < 2 || ids.length !== selection.length || ids.some(id => {
         const node = doc.nodes[id]
@@ -3190,7 +3191,7 @@ export class Editor {
       }))
         throw new Error('请选择可编辑且未嵌套在组件中的普通图层')
       const roots = ids.map(id => Components.createMain(draft, [id], page, figma))
-      if (!asSet) { created = roots; return }
+      if (!asSet) { selected.push(...roots); return }
       const set = Components.variantSet(draft, roots, page, undefined, { uiLocale: interfacePreference.getSnapshot().locale })
       const used = new Set<string>()
       for (const id of roots) {
@@ -3200,23 +3201,23 @@ export class Editor {
         used.add(value)
         draft.nodes[id].component!.variants = { 'Property 1': value }
       }
-      created = [set]
-    })
-    if (result.status === 'committed') this.select(created)
+      selected.push(set)
+    }, selected)
     return result
   }
   insertComponent(componentId: string, position?: Point, parent?: string) {
     let id = ''
     const v = this.state.view,
       p = position || { x: (160 - v.x) / v.zoom, y: (140 - v.y) / v.zoom }
+    const selected: string[] = []
     this.change('插入组件实例', (d) => {
       let targetParent = parent ?? autoLayoutInsertionParent(d, this.state.page, p, position ? undefined : this.state.selection)
       if (!targetParent && position) targetParent = Components.findComponentDropHost(d, this.state.page, p)
       id = Components.insertInstance(d, componentId, this.state.page, p, targetParent)
       const set = Components.family(d, componentId)
       if (set) d.nodes[id].name = set.name
-    })
-    if (this.state.doc.nodes[id]?.instance) this.select([id])
+      if (d.nodes[id]?.instance) selected.push(id)
+    }, selected)
     return id
   }
   private isInstanceLocked(id: string | undefined, owner?: string, doc = this.state.doc) {
@@ -4561,6 +4562,15 @@ export class Editor {
   moveDuplication(enabled: boolean, originals: string[]): string[] {
     const transaction = this.transaction
     if (!transaction) return originals
+    if (enabled) {
+      const parents = allParents(transaction.doc)
+      for (const id of originals) {
+        const parent = parents.get(id)
+        if (parent) assertStructuralParent(transaction.doc, parent, parents)
+        if (transaction.doc.nodes[id]?.instanceOrigin)
+          throw new SelectionCommandError('instance_structure', 'Duplicate the complete instance, not a generated internal node')
+      }
+    }
     if (enabled && !transaction.copy) {
       const content = this.copyGraph(originals, transaction.doc)
       let roots: string[] = []
@@ -4887,7 +4897,7 @@ export class Editor {
         if (animated.has(at) || doc.nodes[at].instanceOrigin || (at!==id && doc.nodes[at].instance)) return true
       return false
     })
-    if (!blocked && relocating.length) this.reparentMany(relocating,target)
+    if (!blocked && relocating.length) this.reparentMany(relocating, target, undefined, roots)
     const restore = new Map([...(transaction.placementSizing || []), ...(transaction.flow?.sizing || []), ...(transaction.copy?.flowSizing || [])])
     const copy = transaction.copy && interfacePreference.getSnapshot().uiMode === 'figma' &&
       transaction.copy.roots.some(id => doc.nodes[id]) ? transaction.copy : undefined
