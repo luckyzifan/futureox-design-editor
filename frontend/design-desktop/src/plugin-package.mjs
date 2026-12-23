@@ -49,13 +49,83 @@ const LOCAL_PLUGIN_INSTALL_COPY_CHUNK = 64 * 1024
 // A folder whose watch failed is watched again by the first scan after this long.
 const LOCAL_PLUGIN_WATCH_RETRY_MS = 5_000
 const suffixes = new Set(['js', 'mjs', 'cjs', 'html', 'json', 'css', 'svg'])
+const SKETCH_BUNDLE_MANIFEST_PATH = 'Contents/Sketch/manifest.json'
+
+function isSketchBundleManifestPath(value) {
+  const normalized = String(value).replaceAll('\\', '/')
+  return normalized === SKETCH_BUNDLE_MANIFEST_PATH || normalized.endsWith(`/${SKETCH_BUNDLE_MANIFEST_PATH}`)
+}
+
+/** Select one plugin manifest from folder/archive paths. A unique built Sketch
+ * bundle manifest wins over shallower source manifests; otherwise the single
+ * unique outermost manifest wins. Multiple built bundles or tied outermost
+ * manifests fail closed instead of guessing. */
 export function selectOutermostManifest(paths) {
   const manifests = [...paths].filter(path => path === 'manifest.json' || path.endsWith('/manifest.json'))
     .sort((left, right) => left.split('/').length - right.split('/').length || left.localeCompare(right))
-  const depth = manifests[0]?.split('/').length
+  if (!manifests.length) throw new Error('Plugin archive must contain one manifest.json')
+  const builtSketch = manifests.filter(isSketchBundleManifestPath)
+  if (builtSketch.length > 1) throw new Error('Plugin archive must contain one manifest.json')
+  if (builtSketch.length === 1) return builtSketch[0]
+  const depth = manifests[0].split('/').length
   const outermost = manifests.filter(path => path.split('/').length === depth)
   if (outermost.length !== 1) throw new Error('Plugin archive must contain one manifest.json')
   return outermost[0]
+}
+
+/** Package root directory for a selected manifest: a built Sketch bundle root
+ * (the directory containing Contents/) or the directory holding manifest.json. */
+function pluginRootForManifestPath(manifestPath) {
+  const normalized = String(manifestPath).replaceAll('\\', '/')
+  if (normalized === 'manifest.json' || normalized === SKETCH_BUNDLE_MANIFEST_PATH) return ''
+  if (normalized.endsWith(`/${SKETCH_BUNDLE_MANIFEST_PATH}`))
+    return normalized.slice(0, -(SKETCH_BUNDLE_MANIFEST_PATH.length + 1))
+  if (normalized.endsWith('/manifest.json')) return normalized.slice(0, -'manifest.json'.length - 1)
+  throw new Error('Invalid plugin manifest')
+}
+
+async function resolveSelectedPluginRoot(rootReal, rootRel) {
+  if (!rootRel) return rootReal
+  const selected = await realpath(path.join(rootReal, ...rootRel.split('/')))
+  const rel = path.relative(rootReal, selected)
+  if (!rel || rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel) ||
+      rel.split(path.sep).join('/') !== rootRel) {
+    throw new Error('Plugin folder escapes its selected directory')
+  }
+  const stat = await lstat(selected)
+  if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('Invalid plugin folder')
+  return selected
+}
+
+async function selectLocalPluginFolderRoot(rootReal) {
+  const manifests = []
+  let entriesSeen = 0
+  async function walk(directory, prefix) {
+    const entries = await readdir(directory, { withFileTypes: true })
+    entries.sort((left, right) => left.name.localeCompare(right.name, 'en'))
+    for (const entry of entries) {
+      const name = entry.name
+      if (!name || name === '.' || name === '..' || name === '__proto__' || name === '__MACOSX' || name.startsWith('._') ||
+          /[\\/\u0000-\u001f\u007f]/.test(name)) continue
+      const relative = prefix ? `${prefix}/${name}` : name
+      if (relative.length > 512) throw new Error('Plugin folder contains an invalid path')
+      entriesSeen += 1
+      if (entriesSeen > LOCAL_PLUGIN_INSTALL_FILES) throw new Error('Plugin folder has too many files')
+      const full = path.join(directory, name)
+      const stat = await lstat(full)
+      if (stat.isSymbolicLink()) continue
+      if (stat.isDirectory()) {
+        if (await realpath(full) !== full) continue
+        await walk(full, relative)
+        continue
+      }
+      if (!stat.isFile()) continue
+      if (name === 'manifest.json') manifests.push(relative)
+    }
+  }
+  await walk(rootReal, '')
+  const manifestPath = selectOutermostManifest(manifests)
+  return resolveSelectedPluginRoot(rootReal, pluginRootForManifestPath(manifestPath))
 }
 const sketchSuffixes = new Set(['js', 'mjs', 'cocoascript', 'sketchscript', 'json'])
 const NAMED_UI_LIMIT = 16
@@ -932,6 +1002,7 @@ export async function installLocalPluginFolder(sourcePath, { profileRoot, repair
   try {
     let identity
     let sourceRoot
+    let files
     try {
       const selectedStat = await lstat(sourcePath)
       if (selectedStat.isSymbolicLink() || !selectedStat.isDirectory()) {
@@ -943,7 +1014,19 @@ export async function installLocalPluginFolder(sourcePath, { profileRoot, repair
         throw pluginFolderInstallError('PLUGIN_INSTALL_INVALID', PLUGIN_FOLDER_INSTALL_INVALID_MESSAGE)
       }
       sourceRoot = rootReal
-      identity = await readPluginFolderManifestIdentity(rootReal)
+      const allFiles = await collectPluginInstallFiles(rootReal)
+      const manifestPath = selectOutermostManifest(
+        allFiles.map(file => file.relative)
+          .filter(relative => !relative.split('/').some(part => part === '__MACOSX' || part.startsWith('._'))),
+      )
+      const pluginRootRel = pluginRootForManifestPath(manifestPath)
+      const pluginRoot = await resolveSelectedPluginRoot(rootReal, pluginRootRel)
+      identity = await readPluginFolderManifestIdentity(pluginRoot)
+      const prefix = pluginRootRel ? `${pluginRootRel}/` : ''
+      files = prefix
+        ? allFiles.filter(file => file.relative.startsWith(prefix))
+          .map(file => ({ ...file, relative: file.relative.slice(prefix.length) }))
+        : allFiles
     } catch (error) {
       if (isPluginFolderInstallError(error)) throw error
       throw pluginFolderInstallError('PLUGIN_INSTALL_INVALID', PLUGIN_FOLDER_INSTALL_INVALID_MESSAGE)
@@ -993,13 +1076,6 @@ export async function installLocalPluginFolder(sourcePath, { profileRoot, repair
     }
     if (!pluginFolderName(targetName) || path.basename(targetName) !== targetName) {
       throw pluginFolderInstallError('PLUGIN_INSTALL_FAILED', PLUGIN_FOLDER_INSTALL_FAILED_MESSAGE)
-    }
-    let files
-    try {
-      files = await collectPluginInstallFiles(sourceRoot)
-    } catch (error) {
-      if (isPluginFolderInstallError(error)) throw error
-      throw pluginFolderInstallError('PLUGIN_INSTALL_INVALID', PLUGIN_FOLDER_INSTALL_INVALID_MESSAGE)
     }
     try {
       await mkdir(root, { recursive: true, mode: 0o700 })
@@ -1102,16 +1178,14 @@ function addArchiveInstallFile(files, relative, bytes, executable = false) {
 }
 
 function prepareLocalArchiveInstall(entries, repairSketchCase = false) {
-  const manifests = [...entries.keys()].filter(entry => entry === 'manifest.json' || entry.endsWith('/manifest.json'))
-  if (manifests.length !== 1) throw new Error('Plugin archive must contain one manifest.json')
-  const manifestPath = manifests[0]
+  const manifestPath = selectOutermostManifest(entries.keys())
   const manifestBuf = entries.get(manifestPath)
   if (manifestBuf.length > SKETCH_MANIFEST_SCAN_BYTES || manifestBuf.includes(0)) throw new Error('Invalid plugin manifest')
   let manifestText = manifestBuf.toString('utf8')
   let parsed = parseDeclaredPluginManifest(manifestText, { manifestPath })
   if (!parsed.sketch && manifestBuf.length > PLUGIN_MANIFEST_BYTES) throw new Error('Invalid plugin manifest')
   const archiveRoot = manifestPath.slice(0, -'manifest.json'.length)
-  const sketchBundle = parsed.sketch && (manifestPath === 'Contents/Sketch/manifest.json' || manifestPath.endsWith('/Contents/Sketch/manifest.json'))
+  const sketchBundle = parsed.sketch && isSketchBundleManifestPath(manifestPath)
   const manifestKey = sketchBundle ? 'Contents/Sketch/manifest.json' : 'manifest.json'
   const files = new Map()
   addArchiveInstallFile(files, manifestKey, manifestBuf)
@@ -2238,7 +2312,7 @@ export function createPluginDirectoryHost({ nativePolicyPath = null, nativeStora
     async take(root, options) {
       const repairSketchCase = sketchCaseRepairRequested(options)
       const id = randomUUID()
-      const rootReal = await resolvePackageRoot(root)
+      const rootReal = await selectLocalPluginFolderRoot(await resolvePackageRoot(root))
       const descriptor = await readLocalManifestDescriptor(rootReal)
       const { manifestPath, sketchPrefix, sketchCommandIndex, sketchCommandSubset } = descriptor
       let manifestText = descriptor.manifestText
