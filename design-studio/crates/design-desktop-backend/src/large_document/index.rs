@@ -638,7 +638,30 @@ impl DiskIndex {
             .ok_or_else(|| issue("Unknown source object"))?;
         let bytes = large_json::read_fragment(reader, self.locations[n]).map_err(issue)?;
         let mut entry = decode_stored_entry(&bytes).map_err(issue)?;
+        // `adjust` leaves a span untouched while it ends at or before the edit
+        // start, so an edit that starts at or after the furthest field end
+        // cannot change any field of this record.
+        let mut reach: i128 = entry
+            .fields
+            .iter()
+            .map(|field| field.value.end.max(field.member.end))
+            .max()
+            .map(i128::from)
+            .unwrap_or(0);
         for edit in self.edits.iter().skip(self.generations[n]) {
+            if reach <= i128::from(edit.span.start) {
+                #[cfg(test)]
+                EDIT_SKIPS.with(|skips| skips.set(skips.get() + 1));
+                continue;
+            }
+            if reach >= i128::from(edit.span.end) {
+                reach += i128::from(edit.length) - i128::from(edit.span.len());
+            } else {
+                // The edit straddles the furthest field. The loop below
+                // reports the same error the unfiltered replay did, and this
+                // sentinel is never read afterwards.
+                reach = i128::from(u64::MAX);
+            }
             for field in &mut entry.fields {
                 adjust(&mut field.value, edit.span, edit.length)?;
                 adjust(&mut field.member, edit.span, edit.length)?;
@@ -883,6 +906,13 @@ fn adjust(value: &mut Span, span: Span, length: u64) -> Result<()> {
         ));
     }
     Ok(())
+}
+
+// Edits the filtered replay skipped on this thread. Tests compare it with
+// their own model of the filter.
+#[cfg(test)]
+thread_local! {
+    static EDIT_SKIPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]
@@ -1144,6 +1174,895 @@ mod name_cache_tests {
                     );
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod edit_log_replay_tests {
+    use super::*;
+
+    const ANCHOR: &str = "Source anchor intersects a replaced subtree; reload its working index";
+    /// Generated documents compared by the differential below.
+    const DOCUMENTS: usize = 24_000;
+
+    /// The unfiltered replay, kept verbatim as the oracle of the filtered one.
+    fn reference_entry_from(
+        index: &DiskIndex,
+        n: usize,
+        reader: &mut (impl Read + Seek),
+    ) -> Result<Entry> {
+        let row = index
+            .entries
+            .get(n)
+            .ok_or_else(|| issue("Unknown source object"))?;
+        let bytes = large_json::read_fragment(reader, index.locations[n]).map_err(issue)?;
+        let mut entry = decode_stored_entry(&bytes).map_err(issue)?;
+        for edit in index.edits.iter().skip(index.generations[n]) {
+            for field in &mut entry.fields {
+                adjust(&mut field.value, edit.span, edit.length)?;
+                adjust(&mut field.member, edit.span, edit.length)?;
+            }
+        }
+        entry.span = row.span;
+        entry.member = row.member;
+        entry.parent = row.parent;
+        entry.depth = row.depth;
+        entry.name = row.name.clone();
+        Ok(entry)
+    }
+    struct Directory(PathBuf);
+    impl Directory {
+        fn new() -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let p = std::env::temp_dir().join(format!(
+                "futureox-index-replay-{}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir(&p).unwrap();
+            Self(p)
+        }
+    }
+    impl Drop for Directory {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// Every identity and field span as plain values; `Entry` derives no
+    /// `PartialEq`.
+    type Shape = (
+        String,
+        String,
+        String,
+        Option<usize>,
+        usize,
+        Span,
+        Span,
+        Vec<(String, Span, Span)>,
+    );
+    fn shape(entry: &Entry) -> Shape {
+        (
+            entry.id.clone(),
+            entry.name.clone(),
+            entry.kind.clone(),
+            entry.parent,
+            entry.depth,
+            entry.member,
+            entry.span,
+            entry
+                .fields
+                .iter()
+                .map(|field| (field.key.clone(), field.member, field.value))
+                .collect(),
+        )
+    }
+
+    /// What the corpus reached, counted by a model of the filtered replay.
+    #[derive(Default)]
+    struct Replays {
+        reads: usize,
+        /// Reads of a record without fields.
+        fieldless: usize,
+        /// Reads of a record with nothing left to replay.
+        empty_log: usize,
+        edits: usize,
+        skipped: usize,
+        /// Skips of an edit that starts exactly at the furthest field end.
+        skipped_at_reach: usize,
+        touched: usize,
+        /// Touching edits that end exactly at the furthest field end.
+        touched_at_reach: usize,
+        straddled: usize,
+        /// Touching edits, or failures, that follow a skipped edit.
+        skip_then_touch: usize,
+        skip_then_error: usize,
+        /// Reads whose last edit was skipped.
+        skip_to_the_end: usize,
+        anchor_errors: usize,
+        other_errors: usize,
+    }
+
+    /// The filtered replay with every branch counted. The counts describe the
+    /// corpus only while this agrees with `entry_from`, which each comparison
+    /// asserts.
+    fn model_entry_from(
+        index: &DiskIndex,
+        n: usize,
+        reader: &mut (impl Read + Seek),
+        replays: &mut Replays,
+    ) -> Result<Entry> {
+        let bytes = large_json::read_fragment(reader, index.locations[n]).map_err(issue)?;
+        let mut entry = decode_stored_entry(&bytes).map_err(issue)?;
+        replays.reads += 1;
+        replays.fieldless += usize::from(entry.fields.is_empty());
+        let mut reach: i128 = entry
+            .fields
+            .iter()
+            .map(|field| field.value.end.max(field.member.end))
+            .max()
+            .map(i128::from)
+            .unwrap_or(0);
+        let (mut skipped_any, mut trailing_skip, mut offered) = (false, false, 0);
+        for edit in index.edits.iter().skip(index.generations[n]) {
+            offered += 1;
+            replays.edits += 1;
+            if reach <= i128::from(edit.span.start) {
+                replays.skipped += 1;
+                replays.skipped_at_reach += usize::from(reach == i128::from(edit.span.start));
+                skipped_any = true;
+                trailing_skip = true;
+                continue;
+            }
+            replays.touched += 1;
+            replays.touched_at_reach += usize::from(reach == i128::from(edit.span.end));
+            replays.straddled += usize::from(reach < i128::from(edit.span.end));
+            replays.skip_then_touch += usize::from(skipped_any);
+            if reach >= i128::from(edit.span.end) {
+                reach += i128::from(edit.length) - i128::from(edit.span.len());
+            } else {
+                reach = i128::from(u64::MAX);
+            }
+            trailing_skip = false;
+            let replayed = entry.fields.iter_mut().try_for_each(|field| {
+                adjust(&mut field.value, edit.span, edit.length)?;
+                adjust(&mut field.member, edit.span, edit.length)
+            });
+            if let Err(error) = replayed {
+                replays.skip_then_error += usize::from(skipped_any);
+                if error.message == ANCHOR {
+                    replays.anchor_errors += 1;
+                } else {
+                    replays.other_errors += 1;
+                }
+                return Err(error);
+            }
+        }
+        replays.empty_log += usize::from(offered == 0);
+        replays.skip_to_the_end += usize::from(trailing_skip);
+        let row = &index.entries[n];
+        entry.span = row.span;
+        entry.member = row.member;
+        entry.parent = row.parent;
+        entry.depth = row.depth;
+        entry.name = row.name.clone();
+        Ok(entry)
+    }
+
+    /// Every record of the index: production, reference and model must agree
+    /// span by span and on the exact error, and production must skip exactly
+    /// the edits its model skips.
+    fn compare(index: &DiskIndex, directory: &Path, replays: &mut Replays) {
+        let skipped = EDIT_SKIPS.with(|skips| skips.replace(0));
+        let modeled = replays.skipped;
+        let mut records = index.records(directory).unwrap();
+        // The same reader serves both, as one `Records` serves every record.
+        let mut readers = index.records(directory).unwrap();
+        for n in 0..index.entries.len() {
+            let production = records.entry(n);
+            let reference = match &mut readers.reader {
+                RecordReader::File(file) => reference_entry_from(index, n, file),
+                RecordReader::Memory(cursor) => reference_entry_from(index, n, cursor),
+            };
+            let model = match &mut readers.reader {
+                RecordReader::File(file) => model_entry_from(index, n, file, replays),
+                RecordReader::Memory(cursor) => model_entry_from(index, n, cursor, replays),
+            };
+            assert_eq!(
+                production.as_ref().map(shape),
+                reference.as_ref().map(shape),
+                "record {n}: the filtered replay differs from the unfiltered one"
+            );
+            assert_eq!(
+                production.as_ref().map(shape),
+                model.as_ref().map(shape),
+                "record {n}: the filtered replay differs from its model"
+            );
+            assert_eq!(
+                production.as_ref().err(),
+                reference.as_ref().err(),
+                "record {n}: the error differs from the unfiltered replay"
+            );
+            assert_eq!(
+                production.as_ref().err(),
+                model.as_ref().err(),
+                "record {n}: the error differs from the model"
+            );
+        }
+        let skips = EDIT_SKIPS.with(|skips| skips.replace(0));
+        assert_eq!(
+            skips - skipped,
+            replays.skipped - modeled,
+            "production skipped another number of edits than the model"
+        );
+    }
+
+    /// Deterministic SplitMix64: the corpus is a fixed function of its seed.
+    struct Rng(u64);
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+        /// `bound` is at least one.
+        fn below(&mut self, bound: u64) -> u64 {
+            self.next() % bound
+        }
+        fn between(&mut self, low: u64, high: u64) -> u64 {
+            low + self.below(high - low + 1)
+        }
+        fn letter(&mut self) -> char {
+            (b'a' + self.below(26) as u8) as char
+        }
+    }
+
+    /// A sub-range of `span`, the empty ones at either end included.
+    fn within(rng: &mut Rng, span: Span) -> Span {
+        let start = rng.between(span.start, span.end);
+        Span {
+            start,
+            end: rng.between(start, span.end),
+        }
+    }
+    /// A point strictly inside `span`.
+    fn inside(rng: &mut Rng, span: Span) -> u64 {
+        rng.between(span.start + 1, span.end - 1)
+    }
+    /// Replacement bytes; only their length reaches the index.
+    fn filler(length: u64) -> Vec<u8> {
+        vec![b'x'; length as usize]
+    }
+
+    /// A same-size, shorter, longer or empty replacement.
+    fn length(rng: &mut Rng, replaced: u64) -> u64 {
+        match rng.below(8) {
+            0 => 0,
+            1..=3 => replaced,
+            4..=5 => rng.between(0, replaced),
+            _ => replaced + rng.between(1, 40),
+        }
+    }
+    /// Random JSON whitespace.
+    fn padding(rng: &mut Rng, text: &mut String) {
+        for _ in 0..rng.below(7) {
+            text.push([' ', '\n', '\t', '\r'][rng.below(4) as usize]);
+        }
+    }
+    fn shifted(span: Span, by: u64) -> Span {
+        Span {
+            start: span.start + by,
+            end: span.end + by,
+        }
+    }
+
+    /// The member and value of each field, and the whitespace before it.
+    #[derive(Clone, Debug)]
+    struct Object {
+        fields: Vec<(Span, Span)>,
+        gaps: Vec<Span>,
+    }
+    /// `{`, then `count` uniquely keyed string members with random whitespace,
+    /// key lengths and value lengths. Spans are relative to the `{`.
+    fn object(rng: &mut Rng, count: usize) -> (String, Object) {
+        let mut text = String::from("{");
+        let mut gaps = Vec::new();
+        let mut fields = Vec::new();
+        for i in 0..count {
+            if i > 0 {
+                text.push(',');
+            }
+            let from = text.len() as u64;
+            padding(rng, &mut text);
+            gaps.push(Span {
+                start: from,
+                end: text.len() as u64,
+            });
+            let member = text.len() as u64;
+            text.push_str(&format!("\"k{i}"));
+            for _ in 0..rng.below(6) {
+                text.push(rng.letter());
+            }
+            text.push_str("\":");
+            padding(rng, &mut text);
+            let value = text.len() as u64;
+            text.push('"');
+            for _ in 0..rng.below(81) {
+                text.push(rng.letter());
+            }
+            text.push('"');
+            fields.push((
+                Span {
+                    start: member,
+                    end: text.len() as u64,
+                },
+                Span {
+                    start: value,
+                    end: text.len() as u64,
+                },
+            ));
+        }
+        let from = text.len() as u64;
+        padding(rng, &mut text);
+        gaps.push(Span {
+            start: from,
+            end: text.len() as u64,
+        });
+        text.push('}');
+        (text, Object { fields, gaps })
+    }
+
+    /// A root whose first and last fields are strings of `strings.0..=strings.1`
+    /// letters, so that edits can sit before or after every item between them.
+    struct Source {
+        text: String,
+        head: Span,
+        tail: Span,
+        items: Vec<Object>,
+    }
+    fn source(
+        rng: &mut Rng,
+        count: usize,
+        fields: impl Fn(&mut Rng) -> usize,
+        strings: (u64, u64),
+    ) -> Source {
+        let mut text = String::from("{\"head\":\"");
+        let head = text.len() as u64;
+        for _ in 0..rng.between(strings.0, strings.1) {
+            text.push(rng.letter());
+        }
+        let head = Span {
+            start: head,
+            end: text.len() as u64,
+        };
+        text.push_str("\",\"layers\":[");
+        let mut items = Vec::new();
+        for i in 0..count {
+            if i > 0 {
+                text.push(',');
+            }
+            padding(rng, &mut text);
+            let at = text.len() as u64;
+            let count = fields(rng);
+            let (item, layout) = object(rng, count);
+            text.push_str(&item);
+            items.push(Object {
+                fields: layout
+                    .fields
+                    .iter()
+                    .map(|(member, value)| (shifted(*member, at), shifted(*value, at)))
+                    .collect(),
+                gaps: layout.gaps.iter().map(|gap| shifted(*gap, at)).collect(),
+            });
+        }
+        text.push_str("],\"tail\":\"");
+        let tail = text.len() as u64;
+        for _ in 0..rng.between(strings.0, strings.1) {
+            text.push(rng.letter());
+        }
+        let tail = Span {
+            start: tail,
+            end: text.len() as u64,
+        };
+        text.push_str("\"}");
+        Source {
+            text,
+            head,
+            tail,
+            items,
+        }
+    }
+
+    /// What the generator tracks of the current document.
+    struct Layout {
+        head: Span,
+        tail: Span,
+        /// The item whose fields are edited, or `None` once a straddling
+        /// edit made every later read of its record fail.
+        target: Option<Object>,
+    }
+
+    /// Moves every tracked span with the same `adjust` the index used.
+    fn moved(layout: &mut Layout, span: Span, length: u64) {
+        for tracked in [&mut layout.head, &mut layout.tail] {
+            moved_by(tracked, span, length);
+        }
+        if let Some(target) = &mut layout.target {
+            for (member, value) in &mut target.fields {
+                moved_by(member, span, length);
+                moved_by(value, span, length);
+            }
+            for gap in &mut target.gaps {
+                moved_by(gap, span, length);
+            }
+        }
+    }
+    fn moved_by(tracked: &mut Span, span: Span, length: u64) {
+        adjust(tracked, span, length).unwrap_or_else(|error| {
+            panic!("{error}; tracked {tracked:?} edit {span:?} length {length}")
+        })
+    }
+
+    /// Applies one scalar edit through the public API and moves the tracked
+    /// spans as the index moved its rows.
+    fn scalar(index: &mut DiskIndex, layout: &mut Layout, span: Span, length: u64) {
+        index.scalar_edit(span, &filler(length)).unwrap();
+        moved(layout, span, length);
+    }
+
+    /// An edit far outside the document, up to the last byte offset.
+    fn far(rng: &mut Rng) -> (Span, u64, bool) {
+        let (start, room) = match rng.below(4) {
+            0 => (large_json::MAX_SOURCE_OFFSET + 1, 64),
+            1 => (1 << 62, 64),
+            2 => (u64::MAX - 64, 64),
+            _ => (u64::MAX, 0),
+        };
+        let span = Span {
+            start,
+            end: start + rng.below(room + 1),
+        };
+        // It can only grow the index size, which then stays at least the
+        // document size that later edits subtract from.
+        let length = span.len() + rng.below(65);
+        (span, length, false)
+    }
+
+    /// A point of a field where an edit that starts or ends there cuts its
+    /// value: inside the key, or inside a value of at least two bytes.
+    fn crossing(rng: &mut Rng, (member, value): (Span, Span)) -> u64 {
+        if value.len() >= 2 && rng.below(2) == 0 {
+            inside(rng, value)
+        } else {
+            rng.between(member.start + 1, value.start - 1)
+        }
+    }
+
+    /// From the leading whitespace into the first field, from inside a field
+    /// past the next one or into the trailing whitespace, or from inside one
+    /// field into a later one. The row contains the edit, so the index
+    /// accepts it, and the record can then no longer be replayed.
+    fn straddle(rng: &mut Rng, row: Span, item: &Object) -> (Span, u64, bool) {
+        let first = item.fields[0];
+        let last = *item.fields.last().unwrap();
+        let room = last.0.end < row.end - 1;
+        let past_first = first.0.end < last.0.end || room;
+        let later = item.fields.len() > 1;
+        let variants = 2 + usize::from(past_first) + usize::from(room) + usize::from(later);
+        let (start, end) = match rng.below(variants as u64) {
+            0 if past_first => (
+                crossing(rng, first),
+                rng.between(first.0.end + 1, row.end - 1),
+            ),
+            1 if room => (
+                crossing(rng, last),
+                rng.between(last.0.end + 1, row.end - 1),
+            ),
+            2 if later => {
+                let i = rng.below(item.fields.len() as u64 - 1) as usize;
+                let j = rng.between(i as u64 + 1, item.fields.len() as u64 - 1) as usize;
+                (crossing(rng, item.fields[i]), crossing(rng, item.fields[j]))
+            }
+            _ => (
+                rng.between(row.start + 1, first.0.start),
+                rng.between(first.1.start + 1, row.end - 1),
+            ),
+        };
+        let span = Span { start, end };
+        (span, length(rng, span.len()), true)
+    }
+
+    /// Picks the next edit for the edited item: before it, after it, far
+    /// outside the document, inside one of its fields or gaps, exactly on a
+    /// boundary, or straddling.
+    fn choose(
+        rng: &mut Rng,
+        index: &DiskIndex,
+        layout: &Layout,
+        target: usize,
+    ) -> (Span, u64, bool) {
+        let row = index.entries[target].span;
+        let Layout { head, tail, target } = layout;
+        let Some(item) = target else {
+            return match rng.below(3) {
+                0 => {
+                    let span = within(rng, *head);
+                    (span, length(rng, span.len()), false)
+                }
+                1 => {
+                    let span = within(rng, *tail);
+                    (span, length(rng, span.len()), false)
+                }
+                _ => far(rng),
+            };
+        };
+        let empty = item.fields.is_empty();
+        match rng.below(26) {
+            0..=4 => {
+                let span = within(rng, *head);
+                (span, length(rng, span.len()), false)
+            }
+            5..=9 => {
+                let span = within(rng, *tail);
+                (span, length(rng, span.len()), false)
+            }
+            10..=11 => far(rng),
+            // A whole field value, or part of its content.
+            12..=17 if !empty => {
+                let (_, value) = item.fields[rng.below(item.fields.len() as u64) as usize];
+                let whole = value.len() < 3 || rng.below(2) == 0;
+                let span = if whole {
+                    value
+                } else {
+                    within(
+                        rng,
+                        Span {
+                            start: value.start + 1,
+                            end: value.end - 1,
+                        },
+                    )
+                };
+                let size = length(rng, span.len());
+                // A value is never empty.
+                (span, if whole { size.max(1) } else { size }, false)
+            }
+            18..=21 => {
+                let gap = item.gaps[rng.below(item.gaps.len() as u64) as usize];
+                let span = within(rng, gap);
+                (span, length(rng, span.len()), false)
+            }
+            22..=23 if !empty => straddle(rng, row, item),
+            // Starts exactly at the furthest field end, in the whitespace
+            // before the closing brace or in bytes inserted before it.
+            24 if !empty => {
+                let last = item.fields.last().unwrap().0;
+                let gap = *item.gaps.last().unwrap();
+                let until = if gap.start == last.end {
+                    gap.end
+                } else {
+                    gap.start
+                };
+                let span = Span {
+                    start: last.end,
+                    end: rng.between(last.end, until),
+                };
+                (span, length(rng, span.len()), false)
+            }
+            // Ends exactly at the furthest field end, starting inside it.
+            25 if !empty => {
+                let value = item.fields.last().unwrap().1;
+                let span = Span {
+                    start: rng.between(value.start, value.end - 1),
+                    end: value.end,
+                };
+                (span, length(rng, span.len()).max(1), false)
+            }
+            // Ends exactly where the first field begins, in the whitespace
+            // after the opening brace or in bytes inserted after it.
+            _ => {
+                let gap = item.gaps[0];
+                let first = item
+                    .fields
+                    .first()
+                    .map_or(gap.end, |(member, _)| member.start);
+                let from = if gap.end == first { gap.start } else { gap.end };
+                let span = Span {
+                    start: rng.between(from, first),
+                    end: first,
+                };
+                (span, length(rng, span.len()), false)
+            }
+        }
+    }
+
+    /// The corpus labels an edit by where the generator believes the document
+    /// is. Check that belief against the row the index itself maintains, and
+    /// that no tracked span was cut.
+    fn consistent(index: &DiskIndex, layout: &Layout, target: usize) {
+        let row = index.entries[target].span;
+        assert!(layout.head.start <= layout.head.end, "head reversed");
+        assert!(layout.tail.start <= layout.tail.end, "tail reversed");
+        assert!(layout.head.end <= row.start, "head overlaps the target");
+        assert!(row.end <= layout.tail.start, "tail overlaps the target");
+        if let Some(item) = &layout.target {
+            assert!(row.start < item.gaps[0].start, "first gap outside the row");
+            assert!(
+                item.gaps.last().unwrap().end <= row.end - 1,
+                "trailing gap crosses the closing brace"
+            );
+            for (gap, (member, value)) in item.gaps.iter().zip(&item.fields) {
+                assert!(gap.end <= member.start, "gap crosses into its field");
+                assert!(member.start < value.start, "value starts before its member");
+                assert!(
+                    value.end == member.end,
+                    "member does not end with its value"
+                );
+                assert!(row.start < member.start, "field starts outside the row");
+                assert!(member.end < row.end, "field ends outside the row");
+            }
+            for (field, gap) in item.fields.iter().zip(&item.gaps[1..]) {
+                assert!(
+                    gap.start >= field.0.end,
+                    "gap crosses into the field before it"
+                );
+            }
+        }
+    }
+
+    /// Applies the next edit through the public API. Returns whether it
+    /// straddled the edited item, whose record can then no longer be read.
+    fn edit(rng: &mut Rng, index: &mut DiskIndex, layout: &mut Layout, target: usize) -> bool {
+        let (span, length, straddled) = choose(rng, index, layout, target);
+        let bytes = filler(length);
+        if straddled {
+            index.scalar_edit(span, &bytes).unwrap();
+            layout.target = None;
+            moved(layout, span, length);
+        } else {
+            scalar(index, layout, span, length);
+        }
+        straddled
+    }
+
+    /// Rewrites an item through the public API; its record then restarts
+    /// from the current generation.
+    fn branch(
+        rng: &mut Rng,
+        index: &DiskIndex,
+        layout: &mut Layout,
+        directory: &Path,
+        target: usize,
+        row: usize,
+    ) -> DiskIndex {
+        let from = index.entries[row].span;
+        let count = rng.below(13) as usize;
+        let (text, item) = object(rng, count);
+        let index = index
+            .replace_branch(row, text.as_bytes(), directory)
+            .unwrap();
+        // The fields of a replaced item lie inside the replaced range.
+        let own = row == target;
+        if own {
+            layout.target = None;
+        }
+        moved(layout, from, text.len() as u64);
+        if own {
+            layout.target = Some(Object {
+                fields: item
+                    .fields
+                    .iter()
+                    .map(|(member, value)| {
+                        (shifted(*member, from.start), shifted(*value, from.start))
+                    })
+                    .collect(),
+                gaps: item
+                    .gaps
+                    .iter()
+                    .map(|gap| shifted(*gap, from.start))
+                    .collect(),
+            });
+        }
+        index
+    }
+
+    /// 1..=3000 edits: most logs are short, one in twenty runs far.
+    fn log_length(rng: &mut Rng) -> u64 {
+        match rng.below(100) {
+            0..=69 => rng.between(1, 128),
+            70..=94 => rng.between(129, 1024),
+            _ => rng.between(1025, 3000),
+        }
+    }
+
+    #[test]
+    fn filtered_replay_matches_the_unfiltered_one_over_random_edit_logs() {
+        let d = Directory::new();
+        let mut rng = Rng(0x1223_2026_ED17_10C5);
+        let mut replays = Replays::default();
+        let (mut logs, mut edits, mut branches, mut straddled) = (0, 0, 0, 0);
+        for _ in 0..DOCUMENTS {
+            let items = 1 + rng.below(3) as usize;
+            let source = source(&mut rng, items, |rng| rng.below(13) as usize, (64, 400));
+            let mut remaining = 1 << 20;
+            let mut index =
+                DiskIndex::build_in_memory(source.text.as_bytes(), 1 << 20, &mut remaining)
+                    .unwrap();
+            let target = 1 + rng.below(items as u64) as usize;
+            let mut layout = Layout {
+                head: source.head,
+                tail: source.tail,
+                target: Some(source.items[target - 1].clone()),
+            };
+            compare(&index, &d.0, &mut replays);
+            consistent(&index, &layout, target);
+            let count = log_length(&mut rng);
+            logs += 1;
+            let branch_at = (rng.below(30) == 0).then(|| rng.below(count) as usize);
+            for at in 0..count as usize {
+                if branch_at == Some(at) {
+                    let row = 1 + rng.below(items as u64) as usize;
+                    index = branch(&mut rng, &index, &mut layout, &d.0, target, row);
+                    branches += 1;
+                } else {
+                    edits += 1;
+                    straddled += usize::from(edit(&mut rng, &mut index, &mut layout, target));
+                }
+                consistent(&index, &layout, target);
+                // Logs of at most 32 edits are compared after every edit,
+                // longer ones every quarter; every log is compared at the end.
+                if count <= 32 || (at + 1) * 4 % count as usize == 0 {
+                    compare(&index, &d.0, &mut replays);
+                }
+            }
+            compare(&index, &d.0, &mut replays);
+        }
+        let Replays {
+            reads,
+            fieldless,
+            empty_log,
+            edits: offered,
+            skipped,
+            skipped_at_reach,
+            touched,
+            touched_at_reach,
+            straddled: straddle_branches,
+            skip_then_touch,
+            skip_then_error,
+            skip_to_the_end,
+            anchor_errors,
+            other_errors,
+        } = replays;
+        println!(
+            "documents={logs} edits={edits} branches={branches} straddled={straddled} reads={reads} \
+             fieldless={fieldless} empty_log={empty_log} offered={offered} skipped={skipped} \
+             skipped_at_reach={skipped_at_reach} touched={touched} touched_at_reach={touched_at_reach} \
+             straddled_edits={straddle_branches} skip_then_touch={skip_then_touch} \
+             skip_then_error={skip_then_error} skip_to_the_end={skip_to_the_end} \
+             anchor_errors={anchor_errors} other_errors={other_errors}"
+        );
+        for (reached, count) in [
+            ("a fieldless record", fieldless),
+            ("an empty edit log", empty_log),
+            ("a skipped edit", skipped),
+            ("a skip exactly at the furthest field end", skipped_at_reach),
+            ("a touching edit", touched),
+            (
+                "a touch ending exactly at the furthest field end",
+                touched_at_reach,
+            ),
+            ("a straddling edit", straddle_branches),
+            ("a touch after a skip", skip_then_touch),
+            ("a failure after a skip", skip_then_error),
+            ("a read ending on a skip", skip_to_the_end),
+            ("an anchor failure", anchor_errors),
+        ] {
+            assert!(count > 0, "the corpus never reached {reached}");
+        }
+        assert_eq!(logs, DOCUMENTS);
+    }
+
+    /// The first `count` item records through each replay, as one value so
+    /// the compiler cannot drop the work.
+    fn unfiltered(index: &DiskIndex, reader: &mut (impl Read + Seek), count: usize) -> u64 {
+        (1..=count)
+            .map(|n| fingerprint(&reference_entry_from(index, n, reader).unwrap()))
+            .fold(0, |sum, bits| sum.rotate_left(1) ^ bits)
+    }
+    fn filtered(records: &mut Records, count: usize) -> u64 {
+        (1..=count)
+            .map(|n| fingerprint(&records.entry(n).unwrap()))
+            .fold(0, |sum, bits| sum.rotate_left(1) ^ bits)
+    }
+    fn fingerprint(entry: &Entry) -> u64 {
+        entry
+            .fields
+            .iter()
+            .map(|field| field.value.start ^ field.value.end.rotate_left(17))
+            .fold(0u64, |sum, bits| sum.rotate_left(1) ^ bits)
+    }
+
+    #[test]
+    #[ignore = "local in-process replay measurement on a synthetic index; not an acceptance number"]
+    fn actual_edit_log_replay_timing() {
+        const EARLY: usize = 128;
+        const EDITS: usize = 2000;
+        const ROUNDS: usize = 24;
+        let d = Directory::new();
+        for before in [true, false] {
+            let mut rng = Rng(0x1223_2026);
+            let source = source(&mut rng, EARLY, |_| 8, (400_000, 400_000));
+            let mut remaining = 64 << 20;
+            let mut index =
+                DiskIndex::build_in_memory(source.text.as_bytes(), 256 << 20, &mut remaining)
+                    .unwrap();
+            let mut layout = Layout {
+                head: source.head,
+                tail: source.tail,
+                target: None,
+            };
+            for _ in 0..EDITS {
+                let tracked = if before { layout.head } else { layout.tail };
+                let start = rng.between(tracked.start, tracked.end - 33);
+                let span = Span {
+                    start,
+                    end: rng.between(start + 1, start + 33),
+                };
+                scalar(&mut index, &mut layout, span, rng.below(65));
+            }
+            // [unfiltered, filtered]; the two sides alternate who goes first.
+            let mut seconds: [Vec<f64>; 2] =
+                [Vec::with_capacity(ROUNDS), Vec::with_capacity(ROUNDS)];
+            let mut fingerprints = [0u64; 2];
+            for round in 0..ROUNDS + 3 {
+                let mut taken = [0.0; 2];
+                for side in if round % 2 == 0 { [0, 1] } else { [1, 0] } {
+                    let started = std::time::Instant::now();
+                    let sum = if side == 0 {
+                        let mut readers = index.records(&d.0).unwrap();
+                        match &mut readers.reader {
+                            RecordReader::File(file) => unfiltered(&index, file, EARLY),
+                            RecordReader::Memory(cursor) => unfiltered(&index, cursor, EARLY),
+                        }
+                    } else {
+                        filtered(&mut index.records(&d.0).unwrap(), EARLY)
+                    };
+                    std::hint::black_box(sum);
+                    taken[side] = started.elapsed().as_secs_f64();
+                    fingerprints[side] ^= sum;
+                }
+                if round >= 3 {
+                    for side in 0..2 {
+                        seconds[side].push(taken[side]);
+                    }
+                }
+            }
+            assert_eq!(fingerprints[0], fingerprints[1], "the two replays disagree");
+            let mut stats = |side: usize| {
+                seconds[side].sort_by(f64::total_cmp);
+                let median = (seconds[side][ROUNDS / 2 - 1] + seconds[side][ROUNDS / 2]) / 2.0;
+                (seconds[side][0] * 1e6, median * 1e6)
+            };
+            let (old_min, old_median) = stats(0);
+            let (new_min, new_median) = stats(1);
+            println!(
+                "{}",
+                json!({
+                    "phase": "edit-log-replay",
+                    "edits": EDITS,
+                    "where": if before { "before" } else { "after" },
+                    "records": EARLY,
+                    "rounds": ROUNDS,
+                    "unfilteredUs": {"min": old_min, "median": old_median},
+                    "filteredUs": {"min": new_min, "median": new_median},
+                })
+            );
         }
     }
 }
