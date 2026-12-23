@@ -238,7 +238,7 @@ function validateSample(d: DesignDocument, sample: DesignNode) {
   validateDocument({
     id: d.id, name: d.name, schemaVersion: Math.max(INDIVIDUAL_STROKE_SCHEMA, d.schemaVersion) as DesignDocument['schemaVersion'], fonts: d.fonts, colorManagement: d.colorManagement,
     rasterProfile: d.rasterProfile,
-    pages: [{ ...d.pages[0], children: [n.id], guides: undefined }], nodes: { [n.id]: n },
+    pages: [{ ...d.pages[0], variableModes: undefined, children: [n.id], guides: undefined }], nodes: { [n.id]: n },
   })
 }
 function template(d: DesignDocument, root: string): Map<string, string> {
