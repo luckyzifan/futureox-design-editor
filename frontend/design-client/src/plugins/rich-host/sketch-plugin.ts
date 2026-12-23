@@ -944,7 +944,8 @@ ${SKETCH_SCALE_SOURCE}  function sketchTypeOf(node) {
       set frame(v) { applyFrame(node, v) },
       get style() { return makeStyleProxy(node) },
       set style(v) { applyStyleObject(node, v) },
-      get sharedStyleId() { return readLocalTextStyle()?.id },
+      get sharedStyleId() { return readLocalTextStyle()?.id ?? null },
+      set sharedStyleId(value) { host('writeSketchTextSharedStyle', { id: node.id, value: value === undefined ? null : value }) },
       get sharedStyle() {
         const info = readLocalTextStyle()
         return info ? Object.freeze(info) : undefined

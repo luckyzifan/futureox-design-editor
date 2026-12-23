@@ -11,6 +11,7 @@ import {
   type ComponentProperty, type DesignDocument, type DesignNode,
 } from '../model'
 import { validColor } from '../color'
+import { materializeSketchTextStyle } from '../sketch-text-style-materialize'
 import {
   bindingKindsForProperty, prototypeVariableModeReferences, remapVariableModeReferences,
   setVariableCodeSyntax, setVariableDescription, setVariableScopes,
@@ -957,6 +958,7 @@ export const designSystemExtensions: AutomationExtension[] = [
     const n = requiredNode(d, p.nodeId), field = styleField(p.field), id = key(p.styleId), s = resource(d.designSystem?.styles, id, 'style')
     if (s.kind !== styleFields[field] || (field === 'textStyle' && n.kind !== 'text') || (field === 'layoutGrids' && n.kind !== 'frame'))
       throw new Error('Style/property type mismatch')
+    if (field === 'textStyle') materializeSketchTextStyle(d, n, id, s.value)
     n.styleRefs = { ...n.styleRefs, [field]: id }
     if (field === 'fills') delete n.sketchLayerStyleOverridden
     if (field === 'textStyle') delete n.sketchTextStyleOverridden
@@ -968,7 +970,10 @@ export const designSystemExtensions: AutomationExtension[] = [
     const styleId = n.styleRefs?.[field]
     const shared = styleId ? d.designSystem?.styles[styleId] : undefined
     if (field === 'strokes' && shared?.kind === 'paint') materializePaintStyleStrokes(n, shared)
+    if (field === 'textStyle' && styleId && shared?.kind === 'text' && !n.sketchTextStyleOverridden)
+      materializeSketchTextStyle(d, n, styleId, shared.value)
     delete n.styleRefs?.[field]
+    if (n.styleRefs && !Object.keys(n.styleRefs).length) delete n.styleRefs
     if (field === 'fills') delete n.sketchLayerStyleOverridden
     if (field === 'textStyle') delete n.sketchTextStyleOverridden
     return { id: n.id, field }
