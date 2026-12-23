@@ -10,7 +10,7 @@ import { parentBounds } from './canvas-view'
 import { selectionMetric } from './selection-properties'
 import { applyPasteOverPlan, planPasteOverSelection } from './paste-over-selection'
 import { dispatchEditorCommand } from './editor-commands'
-import { dispatchEditorShortcut } from './editor-shortcuts'
+import { dispatchEditorShortcut, resolveEditorShortcut } from './editor-shortcuts'
 import { canvasMenuItems } from './canvas-menu-model'
 import { createClip } from './animation'
 import { emptySystem } from './design-system'
@@ -214,7 +214,15 @@ test('real DOM input owns shifted paste; native menu uses text paste, modal/IME/
     input.focus();await dispatchEditorCommand(f.e,'paste-over-selection');expect(performTextCommand).toHaveBeenCalledWith('paste');expect(f.e.state.doc).toBe(before)
     const listener=(event:KeyboardEvent)=>{void dispatchEditorShortcut(f.e,event,{profile:'sketch-like',platform:'windows',desktop:true})};dom.window.addEventListener('keydown',listener)
     for(const target of [input,canvas]) { target.focus();const event=new dom.window.KeyboardEvent('keydown',{key:'v',ctrlKey:true,shiftKey:true,isComposing:target===canvas,bubbles:true,cancelable:true});target.dispatchEvent(event);expect(event.defaultPrevented).toBe(false) }
-    canvas.focus();for(const extra of [{altKey:true},{metaKey:true}]){const event=new dom.window.KeyboardEvent('keydown',{key:'v',ctrlKey:true,shiftKey:true,...extra,bubbles:true,cancelable:true});canvas.dispatchEvent(event);expect(event.defaultPrevented).toBe(false)}
+    canvas.focus()
+    // Alt+Shift+Mod+V is the newly supported Sketch Paste as Rich Text chord,
+    // rather than an invalid modifier combination for Paste Over Selection.
+    const rich = new dom.window.KeyboardEvent('keydown',{key:'v',code:'KeyV',ctrlKey:true,shiftKey:true,altKey:true,bubbles:true,cancelable:true})
+    expect(resolveEditorShortcut(f.e,rich,{profile:'sketch-like',platform:'windows',desktop:true,uiMode:'sketch'})?.command).toBe('paste-as-rich-text')
+    for(const extra of [{metaKey:true},{metaKey:true,altKey:true}]){
+      const event=new dom.window.KeyboardEvent('keydown',{key:'v',ctrlKey:true,shiftKey:true,...extra,bubbles:true,cancelable:true})
+      canvas.dispatchEvent(event);expect(event.defaultPrevented).toBe(false)
+    }
     const modal=dom.window.document.createElement('div');modal.setAttribute('aria-modal','true');dom.window.document.body.append(modal);await dispatchEditorCommand(f.e,'paste-over-selection');expect(f.e.state.doc).toBe(before)
     dom.window.removeEventListener('keydown',listener)
   } finally {dom.window.close()}

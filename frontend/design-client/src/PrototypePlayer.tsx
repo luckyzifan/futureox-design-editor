@@ -1421,8 +1421,8 @@ export function PrototypePlayer({
   // A pinned layer is drawn on a second, unscrolled surface. Its copy in the
   // scrolling view is hidden so the scroll offset never moves it.
   const fixedViews = useMemo(
-    () => scrolls ? prototypeFixedViews(doc, current, scrollX || scrollY, true) : null,
-    [doc, current, scrollX, scrollY, scrolls],
+    () => scrolls ? prototypeFixedViews(doc, current, scrollX || scrollY, true, sketch) : null,
+    [doc, current, scrollX, scrollY, scrolls, sketch],
   )
   const fixedIds = useMemo(() => new Set(fixedViews?.ids ?? []), [fixedViews])
   const fixedEntries = useMemo(() => fixedViews ? scene(fixedViews.fixed, page.id) : null, [fixedViews, page.id])

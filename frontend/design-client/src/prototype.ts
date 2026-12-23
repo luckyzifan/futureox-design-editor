@@ -1,5 +1,7 @@
 import { serializeDocumentJson } from './document-compact-json'
 import { resolveFigOverlayPosition } from './fig-overlay-settings'
+import { readSketchNodeBinding, setSketchNodeBinding, deleteSketchNodeBinding } from './sketch-node-bindings'
+import { sketchViewport } from './sketch-prototype-viewport'
 import { sketchFlowOverlay, sketchOverlay } from './sketch-overlay'
 import { isSketchVisibility, sketchVisibility } from './sketch-visibility'
 import { resolveSketchAutoLinks } from './sketch-auto-link'
@@ -324,14 +326,14 @@ export function readPrototypeScrollBehavior(node: { fixedToViewport?: boolean; s
   return 'scroll'
 }
 
-export function assignPrototypeScrollBehavior(node: DesignNode, behavior: PrototypeScrollBehavior) {
+export function assignPrototypeScrollBehavior(node: DesignNode, behavior: PrototypeScrollBehavior, doc?: DesignDocument) {
   if (behavior === 'sticky') {
-    assignFixedToViewport(node, false)
+    assignFixedToViewport(node, false, doc)
     node.stickyScroll = true
     return
   }
   delete node.stickyScroll
-  assignFixedToViewport(node, behavior === 'fixed')
+  assignFixedToViewport(node, behavior === 'fixed', doc)
 }
 
 /** Easing curves, overlay placement, and schema extras need schema 12 before the kernel will admit them. */
@@ -581,10 +583,14 @@ export function prototypeFrameView(doc: DesignDocument, root: string, allowOverf
 }
 
 /** Author the Sketch pin and keep an imported layer flag from resurrecting it. */
-export function assignFixedToViewport(node: DesignNode, pinned: boolean) {
-  if (pinned) node.fixedToViewport = true
-  else delete node.fixedToViewport
-  const raw = node.bindings?.sketchLayerFlags
+export function assignFixedToViewport(node: DesignNode, pinned: boolean, doc?: DesignDocument) {
+  if (pinned) {
+    delete node.stickyScroll
+    if (doc && readSketchNodeBinding(doc, node, 'prototypeScrollBehavior') === 'sticky')
+      deleteSketchNodeBinding(doc, node, 'prototypeScrollBehavior')
+    node.fixedToViewport = true
+  } else delete node.fixedToViewport
+  const raw = doc ? readSketchNodeBinding(doc, node, 'sketchLayerFlags') : node.bindings?.sketchLayerFlags
   if (typeof raw !== 'string') return
   let flags: Record<string, unknown>
   try { flags = JSON.parse(raw) as Record<string, unknown> }
@@ -595,6 +601,11 @@ export function assignFixedToViewport(node: DesignNode, pinned: boolean) {
     flags.isFixedToViewport = true
   } else if (!Object.hasOwn(flags, 'isFixedToViewport')) return
   else delete flags.isFixedToViewport
+  if (doc) {
+    if (Object.keys(flags).length) setSketchNodeBinding(doc, node, 'sketchLayerFlags', JSON.stringify(flags))
+    else deleteSketchNodeBinding(doc, node, 'sketchLayerFlags')
+    return
+  }
   const bindings = node.bindings ?? (node.bindings = {})
   if (Object.keys(flags).length) bindings.sketchLayerFlags = JSON.stringify(flags)
   else {
@@ -606,7 +617,7 @@ export function assignFixedToViewport(node: DesignNode, pinned: boolean) {
 /** Split a scrolling frame into a moving view and a pinned overlay.
  * Pinned roots are hidden while the frame scrolls. Ancestors in the overlay
  * lose their own paint so they do not cover the scrolling content. */
-export function prototypeFixedViews(doc: DesignDocument, root: string, allowOverflow = false, nested = false):
+export function prototypeFixedViews(doc: DesignDocument, root: string, allowOverflow = false, nested = false, useSketchViewport = true):
   { main: DesignDocument; fixed: DesignDocument; pageId: string; ids: string[]; topIds: string[] } | null {
   if (!doc.nodes[root]) throw new Error('原型目标已删除')
   const fixed: string[] = []
@@ -638,7 +649,8 @@ export function prototypeFixedViews(doc: DesignDocument, root: string, allowOver
     if (!keep.has(id)) fixedNodes[id] = { ...fixedNodes[id], visible: false }
     else if (!pinned.has(id)) fixedNodes[id] = { ...fixedNodes[id], fills: [], strokes: [], effects: [] }
   }
-  pinFixedToViewport(base.document, root, top, fixedNodes, parents)
+  const viewport = useSketchViewport && allowOverflow ? sketchViewport(doc, doc.nodes[root]) : undefined
+  pinFixedToViewport(base.document, root, top, fixedNodes, parents, viewport)
   for (const id of top) mainNodes[id] = { ...mainNodes[id], visible: false }
   const freezeAutoLayout = (nodes: Record<string, DesignNode>) => {
     for (const id of Object.keys(nodes)) {
@@ -679,6 +691,7 @@ function pinFixedToViewport(
   top: string[],
   nodes: Record<string, DesignNode>,
   parents: Map<string, string>,
+  viewport?: Pick<Bounds, 'width' | 'height'>,
 ) {
   type Matrix = [number, number, number, number, number, number]
   const identity: Matrix = [1, 0, 0, 1, 0, 0]
@@ -707,9 +720,9 @@ function pinFixedToViewport(
   }
   const point = (m: Matrix, x: number, y: number) => ({ x: m[0] * x + m[2] * y + m[4], y: m[1] * x + m[3] * y + m[5] })
   const box = (id: string) => {
-    const node = document.nodes[id]
+    const { width, height } = id === root && viewport ? viewport : document.nodes[id]
     const m = world(id)
-    const points = [[0, 0], [node.width, 0], [node.width, node.height], [0, node.height]]
+    const points = [[0, 0], [width, 0], [width, height], [0, height]]
       .map(([x, y]) => point(m, x, y))
     return {
       left: Math.min(...points.map(p => p.x)), top: Math.min(...points.map(p => p.y)),

@@ -2676,6 +2676,16 @@ globalThis.__deliverPluginEvent = function (type, changes) {
   let event
   if (type === 'documentchange') {
     event = changes || { documentChanges: [] }
+    // CREATE reports restored subtree roots on undo. A previously deleted proxy
+    // is readable again only when the current host snapshot confirms its ID.
+    // Check existing tombstones in batches, rather than reviving unrelated
+    // deleted nodes or fetching the whole document.
+    // Creating unrelated layers must not scan the removal history.
+    if (dead.size && event.documentChanges.some(function (change) { return change.type === 'CREATE' && dead.has(change.id) })) {
+      const removedIds = Array.from(dead)
+      ensureNodeSummaries(removedIds)
+      for (let i = 0; i < removedIds.length; i++) if (nodeSummaries.has(removedIds[i])) dead.delete(removedIds[i])
+    }
     event.documentChanges = event.documentChanges.map(function (change) {
       if (change.type === 'STYLE_CREATE' || change.type === 'STYLE_DELETE' || change.type === 'STYLE_PROPERTY_CHANGE') {
         return Object.assign(change, { style: change.type === 'STYLE_DELETE' ? null : figma.getStyleById(change.id), origin: 'LOCAL' })

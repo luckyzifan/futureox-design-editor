@@ -169,7 +169,7 @@ describe('Sketch asset preview performance contracts', () => {
     }
   })
 
-  test('Sketch source override inspector indexes exact authored fields and fails closed for malformed metadata', () => {
+  test('Sketch source override inspector indexes once with exact fields and fails closed for malformed metadata', () => {
     const doc = blank('Override index 5156')
     const source = node('frame', 0, 0, 100, 60)
     source.component = { variants: {}, properties: {} }
@@ -182,7 +182,9 @@ describe('Sketch asset preview performance contracts', () => {
     setSketchNodeBinding(doc, source, 'sketchOverrideProperties', JSON.stringify([
       { _class: 'overrideProperty', overrideName: `${label.id}_stringValue`, canOverride: false },
     ]))
+    const parse = vi.spyOn(JSON, 'parse')
     const index = sketchSourceDisabledFieldIndex(doc, source)
+    expect(parse).toHaveBeenCalledTimes(1)
     expect(index.inventory?.rows).toHaveLength(1)
     expect(index.bySourceNode.get(label.id)?.has('stringValue')).toBe(true)
     expect(sketchSourceDisabledFields(doc, source, label.id).has('stringValue')).toBe(true)

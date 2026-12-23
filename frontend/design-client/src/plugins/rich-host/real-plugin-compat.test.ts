@@ -3,9 +3,11 @@ import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync
 import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { strToU8, zipSync } from 'fflate'
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Editor } from '../../engine'
+import { parseDocumentJson } from '../../document-compact-json'
+import { export_sketch_json, import_sketch_json, VectorEngine } from '../../generated/design-kernel/design_kernel'
 import * as Components from '../../components'
 import { blank, defaultTextStyle, node, type DesignDocument } from '../../model'
 import { decodeDocumentBinary, encodeDocumentBinary } from '../../kernel/binfmt'
@@ -332,6 +334,54 @@ describe('real Figma and Sketch plugin compatibility', () => {
     const zipRun = await openPlugin(zipEditor, zipped)
     expect(zipRun.closed).toBe(true)
     zipRun.close()
+  })
+
+  it.each(['directory', 'zip'])('#5029 World.pdf keeps edited frame clipping through Sketch and FD (%s)', async input => {
+    const path = 'sketch/resources/plugin.sketchplugin'
+    const bundle = input === 'zip' ? await pluginBundleFromZip(fixtureZip(path)) : await pluginBundleFromFiles(pluginFiles(path))
+    const current = editor()
+    const run = await openPlugin(current, bundle)
+    try {
+      expect(run.closed).toBe(true)
+      expect(run.closeMessage).toBe('')
+      const group = Object.values(current.authoredDocument.nodes).find(n => n.kind === 'frame' && n.children.length)
+      if (!group) throw new Error('Expected the original Resources group')
+      const rgba = (doc: DesignDocument) => {
+        const engine = new VectorEngine()
+        try {
+          engine.load_document(JSON.stringify(doc))
+          return Buffer.from(engine.render_rgba(JSON.stringify({
+            pageId: doc.pages[0].id, width: 220, height: 220, view: { x: 0, y: 0, zoom: 1 }, transparent: true,
+          })))
+        } finally { engine.free() }
+      }
+      const check = (clip: boolean) => {
+        const doc = current.authoredDocument
+        const reference = rgba(doc)
+        expect(reference.byteLength).toBe(220 * 220 * 4)
+        expect(reference.some(x => x !== 0)).toBe(true)
+        for (const source of [doc, decodeDocumentBinary(encodeDocumentBinary(doc)) as DesignDocument]) {
+          const archive = export_sketch_json(JSON.stringify(source))
+          const files = unzipSync(archive)
+          const page = Object.keys(files).find(k => k.startsWith('pages/') && k.endsWith('.json'))!
+          expect(JSON.parse(strFromU8(files[page])).layers[0]._class).toBe(clip ? 'artboard' : 'group')
+          const reopened = parseDocumentJson(import_sketch_json(archive)).document as DesignDocument
+          const container = reopened.nodes[reopened.pages[0].children[0]]
+          expect([container.kind, container.clip]).toEqual([clip ? 'frame' : 'group', clip])
+          expect(rgba(reopened).equals(reference)).toBe(true)
+        }
+        return reference
+      }
+      const baseline = encodeDocumentBinary(current.authoredDocument)
+      const full = check(false)
+      current.update([group.id], { width: 80, height: 80, clip: true }, 'Clip PDF group')
+      const cropped = check(true)
+      expect(cropped.equals(full)).toBe(false)
+      current.undo()
+      expect(encodeDocumentBinary(current.authoredDocument)).toEqual(baseline)
+      current.redo()
+      expect(rgba(current.authoredDocument).equals(cropped)).toBe(true)
+    } finally { run.close() }
   })
 
   it('runs the built svgo-export example through resource paths and the bundled child_process bridge', async () => {

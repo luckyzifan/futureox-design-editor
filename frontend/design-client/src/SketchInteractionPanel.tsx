@@ -530,7 +530,7 @@ export function SketchInteractionPanel({ editor, doc, selection, armed, inline =
         update('设置滚动固定', draft => {
           const node = draft.nodes[layer.id]
           if (!node || node.locked) return
-          assignFixedToViewport(node, pinned)
+          assignFixedToViewport(node, pinned, draft)
         })
       }} /></label>}
     {destination && <>

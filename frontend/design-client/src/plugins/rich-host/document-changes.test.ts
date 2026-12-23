@@ -4,7 +4,7 @@ import { blank, node, paint, stroke } from '../../model'
 import { openPlugin, pluginBundleFromFiles } from './index'
 import { pluginDocumentChanges } from './document-changes'
 
-it('delivers one minimal RemovedNode for a deleted subtree and preserves live event types', async () => {
+it('#5518 delivers one RemovedNode per subtree and only revives the restored group on undo', async () => {
   const doc = blank('Plugin document changes')
   const live = node('ellipse')
   const group = node('group')
@@ -16,7 +16,13 @@ it('delivers one minimal RemovedNode for a deleted subtree and preserves live ev
   try {
     const fixture = {
       'manifest.json': JSON.stringify({ name: 'Event probe', id: 'test.events.removed', api: '1.0.0', main: 'code.js', editorType: ['figma'] }),
-      'code.js': `figma.on('documentchange', ({documentChanges}) => {
+      'code.js': `const other = figma.getNodeById('${live.id}');
+      figma.on('documentchange', ({documentChanges}) => {
+        if (documentChanges.some(e => e.type === 'CREATE')) {
+          let blocked = false;
+          try { void other.name; } catch { blocked = true; }
+          if (!other.removed || !blocked) throw new Error('Unrelated deletion was undone');
+        }
         const decoded = documentChanges.map(e => ({
           type: e.type, id: e.node.id, nodeType: e.node.type, removed: e.node.removed,
           own: e.type === 'DELETE' ? Object.keys(e.node).sort() : null, origin: e.origin,
@@ -33,14 +39,30 @@ it('delivers one minimal RemovedNode for a deleted subtree and preserves live ev
       editor.change('Rename', draft => { draft.nodes[live.id].name = 'Renamed ellipse' })
       const afterChange = editor.authoredDocument
       handle.emit('documentchange', pluginDocumentChanges(beforeChange, afterChange))
+      editor.removeNodes([live.id])
+      const firstRemoval = editor.authoredDocument
+      handle.emit('documentchange', pluginDocumentChanges(afterChange, firstRemoval))
       editor.removeNodes([group.id])
-      handle.emit('documentchange', pluginDocumentChanges(afterChange, editor.authoredDocument))
+      handle.emit('documentchange', pluginDocumentChanges(firstRemoval, editor.authoredDocument))
       expect(JSON.parse(handle.logs[0])).toEqual([
         { type: 'PROPERTY_CHANGE', id: live.id, nodeType: 'ELLIPSE', removed: false, own: null, origin: 'LOCAL' },
       ])
-      expect(JSON.parse(handle.logs[1])).toEqual([
+      expect(JSON.parse(handle.logs[1])[0]).toMatchObject({ id: live.id, type: 'DELETE', removed: true })
+      expect(JSON.parse(handle.logs[2])).toEqual([
         { type: 'DELETE', id: group.id, nodeType: 'GROUP', removed: true, own: ['id', 'removed', 'type'], origin: 'LOCAL' },
       ])
+      // A CREATE can restore the same id after a DELETE. Keep the negative
+      // control separate so clearing every removed flag cannot pass this test.
+      const removed = editor.authoredDocument
+      editor.undo()
+      handle.emit('documentchange', pluginDocumentChanges(removed, editor.authoredDocument))
+      expect(JSON.parse(handle.logs[3])).toEqual([
+        { type: 'CREATE', id: group.id, nodeType: 'GROUP', removed: false, own: null, origin: 'LOCAL' },
+      ])
+      const restored = editor.authoredDocument
+      editor.redo()
+      handle.emit('documentchange', pluginDocumentChanges(restored, editor.authoredDocument))
+      expect(JSON.parse(handle.logs[4])).toEqual(JSON.parse(handle.logs[2]))
     } finally { handle.close() }
   } finally { editor.dispose() }
 })

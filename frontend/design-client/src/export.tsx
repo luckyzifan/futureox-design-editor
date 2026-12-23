@@ -1,3 +1,4 @@
+import { isSketchHotspot } from './sketch-hotspot'
 import { pruneAnimations } from './animation'
 import { resourceLimits } from './resource-budget'
 import { cloneValue } from './draft'
@@ -70,9 +71,29 @@ function unwrapExportSource(doc: DesignDocument): DesignDocument {
   return source && sameDocumentEnvelope(doc, source) ? source : doc
 }
 
+// Hotspots participate in hit testing, not in exported artwork. Keep the
+// node graph intact for instance and prototype references. Hide hotspots
+// only after layout so interaction metadata cannot change the artboard.
+const visualExports = new WeakMap<DesignDocument, DesignDocument>()
+function visualExportDocument(doc: DesignDocument): DesignDocument {
+  const immutable = immutableDocument(doc)
+  const cached = immutable ? visualExports.get(doc) : undefined
+  if (cached) return cached
+  let nodes: DesignDocument['nodes'] | undefined
+  for (const id of Object.keys(doc.nodes)) {
+    const node = doc.nodes[id]
+    if (!node.visible || node.kind !== 'rectangle' || !isSketchHotspot(doc, node)) continue
+    nodes ??= { ...doc.nodes }
+    nodes[id] = { ...node, visible: false }
+  }
+  const result = nodes ? { ...doc, nodes } : doc
+  if (immutable) visualExports.set(doc, result)
+  return result
+}
+
 function resolveExportLayout(doc: DesignDocument, pageId?: string): DesignDocument {
   const source = unwrapExportSource(doc)
-  return kernelExportLayout(source, pageId)
+  return visualExportDocument(kernelExportLayout(source, pageId))
 }
 
 function repeatExport(doc: DesignDocument, target: ExportTarget): {doc: DesignDocument; target: ExportTarget} {
@@ -450,7 +471,7 @@ function effectExportMargin(effect: DesignNode['effects'][number], node?: Design
 
 /** Page presentation retains its explicit historical 40-unit margin. */
 export function exportBounds(doc: DesignDocument, pageId: string, padding = 40) {
-  return paintBounds(doc, pageId, padding, false)
+  return paintBounds(visualExportDocument(doc), pageId, padding, false)
 }
 
 /** For trimmed vector exports Sketch measures enabled geometry, including a
@@ -813,12 +834,13 @@ export type ExportSceneCache = WeakMap<DesignDocument, Map<string, PageSceneInde
  * endpoints, so thin lines and arrowheads can be exported without cropping them.
  * Selection subtrees are isolated from unselected siblings/ancestor effects. */
 export function targetBounds(doc: DesignDocument, pageId: string, target: ExportTarget, sessionScenes?: ExportSceneCache): Bounds {
-  return targetBoundsWithCache(doc, pageId, target, sessionScenes)
+  return targetBoundsWithCache(visualExportDocument(doc), pageId, target, sessionScenes)
 }
 
 /** Use the PNG region for both budget checks and rendering. */
 export function rasterExportBounds(doc: DesignDocument, pageId: string, target: ExportTarget, format = 'png', sessionScenes?: ExportSceneCache): Bounds {
-  const bounds = targetBounds(doc, pageId, target, sessionScenes)
+  doc = visualExportDocument(doc)
+  const bounds = targetBoundsWithCache(doc, pageId, target, sessionScenes)
   return format === 'png' && !(target.kind === 'selection' && target.bounds) ? sketchGroupPngBounds(doc, target, bounds) : bounds
 }
 
