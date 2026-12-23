@@ -5,7 +5,7 @@ import {
   assertPluginSource, missingPluginSource, parsePluginManifest, pluginBundleFromSources, pluginEntryFlavor,
   pluginEntrySourcePaths, pluginSourceUnsupported, pluginUiLimitBytes, pluginUiPaths, pluginUiSourcePaths, type PluginBundle,
 } from './manifest'
-import { buildSketchPluginBundle, isSketchBundleSourceFile, isSketchPluginManifest } from './sketch-plugin'
+import { buildSketchPluginBundle, isSketchBundleSourceFile, isSketchPluginManifest, sketchRepositoryManifest, assertSketchRepositoryIdentity } from './sketch-plugin'
 import { admitSketchBundleResource, createSketchDebugSourceMapBudget, sketchBundleResourceName } from './sketch-resources'
 
 export type PluginFile = {
@@ -37,7 +37,11 @@ export async function pluginBundleFromFiles(files: Iterable<PluginFile>, compile
   const topDepth = manifests[0] && relativePath(manifests[0]).split('/').length
   const topManifests = manifests.filter(file => relativePath(file).split('/').length === topDepth)
   if (topManifests.length !== 1) throw new PluginApiError('invalid_manifest', 'The folder must contain one manifest.json')
-  const manifestFile = topManifests[0]
+  const outerManifest = topManifests[0]
+  const manifestPath = sketchRepositoryManifest(manifests.map(relativePath), relativePath(outerManifest))
+  const matching = manifests.filter(file => relativePath(file) === manifestPath)
+  if (matching.length !== 1) throw new PluginApiError('invalid_manifest', 'The folder must contain one matching manifest.json')
+  const manifestFile = matching[0]
   if (manifestFile.size > PLUGIN_LIMITS.manifestBytes)
     throw new PluginApiError('plugin_too_large', 'manifest.json is too large')
   const manifestRelPath = relativePath(manifestFile)
@@ -47,6 +51,13 @@ export async function pluginBundleFromFiles(files: Iterable<PluginFile>, compile
   } catch (error) {
     if (error instanceof PluginApiError) throw error
     throw invalidPluginManifestJson(manifestRelPath)
+  }
+  if (manifestFile !== outerManifest) {
+    if (outerManifest.size > PLUGIN_LIMITS.manifestBytes) throw new PluginApiError('plugin_too_large', 'manifest.json is too large')
+    let sourceManifest: unknown
+    try { sourceManifest = JSON.parse((await outerManifest.text()).replace(/^\uFEFF/, '')) }
+    catch (error) { if (error instanceof PluginApiError) throw error; throw invalidPluginManifestJson(relativePath(outerManifest)) }
+    assertSketchRepositoryIdentity(sourceManifest, rawManifest)
   }
   const root = manifestRelPath.slice(0, -'manifest.json'.length)
   if (isSketchPluginManifest(rawManifest, manifestRelPath)) {
