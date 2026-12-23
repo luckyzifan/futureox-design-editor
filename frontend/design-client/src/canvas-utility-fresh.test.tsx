@@ -85,6 +85,8 @@ test('Sketch spacing controls hide when a selection fits inside a handle and ret
   expect(handles()).toHaveLength(0)
   await hoverSmart(40, 30)
   expect(handles()).toHaveLength(5)
+  const dot = host.querySelector<SVGCircleElement>('[data-testid="smart-reorder"]')!
+  expect(Number(dot.getAttribute('cx'))).toBe(view.x + 30)
   expect(editor.state.selection).toEqual(shapes.map(shape => shape.id))
 })
 
@@ -106,6 +108,11 @@ test('a selected Sketch layer exposes and edits the rest of its evenly spaced ro
   const before = editor.state.doc
   await act(async () => root.render(<CanvasSmartSelection editor={editor} view={view} size={size} visible />))
   await hoverSmart(45, 30)
+  const selectedDot = host.querySelector<SVGCircleElement>('[data-node-id="' + shapes[0].id + '"]')!
+  expect(selectedDot).toBeTruthy()
+  const dx = Number(selectedDot.getAttribute('cx')) - (view.x + 25 * view.zoom)
+  const dy = Number(selectedDot.getAttribute('cy')) - (view.y + 32 * view.zoom)
+  expect(Math.hypot(dx, dy)).toBeGreaterThan(5)
   const overlay = host.querySelector('.canvas-smart-selection')!
   const handle = host.querySelector('[data-testid="smart-gap-x"]')
   expect(handle).not.toBeNull()

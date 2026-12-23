@@ -216,7 +216,21 @@ function CanvasSmartSelectionImpl({editor,view,size,entries,visible}:{editor:Edi
     </button>}
     <svg width={size.width} height={size.height} style={{visibility:visible?'visible':'hidden'}}>
       {showHandles && !dragAxis && hoverAxis && gapBands(hoverAxis, true)}
-      {showHandles && model && model.ids.map(id=>{const b=model.boxes[id],p=screen({x:b.x+b.width/2,y:b.y+b.height/2});return <circle key={id} data-testid="smart-reorder" data-node-id={id} cx={p.x} cy={p.y} r={4} fill={marked.includes(id)?accent:'white'} stroke={accent} strokeWidth={1.5} pointerEvents="all" style={{cursor:'move'}} onPointerDown={e=>begin(e,undefined,id)}/>})}
+      {showHandles && model && model.ids.map(id => {
+        const box = model.boxes[id]
+        const point = screen({ x: box.x + box.width / 2, y: box.y + box.height / 2 })
+        if (uiMode === 'sketch' && selection.length === 1 && id === selection[0]) {
+          // A single layer only infers its siblings on hover. Keep its center
+          // available for an ordinary move even when the reorder dots appear.
+          const w = box.width * view.zoom, h = box.height * view.zoom
+          if (w >= 32) point.x += Math.min(18, w / 4)
+          else if (h >= 32) point.y += Math.min(18, h / 4)
+          else return null
+        }
+        return <circle key={id} data-testid="smart-reorder" data-node-id={id} cx={point.x} cy={point.y} r={4}
+          fill={marked.includes(id) ? accent : 'white'} stroke={accent} strokeWidth={1.5}
+          pointerEvents="all" style={{cursor:'move'}} onPointerDown={e => begin(e, undefined, id)} />
+      })}
       {showHandles && model && (['x','y'] as const).flatMap(axis=>model[axis].slice(1).map((t,i)=>{
         const prev=model[axis][i].bounds,b=t.bounds,length=axis==='x'?'width':'height'
         const across=axis==='x'?Math.max(prev.y,b.y)+Math.min(prev.height,b.height)/2:Math.max(prev.x,b.x)+Math.min(prev.width,b.width)/2

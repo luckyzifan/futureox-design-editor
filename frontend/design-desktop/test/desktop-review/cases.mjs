@@ -36,6 +36,10 @@ export const reviewCases = [
     id: 'child-edits-print-' + mode.toLowerCase(), explicitOnly: true,
     fixture: 'printIcon', timeoutMs: 240_000, run: (window, fixture) => childEdits(window, fixture, 'printIcon', mode),
   })),
+  ...['Sketch', 'Figma'].map(mode => ({
+    id: 'child-edits-turnover-' + mode.toLowerCase(), explicitOnly: true,
+    fixture: 'sketch117', timeoutMs: 240_000, run: (window, fixture) => childEdits(window, fixture, 'turnover', mode),
+  })),
   { id: 'child-edits-fig-glass', fixture: 'glass', explicitOnly: true, timeoutMs: 360_000,
     run: (window, fixture) => childEdits(window, fixture, 'glass', 'Figma') },
   { id: 'cold-111-forward', fixture: 'sketch111', closeUnsavedDraft: true, benchmark: true, timeoutMs: 75_000,
