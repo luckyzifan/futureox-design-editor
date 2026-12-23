@@ -6,7 +6,7 @@ import { bundleStorageScope, type PluginStorage, type PluginStorageRequest } fro
 import { PluginApiError, PluginClosed, PluginPromptSuspend } from './errors'
 import { matchNetworkAccess, type PluginFetch } from './network'
 import { PLUGIN_LIMITS, type PluginHostLimitOverrides } from './limits'
-import { assertPluginBundle, isOfflineCodegenPluginManifest, pluginEditorType, pluginLaunchContext, type PluginBundle, type PluginCodegenPreference, type PluginEditorType, type PluginLaunchMode } from './manifest'
+import { assertPluginBundle, isOfflineCodegenPluginManifest, pluginEditorType, pluginLaunchContext, type PluginBundle, type PluginCodegenLanguage, type PluginCodegenPreference, type PluginEditorType, type PluginLaunchMode } from './manifest'
 import { PLUGIN_PRELUDE } from './prelude'
 import { normalizeSystemFontFaces } from './figma-font-catalog'
 import { resolvePluginSystemFontRead } from './system-font-source'
@@ -258,6 +258,7 @@ type ReleasedSessionState = {
   flushes: number
   applying: boolean
   codegen: readonly PluginCodegenOutput[]
+  codegenLanguage: string
   codegenUnitOption: PluginSession['codegenUnitOption']
   codegenUnit: PluginSession['codegenUnit']
 }
@@ -293,6 +294,7 @@ export class PluginController {
     runtime: QuickJSRuntime,
     context: QuickJSContext,
     private readonly declaredCodegenPreferences: readonly PluginCodegenPreference[],
+    private readonly declaredCodegenLanguages: readonly PluginCodegenLanguage[],
     private fetchImpl: PluginFetch | undefined,
     private networkDomains: readonly string[],
     private systemFonts: PluginSystemFonts | undefined,
@@ -390,7 +392,7 @@ export class PluginController {
           sketchSelection: selection ? { oldIds: [...selection.oldIds] } : undefined,
           hooks,
         })
-        const controller = new PluginController(session, runtime, context, bundle.manifest.codegenPreferences ?? [], hooks?.fetch, effectiveDomains, hooks?.systemFonts, hooks?.signal, hooks?.onError, hooks?.onPromptInput, parameterDiscovery)
+        const controller = new PluginController(session, runtime, context, bundle.manifest.codegenPreferences ?? [], bundle.manifest.codegenLanguages.map(language => ({ ...language })), hooks?.fetch, effectiveDomains, hooks?.systemFonts, hooks?.signal, hooks?.onError, hooks?.onPromptInput, parameterDiscovery)
         release = () => { session.abandonTurn(); controller.release() }
         const postMessagePayloadCap = Math.ceil(PLUGIN_LIMITS.messageBytes * 4 / 3) + 65536
         const showUiPayloadCap = offlineCodegenUi
@@ -585,13 +587,15 @@ export class PluginController {
   get editorType(): PluginEditorType { return pluginEditorType(this.modeValue) }
   /** Sections from the latest codegen generate event. */
   get codegen(): readonly PluginCodegenOutput[] { return this.session ? this.session.codegenOutputs : this.released?.codegen ?? [] }
+  get codegenLanguages(): readonly PluginCodegenLanguage[] { return this.declaredCodegenLanguages }
+  get codegenLanguage() { return this.session?.codegenLanguage ?? this.released?.codegenLanguage ?? this.declaredCodegenLanguages[0]?.value ?? 'plaintext' }
   /** Manifest-declared codegenPreferences entries; only actions get host entry points. */
   get codegenPreferences(): readonly PluginCodegenPreference[] { return this.declaredCodegenPreferences }
   get codegenUnitOption() { return this.session ? this.session.codegenUnitOption : this.released?.codegenUnitOption }
   get codegenUnit() { return this.session ? this.session.codegenUnit : this.released?.codegenUnit ?? 'PIXEL' }
   /** Ask the plugin's generate handler for code sections for the current selection.
    * Resolves false when nothing is selected or the plugin has no runnable context. */
-  async requestCodegen(unit?: PluginCodegenUnit): Promise<boolean> {
+  async requestCodegen(unit?: PluginCodegenUnit, language?: string): Promise<boolean> {
     const session = this.session
     if ((session?.launchMode ?? this.modeValue) !== 'codegen')
       throw new PluginApiError('unsupported_codegen', 'Codegen events only run in codegen mode')
@@ -602,6 +606,7 @@ export class PluginController {
         if (!this.context || !session || session.closed) return
         // Change the chosen unit inside the serialized plugin turn so an async
         // generate callback cannot read a newer preference than its event.
+        if (round === 0 && language !== undefined) session.chooseCodegenLanguage(language)
         if (round === 0 && unit !== undefined) session.chooseCodegenUnit(unit)
         generated = session.codegenTarget() !== null
         return generated ? 'globalThis.__deliverPluginCodegen()' : undefined
@@ -1311,7 +1316,7 @@ export class PluginController {
       this.released ??= {
         ui: session.ui, closed: session.closed, closeMessage: session.closeMessage, flushes: session.flushes,
         applying: session.applying, codegen: [...session.codegenOutputs],
-        codegenUnitOption: session.codegenUnitOption, codegenUnit: session.codegenUnit,
+        codegenLanguage: session.codegenLanguage, codegenUnitOption: session.codegenUnitOption, codegenUnit: session.codegenUnit,
       }
       try { session.abandonTurn() } catch {}
     }
