@@ -2,6 +2,7 @@ import { documentCapacity } from './document-capacity'
 import { serializeDocumentJson } from './document-compact-json'
 import { initializeKernelModule, kernelModuleShareDescriptor } from './kernel/module'
 import { renderRegionPngSync } from './kernel/bitmap-codecs'
+import { readKernelAsset } from './kernel/initialization'
 import { postKernelModuleShare } from './kernel/module-sharing'
 import type { DesignDocument } from './model'
 import type { HomeEntry } from './local-home-source'
@@ -131,22 +132,41 @@ async function renderWithKernel(documentJson: string, requestJson: string, signa
 /** Render an explicit page region with the same CPU reference engine as Home
  * previews. Used by opt-in visual history comparisons; callers validate bounds
  * and keep dimensions bounded. */
+let regionFontInFlight: Promise<Uint8Array> | undefined
+/** The owned bitmap realm has no layout font. Share only an in-flight load
+ * of the fixed bundled font; do not retain its bytes after the renders. */
+function regionDefaultFont(): Promise<Uint8Array> {
+  if (regionFontInFlight) return regionFontInFlight
+  const attempt = readKernelAsset('/fonts/NotoSansSC.ttf', 32 * 1024 * 1024, AbortSignal.timeout(30_000))
+  regionFontInFlight = attempt
+  void attempt.finally(() => {
+    if (regionFontInFlight === attempt) regionFontInFlight = undefined
+  }).catch(() => {})
+  return attempt
+}
+
 export async function renderDocumentRegionPng(
   document: DesignDocument,
   pageId: string,
   bounds: { x: number; y: number; width: number; height: number },
   scale: number,
+  signal?: AbortSignal,
 ): Promise<Uint8Array | undefined> {
   if (![bounds.x, bounds.y, bounds.width, bounds.height, scale].every(Number.isFinite) ||
       bounds.width <= 0 || bounds.height <= 0 || scale <= 0 || scale > 4) return
-  await initializeKernelModule()
+  if (signal?.aborted) return
+  const [, font] = await Promise.all([
+    initializeKernelModule(),
+    Object.values(document.nodes).some(node => node.kind === 'text') ? regionDefaultFont() : undefined,
+  ])
+  if (signal?.aborted) return
   const bytes = renderRegionPngSync(serializeDocumentJson(document), JSON.stringify({
     pageId,
     bounds,
     scale,
     rasterProfile: document.rasterProfile ?? 'analytic',
     bitDepth: 8,
-  }))
+  }), font)
   if (bytes.byteLength < 32 || bytes.byteLength > 4_194_304) return
   return bytes
 }
