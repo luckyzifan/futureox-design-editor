@@ -1,3 +1,4 @@
+import { projectedNode } from './immutable-document'
 import type { DesignDocument, DesignNode } from './model'
 
 export type MaskCrop = { maskId: string }
@@ -49,7 +50,7 @@ export function maskCropBySibling(doc: DesignDocument, pageId?: string): Map<str
   const visit = (children: readonly string[]) => {
     let maskId: string | undefined
     for (const id of children) {
-      const node = doc.nodes[id]
+      const node = projectedNode(doc, id)
       if (!node) continue
       if (isActiveSiblingMask(node)) maskId = id
       else if (node.maskChain === 'break') maskId = undefined

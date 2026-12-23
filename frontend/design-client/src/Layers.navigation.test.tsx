@@ -5,6 +5,7 @@ import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 import { Layers } from './Layers'
+import { LayerRowsCache } from './layer-tree'
 import { Editor } from './engine'
 import { blank, node } from './model'
 import { interfacePreference } from './interface-preference'
@@ -146,6 +147,31 @@ test('large virtual lists keep one tabbable row after the focused row scrolls aw
   expect(tabbable()[0].dataset.layerId).not.toBe(firstVisible)
   expect(tabbable()[0].style.top).toBe('0px')
   expect(tabbable()[0].style.transform).toMatch(/^translate3d\(0, \d+px, 0\)$/)
+})
+
+test('type-filtered rows stay flat and do not recompute for disclosure expansion changes', async () => {
+  const doc = blank('Type filter rows')
+  const frame = node('frame'); frame.name = 'Frame'
+  const text = node('text'); text.name = 'Text'
+  const group = node('group'); group.name = 'Group'
+  const nested = node('rectangle'); nested.name = 'Nested Shape'
+  group.children = [nested.id]
+  frame.children = [text.id, group.id]
+  doc.nodes = { [frame.id]: frame, [text.id]: text, [group.id]: group, [nested.id]: nested }
+  doc.pages[0].children = [frame.id]
+  await act(async () => { expect(editor.load(doc)).toBe(true) })
+  const pill = document.querySelector<HTMLButtonElement>('.sketch-layer-filter-pill[data-layer-filter="shape"]')!
+  const spy = vi.spyOn(LayerRowsCache.prototype, 'readFiltered')
+  try {
+    await act(async () => pill.click())
+    const rows = () => [...document.querySelectorAll<HTMLElement>('[role="treeitem"]')].map(el => el.dataset.layerId)
+    expect(rows()).toEqual([nested.id])
+    const calls = spy.mock.calls.length
+    expect(calls).toBeGreaterThan(0)
+    await act(async () => { editor.select([nested.id]) })
+    expect(rows()).toEqual([nested.id])
+    expect(spy.mock.calls.length).toBe(calls)
+  } finally { spy.mockRestore() }
 })
 
 test('large layer search echoes immediately, filters with the prebuilt index and preserves keyboard selection', async () => {

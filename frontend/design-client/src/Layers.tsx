@@ -9,9 +9,7 @@ import { sketchLayerFindOwnsChord } from './interface-layout'
 import { flushSync } from 'react-dom'
 import { getShortcutProfile, isShortcutProfileExplicit } from './shortcut-preference'
 import { SketchIcon, sketchLayerGlyph } from './SketchIcon'
-import { isSketchHotspot } from './sketch-hotspot'
-import { layerExpanded, LayerRowsCache, loweredLayerName, relatedLayerRows, visibleLayerBranch } from './layer-tree'
-import { layerFlowOrder } from './layer-order'
+import { isImageLayer, layerExpanded, LayerRowsCache, loweredLayerName, relatedLayerRows, visibleLayerBranch, type SketchLayerFilter } from './layer-tree'
 import { maskCropBySibling } from './mask-crop'
 import { CanvasContextMenu } from './CanvasContextMenu'
 import { ActionContextMenu } from './ActionContextMenu'
@@ -92,6 +90,7 @@ const AutoLayoutWrapIcon = memo(function AutoLayoutWrapIcon({ size = 13, color, 
 import type { Editor } from './engine'
 import { desktopBridge, type SketchLayerAction } from './desktop'
 import { container, type DesignDocument, type DesignNode } from './model'
+import { projectedNode } from './immutable-document'
 import { effectiveNodeVariableModes } from './design-system'
 import { explicitVariableModeLabel } from './LayerVariableModes'
 import { kernelSvgPaths } from './kernel/picking'
@@ -126,14 +125,14 @@ function emptyDisclosures(): LayerDisclosures['byLayout'] {
 function pruneDisclosures(doc: DesignDocument, byLayout: LayerDisclosures['byLayout']): LayerDisclosures['byLayout'] {
   const prune = (layout: ReadonlyMap<string, boolean>) => {
     const next = new Map<string, boolean>()
-    for (const [id, expanded] of layout) if (doc.nodes[id]) next.set(id, expanded)
+    for (const [id, expanded] of layout) if (projectedNode(doc, id)) next.set(id, expanded)
     return next.size === layout.size ? layout : next
   }
   const figma = prune(byLayout.figma), sketch = prune(byLayout.sketch)
   return figma === byLayout.figma && sketch === byLayout.sketch ? byLayout : { figma, sketch }
 }
 
-export type SketchLayerFilter = 'frame' | 'text' | 'shape' | 'image' | 'group' | 'symbol' | 'prototyping' | 'exportable'
+export type { SketchLayerFilter } from './layer-tree'
 const SKETCH_LAYER_FILTERS: readonly [SketchLayerFilter, string, string][] = [
   ['frame', '画板', 'Frames'],
   ['text', '文字', 'Text'],
@@ -165,10 +164,6 @@ function renderHighlightedLayerName(name: string, query: string, lower = name.to
     <mark className="layer-search-highlight">{name.slice(idx, end)}</mark>
     {name.slice(end)}
   </>
-}
-
-function isImageLayer(node: DesignNode): boolean {
-  return node.fills.some(fill => fill.visible !== false && (fill.kind === 'image' || !!fill.image || !!fill.video))
 }
 
 const LAYER_GLYPHS = {
@@ -213,27 +208,6 @@ function layerGlyphForNode(n: DesignNode, uiMode: UiMode, sketchSet: boolean) {
   return { glyph: 'square' as const, Icon: Square, kind: 'rectangle' }
 }
 
-function matchesSketchLayerFilter(doc: DesignDocument, node: DesignNode, filter: SketchLayerFilter): boolean {
-  switch (filter) {
-    case 'frame':
-      return (node.kind === 'frame' || node.kind === 'section') && !node.component && !node.instance && !node.componentSet
-    case 'text':
-      return node.kind === 'text'
-    case 'image':
-      return isImageLayer(node)
-    case 'shape':
-      return (['rectangle', 'ellipse', 'polygon', 'star', 'line', 'vector'].includes(node.kind) || !!node.booleanOperation) &&
-        !isImageLayer(node) && !node.component && !node.instance && !node.componentSet
-    case 'group':
-      return node.kind === 'group' && !node.component && !node.instance && !node.componentSet
-    case 'symbol':
-      return !!node.component || !!node.instance || !!node.componentSet || dormantVariantSet(doc,node)
-    case 'prototyping':
-      return !!doc.prototype?.interactions?.[node.id]?.length || isSketchHotspot(doc, node) || !!node.fixedToViewport
-    case 'exportable':
-      return node.kind === 'slice' || (node.exportSettings?.length ?? 0) > 0
-  }
-}
 const DrawLayerThumbnail = memo(function DrawLayerThumbnail({ layer, glyph, iconKind, iconSize = 13, iconColor, iconFill, sketchGlyph, sketchAspect }: {
   layer: DesignNode; glyph: LayerGlyphKey; iconKind: string; iconSize?: number; iconColor?: string; iconFill?: 'currentColor' | 'none'
   sketchGlyph?: NonNullable<ReturnType<typeof sketchLayerGlyph>>; sketchAspect?: number
@@ -617,7 +591,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   const rowIndexRef = useRef<Map<string, number>>(new Map())
   const rowExpandedNow = (target: string) => {
     if (activeTypeFilters) return false
-    const node = editor.state.doc.nodes[target]
+    const node = projectedNode(editor.state.doc, target)
     if (!node) return false
     const index = rowIndexRef.current.get(target)
     const row = index === undefined ? undefined : rowsRef.current[index]
@@ -629,7 +603,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     if (hitRow && host.contains(hitRow)) {
       const target = hitRow.dataset.layerId!
       const rect = hitRow.getBoundingClientRect()
-      const node = editor.state.doc.nodes[target]
+      const node = projectedNode(editor.state.doc, target)
       if (node && rect.height > 0) {
         const fraction = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height))
         return { target, position: layerDropPosition(!activeTypeFilters && container(node), fraction, rowExpandedNow(target)) }
@@ -643,7 +617,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
       const idx = Math.floor(relY / rowHeight)
       if (idx >= 0 && idx < currentRows.length) {
         const target = currentRows[idx].id
-        const node = editor.state.doc.nodes[target]
+        const node = projectedNode(editor.state.doc, target)
         const fraction = Math.max(0, Math.min(1, (relY - idx * rowHeight) / rowHeight))
         return { target, position: node ? layerDropPosition(!activeTypeFilters && container(node), fraction, rowExpandedNow(target)) : ('below' as LayerDropPosition) }
       }
@@ -763,7 +737,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     ) {
       const pdfDrag = Boolean(optionActiveRef.current || (rawEvent && 'altKey' in rawEvent && (rawEvent as PointerEvent).altKey))
       const exportIds = payload.ids
-      const hasExportable = exportIds.some(nodeId => !!editor.state.doc.nodes[nodeId]?.exportSettings?.length)
+      const hasExportable = exportIds.some(nodeId => !!projectedNode(editor.state.doc, nodeId)?.exportSettings?.length)
       if (pdfDrag || hasExportable) {
         cancelPointerDrag()
         void startLayerDragOut(editor, exportIds, { pdf: pdfDrag, figmaMode: false }).catch(error => {
@@ -934,7 +908,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     if (!s.selection.length) { reveal.current = null; return }
     const parents = editor.parentMap(s.doc), ancestors = new Set<string>()
     for (const selected of s.selection)
-      for (let id = parents.get(selected); id && s.doc.nodes[id]; id = parents.get(id)) ancestors.add(id)
+      for (let id = parents.get(selected); id && projectedNode(s.doc, id); id = parents.get(id)) ancestors.add(id)
     updateDisclosure(old => {
       if ([...ancestors].every(id => old[uiMode].get(id) === true)) return old
       const next = new Map(old[uiMode])
@@ -1000,31 +974,15 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     if (editor.state.hoverSource === 'layers') editor.hoverLayer(null, 'layers')
   }, [editor, layerQuery, typeFilters, expansion])
   const filterRelated = uiMode === 'sketch' && relatedOnly
-  const allRows = useMemo(() => {
-    if (!activeTypeFilters) return rowCache.read(s.doc, s.page, expansion, layerQuery, visualFlow)
-    const needle = layerQuery.trim().toLocaleLowerCase()
-    const roots = s.doc.pages.find(page => page.id === s.page)?.children || []
-    const filters = [...typeFilters]
-    const matched: { id: string; depth: number; context: boolean }[] = []
-    const seen = new Set<string>()
-    const visit = (id: string) => {
-      if (seen.has(id)) return
-      seen.add(id)
-      const n = s.doc.nodes[id]
-      if (!n) return
-      const matchesType = filters.some(filter => matchesSketchLayerFilter(s.doc, n, filter))
-      const matchesText = !needle || loweredLayerName(n).includes(needle)
-      if (matchesType && matchesText) matched.push({ id, depth: 0, context: false })
-      const children = n.children
-      if (layerFlowOrder(n, visualFlow)) {
-        for (let i = 0; i < children.length; i++) visit(children[i])
-      } else {
-        for (let i = children.length - 1; i >= 0; i--) visit(children[i])
-      }
-    }
-    for (let i = roots.length - 1; i >= 0; i--) visit(roots[i])
-    return matched
-  }, [activeTypeFilters, expansion, visualFlow, layerQuery, rowCache, s.doc, s.page, typeFilters])
+  const filteredRows = useMemo(
+    () => activeTypeFilters ? rowCache.readFiltered(s.doc, s.page, typeFilters, layerQuery, visualFlow) : [],
+    [activeTypeFilters, layerQuery, rowCache, s.doc, s.page, typeFilters, visualFlow],
+  )
+  const unfilteredRows = useMemo(
+    () => activeTypeFilters ? [] : rowCache.read(s.doc, s.page, expansion, layerQuery, visualFlow),
+    [activeTypeFilters, expansion, layerQuery, rowCache, s.doc, s.page, visualFlow],
+  )
+  const allRows = activeTypeFilters ? filteredRows : unfilteredRows
   const rows = useMemo(() => {
     if (!filterRelated || !s.selection.length) return allRows
     // Focus applies inside an enclosing frame (or section). Selecting the frame
@@ -1036,16 +994,18 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   const sketchBreadcrumb = useMemo(() => {
     if (uiMode !== 'sketch' || s.selection.length !== 1) return []
     const selectedId = s.selection[0]
-    if (!s.doc.nodes[selectedId]) return []
+    if (!projectedNode(s.doc, selectedId)) return []
     const parents = editor.parentMap(s.doc)
     const path: { id: string; name: string }[] = []
     const seen = new Set<string>()
     let current: string | undefined = selectedId
-    while (current && s.doc.nodes[current] && !seen.has(current)) {
+    while (current && !seen.has(current)) {
+      const node = projectedNode(s.doc, current)
+      if (!node) break
       seen.add(current)
-      path.unshift({ id: current, name: s.doc.nodes[current].name || (enLocale ? 'Untitled' : '未命名') })
+      path.unshift({ id: current, name: node.name || (enLocale ? 'Untitled' : '未命名') })
       const parent = parents.get(current)
-      if (!parent || parent === s.page || !s.doc.nodes[parent]) break
+      if (!parent || parent === s.page || !projectedNode(s.doc, parent)) break
       current = parent
     }
     return path
@@ -1054,7 +1014,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     const result: {id: string; name: string}[] = []
     const visit = (ids: string[], path: string) => {
       for (const id of ids) {
-        const node = s.doc.nodes[id]
+        const node = projectedNode(s.doc, id)
         if (!node || node.kind !== 'section' || node.componentSet) continue
         const name = path + node.name
         result.push({ id, name })
@@ -1142,13 +1102,13 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
       return
     }
     const parents = editor.parentMap(s.doc)
-    if (!s.doc.nodes[renaming] || pageOfNode(s.doc, renaming, parents) !== s.page) {
+    if (!projectedNode(s.doc, renaming) || pageOfNode(s.doc, renaming, parents) !== s.page) {
       renamingRevealPending.current = null
       editor.set({ renamingLayer: null })
       return
     }
     const ancestors = new Set<string>()
-    for (let at = parents.get(renaming); at && s.doc.nodes[at]; at = parents.get(at)) ancestors.add(at)
+    for (let at = parents.get(renaming); at && projectedNode(s.doc, at); at = parents.get(at)) ancestors.add(at)
     let needsMountPass = false
     if (tab !== 'layers') {
       setTab('layers')
@@ -1222,7 +1182,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     if (session !== renderSession || documentId !== s.doc.id || page !== s.page) return
     if (!commitPendingEdits(editor)) return
     if (session !== editor.sessionGeneration || documentId !== editor.state.doc.id || page !== editor.state.page ||
-      !editor.state.doc.nodes[id]) return
+      !projectedNode(editor.state.doc, id)) return
     reveal.current = id
     const parents = range || toggle ? editor.parentMap(editor.state.doc) : undefined
     const family = toggle ? selectionFamilyIds(editor.state.doc, id, parents) : undefined
@@ -1309,7 +1269,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     return false
   }
   function sweepAccepts(id: string, kind: 'locked' | 'visible', value: boolean, activeIds?: readonly string[]) {
-    const doc = editor.state.doc, node = doc.nodes[id]
+    const doc = editor.state.doc, node = projectedNode(doc, id)
     if (!node || node[kind] === value) return false
     if (kind === 'locked' && value) {
       const parents = editor.parentMap(doc)
@@ -1322,7 +1282,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     event.stopPropagation()
     if (devMode || event.detail !== 0 || editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) return
     const doc = editor.state.doc
-    const node = doc.nodes[id]
+    const node = projectedNode(doc, id)
     if (!node || (kind === 'locked' && !node.locked && hasLockedAncestor(doc, id, editor.parentMap()))) return
     if (kind === 'locked') editor.update([id], { locked: !node.locked }, '切换锁定')
     else editor.update([id], { visible: !node.visible }, '切换可见性')
@@ -1346,7 +1306,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     event.stopPropagation()
     event.preventDefault()
     if (devMode || event.button !== 0 || editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) return
-    const node = editor.state.doc.nodes[id]
+    const node = projectedNode(editor.state.doc, id)
     if (!node) return
     if (kind === 'locked' && !node.locked && hasLockedAncestor(editor.state.doc, id, editor.parentMap())) return
     const value = kind === 'locked' ? !node.locked : !node.visible
@@ -1457,7 +1417,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
     const stack = [...(s.doc.pages.find(page => page.id === s.page)?.children || [])]
     while (stack.length) {
       const id = stack.pop()!
-      const item = s.doc.nodes[id]
+      const item = projectedNode(s.doc, id)
       if (!item || !item.children.length) continue
       next.set(id, true)
       for (const childId of item.children) stack.push(childId)
@@ -1467,12 +1427,12 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
   function collapseOtherLayers(keepId: string) {
     const parents = editor.parentMap(s.doc)
     const keepAncestors = new Set<string>([keepId])
-    for (let cur = parents.get(keepId); cur && s.doc.nodes[cur]; cur = parents.get(cur)) keepAncestors.add(cur)
+    for (let cur = parents.get(keepId); cur && projectedNode(s.doc, cur); cur = parents.get(cur)) keepAncestors.add(cur)
     const next = new Map<string, boolean>()
     const stack = [...(s.doc.pages.find(page => page.id === s.page)?.children || [])]
     while (stack.length) {
       const id = stack.pop()!
-      const item = s.doc.nodes[id]
+      const item = projectedNode(s.doc, id)
       if (!item || !item.children.length) continue
       if (keepAncestors.has(id)) {
         next.set(id, true)
@@ -1708,7 +1668,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
             const layerParents = editor.parentMap(s.doc)
             const sweepLockSet = sweepView?.kind === 'locked' && sweepView.value ? sweepIdSet : null
             return rows.slice(start, end).map(({ id, depth }, offset) => {
-            const n = s.doc.nodes[id],
+            const n = projectedNode(s.doc, id),
               ownLocked = sweepView?.kind === 'locked' && sweepIdSet.has(id) ? sweepView.value : n.locked,
               inheritedLocked = !ownLocked && (hasLockedAncestor(s.doc, id, layerParents) || (!!sweepLockSet && hasAncestorIn(id, sweepLockSet, layerParents))),
               shownLocked = ownLocked || inheritedLocked,
@@ -1778,7 +1738,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
                   if (e.key === 'F2') { if (devMode) return; e.preventDefault(); e.stopPropagation(); if (selected && s.selection.length > 1) void dispatchEditorCommand(editor, 'rename'); else if (commitPendingEdits(editor) && (uiMode !== 'sketch' || allowSketchLayerRename(editor,[id]))) setRenaming(id) }
                   if (uiMode === 'figma' && plainKey && e.key === 'Enter' && n.children.length && selected && s.selection.length === 1) {
                     e.preventDefault(); e.stopPropagation()
-                    const childIds = n.children.filter(childId => !!s.doc.nodes[childId])
+                    const childIds = n.children.filter(childId => !!projectedNode(s.doc, childId))
                     if (!e.repeat && childIds.length && commitPendingEdits(editor)) {
                       editor.select(childIds)
                       editor.requestReveal(editor.state.selection)
@@ -2108,7 +2068,7 @@ export function Layers({ editor, section, onSection, showPages=true, showDocumen
           aria-keyshortcuts="Control+F" title={relatedLabel + ' (Ctrl+F)'} disabled={s.busy}
           onClick={() => setRelatedOnly(value => !value)}><SketchIcon name="focus" size={16}/></button>
       </div>}
-      {context && s.doc.nodes[context.id] && <CanvasContextMenu editor={editor} x={context.x} y={context.y}
+      {context && projectedNode(s.doc, context.id) && <CanvasContextMenu editor={editor} x={context.x} y={context.y}
         origin="layers" worldPoint={editor.selectionBounds()} onClose={() => setContext(null)}
         onCollapseLayers={collapseAllLayers}
         onExpandAllLayers={expandAllLayers}
@@ -2155,9 +2115,9 @@ function ReadyForDevelopment({ editor, document, page, locale }: {
   const open = (id: string) => {
     if (editor.interactionActive || editor.state.busy || !commitPendingEdits(editor)) return
     const owner = pageOfNode(editor.state.doc, id, editor.parentMap())
-    if (!owner || !editor.state.doc.nodes[id]) return
+    if (!owner || !projectedNode(editor.state.doc, id)) return
     if (owner !== editor.state.page && !editor.switchPage(owner)) return
-    if (editor.state.doc.nodes[id]) {
+    if (projectedNode(editor.state.doc, id)) {
       editor.select([id])
       editor.requestReveal([id])
     }
