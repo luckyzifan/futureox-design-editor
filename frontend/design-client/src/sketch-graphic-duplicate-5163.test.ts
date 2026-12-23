@@ -94,7 +94,7 @@ test('#5163 Sketch top-level graphic continuous Cmd+D steps right by width + 50,
   expect(editor.state.doc.nodes[secondId].name).toBe('图形 5')
 })
 
-test('#5163 explicit world offsets and Sketch duplicate preferences keep their established result', () => {
+test('#5163 explicit world offsets and Sketch duplicate preferences keep their established placement', () => {
   const { editor, graphic } = fixture()
   const response = createDesignAutomation(editor).execute({
     method: 'node.duplicate',
@@ -109,11 +109,13 @@ test('#5163 explicit world offsets and Sketch duplicate preferences keep their e
   })
   editor.undo()
 
-  sketchLayerPreference.set({ duplicateOffset: true })
+  // The offset preference changes only where the copy lands; the generated
+  // name still advances from the first copy (#5383).
+  sketchLayerPreference.set({ duplicateOffset: true, renameDuplicates: true })
   editor.select([graphic.id])
   editor.duplicate()
   expect(editor.state.doc.nodes[editor.state.selection[0]]).toMatchObject({
-    name: '图形 3', transform: [1, 0, 0, 1, 753, 295],
+    name: '图形 4', transform: [1, 0, 0, 1, 753, 295],
   })
   editor.undo()
 

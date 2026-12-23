@@ -166,7 +166,7 @@ export function copyForDuplication(doc: DesignDocument, roots: string[], mutable
   return { nodes, roots, document: source }
 }
 export function prepareDuplication(doc: DesignDocument, selected: readonly string[], intent: DuplicationIntent,
-  state: { fresh: boolean; singleStep: boolean; mutable: boolean; repeat?: DuplicationRepeat | null; destination?: string; canvas?: 'figma' | 'ordinary'; copySuffix?: string; renameCopies?: boolean }): DuplicationPlan {
+  state: { fresh: boolean; singleStep: boolean; mutable: boolean; repeat?: DuplicationRepeat | null; destination?: string; canvas?: 'figma' | 'ordinary'; copySuffix?: string; renameCopies?: boolean; sketchOffset?: boolean }): DuplicationPlan {
   const index = indexSelection(doc, selected)
   for (const id of index.ids) {
     assertStructuralParent(doc, index.parents.get(id)!, index.parents)
@@ -188,7 +188,9 @@ export function prepareDuplication(doc: DesignDocument, selected: readonly strin
   const inPlaceTopLevel = intent.kind === 'default' && !repeat
     && index.ids.every(id => topLevelOrdinary(doc, id, index))
   const figmaDefault = state.canvas === 'figma' && intent.kind === 'default'
-  const sketchCopies = state.canvas === 'ordinary' && intent.kind === 'default'
+  // The Sketch offset preference changes only where a copy lands; it still
+  // takes the backup name (#5383). An explicit world offset keeps the source name.
+  const sketchCopies = state.canvas === 'ordinary' && (intent.kind === 'default' || state.sketchOffset === true)
   const copySuffix = state.copySuffix ?? '备份'
   const frameShift = rightDuplicate ? figmaDuplicateShift(doc, index) : null
   const sketchGraphicRoots = new Set(sketchCopies
