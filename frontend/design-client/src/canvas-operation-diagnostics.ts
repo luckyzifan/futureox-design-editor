@@ -26,10 +26,10 @@ export class CanvasOperationDiagnostics {
   private active = new Map<number, OperationRecord>()
   private serial = 0
   private records = new Map<number, OperationRecord>()
-  private pending = new Map<number, { session: number; revision: number; document: number; page: number; record: OperationRecord }>()
+  private pending = new Map<number, { session: number; revision: number; document: number; page: number; pageKey: string; record: OperationRecord }>()
   private identities = new WeakMap<object, number>()
   private identitySerial = 0
-  private pages = new Map<string, number>()
+  private pages = new Map<string, { id: number; refs: number }>()
   private detail = false
   private totals = { started: 0, committed: 0, cancelled: 0, rejected: 0, exactAcknowledged: 0, evictedUnobserved: 0 }
   constructor(private readonly capacity = 128, private readonly emit: (phase: 1 | 2 | 3 | 4, record: Readonly<OperationRecord>, document?: object) => void = () => {}, private readonly closeSink: () => void = () => {}) {
@@ -43,9 +43,14 @@ export class CanvasOperationDiagnostics {
   }
   private page(page: string) {
     // Only pending page identifiers retained, bounded along with operations.
-    let id = this.pages.get(page)
-    if (id === undefined) { id = ++this.identitySerial; this.pages.set(page, id) }
-    return id
+    let entry = this.pages.get(page)
+    if (entry === undefined) { entry = { id: ++this.identitySerial, refs: 0 }; this.pages.set(page, entry) }
+    return entry
+  }
+  private releasePage(page: string) {
+    const entry = this.pages.get(page)
+    if (!entry) return
+    if (--entry.refs <= 0) this.pages.delete(page)
   }
   begin(session: number, revision: number, category: OperationCategory, targetCount: number) {
     const operation = ++this.serial
@@ -72,21 +77,27 @@ export class CanvasOperationDiagnostics {
     this.output(2, record, document)
     if (outcome === 'committed' || outcome === 'cancelled' || outcome === 'rejected') this.totals[outcome]++
     if (outcome === 'committed' && document && page !== undefined) {
-      this.pending.set(operation, { session, revision, document: this.identity(document), page: this.page(page), record })
-      while (this.pending.size > this.capacity) { this.pending.delete(this.pending.keys().next().value!); this.totals.evictedUnobserved++ }
-      const used = new Set([...this.pending.values()].map(p => p.page))
-      for (const [key, id] of this.pages) if (!used.has(id)) this.pages.delete(key)
+      const documentId = this.identity(document), pageEntry = this.page(page)
+      this.pending.set(operation, { session, revision, document: documentId, page: pageEntry.id, pageKey: page, record })
+      pageEntry.refs++
+      while (this.pending.size > this.capacity) {
+        const oldest = this.pending.entries().next().value
+        if (!oldest) break
+        this.pending.delete(oldest[0])
+        this.releasePage(oldest[1].pageKey)
+        this.totals.evictedUnobserved++
+      }
     }
   }
   acknowledge(session: number, revision: number, document: object, page: string, preview: boolean) {
     if (preview) return
-    const identity = this.identities.get(document), pageId = this.pages.get(page)
+    const identity = this.identities.get(document), pageId = this.pages.get(page)?.id
     for (const [operation, expected] of this.pending) {
       if (expected.session !== session || expected.revision !== revision || expected.document !== identity || expected.page !== pageId) continue
       const record = expected.record
       record.presentation = 'exact-snapshot-acknowledged'
       this.output(3, record)
-      this.pending.delete(operation); this.totals.exactAcknowledged++
+      this.pending.delete(operation); this.releasePage(expected.pageKey); this.totals.exactAcknowledged++
     }
   }
   endSession() {
