@@ -8,7 +8,7 @@ import { applyLineHeightStyle, figmaLineHeight, letterSpacingOf, parseFigmaTextC
 import { figmaColorToDocumentColor, hexToFigmaColor } from './colors'
 import { figmaDocumentColorSpace } from './document-color-profile'
 import { boolean, finite, record, shortText } from './value-guards'
-import { BLEND_TO_FIGMA, blankStroke, mapEffects, mapFills, toFigmaEffects, toFigmaFills } from './figma-paints'
+import { BLEND_TO_FIGMA, blankStroke, mapEffects, mapFills, preserveExplicitGradientNoops, toFigmaEffects, toFigmaFills } from './figma-paints'
 import { PluginApiError } from './errors'
 import { formatFontStyle } from './system-font-style'
 import { figmaType, supportsBackgrounds } from './node-type'
@@ -398,8 +398,11 @@ export function createSessionViews(context: SessionViewContext) {
       return null
     }
     if (current.kind === 'paint' && body.paints !== undefined) {
-      const mapped = mapFills(body.paints, images, figmaDocumentColorSpace(stagedView().document))
+      const colorSpace = figmaDocumentColorSpace(stagedView().document)
+      const literal = mapFills(body.paints, images, colorSpace)
       const existing = Array.isArray(current.strokes) && current.strokes.length > 0 ? current.strokes : null
+      const mapped = !existing && Array.isArray(current.value)
+        ? preserveExplicitGradientNoops(body.paints, literal, current.value as Paint[], colorSpace, current.bindings) : literal
       let strokes: Stroke[] | undefined
       if (existing) {
         // Full Sketch/Sketch-style stroke styles own their geometry; recoloring
