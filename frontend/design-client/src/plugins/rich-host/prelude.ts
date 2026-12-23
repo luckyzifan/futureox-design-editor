@@ -216,7 +216,11 @@ function pageProxy(id) {
     get explicitVariableModes() { return host('readExplicitVariableModes', { id: id, page: true }) || {} },
     setExplicitVariableModeForCollection: function (collection, modeId) {
       const collectionId = collection && typeof collection === 'object' ? collection.id : collection
-      return Promise.resolve().then(function () { host('setExplicitVariableMode', { id: id, page: true, collectionId: collectionId, modeId: modeId == null ? null : modeId }) })
+      host('setExplicitVariableMode', { id: id, page: true, collectionId: collectionId, modeId: modeId == null ? null : modeId })
+    },
+    clearExplicitVariableModeForCollection: function (collection) {
+      const collectionId = collection && typeof collection === 'object' ? collection.id : collection
+      host('setExplicitVariableMode', { id: id, page: true, collectionId: collectionId, modeId: null })
     },
     remove: function () { host('removePage', { id: id }); dead.add(id); pageProxies.delete(id) },
     clone: function () { return pageProxy(host('clonePage', { id: id }).id) },
@@ -537,7 +541,7 @@ function wrap(id) {
         const snap = read(id)
         return snap.type !== 'SECTION' && snap.type !== 'SLICE' && Object.prototype.hasOwnProperty.call(snap, key)
       }
-      if (key === 'explicitVariableModes' || key === 'setExplicitVariableModeForCollection') return true
+      if (key === 'explicitVariableModes' || key === 'setExplicitVariableModeForCollection' || key === 'clearExplicitVariableModeForCollection') return true
       if (key === 'componentPropertyReferences') return true
       if (key === 'blendMode') {
         const snap = read(id)
@@ -683,7 +687,11 @@ function wrap(id) {
       if (prop === 'explicitVariableModes') { if (dead.has(nodeId)) throw new Error('Node has been removed'); return host('readExplicitVariableModes', { id: nodeId }) || {} }
       if (prop === 'setExplicitVariableModeForCollection') return function (collection, modeId) {
         const collectionId = collection && typeof collection === 'object' ? collection.id : collection
-        return Promise.resolve().then(function () { host('setExplicitVariableMode', { id: nodeId, collectionId: collectionId, modeId: modeId == null ? null : modeId }) })
+        host('setExplicitVariableMode', { id: nodeId, collectionId: collectionId, modeId: modeId == null ? null : modeId })
+      }
+      if (prop === 'clearExplicitVariableModeForCollection') return function (collection) {
+        const collectionId = collection && typeof collection === 'object' ? collection.id : collection
+        host('setExplicitVariableMode', { id: nodeId, collectionId: collectionId, modeId: null })
       }
       if (prop === 'setReactionsAsync') return function (reactions) {
         return Promise.resolve().then(function () { host('setReactions', { id: nodeId, reactions: reactions }) })
