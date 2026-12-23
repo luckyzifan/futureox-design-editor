@@ -43,6 +43,10 @@ fn main() {
         "csrc/android_font_ndk.c",
         "csrc/pixel_simd.hpp",
         "csrc/pixel_simd.cpp",
+        "csrc/image_row_simd.hpp",
+        "csrc/image_row_simd.cpp",
+        "csrc/figma_gradient_simd.hpp",
+        "csrc/figma_gradient_simd.cpp",
         "csrc/unorm255_simd.hpp",
         "csrc/gpu_buffer_simd.hpp",
         "csrc/gpu_buffer_simd.cpp",
@@ -68,6 +72,7 @@ fn main() {
         "csrc/bilinear_tint_simd.cpp",
         "csrc/aarch64_resample_tint_kernels.S",
         "csrc/aarch64_dct_kernels.S",
+        "csrc/aarch64_image_row_kernels.S",
     ] {
         println!("cargo::rerun-if-changed={file}");
     }
@@ -151,6 +156,8 @@ fn main() {
         .file("csrc/vector_color_simd.cpp")
         .file("csrc/blur_transpose_simd.cpp")
         .file("csrc/bilinear_tint_simd.cpp")
+        .file("csrc/image_row_simd.cpp")
+        .file("csrc/figma_gradient_simd.cpp")
         .opt_level(3);
     if aarch64_asm {
         cpp_build.define("FUTUREOX_HAVE_AARCH64_ASM", None);
@@ -189,6 +196,7 @@ fn main() {
             .file("csrc/aarch64_vector_color_kernels.S")
             .file("csrc/aarch64_resample_tint_kernels.S")
             .file("csrc/aarch64_dct_kernels.S")
+            .file("csrc/aarch64_image_row_kernels.S")
             .opt_level(3);
         asm_build.compile("futureox_native_accel_asm");
     }

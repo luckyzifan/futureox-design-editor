@@ -80,6 +80,26 @@ impl std::fmt::Display for FrameError {
     }
 }
 
+/// Size-prepended LZ4 block writer shared with the scene packet envelope.
+/// macOS/iOS use the already-linked libcompression C library for larger
+/// payloads; every other target and the allocation fallback keep `lz4_flex`.
+pub(crate) fn compress_lz4_prepend_size(bytes: &[u8]) -> Vec<u8> {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    if bytes.len() >= 1024 {
+        let bound = lz4_flex::block::get_maximum_output_size(bytes.len());
+        if let Some(capacity) = bound.checked_add(4) {
+            let mut out = vec![0u8; capacity];
+            if let Some(len) =
+                futureox_design_native_accel::macos_lz4raw_compress_prepend_size(bytes, &mut out)
+            {
+                out.truncate(len);
+                return out;
+            }
+        }
+    }
+    lz4_flex::compress_prepend_size(bytes)
+}
+
 /// Encode an op batch as a binary frame payload.
 pub fn encode_ops_frame(ops: &[Op], revision: u64, compression: Compression) -> Frame {
     let json = serde_json::to_vec(ops).expect("ops serialize");
@@ -90,7 +110,7 @@ pub fn encode_ops_frame(ops: &[Op], revision: u64, compression: Compression) -> 
     body.extend_from_slice(&json);
     let (compression, payload) = match compression {
         Compression::None => (Compression::None, body),
-        Compression::Lz4 => (Compression::Lz4, lz4_flex::compress_prepend_size(&body)),
+        Compression::Lz4 => (Compression::Lz4, compress_lz4_prepend_size(&body)),
     };
     Frame::Binary {
         revision,

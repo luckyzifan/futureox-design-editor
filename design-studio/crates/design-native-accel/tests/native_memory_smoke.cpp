@@ -9,7 +9,9 @@
 #include "bilinear_tint_simd.hpp"
 #include "cpu_features.h"
 #include "gpu_buffer_simd.hpp"
+#include "figma_gradient_simd.hpp"
 #include "image_mipmap_simd.hpp"
+#include "image_row_simd.hpp"
 #include "pixel_simd.hpp"
 #include "platform_shm.h"
 #include "scanline_simd.hpp"
@@ -697,6 +699,91 @@ static void exercise_wave2_surface_bilinear_tint() {
     CHECK(std::isnan(tint_surf[1 * 4 + 3]));
 }
 
+static void exercise_image_row_kernels() {
+    // Empty calls with null pointers must not dereference.
+    futureox_cpp_simd_rgb8_to_rgba8(nullptr, nullptr, 0);
+    futureox_cpp_simd_ga8_to_rgba8(nullptr, nullptr, 0);
+    futureox_cpp_simd_gray8_to_rgba8(nullptr, nullptr, 0);
+
+    const uint8_t rgb[] = {
+        1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+        16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27,
+    };
+    uint8_t rgba_rgb[36 + 4];
+    std::memset(rgba_rgb, 0xCC, sizeof(rgba_rgb));
+    futureox_cpp_simd_rgb8_to_rgba8(rgb, rgba_rgb, 9);
+    for (size_t i = 0; i < 9; ++i) {
+        CHECK(rgba_rgb[i * 4] == rgb[i * 3]);
+        CHECK(rgba_rgb[i * 4 + 1] == rgb[i * 3 + 1]);
+        CHECK(rgba_rgb[i * 4 + 2] == rgb[i * 3 + 2]);
+        CHECK(rgba_rgb[i * 4 + 3] == 0xFF);
+    }
+    CHECK(rgba_rgb[36] == 0xCC && rgba_rgb[39] == 0xCC);
+
+    const uint8_t ga[] = {9, 8, 7, 6, 5, 4, 3, 2, 1, 0, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20};
+    uint8_t rgba_ga[40 + 4];
+    std::memset(rgba_ga, 0xAA, sizeof(rgba_ga));
+    futureox_cpp_simd_ga8_to_rgba8(ga, rgba_ga, 7);
+    for (size_t i = 0; i < 7; ++i) {
+        CHECK(rgba_ga[i * 4] == ga[i * 2]);
+        CHECK(rgba_ga[i * 4 + 1] == ga[i * 2]);
+        CHECK(rgba_ga[i * 4 + 3] == ga[i * 2 + 1]);
+    }
+    CHECK(rgba_ga[28] == 0xAA);
+
+    const uint8_t gray[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 255};
+    uint8_t rgba_gray[17 * 4 + 4];
+    std::memset(rgba_gray, 0x55, sizeof(rgba_gray));
+    futureox_cpp_simd_gray8_to_rgba8(gray, rgba_gray, 17);
+    for (size_t i = 0; i < 17; ++i) {
+        CHECK(rgba_gray[i * 4] == gray[i]);
+        CHECK(rgba_gray[i * 4 + 1] == gray[i]);
+        CHECK(rgba_gray[i * 4 + 3] == 0xFF);
+    }
+    CHECK(rgba_gray[68] == 0x55);
+
+    const uint8_t be16[] = {0x12, 0x34, 0xFF, 0x00, 0x00, 0x00, 0xAB, 0xCD, 0x7F, 0xFF};
+    uint16_t host_words[5 + 2];
+    std::memset(host_words, 0xCC, sizeof(host_words));
+    futureox_cpp_simd_u16be_to_native(be16, host_words, 5);
+    CHECK(host_words[0] == 0x1234);
+    CHECK(host_words[1] == 0xFF00);
+    CHECK(host_words[2] == 0x0000);
+    CHECK(host_words[3] == 0xABCD);
+    CHECK(host_words[4] == 0x7FFF);
+    CHECK(host_words[5] == 0xCCCC && host_words[6] == 0xCCCC);
+
+    const uint8_t rgba8[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17};
+    uint8_t rgba16be[18 * 2 + 4];
+    std::memset(rgba16be, 0x77, sizeof(rgba16be));
+    futureox_cpp_simd_rgba8_to_rgba16be(rgba8, rgba16be, 18);
+    for (size_t i = 0; i < 18; ++i) {
+        CHECK(rgba16be[i * 2] == rgba8[i]);
+        CHECK(rgba16be[i * 2 + 1] == rgba8[i]);
+    }
+    CHECK(rgba16be[36] == 0x77 && rgba16be[39] == 0x77);
+}
+
+static void exercise_figma_gradient_field() {
+    const float u_values[] = {0.0f, 0.25f, 1.0f};
+    const float v_values[] = {0.0f, 0.5f};
+    const uint32_t x_phases[] = {0, 1, 1};
+    const uint32_t y_phases[] = {0, 1};
+    const float table[] = {0.1f, -0.2f, 0.3f, 0.4f};
+    float out[3 * 2 * 4];
+    for (uint32_t direction = 0; direction < 8; ++direction) {
+        CHECK(futureox_cpp_simd_figma_gradient_dense_field(
+                  out, 3, 2, direction, u_values, v_values,
+                  x_phases, y_phases, table, 2) == 0);
+        CHECK(out[2] == 0.0f && out[3] == 0.0f);
+    }
+    CHECK(futureox_cpp_simd_figma_gradient_dense_field(
+              nullptr, 0, 0, 0, nullptr, nullptr, nullptr, nullptr, nullptr, 0) == 0);
+    const float bad_u[] = {std::numeric_limits<float>::infinity()};
+    CHECK(futureox_cpp_simd_figma_gradient_dense_field(
+              out, 1, 1, 0, bad_u, v_values, x_phases, y_phases, table, 2) == 1);
+}
+
 int main() {
     exercise_cpu_feature_detector();
     exercise_host_topology();
@@ -706,6 +793,8 @@ int main() {
     exercise_phase2_vector_color_kernels();
     exercise_scanners_and_sha();
     exercise_wave2_surface_bilinear_tint();
+    exercise_image_row_kernels();
+    exercise_figma_gradient_field();
     exercise_platform_bridges();
     if (failures != 0) {
         std::fprintf(stderr, "native memory smoke failed: %d check(s)\n", failures);

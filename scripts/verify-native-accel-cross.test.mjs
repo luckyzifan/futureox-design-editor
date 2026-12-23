@@ -62,7 +62,7 @@ test('Zig cross-compiles all C11 SIMD/Crypto/SHM and C++17 Pixel/DirectWrite uni
     ...PORTABLE_C11_UNITS.filter(unit => !['cpu_features.c', 'platform_shm.c', 'android_font_ndk.c'].includes(unit)),
     ...PORTABLE_CPP17_UNITS,
   ]
-  assert.equal(neonUnits.length, 14)
+  assert.equal(neonUnits.length, 16)
   for (const unit of neonUnits) {
     assert.equal(
       result.checked.filter(entry => entry.unit === unit && !entry.variant).length,
@@ -117,7 +117,7 @@ test('SIMD headers route MSVC ARM64 through arm64_neon.h and preserve MSVC SHA/A
     ...PORTABLE_C11_UNITS.filter(unit => !['cpu_features.c', 'platform_shm.c', 'android_font_ndk.c'].includes(unit)),
     ...PORTABLE_CPP17_UNITS,
   ]
-  assert.equal(neonUnits.length, 14)
+  assert.equal(neonUnits.length, 16)
   for (const unit of neonUnits) {
     const source = readFileSync(new URL(unit, root), 'utf8')
     assert.match(source, /#if defined\(_MSC_VER\) && !defined\(__clang__\) && defined\(_M_ARM64\)\s*\n#include <arm64_neon\.h>\s*\n#else\s*\n#include <arm_neon\.h>/, unit)

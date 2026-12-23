@@ -75,30 +75,9 @@ pub struct Decoder {
 fn write_srgb8_row(dst: &mut [u8], src: &[u8], color: png::ColorType) -> Result<(), String> {
     match color {
         png::ColorType::Rgba => dst.copy_from_slice(src),
-        png::ColorType::Rgb => {
-            for (p, out) in src.chunks_exact(3).zip(dst.chunks_exact_mut(4)) {
-                out[0] = p[0];
-                out[1] = p[1];
-                out[2] = p[2];
-                out[3] = 255;
-            }
-        }
-        png::ColorType::GrayscaleAlpha => {
-            for (p, out) in src.chunks_exact(2).zip(dst.chunks_exact_mut(4)) {
-                out[0] = p[0];
-                out[1] = p[0];
-                out[2] = p[0];
-                out[3] = p[1];
-            }
-        }
-        png::ColorType::Grayscale => {
-            for (&v, out) in src.iter().zip(dst.chunks_exact_mut(4)) {
-                out[0] = v;
-                out[1] = v;
-                out[2] = v;
-                out[3] = 255;
-            }
-        }
+        png::ColorType::Rgb => futureox_design_native_accel::rgb8_to_rgba8(src, dst),
+        png::ColorType::GrayscaleAlpha => futureox_design_native_accel::ga8_to_rgba8(src, dst),
+        png::ColorType::Grayscale => futureox_design_native_accel::gray8_to_rgba8(src, dst),
         _ => return Err("Unsupported PNG source channels".into()),
     }
     Ok(())
@@ -570,11 +549,8 @@ impl Decoder {
             words
                 .try_reserve_exact(bytes.len() / 2)
                 .map_err(|e| e.to_string())?;
-            words.extend(
-                bytes
-                    .chunks_exact(2)
-                    .map(|b| u16::from_be_bytes([b[0], b[1]])),
-            );
+            words.resize(bytes.len() / 2, 0);
+            futureox_design_native_accel::u16be_to_native(&bytes, &mut words);
             let bad_buf = || "Decoded PNG row buffer length mismatch".to_string();
             match self.color {
                 png::ColorType::Grayscale => image::DynamicImage::ImageLuma16(

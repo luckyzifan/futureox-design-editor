@@ -13,10 +13,13 @@ pub mod bilinear_tint_simd;
 pub mod box_blur_simd;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cpu_features;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod figma_gradient_simd;
 pub mod float16_simd;
 pub mod gpu_buffer_simd;
 pub mod gpu_frame_slots;
 pub mod image_mipmap_simd;
+pub mod image_row_simd;
 pub mod pixel_simd;
 pub mod platform_shm;
 pub mod png_filter_simd;
@@ -42,6 +45,8 @@ pub use box_blur_simd::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use cpu_features::{CpuFeatures, SimdBackend};
+#[cfg(not(target_arch = "wasm32"))]
+pub use figma_gradient_simd::figma_gradient_dense_field;
 pub use float16_simd::{decode_f16, decode_f16_into, encode_f16, encode_f16_into};
 pub use gpu_buffer_simd::{
     append_strided_rows, copy_f32_bits_to_u32, diff_f32_words, diff_span_4b, extend_f32_le_bytes,
@@ -53,6 +58,11 @@ pub use gpu_frame_slots::LinuxDmaBufSlot;
 #[cfg(windows)]
 pub use gpu_frame_slots::WinDxgiSharedSlot;
 pub use gpu_frame_slots::{parse_dmabuf_fd, validate_dxgi_shm_name};
+pub use image_row_simd::{
+    ga8_to_rgba8, gray8_to_rgba8, rgb8_to_rgba8, rgba8_to_rgba16be, scalar_ga8_to_rgba8,
+    scalar_gray8_to_rgba8, scalar_rgb8_to_rgba8, scalar_rgba8_to_rgba16be, scalar_u16be_to_native,
+    u16be_to_native,
+};
 pub use pixel_simd::{
     blend_mode_code, color_matrix_3x3_f32x4, color_matrix_pixels_3x3, composite_over_normal_f32x4,
     composite_over_normal_masked_f32x4, composite_over_normal_opacity_f32x4,
@@ -868,6 +878,21 @@ pub fn macos_lz4raw_compress(bytes: &[u8], destination: &mut [u8]) -> Option<usi
         )
     };
     (size > 0 && size < destination.len()).then_some(size)
+}
+
+/// Raw LZ4 block compression with the four-byte little-endian original length
+/// prefix used by `lz4_flex::compress_prepend_size`. Returns `None` when the
+/// input is too large for the prefix or the destination cannot hold the block;
+/// callers then keep the portable `lz4_flex` writer.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+pub fn macos_lz4raw_compress_prepend_size(bytes: &[u8], destination: &mut [u8]) -> Option<usize> {
+    let original_len = u32::try_from(bytes.len()).ok()?;
+    if destination.len() <= 4 {
+        return None;
+    }
+    let written = macos_lz4raw_compress(bytes, &mut destination[4..])?;
+    destination[..4].copy_from_slice(&original_len.to_le_bytes());
+    Some(written + 4)
 }
 
 /// Normalized glyph outline segment in Y-up font design units.

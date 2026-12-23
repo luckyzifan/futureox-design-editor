@@ -120,9 +120,7 @@ struct EncodeRequest<'a> {
     curve_programs: bool,
     child_lists: bool,
 }
-fn fields_request_json(
-    fields: &BTreeMap<&String, &serde_json::Value>,
-) -> Result<String, String> {
+fn fields_request_json(fields: &BTreeMap<&String, &serde_json::Value>) -> Result<String, String> {
     serde_json::to_string(fields).map_err(|e| e.to_string())
 }
 fn request_key_from_fields_json(
@@ -894,7 +892,7 @@ fn compress_scene_packet(packet: Vec<u8>) -> Result<Vec<u8>, String> {
         return Ok(packet);
     }
     crate::render_cancellation::checkpoint()?;
-    let compressed = lz4_flex::compress_prepend_size(&packet);
+    let compressed = crate::protocol::compress_lz4_prepend_size(&packet);
     if compressed.len().saturating_add(8) >= packet.len() {
         return Ok(packet);
     }
@@ -2167,8 +2165,8 @@ impl crate::Engine {
             compiler_fields.remove("frameResources");
             compiler_fields.remove("gpuDensePaint");
             let compile_started = packet_clock();
-            let mut scene = self
-                .compile_gpu_request_value(serde_json::Value::Object(compiler_fields))?;
+            let mut scene =
+                self.compile_gpu_request_value(serde_json::Value::Object(compiler_fields))?;
             accept(&scene)?;
             let compile_ms = packet_millis(compile_started);
             let encode_started = packet_clock();
@@ -2198,7 +2196,10 @@ impl crate::Engine {
         }
         let clipped_pose_transport = !self.frame_scene.scope.is_empty()
             && object.get("captureViewport").is_some()
-            && object.get("rasterProfile").and_then(serde_json::Value::as_str) == Some("analytic")
+            && object
+                .get("rasterProfile")
+                .and_then(serde_json::Value::as_str)
+                == Some("analytic")
             && object
                 .get("frameResources")
                 .and_then(|value| value.get("clippedPoseTransport"))
@@ -2217,38 +2218,38 @@ impl crate::Engine {
                 .collect::<BTreeMap<_, _>>();
             Some(fields_request_json(&semantic)?)
         };
-        let frame_fields_json = if self.frame_scene.scope.is_empty()
-            || !object.contains_key("prepareViewport")
-        {
-            None
-        } else {
-            let semantic = object
-                .iter()
-                .filter(|(key, _)| {
-                    key.as_str() != "frameResources"
-                        && !["gpuViewport", "width", "height"].contains(&key.as_str())
-                })
-                .collect::<BTreeMap<_, _>>();
-            Some(fields_request_json(&semantic)?)
-        };
-        let request_key =
-            if semantic_json.is_some() && object.get("animation").is_none_or(serde_json::Value::is_null)
-            {
-                let key = request_key_from_fields_json(
-                    curve_programs,
-                    child_lists,
-                    semantic_json.as_deref().unwrap_or("{}"),
-                );
-                (key.len() <= 65536).then_some(key)
-            } else {
+        let frame_fields_json =
+            if self.frame_scene.scope.is_empty() || !object.contains_key("prepareViewport") {
                 None
+            } else {
+                let semantic = object
+                    .iter()
+                    .filter(|(key, _)| {
+                        key.as_str() != "frameResources"
+                            && !["gpuViewport", "width", "height"].contains(&key.as_str())
+                    })
+                    .collect::<BTreeMap<_, _>>();
+                Some(fields_request_json(&semantic)?)
             };
-        if let (Some(revision), Some(key)) =
-            (self.static_scene_revision(), request_key.as_deref())
+        let request_key = if semantic_json.is_some()
+            && object
+                .get("animation")
+                .is_none_or(serde_json::Value::is_null)
         {
-            if let Some(bytes) = self
-                .frame_scene
-                .reuse(revision, key, object.get("frameResources"))?
+            let key = request_key_from_fields_json(
+                curve_programs,
+                child_lists,
+                semantic_json.as_deref().unwrap_or("{}"),
+            );
+            (key.len() <= 65536).then_some(key)
+        } else {
+            None
+        };
+        if let (Some(revision), Some(key)) = (self.static_scene_revision(), request_key.as_deref())
+        {
+            if let Some(bytes) =
+                self.frame_scene
+                    .reuse(revision, key, object.get("frameResources"))?
             {
                 self.frame_scene.clipped_pose_transport = clipped_pose_transport;
                 return self.deliver_scene_packet(curve_u16, scene_lz4, bytes, 0., 0.);
@@ -2285,7 +2286,8 @@ impl crate::Engine {
         let frame_resources = compiler_fields.remove("frameResources");
         compiler_fields.remove("gpuDensePaint");
         let compile_started = packet_clock();
-        let mut scene = self.compile_gpu_request_value(serde_json::Value::Object(compiler_fields))?;
+        let mut scene =
+            self.compile_gpu_request_value(serde_json::Value::Object(compiler_fields))?;
         accept(&scene)?;
         if dense
             && scene

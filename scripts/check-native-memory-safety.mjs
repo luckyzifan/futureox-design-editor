@@ -33,6 +33,8 @@ export const NATIVE_SAFETY_CPP_UNITS = Object.freeze([
   'vector_color_simd.cpp',
   'blur_transpose_simd.cpp',
   'bilinear_tint_simd.cpp',
+  'image_row_simd.cpp',
+  'figma_gradient_simd.cpp',
 ])
 
 export function haveCompiler(bin) {
