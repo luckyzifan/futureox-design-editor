@@ -68,7 +68,7 @@ export const reviewCases = [
   script('compact-chrome', 'check-sketch-compact-window'),
   script('selection-colors', 'check-parity-find-color', { sketch: true, timeoutMs: 65_000 }),
   script('library-operations', 'check-parity-libraries', { sketch: true, timeoutMs: 75_000 }),
-  script('resource-actions', 'check-sketch-resource-actions'),
+  script('resource-actions', 'check-sketch-resource-actions', { sketch: true }),
   script('font-roundtrip', 'check-fonts-ui-e2e', { sketch: true, timeoutMs: 75_000, prerequisites: [] }),
   script('native-formats', 'check-parity-formats', { sketch: true, timeoutMs: 65_000 }),
   script('native-sketch-export', 'check-sketch26-export', { sketch: true, timeoutMs: 65_000 }),

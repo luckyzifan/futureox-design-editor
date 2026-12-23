@@ -170,6 +170,7 @@ test('Option+Command+F from the canvas focuses find and keeps layout, page, sele
 })
 
 test('Ctrl+F still filters related layers and text editing keeps Option+Command+F', async () => {
+  Object.defineProperty(navigator, 'platform', { value: 'MacIntel', configurable: true })
   const frameId = editor.state.selection[0]
   await act(async () => { editor.select([editor.state.doc.nodes[frameId].children[0]]) })
   const before = kept()

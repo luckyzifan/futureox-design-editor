@@ -219,8 +219,8 @@ function isDefaultOmission(mode, key, value, holder) {
 
 // Host admission always verifies plain data, including toJSON and prototype
 // checks. A second caller argument must never weaken these checks.
-export function serializeDocumentJson(value) {
-  return encode(value, assertPlainHolderValue)
+export function serializeDocumentJson(value, validateSize) {
+  return encode(value, assertPlainHolderValue, undefined, undefined, false, validateSize)
 }
 
 export function serializeEditorDocument(value) {
@@ -240,7 +240,7 @@ export function serializeLayoutDocument(value) {
   return encode(value, undefined, undefined, undefined, true)
 }
 
-function encode(value, validate, initialMode, fig, layout = false) {
+function encode(value, validate, initialMode, fig, layout = false, validateSize) {
   // Only the first call is the synthetic root. Raw metadata may also use an empty key.
   // Pasted FIG text boxes can live in a document without FIG provenance.
   const figSource = fig ?? (value?.designSystem?.sketchContainers?.figDocument?.source === 'figma')
@@ -253,7 +253,11 @@ function encode(value, validate, initialMode, fig, layout = false) {
     if (typeof toJSON === 'function') rootValue = toJSON.call(rootValue, '')
   }
   const mode = initialMode ?? rootCompactMode(rootValue)
-  const json = JSON.stringify(projectValue(rootValue, mode, options, new Set()))
+  const projected = projectValue(rootValue, mode, options, new Set())
+  // Check the compact projection. Valid documents may omit large default
+  // fields, but an out-of-budget projection must never reach V8 stringify.
+  validateSize?.(projected)
+  const json = JSON.stringify(projected)
   if (typeof json !== 'string') throw new TypeError('Design document cannot be serialized as JSON')
   return json
 }

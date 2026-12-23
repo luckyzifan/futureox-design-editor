@@ -1,3 +1,4 @@
+import { exportSketch } from './desktop-review/export-controls.mjs'
 // Install two real local libraries, migrate selected links, and reopen in Sketch.
 import assert from 'node:assert/strict'
 import {createHash} from 'node:crypto'
@@ -68,7 +69,7 @@ try {
     await app.evaluate(({Menu,dialog},dest)=>{
       const walk=menu=>{
         for(const item of menu.items) {
-          if(item.accelerator==='CmdOrCtrl+Alt+Shift+S') return item
+          if(['导出设计副本 (.fd)…', 'Export design copy (.fd)…'].includes(item.label)) return item
           if(item.submenu) {
             const found=walk(item.submenu)
             if(found) return found
@@ -95,14 +96,21 @@ try {
     await copySaved()
     await button(page,'工具').click()
     await page.getByRole('menuitem',{name:'变量 · 组件库',exact:true}).click()
-    await button(tools,'组件库').click()
+    await expect(tools).toBeVisible()
+    await button(tools.locator('.design-tools-tabs'),'组件库').click()
   }
-  const close=async()=>tools.locator('.dialog-close-btn').click()
+  const close=async()=>{
+    await tools.locator('.dialog-close-btn').click()
+    await expect(tools).toHaveCount(0)
+  }
   const install=async(name,count,version)=>{
     await show()
-    await tools.locator('input[type=file][accept*=".fdlib"]').setInputFiles(pathFor(name))
+    await tools.getByTestId('sketch-library-file-input').setInputFiles(pathFor(name))
     await expect(tools.locator('.local-file-row')).toHaveCount(count)
-    await expect(tools.locator('.local-file-row').filter({hasText:new RegExp('v'+version+'\\b','i')}).first()).toBeVisible()
+    // Match the version badge directly. Adjacent file names in the
+    // containing row may start with letters, eliminating a word boundary.
+    await expect(tools.locator('.sketch-library-row .dialog-badge')
+      .filter({ hasText: new RegExp('v' + version + '$', 'i') }).first()).toBeVisible()
     await close()
     await row(8).click()
   }
@@ -119,8 +127,16 @@ try {
     await expect(modal.locator('[data-replace-library-id]')).toHaveCount(4)
     return modal
   }
-  const source=page.getByLabel('替换组件',{exact:true})
-  await expect(source).toHaveValue(id(4))
+  const currentSource = async () => {
+    const trigger = page.getByRole('combobox', { name: '替换组件', exact: true })
+    await trigger.press('ArrowDown')
+    try {
+      const selected = page.getByRole('listbox', { name: '替换组件', exact: true })
+        .locator('[role="option"][aria-selected="true"]')
+      return await selected.getAttribute('data-value')
+    } finally { await trigger.press('Escape') }
+  }
+  assert.equal(await currentSource(),id(4))
   let modal=await openPreview()
   const option=n=>modal.locator('[data-replace-library-id="'+id(n)+'"]')
   await expect(option(209)).toContainText('多个匹配项')
@@ -129,19 +145,19 @@ try {
   await page.keyboard.press('Escape')
   await expect(modal).toHaveCount(0)
   await close()
-  await expect(source).toHaveValue(id(4))
+  assert.equal(await currentSource(),id(4))
   modal=await openPreview()
   await option(208).getByRole('checkbox').uncheck()
   await expect(modal).toContainText('将替换 1 个实例，保留 3 个实例')
   await button(modal,'替换').click()
   await expect(modal).toHaveCount(0)
   await close()
-  await expect(source).not.toHaveValue(id(4))
-  const target=await source.inputValue()
+  const target = await currentSource()
+  assert.ok(target && target !== id(4))
   await shortcut('Meta+z')
-  await expect(source).toHaveValue(id(4))
+  assert.equal(await currentSource(),id(4))
   await shortcut('Meta+Shift+z')
-  await expect(source).toHaveValue(target)
+  assert.equal(await currentSource(),target)
   console.log('PASS scoped library preview, ambiguity, unmatched component, cancel and history')
 
   await install('update',2,2)
@@ -155,17 +171,7 @@ try {
   console.log('PASS stable library IDs, override values and updated paint in FD')
 
   const native=pathFor('Export')
-  await app.evaluate(({BrowserWindow},dest)=>{
-    globalThis.exported=new Promise((resolve,reject)=>{
-      BrowserWindow.getAllWindows()[0].webContents.session.once('will-download',(_,item)=>{
-        item.setSavePath(dest)
-        item.once('done',(_,state)=>state==='completed'?resolve():reject(Error(state)))
-      })
-    })
-  },native)
-  await page.locator('button[aria-label="文件菜单"],button[aria-label="更多工作区操作"]').first().click()
-  await page.getByRole('button',{name:/导出 Sketch（兼容格式）/}).click()
-  await app.evaluate(async()=>globalThis.exported)
+  await exportSketch({ app, scratch, expect }, page, native)
   const pageKey='pages/'+id(2)+'.json'
   const check=async()=>{
     const files=unzipSync(await readFile(native))
@@ -223,7 +229,7 @@ try {
   await close()
   await layout('Sketch')
   await open(native)
-  await expect(page.getByLabel('变体 State')).toHaveValue('Off')
+  await expect(page.getByRole('switch', { name: '变体 State' })).not.toBeChecked()
   const reopened=(await saveFd('Reopened')).doc
   const owner=reopened.nodes[id(8)]
   const nodes=Object.values(reopened.nodes).filter(n=>n.instanceOrigin?.owner===id(8))

@@ -94,6 +94,7 @@ export function nativeEditorMenuAvailability(editor: Editor, mode: UiMode, canva
     copy: !!nodes.length,
     cut: mutable,
     delete: mutable,
+    rename: mutable && nodes.length > 0,
     group: mutable,
     ungroup: mutable && canUngroupMenuNodes(nodes),
     'detach-instance': mode === 'sketch' ? sketchDetach : mutable && canDetachFigmaMenuNodes(nodes),

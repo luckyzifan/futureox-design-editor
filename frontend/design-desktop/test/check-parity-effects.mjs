@@ -1,3 +1,4 @@
+import { savePreview, selectFormat, withFormats } from './desktop-review/export-controls.mjs'
 // Check the exported bytes in the actual sandboxed host. The reference is a
 // Sketch layer PNG; Sketch's own SVG writer drops progressive opacity.
 import assert from 'node:assert/strict'
@@ -192,29 +193,7 @@ async function checkHost(file, scratch) {
     const destination = path.join(scratch.root, name)
     await panel.getByRole('button',{ name:'预览并导出此图层', exact:true }).click()
     await expect(panel.getByRole('status')).toHaveText('已生成 1 个文件')
-    await app.evaluate(({ BrowserWindow }, args) => {
-      const contents = BrowserWindow.getAllWindows()[0].webContents
-      globalThis.parityDownload = new Promise((resolve,reject) => {
-        const timer = setTimeout(()=>reject(Error('Export download timed out')),20000)
-        contents.session.once('will-download',(event,item,owner) => {
-          if (owner !== contents || item.getFilename() !== args.name || !item.getURL().startsWith('blob:design-app:')) {
-            clearTimeout(timer)
-            event.preventDefault()
-            reject(Error('Unexpected download'))
-            return
-          }
-          item.setSavePath(args.destination)
-          item.once('done',(_,state) => {
-            clearTimeout(timer)
-            if (state === 'completed') resolve()
-            else reject(Error('Download ' + state))
-          })
-        })
-      })
-      void globalThis.parityDownload.catch(()=>{})
-    },{ name,destination })
-    await panel.getByRole('link',{ name,exact:true }).click()
-    await app.evaluate(async ()=>{ await globalThis.parityDownload; delete globalThis.parityDownload })
+    await savePreview({ app, scratch, expect }, panel, name, destination)
     return destination
   }
 
@@ -258,17 +237,17 @@ async function checkHost(file, scratch) {
         assert.equal(digest(Buffer.from(inherited)),digest(Buffer.from(direct)))
       }
     }
-    await expect(format).toHaveValue('svg')
+    await expect(format).toHaveAttribute('data-value', 'svg')
     const comparisons = []
     if (p3) {
       // Do not bypass the user's encoding choice or rely on sRGB display
       // conversion. Saturated P3 green detects erroneous cinema P3 tags.
       const encoding = panel.getByLabel('图层导出输出编码',{ exact:true })
       await encoding.selectOption('srgb')
-      await expect(format.locator('option[value=pdf-vector]')).toBeDisabled()
+      await withFormats(page, format, menu => expect(menu.locator('[role=option][data-value=pdf-vector]')).toBeDisabled())
       await expect(panel.getByText('导出 SVG 请选择 Display P3。')).toBeVisible()
       await encoding.selectOption('display-p3')
-      await format.selectOption('png')
+      await selectFormat(page, format, 'png')
       comparisons.push(['png', await download(name+'.png')])
       assert.deepEqual(control.slice(40*64*4,40*64*4+4), [0,255,0,255])
     } else {
@@ -279,13 +258,13 @@ async function checkHost(file, scratch) {
       assert.equal(source.includes('stop-opacity'),name !== 'Hidden')
       comparisons.push(['svg',svg])
       if (rotated) {
-        await format.selectOption('png')
+        await selectFormat(page, format, 'png')
         comparisons.push(['png', await download(name+'.png')])
       }
     }
-    await expect(format.locator('option[value=pdf-vector]')).toBeEnabled()
-    await format.selectOption('pdf-vector')
-    await expect(format).toHaveValue('pdf-vector')
+    await withFormats(page, format, menu => expect(menu.locator('[role=option][data-value=pdf-vector]')).toBeEnabled())
+    await selectFormat(page, format, 'pdf-vector')
+    await expect(format).toHaveAttribute('data-value', 'pdf-vector')
     const pdf = await download(name+'.pdf')
     const pdfBytes = await readFile(pdf,'latin1')
     assert.match(pdfBytes,/\/MediaBox \[0 0 64 64\]/)
@@ -351,7 +330,7 @@ async function checkHost(file, scratch) {
       outputs.push(result)
     }
     if (rotated) {
-      await format.selectOption('png')
+      await selectFormat(page, format, 'png')
       const field = panel.getByRole('spinbutton',{name:'导出倍率 1',exact:true})
       for (const scale of [2,4]) {
         await field.fill(scale+'x')

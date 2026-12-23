@@ -1,3 +1,4 @@
+import { exportSketch } from './desktop-review/export-controls.mjs'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
@@ -94,25 +95,7 @@ await withGhentWindow(
     const key = k => page.keyboard.press(k)
     async function download(name) {
       const file = path.join(scratch.root, name + '.sketch')
-      await app.evaluate(({ BrowserWindow }, filename) => {
-        globalThis.saved = new Promise((resolve, reject) => {
-          BrowserWindow.getAllWindows()[0].webContents.session.once('will-download', (_, item) => {
-            item.setSavePath(filename)
-            item.once('done', (_, status) => (status === 'completed' ? resolve() : reject(Error(status))))
-          })
-        })
-      }, file)
-      await page.locator('button[aria-label="文件菜单"],button[aria-label="更多工作区操作"]').first().click()
-      await page.getByRole('button', { name: /导出 Sketch（兼容格式）/ }).click()
-      await expect
-        .poll(() =>
-          readFile(file).then(
-            b => b.length,
-            () => 0,
-          ),
-        )
-        .toBeGreaterThan(12)
-      await app.evaluate(() => globalThis.saved)
+      await exportSketch({ app, scratch, expect }, page, file)
       const output = path.join(scratch.root, name + 'Native.sketch')
       execFileSync(process.env.SKETCHTOOL, ['migrate', file, '--output=' + output], { timeout: 60000 })
       const entries = unzipSync(await readFile(output)),

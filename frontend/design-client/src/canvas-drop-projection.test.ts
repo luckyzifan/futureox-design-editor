@@ -1,3 +1,4 @@
+import { selectionLocalBounds } from './canvas-view'
 import { afterEach, expect, test, vi } from 'vitest'
 import { blank, defaultLayout, defaultSizing, node } from './model'
 import { allParents, apply, bounds, boxPoints, inverse, multiply, rotate, translate, worldMatrix, type ParentMap } from './geometry'
@@ -79,11 +80,13 @@ function canvasDropFrameLegacy(doc: DesignDocument, page: string, roots: readonl
     if (!child) return false
     if (uiMode === 'sketch' && parent === n.id) return false
     const matrix=multiply(inv,worldMatrix(doc,id,parents))
+    const local = child.kind === 'group' ? selectionLocalBounds(doc, id) :
+      { x: 0, y: 0, width: child.width, height: child.height }
     if (!parent || !doc.nodes[parent]) {
-      return Math.hypot(matrix[0], matrix[1]) * Math.abs(child.width) > n.width + 1e-9 ||
-        Math.hypot(matrix[2], matrix[3]) * Math.abs(child.height) > n.height + 1e-9
+      return Math.hypot(matrix[0], matrix[1]) * Math.abs(local.width) > n.width + 1e-9 ||
+        Math.hypot(matrix[2], matrix[3]) * Math.abs(local.height) > n.height + 1e-9
     }
-    const size=bounds(boxPoints({x:0,y:0,width:child.width,height:child.height}).map(p=>apply(matrix,p)))
+    const size=bounds(boxPoints(local).map(p=>apply(matrix,p)))
     return size.width>n.width+1e-9||size.height>n.height+1e-9
   }
   let lastRoot: string | undefined, outsideRoot = false
@@ -132,7 +135,7 @@ function canvasDropFrameLegacy(doc: DesignDocument, page: string, roots: readonl
         const child = doc.nodes[id]
         if (!child) { valid = false; break }
         const matrix = multiply(inv, worldMatrix(doc, id, parents))
-        for (const corner of boxPoints({ x: 0, y: 0, width: child.width, height: child.height })) {
+        for (const corner of boxPoints(child.kind === 'group' ? selectionLocalBounds(doc, id) : { x: 0, y: 0, width: child.width, height: child.height })) {
           const p = apply(matrix, corner)
           if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) { valid = false; break }
           left = Math.min(left, p.x); right = Math.max(right, p.x)

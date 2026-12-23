@@ -1,3 +1,4 @@
+import { savePreview, selectFormat, withFormats } from './desktop-review/export-controls.mjs'
 import assert from 'node:assert/strict'
 import {execFileSync} from 'node:child_process'
 import {mkdir, readFile} from 'node:fs/promises'
@@ -37,26 +38,19 @@ await withGhentWindow(async({page,app,scratch,file,expect,inspector,camera,sel})
   const format=panel.getByLabel('导出格式 1',{exact:true})
   if(!await format.count()) await panel.getByLabel('添加图层导出设置').click()
   const formats=['png','svg','jpeg','jpg','webp','pdf','pdf-vector','tiff','heic','eps']
-  assert.deepEqual(await format.locator('option').evaluateAll(o=>o.map(x=>x.value)),formats)
+  await withFormats(page, format, async list => {
+    const offered = await list.getByRole('option').evaluateAll(options => options.map(o => o.dataset.value))
+    if (offered.includes('avif')) formats.splice(formats.indexOf('webp') + 1, 0, 'avif')
+    assert.deepEqual(offered, formats)
+  })
   for (const kind of formats) {
     if (kind === 'eps') continue
     const ext=kind==='jpeg'?'jpg':kind==='pdf-vector'?'pdf':kind
-    await format.selectOption(kind)
+    await selectFormat(page, format, kind)
     await panel.getByRole('button',{name:'预览并导出此图层'}).click()
     await expect(panel.getByRole('status')).toHaveText('已生成 1 个文件',{timeout:30000})
     const saved=path.join(scratch.root,kind+'.'+ext)
-    await app.evaluate(({BrowserWindow},dest)=>{
-      const host=BrowserWindow.getAllWindows()[0].webContents
-      globalThis.formatDownload=new Promise((resolve,reject)=>{
-        host.session.once('will-download',(e,item,owner)=>{
-          if(owner!==host) {e.preventDefault();reject(Error('Wrong owner'));return}
-          item.setSavePath(dest)
-          item.once('done',(_,status)=>status==='completed'?resolve():reject(Error(status)))
-        })
-      })
-    },saved)
-    await panel.getByRole('link',{name:'Chip.'+ext,exact:true}).click()
-    await app.evaluate(()=>globalThis.formatDownload)
+    await savePreview({ app, scratch, expect }, panel, 'Chip.' + ext, saved)
     if(kind==='pdf-vector') assert.ok(!(await readFile(saved,'latin1')).includes('/Subtype /Image'))
     const actual=await pixel(saved), expected=await pixel(path.join(folder,'Chip.'+ext))
     console.log(JSON.stringify({kind,actual,expected}))

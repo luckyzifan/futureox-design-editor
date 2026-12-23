@@ -886,7 +886,34 @@
     width: 12px; min-width: 12px; height: 26px; min-height: 26px;
   }
 }
-@media (min-width: 901px) and (max-width: 1180px) {
+/* With two docked panels the Design toolbar can be wider than the canvas.
+   Let its groups wrap without clipping buttons or the view popover. */
+@media (max-width: 900px) {
+  .editor-shell[data-side-panels-docked][data-ui-mode="figma"] .canvas-workspace > .figma-workspace-tools:not(.figma-draw-toolbelt, .figma-vector-edit-toolbar) {
+    gap: 0;
+    padding-inline: 2px;
+  }
+  .editor-shell[data-side-panels-docked][data-ui-mode="figma"] .canvas-workspace > .figma-workspace-tools:not(.figma-draw-toolbelt, .figma-vector-edit-toolbar) :is(.tool-group, .figma-toolbelt-mode, .tool-popover) {
+    gap: 0;
+    padding-inline: 0;
+  }
+  .editor-shell[data-side-panels-docked][data-ui-mode="figma"] .canvas-workspace > .figma-workspace-tools:not(.figma-draw-toolbelt, .figma-vector-edit-toolbar) :is(.tool-group > button, .tool-popover > button, .figma-toolbelt-mode > button) {
+    width: 20px;
+    min-width: 20px;
+  }
+  .editor-shell[data-side-panels-docked][data-ui-mode="figma"] .canvas-workspace > .figma-workspace-tools .tool-popover > button.tool-picker-arrow {
+    width: 12px;
+    min-width: 12px;
+  }
+}
+@media (min-width: 901px) and (max-width: 999px) {
+  .editor-shell[data-ui-mode="figma"] .figma-workspace-tools.floating-toolbar:not(.figma-draw-toolbelt, .figma-vector-edit-toolbar),
+  .editor-shell[data-ui-mode="figma"] .figma-workspace-tools.floating-toolbar:not(.figma-draw-toolbelt, .figma-vector-edit-toolbar) > .tool-group {
+    flex-wrap: wrap;
+    overflow: visible;
+  }
+}
+@media (max-width: 1180px) {
   .editor-shell[data-ui-mode="figma"] .canvas-workspace > .figma-help-trigger {
     bottom: var(--floating-toolbar-status-clearance, 68px);
   }

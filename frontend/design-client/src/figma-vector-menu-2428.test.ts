@@ -404,3 +404,15 @@ test('#2619 Simplify keeps a closed polygon loop closed and preserves three or m
     expect([...degree.values()]).toEqual([2, 2, 2, 2])
   } finally { editor.dispose() }
 })
+
+test('editor menu has a complete rename and copy state before and after a layout switch', () => {
+  const { editor } = openPathEditor()
+  try {
+    for (const mode of ['figma', 'sketch'] as const) {
+      expect(nativeEditorMenuAvailability(editor, mode, true)).toMatchObject({ rename: true, 'copy-as-png': true })
+      expect(nativeEditorMenuAvailability(editor, mode, false)).toMatchObject({ rename: false, 'copy-as-png': false })
+    }
+    editor.clearSelection()
+    expect(nativeEditorMenuAvailability(editor, 'sketch', true)).toMatchObject({ rename: false, 'copy-as-png': false })
+  } finally { editor.dispose() }
+})

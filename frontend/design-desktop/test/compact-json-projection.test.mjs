@@ -1,4 +1,5 @@
 import { test } from 'node:test'
+import { assertDocumentSerialization } from '../src/document-capacity.mjs'
 import assert from 'node:assert/strict'
 import {
   serializeDocumentJson,
@@ -105,4 +106,19 @@ test('layout stop preservation and fig format omission follow the original repla
   const figJson = serializeDocumentJson(figDoc)
   assert.match(figJson, /"format":"fig"/)
   assert.match(figJson, /"sketchOnly":\{"bindings":\{"sketchSourceFonts":"x"\}\}/)
+})
+
+test('worker admission rejects oversized compact output before allocating JSON, then accepts the next job', () => {
+  const measure = value => assertDocumentSerialization(value, 64)
+  const large = { nodes: { n: { name: '界'.repeat(30) } } }
+  const original = JSON.stringify
+  let calls = 0
+  try {
+    JSON.stringify = (...args) => { calls++; return original(...args) }
+    assert.throws(() => serializeDocumentJson(large, measure), /working-memory/)
+    assert.equal(calls, 0)
+    const small = { ok: true }
+    assert.equal(serializeDocumentJson(small, measure), '{"ok":true}')
+    assert.equal(calls, 1)
+  } finally { JSON.stringify = original }
 })
